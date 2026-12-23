@@ -30,6 +30,7 @@ use rweb_flow::fenwick::ScrollAnchor;
 use rweb_flow::units::{Lu, Rect};
 use rweb_view::behaviour;
 use rweb_view::list::{Landmark, ListRows, Seen, UNITS, landmark};
+use rweb_view::overlay::OverlayKind;
 use rweb_view::vocab::ScrollAxis;
 use rweb_view::{Element, NodeId, RowRange, Tree};
 
@@ -46,7 +47,8 @@ const AROUND: Lu = Lu::whole_px(8);
 pub enum AreaId {
     /// The page area.
     Page,
-    /// The scroll container that is this node.
+    /// The scroll container that is this node, or the dialog, popover or menu: what is in one
+    /// scrolls when it is larger than the page area.
     Node(NodeId),
 }
 
@@ -91,6 +93,17 @@ fn along(rect: Rect, axis: Axis) -> (Lu, Lu) {
         Axis::Vertical => (rect.y, rect.bottom()),
         Axis::Horizontal => (rect.x, rect.right()),
     }
+}
+
+/// What a node may be in that matters for where it scrolls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum In {
+    /// A container that scrolls up and down.
+    Scroll(NodeId),
+    /// A dialog, popover or menu.
+    Over(NodeId),
+    /// A long list.
+    List,
 }
 
 /// Where an area is scrolled to: the one representation of it.
@@ -293,8 +306,8 @@ impl Scrolls {
         self.live = live;
         let mut boxes = Vec::new();
         let mut lists = Vec::new();
-        // What the node walked to is in: scroll containers, and lists (`None`).
-        let mut inside: Vec<(usize, Option<AreaId>)> = Vec::new();
+        // What the node walked to is in.
+        let mut inside: Vec<(usize, In)> = Vec::new();
         for (id, n, depth, shown) in behaviour::walk(tree, hidden) {
             while inside.last().is_some_and(|(d, _)| *d >= depth) {
                 inside.pop();
@@ -305,11 +318,18 @@ impl Scrolls {
                     let axis = axis(p.scroll_axis());
                     boxes.push((id, p.key(), axis));
                     if axis == Axis::Vertical {
-                        inside.push((depth, Some(AreaId::Node(id))));
+                        inside.push((depth, In::Scroll(id)));
                     }
                 }
                 Some(Element::List) => {
-                    let around = inside.iter().rev().filter_map(|(_, area)| *area);
+                    // What is over the page is scrolled by nothing that is around it in the tree.
+                    let over = inside.iter().rposition(|(_, i)| matches!(i, In::Over(_)));
+                    let around = &inside[over.unwrap_or(0)..];
+                    let areas = around.iter().rev().filter_map(|(_, i)| match i {
+                        In::Scroll(id) | In::Over(id) => Some(AreaId::Node(*id)),
+                        In::List => None,
+                    });
+                    let page = over.is_none().then_some(AreaId::Page);
                     let held = n.children().iter().filter_map(|c| tree.get(*c));
                     lists.push((
                         id,
@@ -317,13 +337,17 @@ impl Scrolls {
                         (p.total_rows().unwrap_or(0), p.row_height().unwrap_or(1)),
                         List {
                             held: held.filter_map(|c| c.props().row_index()).collect(),
-                            areas: around.chain([AreaId::Page]).collect(),
-                            inner: inside.iter().any(|(_, area)| area.is_none()),
+                            areas: areas.chain(page).collect(),
+                            inner: around.iter().any(|(_, i)| matches!(i, In::List)),
                             shown,
                             ..List::default()
                         },
                     ));
-                    inside.push((depth, None));
+                    inside.push((depth, In::List));
+                }
+                _ if OverlayKind::of(n.kind()).is_some() => {
+                    boxes.push((id, p.key(), Axis::Vertical));
+                    inside.push((depth, In::Over(id)));
                 }
                 _ => {}
             }

@@ -42,7 +42,7 @@ export type ViewErrorCode =
   | "bad_state"
   /** A submit event over the limit. */
   | "submit_too_large"
-  /** An option outside a select or radio group, anything else in one, a form in a form, a button, disclosure, control or link in a button, disclosure, checkbox or switch, a run of text outside a paragraph or heading, anything else in one, something the user acts on in a link, or a row or `list_rest` outside a list, anything else in one, or anything after its `list_rest`. */
+  /** An option outside a select or radio group, anything else in one, a form in a form, a button, disclosure, control or link in a button, disclosure, checkbox or switch, a run of text outside a paragraph or heading, anything else in one, something the user acts on in a link, a dialog, popover or menu in any of those, or a row or `list_rest` outside a list, anything else in one, or anything after its `list_rest`. */
   | "misplaced"
   | "too_many_options"
   | "too_many_controls"
@@ -61,6 +61,10 @@ export type ViewErrorCode =
   | "too_many_disclosures"
   /** A disclosure that names no node of the page it can show and hide. */
   | "bad_toggle"
+  /** A dialog, popover or menu that cannot be one: nothing toggles it, its anchor is no node it can be beside, or a menu holds what is no item of one. */
+  | "bad_overlay"
+  /** More dialogs, popovers and menus open at once than the limit. */
+  | "too_many_open"
   /** A `shortcut` a page may not bind: no key it may name, or one somebody else does something with. */
   | "bad_shortcut"
   | "too_many_shortcuts"

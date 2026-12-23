@@ -617,12 +617,12 @@ reads the elements of a text (section 1) it travels as view trees, in as many fr
 
 ```text
 ROUTE_HEADER      the route and the capabilities
-CONTENT_ZSTD      the article itself, and its first blocks (docs/VIEW.md, section 18)
+CONTENT_ZSTD      the article itself, and its first blocks (docs/VIEW.md, section 19)
 CONTENT_ZSTD      more blocks, which follow those; any number of these
 CONTENT_END       that was all
 ```
 
-Any language can write it: `docs/VIEW.md` says what the tree holds (section 18), and nothing in it
+Any language can write it: `docs/VIEW.md` says what the tree holds (section 19), and nothing in it
 is the encoding of one SDK's type. The kinds say that the page is content: no module comes, no
 instance is made on the server, and a client draws the page with what it draws texts with, not as an
 interactive page.
@@ -1095,7 +1095,8 @@ on that node is a `change` or a `submit`, that). The `value` of an input with a 
 `value`, sent later. A disclosure is a control with a count: opened or closed by the user it is a
 `change`, which is taken only while the disclosure has a `report`. With none the server hears
 nothing, and what it writes to `checked` after the user has opened or closed it changes nothing in
-the client.
+the client. A dialog, popover or menu (section 18 there) is what a disclosure toggles, so the same is
+true of it, however it was closed.
 
 A page started again (section 11.6) needs nothing of its own from the server: its first request
 brings a `value` or `change` for each control that kept the user's value, with a count above 0,

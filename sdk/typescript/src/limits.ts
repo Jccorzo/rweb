@@ -29,6 +29,8 @@ export interface Limits {
   readonly maxStateStyles: number;
   /** Disclosures in the tree. */
   readonly maxDisclosures: number;
+  /** Dialogs, popovers and menus the page has open at once. */
+  readonly maxOpenOverlays: number;
   /** Keys the tree binds. */
   readonly maxShortcuts: number;
   /** Rows in one list at once, and in one viewport event. */
@@ -72,6 +74,7 @@ export const DEFAULT_LIMITS: Limits = Object.freeze({
   maxImages: 256,
   maxStateStyles: 8192,
   maxDisclosures: 1024,
+  maxOpenOverlays: 8,
   maxShortcuts: 256,
   maxListRows: 1000,
   maxTotalRows: 1_000_000,
@@ -87,7 +90,7 @@ export const DEFAULT_LIMITS: Limits = Object.freeze({
   maxSubmitBytes: 1 << 20,
 });
 
-/** The bounds on a content page (`docs/VIEW.md`, section 18): the defaults, but for its nodes. A reader lays out only what is near the window, so a long text costs it the text, not the layout. */
+/** The bounds on a content page (`docs/VIEW.md`, section 19): the defaults, but for its nodes. A reader lays out only what is near the window, so a long text costs it the text, not the layout. */
 export const CONTENT_LIMITS: Limits = Object.freeze({ ...DEFAULT_LIMITS, maxNodes: 100_000 });
 
 /** The bounds of the pages whose logic a site runs (`docs/PROTOCOL.md`, section 11). Times are in milliseconds. */
@@ -115,6 +118,9 @@ export interface PageLimits {
   /** Bytes a page may have waiting: events for the handler that runs, and requests for the browser. */
   readonly maxQueuedBytes: number;
 }
+
+/** The timers of a page that a browser runs at once, and the shortest time one waits, in milliseconds (`docs/GUEST.md`, section 4). */
+export const TIMERS = Object.freeze({ max: 16, shortest: 100 });
 
 /** The defaults. */
 export const DEFAULT_PAGE_LIMITS: PageLimits = Object.freeze({

@@ -47,6 +47,7 @@ use rweb_view::behaviour::Keystroke;
 use rweb_view::guest::answer::{AnswerRecord, ended};
 use rweb_view::guest::{Command, Request, encode_batch, encode_request};
 use rweb_view::list::UNITS;
+use rweb_view::overlay::{OverlayKind, Rect};
 use rweb_view::vocab::Report;
 use rweb_view::{
     Action, BatchKind, ControlKind, ControlValue, Controls, Desc, DescContent, Element, Event,
@@ -56,7 +57,7 @@ use rweb_wasm_shell::dom::{DomItem, DomRead, adoption, fill};
 use rweb_wasm_shell::platform::{StreamAnswer, check_module};
 use rweb_wasm_shell::shell::{NOT_LIVE, STARTED_AGAIN, UNKEPT};
 use rweb_wasm_shell::{
-    BootGuest, Handover, Kept, Layout, Method, Mount, Platform, Running, Shell, ShellState,
+    BootGuest, Handover, Kept, Layout, Method, Mount, Platform, Running, Shell, ShellState, Stage,
     Stopped, Takeover, Waiting, WebRequest, WebResponse,
 };
 use tower::ServiceExt;
@@ -150,6 +151,7 @@ fn hostile(start: &str, start_out: &[u8], input: &str, input_out: &[u8], memory:
             "/orders/{id}/delivery".to_owned(),
             "/orders/{id}/about".to_owned(),
             "/orders/{id}/items".to_owned(),
+            "/orders/{id}/shipping".to_owned(),
             ARCHIVE.to_owned(),
         ],
         build: orders_build(),
@@ -271,7 +273,7 @@ enum Kind {
 }
 
 /// The tags `rweb_view::html` writes.
-const TAGS: [&str; 35] = [
+const TAGS: [&str; 36] = [
     "div",
     "form",
     "button",
@@ -292,6 +294,7 @@ const TAGS: [&str; 35] = [
     "code",
     "a",
     "img",
+    "dialog",
     "article",
     "ul",
     "ol",
@@ -328,6 +331,64 @@ struct Doc {
     live: HashMap<usize, String>,
     focus: Option<NodeId>,
     laid: Laid,
+    staged: Staged,
+}
+
+/// What is over the page, as the browser has it, and where what matters to that is.
+#[derive(Debug, Default)]
+struct Staged {
+    /// The elements over the page, the last on top.
+    over: Vec<(NodeId, usize)>,
+    /// Where elements are in the window; one that is not here is at its top left corner.
+    at: HashMap<NodeId, Rect>,
+    /// Where the shell put them.
+    put: HashMap<NodeId, (f64, f64)>,
+}
+
+impl Stage for Recorded {
+    fn show_over(&mut self, open: &[(NodeId, OverlayKind)]) -> bool {
+        let mut d = self.0.borrow_mut();
+        let now: Vec<_> = open.iter().map(|(n, _)| (*n, d.bound[n])).collect();
+        if now == d.staged.over {
+            return false;
+        }
+        // The browser moves the focus by itself, to where it thinks best.
+        d.focus = open
+            .iter()
+            .rev()
+            .find(|(_, kind)| *kind == OverlayKind::Dialog)
+            .map(|(n, _)| *n);
+        d.staged.over = now;
+        true
+    }
+
+    fn set_role(&mut self, node: NodeId, role: Option<&str>) {
+        let mut d = self.0.borrow_mut();
+        let n = d.bound[&node];
+        let n = d.lead(n).unwrap_or(n);
+        if let Kind::Element(_, attrs) = &mut d.nodes[n].kind {
+            attrs.retain(|(k, _)| k != "role");
+            attrs.extend(role.map(|v| ("role".to_owned(), v.to_owned())));
+        }
+    }
+
+    fn rect(&self, node: NodeId) -> Option<Rect> {
+        let d = self.0.borrow();
+        d.bound.get(&node)?;
+        Some(d.staged.at.get(&node).copied().unwrap_or_default())
+    }
+
+    fn window(&self) -> (f64, f64) {
+        (800.0, 600.0)
+    }
+
+    fn put(&mut self, node: NodeId, x: f64, y: f64) {
+        self.0.borrow_mut().staged.put.insert(node, (x, y));
+    }
+
+    fn set_focus(&mut self, node: Option<NodeId>) {
+        self.0.borrow_mut().focus = node;
+    }
 }
 
 /// How the DOM is laid out, as far as a long list asks: one below the top of the page, whose
@@ -426,6 +487,7 @@ impl Doc {
             live: HashMap::new(),
             focus: None,
             laid: Laid::default(),
+            staged: Staged::default(),
         };
         let mut open = vec![0usize];
         let mut rest = html;
@@ -482,9 +544,18 @@ impl Doc {
         id
     }
 
+    /// Takes a node out of where it is. What had the focus in it has it no more.
     fn detach(&mut self, n: usize) {
-        if let Some(p) = self.nodes[n].parent.take() {
-            self.nodes[p].children.retain(|c| *c != n);
+        let Some(p) = self.nodes[n].parent.take() else {
+            return;
+        };
+        self.nodes[p].children.retain(|c| *c != n);
+        let mut up = self.focus.and_then(|f| self.bound.get(&f).copied());
+        while let Some(at) = up {
+            if at == n {
+                self.focus = None;
+            }
+            up = self.nodes[at].parent;
         }
     }
 
@@ -604,6 +675,7 @@ impl Doc {
             live: HashMap::new(),
             focus: None,
             laid: Laid::default(),
+            staged: Staged::default(),
         }
         .html()
     }
@@ -861,9 +933,21 @@ impl Mount for Recorded {
         })
     }
 
-    fn set_disclosed(&mut self, node: NodeId, target: NodeId, open: bool) {
+    fn set_disclosed(
+        &mut self,
+        node: NodeId,
+        target: NodeId,
+        open: bool,
+        over: Option<OverlayKind>,
+    ) {
         let id = format!("rweb-node-{target}");
         let expanded = if open { "true" } else { "false" };
+        let opens = over.and_then(|over| match over {
+            OverlayKind::Dialog => Some("dialog"),
+            OverlayKind::Menu => Some("menu"),
+            OverlayKind::Popover => None,
+        });
+        self.0.borrow_mut().set_live(node, "aria-haspopup", opens);
         let mut d = self.0.borrow_mut();
         d.set_live(node, "aria-expanded", Some(expanded));
         d.set_live(node, "aria-controls", Some(&id));
@@ -1891,6 +1975,7 @@ fn driving_server(draw: Draw, clock: &Arc<ManualClock>) -> Server {
         .with_page_runs("/orders/{id}/delivery", Runs::Server)
         .with_page_runs("/orders/{id}/about", Runs::Server)
         .with_page_runs("/orders/{id}/items", Runs::Server)
+        .with_page_runs("/orders/{id}/shipping", Runs::Server)
         .with_page_runs(ARCHIVE, Runs::Server)
         .with_page_clock(clock.clone());
     Server::new(bundle, config).unwrap()
@@ -1989,7 +2074,8 @@ impl TestLink {
     /// The events of the last events request.
     fn told(&self) -> Vec<Event> {
         let posts = self.posts(false);
-        let last = posts.last().expect("an events request");
+        let mut events = posts.iter().filter(|r| r.header(HEADER_SEQ).is_some());
+        let last = events.next_back().expect("an events request");
         let input = rweb_view::guest::decode_input(&last.body).unwrap();
         let events = input.iter().filter_map(|i| match i {
             rweb_view::guest::Input::Events(e) => Some(e),
@@ -5091,6 +5177,311 @@ fn a_disclosure_does_not_wait_for_room_in_the_guest_s_queue() {
     });
 }
 
+// ---- dialogs, popovers and menus ------------------------------------------------------------
+
+/// A page of a clickable box `poke`; a menu `actions` that `more` opens, of a button `copy`, a
+/// checkbox `pin` and `asks`, which opens the dialog `ask`, of an input `why`, a button `no` that
+/// closes it and one `yes` that the page hears of too; and a popover `tip` that `hint` opens. `ask`
+/// has `more` properties.
+fn overlaid(more: Vec<(Prop, Value)>) -> Vec<Desc> {
+    let said = |text: &str| DescContent::Children(vec![Desc::text(text)]);
+    let opens = |key: &str, target: &str| {
+        let toggles = (Prop::Toggles, Value::String(target.to_owned()));
+        keyed(Element::Disclosure, key, vec![toggles], said(key))
+    };
+    let is = |p: Prop| (p, Value::Bool(true));
+    let over =
+        |kind, key: &str, more, inside| keyed(kind, key, more, DescContent::Children(inside));
+    vec![
+        keyed(
+            Element::Box,
+            "poke",
+            vec![is(Prop::Clickable)],
+            said("Poke"),
+        ),
+        opens("more", "actions"),
+        over(
+            Element::Menu,
+            "actions",
+            vec![],
+            vec![
+                keyed(
+                    Element::Button,
+                    "copy",
+                    vec![is(Prop::Clickable)],
+                    said("Copy"),
+                ),
+                keyed(Element::Checkbox, "pin", vec![], said("Pin")),
+                opens("asks", "ask"),
+            ],
+        ),
+        over(
+            Element::Dialog,
+            "ask",
+            more,
+            vec![
+                keyed(
+                    Element::TextInput,
+                    "why",
+                    vec![],
+                    DescContent::Text(String::new()),
+                ),
+                keyed(Element::Button, "no", vec![is(Prop::Closes)], said("No")),
+                keyed(
+                    Element::Button,
+                    "yes",
+                    vec![is(Prop::Closes), is(Prop::Clickable)],
+                    said("Yes"),
+                ),
+            ],
+        ),
+        opens("hint", "tip"),
+        over(Element::Popover, "tip", vec![], vec![Desc::text("A tip")]),
+    ]
+}
+
+impl Setup {
+    /// The keys of what the browser shows over the page, the last on top.
+    fn over(&self) -> Vec<String> {
+        let d = self.doc.borrow();
+        let key = |(_, n): &(NodeId, usize)| d.attr(*n, "data-rweb-id").unwrap().to_owned();
+        d.staged.over.iter().map(key).collect()
+    }
+
+    /// The key of what has the browser's focus.
+    fn has_focus(&self) -> Option<String> {
+        let d = self.doc.borrow();
+        let n = d.bound[&d.focus?];
+        d.attr(n, "data-rweb-id").map(str::to_owned)
+    }
+
+    /// Whether `key` did something in what is open.
+    async fn presses(&self, key: &str) -> bool {
+        let (taken, w) = self.shell.overlay_key(key);
+        work(w).await;
+        taken
+    }
+
+    fn put(&self, key: &str, at: (f64, f64), size: (f64, f64)) {
+        let id = self.id(key);
+        let rect = Rect {
+            x: at.0,
+            y: at.1,
+            width: size.0,
+            height: size.1,
+        };
+        self.doc.borrow_mut().staged.at.insert(id, rect);
+    }
+}
+
+#[test]
+fn a_dialog_needs_no_page_before_it_runs_while_it_runs_or_after_it_stopped() {
+    run(async {
+        let children = overlaid(vec![]);
+        let s = form_setup(children.clone(), children, "remove 99").await;
+        // Without the shell it is in the page, to be read.
+        assert_eq!(s.attr("ask", "open").as_deref(), Some(""));
+        assert!(!s.hides("ask") && s.attr("asks", "aria-haspopup").is_none());
+        let boot = s.shell.boot(s.page.boot.as_deref(), PATH).unwrap();
+        assert!(s.hides("ask") && s.hides("actions") && s.hides("tip"));
+        assert_eq!(s.attr("asks", "aria-haspopup").as_deref(), Some("dialog"));
+        assert_eq!(s.attr("more", "aria-haspopup").as_deref(), Some("menu"));
+        assert_eq!(s.attr("hint", "aria-haspopup"), None);
+        let opens_and_closes = async |when: &str| {
+            assert!(s.shell.click(s.id("more")).is_none(), "{when}");
+            assert_eq!(s.over(), ["actions"], "{when}");
+            assert_eq!(s.has_focus().as_deref(), Some("copy"), "{when}");
+            assert!(s.shell.click(s.id("asks")).is_none(), "{when}");
+            assert_eq!(s.over(), ["ask"], "{when}: the menu closed");
+            assert!(s.hides("actions") && !s.hides("ask"), "{when}");
+            assert_eq!(s.has_focus().as_deref(), Some("why"), "{when}");
+            // Where the focus was is hidden now; what opened that is not.
+            assert!(s.shell.click(s.id("no")).is_none(), "{when}");
+            assert!(s.over().is_empty() && s.hides("ask"), "{when}");
+            assert_eq!(s.has_focus().as_deref(), Some("more"), "{when}");
+        };
+        opens_and_closes("before").await;
+        boot.await;
+        assert!(matches!(s.shell.state(), ShellState::Running(_)));
+        opens_and_closes("while").await;
+        assert_eq!(s.shell.driver().unwrap().calls(), 1, "the start");
+        work(s.shell.click(s.id("poke"))).await;
+        assert!(matches!(s.shell.state(), ShellState::Stopped(_)));
+        opens_and_closes("after").await;
+    });
+}
+
+#[test]
+fn a_click_that_waits_is_the_page_s_whatever_opened_since_and_none_goes_past_a_dialog() {
+    run(async {
+        let children = overlaid(vec![]);
+        let s = form_setup(children.clone(), children, "set 2 label=\"poked\"").await;
+        let boot = s.shell.boot(s.page.boot.as_deref(), PATH).unwrap();
+        let waits = || match s.shell.state() {
+            ShellState::Waiting(w) => w.clicks.len(),
+            state => panic!("{state:?}"),
+        };
+        assert!(s.shell.click(s.id("poke")).is_none());
+        assert_eq!(waits(), 1);
+        assert!(s.shell.click(s.id("asks")).is_none());
+        assert!(s.shell.click(s.id("poke")).is_none());
+        assert_eq!(waits(), 1, "the dialog is in front of it");
+        boot.await;
+        assert_eq!(s.over(), ["ask"]);
+        assert_eq!(s.shell.driver().unwrap().calls(), 2, "it was told once");
+        assert_eq!(s.attr("poke", "aria-label").as_deref(), Some("poked"));
+        assert!(s.shell.click(s.id("poke")).is_none());
+        assert_eq!(s.notice(), None);
+    });
+}
+
+#[test]
+fn a_menu_is_walked_with_the_keys_and_says_what_its_items_are() {
+    run(async {
+        let s = form_page(overlaid(vec![]), "set 2 label=\"heard\"").await;
+        assert!(!s.presses("ArrowDown").await, "nothing is open");
+        assert!(!s.presses("Escape").await);
+        work(s.shell.click(s.id("more"))).await;
+        assert_eq!(s.attr("actions", "role").as_deref(), Some("menu"));
+        assert_eq!(s.attr("copy", "role").as_deref(), Some("menuitem"));
+        assert_eq!(s.attr("asks", "role").as_deref(), Some("menuitem"));
+        {
+            let d = s.doc.borrow();
+            let lead = d.lead(d.element("pin")).unwrap();
+            assert_eq!(d.attr(lead, "role"), Some("menuitemcheckbox"));
+        }
+        for (key, to) in [
+            ("ArrowDown", "pin"),
+            ("End", "asks"),
+            ("ArrowDown", "copy"),
+            ("ArrowUp", "asks"),
+            ("Home", "copy"),
+            ("p", "pin"),
+        ] {
+            assert!(s.presses(key).await, "{key}");
+            assert_eq!(s.has_focus().as_deref(), Some(to), "{key}");
+        }
+        assert!(
+            !s.presses("Enter").await && !s.presses(" ").await,
+            "the item's"
+        );
+        assert!(s.presses("Escape").await);
+        assert!(s.over().is_empty());
+        assert_eq!(s.has_focus().as_deref(), Some("more"));
+
+        // An item that is chosen closes it, and the page hears of it as of any click.
+        work(s.shell.click(s.id("more"))).await;
+        let click = s.shell.click(s.id("copy"));
+        assert!(s.over().is_empty(), "at once");
+        work(click).await;
+        assert_eq!(s.shell.driver().unwrap().calls(), 2);
+        // The batch that came wrote none of the roles.
+        assert_eq!(s.attr("copy", "role").as_deref(), Some("menuitem"));
+    });
+}
+
+#[test]
+fn what_leaves_a_menu_is_what_it_was_again() {
+    run(async {
+        let boxed = keyed(
+            Element::Box,
+            "go",
+            vec![(Prop::Clickable, Value::Bool(true))],
+            DescContent::Children(vec![]),
+        );
+        let toggles = (Prop::Toggles, Value::String("menu".to_owned()));
+        let menu = DescContent::Children(vec![boxed]);
+        let children = vec![
+            keyed(
+                Element::Disclosure,
+                "open",
+                vec![toggles],
+                DescContent::Children(vec![]),
+            ),
+            keyed(Element::Menu, "menu", vec![], menu),
+        ];
+        let s = form_page(children, "insert 1 0 4").await;
+        assert_eq!(s.attr("go", "role").as_deref(), Some("menuitem"));
+        work(s.shell.click(s.id("go"))).await;
+        assert_eq!(s.attr("go", "role").as_deref(), Some("button"));
+    });
+}
+
+#[test]
+fn a_popover_is_beside_its_anchor_and_closes_when_that_goes_out_of_sight() {
+    run(async {
+        let s = form_page(overlaid(vec![]), "set 2 label=\"heard\"").await;
+        s.put("hint", (100.0, 50.0), (80.0, 20.0));
+        s.put("tip", (0.0, 0.0), (200.0, 100.0));
+        let tip = s.id("tip");
+        let put = || s.doc.borrow().staged.put[&tip];
+        work(s.shell.click(s.id("hint"))).await;
+        assert_eq!((s.over(), put()), (vec!["tip".to_owned()], (100.0, 70.0)));
+        assert_eq!(s.has_focus(), None, "a popover leaves it where it is");
+        // It goes where the anchor goes, and to its other side where it has no room.
+        s.put("hint", (100.0, 550.0), (80.0, 20.0));
+        assert!(s.shell.look().is_none());
+        assert_eq!(put(), (100.0, 450.0));
+        // What it is in shows none of the anchor.
+        s.put("hint", (100.0, -30.0), (80.0, 20.0));
+        assert!(s.shell.look().is_none());
+        assert!(s.over().is_empty() && s.hides("tip"));
+
+        // A press outside closes it; one in it, or on what opened it, does not.
+        s.put("hint", (100.0, 50.0), (80.0, 20.0));
+        work(s.shell.click(s.id("hint"))).await;
+        for inside in ["tip", "hint"] {
+            work(s.shell.press(Some(s.id(inside)))).await;
+            assert_eq!(s.over(), ["tip"], "{inside}");
+        }
+        work(s.shell.press(None)).await;
+        assert!(s.over().is_empty());
+        assert_eq!(s.shell.driver().unwrap().calls(), 1, "the start");
+    });
+}
+
+#[test]
+fn a_tooltip_is_the_title_of_its_element_as_long_as_the_page_says_it() {
+    run(async {
+        let mut children = disclosed(Report::Submit);
+        let said = Value::String("What it does".to_owned());
+        children[3].props.set(Prop::Tooltip, said).unwrap();
+        let s = form_page(children, "clear 8 tooltip\nset 2 tooltip=\"Shows more\"").await;
+        let titles = || ["act", "toggle"].map(|key| s.attr(key, "title"));
+        assert_eq!(titles(), [Some("What it does".to_owned()), None]);
+        work(s.shell.click(s.id("act"))).await;
+        assert_eq!(titles(), [None, Some("Shows more".to_owned())]);
+    });
+}
+
+#[test]
+fn a_dialog_the_browser_closed_is_closed_or_there_again() {
+    run(async {
+        let s = form_page(overlaid(vec![]), "set 2 label=\"heard\"").await;
+        let closed_by_itself = || s.doc.borrow_mut().staged.over.clear();
+        work(s.shell.click(s.id("asks"))).await;
+        closed_by_itself();
+        work(s.shell.closed(s.id("ask"))).await;
+        assert!(s.over().is_empty() && s.hides("ask"));
+        // Told twice, as when the shell closed it.
+        work(s.shell.closed(s.id("ask"))).await;
+        assert!(s.hides("ask"));
+
+        let must = vec![(Prop::MustAnswer, Value::Bool(true))];
+        let s = form_page(overlaid(must), "set 2 label=\"heard\"").await;
+        work(s.shell.click(s.id("asks"))).await;
+        assert!(s.presses("Escape").await, "the browser is not to close it");
+        assert_eq!(s.over(), ["ask"]);
+        s.doc.borrow_mut().staged.over.clear();
+        work(s.shell.closed(s.id("ask"))).await;
+        assert_eq!(s.over(), ["ask"]);
+        assert_eq!(s.has_focus().as_deref(), Some("why"));
+        work(s.shell.click(s.id("yes"))).await;
+        assert!(s.over().is_empty());
+        assert_eq!(s.shell.driver().unwrap().calls(), 2);
+    });
+}
+
 // ---- the quiet time of a text input ---------------------------------------------------------
 
 /// A page of an input `find` (2) that reports each edit once the user paused for `quiet`
@@ -5413,6 +5804,180 @@ fn a_page_that_does_not_show_holds_no_request_until_it_does() {
     });
 }
 
+// ---- a page's timers ------------------------------------------------------------------------
+
+/// A count that goes up every second once `every` was clicked and until `stop` is, and by ten when
+/// the ten seconds pass that a click on `late` starts.
+#[derive(Default)]
+struct Ticking {
+    count: u32,
+    every: Option<rweb::timer::Every>,
+}
+
+fn ticking_page(_: &PageArgs, window: &mut Window, cx: &mut App) -> Result<Div, PageError> {
+    let state = window.use_keyed_state("ticking", cx, |_, _| Ticking::default());
+    let shown = state.read(cx).count.to_string();
+    let (every, late, stop) = (state.clone(), state.clone(), state);
+    let add = |state: &Entity<Ticking>, cx: &mut rweb::prelude::AsyncApp, n: u32| {
+        state.update(cx, |s, cx| {
+            s.count += n;
+            cx.notify();
+        });
+    };
+    Ok(v_flex()
+        .id("root")
+        .child(div().id("number").child(shown))
+        .child(div().id("every").on_click(move |_, _, cx| {
+            let ticks = rweb::timer::every(Duration::from_secs(1));
+            let state = every.clone();
+            state.update(cx, |s, _| s.every = Some(ticks.clone()));
+            cx.spawn(async move |cx| {
+                while ticks.next().await.is_ok() {
+                    add(&state, cx, 1);
+                }
+            })
+            .detach();
+        }))
+        .child(div().id("late").on_click(move |_, _, cx| {
+            let state = late.clone();
+            cx.spawn(async move |cx| {
+                if rweb::timer::after(Duration::from_secs(10)).await.is_ok() {
+                    add(&state, cx, 10);
+                }
+            })
+            .detach();
+        }))
+        .child(div().id("stop").on_click(move |_, _, cx| {
+            stop.update(cx, |s, _| {
+                if let Some(ticks) = s.every.take() {
+                    ticks.stop();
+                }
+            });
+        })))
+}
+
+impl Setup {
+    /// The user clicks `key`, and what the shell does about it goes on by itself: the page's
+    /// clock is part of it.
+    fn clicks_on(&self, key: &str) {
+        if let Some(work) = self.shell.click(self.id(key)) {
+            tokio::task::spawn_local(work);
+        }
+    }
+
+    /// The clock says `ms`, and what waited for that goes on.
+    fn passes(&self, ms: u64) {
+        self.at(ms);
+        self.platform.link.time_passes();
+    }
+}
+
+#[test]
+fn a_page_its_server_runs_is_called_when_its_timer_comes_until_it_stops_it() {
+    run(async {
+        let tab = Tab::at(PATH, ticking_page);
+        let s = tab.live().await;
+        s.at(0);
+        s.clicks_on("every");
+        until("the clock runs", || s.timers() == [1000]).await;
+        assert_eq!(tab.link().exchange(), [one("1", 1)]);
+        for (ms, shown) in [(1000, "1"), (2000, "2")] {
+            s.passes(ms);
+            until("the page heard", || s.number() == shown).await;
+            until("the clock goes on", || s.timers() == [1000]).await;
+        }
+        let timer = NonZeroU32::new(1).unwrap();
+        assert_eq!(tab.link().told(), [Event::Timer { timer }]);
+        // An ordinary events request each, and none in between.
+        assert_eq!(tab.link().exchange().len(), 3);
+        s.clicks_on("stop");
+        until("its server heard", || tab.link().exchange().len() >= 4).await;
+        s.passes(9000);
+        until("the clock stops", || s.timers().is_empty()).await;
+        assert_eq!(s.number(), "2");
+    });
+}
+
+#[test]
+fn a_page_out_of_sight_is_called_once_when_it_is_shown_again() {
+    run(async {
+        let tab = Tab::at(PATH, ticking_page);
+        let s = tab.live().await;
+        s.at(0);
+        s.clicks_on("every");
+        until("the clock runs", || s.timers() == [1000]).await;
+        assert!(s.shell.set_shown(false).is_none(), "nothing to do");
+        for ms in [1000, 2000, 9500] {
+            s.passes(ms);
+            tokio::task::yield_now().await;
+        }
+        until("the clock stops", || s.timers().is_empty()).await;
+        assert_eq!((s.number().as_str(), tab.link().exchange().len()), ("0", 1));
+        let back = s.shell.set_shown(true).expect("its time came meanwhile");
+        tokio::task::spawn_local(back);
+        until("the page heard", || s.number() == "1").await;
+        assert_eq!(tab.link().exchange().len(), 2);
+        // And from there it goes on.
+        until("the clock goes on", || s.timers() == [1000]).await;
+        s.passes(10_500);
+        until("the page heard", || s.number() == "2").await;
+    });
+}
+
+#[test]
+fn a_page_loaded_out_of_sight_has_its_timers_wait() {
+    run(async {
+        let tab = Tab::at(PATH, ticking_page);
+        let s = tab.load().await;
+        assert!(s.shell.set_shown(false).is_none(), "no page runs yet");
+        s.boot().await;
+        s.at(0);
+        // A script of the document may click there, and nobody sees it.
+        s.clicks("every").await;
+        assert_eq!(s.timers(), []);
+        s.at(1000);
+        let shown = s.shell.set_shown(true).expect("its time came");
+        tokio::task::spawn_local(shown);
+        until("the page heard", || s.number() == "1").await;
+    });
+}
+
+#[test]
+fn there_is_one_clock_which_looks_again_for_what_is_due_sooner() {
+    run(async {
+        let tab = Tab::at(PATH, ticking_page);
+        let s = tab.live().await;
+        s.at(0);
+        s.clicks_on("late");
+        until("the clock runs", || s.timers() == [10_000]).await;
+        s.at(500);
+        s.clicks_on("every");
+        until("it waits for the sooner one", || s.timers() == [1000]).await;
+        s.passes(1500);
+        until("the page heard", || s.number() == "1").await;
+        until("the clock goes on", || s.timers() == [1000]).await;
+        // What is due together goes together.
+        s.passes(10_500);
+        until("the page heard of both", || s.number() == "12").await;
+        assert_eq!(tab.link().told().len(), 2);
+    });
+}
+
+#[test]
+fn a_page_that_goes_has_no_clock_after() {
+    run(async {
+        let tab = Tab::at(PATH, ticking_page);
+        let s = tab.live().await;
+        s.at(0);
+        s.clicks_on("every");
+        until("the clock runs", || s.timers() == [1000]).await;
+        s.shell.hide();
+        s.passes(1000);
+        until("the clock stops", || s.timers().is_empty()).await;
+        assert_eq!(tab.link().exchange().len(), 1);
+    });
+}
+
 // ---- keys -----------------------------------------------------------------------------------
 
 /// The page of [`disclosed`], with a key for the clickable box `act` and one for the disclosure
@@ -5492,5 +6057,101 @@ fn a_page_that_takes_its_key_away_has_it_no_more() {
             s.attr("toggle", "aria-keyshortcuts").as_deref(),
             Some("Control+Enter Meta+Enter")
         );
+    });
+}
+
+// ---- a page that changes by itself, what it shows over itself, and its timers ---------------
+
+/// Shows its board's number, and one more each second since that changed; a dialog the user opens is
+/// over it.
+fn reminding_page(args: &PageArgs, window: &mut Window, cx: &mut App) -> Result<Div, PageError> {
+    let board = board(args.route_param("id")?);
+    let state = window.use_keyed_state("shown", cx, |_, _| (0, false));
+    if !state.update(cx, |s, _| std::mem::replace(&mut s.1, true)) {
+        let state = state.clone();
+        cx.spawn(async move |cx| {
+            let mut number = board.subscribe();
+            if rweb::watch(number.changed()).await.is_err() {
+                return;
+            }
+            let now = *number.borrow_and_update();
+            let add = |cx: &mut rweb::prelude::AsyncApp, n: u32| {
+                state.update(cx, |s, cx| {
+                    s.0 += n;
+                    cx.notify();
+                });
+            };
+            add(cx, now);
+            let ticks = rweb::timer::every(Duration::from_secs(1));
+            let state = state.clone();
+            cx.spawn(async move |cx| {
+                while ticks.next().await.is_ok() {
+                    state.update(cx, |s, cx| {
+                        s.0 += 1;
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+            // It goes on watching, and is never told again.
+            let _ = rweb::watch(number.changed()).await;
+        })
+        .detach();
+    }
+    let shown = state.read(cx).0.to_string();
+    Ok(v_flex()
+        .id("root")
+        .child(div().id("number").child(shown))
+        .child(rweb::prelude::disclosure("sure", false).id("ask"))
+        .child(
+            rweb::prelude::dialog()
+                .id("sure")
+                .child(rweb::prelude::button().id("no").closes().child("No")),
+        ))
+}
+
+#[test]
+fn what_comes_by_itself_leaves_a_dialog_open_and_can_start_a_timer() {
+    run(async {
+        let tab = Tab::at("/orders/903/actions", reminding_page);
+        let s = tab.load().await;
+        s.at(0);
+        let work = tokio::task::spawn_local(s.boot());
+        until("it holds a request", || tab.link().held().len() == 1).await;
+        // The user has a dialog open when the page changes.
+        assert!(s.shell.click(s.id("ask")).is_none());
+        let asked = || (s.over(), s.has_focus());
+        let open = (vec!["sure".to_owned()], Some("no".to_owned()));
+        assert_eq!(asked(), open);
+        board(903).send(5).unwrap();
+        until("the number shows", || s.number() == "5").await;
+        assert_eq!(asked(), open, "it stays, and so does the focus");
+        assert_eq!(tab.link().numbers(), ["1"], "nothing was sent for it");
+        // The timer that change started comes, while a request is held.
+        for (ms, shown) in [(1000, "6"), (2000, "7")] {
+            until("it runs", || s.timers().contains(&1000)).await;
+            s.passes(ms);
+            until("the page heard", || s.number() == shown).await;
+            assert_eq!(asked(), open);
+        }
+        let timer = NonZeroU32::new(1).unwrap();
+        assert_eq!(tab.link().told(), [Event::Timer { timer }]);
+        assert_eq!(tab.link().numbers(), ["1", "2", "3"], "one request each");
+        // Out of sight it leaves no request and is not called; then it is, once.
+        s.shell.set_shown(false);
+        s.passes(9000);
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(s.number(), "7");
+        if let Some(back) = s.shell.set_shown(true) {
+            tokio::task::spawn_local(back);
+        }
+        until("the page heard", || s.number() == "8").await;
+        assert_eq!(tab.link().numbers(), ["1", "2", "3", "4"]);
+        // Left, all of it is over.
+        s.shell.hide();
+        work.await.unwrap();
+        assert_eq!(s.shell.state(), ShellState::Left);
     });
 }

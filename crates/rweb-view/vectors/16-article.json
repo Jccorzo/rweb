@@ -1,5 +1,5 @@
 {
-  "about": "Text to read (docs/VIEW.md, section 18): an article with one of every block, in the canonical order; the patch that appends more blocks to it; then what a reader refuses: an item, a table's row and a cell outside what holds them, anything else in that, a header that is not the first row, anything in a rule, a button and a box that takes presses in an article, and an article in one. Then the same article as a reader sees it that does not know the level: the same bytes with each of the level's elements and properties under a tag no level has; it draws each as its fallback, and all of the text is there, in its order.",
+  "about": "Text to read (docs/VIEW.md, section 19): an article with one of every block, in the canonical order; the patch that appends more blocks to it; then what a reader refuses: an item, a table's row and a cell outside what holds them, anything else in that, a header that is not the first row, anything in a rule, a button and a box that takes presses in an article, and an article in one. Then the same article as a reader sees it that does not know the level: the same bytes with each of the level's elements and properties under a tag no level has; it draws each as its fallback, and all of the text is there, in its order.",
   "steps": [
     {
       "name": "an article",

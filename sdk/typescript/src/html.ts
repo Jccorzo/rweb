@@ -188,7 +188,18 @@ export function stylesheet(): string {
     }
   }
   // What the shell hides: an element whose own style gives it a `display` would show in spite of `hidden`.
-  return `${out}:where([${NODE_ATTRIBUTE}][hidden]){display:none!important}\n`;
+  out += `:where([${NODE_ATTRIBUTE}][hidden]){display:none!important}\n`;
+  // What is shown over the page: a dialog is a box where it is until a script opens it, in the middle of the window; a popover or menu is where the script puts it.
+  const over = "box-sizing:border-box;position:fixed;width:fit-content;height:fit-content;max-width:100%;max-height:100%;overflow:auto;background:Canvas;color:CanvasText;box-shadow:0 2px 12px rgba(0,0,0,.25)";
+  out += `:where(dialog[${NODE_ATTRIBUTE}]){position:static;width:auto;height:auto;max-width:none;max-height:none;margin:0;border:0 solid;padding:0;background:none;color:inherit}\n`;
+  out += `:where(dialog[${NODE_ATTRIBUTE}]:modal){${over};margin:auto!important}\n`;
+  out += `:where(dialog[${NODE_ATTRIBUTE}])::backdrop{background:rgba(0,0,0,.3)}\n`;
+  out += `:where([data-rweb-over]){${over};inset:0 auto auto 0;margin:0!important;border:0 solid;padding:0;z-index:1}\n`;
+  // Tooltips for the keyboard, since a browser shows a `title` to the pointer alone: below the element, or after what it holds where what scrolls would cut it off.
+  const tip = `[${NODE_ATTRIBUTE}][title]:is(:focus-visible,:has(>input:focus-visible))`;
+  out += `:where(${tip}){position:relative}\n`;
+  out += `:where(${tip})::after{content:attr(title);content:attr(title)/"";position:absolute;z-index:2;inset:100% auto auto 0;box-sizing:border-box;width:max-content;max-width:20rem;margin:4px 0;border-radius:4px;padding:4px 8px;background:CanvasText;color:Canvas;font:400 13px/1.4 system-ui,sans-serif;text-align:start;pointer-events:none}\n`;
+  return `${out}:where(:is([data-rweb-over],dialog,.rweb-scroll) ${tip})::after{position:static;display:inline-block;margin:0 0 0 8px}\n`;
 }
 
 /** An attribute: its name and value, or `true` for a boolean attribute, written as its name alone. */
@@ -262,6 +273,11 @@ function given(name: string, value: string | undefined): Attribute[] {
 function shortcut(node: TreeNode): Attribute[] {
   const chord = str(node, "shortcut");
   return given("aria-keyshortcuts", chord === undefined ? undefined : ariaShortcut(chord));
+}
+
+/** The tooltip of `node`, which takes a press: the browser shows it to the pointer, and the style sheet to the keyboard. */
+function title(node: TreeNode): Attribute[] {
+  return given("title", str(node, "tooltip") || undefined);
 }
 
 /** The boolean attribute `name`, when `on`. */
@@ -355,7 +371,7 @@ export function shape(tree: Tree, id: number): Shape | undefined {
       if (clickable) out.push(["tabindex", "0"]);
       const label = str(node, "label");
       if (label !== undefined) out.push(["aria-label", label]);
-      if (clickable) out.push(...shortcut(node));
+      if (clickable) out.push(...shortcut(node), ...title(node));
       return { tag: TAG, attributes: out };
     }
     case "form":
@@ -364,11 +380,11 @@ export function shape(tree: Tree, id: number): Shape | undefined {
       const pending = flag(node, "pending");
       const type: Attribute = ["type", flag(node, "submits") ? "submit" : "button"];
       const busy = pending ? "true" : undefined;
-      return { tag: "button", attributes: [...common(node, "rweb-button"), ...shortcut(node), type, ...when("disabled", flag(node, "disabled") || pending), ...given("aria-busy", busy)] };
+      return { tag: "button", attributes: [...common(node, "rweb-button"), ...shortcut(node), ...title(node), type, ...when("disabled", flag(node, "disabled") || pending), ...given("aria-busy", busy)] };
     }
     case "disclosure":
       // Whether what it toggles is shown is the user's: no HTML says it, and without a script everything is shown.
-      return { tag: "button", attributes: [...common(node, "rweb-disclosure"), ...shortcut(node), ["type", "button"], ...when("disabled", flag(node, "disabled"))] };
+      return { tag: "button", attributes: [...common(node, "rweb-disclosure"), ...shortcut(node), ...title(node), ["type", "button"], ...when("disabled", flag(node, "disabled"))] };
     case "text_input":
       return {
         tag: INPUT,
@@ -386,8 +402,10 @@ export function shape(tree: Tree, id: number): Shape | undefined {
         ...when("disabled", flag(node, "disabled")),
         ...when("checked", flag(node, "checked")),
         ...shortcut(node),
+        // What is read aloud is the lead, and the pointer may rest on the rest of the label.
+        ...title(node),
       ];
-      return { tag: "label", attributes: common(node, drawn === "switch" ? "rweb-switch" : "rweb-check"), lead };
+      return { tag: "label", attributes: [...common(node, drawn === "switch" ? "rweb-switch" : "rweb-check"), ...title(node)], lead };
     }
     case "radio_group":
       return { tag: TAG, attributes: common(node, "rweb-radios", "radiogroup") };
@@ -418,7 +436,7 @@ export function shape(tree: Tree, id: number): Shape | undefined {
         text: true,
       };
     case "link_box":
-      return { tag: "a", attributes: [...common(node, "rweb-link-box", undefined, "display:block;color:inherit;text-decoration:none;"), ...shortcut(node), ...given("href", str(node, "href"))] };
+      return { tag: "a", attributes: [...common(node, "rweb-link-box", undefined, "display:block;color:inherit;text-decoration:none;"), ...shortcut(node), ...title(node), ...given("href", str(node, "href"))] };
     case "image":
       return {
         tag: IMAGE,
@@ -471,6 +489,13 @@ export function shape(tree: Tree, id: number): Shape | undefined {
       return { tag: TAG, attributes: common(without(node, [...ROOM, "flow", "align", "justify"]), "rweb-list", "list", "display:flex;flex-direction:column;") };
     case "row":
       return row(tree, node);
+    // What is open is the user's: no HTML says it, and without a script each is where it is in the page.
+    case "dialog":
+      return { tag: "dialog", attributes: [...common(node, "rweb-dialog"), ["open", true]] };
+    case "popover":
+      return { tag: TAG, attributes: common(node, "rweb-popover") };
+    case "menu":
+      return { tag: TAG, attributes: common(node, "rweb-menu") };
     case "list_rest":
       return { tag: TAG, attributes: common(node, "rweb-rest", "listitem") };
     default: {

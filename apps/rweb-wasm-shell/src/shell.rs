@@ -58,20 +58,21 @@
 //! runs (and before the shell starts: the shell reads what the DOM holds when it takes the
 //! frame over); that state is handed to the driver ([`GuestDriver::adopt_frame`]), so the
 //! guest's first frame does not overwrite it and the guest hears of it once. A submit before the
-//! takeover is a click on the form's submitting button, and waits as clicks do. The shell never
-//! moves the focus.
+//! takeover is a click on the form's submitting button, and waits as clicks do. The shell moves the
+//! focus only when a dialog, popover or menu opens or closes ([`crate::overlays`]).
 //!
 //! A disclosure needs nothing of the page: from when the frame is taken over, a click on it opens
 //! or closes what it toggles at once, before the page's code runs and after it stopped, too. Which
 //! elements are hidden follows from the user's side of the controls
 //! ([`rweb_view::Controls::hidden`]), set on the mount after each such click and each batch
-//! (`show_disclosures`).
+//! (`show_disclosures`). A dialog, popover or menu is what a disclosure toggles, so all of this is
+//! true of one too: what opens and closes it needs nothing of the page.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, VecDeque};
 use std::future::Future;
 use std::rc::{Rc, Weak};
-use std::task::Poll;
+use std::task::{Poll, Waker};
 use std::time::Duration;
 
 use rweb_host::guest::{
@@ -85,6 +86,7 @@ use rweb_protocol::{Capability, FrameLimits};
 use rweb_view::behaviour::Keystroke;
 use rweb_view::control::{ControlError, Focus, Restarted, submitter};
 use rweb_view::guest::{Logs, Request, log};
+use rweb_view::overlay::{OverlayKey, OverlayKind};
 use rweb_view::{
     Action, Applied, BatchKind, ControlKind, ControlValue, Controls, Left, Limits, NodeId,
     NodeKind, Tree,
@@ -96,6 +98,7 @@ use crate::commands::{self, Effects, MAX_RESPONSE_BYTES, Store};
 use crate::dom::replay;
 use crate::lists::Lists;
 use crate::mount::Mount;
+use crate::overlays::{Overlays, position};
 use crate::platform::{Platform, StreamAnswer};
 
 /// The most clicks that wait for the guest; more are dropped, counted.
@@ -447,10 +450,17 @@ struct Inner {
     rebuilt: Cell<bool>,
     /// The nodes the mount shows as some disclosure's ([`show_disclosures`]).
     disclosed: RefCell<BTreeSet<NodeId>>,
-    /// The timer of the report that waits runs (or was handed out to run).
+    /// The page's clock runs (or was handed out to run): see [`in_time`].
     timing: Cell<bool>,
+    /// What to wake when something may be due before what the clock waits for.
+    sooner: RefCell<Option<Waker>>,
     /// The page's long lists, once it was taken over.
     lists: RefCell<Lists>,
+    /// What is shown over the page.
+    overlays: RefCell<Overlays>,
+    /// The mount is being told what is open: what the browser says of the focus meanwhile is not
+    /// the user's doing.
+    placing: Cell<bool>,
 }
 
 impl Inner {
@@ -515,7 +525,7 @@ impl GuestHost for Host {
                 }
                 _ => {
                     inner.rebuilt.set(true);
-                    replay(&mut **inner.mount.borrow_mut(), tree, applied, true)
+                    replayed(&inner, tree, applied, true)
                 }
             };
             inner.platform.interactive();
@@ -525,7 +535,7 @@ impl GuestHost for Host {
             if snapshot {
                 inner.rebuilt.set(true);
             }
-            replay(&mut **inner.mount.borrow_mut(), tree, applied, snapshot)
+            replayed(&inner, tree, applied, snapshot)
         } else {
             Vec::new()
         };
@@ -545,18 +555,26 @@ impl GuestHost for Host {
 /// Clears the driving mark on every outcome of a drive loop.
 struct Driving(Rc<Inner>);
 
+impl Driving {
+    /// The mark, unless a drive loop runs already.
+    fn begin(inner: &Rc<Inner>) -> Option<Self> {
+        (!inner.driving.replace(true)).then(|| Self(inner.clone()))
+    }
+}
+
 impl Drop for Driving {
     fn drop(&mut self) {
         self.0.driving.set(false);
     }
 }
 
-/// Clears the timer's mark when it is over, whatever became of it.
+/// Clears the clock's mark when it is over, whatever became of it.
 struct Timing(Rc<Inner>);
 
 impl Drop for Timing {
     fn drop(&mut self) {
         self.0.timing.set(false);
+        *self.0.sooner.borrow_mut() = None;
     }
 }
 
@@ -587,7 +605,10 @@ impl Shell {
                 rebuilt: Cell::new(false),
                 disclosed: RefCell::new(BTreeSet::new()),
                 timing: Cell::new(false),
+                sooner: RefCell::new(None),
                 lists: RefCell::new(Lists::default()),
+                overlays: RefCell::new(Overlays::default()),
+                placing: Cell::new(false),
             }),
         }
     }
@@ -732,8 +753,7 @@ impl Shell {
             driver.set_shown(inner.shown.get());
             *inner.driver.borrow_mut() = Some(driver.clone());
             place_in_first_frame(&inner, &driver).await;
-            drive(&inner, &driver).await;
-            drop(guard);
+            drive(&inner, &driver, Some(guard)).await;
         }))
     }
 
@@ -747,12 +767,19 @@ impl Shell {
 
     /// The user clicked node `node` of the page (a button's [`rweb_view::html::NODE_ATTRIBUTE`]).
     /// Before the guest took the page over the click waits; after, it goes to the guest. One on a
-    /// disclosure is no click of the guest's: it opens or closes what it toggles at once.
+    /// disclosure is no click of the guest's: it opens or closes what it toggles at once
+    /// ([`Action::is_the_browsers`]).
     /// Returns the work that runs the guest until it has nothing to do, when none runs yet.
     pub fn click(&self, node: NodeId) -> Option<LocalFuture<()>> {
         let inner = &self.inner;
-        if self.is_disclosure(node) {
-            return self.act(Action::Toggle(node));
+        let action = Action::Activate(node);
+        if self.does_itself(&action) {
+            return self.act(action);
+        }
+        // One that waits is on what the user could press.
+        let inert = self.with_side(|tree, controls| controls.is_inert(tree, node));
+        if inert == Some(true) {
+            return None;
         }
         match inner.apply(ShellEvent::Click(node)) {
             Moved::Forward(node) => {
@@ -760,6 +787,8 @@ impl Shell {
                 if !told(inner, driver.try_click(node)) {
                     return None;
                 }
+                // It may have closed what it is in.
+                self.show_overlays();
                 self.run(driver)
             }
             _ => None,
@@ -767,9 +796,27 @@ impl Shell {
     }
 
     /// The browser is about to draw, and what shows may have moved (the user scrolled, a
-    /// picture came): the page is asked for the rows its long lists need ([`crate::lists`]).
+    /// picture came): the popovers and menus that are open go where their anchors are, or close
+    /// when theirs went out of sight, and the page is asked for the rows its long lists need
+    /// ([`crate::lists`]).
     /// Returns the work that runs the guest until it has nothing to do, when none runs yet.
     pub fn look(&self) -> Option<LocalFuture<()>> {
+        let inner = &self.inner;
+        let mut lost = Vec::new();
+        if self.has_overlays() {
+            self.with_side(|tree, controls| {
+                lost = position(tree, controls, &mut **inner.mount.borrow_mut());
+            });
+        }
+        let mut work = None;
+        for overlay in lost {
+            let more = self.act(Action::Dismiss(overlay));
+            work = work_of(work, more);
+        }
+        work_of(work, self.look_at_lists())
+    }
+
+    fn look_at_lists(&self) -> Option<LocalFuture<()>> {
         let inner = &self.inner;
         if !matches!(*inner.state.borrow(), ShellState::Running(_)) {
             return None;
@@ -792,15 +839,10 @@ impl Shell {
 
     /// The work that runs the guest until it has nothing to do; `None` when some runs already.
     fn run(&self, driver: Rc<GuestDriver>) -> Option<LocalFuture<()>> {
-        if self.inner.driving.get() {
-            return None;
-        }
-        let guard = Driving(self.inner.clone());
-        self.inner.driving.set(true);
+        let guard = Driving::begin(&self.inner)?;
         let inner = self.inner.clone();
         Some(Box::pin(async move {
-            drive(&inner, &driver).await;
-            drop(guard);
+            drive(&inner, &driver, Some(guard)).await;
         }))
     }
 }
@@ -814,20 +856,25 @@ impl Shell {
     /// disabled or read-only control) or that finds too many events waiting for the guest puts
     /// the element's live state back to what the control shows, and the page says so when it is for a
     /// size, which nobody can see. Returns the work that runs the guest until it has nothing to do,
-    /// when none runs yet, and the timer of a report that waits for its input's quiet time
-    /// (`report_in_time`).
+    /// when none runs yet, and the clock of what waits for its time (`in_time`).
     pub fn act(&self, action: Action) -> Option<LocalFuture<()>> {
         let inner = &self.inner;
-        let toggles = matches!(action, Action::Toggle(n) if self.is_disclosure(n));
+        if inner.placing.get() {
+            return None;
+        }
+        let own = self.does_itself(&action);
         let waiting = match &*inner.state.borrow() {
             ShellState::Waiting(_) => true,
             ShellState::Running(_) => false,
             // Its last frame stays, and what it hides stays the user's to open.
-            ShellState::Stopped(_) | ShellState::Unkept if toggles => false,
+            ShellState::Stopped(_) | ShellState::Unkept if own => false,
             _ => return None,
         };
         let over = inner.state.borrow().is_final();
-        if waiting && let Action::Enter(node) | Action::Activate(node) = &action {
+        if waiting
+            && !own
+            && let Action::Enter(node) | Action::Activate(node) = &action
+        {
             let target = match &action {
                 Action::Enter(_) => self.with_tree(|t| submitter(t, *node)).flatten(),
                 _ => Some(*node),
@@ -841,8 +888,22 @@ impl Shell {
         let changed = changed_node(&action);
         let moves_only = matches!(
             action,
-            Action::Focus(_) | Action::Blur | Action::Compose { .. }
+            Action::Focus(_)
+                | Action::Blur
+                | Action::Compose { .. }
+                | Action::Press(_)
+                | Action::Dismiss(_)
         );
+        // It may open or close something.
+        let opens = matches!(
+            action,
+            Action::Toggle(_)
+                | Action::Activate(_)
+                | Action::Enter(_)
+                | Action::Press(_)
+                | Action::Dismiss(_)
+        );
+        let toggles = own && matches!(action, Action::Toggle(_) | Action::Activate(_));
         let driver = inner.driver.borrow().clone();
         let outcome = match &driver {
             Some(d) => d.act(action),
@@ -860,6 +921,8 @@ impl Shell {
         };
         if toggles {
             self.show_disclosures();
+        } else if opens {
+            self.show_overlays();
         }
         if !taken {
             if let Some(node) = changed {
@@ -869,16 +932,13 @@ impl Shell {
         }
         // Nobody is told what is done in a page that nothing runs.
         let driver = driver.filter(|_| !over)?;
-        let report = report_in_time(inner, &driver);
+        let clock = on_time(inner, &driver);
         let drive = if waiting || !driver.has_work() {
             None
         } else {
             self.run(driver)
         };
-        match (drive, report) {
-            (Some(drive), Some(report)) => Some(both(drive, report)),
-            (drive, report) => drive.or(report),
-        }
+        work_of(drive, clock)
     }
 
     /// Calls `f` with the tree shown: the driver's, or the frame's before it exists.
@@ -889,10 +949,96 @@ impl Shell {
         self.inner.frame.borrow().as_ref().map(|(t, _)| f(t))
     }
 
-    /// Whether node `node` of the page shown is a disclosure.
-    fn is_disclosure(&self, node: NodeId) -> bool {
-        self.control_of(node)
-            .is_some_and(|(n, k)| n == node && k == ControlKind::Disclosure)
+    /// Calls `f` with the tree shown and the user's side of its controls.
+    fn with_side<R>(&self, f: impl FnOnce(&Tree, &Controls) -> R) -> Option<R> {
+        let driver = self.inner.driver.borrow().clone();
+        if let Some(d) = driver {
+            return Some(f(&d.tree(), &d.controls()));
+        }
+        let frame = self.inner.frame.borrow();
+        frame.as_ref().map(|(tree, controls)| f(tree, controls))
+    }
+
+    /// Whether `action` is carried out without the page ([`Action::is_the_browsers`]).
+    fn does_itself(&self, action: &Action) -> bool {
+        self.with_tree(|tree| action.is_the_browsers(tree)) == Some(true)
+    }
+
+    /// Key `key`, by the name the browser gives it, was pressed without a modifier but shift.
+    /// Whether it did something in what the page has open ([`Controls::overlay_key`]), and nothing
+    /// else is to be made of it; and the work that runs the guest then, as [`Shell::act`]'s.
+    /// Escape is a dialog's while one is open, also one that does not close with it.
+    pub fn overlay_key(&self, key: &str) -> (bool, Option<LocalFuture<()>>) {
+        let Some(named) = OverlayKey::named(key) else {
+            return (false, None);
+        };
+        let found = self.with_side(|tree, controls| {
+            let action = controls.overlay_key(tree, named);
+            let held = named == OverlayKey::Escape && controls.modal(tree).is_some();
+            (action, held)
+        });
+        let Some((action, held)) = found else {
+            return (false, None);
+        };
+        let Some(action) = action else {
+            return (held, None);
+        };
+        let to = match action {
+            Action::Focus(to) => Some(to),
+            _ => None,
+        };
+        let work = self.act(action);
+        if to.is_some() {
+            self.placing(|mount| mount.set_focus(to));
+        }
+        (true, work)
+    }
+
+    /// The user pressed the pointer on node `node`'s element, or on none of the page's: popovers and
+    /// menus it is outside of close ([`Action::Press`]).
+    pub fn press(&self, node: Option<NodeId>) -> Option<LocalFuture<()>> {
+        let open = self.with_side(|_, controls| controls.open_overlays().next().is_some());
+        if open != Some(true) {
+            return None;
+        }
+        self.act(Action::Press(node))
+    }
+
+    /// The browser closed the element of dialog `node` by itself, whatever the page or the shell
+    /// say. The dialog closes; one that must be answered is there again.
+    pub fn closed(&self, node: NodeId) -> Option<LocalFuture<()>> {
+        if self.with_side(|_, controls| controls.is_open(node)) != Some(true) {
+            return None;
+        }
+        let work = self.act(Action::Dismiss(node));
+        self.show_overlays();
+        work
+    }
+
+    /// Calls `f` with the mount, and hears nothing of what the browser says of the focus meanwhile.
+    fn placing(&self, f: impl FnOnce(&mut dyn Mount)) {
+        placing(&self.inner, f);
+    }
+
+    /// Whether the page has a dialog, popover or menu.
+    fn has_overlays(&self) -> bool {
+        self.with_tree(|tree| tree.overlays().next().is_some()) == Some(true)
+    }
+
+    /// [`Shell::show_disclosures`], if the page has a dialog, popover or menu.
+    fn show_overlays(&self) {
+        if self.has_overlays() {
+            self.show_disclosures();
+        }
+    }
+
+    /// The node the focus went to, the browser says of node `node`'s element; `None` when it is the
+    /// shell that moves it ([`crate::overlays`]).
+    pub fn focused(&self, node: NodeId) -> Option<LocalFuture<()>> {
+        if self.inner.placing.get() {
+            return None;
+        }
+        self.act(Action::Focus(self.focus_node(node)))
     }
 
     /// [`show_disclosures`] for the page as it stands, after the user opened or closed something.
@@ -932,7 +1078,7 @@ impl Shell {
 
     /// The node that takes the focus when node `node`'s element gets it: the node, or for a
     /// radio choice its group.
-    pub fn focus_node(&self, node: NodeId) -> NodeId {
+    fn focus_node(&self, node: NodeId) -> NodeId {
         self.with_tree(|t| focus_node(t, node)).unwrap_or(node)
     }
 
@@ -964,13 +1110,15 @@ impl Shell {
 
 impl Shell {
     /// Whether the user may see the page now (the tab is in front, its window is shown): it may
-    /// until this says otherwise. A page its server runs leaves no request there while it is not
-    /// shown, and asks at once for what it missed when it is again.
-    pub fn set_shown(&self, shown: bool) {
+    /// until this says otherwise. While it is not shown its timers wait, and a page its server runs
+    /// leaves no request there ([`GuestDriver::set_shown`]). Shown again, it asks at once for what
+    /// it missed. Returns the work that calls it for the timers whose time came meanwhile, and for
+    /// the next.
+    pub fn set_shown(&self, shown: bool) -> Option<LocalFuture<()>> {
         self.inner.shown.set(shown);
-        if let Some(driver) = self.driver() {
-            driver.set_shown(shown);
-        }
+        let driver = self.inner.driver.borrow().clone()?;
+        driver.set_shown(shown);
+        on_time(&self.inner, &driver)
     }
 
     /// The browser is leaving the page (`pagehide`). The server that runs it is told, whatever
@@ -1174,6 +1322,11 @@ fn refusal(error: &ControlError) -> Option<String> {
         | ControlError::NoSuchOption(_)
         | ControlError::NoForm(_)
         | ControlError::TooManyEdits(_)
+        | ControlError::Inert(_)
+        | ControlError::MustAnswer(_)
+        | ControlError::NotOpen(_)
+        | ControlError::NoAnchor(_)
+        | ControlError::TooManyOpen(_)
         | ControlError::NotRunning(_) => None,
     }
 }
@@ -1306,63 +1459,118 @@ fn frame_controls(
     (tree, controls, left)
 }
 
-/// Runs the guest until it has nothing to do: settles it, handing it the clicks the takeover
-/// delivered as soon as the driver is free; then carries out what it left (a stop, a stale
-/// answer, a navigation) and shows its notice. A page that watches something on its server may
-/// draw by itself any time, so its loop goes on, listening; what the user does ends the wait.
-async fn drive(inner: &Rc<Inner>, driver: &Rc<GuestDriver>) {
+/// Runs the guest while `driving`, until it has nothing to do: settles it, handing it the clicks
+/// the takeover delivered as soon as the driver is free; then carries out what it left (a stop, a
+/// stale answer, a navigation) and shows its notice. A page that watches something on its server
+/// may draw by itself any time, so its loop goes on, listening; what the user does ends the wait,
+/// and so does a timer that comes. What waits for its time meanwhile (a timer the guest just
+/// started, above all) has its clock ([`in_time`]); while something does, this goes on, and runs
+/// the guest again when its time comes.
+async fn drive(inner: &Rc<Inner>, driver: &Rc<GuestDriver>, mut driving: Option<Driving>) {
+    let mut clock: Option<LocalFuture<()>> = None;
     loop {
-        {
-            let mut settle = std::pin::pin!(driver.settle());
-            std::future::poll_fn(|cx| {
-                let polled = settle.as_mut().poll(cx);
-                hand_over(inner, driver);
-                polled
-            })
-            .await;
-        }
-        hand_over(inner, driver);
-        after(inner, driver);
+        // It may have gone elsewhere while its clock ran.
         if inner.state.borrow().is_final() {
             return;
         }
-        if driver.has_work() {
-            continue;
+        while driving.is_some() {
+            beside_clock(inner, driver, &mut clock, driver.settle()).await;
+            hand_over(inner, driver);
+            after(inner, driver);
+            if inner.state.borrow().is_final() {
+                return;
+            }
+            if driver.has_work() {
+                continue;
+            }
+            if driver.watches() {
+                beside_clock(inner, driver, &mut clock, driver.listen()).await;
+            } else {
+                driving = None;
+            }
         }
-        if !driver.watches() {
+        let Some(running) = clock.take().or_else(|| in_time(inner, driver)) else {
             return;
+        };
+        running.await;
+        if driver.has_work() {
+            driving = Driving::begin(inner);
         }
-        driver.listen().await;
     }
 }
 
-/// The work that sends the report that waits for its text input's quiet time, once it is due
-/// ([`GuestDriver::next_report`]); `None` when none waits, or when a timer already runs for it.
-/// There is one timer: each time it passes it asks again how long is left, since the user may have
-/// typed on, and the driver alone says what is due.
-fn report_in_time(inner: &Rc<Inner>, driver: &Rc<GuestDriver>) -> Option<LocalFuture<()>> {
-    if inner.timing.get() || driver.next_report().is_none() {
+/// Awaits `work` of the driver with the page's `clock` running beside it, handing the guest what
+/// waits for it as soon as the driver is free.
+async fn beside_clock(
+    inner: &Rc<Inner>,
+    driver: &Rc<GuestDriver>,
+    clock: &mut Option<LocalFuture<()>>,
+    work: impl Future<Output = ()>,
+) {
+    let mut work = std::pin::pin!(work);
+    std::future::poll_fn(|cx| {
+        let polled = work.as_mut().poll(cx);
+        hand_over(inner, driver);
+        if clock.is_none() {
+            *clock = in_time(inner, driver);
+        }
+        if let Some(running) = clock
+            && running.as_mut().poll(cx).is_ready()
+        {
+            *clock = None;
+        }
+        polled
+    })
+    .await;
+}
+
+/// The page's clock: the work that hands the page what waits for its time once it is due (the
+/// report of a text input after its quiet time, a timer of the page:
+/// [`GuestDriver::next_due`]), for as long as something does. `None` when nothing waits, or when
+/// the clock runs already: then it looks again, since something may be due sooner. There is one
+/// clock, and the driver alone says what is due.
+fn in_time(inner: &Rc<Inner>, driver: &Rc<GuestDriver>) -> Option<LocalFuture<()>> {
+    if inner.timing.get() {
+        let sooner = inner.sooner.borrow_mut().take();
+        if let Some(waker) = sooner {
+            waker.wake();
+        }
         return None;
     }
+    driver.next_due()?;
     let guard = Timing(inner.clone());
     inner.timing.set(true);
     let (inner, driver) = (inner.clone(), driver.clone());
     Some(Box::pin(async move {
-        while let Some(left) = driver.next_report().filter(|left| !left.is_zero()) {
-            let Some(passed) = inner.platform.server().after(left) else {
+        while let Some(left) = driver.next_due().filter(|left| !left.is_zero()) {
+            let Some(mut passed) = inner.platform.server().after(left) else {
                 return;
             };
-            passed.await;
+            let mut looked = false;
+            std::future::poll_fn(|cx| {
+                // Woken for something sooner: the time left is asked for again.
+                if std::mem::replace(&mut looked, true) && inner.sooner.borrow().is_none() {
+                    return Poll::Ready(());
+                }
+                *inner.sooner.borrow_mut() = Some(cx.waker().clone());
+                passed.as_mut().poll(cx)
+            })
+            .await;
         }
-        // What the user types from here on has a timer of its own.
+        // What waits from here on has a clock of its own.
         drop(guard);
-        if !driver.tick() || inner.driving.get() || inner.state.borrow().is_final() {
-            return;
-        }
-        let guard = Driving(inner.clone());
-        inner.driving.set(true);
-        drive(&inner, &driver).await;
-        drop(guard);
+        driver.tick();
+    }))
+}
+
+/// [`in_time`], then the work that runs the guest for what was due.
+fn on_time(inner: &Rc<Inner>, driver: &Rc<GuestDriver>) -> Option<LocalFuture<()>> {
+    let clock = in_time(inner, driver)?;
+    let (inner, driver) = (inner.clone(), driver.clone());
+    Some(Box::pin(async move {
+        clock.await;
+        let driving = driver.has_work().then(|| Driving::begin(&inner)).flatten();
+        drive(&inner, &driver, driving).await;
     }))
 }
 
@@ -1391,11 +1599,17 @@ fn both(a: LocalFuture<()>, b: LocalFuture<()>) -> LocalFuture<()> {
 fn hand_over(inner: &Inner, driver: &GuestDriver) {
     let clicks = std::mem::take(&mut *inner.deliver.borrow_mut());
     for node in clicks {
-        told(inner, driver.try_click(node));
+        told(inner, driver.late_click(node));
     }
-    if inner.rebuilt.replace(false) && driver.focus().node().is_some() {
-        // The elements were built again: the one that had the focus is gone.
-        let _ = driver.act(Action::Blur);
+    if inner.rebuilt.replace(false)
+        && let Some(node) = driver.focus().node()
+    {
+        // The elements were built again: the one that had the focus is gone, unless the shell gave
+        // it to the new one, in what is open.
+        let has_it = inner.mount.borrow().focused();
+        if has_it.map(|n| focus_node(&driver.tree(), n)) != Some(node) {
+            let _ = driver.act(Action::Blur);
+        }
     }
     let sync = std::mem::take(&mut *inner.sync.borrow_mut());
     let focused = driver.focus().node();
@@ -1415,9 +1629,32 @@ fn hand_over(inner: &Inner, driver: &GuestDriver) {
     }
 }
 
+/// `a` and `b`, if there are any.
+fn work_of(a: Option<LocalFuture<()>>, b: Option<LocalFuture<()>>) -> Option<LocalFuture<()>> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(both(a, b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// Calls `f` with the mount; what the browser says of the focus meanwhile is not the user's doing.
+fn placing<R>(inner: &Inner, f: impl FnOnce(&mut dyn Mount) -> R) -> R {
+    inner.placing.set(true);
+    let done = f(&mut **inner.mount.borrow_mut());
+    inner.placing.set(false);
+    done
+}
+
+/// [`replay`]s a batch on the mount. An element that goes takes the focus with it, which the
+/// controls know of the node.
+fn replayed(inner: &Inner, tree: &Tree, applied: &Applied, whole: bool) -> Vec<NodeId> {
+    placing(inner, |mount| replay(mount, tree, applied, whole))
+}
+
 /// Sets on the mount what each disclosure of `tree`, the page shown, says and hides, as `controls`
-/// have it, and shows again what none toggles any more. All of them each time: an element built
-/// again has nothing of it. Returns what is hidden.
+/// have it, and shows again what none toggles any more; and what of it is over the page is
+/// ([`Overlays::sync`]). All of them each time: an element built again has nothing of it. Returns
+/// what is hidden.
 fn show_disclosures(inner: &Inner, tree: &Tree, controls: &Controls) -> BTreeSet<NodeId> {
     let mut mount = inner.mount.borrow_mut();
     let hidden = controls.hidden(tree);
@@ -1432,8 +1669,12 @@ fn show_disclosures(inner: &Inner, tree: &Tree, controls: &Controls) -> BTreeSet
         }
     }
     for (node, target) in tree.toggles() {
-        mount.set_disclosed(node, target, !hidden.contains(&target));
+        let over = tree.get(target).and_then(|n| OverlayKind::of(n.kind()));
+        mount.set_disclosed(node, target, !hidden.contains(&target), over);
     }
+    drop(mount);
+    let overlays = &mut *inner.overlays.borrow_mut();
+    placing(inner, |mount| overlays.sync(tree, controls, mount));
     hidden
 }
 

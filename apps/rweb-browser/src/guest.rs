@@ -166,9 +166,7 @@ use rweb_runtime::tab::FirstFrame;
 use rweb_runtime::{PageId, Runtime, TabContext, TabId};
 use rweb_view::control::submitter;
 use rweb_view::guest::CONTRACT;
-use rweb_view::{
-    Action, BatchKind, ControlError, Controls, Element, Left, Limits, NodeId, NodeKind, Tree,
-};
+use rweb_view::{Action, BatchKind, ControlError, Controls, Left, Limits, NodeId, Tree};
 
 /// The step a guest failed at before it ran.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -578,8 +576,8 @@ pub enum FrameMove {
     /// A click on node `node` of the frame shown.
     Click(NodeId),
     /// What the user did on the frame shown's controls: it changes them, or (a submit, a
-    /// click on a button) waits as a click. On a frame that is not interactive only a disclosure
-    /// is taken.
+    /// click on a button) waits as a click. On a frame that is not interactive only what the
+    /// browser does by itself ([`Action::is_the_browsers`]) is taken.
     Act(Action),
     /// What produces the page takes over: `first` is what it first shows.
     TakeOver {
@@ -1066,11 +1064,15 @@ impl GuestCell {
             }
             (
                 Framing::Shown {
-                    clicks, max_clicks, ..
+                    tree,
+                    controls,
+                    clicks,
+                    max_clicks,
+                    ..
                 },
                 FrameMove::Click(node),
             ) => {
-                if clicks.len() >= *max_clicks {
+                if clicks.len() >= *max_clicks || controls.is_inert(tree, node) {
                     return Advanced::Refused;
                 }
                 clicks.push_back(node);
@@ -1112,12 +1114,10 @@ impl GuestCell {
                 }
             }
             // Nobody runs the page: what shows and hides without it still does.
-            (Framing::Inert { tree, controls, .. }, FrameMove::Act(Action::Toggle(node)))
-                if tree
-                    .get(node)
-                    .is_some_and(|n| n.kind() == NodeKind::Known(Element::Disclosure)) =>
+            (Framing::Inert { tree, controls, .. }, FrameMove::Act(action))
+                if action.is_the_browsers(tree) =>
             {
-                match controls.act(tree, Action::Toggle(node), &Limits::DEFAULT) {
+                match controls.act(tree, action, &Limits::DEFAULT) {
                     Ok(_) => Advanced::Done,
                     Err(_) => return Advanced::Refused,
                 }
@@ -1843,7 +1843,7 @@ pub(crate) async fn start(
             // What the user changed goes first, then the clicks that waited.
             guest.driver().carry_over(controls);
             for node in clicks {
-                guest.click(node);
+                let _ = guest.driver().late_click(node);
             }
         }
     }
@@ -1941,8 +1941,11 @@ mod tests {
         assert_eq!(hidden(&cell), 0);
         assert!(act(&mut cell, Action::Toggle(node(2))));
         assert_eq!(hidden(&cell), 1);
+        // A click on it, or its key, is the same.
+        assert!(act(&mut cell, Action::Activate(node(2))));
+        assert_eq!(hidden(&cell), 0);
         assert!(!act(&mut cell, Action::Toggle(node(4))));
-        assert!(!act(&mut cell, Action::Activate(node(2))));
+        assert!(!act(&mut cell, Action::Activate(node(4))));
     }
 
     #[test]

@@ -7,13 +7,16 @@
 //! wrote it into the HTML, and the mount binds each node id to the DOM node already there.
 
 use rweb_view::html::Inner;
+use rweb_view::overlay::OverlayKind;
 use rweb_view::{ControlKind, ControlValue, Tree};
 
 use crate::lists::Layout;
+use crate::overlays::Stage;
 
 /// What the shell shows. Until [`Mount::adopt`] or a replayed snapshot, the server's HTML is
-/// the page. What a list measures in it and leaves room for is its [`Layout`].
-pub trait Mount: Layout {
+/// the page. What a list measures in it and leaves room for is its [`Layout`], and what is open
+/// over it its [`Stage`].
+pub trait Mount: Layout + Stage {
     /// Takes over the DOM the server wrote for `tree` in the page's content area: binds every
     /// node id of `tree` to the DOM node already there for it ([`crate::dom::adoption`] decides),
     /// and makes the empty texts HTML cannot carry ([`crate::dom::fill`]); nothing else changes.
@@ -69,9 +72,16 @@ pub trait Mount: Layout {
 
     /// Shows how disclosure `node` stands: its element says whether node `target`'s is shown
     /// (`aria-expanded`) and that it controls it (`aria-controls`, with an `id` on that one), and
-    /// `target`'s element is `hidden` unless `open`. Live state, as [`Mount::set_value`]'s: none of
+    /// `target`'s element is `hidden` unless `open`. When what it opens is `over` the page, a dialog
+    /// or a menu, it says so too (`aria-haspopup`). Live state, as [`Mount::set_value`]'s: none of
     /// these is an attribute the page or its HTML writes.
-    fn set_disclosed(&mut self, node: rweb_view::NodeId, target: rweb_view::NodeId, open: bool);
+    fn set_disclosed(
+        &mut self,
+        node: rweb_view::NodeId,
+        target: rweb_view::NodeId,
+        open: bool,
+        over: Option<OverlayKind>,
+    );
 
     /// Shows node `target`, if it is still there: no disclosure toggles it any more.
     fn clear_disclosed(&mut self, target: rweb_view::NodeId);

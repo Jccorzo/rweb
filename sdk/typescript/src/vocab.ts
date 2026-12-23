@@ -72,7 +72,7 @@ export const ELEMENTS = {
   image: { tag: 18, level: 4, content: "text", fallback: "text" },
   /** A box that leads, as a whole, to its `href`: the browser follows it, and the page is not asked. */
   link_box: { tag: 19, level: 4, content: "children", fallback: "box" },
-  /** A button around its label that shows or hides the node its `toggles` names: the browser carries it out, and the page hears of it only when its `report` says so. Its state is `checked`: on while the node is shown. */
+  /** A button around its label that shows or hides the node its `toggles` names, or opens or closes it when that is a dialog, popover or menu: the browser carries it out, and the page hears of it only when its `report` says so. Its state is `checked`: on while the node is shown. */
   disclosure: { tag: 20, level: 5, content: "children", fallback: "box" },
   /** A box whose content scrolls inside it along its `scroll_axis`: the reader says where it is scrolled to, and the page is not told. */
   scroll: { tag: 24, level: 5, content: "children", fallback: "box" },
@@ -82,7 +82,13 @@ export const ELEMENTS = {
   row: { tag: 26, level: 5, content: "children", fallback: "box" },
   /** What a list says where only the rows it holds are shown: that they are not all, and a link to the others if there is one. A reader that asks for the rows it needs does not draw it. */
   list_rest: { tag: 27, level: 5, content: "children", fallback: "box" },
-  /** Text to read, and the root of a content page: blocks one below the other (paragraphs, headings, item lists, quotes, code blocks, tables, rules, figures, images), with nothing in them that the user acts on but the links (docs/VIEW.md, section 18). */
+  /** A box shown over the page, in its middle, while the disclosure that toggles it is on: nothing outside it can be used until it is closed (docs/VIEW.md, section 18). */
+  dialog: { tag: 28, level: 6, content: "children", fallback: "box" },
+  /** A box shown over the page beside its `anchor` while the disclosure that toggles it is on. A press outside it closes it. */
+  popover: { tag: 29, level: 6, content: "children", fallback: "box" },
+  /** A popover of things to do, its items: the arrow keys, Home, End and first letters move among them, and activating one closes it. */
+  menu: { tag: 30, level: 6, content: "children", fallback: "box" },
+  /** Text to read, and the root of a content page: blocks one below the other (paragraphs, headings, item lists, quotes, code blocks, tables, rules, figures, images), with nothing in them that the user acts on but the links (docs/VIEW.md, section 19). */
   article: { tag: 32, level: 6, content: "children", fallback: "box" },
   /** A bulleted list, or a numbered one when it has a `list_start`: its children are items. */
   item_list: { tag: 33, level: 6, content: "children", fallback: "box" },
@@ -197,6 +203,26 @@ export const ENUMS = {
     vertical: { value: 0, level: 5 },
     /** From side to side: its children are in a row, each as wide as it asks to be. */
     horizontal: { value: 1, level: 5 },
+  },
+  /** Which side of its anchor a popover or menu is on. It is on the opposite one when it does not fit there and fits better on that. */
+  side: {
+    /** Below it (the default). */
+    bottom: { value: 0, level: 6 },
+    /** Above it. */
+    top: { value: 1, level: 6 },
+    /** To its right. */
+    right: { value: 2, level: 6 },
+    /** To its left. */
+    left: { value: 3, level: 6 },
+  },
+  /** Where along the side of its anchor a popover or menu is. */
+  side_align: {
+    /** Their left edges in line, or their top edges beside it (the default). */
+    start: { value: 0, level: 6 },
+    /** Their middles in line. */
+    center: { value: 1, level: 6 },
+    /** Their right edges in line, or their bottom edges beside it. */
+    end: { value: 2, level: 6 },
   },
   /** Where a table cell's text is, from side to side. */
   text_align: {
@@ -344,6 +370,18 @@ export const PROPERTIES = {
   row_height: { tag: 127, level: 5, type: "count" },
   /** Which of its list's rows a row is, counted from 0. Every row must say it. */
   row_index: { tag: 129, level: 5, type: "count" },
+  /** The `key` of the node a popover or menu is beside (the disclosure that toggles it when absent). It names one node of the page that is not the popover itself, nor in it. */
+  anchor: { tag: 161, level: 6, type: "string" },
+  /** Which side of its anchor a popover or menu is on (below when absent). */
+  side: { tag: 163, level: 6, type: "enum", enum: "side" },
+  /** Where along that side it is (at the start when absent). */
+  side_align: { tag: 165, level: 6, type: "enum", enum: "side_align" },
+  /** A dialog that Escape does not close: the user answers it with what is in it, or leaves the page. */
+  must_answer: { tag: 167, level: 6, type: "bool" },
+  /** A button that closes the dialog, popover or menu it is in when it is activated, whatever else it does. */
+  closes: { tag: 169, level: 6, type: "bool" },
+  /** A few words on what the node does, shown beside it while the pointer rests on it, or while it has the keyboard focus and the browser shows it. On a button, a disclosure, a link box, a clickable box, a checkbox or a switch. */
+  tooltip: { tag: 171, level: 6, type: "string" },
   /** An article's title: what its page is called. */
   title: { tag: 201, level: 6, type: "string" },
   /** The number of an item list's first item: the list is numbered (bulleted when absent). */
@@ -497,6 +535,18 @@ export interface PropValues {
   row_height: number;
   /** Which of its list's rows a row is, counted from 0. Every row must say it. */
   row_index: number;
+  /** The `key` of the node a popover or menu is beside (the disclosure that toggles it when absent). It names one node of the page that is not the popover itself, nor in it. */
+  anchor: string;
+  /** Which side of its anchor a popover or menu is on (below when absent). */
+  side: EnumValueName<"side">;
+  /** Where along that side it is (at the start when absent). */
+  side_align: EnumValueName<"side_align">;
+  /** A dialog that Escape does not close: the user answers it with what is in it, or leaves the page. */
+  must_answer: boolean;
+  /** A button that closes the dialog, popover or menu it is in when it is activated, whatever else it does. */
+  closes: boolean;
+  /** A few words on what the node does, shown beside it while the pointer rests on it, or while it has the keyboard focus and the browser shows it. On a button, a disclosure, a link box, a clickable box, a checkbox or a switch. */
+  tooltip: string;
   /** An article's title: what its page is called. */
   title: string;
   /** The number of an item list's first item: the list is numbered (bulleted when absent). */
@@ -529,6 +579,8 @@ export const EVENTS = {
   submit: { tag: 7, level: 3, payload: "fields" },
   /** A list needs other rows than it holds, for where the user scrolled to: the first and the last it should hold, counted from 0 (two integers, both included). */
   viewport: { tag: 17, level: 5, payload: "first last" },
+  /** The time of a timer came. It is about no node: where other events have a node's id it has the timer's number, that of the request that started it. */
+  timer: { tag: 25, level: 6, payload: "none" },
 } as const;
 
 /** The name of an event. */
@@ -556,6 +608,10 @@ export const COMMANDS = {
   pick_file: { tag: 31, level: 2, payload: "none", capability: "FilePickerRead" },
   /** A GET of an URL on another origin (the rest of the payload), behind the user's permission for that origin; no cookies go or are kept. Answered with the body as UTF-8 text. */
   cross_origin_get: { tag: 33, level: 2, payload: "string", capability: "CrossOriginHttp" },
+  /** Asks to be called again after a time: the milliseconds (an integer; fewer than 100 count as 100), then 0 for once or 1 for every time as many pass (a byte). Each time is a timer event. Answered with an empty body when the timer is done: after its one event, or once it is stopped. */
+  start_timer: { tag: 47, level: 6, payload: "ms repeats", capability: "none" },
+  /** Stops a timer: the number of the request that started it (an integer). No event of it comes after. Answered with an empty body, also when it was done already. */
+  stop_timer: { tag: 49, level: 6, payload: "timer", capability: "none" },
 } as const;
 
 /** The states a node's look may differ in, in the order they are laid over each other. */

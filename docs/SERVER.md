@@ -536,8 +536,8 @@ cx.spawn(async move |cx| {
 ```
 
 What is awaited is the app's own: a `tokio::sync::watch` channel in the example
-(`examples/orders/src/orders.rs`, `order_parcel`), a database's notification, a timer. Three things
-to know:
+(`examples/orders/src/orders.rs`, `order_parcel`), a database's notification, a timer of the server's (`rweb::timer` is the browser's, and
+needs no `watch`: it comes as an event). Three things to know:
 
 - **`rweb::watch` says that the change may never come.** Without it the server takes the task for one
   that works, like a query: the page is `busy`, answers stay open for it and the browser asks again

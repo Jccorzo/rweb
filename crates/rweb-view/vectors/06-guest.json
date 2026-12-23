@@ -11,7 +11,9 @@
     { "number": 8, "command": "clipboard_write", "text": "copied", "bytes": "0608081d636f70696564" },
     { "number": 9, "command": "pick_file", "bytes": "0602091f" },
     { "number": 10, "command": "cross_origin_get", "url": "https://api.example.com/rates", "bytes": "061f0a2168747470733a2f2f6170692e6578616d706c652e636f6d2f7261746573" },
-    { "number": 11, "command": "?301", "payload": "ab", "bytes": "06040bad02ab" }
+    { "number": 11, "command": "start_timer", "after_ms": 1500, "repeats": true, "bytes": "06050b2fdc0b01" },
+    { "number": 12, "command": "stop_timer", "timer": 11, "bytes": "06030c310b" },
+    { "number": 13, "command": "?301", "payload": "ab", "bytes": "06040dad02ab" }
   ],
   "responses": [
     { "name": "a call's result", "request": 1, "outcome": "ok", "body": "0007", "bytes": "060401000007" },
@@ -19,7 +21,7 @@
     { "name": "an absent key", "request": 4, "outcome": "ok", "body": "00", "bytes": "0603040000" },
     { "name": "a failure", "request": 2, "outcome": "error", "body": "7468652073657276657220616e73776572656420353030", "bytes": "061902017468652073657276657220616e73776572656420353030" },
     { "name": "a refusal", "request": 7, "outcome": "refused", "body": "7468652060436c6970626f6172645265616460206361706162696c69747920776173206e6f74206772616e746564", "bytes": "063007027468652060436c6970626f6172645265616460206361706162696c69747920776173206e6f74206772616e746564" },
-    { "name": "an unsupported command", "request": 11, "outcome": "unsupported", "body": "", "bytes": "06020b03" },
+    { "name": "an unsupported command", "request": 13, "outcome": "unsupported", "body": "", "bytes": "06020d03" },
     { "name": "a stale call", "request": 1, "outcome": "stale", "body": "1122334455667788", "bytes": "060a01041122334455667788" },
     { "name": "an error status", "request": 1, "outcome": "status", "body": "94037468657265206973206e6f206f72646572203939", "bytes": "0618010594037468657265206973206e6f206f72646572203939" }
   ],

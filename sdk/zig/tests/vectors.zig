@@ -308,7 +308,7 @@ fn dump(arena: std.mem.Allocator, tree: *const view.Tree) ![]const []const u8 {
 
 // ---- the view vectors -----------------------------------------------------------------------
 
-const view_vectors = [_][]const u8{ "01-every-value.json", "02-patches.json", "03-unknowns.json", "04-refused.json", "07-controls.json", "10-text-and-links.json", "11-scroll-and-lists.json", "13-behaviours.json", "14-article.json" };
+const view_vectors = [_][]const u8{ "01-every-value.json", "02-patches.json", "03-unknowns.json", "04-refused.json", "07-controls.json", "10-text-and-links.json", "11-scroll-and-lists.json", "13-behaviours.json", "14-overlays.json", "16-article.json" };
 
 test "every operation's text is written as its bytes" {
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
@@ -398,6 +398,8 @@ test "the page's tree refuses each arrangement of controls, text and links the v
         .{ "duplicate_name", error.DuplicateName },
         .{ "missing_property", error.MissingProperty },
         .{ "bad_toggle", error.BadToggle },
+        .{ "bad_overlay", error.BadOverlay },
+        .{ "too_many_open", error.TooManyOpen },
         .{ "row_outside", error.RowOutside },
         .{ "row_order", error.RowOrder },
         .{ "missing_rest", error.MissingRest },
@@ -407,7 +409,7 @@ test "the page's tree refuses each arrangement of controls, text and links the v
         .{ "too_many_table_rows", error.TooManyTableRows },
         .{ "too_many_columns", error.TooManyColumns },
     };
-    for ([_][]const u8{ "07-controls.json", "10-text-and-links.json", "11-scroll-and-lists.json", "13-behaviours.json", "14-article.json" }) |file| {
+    for ([_][]const u8{ "07-controls.json", "10-text-and-links.json", "11-scroll-and-lists.json", "13-behaviours.json", "14-overlays.json", "16-article.json" }) |file| {
         const steps = (try load(arena, file)).object.get("steps").?.array.items;
         var refused: usize = 0;
         for (steps, 0..) |step, at| {
@@ -416,8 +418,9 @@ test "the page's tree refuses each arrangement of controls, text and links the v
             if (step.object.get("records") == null) continue;
             const code = str(e, "code");
             var tree = view.Tree.init(arena, .{});
-            // The tree the accepted steps before it left.
-            for (steps[0..at]) |before| {
+            // The tree the accepted steps before it left; a snapshot starts from none.
+            const from = if (std.mem.eql(u8, str(step, "kind"), "snapshot")) at else 0;
+            for (steps[from..at]) |before| {
                 if (before.object.get("error") != null) continue;
                 for (before.object.get("records").?.array.items) |pair| try applyOp(arena, &tree, pair.array.items[0].string);
             }
@@ -477,6 +480,19 @@ test "an event that asks for rows is read with its list and its rows" {
     }
 }
 
+test "the event of a timer is read with the timer" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const v = try load(arena, "15-timer-events.json");
+    for (v.object.get("events").?.array.items) |e| {
+        var r = wire.Reader.init(try hex(arena, str(e, "bytes")));
+        const event = try guest.readEvent(try r.record());
+        try testing.expect(r.atEnd());
+        try testing.expectEqual(num(e, "timer"), event.timer);
+    }
+}
+
 test "events are read with their node" {
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
@@ -497,7 +513,7 @@ test "events are read with their node" {
                 try testing.expectEqual(num(e, "node"), o.node);
                 try testing.expectEqualSlices(u8, try hex(arena, str(e, "rest")), o.rest);
             },
-            .viewport => return error.UnexpectedEvent,
+            .viewport, .timer => return error.UnexpectedEvent,
         }
     }
 }
@@ -523,6 +539,11 @@ fn request(arena: std.mem.Allocator, r: Value) !guest.Request {
         .clipboard_write => .{ .clipboard_write = str(r, "text") },
         .pick_file => .pick_file,
         .cross_origin_get => .{ .cross_origin_get = str(r, "url") },
+        .start_timer => .{ .start_timer = .{
+            .after_ms = @intCast(num(r, "after_ms")),
+            .repeats = r.object.get("repeats").?.bool,
+        } },
+        .stop_timer => .{ .stop_timer = @intCast(num(r, "timer")) },
     };
 }
 

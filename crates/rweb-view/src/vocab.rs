@@ -88,6 +88,16 @@ pub mod command {
     /// the user's permission for that origin; no cookies go or are kept. Answered with the body
     /// as UTF-8 text.
     pub const CROSS_ORIGIN_GET: u32 = 33;
+
+    /// `start_timer`: Asks to be called again after a time: the milliseconds (an integer; fewer
+    /// than 100 count as 100), then 0 for once or 1 for every time as many pass (a byte). Each
+    /// time is a timer event. Answered with an empty body when the timer is done: after its one
+    /// event, or once it is stopped.
+    pub const START_TIMER: u32 = 47;
+
+    /// `stop_timer`: Stops a timer: the number of the request that started it (an integer). No
+    /// event of it comes after. Answered with an empty body, also when it was done already.
+    pub const STOP_TIMER: u32 = 49;
 }
 
 /// The record tags of events.
@@ -107,6 +117,9 @@ pub mod event {
     /// `viewport`: A list needs other rows than it holds, for where the user scrolled to: the
     /// first and the last it should hold, counted from 0 (two integers, both included).
     pub const VIEWPORT: u32 = 17;
+    /// `timer`: The time of a timer came. It is about no node: where other events have a node's
+    /// id it has the timer's number, that of the request that started it.
+    pub const TIMER: u32 = 25;
 }
 
 /// An element: what a node is.
@@ -161,9 +174,10 @@ pub enum Element {
     /// A box that leads, as a whole, to its `href`: the browser follows it, and the page is not
     /// asked.
     LinkBox,
-    /// A button around its label that shows or hides the node its `toggles` names: the browser
-    /// carries it out, and the page hears of it only when its `report` says so. Its state is
-    /// `checked`: on while the node is shown.
+    /// A button around its label that shows or hides the node its `toggles` names, or opens or
+    /// closes it when that is a dialog, popover or menu: the browser carries it out, and the
+    /// page hears of it only when its `report` says so. Its state is `checked`: on while the
+    /// node is shown.
     Disclosure,
     /// A box whose content scrolls inside it along its `scroll_axis`: the reader says where it
     /// is scrolled to, and the page is not told.
@@ -178,9 +192,18 @@ pub enum Element {
     /// link to the others if there is one. A reader that asks for the rows it needs does not
     /// draw it.
     ListRest,
+    /// A box shown over the page, in its middle, while the disclosure that toggles it is on:
+    /// nothing outside it can be used until it is closed (docs/VIEW.md, section 18).
+    Dialog,
+    /// A box shown over the page beside its `anchor` while the disclosure that toggles it is
+    /// on. A press outside it closes it.
+    Popover,
+    /// A popover of things to do, its items: the arrow keys, Home, End and first letters move
+    /// among them, and activating one closes it.
+    Menu,
     /// Text to read, and the root of a content page: blocks one below the other (paragraphs,
     /// headings, item lists, quotes, code blocks, tables, rules, figures, images), with nothing
-    /// in them that the user acts on but the links (docs/VIEW.md, section 18).
+    /// in them that the user acts on but the links (docs/VIEW.md, section 19).
     Article,
     /// A bulleted list, or a numbered one when it has a `list_start`: its children are items.
     ItemList,
@@ -213,7 +236,7 @@ pub enum Element {
 
 impl Element {
     /// Every one, in tag order.
-    pub const ALL: [Self; 36] = [Self::Box, Self::Text, Self::Form, Self::Button, Self::TextInput, Self::TextArea, Self::Checkbox, Self::Switch, Self::RadioGroup, Self::Select, Self::Option, Self::Paragraph, Self::Heading, Self::Strong, Self::Emphasis, Self::Code, Self::Link, Self::Image, Self::LinkBox, Self::Disclosure, Self::Scroll, Self::List, Self::Row, Self::ListRest, Self::Article, Self::ItemList, Self::Item, Self::Quote, Self::CodeBlock, Self::Table, Self::TableRow, Self::TableCell, Self::Rule, Self::Figure, Self::Picture, Self::Struck];
+    pub const ALL: [Self; 39] = [Self::Box, Self::Text, Self::Form, Self::Button, Self::TextInput, Self::TextArea, Self::Checkbox, Self::Switch, Self::RadioGroup, Self::Select, Self::Option, Self::Paragraph, Self::Heading, Self::Strong, Self::Emphasis, Self::Code, Self::Link, Self::Image, Self::LinkBox, Self::Disclosure, Self::Scroll, Self::List, Self::Row, Self::ListRest, Self::Dialog, Self::Popover, Self::Menu, Self::Article, Self::ItemList, Self::Item, Self::Quote, Self::CodeBlock, Self::Table, Self::TableRow, Self::TableCell, Self::Rule, Self::Figure, Self::Picture, Self::Struck];
 
     /// Its tag.
     pub const fn tag(self) -> u32 {
@@ -242,6 +265,9 @@ impl Element {
             Self::List => 25,
             Self::Row => 26,
             Self::ListRest => 27,
+            Self::Dialog => 28,
+            Self::Popover => 29,
+            Self::Menu => 30,
             Self::Article => 32,
             Self::ItemList => 33,
             Self::Item => 34,
@@ -284,6 +310,9 @@ impl Element {
             25 => Some(Self::List),
             26 => Some(Self::Row),
             27 => Some(Self::ListRest),
+            28 => Some(Self::Dialog),
+            29 => Some(Self::Popover),
+            30 => Some(Self::Menu),
             32 => Some(Self::Article),
             33 => Some(Self::ItemList),
             34 => Some(Self::Item),
@@ -327,6 +356,9 @@ impl Element {
             Self::List => "list",
             Self::Row => "row",
             Self::ListRest => "list_rest",
+            Self::Dialog => "dialog",
+            Self::Popover => "popover",
+            Self::Menu => "menu",
             Self::Article => "article",
             Self::ItemList => "item_list",
             Self::Item => "item",
@@ -369,6 +401,9 @@ impl Element {
             "list" => Some(Self::List),
             "row" => Some(Self::Row),
             "list_rest" => Some(Self::ListRest),
+            "dialog" => Some(Self::Dialog),
+            "popover" => Some(Self::Popover),
+            "menu" => Some(Self::Menu),
             "article" => Some(Self::Article),
             "item_list" => Some(Self::ItemList),
             "item" => Some(Self::Item),
@@ -412,6 +447,9 @@ impl Element {
             Self::List => 5,
             Self::Row => 5,
             Self::ListRest => 5,
+            Self::Dialog => 6,
+            Self::Popover => 6,
+            Self::Menu => 6,
             Self::Article => 6,
             Self::ItemList => 6,
             Self::Item => 6,
@@ -454,6 +492,9 @@ impl Element {
             Self::List => Content::Children,
             Self::Row => Content::Children,
             Self::ListRest => Content::Children,
+            Self::Dialog => Content::Children,
+            Self::Popover => Content::Children,
+            Self::Menu => Content::Children,
             Self::Article => Content::Children,
             Self::ItemList => Content::Children,
             Self::Item => Content::Children,
@@ -497,6 +538,9 @@ impl Element {
             Self::List => Some(Self::Box),
             Self::Row => Some(Self::Box),
             Self::ListRest => Some(Self::Box),
+            Self::Dialog => Some(Self::Box),
+            Self::Popover => Some(Self::Box),
+            Self::Menu => Some(Self::Box),
             Self::Article => Some(Self::Box),
             Self::ItemList => Some(Self::Box),
             Self::Item => Some(Self::Box),
@@ -1098,6 +1142,140 @@ impl ScrollAxis {
     }
 }
 
+/// Which side of its anchor a popover or menu is on. It is on the opposite one when it does not
+/// fit there and fits better on that.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Side {
+    /// Below it (the default).
+    Bottom,
+    /// Above it.
+    Top,
+    /// To its right.
+    Right,
+    /// To its left.
+    Left,
+}
+
+impl Side {
+    /// Every value, in order.
+    pub const ALL: [Self; 4] = [Self::Bottom, Self::Top, Self::Right, Self::Left];
+
+    /// Its number on the wire.
+    pub const fn value(self) -> u32 {
+        match self {
+            Self::Bottom => 0,
+            Self::Top => 1,
+            Self::Right => 2,
+            Self::Left => 3,
+        }
+    }
+
+    /// The value numbered `value`.
+    pub const fn from_value(value: u32) -> Option<Self> {
+        match value {
+            0 => Some(Self::Bottom),
+            1 => Some(Self::Top),
+            2 => Some(Self::Right),
+            3 => Some(Self::Left),
+            _ => None,
+        }
+    }
+
+    /// Its name in the vocabulary.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Bottom => "bottom",
+            Self::Top => "top",
+            Self::Right => "right",
+            Self::Left => "left",
+        }
+    }
+
+    /// The one named `name`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "bottom" => Some(Self::Bottom),
+            "top" => Some(Self::Top),
+            "right" => Some(Self::Right),
+            "left" => Some(Self::Left),
+            _ => None,
+        }
+    }
+
+    /// The vocabulary level it appeared in.
+    pub const fn level(self) -> u32 {
+        match self {
+            Self::Bottom => 6,
+            Self::Top => 6,
+            Self::Right => 6,
+            Self::Left => 6,
+        }
+    }
+}
+
+/// Where along the side of its anchor a popover or menu is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum SideAlign {
+    /// Their left edges in line, or their top edges beside it (the default).
+    Start,
+    /// Their middles in line.
+    Center,
+    /// Their right edges in line, or their bottom edges beside it.
+    End,
+}
+
+impl SideAlign {
+    /// Every value, in order.
+    pub const ALL: [Self; 3] = [Self::Start, Self::Center, Self::End];
+
+    /// Its number on the wire.
+    pub const fn value(self) -> u32 {
+        match self {
+            Self::Start => 0,
+            Self::Center => 1,
+            Self::End => 2,
+        }
+    }
+
+    /// The value numbered `value`.
+    pub const fn from_value(value: u32) -> Option<Self> {
+        match value {
+            0 => Some(Self::Start),
+            1 => Some(Self::Center),
+            2 => Some(Self::End),
+            _ => None,
+        }
+    }
+
+    /// Its name in the vocabulary.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Center => "center",
+            Self::End => "end",
+        }
+    }
+
+    /// The one named `name`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "start" => Some(Self::Start),
+            "center" => Some(Self::Center),
+            "end" => Some(Self::End),
+            _ => None,
+        }
+    }
+
+    /// The vocabulary level it appeared in.
+    pub const fn level(self) -> u32 {
+        match self {
+            Self::Start => 6,
+            Self::Center => 6,
+            Self::End => 6,
+        }
+    }
+}
+
 /// Where a table cell's text is, from side to side.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum TextAlign {
@@ -1438,6 +1616,10 @@ pub enum ValueType {
     Url,
     /// A value of the `scroll_axis` enum.
     ScrollAxis,
+    /// A value of the `side` enum.
+    Side,
+    /// A value of the `side_align` enum.
+    SideAlign,
     /// A value of the `text_align` enum.
     TextAlign,
 }
@@ -1459,6 +1641,8 @@ impl ValueType {
             Self::Report => "enum:report",
             Self::Url => "url",
             Self::ScrollAxis => "enum:scroll_axis",
+            Self::Side => "enum:side",
+            Self::SideAlign => "enum:side_align",
             Self::TextAlign => "enum:text_align",
         }
     }
@@ -1493,6 +1677,10 @@ pub enum Value {
     Url(Url),
     /// A `enum:scroll_axis`.
     ScrollAxis(ScrollAxis),
+    /// A `enum:side`.
+    Side(Side),
+    /// A `enum:side_align`.
+    SideAlign(SideAlign),
     /// A `enum:text_align`.
     TextAlign(TextAlign),
 }
@@ -1514,6 +1702,8 @@ impl Value {
             Self::Report(_) => ValueType::Report,
             Self::Url(_) => ValueType::Url,
             Self::ScrollAxis(_) => ValueType::ScrollAxis,
+            Self::Side(_) => ValueType::Side,
+            Self::SideAlign(_) => ValueType::SideAlign,
             Self::TextAlign(_) => ValueType::TextAlign,
         }
     }
@@ -1528,6 +1718,8 @@ impl Value {
             Self::Cursor(v) => Some(v.value()),
             Self::Report(v) => Some(v.value()),
             Self::ScrollAxis(v) => Some(v.value()),
+            Self::Side(v) => Some(v.value()),
+            Self::SideAlign(v) => Some(v.value()),
             Self::TextAlign(v) => Some(v.value()),
             _ => None,
         }
@@ -1564,6 +1756,14 @@ impl Value {
                 Some(v) => Some(Self::ScrollAxis(v)),
                 None => None,
             },
+            ValueType::Side => match Side::from_value(code) {
+                Some(v) => Some(Self::Side(v)),
+                None => None,
+            },
+            ValueType::SideAlign => match SideAlign::from_value(code) {
+                Some(v) => Some(Self::SideAlign(v)),
+                None => None,
+            },
             ValueType::TextAlign => match TextAlign::from_value(code) {
                 Some(v) => Some(Self::TextAlign(v)),
                 None => None,
@@ -1582,6 +1782,8 @@ impl Value {
             Self::Cursor(v) => Some(v.name()),
             Self::Report(v) => Some(v.name()),
             Self::ScrollAxis(v) => Some(v.name()),
+            Self::Side(v) => Some(v.name()),
+            Self::SideAlign(v) => Some(v.name()),
             Self::TextAlign(v) => Some(v.name()),
             _ => None,
         }
@@ -1597,6 +1799,8 @@ impl Value {
             ValueType::Cursor => Cursor::from_name(name).map(Self::Cursor),
             ValueType::Report => Report::from_name(name).map(Self::Report),
             ValueType::ScrollAxis => ScrollAxis::from_name(name).map(Self::ScrollAxis),
+            ValueType::Side => Side::from_name(name).map(Self::Side),
+            ValueType::SideAlign => SideAlign::from_name(name).map(Self::SideAlign),
             ValueType::TextAlign => TextAlign::from_name(name).map(Self::TextAlign),
             _ => None,
         }
@@ -1752,6 +1956,23 @@ pub enum Prop {
     RowHeight,
     /// Which of its list's rows a row is, counted from 0. Every row must say it.
     RowIndex,
+    /// The `key` of the node a popover or menu is beside (the disclosure that toggles it when
+    /// absent). It names one node of the page that is not the popover itself, nor in it.
+    Anchor,
+    /// Which side of its anchor a popover or menu is on (below when absent).
+    Side,
+    /// Where along that side it is (at the start when absent).
+    SideAlign,
+    /// A dialog that Escape does not close: the user answers it with what is in it, or leaves
+    /// the page.
+    MustAnswer,
+    /// A button that closes the dialog, popover or menu it is in when it is activated, whatever
+    /// else it does.
+    Closes,
+    /// A few words on what the node does, shown beside it while the pointer rests on it, or
+    /// while it has the keyboard focus and the browser shows it. On a button, a disclosure, a
+    /// link box, a clickable box, a checkbox or a switch.
+    Tooltip,
     /// An article's title: what its page is called.
     Title,
     /// The number of an item list's first item: the list is numbered (bulleted when absent).
@@ -1776,7 +1997,7 @@ pub enum Prop {
 
 impl Prop {
     /// Every one, in tag order.
-    pub const ALL: [Self; 73] = [Self::Key, Self::Label, Self::Role, Self::Clickable, Self::Flow, Self::PaddingTop, Self::PaddingRight, Self::PaddingBottom, Self::PaddingLeft, Self::Gap, Self::Grow, Self::FullWidth, Self::FullHeight, Self::Align, Self::Justify, Self::TextSize, Self::Bold, Self::BorderWidth, Self::CornerRadius, Self::Cursor, Self::Background, Self::TextColor, Self::BorderColor, Self::Name, Self::Value, Self::Checked, Self::Edits, Self::Disabled, Self::ReadOnly, Self::Required, Self::Placeholder, Self::MaxLength, Self::Pending, Self::Submits, Self::Report, Self::Href, Self::HeadingLevel, Self::Src, Self::ImageWidth, Self::ImageHeight, Self::HoverBackground, Self::HoverTextColor, Self::HoverBorderColor, Self::HoverOpacity, Self::PressedBackground, Self::PressedTextColor, Self::PressedBorderColor, Self::PressedOpacity, Self::FocusBackground, Self::FocusTextColor, Self::FocusBorderColor, Self::FocusOpacity, Self::DisabledBackground, Self::DisabledTextColor, Self::DisabledBorderColor, Self::DisabledOpacity, Self::Toggles, Self::QuietTime, Self::Shortcut, Self::ScrollAxis, Self::MaxHeight, Self::TotalRows, Self::RowHeight, Self::RowIndex, Self::Title, Self::ListStart, Self::Language, Self::HeaderRow, Self::TextAlign, Self::AsWritten, Self::Italic, Self::Monospace, Self::Strikethrough];
+    pub const ALL: [Self; 79] = [Self::Key, Self::Label, Self::Role, Self::Clickable, Self::Flow, Self::PaddingTop, Self::PaddingRight, Self::PaddingBottom, Self::PaddingLeft, Self::Gap, Self::Grow, Self::FullWidth, Self::FullHeight, Self::Align, Self::Justify, Self::TextSize, Self::Bold, Self::BorderWidth, Self::CornerRadius, Self::Cursor, Self::Background, Self::TextColor, Self::BorderColor, Self::Name, Self::Value, Self::Checked, Self::Edits, Self::Disabled, Self::ReadOnly, Self::Required, Self::Placeholder, Self::MaxLength, Self::Pending, Self::Submits, Self::Report, Self::Href, Self::HeadingLevel, Self::Src, Self::ImageWidth, Self::ImageHeight, Self::HoverBackground, Self::HoverTextColor, Self::HoverBorderColor, Self::HoverOpacity, Self::PressedBackground, Self::PressedTextColor, Self::PressedBorderColor, Self::PressedOpacity, Self::FocusBackground, Self::FocusTextColor, Self::FocusBorderColor, Self::FocusOpacity, Self::DisabledBackground, Self::DisabledTextColor, Self::DisabledBorderColor, Self::DisabledOpacity, Self::Toggles, Self::QuietTime, Self::Shortcut, Self::ScrollAxis, Self::MaxHeight, Self::TotalRows, Self::RowHeight, Self::RowIndex, Self::Anchor, Self::Side, Self::SideAlign, Self::MustAnswer, Self::Closes, Self::Tooltip, Self::Title, Self::ListStart, Self::Language, Self::HeaderRow, Self::TextAlign, Self::AsWritten, Self::Italic, Self::Monospace, Self::Strikethrough];
 
     /// Its tag.
     pub const fn tag(self) -> u32 {
@@ -1845,6 +2066,12 @@ impl Prop {
             Self::TotalRows => 125,
             Self::RowHeight => 127,
             Self::RowIndex => 129,
+            Self::Anchor => 161,
+            Self::Side => 163,
+            Self::SideAlign => 165,
+            Self::MustAnswer => 167,
+            Self::Closes => 169,
+            Self::Tooltip => 171,
             Self::Title => 201,
             Self::ListStart => 203,
             Self::Language => 205,
@@ -1924,6 +2151,12 @@ impl Prop {
             125 => Some(Self::TotalRows),
             127 => Some(Self::RowHeight),
             129 => Some(Self::RowIndex),
+            161 => Some(Self::Anchor),
+            163 => Some(Self::Side),
+            165 => Some(Self::SideAlign),
+            167 => Some(Self::MustAnswer),
+            169 => Some(Self::Closes),
+            171 => Some(Self::Tooltip),
             201 => Some(Self::Title),
             203 => Some(Self::ListStart),
             205 => Some(Self::Language),
@@ -2004,6 +2237,12 @@ impl Prop {
             Self::TotalRows => "total_rows",
             Self::RowHeight => "row_height",
             Self::RowIndex => "row_index",
+            Self::Anchor => "anchor",
+            Self::Side => "side",
+            Self::SideAlign => "side_align",
+            Self::MustAnswer => "must_answer",
+            Self::Closes => "closes",
+            Self::Tooltip => "tooltip",
             Self::Title => "title",
             Self::ListStart => "list_start",
             Self::Language => "language",
@@ -2083,6 +2322,12 @@ impl Prop {
             "total_rows" => Some(Self::TotalRows),
             "row_height" => Some(Self::RowHeight),
             "row_index" => Some(Self::RowIndex),
+            "anchor" => Some(Self::Anchor),
+            "side" => Some(Self::Side),
+            "side_align" => Some(Self::SideAlign),
+            "must_answer" => Some(Self::MustAnswer),
+            "closes" => Some(Self::Closes),
+            "tooltip" => Some(Self::Tooltip),
             "title" => Some(Self::Title),
             "list_start" => Some(Self::ListStart),
             "language" => Some(Self::Language),
@@ -2163,6 +2408,12 @@ impl Prop {
             Self::TotalRows => 5,
             Self::RowHeight => 5,
             Self::RowIndex => 5,
+            Self::Anchor => 6,
+            Self::Side => 6,
+            Self::SideAlign => 6,
+            Self::MustAnswer => 6,
+            Self::Closes => 6,
+            Self::Tooltip => 6,
             Self::Title => 6,
             Self::ListStart => 6,
             Self::Language => 6,
@@ -2242,6 +2493,12 @@ impl Prop {
             Self::TotalRows => ValueType::Count,
             Self::RowHeight => ValueType::Count,
             Self::RowIndex => ValueType::Count,
+            Self::Anchor => ValueType::String,
+            Self::Side => ValueType::Side,
+            Self::SideAlign => ValueType::SideAlign,
+            Self::MustAnswer => ValueType::Bool,
+            Self::Closes => ValueType::Bool,
+            Self::Tooltip => ValueType::String,
             Self::Title => ValueType::String,
             Self::ListStart => ValueType::Count,
             Self::Language => ValueType::String,
@@ -3113,6 +3370,90 @@ impl Props {
     /// Sets `row_index`.
     pub fn set_row_index(&mut self, value: u32) {
         self.put(Prop::RowIndex, Value::Count(value));
+    }
+
+    /// `anchor`: The `key` of the node a popover or menu is beside (the disclosure that toggles
+    /// it when absent). It names one node of the page that is not the popover itself, nor in
+    /// it.
+    pub fn anchor(&self) -> Option<&str> {
+        match self.get(Prop::Anchor) {
+            Some(Value::String(v)) => Some(v.as_str()),
+            _ => None,
+        }
+    }
+
+    /// Sets `anchor`.
+    pub fn set_anchor(&mut self, value: impl Into<String>) {
+        self.put(Prop::Anchor, Value::String(value.into()));
+    }
+
+    /// `side`: Which side of its anchor a popover or menu is on (below when absent).
+    pub fn side(&self) -> Option<Side> {
+        match self.get(Prop::Side) {
+            Some(Value::Side(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Sets `side`.
+    pub fn set_side(&mut self, value: Side) {
+        self.put(Prop::Side, Value::Side(value));
+    }
+
+    /// `side_align`: Where along that side it is (at the start when absent).
+    pub fn side_align(&self) -> Option<SideAlign> {
+        match self.get(Prop::SideAlign) {
+            Some(Value::SideAlign(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Sets `side_align`.
+    pub fn set_side_align(&mut self, value: SideAlign) {
+        self.put(Prop::SideAlign, Value::SideAlign(value));
+    }
+
+    /// `must_answer`: A dialog that Escape does not close: the user answers it with what is in
+    /// it, or leaves the page.
+    pub fn must_answer(&self) -> Option<bool> {
+        match self.get(Prop::MustAnswer) {
+            Some(Value::Bool(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Sets `must_answer`.
+    pub fn set_must_answer(&mut self, value: bool) {
+        self.put(Prop::MustAnswer, Value::Bool(value));
+    }
+
+    /// `closes`: A button that closes the dialog, popover or menu it is in when it is
+    /// activated, whatever else it does.
+    pub fn closes(&self) -> Option<bool> {
+        match self.get(Prop::Closes) {
+            Some(Value::Bool(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Sets `closes`.
+    pub fn set_closes(&mut self, value: bool) {
+        self.put(Prop::Closes, Value::Bool(value));
+    }
+
+    /// `tooltip`: A few words on what the node does, shown beside it while the pointer rests on
+    /// it, or while it has the keyboard focus and the browser shows it. On a button, a
+    /// disclosure, a link box, a clickable box, a checkbox or a switch.
+    pub fn tooltip(&self) -> Option<&str> {
+        match self.get(Prop::Tooltip) {
+            Some(Value::String(v)) => Some(v.as_str()),
+            _ => None,
+        }
+    }
+
+    /// Sets `tooltip`.
+    pub fn set_tooltip(&mut self, value: impl Into<String>) {
+        self.put(Prop::Tooltip, Value::String(value.into()));
     }
 
     /// `title`: An article's title: what its page is called.

@@ -38,12 +38,16 @@ function wanted(v: any): ViewEvent {
       return { event: "submit", node: v.node, fields: v.fields.map((f: any) => ({ ...f, state: state(f.state) })) };
     case "viewport":
       return { event: "viewport", node: v.node, first: v.first, last: v.last };
+    case "timer":
+      return { event: "timer", timer: v.timer };
     default:
       throw new Error(`the test does not know event ${v.event}`);
   }
 }
 
-for (const file of ["05-events.json", "08-control-events.json", "12-viewport-events.json"]) {
+const EVENT_FILES = ["05-events.json", "08-control-events.json", "12-viewport-events.json", "15-timer-events.json"];
+
+for (const file of EVENT_FILES) {
   test(`vectors: ${file}`, () => {
     const { events } = vectors(file);
     assert.ok(events.length > 0);
@@ -94,7 +98,7 @@ test("an event that is not exactly one is refused, with its code and where", () 
 
 test("no bytes a client can send make the reader fail in another way", () => {
   // Every cut and every changed byte of real input is read or refused, typed.
-  const all = [...vectors("05-events.json").events, ...vectors("08-control-events.json").events, ...vectors("12-viewport-events.json").events].map((v: any) => v.bytes).join("");
+  const all = EVENT_FILES.flatMap((file) => vectors(file).events.map((v: any) => v.bytes)).join("");
   const events = hex(all);
   const body = new ByteWriter().uleb(4).uleb(events.length).bytes(events).bytes(hex("060803000168656c6c6f0800")).finish();
   assert.ok(readInput(body).length > 0);

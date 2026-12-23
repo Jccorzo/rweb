@@ -62,6 +62,10 @@ async fn every_interactive_page_s_server_frame_is_its_guest_s_first_snapshot() {
         ),
         ("/orders/{id}/about", ["/orders/1/about", "/orders/2/about"]),
         ("/orders/{id}/items", ["/orders/1/items", "/orders/2/items"]),
+        (
+            "/orders/{id}/shipping",
+            ["/orders/1/shipping", "/orders/2/shipping"],
+        ),
         ("/archive", ["/archive", "/archive?from=mail"]),
     ];
     let interactive: Vec<&str> = rweb_example_orders::manifest()

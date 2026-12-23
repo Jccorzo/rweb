@@ -1,5 +1,5 @@
 //! A document as a view tree, and back: what a content page is on the wire (`docs/VIEW.md`,
-//! section 18, and `docs/PROTOCOL.md`, section 4.12).
+//! section 19, and `docs/PROTOCOL.md`, section 4.12).
 //!
 //! [`Content`] is the server's side: a document as the bytes of a view tree whose root is an
 //! `article`, cut anywhere between two blocks. A frame's payload is snapshots, each after its
@@ -727,7 +727,7 @@ fn spans(tree: &Tree, id: NodeId) -> Vec<InlineSpan> {
     for (id, text) in rweb_view::text::runs(tree, id) {
         let Some(n) = tree.get(id) else { continue };
         let (element, p) = (n.kind().drawn(), n.props());
-        // On a plain text these say nothing (`docs/VIEW.md`, section 18).
+        // On a plain text these say nothing (`docs/VIEW.md`, section 19).
         let run = !matches!(element, Some(Element::Text) | None);
         let is = |e: Element, prop: Prop| {
             let said = match prop {

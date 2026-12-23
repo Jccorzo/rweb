@@ -2,10 +2,11 @@
 //! module in the client, and driven by their server (their logic on the server, their events
 //! sent up). One test body drives both over loopback, and every step shows the same frame:
 //! the clicks of the actions page, and the delivery form as a user fills it in, types on while
-//! its save waits, and saves it; and an order's items, where most of what the user does is carried
-//! out from what the page declared, with no call and no request. The page of an order's parcel runs
-//! on the server only, and changes there. The transfer log of the server-driven one shows no module
-//! announced, asked for or received; a submit whose answer is lost is saved once.
+//! its save waits, and saves it; an order's items, where most of what the user does is carried
+//! out from what the page declared, with no call and no request; and its shipping, whose menu and
+//! dialog are too, and whose timers call it. The page of an order's parcel runs on the server only,
+//! and changes there. The transfer log of the server-driven one shows no module announced, asked
+//! for or received; a submit whose answer is lost is saved once.
 
 // Only part of it is used here; the rest serves the other client tests.
 #[allow(dead_code)]
@@ -21,13 +22,14 @@ use std::time::Duration;
 use rweb::meta::Runs;
 use rweb_example_orders::db::{self, LockedRow, delivery_row};
 use rweb_example_orders::models::Step;
-use rweb_example_orders::orders::QUIET;
+use rweb_example_orders::orders::{QUIET, SAID, TICK};
 use rweb_protocol::server_page::PAGE_PATH;
 use rweb_runtime::guest::{GuestPage, GuestState};
 use rweb_runtime::native::NativeFetcher;
 use rweb_runtime::transport::{FetchError, Fetcher, LocalFuture, Request, Response, TransferKind};
 use rweb_server::http::ServerConfig;
 use rweb_view::behaviour::Keystroke;
+use rweb_view::overlay::OverlayKey;
 use rweb_view::{Action, ControlValue};
 use support::{
     On, Running, Untouched, actions_guest, guest_click, guest_text, keyed, page_in, page_on,
@@ -38,6 +40,7 @@ const ACTIONS: &str = "/orders/{id}/actions";
 const DELIVERY: &str = "/orders/{id}/delivery";
 const ITEMS: &str = "/orders/{id}/items";
 const PARCEL: &str = "/orders/{id}/parcel";
+const SHIPPING: &str = "/orders/{id}/shipping";
 
 /// The steps every producer takes: a click, or none (the page as it started).
 const STEPS: [Option<&str>; 5] = [
@@ -332,9 +335,8 @@ impl Clocked {
     }
 }
 
-/// The one test body: an order's items as a user finds and packs them. The page's own frame and
-/// how often its code was called after each step.
-async fn found_and_packed(p: &Clocked) -> Vec<(&'static str, Vec<u8>, u64)> {
+/// The one test body: an order's items as a user finds and packs them.
+async fn found_and_packed(p: &Clocked) -> Steps {
     let page = &p.page;
     let start = p.asked();
     let mut steps = Vec::new();
@@ -362,7 +364,7 @@ async fn found_and_packed(p: &Clocked) -> Vec<(&'static str, Vec<u8>, u64)> {
             .act(Action::Edit { node: find, text })
             .unwrap();
         assert!(!page.driver().tick());
-        assert_eq!(page.driver().next_report(), Some(QUIET));
+        assert_eq!(page.driver().next_due(), Some(QUIET));
     }
     assert_eq!(p.asked(), start);
     step("typed, not told");
@@ -394,8 +396,13 @@ async fn found_and_packed(p: &Clocked) -> Vec<(&'static str, Vec<u8>, u64)> {
     steps
 }
 
-#[tokio::test]
-async fn what_a_page_declares_is_carried_out_alike_as_a_guest_and_driven_by_its_server() {
+/// What each step of a page showed: its name, the page's own frame, and how often its code was
+/// called by then.
+type Steps = Vec<(&'static str, Vec<u8>, u64)>;
+
+/// Runs `body` on order 1's page at `route` in either place, which show the same frames after the
+/// same calls: the steps they both took.
+async fn alike(route: &str, body: impl AsyncFn(&Clocked) -> Steps) -> Steps {
     let mut shown = Vec::new();
     for on in On::BOTH {
         let running = Running::start(server_with(on.config(ServerConfig::default()))).await;
@@ -403,8 +410,8 @@ async fn what_a_page_declares_is_carried_out_alike_as_a_guest_and_driven_by_its_
         let clock = now.clone();
         let rt =
             runtime(Rc::new(NativeFetcher::default())).with_clock(Rc::new(move || clock.get()));
-        let page = page_in(on, rt, &running.origin(), ITEMS, 1).await;
-        shown.push(found_and_packed(&Clocked { page, now }).await);
+        let page = page_in(on, rt, &running.origin(), route, 1).await;
+        shown.push(body(&Clocked { page, now }).await);
     }
     let (as_guest, on_server) = (&shown[0], &shown[1]);
     assert_eq!(as_guest.len(), on_server.len());
@@ -412,7 +419,148 @@ async fn what_a_page_declares_is_carried_out_alike_as_a_guest_and_driven_by_its_
         assert_eq!(a.1, b.1, "after {}: the frames differ", a.0);
         assert_eq!(a.2, b.2, "after {}: the calls differ", a.0);
     }
-    assert_eq!(as_guest.last().unwrap().2, 3, "one look, two buttons");
+    shown.swap_remove(0)
+}
+
+#[tokio::test]
+async fn what_a_page_declares_is_carried_out_alike_as_a_guest_and_driven_by_its_server() {
+    let steps = alike(ITEMS, found_and_packed).await;
+    assert_eq!(steps.last().unwrap().2, 3, "one look, two buttons");
+}
+
+// ---- what a page shows over itself, and its timers ------------------------------------------
+
+impl Clocked {
+    /// The user presses `key`, which does something in what is open.
+    fn press(&self, key: &str) {
+        let tree = self.page.tree();
+        let key = OverlayKey::named(key).expect("a key that may do something");
+        let action = self.page.driver().controls().overlay_key(&tree, key);
+        let action = action.expect("it does something");
+        self.page.driver().act(action).unwrap();
+    }
+
+    /// The user activates what has the focus.
+    fn activate(&self) {
+        let node = self.page.driver().controls().focus().node();
+        assert!(self.page.click(node.expect("something has the focus")));
+    }
+
+    /// The keys of what is open, in the order it was opened, and of what has the focus.
+    fn over(&self) -> (Vec<String>, String) {
+        let tree = self.page.tree();
+        let key = |id| tree.get(id).unwrap().props().key().unwrap().to_owned();
+        let controls = self.page.driver().controls();
+        let open = controls.open_overlays().map(key).collect();
+        let focus = controls.focus().node();
+        (open, focus.map(key).unwrap_or_default())
+    }
+
+    /// `time` passes, and what is due by then is done.
+    async fn passes(&self, time: Duration) {
+        self.now.set(self.now.get() + time);
+        self.page.driver().tick();
+        self.page.settle().await;
+    }
+}
+
+/// The one test body: a parcel held, sent back after a question, and followed for a while.
+async fn held_and_sent_back(p: &Clocked) -> Steps {
+    let page = &p.page;
+    let start = p.asked();
+    let mut steps = Vec::new();
+    let mut step = |name| {
+        assert!(page.banner().is_none(), "{name}: {:?}", page.banner());
+        steps.push((name, page.tree().snapshot(), p.asked().0 - start.0));
+    };
+    let over = |open: &[&str], focus: &str| {
+        let open = open.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(p.over(), (open, focus.to_owned()));
+    };
+    let node = |key: &str| keyed(&page.tree(), key);
+    step("the page as it starts");
+
+    // The menu is walked with the keys, and an item of it asks a question over the page. None of it
+    // is the page's to hear of.
+    page.driver().act(Action::Focus(node("more"))).unwrap();
+    p.activate();
+    over(&["choices"], "hold");
+    p.press("End");
+    over(&["choices"], "order");
+    p.press("s");
+    over(&["choices"], "return");
+    p.activate();
+    over(&["sure"], "keep");
+    // The rest of the page waits for the answer.
+    assert!(!page.click(node("follow")));
+    p.press("Escape");
+    over(&[], "more");
+    // The button that says no does the same.
+    p.activate();
+    p.press("ArrowDown");
+    p.activate();
+    over(&["sure"], "keep");
+    p.activate();
+    over(&[], "more");
+    assert!(!page.driver().has_work(), "nothing to tell");
+    assert_eq!(p.asked(), start);
+    step("asked, and answered with no");
+
+    // An item that does something is a click like any other.
+    p.activate();
+    p.activate();
+    page.settle().await;
+    over(&[], "more");
+    assert_eq!(guest_text(page, "place"), "It is held at the river depot.");
+    assert_eq!(guest_text(page, "said"), "The depot keeps it for a week.");
+    step("held");
+
+    // What it says goes by itself, that long after the last of it.
+    p.passes(SAID / 2).await;
+    page.driver().act(Action::Focus(node("more"))).unwrap();
+    p.activate();
+    p.press("ArrowDown");
+    p.activate();
+    guest_click(page, node("back")).await;
+    over(&[], "more");
+    assert_eq!(guest_text(page, "place"), "It is on its way back.");
+    step("sent back");
+    p.passes(SAID / 2).await;
+    assert_eq!(guest_text(page, "said"), "The carrier knows.");
+    assert_eq!(page.driver().next_due(), Some(SAID / 2));
+    p.passes(SAID / 2).await;
+    assert_eq!(guest_text(page, "said"), "");
+    assert_eq!(page.driver().next_due(), None);
+    step("said and gone");
+
+    // The seconds count while the page is in front, and one more for all that passed when it was
+    // not.
+    guest_click(page, node("follow")).await;
+    for _ in 0..2 {
+        p.passes(TICK).await;
+    }
+    assert_eq!(guest_text(page, "followed"), "Followed for 2 s.");
+    page.driver().set_shown(false);
+    let before = p.asked();
+    p.passes(TICK * 30).await;
+    assert_eq!(page.driver().next_due(), None);
+    assert_eq!(p.asked(), before);
+    page.driver().set_shown(true);
+    p.passes(Duration::ZERO).await;
+    assert_eq!(guest_text(page, "followed"), "Followed for 3 s.");
+    step("followed, and left for a while");
+    guest_click(page, node("follow")).await;
+    assert_eq!(page.driver().next_due(), None);
+    assert_eq!(guest_text(page, "follow"), "Follow it");
+    step("not followed any more");
+    steps
+}
+
+#[tokio::test]
+async fn what_shows_over_a_page_and_its_timers_are_alike_as_a_guest_and_driven_by_its_server() {
+    let steps = alike(SHIPPING, held_and_sent_back).await;
+    assert_eq!(steps[1].2, 0, "the dialog and the menu are the browser's");
+    assert_eq!(steps[0].1, steps[1].1, "the page's own view did not change");
 }
 
 // ---- an order's parcel ----------------------------------------------------------------------

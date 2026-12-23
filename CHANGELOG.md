@@ -740,14 +740,14 @@ Nothing is on crates.io; every crate has `publish = false`.
   - `examples/orders`: a page that finds the items of an order (`/orders/{id}/items`), with all four;
     `rweb-bench --shell-check` uses it in Chrome, run by its guest and driven by its server.
 - Texts to read (articles, documentation, descriptions) as view trees, which any language can write,
-  and sent a screen at a time (`docs/VIEW.md`, section 18; `docs/PROTOCOL.md`, section 4.12):
+  and sent a screen at a time (`docs/VIEW.md`, section 19; `docs/PROTOCOL.md`, section 4.12):
   - `rweb-view`, vocabulary level 6: the elements `article`, `item_list`, `item`, `quote`,
     `code_block`, `table`, `table_row`, `table_cell`, `rule`, `figure`, `picture` and `struck`, each
     with a fallback an older reader shows; the properties `title`, `list_start`, `language`,
     `header_row`, `text_align`, `as_written`, `italic`, `monospace` and `strikethrough`; the limits
     `max_block_depth`, `max_table_rows` and `max_table_columns`, with typed errors, and
     `Limits::CONTENT`; `text::runs` and `text::collapses`; HTML that is the real elements;
-    `vectors/14-article.json`;
+    `vectors/16-article.json`;
   - `rweb-protocol`: the frames `CONTENT_ZSTD`, `CONTENT` and `CONTENT_END`; the `level` parameter of
     the frame media type, with which a client says which vocabulary it reads (`http::asked_level`,
     `accept_level`);
@@ -786,6 +786,26 @@ Nothing is on crates.io; every crate has `publish = false`.
   - `sdk/typescript`: `watch` in a `livePage`, and the limits `waitBound` and `pushInterval`;
   - `examples/orders` and `examples/node-pages`: where the parcel of an order is
     (`/orders/{id}/parcel`); `rweb-bench --shell-check` uses it in Chrome.
+- What a page shows over itself, opened and closed with no page code and no request (`docs/VIEW.md`,
+  section 18), and timers, by which a page is called when nobody does anything (`docs/GUEST.md`, section 4):
+  - `rweb-view`, vocabulary level 6: the elements `dialog`, `popover` and `menu`, each toggled by a
+    `disclosure`; the properties `anchor`, `side`, `side_align`, `must_answer`, `closes` and `tooltip`; the event
+    `timer`; the commands `start_timer` and `stop_timer`; `overlay::{place, item, tooltip, OverlayKey}`,
+    `Tree::{overlay, overlays}`, `Controls::{open_overlays, modal, is_inert, overlay_key, focus_moves}`,
+    `Action::{Press, Dismiss}`; the limit `max_open_overlays` and typed errors;
+    `Event::node` is an `Option`, since a timer is no node's; `vectors/14-overlays.json` and
+    `15-timer-events.json`;
+  - `rweb-host`: `GuestDriver` runs a page's timers by `GuestHost::now`, but for a page that is not
+    shown (`set_shown`); `next_report` is `next_due` now, for both;
+  - `rweb-sdk`: `rweb::ui` builders `dialog`, `popover` and `menu`, `Div::{anchor, side, side_align,
+    must_answer, closes, tooltip}`, and `rweb::timer::{after, every}`;
+  - `apps/rweb-browser`: draws them in the page area alone; the timers of a page behind another tab wait;
+  - `apps/rweb-wasm-shell`: a dialog is shown with `showModal` and a popover or menu with the popover
+    attribute, where the browser has them; the timers of a page that is not visible wait;
+  - `sdk/typescript`: the elements and their rules, `ctx.timer`, `ctx.stopTimer` and the handlers
+    `on.timer`; `sdk/zig`: the same, with `Page.startTimer`, `Page.stopTimer` and the page's `timer`;
+  - `examples/orders`: the page of an order's shipping (`/orders/{id}/shipping`), with all of it;
+    `rweb-bench --shell-check` uses it in Chrome, run by its guest and driven by its server.
 
 ### Changed
 

@@ -21,12 +21,15 @@
 //! differs in a node's look while the pointer is over it, while it is pressed, has the focus or is
 //! disabled ([`StateLooks`]), and which nodes a closed disclosure hides ([`PageFrame::hides`]).
 //!
+//! A dialog, popover or menu (section 18) is drawn over the page while it is open ([`Draw::Over`]),
+//! in the order they were opened ([`rweb_view::Controls::open_overlays`]).
+//!
 //! A paragraph or heading (section 15) is one text: its runs flow and wrap together
 //! ([`runs`]), with white space collapsed as HTML collapses it. A link says where it leads
 //! ([`Draw::Link`], [`Run::href`]): the browser follows it as it follows a document's, with
 //! nothing sent to the page. An image has its size before its bytes ([`Draw::Image`]).
 //!
-//! The blocks of a text (section 18) are drawn as what they are: an item list with a mark before each
+//! The blocks of a text (section 19) are drawn as what they are: an item list with a mark before each
 //! item ([`Draw::Items`]), a table as wide as its longest row ([`Draw::Table`]), code as it is
 //! written. A content page, which is nothing but a text, is not drawn here: the document view draws
 //! it (the `gpui` module).
@@ -42,6 +45,7 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use rweb_view::behaviour::StateStyle;
+use rweb_view::overlay::OverlayKind;
 use rweb_view::vocab::{self, Align, Cursor, Role, State, TextAlign};
 use rweb_view::{
     BatchKind, ControlKind, ControlValue, Controls, Element, Limits, Node, NodeId, NodeKind, Props,
@@ -482,6 +486,15 @@ pub enum Draw<'a> {
     /// What a long list says of the rows it does not hold: a box, drawn only where nobody is
     /// asked for them.
     Rest(BoxStyle),
+    /// A dialog, popover or menu: nothing where it is in the page, and over it while it is open.
+    Over {
+        /// What it is.
+        kind: OverlayKind,
+        /// Its box, without how its content is laid out.
+        style: BoxStyle,
+        /// How its content is laid out, with the padding around it, which scrolls too.
+        content: BoxStyle,
+    },
 }
 
 /// What `node` draws: the one function of a node's kind and properties the window uses.
@@ -583,6 +596,20 @@ pub fn draw(node: &Node) -> Draw<'_> {
         Some(Element::List) => Draw::Rows(style().around_rows()),
         Some(Element::Row) => Draw::Row(style(), p.row_index().unwrap_or(0)),
         Some(Element::ListRest) => Draw::Rest(style()),
+        Some(Element::Dialog | Element::Popover | Element::Menu) => {
+            match OverlayKind::of(node.kind()) {
+                Some(kind) => {
+                    let (style, content) = style().around_content(Axis::Vertical);
+                    Draw::Over {
+                        kind,
+                        style,
+                        content,
+                    }
+                }
+                // Of an element that falls back to one: nothing opens it.
+                None => Draw::Box(style()),
+            }
+        }
         None => Draw::Children,
     }
 }

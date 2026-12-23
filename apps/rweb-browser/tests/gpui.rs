@@ -21,6 +21,7 @@ use orders::On;
 mod fixture;
 mod growing;
 mod node;
+mod overlays;
 mod scrolling;
 use scripted as support;
 

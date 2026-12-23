@@ -35,7 +35,7 @@ use std::pin::pin;
 pub(crate) enum Waits {
     /// Work of its own (a server function's query, a timer).
     Work,
-    /// An answer from the page's host.
+    /// An answer from the page's host, or one of the timers it runs ([`crate::timer`]).
     Host,
     /// Something that may change on the server ([`watch`]).
     Change,

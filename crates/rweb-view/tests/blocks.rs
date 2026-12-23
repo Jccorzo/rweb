@@ -1,4 +1,4 @@
-//! Text to read (`docs/VIEW.md`, section 18): what its blocks may hold, the bounds on them, what
+//! Text to read (`docs/VIEW.md`, section 19): what its blocks may hold, the bounds on them, what
 //! an older reader shows, and what they are in HTML.
 
 use std::sync::LazyLock;
@@ -339,6 +339,44 @@ fn older() -> Tree {
 }
 
 #[test]
+fn an_article_may_be_in_a_dialog_and_none_in_an_article() {
+    let over = |element: &str, id: u32| {
+        format!("create {id} {element} fallback=box\nset {id} key=\"over\"\n")
+    };
+    let opener = "create 61 disclosure fallback=box\nset 61 toggles=\"over\"\n";
+    for element in ["dialog", "popover", "menu"] {
+        // What is read holds nothing that is shown over it, nor what opens it, at any depth. Of two
+        // nodes that are misplaced the one that comes first is named.
+        let ops = over(element, 60) + opener;
+        misplaced(&format!("{ops}insert 1 0 60\ninsert 1 1 61"), 60);
+        misplaced(&format!("{ops}insert 20 0 61\ninsert 20 1 60"), 61);
+        // Beside what opens it one holds an article, whose links are used as anywhere.
+        let page = format!(
+            "create 100 box\nroot 100\n{ops}insert 100 0 61\ninsert 100 1 60\n\
+             create 101 article fallback=box\ninsert 60 0 101\n\
+             create 102 paragraph fallback=box\ninsert 101 0 102\n\
+             create 103 link fallback=text\nset 103 href=\"/tea\" tooltip=\"Tea\"\n\
+             text 103 \"tea\"\ninsert 102 0 103"
+        );
+        let mut t = Tree::new();
+        t.apply_snapshot(&bytes(&page), &Limits::DEFAULT)
+            .unwrap_or_else(|e| panic!("{element}: {e}"));
+        // A tooltip is of what the user presses: on a link in a text it says nothing.
+        let link = t.get(id(103)).unwrap();
+        assert_eq!(rweb_view::overlay::tooltip(link.kind(), link.props()), None);
+    }
+    // One in the page opens beside a block of an article, which has a box as any node has.
+    let page = "create 100 box\nroot 100\n\
+         create 61 disclosure fallback=box\nset 61 toggles=\"over\"\ninsert 100 0 61\n\
+         create 60 popover fallback=box\nset 60 key=\"over\" anchor=\"block\"\ninsert 100 1 60\n\
+         create 101 article fallback=box\ninsert 100 2 101\n\
+         create 102 rule fallback=box\nset 102 key=\"block\"\ninsert 101 0 102";
+    Tree::new()
+        .apply_snapshot(&bytes(page), &Limits::DEFAULT)
+        .unwrap();
+}
+
+#[test]
 fn an_older_reader_shows_all_of_the_text_in_its_order() {
     let (new, older) = (page(), older());
     let texts = |t: &Tree| -> Vec<String> {
@@ -360,7 +398,7 @@ fn an_older_reader_shows_all_of_the_text_in_its_order() {
     // Each new element is on the page.
     for e in Element::ALL {
         assert!(
-            e.level() < Element::Article.level() || seen.contains(&e),
+            e.tag() < Element::Article.tag() || seen.contains(&e),
             "{e:?}"
         );
     }

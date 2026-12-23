@@ -1,0 +1,7 @@
+{
+  "about": "The event of a timer whose time came: about no node, with the number of the request that started the timer where other events have a node's id.",
+  "events": [
+    { "event": "timer", "timer": 1, "bytes": "190101" },
+    { "event": "timer", "timer": 300, "bytes": "1902ac02" }
+  ]
+}

@@ -9,7 +9,9 @@
 //! listens for clicks on `<main>` and keeps the first ones, instantiates this
 //! module, then calls [`boot`] and hands every later click to [`Page::click`], what the user
 //! does with the page's controls to [`Page::input`], [`Page::focus`], [`Page::blur`],
-//! [`Page::compose`], [`Page::enter`], [`Page::checked`] and [`Page::choose`], the page's
+//! [`Page::compose`], [`Page::enter`], [`Page::checked`] and [`Page::choose`], what closes what the
+//! page shows over itself to [`Page::over`], [`Page::press`], [`Page::follow`] and
+//! [`Page::closed`], the page's
 //! leaving and coming back to [`Page::hide`] and [`Page::show`], and, before the browser draws a
 //! page that was scrolled, [`Page::look`]. A form's submit event never
 //! submits anything (the loader prevents it): a submit is a click on its button, or Enter.
@@ -46,6 +48,7 @@ use rweb_host::module::Interface;
 use rweb_host::server_page::{AnswerBody, ServerAnswer, ServerLink, ServerRequest};
 use rweb_view::behaviour::Keystroke;
 use rweb_view::list::UNITS;
+use rweb_view::overlay::{OverlayKind, Rect};
 use rweb_view::{Action, ControlKind, ControlValue, NodeId, Tree, html};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
@@ -56,6 +59,7 @@ use crate::boot::BootGuest;
 use crate::dom::{DomItem, DomRead, adoption, fill};
 use crate::lists::Layout;
 use crate::mount::Mount;
+use crate::overlays::Stage;
 use crate::platform::{Method, Platform, StreamAnswer, WebRequest, WebResponse, check_module};
 use crate::shell::Shell;
 
@@ -74,6 +78,13 @@ fn node_id(node: &str) -> Option<NodeId> {
     node.parse().ok().and_then(NodeId::new)
 }
 
+/// Runs what the shell left to do, on the page's event loop.
+fn run(work: Option<LocalFuture<()>>) {
+    if let Some(work) = work {
+        wasm_bindgen_futures::spawn_local(work);
+    }
+}
+
 #[wasm_bindgen]
 impl Page {
     /// The user clicked the button whose [`html::NODE_ATTRIBUTE`] is `node`: a page's button or
@@ -88,9 +99,7 @@ impl Page {
     }
 
     fn act(&self, action: Action) {
-        if let Some(work) = self.shell.act(action) {
-            wasm_bindgen_futures::spawn_local(work);
-        }
+        run(self.shell.act(action));
     }
 
     /// The text of the text input `node` is now `text` (an `input` event).
@@ -103,7 +112,34 @@ impl Page {
     /// The focus moved to the element of `node` (a `focusin`).
     pub fn focus(&self, node: &str) {
         if let Some(node) = node_id(node) {
-            self.act(Action::Focus(self.shell.focus_node(node)));
+            run(self.shell.focused(node));
+        }
+    }
+
+    /// The pointer was pressed on the element of `node`, or on none of the page's.
+    pub fn press(&self, node: Option<String>) {
+        run(self.shell.press(node.as_deref().and_then(node_id)));
+    }
+
+    /// The user followed the link `node`, which the browser does by itself.
+    pub fn follow(&self, node: &str) {
+        if let Some(node) = node_id(node) {
+            self.act(Action::Activate(node));
+        }
+    }
+
+    /// Whether a key pressed on the page did something in what it has open, and is to do nothing
+    /// else: `key` is the event's, held with no modifier but shift.
+    pub fn over(&self, key: &str) -> bool {
+        let (taken, work) = self.shell.overlay_key(key);
+        run(work);
+        taken
+    }
+
+    /// The browser closed the dialog `node` by itself, or asks to (a `close`, or a `cancel`).
+    pub fn closed(&self, node: &str) {
+        if let Some(node) = node_id(node) {
+            run(self.shell.closed(node));
         }
     }
 
@@ -171,7 +207,7 @@ impl Page {
     /// The page is `shown` now, or is not: it is in a tab behind another, or its window is
     /// hidden (`visibilitychange`).
     pub fn visible(&self, shown: bool) {
-        self.shell.set_shown(shown);
+        run(self.shell.set_shown(shown));
     }
 
     /// The browser is leaving the page (`pagehide`).
@@ -221,6 +257,7 @@ pub fn boot(
         root,
         nodes: HashMap::new(),
         notice: None,
+        over: Vec::new(),
         look,
         scrolling,
     };
@@ -1045,13 +1082,191 @@ pub struct DomMount {
     root: Element,
     nodes: HashMap<NodeId, Node>,
     notice: Option<Element>,
+    /// What is over the page, the last on top.
+    over: Vec<(NodeId, Over)>,
     /// The loader's `look`.
     look: Function,
     /// The loader's `scrolling`.
     scrolling: Function,
 }
 
+/// How an element is over the page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Over {
+    /// A dialog the browser shows as a modal one.
+    Modal,
+    /// A popover of the browser's.
+    Popover,
+    /// By its style alone, in a browser that has neither: a dialog where it is in the page, and a
+    /// popover or menu in the window.
+    Styled,
+}
+
+impl Over {
+    /// Puts `el` over the page, as what it is.
+    fn put(el: &Element, kind: OverlayKind) -> Self {
+        if kind == OverlayKind::Dialog {
+            // Open where it is in the page, as the server wrote it, it is not modal.
+            let _ = el.remove_attribute("open");
+            if call(el, "showModal") {
+                return Self::Modal;
+            }
+            let _ = el.set_attribute("open", "");
+            return Self::Styled;
+        }
+        let _ = el.set_attribute(html::OVER_ATTRIBUTE, "");
+        // What closes it is the page's controls' to say.
+        let _ = el.set_attribute("popover", "manual");
+        if call(el, "showPopover") {
+            return Self::Popover;
+        }
+        let _ = el.remove_attribute("popover");
+        Self::Styled
+    }
+
+    /// Whether `el` is over the page this way: the browser may have closed it, and an element built
+    /// again never was.
+    fn stands(self, el: &Element) -> bool {
+        match self {
+            Self::Modal => el.matches(":modal").unwrap_or(false),
+            Self::Popover => el.matches(":popover-open").unwrap_or(false),
+            Self::Styled => el.has_attribute("open") || el.has_attribute(html::OVER_ATTRIBUTE),
+        }
+    }
+
+    /// Takes `el` back to where it is in the page.
+    fn take_down(self, el: &Element) {
+        match self {
+            Self::Modal => {
+                call(el, "close");
+                let _ = el.set_attribute("open", "");
+                return;
+            }
+            Self::Popover => {
+                call(el, "hidePopover");
+                let _ = el.remove_attribute("popover");
+            }
+            Self::Styled => {}
+        }
+        let _ = el.remove_attribute(html::OVER_ATTRIBUTE);
+        DomMount::set_style(el, "transform", "");
+    }
+}
+
+/// Calls method `name` of `o`, which takes nothing. Whether there is one, and it did not refuse.
+fn call(o: &JsValue, name: &str) -> bool {
+    get_prop(o, name)
+        .dyn_ref::<Function>()
+        .is_some_and(|f| f.call0(o).is_ok())
+}
+
+/// Where `el` is in the window.
+fn place_of(el: &Element) -> Rect {
+    let rect = el.get_bounding_client_rect();
+    let side = |name| get_prop(&rect, name).as_f64().unwrap_or(0.0);
+    Rect {
+        x: side("left"),
+        y: side("top"),
+        width: side("width"),
+        height: side("height"),
+    }
+}
+
+impl Stage for DomMount {
+    fn show_over(&mut self, open: &[(NodeId, OverlayKind)]) -> bool {
+        let same = (self.over.iter().zip(open))
+            .take_while(|((is, how), (node, _))| {
+                is == node && self.element(*is).is_some_and(|el| how.stands(el))
+            })
+            .count();
+        if same == open.len() && same == self.over.len() {
+            return false;
+        }
+        for (node, how) in self.over.split_off(same).into_iter().rev() {
+            if let Some(el) = self.element(node) {
+                how.take_down(el);
+            }
+        }
+        for (node, kind) in &open[same..] {
+            if let Some(how) = self.element(*node).map(|el| Over::put(el, *kind)) {
+                self.over.push((*node, how));
+            }
+        }
+        true
+    }
+
+    fn set_role(&mut self, node: NodeId, role: Option<&str>) {
+        let Some(el) = self.element(node) else { return };
+        let el = Self::lead(el).unwrap_or_else(|| el.clone());
+        let _ = match role {
+            Some(role) => el.set_attribute("role", role),
+            None => el.remove_attribute("role"),
+        };
+    }
+
+    fn rect(&self, node: NodeId) -> Option<Rect> {
+        self.element(node).map(place_of)
+    }
+
+    fn window(&self) -> (f64, f64) {
+        let Some(el) = self.document.document_element() else {
+            return (0.0, 0.0);
+        };
+        let side = |name| get_prop(&el, name).as_f64().unwrap_or(0.0);
+        (side("clientWidth"), side("clientHeight"))
+    }
+
+    fn put(&mut self, node: NodeId, x: f64, y: f64) {
+        let Some(el) = self.element(node) else { return };
+        // From where it is by itself, whatever that is: what is around it may move it.
+        Self::set_style(el, "transform", "");
+        let by_itself = place_of(el);
+        let by = format!("translate({}px, {}px)", x - by_itself.x, y - by_itself.y);
+        Self::set_style(el, "transform", &by);
+    }
+
+    fn set_focus(&mut self, node: Option<NodeId>) {
+        let active = self.document.active_element();
+        let body = get_prop(&self.document, "body").dyn_into::<Element>().ok();
+        let ours = active
+            .as_ref()
+            .is_none_or(|active| self.root.contains(Some(active)) || Some(active) == body.as_ref());
+        if !ours {
+            return;
+        }
+        let Some(node) = node else {
+            if let Some(active) = active.filter(|a| Some(a) != body.as_ref()) {
+                call(&active, "blur");
+            }
+            return;
+        };
+        let Some(el) = self.element(node).cloned() else {
+            return;
+        };
+        let to = Self::lead(&el).or_else(|| Self::choice(&el)).unwrap_or(el);
+        // A dialog or menu in which nothing takes the focus has it itself.
+        let over = self.over.iter().any(|(n, _)| *n == node);
+        if over && !to.has_attribute("tabindex") {
+            let _ = to.set_attribute("tabindex", "-1");
+        }
+        call(&to, "focus");
+    }
+}
+
 impl DomMount {
+    /// The lead of the choice of radio group `el` that takes the focus: the one chosen, or the first
+    /// that can be.
+    fn choice(el: &Element) -> Option<Element> {
+        let list = el.children();
+        let leads: Vec<Element> = (0..list.length())
+            .filter_map(|i| list.item(i).and_then(|o| Self::lead(&o)))
+            .collect();
+        let is = |l: &Element, name| get_prop(l, name).as_bool() == Some(true);
+        let chosen = leads.iter().find(|l| is(l, "checked"));
+        let chosen = chosen.or_else(|| leads.iter().find(|l| !is(l, "disabled")));
+        chosen.cloned()
+    }
+
     fn element(&self, node: NodeId) -> Option<&Element> {
         self.nodes.get(&node)?.dyn_ref::<Element>()
     }
@@ -1221,6 +1436,7 @@ impl Mount for DomMount {
 
     fn reset(&mut self) {
         self.nodes.clear();
+        self.over.clear();
         self.root.set_text_content(None);
     }
 
@@ -1341,8 +1557,19 @@ impl Mount for DomMount {
         })
     }
 
-    fn set_disclosed(&mut self, node: NodeId, target: NodeId, open: bool) {
+    fn set_disclosed(
+        &mut self,
+        node: NodeId,
+        target: NodeId,
+        open: bool,
+        over: Option<OverlayKind>,
+    ) {
         let id = format!("rweb-node-{target}");
+        match over {
+            Some(OverlayKind::Dialog) => self.set_attribute(node, "aria-haspopup", "dialog"),
+            Some(OverlayKind::Menu) => self.set_attribute(node, "aria-haspopup", "menu"),
+            Some(OverlayKind::Popover) | None => self.remove_attribute(node, "aria-haspopup"),
+        }
         self.set_attribute(node, "aria-expanded", if open { "true" } else { "false" });
         self.set_attribute(node, "aria-controls", &id);
         self.set_attribute(target, "id", &id);

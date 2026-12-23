@@ -17,11 +17,12 @@
 //! image is an `img` whose text is its `alt`, and a box that is a link is an `a` around its
 //! children. So a page's links work without any script. A scroll container is a `div` whose
 //! `overflow` scrolls it, and a list a `div` with the `list` role and the rows it holds, each
-//! saying which of how many it is (`aria-posinset`, `aria-setsize`). The blocks of a text are the
-//! platform's: an article an `article`, an item list a `ul` or `ol` of `li`s, a quote a
-//! `blockquote`, a code block a `pre` around a `code`, a table a `table` (its rows in a `tbody`)
-//! of `tr`s of `th`s and `td`s, a rule an `hr`, and a figure a `figure` whose paragraphs are its
-//! `figcaption`. A `href` or `src` holds a
+//! saying which of how many it is (`aria-posinset`, `aria-setsize`). A dialog is a `dialog`, open
+//! where it is in the page, and a popover or menu a `div`: what makes them more than that needs a
+//! script, which says so itself. The blocks of a text are the platform's: an article an `article`,
+//! an item list a `ul` or `ol` of `li`s, a quote a `blockquote`, a code block a `pre` around a
+//! `code`, a table a `table` (its rows in a `tbody`) of `tr`s of `th`s and `td`s, a rule an `hr`,
+//! and a figure a `figure` whose paragraphs are its `figcaption`. A `href` or `src` holds a
 //! [`crate::url::Url`], which only a check makes: this module cannot write a URL a reader
 //! would refuse.
 //!
@@ -31,9 +32,9 @@
 //! element's own), `style` (only declarations [`css`] writes; colors only in hex form),
 //! `data-rweb-id` (the author's id), `role`, `tabindex="0"` on a box with a click handler (so
 //! it is reachable from the keyboard), `aria-label`, `aria-keyshortcuts` (the key that
-//! activates it, which a shell carries out), and the controls' own (`type`, `name`,
+//! activates it, which a shell carries out), `title` (its tooltip), and the controls' own (`type`, `name`,
 //! `value`, `placeholder`, `maxlength`, `required`, `readonly`, `disabled`, `checked`,
-//! `selected`, `aria-busy`, `method`), a link's `href`, an image's `src`, `alt`, `width`
+//! `selected`, `aria-busy`, `method`), a dialog's `open`, a link's `href`, an image's `src`, `alt`, `width`
 //! and `height`, and a row's `aria-setsize` and `aria-posinset`. They are what the producer wrote: what the user
 //! changed since lives in the elements' properties (`value`, `checked`), never in markup.
 //! Every element also has [`NODE_ATTRIBUTE`], its node id, first.
@@ -64,8 +65,12 @@ pub const LEAD_TAG: &str = "input";
 /// The attribute holding an element's node id, which events carry back.
 pub const NODE_ATTRIBUTE: &str = "data-rweb-node";
 
+/// The attribute a shell gives the element of a popover or menu while it is open: its place is then
+/// the shell's to say ([`stylesheet`]). No HTML a server writes has it.
+pub const OVER_ATTRIBUTE: &str = "data-rweb-over";
+
 /// The attributes [`shape`] may give an element, in the order it gives them.
-pub const ATTRIBUTES: [&str; 28] = [
+pub const ATTRIBUTES: [&str; 30] = [
     "class",
     "style",
     "data-rweb-id",
@@ -73,6 +78,7 @@ pub const ATTRIBUTES: [&str; 28] = [
     "tabindex",
     "aria-label",
     "aria-keyshortcuts",
+    "title",
     "method",
     "type",
     "name",
@@ -92,12 +98,13 @@ pub const ATTRIBUTES: [&str; 28] = [
     "height",
     "aria-setsize",
     "aria-posinset",
+    "open",
     "start",
     "scope",
 ];
 
 /// The attributes [`shape`] may give a lead element, in the order it gives them.
-pub const LEAD_ATTRIBUTES: [&str; 8] = [
+pub const LEAD_ATTRIBUTES: [&str; 9] = [
     "type",
     "role",
     "name",
@@ -106,6 +113,7 @@ pub const LEAD_ATTRIBUTES: [&str; 8] = [
     "disabled",
     "checked",
     "aria-keyshortcuts",
+    "title",
 ];
 
 /// The attributes [`shape`] may give an inner element, in the order it gives them.
@@ -113,8 +121,9 @@ pub const INNER_ATTRIBUTES: [&str; 1] = ["class"];
 
 /// The attributes that are on or off: [`shape`] gives them an empty value, and HTML writes
 /// them as their names alone.
-pub const BOOLEAN_ATTRIBUTES: [&str; 5] =
-    ["required", "readonly", "disabled", "selected", "checked"];
+pub const BOOLEAN_ATTRIBUTES: [&str; 6] = [
+    "required", "readonly", "disabled", "selected", "checked", "open",
+];
 
 /// Where a node's text goes in its element.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -214,6 +223,7 @@ pub fn shape(tree: &Tree, id: NodeId) -> Option<Shape> {
         Some(Element::Button) => {
             let mut a = control_attrs(p, "rweb-button", None);
             shortcut(&mut a, p);
+            title(&mut a, node.kind(), p);
             let submits = p.submits() == Some(true);
             a.push(("type", if submits { "submit" } else { "button" }.to_owned()));
             flag(
@@ -229,6 +239,7 @@ pub fn shape(tree: &Tree, id: NodeId) -> Option<Shape> {
             // script everything is shown.
             let mut a = control_attrs(p, "rweb-disclosure", None);
             shortcut(&mut a, p);
+            title(&mut a, node.kind(), p);
             a.push(("type", "button".to_owned()));
             flag(&mut a, "disabled", p.disabled() == Some(true));
             plain("button", a)
@@ -263,9 +274,10 @@ pub fn shape(tree: &Tree, id: NodeId) -> Option<Shape> {
                 text: Some(TextAt::Child),
             }
         }
-        Some(kind @ (Element::Checkbox | Element::Switch)) => {
-            let switch = kind == Element::Switch;
-            let a = control_attrs(p, if switch { "rweb-switch" } else { "rweb-check" }, None);
+        Some(check @ (Element::Checkbox | Element::Switch)) => {
+            let (switch, kind) = (check == Element::Switch, node.kind());
+            let mut a = control_attrs(p, if switch { "rweb-switch" } else { "rweb-check" }, None);
+            title(&mut a, kind, p);
             let mut lead = vec![("type", "checkbox".to_owned())];
             if switch {
                 lead.push(("role", "switch".to_owned()));
@@ -277,6 +289,8 @@ pub fn shape(tree: &Tree, id: NodeId) -> Option<Shape> {
             flag(&mut lead, "disabled", p.disabled() == Some(true));
             flag(&mut lead, "checked", p.checked() == Some(true));
             shortcut(&mut lead, p);
+            // What is read aloud is the lead, and the pointer may rest on the rest of the label.
+            title(&mut lead, kind, p);
             Shape {
                 tag: "label",
                 attrs: a,
@@ -340,6 +354,7 @@ pub fn shape(tree: &Tree, id: NodeId) -> Option<Shape> {
             let base = "display:block;color:inherit;text-decoration:none;";
             let mut a = text_attrs(p, "rweb-link-box", base);
             shortcut(&mut a, p);
+            title(&mut a, node.kind(), p);
             href(&mut a, p);
             plain("a", a)
         }
@@ -388,6 +403,15 @@ pub fn shape(tree: &Tree, id: NodeId) -> Option<Shape> {
             }
             plain(TAG, a)
         }
+        // What is open is the user's, and no HTML says it: without a script a dialog is where it is
+        // in the page, and what a popover or menu holds too.
+        Some(Element::Dialog) => {
+            let mut a = control_attrs(p, "rweb-dialog", None);
+            a.push(("open", String::new()));
+            plain("dialog", a)
+        }
+        Some(Element::Popover) => plain(TAG, control_attrs(p, "rweb-popover", None)),
+        Some(Element::Menu) => plain(TAG, control_attrs(p, "rweb-menu", None)),
         Some(Element::ListRest) => {
             let mut a = control_attrs(p, "rweb-rest", None);
             list_role(&mut a, p, "listitem");
@@ -566,6 +590,14 @@ fn shortcut(a: &mut Vec<(&'static str, String)>, p: &Props) {
     a.push(("aria-keyshortcuts", said));
 }
 
+/// Its tooltip, which the platform shows while the pointer rests on it, and the style sheet while it
+/// has the keyboard focus ([`stylesheet`]).
+fn title(a: &mut Vec<(&'static str, String)>, kind: NodeKind, p: &Props) {
+    if let Some(says) = crate::overlay::tooltip(kind, p) {
+        a.push(("title", says.to_owned()));
+    }
+}
+
 /// Where a link leads.
 fn href(a: &mut Vec<(&'static str, String)>, p: &Props) {
     if let Some(url) = p.href() {
@@ -714,6 +746,7 @@ fn box_attrs(p: &Props) -> Vec<(&'static str, String)> {
     }
     if clickable {
         shortcut(&mut out, p);
+        title(&mut out, NodeKind::Known(Element::Box), p);
     }
     out
 }
@@ -726,7 +759,7 @@ pub fn affected(prop: Prop) -> &'static [&'static str] {
         Prop::Key => &["data-rweb-id"],
         Prop::Label => &["aria-label"],
         Prop::Role => &["class", "role"],
-        Prop::Clickable => &["class", "role", "tabindex", "aria-keyshortcuts"],
+        Prop::Clickable => &["class", "role", "tabindex", "aria-keyshortcuts", "title"],
         Prop::Name => &["name"],
         Prop::Value => &["value", "selected", "checked"],
         Prop::Checked => &["checked"],
@@ -741,8 +774,11 @@ pub fn affected(prop: Prop) -> &'static [&'static str] {
         Prop::Href => &["href"],
         Prop::Src => &["src"],
         Prop::Shortcut => &["aria-keyshortcuts"],
+        Prop::Tooltip => &["title"],
         Prop::ImageWidth => &["width"],
         Prop::ImageHeight => &["height"],
+        // Where it is and what closes it is for the reader that shows it over the page.
+        Prop::Anchor | Prop::Side | Prop::SideAlign | Prop::MustAnswer | Prop::Closes => &[],
         // Its element: see [`retags`].
         Prop::HeadingLevel => &[],
         Prop::RowIndex => &["aria-posinset"],
@@ -879,8 +915,19 @@ fn state_css(out: &mut String, p: &Props) {
 /// it. A state the user's pointer or keyboard brings never shows on a disabled element. Every
 /// rule weighs the same, so of two states that hold the later of [`State::ALL`] shows.
 ///
-/// The last rule is for what the shell hides ([`crate::Controls::hidden`]): the platform's
-/// `hidden` says nothing to an element whose own style gives it a `display`.
+/// One rule is for what the shell hides ([`crate::Controls::hidden`]): the platform's `hidden` says
+/// nothing to an element whose own style gives it a `display`.
+///
+/// The others are for what a page shows over itself ([`crate::overlay`]). Without a script a dialog
+/// is a box where it is in the page, and looks like one. The dialog the shell opened is in the
+/// middle of the window, and the popover or menu it did ([`OVER_ATTRIBUTE`]) where it puts it; each
+/// is as large as what it holds, no larger than the window, and what does not fit scrolls. It hides
+/// what is under it unless its own style says otherwise.
+///
+/// The last are for tooltips: the platform shows a `title` to the pointer alone, so while its element
+/// has the keyboard focus the same text is below it. In what scrolls, which would cut that off, it
+/// is after what the element holds. It is no part of the element's name, which a `title` describes
+/// already.
 pub fn stylesheet() -> String {
     const DISABLED: &str = ":disabled,:has(>input:disabled)";
     let mut out = String::new();
@@ -907,6 +954,43 @@ pub fn stylesheet() -> String {
     let _ = writeln!(
         out,
         ":where([{NODE_ATTRIBUTE}][hidden]){{display:none!important}}"
+    );
+    const OVER: &str = "box-sizing:border-box;position:fixed;width:fit-content;\
+                        height:fit-content;max-width:100%;max-height:100%;overflow:auto;\
+                        background:Canvas;color:CanvasText;\
+                        box-shadow:0 2px 12px rgba(0,0,0,.25)";
+    let _ = writeln!(
+        out,
+        ":where(dialog[{NODE_ATTRIBUTE}]){{position:static;width:auto;height:auto;max-width:none;\
+         max-height:none;margin:0;border:0 solid;padding:0;background:none;color:inherit}}"
+    );
+    let _ = writeln!(
+        out,
+        ":where(dialog[{NODE_ATTRIBUTE}]:modal){{{OVER};margin:auto!important}}"
+    );
+    let _ = writeln!(
+        out,
+        ":where(dialog[{NODE_ATTRIBUTE}])::backdrop{{background:rgba(0,0,0,.3)}}"
+    );
+    let _ = writeln!(
+        out,
+        ":where([{OVER_ATTRIBUTE}]){{{OVER};inset:0 auto auto 0;margin:0!important;\
+         border:0 solid;padding:0;z-index:1}}"
+    );
+    const TIP: &str = ":is(:focus-visible,:has(>input:focus-visible))";
+    let tip = format!("[{NODE_ATTRIBUTE}][title]{TIP}");
+    let _ = writeln!(out, ":where({tip}){{position:relative}}");
+    let _ = writeln!(
+        out,
+        ":where({tip})::after{{content:attr(title);content:attr(title)/\"\";position:absolute;\
+         z-index:2;inset:100% auto auto 0;box-sizing:border-box;width:max-content;max-width:20rem;\
+         margin:4px 0;border-radius:4px;padding:4px 8px;background:CanvasText;color:Canvas;\
+         font:400 13px/1.4 system-ui,sans-serif;text-align:start;pointer-events:none}}"
+    );
+    let _ = writeln!(
+        out,
+        ":where(:is([{OVER_ATTRIBUTE}],dialog,.rweb-scroll) {tip})::after{{position:static;\
+         display:inline-block;margin:0 0 0 8px}}"
     );
     out
 }

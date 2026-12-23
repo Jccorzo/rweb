@@ -37,6 +37,7 @@ const ACTIONS: &str = "/orders/{id}/actions";
 const DELIVERY: &str = "/orders/{id}/delivery";
 const ABOUT: &str = "/orders/{id}/about";
 const ITEMS: &str = "/orders/{id}/items";
+const SHIPPING: &str = "/orders/{id}/shipping";
 const ARCHIVE: &str = "/archive";
 const HOST: &str = "shop.test";
 const ORIGIN: &str = "http://shop.test";
@@ -52,6 +53,7 @@ fn config() -> ServerConfig {
         .with_page_runs(DELIVERY, Runs::Server)
         .with_page_runs(ABOUT, Runs::Server)
         .with_page_runs(ITEMS, Runs::Server)
+        .with_page_runs(SHIPPING, Runs::Server)
         .with_page_runs(ARCHIVE, Runs::Server)
 }
 

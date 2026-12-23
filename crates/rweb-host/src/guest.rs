@@ -15,6 +15,8 @@
 //!   host ([`GuestHost`]) and answered as response records;
 //! - its view: each batch goes to a [`ViewReader`]; a batch the reader refuses keeps the last
 //!   good frame, and the guest is told to send a whole snapshot;
+//! - its timers, by its host's clock ([`GuestHost::now`]): each time one is due it is called, but
+//!   for a page that is not shown ([`GuestDriver::set_shown`]);
 //! - its log lines (`log` records, a panic's message among them), handed to its host, at most
 //!   [`contract::log::MAX_LINES`] per call and [`contract::log::MAX_LINE_BYTES`] per line, and
 //!   also when the call that wrote them then failed (a trap after a panic).
@@ -48,6 +50,7 @@ use rweb_view::{
 
 use crate::diag::Diagnostic;
 use crate::queue::InputQueue;
+use crate::timers::Timers;
 use crate::view::{Shown, ViewBatch, ViewReader};
 use crate::{LocalFuture, PageId};
 
@@ -814,9 +817,9 @@ pub trait GuestHost {
     }
 
     /// The time now, by the embedder's clock (since a start of its own): what the quiet time of
-    /// a text input is counted by (`docs/VIEW.md`, section 17). `None`, the default, without a
-    /// clock: such an input then reports each edit. As [`GuestHost::drawn`], it must not call the
-    /// driver.
+    /// a text input (`docs/VIEW.md`, section 17) and a page's timers are counted by. `None`, the
+    /// default, without a clock: such an input then reports each edit, and no timer starts. As
+    /// [`GuestHost::drawn`], it must not call the driver.
     fn now(&self) -> Option<Duration> {
         None
     }
@@ -888,6 +891,8 @@ struct Inner {
     follows: Follows,
     last_request: u32,
     in_flight: Vec<InFlight>,
+    /// The page's timers that run: requests too, answered when each is done.
+    timers: Timers,
     reader: ViewReader,
     view_instance: u64,
     view_seq: u64,
@@ -955,6 +960,7 @@ impl Inner {
             self.module = None;
             self.queue.clear();
             self.in_flight.clear();
+            self.timers.clear();
             self.follows = Follows::Yes;
             self.wake();
         }
@@ -1076,6 +1082,7 @@ impl GuestDriver {
                 follows: Follows::Yes,
                 last_request: 0,
                 in_flight: Vec::new(),
+                timers: Timers::default(),
                 reader: ViewReader::default(),
                 view_instance: 0,
                 view_seq: 0,
@@ -1189,28 +1196,38 @@ impl GuestDriver {
     /// Returns whether what it sends reaches the guest. When too many events are waiting
     /// ([`GuestLimits::max_queued_events`]), a click, a toggle, a choice or Enter does nothing
     /// (`false`), so the page never misses a change the user sees; typing goes on, and so does
-    /// opening and closing what the page does not hear of ([`reports_change`]).
+    /// opening and closing what the page does not hear of ([`reports_change`]), and closing a
+    /// dialog, popover or menu whether it does or not ([`Action::is_the_browsers`]).
     ///
     /// A report that waits for its input's quiet time and is due goes first
     /// ([`GuestDriver::tick`]).
     pub fn act(&self, action: Action) -> Result<bool, ControlError> {
+        self.act_when(action, Done::Now)
+    }
+
+    fn act_when(&self, action: Action, done: Done) -> Result<bool, ControlError> {
         self.tick();
-        let typing = matches!(
-            action,
-            Action::Edit { .. } | Action::Focus(_) | Action::Blur | Action::Compose { .. }
-        );
         let events = {
             let mut inner = self.inner.borrow_mut();
-            let typing = typing
-                || matches!(action, Action::Toggle(n) | Action::Activate(n)
-                    if is_disclosure(inner.reader.tree(), n)
-                        && !reports_change(inner.reader.tree(), n));
+            let tree = inner.reader.tree();
+            // What the browser does by itself says at most that each disclosure that was on is off.
+            let typing = match &action {
+                Action::Edit { .. } | Action::Focus(_) | Action::Compose { .. } => true,
+                Action::Toggle(n) | Action::Activate(n) if is_disclosure(tree, *n) => {
+                    !reports_change(tree, *n)
+                }
+                action => action.is_the_browsers(tree),
+            };
             let full = inner.queue.events() >= self.limits.max_queued_events
                 || inner.waiting_actions.len() >= self.limits.max_queued_events;
             if full && !typing {
                 return Ok(false);
             }
-            match inner.reader.act(action.clone()) {
+            let acted = match done {
+                Done::Now => inner.reader.act(action.clone()),
+                Done::BeforeItRan => inner.reader.act_late(action.clone()),
+            };
+            match acted {
                 Ok(events) => events,
                 Err(ControlError::NotRunning(_)) => {
                     inner.waiting_actions.push(action);
@@ -1231,10 +1248,11 @@ impl GuestDriver {
         Ok(true)
     }
 
-    /// Queues the report that waited for its text input's quiet time, if it is due by the
-    /// embedder's clock ([`GuestHost::now`]); like any typing, it finds room in a full queue.
-    /// Returns whether it queued one: there is then [work](GuestDriver::has_work). An embedder
-    /// with a timer calls it once [`GuestDriver::next_report`] has passed.
+    /// Queues what waited for its time and is due by the embedder's clock ([`GuestHost::now`]):
+    /// the report of a text input whose quiet time passed, and the page's timers. Like any
+    /// typing, a report finds room in a full queue; so does a timer, which waits there once.
+    /// Returns whether it queued anything: there is then [work](GuestDriver::has_work). An
+    /// embedder with a clock calls it once [`GuestDriver::next_due`] has passed.
     pub fn tick(&self) -> bool {
         let mut inner = self.inner.borrow_mut();
         let queued = self.queue_due(&mut inner);
@@ -1250,22 +1268,36 @@ impl GuestDriver {
             return false;
         };
         let events = inner.reader.tick(now);
-        if events.is_empty() || inner.state.stopped().is_some() {
+        if inner.state.stopped().is_some() {
             return false;
         }
-        inner.queue.push(events);
-        true
+        let fired = inner.timers.due(now, inner.shown);
+        let queued = !events.is_empty() || !fired.is_empty();
+        if !events.is_empty() {
+            inner.queue.push(events);
+        }
+        for timer in fired {
+            let number = timer.number;
+            inner.queue.push(vec![Event::Timer { timer: number }]);
+            if timer.done {
+                let done = Response::new(number, Outcome::Ok, Vec::new());
+                inner.queue.answer(done);
+            }
+        }
+        queued
     }
 
-    /// How long from now the report that waits for its text input's quiet time is due: zero when
-    /// it is overdue, `None` when none waits. It changes with what the user does
-    /// ([`GuestDriver::act`]) and with what the page draws.
-    pub fn next_report(&self) -> Option<Duration> {
+    /// How long from now something waits for its time (a text input's report, a timer of the
+    /// page): zero when it is overdue, `None` when nothing does. It changes with what the user
+    /// does ([`GuestDriver::act`]), with what the page draws and asks for, and with whether it is
+    /// shown.
+    pub fn next_due(&self) -> Option<Duration> {
         let inner = self.inner.borrow();
         if inner.state.stopped().is_some() {
             return None;
         }
-        let due = inner.reader.next_report()?;
+        let waits = [inner.reader.next_report(), inner.timers.next(inner.shown)];
+        let due = waits.into_iter().flatten().min()?;
         Some(due.saturating_sub(self.host.now()?))
     }
 
@@ -1291,7 +1323,7 @@ impl GuestDriver {
         self.inner.borrow().granted.clone()
     }
 
-    /// Requests waiting for their answer.
+    /// Requests waiting for their answer, but for its timers.
     pub fn in_flight(&self) -> usize {
         self.inner.borrow().in_flight.len()
     }
@@ -1344,6 +1376,17 @@ impl GuestDriver {
     /// [`GuestDriver::click`], with why the page did not take the click when it is the page's
     /// rules that refuse it ([`GuestDriver::act`]): a form too large to submit, above all.
     pub fn try_click(&self, node: NodeId) -> Result<bool, ControlError> {
+        self.click_when(node, Done::Now)
+    }
+
+    /// [`GuestDriver::try_click`] for a click the embedder kept until the guest took over the frame
+    /// it was made on: a dialog the user opened since does not take it back
+    /// ([`rweb_view::Controls::act_late`]).
+    pub fn late_click(&self, node: NodeId) -> Result<bool, ControlError> {
+        self.click_when(node, Done::BeforeItRan)
+    }
+
+    fn click_when(&self, node: NodeId, done: Done) -> Result<bool, ControlError> {
         let activates = self
             .inner
             .borrow()
@@ -1356,7 +1399,7 @@ impl GuestDriver {
                     || ControlKind::of(n.kind()).is_some()
             });
         if activates {
-            return self.act(Action::Activate(node));
+            return self.act_when(Action::Activate(node), done);
         }
         Ok(self.queue_with(|queue, _| queue.push(vec![Event::Click { node }])))
     }
@@ -1479,8 +1522,9 @@ impl GuestDriver {
     }
 
     /// Whether the user may see the page: `true` until its embedder says otherwise (a tab behind
-    /// another, a hidden window). A page driven by its server leaves no request there while it is
-    /// not shown, and asks for what it missed once it is again.
+    /// another, a hidden window). While it is not shown its timers wait, and a page driven by its
+    /// server leaves no request there. Once it is again, each timer whose time came meanwhile is
+    /// due, once ([`GuestDriver::next_due`]), and the page asks for what it missed.
     pub fn set_shown(&self, shown: bool) {
         let mut inner = self.inner.borrow_mut();
         if inner.shown == shown {
@@ -1677,7 +1721,7 @@ impl GuestDriver {
     fn take_over(&self, inner: &mut Inner) {
         let mut events = inner.reader.takeover();
         for action in std::mem::take(&mut inner.waiting_actions) {
-            if let Ok(more) = inner.reader.act(action) {
+            if let Ok(more) = inner.reader.act_late(action) {
                 events.extend(more);
             }
         }
@@ -1750,6 +1794,22 @@ impl GuestDriver {
                 Command::Unknown { .. } => {
                     Begun::Now(Response::new(number, Outcome::Unsupported, Vec::new()))
                 }
+                Command::StartTimer { after_ms, repeats } => {
+                    let now = self.host.now();
+                    match inner.timers.start(number, after_ms, repeats, now) {
+                        // Answered when it is done.
+                        Ok(()) => continue,
+                        Err(why) => Begun::Now(Response::message(number, Outcome::Error, &why)),
+                    }
+                }
+                Command::StopTimer { timer } => {
+                    inner.queue.drop_timer(timer);
+                    if inner.timers.stop(timer) {
+                        let done = Response::new(timer, Outcome::Ok, Vec::new());
+                        inner.queue.answer(done);
+                    }
+                    Begun::Now(Response::new(number, Outcome::Ok, Vec::new()))
+                }
                 _ => self.host.begin(request),
             };
             match begun {
@@ -1801,7 +1861,9 @@ impl GuestDriver {
                 return Err(StopReason::Ungranted(cap));
             }
         }
-        if inner.in_flight.len() + output.requests.len() > self.limits.max_in_flight {
+        let timers = |r: &&Request| matches!(r.command, Command::StartTimer { .. });
+        let requests = output.requests.len() - output.requests.iter().filter(timers).count();
+        if inner.in_flight.len() + requests > self.limits.max_in_flight {
             return Err(StopReason::TooManyInFlight);
         }
         Ok(output)
@@ -1873,6 +1935,15 @@ impl Drop for GuestDriver {
     }
 }
 
+/// When the user did what the driver is told of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Done {
+    /// Just now.
+    Now,
+    /// Before the guest ran, on the frame it took over.
+    BeforeItRan,
+}
+
 /// Whether node `node` of `tree` is a disclosure.
 fn is_disclosure(tree: &Tree, node: NodeId) -> bool {
     tree.get(node)
@@ -1880,10 +1951,13 @@ fn is_disclosure(tree: &Tree, node: NodeId) -> bool {
 }
 
 /// The capability a command needs, if any (`call`, a call of the page's own server
-/// functions, needs none).
+/// functions, needs none, and neither do its timers).
 pub fn capability_of(command: &Command) -> Option<Capability> {
     Some(match command {
-        Command::Call { .. } | Command::Unknown { .. } => return None,
+        Command::Call { .. }
+        | Command::StartTimer { .. }
+        | Command::StopTimer { .. }
+        | Command::Unknown { .. } => return None,
         Command::OriginGet { .. } => Capability::OriginHttp,
         Command::CrossOriginGet { .. } => Capability::CrossOriginHttp,
         Command::StoreGet { .. } | Command::StoreSet { .. } | Command::StoreRemove { .. } => {

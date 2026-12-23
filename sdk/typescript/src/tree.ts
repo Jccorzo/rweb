@@ -118,32 +118,48 @@ export function isStateStyle(tag: number): boolean {
 interface Declared {
   readonly stateStyles: number;
   readonly disclosures: number;
+  /** Dialogs, popovers and menus. */
+  readonly overlays: number;
   readonly shortcuts: number;
 }
 
-const NOTHING_DECLARED: Declared = { stateStyles: 0, disclosures: 0, shortcuts: 0 };
+const NOTHING_DECLARED: Declared = { stateStyles: 0, disclosures: 0, overlays: 0, shortcuts: 0 };
 
 /** What `n` declares. */
 function declaredBy(n: MutNode): Declared {
   let stateStyles = 0;
   for (const tag of n.props.keys()) if (STATE_PROPS.has(tag)) stateStyles += 1;
-  return { stateStyles, disclosures: n.kind.element === DISCLOSURE ? 1 : 0, shortcuts: n.props.has(SHORTCUT) ? 1 : 0 };
+  return {
+    stateStyles,
+    disclosures: n.kind.element === DISCLOSURE ? 1 : 0,
+    overlays: OVERLAYS.includes(n.kind.element) ? 1 : 0,
+    shortcuts: n.props.has(SHORTCUT) ? 1 : 0,
+  };
 }
 
 /** The elements without a box of their own, which nothing can show or hide. */
 const NO_BOX: readonly (ElementName | undefined)[] = ["text", ...RUNS, "option"];
 const KEY = PROPERTIES.key.tag;
 const TOGGLES = PROPERTIES.toggles.tag;
+const ANCHOR = PROPERTIES.anchor.tag;
+const CHECKED = PROPERTIES.checked.tag;
 
 /** Whether the property of tag `tag` names a node, or says which one a name is of. */
 function namesNode(tag: number): boolean {
-  return tag === KEY || tag === TOGGLES;
+  return tag === KEY || tag === TOGGLES || tag === ANCHOR;
 }
 
 /** The elements a form's submit carries when they are named. */
 const CONTROLS: readonly number[] = [...TEXT_INPUTS, ELEMENTS.checkbox.tag, ELEMENTS.switch.tag, ...LISTS];
 const CHECKS: readonly number[] = [ELEMENTS.checkbox.tag, ELEMENTS.switch.tag];
 const DISCLOSURE = ELEMENTS.disclosure.tag;
+const DIALOG = ELEMENTS.dialog.tag;
+const POPOVER = ELEMENTS.popover.tag;
+const MENU = ELEMENTS.menu.tag;
+/** What is shown over the page while the disclosure that toggles it is on. */
+const OVERLAYS: readonly number[] = [DIALOG, POPOVER, MENU];
+/** What no menu holds: a control the arrow keys move in, a list, and what is shown over the page itself. */
+const NO_ITEMS: readonly number[] = [...TEXT_INPUTS, ...LISTS, ELEMENTS.list.tag, ...OVERLAYS];
 const NAME = PROPERTIES.name.tag;
 const HEADER_ROW = PROPERTIES.header_row.tag;
 /** The properties that say something about a list's rows. */
@@ -385,6 +401,7 @@ export class Tree {
     this.declared = {
       stateStyles: this.declared.stateStyles - before.stateStyles + now.stateStyles,
       disclosures: this.declared.disclosures - before.disclosures + now.disclosures,
+      overlays: this.declared.overlays - before.overlays + now.overlays,
       shortcuts: this.declared.shortcuts - before.shortcuts + now.shortcuts,
     };
   }
@@ -416,8 +433,10 @@ class Batch {
   private readonly named: number[] = [];
   /** Nodes that lost a property, or whose `clickable` the batch set: they get the check on text and links at the end. */
   private readonly changed: number[] = [];
-  /** Whether the batch set or cleared a `key` or a `toggles`: what disclosures name gets the check at the end. */
+  /** Whether the batch set or cleared a `key`, a `toggles` or an `anchor`: what disclosures and overlays name gets the check at the end. */
   private keyed = false;
+  /** Whether the batch set a `checked`: how many overlays are open is counted again. */
+  private checked = false;
   /** Nodes that lost a child, and lists and rows whose numbers the batch changed: their lists get the check on rows at the end. */
   private readonly listed: number[] = [];
   /** Nodes whose `header_row` the batch set: their tables get the check on blocks at the end. */
@@ -586,6 +605,7 @@ class Batch {
     }
     if (changes.some(([tag]) => tag === NAME)) this.named.push(id);
     if (changes.some(([tag]) => namesNode(tag))) this.keyed = true;
+    if (changes.some(([tag]) => tag === CHECKED)) this.checked = true;
     if (changes.some(([tag, v]) => tag === CLICKABLE || v === undefined)) this.changed.push(id);
     if (changes.some(([tag]) => OF_LISTS.includes(tag))) this.listed.push(id);
     if (changes.some(([tag]) => tag === HEADER_ROW)) this.headed.push(id);
@@ -681,7 +701,7 @@ class Batch {
     if (images > this.limits.maxImages) return new Refusal("too_many_images", `the tree has ${images} images, over the limit of ${this.limits.maxImages}`);
     const refused = this.checkDeclared() ?? this.checkForms() ?? this.checkText() ?? this.checkLists() ?? this.checkBlocks();
     if (refused !== undefined) return refused;
-    return this.checkDepth() ?? this.checkToggles();
+    return this.checkDepth() ?? this.checkNamed();
   }
 
   private checkDepth(): Refusal | undefined {
@@ -725,11 +745,17 @@ class Batch {
     return undefined;
   }
 
-  /** Each disclosure names one node it can show and hide: one with a box, not itself nor around it, that no other names. A batch that places, removes and keys nothing cannot change it. */
-  private checkToggles(): Refusal | undefined {
-    if (this.tree._declared().disclosures === 0) return undefined;
-    if (this.placed.length === 0 && this.gone.size === 0 && !this.keyed) return undefined;
+  /**
+   * What disclosures and overlays name: each disclosure one node it can show and hide (one with a
+   * box, not itself nor around it, that no other names), and each dialog, popover and menu what
+   * [`checkOverlays`] says. A batch that places, removes, keys and opens nothing cannot change it.
+   */
+  private checkNamed(): Refusal | undefined {
+    const { disclosures: some, overlays: over } = this.tree._declared();
+    if (some === 0 && over === 0) return undefined;
+    if (this.placed.length === 0 && this.gone.size === 0 && !this.keyed && !(this.checked && over > 0)) return undefined;
     const disclosures: [number, string][] = [];
+    const overlays: number[] = [];
     const keyed = new Map<string, number[]>();
     for (const [id, node] of this.tree.walk()) {
       const key = node.props.get(KEY);
@@ -740,8 +766,9 @@ class Batch {
       }
       const toggles = node.props.get(TOGGLES);
       if (node.kind.element === DISCLOSURE) disclosures.push([id, toggles?.type === "string" ? toggles.value : ""]);
+      if (OVERLAYS.includes(node.kind.element)) overlays.push(id);
     }
-    const taken = new Set<number>();
+    const openers = new Map<number, number>();
     for (const [id, key] of disclosures) {
       const bad = (why: string) => new Refusal("bad_toggle", `node ${id} toggles no node it can: ${why}`, id);
       const [target, second] = keyed.get(key) ?? [];
@@ -749,8 +776,68 @@ class Batch {
       if (second !== undefined) return bad("several nodes have that key");
       if (NO_BOX.includes(drawnElement(this.nodes.get(target)!.kind))) return bad("the node has no box of its own");
       for (let up = id; up !== 0; up = this.nodes.get(up)!.parent) if (up === target) return bad("the node is the disclosure itself, or around it");
-      if (taken.has(target)) return bad("another disclosure toggles the node");
-      taken.add(target);
+      if (openers.has(target)) return bad("another disclosure toggles the node");
+      openers.set(target, id);
+    }
+    return this.checkOverlays(overlays, openers, keyed);
+  }
+
+  /** The nearest node around `id` whose element is one of `elements`, not counting itself. */
+  private around(id: number, elements: readonly number[]): number | undefined {
+    for (let up = this.nodes.get(id)!.parent; up !== 0; up = this.nodes.get(up)!.parent) {
+      if (elements.includes(this.nodes.get(up)!.kind.element)) return up;
+    }
+    return undefined;
+  }
+
+  /**
+   * The dialogs, popovers and menus `overlays`, in tree order, each toggled by the disclosure
+   * `openers` has for it (`docs/VIEW.md`, section 18): each is toggled by one; the anchor of a
+   * popover or menu is one node with a box, not in it; such a one is in the same dialog as what
+   * toggles it; a menu holds only items, and is opened from no menu that is opened from another;
+   * and no more are open than may be.
+   */
+  private checkOverlays(overlays: readonly number[], openers: ReadonlyMap<number, number>, keyed: ReadonlyMap<string, readonly number[]>): Refusal | undefined {
+    const element = (id: number) => this.nodes.get(id)!.kind.element;
+    /** The menu `id` is in, when nothing else that is shown over the page is nearer. */
+    const menuOf = (id: number) => {
+      const around = this.around(id, OVERLAYS);
+      return around !== undefined && element(around) === MENU ? around : undefined;
+    };
+    const targets = new Map([...openers].map(([target, id]) => [id, target]));
+    let open = 0;
+    for (const id of overlays) {
+      const bad = (why: string) => new Refusal("bad_overlay", `node ${id} is no dialog, popover or menu it can be: ${why}`, id);
+      const opener = openers.get(id);
+      if (opener === undefined) return bad("no disclosure toggles it");
+      const on = this.nodes.get(opener)!.props.get(CHECKED);
+      if (on?.type === "bool" && on.value) open += 1;
+      if (element(id) === DIALOG) continue;
+      const anchor = this.nodes.get(id)!.props.get(ANCHOR);
+      if (anchor?.type === "string") {
+        const [at, second] = keyed.get(anchor.value) ?? [];
+        if (at === undefined) return bad("no node has the key of its anchor");
+        if (second !== undefined) return bad("several nodes have the key of its anchor");
+        for (let up = at; up !== 0; up = this.nodes.get(up)!.parent) if (up === id) return bad("its anchor is the node itself, or in it");
+        if (NO_BOX.includes(drawnElement(this.nodes.get(at)!.kind))) return bad("its anchor has no box of its own");
+      }
+      if (this.around(id, [DIALOG]) !== this.around(opener, [DIALOG])) return bad("it and the disclosure that toggles it are not in the same dialog");
+      if (element(id) !== MENU) continue;
+      const above = menuOf(opener);
+      const first = above === undefined ? undefined : openers.get(above);
+      if (first !== undefined && menuOf(first) !== undefined) return bad("it is a menu two menus down");
+      const stack = [...this.nodes.get(id)!.children!].reverse();
+      while (stack.length > 0) {
+        const inside = stack.pop()!;
+        const target = targets.get(inside);
+        const opens = target !== undefined && (element(target) === DIALOG || element(target) === MENU);
+        if (NO_ITEMS.includes(element(inside)) || (element(inside) === DISCLOSURE && !opens)) return bad(`it is a menu, and node ${inside} is no item of one`);
+        const kids = this.nodes.get(inside)!.children ?? [];
+        for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i]!);
+      }
+    }
+    if (open > this.limits.maxOpenOverlays) {
+      return new Refusal("too_many_open", `the page has ${open} dialogs, popovers and menus open, over the limit of ${this.limits.maxOpenOverlays}`);
     }
     return undefined;
   }
@@ -824,8 +911,8 @@ class Batch {
    * The checks on text, links and images, for every part of the tree the batch placed and every
    * node that lost a property: runs of text are in a paragraph or heading, which holds only runs,
    * within the limit; a node has the properties its element must have; nothing the user acts on
-   * is in a link; and no link is in a button, checkbox or switch. An element this vocabulary does
-   * not have is taken for what is drawn instead.
+   * is in a link; no link is in a button, checkbox or switch; and no dialog, popover or menu is in
+   * any of them. An element this vocabulary does not have is taken for what is drawn instead.
    */
   private checkText(): Refusal | undefined {
     const max = this.limits.maxRuns;
@@ -856,7 +943,7 @@ class Batch {
         const click = n.props.get(CLICKABLE);
         const actedOn = ACTED_ON.includes(element) || (element === "box" && click?.type === "bool" && click.value);
         const misplaced = run ? element !== "text" && !RUNS.includes(element) : RUNS.includes(element);
-        if (misplaced || (inLink && actedOn) || (inLabel && LINKS.includes(element))) {
+        if (misplaced || (inLink && actedOn) || (inLabel && LINKS.includes(element)) || ((inLink || inLabel) && OVERLAYS.includes(n.kind.element))) {
           return new Refusal("misplaced", `node ${id} is where its element may not be`, id);
         }
         for (const prop of (element === undefined ? undefined : REQUIRED[element]) ?? []) {

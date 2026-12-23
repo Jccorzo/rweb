@@ -186,6 +186,113 @@ test "a request goes out only when granted, and its answer comes back once" {
     try gaveUp(&d, d.input("\x08\x00"));
 }
 
+/// A page that shows which of its timers came, and starts and stops them as clicks say.
+const Ticks = struct {
+    var label: view.NodeId = 0;
+    var once: guest.Timer = 0;
+    var every: guest.Timer = 0;
+    var stops: bool = false;
+    var ended: std.ArrayList(guest.Answer) = .empty;
+    var came: std.ArrayList(guest.Timer) = .empty;
+
+    pub fn start(page: *guest.Page) !void {
+        const root = try page.tree.create(.box);
+        try page.tree.setRoot(root);
+        try page.tree.set(root, &.{.{ .clickable = true }});
+        once = try page.startTimer(1500, .once);
+        every = try page.startTimer(1, .every);
+    }
+
+    pub fn click(page: *guest.Page, _: view.NodeId) !void {
+        try page.stopTimer(every);
+    }
+
+    pub fn timer(_: *guest.Page, t: guest.Timer) !void {
+        try came.append(testing.allocator, t);
+    }
+
+    pub fn answer(_: *guest.Page, a: guest.Answer) !void {
+        try ended.append(testing.allocator, a);
+    }
+};
+
+/// One call's input of events and answers: a click on node 1, a timer's event, an answer.
+fn happened(gpa: std.mem.Allocator, what: []const union(enum) { click, timer: guest.Timer, ok: u32, @"error": u32 }) ![]u8 {
+    var w = wire.Writer.init(gpa);
+    defer w.deinit();
+    for (what) |h| switch (h) {
+        .click, .timer => {
+            const events = try w.open(guest.input_tags.events);
+            const o = try w.open(if (h == .click) 1 else 25);
+            try w.integer(if (h == .click) 1 else h.timer);
+            try w.close(o);
+            try w.close(events);
+        },
+        .ok, .@"error" => |number| {
+            const o = try w.open(guest.input_tags.response);
+            try w.integer(number);
+            try w.integer(if (h == .ok) 0 else 1);
+            try w.close(o);
+        },
+    };
+    return w.bytes.toOwnedSlice(gpa);
+}
+
+test "a page is called when a timer comes, and not once it is over" {
+    const gpa = testing.allocator;
+    var d = guest.Driver(Ticks).init(gpa);
+    defer d.deinit();
+    defer Ticks.came.clearAndFree(gpa);
+    defer Ticks.ended.clearAndFree(gpa);
+    const start = try startRecord(gpa, &.{});
+    defer gpa.free(start);
+    try testing.expectEqual(guest.CallResult.ok, d.start(start));
+    // The snapshot, then the two requests: the shorter time is the least a host counts.
+    var r = wire.Reader.init(d.output());
+    _ = try r.record();
+    try testing.expectEqualSlices(u8, &.{ 1, 47, 0xdc, 0x0b, 0 }, (try r.record()).payload);
+    try testing.expectEqualSlices(u8, &.{ 2, 47, 100, 1 }, (try r.record()).payload);
+    try testing.expect(r.atEnd());
+
+    // One that comes once comes once, whatever a host says; one of no request is nobody's.
+    const first = try happened(gpa, &.{ .{ .timer = 1 }, .{ .ok = 1 }, .{ .timer = 1 }, .{ .timer = 2 }, .{ .timer = 2 }, .{ .timer = 9 } });
+    defer gpa.free(first);
+    try testing.expectEqual(guest.CallResult.ok, d.input(first));
+    try testing.expectEqualSlices(guest.Timer, &.{ 1, 2, 2 }, Ticks.came.items);
+
+    // Stopped by the click before it, one whose time came is not heard.
+    const second = try happened(gpa, &.{ .click, .{ .timer = 2 } });
+    defer gpa.free(second);
+    try testing.expectEqual(guest.CallResult.ok, d.input(second));
+    try testing.expectEqual(3, Ticks.came.items.len);
+    var out = wire.Reader.init(d.output());
+    try testing.expectEqualSlices(u8, &.{ 3, 49, 2 }, (try out.record()).payload);
+    // Stopping it again asks for nothing.
+    const third = try happened(gpa, &.{ .{ .ok = 2 }, .{ .ok = 3 }, .click });
+    defer gpa.free(third);
+    try testing.expectEqual(guest.CallResult.ok, d.input(third));
+    try testing.expectEqual(0, d.output().len);
+    try testing.expectEqual(3, Ticks.ended.items.len);
+    try testing.expectEqual(0, d.page.in_flight.items.len);
+}
+
+test "a page has so many timers, which are no requests that wait" {
+    const gpa = testing.allocator;
+    var page = guest.Page.init(gpa);
+    defer page.deinit();
+    for (0..guest.max_timers) |_| _ = try page.startTimer(1000, .every);
+    try testing.expectError(error.TooManyRequests, page.startTimer(1000, .once));
+    // One stopped makes room, also before the host said so.
+    try page.stopTimer(1);
+    _ = try page.startTimer(1000, .once);
+    page.requests_this_call = 0;
+    const call: guest.Request = .{ .call = .{ .name = "f", .schema = 0, .body = "" } };
+    // The stop waits for its answer as any request does.
+    for (0..guest.max_in_flight - 1) |_| _ = try page.request(call);
+    page.requests_this_call = 0;
+    try testing.expectError(error.TooManyRequests, page.request(call));
+}
+
 test "input the guest cannot read makes it give up before the page sees any of it" {
     const gpa = testing.allocator;
     const start = try startRecord(gpa, &.{});

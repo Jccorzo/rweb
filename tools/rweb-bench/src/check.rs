@@ -4,7 +4,8 @@
 //! WebAssembly, the worker, the DOM and the requests a cold load makes (Chrome's network log,
 //! `Network.requestWillBeSent`); then the page of text, links and a picture, its links
 //! followed; then the page with a form, typed into and submitted; then a page of what the browser
-//! carries out by itself ([`behaviours`]). Then the interactive pages driven by their server
+//! carries out by itself ([`behaviours`]), and one that shows a menu and a dialog over itself and has
+//! timers ([`overlays`]). Then the interactive pages driven by their server
 //! ([`driven`]), and a server whose guest loops forever in a click.
 //! Each check prints `ok` or why it failed; any failure fails the run. It writes nothing and
 //! times nothing. Then the Zig guest example's server (`examples/zig-guest`): a page with no
@@ -16,6 +17,7 @@ mod article;
 mod behaviours;
 mod driven;
 mod list;
+mod overlays;
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -154,6 +156,9 @@ pub fn run(
         let mut page = open(chrome, tmp, guard)?;
         outcomes.extend(behaviours::behaviours(&mut page, &base, guard, false));
         page.close();
+        let mut page = open(chrome, tmp, guard)?;
+        outcomes.extend(overlays::overlays(&mut page, &base, guard, false));
+        page.close();
     }
     {
         let server = Server::start(servers.orders, None)?;
@@ -162,6 +167,7 @@ pub fn run(
         outcomes.push(plain_form(&mut page, &base, guard));
         outcomes.push(plain_about(&mut page, &base, guard));
         outcomes.push(behaviours::plain(&mut page, &base, guard));
+        outcomes.push(overlays::plain(&mut page, &base, guard));
         outcomes.push(list::plain(&mut page, &base));
         page.close();
     }
@@ -204,6 +210,9 @@ pub fn run(
         let base = format!("http://{}", server.addr());
         let mut page = open(chrome, tmp, guard)?;
         outcomes.extend(behaviours::behaviours(&mut page, &base, guard, true));
+        page.close();
+        let mut page = open(chrome, tmp, guard)?;
+        outcomes.extend(overlays::overlays(&mut page, &base, guard, true));
         page.close();
     }
     {
@@ -1214,6 +1223,7 @@ pub fn looping_guest(build: Option<Vec<u8>>) -> Vec<u8> {
             "/orders/{id}/delivery".to_owned(),
             "/orders/{id}/about".to_owned(),
             "/orders/{id}/items".to_owned(),
+            "/orders/{id}/shipping".to_owned(),
             ARCHIVE.to_owned(),
         ],
         build,
@@ -1269,6 +1279,7 @@ mod tests {
             "/orders/{id}/delivery",
             "/orders/{id}/about",
             "/orders/{id}/items",
+            "/orders/{id}/shipping",
             ARCHIVE,
         ] {
             assert!(

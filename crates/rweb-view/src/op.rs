@@ -28,6 +28,11 @@ impl NodeId {
         self.0.get()
     }
 
+    /// Its number, which is not zero.
+    pub(crate) const fn number(self) -> NonZeroU32 {
+        self.0
+    }
+
     /// The id numbered after `last`, or the first one.
     pub fn after(last: Option<Self>) -> Self {
         Self(last.map_or(NonZeroU32::MIN, |n| n.0.saturating_add(1)))

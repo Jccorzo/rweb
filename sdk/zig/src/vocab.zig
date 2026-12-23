@@ -217,6 +217,14 @@ pub const Command = enum(u32) {
     /// permission for that origin; no cookies go or are kept. Answered with the body as UTF-8
     /// text.
     cross_origin_get = 33,
+    /// Asks to be called again after a time: the milliseconds (an integer; fewer than 100 count
+    /// as 100), then 0 for once or 1 for every time as many pass (a byte). Each time is a timer
+    /// event. Answered with an empty body when the timer is done: after its one event, or once
+    /// it is stopped.
+    start_timer = 47,
+    /// Stops a timer: the number of the request that started it (an integer). No event of it
+    /// comes after. Answered with an empty body, also when it was done already.
+    stop_timer = 49,
 
     /// The capability the command needs (`null`: none).
     pub fn capability(c: Command) ?Capability {
@@ -231,6 +239,8 @@ pub const Command = enum(u32) {
             .clipboard_write => .ClipboardWrite,
             .pick_file => .FilePickerRead,
             .cross_origin_get => .CrossOriginHttp,
+            .start_timer => null,
+            .stop_timer => null,
         };
     }
 };
@@ -292,9 +302,10 @@ pub const Element = enum(u32) {
     /// A box that leads, as a whole, to its `href`: the browser follows it, and the page is not
     /// asked.
     link_box = 19,
-    /// A button around its label that shows or hides the node its `toggles` names: the browser
-    /// carries it out, and the page hears of it only when its `report` says so. Its state is
-    /// `checked`: on while the node is shown.
+    /// A button around its label that shows or hides the node its `toggles` names, or opens or
+    /// closes it when that is a dialog, popover or menu: the browser carries it out, and the
+    /// page hears of it only when its `report` says so. Its state is `checked`: on while the
+    /// node is shown.
     disclosure = 20,
     /// A box whose content scrolls inside it along its `scroll_axis`: the reader says where it
     /// is scrolled to, and the page is not told.
@@ -309,9 +320,18 @@ pub const Element = enum(u32) {
     /// link to the others if there is one. A reader that asks for the rows it needs does not
     /// draw it.
     list_rest = 27,
+    /// A box shown over the page, in its middle, while the disclosure that toggles it is on:
+    /// nothing outside it can be used until it is closed (docs/VIEW.md, section 18).
+    dialog = 28,
+    /// A box shown over the page beside its `anchor` while the disclosure that toggles it is
+    /// on. A press outside it closes it.
+    popover = 29,
+    /// A popover of things to do, its items: the arrow keys, Home, End and first letters move
+    /// among them, and activating one closes it.
+    menu = 30,
     /// Text to read, and the root of a content page: blocks one below the other (paragraphs,
     /// headings, item lists, quotes, code blocks, tables, rules, figures, images), with nothing
-    /// in them that the user acts on but the links (docs/VIEW.md, section 18).
+    /// in them that the user acts on but the links (docs/VIEW.md, section 19).
     article = 32,
     /// A bulleted list, or a numbered one when it has a `list_start`: its children are items.
     item_list = 33,
@@ -368,6 +388,9 @@ pub const Element = enum(u32) {
             .list => .children,
             .row => .children,
             .list_rest => .children,
+            .dialog => .children,
+            .popover => .children,
+            .menu => .children,
             .article => .children,
             .item_list => .children,
             .item => .children,
@@ -411,6 +434,9 @@ pub const Element = enum(u32) {
             .list => .box,
             .row => .box,
             .list_rest => .box,
+            .dialog => .box,
+            .popover => .box,
+            .menu => .box,
             .article => .box,
             .item_list => .box,
             .item => .box,
@@ -523,6 +549,29 @@ pub const ScrollAxis = enum(u32) {
     vertical = 0,
     /// From side to side: its children are in a row, each as wide as it asks to be.
     horizontal = 1,
+};
+
+/// Which side of its anchor a popover or menu is on. It is on the opposite one when it does not
+/// fit there and fits better on that.
+pub const Side = enum(u32) {
+    /// Below it (the default).
+    bottom = 0,
+    /// Above it.
+    top = 1,
+    /// To its right.
+    right = 2,
+    /// To its left.
+    left = 3,
+};
+
+/// Where along the side of its anchor a popover or menu is.
+pub const SideAlign = enum(u32) {
+    /// Their left edges in line, or their top edges beside it (the default).
+    start = 0,
+    /// Their middles in line.
+    center = 1,
+    /// Their right edges in line, or their bottom edges beside it.
+    end = 2,
 };
 
 /// Where a table cell's text is, from side to side.
@@ -692,6 +741,23 @@ pub const Property = enum(u32) {
     row_height = 127,
     /// Which of its list's rows a row is, counted from 0. Every row must say it.
     row_index = 129,
+    /// The `key` of the node a popover or menu is beside (the disclosure that toggles it when
+    /// absent). It names one node of the page that is not the popover itself, nor in it.
+    anchor = 161,
+    /// Which side of its anchor a popover or menu is on (below when absent).
+    side = 163,
+    /// Where along that side it is (at the start when absent).
+    side_align = 165,
+    /// A dialog that Escape does not close: the user answers it with what is in it, or leaves
+    /// the page.
+    must_answer = 167,
+    /// A button that closes the dialog, popover or menu it is in when it is activated, whatever
+    /// else it does.
+    closes = 169,
+    /// A few words on what the node does, shown beside it while the pointer rests on it, or
+    /// while it has the keyboard focus and the browser shows it. On a button, a disclosure, a
+    /// link box, a clickable box, a checkbox or a switch.
+    tooltip = 171,
     /// An article's title: what its page is called.
     title = 201,
     /// The number of an item list's first item: the list is numbered (bulleted when absent).
@@ -780,6 +846,12 @@ pub const Prop = union(Property) {
     total_rows: u32,
     row_height: u32,
     row_index: u32,
+    anchor: []const u8,
+    side: Side,
+    side_align: SideAlign,
+    must_answer: bool,
+    closes: bool,
+    tooltip: []const u8,
     title: []const u8,
     list_start: u32,
     language: []const u8,
@@ -807,4 +879,7 @@ pub const Event = enum(u32) {
     /// A list needs other rows than it holds, for where the user scrolled to: the first and the
     /// last it should hold, counted from 0 (two integers, both included).
     viewport = 17,
+    /// The time of a timer came. It is about no node: where other events have a node's id it
+    /// has the timer's number, that of the request that started it.
+    timer = 25,
 };
