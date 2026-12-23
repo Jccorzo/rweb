@@ -1344,14 +1344,14 @@ fn typing_sends_one_report_once_the_user_paused() {
     page.at(200);
     page.types("ab");
     assert!(!page.driver.has_work());
-    assert_eq!(page.driver.next_report(), Some(Duration::from_millis(300)));
+    assert_eq!(page.driver.next_due(), Some(Duration::from_millis(300)));
     page.at(499);
-    assert_eq!(page.driver.next_report(), Some(Duration::from_millis(1)));
+    assert_eq!(page.driver.next_due(), Some(Duration::from_millis(1)));
     assert!(!page.driver.tick());
     page.at(700);
-    assert_eq!(page.driver.next_report(), Some(Duration::ZERO));
+    assert_eq!(page.driver.next_due(), Some(Duration::ZERO));
     assert!(page.driver.tick());
-    assert_eq!(page.driver.next_report(), None);
+    assert_eq!(page.driver.next_due(), None);
     page.answer_with(&[QUIET]);
     run(page.driver.settle());
     assert_eq!(page.events(), [vec![value(2, "ab")]]);
@@ -1419,6 +1419,223 @@ fn a_page_that_stopped_has_no_report_due() {
     page.types("a");
     assert!(page.driver.stop(StopReason::Ended));
     page.at(400);
-    assert_eq!(page.driver.next_report(), None);
+    assert_eq!(page.driver.next_due(), None);
+    assert!(!page.driver.tick());
+}
+
+// ---- a page's timers ------------------------------------------------------------------------
+
+fn n(number: u32) -> NonZeroU32 {
+    NonZeroU32::new(number).unwrap()
+}
+
+/// Request `number`: call the page in `after_ms`, or every time as many pass.
+fn starts(number: u32, after_ms: u32, repeats: bool) -> Request {
+    Request {
+        number: n(number),
+        command: Command::StartTimer { after_ms, repeats },
+    }
+}
+
+fn stops(number: u32, timer: u32) -> Request {
+    Request {
+        number: n(number),
+        command: Command::StopTimer { timer: n(timer) },
+    }
+}
+
+impl Typed {
+    /// The page answers its next call with `requests`, and the user makes it.
+    fn asks(&self, requests: Vec<Request>) {
+        let record = Output {
+            batch: None,
+            requests,
+        };
+        self.answer_with(&[AnswerRecord::Output(record.encode()), QUIET]);
+        assert!(self.driver.click(node(3)));
+        // Every request answered at once goes up in a call of its own.
+        for _ in 0..2 {
+            self.answer_with(&[QUIET]);
+        }
+        run(self.driver.settle());
+        self.link.script.borrow_mut().clear();
+        self.link.sent.borrow_mut().clear();
+    }
+
+    /// What is due is done, and the page hears of it: what it heard, in order.
+    fn hears(&self) -> Vec<String> {
+        self.driver.tick();
+        self.answer_with(&[QUIET]);
+        run(self.driver.settle());
+        self.link.script.borrow_mut().clear();
+        let sent = std::mem::take(&mut *self.link.sent.borrow_mut());
+        sent.iter().flat_map(|r| said(&r.body)).collect()
+    }
+}
+
+/// What a request's body says: `timer 1`, `click`, and how request 1 ended, `ok 1`.
+fn said(body: &[u8]) -> Vec<String> {
+    let mut all = Vec::new();
+    for input in decode_input(body).unwrap() {
+        match input {
+            Input::Events(bytes) => {
+                let events = decode_events(&bytes, &Limits::DEFAULT).unwrap();
+                all.extend(events.iter().map(|e| match e {
+                    Event::Timer { timer } => format!("timer {timer}"),
+                    Event::Click { .. } => "click".to_owned(),
+                    Event::Value { .. } => "value".to_owned(),
+                    e => format!("{e:?}"),
+                }));
+            }
+            Input::Response(r) => {
+                let how = r.known_outcome().unwrap().name();
+                all.push(format!("{how} {}", r.request));
+            }
+            _ => all.push("another record".to_owned()),
+        }
+    }
+    all
+}
+
+#[test]
+fn a_timer_calls_the_page_once_its_time_came_and_is_then_answered() {
+    let page = Typed::open(GuestLimits::DEFAULT);
+    page.at(5000);
+    page.asks(vec![starts(1, 1000, false)]);
+    assert_eq!(page.driver.next_due(), Some(Duration::from_millis(1000)));
+    page.at(5999);
+    assert!(!page.driver.tick());
+    // Waiting for its time is no work: the page is quiet, and its server hears nothing.
+    assert!(!page.driver.has_work());
+    page.at(6000);
+    assert_eq!(page.driver.next_due(), Some(Duration::ZERO));
+    assert_eq!(page.hears(), ["timer 1", "ok 1"]);
+    assert_eq!(page.driver.next_due(), None);
+}
+
+#[test]
+fn one_that_repeats_calls_a_page_that_is_behind_once_and_not_after_it_is_stopped() {
+    let page = Typed::open(GuestLimits::DEFAULT);
+    page.asks(vec![starts(1, 1000, true)]);
+    page.at(1000);
+    assert_eq!(page.hears(), ["timer 1"]);
+    // The server takes its time with the next, and two more come due.
+    let slow = page.answer();
+    page.at(2000);
+    assert!(page.driver.tick());
+    let driver = page.driver.clone();
+    let mut work: Work = Box::pin(async move { driver.settle().await });
+    assert!(poll_once(&mut work).is_none());
+    for at in [3000, 4000] {
+        page.at(at);
+        page.driver.tick();
+    }
+    assert_eq!(page.driver.next_due(), Some(Duration::from_millis(1000)));
+    assert!(poll_once(&mut work).is_none());
+    // Its answer stops it: the event that waits is not said.
+    let stop = Output {
+        batch: None,
+        requests: vec![stops(2, 1)],
+    };
+    slow.push(&bytes_of(&[AnswerRecord::Output(stop.encode()), QUIET]));
+    page.answer_with(&[QUIET]);
+    assert!(poll_once(&mut work).is_some());
+    let sent = page.link.sent.take();
+    let sent: Vec<Vec<String>> = sent.iter().map(|r| said(&r.body)).collect();
+    assert_eq!(sent, [vec!["timer 1"], vec!["ok 1", "ok 2"]]);
+    assert_eq!(page.driver.next_due(), None);
+}
+
+#[test]
+fn a_page_that_waits_twice_is_called_twice_when_it_keeps_up() {
+    let page = Typed::open(GuestLimits::DEFAULT);
+    page.asks(vec![starts(1, 1000, true), starts(2, 1500, false)]);
+    let mut heard = Vec::new();
+    for at in (500..=3000).step_by(500) {
+        page.at(at);
+        heard.push(page.hears());
+    }
+    let expected: [&[&str]; 6] = [
+        &[],
+        &["timer 1"],
+        &["timer 2", "ok 2"],
+        &["timer 1"],
+        &[],
+        &["timer 1"],
+    ];
+    assert_eq!(heard, expected);
+}
+
+#[test]
+fn a_page_out_of_sight_is_not_called_and_hears_of_each_timer_once_when_it_is_back() {
+    let page = Typed::open(GuestLimits::DEFAULT);
+    page.asks(vec![starts(1, 1000, true), starts(2, 1500, false)]);
+    page.driver.set_shown(false);
+    page.at(60_000);
+    assert_eq!(page.driver.next_due(), None);
+    assert!(!page.driver.tick());
+    // What the user does there still counts, and what is typed is still reported.
+    page.types("a");
+    assert_eq!(page.driver.next_due(), Some(Duration::from_millis(300)));
+    page.at(60_300);
+    assert_eq!(page.hears(), ["value"]);
+    page.driver.set_shown(true);
+    assert_eq!(page.driver.next_due(), Some(Duration::ZERO));
+    assert_eq!(page.hears(), ["timer 1", "timer 2", "ok 2"]);
+    // And goes on from there.
+    assert_eq!(page.driver.next_due(), Some(Duration::from_millis(1000)));
+}
+
+#[test]
+fn a_page_has_so_many_timers_and_they_are_no_requests_that_wait() {
+    let page = Typed::open(GuestLimits {
+        max_in_flight: 1,
+        ..GuestLimits::DEFAULT
+    });
+    // Asked for in one call, more than may wait for an answer.
+    let all = (1..=17).map(|n| starts(n, 1000, false)).collect();
+    let record = Output {
+        batch: None,
+        requests: all,
+    };
+    page.answer_with(&[AnswerRecord::Output(record.encode()), QUIET]);
+    page.answer_with(&[QUIET]);
+    assert!(page.driver.click(node(3)));
+    run(page.driver.settle());
+    assert_eq!(page.driver.state(), GuestState::Idle);
+    let answer = said(&page.link.sent.borrow()[1].body);
+    assert_eq!(answer, ["error 17"], "one too many");
+    page.link.sent.borrow_mut().clear();
+    page.at(1000);
+    assert_eq!(
+        page.hears().len(),
+        32,
+        "sixteen events, each with its answer"
+    );
+}
+
+#[test]
+fn a_host_without_a_clock_runs_no_timer() {
+    let live = Live::open();
+    let first = (BatchKind::Patch, ops("text 5 \"1\""));
+    live.answer_with(&[output(first, vec![starts(1, 1000, true)]), QUIET]);
+    live.answer_with(&[QUIET]);
+    live.click_and_settle();
+    assert_eq!(said(&live.sent()[1].body), ["error 1"]);
+    assert_eq!(
+        live.host.0.borrow().len(),
+        0,
+        "it is no business of the host's"
+    );
+    assert_eq!(live.driver.next_due(), None);
+}
+
+#[test]
+fn a_page_that_stopped_has_no_timer_due() {
+    let page = Typed::open(GuestLimits::DEFAULT);
+    page.asks(vec![starts(1, 1000, true)]);
+    assert!(page.driver.stop(StopReason::Ended));
+    page.at(1000);
+    assert_eq!(page.driver.next_due(), None);
     assert!(!page.driver.tick());
 }

@@ -185,7 +185,8 @@ impl GuestHost for RuntimeHost {
             Command::Call { name, schema, body } => {
                 return Begun::Later(call(tab.clone(), number, name, schema, body));
             }
-            Command::Unknown { .. } => {
+            // The driver carries out the timers itself.
+            Command::StartTimer { .. } | Command::StopTimer { .. } | Command::Unknown { .. } => {
                 return Begun::Now(Response::new(number, Outcome::Unsupported, Vec::new()));
             }
             Command::OriginGet { path } => CapOp::OriginGet(path),

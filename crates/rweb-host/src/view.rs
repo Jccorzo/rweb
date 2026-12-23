@@ -118,6 +118,11 @@ impl ViewReader {
         self.controls.act(&self.tree, action, &self.limits)
     }
 
+    /// [`ViewReader::act`] for what waited for the page to run ([`Controls::act_late`]).
+    pub fn act_late(&mut self, action: Action) -> Result<Vec<Event>, ControlError> {
+        self.controls.act_late(&self.tree, action, &self.limits)
+    }
+
     /// The reader's clock says `now` ([`Controls::tick`]): returns the report that is due.
     pub fn tick(&mut self, now: Duration) -> Vec<Event> {
         self.controls.tick(&self.tree, now)

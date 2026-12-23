@@ -9,6 +9,8 @@
 //! | a click, a change, a submit | anything | goes last; never merged, never dropped |
 //! | the rows a list needs | the rows the same list needed before | takes their place, there: one question, for where the user is now |
 //! | the rows a list needs | anything else | goes last |
+//! | a timer's time | the same timer's last time | is dropped: a page that is behind is called once |
+//! | a timer's time | anything else | goes last |
 //! | an answer | anything | goes last |
 //!
 //! A value is state, so only the newest matters; the rest are things that happened. A value
@@ -16,6 +18,7 @@
 //! would take the submit's older one for the newest.
 
 use std::collections::VecDeque;
+use std::num::NonZeroU32;
 
 use rweb_view::guest::{Input, Response, encode_input};
 use rweb_view::vocab::Outcome;
@@ -112,6 +115,7 @@ impl InputQueue {
                     Some(older) => *older = event,
                     None => rest.push(event),
                 },
+                Event::Timer { timer } if self.calls_for(*timer) => {}
                 _ => rest.push(event),
             }
         }
@@ -138,6 +142,24 @@ impl InputQueue {
     /// Queues the answer to a request.
     pub(crate) fn answer(&mut self, answer: Response) {
         self.waiting.push_back(Waiting::Answer(answer));
+    }
+
+    /// Whether the time of timer `timer` waits.
+    fn calls_for(&self, timer: NonZeroU32) -> bool {
+        self.waiting.iter().any(|w| match w {
+            Waiting::Events(events) => events.contains(&Event::Timer { timer }),
+            _ => false,
+        })
+    }
+
+    /// Drops the time of timer `timer` that waits: the page stopped it.
+    pub(crate) fn drop_timer(&mut self, timer: NonZeroU32) {
+        for w in &mut self.waiting {
+            if let Waiting::Events(events) = w {
+                events.retain(|e| *e != Event::Timer { timer });
+            }
+        }
+        self.waiting.retain(|w| !w.is_empty());
     }
 
     /// The rows list `node` needed before, while they wait: what newer ones take the place of.
@@ -227,8 +249,6 @@ impl InputQueue {
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroU32;
-
     use rweb_view::guest::decode_input;
     use rweb_view::{ControlValue, Field, RowRange};
 
@@ -360,6 +380,26 @@ mod tests {
         assert!(!q.asks_for_rows(node(2)));
         q.push(vec![needs(2, 40)]);
         assert_eq!(events_in(&q.take(LIMIT, false)), [needs(2, 40)]);
+    }
+
+    #[test]
+    fn a_timer_s_time_waits_once_and_not_when_the_page_stopped_it() {
+        let timer = |n| Event::Timer {
+            timer: NonZeroU32::new(n).unwrap(),
+        };
+        let mut queue = InputQueue::default();
+        for event in [timer(3), click(1), timer(4), timer(3)] {
+            queue.push(vec![event]);
+        }
+        assert_eq!(queue.events(), 3);
+        queue.drop_timer(NonZeroU32::new(4).unwrap());
+        assert_eq!(events_in(&queue.take(1 << 16, false)), [timer(3), click(1)]);
+        // What was taken is no longer in the way.
+        queue.push(vec![timer(3)]);
+        assert_eq!(events_in(&queue.take(1 << 16, false)), [timer(3)]);
+        queue.push(vec![timer(3)]);
+        queue.drop_timer(NonZeroU32::new(3).unwrap());
+        assert!(queue.is_empty());
     }
 
     #[test]

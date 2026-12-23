@@ -31,6 +31,7 @@ pub mod guest;
 pub mod module;
 mod queue;
 pub mod server_page;
+mod timers;
 pub mod view;
 
 pub use diag::Diagnostic;
