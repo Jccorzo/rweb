@@ -2,7 +2,7 @@
 
 import { element, type Desc, type Props } from "../src/build.js";
 import {
-  box, button, checkbox, code, disclosure, emphasis, form, heading, image, link, link_box, list, list_rest, option, paragraph, radio_group, row, scroll, select, strong, switch_, text, text_area, text_input,
+  box, button, checkbox, code, dialog, disclosure, emphasis, form, heading, image, link, link_box, list, list_rest, menu, option, paragraph, popover, radio_group, row, scroll, select, strong, switch_, text, text_area, text_input,
 } from "../src/elements.js";
 import { elementOfTag, propOfTag, type Tree } from "../src/tree.js";
 import { enumName, length, rgba, type Value } from "../src/values.js";
@@ -190,7 +190,10 @@ export function randomDesc(r: () => number, budget = 30, depth = 5): Desc {
   for (let i = 0; i < n && left > 0; i++) kids.push(make(2));
   // At most one disclosure in a tree, for the key it names is of one node: with what it toggles in a form, whose children stay.
   if (budget === 30 && r() < 0.4) {
-    kids.push(form({}, disclosure({ ...props(r, keys), toggles: "panel" }, text("more")), paragraph({ ...props(r, keys), key: "panel" }, text("hidden"))));
+    const panel = [paragraph, box, dialog, popover, menu][Math.floor(r() * 5)]!;
+    const beside = r() < 0.5 ? undefined : "label";
+    const label = { ...props(r, keys), ...(beside === undefined ? {} : { key: beside }), toggles: "panel" };
+    kids.push(form({}, disclosure(label, text("more")), panel({ ...props(r, keys), key: "panel", anchor: beside }, text("hidden"))));
   }
   return box(props(r, keys), ...kids);
 }

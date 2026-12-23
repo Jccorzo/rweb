@@ -72,7 +72,12 @@ ordinary browser (below, and [`WEB.md`](WEB.md)).
 - **What it can reach.** One import, `rweb.output`, through which it hands the host bytes. A
   module that imports anything else (WASI, a table, a memory, another function) is refused
   before it is instantiated. It has no clock, no randomness, no files, no sockets and no
-  threads; everything else it gets is the input records the host writes into its memory.
+  threads; everything else it gets is the input records the host writes into its memory. It may ask
+  to be called again after a time it chooses (`docs/GUEST.md`, section 4), and learns from that
+  that the time passed: a tenth of a second at the least, by a clock it does not see, so what it
+  can measure is far coarser than what the browser or another page does in a moment. It has a few of
+  these timers at once, each waits for the call before it, and none runs in a tab that is not in
+  front, so a page out of sight costs nothing.
 - **What it can ask.** Its output is view batches and requests, each request one of the
   vocabulary's commands. The host checks a whole output before any of it takes effect. Each
   capability command needs a grant of that kind for the page; asking without one stops the
@@ -272,13 +277,37 @@ The browser carries these out, and a page gains nothing by them it could not hav
   The browser binds its own shortcuts from the same list. A key counts only while the focus is in the
   page, so what is typed in the URL bar or in find never reaches it, and what is typed in a text input is
   text.
-- **Nothing is drawn over anything.** A state's style is colors and an opacity, of the node's own box,
-  and moves nothing. The ring that shows the focus stays the browser's.
+- **A look moves nothing.** A state's style is colors and an opacity, of the node's own box. The ring
+  that shows the focus stays the browser's.
 - **The declared is bounded**: styles of states, disclosures and keys in a tree, and the longest quiet
   time. A disclosure that names no node, itself or what it is in is refused, and what is hidden is worked
   out from which are closed, in one pass, so two that toggle each other cannot loop.
 
 A page with nothing running still opens and closes what it declared: that needs none of its code.
+
+### What a page shows over itself
+
+A dialog, a popover and a menu (`docs/VIEW.md`, section 18) are drawn over the page's content. That is what
+an attack that imitates the browser needs, so what they can cover is bounded:
+
+- **Only the page's own area.** The desktop browser places what is open inside the area the page is
+  drawn in and cuts it off at the area's edges. It never covers the URL bar, the tabs, a permission
+  prompt or the notice line, never leaves the window, and is never a window of the operating system's
+  own, whose frame would make a page's box look like the system's. So everything outside that area
+  is the browser's word, and nothing inside it is, as for a page without any of this: a dialog that
+  says it is the browser's is a picture of one, in the page.
+- **It has no other place to be.** A page does not say where one goes, only what it is beside. Without
+  colors of its own it has the page's default ones, and a dialog dims the page, not the browser.
+- **It traps nobody.** Escape closes the last one opened. A dialog that must be answered does not close
+  with it, and a page can open another as fast as it closes: neither is in the way of the address
+  bar, the back button, the tab's own close button or their keys, which are the browser's before
+  they are the page's. An open dialog takes the page from the user and nothing else.
+- **It takes the focus only in the page.** Opening one moves the focus while the page has it, not from
+  the URL bar or find. What the user is typing there stays there.
+- **An ordinary browser** shows a dialog and what is in it in its own top layer, inside the document's
+  viewport, by the same rules it has for every site.
+- **They are bounded**: how many a tree has, and how many are open at once. One beside a node that is
+  not there, or beside itself or what it holds, is refused with its batch.
 
 ## The wire
 

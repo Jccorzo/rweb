@@ -4,6 +4,7 @@ use std::fmt;
 
 use crate::behaviour::{ShortcutError, ToggleError};
 use crate::op::NodeId;
+use crate::overlay::OverlayError;
 use crate::url::UrlError;
 use crate::vocab::Prop;
 
@@ -207,6 +208,20 @@ pub enum ErrorKind {
         /// What is wrong with the node it names.
         why: ToggleError,
     },
+    /// A dialog, popover or menu that cannot be one.
+    BadOverlay {
+        /// The overlay.
+        node: NodeId,
+        /// What is wrong with it.
+        why: OverlayError,
+    },
+    /// The page would have more dialogs, popovers and menus open than the limit.
+    TooManyOpen {
+        /// How many it would have open.
+        open: usize,
+        /// The limit.
+        limit: usize,
+    },
     /// A `shortcut` a page may not bind.
     BadShortcut {
         /// What is wrong with it.
@@ -390,6 +405,8 @@ impl ErrorKind {
             Self::TooManyStateStyles { .. } => "too_many_state_styles",
             Self::TooManyDisclosures { .. } => "too_many_disclosures",
             Self::BadToggle { .. } => "bad_toggle",
+            Self::BadOverlay { .. } => "bad_overlay",
+            Self::TooManyOpen { .. } => "too_many_open",
             Self::BadShortcut { .. } => "bad_shortcut",
             Self::TooManyShortcuts { .. } => "too_many_shortcuts",
             Self::Misplaced(_) => "misplaced",
@@ -527,6 +544,18 @@ impl fmt::Display for ErrorKind {
             }
             Self::BadToggle { node, why } => {
                 write!(f, "node {node} toggles no node it can: {why}")
+            }
+            Self::BadOverlay { node, why } => {
+                write!(
+                    f,
+                    "node {node} is no dialog, popover or menu it can be: {why}"
+                )
+            }
+            Self::TooManyOpen { open, limit } => {
+                write!(
+                    f,
+                    "the tree would have {open} dialogs, popovers and menus open, more than {limit}"
+                )
             }
             Self::BadShortcut { why } => {
                 write!(f, "a page may not bind this `shortcut`: {why}")

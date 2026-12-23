@@ -41,6 +41,9 @@ pub struct Limits {
     pub max_state_styles: usize,
     /// The most disclosures in a whole tree.
     pub max_disclosures: usize,
+    /// The most dialogs, popovers and menus a page may have open at once. How many a tree may
+    /// hold follows from [`Limits::max_disclosures`]: each has one of its own.
+    pub max_open_overlays: usize,
     /// The most keys a whole tree may bind.
     pub max_shortcuts: usize,
     /// The most rows a list may hold at once, and the most a viewport event may ask for.
@@ -62,7 +65,7 @@ impl Limits {
     /// controls in a form, 1 MiB in a submit; and bounds on text and images: 1,024 runs in a
     /// paragraph, 8 KiB in a URL (as long as the browser follows), 8,192 pixels on an image's
     /// side, 256 images; and bounds on what a page declares for the browser to carry out: 8,192
-    /// styles of states, 1,024 disclosures and 256 keys; and bounds on long lists: 1,000 rows
+    /// styles of states, 1,024 disclosures, 8 open dialogs, popovers and menus, and 256 keys; and bounds on long lists: 1,000 rows
     /// held at once out of at most 1,000,000, 8,192 pixels in a row and 8,388,608 in a list (up
     /// to there a position is exact to half a pixel in a 32-bit float), a list in a row of
     /// another and no deeper.
@@ -84,6 +87,7 @@ impl Limits {
         max_images: 256,
         max_state_styles: 8192,
         max_disclosures: 1024,
+        max_open_overlays: 8,
         max_shortcuts: 256,
         max_list_rows: 1000,
         max_total_rows: 1_000_000,

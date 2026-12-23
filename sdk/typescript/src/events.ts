@@ -23,7 +23,7 @@ export interface SubmitField {
   readonly state: ControlState;
 }
 
-/** An event, with the node it is about. */
+/** An event, with the node it is about; a timer's is about none. */
 export type ViewEvent =
   | { readonly event: "click"; readonly node: number }
   | { readonly event: "value"; readonly node: number; readonly edits: number; readonly value: string }
@@ -31,6 +31,8 @@ export type ViewEvent =
   | { readonly event: "submit"; readonly node: number; readonly fields: readonly SubmitField[] }
   /** List `node` needs its rows from `first` to `last`, both included. */
   | { readonly event: "viewport"; readonly node: number; readonly first: number; readonly last: number }
+  /** The time of a timer came: the one that request `timer` of the page started. */
+  | { readonly event: "timer"; readonly timer: number }
   /** One this vocabulary does not have, which may be ignored. */
   | { readonly event: "unknown"; readonly tag: number; readonly node: number; readonly rest: Uint8Array };
 
@@ -42,7 +44,7 @@ export interface ReadEvent {
 
 type Reads<E extends EventName> = (r: ByteReader, node: number, limits: Limits) => Extract<ViewEvent, { event: E }>;
 
-/** How each event's payload is read after its node id. An event added to the vocabulary is read here. */
+/** How each event's payload is read after its first integer: the id of its node, or a timer's number. An event added to the vocabulary is read here. */
 const READERS: { readonly [E in EventName]: Reads<E> } = {
   click: (_, node) => ({ event: "click", node }),
   value: (r, node, limits) => ({ event: "value", node, edits: r.uleb(), value: inputText(r, limits) }),
@@ -60,6 +62,7 @@ const READERS: { readonly [E in EventName]: Reads<E> } = {
     return { event: "submit", node, fields };
   },
   viewport: (r, node) => ({ event: "viewport", node, first: r.uleb(), last: r.uleb() }),
+  timer: (_, timer) => ({ event: "timer", timer }),
 };
 
 const NAME_BY_TAG = new Map<number, EventName>((Object.keys(EVENTS) as EventName[]).map((name) => [EVENTS[name].tag, name]));

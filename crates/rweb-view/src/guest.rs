@@ -102,6 +102,14 @@ pub mod log {
     pub const MAX_LINE_BYTES: usize = 4096;
 }
 
+/// Timers: the bounds a host keeps ([`Command::StartTimer`]).
+pub mod timer {
+    /// The most timers of a page that run at once; one more is answered `error`.
+    pub const MAX: usize = 16;
+    /// The shortest time a timer counts, in milliseconds: a shorter one counts as this.
+    pub const MIN_MS: u32 = 100;
+}
+
 /// One log line a guest handed over.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LogLine {
@@ -407,6 +415,19 @@ pub enum Command {
         /// The URL.
         url: String,
     },
+    /// `start_timer`: calls the page again after a time, with an [`crate::Event::Timer`] that
+    /// names this request.
+    StartTimer {
+        /// The time, in milliseconds ([`timer::MIN_MS`]).
+        after_ms: u32,
+        /// Every time that long passes, rather than once.
+        repeats: bool,
+    },
+    /// `stop_timer`: stops a timer.
+    StopTimer {
+        /// The request that started it.
+        timer: NonZeroU32,
+    },
     /// A command this reader does not know whose tag says it may be skipped: a host answers
     /// it as `unsupported`.
     Unknown {
@@ -431,6 +452,8 @@ impl Command {
             Self::ClipboardWrite { .. } => command::CLIPBOARD_WRITE,
             Self::PickFile => command::PICK_FILE,
             Self::CrossOriginGet { .. } => command::CROSS_ORIGIN_GET,
+            Self::StartTimer { .. } => command::START_TIMER,
+            Self::StopTimer { .. } => command::STOP_TIMER,
             Self::Unknown { tag, .. } => *tag,
         }
     }
@@ -448,6 +471,8 @@ impl Command {
             Self::ClipboardWrite { .. } => "clipboard_write".into(),
             Self::PickFile => "pick_file".into(),
             Self::CrossOriginGet { .. } => "cross_origin_get".into(),
+            Self::StartTimer { .. } => "start_timer".into(),
+            Self::StopTimer { .. } => "stop_timer".into(),
             Self::Unknown { tag, .. } => format!("?{tag}"),
         }
     }
@@ -472,6 +497,11 @@ impl Command {
                 out.extend_from_slice(value.as_bytes());
             }
             Self::ClipboardRead | Self::PickFile => {}
+            Self::StartTimer { after_ms, repeats } => {
+                put_uleb(&mut out, *after_ms);
+                out.push(u8::from(*repeats));
+            }
+            Self::StopTimer { timer } => put_uleb(&mut out, timer.get()),
             Self::Unknown { payload, .. } => out.extend_from_slice(payload),
         }
         out
@@ -525,6 +555,31 @@ impl Command {
                 Self::PickFile
             }
             command::CROSS_ORIGIN_GET => Self::CrossOriginGet { url: rest(&mut r)? },
+            command::START_TIMER => {
+                let after_ms = r.uleb()?;
+                let at = r.offset();
+                let repeats = match r.take(1).map_err(GuestError::from)?[0] {
+                    0 => false,
+                    1 => true,
+                    value => {
+                        return Err(GuestError {
+                            offset: at,
+                            kind: GuestErrorKind::BadFlag { value },
+                        });
+                    }
+                };
+                none(&mut r)?;
+                Self::StartTimer { after_ms, repeats }
+            }
+            command::STOP_TIMER => {
+                let at = r.offset();
+                let timer = NonZeroU32::new(r.uleb()?).ok_or(GuestError {
+                    offset: at,
+                    kind: GuestErrorKind::ZeroRequest,
+                })?;
+                none(&mut r)?;
+                Self::StopTimer { timer }
+            }
             tag if skippable(tag) => Self::Unknown {
                 tag,
                 payload: r.rest().to_vec(),
@@ -741,6 +796,11 @@ pub enum GuestErrorKind {
     },
     /// A request numbered 0.
     ZeroRequest,
+    /// A byte that says yes or no and is neither 1 nor 0.
+    BadFlag {
+        /// The byte.
+        value: u8,
+    },
     /// A command this reader does not know whose tag is even.
     UnknownCommand {
         /// The tag.
@@ -805,6 +865,7 @@ impl fmt::Display for GuestErrorKind {
             Self::TooManyRequests { limit } => {
                 write!(f, "the output holds more than {limit} requests")
             }
+            Self::BadFlag { value } => write!(f, "{value} is neither 0 nor 1"),
             Self::ZeroRequest => f.write_str("a request number is zero"),
             Self::UnknownCommand { tag } => write!(f, "command {tag} is unknown and not skippable"),
             Self::FieldOrder { tag } => {

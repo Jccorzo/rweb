@@ -1,6 +1,6 @@
 {
   "about": "The vocabulary of the rweb view format: every record tag, element, property, enumerated value, event and command. docs/VIEW.md describes the format. The Rust tables (src/vocab.rs) and the vocabulary section of docs/VIEW.md are generated from this file; assigned-tags.txt records every tag ever assigned, and a tag is never reused or retyped. A record tag (operation, property, event, command) is skippable when its lowest bit is 1. Commands are the requests a guest page makes (docs/GUEST.md); a host that does not know a command answers it as unsupported, so every command tag is odd. `urls` is the one list of what a `url` value may be: the schemes an absolute one may have, and the characters besides ASCII letters and digits it may hold. `behaviours` holds the lists of what a page declares and the browser carries out by itself (docs/VIEW.md, section 17): `states` are the states a node's look may differ in, in the order they are laid over each other, and `state_styles` the style properties each may set, one property `<state>_<style>` for each pair; `max_quiet_time` is the longest `quiet_time`, in milliseconds. `shortcut_keys` are the keys a `shortcut` may name, and `typed_shortcut_keys` those it names by the character they type, so without `shift`. `reserved_keys` is the one list of the keys a page may not bind, each with who does something with it: `browser` (its own shortcuts, bound from this list), `page` (what the browser does with it in a page) and `web` (what web browsers do with it).",
-  "level": 5,
+  "level": 6,
   "urls": {
     "schemes": ["http", "https", "mailto"],
     "characters": "-._~:/?#[]@!$&'()*+,;=%"
@@ -148,7 +148,7 @@
     { "name": "link_box", "tag": 19, "level": 4, "content": "children", "fallback": "box",
       "doc": "A box that leads, as a whole, to its `href`: the browser follows it, and the page is not asked." },
     { "name": "disclosure", "tag": 20, "level": 5, "content": "children", "fallback": "box",
-      "doc": "A button around its label that shows or hides the node its `toggles` names: the browser carries it out, and the page hears of it only when its `report` says so. Its state is `checked`: on while the node is shown." },
+      "doc": "A button around its label that shows or hides the node its `toggles` names, or opens or closes it when that is a dialog, popover or menu: the browser carries it out, and the page hears of it only when its `report` says so. Its state is `checked`: on while the node is shown." },
     { "name": "scroll", "tag": 24, "level": 5, "content": "children", "fallback": "box",
       "doc": "A box whose content scrolls inside it along its `scroll_axis`: the reader says where it is scrolled to, and the page is not told." },
     { "name": "list", "tag": 25, "level": 5, "content": "children", "fallback": "box",
@@ -156,7 +156,13 @@
     { "name": "row", "tag": 26, "level": 5, "content": "children", "fallback": "box",
       "doc": "A row of a list: a box, at the place its `row_index` says." },
     { "name": "list_rest", "tag": 27, "level": 5, "content": "children", "fallback": "box",
-      "doc": "What a list says where only the rows it holds are shown: that they are not all, and a link to the others if there is one. A reader that asks for the rows it needs does not draw it." }
+      "doc": "What a list says where only the rows it holds are shown: that they are not all, and a link to the others if there is one. A reader that asks for the rows it needs does not draw it." },
+    { "name": "dialog", "tag": 28, "level": 6, "content": "children", "fallback": "box",
+      "doc": "A box shown over the page, in its middle, while the disclosure that toggles it is on: nothing outside it can be used until it is closed (docs/VIEW.md, section 18)." },
+    { "name": "popover", "tag": 29, "level": 6, "content": "children", "fallback": "box",
+      "doc": "A box shown over the page beside its `anchor` while the disclosure that toggles it is on. A press outside it closes it." },
+    { "name": "menu", "tag": 30, "level": 6, "content": "children", "fallback": "box",
+      "doc": "A popover of things to do, its items: the arrow keys, Home, End and first letters move among them, and activating one closes it." }
   ],
   "enums": [
     { "name": "unit", "level": 1, "doc": "The unit of a length.",
@@ -214,6 +220,19 @@
       "values": [
         { "name": "vertical", "value": 0, "level": 5, "doc": "Up and down (the default)." },
         { "name": "horizontal", "value": 1, "level": 5, "doc": "From side to side: its children are in a row, each as wide as it asks to be." }
+      ] },
+    { "name": "side", "level": 6, "doc": "Which side of its anchor a popover or menu is on. It is on the opposite one when it does not fit there and fits better on that.",
+      "values": [
+        { "name": "bottom", "value": 0, "level": 6, "doc": "Below it (the default)." },
+        { "name": "top", "value": 1, "level": 6, "doc": "Above it." },
+        { "name": "right", "value": 2, "level": 6, "doc": "To its right." },
+        { "name": "left", "value": 3, "level": 6, "doc": "To its left." }
+      ] },
+    { "name": "side_align", "level": 6, "doc": "Where along the side of its anchor a popover or menu is.",
+      "values": [
+        { "name": "start", "value": 0, "level": 6, "doc": "Their left edges in line, or their top edges beside it (the default)." },
+        { "name": "center", "value": 1, "level": 6, "doc": "Their middles in line." },
+        { "name": "end", "value": 2, "level": 6, "doc": "Their right edges in line, or their bottom edges beside it." }
       ] }
   ],
   "properties": [
@@ -344,7 +363,17 @@
     { "name": "row_height", "tag": 127, "level": 5, "type": "count",
       "doc": "About how high a row of a list is, in pixels: the room of a row the reader has not drawn yet. Every list must say it." },
     { "name": "row_index", "tag": 129, "level": 5, "type": "count",
-      "doc": "Which of its list's rows a row is, counted from 0. Every row must say it." }
+      "doc": "Which of its list's rows a row is, counted from 0. Every row must say it." },
+    { "name": "anchor", "tag": 161, "level": 6, "type": "string",
+      "doc": "The `key` of the node a popover or menu is beside (the disclosure that toggles it when absent). It names one node of the page that is not the popover itself, nor in it." },
+    { "name": "side", "tag": 163, "level": 6, "type": "enum:side",
+      "doc": "Which side of its anchor a popover or menu is on (below when absent)." },
+    { "name": "side_align", "tag": 165, "level": 6, "type": "enum:side_align",
+      "doc": "Where along that side it is (at the start when absent)." },
+    { "name": "must_answer", "tag": 167, "level": 6, "type": "bool",
+      "doc": "A dialog that Escape does not close: the user answers it with what is in it, or leaves the page." },
+    { "name": "closes", "tag": 169, "level": 6, "type": "bool",
+      "doc": "A button that closes the dialog, popover or menu it is in when it is activated, whatever else it does." }
   ],
   "events": [
     { "name": "click", "tag": 1, "level": 1, "payload": "none",
@@ -356,7 +385,9 @@
     { "name": "submit", "tag": 7, "level": 3, "payload": "fields",
       "doc": "The user submitted a form: how many named controls it has, then each in tree order: its node id, its name (a string), its edit count and its state." },
     { "name": "viewport", "tag": 17, "level": 5, "payload": "first last",
-      "doc": "A list needs other rows than it holds, for where the user scrolled to: the first and the last it should hold, counted from 0 (two integers, both included)." }
+      "doc": "A list needs other rows than it holds, for where the user scrolled to: the first and the last it should hold, counted from 0 (two integers, both included)." },
+    { "name": "timer", "tag": 25, "level": 6, "payload": "none",
+      "doc": "The time of a timer came. It is about no node: where other events have a node's id it has the timer's number, that of the request that started it." }
   ],
   "commands": [
     { "name": "call", "tag": 15, "level": 2, "payload": "name schema body", "capability": "none",
@@ -378,6 +409,10 @@
     { "name": "pick_file", "tag": 31, "level": 2, "payload": "none", "capability": "FilePickerRead",
       "doc": "Lets the user pick a file, behind the user's permission. Answered with 0 (cancelled) or 1, the file's name (a string) and its text (the rest)." },
     { "name": "cross_origin_get", "tag": 33, "level": 2, "payload": "string", "capability": "CrossOriginHttp",
-      "doc": "A GET of an URL on another origin (the rest of the payload), behind the user's permission for that origin; no cookies go or are kept. Answered with the body as UTF-8 text." }
+      "doc": "A GET of an URL on another origin (the rest of the payload), behind the user's permission for that origin; no cookies go or are kept. Answered with the body as UTF-8 text." },
+    { "name": "start_timer", "tag": 47, "level": 6, "payload": "ms repeats", "capability": "none",
+      "doc": "Asks to be called again after a time: the milliseconds (an integer; fewer than 100 count as 100), then 0 for once or 1 for every time as many pass (a byte). Each time is a timer event. Answered with an empty body when the timer is done: after its one event, or once it is stopped." },
+    { "name": "stop_timer", "tag": 49, "level": 6, "payload": "timer", "capability": "none",
+      "doc": "Stops a timer: the number of the request that started it (an integer). No event of it comes after. Answered with an empty body, also when it was done already." }
   ]
 }

@@ -39,6 +39,8 @@ pub const Limits = struct {
     max_state_styles: u32 = 8192,
     /// The disclosures in the tree.
     max_disclosures: u32 = 1024,
+    /// The dialogs, popovers and menus open at once.
+    max_open_overlays: u32 = 8,
     /// The keys the tree binds.
     max_shortcuts: u32 = 256,
     /// The rows in one list at once.
@@ -265,7 +267,7 @@ pub const TreeCheck = error{
     /// An option outside a select or radio group, or something else in one; a form in a form; a
     /// button, disclosure, control or link in a button, disclosure, checkbox or switch; a run of
     /// text outside a paragraph or heading, or something else in one; something the user acts on
-    /// in a link; a row or a `list_rest` outside a list, something else in one, or something after
+    /// in a link; a dialog, popover or menu in any of those; a row or a `list_rest` outside a list, something else in one, or something after
     /// its `list_rest`.
     Misplaced,
     /// A link without its `href`, a heading without its level, an image without its `src`, width
@@ -280,6 +282,11 @@ pub const TreeCheck = error{
     /// own (a text, a run of text, an option), of itself or of a node around it, or of one that
     /// another disclosure toggles.
     BadToggle,
+    /// A dialog, popover or menu that cannot be one (`docs/VIEW.md`, section 18): no disclosure
+    /// toggles it, its anchor is no node it can be beside, or a menu holds what is no item of one.
+    BadOverlay,
+    /// More dialogs, popovers and menus open than `max_open_overlays`.
+    TooManyOpen,
     TooManyShortcuts,
     TooManyOptions,
     TooManyControls,
@@ -321,6 +328,11 @@ const runs = [_]vocab.Element{ .strong, .emphasis, .code, .link };
 const links = [_]vocab.Element{ .link, .link_box };
 /// The elements the user acts on, besides a clickable box: none may be in a link.
 const acted_on = controls ++ links ++ [_]vocab.Element{ .form, .button, .disclosure };
+/// The elements shown over the page while the disclosure that toggles them is on.
+const overlays = [_]vocab.Element{ .dialog, .popover, .menu };
+/// What no menu holds: a control the arrow keys move in, a list, and what is shown over the page
+/// itself.
+const no_items = lists ++ overlays ++ [_]vocab.Element{ .text_input, .text_area, .list };
 /// The elements without a box of their own, which nothing can show or hide.
 const boxless = runs ++ [_]vocab.Element{ .text, .option };
 
@@ -707,6 +719,7 @@ pub const Tree = struct {
             const run = isOne(node.element, &runs);
             if (if (item.in_text) !run and !isOne(node.element, &.{.text}) else run) return error.Misplaced;
             if (item.in_label and isOne(node.element, &links)) return error.Misplaced;
+            if ((item.in_label or item.in_link) and isOne(node.element, &overlays)) return error.Misplaced;
             if (item.in_link) {
                 if (isOne(node.element, &acted_on)) return error.Misplaced;
                 if (isOne(node.element, &.{.box})) if (node.find(@backingInt(vocab.Property.clickable))) |at| {
@@ -749,12 +762,17 @@ pub const Tree = struct {
             });
         }
         if (reached != t.nodes.count()) return error.Unattached;
-        if (disclosures > 0) try t.checkToggles();
+        try t.checkNamed();
     }
 
-    /// Each disclosure names one node it can show and hide. Every node is in the tree.
-    fn checkToggles(t: *const Tree) TreeCheck!void {
-        const Keyed = struct { id: NodeId, several: bool = false, taken: bool = false };
+    /// The node a key is of.
+    const Keyed = struct { id: NodeId, several: bool = false };
+    /// The disclosure that toggles each node one does.
+    const Openers = std.AutoHashMapUnmanaged(NodeId, NodeId);
+
+    /// Each disclosure names one node it can show and hide, and each dialog, popover and menu is
+    /// what `checkOverlay` says. Every node is in the tree.
+    fn checkNamed(t: *const Tree) TreeCheck!void {
         var keyed: std.StringHashMapUnmanaged(Keyed) = .empty;
         defer keyed.deinit(t.gpa);
         var all = t.nodes.iterator();
@@ -763,17 +781,89 @@ pub const Tree = struct {
             const found = try keyed.getOrPut(t.gpa, key);
             if (found.found_existing) found.value_ptr.several = true else found.value_ptr.* = .{ .id = entry.key_ptr.* };
         }
+        var openers: Openers = .empty;
+        defer openers.deinit(t.gpa);
         all = t.nodes.iterator();
         while (all.next()) |entry| {
             if (!isOne(entry.value_ptr.element, &.{.disclosure})) continue;
-            const target = keyed.getPtr(entry.value_ptr.value(.toggles) orelse "") orelse return error.BadToggle;
-            if (target.several or target.taken) return error.BadToggle;
-            target.taken = true;
+            const target = keyed.get(entry.value_ptr.value(.toggles) orelse "") orelse return error.BadToggle;
+            if (target.several) return error.BadToggle;
+            const opener = try openers.getOrPut(t.gpa, target.id);
+            if (opener.found_existing) return error.BadToggle;
+            opener.value_ptr.* = entry.key_ptr.*;
             if (isOne(t.nodes.getPtr(target.id).?.element, &boxless)) return error.BadToggle;
             var up = entry.key_ptr.*;
             while (up != 0) : (up = t.nodes.getPtr(up).?.parent) {
                 if (up == target.id) return error.BadToggle;
             }
+        }
+        var open: u32 = 0;
+        all = t.nodes.iterator();
+        while (all.next()) |entry| {
+            if (!isOne(entry.value_ptr.element, &overlays)) continue;
+            const opener = openers.get(entry.key_ptr.*) orelse return error.BadOverlay;
+            const on = t.nodes.getPtr(opener).?.value(.checked) orelse "";
+            open += @intFromBool(on.len == 1 and on[0] == 1);
+            try t.checkOverlay(entry.key_ptr.*, opener, &keyed, &openers);
+        }
+        if (open > t.limits.max_open_overlays) return error.TooManyOpen;
+    }
+
+    /// The nearest node around `id` that is one of `elements`, not counting itself; 0 for none.
+    fn around(t: *const Tree, id: NodeId, comptime elements: []const vocab.Element) NodeId {
+        var up = t.nodes.getPtr(id).?.parent;
+        while (up != 0) : (up = t.nodes.getPtr(up).?.parent) {
+            if (isOne(t.nodes.getPtr(up).?.element, elements)) return up;
+        }
+        return 0;
+    }
+
+    /// The menu `id` is in, when no dialog or popover is nearer; 0 for none.
+    fn menuAround(t: *const Tree, id: NodeId) NodeId {
+        const up = t.around(id, &overlays);
+        return if (up != 0 and isOne(t.nodes.getPtr(up).?.element, &.{.menu})) up else 0;
+    }
+
+    /// The dialog, popover or menu `id`, which `opener` toggles: the anchor of a popover or menu is
+    /// one node with a box, not in it; such a one is in the same dialog as what toggles it; and a
+    /// menu holds only items, and is opened from no menu that is opened from another.
+    fn checkOverlay(
+        t: *const Tree,
+        id: NodeId,
+        opener: NodeId,
+        keyed: *const std.StringHashMapUnmanaged(Keyed),
+        openers: *const Openers,
+    ) TreeCheck!void {
+        const node = t.nodes.getPtr(id).?;
+        if (isOne(node.element, &.{.dialog})) return;
+        if (node.value(.anchor)) |key| {
+            const anchor = keyed.get(key) orelse return error.BadOverlay;
+            if (anchor.several or isOne(t.nodes.getPtr(anchor.id).?.element, &boxless)) return error.BadOverlay;
+            var up = anchor.id;
+            while (up != 0) : (up = t.nodes.getPtr(up).?.parent) {
+                if (up == id) return error.BadOverlay;
+            }
+        }
+        if (t.around(id, &.{.dialog}) != t.around(opener, &.{.dialog})) return error.BadOverlay;
+        if (!isOne(node.element, &.{.menu})) return;
+        if (openers.get(t.menuAround(opener))) |above| {
+            if (t.menuAround(above) != 0) return error.BadOverlay;
+        }
+        // What its disclosures open, from what each overlay is opened by.
+        var menus: std.AutoHashMapUnmanaged(NodeId, void) = .empty;
+        defer menus.deinit(t.gpa);
+        var all = openers.iterator();
+        while (all.next()) |entry| {
+            if (isOne(t.nodes.getPtr(entry.key_ptr.*).?.element, &.{ .dialog, .menu })) try menus.put(t.gpa, entry.value_ptr.*, {});
+        }
+        var stack: std.ArrayList(NodeId) = .empty;
+        defer stack.deinit(t.gpa);
+        try stack.appendSlice(t.gpa, node.children.items);
+        while (stack.pop()) |inside| {
+            const item = t.nodes.getPtr(inside).?;
+            if (isOne(item.element, &no_items)) return error.BadOverlay;
+            if (isOne(item.element, &.{.disclosure}) and !menus.contains(inside)) return error.BadOverlay;
+            try stack.appendSlice(t.gpa, item.children.items);
         }
     }
 
@@ -1184,6 +1274,102 @@ test "a disclosure names one node it can hide, as a reader checks it" {
         try t.set(one, &.{.{ .toggles = key }});
     }
     try testing.expectError(error.TooManyDisclosures, t.check());
+}
+
+/// Adds to `parent` a disclosure and the `element` it toggles, by `key`.
+fn opened(t: *Tree, parent: NodeId, element: vocab.Element, key: []const u8) ![2]NodeId {
+    const opener = try t.create(.disclosure);
+    try t.append(parent, opener);
+    try t.set(opener, &.{.{ .toggles = key }});
+    const over = try t.create(element);
+    try t.append(parent, over);
+    try t.set(over, &.{.{ .key = key }});
+    return .{ opener, over };
+}
+
+test "a dialog, popover or menu is toggled and has an anchor, as a reader checks it" {
+    var t = Tree.init(testing.allocator, .{ .max_open_overlays = 1 });
+    defer t.deinit();
+    const root = try t.create(.box);
+    try t.setRoot(root);
+    const alone = try t.create(.dialog);
+    try t.append(root, alone);
+    try testing.expectError(error.BadOverlay, t.check());
+    try t.remove(alone);
+    const ask, const dialog = try opened(&t, root, .dialog, "ask");
+    const tip, const popover = try opened(&t, root, .popover, "tip");
+    try t.check();
+    // Its anchor: missing, in it, without a box, then one it can be beside.
+    try t.set(popover, &.{.{ .anchor = "code" }});
+    try testing.expectError(error.BadOverlay, t.check());
+    const code = try t.create(.box);
+    try t.append(popover, code);
+    try t.set(code, &.{.{ .key = "code" }});
+    try testing.expectError(error.BadOverlay, t.check());
+    try t.remove(code);
+    const words = try t.create(.text);
+    try t.append(root, words);
+    try t.set(words, &.{.{ .key = "code" }});
+    try testing.expectError(error.BadOverlay, t.check());
+    try t.set(words, &.{.{ .key = "word" }});
+    try t.set(popover, &.{.{ .anchor = "ask" }});
+    try testing.expectError(error.BadToggle, blk: {
+        try t.set(root, &.{.{ .key = "ask" }});
+        break :blk t.check();
+    });
+    try t.clear(root, &.{.key});
+    try t.check();
+    // In the dialog, with what opens it outside.
+    try t.append(dialog, popover);
+    try testing.expectError(error.BadOverlay, t.check());
+    try t.append(dialog, tip);
+    try t.clear(popover, &.{.anchor});
+    try t.check();
+    // Two open, where one may be.
+    try t.set(ask, &.{.{ .checked = true }});
+    try t.check();
+    try t.set(tip, &.{.{ .checked = true }});
+    try testing.expectError(error.TooManyOpen, t.check());
+    try t.set(tip, &.{.{ .checked = false }});
+    // None is in a button.
+    const button = try t.create(.button);
+    try t.append(root, button);
+    try t.append(button, dialog);
+    try testing.expectError(error.Misplaced, t.check());
+}
+
+test "a menu holds items, and opens one more, as a reader checks it" {
+    var t = Tree.init(testing.allocator, .{});
+    defer t.deinit();
+    const root = try t.create(.box);
+    try t.setRoot(root);
+    _, const menu = try opened(&t, root, .menu, "a");
+    for ([_]vocab.Element{ .button, .checkbox }) |element| try t.append(menu, try t.create(element));
+    try t.check();
+    for ([_]vocab.Element{ .text_input, .radio_group, .select }) |element| {
+        const control = try t.create(element);
+        try t.append(menu, control);
+        try testing.expectError(error.BadOverlay, t.check());
+        try t.remove(control);
+    }
+    // An item may open a dialog, but hide no part of the page.
+    const item, const other = try opened(&t, root, .dialog, "b");
+    try t.append(menu, item);
+    try t.check();
+    try t.remove(other);
+    const part = try t.create(.box);
+    try t.append(root, part);
+    try t.set(part, &.{.{ .key = "b" }});
+    try testing.expectError(error.BadOverlay, t.check());
+    try t.remove(part);
+    // A menu from its item, and one from an item of that.
+    const second = try t.create(.menu);
+    try t.append(root, second);
+    try t.set(second, &.{.{ .key = "b" }});
+    try t.check();
+    const last, _ = try opened(&t, root, .menu, "c");
+    try t.append(second, last);
+    try testing.expectError(error.BadOverlay, t.check());
 }
 
 test "a disclosure of a list or in a row comes and goes with it, as a reader checks it" {

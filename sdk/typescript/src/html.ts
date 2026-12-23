@@ -185,7 +185,13 @@ export function stylesheet(): string {
     }
   }
   // What the shell hides: an element whose own style gives it a `display` would show in spite of `hidden`.
-  return `${out}:where([${NODE_ATTRIBUTE}][hidden]){display:none!important}\n`;
+  out += `:where([${NODE_ATTRIBUTE}][hidden]){display:none!important}\n`;
+  // What is shown over the page: a dialog is a box where it is until a script opens it, in the middle of the window; a popover or menu is where the script puts it.
+  const over = "box-sizing:border-box;position:fixed;width:fit-content;height:fit-content;max-width:100%;max-height:100%;overflow:auto;background:Canvas;color:CanvasText;box-shadow:0 2px 12px rgba(0,0,0,.25)";
+  out += `:where(dialog[${NODE_ATTRIBUTE}]){position:static;width:auto;height:auto;max-width:none;max-height:none;margin:0;border:0 solid;padding:0;background:none;color:inherit}\n`;
+  out += `:where(dialog[${NODE_ATTRIBUTE}]:modal){${over};margin:auto!important}\n`;
+  out += `:where(dialog[${NODE_ATTRIBUTE}])::backdrop{background:rgba(0,0,0,.3)}\n`;
+  return `${out}:where([data-rweb-over]){${over};inset:0 auto auto 0;margin:0!important;border:0 solid;padding:0;z-index:1}\n`;
 }
 
 /** An attribute: its name and value, or `true` for a boolean attribute, written as its name alone. */
@@ -398,6 +404,13 @@ export function shape(tree: Tree, id: number): Shape | undefined {
       return { tag: TAG, attributes: common(without(node, [...ROOM, "flow", "align", "justify"]), "rweb-list", "list", "display:flex;flex-direction:column;") };
     case "row":
       return row(tree, node);
+    // What is open is the user's: no HTML says it, and without a script each is where it is in the page.
+    case "dialog":
+      return { tag: "dialog", attributes: [...common(node, "rweb-dialog"), ["open", true]] };
+    case "popover":
+      return { tag: TAG, attributes: common(node, "rweb-popover") };
+    case "menu":
+      return { tag: TAG, attributes: common(node, "rweb-menu") };
     case "list_rest":
       return { tag: TAG, attributes: common(node, "rweb-rest", "listitem") };
     default: {

@@ -133,15 +133,17 @@ as it would for any value it cannot represent.
 ### Events
 
 An event sequence is a sequence of records, as a batch is. Each payload starts with the node's
-id; what follows depends on the event:
+id, or for a `timer`, which is about no node, with the timer's number (not 0 either); what follows
+depends on the event:
 
-| Tag | Event | After the id |
+| Tag | Event | After that integer |
 |---|---|---|
 | 1 | `click` | nothing |
 | 3 | `value` | the edit count (an integer), then the value: UTF-8, to the end of the payload |
 | 5 | `change` | the edit count (an integer), then the new state (below) |
 | 7 | `submit` | the number of fields (an integer), then each field: the control's node id (an integer), its name (its length, then UTF-8), its edit count (an integer) and its state |
 | 17 | `viewport` | the first and the last row (two integers), counted from 0, both included |
+| 25 | `timer` | nothing |
 
 A control's **state** is one byte, and for two of them a string (its length as an integer, then
 UTF-8):
@@ -155,7 +157,7 @@ UTF-8):
 | 4 | no option chosen | nothing |
 
 Any other byte is `bad_state`. Sections 14 and 16 say when each event is sent and what the counts
-mean, and `docs/GUEST.md`, section 2, which of them a page does not take. An unknown event with an
+mean, `docs/GUEST.md`, section 4, when a `timer` is, and `docs/GUEST.md`, section 2, which of them a page does not take. An unknown event with an
 odd tag is kept as unknown (its node and the rest of its payload) for the receiver to ignore; an
 unknown even tag is `unknown_record`. The batch limits on bytes and records apply.
 
@@ -216,7 +218,8 @@ After the last operation, in this order (at the offset equal to the batch's leng
 8. text and links are where they may be (`misplaced`, naming the node): a `strong`, `emphasis`,
    `code` or `link` is a child of a `paragraph` or `heading`, and those hold nothing else but
    `text`; no form, button, disclosure, control, link or `clickable` box is inside a `link_box`;
-   no link is inside a `button`, `disclosure`, `checkbox` or `switch`;
+   no link is inside a `button`, `disclosure`, `checkbox` or `switch`; and no `dialog`, `popover`
+   or `menu` is inside any of these or a `link_box`;
 9. a node has what its element cannot do without (`missing_property`, naming both): a `link` or
    `link_box` its `href`, a `heading` its `heading_level`, an `image` its `src`, `image_width`
    and `image_height`, a `list` its `total_rows` and `row_height`, a `row` its `row_index`, a
@@ -233,7 +236,15 @@ After the last operation, in this order (at the offset equal to the batch's leng
 13. each `disclosure` toggles a node it can (`bad_toggle`, naming the first in document order that
     does not): its `toggles` is the `key` of exactly one node, which has a box of its own (it is no
     `text`, run of text or `option`), is neither the disclosure nor around it, and is no other
-    disclosure's.
+    disclosure's;
+14. each `dialog`, `popover` and `menu` is one it can be (`bad_overlay`, naming the first in
+    document order that is not), as section 18 says: a disclosure toggles it; the `anchor` of a
+    popover or menu, if it has one, is the `key` of exactly one node, which has a box of its own and
+    is neither the popover nor in it; the popover or menu and its disclosure are in the same
+    `dialog`, or both in none; and a menu holds only what may be in one, and is opened from no menu
+    that is itself opened from a menu;
+15. the page has at most `max_open_overlays` of them open (`too_many_open`): those whose disclosure
+    it wrote as `checked`.
 
 An element a reader does not know counts as the element it draws instead (section 6). Checks 8
 to 10 are made node by node.
@@ -275,6 +286,7 @@ Limits are always on. One `Limits` value is passed to every decode, apply and re
 | `max_images` | 256 | images in the tree |
 | `max_state_styles` | 8,192 | styles of states (section 17) in the tree |
 | `max_disclosures` | 1,024 | disclosures in the tree |
+| `max_open_overlays` | 8 | dialogs, popovers and menus open at once (section 18), as the page writes it and as the user opens them |
 | `max_shortcuts` | 256 | keys the tree binds |
 | `max_list_rows` | 1,000 | rows a list holds at once, and the most a `viewport` event can ask for |
 | `max_total_rows` | 1,000,000 | rows a list says it has |
@@ -308,7 +320,7 @@ Every refusal is an error code and a byte offset into the batch:
 | `url_too_long`, `out_of_range`, `bad_shortcut` | the operation's record |
 | `edits_backwards`, `edits_ahead` | the record of the operation that carries the count |
 | `submit_too_large` | the event's record |
-| `unattached`, `too_many_nodes`, `tree_too_large`, `too_many_images`, `too_many_state_styles`, `too_many_disclosures`, `too_many_shortcuts`, `misplaced`, `too_many_options`, `duplicate_name`, `too_many_controls`, `missing_property`, `too_many_runs`, `list_too_deep`, `list_too_high`, `too_many_rows`, `row_outside`, `row_order`, `missing_rest`, `too_deep` (at the end), `bad_toggle` | the batch's length (`too_many_controls` in a submit event: its number of fields) |
+| `unattached`, `too_many_nodes`, `tree_too_large`, `too_many_images`, `too_many_state_styles`, `too_many_disclosures`, `too_many_shortcuts`, `misplaced`, `too_many_options`, `duplicate_name`, `too_many_controls`, `missing_property`, `too_many_runs`, `list_too_deep`, `list_too_high`, `too_many_rows`, `row_outside`, `row_order`, `missing_rest`, `too_deep` (at the end), `bad_toggle`, `bad_overlay`, `too_many_open` | the batch's length (`too_many_controls` in a submit event: its number of fields) |
 
 ## 6. What a reader does with what it does not know
 
@@ -329,7 +341,8 @@ its words, an image as its alternative text, a box that is a link as a box, and 
 box around its label, with what it toggles in sight: everything there is to read, with nothing to
 press. It shows a scroll container as a box with all that is in it, and a long list as the rows it
 holds, then how many there are in all and the link to them: not all of them, and it says so
-(section 16).
+(section 16). It shows a dialog, popover or menu as a box where it is in the page: shown and hidden by
+its disclosure, for a reader that knows those, and always in sight for one that does not.
 
 ## 7. One tree, one encoding
 
@@ -494,8 +507,9 @@ page of text, links and an image and what is refused of those. `11-scroll-and-li
 scroll containers and a long list whose rows come and go, with what is refused of those, and
 `12-viewport-events.json` its event. `13-behaviours.json` has a page of what the browser carries
 out by itself (section 17), what is refused of it, and the same page as a reader sees it that does
-not know the level. `06-guest.json` lists each command as a request record, each response record
-and each input record of the guest contract with its bytes (`docs/GUEST.md`, section 7), and
+not know the level. `14-overlays.json` has the same of dialogs, popovers and menus (section 18), and
+`15-timer-events.json` the event of a timer. `06-guest.json` lists each command as a request
+record, each response record and each input record of the guest contract with its bytes (`docs/GUEST.md`, section 7), and
 `09-answers.json` the answers of a server that drives a page (`docs/PROTOCOL.md`, section 11.3).
 An encoder must turn each record's text into its bytes, and each canonical step's tree into
 exactly the step's bytes; a reader must turn each step's bytes into its dump or its error.
@@ -521,7 +535,7 @@ vocabulary level it appeared in, and a description. Tags are only ever added:
 
 <!-- vocabulary: generated from crates/rweb-view/vocabulary.json -->
 
-Vocabulary level 5.
+Vocabulary level 6.
 
 A `url` value holds ASCII letters, ASCII digits and `-._~:/?#[]@!$&'()*+,;=%`, and no other character; one that names a scheme names `http`, `https`, `mailto`.
 
@@ -551,6 +565,8 @@ Commands (requests a guest page makes, `docs/GUEST.md`; they share the operation
 | 29 | `clipboard_write` | string | `ClipboardWrite` | 2 | Puts text (the rest of the payload) on the clipboard, behind the user's permission. Answered with an empty body. |
 | 31 | `pick_file` | none | `FilePickerRead` | 2 | Lets the user pick a file, behind the user's permission. Answered with 0 (cancelled) or 1, the file's name (a string) and its text (the rest). |
 | 33 | `cross_origin_get` | string | `CrossOriginHttp` | 2 | A GET of an URL on another origin (the rest of the payload), behind the user's permission for that origin; no cookies go or are kept. Answered with the body as UTF-8 text. |
+| 47 | `start_timer` | ms repeats | none | 6 | Asks to be called again after a time: the milliseconds (an integer; fewer than 100 count as 100), then 0 for once or 1 for every time as many pass (a byte). Each time is a timer event. Answered with an empty body when the timer is done: after its one event, or once it is stopped. |
+| 49 | `stop_timer` | timer | none | 6 | Stops a timer: the number of the request that started it (an integer). No event of it comes after. Answered with an empty body, also when it was done already. |
 
 Elements:
 
@@ -575,11 +591,14 @@ Elements:
 | 17 | `link` | text | `text` | 4 | A run of text in a paragraph or heading that leads to its `href`: the browser follows it, and the page is not asked. |
 | 18 | `image` | text | `text` | 4 | The image at its `src`, in a box of its `image_width` and `image_height`; its text is its alternative text (empty for a decoration). |
 | 19 | `link_box` | children | `box` | 4 | A box that leads, as a whole, to its `href`: the browser follows it, and the page is not asked. |
-| 20 | `disclosure` | children | `box` | 5 | A button around its label that shows or hides the node its `toggles` names: the browser carries it out, and the page hears of it only when its `report` says so. Its state is `checked`: on while the node is shown. |
+| 20 | `disclosure` | children | `box` | 5 | A button around its label that shows or hides the node its `toggles` names, or opens or closes it when that is a dialog, popover or menu: the browser carries it out, and the page hears of it only when its `report` says so. Its state is `checked`: on while the node is shown. |
 | 24 | `scroll` | children | `box` | 5 | A box whose content scrolls inside it along its `scroll_axis`: the reader says where it is scrolled to, and the page is not told. |
 | 25 | `list` | children | `box` | 5 | A long list: it says how many rows it has (`total_rows`) and about how high one is (`row_height`), and holds only some of them, each a `row`, in order; a list that does not hold all of them has a `list_rest` after them (docs/VIEW.md, section 16). |
 | 26 | `row` | children | `box` | 5 | A row of a list: a box, at the place its `row_index` says. |
 | 27 | `list_rest` | children | `box` | 5 | What a list says where only the rows it holds are shown: that they are not all, and a link to the others if there is one. A reader that asks for the rows it needs does not draw it. |
+| 28 | `dialog` | children | `box` | 6 | A box shown over the page, in its middle, while the disclosure that toggles it is on: nothing outside it can be used until it is closed (docs/VIEW.md, section 18). |
+| 29 | `popover` | children | `box` | 6 | A box shown over the page beside its `anchor` while the disclosure that toggles it is on. A press outside it closes it. |
+| 30 | `menu` | children | `box` | 6 | A popover of things to do, its items: the arrow keys, Home, End and first letters move among them, and activating one closes it. |
 
 Properties (a reader that does not know a property may skip it when its tag is odd):
 
@@ -649,6 +668,11 @@ Properties (a reader that does not know a property may skip it when its tag is o
 | 125 | `total_rows` | `count` | 5 | How many rows a list has, held or not. Every list must say it. |
 | 127 | `row_height` | `count` | 5 | About how high a row of a list is, in pixels: the room of a row the reader has not drawn yet. Every list must say it. |
 | 129 | `row_index` | `count` | 5 | Which of its list's rows a row is, counted from 0. Every row must say it. |
+| 161 | `anchor` | `string` | 6 | The `key` of the node a popover or menu is beside (the disclosure that toggles it when absent). It names one node of the page that is not the popover itself, nor in it. |
+| 163 | `side` | `enum:side` | 6 | Which side of its anchor a popover or menu is on (below when absent). |
+| 165 | `side_align` | `enum:side_align` | 6 | Where along that side it is (at the start when absent). |
+| 167 | `must_answer` | `bool` | 6 | A dialog that Escape does not close: the user answers it with what is in it, or leaves the page. |
+| 169 | `closes` | `bool` | 6 | A button that closes the dialog, popover or menu it is in when it is activated, whatever else it does. |
 
 Enumerated values:
 
@@ -683,6 +707,13 @@ Enumerated values:
 | `report` | 2 | `edit` | 3 | After every edit. |
 | `scroll_axis` | 0 | `vertical` | 5 | Up and down (the default). |
 | `scroll_axis` | 1 | `horizontal` | 5 | From side to side: its children are in a row, each as wide as it asks to be. |
+| `side` | 0 | `bottom` | 6 | Below it (the default). |
+| `side` | 1 | `top` | 6 | Above it. |
+| `side` | 2 | `right` | 6 | To its right. |
+| `side` | 3 | `left` | 6 | To its left. |
+| `side_align` | 0 | `start` | 6 | Their left edges in line, or their top edges beside it (the default). |
+| `side_align` | 1 | `center` | 6 | Their middles in line. |
+| `side_align` | 2 | `end` | 6 | Their right edges in line, or their bottom edges beside it. |
 
 Events (record tags of an event sequence):
 
@@ -693,6 +724,7 @@ Events (record tags of an event sequence):
 | 5 | `change` | edits state | 3 | The user changed a checkbox, switch, radio group or select, or a disclosure that reports: its edit count (an integer), then its new state (docs/VIEW.md, section 14). |
 | 7 | `submit` | fields | 3 | The user submitted a form: how many named controls it has, then each in tree order: its node id, its name (a string), its edit count and its state. |
 | 17 | `viewport` | first last | 5 | A list needs other rows than it holds, for where the user scrolled to: the first and the last it should hold, counted from 0 (two integers, both included). |
+| 25 | `timer` | none | 6 | The time of a timer came. It is about no node: where other events have a node's id it has the timer's number, that of the request that started it. |
 
 States a node's look may differ in (section 17), each with a property `<state>_<style>` for each of `background`, `text_color`, `border_color`, `opacity`; where two apply, the later one's shows:
 
@@ -840,6 +872,12 @@ bytes for the same tree.
   A horizontal container has no `flow` and no `justify`, and a list no `flow`, `align`, `justify`,
   `gap` or padding, though they are set: where their children are is settled. No attribute says
   how high a row is thought to be, and nothing leaves room for the rows that are not there.
+- **Dialogs, popovers and menus** (section 18) have the attributes of a control (below), in the same
+  order, and their children in them. A `dialog` is a `dialog` with the class `rweb-dialog` and then
+  *`open`*; a `popover` and a `menu` are each a `div`, with the class `rweb-popover` and `rweb-menu`.
+  So without the shell each is in sight where it is in the page. No attribute says what only the shell
+  makes true: there is no `popover`, no `aria-modal`, no `aria-haspopup` and no role of a menu, and
+  what they declare (`anchor`, `side`, `side_align`, `must_answer`, `closes`) writes none.
 - **Controls.** After `data-rweb-node`, each has these, in this order: `class` (in the table),
   `style` (when its style is not empty), `data-rweb-id` (its `key`), `role` (its `role`, or the
   one in the table when it has none) and `aria-label` (its `label`). Then come the attributes of
@@ -911,9 +949,14 @@ bytes for the same tree.
   | `pressed` | `:active:not(:disabled,:has(>input:disabled))` |
   | `disabled` | `:is(:disabled,:has(>input:disabled))` |
 
-  One more rule is last: `:where([data-rweb-node][hidden]){display:none!important}`. The shell sets
-  `hidden` on what a disclosure hides, and an element whose `style` says `display:flex` would show in
-  spite of it.
+  Five more rules are last. The first is `:where([data-rweb-node][hidden]){display:none!important}`:
+  the shell sets `hidden` on what a disclosure hides, and an element whose `style` says `display:flex`
+  would show in spite of it. The others are of `dialog[data-rweb-node]`, which is a plain box in the
+  page until a script opens it; of the same when it is `:modal`, in the middle of the window; of its
+  `::backdrop`, which dims the page; and of `[data-rweb-over]`, the attribute the shell sets on a
+  popover or menu it shows, which it puts in its place. What is over the page has the background and
+  text color of the window and a shadow, is as large as what it holds and at most as the window, and
+  then scrolls. All of this gives way to what the node's own `style` says, but for its margin.
 
   So what a node declares shows on its own element, by the platform's own states, with no script; a
   control inside a `label` is in a state when its `input` is.
@@ -932,7 +975,7 @@ user has not moved on.**
 |---|---|
 | a text input's value while it is edited, its caret, selection and composition (an input method's uncommitted text) | what each control is: its name, label, options, limits, whether it is disabled, read-only, required or pending |
 | whether a checkbox or switch is on, which option is chosen and whether a disclosure is open, from the user's last change on | the value each control starts with, and its writes to it (below) |
-| the focus, its order (the tree's order, without what is disabled or hidden) and what focus, hover, press, disabled and pending look like, under what a page declares of it (section 17) | nothing: a page cannot move the focus |
+| the focus, its order (the tree's order, without what is disabled or hidden) and what focus, hover, press, disabled and pending look like, under what a page declares of it (section 17) | nothing: a page cannot move the focus, but by opening a dialog or menu (section 18) |
 
 `rweb_view::control` holds the browser's side (`Controls`) for every reader, next to its tree:
 the desktop browser and the wasm shell both use it, and neither decides anything of this section
@@ -1017,6 +1060,8 @@ one queue, the same for a guest and for a server:
 | a click, a `change`, a `submit` | anything | it goes last; it is never merged with another or left out |
 | scrolled a long list: a `viewport` | an older `viewport` of the same list | it takes that one's place in the queue: one question, for where the user is now |
 | scrolled a long list: a `viewport` | anything else | it goes last |
+| nothing: a `timer` of the page came | the same timer's `timer` | it is not sent: a page that is behind is called once |
+| nothing: a `timer` of the page came | anything else | it goes last |
 
 A value is state, and so is where a list is scrolled to: only the newest matters. The others
 happened, each of them. A page may
@@ -1025,7 +1070,8 @@ after a `submit` that waits stays after it: a page that heard the newer text fir
 submit's older text for the newest.
 
 A click, a `change` or a `submit` that finds the queue full does nothing: the control does not
-change, and a `value` still finds room, so no typing is lost. A `viewport` that finds no room is
+change, and a `value` still finds room, so no typing is lost; so does a `timer`, of which there are
+few. A `viewport` that finds no room is
 not sent, and the reader asks again. A `submit` holds what the form shows when it is made. A
 button the page does not draw as `pending` takes a second click, and a second submit goes after
 the first: a page that must act once checks its own state in the handler, as it does for a guest.
@@ -1341,3 +1387,103 @@ level: a page that names a key a later level adds is refused by a reader of this
 pages may bind is not taken back, and one that is added gets a property of its own.
 
 `Controls::shortcut` is the one place that says which node a key activates.
+
+## 18. Dialogs, popovers and menus
+
+A page may show a part of itself over the rest: a **dialog**, a **popover** or a **menu**. Each is
+declared like the rest of what the browser carries out by itself (section 17). A page says what is in it and
+what opens it; opening it, putting it in its place, the keys in it and closing it are the browser's,
+at once and with nothing sent.
+
+### What opens and closes one
+
+- **It is what a disclosure toggles** (section 17), and open while that disclosure is on. That is its only
+  state, so everything said there and in section 14 of a disclosure's state holds: the browser owns
+  it from the user's first change on, a page's write to it is decided by the one rule, the page hears
+  of it only if the disclosure asks (`report`), and it works before the page's code runs. Closing one in
+  any of the ways below turns its disclosure off, which counts as an edit and is reported as if the
+  user had pressed it.
+- **Escape** closes the last one opened. A dialog that says it `must_answer` it does not close.
+- **A press outside** a popover or menu closes it, and then does what it does. A press in one that was
+  opened from it is not outside, and one on its own disclosure closes it as a press there does. A press
+  outside a dialog does nothing.
+- **A button that `closes`** closes the nearest dialog, popover or menu it is in, once it is pressed,
+  and does what else it does: it sends its `click` when it is `clickable`, and its form when it
+  `submits`. One that does neither closes without the page hearing of it.
+- **Choosing an item** of a menu closes the menu, with the menu it was opened from.
+- **Opening another** popover or menu closes those that it is not opened from.
+- **Losing its place** closes a popover or menu: its anchor or its disclosure is hidden, or the anchor
+  is scrolled out of sight. What holds a dialog being hidden closes that too.
+
+The user cannot be kept in one. Whatever a page opens is in the page's area, however often it opens it,
+so the browser's own controls stay in reach and lead away from the page, also from a dialog that
+must be answered (`docs/SECURITY.md`).
+
+### Dialogs
+
+A dialog is shown in the middle of the page's area, over the rest, which cannot be used while it is open: it
+is **inert**, so it takes no press, no focus and no key, a `shortcut` in it does nothing, and assistive technology
+does not find it. A dialog may open another; then all but the last is inert.
+
+### Popovers and menus
+
+A popover is shown beside its **anchor**: the node whose `key` is its `anchor`, or its disclosure when it names
+none. It is on the `side` it says (`bottom`, when it says none) and along that side as
+`side_align` says (`start`, when it says none).
+
+- **Where it goes** is `overlay::place`, from the sizes of the anchor, the popover and the page's area. It goes to the
+  opposite side when it does not fit where it is declared and there is more room there. Then it is
+  moved into the area; one that is larger than the area shows its top left corner, and scrolls. It moves along when its anchor does.
+- **It is not modal.** The rest of the page can be used while it is open.
+- **It is over the page, not in what it is declared in.** A `scroll`, a `list` or a `row` around it cuts nothing of
+  it off, and it takes no room there. It goes with a row that goes, as everything in the row does.
+- It and its disclosure are in the same dialog, or both in none, since the user could not use one of
+  the two otherwise.
+
+A menu is a popover that holds items to choose from. An item is anything in it that takes the
+focus: a button, a link, a clickable box, a checkbox, a switch, or a disclosure that opens a dialog or another menu. A menu holds no
+text input, no list or group of options, no long list, no disclosure of anything else and no
+dialog, popover or menu: what an item opens is beside the menu in the tree, not in it. A menu may
+be opened from an item of another menu, and none from an item of that.
+
+| Key, in a menu | What it does |
+|---|---|
+| down, up | the next and the previous item, round the ends |
+| Home, End | the first and the last item |
+| a character | the next item whose label, or else whose text, starts with it |
+| right, on an item that opens a menu | opens it |
+| left, in a menu opened from another | closes it |
+| Tab | closes it, with the menu it was opened from |
+| Enter, Space | choose the item, as anywhere |
+
+`Controls::overlay_key` is the one place that says so.
+
+### The focus
+
+- Opening a dialog or menu moves the focus to the first node in it that can take it, or to the
+  dialog or menu itself when none can. Opening a popover leaves it where it is.
+- Closing one that the focus was in gives it back to the disclosure that opened it, or to what had it
+  when the page opened it. When that cannot take it any more, it goes to the disclosure of what that is
+  in, and so on outwards.
+- Tab goes round what is in an open dialog: nothing else of the page can take the focus. (A web browser
+  may let it out to its own controls on the way round.)
+- An input the focus leaves sends its `done` report first, as when the user leaves it.
+
+This is the one way that a page moves the focus, and it cannot say where to.
+
+### For assistive technology
+
+What each is follows from what it is, and a page declares none of it: a dialog is a modal dialog and a
+menu a menu, whose buttons are menu items and whose checkboxes and switches menu items that can be
+checked. A disclosure that opens one says so, whether it is open, and which node it is. A page names a dialog or a
+menu with its `label`.
+
+### Bounds
+
+Each has a disclosure of its own, so a page has at most `max_disclosures` of them, and at most
+`max_open_overlays` are open. A page that writes more as open is refused, and a disclosure the user presses
+beyond that opens nothing. Without colors of its own one has the browser's background and text color.
+
+A reader that does not know them shows the box its disclosure shows and hides, where it is in the
+page, with nothing inert and nothing that closes it but the disclosure. So a page puts a dialog's text and
+buttons in an order that reads well there, and makes no handler depend on a dialog's being modal.

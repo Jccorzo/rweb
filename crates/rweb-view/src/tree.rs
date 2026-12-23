@@ -1,12 +1,14 @@
 //! The retained tree a reader keeps, and how a batch changes it: decoded and validated whole,
 //! then applied, or refused with the tree exactly as it was.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
+use crate::behaviour::Named;
 use crate::control::Write;
 use crate::error::{Error, ErrorKind};
 use crate::limits::Limits;
 use crate::op::{NodeId, Op, PropEntry, decode_located, element_text, write_entry};
+use crate::overlay::{Overlay, OverlayKind};
 use crate::produce::BatchKind;
 use crate::value::{Content, Props, write_quoted};
 use crate::vocab::{Element, Prop};
@@ -157,8 +159,9 @@ pub struct Tree {
     images: usize,
     /// What the nodes declare for the browser to carry out, counted.
     declared: Declared,
-    /// The node each disclosure toggles: settled by the last batch that could change it.
-    toggles: BTreeMap<NodeId, NodeId>,
+    /// The node each disclosure toggles, and what each overlay is: settled by the last batch that
+    /// could change it.
+    named: Named,
 }
 
 /// How much of what a page declares ([`crate::behaviour`]) a tree holds, for its bounds.
@@ -168,6 +171,8 @@ struct Declared {
     state_styles: usize,
     /// Disclosures.
     disclosures: usize,
+    /// Dialogs, popovers and menus.
+    overlays: usize,
     /// Keys bound.
     shortcuts: usize,
 }
@@ -178,6 +183,7 @@ impl Declared {
         Self {
             state_styles: crate::behaviour::state_styles(&node.props),
             disclosures: usize::from(node.kind == NodeKind::Known(Element::Disclosure)),
+            overlays: usize::from(OverlayKind::of(node.kind).is_some()),
             shortcuts: crate::behaviour::shortcuts(&node.props),
         }
     }
@@ -185,12 +191,14 @@ impl Declared {
     fn add(&mut self, more: Self) {
         self.state_styles += more.state_styles;
         self.disclosures += more.disclosures;
+        self.overlays += more.overlays;
         self.shortcuts += more.shortcuts;
     }
 
     fn take(&mut self, less: Self) {
         self.state_styles -= less.state_styles;
         self.disclosures -= less.disclosures;
+        self.overlays -= less.overlays;
         self.shortcuts -= less.shortcuts;
     }
 }
@@ -204,7 +212,7 @@ impl Tree {
             bytes: 0,
             images: 0,
             declared: Declared::default(),
-            toggles: BTreeMap::new(),
+            named: Named::default(),
         }
     }
 
@@ -220,12 +228,22 @@ impl Tree {
 
     /// The node disclosure `id` shows and hides (`None` when `id` is no disclosure).
     pub fn toggled(&self, id: NodeId) -> Option<NodeId> {
-        self.toggles.get(&id).copied()
+        self.named.toggles.get(&id).copied()
     }
 
     /// Every disclosure with the node it shows and hides.
     pub fn toggles(&self) -> impl Iterator<Item = (NodeId, NodeId)> + '_ {
-        self.toggles.iter().map(|(d, t)| (*d, *t))
+        self.named.toggles.iter().map(|(d, t)| (*d, *t))
+    }
+
+    /// What dialog, popover or menu `id` is (`None` when it is none of them).
+    pub fn overlay(&self, id: NodeId) -> Option<Overlay> {
+        self.named.overlays.get(&id).copied()
+    }
+
+    /// Every dialog, popover and menu, by node.
+    pub fn overlays(&self) -> impl Iterator<Item = (NodeId, Overlay)> + '_ {
+        self.named.overlays.iter().map(|(id, o)| (*id, *o))
     }
 
     /// How many keys it binds.
@@ -399,6 +417,7 @@ impl Tree {
             listed: Vec::new(),
             removed: Vec::new(),
             keyed: false,
+            checked: false,
         };
         for (i, op) in ops.iter().enumerate() {
             if let Err(kind) = batch.op(op) {
@@ -410,7 +429,7 @@ impl Tree {
                 return Err(Error { offset, kind });
             }
         }
-        if let Err(kind) = batch.finish().and_then(|()| batch.settle_toggles()) {
+        if let Err(kind) = batch.finish().and_then(|()| batch.settle_named()) {
             batch.rollback();
             return Err(Error {
                 offset: total,
@@ -583,9 +602,11 @@ struct Batch<'t> {
     listed: Vec<NodeId>,
     /// Every node the batch's `remove` operations took out, in the order taken.
     removed: Vec<NodeId>,
-    /// Whether the batch set or cleared a `key` or a `toggles`: what disclosures name is
-    /// settled again.
+    /// Whether the batch set or cleared a `key`, a `toggles` or an `anchor`: what disclosures and
+    /// overlays name is settled again.
     keyed: bool,
+    /// Whether the batch set a `checked`: how many overlays are open is counted again.
+    checked: bool,
 }
 
 impl Batch<'_> {
@@ -729,6 +750,7 @@ impl Batch<'_> {
                     self.changed.push(*id);
                 }
                 self.keyed |= props.iter().any(|p| names_node(p.tag()));
+                self.checked |= props.iter().any(|p| p.tag() == Prop::Checked.tag());
                 if props.iter().any(|p| of_lists(p.tag())) {
                     self.listed.push(*id);
                 }
@@ -1035,7 +1057,10 @@ fn range(prop: Prop, limits: &Limits) -> Option<(u32, u32)> {
 
 /// Whether the property of tag `tag` names a node, or says which one a name is of.
 fn names_node(tag: u32) -> bool {
-    matches!(Prop::from_tag(tag), Some(Prop::Key | Prop::Toggles))
+    matches!(
+        Prop::from_tag(tag),
+        Some(Prop::Key | Prop::Toggles | Prop::Anchor)
+    )
 }
 
 /// The properties a node that draws `element` must have.
@@ -1255,8 +1280,8 @@ impl Batch<'_> {
     /// The checks on text, links and images, for every part of the tree the batch placed and
     /// every node that lost a property: inline runs are in a paragraph or heading, which
     /// holds only runs, within [`Limits::max_runs`]; a node has the properties its element
-    /// must have ([`required`]); nothing the user acts on is inside a link; and no link is
-    /// inside a button, checkbox or switch. An element this reader does not know is taken for
+    /// must have ([`required`]); nothing the user acts on is inside a link; no link is inside a
+    /// button, checkbox or switch; and no dialog, popover or menu is inside any of them. An element this reader does not know is taken for
     /// what it draws instead. When the placed subtrees are most of the tree (a snapshot), the
     /// whole tree is checked once. Iterative.
     fn check_text(&self) -> Result<(), ErrorKind> {
@@ -1312,6 +1337,7 @@ impl Batch<'_> {
                 if is_run(element) != in_runs && !(in_runs && element == Some(Element::Text))
                     || in_link && acted_on(element, &n.props)
                     || in_label && link
+                    || (in_link || in_label) && OverlayKind::of(n.kind).is_some()
                 {
                     return Err(ErrorKind::Misplaced(id));
                 }
@@ -1349,6 +1375,8 @@ impl Batch<'_> {
             state_styles,
             disclosures,
             shortcuts,
+            // Each has a disclosure of its own, or the batch is refused.
+            overlays: _,
         } = self.tree.declared;
         if state_styles > self.limits.max_state_styles {
             return Err(ErrorKind::TooManyStateStyles {
@@ -1371,19 +1399,36 @@ impl Batch<'_> {
         Ok(())
     }
 
-    /// Settles which node each disclosure toggles, once everything else about the tree is
-    /// checked: the last step of a batch, so a refusal leaves what the batches before settled.
-    /// A batch that places, removes and keys nothing cannot change it.
-    fn settle_toggles(&mut self) -> Result<(), ErrorKind> {
-        if self.placed.is_empty() && self.removed.is_empty() && !self.keyed {
+    /// Settles which node each disclosure toggles and what each overlay is, once everything else
+    /// about the tree is checked: the last step of a batch, so a refusal leaves what the batches
+    /// before settled. A batch that places, removes and keys nothing cannot change it.
+    fn settle_named(&mut self) -> Result<(), ErrorKind> {
+        let settled = self.placed.is_empty() && self.removed.is_empty() && !self.keyed;
+        if settled && !self.checked {
             return Ok(());
         }
-        self.tree.toggles = if self.tree.declared.disclosures == 0 {
-            BTreeMap::new()
+        let declared = self.tree.declared;
+        let named = if settled {
+            None
+        } else if declared.disclosures == 0 && declared.overlays == 0 {
+            Some(Named::default())
         } else {
-            crate::behaviour::resolve_toggles(self.tree)
-                .map_err(|(node, why)| ErrorKind::BadToggle { node, why })?
+            Some(crate::behaviour::resolve(self.tree)?)
         };
+        let overlays = &named.as_ref().unwrap_or(&self.tree.named).overlays;
+        let open = overlays
+            .values()
+            .filter(|o| self.tree.get(o.opener).and_then(|d| d.props.checked()) == Some(true))
+            .count();
+        if open > self.limits.max_open_overlays {
+            return Err(ErrorKind::TooManyOpen {
+                open,
+                limit: self.limits.max_open_overlays,
+            });
+        }
+        if let Some(named) = named {
+            self.tree.named = named;
+        }
         Ok(())
     }
 }
