@@ -751,13 +751,17 @@ Nothing is on crates.io; every crate has `publish = false`.
   - `rweb-protocol`: the frames `CONTENT_ZSTD`, `CONTENT` and `CONTENT_END`; the `level` parameter of
     the frame media type, with which a client says which vocabulary it reads (`http::asked_level`,
     `accept_level`);
-  - `rweb-sdk`: `rweb::doc::content`: a `Document` as a view tree cut between any two blocks
-    (`Content`), and the bounded reader of one (`ContentReader`); `Rendered::into_document`;
+  - `rweb-view`: `encode_sized` and `batches`, for a payload of several batches;
+  - `rweb-sdk`: `rweb::doc::content`: a `Document` as view trees, one for each block, cut between any
+    two of them (`Content`), and the bounded reader of them (`ContentReader`);
+    `Rendered::into_document`;
   - `rweb-server`: a document page goes in parts to a client that reads them, the first within the
-    first flight and written before the rest is compressed; any other client gets `DOCUMENT_ZSTD` as
-    before;
+    first flight and written before the rest is compressed, each after it larger than the one before
+    up to a bound; any other client gets `DOCUMENT_ZSTD` as before;
   - `rweb-runtime`: a page that arrives in parts shows from its first (`tab::Growth`,
-    `TabHandle::moved`); one whose rest does not come stays, with `TabError::Cut` as its banner;
+    `TabHandle::moved`), and what is there already is shown at once, up to a bound for each turn
+    (`tab::TURN_BYTES`); `TabInstance::grown` gives whoever draws it only what is new; one whose rest
+    does not come stays, with `TabError::Cut` as its banner;
   - `rweb-flow`: `Flow::append` and `DocumentFlow::append`: blocks after the ones there are, with the
     place, the selection and the matches kept;
   - `apps/rweb-browser`: draws a content page with the document view while it arrives, and an

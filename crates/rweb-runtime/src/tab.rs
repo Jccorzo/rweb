@@ -517,6 +517,20 @@ pub struct DataPage {
     pub growth: Growth,
 }
 
+/// How many bytes of a page that arrives in parts are read in one turn, when that much of it is
+/// here already, before the window gets to draw and to hear the user. The part that reaches it is
+/// read whole. A part that has to be waited for ends a turn anyway.
+pub const TURN_BYTES: usize = 256 * 1024;
+
+/// What is new of a document page to whoever drew the first part of it ([`TabInstance::grown`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Grown {
+    /// The blocks after those: none when nothing came.
+    pub blocks: Vec<DocBlock>,
+    /// The failure to show above the page.
+    pub banner: Option<TabError>,
+}
+
 /// How much of a data page is here. See the module documentation; [`TabInstance::apply`] is the
 /// only place it changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -838,28 +852,44 @@ impl TabInstance {
     /// that only a part of it came), an error page, or nothing (no page yet, or a page held for
     /// its guest).
     pub fn view(&self) -> View {
-        let page = |id: Option<PageId>| id.and_then(|p| self.pages.get(&p).map(|d| (p, d)));
-        match &self.state {
-            TabState::Failed { error, last_good } => match page(*last_good) {
-                Some((page, d)) => View::Page {
-                    page,
-                    data: d.data.clone(),
-                    banner: Some(error.clone()),
-                },
-                None => View::Error(error.clone()),
+        match (self.page_shown(), &self.state) {
+            (Some((page, d, banner)), _) => View::Page {
+                page,
+                data: d.data.clone(),
+                banner,
             },
-            s => match page(s.shown()) {
-                Some((page, d)) => View::Page {
-                    page,
-                    data: d.data.clone(),
-                    banner: match &d.growth {
-                        Growth::Cut(why) => Some(TabError::Cut(why.clone())),
-                        Growth::Growing(_) | Growth::Whole => None,
-                    },
-                },
-                None => View::Blank,
-            },
+            (None, TabState::Failed { error, .. }) => View::Error(error.clone()),
+            (None, _) => View::Blank,
         }
+    }
+
+    /// What the tab shows ([`TabInstance::view`]) to whoever drew the first `have` blocks of
+    /// document page `page`: only what is new, so that it costs what came and not what is there.
+    /// `None` when the tab shows anything else.
+    pub fn grown(&self, page: PageId, have: usize) -> Option<Grown> {
+        let (_, d, banner) = self.page_shown().filter(|(p, ..)| *p == page)?;
+        let PageData::Document(d) = &d.data else {
+            return None;
+        };
+        Some(Grown {
+            blocks: d.blocks.get(have..)?.to_vec(),
+            banner,
+        })
+    }
+
+    /// The data page the tab shows, with the failure to show above it: that of a later load, or
+    /// that only a part of the page came.
+    fn page_shown(&self) -> Option<(PageId, &DataPage, Option<TabError>)> {
+        let (id, failed) = match &self.state {
+            TabState::Failed { error, last_good } => (*last_good, Some(error)),
+            s => (s.shown(), None),
+        };
+        let (id, page) = id.and_then(|id| Some((id, self.pages.get(&id)?)))?;
+        let banner = failed.cloned().or_else(|| match &page.growth {
+            Growth::Cut(why) => Some(TabError::Cut(why.clone())),
+            Growth::Growing(_) | Growth::Whole => None,
+        });
+        Some((id, page, banner))
     }
 
     /// The transition function: the only place the state changes. Events from a navigation
@@ -1178,8 +1208,8 @@ impl TabInstance {
     }
 }
 
-/// Lets whatever else waits on the executor run once: the window's next frame, between two parts
-/// of a page.
+/// Lets whatever else waits on the executor run once: the window's next frame, between two turns
+/// of a page that arrives in parts.
 pub async fn yield_now() {
     let mut yielded = false;
     std::future::poll_fn(|cx| {
@@ -1606,7 +1636,7 @@ impl TabHandle {
                     let first = PageData::Document(first);
                     let growing = Growth::Growing(nav);
                     let page = self.show(nav, path, header.take(), first, bytes, growing)?;
-                    return self.grow(nav, page, path, &mut stream).await;
+                    return self.grow(nav, page, path, &mut stream, bytes).await;
                 }
                 // The decoder refuses them before a content page's first part, which is read
                 // on from where it is.
@@ -1682,20 +1712,38 @@ impl TabHandle {
         Ok(page)
     }
 
-    /// Reads the rest of page `page`, whose first part navigation `nav`'s stream brought, until
-    /// all of it is here, or it no longer grows (the tab went on, was stopped or closed).
-    /// Whatever ends it early is the error, and the page is cut there.
+    /// Reads the rest of page `page`, whose first part (of `shown` bytes) navigation `nav`'s
+    /// stream brought, until all of it is here, or it no longer grows (the tab went on, was stopped
+    /// or closed). Whatever ends it early is the error, and the page is cut there.
+    ///
+    /// What is here is shown in one turn, however many parts it came in: the window draws when the
+    /// next part has to be waited for, or once a turn has shown [`TURN_BYTES`].
     async fn grow(
         &self,
         nav: NavId,
         page: PageId,
         path: &str,
         stream: &mut crate::transport::PageStream,
+        mut shown: usize,
     ) -> Result<(), TabError> {
         loop {
-            // What came is drawn before more of it is read, however much is waiting.
-            yield_now().await;
-            let item = stream.next().await;
+            if shown >= TURN_BYTES {
+                yield_now().await;
+                shown = 0;
+            }
+            let (item, waited) = {
+                let mut next = std::pin::pin!(stream.next());
+                let mut waited = false;
+                std::future::poll_fn(|cx| {
+                    let polled = next.as_mut().poll(cx);
+                    waited |= polled.is_pending();
+                    polled.map(|item| (item, waited))
+                })
+                .await
+            };
+            if waited {
+                shown = 0;
+            }
             if !self.borrow().grows(nav, page) {
                 return Ok(());
             }
@@ -1703,6 +1751,7 @@ impl TabHandle {
             let mut tab = self.borrow_mut();
             match item {
                 Some(StreamItem::Blocks { blocks, bytes }) => {
+                    shown = shown.saturating_add(bytes);
                     tab.apply(TabEvent::DataMore { nav, blocks, bytes });
                     tab.enforce_memory();
                 }

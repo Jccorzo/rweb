@@ -486,6 +486,50 @@ fn a_held_first_part_of_a_document_goes_on_with_the_load_and_replaces_nothing() 
 }
 
 #[test]
+fn whoever_drew_a_document_is_given_what_is_new_of_it() {
+    let long = (0..5).fold(doc("Long", None), |d, i| {
+        d.block(DocBlock::text(format!("Paragraph {i}.")))
+    });
+    let served = Served::start();
+    *served.parts.lock().unwrap() = Some((long.clone(), 2));
+    let mut tab = tab_at_home(&served, false);
+    served.gate.set(false);
+    let mut nav = tab.follow_link("/long").unwrap();
+    assert!(poll_until(&mut nav.future, || tab.is_growing()).is_none());
+    let PageView::Page {
+        page,
+        output: PageOutput::Document(d),
+        ..
+    } = tab.render()
+    else {
+        panic!("{:?}", tab.render());
+    };
+    assert_eq!(d.blocks, long.blocks[..2]);
+    let at = tab.loads_in().unwrap();
+    let new = |tab: &mut BrowserTab, have| match tab.render_after(Some((at, page, have))) {
+        PageView::Page {
+            page: same,
+            output: PageOutput::More(blocks),
+            banner: None,
+        } if same == page => blocks,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(new(&mut tab, 2), []);
+    served.gate.set(true);
+    let result = poll_until(&mut nav.future, || false).unwrap();
+    assert!(tab.finished(nav.generation, result).next().is_none());
+    assert_eq!(new(&mut tab, 2), long.blocks[2..]);
+    // Who drew another page, or more than there is of this one, gets all of it.
+    let elsewhere = rweb_runtime::PageId(page.0 + 100);
+    for have in [(at, elsewhere, 2), (at, page, 99)] {
+        assert!(matches!(
+            tab.render_after(Some(have)),
+            PageView::Page { output: PageOutput::Document(d), .. } if d == long
+        ));
+    }
+}
+
+#[test]
 fn a_stale_held_page_is_replaced_by_the_load_and_counted() {
     let served = Served::start();
     let mut tab = tab_at_home(&served, true);

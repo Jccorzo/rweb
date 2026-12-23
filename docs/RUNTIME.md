@@ -96,7 +96,11 @@ and a `CONTENT_END`. Each frame is decompressed and read by the SDK's bounded re
 (`rweb::doc::content::ContentReader`), which holds the whole page to the limits of a content tree,
 however many frames it comes in. The first frame is the page: the tab is `Ready` and shows it. What
 follows is that page growing (`tab::Growth`): each frame's blocks are appended to its document, in
-order, and the tab lets the embedder draw between two of them. `CONTENT_END` makes the page whole. A
+order. The tab lets the embedder draw whenever it waits for the network, so a page that comes slowly
+is seen to grow; frames that are here already are taken in one turn, up to `tab::TURN_BYTES` of them,
+so that what a page costs follows its size and not the number of its frames. An embedder that drew a
+part of the page asks for the blocks after it (`TabInstance::grown`), and not for the whole document
+again. `CONTENT_END` makes the page whole. A
 stream that fails or ends without it, a stop and a newer navigation cut the page: what came of it
 stays, `View::Page` has `TabError::Cut` as its banner, and the page is not kept for back and forward,
 so going back to it loads it again. The tab's memory bound is checked after every part.

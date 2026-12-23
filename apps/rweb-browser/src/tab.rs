@@ -284,6 +284,9 @@ impl LoadState {
 pub enum PageOutput {
     /// A document page's document, as the server sent it.
     Document(rweb::doc::Document),
+    /// The document page whoever draws has a part of already ([`BrowserTab::render_after`]): the
+    /// blocks after that part, none when nothing came.
+    More(Vec<rweb::doc::DocBlock>),
     /// A scene page's scene, as the server sent it.
     Scene(Box<rweb::scene::Scene3dDesc>),
     /// An interactive page's view tree: its guest's last frame, or the server's first frame.
@@ -294,6 +297,7 @@ impl std::fmt::Debug for PageOutput {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Document(d) => f.debug_tuple("Document").field(d).finish(),
+            Self::More(blocks) => f.debug_tuple("More").field(blocks).finish(),
             Self::Scene(s) => f.debug_tuple("Scene").field(s).finish(),
             Self::Element(_) => f.write_str("Element(..)"),
         }
@@ -1713,6 +1717,13 @@ impl BrowserTab {
     /// Renders the page: what the page area shows. A panic closes the runtime tab (see the
     /// module documentation).
     pub fn render(&mut self) -> PageView {
+        self.render_after(None)
+    }
+
+    /// [`BrowserTab::render`] for whoever drew document page `have`, or the first blocks of it: that
+    /// page of that runtime tab, and how many. While it is what the tab shows, the output is
+    /// [`PageOutput::More`]: what is new of it costs what came, not what is there.
+    pub fn render_after(&mut self, have: Option<(TabId, PageId, usize)>) -> PageView {
         if let Slot::Open(_) = &self.slot {
             // A document or scene fetched ahead shows until the load has the page.
             let held = self.guest.borrow().data_shown();
@@ -1727,7 +1738,7 @@ impl BrowserTab {
                         banner: None,
                     };
                 }
-                let view = self.render_runtime();
+                let view = self.render_runtime(None);
                 self.take_over_by_load(&view);
                 return view;
             }
@@ -1747,7 +1758,7 @@ impl BrowserTab {
                         banner: None,
                     };
                 }
-                let view = self.render_runtime();
+                let view = self.render_runtime(None);
                 self.take_over_by_load(&view);
                 return view;
             }
@@ -1776,7 +1787,7 @@ impl BrowserTab {
                 return self.render_guest();
             }
         }
-        self.render_runtime()
+        self.render_runtime(have)
     }
 
     /// Whether the runtime tab's load failed because the page came with no guest module it
@@ -1858,8 +1869,9 @@ impl BrowserTab {
         );
     }
 
-    /// What the runtime tab shows: a document or a scene, or why not.
-    fn render_runtime(&mut self) -> PageView {
+    /// What the runtime tab shows: a document (or what is new of the one in `have`) or a scene, or
+    /// why not.
+    fn render_runtime(&mut self, have: Option<(TabId, PageId, usize)>) -> PageView {
         let result = match &mut self.slot {
             Slot::Empty => return PageView::Blank,
             Slot::Crashed { reason } => return PageView::Crashed(reason.clone()),
@@ -1881,7 +1893,19 @@ impl BrowserTab {
                     loading: w.phase != WebPhase::Loaded,
                 };
             }
-            Slot::Open(t) => catch_unwind(AssertUnwindSafe(|| t.view())),
+            Slot::Open(t) => {
+                if let Some((tab, page, blocks)) = have
+                    && tab == t.context().tab
+                    && let Some(new) = t.borrow().grown(page, blocks)
+                {
+                    return PageView::Page {
+                        page,
+                        output: PageOutput::More(new.blocks),
+                        banner: new.banner,
+                    };
+                }
+                catch_unwind(AssertUnwindSafe(|| t.view()))
+            }
         };
         let view = match result {
             Ok(v) => v,

@@ -11,7 +11,7 @@ use rweb_protocol::frame::StreamFlags;
 use rweb_protocol::payload::{RouteHeader, ServerError};
 use rweb_protocol::{CapabilityMask, Frame, FrameEncoder};
 use rweb_runtime::limits::MemoryLimits;
-use rweb_runtime::tab::{Growth, TabError, View};
+use rweb_runtime::tab::{Growth, TURN_BYTES, TabError, View};
 use rweb_runtime::{DefaultEmbedder, Runtime, RuntimeLimits, TabHandle};
 use support::*;
 
@@ -108,32 +108,122 @@ fn a_page_shows_from_its_first_part_and_grows_by_the_others() {
     assert_eq!(d, article(9));
 }
 
-#[test]
-fn each_part_can_be_drawn_before_the_next_is_read_when_all_are_there() {
-    let server = Server::default();
-    let parts = content_parts("/long", &article(9), &[2, 5]);
-    server.answer("/long", Answer::frames(&parts.concat()));
-    let t = tab(&server, RuntimeLimits::DEFAULT);
+/// The number of blocks `t` shows each time a window could draw while it loads `/long`: whenever
+/// the load lets something else run.
+fn drawn(t: &TabHandle) -> Vec<usize> {
     let h = t.clone();
     let mut nav = Box::pin(async move { h.navigate("/long").await });
     let mut drawn = Vec::new();
     for _ in 0..64 {
         let done = poll_once(&mut nav).is_some();
         if t.state_name() == "ready" {
-            drawn.push(shown(&t).0);
+            drawn.push(shown(t).0);
         }
         if done {
-            break;
+            drawn.dedup();
+            return drawn;
         }
     }
-    drawn.dedup();
-    assert_eq!(drawn, [2, 5, 9]);
+    panic!("it never ended: {drawn:?}");
+}
+
+#[test]
+fn what_is_here_is_shown_in_one_turn_however_many_parts_it_came_in() {
+    let server = Server::default();
+    let parts = content_parts("/long", &article(9), &[1, 2, 3, 4, 5, 6, 7, 8]);
+    server.answer("/long", Answer::frames(&parts.concat()));
+    let t = tab(&server, RuntimeLimits::DEFAULT);
+    assert_eq!(drawn(&t), [9]);
+}
+
+#[test]
+fn a_turn_shows_no_more_than_its_bound_and_one_part() {
+    // Paragraphs of a little more than 1 KiB, 32 to a part: as many bytes in a part, about, as
+    // eight of them are in a turn.
+    const PART: usize = TURN_BYTES / 1024 / 8;
+    let long = "x".repeat(1024);
+    let blocks = 40 * PART;
+    let doc = Document::new().blocks((0..blocks).map(|_| DocBlock::text(long.clone())));
+    let cuts: Vec<usize> = (1..40).map(|i| i * PART).collect();
+    let server = Server::default();
+    let parts = content_parts("/long", &doc, &cuts).concat();
+    server.answer("/long", Answer::frames(&parts));
+    let t = tab(&server, RuntimeLimits::DEFAULT);
+    // Eight parts reach the bound, so the window draws after each eight.
+    let steps = drawn(&t);
+    assert_eq!(steps, [8, 16, 24, 32, 40].map(|parts| parts * PART));
+}
+
+#[test]
+fn a_turn_begins_again_when_the_next_part_was_waited_for() {
+    // Two parts that are each more than half of a turn, and one to end with.
+    let long = "x".repeat(TURN_BYTES * 5 / 8);
+    let doc = Document::new().blocks((0..4).map(|_| DocBlock::text(long.clone())));
+    let parts = content_parts("/long", &doc, &[1, 2, 3]);
+    let server = Server::default();
+    let (answer, pipe) = Answer::fed();
+    server.answer("/long", answer);
+    let t = tab(&server, RuntimeLimits::DEFAULT);
+    let h = t.clone();
+    let mut nav = Box::pin(async move { h.navigate("/long").await });
+    pipe.push(&parts[0]);
+    pipe.push(&parts[1]);
+    assert!(!settle(&mut nav));
+    assert_eq!(shown(&t).0, 1);
+    // It waited: the two that come now are one turn, and the bound holds before the last.
+    for part in &parts[2..] {
+        pipe.push(part);
+    }
+    assert!(poll_once(&mut nav).is_none());
+    assert_eq!(shown(&t).0, 3);
+    assert!(settle(&mut nav));
+    assert_eq!(shown(&t), (4, None));
+}
+
+#[test]
+fn whoever_drew_a_part_of_a_page_is_given_what_is_new() {
+    let server = Server::default();
+    let (answer, pipe) = Answer::fed();
+    server.answer("/long", answer);
+    let t = tab(&server, RuntimeLimits::DEFAULT);
+    let doc = article(9);
+    let parts = content_parts("/long", &doc, &[2, 5]);
+    let h = t.clone();
+    let mut nav = Box::pin(async move { h.navigate("/long").await });
+    pipe.push(&parts[0]);
+    pipe.push(&parts[1]);
+    assert!(!settle(&mut nav));
+    let View::Page { page, .. } = t.view() else {
+        panic!("{:?}", t.view());
+    };
+    let grown = |page, have| {
+        t.borrow()
+            .grown(page, have)
+            .map(|new| (new.blocks, new.banner))
+    };
+    assert_eq!(grown(page, 2), Some((vec![], None)), "nothing came");
+    pipe.push(&parts[2]);
+    assert!(!settle(&mut nav));
+    assert_eq!(grown(page, 2), Some((doc.blocks[2..5].to_vec(), None)));
+    assert_eq!(grown(page, 5), Some((vec![], None)));
+    // More than there is was drawn of something else.
+    assert_eq!(grown(page, 6), None);
+    // That it was cut is new too.
+    t.cancel();
+    assert_eq!(grown(page, 5), Some((vec![], cut("the load was stopped"))));
+    // Of a page that no longer shows, nothing.
+    server.answer(
+        "/b",
+        Answer::frames(&data_page("/b", &PageData::Document(article(9)))),
+    );
+    run(t.navigate("/b"));
+    assert_eq!(grown(page, 5), None);
 }
 
 #[test]
 fn a_page_that_does_not_all_come_is_kept_with_why_and_is_loaded_again() {
-    let bad_patch = {
-        // A frame that says the first part again: not a patch that appends.
+    let no_block = {
+        // A frame with the first part again: its first article is only the page's own.
         let parts = content_parts("/a", &article(3), &[2]);
         [parts[0].clone(), parts[1].clone(), parts[1].clone()].concat()
     };
@@ -159,7 +249,7 @@ fn a_page_that_does_not_all_come_is_kept_with_why_and_is_loaded_again() {
     };
     let ended = content_parts("/a", &article(3), &[2])[..2].concat();
     for (stream, why) in [
-        (bad_patch, "does not append"),
+        (no_block, "holds no block"),
         (failed, "the rest is gone"),
         (ended, "ended"),
     ] {

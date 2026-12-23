@@ -433,14 +433,12 @@ impl TabUi {
         self.awaited = None;
     }
 
-    /// Shows `doc` in the document view. A page that is the one shown before (`same`) only ever
-    /// grew, so only what is new of it is added, and what the user does in it goes on; `new_page`
-    /// starts at its top, or at `restore` once that much of it is here (all there will be, when it
-    /// is not `growing`).
+    /// Shows the document `output` is in the document view, or adds what is new of the one it shows:
+    /// then what the user does in it goes on. A `new_page` starts at its top, or at `restore` once
+    /// that much of it is here (all there will be, when it is not `growing`).
     fn show_document(
         &mut self,
-        doc: Document,
-        same: bool,
+        output: PageOutput,
         new_page: Option<Option<ScrollAnchor>>,
         growing: bool,
         cx: &mut App,
@@ -450,12 +448,13 @@ impl TabUi {
         }
         let awaited = &mut self.awaited;
         self.document.update(cx, |d, cx| {
-            let drawn = d.flow().block_count();
-            let mut doc = doc;
-            if same && doc.blocks.len() > drawn {
-                d.append(doc.blocks.split_off(drawn), cx);
-            } else {
-                d.set_document(doc, cx);
+            match output {
+                PageOutput::Document(doc) => {
+                    d.set_document(doc, cx);
+                }
+                PageOutput::More(blocks) => d.append(blocks, cx),
+                // No text: each has a view of its own.
+                PageOutput::Scene(_) | PageOutput::Element(_) => return,
             }
             if new_page.is_some() {
                 d.flow_mut().scroll_to(Lu::ZERO);
@@ -1939,7 +1938,12 @@ impl BrowserWindow {
     fn render_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let id = self.active_id();
         let index = self.tabs.active_index();
-        let view = self.tabs.active_mut().render();
+        // The document page drawn before, and how much of it.
+        let drawn = self.ui.get(&id).and_then(|ui| {
+            let (tab, page) = ui.shown?;
+            Some((tab, page, ui.document.read(cx).flow().block_count()))
+        });
+        let view = self.tabs.active_mut().render_after(drawn);
         // The page's context: a running guest's, or the runtime tab's.
         let runtime_ctx = self.tabs.active().page_context();
         let queued = self.tabs.active().has_tasks();
@@ -2020,15 +2024,14 @@ impl BrowserWindow {
             ui.scrolls = None;
         }
         match output {
-            PageOutput::Document(_) => ui.links.document(),
+            PageOutput::Document(_) | PageOutput::More(_) => ui.links.document(),
             // An element's frame notes its own; a scene has none.
             PageOutput::Scene(_) | PageOutput::Element(_) => ui.links.none(),
         }
         let body = match output {
-            PageOutput::Document(doc) => {
+            text @ (PageOutput::Document(_) | PageOutput::More(_)) => {
                 let growing = self.tabs.active().is_growing();
-                let same = !new_page && continued.is_none();
-                ui.show_document(doc, same, new_page.then_some(restore), growing, cx);
+                ui.show_document(text, new_page.then_some(restore), growing, cx);
                 let document = ui.document.clone();
                 let all = document.read(cx).image_sources();
                 let over = all.len().saturating_sub(images::MAX_IMAGES);
