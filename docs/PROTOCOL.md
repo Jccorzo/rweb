@@ -65,12 +65,14 @@ stream of plain frames (section 4.11) carries `Accept-Encoding` after them.
 | `X-Rweb-Page` | events request and leave (section 11) | The page's token, as the `SERVER_PAGE` frame gave it. |
 | `X-Rweb-Seq` | events request (section 11) | The request's number: decimal digits, from 1 to 4,294,967,295, no sign and no leading zero. |
 | `X-Rweb-Leave` | leave (section 11) | `1`. |
+| `X-Rweb-Wait` | held request (section 11.9) | The number of the client's last events request, written as `X-Rweb-Seq` is. |
+| `X-Rweb-Taken` | held request, and an events request after one (section 11.9) | How many outputs the client has applied since its last events request: decimal digits, from 0 to 4,294,967,295, no sign and no leading zero. |
 
 Each of these headers appears at most once; a repeated one, or one whose value is not visible
 ASCII (spaces and tabs allowed), is a `400` (for `X-Rweb-Page`, a `403`: section 11.2). Header
 names are case-insensitive; the crate's constants are lowercase (`x-rweb-mode`,
 `x-rweb-schema`, `x-rweb-purpose`, `x-rweb-guests`, `x-rweb-page`, `x-rweb-seq`,
-`x-rweb-leave`, and the response header `x-rweb-idempotent`).
+`x-rweb-leave`, `x-rweb-wait`, `x-rweb-taken`, and the response header `x-rweb-idempotent`).
 
 `X-Rweb-Cache` and `X-Rweb-Data` are retired with major 1 (section 5): a server ignores them,
 and they are never given another meaning.
@@ -529,9 +531,10 @@ there:
 
 ```text
 u32 len, [u8]     token: 1 to 128 ASCII letters, digits, `-` and `_`
-u8                flags: bit 0 = busy: the page's work went on after the first frame, or it made
-                  requests: the client sends an events request at once (section 11.2). The other
-                  bits are reserved: a reader refuses a payload that sets one
+u8                flags: bit 0 = busy: the page's work went on after the first frame, it made
+                  requests, or it watches (section 11.9): the client sends an events request at
+                  once (section 11.2). The other bits are reserved: a reader refuses a payload
+                  that sets one
 ```
 
 Bytes after the flags are ignored, so later fields can be added without a new major. The token
@@ -823,11 +826,12 @@ number an unsigned LEB128 integer in its shortest form.
 |---|---|---|
 | 2 | `output` | One call's output, as a guest hands it over (`docs/GUEST.md`, section 3): at most one batch, then requests, then log lines. |
 | 4 | `end` | An integer: 0 `quiet` (nothing of the page runs) or 1 `busy` (the page's work goes on). The answer is over; the page lives on. |
+| 5 | `watching` | None. The page draws by itself when something changes on the server (section 11.9). It comes just before `end`. |
 | 6 | `ended` | An integer (below), then a message in UTF-8 to the end. The instance is gone. |
 
-An answer is any number of `output` records, then exactly one `end` or `ended`, and nothing after
-it. An odd tag a reader does not know is skipped; an even one is an error. An answer that stops
-before its last record was cut short.
+An answer is any number of `output` records, then exactly one `end` (with a `watching` before it, if
+the page does) or `ended`, and nothing after it. An odd tag a reader does not know is skipped; an
+even one is an error. An answer that stops before its last record was cut short.
 
 The server writes each output as the page makes it, and keeps the answer open while the page's
 own tasks work (a server function awaiting a database, say; a task that waits for the client's
@@ -840,8 +844,9 @@ gets `410`.
 
 The client applies each output as it arrives. After `quiet` it sends nothing until it has input.
 After `busy` it sends the next request at once, with whatever is queued or with an empty body. So
-nothing comes down that no request asked for: a page whose state changes on the server without an
-event shows it at its next request.
+nothing comes down that no request asked for. For a page that changes on the server without an event
+the client leaves a request there that asks for just that (section 11.9); one that does not know of
+it shows the change at its next request.
 
 The kinds of `ended`; one a client does not know is shown as 0:
 
@@ -918,6 +923,7 @@ another is malformed (`400`).
   waiting request for a retry or a `resync` record;
 - `410` for every token it does not know, and the leave;
 - what section 11.8 says of controls, if any page has one;
+- the held request of section 11.9, if any page changes without an event;
 - the guest contract's output rules: numbers of requests that only grow, one batch per output,
   a snapshot first.
 
@@ -925,7 +931,9 @@ another is malformed (`400`).
 the choices this section leaves. It needs neither WebAssembly nor server functions over HTTP. In an
 ordinary browser the wasm shell is the client of this section, by the same rules as the rweb
 browser, on a page whose HTML loads it; without a shell such a page is its HTML first frame, not
-interactive (section 3.2). Not in the protocol: anything the server sends without a request.
+interactive (section 3.2). Not in the protocol: anything the server sends without a request. A server
+whose pages never change by themselves can leave section 11.9 out: it never says `watching`, and no
+client then holds a request.
 
 ### 11.8 Forms: what a server does with edit counts
 
@@ -998,3 +1006,104 @@ with the `submit`.
 says which rows the page should hold (`docs/VIEW.md`, section 16). A server takes it by the rule
 of 8, checked against the list in the tree: a range the list does not have now, or cannot have,
 runs nothing and is no error, and the client asks again once it draws the list as it is.
+
+### 11.9 Changes that no event asked for
+
+A page may watch something on its server: the state of an order, a queue, what another user
+writes. When that changes the page draws, and the client shows it without the user having done
+anything. The server says that a page watches; the client then leaves one request with the
+server, which holds it until the page has drawn. It is an ordinary `POST` and an ordinary answer:
+nothing here needs more than HTTP/1.1.
+
+**The page watches.** The record `watching` (tag 5, section 11.3) just before an answer's `end`
+says that the page draws by itself when something changes on the server. Each answer says it for as
+long as it holds, and one without it says that the page watches no longer. A page may watch while
+its work goes on: then the answer has the record, and its `end` is `busy`. A page that watches from
+its start has `busy` in its `SERVER_PAGE` frame (section 4.10), so that the client asks at once, and
+that answer says the rest.
+
+The tag is odd: a client that does not know it skips it, and shows what changed at its next
+request.
+
+**A held request:**
+
+```text
+POST /_rweb/page HTTP/1.1
+Host: shop.example
+Origin: https://shop.example
+Cookie: session=...
+X-Rweb-Page: 3q2-7wAAAAA...
+X-Rweb-Wait: 7
+X-Rweb-Taken: 1
+```
+
+`X-Rweb-Wait` is the number of the client's last events request. `X-Rweb-Taken` is how many outputs
+the client has applied since it sent that request, in the answer to it and in every held answer
+after it. Together they are the client's place in the one sequence of the page's outputs. The
+request has no body.
+
+The client sends one when the last answer said `watching`, that answer is over, nothing waits to go
+up, and the page is shown. It is a request like any other in that the client has at most one open.
+
+The server makes the checks of section 11.2 in the same order, but for two: in place of the one of
+`X-Rweb-Seq`, `X-Rweb-Wait` and `X-Rweb-Taken` are each present, once and well formed, and there is
+no `X-Rweb-Seq` (`400`); and there is no check of the type or the body. What the number means, when
+the last applied events request is `n`:
+
+| `X-Rweb-Wait` | Meaning |
+|---|---|
+| `n` (and not 0) | The request is held. |
+| less than `n` | It was overtaken by an events request on its way: `409`, nothing changes. |
+| more than `n` | The instance ends (`broken`), as for an events request ahead of the next. |
+
+**The held answer** is an answer of section 11.3, whose status and headers the server sends as soon
+as it holds the request:
+
+1. The server compares `X-Rweb-Taken` with the number of outputs it has put into answers since
+   request `n`. If they differ, something was lost on its way, and the first output is a snapshot,
+   with every request of the page still waiting for the client's answer, as for a retry; the server
+   goes on counting from the client's number. If they are the same, what the page drew while no
+   answer was open goes first.
+2. The answer ends once an output is in it and nothing of the page runs. It ends at once when the
+   page neither watches nor works, and in any case within 25 seconds, with or without an output:
+   sooner than a client gives it up (section 11.5). An output is written when the page makes it, not
+   at the end.
+3. After its `end`, the client holds the next request at once if the answer said `watching` or
+   `busy`.
+
+**One order.** Whatever request comes for an instance, an answer still open for it is over: its body
+ends there, with no last record. A client that has something to send does not wait for the held
+answer. It gives it up, applies nothing more of it, and sends its events request with one header
+more: `X-Rweb-Taken`, its place before this request. The server compares as in 1. If the numbers
+differ, an output was on its way when the client gave the answer up; the body is applied all the
+same, once, and the answer holds a snapshot in place of a patch against a tree the client does not
+have. An events request without the header is one of a client that has held nothing since its last
+events request, and there is nothing to compare; one with a malformed value is a `400`. Applying an
+events request, and answering a retry, start the count at 0 again. So every output has one place,
+and a client applies it there or never.
+
+Reading the rest of an answer given up, and dropping it, keeps the connection for the next request.
+
+**A held answer that is lost** (section 11.5) took nothing with it that the client sent. The client
+asks again from its place: at once the first time, then after pauses that grow to 30 seconds, for as
+long as the page is shown; the page stays interactive, and an event goes up at once in a request of
+its own. What it missed comes as a snapshot, by the rule above. `410`, `403` and `ended` mean what
+they do for an events request. After any other `4xx` the client holds no request until an answer to
+an events request says `watching` again.
+
+**Bounds.** A server keeps what a page draws while no answer is open within a number of outputs (64
+in the reference server) and of bytes. Past either it drops all of it and owes the client a
+snapshot, which is then the first output of the next answer, whatever request asks for it. It lets a
+page draw of its own accord only so often (every 50 milliseconds in the reference server): what
+changes faster than that is drawn once, as it is by then. An instance whose request is held is not
+idle; one whose client asks no more is, and expires. Each page that is shown and watches keeps one
+connection open.
+
+**A page that is not shown**, such as one in a background tab, sends no new held request; one that
+is open runs to its end. The client asks again as soon as the page is shown, and gets what waited or
+a snapshot. If the instance expired in the meantime it gets `410` (section 11.6). A client that
+leaves the page gives up its held request and sends the leave.
+
+**What the browser owns stays the browser's.** An output that comes in a held answer is applied by
+the rules of any other: edit counts (section 11.8) decide about controls the user has touched, and
+nothing in it opens, closes, scrolls or reports what `docs/VIEW.md` leaves to the client.

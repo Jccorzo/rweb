@@ -24,6 +24,9 @@ fn records(v: &Json) -> Vec<AnswerRecord> {
         .iter()
         .map(|o| AnswerRecord::Output(unhex(o)))
         .collect();
+    if v["watching"].as_bool() == Some(true) {
+        out.push(AnswerRecord::Watching);
+    }
     out.push(match &v["end"] {
         Json::String(s) if s == "quiet" => AnswerRecord::End { busy: false },
         Json::String(s) if s == "busy" => AnswerRecord::End { busy: true },

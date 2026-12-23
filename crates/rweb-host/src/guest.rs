@@ -31,7 +31,7 @@ use std::fmt;
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::task::{Poll, Waker};
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use rweb_protocol::Capability;
@@ -324,8 +324,9 @@ pub trait GuestModule {
 ///
 /// An instance that runs elsewhere (a page driven by its server) may answer one call in
 /// parts: the call's first output, then each further one from [`GuestInstance::more`], each
-/// checked and shown as it arrives; and it may have output waiting for a call of its own
-/// ([`GuestInstance::pending`]). A WebAssembly instance does neither.
+/// checked and shown as it arrives; it may have output waiting for a call of its own
+/// ([`GuestInstance::pending`]); and it may make output that no call asked for
+/// ([`GuestInstance::watches`]). A WebAssembly instance does none of these.
 pub trait GuestInstance {
     /// Copies `input` into a buffer from `rweb_alloc`, calls `export` with it, and returns its
     /// result and what it handed to `rweb.output`. An error says why the instance cannot go on
@@ -343,6 +344,26 @@ pub trait GuestInstance {
     /// calls it then (with whatever input is queued, or none).
     fn pending(&self) -> bool {
         false
+    }
+
+    /// Whether the instance may make output that no call asked for, because something changes where
+    /// it runs. [`GuestInstance::poll_own`] brings it.
+    fn watches(&self) -> bool {
+        false
+    }
+
+    /// The next output no call asked for. Polled only while no call runs and no input waits; an
+    /// error is one of a call. A call may be made while it is pending: what it was waiting for is
+    /// then the instance's to keep in order.
+    fn poll_own(&self, cx: &mut Context<'_>) -> Poll<Result<CallOutput, CallFailed>> {
+        let _ = cx;
+        Poll::Pending
+    }
+
+    /// Whether the user may see the page. An instance that waits for changes elsewhere need not
+    /// while they do not.
+    fn set_shown(&self, shown: bool) {
+        let _ = shown;
     }
 
     /// The most bytes of input one call of it carries, when that is less than its limits
@@ -874,6 +895,10 @@ struct Inner {
     view_error: Option<Diagnostic>,
     driving: bool,
     waker: Option<Waker>,
+    /// What waits in [`GuestDriver::listen`].
+    listener: Option<Waker>,
+    /// Whether the user may see the page ([`GuestDriver::set_shown`]).
+    shown: bool,
     calls: u64,
     /// Server function calls answered `stale` (the server's schema moved on).
     stale: u32,
@@ -895,11 +920,19 @@ impl Inner {
             || self.instance.as_ref().is_some_and(|i| i.pending())
     }
 
-    /// Wakes what drives the page: something was queued for it.
+    /// Wakes what drives the page and what listens to it: something was queued for it.
     fn wake(&mut self) {
-        if let Some(w) = self.waker.take() {
+        for w in [self.waker.take(), self.listener.take()]
+            .into_iter()
+            .flatten()
+        {
             w.wake();
         }
+    }
+
+    /// Whether the page may draw with no input ([`GuestInstance::watches`]).
+    fn watches(&self) -> bool {
+        self.instance.as_ref().is_some_and(|i| i.watches())
     }
 
     /// The one place the state moves; a stop also bumps the generation and lets go of the
@@ -945,6 +978,10 @@ impl Drop for Driving {
                 | GuestState::Handling
         ) {
             inner.apply(GuestEvent::Stop(StopReason::Abandoned));
+        }
+        // What listens waited for this step to end.
+        if let Some(w) = inner.listener.take() {
+            w.wake();
         }
     }
 }
@@ -1045,6 +1082,8 @@ impl GuestDriver {
                 view_error: None,
                 driving: false,
                 waker: None,
+                listener: None,
+                shown: true,
                 calls: 0,
                 stale: 0,
                 started: false,
@@ -1432,6 +1471,72 @@ impl GuestDriver {
         }
     }
 
+    /// Whether the page may draw by itself, with nothing queued and no request waiting: an
+    /// embedder that shows it then calls [`GuestDriver::listen`]. It is no
+    /// [work](GuestDriver::has_work): nothing may ever come.
+    pub fn watches(&self) -> bool {
+        self.inner.borrow().watches()
+    }
+
+    /// Whether the user may see the page: `true` until its embedder says otherwise (a tab behind
+    /// another, a hidden window). A page driven by its server leaves no request there while it is
+    /// not shown, and asks for what it missed once it is again.
+    pub fn set_shown(&self, shown: bool) {
+        let mut inner = self.inner.borrow_mut();
+        if inner.shown == shown {
+            return;
+        }
+        inner.shown = shown;
+        if let Some(instance) = &inner.instance {
+            instance.set_shown(shown);
+        }
+        inner.wake();
+    }
+
+    /// Waits for what a page that [watches](GuestDriver::watches) draws by itself, and shows it.
+    /// Resolves once it has shown one output, when there is something for [`GuestDriver::settle`]
+    /// to do, or when the page watches no more (or stopped): the embedder then draws, settles, and
+    /// listens again while the page watches. It may wait beside a `settle` and be dropped at any
+    /// time: nothing is lost with it. One listens at a time.
+    pub async fn listen(&self) {
+        std::future::poll_fn(|cx| {
+            let (instance, generation) = {
+                let mut inner = self.inner.borrow_mut();
+                if inner.driving {
+                    // Its step ends first; the page may be another after it.
+                    inner.listener = Some(cx.waker().clone());
+                    return Poll::Pending;
+                }
+                let ready = inner.state == GuestState::Idle && inner.watches();
+                if !ready || inner.has_input() || !inner.in_flight.is_empty() {
+                    return Poll::Ready(());
+                }
+                inner.listener = Some(cx.waker().clone());
+                (inner.instance.clone(), inner.generation)
+            };
+            // Polled out of the page's cell, as a request's answer is.
+            let Some(instance) = instance else {
+                return Poll::Ready(());
+            };
+            match instance.poll_own(cx) {
+                Poll::Ready(out) => {
+                    self.take_own(generation, out);
+                    Poll::Ready(())
+                }
+                Poll::Pending if instance.watches() => Poll::Pending,
+                Poll::Pending => Poll::Ready(()),
+            }
+        })
+        .await;
+    }
+
+    /// Takes an output no call asked for: checked and shown as a call's.
+    fn take_own(&self, generation: u64, out: Result<CallOutput, CallFailed>) {
+        if let Some(out) = self.resume(generation, self.logged(out)) {
+            self.take_output(out);
+        }
+    }
+
     /// Compiles (unless it was made from a compiled module), instantiates and starts the guest.
     async fn boot(&self) {
         let (generation, source) = {
@@ -1469,6 +1574,7 @@ impl GuestDriver {
         };
         let input = {
             let mut inner = self.inner.borrow_mut();
+            instance.set_shown(inner.shown);
             inner.instance = Some(instance.clone());
             inner.apply(GuestEvent::Instantiated);
             let start = inner.start.take().unwrap_or_default();
@@ -1701,8 +1807,8 @@ impl GuestDriver {
         Ok(output)
     }
 
-    /// Waits until a request is answered, input is queued or the guest stops; moves the
-    /// answers into the queue.
+    /// Waits until a request is answered, input is queued, the page drew by itself or the guest
+    /// stops; moves the answers into the queue.
     async fn wait_for_answers(&self) {
         let generation = self.inner.borrow().generation;
         std::future::poll_fn(|cx| {
@@ -1743,9 +1849,18 @@ impl GuestDriver {
             }
             if progressed || inner.in_flight.is_empty() {
                 inner.waker = None;
-                Poll::Ready(())
-            } else {
-                Poll::Pending
+                return Poll::Ready(());
+            }
+            // A request may take as long as the user does: what the page draws by itself does not
+            // wait for it.
+            let instance = inner.instance.clone();
+            drop(inner);
+            match instance.map(|i| i.poll_own(cx)) {
+                Some(Poll::Ready(out)) => {
+                    self.take_own(generation, out);
+                    Poll::Ready(())
+                }
+                _ => Poll::Pending,
             }
         })
         .await;

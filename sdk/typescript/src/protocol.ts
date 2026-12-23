@@ -31,6 +31,10 @@ export const HEADER_PAGE = "x-rweb-page";
 export const HEADER_SEQ = "x-rweb-seq";
 /** Request header: the client leaves the page. */
 export const HEADER_LEAVE = "x-rweb-leave";
+/** Request header of a held request: the number of the client's last events request. */
+export const HEADER_WAIT = "x-rweb-wait";
+/** Request header: how many outputs the client has applied since its last events request. */
+export const HEADER_TAKEN = "x-rweb-taken";
 /** The `X-Rweb-Purpose` value of a fetch ahead of a navigation. */
 export const PURPOSE_AHEAD = "ahead";
 
