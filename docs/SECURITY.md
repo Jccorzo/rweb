@@ -287,7 +287,7 @@ A page with nothing running still opens and closes what it declared: that needs 
 
 ### What a page shows over itself
 
-A dialog, a popover and a menu (`docs/VIEW.md`, section 18) are drawn over the page's content. That is what
+A dialog, a popover, a menu and a tooltip (`docs/VIEW.md`, section 18) are drawn over the page's content. That is what
 an attack that imitates the browser needs, so what they can cover is bounded:
 
 - **Only the page's own area.** The desktop browser places what is open inside the area the page is

@@ -161,7 +161,15 @@ page of a user who did nothing wrong. The Rust server has no bound on events but
   section 14, is the browser's side.
 - **What the page declares** and the browser carries out (`VIEW.md`, section 17) asks nothing more of
   a server. A key it bound comes as the click it stands for, and the `value` of an input with a quiet
-  time comes later and less often. A disclosure's `change` comes only when it has a `report`.
+  time comes later and less often. A disclosure's `change` comes only when it has a `report`. A dialog,
+  popover or menu (section 18) is what a disclosure toggles: opening, walking and closing one is no
+  request, and the button or item that does something in one is a `click` as anywhere.
+- **A timer** (`GUEST.md`, section 4) is how a page is called when nobody does anything. The page asks for it
+  with a `start_timer` request in an answer, and each time it comes the browser makes an events request
+  with a `timer` event that names it. A client that runs none answers `unsupported`: draw the page so that it is
+  right without. Its answer comes once, when it is over, so do not hold the page open for it as for a
+  `call`, and drop a `timer` event for one that is stopped or done. A page out of sight has none of its
+  calls made, so it makes no request, and may expire like any idle page: the browser then loads it again.
 
 ## 7. Checking one
 
@@ -185,7 +193,7 @@ long list, a disclosure the page hears of once, a user who is refused, and the l
 what one request after the other on one page cannot show: an answer that stays open (`busy`, a
 request that comes meanwhile), what a page asks of the browser, time (a page that expires), the
 table's bound, a load given up before its end, and a page whose code fails. Its page has no control
-but a text input and a disclosure: a `value` and the other controls are left out too. Check those
+but a text input and a disclosure: a `value`, a timer and the other controls are left out too. Check those
 with pages of your own and a clock the test sets.
 
 `apps/rweb-browser/tests/node_driven.rs` runs the file against both servers here, and takes a

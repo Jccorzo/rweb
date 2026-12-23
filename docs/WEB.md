@@ -16,8 +16,9 @@ cargo run -p rweb-shell-build -- \
     target/wasm32-unknown-unknown/shell/rweb_wasm_shell.wasm target/rweb-shell
 RWEB_SHELL_DIR=target/rweb-shell cargo run -p rweb-example-orders
 # then open http://127.0.0.1:3000/orders/1/actions, /orders/1/delivery (a form),
-# /orders/1/about (text, links and a picture) or /archive (a long list)
-# with RWEB_SERVER_DRIVEN=1 too, all four run on the server: no module goes out for them
+# /orders/1/about (text, links and a picture), /orders/1/parcel (a menu, a dialog and timers) or
+# /archive (a long list)
+# with RWEB_SERVER_DRIVEN=1 too, they all run on the server: no module goes out for them
 ```
 
 In a server of your own: `ServerConfig::default().with_shell(ShellAssets::from_dir(dir)?)` and
@@ -504,7 +505,9 @@ when the disclosure's `report` asks, as of a checkbox's change.
 **The quiet time** of a text input is the shell's: nothing of it is in the DOM or the HTML. Its
 clock is `performance.now()`, and there is one timer, asked for when the first edit waits and again
 for what is left when the user typed on meanwhile. What is due is decided where it is for every
-reader (`rweb_view::Controls`), and goes to the guest or up to the server as any `value` does.
+reader (`rweb_view::Controls`), and goes to the guest or up to the server as any `value` does. The
+page's own timers ([below](#what-a-page-shows-over-itself-and-its-timers)) are on the same clock and
+wait for the same timer.
 
 **Keys.** The loader has one `keydown` listener for all the keys a page binds, on the document, first
 to see a key. It asks the shell which node a key pressed on the page activates now
@@ -514,6 +517,51 @@ something of the site's own outside `<main>` is not the page's. No page can bind
 have for themselves (the list is the vocabulary's), so none is taken from the browser the page is in.
 `secondary-` is command on Apple's systems and control elsewhere. Before the shell is in a key does
 nothing. Each node says its key as `aria-keyshortcuts`, and there is no `accesskey`.
+
+## What a page shows over itself, and its timers
+
+A dialog, popover or menu (`docs/VIEW.md`, section 18) is what a disclosure toggles, so all of
+"Disclosures" above is true of it: open or closed is the shell's own state, and opening one asks
+nothing of the page.
+
+**In the HTML** nothing is open or closed. A dialog is a `<dialog open>` that the style sheet leaves in
+the page's flow, and a popover or menu a `<div>`: without the shell, and with scripts off, what they
+hold is read where it is declared, in order. The shell hides them when it takes the frame over.
+
+**What the platform does.** An open dialog is shown with `showModal()`: the browser draws it over the
+page with a backdrop, makes the rest of the page inert and keeps Tab inside. An open popover or menu
+gets `popover="manual"` and `showPopover()`: the browser draws it over everything else, a scroll
+container or a list's row around it included. `manual`, because the browser would else close it by
+itself by rules of its own: when it closes is one rule for every reader
+(`rweb_view::Controls`), so the shell alone opens and closes. When the browser closes a dialog all the
+same (a gesture for "back"), the shell hears the `close` event and takes it for Escape: the dialog is
+closed, or, if it must be answered, shown again.
+
+**Without them.** A browser without `showModal` shows the dialog where it is in the page, and one
+without the popover attribute has it placed by its style (`position: fixed` and a `z-index`), where a
+container that cuts what it holds may cut it too. What a press, a key or a click does is the same,
+since that is the shell's.
+
+**Its place** is worked out from what the browser laid out (`rweb_view::overlay::place`: the side
+asked for, the other one when there is no room, moved along to stay in the window), before a frame is
+drawn: when it opens, after a batch, and as the user scrolls or the window's size changes. One whose
+anchor is scrolled out of sight closes. No CSS anchor positioning is used: not every browser has it, and
+two rules would differ.
+
+**The focus** moves as the controls say when something opens or closes, and the shell moves it at no
+other time. **Keys** are heard by the loader's one listener, which asks the shell first whether a key
+does something in what is open (Escape, the arrows, Home, End and letters in a menu, Tab out of one).
+Escape while a dialog is open is always the shell's. **Assistive technology** is told by `aria-haspopup`
+on what opens a dialog or menu, `role="menu"`, and `menuitem` or `menuitemcheckbox` on a menu's
+items: live state too, since without the shell it is no menu.
+
+**A tooltip** needs no script: it is the element's `title`, which the browser shows to the pointer when it
+likes, and the page's style sheet to the keyboard. Escape does not send that one away.
+
+**Timers** (`docs/GUEST.md`, section 4) are the driver's; the shell gives it `performance.now()` and
+one `setTimeout` for whatever is due next, a text input's report included. While the document's
+`visibilityState` is `hidden` no timer of the page is run, whatever the browser does with its own; when
+the page is shown again each that came meanwhile calls it once.
 
 ## Content Security Policy
 
@@ -562,7 +610,14 @@ stop it. For a quiet time, with a clock turned by hand: that typing has one time
 once the user paused, that a report that is due does not wait for a call under way, and that a page
 left, or one that goes elsewhere, is told of none. For keys: which node one activates before the
 guest runs and after, that only one that types nothing does while the user types, and that a key the
-page takes away or gives to another node is so at once. For text,
+page takes away or gives to another node is so at once. For what a page shows over itself: that a
+dialog opens and closes before the guest runs, while it runs and after it stopped, and gives the focus
+back; that a page made inert by one hears of no click; that one that must be answered stays and is shown
+again when the browser closes it; that a menu is walked with the keys and its items say what they
+are, and no longer once they are none; and that a popover is put beside its anchor and closes when that
+is out of sight. For timers, with the same clock: that each calls the page when it comes and not once it is
+stopped, that a page nobody sees is not called and is once after, and that a page that goes has no
+clock left. For text,
 links and images: that the example's page about an order is the same elements in the HTML, in the
 DOM (taken over, and built from nothing) and in the tree, and that a change to one is made on the
 same nodes, a heading's level included. For long lists, with a guest and driven by the example's
@@ -637,7 +692,14 @@ looks as declared under the pointer, pressed, focused and disabled, and a disclo
 by mouse, Enter and Space, with no request for either; that typing sends one report once the user
 paused; that a key clicks its button once when held, is typed where the user types unless it has the
 platform's modifier, and is left to the browser when no page may bind it or its button is disabled;
-that the server heard of nothing else; and that without scripts the looks show and nothing is hidden. Of the long list, run by its guest and by its
+that the server heard of nothing else; and that without scripts the looks show and nothing is hidden. On
+the page of an order's parcel, both ways again, it checks what is shown over the page: that a menu opens
+beside its button, is walked with the arrows, Home, End and letters, and closes on Escape and on a press
+outside; that a dialog is in the middle, takes every press, keeps Tab and gives the focus back; that a
+popover is beside its anchor; that a tooltip is in sight while the keyboard is on its button, in a menu
+too; that none of this makes a request; that an item of the menu tells the page;
+that a timer, with the check's own clock, calls the page each time it comes, not while the check says that
+nobody sees the page, and once after; and that without scripts all of it is in the page, in order. Of the long list, run by its guest and by its
 server, it checks that it is taken over as the
 server wrote it with room for the rows that are not there; that, scrolled, it draws the rows of the
 place while what is seen moves by what was scrolled and no more; that End and Home show its last row
@@ -663,6 +725,8 @@ Chrome; other browsers are not checked by any tool here.
 - A page driven by its server shows nothing the server did not draw for an event of the page.
 - The store lasts as long as the page, not across loads.
 - A key a page binds does nothing before the shell is in, while a click made then waits for it.
+- A popover or menu is put in its place by the shell before a frame is drawn, not by the browser as it
+  scrolls: scrolled by a thread of the browser's own, it may follow its anchor a frame late.
 - A long list does not come back to the row it was left at when the user goes back to its page,
   unless the browser keeps the page itself: the rows are not there yet when the browser restores
   the place.

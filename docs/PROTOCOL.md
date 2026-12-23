@@ -987,7 +987,8 @@ on that node is a `change` or a `submit`, that). The `value` of an input with a 
 `value`, sent later. A disclosure is a control with a count: opened or closed by the user it is a
 `change`, which is taken only while the disclosure has a `report`. With none the server hears
 nothing, and what it writes to `checked` after the user has opened or closed it changes nothing in
-the client.
+the client. A dialog, popover or menu (section 18 there) is what a disclosure toggles, so the same is
+true of it, however it was closed.
 
 A page started again (section 11.6) needs nothing of its own from the server: its first request
 brings a `value` or `change` for each control that kept the user's value, with a count above 0,

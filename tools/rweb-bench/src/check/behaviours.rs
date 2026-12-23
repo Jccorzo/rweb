@@ -148,7 +148,7 @@ fn open(c: &mut Chrome, base: &str, guard: Duration, by_server: bool) -> Result<
 }
 
 /// Fails when the page made a request since the last look.
-fn no_request(c: &mut Chrome) -> Result<()> {
+pub(super) fn no_request(c: &mut Chrome) -> Result<()> {
     // The log is in order: what this asks is after every request the page made before.
     c.evaluate("1", Instant::now() + WAIT)?;
     let made = requests(&c.take_events().0);
@@ -200,7 +200,7 @@ fn shows(c: &mut Chrome, key: &str, name: &str, value: &str) -> Result<()> {
 }
 
 /// Waits until the text of the node `key` is `text`.
-fn says(c: &mut Chrome, key: &str, text: &str) -> Result<()> {
+pub(super) fn says(c: &mut Chrome, key: &str, text: &str) -> Result<()> {
     let read = text_of(key);
     wait_for(c, &format!("{read} === '{text}'")).map_err(|e| {
         let seen = c.evaluate(&read, Instant::now() + WAIT);
@@ -281,7 +281,7 @@ fn quiet(c: &mut Chrome) -> Result<()> {
 
 /// Presses the key (its name, its code and the text it types), with CDP's `modifiers`, held for
 /// `repeats` repeats.
-fn stroke(
+pub(super) fn stroke(
     c: &mut Chrome,
     (key, code, text): (&str, u32, &str),
     modifiers: u32,
