@@ -5,14 +5,16 @@
 //! server told when the page goes, and a page its server no longer has loaded again once per
 //! navigation, then left as it is, not interactive. The delivery form shows what such a
 //! restart keeps: what the user entered, where they are in it, and what is said when some of it
-//! has no place or the page does not come back. Where a test needs an answer to be on its
-//! way, it holds that answer at a gate on the network thread: nothing depends on how fast the
-//! server is.
+//! has no place or the page does not come back. The page of an order's parcel shows what changes
+//! on its server with nothing asked of the user, for as long as it is in front. Where a test needs
+//! an answer to be on its way, it holds that answer at a gate on the network thread: nothing
+//! depends on how fast the server is.
 
 #[allow(dead_code)]
 #[path = "../../../examples/orders/tests/support/mod.rs"]
 mod support;
 
+use std::cell::Cell;
 use std::future::Future;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -29,6 +31,8 @@ use rweb_browser::net::ThreadedFetcher;
 use rweb_browser::page::PageFrame;
 use rweb_browser::tab::{BrowserTab, LoadState, Nav, PageOutput, PageView, Producer, Tasks};
 use rweb_browser::urlbar::Progress;
+use rweb_example_orders::db;
+use rweb_protocol::server_page::HEADER_WAIT;
 use rweb_runtime::cookies::CookieJar;
 use rweb_runtime::guest::{
     GuestEngine, GuestModule, NOT_LIVE, STARTED_AGAIN, StopReason, VerifiedModule,
@@ -43,6 +47,22 @@ use tokio::sync::watch;
 
 const ACTIONS: &str = "/orders/1/actions";
 const DELIVERY: &str = "/orders/1/delivery";
+
+/// The network as the tab has it: counts the requests it leaves with a server until its page
+/// changes, as they are made.
+struct Counted {
+    inner: ThreadedFetcher,
+    left: Rc<Cell<usize>>,
+}
+
+impl Fetcher for Counted {
+    fn fetch(&self, request: Request) -> LocalFuture<Result<Response, FetchError>> {
+        if request.headers.iter().any(|(name, _)| name == HEADER_WAIT) {
+            self.left.set(self.left.get() + 1);
+        }
+        self.inner.fetch(request)
+    }
+}
 
 struct Unpark(std::thread::Thread);
 
@@ -130,6 +150,7 @@ struct World {
     clock: Arc<ManualClock>,
     gate: watch::Sender<bool>,
     loads: watch::Sender<Loads>,
+    left: Rc<Cell<usize>>,
     runtime: Rc<Runtime>,
     tab: BrowserTab,
 }
@@ -137,7 +158,11 @@ struct World {
 impl World {
     fn new() -> Self {
         let clock = ManualClock::new();
-        let config = ServerConfig::default().with_page_clock(clock.clone());
+        // (A page may draw as often as something changes: the clock stands still.)
+        let limits = PageLimits::DEFAULT.with_push_interval(Duration::ZERO);
+        let config = ServerConfig::default()
+            .with_page_clock(clock.clone())
+            .with_page_limits(limits);
         let config = rweb_example_orders::driven_by_server(config);
         let server = support::server_with(config);
         let rt = tokio::runtime::Builder::new_multi_thread()
@@ -159,6 +184,11 @@ impl World {
             })
         })
         .unwrap();
+        let left = Rc::<Cell<usize>>::default();
+        let fetcher = Counted {
+            inner: fetcher,
+            left: left.clone(),
+        };
         let runtime = Rc::new(
             rweb_browser::runtime(
                 Rc::new(fetcher),
@@ -177,6 +207,7 @@ impl World {
             clock,
             gate,
             loads,
+            left,
             runtime,
             tab,
         }
@@ -413,6 +444,124 @@ fn a_page_its_server_no_longer_has_is_loaded_again_once_per_navigation() {
     assert_eq!(w.tab.notice(), None);
     w.expire();
     assert!(w.click("refresh").is_some());
+}
+
+// ---- a page that changes by itself ----------------------------------------------------------
+
+impl World {
+    /// Opens the page of order `id`'s parcel: each test has one of its own.
+    fn open_parcel(&mut self, id: u64) {
+        self.open(&format!("/orders/{id}/parcel"));
+        assert_eq!(self.step(), "Waiting to be packed.");
+        assert_eq!(self.tab.state_word(), "ready");
+    }
+
+    fn step(&mut self) -> String {
+        self.element().find("step").unwrap().text()
+    }
+
+    /// Waits, as the window does, for what the page draws by itself until it shows `step`.
+    fn comes_to(&mut self, step: &str) {
+        while self.step() != step {
+            let changes = self.tab.changes().expect("the page watches");
+            assert!(self.finish(changes).is_none());
+            self.drive(None);
+        }
+    }
+
+    /// Lets the page have what it waits for, if it is there: whether it was.
+    fn has_changed(&mut self, changes: &mut Tasks) -> bool {
+        let mut cx = Context::from_waker(Waker::noop());
+        changes.future.as_mut().poll(&mut cx).is_ready()
+    }
+
+    fn left(&self) -> usize {
+        self.left.get()
+    }
+}
+
+#[test]
+fn a_page_shows_what_changed_on_its_server_and_is_not_busy_meanwhile() {
+    let mut w = World::new();
+    w.open_parcel(801);
+    for step in ["Packed.", "On its way."] {
+        db::move_parcel(801);
+        w.comes_to(step);
+        assert!(matches!(w.tab.load_state(), LoadState::Ready { .. }));
+    }
+    // While a request is left with the server, the user's click goes up at once.
+    let mut waits = w.tab.changes().expect("the page watches");
+    assert!(!w.has_changed(&mut waits));
+    assert!(w.click("move").is_none());
+    assert_eq!(w.step(), "Delivered.");
+    // It was the last step: the page watches no more, and what waited for it ends.
+    assert!(w.has_changed(&mut waits));
+    assert!(w.tab.changes().is_none());
+    assert_eq!(w.tab.notice(), None);
+}
+
+#[test]
+fn a_page_watches_nothing_unless_it_says_so() {
+    let mut w = World::new();
+    w.open(ACTIONS);
+    assert!(w.tab.changes().is_none());
+    w.click("refresh");
+    assert!(w.tab.changes().is_none());
+    assert_eq!(w.left(), 0);
+}
+
+#[test]
+fn a_tab_behind_another_leaves_no_request_and_catches_up_in_front() {
+    let mut w = World::new();
+    w.open_parcel(802);
+    w.tab.set_hidden(true);
+    let mut waits = w.tab.changes().expect("the page watches");
+    assert!(!w.has_changed(&mut waits));
+    db::move_parcel(802);
+    db::move_parcel(802);
+    assert!(!w.has_changed(&mut waits));
+    assert_eq!(w.left(), 0);
+    assert_eq!(w.step(), "Waiting to be packed.");
+    // In front again: what it waits for comes.
+    w.tab.set_hidden(false);
+    assert!(w.finish(waits).is_none());
+    w.comes_to("On its way.");
+    assert!(w.left() > 0);
+}
+
+#[test]
+fn a_tab_that_was_behind_for_too_long_starts_its_page_again_in_front() {
+    let mut w = World::new();
+    w.open_parcel(803);
+    w.tab.set_hidden(true);
+    let waits = w.tab.changes().expect("the page watches");
+    w.expire();
+    w.tab.set_hidden(false);
+    db::move_parcel(803);
+    let nav = w.finish(waits).expect("the page is loaded again");
+    w.drive(Some(nav));
+    assert_eq!(w.tab.notice(), Some(STARTED_AGAIN));
+    assert_eq!(w.step(), "Packed.");
+    db::move_parcel(803);
+    w.comes_to("On its way.");
+}
+
+#[test]
+fn a_page_that_is_left_lets_go_of_the_request_it_had_with_its_server() {
+    let mut w = World::new();
+    w.open_parcel(804);
+    let mut waits = w.tab.changes().expect("the page watches");
+    assert!(!w.has_changed(&mut waits));
+    assert_eq!(w.left(), 1);
+    w.open("/orders/2");
+    // What waited for the page's changes is over, and does nothing to the page that shows.
+    assert!(w.finish(waits).is_none());
+    assert_eq!(w.tab.producer(), Some(Producer::Data));
+    assert!(w.tab.changes().is_none());
+    for leave in w.runtime.take_departures() {
+        block_on(leave);
+    }
+    assert_eq!(w.live(), 0);
 }
 
 // ---- a form on a page that starts again -----------------------------------------------------

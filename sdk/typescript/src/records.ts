@@ -17,7 +17,7 @@ const INPUT = { start: 2, events: 4, response: 6, resync: 8 } as const;
 /** Output records (section 3). */
 const OUTPUT = { log: 1, snapshot: 2, patch: 4, request: 6 } as const;
 /** Records of an answer (`docs/PROTOCOL.md`, section 11.3). */
-const ANSWER = { output: 2, end: 4, ended: 6 } as const;
+const ANSWER = { output: 2, end: 4, watching: 5, ended: 6 } as const;
 
 /** One thing the input of a page says. */
 export type InputItem =
@@ -137,9 +137,10 @@ export function outputRecord(records: readonly Uint8Array[]): Uint8Array {
 /** How an answer ends for a page that lives on: `quiet`, nothing of it runs, or `busy`, its work goes on (or more waits), so the client asks again at once. */
 export type AnswerEnd = "quiet" | "busy";
 
-/** An answer's `end` record. */
-export function endRecord(end: AnswerEnd): Uint8Array {
-  return record(ANSWER.end, new ByteWriter().uleb(end === "busy" ? 1 : 0).finish());
+/** An answer's `end` record. `watching`: with the record before it that says the page draws by itself when something changes here. */
+export function endRecord(end: AnswerEnd, watching = false): Uint8Array {
+  const last = record(ANSWER.end, new ByteWriter().uleb(end === "busy" ? 1 : 0).finish());
+  return watching ? concat([record(ANSWER.watching, new Uint8Array(0)), last]) : last;
 }
 
 /** Why a page is gone, as an answer says it. */

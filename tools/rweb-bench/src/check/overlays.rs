@@ -1,5 +1,5 @@
 //! The checks of what a page shows over itself and of its timers (`docs/VIEW.md`, section 18, and
-//! `docs/GUEST.md`, section 4), on the example's page of an order's parcel: a menu walked with the
+//! `docs/GUEST.md`, section 4), on the example's page of an order's shipping: a menu walked with the
 //! keys, the dialog an item of it opens, words beside a button, tooltips, and two timers.
 //! [`overlays`] takes the page as its guest runs it and as its server drives it; [`plain`] without
 //! scripts.
@@ -17,13 +17,13 @@ use super::{Outcome, WAIT, click, driven, expect, load, outcome, wait_for};
 use crate::chrome::Chrome;
 use crate::error::{Error, Result};
 
-const PAGE: &str = "/orders/1/parcel";
+const PAGE: &str = "/orders/1/shipping";
 
 /// See the module. `pass(ms)` moves the clock on and runs what is due then; `see(false)` puts the
 /// page out of sight. A timer is a number, as the browser's are, and none of the browser's own.
 /// `__rwebOver()` says which of the page's dialog, menu and words are open, and
 /// what has the focus.
-const CLOCK: &str = r#"if (location.pathname.endsWith('/parcel')) {
+const CLOCK: &str = r#"if (location.pathname.endsWith('/shipping')) {
   window.__rwebKey = (key) => document.querySelector(`[data-rweb-id="${key}"]`);
   const { setTimeout, clearTimeout } = window;
   const timers = new Map();

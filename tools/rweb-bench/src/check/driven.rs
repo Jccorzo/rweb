@@ -1,7 +1,7 @@
 //! The checks of a page whose logic stays on its server: the orders example with
 //! `RWEB_SERVER_DRIVEN=1`, whose interactive pages then have no guest module, driven in Chrome
-//! by the shell: the actions page and the page about an order ([`driven`]), and the delivery
-//! form ([`form`]).
+//! by the shell: the actions page and the page about an order ([`driven`]), the delivery
+//! form ([`form`]), and the page of an order's parcel, which changes by itself ([`changes`]).
 //!
 //! A script put into the page before any of its own ([`DRIVE`]) sees each request of the
 //! exchange as the shell makes it, and does with its answer what a check asks for: holds it at
@@ -32,7 +32,7 @@ use crate::server::Server;
 
 /// See the module: `__rwebDriven` counts and keeps what the shell does and holds what the next
 /// answers become (`fates`).
-const DRIVE: &str = r#"if (/\/(actions|about|delivery|items|parcel|archive)$/.test(location.pathname)) {
+const DRIVE: &str = r#"if (/\/(actions|about|delivery|items|archive|parcel|shipping)$/.test(location.pathname)) {
   window.__rwebKey = (key) => document.querySelector(`[data-rweb-id="${key}"]`);
   const d = (window.__rwebDriven = {
     opened: 0, named: 0, left: 0, workers: 0, modules: 0, sent: [], fates: [], timers: new Map(), held: null,
@@ -69,6 +69,18 @@ const DRIVE: &str = r#"if (/\/(actions|about|delivery|items|parcel|archive)$/.te
         d.timers.delete(id);
         fire();
       }
+    },
+    // The requests left with the server until the page changes: how many there were, and the last.
+    waits: 0, waiting: null, network: Promise.resolve(),
+    // Ends the connection of the one that is out; the next goes once `mend` is called.
+    drop() {
+      d.network = new Promise((resolve) => { d.mend = resolve; });
+      d.waiting.abort();
+    },
+    shown(is) {
+      const visibilityState = is ? 'visible' : 'hidden';
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: visibilityState });
+      document.dispatchEvent(new Event('visibilitychange'));
     },
   });
   window.Worker = class extends Worker {
@@ -114,6 +126,12 @@ const DRIVE: &str = r#"if (/\/(actions|about|delivery|items|parcel|archive)$/.te
       return location.search === '?held' ? open.then(() => answer) : answer;
     }
     if (r.headers.has('x-rweb-leave')) d.left++;
+    if (r.headers.has('x-rweb-wait')) {
+      d.waits++;
+      const out = (d.waiting = new AbortController());
+      const signal = AbortSignal.any([r.signal, out.signal]);
+      return d.network.then(() => fetch.call(window, r, { signal }));
+    }
     if (!r.headers.has('x-rweb-seq')) return send();
     const sent = { page: r.headers.get('x-rweb-page'), seq: r.headers.get('x-rweb-seq') };
     d.sent.push(sent);
@@ -453,6 +471,120 @@ pub fn instances(c: &mut Chrome, base: &str, server: &mut Server) -> Vec<Outcome
     checks
         .map(|(name, check)| outcome(name, check(c, base, server)))
         .collect()
+}
+
+/// The page of an order's parcel, which changes when the parcel moves on, whoever moves it
+/// (`server` does: [`Server::move_parcel`]), and what it leaves on the server.
+pub fn changes(c: &mut Chrome, base: &str, server: &mut Server) -> Vec<Outcome> {
+    if let Err(e) = scripted(c) {
+        return vec![outcome("a page changes by itself", Err(e))];
+    }
+    type Check = fn(&mut Chrome, &str, &mut Server) -> Result<()>;
+    let checks: [(&'static str, Check); 4] = [
+        (
+            "a page shows what changed on its server, with no event sent",
+            by_itself,
+        ),
+        (
+            "with its connection dropped it stays as it is and takes a click, and what it missed \
+             comes with the next one",
+            dropped,
+        ),
+        (
+            "loaded again, left and gone back to, it leaves no request with the server that nobody \
+             waits for",
+            held_by_nobody,
+        ),
+        (
+            "hidden, it leaves none, and it catches up once it is shown",
+            hidden,
+        ),
+    ];
+    let checks = checks.into_iter();
+    checks
+        .map(|(name, check)| outcome(name, check(c, base, server)))
+        .collect()
+}
+
+/// The page is live, and all that is on its way is one request left with the server.
+const LEFT_ONE: &str = "performance.getEntriesByName('rweb-interactive').length > 0 \
+                        && __rwebDriven.waits > 0 && __rwebDriven.timers.size === 1";
+
+/// Loads the page of order `id`'s parcel and waits until it left a request with the server.
+fn parcel(c: &mut Chrome, base: &str, id: u32) -> Result<()> {
+    load(c, &format!("{base}/orders/{id}/parcel"), LEFT_ONE)
+}
+
+/// Waits until the page says that its parcel is at `step`.
+fn at(c: &mut Chrome, step: &str) -> Result<()> {
+    wait_for(c, &format!("{} === {}", text_of("step"), json!(step)))
+}
+
+fn by_itself(c: &mut Chrome, base: &str, server: &mut Server) -> Result<()> {
+    parcel(c, base, 42)?;
+    at(c, "Waiting to be packed.")?;
+    server.move_parcel(42)?;
+    at(c, "Packed.")?;
+    wait_for(c, LEFT_ONE)?;
+    // The one request every such page makes when it is live, with nothing of the user's in it.
+    exchange(c, &[("1", &[])])
+}
+
+/// Goes on with the page of [`by_itself`].
+fn dropped(c: &mut Chrome, base: &str, server: &mut Server) -> Result<()> {
+    run(c, "__rwebDriven.drop()")?;
+    server.move_parcel(42)?;
+    // Another is due, and waits for the network.
+    wait_for(c, "__rwebDriven.waits === 3")?;
+    at(c, "Packed.")?;
+    run(c, "__rwebDriven.mend()")?;
+    at(c, "On its way.")?;
+    wait_for(c, LEFT_ONE)?;
+    exchange(c, &[("1", &[])])?;
+    run(c, "__rwebDriven.drop()")?;
+    press(c, "move")?;
+    at(c, "Delivered.")?;
+    exchange(c, &[("1", &[]), ("2", &["move"])])?;
+    away(c, base)?;
+    counted(server, 0)
+}
+
+fn held_by_nobody(c: &mut Chrome, base: &str, server: &mut Server) -> Result<()> {
+    parcel(c, base, 3)?;
+    counted(server, 1)?;
+    let before = document(c)?;
+    c.call("Page.reload", json!({}), Instant::now() + WAIT)?;
+    next_document(c, before, LEFT_ONE)?;
+    counted(server, 1)?;
+    server.move_parcel(3)?;
+    at(c, "Packed.")?;
+    away(c, base)?;
+    counted(server, 0)?;
+    back(c, LEFT_ONE)?;
+    counted(server, 1)?;
+    at(c, "Packed.")?;
+    server.move_parcel(3)?;
+    at(c, "On its way.")?;
+    away(c, base)?;
+    counted(server, 0)
+}
+
+fn hidden(c: &mut Chrome, base: &str, server: &mut Server) -> Result<()> {
+    parcel(c, base, 2)?;
+    run(c, "__rwebDriven.shown(false)")?;
+    // The request that is out runs to its end; no other follows.
+    server.move_parcel(2)?;
+    at(c, "Packed.")?;
+    wait_for(c, QUIET)?;
+    server.move_parcel(2)?;
+    let seen = c.evaluate("__rwebDriven.waits", Instant::now() + WAIT)?;
+    if seen != json!(1) {
+        return Err(Error::new(format!("a hidden page left {seen} requests")));
+    }
+    at(c, "Packed.")?;
+    run(c, "__rwebDriven.shown(true)")?;
+    at(c, "On its way.")?;
+    wait_for(c, LEFT_ONE)
 }
 
 /// Waits until `server` keeps `expected` pages.

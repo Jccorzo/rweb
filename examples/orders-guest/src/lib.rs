@@ -1,5 +1,5 @@
 //! The orders example's interactive pages (`/orders/{id}/actions`, `/orders/{id}/delivery`,
-//! `/orders/{id}/about`, `/orders/{id}/items`, `/orders/{id}/parcel` and `/archive`) as guest pages (`docs/GUEST.md`): the
+//! `/orders/{id}/about`, `/orders/{id}/items`, `/orders/{id}/shipping` and `/archive`) as guest pages (`docs/GUEST.md`): the
 //! example's client build, compiled for `wasm32-unknown-unknown`.
 //!
 //! ```text
@@ -20,6 +20,6 @@ rweb::guest_pages!(
     rweb_example_orders::orders::delivery_form,
     rweb_example_orders::orders::order_about,
     rweb_example_orders::orders::order_items,
-    rweb_example_orders::orders::order_parcel,
+    rweb_example_orders::orders::order_shipping,
     rweb_example_orders::archive::archive
 );

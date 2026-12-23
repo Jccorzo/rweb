@@ -45,6 +45,31 @@
 //! last frame stays, and the notice says why. [`StopReason::ServerGone`] is the embedder's to
 //! act on ([`crate::guest::stale_step`]: loaded again once per navigation).
 //!
+//! # A page that changes by itself
+//!
+//! An answer may say that the page watches something on its server (`docs/PROTOCOL.md`, section
+//! 11.9). While nothing waits to go up and the page is shown, one request is then left with the
+//! server, which answers it once the page has drawn. The driver polls it beside everything else
+//! ([`GuestInstance::poll_own`]) and calls the instance as if it were not there:
+//!
+//! ```text
+//!   Idle ──the page watches, and is shown──▶ Held(Asked) ──head──▶ Held(Reading)
+//!   Held(Reading) ──output──▶ Held(Reading)   (handed to the driver, one at a time)
+//!   Held(Reading) ──end──▶ Idle          (and from there again, if it still watches)
+//!   Held ──lost──▶ Held(Pausing) ──▶ Idle    (at once the first time, then after pauses that grow)
+//!   Held ──call(input)──▶ Answering      (given up: nothing more of it is applied)
+//!   Held ──ended | 410 | 403 | a malformed answer──▶ Over(why)
+//! ```
+//!
+//! Nothing of the user's goes up in such a request, so losing one, however often, never stops the
+//! page. The client counts the outputs it has taken since its last events request, and says so in
+//! each held request and in the events request after one: a server that gave it more, or fewer,
+//! answers with a snapshot. So what a request given up had on its way is never missed, and no
+//! patch reaches a tree it was not made for.
+//!
+//! What is left of an answer given up is read to its end and dropped, beside the next request: its
+//! connection is then there for the one after, where closing it would cost each click a new one.
+//!
 //! # Leaving
 //!
 //! When the page goes while its server still has it, a leave (a request with
@@ -55,7 +80,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use rweb_protocol::FrameLimits;
@@ -63,12 +88,12 @@ use rweb_protocol::caps::CapabilityMask;
 use rweb_protocol::frame::{Frame, FrameDecoder};
 use rweb_protocol::http::{ACCEPT_PLAIN_FRAMES, HEADER_MODE, MEDIA_FRAME, RequestMode};
 use rweb_protocol::server_page::{
-    HEADER_LEAVE, HEADER_PAGE, HEADER_SEQ, MAX_SEQ, MEDIA_INPUT, MEDIA_OUTPUT, PAGE_PATH,
-    PageToken, STATUS_REFUSED, STATUS_UNKNOWN_PAGE,
+    HEADER_LEAVE, HEADER_PAGE, HEADER_SEQ, HEADER_TAKEN, HEADER_WAIT, MAX_SEQ, MEDIA_INPUT,
+    MEDIA_OUTPUT, PAGE_PATH, PageToken, STATUS_REFUSED, STATUS_UNKNOWN_PAGE,
 };
 use rweb_view::BatchKind;
 use rweb_view::guest::answer::{AnswerLimits, AnswerReader, AnswerRecord, ended};
-use rweb_view::guest::{Output, decode_logs, decode_output, encode_log};
+use rweb_view::guest::{GuestError, Output, decode_logs, decode_output, encode_log};
 
 use crate::LocalFuture;
 use crate::guest::{
@@ -93,6 +118,13 @@ pub struct ServerPageStart {
 /// timer; past it the answer is lost (asked for once more, then the page stops). A server ends
 /// its answers well before (a few seconds).
 pub const ANSWER_TIME: Duration = Duration::from_secs(30);
+
+/// The longest pause between two held requests that were lost one after the other. The first is
+/// asked again at once, the next after a second, and each pause after that is twice the one before.
+pub const LONGEST_PAUSE: Duration = Duration::from_secs(30);
+
+/// The most bytes read of an answer that was given up, to keep its connection.
+const MAX_DRAINED_BYTES: usize = 256 << 10;
 
 /// The bounds of a page driven by its server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -215,6 +247,12 @@ impl RemotePage {
             seq: Cell::new(0),
             highest: Cell::new(0),
             pending: Cell::new(false),
+            watching: Cell::new(false),
+            shown: Cell::new(true),
+            place: Cell::new(Place::default()),
+            losses: Cell::new(0),
+            given_up: RefCell::new(None),
+            listener: RefCell::default(),
             instantiated: Cell::new(false),
             live: Cell::new(true),
         }))
@@ -358,6 +396,19 @@ fn refused() -> StopReason {
     StopReason::ServerRefused("it refused this page's request".into())
 }
 
+/// Why a page is over whose answer said that its server ended it.
+fn ended_as(kind: u32, message: String) -> StopReason {
+    match kind {
+        ended::REFUSED => StopReason::ServerRefused(message),
+        _ => StopReason::ServerEnded(message),
+    }
+}
+
+/// Why a page is over whose answer does not read.
+fn malformed_answer(e: &GuestError) -> StopReason {
+    StopReason::MalformedOutput(format!("the page's answer: {e}"))
+}
+
 /// Why a stream that names no instance opens no page.
 fn not_driven() -> StopReason {
     StopReason::ServerSilent("it no longer runs this page".into())
@@ -387,6 +438,8 @@ enum Exchange {
     Idle,
     /// An events request's answer is being read.
     Answering(Box<Answering>),
+    /// A request is left with the server for what the page draws by itself.
+    Held(Held),
     /// Over for good, for this reason: the instance is never called again.
     Over(StopReason),
 }
@@ -397,15 +450,84 @@ struct Answering {
     seq: u64,
     /// Its body, kept for a retry.
     input: Vec<u8>,
+    /// What it said of the client's place before it ([`Place::said`]), kept for a retry.
+    taken: Option<u64>,
     /// Whether this is the retry.
     retried: bool,
     body: Box<dyn AnswerBody>,
     reader: AnswerReader,
+    /// It said that the page watches something on its server.
+    watching: bool,
     /// Resolves when the answer ran past its time bound.
     deadline: Option<LocalFuture<()>>,
     /// Bytes sent and received, for the transfer log.
     up: usize,
     down: usize,
+}
+
+/// Where a held request is.
+enum Held {
+    /// It was sent; the head of its answer is awaited.
+    Asked {
+        answer: LocalFuture<Result<ServerAnswer, String>>,
+        deadline: Option<LocalFuture<()>>,
+    },
+    /// Its answer is being read.
+    Reading(Box<Reading>),
+    /// It was lost: the next one is sent when this resolves.
+    Pausing(LocalFuture<()>),
+}
+
+/// The answer to a held request, being read.
+struct Reading {
+    body: Box<dyn AnswerBody>,
+    reader: AnswerReader,
+    /// It said that the page still watches.
+    watching: bool,
+    deadline: Option<LocalFuture<()>>,
+    down: usize,
+}
+
+/// What came of polling a held request.
+enum Polled {
+    /// Nothing yet.
+    Pending(Held),
+    /// An output of the page; the rest of the answer is still to come.
+    Output(Vec<u8>, Held),
+    /// The answer is over; whether another request is held after it, and the bytes it had.
+    End { again: bool, down: usize },
+    /// It was lost.
+    Lost,
+    /// The pause after one that was lost is over.
+    Rested,
+    /// The server takes no held request now, and the page lives on.
+    NotHeld,
+    /// The page is over.
+    Over(StopReason),
+}
+
+/// The client's place in the one sequence of the page's outputs, since its last events request.
+#[derive(Clone, Copy, Debug, Default)]
+struct Place {
+    /// The outputs it has taken.
+    taken: u64,
+    /// A request was held since: some of what the server gave may not have come.
+    held: bool,
+}
+
+impl Place {
+    /// What the next events request says of it: only after a held request is there anything the
+    /// server cannot know.
+    fn said(self) -> Option<u64> {
+        self.held.then_some(self.taken)
+    }
+}
+
+/// Whether `deadline`, when there is one, has passed.
+fn passed(deadline: &mut Option<LocalFuture<()>>, cx: &mut Context<'_>) -> bool {
+    deadline
+        .as_mut()
+        .is_some_and(|d| d.as_mut().poll(cx).is_ready())
 }
 
 /// Why an answer that ran past its time bound was lost.
@@ -421,9 +543,7 @@ async fn bounded<T>(
 ) -> Result<T, PastBound> {
     let mut work = std::pin::pin!(work);
     std::future::poll_fn(|cx| {
-        if let Some(d) = deadline.as_mut()
-            && d.as_mut().poll(cx).is_ready()
-        {
+        if passed(deadline, cx) {
             return Poll::Ready(Err(PastBound));
         }
         work.as_mut().poll(cx).map(Ok)
@@ -455,6 +575,20 @@ struct Remote {
     highest: Cell<u32>,
     /// The last answer said the server's work goes on.
     pending: Cell<bool>,
+    /// A held request is due while nothing else goes up: the last answer said that the page
+    /// watches, or that work goes on after a change.
+    watching: Cell<bool>,
+    /// The user may see the page: no request is held for one they do not.
+    shown: Cell<bool>,
+    place: Cell<Place>,
+    /// Held requests lost since one was answered.
+    losses: Cell<u32>,
+    /// The held request given up last, read to its end for its connection's sake, and how many
+    /// bytes of it came since.
+    given_up: RefCell<Option<(Held, usize)>>,
+    /// What waits for the page to draw by itself: told when the exchange is over, which nothing
+    /// it waits for says.
+    listener: RefCell<Option<Waker>>,
     instantiated: Cell<bool>,
     /// The server still has the page (as far as the client knows).
     live: Cell<bool>,
@@ -469,11 +603,16 @@ impl Remote {
         }
         if let Exchange::Over(r) = &next {
             self.pending.set(false);
+            self.watching.set(false);
+            self.given_up.take();
             if matches!(
                 r,
                 StopReason::ServerGone | StopReason::ServerEnded(_) | StopReason::ServerRefused(_)
             ) {
                 self.live.set(false);
+            }
+            if let Some(listener) = self.listener.take() {
+                listener.wake();
             }
         }
         *ex = next;
@@ -491,6 +630,18 @@ impl Remote {
         }
     }
 
+    /// Takes the held request out of the exchange (it is put back with [`Remote::set`]).
+    fn take_held(&self) -> Option<Held> {
+        let mut ex = self.exchange.borrow_mut();
+        match std::mem::replace(&mut *ex, Exchange::Idle) {
+            Exchange::Held(h) => Some(h),
+            other => {
+                *ex = other;
+                None
+            }
+        }
+    }
+
     fn over_reason(&self) -> Option<StopReason> {
         match &*self.exchange.borrow() {
             Exchange::Over(r) => Some(r.clone()),
@@ -498,14 +649,78 @@ impl Remote {
         }
     }
 
-    /// Sends events request `seq` with `input`; on success, its answer is being read. A page
-    /// that is over (it was left while an answer was awaited) sends nothing more.
-    async fn send(self: &Rc<Self>, seq: u64, input: Vec<u8>, retried: bool) -> Result<(), Broken> {
+    /// `work`'s output; what is left of a held request given up is read meanwhile.
+    async fn draining<T>(&self, work: impl Future<Output = T>) -> T {
+        let mut work = std::pin::pin!(work);
+        std::future::poll_fn(|cx| {
+            self.poll_given_up(cx);
+            work.as_mut().poll(cx)
+        })
+        .await
+    }
+
+    /// Reads on in the held request given up last, and drops what comes: once its answer is over,
+    /// its connection is there for another request.
+    fn poll_given_up(&self, cx: &mut Context<'_>) {
+        let taken = self.given_up.borrow_mut().take();
+        let Some((mut held, mut read)) = taken else {
+            return;
+        };
+        loop {
+            held = match held {
+                Held::Asked {
+                    mut answer,
+                    mut deadline,
+                } => match answer.as_mut().poll(cx) {
+                    Poll::Ready(Ok(a)) => Held::Reading(Box::new(Reading {
+                        body: a.body,
+                        reader: AnswerReader::new(self.limits.answer),
+                        watching: false,
+                        deadline,
+                        down: 0,
+                    })),
+                    Poll::Ready(Err(_)) => return,
+                    Poll::Pending if passed(&mut deadline, cx) => return,
+                    Poll::Pending => {
+                        held = Held::Asked { answer, deadline };
+                        break;
+                    }
+                },
+                Held::Reading(mut r) => match r.body.poll_next(cx) {
+                    Poll::Ready(Some(Ok(bytes))) if read + bytes.len() <= MAX_DRAINED_BYTES => {
+                        read += bytes.len();
+                        Held::Reading(r)
+                    }
+                    Poll::Ready(_) => return,
+                    Poll::Pending if passed(&mut r.deadline, cx) => return,
+                    Poll::Pending => {
+                        held = Held::Reading(r);
+                        break;
+                    }
+                },
+                Held::Pausing(_) => return,
+            };
+        }
+        self.given_up.replace(Some((held, read)));
+    }
+
+    /// Sends events request `seq` with `input`, saying that the client has `taken` outputs since
+    /// the one before; on success, its answer is being read. A page that is over (it was left
+    /// while an answer was awaited) sends nothing more.
+    async fn send(
+        self: &Rc<Self>,
+        seq: u64,
+        input: Vec<u8>,
+        taken: Option<u64>,
+        retried: bool,
+    ) -> Result<(), Broken> {
         if let Some(r) = self.over_reason() {
             return Err(Broken::Over(r));
         }
+        // Whatever the request before brought, the outputs are counted from this one on.
+        self.place.set(Place::default());
         let up = input.len();
-        let request = ServerRequest {
+        let mut request = ServerRequest {
             path: PAGE_PATH,
             headers: vec![
                 ("content-type".into(), MEDIA_INPUT.into()),
@@ -514,10 +729,14 @@ impl Remote {
             ],
             body: input.clone(),
         };
+        if let Some(n) = taken {
+            request.headers.push((HEADER_TAKEN.into(), n.to_string()));
+        }
         // The bound covers the whole answer, from its sending on: one whose head never comes
         // is as lost as one that never ends.
         let mut deadline = self.link.after(self.limits.answer_time);
-        let answer = bounded(self.link.send(request), &mut deadline)
+        let answer = self
+            .draining(bounded(self.link.send(request), &mut deadline))
             .await
             .map_err(|PastBound| Broken::Lost(PAST_BOUND.into()))?
             .map_err(Broken::Lost)?;
@@ -542,9 +761,11 @@ impl Remote {
         self.set(Exchange::Answering(Box::new(Answering {
             seq,
             input,
+            taken,
             retried,
             body: answer.body,
             reader: AnswerReader::new(self.limits.answer),
+            watching: false,
             deadline,
             up,
             down: 0,
@@ -564,10 +785,16 @@ impl Remote {
             )));
             return Err(self.over_reason().unwrap_or(StopReason::Ended).into());
         }
+        // What the user did does not wait for a change: a held request is given up. From here on
+        // nothing of it is applied.
+        if let Some(held) = self.take_held() {
+            self.given_up.replace(Some((held, 0)));
+        }
+        let taken = self.place.get().said();
         self.seq.set(seq);
         self.pending.set(false);
-        if let Err(broken) = self.send(seq, input.clone(), false).await {
-            self.broken(seq, input, false, broken).await?;
+        if let Err(broken) = self.send(seq, input.clone(), taken, false).await {
+            self.broken(seq, input, taken, false, broken).await?;
         }
         match self.next_part().await {
             Some(part) => part,
@@ -585,11 +812,12 @@ impl Remote {
         self: &Rc<Self>,
         seq: u64,
         input: Vec<u8>,
+        taken: Option<u64>,
         retried: bool,
         broken: Broken,
     ) -> Result<(), CallFailed> {
         let why = match broken {
-            Broken::Lost(_) if !retried => match self.send(seq, input, true).await {
+            Broken::Lost(_) if !retried => match self.send(seq, input, taken, true).await {
                 Ok(()) => return Ok(()),
                 Err(Broken::Lost(why)) => why,
                 Err(Broken::Over(r)) => {
@@ -616,29 +844,29 @@ impl Remote {
             match a.reader.next_record() {
                 Ok(Some(AnswerRecord::Output(bytes))) => {
                     self.set(Exchange::Answering(a));
-                    return Some(Ok(CallOutput {
-                        code: 0,
-                        output: self.unseen(bytes),
-                    }));
+                    return Some(Ok(self.took(bytes)));
+                }
+                Ok(Some(AnswerRecord::Watching)) => {
+                    a.watching = true;
+                    self.set(Exchange::Answering(a));
+                    continue;
                 }
                 Ok(Some(AnswerRecord::End { busy })) => {
                     self.link.exchanged(a.up, a.down);
                     self.set(Exchange::Idle);
                     self.pending.set(busy);
+                    self.watching.set(a.watching);
                     return None;
                 }
                 Ok(Some(AnswerRecord::Ended { kind, message })) => {
                     self.link.exchanged(a.up, a.down);
-                    let reason = match kind {
-                        ended::REFUSED => StopReason::ServerRefused(message),
-                        _ => StopReason::ServerEnded(message),
-                    };
+                    let reason = ended_as(kind, message);
                     self.set(Exchange::Over(reason.clone()));
                     return Some(Err(reason.into()));
                 }
                 Ok(None) => {}
                 Err(e) => {
-                    let reason = StopReason::MalformedOutput(format!("the page's answer: {e}"));
+                    let reason = malformed_answer(&e);
                     self.set(Exchange::Over(reason.clone()));
                     return Some(Err(reason.into()));
                 }
@@ -646,12 +874,12 @@ impl Remote {
             // More bytes, or the time bound.
             let body = &mut a.body;
             let next = std::future::poll_fn(|cx| body.poll_next(cx));
-            let chunk = bounded(next, &mut a.deadline).await;
+            let chunk = self.draining(bounded(next, &mut a.deadline)).await;
             let lost = match chunk {
                 Ok(Some(Ok(bytes))) => {
                     a.down += bytes.len();
                     if let Err(e) = a.reader.feed(&bytes) {
-                        let reason = StopReason::MalformedOutput(format!("the page's answer: {e}"));
+                        let reason = malformed_answer(&e);
                         self.set(Exchange::Over(reason.clone()));
                         return Some(Err(reason.into()));
                     }
@@ -663,9 +891,177 @@ impl Remote {
                 Err(PastBound) => PAST_BOUND.to_owned(),
             };
             let (seq, input, retried) = (a.seq, std::mem::take(&mut a.input), a.retried);
+            let taken = a.taken;
             drop(a);
-            if let Err(failed) = self.broken(seq, input, retried, Broken::Lost(lost)).await {
+            let lost = Broken::Lost(lost);
+            if let Err(failed) = self.broken(seq, input, taken, retried, lost).await {
                 return Some(Err(failed));
+            }
+        }
+    }
+
+    /// An output of the page, for the driver: it is the client's from here on.
+    fn took(&self, bytes: Vec<u8>) -> CallOutput {
+        let place = self.place.get();
+        self.place.set(Place {
+            taken: place.taken + 1,
+            ..place
+        });
+        CallOutput {
+            code: 0,
+            output: self.unseen(bytes),
+        }
+    }
+
+    // ---- a held request ----
+
+    /// Drives the held request, sending one when it is due: the next output of the page that no
+    /// call asked for, or why the page is over.
+    fn poll_own(&self, cx: &mut Context<'_>) -> Poll<Result<CallOutput, CallFailed>> {
+        self.poll_given_up(cx);
+        loop {
+            let Some(held) = self.take_held() else {
+                if let Some(r) = self.over_reason() {
+                    return Poll::Ready(Err(r.into()));
+                }
+                if !self.holds() {
+                    self.listener.replace(Some(cx.waker().clone()));
+                    return Poll::Pending;
+                }
+                let asked = self.ask();
+                self.set(Exchange::Held(asked));
+                continue;
+            };
+            match self.poll_held(held, cx) {
+                Polled::Pending(held) => {
+                    self.set(Exchange::Held(held));
+                    self.listener.replace(Some(cx.waker().clone()));
+                    return Poll::Pending;
+                }
+                Polled::Output(bytes, held) => {
+                    self.losses.set(0);
+                    self.set(Exchange::Held(held));
+                    return Poll::Ready(Ok(self.took(bytes)));
+                }
+                Polled::End { again, down } => {
+                    self.losses.set(0);
+                    self.link.exchanged(0, down);
+                    self.watching.set(again);
+                }
+                Polled::Lost => self.lost(),
+                Polled::Rested => {}
+                Polled::NotHeld => self.watching.set(false),
+                Polled::Over(reason) => {
+                    self.set(Exchange::Over(reason.clone()));
+                    return Poll::Ready(Err(reason.into()));
+                }
+            }
+        }
+    }
+
+    /// Whether a held request is due now: the page watches, the user may see it, and no other
+    /// request is open.
+    fn holds(&self) -> bool {
+        self.watching.get() && self.shown.get() && matches!(*self.exchange.borrow(), Exchange::Idle)
+    }
+
+    /// Sends a held request from the client's place.
+    fn ask(&self) -> Held {
+        let place = self.place.get();
+        self.place.set(Place {
+            held: true,
+            ..place
+        });
+        let request = ServerRequest {
+            path: PAGE_PATH,
+            headers: vec![
+                (HEADER_PAGE.into(), self.token.as_str().to_owned()),
+                (HEADER_WAIT.into(), self.seq.get().to_string()),
+                (HEADER_TAKEN.into(), place.taken.to_string()),
+            ],
+            body: Vec::new(),
+        };
+        Held::Asked {
+            deadline: self.link.after(self.limits.answer_time),
+            answer: self.link.send(request),
+        }
+    }
+
+    /// A held request was lost: another follows, at once the first time and then after a pause.
+    /// Without a timer to pause by, none does until an answer says again that the page watches.
+    fn lost(&self) {
+        let losses = self.losses.get();
+        self.losses.set(losses.saturating_add(1));
+        if losses == 0 {
+            return;
+        }
+        let pause = Duration::from_secs(1 << (losses - 1).min(5)).min(LONGEST_PAUSE);
+        match self.link.after(pause) {
+            Some(pause) => self.set(Exchange::Held(Held::Pausing(pause))),
+            None => self.watching.set(false),
+        }
+    }
+
+    /// One step of the held request `held`.
+    fn poll_held(&self, held: Held, cx: &mut Context<'_>) -> Polled {
+        let mut reading = match held {
+            Held::Pausing(mut pause) => {
+                return match pause.as_mut().poll(cx) {
+                    Poll::Ready(()) => Polled::Rested,
+                    Poll::Pending => Polled::Pending(Held::Pausing(pause)),
+                };
+            }
+            Held::Asked {
+                mut answer,
+                mut deadline,
+            } => match answer.as_mut().poll(cx) {
+                Poll::Pending if passed(&mut deadline, cx) => return Polled::Lost,
+                Poll::Pending => return Polled::Pending(Held::Asked { answer, deadline }),
+                Poll::Ready(Err(_)) => return Polled::Lost,
+                Poll::Ready(Ok(a)) => match a.status {
+                    200 if a.media().as_deref() == Some(MEDIA_OUTPUT) => Box::new(Reading {
+                        body: a.body,
+                        reader: AnswerReader::new(self.limits.answer),
+                        watching: false,
+                        deadline,
+                        down: 0,
+                    }),
+                    STATUS_UNKNOWN_PAGE => return Polled::Over(StopReason::ServerGone),
+                    STATUS_REFUSED => return Polled::Over(refused()),
+                    s if (400..500).contains(&s) => return Polled::NotHeld,
+                    // It is not from the page's server, or that has no answer now.
+                    _ => return Polled::Lost,
+                },
+            },
+            Held::Reading(r) => r,
+        };
+        loop {
+            match reading.reader.next_record() {
+                Ok(Some(AnswerRecord::Output(bytes))) => {
+                    return Polled::Output(bytes, Held::Reading(reading));
+                }
+                Ok(Some(AnswerRecord::Watching)) => reading.watching = true,
+                Ok(Some(AnswerRecord::End { busy })) => {
+                    return Polled::End {
+                        again: reading.watching || busy,
+                        down: reading.down,
+                    };
+                }
+                Ok(Some(AnswerRecord::Ended { kind, message })) => {
+                    return Polled::Over(ended_as(kind, message));
+                }
+                Ok(None) => match reading.body.poll_next(cx) {
+                    Poll::Ready(Some(Ok(bytes))) => {
+                        reading.down += bytes.len();
+                        if let Err(e) = reading.reader.feed(&bytes) {
+                            return Polled::Over(malformed_answer(&e));
+                        }
+                    }
+                    Poll::Ready(Some(Err(_)) | None) => return Polled::Lost,
+                    Poll::Pending if passed(&mut reading.deadline, cx) => return Polled::Lost,
+                    Poll::Pending => return Polled::Pending(Held::Reading(reading)),
+                },
+                Err(e) => return Polled::Over(malformed_answer(&e)),
             }
         }
     }
@@ -779,6 +1175,18 @@ impl GuestInstance for ServerInstance {
 
     fn pending(&self) -> bool {
         self.0.pending.get()
+    }
+
+    fn watches(&self) -> bool {
+        self.0.watching.get()
+    }
+
+    fn poll_own(&self, cx: &mut Context<'_>) -> Poll<Result<CallOutput, CallFailed>> {
+        self.0.poll_own(cx)
+    }
+
+    fn set_shown(&self, shown: bool) {
+        self.0.shown.set(shown);
     }
 
     /// The largest events request every server takes.

@@ -465,6 +465,12 @@ draws and asks for are a guest page's.
   input the user is in, or has typed in since, is dropped ([`VIEW.md`](VIEW.md), section 14).
 - **A form too large to send** (over 1 MiB) is refused here with a diagnostic, before anything is
   sent; the page stays as it is.
+- **A page that changes by itself** (an order's state, what somebody else wrote) shows the change
+  without the user doing anything: the browser leaves a request with its server for that
+  (`PROTOCOL.md`, section 11.9). The tab does not show as loading meanwhile. What comes is a frame
+  like any other: it takes nothing the user typed, opened or has the focus in. When the connection is
+  gone the browser asks again, with pauses that grow to 30 seconds, and the page stays as it is and
+  takes input. A tab behind another leaves no request; it catches up when it comes to the front.
 - **The connection failed**, or the answer did not end in time (30 seconds): the request is sent
   once more, and the server sees to it that it counts once. If that fails too, the page stops: its
   last frame stays with a banner saying why, and clicks do nothing.
@@ -487,7 +493,8 @@ draws and asks for are a guest page's.
   load the page again, as for a guest.
 
 To see one, run the orders example with `RWEB_SERVER_DRIVEN=1`: its interactive pages (an order's
-actions, its delivery form and the page about it) then run on the server, from the same source.
+actions, its delivery form and the page about it) then run on the server, from the same source. The
+page of an order's parcel (`/orders/42/parcel`) always does, and changes while you look.
 
 ## Chrome
 

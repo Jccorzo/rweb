@@ -739,6 +739,23 @@ Nothing is on crates.io; every crate has `publish = false`.
     once, as `/basket` in `examples/node-pages` does;
   - `examples/orders`: a page that finds the items of an order (`/orders/{id}/items`), with all four;
     `rweb-bench --shell-check` uses it in Chrome, run by its guest and driven by its server.
+- A page driven by its server shows what changes there with no event of its user
+  (`docs/PROTOCOL.md`, section 11.9). The client leaves one request with the server, which answers it
+  once the page has drawn, over HTTP/1.1 or HTTP/2, with nothing but the exchange there was:
+  - `rweb-protocol`: `HEADER_WAIT` (`X-Rweb-Wait`), `HEADER_TAKEN` (`X-Rweb-Taken`) and
+    `parse_taken`; `vectors/server-driven.json` has exchanges of such a page, with two clients;
+  - `rweb-view`: the answer record `watching` (`AnswerRecord::Watching`, tag 5), which a client that
+    does not know it skips;
+  - `rweb-sdk`: `rweb::watch` awaits a change that may never come, and `GuestRuntime::watching`;
+  - `rweb-server`: held requests, `PageLimits::{wait_bound, push_interval}` and `Server::stopping`;
+  - `rweb-host`: `GuestInstance::{watches, poll_own, set_shown}` and `GuestDriver::{watches, listen,
+    set_shown}`, with the same on `rweb-runtime`'s `GuestPage`; what comes by itself goes through the
+    code an answer does, so it takes nothing the user typed, opened or has the focus in;
+  - `apps/rweb-browser` (`BrowserTab::changes`) and `apps/rweb-wasm-shell` show such pages as they
+    change; one behind another tab, or in a hidden one, leaves no request and catches up in front;
+  - `sdk/typescript`: `watch` in a `livePage`, and the limits `waitBound` and `pushInterval`;
+  - `examples/orders` and `examples/node-pages`: where the parcel of an order is
+    (`/orders/{id}/parcel`); `rweb-bench --shell-check` uses it in Chrome.
 - What a page shows over itself, opened and closed with no page code and no request (`docs/VIEW.md`,
   section 18), and timers, by which a page is called when nobody does anything (`docs/GUEST.md`, section 4):
   - `rweb-view`, vocabulary level 6: the elements `dialog`, `popover` and `menu`, each toggled by a
@@ -748,8 +765,8 @@ Nothing is on crates.io; every crate has `publish = false`.
     `Action::{Press, Dismiss}`; the limit `max_open_overlays` and typed errors;
     `Event::node` is an `Option`, since a timer is no node's; `vectors/14-overlays.json` and
     `15-timer-events.json`;
-  - `rweb-host`: `GuestDriver` runs a page's timers by `GuestHost::now`, and `set_shown` says whether
-    anybody sees the page; `next_report` is `next_due` now, for both;
+  - `rweb-host`: `GuestDriver` runs a page's timers by `GuestHost::now`, but for a page that is not
+    shown (`set_shown`); `next_report` is `next_due` now, for both;
   - `rweb-sdk`: `rweb::ui` builders `dialog`, `popover` and `menu`, `Div::{anchor, side, side_align,
     must_answer, closes, tooltip}`, and `rweb::timer::{after, every}`;
   - `apps/rweb-browser`: draws them in the page area alone; the timers of a page behind another tab wait;
@@ -757,11 +774,13 @@ Nothing is on crates.io; every crate has `publish = false`.
     attribute, where the browser has them; the timers of a page that is not visible wait;
   - `sdk/typescript`: the elements and their rules, `ctx.timer`, `ctx.stopTimer` and the handlers
     `on.timer`; `sdk/zig`: the same, with `Page.startTimer`, `Page.stopTimer` and the page's `timer`;
-  - `examples/orders`: the page of an order's parcel (`/orders/{id}/parcel`), with all of it;
+  - `examples/orders`: the page of an order's shipping (`/orders/{id}/shipping`), with all of it;
     `rweb-bench --shell-check` uses it in Chrome, run by its guest and driven by its server.
 
 ### Changed
 
+- `rweb-server`: a page that makes more output than is kept for it while no answer is open is no
+  longer ended: what was kept is dropped, and the next answer has the page whole.
 - `rweb-server`: what fails in a page it drives is told to the client as `the page failed on its
   server`, while the page starts and after, and what failed goes to the log. The message held the
   error's text.

@@ -351,6 +351,12 @@ impl GuestPage {
         self.driver.has_work()
     }
 
+    /// Whether it may draw by itself, when something changes on its server
+    /// ([`GuestDriver::watches`]).
+    pub fn watches(&self) -> bool {
+        self.driver.watches()
+    }
+
     /// How many of its server function calls were answered `stale`
     /// ([`GuestDriver::stale_answers`]).
     pub fn stale_answers(&self) -> u32 {
@@ -398,6 +404,16 @@ impl GuestPage {
     /// Drives the guest until it has nothing to do ([`GuestDriver::settle`]).
     pub async fn settle(&self) {
         self.driver.settle().await;
+    }
+
+    /// Waits for what it draws by itself and shows it ([`GuestDriver::listen`]).
+    pub async fn listen(&self) {
+        self.driver.listen().await;
+    }
+
+    /// Whether the user may see it ([`GuestDriver::set_shown`]).
+    pub fn set_shown(&self, shown: bool) {
+        self.driver.set_shown(shown);
     }
 }
 

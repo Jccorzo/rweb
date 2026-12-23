@@ -16,7 +16,7 @@ cargo run -p rweb-shell-build -- \
     target/wasm32-unknown-unknown/shell/rweb_wasm_shell.wasm target/rweb-shell
 RWEB_SHELL_DIR=target/rweb-shell cargo run -p rweb-example-orders
 # then open http://127.0.0.1:3000/orders/1/actions, /orders/1/delivery (a form),
-# /orders/1/about (text, links and a picture), /orders/1/parcel (a menu, a dialog and timers) or
+# /orders/1/about (text, links and a picture), /orders/1/shipping (a menu, a dialog and timers) or
 # /archive (a long list)
 # with RWEB_SERVER_DRIVEN=1 too, they all run on the server: no module goes out for them
 ```
@@ -151,12 +151,18 @@ timer, and the DOM.
 4. Each events request is a `POST` to `/_rweb/page` on the page's origin with its cookies. Its
    answer is read as it arrives. Requests of this kind are never answered from the browser's
    cache, and a redirect is a failure, not followed.
+5. For a page that changes by itself, the shell leaves one request with the server while the page is
+   shown (`document.visibilityState`), and draws what its answer brings (`docs/PROTOCOL.md`, section
+   11.9). It is an ordinary `fetch`: no socket, no event stream, and a content security policy that
+   allows the events allows it.
 
 | What happens | What the page shows |
 |---|---|
 | The stream cannot be fetched, is not one, holds an error or another page, or is not in within the time bound | The server's HTML, with a notice ("This page could not start: …"). |
 | The server knows no plain frames, and sends its first frame compressed | The same; the server is told that the instance its stream names is left. |
 | An answer is lost or late | Nothing yet: it is asked for once more under the same number, and the server does not apply its events twice. Lost again, the page stops at its last frame, with a notice. |
+| The answer to a request left with the server is lost | Nothing: it is asked for again, with pauses that grow to 30 seconds. The page goes on taking input, and what it missed comes with the next answer. |
+| The tab is hidden, or shown again | No new request is left with the server; the page catches up once it is shown. |
 | An answer is malformed, too large, or asks for what the page was not granted | Its last good frame, with a notice. |
 | A batch in it the view reader refuses | The last good frame; a whole frame is asked for. |
 | The server ended the page, or refuses the user | Its last frame, with a notice. |
@@ -637,7 +643,10 @@ stays when it is lost again; that hostile streams and answers, one that never en
 end at the last good frame; that a page left, live or not yet, is not kept on the server and
 takes nothing that was on its way; that what is typed while an answer is held stays as typed and
 goes up once, in its first report's place; that no request is over the size every server takes,
-the rest going with the next, in order. For a page that is loaded again, of either kind: that every
+the rest going with the next, in order; and, of one that watches, that what changes there shows with
+no event sent and in the same nodes, that a click and a report that waited for its quiet time go up
+while a request is left with the server, that leaving the page ends that request, and that a page
+that does not show leaves none until it does. For a page that is loaded again, of either kind: that every
 control of the form shows what the user had entered before the page is live, and its server or guest
 hears of it; that it is in the storage only between the two pages; that what was typed in the new
 page first stays; that what has no place is said, also by a page that stopped or never started; that
@@ -694,7 +703,7 @@ by mouse, Enter and Space, with no request for either; that typing sends one rep
 paused; that a key clicks its button once when held, is typed where the user types unless it has the
 platform's modifier, and is left to the browser when no page may bind it or its button is disabled;
 that the server heard of nothing else; and that without scripts the looks show and nothing is hidden. On
-the page of an order's parcel, both ways again, it checks what is shown over the page: that a menu opens
+the page of an order's shipping, both ways again, it checks what is shown over the page: that a menu opens
 beside its button, is walked with the arrows, Home, End and letters, and closes on Escape and on a press
 outside; that a dialog is in the middle, takes every press, keeps Tab and gives the focus back; that a
 popover is beside its anchor; that a tooltip is in sight while the keyboard is on its button, in a menu
@@ -706,7 +715,11 @@ server wrote it with room for the rows that are not there; that, scrolled, it dr
 place while what is seen moves by what was scrolled and no more; that End and Home show its last row
 and its first; that a link in a row drawn since is followed; that, scrolled on while an answer is
 held, it shows empty room and asks once more, for the last place; and that without scripts it says
-that it is not all there and leads to the rest. Then it runs the Zig
+that it is not all there and leads to the rest. Of the page of an order's parcel, which its server
+changes, it checks that a change shows with no event sent; that after the connection failed under the
+request left there, it is asked again and nothing is missed or applied twice; that a reload, Back
+and leaving keep no page on the server nor a request for one; and that a hidden page leaves no other
+request and catches up when it shows. Then it runs the Zig
 guest example's server
 (`examples/zig-guest`, `cargo build --release -p rweb-example-zig-guest`; `--zig-server` names
 another binary): its page has no first frame in its HTML, the guest draws it, counts and resets
@@ -723,7 +736,8 @@ Chrome; other browsers are not checked by any tool here.
 - 3D scene pages are not drawn by the shell; their HTML is the page.
 - A page that has no guest module and is not driven by its server is HTML only in an ordinary
   browser.
-- A page driven by its server shows nothing the server did not draw for an event of the page.
+- A page driven by its server that changes by itself keeps one connection open while it is shown.
+  Over HTTP/1.1 a browser opens about six to one origin, for all its windows together.
 - The store lasts as long as the page, not across loads.
 - A key a page binds does nothing before the shell is in, while a click made then waits for it.
 - A popover or menu is put in its place by the shell before a frame is drawn, not by the browser as it

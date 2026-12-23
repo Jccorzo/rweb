@@ -35,8 +35,6 @@ pub(crate) struct Fired {
 #[derive(Debug, Default)]
 pub(crate) struct Timers {
     running: Vec<Timer>,
-    /// Whether the page is out of sight: nothing is due until it is shown.
-    hidden: bool,
 }
 
 impl Timers {
@@ -73,14 +71,10 @@ impl Timers {
         self.running.clear();
     }
 
-    /// The page is shown, or not.
-    pub(crate) fn set_hidden(&mut self, hidden: bool) {
-        self.hidden = hidden;
-    }
-
-    /// Takes those whose time came by `now`, the one due first first.
-    pub(crate) fn due(&mut self, now: Duration) -> Vec<Fired> {
-        if self.hidden {
+    /// Takes those whose time came by `now`, the one due first first; none while the page is not
+    /// `shown`.
+    pub(crate) fn due(&mut self, now: Duration, shown: bool) -> Vec<Fired> {
+        if !shown {
             return Vec::new();
         }
         let mut fired: Vec<Timer> = Vec::new();
@@ -111,9 +105,9 @@ impl Timers {
             .collect()
     }
 
-    /// When the next is due, while the page is shown.
-    pub(crate) fn next(&self) -> Option<Duration> {
-        if self.hidden {
+    /// When the next is due; `None` while the page is not `shown`.
+    pub(crate) fn next(&self, shown: bool) -> Option<Duration> {
+        if !shown {
             return None;
         }
         self.running.iter().map(|t| t.due).min()
@@ -135,7 +129,7 @@ mod tests {
     /// The numbers of the timers due at `now`, a done one negative.
     fn due(timers: &mut Timers, now: u64) -> Vec<i64> {
         let sign = |f: Fired| i64::from(f.number.get()) * if f.done { -1 } else { 1 };
-        timers.due(ms(now)).into_iter().map(sign).collect()
+        timers.due(ms(now), true).into_iter().map(sign).collect()
     }
 
     #[test]
@@ -143,11 +137,11 @@ mod tests {
         let mut timers = Timers::default();
         timers.start(n(1), 500, false, Some(ms(1000))).unwrap();
         timers.start(n(2), 200, true, Some(ms(1000))).unwrap();
-        assert_eq!(timers.next(), Some(ms(1200)));
+        assert_eq!(timers.next(true), Some(ms(1200)));
         assert_eq!(due(&mut timers, 1199), []);
         assert_eq!(due(&mut timers, 1210), [2]);
         // Late by a little, it does not drift.
-        assert_eq!(timers.next(), Some(ms(1400)));
+        assert_eq!(timers.next(true), Some(ms(1400)));
         assert_eq!(due(&mut timers, 1410), [2]);
         // In the order they were due.
         assert_eq!(due(&mut timers, 1600), [-1, 2]);
@@ -155,7 +149,7 @@ mod tests {
         assert!(timers.stop(n(2)));
         assert!(!timers.stop(n(2)), "it was");
         assert!(!timers.stop(n(1)), "it was done");
-        assert_eq!(timers.next(), None);
+        assert_eq!(timers.next(true), None);
     }
 
     #[test]
@@ -164,13 +158,12 @@ mod tests {
         timers.start(n(1), 500, false, Some(ms(0))).unwrap();
         timers.start(n(2), 200, true, Some(ms(0))).unwrap();
         timers.start(n(3), 9000, true, Some(ms(0))).unwrap();
-        timers.set_hidden(true);
-        assert_eq!((due(&mut timers, 5050), timers.next()), (vec![], None));
-        timers.set_hidden(false);
-        assert_eq!(timers.next(), Some(ms(200)), "overdue");
+        assert_eq!(timers.due(ms(5050), false), []);
+        assert_eq!(timers.next(false), None);
+        assert_eq!(timers.next(true), Some(ms(200)), "overdue");
         assert_eq!(due(&mut timers, 5050), [2, -1]);
         // From there, not from where it was.
-        assert_eq!(timers.next(), Some(ms(5250)));
+        assert_eq!(timers.next(true), Some(ms(5250)));
     }
 
     #[test]
@@ -180,12 +173,12 @@ mod tests {
         for i in 1..=MAX as u32 {
             timers.start(n(i), 0, true, Some(ms(0))).unwrap();
         }
-        assert_eq!(timers.next(), Some(ms(u64::from(MIN_MS))));
+        assert_eq!(timers.next(true), Some(ms(u64::from(MIN_MS))));
         let one_more = timers.start(n(99), 0, true, Some(ms(0)));
         assert!(one_more.is_err_and(|why| why.contains("16")));
         timers.stop(n(3));
         assert_eq!(timers.start(n(99), 0, true, Some(ms(0))), Ok(()));
         timers.clear();
-        assert_eq!(timers.next(), None);
+        assert_eq!(timers.next(true), None);
     }
 }

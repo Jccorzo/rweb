@@ -881,9 +881,13 @@ impl BrowserTab {
     }
 
     /// Says whether the tab is hidden (another tab is in front, or its window is): a hidden
-    /// tab does nothing ahead, and its page's timers wait until it is shown.
+    /// tab does nothing ahead, its page's timers wait until it is shown, and its page leaves no
+    /// request with its server.
     pub fn set_hidden(&mut self, hidden: bool) {
         self.hidden = hidden;
+        if let Some(page) = self.guest_page() {
+            page.set_shown(!hidden);
+        }
     }
 
     /// Whether the tab is hidden ([`BrowserTab::set_hidden`]).
@@ -2234,6 +2238,7 @@ impl BrowserTab {
     /// The tasks the page queued and nobody drives yet, as a future for the window.
     pub fn tasks(&self) -> Tasks {
         if let Some(guest) = self.guest_page() {
+            guest.set_shown(!self.hidden);
             let tab = Some(guest.context().tab);
             return Tasks {
                 tab,
@@ -2249,6 +2254,29 @@ impl BrowserTab {
         }
     }
 
+    /// What the page draws by itself, when it watches something on its server, as a future for the
+    /// window to drive beside its [tasks](BrowserTab::tasks): over once the page has drawn, or
+    /// has something else to do. The window drives the page's tasks then, and asks for this again.
+    /// `None` when the page watches nothing. It keeps no page that is left.
+    pub fn changes(&self) -> Option<Tasks> {
+        let page = self.guest_page().filter(|p| p.watches())?;
+        page.set_shown(!self.hidden);
+        let tab = Some(page.context().tab);
+        let page = Rc::downgrade(&page);
+        let listening = std::future::poll_fn(move |cx| match page.upgrade() {
+            // (What it waits for is the page's to keep: each time it is asked anew.)
+            Some(page) => std::pin::pin!(page.listen()).poll(cx),
+            None => Poll::Ready(()),
+        });
+        Some(Tasks {
+            tab,
+            future: Box::pin(Guarded(Box::pin(async move {
+                listening.await;
+                Vec::new()
+            }))),
+        })
+    }
+
     /// How long from now something of the page is due
     /// ([`GuestDriver::next_due`](rweb_runtime::guest::GuestDriver::next_due)): the report of a
     /// text input after its quiet time, or one of the page's timers, which a hidden tab
@@ -2256,14 +2284,14 @@ impl BrowserTab {
     /// for it, and calls [`BrowserTab::due`] when it passes.
     pub fn next_due(&self) -> Option<Duration> {
         let page = self.guest_page()?;
-        page.driver().set_shown(!self.hidden);
+        page.set_shown(!self.hidden);
         page.driver().next_due()
     }
 
     /// Hands the page what waited and is due, and returns the tasks that wakes.
     pub fn due(&self) -> Option<Tasks> {
         let page = self.guest_page()?;
-        page.driver().set_shown(!self.hidden);
+        page.set_shown(!self.hidden);
         page.driver().tick().then(|| self.tasks())
     }
 

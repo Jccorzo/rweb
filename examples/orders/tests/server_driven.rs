@@ -3,9 +3,10 @@
 //! sent up). One test body drives both over loopback, and every step shows the same frame:
 //! the clicks of the actions page, and the delivery form as a user fills it in, types on while
 //! its save waits, and saves it; an order's items, where most of what the user does is carried
-//! out from what the page declared, with no call and no request; and its parcel, whose menu and
-//! dialog are too, and whose timers call it. The transfer log of the server-driven one shows no
-//! module announced, asked for or received; a submit whose answer is lost is saved once.
+//! out from what the page declared, with no call and no request; and its shipping, whose menu and
+//! dialog are too, and whose timers call it. The page of an order's parcel runs on the server only,
+//! and changes there. The transfer log of the server-driven one shows no module announced, asked
+//! for or received; a submit whose answer is lost is saved once.
 
 // Only part of it is used here; the rest serves the other client tests.
 #[allow(dead_code)]
@@ -19,7 +20,8 @@ use std::task::Poll;
 use std::time::Duration;
 
 use rweb::meta::Runs;
-use rweb_example_orders::db::{LockedRow, delivery_row};
+use rweb_example_orders::db::{self, LockedRow, delivery_row};
+use rweb_example_orders::models::Step;
 use rweb_example_orders::orders::{QUIET, SAID, TICK};
 use rweb_protocol::server_page::PAGE_PATH;
 use rweb_runtime::guest::{GuestPage, GuestState};
@@ -38,6 +40,7 @@ const ACTIONS: &str = "/orders/{id}/actions";
 const DELIVERY: &str = "/orders/{id}/delivery";
 const ITEMS: &str = "/orders/{id}/items";
 const PARCEL: &str = "/orders/{id}/parcel";
+const SHIPPING: &str = "/orders/{id}/shipping";
 
 /// The steps every producer takes: a click, or none (the page as it started).
 const STEPS: [Option<&str>; 5] = [
@@ -555,7 +558,52 @@ async fn held_and_sent_back(p: &Clocked) -> Steps {
 
 #[tokio::test]
 async fn what_shows_over_a_page_and_its_timers_are_alike_as_a_guest_and_driven_by_its_server() {
-    let steps = alike(PARCEL, held_and_sent_back).await;
+    let steps = alike(SHIPPING, held_and_sent_back).await;
     assert_eq!(steps[1].2, 0, "the dialog and the menu are the browser's");
     assert_eq!(steps[0].1, steps[1].1, "the page's own view did not change");
+}
+
+// ---- an order's parcel ----------------------------------------------------------------------
+
+/// Waits for what `page` draws by itself until it says that its parcel is at `step`.
+async fn comes_to(page: &GuestPage, step: Step) {
+    while guest_text(page, "step") != step.says() {
+        assert!(page.watches(), "{:?}", page.banner());
+        page.listen().await;
+        page.settle().await;
+    }
+}
+
+#[tokio::test]
+async fn a_parcel_that_moves_on_does_so_on_every_page_that_shows_it() {
+    // No page is declared to run here but this one, which says so itself.
+    let running = Running::start(server_with(ServerConfig::default())).await;
+    let rt = runtime(Rc::new(NativeFetcher::default())).with_guest_engine(Rc::new(Untouched));
+    let (page, _) = server_driven(&rt, &running.origin(), PARCEL, 901).await;
+    let (other, _) = server_driven(&rt, &running.origin(), PARCEL, 901).await;
+    for p in [&page, &other] {
+        assert_eq!(guest_text(p, "step"), Step::Waiting.says());
+        assert!(!p.has_work(), "it waits, and does nothing");
+    }
+    assert_eq!(db::move_parcel(901), Some(Step::Packed));
+    comes_to(&page, Step::Packed).await;
+    comes_to(&other, Step::Packed).await;
+
+    // The clock of the example moves the parcels somebody looks at.
+    assert_eq!(db::parcel(902), Some(Step::Waiting));
+    db::move_watched_parcels();
+    assert_eq!(db::parcel(901), Some(Step::Sent));
+    assert_eq!(db::parcel(902), Some(Step::Waiting));
+
+    // A click on one page shows on both, and after the last step neither waits for more.
+    comes_to(&page, Step::Sent).await;
+    guest_click(&page, keyed(&page.tree(), "move")).await;
+    assert_eq!(guest_text(&page, "step"), Step::Delivered.says());
+    comes_to(&other, Step::Delivered).await;
+    other.listen().await;
+    assert!(!page.watches() && !other.watches());
+    assert_eq!(page.tree().snapshot(), other.tree().snapshot());
+    assert!(!page.click(keyed(&page.tree(), "move")), "it is there");
+    assert_eq!(db::move_parcel(901), Some(Step::Delivered));
+    assert_eq!(db::move_parcel(1000), None);
 }

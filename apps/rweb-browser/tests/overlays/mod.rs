@@ -1,5 +1,5 @@
 //! What a page shows over itself (`docs/VIEW.md`, section 18) and its timers (`docs/GUEST.md`,
-//! section 4) in the window: the example's page of an order's parcel, run by its guest and driven
+//! section 4) in the window: the example's page of an order's shipping, run by its guest and driven
 //! by its server, and a page of the fixture's of what does not fit.
 
 use gpui_kit::{Pixels, Role, ScrollDelta, point};
@@ -9,12 +9,12 @@ use rweb_view::overlay::OverlayKind;
 
 use super::*;
 
-/// Opens the page of an order's parcel, running, on a clock the test turns.
-async fn open_parcel(cx: &mut TestAppContext, on: On) -> (Harness, tokio::runtime::Runtime) {
+/// Opens the page of an order's shipping, running, on a clock the test turns.
+async fn open_shipping(cx: &mut TestAppContext, on: On) -> (Harness, tokio::runtime::Runtime) {
     let (server, origin) = serve_on(on);
     let h = open_clocked(cx, network());
     h.update(cx, |w, cx| {
-        w.submit(&format!("{origin}/orders/1/parcel"), cx)
+        w.submit(&format!("{origin}/orders/1/shipping"), cx)
     });
     h.ready(cx).await;
     (h, server)
@@ -99,7 +99,7 @@ async fn a_menu_is_walked_with_the_keys_and_closes_with_no_call_of_the_page(
     cx: &mut TestAppContext,
 ) {
     for on in On::BOTH {
-        let (h, _server) = open_parcel(cx, on).await;
+        let (h, _server) = open_shipping(cx, on).await;
         let start = calls(&h, cx);
         assert!(drawn(&h, cx, &OVER).is_empty(), "nothing is open");
         h.click(cx, "more");
@@ -173,7 +173,7 @@ async fn a_menu_is_walked_with_the_keys_and_closes_with_no_call_of_the_page(
 #[gpui_kit::test]
 async fn a_dialog_takes_every_press_and_key_and_gives_the_focus_back(cx: &mut TestAppContext) {
     for on in On::BOTH {
-        let (h, _server) = open_parcel(cx, on).await;
+        let (h, _server) = open_shipping(cx, on).await;
         let start = calls(&h, cx);
         h.click(cx, "more");
         h.click(cx, "return");
@@ -235,7 +235,7 @@ async fn a_dialog_takes_every_press_and_key_and_gives_the_focus_back(cx: &mut Te
 
 #[gpui_kit::test]
 async fn a_popover_is_beside_its_anchor_and_leaves_the_focus(cx: &mut TestAppContext) {
-    let (h, _server) = open_parcel(cx, On::Guest).await;
+    let (h, _server) = open_shipping(cx, On::Guest).await;
     let start = calls(&h, cx);
     h.click(cx, "who");
     assert_eq!(drawn(&h, cx, &OVER), ["carrier"]);
@@ -333,7 +333,7 @@ async fn what_shows_over_a_page_is_cut_by_the_page_area_alone(cx: &mut TestAppCo
 async fn a_timer_calls_the_page_while_its_tab_is_in_front(cx: &mut TestAppContext) {
     let step = Duration::from_millis(1);
     for on in On::BOTH {
-        let (h, _server) = open_parcel(cx, on).await;
+        let (h, _server) = open_shipping(cx, on).await;
         let followed =
             |w: &mut BrowserWindow, n: u32| button(w, "followed") == format!("Followed for {n} s.");
         h.click(cx, "follow");
@@ -404,7 +404,7 @@ fn point_at(h: &Harness, cx: &mut TestAppContext, position: gpui_kit::Point<Pixe
 #[gpui_kit::test]
 async fn a_tooltip_shows_where_the_pointer_rests_or_the_keyboard_is(cx: &mut TestAppContext) {
     const FOLLOW: &str = "It counts the seconds until you stop it.";
-    let (h, _server) = open_parcel(cx, On::Guest).await;
+    let (h, _server) = open_shipping(cx, On::Guest).await;
     let start = calls(&h, cx);
     let step = Duration::from_millis(1);
     let button = at(&h, cx, "follow");

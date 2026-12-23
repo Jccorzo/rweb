@@ -63,9 +63,10 @@ pub fn order_actions(id: u64, window: &mut Window, cx: &mut App) -> Div {
 interactive page that calls server functions from click handlers, a delivery form
 (`/orders/{id}/delivery`) that a server function checks and saves, a page about an order
 (`/orders/{id}/about`) with text, links and a picture beside its controls, its items to find and
-pack (`/orders/{id}/items`), a page of what the browser carries out by itself, its parcel
-(`/orders/{id}/parcel`), with a menu, a dialog, a popover and tooltips over the page and two timers, an archive
-(`/archive`) of 12,000 orders as one long list that holds the rows in view, a 25,000-word handbook
+pack (`/orders/{id}/items`), a page of what the browser carries out by itself, how it is shipped
+(`/orders/{id}/shipping`), with a menu, a dialog, a popover and tooltips over the page and two
+timers, where its parcel is (`/orders/{id}/parcel`), a page that runs on the server and changes
+while you look, an archive (`/archive`) of 12,000 orders as one long list that holds the rows in view, a 25,000-word handbook
 (`/handbook`) for the document view, a 3D showroom (`/showroom`) whose models the server
 generates at start, three server functions (one idempotent), shared types, a
 server-only store and secrets that never reach clients. Its interactive pages run as its guest
@@ -94,7 +95,7 @@ cargo run -p rweb-shell-build -- \
     target/wasm32-unknown-unknown/shell/rweb_wasm_shell.wasm target/rweb-shell
 RWEB_SHELL_DIR=target/rweb-shell cargo run -p rweb-example-orders
 # then open http://127.0.0.1:3000/orders/1/actions, .../orders/1/delivery, .../orders/1/about,
-# .../orders/1/items, .../orders/1/parcel or http://127.0.0.1:3000/archive
+# .../orders/1/items, .../orders/1/shipping, .../orders/1/parcel or http://127.0.0.1:3000/archive
 ```
 
 Its end-to-end tests run a real server on a loopback port. `tests/e2e.rs` checks the wire with
@@ -129,13 +130,14 @@ cargo run -p rweb-browser --features gpui -- localhost:3000/counter
 (cd examples/zig-guest && zig build update)                   # after changing page/counter.zig
 ```
 
-`examples/node-pages` is three pages written in TypeScript, served by plain Node `http`
-([its README](examples/node-pages/README.md)). Two have their logic in that server: `/basket` (a
-counter, a list, a form) and `/note` (a note in the browser's store). `/hello/{name}` has none, and
+`examples/node-pages` is four pages written in TypeScript, served by plain Node `http`
+([its README](examples/node-pages/README.md)). Three have their logic in that server: `/basket` (a
+counter, a list, a form), `/note` (a note in the browser's store) and `/orders/{id}/parcel` (where
+the parcel of an order is, which changes while you look). `/hello/{name}` has none, and
 the desktop browser says that it does not respond to input. `apps/rweb-browser/tests/node_driven.rs`
-takes the browser through `/basket` and through the same page written in Rust, with the same tree
-after every step and the same bytes in the answers, and sends both servers the requests of
-`crates/rweb-protocol/vectors/server-driven.json`, most of which no browser sends;
+takes the browser through `/basket` and the parcel's page, and through the same pages written in
+Rust, with the same tree after every step and the same bytes in the answers, and sends both servers
+the requests of `crates/rweb-protocol/vectors/server-driven.json`, most of which no browser sends;
 `node_pages.rs` compares what the two serve of `/hello/{name}`, failures included. With Node 20 or
 later:
 

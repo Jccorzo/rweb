@@ -195,6 +195,7 @@ test("the records of an answer", () => {
   assert.equal(toHex(outputRecord([Uint8Array.of(1, 2), Uint8Array.of(3)])), "0203010203");
   assert.equal(toHex(endRecord("quiet")), "040100");
   assert.equal(toHex(endRecord("busy")), "040101");
+  assert.equal(toHex(endRecord("quiet", true)), "0500040100");
   assert.equal(toHex(endedRecord("refused", "no")), "0603016e6f");
   assert.deepEqual([...endedRecord("evicted", "")], [6, 1, 3]);
 });
@@ -203,7 +204,7 @@ test("vectors: 09-answers.json, what a server writes", () => {
   let written = 0;
   for (const v of vectors("09-answers.json").answers) {
     if (v.skipped !== undefined) continue;
-    const end = typeof v.end === "string" ? endRecord(v.end) : endedRecord((["failed", "refused", "broken", "evicted"] as const)[v.end.kind as 0 | 1 | 2 | 3], v.end.message);
+    const end = typeof v.end === "string" ? endRecord(v.end, v.watching === true) : endedRecord((["failed", "refused", "broken", "evicted"] as const)[v.end.kind as 0 | 1 | 2 | 3], v.end.message);
     assert.equal(v.outputs.map((o: string) => toHex(outputRecord([hex(o)]))).join("") + toHex(end), v.bytes, v.name);
     written += 1;
   }

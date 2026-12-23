@@ -581,15 +581,32 @@ impl Server {
             .with_state(self.app.clone())
     }
 
+    /// Says that the server is about to stop and waits for its open requests: the ones that
+    /// clients left here until a page changes (`docs/PROTOCOL.md`, section 11.9) are answered now,
+    /// and later ones at once. [`Server::serve`] does it; an app that serves
+    /// [`router`](Server::router) by itself calls this when its own shutdown begins, which would
+    /// wait for them otherwise.
+    pub fn stopping(&self) {
+        if let Some(pages) = &self.app.pages {
+            pages.stopping();
+        }
+    }
+
     /// Serves HTTP/1.1 and HTTP/2 (cleartext, with prior knowledge) on `listener` until
-    /// `shutdown` resolves, then stops accepting and waits for open requests to finish.
+    /// `shutdown` resolves, then stops accepting and waits for open requests to finish. The ones
+    /// that clients left here until a page changes are answered then ([`Server::stopping`]).
     pub async fn serve(
         &self,
         listener: tokio::net::TcpListener,
         shutdown: impl Future<Output = ()> + Send + 'static,
     ) -> std::io::Result<()> {
+        let server = self.clone();
+        let stopping = async move {
+            shutdown.await;
+            server.stopping();
+        };
         axum::serve(listener, self.router())
-            .with_graceful_shutdown(shutdown)
+            .with_graceful_shutdown(stopping)
             .await
     }
 }

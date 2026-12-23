@@ -4,7 +4,9 @@ use std::time::Duration;
 
 #[cfg(feature = "ssr")]
 use crate::db;
-use crate::models::{Delivery, DeliveryAnswer, Order, OrderList, OrderStatus, WINDOWS, money};
+use crate::models::{
+    Delivery, DeliveryAnswer, Order, OrderList, OrderStatus, Parcel, Step, WINDOWS, money,
+};
 use rweb::prelude::*;
 use rweb::timer::{self, Every};
 
@@ -596,15 +598,115 @@ pub fn order_items(id: u64, window: &mut Window, cx: &mut App) -> Div {
         )
 }
 
-/// How often the page that follows a parcel counts.
+/// What an order's parcel page keeps between renders.
+pub struct ParcelState {
+    /// How far the parcel is, as the page last heard.
+    pub step: Step,
+    /// Whether the page's one task waits for the parcel to move, or did until it was delivered.
+    pub follows: bool,
+}
+
+/// The parcel page's loader: it runs on the server only.
+#[cfg(feature = "ssr")]
+async fn load_parcel(id: u64) -> Result<Parcel, RpcError> {
+    let step = db::parcel(id).ok_or_else(|| no_order(id))?;
+    Ok(Parcel { id, step })
+}
+
+#[cfg(feature = "ssr")]
+fn no_order(id: u64) -> RpcError {
+    RpcError::Server {
+        status: 404,
+        message: format!("there is no order {id}"),
+    }
+}
+
+/// How far an order's parcel is once it is no longer at `seen`. The app does not list it among the
+/// functions it serves: only a page that runs on the server calls it, and nobody can leave calls
+/// here that wait for good.
+#[server]
+async fn parcel_after(id: u64, seen: Step) -> Result<Step, RpcError> {
+    let step = rweb::watch(db::parcel_after(id, seen)).await;
+    step.ok_or_else(|| no_order(id))
+}
+
+/// Moves an order's parcel one step on. Not listed either.
+#[server]
+async fn move_parcel(id: u64) -> Result<Step, RpcError> {
+    db::move_parcel(id).ok_or_else(|| no_order(id))
+}
+
+/// Where an order's parcel is, for as long as somebody looks: when it moves on, whoever moves it,
+/// every page that shows it changes by itself. It runs on the server, which is where the parcel
+/// is. Its button stands in for the people who pack and carry.
+#[page("/orders/{id}/parcel", loader = load_parcel, runs = server)]
+pub fn order_parcel(parcel: &Parcel, window: &mut Window, cx: &mut App) -> Div {
+    let Parcel { id, step } = *parcel;
+    let state = window.use_keyed_state("parcel", cx, |_, _| ParcelState {
+        step,
+        follows: false,
+    });
+    if !state.update(cx, |s, _| std::mem::replace(&mut s.follows, true)) {
+        let state = state.clone();
+        cx.spawn(async move |cx| {
+            let mut seen = step;
+            // Nothing comes after the last step, so then the page waits for nothing.
+            while seen.next().is_some() {
+                let Ok(step) = parcel_after(id, seen).await else {
+                    return;
+                };
+                seen = step;
+                state.update(cx, |s, cx| {
+                    if s.step != step {
+                        s.step = step;
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+    let shown = state.read(cx).step;
+    v_flex()
+        .id("parcel")
+        .p_4()
+        .gap_2()
+        .child(
+            heading(1)
+                .id("title")
+                .child(format!("The parcel of order #{id}")),
+        )
+        .child(div().id("step").child(shown.says()))
+        .child(
+            button()
+                .id("move")
+                .disabled(shown.next().is_none())
+                .child("Move it on")
+                .on_click(move |_, _, cx| {
+                    let state = state.clone();
+                    cx.spawn(async move |cx| {
+                        let Ok(step) = move_parcel(id).await else {
+                            return;
+                        };
+                        state.update(cx, |s, cx| {
+                            s.step = step;
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                }),
+        )
+}
+
+/// How often the page of an order's shipping counts, while the user follows the parcel.
 pub const TICK: Duration = Duration::from_secs(1);
 
-/// How long what the page of a parcel said stays.
+/// How long what that page said stays.
 pub const SAID: Duration = Duration::from_secs(4);
 
-/// What the page of an order's parcel keeps between renders.
+/// What the page of an order's shipping keeps between renders.
 #[derive(Default)]
-pub struct ParcelState {
+pub struct ShippingState {
     /// Where the parcel is, as the user left it.
     pub place: Place,
     /// Whether the user wants a message when it is there.
@@ -632,7 +734,7 @@ pub enum Place {
 }
 
 /// Says `what`, and takes it away after a while.
-fn say(state: &Entity<ParcelState>, cx: &mut App, what: &'static str) {
+fn say(state: &Entity<ShippingState>, cx: &mut App, what: &'static str) {
     let turn = state.update(cx, |s, cx| {
         s.said = Some(what);
         s.turn += 1;
@@ -654,15 +756,15 @@ fn say(state: &Entity<ParcelState>, cx: &mut App, what: &'static str) {
     .detach();
 }
 
-/// An order's parcel, and what can be done with it. The menu, the dialog that asks whether the
+/// How an order is shipped, and what can be done about it. The menu, the dialog that asks whether the
 /// user is sure and the words on the carrier are declared here, with what opens and closes them;
 /// the browser shows them over the page, moves the focus and hears the keys, with no call of this
 /// code and no request, and so are the tooltips. What the user chose is a click like any other. The
 /// seconds the user follows the parcel are counted by a timer, and another takes away what the page
 /// said.
-#[page("/orders/{id}/parcel")]
-pub fn order_parcel(id: u64, window: &mut Window, cx: &mut App) -> Div {
-    let state = window.use_keyed_state("parcel", cx, |_, _| ParcelState::default());
+#[page("/orders/{id}/shipping")]
+pub fn order_shipping(id: u64, window: &mut Window, cx: &mut App) -> Div {
+    let state = window.use_keyed_state("shipping", cx, |_, _| ShippingState::default());
     let shown = state.read(cx);
     let send = |id: &str, place: Place, said: &'static str| {
         let state = state.clone();
@@ -681,12 +783,12 @@ pub fn order_parcel(id: u64, window: &mut Window, cx: &mut App) -> Div {
             .hover(|s| s.bg(rgb(0xe8f0fe)))
     };
     v_flex()
-        .id("parcel")
+        .id("shipping")
         .gap_2()
         .child(
             heading(1)
                 .id("title")
-                .child(format!("The parcel of order #{id}")),
+                .child(format!("How order #{id} is shipped")),
         )
         .child(div().id("place").child(match shown.place {
             Place::OnItsWay => "It is on its way to you.",

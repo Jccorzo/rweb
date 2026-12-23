@@ -204,10 +204,10 @@ impl Page {
         }
     }
 
-    /// The page is out of sight (a tab behind another, a window that is minimised), or in it
-    /// again: the document's `visibilitychange`.
-    pub fn visible(&self, visible: bool) {
-        run(self.shell.set_shown(visible));
+    /// The page is `shown` now, or is not: it is in a tab behind another, or its window is
+    /// hidden (`visibilitychange`).
+    pub fn visible(&self, shown: bool) {
+        run(self.shell.set_shown(shown));
     }
 
     /// The browser is leaving the page (`pagehide`).

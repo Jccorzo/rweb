@@ -30,7 +30,8 @@ use std::time::Duration;
 use rweb_view::guest::{Command, Response, timer};
 use rweb_view::vocab::Outcome;
 
-use crate::guest::{failure, requests, waits_on_host};
+use crate::guest::{failure, requests};
+use crate::watch::Waits;
 
 /// The most timers of a page that run at once: one more ends with an error.
 pub const MAX: usize = timer::MAX;
@@ -124,7 +125,7 @@ impl Every {
                 return Poll::Ready(over.and(Err("the timer is over".into())));
             }
             *slot.waker.borrow_mut() = Some(cx.waker().clone());
-            waits_on_host();
+            Waits::Host.note();
             Poll::Pending
         })
         .await

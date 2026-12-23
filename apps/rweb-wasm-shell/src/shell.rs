@@ -28,7 +28,9 @@
 //! for another page is, for it, its frame stream: the request for it makes the page's instance on
 //! the server, and its answer brings the instance's name. The loader makes that request while the
 //! shell is on its way ([`Shell::boot_with_stream`]); a shell that was given none makes it once
-//! the HTML is taken over. All else is one path.
+//! the HTML is taken over. All else is one path. A page that draws by itself when something changes
+//! on its server ([`GuestDriver::watches`]) is listened to by the loop that runs it, which then goes
+//! on for as long as the page does, and only while the user may see it ([`Shell::set_shown`]).
 //!
 //! When its server no longer has such a page ([`StopReason::ServerGone`]), the page is loaded
 //! again once per navigation ([`rweb_host::guest::stale_step`]). The load is a new document, so
@@ -436,6 +438,8 @@ struct Inner {
     outdated: Cell<bool>,
     /// A drive loop runs (or was handed out to run).
     driving: Cell<bool>,
+    /// The user may see the page ([`Shell::set_shown`]); told to the driver when it is made.
+    shown: Cell<bool>,
     /// The frame shown before the driver exists, and the user's side of its controls; handed
     /// to the driver when it is made.
     frame: RefCell<Option<(Tree, Controls)>>,
@@ -454,8 +458,6 @@ struct Inner {
     lists: RefCell<Lists>,
     /// What is shown over the page.
     overlays: RefCell<Overlays>,
-    /// The page is out of sight ([`Shell::set_shown`]).
-    hidden: Cell<bool>,
     /// The mount is being told what is open: what the browser says of the focus meanwhile is not
     /// the user's doing.
     placing: Cell<bool>,
@@ -597,6 +599,7 @@ impl Shell {
                 stale_seen: Cell::new(0),
                 outdated: Cell::new(false),
                 driving: Cell::new(false),
+                shown: Cell::new(true),
                 frame: RefCell::new(None),
                 sync: RefCell::new(Vec::new()),
                 rebuilt: Cell::new(false),
@@ -605,7 +608,6 @@ impl Shell {
                 sooner: RefCell::new(None),
                 lists: RefCell::new(Lists::default()),
                 overlays: RefCell::new(Overlays::default()),
-                hidden: Cell::new(false),
                 placing: Cell::new(false),
             }),
         }
@@ -624,8 +626,8 @@ impl Shell {
     /// Reads the page's boot data `text` (the boot element's, if it has one) for the page at
     /// `path` and takes the page over: the frame the server wrote is adopted, then clicks wait.
     /// Returns the work that compiles and starts the guest (or opens the page on the server that
-    /// runs it) and runs it until it has nothing to do, to run on the page's event loop; `None`
-    /// when the page stays as it is.
+    /// runs it) and runs it until it has nothing to do (and nothing on its server can give it
+    /// something to do), to run on the page's event loop; `None` when the page stays as it is.
     pub fn boot(&self, text: Option<&str>, path: &str) -> Option<LocalFuture<()>> {
         self.boot_with_stream(text, path, None)
     }
@@ -748,8 +750,8 @@ impl Shell {
             if let Some((tree, controls)) = inner.frame.borrow_mut().take() {
                 driver.adopt_frame(Rc::new(tree), controls);
             }
+            driver.set_shown(inner.shown.get());
             *inner.driver.borrow_mut() = Some(driver.clone());
-            driver.set_shown(!inner.hidden.get());
             place_in_first_frame(&inner, &driver).await;
             drive(&inner, &driver, Some(guard)).await;
         }))
@@ -1107,11 +1109,13 @@ impl Shell {
 }
 
 impl Shell {
-    /// Whether the page is where the user can see it (the document's visibility): the timers of a
-    /// page that is not wait until it is ([`GuestDriver::set_shown`]). Returns the work that calls
-    /// it for those whose time came meanwhile, and for the next.
+    /// Whether the user may see the page now (the tab is in front, its window is shown): it may
+    /// until this says otherwise. While it is not shown its timers wait, and a page its server runs
+    /// leaves no request there ([`GuestDriver::set_shown`]). Shown again, it asks at once for what
+    /// it missed. Returns the work that calls it for the timers whose time came meanwhile, and for
+    /// the next.
     pub fn set_shown(&self, shown: bool) -> Option<LocalFuture<()>> {
-        self.inner.hidden.set(!shown);
+        self.inner.shown.set(shown);
         let driver = self.inner.driver.borrow().clone()?;
         driver.set_shown(shown);
         on_time(&self.inner, &driver)
@@ -1457,41 +1461,33 @@ fn frame_controls(
 
 /// Runs the guest while `driving`, until it has nothing to do: settles it, handing it the clicks
 /// the takeover delivered as soon as the driver is free; then carries out what it left (a stop, a
-/// stale answer, a navigation) and shows its notice. What waits for its time meanwhile (a timer
-/// the guest just started, above all) has its clock ([`in_time`]); while something does, this goes
-/// on, and runs the guest again when its time comes.
+/// stale answer, a navigation) and shows its notice. A page that watches something on its server
+/// may draw by itself any time, so its loop goes on, listening; what the user does ends the wait,
+/// and so does a timer that comes. What waits for its time meanwhile (a timer the guest just
+/// started, above all) has its clock ([`in_time`]); while something does, this goes on, and runs
+/// the guest again when its time comes.
 async fn drive(inner: &Rc<Inner>, driver: &Rc<GuestDriver>, mut driving: Option<Driving>) {
     let mut clock: Option<LocalFuture<()>> = None;
     loop {
+        // It may have gone elsewhere while its clock ran.
         if inner.state.borrow().is_final() {
             return;
         }
         while driving.is_some() {
-            {
-                let mut settle = std::pin::pin!(driver.settle());
-                std::future::poll_fn(|cx| {
-                    let polled = settle.as_mut().poll(cx);
-                    hand_over(inner, driver);
-                    if clock.is_none() {
-                        clock = in_time(inner, driver);
-                    }
-                    if let Some(running) = &mut clock
-                        && running.as_mut().poll(cx).is_ready()
-                    {
-                        clock = None;
-                    }
-                    polled
-                })
-                .await;
-            }
+            beside_clock(inner, driver, &mut clock, driver.settle()).await;
             hand_over(inner, driver);
             after(inner, driver);
-            if inner.state.borrow().is_final() || !driver.has_work() {
+            if inner.state.borrow().is_final() {
+                return;
+            }
+            if driver.has_work() {
+                continue;
+            }
+            if driver.watches() {
+                beside_clock(inner, driver, &mut clock, driver.listen()).await;
+            } else {
                 driving = None;
             }
-        }
-        if inner.state.borrow().is_final() {
-            return;
         }
         let Some(running) = clock.take().or_else(|| in_time(inner, driver)) else {
             return;
@@ -1501,6 +1497,31 @@ async fn drive(inner: &Rc<Inner>, driver: &Rc<GuestDriver>, mut driving: Option<
             driving = Driving::begin(inner);
         }
     }
+}
+
+/// Awaits `work` of the driver with the page's `clock` running beside it, handing the guest what
+/// waits for it as soon as the driver is free.
+async fn beside_clock(
+    inner: &Rc<Inner>,
+    driver: &Rc<GuestDriver>,
+    clock: &mut Option<LocalFuture<()>>,
+    work: impl Future<Output = ()>,
+) {
+    let mut work = std::pin::pin!(work);
+    std::future::poll_fn(|cx| {
+        let polled = work.as_mut().poll(cx);
+        hand_over(inner, driver);
+        if clock.is_none() {
+            *clock = in_time(inner, driver);
+        }
+        if let Some(running) = clock
+            && running.as_mut().poll(cx).is_ready()
+        {
+            *clock = None;
+        }
+        polled
+    })
+    .await;
 }
 
 /// The page's clock: the work that hands the page what waits for its time once it is due (the

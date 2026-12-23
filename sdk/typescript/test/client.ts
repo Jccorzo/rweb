@@ -94,17 +94,22 @@ export function decodeOutput(r: ByteReader): Output {
 /** How an answer ended: `quiet`, `busy`, or why the page is gone; `cut` when it does not say. */
 export type End = "quiet" | "busy" | "cut" | { readonly why: number; readonly message: string };
 
-/** Reads an answer's records. */
-export function decodeAnswer(bytes: Uint8Array): { outputs: Output[]; end: End } {
+/** Reads an answer's records. `watching`: the page draws by itself when something changes. */
+export function decodeAnswer(bytes: Uint8Array): { outputs: Output[]; watching: boolean; end: End } {
   const r = new ByteReader(bytes);
   const outputs: Output[] = [];
+  let watching = false;
   let end: End = "cut";
   while (r.left > 0) {
     assert.equal(end, "cut", "nothing follows an answer's last record");
     const tag = r.uleb();
     const p = r.sized();
+    assert.ok(!watching || tag === 4, "`watching` is just before the end");
     if (tag === 2) outputs.push(decodeOutput(p));
-    else if (tag === 4) {
+    else if (tag === 5) {
+      watching = true;
+      p.end();
+    } else if (tag === 4) {
       end = p.uleb() === 0 ? "quiet" : "busy";
       p.end();
     } else {
@@ -112,7 +117,7 @@ export function decodeAnswer(bytes: Uint8Array): { outputs: Output[]; end: End }
       end = { why: p.uleb(), message: p.text() };
     }
   }
-  return { outputs, end };
+  return { outputs, watching, end };
 }
 
 /** The frames of a stream, raw zstd frames opened: each kind with its payload. */
@@ -226,8 +231,12 @@ export class Client {
   /** The kinds of the batches that came, in order. */
   readonly batches: string[] = [];
   seq = 0;
+  /** Outputs applied since events request `seq`. */
+  taken = 0;
   token = "";
   busy = false;
+  /** What the last answer said. */
+  watching = false;
 
   constructor(
     readonly send: Send,
@@ -258,10 +267,22 @@ export class Client {
     return { method: "POST", path: "/_rweb/page", headers: this.eventHeaders(seq, more), body };
   }
 
+  /** Whether it held a request since its last events request, which the next one then says. */
+  #held = false;
+
+  /** A held request from where the client is. */
+  holdRequest(more: Record<string, string> = {}): Parameters<Send>[0] {
+    this.#held = true;
+    const headers = { host: HOST, origin: ORIGIN, "x-rweb-page": this.token, "x-rweb-wait": String(this.seq), "x-rweb-taken": String(this.taken), ...this.headers, ...more };
+    return { method: "POST", path: "/_rweb/page", headers };
+  }
+
   /** Takes in an answer's bytes. */
   take(bytes: Uint8Array): End {
-    const { outputs, end } = decodeAnswer(bytes);
+    const { outputs, watching, end } = decodeAnswer(bytes);
+    this.watching = watching;
     for (const o of outputs) {
+      this.taken += 1;
       if (o.batch !== undefined) {
         this.batches.push(o.batch.kind);
         if (o.batch.kind === "snapshot") this.tree.applySnapshot(o.batch.ops);
@@ -276,7 +297,10 @@ export class Client {
   /** Sends the next events request and takes its answer in. */
   async post(...records: Uint8Array[]): Promise<End> {
     this.seq += 1;
-    const a = await this.send(this.request(this.seq, concat(records)));
+    const request = this.request(this.seq, concat(records), this.#held ? { "x-rweb-taken": String(this.taken) } : {});
+    this.#held = false;
+    this.taken = 0;
+    const a = await this.send(request);
     assert.equal(a.status, 200, new TextDecoder().decode(a.body));
     assert.equal(a.headers["content-type"], "application/x-rweb-output");
     assert.equal(a.headers["cache-control"], "no-store");

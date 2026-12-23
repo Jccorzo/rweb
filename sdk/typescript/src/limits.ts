@@ -91,6 +91,10 @@ export interface PageLimits {
   readonly sweepEvery: number;
   /** How long an answer stays open for a page that works. */
   readonly answerBound: number;
+  /** How long a held request waits for the page to draw; its client then asks again. A client gives an answer up after 30 seconds: this and `answerBound` together stay under that. */
+  readonly waitBound: number;
+  /** How long a page that drew for a held request waits before it draws for one again: what changes meanwhile is drawn once. Events never wait for it. */
+  readonly pushInterval: number;
   /** Outputs in one answer. */
   readonly maxAnswerOutputs: number;
   /** Bytes of the body of an events request. Under the default, a page ends when its user submits a form that the browser had no reason to refuse. */
@@ -112,6 +116,8 @@ export const DEFAULT_PAGE_LIMITS: PageLimits = Object.freeze({
   idleExpiry: 10 * 60_000,
   sweepEvery: 30_000,
   answerBound: 3_000,
+  waitBound: 20_000,
+  pushInterval: 50,
   maxAnswerOutputs: 64,
   // The largest submit, and room for its record and the one it goes in.
   maxBodyBytes: DEFAULT_LIMITS.maxSubmitBytes + 64,

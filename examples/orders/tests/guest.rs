@@ -9,6 +9,7 @@ mod support;
 
 use std::rc::Rc;
 
+use rweb::meta::Runs;
 use rweb_runtime::native::NativeFetcher;
 use support::{Running, order_guest, runtime, server};
 
@@ -49,7 +50,7 @@ async fn every_interactive_page_s_server_frame_is_its_guest_s_first_snapshot() {
     let rt = runtime(Rc::new(NativeFetcher::default()));
     let server = server();
     // The interactive pages, and a path of each to compare at. A new interactive page fails
-    // here until it is added.
+    // here until it is added. (One that always runs on the server has no guest to compare.)
     let covered = [
         (
             "/orders/{id}/actions",
@@ -62,15 +63,15 @@ async fn every_interactive_page_s_server_frame_is_its_guest_s_first_snapshot() {
         ("/orders/{id}/about", ["/orders/1/about", "/orders/2/about"]),
         ("/orders/{id}/items", ["/orders/1/items", "/orders/2/items"]),
         (
-            "/orders/{id}/parcel",
-            ["/orders/1/parcel", "/orders/2/parcel"],
+            "/orders/{id}/shipping",
+            ["/orders/1/shipping", "/orders/2/shipping"],
         ),
         ("/archive", ["/archive", "/archive?from=mail"]),
     ];
     let interactive: Vec<&str> = rweb_example_orders::manifest()
         .pages()
         .iter()
-        .filter(|p| p.first_frame.is_some())
+        .filter(|p| p.first_frame.is_some() && p.runs != Runs::Server)
         .map(|p| p.route)
         .collect();
     assert_eq!(

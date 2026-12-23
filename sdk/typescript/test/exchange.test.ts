@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { box, button, form, text, text_area } from "../src/elements.js";
-import { sameHost, sequenceNumber } from "../src/exchange.js";
+import { sameHost, sequenceNumber, takenCount } from "../src/exchange.js";
 import { DEFAULT_LIMITS } from "../src/limits.js";
 import { livePage } from "../src/live.js";
 import { Site } from "../src/site.js";
@@ -27,6 +27,12 @@ test("a number is 1 to 4294967295 in decimal, one way", () => {
   assert.equal(sequenceNumber("1"), 1);
   assert.equal(sequenceNumber("4294967295"), 4294967295);
   for (const bad of [undefined, null, "", "0", "01", "+1", "-1", "1.0", "1e3", " 1", "1 ", "4294967296", "99999999999", "0x1", "١"]) assert.equal(sequenceNumber(bad), undefined, String(bad));
+});
+
+test("a count is a number, or 0", () => {
+  assert.equal(takenCount("0"), 0);
+  assert.equal(takenCount("4294967295"), 4294967295);
+  for (const bad of [undefined, null, "", "00", "01", "-0", "+0", "0.0", "4294967296"]) assert.equal(takenCount(bad), undefined, String(bad));
 });
 
 test("an origin is the request's own host, ports by their defaults", () => {
@@ -101,6 +107,48 @@ test("each check of an events request answers in its order, and changes nothing"
     const a = await c.send({ method, path: "/_rweb/page", headers: {} });
     assert.deepEqual([a.status, a.headers["allow"]], [405, "POST"], method);
   }
+});
+
+test("each check of a held request answers in its order, and changes nothing", async () => {
+  const { site, client: c } = open();
+  await c.load("/");
+  await c.click("add");
+  const steps: [string, Record<string, string | undefined>, number][] = [
+    ["no token", { "x-rweb-wait": "0" }, 403],
+    ["another origin", { "x-rweb-page": "A".repeat(43), origin: "http://evil.test" }, 403],
+    ["a bad number", { origin: ORIGIN }, 400],
+    ["no count", { "x-rweb-wait": "1" }, 400],
+    ["a bad count", { "x-rweb-taken": "01" }, 400],
+    ["an events request's number too", { "x-rweb-taken": "1", "x-rweb-seq": "2" }, 400],
+  ];
+  const headers: Record<string, string> = { host: HOST };
+  const send = (h: Record<string, string>) => c.send({ method: "POST", path: "/_rweb/page", headers: h });
+  for (const [name, more, status] of steps) {
+    Object.assign(headers, more);
+    assert.equal((await send(headers)).status, status, name);
+  }
+  delete headers["x-rweb-seq"];
+  assert.equal((await send(headers)).status, 410);
+  Object.assign(headers, { "x-rweb-page": c.token });
+  assert.equal((await send({ ...headers, host: "other.test", origin: "http://other.test" })).status, 403);
+  for (const name of ["x-rweb-wait", "x-rweb-taken"]) {
+    const req = siteRequest({ method: "POST", path: "/_rweb/page", headers });
+    const value = req.headers.get(name)![0]!;
+    const twice = await site.answer({ ...req, headers: new Map([...req.headers, [name, [value, value]]]) });
+    assert.equal(twice.status, 400, name);
+  }
+  assert.equal(site.openPages, 1);
+  assert.equal(await c.post(), "quiet");
+  assert.equal(c.text("n"), "1");
+});
+
+test("an events request with a malformed count is not applied", async () => {
+  const { client: c } = open();
+  await c.load("/");
+  const body = events(event.click(c.id("add")));
+  for (const bad of ["", "00", "-1", "one"]) assert.equal((await c.send(c.request(1, body, { "x-rweb-taken": bad }))).status, 400, bad);
+  assert.equal(await c.click("add"), "quiet");
+  assert.equal(c.text("n"), "1");
 });
 
 test("a header sent twice is not one", async () => {

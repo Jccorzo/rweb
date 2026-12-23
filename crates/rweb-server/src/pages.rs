@@ -8,6 +8,10 @@
 //! `SERVER_PAGE` frame then names the instance by its token. Events come up in a `POST` to
 //! [`rweb_protocol::server_page::PAGE_PATH`] and the instance's output goes down as the answer, as it happens.
 //!
+//! A page may also draw by itself, when something it watches ([`rweb::watch()`]) changes. Its
+//! client leaves a request for that, which the instance holds until it has drawn
+//! (`docs/PROTOCOL.md`, section 11.9).
+//!
 //! # One table, one thread
 //!
 //! Every instance lives in one bounded table on one thread of its own (a page's code is not
@@ -19,6 +23,7 @@
 //!
 //! ```text
 //!   (load) ──first frame──▶ Idle ──events request──▶ Handling ──quiet | time bound──▶ Idle
+//!   Idle ──held request──▶ Handling ──it drew and is quiet | time bound──▶ Idle
 //!   Idle ──idle past its expiry (seen at a lookup, or by the sweep)──▶ ended
 //!   Idle ──the table is full and it is the oldest idle──▶ ended (evicted)
 //!   Idle ──its stream was given up before it named the page, so nobody has it──▶ ended
@@ -37,6 +42,11 @@
 //! its body is not applied again; the answer is a snapshot of the page now, with every request
 //! of the page still waiting for the browser's answer. A number ahead of that ends the
 //! instance; an older one changes nothing ([`STATUS_OLD_SEQ`]).
+//!
+//! The outputs an instance puts into answers after an events request are counted. A client that
+//! holds a request says how many of them it has, and one that says another number than the
+//! instance's gets a snapshot: whatever was lost on its way, no patch reaches a tree it was not
+//! made for (`Instance::catch_up`).
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -55,8 +65,8 @@ use bytes::Bytes;
 use rweb::guest::{GuestFault, GuestPageDef, GuestRuntime};
 use rweb::request::{RequestContext, enter};
 use rweb_protocol::server_page::{
-    HEADER_LEAVE, HEADER_PAGE, HEADER_SEQ, MEDIA_INPUT, MEDIA_OUTPUT, PageToken, STATUS_OLD_SEQ,
-    STATUS_REFUSED, STATUS_UNKNOWN_PAGE, parse_seq,
+    HEADER_LEAVE, HEADER_PAGE, HEADER_SEQ, HEADER_TAKEN, HEADER_WAIT, MEDIA_INPUT, MEDIA_OUTPUT,
+    PageToken, STATUS_OLD_SEQ, STATUS_REFUSED, STATUS_UNKNOWN_PAGE, parse_seq, parse_taken,
 };
 use rweb_view::BatchKind;
 use rweb_view::guest::answer::{AnswerRecord, ended};
@@ -77,6 +87,13 @@ pub struct PageLimits {
     /// The longest an answer stays open while the page's work goes on; then it ends saying
     /// the work goes on, and that work's output goes with the next answer.
     pub answer_bound: Duration,
+    /// The longest a held request waits for the page to draw; then its answer ends with nothing
+    /// in it, and the client asks again. A client gives an answer up after 30 seconds: this and
+    /// `answer_bound` together stay under that.
+    pub wait_bound: Duration,
+    /// How long a page that drew of its own accord waits before it does so again; what changes
+    /// meanwhile is drawn once, as it is by then. Events never wait for it.
+    pub push_interval: Duration,
     /// How often idle instances past their expiry are swept away (they also end when a
     /// request finds them).
     pub sweep_every: Duration,
@@ -85,9 +102,10 @@ pub struct PageLimits {
     /// [`rweb_view::Limits::max_submit_bytes`] before they send it.
     pub max_body_bytes: usize,
     /// The most output bytes an instance keeps for its next answer (produced while no answer
-    /// is open); over it, the instance ends.
+    /// is open); over it, all of them are dropped and that answer holds a snapshot instead.
     pub max_queued_bytes: usize,
-    /// The most outputs in one answer; the rest go with the next.
+    /// The most outputs in one answer; the rest go with the next. As many are kept while no
+    /// answer is open.
     pub max_answer_outputs: usize,
     /// The most requests in one output (a guest's own limit).
     pub max_requests_per_output: usize,
@@ -95,13 +113,16 @@ pub struct PageLimits {
 
 impl PageLimits {
     /// The defaults: 1024 instances, idle for at most 10 minutes, answers open for at most 3
-    /// seconds, a sweep every 30 seconds, bodies as large as a client sends (a submit of 1 MiB
+    /// seconds, held requests for at most 20, 50 milliseconds between two draws of a page's own
+    /// accord, a sweep every 30 seconds, bodies as large as a client sends (a submit of 1 MiB
     /// and the records around it), 4 MiB of output kept, 64 outputs per answer, 64 requests per
     /// output.
     pub const DEFAULT: Self = Self {
         max_instances: 1024,
         idle_expiry: Duration::from_secs(600),
         answer_bound: Duration::from_secs(3),
+        wait_bound: Duration::from_secs(20),
+        push_interval: Duration::from_millis(50),
         sweep_every: Duration::from_secs(30),
         max_body_bytes: rweb_view::Limits::DEFAULT.max_events_bytes(),
         max_queued_bytes: 4 << 20,
@@ -127,6 +148,20 @@ impl PageLimits {
     #[must_use]
     pub const fn with_answer_bound(mut self, value: Duration) -> Self {
         self.answer_bound = value;
+        self
+    }
+
+    /// With a different `wait_bound`.
+    #[must_use]
+    pub const fn with_wait_bound(mut self, value: Duration) -> Self {
+        self.wait_bound = value;
+        self
+    }
+
+    /// With a different `push_interval`.
+    #[must_use]
+    pub const fn with_push_interval(mut self, value: Duration) -> Self {
+        self.push_interval = value;
         self
     }
 
@@ -349,6 +384,15 @@ impl Ending {
     }
 }
 
+/// What an open answer is the answer to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Asked {
+    /// An events request: it is over once the page is quiet.
+    Events,
+    /// A held request: it is over once the page has drawn and is quiet.
+    Change,
+}
+
 /// Where an instance is between its first frame and its end (an ended instance is not in the
 /// table). Moved only by [`Instance::apply`].
 enum Phase {
@@ -359,12 +403,61 @@ enum Phase {
     },
     /// An answer is open: what the page produces goes in it, as it happens.
     Handling {
+        /// What for.
+        asked: Asked,
         /// Where the answer's bytes go.
         answer: mpsc::UnboundedSender<Bytes>,
-        /// When it ends if the page's work goes on.
+        /// When it ends if the page's work goes on, or if a page that watches does not draw.
         deadline: Duration,
         /// Outputs sent in it.
         sent: usize,
+    },
+}
+
+/// What an instance has for its next answer.
+enum Kept {
+    /// The outputs made while no answer was open, in order.
+    Outputs {
+        /// Each as the page made it.
+        list: Vec<Vec<u8>>,
+        /// Their bytes.
+        bytes: usize,
+    },
+    /// They were more than an instance keeps, and are gone: a snapshot stands for all of them.
+    Snapshot,
+}
+
+impl Kept {
+    /// Nothing waits.
+    const NOTHING: Self = Self::Outputs {
+        list: Vec::new(),
+        bytes: 0,
+    };
+
+    /// Adds `out`, within `limits`.
+    fn add(&mut self, out: Vec<u8>, limits: &PageLimits) {
+        let Self::Outputs { list, bytes } = self else {
+            return;
+        };
+        *bytes += out.len();
+        if *bytes > limits.max_queued_bytes || list.len() >= limits.max_answer_outputs {
+            *self = Self::Snapshot;
+        } else {
+            list.push(out);
+        }
+    }
+}
+
+/// How soon a page may draw of its own accord. An events request never waits for it.
+#[derive(Clone, Copy, Debug)]
+enum Pace {
+    /// As soon as it is woken.
+    Free,
+    /// It just did: no sooner than `until`.
+    Rests {
+        until: Duration,
+        /// It was woken meanwhile, so it runs then.
+        woken: bool,
     },
 }
 
@@ -372,6 +465,7 @@ enum Phase {
 enum PhaseMove {
     /// An answer opens.
     Open {
+        asked: Asked,
         answer: mpsc::UnboundedSender<Bytes>,
         deadline: Duration,
     },
@@ -397,16 +491,27 @@ struct Instance {
     /// The requests for the browser still waiting for their answer, by number: sent again with
     /// the snapshot that answers a retry.
     outstanding: BTreeMap<u32, Request>,
-    /// Outputs made while no answer was open, for the next answer.
-    queued: Vec<Vec<u8>>,
-    queued_bytes: usize,
+    /// What was made while no answer was open, for the next answer.
+    kept: Kept,
+    /// The outputs put into answers since the last events request: with that one's number, the
+    /// place of its client if nothing was lost.
+    given: u64,
+    pace: Pace,
 }
 
 impl Instance {
     /// The one place the phase moves. `Open` applies when idle; `Close` when handling.
     fn apply(&mut self, mv: PhaseMove) -> bool {
         let next = match (&self.phase, mv) {
-            (Phase::Idle { .. }, PhaseMove::Open { answer, deadline }) => Phase::Handling {
+            (
+                Phase::Idle { .. },
+                PhaseMove::Open {
+                    asked,
+                    answer,
+                    deadline,
+                },
+            ) => Phase::Handling {
+                asked,
                 answer,
                 deadline,
                 sent: 0,
@@ -433,6 +538,52 @@ impl Instance {
         self.rt.0.as_ref().is_some_and(GuestRuntime::busy)
     }
 
+    /// Whether the page may draw with no input, once something on the server changes.
+    fn watching(&self) -> bool {
+        self.rt.0.as_ref().is_some_and(GuestRuntime::watching)
+    }
+
+    /// The page was woken: whether it runs now. One that drew of its own accord a moment ago runs
+    /// when it has rested, unless an events request waits for what it does.
+    fn wake(&mut self, now: Duration) -> bool {
+        let events = matches!(
+            self.phase,
+            Phase::Handling {
+                asked: Asked::Events,
+                ..
+            }
+        );
+        match &mut self.pace {
+            Pace::Rests { until, woken } if !events && now < *until => {
+                *woken = true;
+                false
+            }
+            _ => true,
+        }
+    }
+
+    /// When it runs by itself: it was woken while it rested.
+    fn due(&self) -> Option<Duration> {
+        match self.pace {
+            Pace::Rests { until, woken: true } => Some(until),
+            _ => None,
+        }
+    }
+
+    /// Runs the page because it was woken.
+    fn step(&mut self, limits: &PageLimits, now: Duration) -> Result<(), Ending> {
+        let out = self.run(&[])?;
+        self.pace = if out.is_empty() {
+            Pace::Free
+        } else {
+            Pace::Rests {
+                until: now + limits.push_interval,
+                woken: false,
+            }
+        };
+        self.emit(out, limits, now)
+    }
+
     /// Sends `out` in the open answer, or keeps it for the next one; notes its requests.
     fn emit(&mut self, out: Vec<u8>, limits: &PageLimits, now: Duration) -> Result<(), Ending> {
         if out.is_empty() {
@@ -448,55 +599,108 @@ impl Instance {
                 "the page has more requests waiting for the browser than it may",
             ));
         }
-        if let Phase::Handling { answer, sent, .. } = &mut self.phase {
+        self.close_if_lost(now);
+        if let Phase::Handling {
+            asked,
+            answer,
+            deadline,
+            sent,
+        } = &mut self.phase
+        {
             if *sent < limits.max_answer_outputs {
                 *sent += 1;
-                if answer
-                    .send(Bytes::from(AnswerRecord::Output(out).to_bytes()))
-                    .is_err()
-                {
-                    // The client went away: the answer was lost. Its retry gets a snapshot.
-                    self.apply(PhaseMove::Close { now });
+                self.given += 1;
+                if *asked == Asked::Change && *sent == 1 {
+                    // It waited for this: from here it is open as long as any other.
+                    *deadline = now + limits.answer_bound;
                 }
+                // (If the client went away just now, its place says so when it asks again.)
+                let _ = answer.send(Bytes::from(AnswerRecord::Output(out).to_bytes()));
                 return Ok(());
             }
             // This answer is full: it ends, and the rest goes with the next.
-            let _ = answer.send(Bytes::from(AnswerRecord::End { busy: true }.to_bytes()));
-            self.apply(PhaseMove::Close { now });
+            self.finish(true, now);
         }
-        self.queued_bytes += out.len();
-        if self.queued_bytes > limits.max_queued_bytes {
-            return Err(Ending::evicted(
-                "the page made more output than its server keeps for it",
-            ));
-        }
-        self.queued.push(out);
+        self.kept.add(out, limits);
         Ok(())
     }
 
-    /// Ends the open answer once the page is quiet (`deadline_passed`: or its time bound
-    /// passed, saying whether work goes on).
+    /// An open answer whose client went away is closed.
+    fn close_if_lost(&mut self, now: Duration) {
+        if matches!(&self.phase, Phase::Handling { answer, .. } if answer.is_closed()) {
+            self.apply(PhaseMove::Close { now });
+        }
+    }
+
+    /// Ends the open answer with its last record; the page lives on.
+    fn finish(&mut self, busy: bool, now: Duration) {
+        let watching = self.watching();
+        if let Phase::Handling { answer, .. } = &self.phase {
+            let mut last = Vec::new();
+            if watching {
+                AnswerRecord::Watching.encode(&mut last);
+            }
+            AnswerRecord::End { busy }.encode(&mut last);
+            let _ = answer.send(Bytes::from(last));
+            self.apply(PhaseMove::Close { now });
+        }
+    }
+
+    /// Ends the open answer once the page is quiet and, for a held request, has drawn or watches
+    /// nothing (`deadline_passed`: or its time bound passed, saying whether work goes on).
     fn settle(&mut self, now: Duration, deadline_passed: bool) {
         let Phase::Handling {
-            answer, deadline, ..
+            asked,
+            deadline,
+            sent,
+            ..
         } = &self.phase
         else {
             return;
         };
         let busy = self.busy();
-        if busy && !(deadline_passed && now >= *deadline) {
-            return;
+        let over = match asked {
+            Asked::Events => !busy,
+            Asked::Change => !busy && (*sent > 0 || !self.watching()),
+        };
+        if over || (deadline_passed && now >= *deadline) {
+            self.finish(busy, now);
         }
-        let _ = answer.send(Bytes::from(AnswerRecord::End { busy }.to_bytes()));
-        self.apply(PhaseMove::Close { now });
+    }
+
+    /// What goes first in the answer to a held request whose client has `taken` outputs since its
+    /// last events request: what was kept for it, or a snapshot when that does not follow on what
+    /// it has.
+    fn catch_up(&mut self, taken: u64, limits: &PageLimits, now: Duration) -> Result<(), Ending> {
+        if self.misses(Some(taken)) {
+            self.given = taken;
+            return self.resync(limits, now);
+        }
+        self.give_kept(limits, now)
+    }
+
+    /// Whether the next answer has to hold a snapshot: the client, which says that it has `taken`
+    /// outputs since its last events request, does not have all it was given, or what followed was
+    /// not kept. (One that says nothing has held no request, and lost nothing it did not say.)
+    fn misses(&self, taken: Option<u64>) -> bool {
+        taken.is_some_and(|t| t != self.given) || matches!(self.kept, Kept::Snapshot)
+    }
+
+    /// Puts what was kept for it into the open answer.
+    fn give_kept(&mut self, limits: &PageLimits, now: Duration) -> Result<(), Ending> {
+        if let Kept::Outputs { list, .. } = std::mem::replace(&mut self.kept, Kept::NOTHING) {
+            for out in list {
+                self.emit(out, limits, now)?;
+            }
+        }
+        Ok(())
     }
 
     /// The page's output for a resync: its snapshot, with every request still waiting for the
     /// browser's answer (the client drops those it has).
     fn resync(&mut self, limits: &PageLimits, now: Duration) -> Result<(), Ending> {
         // What was kept for this answer is covered by the snapshot; its requests stay noted.
-        self.queued.clear();
-        self.queued_bytes = 0;
+        self.kept = Kept::NOTHING;
         let waiting: Vec<Request> = self.outstanding.values().cloned().collect();
         let out = self.run(&encode_input(&[Input::Resync]))?;
         self.emit(with_requests(&out, waiting, limits)?, limits, now)
@@ -602,7 +806,8 @@ pub(crate) enum SeqVerdict {
     Ahead,
 }
 
-/// The one rule for sequence numbers.
+/// The one rule for sequence numbers. (A held request names the last one applied, so there
+/// [`SeqVerdict::Retry`] is the one that is held, and [`SeqVerdict::Next`] is ahead.)
 pub(crate) fn seq_verdict(last: u64, seq: u64) -> SeqVerdict {
     if seq == last.saturating_add(1) {
         SeqVerdict::Next
@@ -703,6 +908,17 @@ enum Command {
         token: PageToken,
         seq: u64,
         body: EventsBody,
+        /// The outputs its client has applied since the request before, if it says so.
+        taken: Option<u64>,
+        site: String,
+        ctx: Arc<RequestContext>,
+        reply: oneshot::Sender<EventsReply>,
+    },
+    /// A held request: its client's place, which is `taken` outputs after events request `wait`.
+    Hold {
+        token: PageToken,
+        wait: u64,
+        taken: u64,
         site: String,
         ctx: Arc<RequestContext>,
         reply: oneshot::Sender<EventsReply>,
@@ -714,6 +930,8 @@ enum Command {
     },
     /// The stream that names this instance was given up before it did: nobody has the page.
     Undelivered(PageToken),
+    /// The server is stopping, and waits for its open requests: none is held any longer.
+    Stopping,
     Count(oneshot::Sender<usize>),
 }
 
@@ -810,6 +1028,12 @@ impl Pages {
         rx.await.unwrap_or(Err(NotCreated::Gone))
     }
 
+    /// The server is stopping: held requests are answered now, and from now on at once.
+    pub(crate) fn stopping(&self) {
+        // (With the table gone, so are its pages.)
+        let _ = self.tx.send(Command::Stopping);
+    }
+
     /// How many instances are alive.
     pub(crate) async fn count(&self) -> usize {
         let (reply, rx) = oneshot::channel();
@@ -858,14 +1082,19 @@ impl Table {
         self.clock.now()
     }
 
-    /// The next time something is due: an answer's time bound, or the sweep.
+    /// The next time something is due: an answer's time bound, a page that was woken while it
+    /// rested, or the sweep.
     fn next_deadline(&self) -> Duration {
         self.instances
             .values()
-            .filter_map(|i| match i.phase {
-                Phase::Handling { deadline, .. } => Some(deadline),
-                Phase::Idle { .. } => None,
+            .flat_map(|i| {
+                let answer = match i.phase {
+                    Phase::Handling { deadline, .. } => Some(deadline),
+                    Phase::Idle { .. } => None,
+                };
+                [answer, i.due()]
             })
+            .flatten()
             .fold(self.next_sweep, Duration::min)
     }
 
@@ -930,11 +1159,23 @@ impl Table {
                 token,
                 seq,
                 body,
+                taken,
                 site,
                 ctx,
                 reply,
             } => {
-                let r = self.events(&token, seq, &body, &site, ctx);
+                let r = self.events(&token, seq, &body, taken, &site, ctx);
+                let _ = reply.send(r);
+            }
+            Command::Hold {
+                token,
+                wait,
+                taken,
+                site,
+                ctx,
+                reply,
+            } => {
+                let r = self.hold(&token, wait, taken, &site, ctx);
                 let _ = reply.send(r);
             }
             Command::Leave { token, site, reply } => {
@@ -942,6 +1183,11 @@ impl Table {
                     None => EventsReply::Unknown,
                     Some(id) if self.instances[&id].site != site => EventsReply::Refused,
                     Some(id) => {
+                        // As with any other request, an answer still open is over as it is.
+                        let now = self.now();
+                        if let Some(i) = self.instances.get_mut(&id) {
+                            i.apply(PhaseMove::Close { now });
+                        }
                         self.end(id, Ending::evicted("the page was left"));
                         let (_, rx) = mpsc::unbounded_channel();
                         EventsReply::Answer(rx)
@@ -952,6 +1198,21 @@ impl Table {
             Command::Undelivered(token) => {
                 if let Some(id) = self.by_token.get(&token) {
                     self.end(*id, Ending::evicted("the page never reached its client"));
+                }
+            }
+            Command::Stopping => {
+                let now = self.now();
+                self.limits.wait_bound = Duration::ZERO;
+                for i in self.instances.values_mut() {
+                    if let Phase::Handling {
+                        asked: Asked::Change,
+                        deadline,
+                        ..
+                    } = &mut i.phase
+                    {
+                        *deadline = now;
+                    }
+                    i.settle(now, true);
                 }
             }
             Command::Count(reply) => {
@@ -1014,8 +1275,9 @@ impl Table {
             last_seq: 0,
             ctx,
             outstanding: BTreeMap::new(),
-            queued: Vec::new(),
-            queued_bytes: 0,
+            kept: Kept::NOTHING,
+            given: 0,
+            pace: Pace::Free,
         };
         // Its first requests go with its first answer.
         let requests = !decoded.requests.is_empty();
@@ -1029,7 +1291,8 @@ impl Table {
                 .emit(rest, &self.limits, now)
                 .map_err(NotCreated::Failed)?;
         }
-        let busy = requests || instance.busy();
+        // (Of a page that watches, the answer to the request this asks for says so.)
+        let busy = requests || instance.busy() || instance.watching();
         if let Some(id) = evicted {
             self.end(id, Ending::evicted("too many pages were live"));
         }
@@ -1047,6 +1310,7 @@ impl Table {
         token: &PageToken,
         seq: u64,
         body: &EventsBody,
+        taken: Option<u64>,
         site: &str,
         ctx: Arc<RequestContext>,
     ) -> EventsReply {
@@ -1069,6 +1333,7 @@ impl Table {
         // An answer still open is one the client gave up on: it is over.
         i.apply(PhaseMove::Close { now });
         i.apply(PhaseMove::Open {
+            asked: Asked::Events,
             answer: tx,
             deadline: now + limits.answer_bound,
         });
@@ -1084,12 +1349,66 @@ impl Table {
             ))),
             (SeqVerdict::Next, EventsBody::Whole(body)) => {
                 i.last_seq = seq;
-                apply_body(i, body, &limits, now)
+                apply_body(i, body, taken, &limits, now)
             }
             // (An older one was answered above.)
-            (SeqVerdict::Retry | SeqVerdict::Old, EventsBody::Whole(_)) => i.resync(&limits, now),
+            (SeqVerdict::Retry | SeqVerdict::Old, EventsBody::Whole(_)) => {
+                i.given = 0;
+                i.resync(&limits, now)
+            }
         };
-        match done {
+        self.after(id, done, now);
+        EventsReply::Answer(rx)
+    }
+
+    /// A held request: the answer opens now, and is over once the page has drawn.
+    fn hold(
+        &mut self,
+        token: &PageToken,
+        wait: u64,
+        taken: u64,
+        site: &str,
+        ctx: Arc<RequestContext>,
+    ) -> EventsReply {
+        let Some(id) = self.lookup(token) else {
+            return EventsReply::Unknown;
+        };
+        let now = self.now();
+        let limits = self.limits;
+        let Some(i) = self.instances.get_mut(&id) else {
+            return EventsReply::Unknown;
+        };
+        if i.site != site {
+            return EventsReply::Refused;
+        }
+        let verdict = seq_verdict(i.last_seq, wait);
+        if verdict == SeqVerdict::Old {
+            return EventsReply::Old;
+        }
+        let (tx, rx) = mpsc::unbounded_channel();
+        // One answer at a time, whatever it answers: the client gave up one still open.
+        i.apply(PhaseMove::Close { now });
+        i.apply(PhaseMove::Open {
+            asked: Asked::Change,
+            answer: tx,
+            deadline: now + limits.wait_bound,
+        });
+        i.ctx = ctx;
+        let done = if verdict == SeqVerdict::Retry {
+            i.catch_up(taken, &limits, now)
+        } else {
+            Err(Ending::broken(format!(
+                "a request held after events request {wait} came after {}",
+                i.last_seq
+            )))
+        };
+        self.after(id, done, now);
+        EventsReply::Answer(rx)
+    }
+
+    /// What follows when instance `id` ran: its open answer may be over, or the instance is.
+    fn after(&mut self, id: u64, ran: Result<(), Ending>, now: Duration) {
+        match ran {
             Ok(()) => {
                 if let Some(i) = self.instances.get_mut(&id) {
                     i.settle(now, false);
@@ -1097,24 +1416,37 @@ impl Table {
             }
             Err(ending) => self.end(id, ending),
         }
-        EventsReply::Answer(rx)
     }
 
     fn woken(&mut self, id: u64) {
         let now = self.now();
+        if self.instances.get_mut(&id).is_some_and(|i| i.wake(now)) {
+            self.step(id, now);
+        }
+    }
+
+    /// Runs instance `id`, which was woken.
+    fn step(&mut self, id: u64, now: Duration) {
         let limits = self.limits;
-        let Some(i) = self.instances.get_mut(&id) else {
-            return;
-        };
-        match i.call(&[], &limits, now) {
-            Ok(()) => i.settle(now, false),
-            Err(ending) => self.end(id, ending),
+        if let Some(i) = self.instances.get_mut(&id) {
+            let ran = i.step(&limits, now);
+            self.after(id, ran, now);
         }
     }
 
     fn timers(&mut self) {
         let now = self.now();
+        let rested: Vec<u64> = self
+            .instances
+            .iter()
+            .filter(|(_, i)| i.due().is_some_and(|at| at <= now))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in rested {
+            self.step(id, now);
+        }
         for i in self.instances.values_mut() {
+            i.close_if_lost(now);
             i.settle(now, true);
         }
         if now >= self.next_sweep {
@@ -1138,17 +1470,20 @@ impl Table {
 }
 
 /// Applies an events request's body: what was kept for this answer goes first, then the
-/// call with the body's records. A resync among them answers with a snapshot and every
+/// call with the body's records. A resync among them, or a client that misses something (`taken`:
+/// how many outputs it has since the request before), is answered with a snapshot and every
 /// request still waiting.
 fn apply_body(
     i: &mut Instance,
     body: &[u8],
+    taken: Option<u64>,
     limits: &PageLimits,
     now: Duration,
 ) -> Result<(), Ending> {
     let records =
         decode_input(body).map_err(|e| Ending::broken(format!("the events do not decode: {e}")))?;
-    let mut resync = false;
+    let mut resync = i.misses(taken);
+    i.given = 0;
     for r in &records {
         match r {
             Input::Start(_) => {
@@ -1167,8 +1502,7 @@ fn apply_body(
             .into_iter()
             .filter(|r| !matches!(r, Input::Resync))
             .collect();
-        i.queued.clear();
-        i.queued_bytes = 0;
+        i.kept = Kept::NOTHING;
         let out = i.run(&encode_input(&rest))?;
         // Its batch is covered by the snapshot; its requests go with it.
         let decoded = decode_output(&out, limits.max_requests_per_output)
@@ -1178,10 +1512,7 @@ fn apply_body(
         }
         return i.resync(limits, now);
     }
-    i.queued_bytes = 0;
-    for out in std::mem::take(&mut i.queued) {
-        i.emit(out, limits, now)?;
-    }
+    i.give_kept(limits, now)?;
     i.call(body, limits, now)
 }
 
@@ -1283,9 +1614,9 @@ fn unknown() -> Response {
     )
 }
 
-/// A `POST` of [`rweb_protocol::server_page::PAGE_PATH`]: events, or a leave
-/// ([`HEADER_LEAVE`]). `pages` are `None` on a server that drives none, whose checks are the
-/// same: it answers as one whose pages have all ended.
+/// A `POST` of [`rweb_protocol::server_page::PAGE_PATH`]: events, a held request
+/// ([`HEADER_WAIT`]), or a leave ([`HEADER_LEAVE`]). `pages` are `None` on a server that drives
+/// none, whose checks are the same: it answers as one whose pages have all ended.
 pub(crate) async fn exchange(
     pages: Option<&Pages>,
     limits: &PageLimits,
@@ -1328,12 +1659,18 @@ pub(crate) async fn exchange(
         // Neither a leave nor events: taken for either, it would do what nobody asked.
         _ => return crate::http::plain(StatusCode::BAD_REQUEST, "X-Rweb-Leave is 1"),
     }
+    if !matches!(crate::http::header_str(req, HEADER_WAIT), Ok(None)) {
+        return held(pages, req, token, site).await;
+    }
     let seq = match crate::http::header_str(req, HEADER_SEQ) {
         Ok(Some(v)) => match parse_seq(v.trim()) {
             Some(n) => n,
             None => return crate::http::plain(StatusCode::BAD_REQUEST, "bad X-Rweb-Seq"),
         },
         _ => return crate::http::plain(StatusCode::BAD_REQUEST, "X-Rweb-Seq is required"),
+    };
+    let Ok(taken) = taken_of(req) else {
+        return crate::http::plain(StatusCode::BAD_REQUEST, "bad X-Rweb-Taken");
     };
     let media = match crate::http::header_str(req, "content-type") {
         Ok(Some(v)) => v.split(';').next().unwrap_or("").trim(),
@@ -1359,27 +1696,69 @@ pub(crate) async fn exchange(
             return crate::http::plain(StatusCode::BAD_REQUEST, "the body could not be read");
         }
     };
-    // The page's code sees the request, but not the token: it names the instance to its client
-    // only.
+    let (reply, rx) = oneshot::channel();
+    let events = Command::Events {
+        token,
+        seq,
+        body,
+        taken,
+        site,
+        ctx: context_of(req),
+        reply,
+    };
+    answer_response(Pages::ask(pages, events, rx).await)
+}
+
+/// A held request for the page `token` of `site`, whose [`HEADER_WAIT`] is there: answered once the
+/// page has drawn. It has no body, and none is read.
+async fn held(pages: Option<&Pages>, req: &Parts, token: PageToken, site: String) -> Response {
+    let bad = |why| crate::http::plain(StatusCode::BAD_REQUEST, why);
+    let wait = match crate::http::header_str(req, HEADER_WAIT) {
+        Ok(Some(v)) => parse_seq(v.trim()),
+        _ => None,
+    };
+    let Some(wait) = wait else {
+        return bad("bad X-Rweb-Wait");
+    };
+    let Ok(Some(taken)) = taken_of(req) else {
+        return bad("a held request says X-Rweb-Taken");
+    };
+    // Neither a held request nor events: taken for either, it would do what nobody asked.
+    if !matches!(crate::http::header_str(req, HEADER_SEQ), Ok(None)) {
+        return bad("a held request has no X-Rweb-Seq");
+    }
+    let (reply, rx) = oneshot::channel();
+    let hold = Command::Hold {
+        token,
+        wait,
+        taken,
+        site,
+        ctx: context_of(req),
+        reply,
+    };
+    answer_response(Pages::ask(pages, hold, rx).await)
+}
+
+/// The value of [`HEADER_TAKEN`], if the request has one.
+fn taken_of(req: &Parts) -> Result<Option<u64>, ()> {
+    match crate::http::header_str(req, HEADER_TAKEN)? {
+        Some(v) => parse_taken(v.trim()).map(Some).ok_or(()),
+        None => Ok(None),
+    }
+}
+
+/// What the page's code sees of the request: not the token, which names the instance to its client
+/// only.
+fn context_of(req: &Parts) -> Arc<RequestContext> {
     let headers: Vec<(String, String)> = req
         .headers
         .iter()
         .filter(|(n, _)| n.as_str() != HEADER_PAGE)
         .filter_map(|(n, v)| Some((n.as_str().to_owned(), v.to_str().ok()?.to_owned())))
         .collect();
-    let ctx = Arc::new(RequestContext::new(
+    Arc::new(RequestContext::new(
         headers.iter().map(|(n, v)| (n.as_str(), v.as_str())),
-    ));
-    let (reply, rx) = oneshot::channel();
-    let events = Command::Events {
-        token,
-        seq,
-        body,
-        site,
-        ctx,
-        reply,
-    };
-    answer_response(Pages::ask(pages, events, rx).await)
+    ))
 }
 
 fn answer_response(reply: EventsReply) -> Response {

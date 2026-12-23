@@ -103,6 +103,9 @@ const page = ({ data = DRIVEN, guest = false, main = null, platform = "Linux x86
     booted: [],
     hidden: 0,
     looks: 0,
+    // Whether the page shows, as the browser has it, and as the shell was told.
+    visibility: "visible",
+    visible: [],
     // What waits for the browser to draw next, and the timers that run, by name.
     frames: [],
     timers: new Map(),
@@ -119,7 +122,7 @@ const page = ({ data = DRIVEN, guest = false, main = null, platform = "Linux x86
         press: say("press"),
         follow: say("follow"),
         closed: say("closed"),
-        visible: say("visible"),
+        visible: (shown) => p.visible.push(shown),
       };
     },
     // What the shell was told of what is over the page, and the keys that do something there.
@@ -128,11 +131,6 @@ const page = ({ data = DRIVEN, guest = false, main = null, platform = "Linux x86
     // The node a key activates, as the shell says it: none.
     key: () => undefined,
     body: {},
-    // The user goes to another tab, or comes back.
-    turns: (state) => {
-      p.document.visibilityState = state;
-      listeners["document visibilitychange"]({});
-    },
     // The loader's events: what it does about one is done when this returns.
     fire: (name, event = {}) => listeners[name](event),
     // The browser draws: how often the shell looked before it did.
@@ -167,20 +165,21 @@ const page = ({ data = DRIVEN, guest = false, main = null, platform = "Linux x86
   const request = (url, init = {}) => ({ url, ...init });
   const text = typeof data === "string" ? data : JSON.stringify(data);
   const preload = { getAttribute: () => "/_rweb/guest/abc.wasm" };
-  p.document = {
-    visibilityState: "visible",
-    querySelector: (selector) => {
-      if (selector === "main") return main;
-      return guest && selector.startsWith("link") ? preload : null;
-    },
-    getElementById: () => (data === null ? null : { textContent: text }),
-    addEventListener: (name, listener) => (listeners[`document ${name}`] = listener),
-    body: p.body,
-  };
   load(
     () => p.module.promise,
     p.boot,
-    p.document,
+    {
+      querySelector: (selector) => {
+        if (selector === "main") return main;
+        return guest && selector.startsWith("link") ? preload : null;
+      },
+      getElementById: () => (data === null ? null : { textContent: text }),
+      addEventListener: (name, listener) => (listeners[`document ${name}`] = listener),
+      body: p.body,
+      get visibilityState() {
+        return p.visibility;
+      },
+    },
     { pathname: "/orders/1/actions", search: "?x=1" },
     (name, listener) => (listeners[name] = listener),
     (what, init) => {
@@ -504,23 +503,23 @@ test("a press beside a dialog leaves the focus where it is, and one in it does w
   assert.equal(fires("mousedown", menu, at(0, 0)), false);
 });
 
-test("the shell knows whether anybody sees the page, from the start", async () => {
-  const p = page();
-  p.module.resolve();
-  await until(() => p.booted.length === 1);
-  // As it is when it starts: there is nothing to say.
-  assert.deepEqual(p.told, []);
-  p.turns("hidden");
-  p.turns("visible");
-  assert.deepEqual(p.told, [
-    ["visible", false],
+test("the shell knows whether its page shows, from its start on", async () => {
+  for (const [at, first] of [
     ["visible", true],
-  ]);
-  // Opened in a tab behind, it is told before anything else; what happened before it started is
-  // no news to it.
-  const behind = page();
-  behind.turns("hidden");
-  behind.module.resolve();
-  await until(() => behind.booted.length === 1);
-  assert.deepEqual(behind.told, [["visible", false]]);
+    ["hidden", false],
+  ]) {
+    const p = page();
+    p.visibility = at;
+    // Before the shell is in there is nobody to tell.
+    p.fire("document visibilitychange");
+    assert.deepEqual(p.visible, []);
+    p.module.resolve();
+    await settled();
+    assert.deepEqual(p.visible, [first]);
+    for (const now of ["hidden", "visible"]) {
+      p.visibility = now;
+      p.fire("document visibilitychange");
+    }
+    assert.deepEqual(p.visible, [first, false, true]);
+  }
 });

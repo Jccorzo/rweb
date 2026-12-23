@@ -173,9 +173,14 @@ disk.
 
 **What bounds a hostile client.** The number of instances (the oldest idle one gives way), the
 idle expiry, the size of a body, the output kept for a client that does not come for it, the
-requests waiting for a client's answer, the time and the number of outputs of an answer. A
-request that breaks the exchange ends that instance and no other; a page that fails or panics does
-too, and the client hears only that it failed: what failed goes to the server's log.
+requests waiting for a client's answer, the time and the number of outputs of an answer. A page
+that changes by itself has one request held for it at a time, whatever its client sends: a second
+one ends the first. Each keeps a connection open, for at most as long as the server lets it, so the
+number of connections a server takes has to allow for one for each page that is shown and watches;
+what limits connections per client is in front of the server, as for any other. What such a page
+draws for a client that does not read is dropped past a bound. A request that breaks the exchange
+ends that instance and no other; a page that fails or panics does too, and the client hears only
+that it failed: what failed goes to the server's log.
 
 **What the user entered outlives an instance**, in the rweb browser and in an ordinary one (which
 keeps it on the way: below). When a page is started again,
@@ -189,8 +194,9 @@ control's name in it is the page's, cut to 40 characters.
 **What a server can make the browser do**: exactly what a guest module of the same page could, no
 more. Every output passes the same reader, limits and grant check; a request for a capability
 the route header did not list stops the page, and an elevated one asks the user. A server that
-never ends an answer is cut off by the time bound, and one that always says its work goes on
-gets one small request at a time for as long as the page is open.
+never ends an answer is cut off by the time bound, and one that always says its work goes on, or
+that answers each held request at once, gets one small request at a time for as long as the page is
+open (a held one, for as long as it is shown).
 
 **In an ordinary browser** the wasm shell is the client ([`WEB.md`](WEB.md)), by the same code for
 the exchange and its checks as the rweb browser's: what comes down is checked as any guest's

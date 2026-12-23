@@ -357,15 +357,19 @@ const takeStream = () => {
 };
 const giveUpStream = () => takeStream()?.giveUp();
 
+// The user may see the page, or not: a tab behind another asks its server for nothing, and is not
+// called by its timers.
+const visible = () => {
+  if (page) page.visible(document.visibilityState !== "hidden");
+};
+document.addEventListener("visibilitychange", visible);
+
 // The page is left, or shown again as it was when it was left.
 addEventListener("pagehide", () => {
   if (page) page.hide();
   giveUpStream();
   stream?.abort();
 });
-// A page nobody sees is not called by its timers.
-const visible = () => document.visibilityState !== "hidden";
-document.addEventListener("visibilitychange", () => page && page.visible(visible()));
 addEventListener("pageshow", (event) => event.persisted && page && page.show());
 
 init({ module_or_path: new URL("./rweb_wasm_shell_bg.wasm", import.meta.url) })
@@ -373,8 +377,8 @@ init({ module_or_path: new URL("./rweb_wasm_shell_bg.wasm", import.meta.url) })
     start = () => {
       start = null;
       page = boot(worker, compile, early, dropped, takeStream(), look, scrolling);
+      visible();
       deliver = (node) => page.click(node);
-      if (!visible()) page.visible(false);
     };
     if (!composing) start();
   })
