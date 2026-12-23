@@ -3,7 +3,7 @@
 //!
 //! Every style comes from [`crate::page::BoxStyle`], whose set has no positioning: a page's
 //! elements are laid out in the page area's flow and clipped to it, and so are the layers of the
-//! dialogs, popovers and menus that are open ([`super::overlay`]), so nothing a page draws can
+//! dialogs, popovers and menus that are open (`overlay.rs`), so nothing a page draws can
 //! reach the browser's chrome above it (the URL bar, the permission prompt, the pills).
 //!
 //! The controls are the browser's own components. A text input is a GPUI text field

@@ -451,3 +451,53 @@ async fn a_tooltip_shows_where_the_pointer_rests_or_the_keyboard_is(cx: &mut Tes
     assert_eq!(tip(&h, cx), None);
     assert_eq!(calls(&h, cx), start, "the page heard of none of it");
 }
+
+#[gpui_kit::test]
+async fn what_shows_over_a_page_stays_beside_the_browser_s_own_controls(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    fixture::serve(&server, "/over", "/over", CapabilityMask::EMPTY);
+    go(&h, cx, "/over");
+    h.ready(cx).await;
+    // With the drawer below it, the page area is too short for the popover under its anchor: it is
+    // moved up until all of it shows.
+    let toggle = |h: &Harness, cx: &mut TestAppContext| {
+        h.frame(cx, |w, cx| w.click("devtools-toggle", cx));
+        h.frame(cx, |_, _| ());
+    };
+    toggle(&h, cx);
+    let area = h.frame(cx, |w, _| w.find("page").bounds());
+    h.click(cx, "open");
+    let (opener, words) = (at(&h, cx, "open"), at(&h, cx, "words"));
+    assert!(opener.bottom() + words.size.height > area.bottom() + px(10.));
+    assert!(
+        words.top() >= area.top() - px(1.) && near(words.bottom(), area.bottom()),
+        "{words:?} in {area:?}"
+    );
+    h.press(cx, "escape", 1);
+    assert!(open_now(&h, cx).is_empty());
+
+    // A dialog ends where the page does too, and what is beside the page is used as ever.
+    h.click(cx, "ask");
+    assert_eq!(open_now(&h, cx), ["must"]);
+    let dialog = at(&h, cx, "must");
+    assert!(dialog.top() >= area.top() && dialog.bottom() <= area.bottom());
+    let stats = |h: &Harness, cx: &mut TestAppContext| {
+        h.frame(cx, |_, _| ());
+        h.frame(cx, |w, _| w.find("devtools-stats").bounds())
+    };
+    let before = stats(&h, cx);
+    assert!(before.top() >= area.bottom());
+    h.frame(cx, |w, cx| {
+        let by = ScrollDelta::Pixels(point(px(0.), px(-20.)));
+        w.scroll("devtools-stats", by, cx);
+    });
+    let after = stats(&h, cx);
+    assert!(
+        near(after.top(), before.top() - px(20.)),
+        "{after:?} {before:?}"
+    );
+    toggle(&h, cx);
+    h.frame(cx, |w, _| assert!(w.try_find("devtools-stats").is_none()));
+    assert_eq!(open_now(&h, cx), ["must"], "the page heard of none of it");
+}
