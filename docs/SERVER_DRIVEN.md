@@ -151,6 +151,15 @@ page of a user who did nothing wrong. The Rust server has no bound on events but
   longer than an answer may stay open.
 - **A client that goes away** in the middle of an answer is ordinary. The page stays, idle, for
   the retry.
+- **A load that was written and never read** leaves a page nobody has, and the server does not learn
+  of it: the page lives until it was idle for too long, or a new one needs its place. A write that
+  succeeds says that the operating system took the bytes, and a proxy in front of the server takes
+  them all whether or not its client does. The connection's close says as little: a browser closes
+  the connection of a page it read, and goes on showing it. Ending the page at either would answer
+  `410` to a user who is still reading. What does tell is a connection that is gone before the last
+  bytes were handed over: end the page then, unless a request for it came. (An HTTP library that
+  buffers says so later or not at all: of the servers here, the TypeScript one hears of bytes the
+  operating system did not take, and the Rust one only of those its HTTP library did not.)
 - **Several processes.** A page lives in the memory of one. The requests of a page must reach the
   process that loaded it; one that reaches another gets `410`, and the browser loads the page
   again, once.

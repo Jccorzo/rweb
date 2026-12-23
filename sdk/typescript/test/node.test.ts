@@ -9,6 +9,7 @@ import { test } from "node:test";
 
 import { box, button, text } from "../src/elements.js";
 import { ManualClock } from "../src/clock.js";
+import { DEFAULT_PAGE_LIMITS } from "../src/limits.js";
 import { livePage } from "../src/live.js";
 import { serve } from "../src/node.js";
 import { Site } from "../src/site.js";
@@ -26,6 +27,8 @@ interface Running {
   readonly loads: (() => void)[];
   /** Resolves when the server knows that the next of its answers is over, sent or not. */
   closed(): Promise<void>;
+  /** Resolves when the server knows that the next of its connections is gone. */
+  disconnected(): Promise<void>;
   client(): Client;
 }
 
@@ -56,8 +59,10 @@ async function running(f: (r: Running) => Promise<void>): Promise<void> {
   const host = `127.0.0.1:${address.port}`;
   const waiting: (() => void)[] = [];
   server.on("request", (_, res) => res.once("close", () => waiting.shift()?.()));
+  const left: (() => void)[] = [];
+  server.on("connection", (socket) => socket.once("close", () => left.shift()?.()));
   try {
-    await f({ site, clock, port: address.port, host, held, loads, closed: () => new Promise((resolve) => waiting.push(resolve)), client: () => new Client(over(address.port), { host, origin: `http://${host}` }) });
+    await f({ site, clock, port: address.port, host, held, loads, closed: () => new Promise((resolve) => waiting.push(resolve)), disconnected: () => new Promise((resolve) => left.push(resolve)), client: () => new Client(over(address.port), { host, origin: `http://${host}` }) });
   } finally {
     site.close();
     server.closeAllConnections();
@@ -221,5 +226,22 @@ test("a page whose load did not reach its client is not kept", () =>
     await closed;
     r.loads[0]!();
     await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(r.site.openPages, 0);
+  }));
+
+test("a page whose load was written and never read lives until it expires", () =>
+  running(async (r) => {
+    // The answer is with the operating system, whole: no write failed, and that is all the server
+    // is told.
+    const over = r.closed();
+    const socket = net.connect(r.port, "127.0.0.1", () => socket.pause().write(`GET / HTTP/1.1\r\nHost: ${r.host}\r\nAccept: application/x-rweb-frame\r\n\r\n`));
+    socket.on("error", () => {});
+    await over;
+    assert.equal(r.site.openPages, 1);
+    const gone = r.disconnected();
+    socket.destroy();
+    await gone;
+    assert.equal(r.site.openPages, 1);
+    r.clock.advance(DEFAULT_PAGE_LIMITS.idleExpiry + DEFAULT_PAGE_LIMITS.sweepEvery);
     assert.equal(r.site.openPages, 0);
   }));
