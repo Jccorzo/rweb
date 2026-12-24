@@ -198,9 +198,11 @@ impl InputQueue {
         };
         let mut input = Vec::new();
         while let Some(mut next) = self.waiting.pop_front() {
-            let mut record = next.encode();
+            // One that is larger by its body alone is not written out to learn that.
+            let too_large = matches!(&next, Waiting::Answer(r) if r.body.len() > limit.bytes);
+            let mut record = if too_large { Vec::new() } else { next.encode() };
             if let Waiting::Answer(r) = &next
-                && record.len() > limit.bytes
+                && (too_large || record.len() > limit.bytes)
             {
                 let why = format!(
                     "the answer's {} bytes are more than the {} the page takes",
