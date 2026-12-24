@@ -80,8 +80,9 @@ newer one, and its reader is told `None`. However a load ends, bytes it promised
 bring are marked gone, so whoever waits for them stops waiting. The bytes are checked by
 `Runtime::accept_streamed_module` as a fetch checks a module: the announced size within the
 module limit, a payload that decompresses to exactly that size, bytes that hash to the
-announced hash; then they are held as a fetched module is (below). A reader that stops waiting
-before they came declines them, and the tab does not keep what arrives later.
+announced hash; then they are held as a fetched module is (below). A reader that goes without
+them, whether it waited or had the module before it needed to, declines them, and the tab does not
+keep them, however late they arrive.
 
 **A document or scene page** comes as a `PAGE_DATA` stream (section 4.9): the route header,
 then `DOCUMENT_ZSTD` or `SCENE_ZSTD`. The route header moves the tab to `AwaitingData`; the

@@ -1398,56 +1398,58 @@ impl TabHandle {
     /// stream did not announce `module`, or said the bytes are at its address, or ended, failed
     /// or was dropped without them, or a newer navigation began, or the tab closed.
     ///
-    /// It is about the newest navigation when first polled: once that one is overtaken, it
-    /// resolves with `None`, never with a newer navigation's bytes. Dropped before it resolved
-    /// (the module was had otherwise), it declines the bytes: the tab does not keep them.
-    pub async fn streamed_module(&self, module: &[u8; 32]) -> Option<Compressed> {
+    /// It is about the newest navigation when called: once that one is overtaken, it resolves
+    /// with `None`, never with a newer navigation's bytes. Dropped before it resolved, polled or
+    /// not (the module was had otherwise), it declines the bytes: the tab does not keep them.
+    pub fn streamed_module(
+        &self,
+        module: &[u8; 32],
+    ) -> impl Future<Output = Option<Compressed>> + use<> {
         /// The navigation whose bytes are waited for; dropping it declines them, which is
         /// nothing once they were taken or cannot come.
-        struct Waits<'a>(&'a TabHandle, Option<NavId>);
-        impl Drop for Waits<'_> {
+        struct Waits(TabHandle, NavId);
+        impl Drop for Waits {
             fn drop(&mut self) {
-                if let (Some(nav), Ok(mut tab)) = (self.1, self.0.0.try_borrow_mut()) {
-                    tab.move_bytes(nav, BytesMove::Decline);
+                if let Ok(mut tab) = self.0.0.try_borrow_mut() {
+                    tab.move_bytes(self.1, BytesMove::Decline);
                 }
             }
         }
-        let mut waits = Waits(self, None);
-        let mut about: Option<Option<NavId>> = None;
-        std::future::poll_fn(|cx| {
-            let mut tab = self.0.borrow_mut();
+        let nav = {
+            let tab = self.0.borrow();
             let newest = NavId(tab.next_nav);
-            let Some(nav) = *about.get_or_insert_with(|| {
-                tab.ahead
+            let ahead = tab.ahead.as_ref().filter(|a| a.nav == newest);
+            ahead
+                .filter(|a| a.module.as_ref().is_some_and(|m| &m.module == module))
+                .map(|a| a.nav)
+        };
+        let waits = nav.map(|nav| Waits(self.clone(), nav));
+        async move {
+            let Waits(handle, nav) = waits.as_ref()?;
+            let nav = *nav;
+            std::future::poll_fn(|cx| {
+                let mut tab = handle.0.borrow_mut();
+                if !tab.is_newest(nav) {
+                    return std::task::Poll::Ready(None);
+                }
+                match tab
+                    .ahead
                     .as_ref()
-                    .filter(|a| {
-                        a.nav == newest && a.module.as_ref().is_some_and(|m| &m.module == module)
-                    })
-                    .map(|a| a.nav)
-            }) else {
-                return std::task::Poll::Ready(None);
-            };
-            if !tab.is_newest(nav) {
-                return std::task::Poll::Ready(None);
-            }
-            waits.1 = Some(nav);
-            match tab
-                .ahead
-                .as_ref()
-                .filter(|a| a.nav == nav)
-                .map(|a| &a.bytes)
-            {
-                Some(StreamedBytes::Expected) => {
-                    tab.waiters.push(cx.waker().clone());
-                    std::task::Poll::Pending
+                    .filter(|a| a.nav == nav)
+                    .map(|a| &a.bytes)
+                {
+                    Some(StreamedBytes::Expected) => {
+                        tab.waiters.push(cx.waker().clone());
+                        std::task::Poll::Pending
+                    }
+                    Some(StreamedBytes::Arrived(_)) => {
+                        std::task::Poll::Ready(tab.move_bytes(nav, BytesMove::Take))
+                    }
+                    _ => std::task::Poll::Ready(None),
                 }
-                Some(StreamedBytes::Arrived(_)) => {
-                    std::task::Poll::Ready(tab.move_bytes(nav, BytesMove::Take))
-                }
-                _ => std::task::Poll::Ready(None),
-            }
-        })
-        .await
+            })
+            .await
+        }
     }
 
     /// Navigates to `path` (a new history entry), as a navigation the user or a page of the

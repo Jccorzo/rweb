@@ -1220,14 +1220,14 @@ impl BrowserTab {
                 if let Some((cell, runtime)) = &guest
                     && let Some(offer) = h.announced_module().await
                 {
-                    let (tab, module) = (h.clone(), offer.module);
+                    let bytes = h.streamed_module(&offer.module);
                     let prepare = crate::guest::prepare(
                         cell.clone(),
                         epoch,
                         runtime.clone(),
                         h.context(),
                         offer,
-                        async move { tab.streamed_module(&module).await },
+                        bytes,
                     );
                     let frame = async {
                         if let Some(frame) = h.first_frame().await {
@@ -2793,14 +2793,13 @@ async fn after_load(h: &TabHandle, cell: Rc<RefCell<GuestCell>>, epoch: u64, run
     let (input, server) = match &held.runs {
         HeldRuns::Guest { module, input } => {
             if !cell.borrow().has_run(epoch) {
-                let (tab, hash) = (h.clone(), module.module);
                 let prepare = crate::guest::prepare(
                     cell.clone(),
                     epoch,
                     runtime.clone(),
                     h.context(),
                     module.clone(),
-                    async move { tab.streamed_module(&hash).await },
+                    h.streamed_module(&module.module),
                 );
                 join(prepare, frame).await;
             } else {

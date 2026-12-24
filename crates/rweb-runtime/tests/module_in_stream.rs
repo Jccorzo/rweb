@@ -183,7 +183,8 @@ fn a_held_page_s_module_bytes_arrive_after_its_input_and_are_handed_out_once() {
 fn bytes_whoever_waited_for_them_does_not_need_any_more_are_not_kept() {
     let module = module_bytes(8);
     let hash = ModuleHash::of(&module).0;
-    for arrived in [false, true] {
+    // Whether they were waited for (else the module was there before), and arrived.
+    for (polled, arrived) in [(true, false), (true, true), (false, false), (false, true)] {
         let server = Server::default();
         let (answer, pipe) = Answer::fed();
         server.answer("/about/ada", answer);
@@ -195,9 +196,8 @@ fn bytes_whoever_waited_for_them_does_not_need_any_more_are_not_kept() {
         pipe.push(&head);
         pipe.push(&rest);
         assert!(poll_once(&mut nav).is_none());
-        let h2 = h.clone();
-        let mut bytes = Box::pin(async move { h2.streamed_module(&hash).await });
-        assert!(poll_once(&mut bytes).is_none());
+        let mut bytes = Box::pin(h.streamed_module(&hash));
+        assert!(!polled || poll_once(&mut bytes).is_none());
         if !arrived {
             drop(bytes);
             pipe.push(&last);
@@ -210,8 +210,50 @@ fn bytes_whoever_waited_for_them_does_not_need_any_more_are_not_kept() {
             drop(bytes);
         }
         assert!(is_held(&t), "the page is as it was");
-        assert_eq!(run(h.streamed_module(&hash)), None, "arrived: {arrived}");
+        assert_eq!(
+            run(h.streamed_module(&hash)),
+            None,
+            "polled: {polled}, arrived: {arrived}"
+        );
     }
+}
+
+#[test]
+fn an_older_wait_that_is_dropped_declines_nothing_of_a_newer_navigation() {
+    let (older, newer) = (module_bytes(4), module_bytes(5));
+    let server = Server::default();
+    let (slow, slow_pipe) = Answer::fed();
+    let (fast, fast_pipe) = Answer::fed();
+    server.answer("/about/ada", slow);
+    server.answer("/about/bo", fast);
+    let rt = runtime(&server, true);
+    let h = rt.open_tab(ORIGIN).unwrap();
+    let (h1, h2) = (h.clone(), h.clone());
+    let mut first = Box::pin(async move { h1.navigate("/about/ada").await });
+    assert!(poll_once(&mut first).is_none());
+    let [head, rest, _] = guest_stream(&older, true);
+    slow_pipe.push(&head);
+    slow_pipe.push(&rest);
+    assert!(poll_once(&mut first).is_none());
+    let older_hash = ModuleHash::of(&older).0;
+    let mut first_bytes = Box::pin(h.streamed_module(&older_hash));
+    assert!(poll_once(&mut first_bytes).is_none());
+    // A newer navigation, whose stream says that its module's bytes follow.
+    let mut second = Box::pin(async move { h2.navigate("/about/bo").await });
+    assert!(poll_once(&mut second).is_none());
+    let [head, rest, last] = guest_stream(&newer, true);
+    fast_pipe.push(&head);
+    fast_pipe.push(&rest);
+    assert!(poll_once(&mut second).is_none());
+    // Whoever waited for the older one's goes only now.
+    drop(first_bytes);
+    fast_pipe.push(&last);
+    fast_pipe.close();
+    assert!(poll_once(&mut second).is_some());
+    assert_eq!(
+        run(h.streamed_module(&ModuleHash::of(&newer).0)),
+        Some(compressed(&newer))
+    );
 }
 
 #[test]

@@ -2717,6 +2717,28 @@ fn the_first_stream_that_brings_a_module_serves_the_tabs_that_wait_for_their_own
     assert_eq!(module_from(&tabs[1]), [ModuleFrom::Memory]);
 }
 
+#[test]
+fn a_tab_whose_module_another_brought_does_not_keep_the_bytes_of_its_own_stream() {
+    use rweb_runtime::guest::{ModuleFrom, ModuleHash};
+    let served = Served::start(streaming_server());
+    let (mut tabs, _) = two_tabs();
+    // Both ask before the module is there, so each stream carries it.
+    let [first, second] = tabs
+        .each_mut()
+        .map(|t| t.submit(&served.url(ACTIONS)).unwrap());
+    drive(&mut tabs[0], Some(first));
+    // The second tab reads its answer only now, and waits for no bytes.
+    drive(&mut tabs[1], Some(second));
+    assert_eq!(tabs[1].guest_phase(), Some(GuestPhase::Running));
+    assert_eq!(module_from(&tabs[1]), [ModuleFrom::Memory]);
+    assert_eq!(bytes_sent(&served), 2);
+    let hash = ModuleHash::of(&orders_module());
+    for t in &tabs {
+        let kept = t.runtime_tab().unwrap().streamed_module(&hash.0);
+        assert_eq!(block_on(kept), None);
+    }
+}
+
 /// Drives the navigations of both tabs together, as a window does, to their ends.
 fn drive_both(tabs: &mut [BrowserTab; 2], navs: [Nav; 2]) {
     let generations = navs.each_ref().map(|n| n.generation);
