@@ -1153,6 +1153,8 @@ Nothing is on crates.io; every crate has `publish = false`.
 
 ### Fixed
 
+- `apps/rweb-browser`: what find marked goes with its bar also when the tab goes to another page or another
+  tab becomes the active one. The marks stayed, and the tab's next document had them too.
 - `rweb-view`, `rweb-host`: an answer of a page's server that is full of records a reader skips no longer
   keeps the window from drawing and from hearing the user for as long as they come. Each record is read
   once, the thread is let go after every so many bytes of an answer (`guest::TURN_BYTES`), and the answer

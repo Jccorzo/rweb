@@ -567,7 +567,8 @@ find bar, and the tab strip and the devtools drawer are the window's.
    is out of date (see [Guest pages](#guest-pages), Stale); why a page's module did not run;
    that an address opened in the system browser; that an HTML page's navigation or frame was
    not allowed.
-6. **Find bar**, while open.
+6. **Find bar**, while open. It closes when the tab goes to another page or another tab becomes the
+   active one, and what it marked in the page goes with it.
 7. **Page area.** Documents scroll; interactive pages are laid out in the area's flow, and scroll
    when they are taller ([Scrolling](#scrolling)); scenes fill it. An interactive page's renders arrive as view batches (a snapshot, then patches),
    which the tab applies to its tree (`rweb_runtime::view::ViewReader`) within the format's

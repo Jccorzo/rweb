@@ -817,8 +817,7 @@ impl BrowserWindow {
             let _ = self.apply_stage(StageMove::Close(tab), cx);
         }
         self.ensure_ui(window, cx);
-        self.find.apply(FindEvent::Close);
-        cx.notify();
+        self.close_find(cx);
     }
 
     /// Makes tab `index` active, alone on the stage unless it is a square there already.
@@ -827,7 +826,7 @@ impl BrowserWindow {
         if let Some(mv) = self.tabs.to_select(index)
             && self.apply_stage(mv, cx).is_ok()
         {
-            self.find.apply(FindEvent::Close);
+            self.close_find(cx);
         }
         cx.notify();
     }
@@ -947,11 +946,14 @@ impl BrowserWindow {
         cx.notify();
     }
 
-    /// Closes find.
+    /// Closes find, and what it marked goes with its bar: this is the one way find closes. The document
+    /// that was searched may not be the active tab's any more, and still show beside it.
     pub fn close_find(&mut self, cx: &mut Context<Self>) {
         self.find.apply(FindEvent::Close);
-        if let Some(doc) = self.document_view().cloned() {
-            doc.update(cx, |d, cx| d.clear_find(cx));
+        for ui in self.ui.values() {
+            if ui.document.read(cx).flow().finder().query().is_some() {
+                ui.document.update(cx, |d, cx| d.clear_find(cx));
+            }
         }
         cx.notify();
     }

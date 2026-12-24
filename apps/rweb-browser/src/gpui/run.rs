@@ -15,7 +15,6 @@ use rweb_view::behaviour;
 use super::BrowserWindow;
 use crate::ahead::MayGo;
 use crate::embedder::ServiceRequest;
-use crate::find::FindEvent;
 use crate::tab::{BrowserTab, Finished, Nav, Tasks};
 use crate::web::TabKey;
 
@@ -214,7 +213,7 @@ impl BrowserWindow {
             tab.note_scroll(page, anchor);
         }
         if id == self.active_id() {
-            self.find.apply(FindEvent::Close);
+            self.close_find(cx);
         }
     }
 
