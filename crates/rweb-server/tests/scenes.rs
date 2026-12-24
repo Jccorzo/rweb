@@ -1,6 +1,7 @@
 //! Scene pages in the form each client reads: the written form of a scene (`docs/SCENE.md`) to one
 //! that says it reads it, and to any other the scene's value, byte for byte as before. A scene that
-//! has no written form goes to everyone as its value. HTML and Markdown are the same for all.
+//! has no written form goes to everyone as its value, and the log says why. HTML and Markdown are the
+//! same for all.
 
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
@@ -21,13 +22,16 @@ use rweb_protocol::payload::RouteHeader;
 use rweb_server::first_frame::{FirstFrameOutcome, FrameSize};
 use rweb_server::http::{Server, ServerConfig};
 use tower::ServiceExt;
+use tracing::Level;
 
 mod support;
+use support::log;
 
 const SHOWROOM: &str = "/showroom";
 
-/// The example's server, whose showroom is what `load` gives, if anything.
+/// The example's server, whose showroom is what `load` gives, if anything. Its log is kept.
 fn server_with(load: Option<rweb::meta::LoadFn>) -> Server {
+    log::keep();
     let bundle = rweb_example_orders::bundle().unwrap();
     let page = *rweb_example_orders::manifest()
         .pages()
@@ -54,12 +58,24 @@ fn unwritten() -> Scene3dDesc {
 }
 
 fn load_unwritten(_: RouteParams, wants: Wants) -> BoxFuture<Result<Loaded, LoadError>> {
+    load_scene(wants, unwritten)
+}
+
+/// A light whose red is past one, as no other scene here has.
+fn load_too_red(_: RouteParams, wants: Wants) -> BoxFuture<Result<Loaded, LoadError>> {
+    load_scene(wants, || {
+        let red = Color::rgb(1.5, 1.0, 1.0);
+        Scene3dDesc::new(Camera3d::perspective(45.0)).light(Light3d::ambient(red, 1.0))
+    })
+}
+
+fn load_scene(wants: Wants, scene: fn() -> Scene3dDesc) -> BoxFuture<Result<Loaded, LoadError>> {
     Box::pin(async move {
         Ok(Loaded {
             props: Vec::new(),
             rendered: (wants == Wants::PropsAndRender).then(|| {
                 Ok(Rendered::Scene {
-                    scene: Box::new(unwritten()),
+                    scene: Box::new(scene()),
                     described: Document::new()
                         .title("Showroom")
                         .block(DocBlock::text("Two shelves and a lamp.")),
@@ -268,6 +284,42 @@ async fn a_scene_without_a_written_form_goes_to_everyone_as_its_value() {
             assert_eq!((kind, plain), (FrameKind::ScenePlain, raw), "{headers:?}");
         }
     }
+}
+
+#[tokio::test]
+async fn the_log_says_why_a_scene_has_no_written_form_and_warns_of_it_once() {
+    const WHY: &str = "lights[0]: `color` is out of its range";
+    let server = server_with(Some(load_too_red));
+    // A client that does not read the form gets what it always got: there is nothing to say.
+    let old = accept_level(6);
+    ask(&server, Method::GET, &[("accept", &old)]).await;
+    assert_eq!(log::lines(WHY), []);
+
+    let accept = accept_frames(6, 1);
+    let mut due = vec![Level::WARN];
+    for (mode, flags) in MODES {
+        let headers = [&[("accept", accept.as_str())], mode].concat();
+        let answer = ask(&server, Method::GET, &headers).await;
+        let (kind, _, size) = payload(answer.scene(flags));
+        assert_eq!(kind, FrameKind::Scene);
+        let lines = log::lines(WHY);
+        let levels: Vec<Level> = lines.iter().map(|(level, _)| *level).collect();
+        assert_eq!(levels, due, "{headers:?}");
+        for (_, line) in &lines {
+            assert!(line.contains("route=\"/showroom\""), "{line}");
+            assert!(line.contains("not in its written form"), "{line}");
+        }
+        // The page did not fail: what is on record is the frame that went.
+        let sent = FirstFrameOutcome::Sent(size);
+        assert_eq!(server.first_frame(SHOWROOM), Some(sent));
+        due.push(Level::DEBUG);
+    }
+
+    // What was said is the server's to know: another one says it again.
+    let server = server_with(Some(load_too_red));
+    ask(&server, Method::GET, &[("accept", &accept)]).await;
+    let last = log::lines(WHY).pop().unwrap();
+    assert_eq!(last.0, Level::WARN);
 }
 
 #[tokio::test]

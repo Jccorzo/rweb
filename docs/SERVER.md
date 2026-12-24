@@ -379,9 +379,10 @@ the written form of a scene (`docs/SCENE.md`) gets a 3D page's scene in that for
 `SCENE_DESC_ZSTD` frame in the place of the `SCENE_ZSTD`, in a full stream and in a frame-only one. The
 page returns the same `Scene3dDesc`; `rweb::scene::wire` writes it, once per request, and reads it
 back under the limits a client has before any of it goes out. A scene that has no such form goes as
-its value to every client, and the reason to the log at debug level: more than 1,024 models or 64
-lights, a number that is not finite or out of its range, a camera at the point it looks at, a model
-that is not on the page's origin. The 3D view shows what it can of such a scene, as it always did.
+its value to every client: more than 1,024 models or 64 lights, a number that is not finite or out of
+its range, a camera at the point it looks at, a model that is not on the page's origin. The log says
+which part of the scene is why: a warning the first time for a route, and at debug level after that.
+The page did not fail, and the 3D view shows what it can of such a scene, as it always did.
 A server in TypeScript sends an older client the page in words in the place of the `SCENE_ZSTD`
 ([its README](../sdk/typescript/README.md)); this one never does.
 

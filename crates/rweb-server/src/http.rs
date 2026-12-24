@@ -261,8 +261,8 @@ impl ServerConfig {
 struct App {
     bundle: AppBundle,
     config: ServerConfig,
-    /// What the server knows about its pages' first frames (their last outcome, whether a
-    /// failure was logged): the only state requests write, with the fetch-ahead counters.
+    /// What the server knows about its pages' first frames (their last outcome, what was said
+    /// of them once): the only state requests write, with the fetch-ahead counters.
     frames: FirstFrames,
     /// Fetches ahead of a navigation answered.
     ahead_served: AtomicU64,
