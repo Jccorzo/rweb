@@ -587,7 +587,7 @@ impl WebSurfaces {
     /// The page area is at `bounds` (logical pixels from the window's top-left corner) on a
     /// display of `scale` device pixels per logical pixel: the window reports it every frame,
     /// and the web views move only when either changed (see [`Placement`]). Returns whether
-    /// they moved. For a window that shows one page at a time: every web view sits there, but
+    /// either did. For a window that shows one page at a time: every web view sits there, but
     /// those whose tab [`WebSurfaces::place_many`] gave a place of its own.
     pub fn place(&self, bounds: SurfaceBounds, scale: f64) -> bool {
         let mut guard = self.backend.borrow_mut();

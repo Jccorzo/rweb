@@ -731,21 +731,27 @@ fn each_web_view_has_a_place_of_its_own_and_moves_only_when_that_changes() {
     let opened = open_html(&mut new, &factory, &idp.url("/doc3"));
     assert_eq!(opened.config().bounds, r);
 
-    // A tab that is gone from the screen and has no surface any more keeps no place.
+    // A tab that is gone from the screen and has no surface any more keeps no place, whichever
+    // went first.
+    let key = new.web_key();
+    let opens_over_the_page_area = || {
+        let url = idp.url("/doc");
+        let id = b
+            .web
+            .open(key, &url, Scroll::default(), Vec::new())
+            .unwrap();
+        b.web.set_shown(&[key]).unwrap();
+        assert!(b.web.is_visible(id));
+        assert_eq!(factory.last().unwrap().config().bounds, at(0.0, 800.0));
+        id
+    };
     b.web.close(surface_of(&new));
     b.web.set_shown(&keys[..1]).unwrap();
-    let id = b
-        .web
-        .open(
-            new.web_key(),
-            &idp.url("/doc"),
-            Scroll::default(),
-            Vec::new(),
-        )
-        .unwrap();
-    b.web.set_shown(&[new.web_key()]).unwrap();
-    assert!(b.web.is_visible(id));
-    assert_eq!(factory.last().unwrap().config().bounds, at(0.0, 800.0));
+    let id = opens_over_the_page_area();
+    assert_eq!(b.web.place_many(&[(key, r)], 1.0), 1);
+    b.web.set_shown(&keys[..1]).unwrap();
+    b.web.close(id);
+    opens_over_the_page_area();
 }
 
 #[test]
@@ -776,6 +782,8 @@ fn a_tab_in_flight_hides_its_page_alone_until_it_lands() {
     assert!(!again.config().visible, "nor is the page after it");
     b.web.set_in_flight(new.web_key(), false);
     assert!(again.is_visible());
+    let next = open_html(&mut new, &factory, &idp.url("/doc"));
+    assert!(next.is_visible(), "the tab has landed");
 
     // A tab that leaves the screen on its way has landed: a page it opens is seen when the tab
     // is back.
@@ -844,16 +852,22 @@ fn web_views_that_cannot_wake_leave_no_surface_behind() {
         0,
         false,
     );
-    let tabs = html_tabs(&b, &factory, &idp, 2);
+    let tabs = html_tabs(&b, &factory, &idp, 3);
+    let keys = keys(&tabs);
     broken.set(true);
     assert_eq!(
-        b.web.set_shown(&keys(&tabs)),
+        b.web.set_shown(&keys[..2]),
         Err(WebError::Surface(SurfaceError::Backend(
             "no web view".into()
         )))
     );
-    for (tab, _) in &tabs {
+    for (tab, _) in &tabs[..2] {
         assert_eq!(b.web.state(surface_of(tab)), SurfaceState::Closed);
     }
     assert_eq!(b.web.live(), 0);
+    // Their tabs have none any more, and may be on the screen beside one that has.
+    broken.set(false);
+    assert_eq!(b.web.set_shown(&keys), Ok(()));
+    assert!(b.web.is_visible(surface_of(&tabs[2].0)));
+    assert_eq!(b.web.live(), 1);
 }

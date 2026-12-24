@@ -17,7 +17,7 @@
 //! - **Visible** is computed, never stored: a surface is visible when it is live, shown, not in
 //!   flight, and no overlay is open over the page area (the count comes in with
 //!   [`SurfaceMove::Overlays`]; the window owns it). Each move compares visibility before and
-//!   after and emits [`Effect::SetVisible`] for what changed.
+//!   after and emits [`Effect::SetVisible`] for the web views that stay and changed.
 //! - **Hibernation**: at most `max_hidden_live` live surfaces (8 by default) are not shown;
 //!   past that, the least recently used (shown, opened or navigated) is hibernated. One shown
 //!   is never hibernated.
@@ -198,7 +198,7 @@ pub enum Effect {
 /// What a move did.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Transition {
-    /// The surface [`SurfaceMove::Open`] made.
+    /// The surface [`SurfaceMove::Open`] or [`SurfaceMove::OpenBeside`] made.
     pub opened: Option<SurfaceId>,
     /// What the backend does, in order.
     pub effects: Vec<Effect>,
@@ -454,8 +454,9 @@ impl SurfacePool {
             SurfaceMove::Overlays(n) => self.overlays = n,
         }
         self.hibernate_beyond_cap(effects);
-        // A web view made by this move starts as it should be; the others change as needed:
-        // hidden ones first, so one that goes never shows over one that comes.
+        // A web view made by this move starts as it should be, and one dropped by it is not
+        // hidden first; the others change as needed: hidden ones first, so one that goes never
+        // shows over one that comes.
         for effect in effects.iter_mut() {
             if let Effect::Create { id, visible, .. } = effect {
                 *visible = self.is_visible(*id);
@@ -1394,12 +1395,21 @@ mod tests {
             );
         }
         // So is the flight of one that others are shown without, before it ever was.
-        let mut pool = SurfacePool::default();
-        let ids = opened(&mut pool, 2);
-        fly(&mut pool, ids[0], true);
-        effects(&mut pool, SurfaceMove::Show(ids[1]));
-        effects(&mut pool, SurfaceMove::SetShown(set(&ids)));
-        assert!(pool.is_visible(ids[0]));
+        for others in [
+            SurfaceMove::Show(SurfaceId(1)),
+            SurfaceMove::Open {
+                url: "https://new.test/".into(),
+                scroll: Scroll::default(),
+                show: true,
+            },
+        ] {
+            let mut pool = SurfacePool::default();
+            let ids = opened(&mut pool, 2);
+            fly(&mut pool, ids[0], true);
+            effects(&mut pool, others.clone());
+            effects(&mut pool, SurfaceMove::SetShown(set(&ids)));
+            assert!(pool.is_visible(ids[0]), "{others:?}");
+        }
         // The flight of one that stays shown goes on.
         let mut pool = SurfacePool::default();
         let ids = opened(&mut pool, 3);

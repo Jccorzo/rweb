@@ -160,8 +160,8 @@ open (at a scroll offset, and shown at once when its tab is on the screen, alone
 others there, so it never counts as a hidden surface), show one alone, show these and no other,
 hide, navigate, a page committed or scrolled (reported by the surface), a tab in flight or
 landed, close (its tab closed or went back to the Rust engine), and the count of overlays open
-over the page area. It returns the effects for the backend, in order: create, navigate, show or
-hide, hibernate, destroy.
+over the page area. It returns the effects for the backend (create, navigate, show or hide,
+hibernate, destroy), in the order to carry them out.
 
 - Up to 4 surfaces are shown at once (`MAX_SHOWN_SURFACES`): those whose tabs are on the
   screen. A move that would show more is refused (`MoveError::TooManyShown`), as is one that
@@ -174,7 +174,8 @@ hide, hibernate, destroy.
   shown, so that its surface is not seen before it lands.
 - A surface is visible when it is live, shown, not in flight, and no overlay is open; this is
   computed, never stored. An overlay hides every surface. A move that changes visibility hides
-  before it shows, each in the order the surfaces were opened.
+  before it shows, each in the order the surfaces were opened. A visible one that the move
+  hibernates is not hidden first: its web view is dropped, after the move's new ones are made.
 - At most 8 live surfaces (a parameter) may be hidden; past that, the least recently used
   (shown, opened or navigated) is hibernated. One that is shown never is, also while it is in
   flight or under an overlay.
