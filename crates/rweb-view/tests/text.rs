@@ -299,6 +299,22 @@ fn a_node_has_what_its_element_must_have() {
 }
 
 #[test]
+fn an_unknown_property_does_not_say_which_node_a_refusal_names() {
+    // Of two links without a place to go the one that lost it first is named, also when an unknown
+    // property was set on the other before: from bytes, and as operations.
+    let patch = parse_ops("set 11 ?1001=x\"01\"\nclear 9 href\nclear 11 href").unwrap();
+    let missing = ErrorKind::MissingProperty {
+        node: id(9),
+        prop: Prop::Href,
+    };
+    let limits = Limits::DEFAULT;
+    let e = page().apply_patch(&encode(&patch), &limits).unwrap_err();
+    assert_eq!(e.kind, missing);
+    let e = page().apply_patch_ops(&patch, &limits).unwrap_err();
+    assert_eq!(e.kind, missing);
+}
+
+#[test]
 fn a_heading_s_level_and_an_image_s_sides_are_in_range() {
     let max = Limits::DEFAULT.max_image_side;
     for (node, prop, good, bad) in [
