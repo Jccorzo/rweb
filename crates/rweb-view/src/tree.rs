@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{BuildHasher, Hasher, RandomState};
 
-use crate::behaviour::Named;
+use crate::behaviour::{Named, Names};
 use crate::control::Write;
 use crate::error::{Error, ErrorKind};
 use crate::limits::Limits;
@@ -681,16 +681,16 @@ struct Batch<'t> {
     limits: &'t Limits,
     /// The state before the batch of every node it touched (`None`: it did not exist). Not
     /// kept for a snapshot, whose tree is dropped on refusal.
-    backup: Option<HashMap<NodeId, Option<Node>>>,
+    backup: Option<Backup>,
     root_before: Option<NodeId>,
     bytes_before: usize,
     images_before: usize,
     declared_before: Declared,
     /// Ids removed in this batch: they may not be created again.
-    gone: HashSet<NodeId>,
+    gone: HashSet<NodeId, Ids>,
     /// Live nodes without a parent that are not the root. Empty before the batch (every node
     /// is reachable then), so only nodes the batch touched can be here.
-    detached: BTreeSet<NodeId>,
+    detached: HashSet<NodeId, Ids>,
     /// Nodes inserted or made root: their subtrees get the depth check at the end.
     placed: Vec<NodeId>,
     /// Nodes whose `name` the batch set: their forms get the check on names at the end.
@@ -723,19 +723,36 @@ struct Batch<'t> {
 /// batches do.
 const PASSED: usize = 1 << 20;
 
+/// Nodes as they were.
+#[derive(Default)]
+struct Backup {
+    of: HashSet<NodeId, Ids>,
+    /// Each once; `None` where there was none.
+    nodes: Vec<(NodeId, Option<Node>)>,
+}
+
+impl Backup {
+    /// Keeps node `id`, which is `as_it_is`, unless it was kept already.
+    fn keep(&mut self, id: NodeId, as_it_is: impl FnOnce() -> Option<Node>) {
+        if self.of.insert(id) {
+            self.nodes.push((id, as_it_is()));
+        }
+    }
+}
+
 impl<'t> Batch<'t> {
     /// A batch for `tree`, which is empty when it is `fresh`.
     fn new(tree: &'t mut Tree, fresh: bool, limits: &'t Limits) -> Self {
         Self {
-            backup: (!fresh).then(HashMap::new),
+            backup: (!fresh).then(Backup::default),
             root_before: tree.root,
             bytes_before: tree.bytes,
             images_before: tree.images,
             declared_before: tree.declared,
             tree,
             limits,
-            gone: HashSet::new(),
-            detached: BTreeSet::new(),
+            gone: HashSet::default(),
+            detached: HashSet::default(),
             placed: Vec::new(),
             named: Vec::new(),
             changed: Vec::new(),
@@ -754,9 +771,7 @@ impl Batch<'_> {
     /// Keeps the state of `id` before its first change in this batch.
     fn touch(&mut self, id: NodeId) {
         if let Some(backup) = &mut self.backup {
-            backup
-                .entry(id)
-                .or_insert_with(|| self.tree.nodes.get(&id).cloned());
+            backup.keep(id, || self.tree.nodes.get(&id).cloned());
         }
     }
 
@@ -782,7 +797,7 @@ impl Batch<'_> {
             declared_before,
             ..
         } = self;
-        for (id, old) in backup.into_iter().flatten() {
+        for (id, old) in backup.into_iter().flat_map(|b| b.nodes) {
             match old {
                 Some(node) => {
                     tree.nodes.insert(id, node);
@@ -1143,7 +1158,7 @@ impl Batch<'_> {
             self.gone.insert(n);
             self.removed.push(n);
             if let Some(backup) = &mut self.backup {
-                backup.entry(n).or_insert(Some(node));
+                backup.keep(n, || Some(node));
             }
         }
         Ok(())
@@ -1151,7 +1166,7 @@ impl Batch<'_> {
 
     /// The checks on the whole batch's result.
     fn finish(&mut self) -> Result<(), ErrorKind> {
-        if let Some(id) = self.detached.iter().next() {
+        if let Some(id) = self.detached.iter().min() {
             return Err(ErrorKind::Unattached(*id));
         }
         let limits = self.limits;
@@ -1200,7 +1215,7 @@ impl Batch<'_> {
             return Ok(());
         }
         // Otherwise each placed subtree, each node looked at once.
-        let mut seen = HashSet::new();
+        let mut seen: HashSet<NodeId, Ids> = HashSet::default();
         for &p in &self.placed {
             if seen.contains(&p) || !self.tree.nodes.contains_key(&p) {
                 continue;
@@ -1242,12 +1257,12 @@ impl Batch<'_> {
 /// What walks down from several nodes have looked at already, since one may be in another. A walk
 /// from one node meets each node below it once, so nothing is kept for it: that is every check of
 /// a snapshot.
-struct Seen(Option<HashSet<NodeId>>);
+struct Seen(Option<HashSet<NodeId, Ids>>);
 
 impl Seen {
     /// For walks from each of `tops`.
     fn from(tops: &[NodeId]) -> Self {
-        Self((tops.len() > 1).then(HashSet::new))
+        Self((tops.len() > 1).then(HashSet::default))
     }
 
     fn contains(&self, id: NodeId) -> bool {
@@ -1658,7 +1673,7 @@ impl Batch<'_> {
 /// The named controls of `form` have different names, within the limit, and no form is
 /// inside it.
 fn check_form(tree: &Tree, form: NodeId, limits: &Limits) -> Result<(), ErrorKind> {
-    let mut names: HashSet<&str> = HashSet::new();
+    let mut names = Names::default();
     let mut stack: Vec<NodeId> = tree
         .nodes
         .get(&form)
@@ -1674,7 +1689,7 @@ fn check_form(tree: &Tree, form: NodeId, limits: &Limits) -> Result<(), ErrorKin
         if is_control(n.kind)
             && let Some(name) = n.props.name()
         {
-            if !names.insert(name) {
+            if !names.add(name, id) {
                 return Err(ErrorKind::DuplicateName { node: id, form });
             }
             if names.len() > limits.max_form_controls {

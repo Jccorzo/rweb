@@ -196,6 +196,29 @@ pub(crate) fn has_box(kind: NodeKind) -> bool {
     )
 }
 
+/// Nodes by what they are called: their key, or their name in a form.
+#[derive(Default)]
+pub(crate) struct Names<'a>(HashMap<&'a str, Option<NodeId>>);
+
+impl<'a> Names<'a> {
+    /// `id` is called `name`; whether no other was.
+    pub(crate) fn add(&mut self, name: &'a str, id: NodeId) -> bool {
+        let first = !self.0.contains_key(name);
+        self.0.insert(name, first.then_some(id));
+        first
+    }
+
+    /// The node called `name`: `Some(None)` when several are.
+    pub(crate) fn get(&self, name: &str) -> Option<Option<NodeId>> {
+        self.0.get(name).copied()
+    }
+
+    /// How many names there are.
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
+}
+
 /// The nodes of a tree that others name.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Named {
@@ -211,10 +234,10 @@ pub(crate) struct Named {
 pub(crate) fn resolve(tree: &Tree) -> Result<Named, ErrorKind> {
     let mut named: Vec<(NodeId, &str)> = Vec::new();
     let mut overlays: Vec<(NodeId, OverlayKind)> = Vec::new();
-    let mut keyed: HashMap<&str, Vec<NodeId>> = HashMap::new();
+    let mut keyed = Names::default();
     for (id, node, _) in tree.walk() {
         if let Some(key) = node.props().key() {
-            keyed.entry(key).or_default().push(id);
+            keyed.add(key, id);
         }
         if node.kind() == NodeKind::Known(Element::Disclosure) {
             named.push((id, node.props().toggles().unwrap_or("")));
@@ -236,15 +259,15 @@ type ByNode = BTreeMap<NodeId, NodeId>;
 fn resolve_toggles(
     tree: &Tree,
     named: Vec<(NodeId, &str)>,
-    keyed: &HashMap<&str, Vec<NodeId>>,
+    keyed: &Names<'_>,
 ) -> Result<(ByNode, ByNode), (NodeId, ToggleError)> {
     let mut toggles = ByNode::new();
     let mut openers = ByNode::new();
     for (id, key) in named {
-        let target = match keyed.get(key).map(Vec::as_slice) {
+        let target = match keyed.get(key) {
             None => return Err((id, ToggleError::Missing)),
-            Some([one]) => *one,
-            Some(_) => return Err((id, ToggleError::Ambiguous)),
+            Some(Some(one)) => one,
+            Some(None) => return Err((id, ToggleError::Ambiguous)),
         };
         if !tree.get(target).is_some_and(|n| has_box(n.kind())) {
             return Err((id, ToggleError::NoBox));
