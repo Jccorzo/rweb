@@ -722,15 +722,19 @@ impl ComposerInput {
     }
 }
 
-/// Whether `text` reads as an address, not as something to look for: one word that has a scheme
-/// with `//`, or starts with a host. A host is one of this machine, an IPv4 address, a name with a
-/// dot whose last part is letters (`shop.test`, not `1.100`), or any name with a port.
+/// Whether `text` reads as an address, not as something to look for: its first word has a scheme
+/// with `//` (what follows a space may be the rest of a URL, which no search is told), or it is one
+/// word that starts with a host. A host is one of this machine, an IPv4 address (one that starts
+/// with 0 and has no port is a version), a name with a dot whose last part is letters
+/// (`shop.test`, not `1.100`), or, with a port and a slash after it, any name that has a letter
+/// (`printer:631/`, not `john3:16`).
 fn reads_as_address(text: &str) -> bool {
-    if text.contains(char::is_whitespace) {
-        return false;
-    }
-    if text.contains("://") {
+    let first = text.split_whitespace().next().unwrap_or("");
+    if first.contains("://") {
         return true;
+    }
+    if first != text {
+        return false;
     }
     let authority = text.split(['/', '?', '#']).next().unwrap_or("");
     let (host, port) = match authority.rsplit_once(':') {
@@ -744,17 +748,21 @@ fn reads_as_address(text: &str) -> bool {
     if rweb_runtime::nav::is_loopback_host(&host) {
         return true;
     }
+    if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
+        return port.is_some() || ip.octets()[0] != 0;
+    }
     let labels: Vec<&str> = host.split('.').collect();
     let named = labels
         .iter()
         .all(|l| !l.is_empty() && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
     let last = labels.last().copied().unwrap_or("");
-    named
-        && (port.is_some()
-            || host.parse::<std::net::Ipv4Addr>().is_ok()
-            || labels.len() > 1
-                && (last.len() > 1 && last.bytes().all(|b| b.is_ascii_alphabetic())
-                    || last.starts_with("xn--")))
+    let site = labels.len() > 1
+        && (last.len() > 1 && last.bytes().all(|b| b.is_ascii_alphabetic())
+            || last.starts_with("xn--"));
+    let with_port = port.is_some()
+        && text[authority.len()..].starts_with('/')
+        && host.contains(|c: char| c.is_ascii_alphabetic());
+    named && (site || with_port)
 }
 
 /// A service's key. Its text is read where a request is made and shown nowhere.
@@ -878,7 +886,10 @@ mod tests {
             ("127.0.0.1:3000", "http://127.0.0.1:3000/"),
             ("[::1]:8080/x", "http://[::1]:8080/x"),
             ("192.168.1.10/status", "https://192.168.1.10/status"),
+            ("0.0.0.0:3000", "https://0.0.0.0:3000/"),
             ("printer:631/jobs", "https://printer:631/jobs"),
+            ("printer2:631/", "https://printer2:631/"),
+            ("shop.test:8443", "https://shop.test:8443/"),
             ("xn--bcher-kva.xn--p1ai", "https://xn--bcher-kva.xn--p1ai/"),
         ] {
             for selected in [&[][..], &[Google]] {
@@ -899,6 +910,15 @@ mod tests {
             "mail@shop.test",
             "...",
             "what:is",
+            "16:9",
+            "10:30",
+            "24:7/365",
+            "3.5:1",
+            "john3:16",
+            "john3:16?",
+            "isbn:9780131103627",
+            "0.13.6.1",
+            "1.2.3.4.5",
             "shop. test",
             "rust 1.100",
             "localhost is what",
@@ -910,6 +930,8 @@ mod tests {
             "http://example.com/",
             "file:///etc/passwd",
             "ftp://shop.test",
+            "https://shop.test/a b?token=s",
+            "https://shop.test/a\n?token=s",
         ] {
             assert!(
                 matches!(
