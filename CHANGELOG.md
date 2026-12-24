@@ -1224,3 +1224,6 @@ Nothing is on crates.io; every crate has `publish = false`.
   it. To place what is open over the page, the shell asked for the size of the window before the list
   had left the room of the rows that went, and the browser, which laid the page out that short, gave
   the glide up. The room is left first (`docs/WEB.md`, "Long lists").
+- The wasm shell: a page that was busy for a moment took the browser to be done scrolling while it
+  still was, where rows that came then could stop it. The browser tells of scrolling before it draws,
+  so silence counts only once it drew.
