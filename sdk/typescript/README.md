@@ -169,8 +169,9 @@ most 4,096 rows and 128 columns.
 
 ## A page with a 3D scene
 
-`scenePage` serves a scene, which is plain data with the names of
-[`docs/SCENE.md`](../../docs/SCENE.md); what may be left out has the values that document gives:
+`scenePage` serves a scene, which is plain data with the members that section 7 of
+[`docs/SCENE.md`](../../docs/SCENE.md) lists; what may be left out, or is `undefined`, has the values
+that section 3 there gives:
 
 ```ts
 import { article, paragraph, scenePage, text } from "rweb-sdk";
@@ -185,6 +186,9 @@ const showroom = scenePage({
   describe: () => article({ title: "The showroom" }, paragraph({}, text("A chair, seen from the front."))),
 });
 ```
+
+A camera's `near` and `far` are the `clip` of section 3, and a spot light's `inner` and `outer` the
+`cone`. Of an `orbit`, `min` is 0.5, `max` 50, `auto_rotate` 0 and `pan` `true` when they are left out.
 
 Who gets what (section 4.9 of the protocol):
 

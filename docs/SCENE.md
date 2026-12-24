@@ -12,7 +12,7 @@ stream. A `SCENE_DESC_ZSTD` or `SCENE_DESC` frame carries one scene in this form
 ([`PROTOCOL.md`](PROTOCOL.md), sections 4.9 and 4.11), to a client that said it reads it with
 `scene=1` in its `Accept` (section 1 there). A page's author never sees the form: the SDK's
 `Scene3dDesc` and its builders are the same with it and without it, and in TypeScript a page's scene is
-an object with the names of this document ([`sdk/typescript`](../sdk/typescript/README.md)). What the
+an object with the members of section 7 ([`sdk/typescript`](../sdk/typescript/README.md)). What the
 browser draws of a scene is in [`THREE_D.md`](THREE_D.md).
 
 **What is never in it.** A mesh, a texture or a buffer. A model is the address of its glTF binary
