@@ -561,7 +561,10 @@ async fn the_archive_in(cx: &mut TestAppContext, on: On, level: u32) -> ([Vec<Dr
     });
     assert_eq!(tab.frames_replaced, 0, "the first frame was the page's own");
     let first = tab.transfers.iter().find_map(|e| match e.kind {
-        TransferKind::Frame { kind, bytes } if kind == "first frame" => Some(bytes),
+        TransferKind::Frame {
+            kind: "first frame",
+            bytes,
+        } => Some(bytes),
         _ => None,
     });
     let drawn = drawn.try_into().expect("three places");
