@@ -183,15 +183,27 @@ pub struct Producer {
     /// Writes of what the reader reported ([`Producer::saw`]), already in the tree, that the
     /// next batch starts with.
     pending: Vec<Op>,
-    /// The templates the reader has. `None` for a reader that knows none.
-    rows: Option<RowTemplates>,
+    /// The templates the reader has, and what sends the rows of lists as uses of them
+    /// ([`Producer::shorten_rows`]).
+    rows: Option<(RowTemplates, Shorten)>,
 }
+
+/// [`RowTemplates::shorten`]. A producer that shortens no rows does not name it, so a guest whose
+/// pages have no list does not hold it.
+type Shorten = fn(&mut RowTemplates, Vec<Op>, &Limits) -> Vec<Op>;
 
 impl Producer {
     /// A producer that has sent nothing, whose batches keep within `limits`. They are of plain
     /// operations, which a reader of any vocabulary level takes.
     pub fn new(limits: Limits) -> Self {
-        Self::for_level(limits, 0)
+        Self {
+            tree: Tree::new(),
+            next_id: 1,
+            limits,
+            resync: false,
+            pending: Vec::new(),
+            rows: None,
+        }
     }
 
     /// [`Producer::new`] for a reader that knows the vocabulary up to `level`, 0 for one that did
@@ -212,13 +224,17 @@ impl Producer {
     /// [`Producer::new`] makes, operation for operation, so every node has the id it has there and
     /// later batches change, move and remove it by that id. The same renders give the same bytes.
     pub fn for_level(limits: Limits, level: u32) -> Self {
-        Self {
-            tree: Tree::new(),
-            next_id: 1,
-            limits,
-            resync: false,
-            pending: Vec::new(),
-            rows: (level >= template::LEVEL).then(RowTemplates::default),
+        let mut producer = Self::new(limits);
+        producer.shorten_rows(level);
+        producer
+    }
+
+    /// From its next batch on, the producer is one for a reader that knows the vocabulary up to
+    /// `level` ([`Producer::for_level`]). It makes no difference before the first batch that
+    /// creates a row, so a program that has lists only at times can wait until it has one.
+    pub fn shorten_rows(&mut self, level: u32) {
+        if level >= template::LEVEL && self.rows.is_none() {
+            self.rows = Some((RowTemplates::default(), RowTemplates::shorten));
         }
     }
 
@@ -331,11 +347,11 @@ impl Producer {
 
     /// The batch `ops`, which the tree has taken, as its reader gets it.
     fn send(&mut self, kind: BatchKind, mut ops: Vec<Op>) -> Produced {
-        if let Some(rows) = &mut self.rows {
+        if let Some((rows, shorten)) = &mut self.rows {
             if kind == BatchKind::Snapshot {
                 rows.forget();
             }
-            ops = rows.shorten(ops, &self.limits);
+            ops = shorten(rows, ops, &self.limits);
         }
         Produced { kind, ops }
     }
