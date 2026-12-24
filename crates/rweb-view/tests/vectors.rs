@@ -83,6 +83,43 @@ fn raw(name: &'static str, hex: &'static str) -> Step {
     }
 }
 
+/// A patch of these operations, given as its bytes: too many or too long to be read as text.
+fn long(name: &'static str, ops: &str) -> Step {
+    let ops = parse_ops(ops).unwrap_or_else(|e| panic!("{name}: {e}"));
+    raw(name, hex(&encode(&ops)).leak())
+}
+
+/// A template of a box with `texts` texts in it, its bounds aside.
+fn of_texts(id: u32, texts: usize) -> String {
+    let text = " 1:text \"a\" bold=true".repeat(texts);
+    format!("template {id} 0 0:box bold=true{text}")
+}
+
+/// A template whose 64 nodes are 255 operations, and so many uses of it, each taken away again
+/// with one more, that the last of them passes the bound on operations.
+fn more_operations_than_a_batch_may_have() -> String {
+    let uses = (0..513).map(|i| {
+        let first = 100 + i * 64;
+        format!("\nuse_template 3 {first} 1 0\nremove {first}")
+    });
+    of_texts(3, 63) + &uses.collect::<String>()
+}
+
+/// A template with one hole in 2,400 properties, which no level has and any reader skips, and a use
+/// that fills it with 7,100 bytes: 17 MB.
+fn more_bytes_than_a_batch_may_have() -> String {
+    let places = (0..2400).map(|i| format!(" ?{}=$1", 1001 + 2 * i));
+    let value = "x".repeat(7100);
+    let places: String = places.collect();
+    format!("template 3 1 0:box{places}\nuse_template 3 100 1 0 \"{value}\"")
+}
+
+/// Templates of one empty box, with the ids from 3 on.
+fn templates(count: u32) -> String {
+    let all = (3..3 + count).map(|id| format!("template {id} 0 0:box\n"));
+    all.collect()
+}
+
 fn sources() -> Vec<Source> {
     vec![
         Source {
@@ -563,7 +600,7 @@ insert 1 2 300
         },
         Source {
             file: "17-templates.json",
-            about: "Templates (docs/VIEW.md, section 20): a page that declares one and uses it for two rows of a list, which is the page the next step sends row by row; a use in a later patch, with the later changes to its nodes by their ids; a template with a hole of every type, one that is a whole page, and what a reader does not know in one; then what is refused, in a template, in a use and in what the uses write out, and that a refused batch adds no template; then a snapshot, which begins again with none. A step's dump shows the nodes only: the last steps say which templates there are. Then the first page as a reader sees it that does not know the level: the same bytes with the two records under tags no level has, which are even, so it refuses them.",
+            about: "Templates (docs/VIEW.md, section 20): a page that declares one and uses it for two rows of a list, which is the page the next step sends row by row; a use in a later patch, with the later changes to its nodes by their ids; a template with a hole of every type, one that is a whole page, and what a reader does not know in one; then what is refused, in a template, in a use and in what the uses write out, and that a refused batch adds no template; then a snapshot, which begins again with none, and one that is refused and leaves those there were. A step's dump shows the nodes only: the steps that use a template say which there are. Then the bounds: on what the uses of a batch write out, on the nodes of a template, on the values of a use and on how many templates there are. Last, the first page as a reader sees it that does not know the level: the same bytes with the two records under tags no level has, which are even, so it refuses them.",
             steps: vec![
                 Step {
                     name: "two rows of one template",
@@ -598,6 +635,14 @@ insert 1 2 300
                 patch(
                     "a hole in two places, a text that is empty, and no hole at all",
                     "template 3 1 0:box key=$1 1:text $1 label=$1\ntemplate 4 0 0:text \"the same\"\nuse_template 3 30 1 2 \"\"\nuse_template 4 32 1 3\nuse_template 4 33 1 4",
+                ),
+                patch(
+                    "a template that a patch declared, in the next one",
+                    "use_template 4 34 1 5",
+                ),
+                patch(
+                    "one hole in two properties of different enumerated values",
+                    "template 9 1 0:box flow=$1 align=$1\nuse_template 9 35 1 6 enum:1",
                 ),
                 patch(
                     "what the reader does not know: an element, a property and values",
@@ -642,6 +687,10 @@ insert 1 2 300
                 raw("a string that is not UTF-8", "1207013202010401ff"),
                 raw("a URL no page may lead to", "1209013202010503613a62"),
                 patch("an id another template has", "template 1 0 0:box"),
+                patch(
+                    "two templates of one batch with the same id",
+                    "template 6 0 0:box\ntemplate 6 0 0:text",
+                ),
                 patch("a template there is not", "use_template 6 50 1 0"),
                 patch(
                     "a template declared after its use",
@@ -696,6 +745,11 @@ insert 1 2 300
                     "template 6 0 0:box\nuse_template 6 50 1 0\nremove 99",
                 ),
                 patch("the template of the refused batch", "use_template 6 50 1 0"),
+                patch(
+                    "a template, and then an error that only the end of the batch has",
+                    "template 6 0 0:box\ncreate 60 box",
+                ),
+                patch("the template of that batch", "use_template 6 50 1 0"),
                 Step {
                     name: "a whole page of one template",
                     snapshot: true,
@@ -718,6 +772,28 @@ insert 1 2 300
                     canonical: false,
                     input: Input::Ops("use_template 1 1 root \"you\""),
                 },
+                patch(
+                    "a template there was before the refused snapshot",
+                    "use_template 2 51 1 1",
+                ),
+                long(
+                    "uses that stand for more operations than a batch may have",
+                    &more_operations_than_a_batch_may_have(),
+                ),
+                long(
+                    "a use that stands for more bytes than a batch may have",
+                    &more_bytes_than_a_batch_may_have(),
+                ),
+                long("a template of 65 nodes", &of_texts(3, 64)),
+                long(
+                    "a use with 65 values",
+                    &format!("use_template 1 100 1 0{}", " \"\"".repeat(65)),
+                ),
+                long(
+                    "with the two there are, as many templates as a tree may have",
+                    &templates(62),
+                ),
+                patch("one template more", "template 65 0 0:box"),
                 Step {
                     name: "the first page, to a reader that does not know the level",
                     snapshot: true,

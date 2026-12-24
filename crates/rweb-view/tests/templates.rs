@@ -702,6 +702,36 @@ fn each_bound_on_templates_is_exact() {
 }
 
 #[test]
+fn a_value_that_is_too_long_is_refused_at_its_first_byte_or_at_the_use_that_gives_it() {
+    let short = limits(|l| (l.max_value_bytes, l.max_url_bytes, l.max_text_bytes) = (9, 9, 9));
+    for (code, value, node, place) in [
+        ("value_too_long", "\"over nine!\"", "box", "key="),
+        ("url_too_long", "url:\"/over/nine\"", "link_box", "href="),
+        ("text_too_long", "\"over nine!\"", "text", ""),
+    ] {
+        let said = value.trim_start_matches("url:");
+        // In an operation, and in a template, the value's first byte.
+        let sent = match place {
+            "" => format!("text 12 {said}"),
+            _ => format!("set 1 {place}{said}"),
+        };
+        let fixed = format!("template 2 0 0:{node} {place}{said}");
+        let long = said.len() - 2;
+        for batch in [&sent, &fixed] {
+            let (at, kind) = patch_within(batch, &short).unwrap_err();
+            assert_eq!(
+                (at, kind.code()),
+                (bytes(batch).len() - long, code),
+                "{batch}"
+            );
+        }
+        // From a hole, the use.
+        let filled = format!("template 2 1 0:{node} {place}$1\nuse_template 2 20 1 0 {value}");
+        refused_within(&filled, 1, code, &short);
+    }
+}
+
+#[test]
 fn a_tree_has_no_more_templates_by_declaring_them_in_turn() {
     let limit = limits(|l| l.max_templates = 3);
     let (t, _) = patch_on(&snapshot(PAGE), &bytes("template 2 0 0:box"), &limit).unwrap();

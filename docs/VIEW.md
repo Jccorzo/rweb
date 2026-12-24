@@ -336,14 +336,14 @@ Every refusal is an error code and a byte offset into the batch:
 | `overlong_integer`, `integer_too_large`, `zero_id`, `zero_element` | the integer's first byte |
 | `length_past_end` | the record length's first byte |
 | `trailing_bytes` | the first byte left over |
-| `invalid_utf8`, `bad_value`, `bad_url`, `text_too_long`, `value_too_long`, `bad_state` | the first byte of the text, value or state |
+| `invalid_utf8`, `bad_value`, `bad_url`, `text_too_long`, `value_too_long`, `url_too_long`, `bad_state` | the first byte of the text, value or state; for one that is too long and fills a hole, the record of the use |
 | `unknown_record` | the record's tag |
 | `unknown_property`, `properties_out_of_order` | the property's tag |
 | `batch_too_large` | 0; when it is so with its uses of templates written out, the record that passes the limit |
 | `too_many_ops` | the first record past the limit, or the use that passes it |
 | `id_in_use`, `id_reused`, `no_such_node`, `not_text`, `not_container`, `cycle`, `root_as_child`, `has_parent`, `index_out_of_range`, `too_deep` (on insert) | the operation's record |
 | `input_too_long` | the operation's record; in an event, the value's first byte |
-| `url_too_long`, `out_of_range`, `bad_shortcut` | the operation's record |
+| `out_of_range`, `bad_shortcut` | the operation's record |
 | `edits_backwards`, `edits_ahead` | the record of the operation that carries the count |
 | `submit_too_large` | the event's record |
 | `bad_template` | the depth, or the number of the hole, that cannot be there; the payload's end for a template of no nodes or with a hole no node has |
@@ -552,7 +552,7 @@ order to one tree that starts empty. A step has:
 - `name`, and `kind`: `snapshot` or `patch`;
 - either `records`, a list of `[text, hex]` pairs (an operation in the text form and its
   record's bytes; the batch is the records' bytes in order), or `bytes`, the whole batch in hex
-  (for input no operation can express);
+  (for input no operation can express, or that would fill pages as text);
 - `canonical: true` when the batch is the tree's one encoding (section 7);
 - `error`, when the batch is refused: `offset` and `code`;
 - `dump`: the tree's dump after the step, as lines (unchanged by a refused step).
@@ -1724,7 +1724,8 @@ use by its id. A use whose last id would be past 32 bits is `integer_too_large`.
 **How long a template lasts.** It can be used in the batch that declares it, after the declaration, and
 in every later patch. A snapshot starts again with none: it uses only what it declares itself, and a
 use of a template from before it is `no_such_template`. No record takes a template back or changes it:
-declaring one with the id of another is `template_exists`. A refused batch adds no template. Two trees with
+declaring one with the id of another is `template_exists`, also in one batch. A refused batch adds no
+template, and a refused snapshot leaves the templates there were, as it leaves the tree. Two trees with
 the same nodes are the same tree, whatever templates were declared on the way, and the encoding of a tree
 (section 7) says none of them: a reader that goes on taking a producer's patches keeps its templates with
 its tree, and does not build that again from its encoding.
@@ -1755,8 +1756,9 @@ for none; and with 0 for the hole, the value, as its length and its bytes. Tags 
 a node, as in a `set`, so the text comes first and nothing comes twice. A value has the bytes it has in
 a `set`, and what is said there of tags and values a reader does not know holds here.
 
-Holes are numbered from 1. One may be in several places, all of which take values of one type, and each
-is in at least one; otherwise it is `bad_template`. A number past `holes` is `hole_out_of_range`.
+Holes are numbered from 1. One may be in several places, all of which take values of one type of the
+table below (any two enumerated properties take the same), and each is in at least one; otherwise it is
+`bad_template`. A number past `holes` is `hole_out_of_range`.
 
 ### The bytes of a use
 
