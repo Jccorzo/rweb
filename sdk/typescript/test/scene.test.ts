@@ -422,6 +422,9 @@ test("only what a request asks for is made", async () => {
     const a = await ask("/only-words", { accept });
     assert.equal(a.status, 200, accept);
   }
+  // `HEAD` asks for no frames: neither function runs.
+  assert.equal((await ask("/only-words", { accept: SCENE }, "HEAD")).status, 200);
+  assert.equal((await ask("/only-scene", { accept: "application/x-rweb-frame;level=6" }, "HEAD")).status, 200);
   assert.deepEqual(said, []);
 });
 
@@ -458,9 +461,6 @@ test("a page with a scene says both what it shows and what that is in words", ()
   assert.throws(without({ route: "/a", scene: () => room }), (e: unknown) => e instanceof SiteError && /`describe`/.test(e.message));
   assert.throws(without({ route: "/a", scene: room, describe }), (e: unknown) => e instanceof SiteError);
 });
-  // `HEAD` asks for no frames: neither function runs.
-  assert.equal((await ask("/only-words", { accept: SCENE }, "HEAD")).status, 200);
-  assert.equal((await ask("/only-scene", { accept: "application/x-rweb-frame;level=6" }, "HEAD")).status, 200);
 
 test("a page is what its functions make it, whatever else it holds", async () => {
   const kinds = async (page: object) => {
