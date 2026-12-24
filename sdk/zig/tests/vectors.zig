@@ -489,6 +489,7 @@ test "a canonical step's tree encodes as exactly its bytes, and each patch leave
     for (view_vectors) |file| {
         const v = try load(arena, file);
         var tree = view.Tree.init(arena, .{});
+        var follows = true;
         for (v.object.get("steps").?.array.items) |step| {
             // Only steps the page's API can make: known elements and properties, accepted.
             if (step.object.get("error") != null) continue;
@@ -498,8 +499,10 @@ test "a canonical step's tree encodes as exactly its bytes, and each patch leave
                 const text = pair.array.items[0].string;
                 if (std.mem.indexOfScalar(u8, text, '?') != null or std.mem.indexOf(u8, text, "x\"") != null) known = false;
             }
-            if (!known) break; // the rest of the file builds on this step
             const is_snapshot = std.mem.eql(u8, str(step, "kind"), "snapshot");
+            // What comes after one it cannot make builds on that, until a snapshot begins again.
+            follows = known and (follows or is_snapshot);
+            if (!follows) continue;
             if (is_snapshot) {
                 tree.deinit();
                 tree = view.Tree.init(arena, .{});

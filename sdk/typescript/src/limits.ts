@@ -105,8 +105,8 @@ export const DEFAULT_LIMITS: Limits = Object.freeze({
   maxSubmitBytes: 1 << 20,
 });
 
-/** The bounds on a content page (`docs/VIEW.md`, section 19): the defaults, but for its nodes. A reader lays out only what is near the window, so a long text costs it the text, not the layout. */
-export const CONTENT_LIMITS: Limits = Object.freeze({ ...DEFAULT_LIMITS, maxNodes: 100_000 });
+/** The bounds on a content page (`docs/VIEW.md`, section 19): the defaults, but for its nodes, and for templates, of which it has none. A reader lays out only what is near the window, so a long text costs it the text, not the layout. A frame of such a page may hold any number of trees, each bounded by itself: with templates a few bytes of it would stand for as much as a tree may hold. */
+export const CONTENT_LIMITS: Limits = Object.freeze({ ...DEFAULT_LIMITS, maxNodes: 100_000, maxTemplates: 0 });
 
 /** The bounds of the pages whose logic a site runs (`docs/PROTOCOL.md`, section 11). Times are in milliseconds. */
 export interface PageLimits {
