@@ -692,7 +692,7 @@ struct Batch<'t> {
 /// How many children a batch may go over before it keeps those of the nodes it changes in blocks. To
 /// make the blocks takes longer than to go over the children a few times, which is all that most
 /// batches do.
-const PASSED: usize = 1 << 18;
+const PASSED: usize = 1 << 20;
 
 impl<'t> Batch<'t> {
     /// A batch for `tree`, which is empty when it is `fresh`.
