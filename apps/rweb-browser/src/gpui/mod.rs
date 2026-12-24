@@ -72,6 +72,7 @@ pub mod page;
 mod run;
 mod scroll;
 mod smoke;
+mod stage;
 mod tile;
 mod tools;
 
@@ -98,6 +99,7 @@ use rweb_runtime::transport::LocalFuture;
 use rweb_runtime::{PageId, Runtime, TabContext, TabId};
 
 use crate::ahead::MayGo;
+use crate::desks::StageMove;
 use crate::devtools::{Devtools, DevtoolsEvent, bytes_text};
 use crate::embedder::BrowserEmbedder;
 use crate::find::{FindBar, FindEvent};
@@ -115,7 +117,6 @@ pub use keys::{
 };
 use smoke::Smoke;
 pub use smoke::SmokeReport;
-use tile::page_area_reporter;
 
 /// A window's native web views, when its web view backend puts them in the window (macOS):
 /// what the window does with them beyond the [`WebSurfaces`] seam.
@@ -381,6 +382,8 @@ pub struct BrowserWindow {
     scene_options: Scene3dOptions,
     cookies: Option<CookieJar>,
     native: Option<Rc<dyn NativeWebViews>>,
+    /// How wide the window was when the stage was last told ([`BrowserWindow::fit`]).
+    width: Option<f32>,
     /// The tab whose engine popover is open.
     engine_info: Option<TabKey>,
     smoke: Option<Smoke>,
@@ -453,6 +456,7 @@ impl BrowserWindow {
             scene_options: Scene3dOptions::default(),
             cookies: None,
             native: None,
+            width: None,
             engine_info: None,
             smoke: None,
             handle: window.window_handle(),
@@ -793,24 +797,14 @@ impl BrowserWindow {
         self.work.retain(|id, _| desks.find(*id).is_some());
     }
 
-    /// Other tabs may be on screen now: the timers of a page wait while its tab is not, and go on
-    /// once it is.
-    fn await_shown(&mut self, cx: &mut Context<Self>) {
-        let ids: Vec<TabKey> = self.tabs.ids().collect();
-        for id in ids {
-            self.await_due(id, cx);
-        }
-    }
-
     // --- Tabs ---------------------------------------------------------------------------------
 
-    /// Opens a new tab.
+    /// Opens a new tab, alone on the stage.
     pub fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.set_engine_info(None, cx);
-        self.tabs.new_tab();
+        // A group of one is never refused.
+        let _ = self.apply_stage(StageMove::OpenGroup(1), cx);
         self.ensure_ui(window, cx);
-        self.await_shown(cx);
-        self.find.apply(FindEvent::Close);
         self.focus_url(window, cx);
         cx.notify();
     }
@@ -825,19 +819,20 @@ impl BrowserWindow {
         {
             window.focus(&self.focus, cx);
         }
-        self.tabs.close(index);
-        self.send_departures(cx);
+        if let Some(tab) = self.tabs.id(index) {
+            let _ = self.apply_stage(StageMove::Close(tab), cx);
+        }
         self.ensure_ui(window, cx);
-        self.await_shown(cx);
         self.find.apply(FindEvent::Close);
         cx.notify();
     }
 
-    /// Makes tab `index` active.
+    /// Makes tab `index` active, alone on the stage unless it is a square there already.
     pub fn select_tab(&mut self, index: usize, cx: &mut Context<Self>) {
         self.set_engine_info(None, cx);
-        if self.tabs.select(index) {
-            self.await_shown(cx);
+        if let Some(mv) = self.tabs.to_select(index)
+            && self.apply_stage(mv, cx).is_ok()
+        {
             self.find.apply(FindEvent::Close);
         }
         cx.notify();
@@ -1058,6 +1053,9 @@ impl BrowserWindow {
             .gap(px(4.))
             .px(px(6.))
             .py(px(4.))
+            .when(self.is_framed(), |d| {
+                d.flex_none().h(px(stage::BAR_PX)).overflow_hidden()
+            })
             .bg(rgba(0xe4e4_e7ff))
             .children(tabs)
             .child(
@@ -1131,13 +1129,13 @@ fn chrome_button(
 impl Render for BrowserWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_ui(window, cx);
+        self.fit(window, cx);
         self.keep_focus_drawn(window, cx);
         if self.page_had_focus {
             cx.on_next_frame(window, |this, window, cx| this.keep_page_focus(window, cx));
         }
-        let id = self.active_id();
-        let page = self.render_page(id, window, cx);
-        let page_focus = self.ui.get(&id).map(|ui| ui.page_focus.clone());
+        let stage = self.render_stage(window, cx);
+        self.sync_overlays();
         div()
             .id("browser")
             .key_context(KEY_CONTEXT)
@@ -1217,23 +1215,7 @@ impl Render for BrowserWindow {
                 cx.notify();
             }))
             .child(self.render_tab_strip(cx))
-            .children(self.render_toolbar(id, cx))
-            .children(self.render_permissions(id, cx))
-            .children(self.render_notice(id, cx))
-            .children(self.render_find(cx))
-            .child(
-                div()
-                    .id("page")
-                    .test_support()
-                    .when_some(page_focus, |d, focus| d.track_focus(&focus))
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .child(page)
-                    .child(page_area_reporter(self.tabs.web().clone()))
-                    .children(self.render_engine_info(id, cx)),
-            )
+            .child(stage)
             .children(self.render_devtools(cx))
     }
 }

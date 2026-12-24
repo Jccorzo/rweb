@@ -1,0 +1,227 @@
+//! The stage: the squares of the desk in front, where each is, and what follows from a move of it.
+//!
+//! Every tab, square and desk moves through [`BrowserWindow::apply_stage`]. It needs no window: what
+//! does is made by the next frame. Where the squares are is worked out from the window's size and
+//! never measured, so the first frame after a move is right.
+
+use gpui_kit::component::window_paddings;
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    AnyElement, Context, Decorations, Pixels, TestSupportExt as _, Window, div, px, rgba,
+};
+
+use super::BrowserWindow;
+use super::tile::page_area_reporter;
+use super::tools::DEVTOOLS_PX;
+use crate::bsp::{StageFrameMode, TileRect};
+use crate::desks::{StageEffect, StageMove, StageRefused};
+use crate::find::FindEvent;
+use crate::web::TabKey;
+
+/// How high the bar with the tabs is while the squares are framed, in pixels. Else it is as high as
+/// its longest title, which wraps, makes it.
+pub(super) const BAR_PX: f32 = 35.0;
+
+/// The stage before a move, to tell what the move changed.
+struct Before {
+    on_screen: Vec<TabKey>,
+    active: Option<TabKey>,
+}
+
+impl BrowserWindow {
+    /// Makes a move of the stage, and has all that hangs on it follow: the pages and web views of the
+    /// tabs, and what runs for them. A move that is refused changes nothing.
+    pub fn apply_stage(
+        &mut self,
+        mv: StageMove,
+        cx: &mut Context<Self>,
+    ) -> Result<(), StageRefused> {
+        let desks = self.tabs.desks();
+        let before = Before {
+            on_screen: desks.on_screen(),
+            active: desks.current().active(),
+        };
+        let effects = self.tabs.apply(mv)?;
+        self.carry_out(effects, before, cx);
+        Ok(())
+    }
+
+    /// What is left to the window of a move that was made.
+    fn carry_out(&mut self, effects: Vec<StageEffect>, before: Before, cx: &mut Context<Self>) {
+        for effect in effects {
+            match effect {
+                StageEffect::Closed { tab, .. } => {
+                    // What ran for it ends now, not with the next frame.
+                    self.work.remove(&tab);
+                    self.send_departures(cx);
+                }
+                StageEffect::Navigate { tab, link } => {
+                    self.navigate_with(tab, cx, |t| Some(t.open_link(link)));
+                }
+                StageEffect::Opened(_)
+                | StageEffect::FlyToStage(_)
+                | StageEffect::FlyToBar(_)
+                | StageEffect::AutoDocked(_)
+                | StageEffect::LockChanged { .. } => {}
+            }
+        }
+        let desks = self.tabs.desks();
+        let (on_screen, active) = (desks.on_screen(), desks.current().active());
+        let came = on_screen.iter().filter(|t| !before.on_screen.contains(t));
+        let went = before.on_screen.iter().filter(|t| !on_screen.contains(t));
+        let changed: Vec<TabKey> = came.chain(went).copied().collect();
+        for tab in changed {
+            // The timers of a page wait while its tab is not on screen, and go on once it is.
+            self.await_due(tab, cx);
+        }
+        if let Some(tab) = active.filter(|_| active != before.active) {
+            self.find.apply(FindEvent::Close);
+            self.schedule_idle(tab, cx);
+            self.release_native_focus();
+        }
+        if self.engine_info.is_some_and(|t| !on_screen.contains(&t)) {
+            self.engine_info = None;
+        }
+        self.sync_overlays();
+        cx.notify();
+    }
+
+    /// Tells the stage how wide the window is, when that changed.
+    pub(super) fn fit(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let width = window_rect(window).w;
+        if self.width != Some(width) {
+            self.width = Some(width);
+            // It is never refused.
+            let _ = self.apply_stage(StageMove::Resized(width), cx);
+        }
+    }
+
+    /// Whether the squares on screen are framed, or the one there is goes from edge to edge.
+    pub(super) fn is_framed(&self) -> bool {
+        self.tabs.desks().frame_mode(false) == StageFrameMode::FramedTiles
+    }
+
+    /// Where the stage is in the window while the squares are framed: all of it but the bar and the
+    /// devtools drawer.
+    fn stage_rect(&self, window: &Window) -> TileRect {
+        let all = window_rect(window);
+        let drawer = if self.devtools.is_open() {
+            DEVTOOLS_PX
+        } else {
+            0.0
+        };
+        TileRect::new(
+            all.x,
+            all.y + BAR_PX,
+            all.w,
+            (all.h - BAR_PX - drawer).max(0.0),
+        )
+    }
+
+    /// The squares on screen, each in its place.
+    pub(super) fn render_stage(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let stage = self.stage_rect(window);
+        let framed = self.is_framed();
+        let layout = self.tabs.desks().layout(stage, false);
+        let mut squares = Vec::new();
+        for id in self.tabs.desks().on_screen() {
+            if let Some(rect) = layout.rects.get(&id) {
+                let at = TileRect::new(rect.x - stage.x, rect.y - stage.y, rect.w, rect.h);
+                let at = framed.then_some(at);
+                squares.push(self.render_square(id, at, window, cx));
+            }
+        }
+        div()
+            .id("stage")
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .children(squares)
+            .into_any_element()
+    }
+
+    /// The square of tab `id`: the rows of the browser about it, and its page. `at` is where it is on
+    /// the stage, with a frame; `None` is all of the stage, without one. Its id never says how the
+    /// squares lie, so that what GPUI keeps of a page by its id stays when the stage changes.
+    fn render_square(
+        &mut self,
+        id: TabKey,
+        at: Option<TileRect>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let active = id == self.active_id();
+        let page = self.render_page(id, window, cx);
+        let find = active.then(|| self.render_find(cx)).flatten();
+        let area = self.ui.get(&id).map(|ui| ui.page_focus.clone());
+        let web = active.then(|| page_area_reporter(self.tabs.web().clone()));
+        div()
+            .id(("square", id))
+            .test_support()
+            .absolute()
+            .map(|d| match at {
+                None => d.left_0().top_0().size_full(),
+                Some(at) => d
+                    .left(px(at.x))
+                    .top(px(at.y))
+                    .w(px(at.w))
+                    .h(px(at.h))
+                    .border_1()
+                    .border_color(rgba(0xd4d4_d8ff)),
+            })
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .children(self.render_toolbar(id, cx))
+            .children(self.render_permissions(id, cx))
+            .children(self.render_notice(id, cx))
+            .children(find)
+            .child(
+                div()
+                    .id("page")
+                    .test_support()
+                    .when_some(area, |d, focus| d.track_focus(&focus))
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(page)
+                    .children(web)
+                    .children(self.render_engine_info(id, cx)),
+            )
+            .into_any_element()
+    }
+}
+
+/// Where in the window its content is: all of it, or what is inside the shadow and the frame where
+/// the window draws those itself.
+fn window_rect(window: &Window) -> TileRect {
+    let size = window.viewport_size();
+    let insets = window_paddings(window);
+    let tiling = match window.window_decorations() {
+        Decorations::Server => None,
+        Decorations::Client { tiling } => Some(tiling),
+    };
+    // The frame's border is one pixel wide, and there is none at an edge that touches another
+    // window or the screen's.
+    let border = |tiled: fn(&gpui_kit::Tiling) -> bool| match &tiling {
+        Some(tiling) if !tiled(tiling) => 1.0,
+        _ => 0.0,
+    };
+    let left = f32::from(insets.left) + border(|t| t.left);
+    let top = f32::from(insets.top) + border(|t| t.top);
+    let right = f32::from(insets.right) + border(|t| t.right);
+    let bottom = f32::from(insets.bottom) + border(|t| t.bottom);
+    let room = |all: Pixels, taken: f32| (f32::from(all) - taken).max(0.0);
+    TileRect::new(
+        left,
+        top,
+        room(size.width, left + right),
+        room(size.height, top + bottom),
+    )
+}

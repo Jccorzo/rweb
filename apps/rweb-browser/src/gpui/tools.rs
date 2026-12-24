@@ -8,6 +8,9 @@ use crate::devtools::{Snapshot, bytes_text};
 use crate::urlbar::EngineBadge;
 use crate::web::TabKey;
 
+/// How high the devtools drawer is, in pixels.
+pub(super) const DEVTOOLS_PX: f32 = 300.0;
+
 impl BrowserWindow {
     /// The engine popover of tab `id`, while it is open: which engine shows the page and under
     /// which policy. Drawn over the page area (an overlay: see [`BrowserWindow::overlays`]).
@@ -125,7 +128,7 @@ impl BrowserWindow {
         Some(
             div()
                 .id("devtools")
-                .h(px(300.))
+                .h(px(DEVTOOLS_PX))
                 .flex()
                 .flex_row()
                 .gap(px(8.))
