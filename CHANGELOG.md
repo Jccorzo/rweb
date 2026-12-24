@@ -894,7 +894,7 @@ Nothing is on crates.io; every crate has `publish = false`.
     the screen, which of them move and where each is; only the web views whose own place changed
     move. A page a tab opens later is shown, placed and hidden as its tab is then.
 - `rweb-browser`: the model of a stage where several pages show at once (`docs/BROWSER.md`, "Desks and
-  the stage"). The window does not draw it yet:
+  the stage"):
   - `desks`: up to nine desks, each with its tabs and at most four of them as squares on its stage.
     `Tabs::apply` makes every change and says what the window has to carry out, or why it cannot be
     done. A fifth square docks the oldest one and closes nothing; the results of a search open in one
@@ -910,6 +910,16 @@ Nothing is on crates.io; every crate has `publish = false`.
     that is only in view, in the active tab alone;
   - `BrowserTab::read_link` and `BrowserTab::open_link`: a link of one tab's page, opened in another
     with the cookies a link carries. The links of an HTML page cannot be read.
+- `apps/rweb-browser`: the window draws every square of a desk's stage, each with its own toolbar,
+  prompts and page (`docs/BROWSER.md`, "The stage in the window"). Nothing in its chrome moves a square
+  yet, so one tab shows as before:
+  - `BrowserWindow::apply_stage` makes a move, and pages, web views, timers and the keyboard focus
+    follow. A page stays as it is wherever its square goes, a field with its caret and a menu too;
+  - a press makes its square the active one, and Tab goes from one square into the next;
+  - each web view shows in its own square. `NativeWebViews::focused` says which one has the keyboard, and
+    a shortcut goes to its tab (`Tabs::tab_of_surface`);
+  - a tab is hidden exactly while it is not on screen, and a narrow window moves what it shows only when
+    the active square would not show.
 - `apps/rweb-browser`: the model of searches and AI services, without a window yet (`docs/BROWSER.md`,
   "Search and AI services"; `docs/SECURITY.md`, "AI services"):
   - `providers`: Kagi, Google, DuckDuckGo and a search of the user's own; Claude, Gemini, ChatGPT and a
@@ -932,6 +942,8 @@ Nothing is on crates.io; every crate has `publish = false`.
 - `rweb-server`: what fails in a page it drives is told to the client as `the page failed on its
   server`, while the page starts and after, and what failed goes to the log. The message held the
   error's text.
+- `apps/rweb-browser`: a press on a page's dialog closes a menu that is open in it, as a press on the
+  page closes one that is open there.
 - `apps/rweb-browser`: a document's images are fetched and drawn; they were boxes with their
   description. `rweb-runtime`: `transport::asset_url` takes paths as long as a navigation's.
 - `rweb-view`: `html::attrs` takes the tree and a node id; a producer sends the fallback a

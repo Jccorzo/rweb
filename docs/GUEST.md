@@ -270,7 +270,7 @@ comes after it, not even one that waited.
 - **A page that is not shown is not called.** Time goes on, but nothing is due while the page's tab
   is behind another. When it is shown again, each timer whose time came meanwhile comes, once, and
   one that repeats goes on from there. A page that has to know how long it was away asks its
-  server. The desktop browser shows the page of the tab in front; an ordinary browser says itself
+  server. The desktop browser shows the pages of the tabs on screen; an ordinary browser says itself
   whether the document is visible.
 - **They end with the page**: a guest that stops has none.
 

@@ -354,18 +354,19 @@ view made again starts where its tab was last.
 - **History across engines.** Each entry remembers which engine showed it and where it was
   scrolled. Back, forward and reload decide the engine again: an entry that was HTML may come
   back as a Rust page and the other way round; an HTML page comes back where it was scrolled.
-- **The tab list** has one tab in front, and tells the window's surfaces which on every select,
-  new tab and close: that tab's surface is shown, the others hidden (hibernated past the bound);
-  closing a tab closes its surface.
-- **The window** (`apps/rweb-browser/src/gpui`) shows one page at a time and reports where the
-  page area is on every frame (`WebSurfaces::place`); web views move only when the area or the
-  display's scale changed (`Placement`, one for the page area and one for each tab placed on
-  its own). On macOS it builds pending web views on its service turn, takes the keyboard
-  focus back from a web view when its own chrome is clicked or focused, and keeps its shortcuts
-  working while a web view has the focus. The engine popover of the URL bar's badge is the one
-  overlay the window draws over the page area; while it is open, `WebSurfaces::set_overlays`
-  hides the web view, and the window's placeholder (title and address, no image of the page)
-  shows in its place. See `docs/BROWSER.md`.
+- **The tab list** tells the window's surfaces after every move which tabs are on screen, one or
+  several: their surfaces are shown, the others hidden (hibernated past the bound); closing a tab
+  closes its surface.
+- **The window** (`apps/rweb-browser/src/gpui`) reports where the page area of every tab on
+  screen is on every frame (`WebSurfaces::place_many`, and `WebSurfaces::place` for the active
+  one); web views move only when their area or the display's scale changed (`Placement`, one for
+  the page area and one for each tab placed on its own). On macOS it builds pending web views on
+  its service turn, takes the keyboard focus back from a web view when its own chrome is clicked
+  or focused, and keeps its shortcuts working while a web view has the focus: they go to the tab of
+  that one (`NativeWebViews::focused`, `Tabs::tab_of_surface`). The engine popover of the URL bar's
+  badge is the one overlay the window draws over a page area; while it is open,
+  `WebSurfaces::set_overlays` hides the web views, and the window's placeholder (title and
+  address, no image of the page) shows in their place. See `docs/BROWSER.md`.
 - **The command line** sets the policy for the process (`--web-policy`, `--primary-origin`,
   `--allow-html`, `--rust-only`, `--rust-origin`, `--unlisted-html`, `--web-ephemeral`; see
   `docs/BROWSER.md`), checked by `WebFallbackPolicy::new` before the window opens; the default

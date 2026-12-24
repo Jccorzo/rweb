@@ -178,9 +178,9 @@ once, and only from the page's own origin:
   the page finished loading, for the first four links in view, one after the other: the links of
   a document, and those of an interactive page (see [Text, links and
   images](#text-links-and-images)), by the same rules; and those of an interactive page again
-  half a second after it was last scrolled. Only in the tab in front: a tab behind
-  another fetches nothing ahead. (Where a [stage](#desks-and-the-stage) has several squares on
-  screen: for the pointer in any of them, for links in view in the active one.) Never for the page shown, a link to another origin, or anything
+  half a second after it was last scrolled. Only for a tab on screen: a tab behind
+  another fetches nothing ahead. Where a [stage](#desks-and-the-stage) has several squares on
+  screen: for the pointer in any of them, for links in view in the active one. Never for the page shown, a link to another origin, or anything
   but a page (no module, image, server call or form). The keyboard's focus on a link starts no
   fetch.
 - **What.** The page's frame-only answer, marked as fetched ahead (`PROTOCOL.md` section 4.8):
@@ -423,8 +423,8 @@ place, `rweb_view::Controls`, and everything the window draws of a control is re
   it does.
 - **A quiet time** is counted by the window: one timer, for the input that waits and for the page's own
   timers.
-- **Timers** a page asks for (`GUEST.md`, section 4) run while its tab is in front. Those of a page behind
-  another tab wait, and each that came meanwhile calls it once when its tab is in front again. A window that is
+- **Timers** a page asks for (`GUEST.md`, section 4) run while its tab is on screen. Those of a page behind
+  another tab wait, and each that came meanwhile calls it once when its tab is on screen again. A window that is
   covered, minimized or on another desktop counts as shown: the toolkit does not say so.
 - **Keys** a page binds are looked at before the window's own controls see them, while the focus is in
   the page or nowhere. A key on a link follows it.
@@ -542,7 +542,9 @@ always does, and changes while you look.
 
 ## Chrome
 
-From the top of the window:
+From the top of the window, where one tab shows. Where a [stage](#desks-and-the-stage) has several
+squares on screen, each has its own toolbar, prompts, notice and page area, the active one has the
+find bar, and the tab strip and the devtools drawer are the window's.
 
 1. **Tab strip.** One entry per tab with its host and path (an HTML page's own title), a close
    button, and `+`. Closing the last tab leaves one empty tab.
@@ -670,15 +672,19 @@ tab comes back. The rules are in [`WEBVIEW.md`](WEBVIEW.md#in-the-browser).
 
 On macOS:
 
-- The window tells the web views where the page area is on every frame, and moves them only
-  when the area or the display's scale changed: window resizes, the find bar, prompts and the
-  devtools drawer change the area, never cover it.
-- The only thing the window draws over the page area is the engine popover; while it is open,
-  the web view is hidden and the area shows the page's title and address instead (no image of
+- The window tells each web view where its tab's page area is on every frame, and moves it only
+  when the area or the display's scale changed: window resizes, a square's new size, the find bar,
+  prompts and the devtools drawer change the area, never cover it. What is clipped of an area does
+  not count.
+- The only thing the window draws over a page area is the engine popover; while it is open,
+  the web views are hidden and the areas show the page's title and address instead (no image of
   the page). Text field menus and the file dialog are windows of their own, above the web view.
-- A web view is shown only while its tab is the active one; switching tabs hides it and moves
-  the keyboard focus back to the window; closing the tab, or handing the page back to the Rust
+- A web view is shown exactly while its tab is on screen. Making another tab the active one moves the
+  keyboard focus back to the window; closing the tab, or handing the page back to the Rust
   engine, closes it.
+- A click into a web page is the platform's, and the window is not told of it. It asks which web view
+  has the keyboard focus before it acts on a key, when a web view sent something and when the pointer
+  is over the window's own parts again, and makes the square of that one the active one.
 - The shortcuts work while the web page has the keyboard focus. Command keys reach the
   browser's own key handling before the page's; the window takes them from the page when its
   own URL bar or find field was focused before the click into the page, and sends the edit keys
@@ -690,8 +696,10 @@ On macOS:
 
 ## Desks and the stage
 
-Several pages can show at once, as squares on a stage. This is the model of it, without a window;
-**the window does not draw it yet** and shows one tab at a time, as [Chrome](#chrome) says.
+Several pages can show at once, as squares on a stage. What follows is the model of it, without a
+window; what the window makes of it is [further down](#the-stage-in-the-window). **Nothing in the
+window's chrome moves a square yet**, so a user has one tab on the stage at a time; a program does it
+with `BrowserWindow::apply_stage`.
 
 A window has desks, three at first and at most nine, one of them in front. A desk has its own tabs,
 in the bar's order, and its own stage. Some of its tabs are squares on the stage, at most four; the
@@ -731,12 +739,34 @@ be done (`StageRefused`), and then nothing changed. The window keeps no second c
   the edge the bar is at, and a square goes to its new place on a spring, at once while a gutter is
   dragged. `StageMotion::settle` is told what the stage is and what flies in one call, and has each
   card begin where its tab is by then and look as that does, so one sent back in the air turns round
-  there. All of it is computed from the times the caller gives; nothing there reads a clock.
+  there. All of it is computed from the times the caller gives; nothing there reads a clock. The
+  window does not use it yet: a square is in its new place with the next frame.
 
 What is on screen (`Desks::on_screen`) decides the rest: what is fetched and connected to ahead, what
 may be read across squares, what the stage's find counts, and which web views are to show
-(`Tabs::web_on_screen`). `WebSurfaces::set_shown` can show them all, each in its own square
-([`WEBVIEW.md`](WEBVIEW.md)); the window asks for the active tab's alone.
+(`Tabs::web_on_screen`). `WebSurfaces::set_shown` shows them all, each in its own square
+([`WEBVIEW.md`](WEBVIEW.md)). A tab is hidden (`BrowserTab::set_hidden`) exactly while it is not on
+screen, on whatever desk it is.
+
+### The stage in the window
+
+`BrowserWindow::apply_stage` makes a move, and what hangs on it follows: pages are made, hidden and
+closed, web views shown and hidden, timers set, a search result loaded.
+
+- **Drawing.** Every tab on screen is one square, with its toolbar, its prompts and its page. One alone
+  fills the window below the tab strip, as [Chrome](#chrome) says. Several are framed, where
+  `Desks::layout` says. That is worked out from the window's size and not measured, so the first frame
+  after a move is right; the tab strip then has a fixed height, and titles that do not fit are cut.
+- **A page stays.** What belongs to a page (where it is scrolled to, its selection, the text and the
+  caret in its fields, its menus, the camera of a scene, what its code holds) is the tab's. It is the
+  same wherever its square goes, in the bar and behind another desk.
+- **A press** with any button of the mouse makes its square the active one, and then does what it does
+  there. Whatever it is on, a menu open in another square closes.
+- **The keyboard** is the active square's. Tab goes from the last control of a square into the next one,
+  which is then the active one. When a square becomes active, the focus goes to where it was in it:
+  an address half typed, a control, a field with its caret, the document. A dialog that opened in a
+  square that is not active stays in it and gets the focus when the square is made active. Text that an
+  input method was composing stands as it is when the field loses the focus.
 
 ## Search and AI services
 
@@ -899,7 +929,8 @@ line, within the tab's console bound.
 
 ## Shortcuts
 
-`secondary` is command on macOS and control elsewhere.
+`secondary` is command on macOS and control elsewhere. What a key does to a page, or to its URL bar, it
+does in the active tab.
 
 | Keys | Action |
 |---|---|
