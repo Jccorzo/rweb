@@ -765,6 +765,17 @@ mod tests {
         assert!(motion.is_moving(ms(1420)));
         let rested = motion.square(2, ms(2500)).unwrap();
         assert_eq!((rested.rect, rested.radius), (two[&2], 13.0));
+        // And from one place on a framed stage to another.
+        stage(
+            &mut motion,
+            &[1, 2, 3],
+            &[(3, FlightDir::ToStage)],
+            ms(3000),
+        );
+        stage(&mut motion, &[3, 1], &[], ms(3100));
+        lands(&mut motion, 3, ms(3420));
+        assert_eq!(motion.square(3, ms(3420)).unwrap().radius, 13.0);
+        assert!(motion.is_moving(ms(3420)));
     }
 
     #[test]
