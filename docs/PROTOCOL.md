@@ -555,8 +555,8 @@ A scene has a second form, `SCENE_DESC_ZSTD`, for a client that says it reads it
 frame whose decompressed bytes are the scene as `docs/SCENE.md` describes it. It is no SDK's encoding,
 so a server in any language can write it, and it has a version and limits of its own. It says the
 same page: a stream carries one of the two, never both. A scene that has no such form (one past its
-limits, or with a number it does not allow) goes to every client as a `SCENE_ZSTD`, from a server
-that can write one.
+limits, say, or with a number or an address it does not allow) goes to every client as a
+`SCENE_ZSTD`, from a server that can write one.
 
 The size of each data frame is recorded as a first frame's is: raw and compressed, against the
 same first-flight budget, and never enforced. A document sent as its value is not split, however
