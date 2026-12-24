@@ -1829,7 +1829,14 @@ rows that the batch creates said shorter, by one rule:
   shorter: if its record and those of its uses take fewer bytes than the operations they stand for,
   before anything compresses them. Otherwise, and past one of the bounds above, they go as they are; so
   a batch is never larger than without templates. In the rows that go as they are, the rows of the lists
-  that they hold are then looked at in the same way.
+  that they hold are then looked at in the same way, those in all of them together and in the order of
+  the batch.
+- **A row with more nodes than a template may have**, or with a text or a value longer than a hole may
+  be, is of no kind: the rows of the lists it holds are looked at together with the rows around it, not
+  after them.
+- **A row is taken only as far as its nodes' ids count up** by one from its first, since a use gives no
+  others, and what follows goes as it is. So it is in a snapshot, where a node of a row was replaced
+  since the row was made: the row is of the kind of what it has before that node.
 - **A snapshot** starts again with no template, the one after `Producer::resync` too, and declares
   what it uses.
 

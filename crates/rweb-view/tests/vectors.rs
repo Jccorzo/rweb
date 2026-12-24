@@ -10,6 +10,7 @@
 //! ```
 
 use std::fmt::Write as _;
+use std::ops::Range;
 use std::path::PathBuf;
 
 use rweb_view::url::Url;
@@ -805,7 +806,7 @@ insert 1 2 300
         },
         Source {
             file: "18-rows.json",
-            about: "The rows of long lists as a producer sends them to a reader that knows templates (docs/VIEW.md, section 20). Each step is what one producer makes of the page the step's dump shows, the steps in order; a snapshot after the first is of one that was told its reader no longer follows. So a producer in any language, given the same pages, writes these bytes. The steps: rows that are alike; the list moved on, by a row that is a use of what was declared before; what was the same in all of them differing in some; rows of a second kind among them; rows that are alike but have too little in common for a template to pay, and one that no other is like; the same page, which sends nothing; two rows whose own lists hold rows, alike and not; and the view whole again, which declares anew what it uses, before one row more of it.",
+            about: "The rows of long lists as a producer sends them to a reader that knows templates (docs/VIEW.md, section 20). Each step is what one producer makes of the page the step's dump shows, the steps in order; a snapshot after the first is of one that was told its reader no longer follows. So a producer in any language, given the same pages, writes these bytes. The steps: rows that are alike; the list moved on, by a row that is a use of what was declared before; what was the same in all of them differing in some; rows of a second kind among them; rows that are alike but have too little in common for a template to pay, and one that no other is like; the same page, which sends nothing; two rows whose own lists hold rows, alike and not; and the view whole again, which declares anew what it uses, before one row more of it. Then what a rule only near this one gets wrong: one row that says another word, which gets a template because there is one of its kind; two rows whose template goes on from the last of their kind and not from the first; two new kinds in one batch, their templates in the order of the first row of each, and the same two the other way round; a whole view after a node in two of its rows was replaced, whose ids count up only as far as that node; the rows in rows of two kinds, looked at in the order of the batch and not a kind at a time; and a row of more nodes than a template may have, whose inner row is looked at together with the rows around it.",
             steps: rows(),
         },
     ]
@@ -827,9 +828,32 @@ fn rows() -> Vec<Step> {
             p.set_value(format!("e{index}"));
         })
     };
-    let of_lists = |index, held: std::ops::Range<u32>| {
-        let inner = list(held.map(sent("sent")));
-        known(Element::Row, vec![inner], |p| p.set_row_index(index))
+    let holds = |index, inner| known(Element::Row, vec![inner], |p| p.set_row_index(index));
+    let of_lists = |index, held: Range<u32>| holds(index, list(held.map(sent("sent"))));
+    let parcel = |index| {
+        let words = [format!("Order {index}"), "sent".into()].map(Desc::text);
+        made_of(index, "a parcel", words.into())
+    };
+    // An order that has no word yet.
+    let empty = |index| {
+        let nothing = known(Element::Box, vec![], |_| {});
+        let words = vec![Desc::text(format!("Order {index}")), nothing];
+        made_of(index, "an order", words)
+    };
+    // Thirteen of these rows have 65 strings, one more than a template has holes.
+    let of_named = |index, held: Range<u32>| holds(index, list(held.map(named)));
+    let of_three_kinds = |index| {
+        let rows = [late(0), late(1), named(30), named(31)];
+        let more = [sent("sent")(32), sent("sent")(33)];
+        let inner = list(rows.into_iter().chain(more));
+        let words = Desc::text("Three kinds");
+        known(Element::Row, vec![words, inner], |p| p.set_row_index(index))
+    };
+    // A row of 65 nodes, one more than a template may have: itself, the list and what that holds.
+    let of_boxes = |index| {
+        let boxes = (0..57).map(|_| known(Element::Box, vec![], |_| {}));
+        let held = boxes.chain([list([sent("sent")(0)])]).collect();
+        known(Element::Row, held, |p| p.set_row_index(index))
     };
     let pages = [
         ("rows that are alike", list((7..10).map(sent("sent")))),
@@ -874,9 +898,55 @@ fn rows() -> Vec<Step> {
         ),
         ("the view whole again", list((0..4).map(sent("sent")))),
         ("one row more of it", list((1..5).map(sent("sent")))),
+        (
+            "a row that says another word, alone in its batch",
+            list((1..5).map(sent("sent")).chain([sent("lost")(5)])),
+        ),
+        (
+            "the word of the first rows again, in a box that says another",
+            list([sent("lost")(5), parcel(6), parcel(7)]),
+        ),
+        (
+            "a whole view with rows of two kinds, fewer of the first",
+            list(
+                [10, 11]
+                    .map(sent("sent"))
+                    .into_iter()
+                    .chain((12..15).map(late)),
+            ),
+        ),
+        (
+            "a whole view with more of the first, which is the other kind",
+            list((20..23).map(late).chain([23, 24].map(sent("sent")))),
+        ),
+        (
+            "a whole view with a box in two rows where the others have a text",
+            list([sent("sent")(30), empty(31), empty(32), sent("sent")(33)]),
+        ),
+        ("the text there", list((30..34).map(sent("sent")))),
+        (
+            "a whole view of the same rows, in two of which a node came later",
+            list((30..34).map(sent("sent"))),
+        ),
+        (
+            "a whole view of rows alike that hold many",
+            list([of_named(40, 0..13), of_named(41, 0..13)]),
+        ),
+        (
+            "one row like them, one with too many values of its own, and between them another",
+            list([
+                of_named(42, 0..13),
+                of_three_kinds(43),
+                of_named(44, 13..26),
+            ]),
+        ),
+        (
+            "a whole view with a row of more nodes than a template may have, and in it one like the next",
+            list([of_boxes(50), sent("sent")(51)]),
+        ),
     ];
     let steps = pages.into_iter().map(|(name, page)| {
-        if name == "the view whole again" {
+        if name.contains("whole") {
             producer.resync();
         }
         let sent = producer.render(&page).expect(name);
@@ -904,7 +974,12 @@ fn known(element: Element, children: Vec<Desc>, set: impl Fn(&mut Props)) -> Des
 fn order(index: u32, state: &str, why: Option<&str>) -> Desc {
     let mut words = vec![Desc::text(format!("Order {index}")), Desc::text(state)];
     words.extend(why.map(Desc::text));
-    let inside = known(Element::Box, words, |p| p.set_label("an order"));
+    made_of(index, "an order", words)
+}
+
+/// Row `index` of a list of orders: a link to the order with `words`, in a box that says `label`.
+fn made_of(index: u32, label: &str, words: Vec<Desc>) -> Desc {
+    let inside = known(Element::Box, words, |p| p.set_label(label));
     let link = known(Element::LinkBox, vec![inside], |p| {
         p.set_href(Url::new(format!("/orders/{index}")).expect("a URL"));
     });

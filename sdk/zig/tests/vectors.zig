@@ -351,9 +351,11 @@ fn applyOp(arena: std.mem.Allocator, tree: *view.Tree, line: []const u8) !void {
         const attach = try attachment(&t);
         var values: std.ArrayList(template.Value) = .empty;
         while (t.next()) |s| try values.append(arena, try holeValue(arena, s));
-        // Whoever wrote the batch may have passed over ids.
-        tree.next_id = @max(tree.next_id, first);
+        // Whoever wrote the batch may have passed over ids, or have made nodes with later ones.
+        const next = tree.next_id;
+        tree.next_id = first;
         try testing.expectEqual(first, try tree.use(@fromBackingInt(id), attach, values.items));
+        tree.next_id = @max(tree.next_id, next);
     } else return error.UnknownOperation;
 }
 

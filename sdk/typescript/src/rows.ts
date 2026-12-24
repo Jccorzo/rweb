@@ -23,8 +23,13 @@
 //    if it pays: if its record and those of its uses take fewer bytes than the rows did, counted
 //    before anything compresses them. If not, these rows stay as they were.
 //
-// A row past a bound on templates (`Limits.maxTemplates` and those after it) stays as it was too.
-// In a row that does, the rows of a list that it holds are looked at the same way.
+// Rows past a bound on templates (`Limits.maxTemplates` and those after it) stay as they were too.
+// In the rows that do, the rows of the lists that they hold are then looked at the same way, those
+// in all of them together. Only a row with too many nodes, or with a text or a value that is too
+// long, is of no kind: the rows in it are looked at with those around it.
+//
+// A row is taken as far as the ids of its nodes count up by one, since a use gives no others. What
+// it has after that stays as it was.
 //
 // So a batch is never larger than it was.
 

@@ -223,6 +223,37 @@ test("what differed once has a hole from then on", () => {
   assert.deepEqual([counts(later), which(later)], [[0, 4, 0], [2, 1, 2, 1]]);
 });
 
+test("a new template goes on from the last of its kind", () => {
+  const pair = new Pair();
+  const parcel = (index: number) => row({ row_index: index }, link_box({ href: `/orders/${index}` }, box({ label: "a parcel" }, text(`Order ${index}`), text("sent"))));
+  assert.deepEqual(counts(pair.render(long(order(0), order(1)))), [1, 2, 2]);
+  assert.deepEqual(counts(pair.render(long(order(0), order(1), order(2, "lost")))), [1, 1, 0]);
+  // Both say the word that the first template has in every use. The second has a hole there, and so
+  // does the third.
+  const sent = pair.render(long(order(2, "lost"), parcel(3), parcel(4)));
+  assert.equal(formatOp(sent[0]!), "template 3 5 0:row fallback=box row_index=$1 1:link_box fallback=box href=$2 2:box label=$3 3:text $4 3:text $5");
+  assert.deepEqual(sent.flatMap((op) => (op.op === "use_template" ? [op.template] : [])), [3, 3]);
+});
+
+test("a row is a use only as far as its ids count up", () => {
+  const bare = (index: number) => row({ row_index: index }, link_box({ href: `/orders/${index}` }, box({ label: "an order" }, text(`Order ${index}`), box({}))));
+  // In one row of three, and in two of four, a node is another later: its text has an id of its own
+  // then, though the row is like the others.
+  for (const [other, whole] of [
+    [[1], [1, 2, 7]],
+    [[1, 2], [2, 4, 4]],
+  ] as const) {
+    const all = range(0, other.length + 2);
+    const pair = new Pair();
+    pair.render(long(...all.map((i) => ((other as readonly number[]).includes(i) ? bare(i) : order(i)))));
+    const desc = long(...all.map((i) => order(i)));
+    assert.deepEqual(counts(pair.render(desc)), [0, 0, other.length]);
+    for (const p of [pair.producer, pair.plain]) p.resync();
+    // What comes after the last id that fits goes as it is.
+    assert.deepEqual(counts(pair.render(desc)), whole);
+  }
+});
+
 test("one row gets a template only beside those the reader has", () => {
   const pair = new Pair();
   const sent = (...states: string[]) => counts(pair.render(long(...states.map((state, i) => order(i, state)))));
