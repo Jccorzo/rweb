@@ -389,9 +389,8 @@ impl Controls {
 
     /// The items of menu `menu` of `tree`, in order: what in it can take the focus.
     fn items(&self, tree: &Tree, menu: NodeId) -> Vec<NodeId> {
-        self.focus_order(tree)
-            .into_iter()
-            .filter(|id| *id != menu && within(tree, *id, |n| n == menu))
+        self.focus_order_in(tree, &self.hidden(tree), Some(menu))
+            .filter(|id| *id != menu)
             .collect()
     }
 

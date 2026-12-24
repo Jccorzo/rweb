@@ -272,6 +272,30 @@ pub fn walk<'a>(
     })
 }
 
+/// Follows a [`walk`] and says of each node whether it is `top` or in it, without going up from
+/// it: a page may hold very many nodes, all of them deep.
+pub(crate) struct Within {
+    top: NodeId,
+    /// How deep `top` is, while the walk is in it.
+    at: Option<usize>,
+}
+
+impl Within {
+    pub(crate) fn new(top: NodeId) -> Self {
+        Self { top, at: None }
+    }
+
+    /// The walk is at node `id`, this deep.
+    pub(crate) fn has(&mut self, id: NodeId, depth: usize) -> bool {
+        if id == self.top {
+            self.at = Some(depth);
+        } else if self.at.is_some_and(|top| depth <= top) {
+            self.at = None;
+        }
+        self.at.is_some()
+    }
+}
+
 /// Whether `node` of `tree`, or a node around it, is one `is` says.
 pub(crate) fn within(tree: &Tree, node: NodeId, is: impl Fn(NodeId) -> bool) -> bool {
     let mut cur = Some(node);

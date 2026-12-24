@@ -1359,9 +1359,13 @@ impl Batch<'_> {
         }
         // Labels (buttons, checkboxes, switches) hold no button or control: checked from the
         // other side, for every button and control the batch placed.
+        let mut seen = Seen::from(&tops);
         for &top in &tops {
             let mut stack = vec![top];
             while let Some(id) = stack.pop() {
+                if !seen.insert(id) {
+                    continue;
+                }
                 let Some(n) = tree.nodes.get(&id) else {
                     continue;
                 };
@@ -1381,9 +1385,6 @@ impl Batch<'_> {
                     }
                 }
                 stack.extend(n.children().iter().copied());
-            }
-            if whole {
-                break;
             }
         }
         for &form in &forms {

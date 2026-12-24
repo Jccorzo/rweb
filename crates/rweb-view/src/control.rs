@@ -1303,9 +1303,8 @@ impl Controls {
 
     /// The first node in overlay `id` of `tree` that can take the focus, or else `id`.
     fn first_in(&self, tree: &Tree, id: NodeId) -> NodeId {
-        self.focus_order(tree)
-            .into_iter()
-            .find(|n| *n != id && crate::behaviour::within(tree, *n, |n| n == id))
+        self.focus_order_in(tree, &self.hidden(tree), Some(id))
+            .find(|n| *n != id)
             .unwrap_or(id)
     }
 
@@ -1455,10 +1454,29 @@ impl Controls {
     /// scroll container is not among them: whether it takes the focus too, to be scrolled with the
     /// keyboard, follows from how it is laid out, and is its reader's to say.
     pub fn focus_order(&self, tree: &Tree) -> Vec<NodeId> {
-        crate::behaviour::walk(tree, &self.hidden(tree))
-            .filter(|(id, _, _, shown)| *shown && focusable(tree, *id) && !self.is_inert(tree, *id))
-            .map(|(id, ..)| id)
+        self.focus_order_in(tree, &self.hidden(tree), None)
             .collect()
+    }
+
+    /// [`Controls::focus_order`], where `hidden` is [`Controls::hidden`], of node `top` and what is
+    /// in it, or of the whole page. One walk, however many overlays are open.
+    pub(crate) fn focus_order_in<'a>(
+        &self,
+        tree: &'a Tree,
+        hidden: &'a BTreeSet<NodeId>,
+        top: Option<NodeId>,
+    ) -> impl Iterator<Item = NodeId> + 'a {
+        use crate::behaviour::Within;
+        let mut asked = top.map(Within::new);
+        let mut modal = self.modal(tree).map(Within::new);
+        crate::behaviour::walk(tree, hidden)
+            .filter(move |(id, _, depth, shown)| {
+                // Each follows the walk node by node, so both are told of every one.
+                let asked = asked.as_mut().is_none_or(|w| w.has(*id, *depth));
+                let usable = modal.as_mut().is_none_or(|w| w.has(*id, *depth));
+                asked && usable && *shown && focusable(tree, *id)
+            })
+            .map(|(id, ..)| id)
     }
 
     /// The node of `tree` that key `stroke` activates now, if any: the first in tree order that

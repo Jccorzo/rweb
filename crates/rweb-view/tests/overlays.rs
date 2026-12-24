@@ -1349,3 +1349,40 @@ fn a_reader_that_knows_none_of_them_shows_and_hides_a_box_where_it_is() {
     assert_eq!(older.activate("yes"), ["click yes"]);
     assert_eq!(older.toggle("cancel"), ["cancel off 2"]);
 }
+
+#[test]
+fn the_focus_goes_through_what_is_shown_and_can_be_used_in_every_state_of_the_overlays() {
+    const OPENERS: [&str; 6] = ["cancel", "more", "actions", "share", "delete", "hint"];
+    fn write(children: &mut [Desc], open: &[bool]) {
+        for d in children {
+            let at = OPENERS.iter().position(|o| d.props.key() == Some(o));
+            if let Some(at) = at {
+                d.props.set(Prop::Checked, Value::Bool(open[at])).unwrap();
+            }
+            if let DescContent::Children(within) = &mut d.content {
+                write(within, open);
+            }
+        }
+    }
+    let states = 1 << OPENERS.len();
+    for state in 0..states {
+        // From each state to one that has every other overlay open, and from there back.
+        let mut page = Page::new(shop());
+        for state in [state, !state, state] {
+            let open: Vec<bool> = (0..OPENERS.len()).map(|i| state >> i & 1 == 1).collect();
+            let mut children = shop();
+            write(&mut children, &open);
+            page.draw(children);
+            let Page { tree, controls, .. } = &page;
+            let expected: Vec<&str> = tree
+                .walk()
+                .map(|(id, ..)| id)
+                .filter(|id| tree.overlay(*id).is_none() && controls.can_focus(tree, *id))
+                .map(|id| page.key(id))
+                .collect();
+            assert_eq!(page.order(), expected, "{state:b}");
+            let focused = controls.focus().node();
+            assert!(focused.is_none_or(|n| controls.can_focus(tree, n)));
+        }
+    }
+}
