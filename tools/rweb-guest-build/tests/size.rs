@@ -29,9 +29,8 @@ fn workspace() -> PathBuf {
 #[test]
 fn a_guest_module_of_the_workspace_holds_little_besides_its_pages() {
     let root = workspace();
-    let source = |file: &str| {
-        std::fs::read_to_string(root.join("crates/rweb-view/src").join(file)).unwrap()
-    };
+    let source =
+        |file: &str| std::fs::read_to_string(root.join("crates/rweb-view/src").join(file)).unwrap();
     let says = source("error.rs") + &source("guest.rs");
     for text in NEVER_SAID {
         assert!(says.contains(text), "`{text}` is no error's");

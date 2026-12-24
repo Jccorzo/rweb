@@ -271,6 +271,55 @@ fn calls_out_of_order_and_unknown_pages_are_refused() {
     assert_eq!(GuestFault::OutOfOrder.code(), 2);
 }
 
+/// A page with a link where none may lead.
+#[page("/astray")]
+pub fn astray() -> Div {
+    div().child(rweb::ui::link("ftp://a.test", "a"))
+}
+
+#[test]
+fn a_fault_shown_says_what_was_wrong() {
+    let says = |pages: &'static [GuestPageDef], input: &[u8]| {
+        let fault = GuestRuntime::new(pages).start(input).unwrap_err();
+        fault.to_string()
+    };
+    assert_eq!(
+        says(PAGES, &[0x0a, 0x05]),
+        "the input is not what the call expects: at byte 1: a record of 5 bytes runs past the end"
+    );
+    assert_eq!(
+        says(PAGES, &encode_input(&[Input::Resync])),
+        "the input is not what the call expects: the start call holds one start record"
+    );
+    let start = |route: &str, input: &[u8]| {
+        encode_input(&[Input::Start(Start {
+            contract: 1,
+            route: Some(route.into()),
+            params: Some(vec![("start".into(), "9".into())]),
+            input: Some(input.to_vec()),
+            ..Start::default()
+        })])
+    };
+    assert_eq!(
+        says(PAGES, &start("/count/{start}", &[7])),
+        "the input is not what the call expects: the page input: Hit the end of buffer, \
+         expected more data"
+    );
+    static ASTRAY: &[GuestPageDef] = &[__rweb_guest_page_astray];
+    assert_eq!(
+        says(ASTRAY, &start("/astray", &[0, 0])),
+        "the page cannot be drawn: its URL \"ftp://a.test\" is refused: it is not relative and its \
+         scheme is none of http, https, mailto"
+    );
+    let mut rt = GuestRuntime::new(PAGES);
+    rt.start(&start("/count/{start}", &[0, 0])).unwrap();
+    let events = encode_input(&[Input::Events(vec![0x01])]);
+    assert_eq!(
+        rt.input(&events).unwrap_err().to_string(),
+        "the input is not what the call expects: the events: at byte 1: the bytes end too early"
+    );
+}
+
 #[test]
 fn a_start_record_needs_the_route_and_its_parameters_and_nothing_else() {
     // Only what this guest needs: it starts.
