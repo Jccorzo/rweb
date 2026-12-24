@@ -192,9 +192,9 @@ pub fn menus() -> Vec<Menu> {
 
 /// The edit command a keystroke names (the title of its item in the Edit menu), for keys
 /// that must reach a web view.
-fn edit_command(keystroke: &Keystroke) -> Option<&'static str> {
+fn edit_command(keystroke: &Keystroke, cx: &App) -> Option<&'static str> {
     let m = keystroke.modifiers;
-    if !m.platform || m.alt || m.control || m.shift {
+    if !m.secondary(cx) || m.alt || m.shift || (m.control && m.platform) {
         return None;
     }
     match keystroke.key.as_str() {
@@ -662,7 +662,7 @@ impl BrowserWindow {
     }
 
     /// With `native`, the web views its [`WebSurfaces`]' backend puts in this window (the same
-    /// backend's: on macOS, the [`rweb_webview::os::MacWebViews`] given to
+    /// backend's: on macOS, the `rweb_webview::os::MacWebViews` given to
     /// [`WebSurfaces::with_backend`]). The window builds them on its turns, takes the keyboard
     /// focus back from them when its chrome is used, and keeps its shortcuts working while one
     /// has the focus.
@@ -692,7 +692,7 @@ impl BrowserWindow {
         // key goes to the window's root instead, and the edit keys on to the web view.
         let interceptor = cx.intercept_keystrokes(move |event, window, cx| {
             if window.window_handle() != handle
-                || !event.keystroke.modifiers.platform
+                || !event.keystroke.modifiers.secondary(cx)
                 || root.is_focused(window)
                 || !watch.has_focus()
             {
@@ -700,7 +700,7 @@ impl BrowserWindow {
             }
             window.focus(&root, cx);
             cx.stop_propagation();
-            match edit_command(&event.keystroke) {
+            match edit_command(&event.keystroke, cx) {
                 Some(command) => {
                     let native = watch.clone();
                     cx.spawn(async move |_| {
