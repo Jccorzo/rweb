@@ -89,6 +89,7 @@ impl RowTemplates {
                 .into_iter()
                 .map(|row| row.start + 1..row.end)
                 .collect();
+            look.sort_unstable_by_key(|row| row.start);
         }
         if uses.is_empty() {
             return ops;
@@ -195,7 +196,7 @@ impl Row<'_> {
 }
 
 /// The rows created in the places `look` of `ops`, but for those another of them holds, by their
-/// kinds, in the order of the first of each.
+/// kinds, in the order of the first of each. The places are in the order of the batch.
 fn kinds<'a>(
     ops: &'a [Op],
     look: Vec<Range<usize>>,

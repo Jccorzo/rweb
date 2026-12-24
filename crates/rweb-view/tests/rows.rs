@@ -549,6 +549,59 @@ fn the_rows_of_a_list_in_a_row_are_looked_at_too() {
 }
 
 #[test]
+fn kinds_of_rows_get_their_templates_in_the_order_of_the_first_of_each() {
+    let row = |index: u32, label: &str, children| {
+        let mut p = Props::new();
+        p.set_row_index(index);
+        if !label.is_empty() {
+            p.set_label(label);
+        }
+        known(Element::Row, p, children)
+    };
+    let flat = |index, words: &str| row(index, "", vec![Desc::text(words)]);
+    let deep = |index, words: &str| {
+        let inside = known(Element::Box, Props::new(), vec![Desc::text(words)]);
+        row(index, "", vec![inside])
+    };
+    let alike = |index, words| row(index, "", vec![list([flat(0, words), flat(1, words)])]);
+    let first = "the same in the first of these";
+    let words = "the same in the rows of both lists";
+    let flat_first = [
+        flat(0, words),
+        flat(1, words),
+        deep(2, words),
+        deep(3, words),
+    ];
+    let deep_first = [
+        deep(0, words),
+        deep(1, words),
+        flat(2, words),
+        flat(3, words),
+    ];
+    // To two rows alike come one more like those, one that is not, and one that differs from the
+    // first in too many places for a template. The rows in the last two are looked at from the
+    // first on.
+    for (both, nodes) in [(flat_first, [2, 3]), (deep_first, [3, 2])] {
+        let mut rows = vec![alike(0, first), alike(1, first)];
+        let mut pair = Pair::within(Limits {
+            max_template_holes: 2,
+            ..Limits::DEFAULT
+        });
+        assert_eq!(counts(&pair.render(&list(rows.clone()))), (1, 2, 2));
+        rows.push(alike(2, first));
+        rows.push(row(3, "another", vec![list(both)]));
+        rows.push(alike(4, words));
+        let sent = pair.render(&list(rows));
+        assert_eq!(counts(&sent), (2, 7, 6));
+        let declared = sent.iter().filter_map(|op| match op {
+            Op::Template { template, .. } => Some(template.nodes().len()),
+            _ => None,
+        });
+        assert_eq!(declared.collect::<Vec<_>>(), nodes);
+    }
+}
+
+#[test]
 fn a_refused_render_declares_nothing() {
     let mut pair = Pair::new();
     let mut page = orders([1, 2, 3].map(order));
