@@ -330,15 +330,20 @@ test "a whole tree declares anew what it uses, and has uses of what is one still
         pub fn elsewhere(t: *view.Tree, first: view.NodeId) !void {
             try t.insert(first, 0, first + 3);
         }
+        pub fn swapped(t: *view.Tree, first: view.NodeId) !void {
+            // As many properties, and the same bytes in them.
+            try t.clear(first + 1, &.{.label});
+            try t.set(first + 1, &.{.{ .key = "an order" }});
+        }
     };
     var uses: u32 = 11;
-    inline for (@typeInfo(changes).@"struct".decl_names, 1..) |name, i| {
+    inline for (@typeInfo(changes).@"struct".decl_names, 0..) |name, i| {
         for (p.both()) |t| try @field(changes, name)(t, row + 4 * i);
         _ = try p.patch();
         uses -= 1;
         try testing.expectEqual([2]u32{ 2, uses }, try p.whole());
     }
-    try testing.expectEqual(3, uses);
+    try testing.expectEqual(2, uses);
 }
 
 test "a use in what another made is one by itself" {
@@ -628,4 +633,25 @@ test "what uses stand for counts for what a batch may be" {
     // One fewer, and the whole tree would go in its place, which is more.
     d.page.tree.limits.max_ops = 14;
     try testing.expectEqual(guest.CallResult.gave_up, d.input("\x04\x03\x01\x01\x01"));
+
+    // The same of its bytes: as many as the patch has that says the lines one by one, however many
+    // calls there were.
+    var plain = guest.Driver(Lines).init(testing.allocator);
+    defer plain.deinit();
+    var known = guest.Driver(Lines).init(testing.allocator);
+    defer known.deinit();
+    try testing.expectEqual(guest.CallResult.ok, plain.start("\x02\x07\x01\x01\x01\x06\x05\x01/"));
+    try testing.expectEqual(guest.CallResult.ok, known.start("\x02\x07\x01\x01\x01\x07\x05\x01/"));
+    try testing.expectEqual(guest.CallResult.ok, known.input("\x04\x03\x01\x01\x01"));
+    for (0..2) |_| try testing.expectEqual(guest.CallResult.ok, plain.input("\x04\x03\x01\x01\x01"));
+    const most = (try batchOf(plain.output()))[1].len;
+    known.page.tree.limits.max_batch_bytes = most;
+    for (0..2) |_| {
+        try testing.expectEqual(guest.CallResult.ok, known.input("\x04\x03\x01\x01\x01"));
+        const kind, const batch = try batchOf(known.output());
+        try testing.expectEqual(guest.output_tags.patch, kind);
+        try testing.expect(batch.len < most);
+    }
+    known.page.tree.limits.max_batch_bytes = most - 1;
+    try testing.expectEqual(guest.CallResult.gave_up, known.input("\x04\x03\x01\x01\x01"));
 }
