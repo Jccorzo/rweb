@@ -1983,48 +1983,56 @@ fn check_table(tree: &Tree, id: NodeId, limits: &Limits) -> Result<(), ErrorKind
 
 #[cfg(test)]
 mod tests {
+    use std::ops::Range;
+
     use super::*;
 
-    /// However many operations take out a child of one node and put one in, so many of the others are
-    /// gone over one by one, and no more.
+    /// However many operations change the children of one node, so many of the others are gone over
+    /// one by one, no more and no fewer: from then on they are kept in blocks. That is so of a batch
+    /// that only takes children out, of one that only puts some in, and of one that does both.
     #[test]
     fn what_a_batch_goes_over_does_not_grow_with_its_operations() {
         const CHILDREN: u32 = 2_000;
+        const NEW: u32 = 10_000;
         let id = |n: u32| NodeId::new(n).unwrap();
-        let limits = Limits::DEFAULT;
-        let mut tree = Tree::new();
-        let mut batch = Batch::new(&mut tree, true, &limits);
-        let mut op = |op: Op| batch.op(&op).unwrap();
-        op(Op::create(id(1), Element::Box));
-        op(Op::Root { id: id(1) });
         let insert = |index: u32, child: u32| Op::Insert {
             parent: id(1),
             index,
             child: id(child),
         };
-        for i in 0..CHILDREN {
-            op(Op::create(id(i + 2), Element::Box));
-            op(insert(i, i + 2));
-        }
-        // The last child goes first, again and again; then as many are made in the middle, and all
+        let make =
+            |index: u32, child: u32| [Op::create(id(child), Element::Box), insert(index, child)];
+        let there = 2..2 + CHILDREN;
+        let new = NEW..NEW + CHILDREN;
+        let mut page = vec![Op::create(id(1), Element::Box), Op::Root { id: id(1) }];
+        page.extend(there.clone().flat_map(|n| make(n - 2, n)));
+
+        let out = |children: Range<u32>| children.map(|n| Op::Remove { id: id(n) });
+        let taken: Vec<Op> = out(there.clone()).collect();
+        let put: Vec<Op> = new.clone().flat_map(|n| make(0, n)).collect();
+        // The last child goes first, until each has; then as many are made in the middle, and all
         // that were made go.
-        for i in 0..CHILDREN {
-            op(insert(0, CHILDREN + 1 - i));
+        let mut both: Vec<Op> = there.clone().rev().map(|n| insert(0, n)).collect();
+        both.extend(new.clone().flat_map(|n| make(CHILDREN / 2, n)));
+        both.extend(out(new.clone()));
+
+        for (what, ops, left) in [
+            ("taken out", taken, vec![]),
+            ("put in", put, new.rev().chain(there.clone()).collect()),
+            ("both", both, there.collect::<Vec<u32>>()),
+        ] {
+            let limits = Limits::DEFAULT;
+            let mut tree = Tree::new();
+            tree.apply_snapshot_ops(&page, &limits).unwrap();
+            let mut batch = Batch::new(&mut tree, false, &limits);
+            for op in &ops {
+                batch.op(op).unwrap();
+            }
+            let most = PASSED + 2 * CHILDREN as usize;
+            assert!((PASSED..most).contains(&batch.passed), "{what}");
+            batch.settle_orders();
+            let children = tree.nodes[&id(1)].children().iter().map(|c| c.get());
+            assert!(children.eq(left), "{what}");
         }
-        for i in 0..CHILDREN {
-            op(Op::create(id(10_000 + i), Element::Box));
-            op(insert(CHILDREN / 2, 10_000 + i));
-        }
-        for i in 0..CHILDREN {
-            op(Op::Remove { id: id(10_000 + i) });
-        }
-        assert!(batch.passed < PASSED + 2 * CHILDREN as usize);
-        batch.settle_orders();
-        let children: Vec<u32> = batch.tree.nodes[&id(1)]
-            .children()
-            .iter()
-            .map(|c| c.get())
-            .collect();
-        assert!(children.into_iter().eq(2..CHILDREN + 2));
     }
 }
