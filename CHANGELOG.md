@@ -1223,7 +1223,8 @@ Nothing is on crates.io; every crate has `publish = false`.
 - The wasm shell: End or Home on a page with a long list could stop halfway, and any other glide with
   it. To place what is open over the page, the shell asked for the size of the window before the list
   had left the room of the rows that went, and the browser, which laid the page out that short, gave
-  the glide up. The room is left first (`docs/WEB.md`, "Long lists").
+  the glide up. A user who hid the first row such a list held, far down in it, was taken elsewhere
+  the same way. The room is left first (`docs/WEB.md`, "Long lists").
 - The wasm shell: a page that was busy for a moment took the browser to be done scrolling while it
-  still was, where rows that came then could stop it. The browser tells of scrolling before it draws,
-  so silence counts only once it drew.
+  still was. For rows that came then the shell scrolled too, and the browser's glide could end as far
+  off as that. The browser tells of scrolling before it draws, so silence counts only once it drew.
