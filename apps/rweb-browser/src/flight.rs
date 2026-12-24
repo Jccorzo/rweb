@@ -537,12 +537,14 @@ mod tests {
         spring.aim(look(0.0, 0.0, 0.0), false, ms(0));
         spring.aim(last, false, ms(60));
         let (mut rested, mut least) = (false, start.rect.w);
-        for t in 60..1000 {
-            let at = spring.at(ms(t));
+        // Often enough to see it cross its place.
+        for t in (60_000..1_000_000).step_by(20) {
+            let t = Duration::from_micros(t);
+            let at = spring.at(t);
             assert!((0.0..=1000.0).contains(&at.rect.w), "{at:?}");
             least = least.min(at.rect.w);
-            assert!(!rested || at == last, "{t}: {at:?}");
-            rested |= spring.is_at_rest(ms(t));
+            assert!(!rested || at == last, "{t:?}: {at:?}");
+            rested |= spring.is_at_rest(t);
         }
         assert!(rested && least < 550.0, "{rested} {least}");
     }

@@ -165,8 +165,8 @@ impl PageFrame {
 
     /// The texts it shows, in document order: each paragraph or heading as one, with its white
     /// space as it is drawn, and each text that is by itself, code and options among them. Not
-    /// what is not drawn: what a closed disclosure hides, and a dialog, popover or menu that is not
-    /// open. Nor what the user typed, what stands for an image, and what a long list says of the
+    /// what is not drawn: what a closed disclosure hides, a dialog, popover or menu that is not open
+    /// among it. Nor what the user typed, what stands for an image, and what a long list says of the
     /// rows it does not hold.
     pub fn shown_texts(&self) -> Vec<ShownText> {
         let mut out = Vec::new();
@@ -182,7 +182,6 @@ impl PageFrame {
                 Draw::Image { .. } | Draw::Picture { .. } | Draw::Input { .. } | Draw::Rest(_) => {
                     continue;
                 }
-                Draw::Over { .. } if !self.controls.is_open(id) => continue,
                 _ => {
                     stack.extend(n.children().iter().rev());
                     continue;

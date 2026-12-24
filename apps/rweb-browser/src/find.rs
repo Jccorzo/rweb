@@ -321,6 +321,7 @@ mod tests {
 
         // A search for the query before ends late.
         f.apply(StageFindEvent::Query("orders".into()));
+        assert_eq!(f.to_search(&[1, 2]), [1, 2]);
         f.apply(summary(1, "order", 9));
         assert_eq!(f.found_in(1), None);
         f.apply(StageFindEvent::Close);

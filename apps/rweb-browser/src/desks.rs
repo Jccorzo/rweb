@@ -979,6 +979,12 @@ mod tests {
         let tree = row(col(leaf(1), leaf(3)), leaf(2));
         assert_eq!(desks.current().tree(), Some(&tree));
         assert_eq!(active(&desks), 3);
+        // Whichever that is.
+        go(&mut desks, StageMove::DockToBar(3));
+        go(&mut desks, StageMove::Focus(2));
+        go(&mut desks, pull(3));
+        let tree = row(leaf(1), col(leaf(2), leaf(3)));
+        assert_eq!(desks.current().tree(), Some(&tree));
         // A square pulled nowhere stays where it is, and is active.
         assert_eq!(go(&mut desks, pull(2)), []);
         assert_eq!(desks.current().tree(), Some(&tree));
