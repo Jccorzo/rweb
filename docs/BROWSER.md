@@ -14,15 +14,17 @@ page runs as the guest module its server announces, or does not run (see
 The crate builds in two layers:
 
 - Without features (the workspace's minimum Rust): the model. Addresses, the URL bar, history,
-  tabs, [desks and the stage](#desks-and-the-stage), prompts and pills, find, devtools snapshots,
-  the network thread, the command line, and which engine shows a page. Its tests (`tests/controller.rs`, `tests/draw.rs` and
+  tabs, [desks and the stage](#desks-and-the-stage), prompts and pills, find,
+  [search and AI services](#search-and-ai-services), devtools snapshots, the network thread, the
+  command line, and which engine shows a page. Its tests (`tests/controller.rs`, `tests/draw.rs` and
   `tests/no_module.rs` against a scripted server whose interactive pages are
   `tests/fixture-guest`'s guest module, `tests/example.rs` against the orders example,
   `tests/guest.rs` with guest pages on the real engine against the orders example, a link from a
-  page of one of its modules to a page of the other among them, and over
-  real HTTP `tests/navigation.rs`, `tests/router.rs`, `tests/surfaces.rs`,
-  `tests/stage_model.rs` and `tests/e2e_dual_engine_oauth_handoff.rs`) run with plain `cargo test`. The guest modules
-  they need are built by the build tool once per test process.
+  page of one of its modules to a page of the other among them, `tests/providers_and_ai.rs` against
+  a service on a loopback port that streams what each test lets go, and over real HTTP
+  `tests/navigation.rs`, `tests/router.rs`, `tests/surfaces.rs`, `tests/stage_model.rs` and
+  `tests/e2e_dual_engine_oauth_handoff.rs`) run with plain `cargo test`. The guest modules they need
+  are built by the build tool once per test process.
 - Feature `gpui`: the window (`rweb_browser::gpui`) and the
   `rweb-browser` binary. Feature `gpui-test` adds the headless window tests (`tests/gpui.rs`).
 
@@ -733,7 +735,86 @@ be done (`StageRefused`), and then nothing changed. The window keeps no second c
 
 What is on screen (`Desks::on_screen`) decides the rest: what is fetched and connected to ahead, what
 may be read across squares, what the stage's find counts, and which web views are to show
-(`Tabs::web_on_screen`). The pool of web views shows the active one's.
+(`Tabs::web_on_screen`). `WebSurfaces::set_shown` can show them all, each in its own square
+([`WEBVIEW.md`](WEBVIEW.md)); the window asks for the active tab's alone.
+
+## Search and AI services
+
+The model of a query that goes to web searches and AI services is in `rweb_browser::providers`,
+`rweb_browser::ai` and `rweb_browser::synthesis`. The window does not offer it yet.
+
+| Service | Prefix | Its key | Its model |
+|---|---|---|---|
+| Kagi | `!kagi` | | |
+| Google | `!g` | | |
+| DuckDuckGo | `!ddg` | | |
+| a search of the user's own, `RWEB_SEARCH_URL` | `!search` | | |
+| Claude | `@claude` | `ANTHROPIC_API_KEY` | `RWEB_CLAUDE_MODEL` |
+| Gemini | `@gemini` | `GEMINI_API_KEY` | `RWEB_GEMINI_MODEL` |
+| ChatGPT | `@gpt` | `OPENAI_API_KEY` | `RWEB_CHATGPT_MODEL` |
+| a service on this machine, `RWEB_LOCAL_URL` | `@local` | | `RWEB_LOCAL_MODEL` |
+
+`ProviderRegistry::configured` reads the variables that start with `RWEB_`; one that cannot be used
+is an error that names it. Without them each service has the address and the model of
+`rweb_browser::providers`, where each model's name stands once. A search is a URL with `{q}` in its
+path or query, `https` or on this machine (`http://127.0.0.1:4000/find?q={q}`), so a rweb site can be
+one. The service on this machine speaks OpenAI's chat completions, as most such programs do; its
+address is a loopback one (`http://127.0.0.1:11434/v1/chat/completions` unless configured), and it
+gets no key. `RWEB_AI` (`claude`, `gemini`, `chatgpt` or `local`) names the AI service that is asked
+when the user names none: `local`, unless they choose another.
+
+**What typed text means** is decided in one place, `ComposerInput::parse`:
+
+- prefixes at its start name the services the rest goes to, whatever is selected; a word that only
+  looks like one (`@property`) is part of the query;
+- without a prefix, and with at most one web search selected, one word that reads as an address is
+  opened as in the URL bar: a scheme with `//`, a loopback host, an IPv4 address (`0.13.6.1` is a
+  version), a name whose last part is letters (`shop.test/orders`, not `1.100` or `and/or`), or any
+  name with a port and a slash after it (`printer:631/`; `john3:16` and `16:9` are looked for). Text
+  that starts with a scheme and has a space in it is refused like any URL the browser cannot open: a
+  search is not told a URL by mistake;
+- all else is a query for one to four services. A search's results open as any page does.
+
+**A conversation** (`AiConversation`) is with one service. `ask` makes a request with everything said
+before and `Ask::send` sends it; the `AnswerStream` that returns brings events for `apply`, the
+answer's text as it comes among them. `to_document` gives the conversation as a document, so the
+document view draws it, with selection, copy and find. A request has a generation: another question
+while an answer comes stops that answer, keeps what had come, and what still arrives of it is
+dropped. No two requests have the same generation, so what arrives for a conversation that another
+took the place of is not taken for the other's. Dropping the stream ends the request.
+
+- An answer is read as Markdown: headings, lists, tables, code, quotations and links to addresses the
+  browser opens. HTML in it is text, and an image is a link, never loaded
+  ([`SECURITY.md`](SECURITY.md#ai-services)).
+- Without a key the question waits and the conversation says which variable to set; `retry` asks it
+  once there is one, and again after a failure. A service that declines to answer, an answer cut off
+  and an error of the service each say so, in the service's words where it has some, with an ellipsis
+  for a word that has a part of the key in it.
+- The requests go over a network thread of their own (`rweb_browser::ai::network`): the native
+  fetcher and its TLS, as for pages, but with no cookie jar, and it waits up to five minutes for the
+  next part of an answer, as a model may have to be read from the disk first.
+
+**What the user has open** can go with a question. `collect_screen_context` reads the squares on
+screen beside the one that asks, except those the user locked or left out, and
+`build_highlight_prompt` asks about a passage the user selected. A locked square is never read. The
+service gets a square's title, its address without the query, and its text: a document's, an
+interactive page's, or a conversation's. The text is what the page draws: not what a closed
+disclosure, dialog or menu hides, what stands for an image, or what is in a text field. A 3D page and
+a page in a web view have none the browser reads; the snapshot names them.
+
+A conversation knows the squares it was told of (`AiConversation::squares`), and is locked and left out
+with them. Whoever makes a `ScreenSquareSource` or an `AiSquare` says of any tab's id whether it is
+locked, on screen or not, and still yes for one that was closed while it was locked.
+
+**The answers of several services to one question** can be compared (`Consensus`): what all say, and
+what not all say. Conversations about a passage were asked the same only if it is the same passage. An
+answer that was stopped or cut is not compared, and the summary names those that were. The browser
+compares them itself, by their words: statements with most of the same words, the same numbers and as
+many negations are one. It knows what is said alike, not what means the same. Or an AI service
+compares them; when that fails, the browser's own comparison stands in for it and says why.
+
+The tests ask services on a loopback port that speak each format. No request has been made to the
+real ones.
 
 ## Permissions
 
@@ -904,7 +985,9 @@ origin and 32 in all, each closed after 30 s unused, and opens few ahead
 ([Connecting ahead](#connecting-ahead)). Guest pages: a module of at most 16 MiB, one compiling at a
 time per process, and the guest contract's limits per page (`GUEST.md`, section 6). The
 cookie jar holds at most 50 cookies per domain and 3000
-in all.
+in all. AI services: 64 turns per conversation of at most 256 KiB each, a query of at most 16 KiB (2 KiB
+for a web search), 16 KiB of a square's text and 64 KiB of all, 1 MiB for one event of an answer, and
+eight entries for each side of a comparison.
 
 Closing a tab closes its runtime tab or its web view: its memory is released, its prompts go,
 and its GPU account is closed, with the scene's models released as its view is dropped.
@@ -925,4 +1008,7 @@ through GPUI's key dispatch and the application menu with the web view holding t
 
 ## Not built
 
-Bookmarks and settings are not built. Web views on Windows and Linux are not built.
+Bookmarks and settings are not built. Web views on Windows and Linux are not built. The window does
+not offer the [search and AI services](#search-and-ai-services) yet. Their keys are read from the
+environment only (`EnvSecrets`), not from the operating system's key store: `SecretLookup` is where
+another place would go.
