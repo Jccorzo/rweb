@@ -1,12 +1,13 @@
 // The example's pages. The one here has no logic: what it shows is its first frame, and nothing
-// on it answers input, so it says so. Two are read, and the others run on this server while
-// someone has them open.
+// on it answers input, so it says so. Two are read, one is a 3D scene, and the others run on this
+// server while someone has them open.
 
-import { box, px, text, type AnyLivePage, type ContentPage, type Page } from "../../../sdk/typescript/dist/src/index.js";
+import { box, px, text, type AnyLivePage, type ContentPage, type Page, type ScenePage } from "../../../sdk/typescript/dist/src/index.js";
 import { basket } from "./basket.js";
 import { guide, handbook } from "./guide.js";
 import { note } from "./note.js";
 import { parcel } from "./parcel.js";
+import { showroom } from "./showroom.js";
 
 /** `/hello/{name}`: a greeting for the name in the path. */
 export const hello: Page = {
@@ -21,4 +22,4 @@ export const hello: Page = {
 };
 
 /** Every page of the site. */
-export const pages: (Page | AnyLivePage | ContentPage)[] = [hello, basket, note, parcel, guide, handbook];
+export const pages: (Page | AnyLivePage | ContentPage | ScenePage)[] = [hello, basket, note, parcel, guide, handbook, showroom];

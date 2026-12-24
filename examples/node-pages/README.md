@@ -13,8 +13,10 @@ browser that has one open.
 | `/hello/{name}` | A page without logic: its first frame is all there is (`src/page.ts`) |
 | `/guide` | An article: headings, a list in a list, a quote, a table, code. It is sent as content: no logic, no instance, and HTML with no script (`src/guide.ts`) |
 | `/handbook/{chapters}` | A long article of 1 to 2,000 chapters, sent a screen at a time (`src/guide.ts`) |
+| `/showroom` | A 3D scene: parcels on a floor under a shader sky, which turns by itself and which the user can turn (`src/showroom.ts`). Its two models are made when the server starts (`src/models.ts`). In an ordinary browser, and for an agent, it is the same in words |
 
-`src/server.ts` serves them.
+`src/server.ts` serves them, and the models at `/models/parcel.glb` and `/models/floor.glb`: a site
+answers for its pages, and what files a page needs the server around it answers for.
 
 ## Running it
 
@@ -54,9 +56,10 @@ RWEB_SHELL_DIR=target/rweb-shell PORT=8080 node examples/node-pages/dist/server.
 - **Without the wasm shell's files it does nothing in an ordinary browser** but show its pages and
   follow their links. There they are HTML that does not respond to input. `/note` keeps its note
   there only as long as the page is open, with the shell too.
+- **It draws no 3D in an ordinary browser.** `/showroom` is an article there, with the shell too.
 - **It is one process, over plain HTTP**, for this machine.
 
 `apps/rweb-browser/tests/node_driven.rs` drives `/basket` in the browser next to the same page
 written in Rust, and `/orders/{id}/parcel` next to the page of the orders example, and compares what
-the two servers answer. `apps/rweb-browser/tests/node_pages.rs` compares `/hello/{name}` and
-`/guide` in the same way, and reads a long `/handbook`.
+the two servers answer. `apps/rweb-browser/tests/node_pages.rs` compares `/hello/{name}`, `/guide` and
+`/showroom` in the same way, with its models, and reads a long `/handbook`.

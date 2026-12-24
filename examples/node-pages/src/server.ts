@@ -1,6 +1,6 @@
 // Serves the example's pages with Node's own http module: the frame stream to clients that ask
 // for it, HTML to an ordinary browser, Markdown to an agent, as the protocol negotiates, and the
-// events of the pages whose logic runs here.
+// events of the pages whose logic runs here. The models of the 3D page are files next to the site.
 //
 //   PORT=8080 npm start        (PORT 0, the default, takes any free port)
 //
@@ -13,7 +13,12 @@
 // every 4 seconds, or as many milliseconds as `RWEB_PARCELS_MS` says (0: only when a button on
 // the page is pressed).
 
-import { nativeZstdAvailable, serve, ShellAssets, Site } from "../../../sdk/typescript/dist/src/index.js";
+import { once } from "node:events";
+import * as http from "node:http";
+import type { AddressInfo } from "node:net";
+
+import { listener, nativeZstdAvailable, ShellAssets, Site } from "../../../sdk/typescript/dist/src/index.js";
+import { answerModel } from "./models.js";
 import { pages } from "./page.js";
 import { moveWatchedParcels } from "./parcel.js";
 
@@ -46,7 +51,15 @@ const zstd = process.env.RWEB_ZSTD === "raw" ? "raw" : "auto";
 const shellDir = process.env.RWEB_SHELL_DIR;
 const shell = shellDir === undefined ? undefined : ShellAssets.fromDir(shellDir);
 const site = new Site(pages, { zstd, pageLimits, shell });
-const { server, address } = await serve(site, port, host);
+const answer = listener(site);
+const server = http.createServer((req, res) => {
+  if (!answerModel(req, res)) answer(req, res);
+});
+// Longer than an answer to a page's events stays open.
+server.timeout = 120_000;
+server.listen(port, host);
+await once(server, "listening");
+const address = server.address() as AddressInfo;
 const shown = address.family === "IPv6" ? `[${address.address}]` : address.address;
 const method = zstd === "auto" && nativeZstdAvailable() ? "native" : "raw";
 console.log(`listening on http://${shown}:${address.port} (zstd: ${method})`);

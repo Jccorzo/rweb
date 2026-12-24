@@ -822,7 +822,9 @@ Nothing is on crates.io; every crate has `publish = false`.
     the same of both;
   - `sdk/typescript`: `scenePage`, a page that shows a scene and says the same in words, for whoever
     gets no scene; `encodeScene`, `decodeScene` and `SceneError`; `FrameWriter.scene`, `askedScene`,
-    `isOriginPath`.
+    `isOriginPath`;
+  - `examples/node-pages`: the showroom of the orders example (`/showroom`), with models it makes when it
+    starts; `rweb-bench --shell-check` reads it in Chrome, in words.
 
 ### Changed
 
