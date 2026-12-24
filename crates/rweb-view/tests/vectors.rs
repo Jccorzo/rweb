@@ -83,7 +83,8 @@ fn raw(name: &'static str, hex: &'static str) -> Step {
     }
 }
 
-/// A patch of these operations, given as its bytes: too many or too long to be read as text.
+/// A patch of these operations that is refused, given as its bytes: too many or too long to be read
+/// as text.
 fn long(name: &'static str, ops: &str) -> Step {
     let ops = parse_ops(ops).unwrap_or_else(|e| panic!("{name}: {e}"));
     raw(name, hex(&encode(&ops)).leak())
@@ -633,16 +634,12 @@ insert 1 2 300
                     "template 2 8 0:box key=$1 clickable=$2 flow=$3 gap=$4 background=$5 1:heading fallback=box heading_level=$6 2:text $7 1:link_box fallback=box href=$8\nuse_template 2 20 1 1 \"k\" true enum:1 0.5px #01020304 3 \"t\" url:\"/u\"",
                 ),
                 patch(
-                    "a hole in two places, a text that is empty, and no hole at all",
-                    "template 3 1 0:box key=$1 1:text $1 label=$1\ntemplate 4 0 0:text \"the same\"\nuse_template 3 30 1 2 \"\"\nuse_template 4 32 1 3\nuse_template 4 33 1 4",
+                    "holes in two places, one of them properties of two enumerated types, a text that is empty, and no hole at all",
+                    "template 3 2 0:box key=$1 flow=$2 justify=$2 1:text $1 label=$1\ntemplate 4 0 0:text \"the same\"\nuse_template 3 30 1 2 \"\" enum:1\nuse_template 4 32 1 3\nuse_template 4 33 1 4",
                 ),
                 patch(
                     "a template that a patch declared, in the next one",
                     "use_template 4 34 1 5",
-                ),
-                patch(
-                    "one hole in two properties of different enumerated values",
-                    "template 9 1 0:box flow=$1 align=$1\nuse_template 9 35 1 6 enum:1",
                 ),
                 patch(
                     "what the reader does not know: an element, a property and values",
@@ -789,9 +786,9 @@ insert 1 2 300
                     "a use with 65 values",
                     &format!("use_template 1 100 1 0{}", " \"\"".repeat(65)),
                 ),
-                long(
+                patch(
                     "with the two there are, as many templates as a tree may have",
-                    &templates(62),
+                    templates(62).leak(),
                 ),
                 patch("one template more", "template 65 0 0:box"),
                 Step {

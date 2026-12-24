@@ -176,12 +176,12 @@
       ]
     },
     {
-      "name": "a hole in two places, a text that is empty, and no hole at all",
+      "name": "holes in two places, one of them properties of two enumerated types, a text that is empty, and no hole at all",
       "kind": "patch",
       "records": [
-        ["template 3 1 0:box key=$1 1:text $1 label=$1", "101003010500010001010701020000010301"],
+        ["template 3 2 0:box key=$1 flow=$2 justify=$2 1:text $1 label=$1", "1014030209000100010109021d020701020000010301"],
         ["template 4 0 0:text \"the same\"", "101104000e0002000000087468652073616d65"],
-        ["use_template 3 30 1 2 \"\"", "1206031e01020400"],
+        ["use_template 3 30 1 2 \"\" enum:1", "1208031e010204000601"],
         ["use_template 4 32 1 3", "120404200103"],
         ["use_template 4 33 1 4", "120404210104"]
       ],
@@ -200,7 +200,7 @@
         "    21 heading fallback=box heading_level=3",
         "      22 text \"t\"",
         "    23 link_box fallback=box href=\"/u\"",
-        "  30 box key=\"\"",
+        "  30 box key=\"\" flow=row justify=center",
         "    31 text label=\"\" \"\"",
         "  32 text \"the same\"",
         "  33 text \"the same\""
@@ -227,41 +227,11 @@
         "    21 heading fallback=box heading_level=3",
         "      22 text \"t\"",
         "    23 link_box fallback=box href=\"/u\"",
-        "  30 box key=\"\"",
+        "  30 box key=\"\" flow=row justify=center",
         "    31 text label=\"\" \"\"",
         "  32 text \"the same\"",
         "  33 text \"the same\"",
         "  34 text \"the same\""
-      ]
-    },
-    {
-      "name": "one hole in two properties of different enumerated values",
-      "kind": "patch",
-      "records": [
-        ["template 9 1 0:box flow=$1 align=$1", "100a09010700010009011b01"],
-        ["use_template 9 35 1 6 enum:1", "1206092301060601"]
-      ],
-      "dump": [
-        "1 box",
-        "  2 list fallback=box total_rows=100 row_height=20",
-        "    6 row fallback=box gap=4px row_index=9",
-        "      7 link_box fallback=box href=\"/orders/9\"",
-        "        8 text \"Nine\"",
-        "    12 row fallback=box row_index=11",
-        "      13 link_box fallback=box href=\"/orders/11\"",
-        "        14 text label=\"last\" \"Order 11\"",
-        "    9 list_rest fallback=box",
-        "      10 text \"100 orders in all\"",
-        "  20 box key=\"k\" clickable=true flow=row gap=0.5px background=#01020304",
-        "    21 heading fallback=box heading_level=3",
-        "      22 text \"t\"",
-        "    23 link_box fallback=box href=\"/u\"",
-        "  30 box key=\"\"",
-        "    31 text label=\"\" \"\"",
-        "  32 text \"the same\"",
-        "  33 text \"the same\"",
-        "  34 text \"the same\"",
-        "  35 box flow=row"
       ]
     },
     {
@@ -286,14 +256,13 @@
         "    21 heading fallback=box heading_level=3",
         "      22 text \"t\"",
         "    23 link_box fallback=box href=\"/u\"",
-        "  30 box key=\"\"",
+        "  30 box key=\"\" flow=row justify=center",
         "    31 text label=\"\" \"\"",
         "  32 text \"the same\"",
         "  33 text \"the same\"",
         "  40 ?1040 fallback=box",
         "    41 text \"in it\"",
-        "  34 text \"the same\"",
-        "  35 box flow=row"
+        "  34 text \"the same\""
       ]
     },
     {
@@ -316,14 +285,13 @@
         "    21 heading fallback=box heading_level=3",
         "      22 text \"t\"",
         "    23 link_box fallback=box href=\"/u\"",
-        "  30 box key=\"\"",
+        "  30 box key=\"\" flow=row justify=center",
         "    31 text label=\"\" \"\"",
         "  32 text \"the same\"",
         "  33 text \"the same\"",
         "  40 ?1040 fallback=box",
         "    41 text \"in it\"",
-        "  34 text \"the same\"",
-        "  35 box flow=row"
+        "  34 text \"the same\""
       ]
     },
     {
@@ -346,14 +314,13 @@
         "    21 heading fallback=box heading_level=3",
         "      22 text \"t\"",
         "    23 link_box fallback=box href=\"/u\"",
-        "  30 box key=\"\"",
+        "  30 box key=\"\" flow=row justify=center",
         "    31 text label=\"\" \"\"",
         "  32 text \"the same\"",
         "  33 text \"the same\"",
         "  40 ?1040 fallback=box",
         "    41 text \"in it\"",
-        "  34 text \"the same\"",
-        "  35 box flow=row"
+        "  34 text \"the same\""
       ]
     },
     {
@@ -376,14 +343,13 @@
         "    21 heading fallback=box heading_level=3",
         "      22 text \"t\"",
         "    23 link_box fallback=box href=\"/u\"",
-        "  30 box key=\"\"",
+        "  30 box key=\"\" flow=row justify=center",
         "    31 text label=\"\" \"\"",
         "  32 text \"the same\"",
         "  33 text \"the same\"",
         "  40 ?1040 fallback=box",
         "    41 text \"in it\"",
-        "  34 text \"the same\"",
-        "  35 box flow=row"
+        "  34 text \"the same\""
       ]
     },
     {
@@ -406,14 +372,13 @@
         "    21 heading fallback=box heading_level=3",
         "      22 text \"t\"",
         "    23 link_box fallback=box href=\"/u\"",
-        "  30 box key=\"\"",
+        "  30 box key=\"\" flow=row justify=center",
         "    31 text label=\"\" \"\"",
         "  32 text \"the same\"",
         "  33 text \"the same\"",
         "  40 ?1040 fallback=box",
         "    41 text \"in it\"",
-        "  34 text \"the same\"",
-        "  35 box flow=row"
+        "  34 text \"the same\""
       ]
     },
     {
@@ -436,14 +401,13 @@
         "    21 heading fallback=box heading_level=3",
         "      22 text \"t\"",
         "    23 link_box fallback=box href=\"/u\"",
-        "  30 box key=\"\"",
+        "  30 box key=\"\" flow=row justify=center",
         "    31 text label=\"\" \"\"",
         "  32 text \"the same\"",
         "  33 text \"the same\"",
         "  40 ?1040 fallback=box",
         "    41 text \"in it\"",
-        "  34 text \"the same\"",
-        "  35 box flow=row"
+        "  34 text \"the same\""
       ]
     },
     {
@@ -466,14 +430,13 @@
         "    21 heading fallback=box heading_level=3",
         "      22 text \"t\"",
         "    23 link_box fallback=box href=\"/u\"",
-        "  30 box key=\"\"",
+        "  30 box key=\"\" flow=row justify=center",
         "    31 text label=\"\" \"\"",
         "  32 text \"the same\"",
         "  33 text \"the same\"",
         "  40 ?1040 fallback=box",
         "    41 text \"in it\"",
-        "  34 text \"the same\"",
-        "  35 box flow=row"
+        "  34 text \"the same\""
       ]
     },
     {
@@ -496,14 +459,13 @@
         "    21 heading fallback=box heading_level=3",
         "      22 text \"t\"",
         "    23 link_box fallback=box href=\"/u\"",
-        "  30 box key=\"\"",
+        "  30 box key=\"\" flow=row justify=center",
         "    31 text label=\"\" \"\"",
         "  32 text \"the same\"",
         "  33 text \"the same\"",
         "  40 ?1040 fallback=box",
         "    41 text \"in it\"",
-        "  34 text \"the same\"",
-        "  35 box flow=row"
+        "  34 text \"the same\""
       ]
     },
     {
@@ -526,14 +488,13 @@
         "    21 heading fallback=box heading_level=3",
         "      22 text \"t\"",
         "    23 link_box fallback=box href=\"/u\"",
-        "  30 box key=\"\"",
+        "  30 box key=\"\" flow=row justify=center",
         "    31 text label=\"\" \"\"",
         "  32 text \"the same\"",
         "  33 text \"the same\"",
         "  40 ?1040 fallback=box",
         "    41 text \"in it\"",
-        "  34 text \"the same\"",
-        "  35 box flow=row"
+        "  34 text \"the same\""
       ]
     },
     {
@@ -556,14 +517,13 @@
         "    21 heading fallback=box heading_level=3",
         "      22 text \"t\"",
         "    23 link_box fallback=box href=\"/u\"",
-        "  30 box key=\"\"",
+        "  30 box key=\"\" flow=row justify=center",
         "    31 text label=\"\" \"\"",
         "  32 text \"the same\"",
         "  33 text \"the same\"",
         "  40 ?1040 fallback=box",
         "    41 text \"in it\"",
-        "  34 text \"the same\"",
-        "  35 box flow=row"
+        "  34 text \"the same\""
       ]
     },
     {
@@ -586,14 +546,13 @@
         "    21 heading fallback=box heading_level=3",
         "      22 text \"t\"",
         "    23 link_box fallback=box href=\"/u\"",
-        "  30 box key=\"\"",
+        "  30 box key=\"\" flow=row justify=center",
         "    31 text label=\"\" \"\"",
         "  32 text \"the same\"",
         "  33 text \"the same\"",
         "  40 ?1040 fallback=box",
         "    41 text \"in it\"",
-        "  34 text \"the same\"",
-        "  35 box flow=row"
+        "  34 text \"the same\""
       ]
     },
     {
@@ -616,14 +575,13 @@
         "    21 heading fallback=box heading_level=3",
         "      22 text \"t\"",
         "    23 link_box fallback=box href=\"/u\"",
-        "  30 box key=\"\"",
+        "  30 box key=\"\" flow=row justify=center",
         "    31 text label=\"\" \"\"",
         "  32 text \"the same\"",
         "  33 text \"the same\"",
         "  40 ?1040 fallback=box",
         "    41 text \"in it\"",
-        "  34 text \"the same\"",
-        "  35 box flow=row"
+        "  34 text \"the same\""
       ]
     },
     {
@@ -646,14 +604,13 @@
         "    21 heading fallback=box heading_level=3",
         "      22 text \"t\"",
         "    23 link_box fallback=box href=\"/u\"",
-        "  30 box key=\"\"",
+        "  30 box key=\"\" flow=row justify=center",
         "    31 text label=\"\" \"\"",
         "  32 text \"the same\"",
         "  33 text \"the same\"",
         "  40 ?1040 fallback=box",
         "    41 text \"in it\"",
-        "  34 text \"the same\"",
-        "  35 box flow=row"
+        "  34 text \"the same\""
       ]
     },
     {
@@ -676,14 +633,13 @@
         "    21 heading fallback=box heading_level=3",
         "      22 text \"t\"",
         "    23 link_box fallback=box href=\"/u\"",
-        "  30 box key=\"\"",
+        "  30 box key=\"\" flow=row justify=center",
         "    31 text label=\"\" \"\"",
         "  32 text \"the same\"",
         "  33 text \"the same\"",
         "  40 ?1040 fallback=box",
         "    41 text \"in it\"",
-        "  34 text \"the same\"",
-        "  35 box flow=row"
+        "  34 text \"the same\""
       ]
     },
     {
@@ -706,14 +662,13 @@
         "    21 heading fallback=box heading_level=3",
         "      22 text \"t\"",
         "    23 link_box fallback=box href=\"/u\"",
-        "  30 box key=\"\"",
+        "  30 box key=\"\" flow=row justify=center",
         "    31 text label=\"\" \"\"",
         "  32 text \"the same\"",
         "  33 text \"the same\"",
         "  40 ?1040 fallback=box",
         "    41 text \"in it\"",
-        "  34 text \"the same\"",
-        "  35 box flow=row"
+        "  34 text \"the same\""
       ]
     },
     {
@@ -736,14 +691,13 @@
         "    21 heading fallback=box heading_level=3",
         "      22 text \"t\"",
         "    23 link_box fallback=box href=\"/u\"",
-        "  30 box key=\"\"",
+        "  30 box key=\"\" flow=row justify=center",
         "    31 text label=\"\" \"\"",
         "  32 text \"the same\"",
         "  33 text \"the same\"",
         "  40 ?1040 fallback=box",
         "    41 text \"in it\"",
-        "  34 text \"the same\"",
-        "  35 box flow=row"
+        "  34 text \"the same\""
       ]
     },
     {
@@ -766,14 +720,13 @@
         "    21 heading fallback=box heading_level=3",
         "      22 text \"t\"",
         "    23 link_box fallback=box href=\"/u\"",
-        "  30 box key=\"\"",
+        "  30 box key=\"\" flow=row justify=center",
         "    31 text label=\"\" \"\"",
         "  32 text \"the same\"",
         "  33 text \"the same\"",
         "  40 ?1040 fallback=box",
         "    41 text \"in it\"",
-        "  34 text \"the same\"",
-        "  35 box flow=row"
+        "  34 text \"the same\""
       ]
     },
     {
@@ -796,14 +749,13 @@
         "    21 heading fallback=box heading_level=3",
         "      22 text \"t\"",
         "    23 link_box fallback=box href=\"/u\"",
-        "  30 box key=\"\"",
+        "  30 box key=\"\" flow=row justify=center",
         "    31 text label=\"\" \"\"",
         "  32 text \"the same\"",
         "  33 text \"the same\"",
         "  40 ?1040 fallback=box",
         "    41 text \"in it\"",
-        "  34 text \"the same\"",
-        "  35 box flow=row"
+        "  34 text \"the same\""
       ]
     },
     {
@@ -826,14 +778,13 @@
         "    21 heading fallback=box heading_level=3",
         "      22 text \"t\"",
         "    23 link_box fallback=box href=\"/u\"",
-        "  30 box key=\"\"",
+        "  30 box key=\"\" flow=row justify=center",
         "    31 text label=\"\" \"\"",
         "  32 text \"the same\"",
         "  33 text \"the same\"",
         "  40 ?1040 fallback=box",
         "    41 text \"in it\"",
-        "  34 text \"the same\"",
-        "  35 box flow=row"
+        "  34 text \"the same\""
       ]
     },
     {
@@ -856,14 +807,13 @@
         "    21 heading fallback=box heading_level=3",
         "      22 text \"t\"",
         "    23 link_box fallback=box href=\"/u\"",
-        "  30 box key=\"\"",
+        "  30 box key=\"\" flow=row justify=center",
         "    31 text label=\"\" \"\"",
         "  32 text \"the same\"",
         "  33 text \"the same\"",
         "  40 ?1040 fallback=box",
         "    41 text \"in it\"",
-        "  34 text \"the same\"",
-        "  35 box flow=row"
+        "  34 text \"the same\""
       ]
     },
     {
@@ -886,14 +836,13 @@
         "    21 heading fallback=box heading_level=3",
         "      22 text \"t\"",
         "    23 link_box fallback=box href=\"/u\"",
-        "  30 box key=\"\"",
+        "  30 box key=\"\" flow=row justify=center",
         "    31 text label=\"\" \"\"",
         "  32 text \"the same\"",
         "  33 text \"the same\"",
         "  40 ?1040 fallback=box",
         "    41 text \"in it\"",
-        "  34 text \"the same\"",
-        "  35 box flow=row"
+        "  34 text \"the same\""
       ]
     },
     {
@@ -916,14 +865,13 @@
         "    21 heading fallback=box heading_level=3",
         "      22 text \"t\"",
         "    23 link_box fallback=box href=\"/u\"",
-        "  30 box key=\"\"",
+        "  30 box key=\"\" flow=row justify=center",
         "    31 text label=\"\" \"\"",
         "  32 text \"the same\"",
         "  33 text \"the same\"",
         "  40 ?1040 fallback=box",
         "    41 text \"in it\"",
-        "  34 text \"the same\"",
-        "  35 box flow=row"
+        "  34 text \"the same\""
       ]
     },
     {
@@ -946,14 +894,13 @@
         "    21 heading fallback=box heading_level=3",
         "      22 text \"t\"",
         "    23 link_box fallback=box href=\"/u\"",
-        "  30 box key=\"\"",
+        "  30 box key=\"\" flow=row justify=center",
         "    31 text label=\"\" \"\"",
         "  32 text \"the same\"",
         "  33 text \"the same\"",
         "  40 ?1040 fallback=box",
         "    41 text \"in it\"",
-        "  34 text \"the same\"",
-        "  35 box flow=row"
+        "  34 text \"the same\""
       ]
     },
     {
@@ -976,14 +923,13 @@
         "    21 heading fallback=box heading_level=3",
         "      22 text \"t\"",
         "    23 link_box fallback=box href=\"/u\"",
-        "  30 box key=\"\"",
+        "  30 box key=\"\" flow=row justify=center",
         "    31 text label=\"\" \"\"",
         "  32 text \"the same\"",
         "  33 text \"the same\"",
         "  40 ?1040 fallback=box",
         "    41 text \"in it\"",
-        "  34 text \"the same\"",
-        "  35 box flow=row"
+        "  34 text \"the same\""
       ]
     },
     {
@@ -1008,14 +954,13 @@
         "    21 heading fallback=box heading_level=3",
         "      22 text \"t\"",
         "    23 link_box fallback=box href=\"/u\"",
-        "  30 box key=\"\"",
+        "  30 box key=\"\" flow=row justify=center",
         "    31 text label=\"\" \"\"",
         "  32 text \"the same\"",
         "  33 text \"the same\"",
         "  40 ?1040 fallback=box",
         "    41 text \"in it\"",
-        "  34 text \"the same\"",
-        "  35 box flow=row"
+        "  34 text \"the same\""
       ]
     },
     {
@@ -1041,14 +986,13 @@
         "    21 heading fallback=box heading_level=3",
         "      22 text \"t\"",
         "    23 link_box fallback=box href=\"/u\"",
-        "  30 box key=\"\"",
+        "  30 box key=\"\" flow=row justify=center",
         "    31 text label=\"\" \"\"",
         "  32 text \"the same\"",
         "  33 text \"the same\"",
         "  40 ?1040 fallback=box",
         "    41 text \"in it\"",
-        "  34 text \"the same\"",
-        "  35 box flow=row"
+        "  34 text \"the same\""
       ]
     },
     {
@@ -1073,14 +1017,13 @@
         "    21 heading fallback=box heading_level=3",
         "      22 text \"t\"",
         "    23 link_box fallback=box href=\"/u\"",
-        "  30 box key=\"\"",
+        "  30 box key=\"\" flow=row justify=center",
         "    31 text label=\"\" \"\"",
         "  32 text \"the same\"",
         "  33 text \"the same\"",
         "  40 ?1040 fallback=box",
         "    41 text \"in it\"",
-        "  34 text \"the same\"",
-        "  35 box flow=row"
+        "  34 text \"the same\""
       ]
     },
     {
@@ -1106,14 +1049,13 @@
         "    21 heading fallback=box heading_level=3",
         "      22 text \"t\"",
         "    23 link_box fallback=box href=\"/u\"",
-        "  30 box key=\"\"",
+        "  30 box key=\"\" flow=row justify=center",
         "    31 text label=\"\" \"\"",
         "  32 text \"the same\"",
         "  33 text \"the same\"",
         "  40 ?1040 fallback=box",
         "    41 text \"in it\"",
-        "  34 text \"the same\"",
-        "  35 box flow=row"
+        "  34 text \"the same\""
       ]
     },
     {
@@ -1138,14 +1080,13 @@
         "    21 heading fallback=box heading_level=3",
         "      22 text \"t\"",
         "    23 link_box fallback=box href=\"/u\"",
-        "  30 box key=\"\"",
+        "  30 box key=\"\" flow=row justify=center",
         "    31 text label=\"\" \"\"",
         "  32 text \"the same\"",
         "  33 text \"the same\"",
         "  40 ?1040 fallback=box",
         "    41 text \"in it\"",
-        "  34 text \"the same\"",
-        "  35 box flow=row"
+        "  34 text \"the same\""
       ]
     },
     {
@@ -1170,14 +1111,13 @@
         "    21 heading fallback=box heading_level=3",
         "      22 text \"t\"",
         "    23 link_box fallback=box href=\"/u\"",
-        "  30 box key=\"\"",
+        "  30 box key=\"\" flow=row justify=center",
         "    31 text label=\"\" \"\"",
         "  32 text \"the same\"",
         "  33 text \"the same\"",
         "  40 ?1040 fallback=box",
         "    41 text \"in it\"",
-        "  34 text \"the same\"",
-        "  35 box flow=row"
+        "  34 text \"the same\""
       ]
     },
     {
@@ -1202,14 +1142,13 @@
         "    21 heading fallback=box heading_level=3",
         "      22 text \"t\"",
         "    23 link_box fallback=box href=\"/u\"",
-        "  30 box key=\"\"",
+        "  30 box key=\"\" flow=row justify=center",
         "    31 text label=\"\" \"\"",
         "  32 text \"the same\"",
         "  33 text \"the same\"",
         "  40 ?1040 fallback=box",
         "    41 text \"in it\"",
-        "  34 text \"the same\"",
-        "  35 box flow=row"
+        "  34 text \"the same\""
       ]
     },
     {
@@ -1234,14 +1173,13 @@
         "    21 heading fallback=box heading_level=3",
         "      22 text \"t\"",
         "    23 link_box fallback=box href=\"/u\"",
-        "  30 box key=\"\"",
+        "  30 box key=\"\" flow=row justify=center",
         "    31 text label=\"\" \"\"",
         "  32 text \"the same\"",
         "  33 text \"the same\"",
         "  40 ?1040 fallback=box",
         "    41 text \"in it\"",
-        "  34 text \"the same\"",
-        "  35 box flow=row"
+        "  34 text \"the same\""
       ]
     },
     {
@@ -1266,14 +1204,13 @@
         "    21 heading fallback=box heading_level=3",
         "      22 text \"t\"",
         "    23 link_box fallback=box href=\"/u\"",
-        "  30 box key=\"\"",
+        "  30 box key=\"\" flow=row justify=center",
         "    31 text label=\"\" \"\"",
         "  32 text \"the same\"",
         "  33 text \"the same\"",
         "  40 ?1040 fallback=box",
         "    41 text \"in it\"",
-        "  34 text \"the same\"",
-        "  35 box flow=row"
+        "  34 text \"the same\""
       ]
     },
     {
@@ -1298,14 +1235,13 @@
         "    21 heading fallback=box heading_level=3",
         "      22 text \"t\"",
         "    23 link_box fallback=box href=\"/u\"",
-        "  30 box key=\"\"",
+        "  30 box key=\"\" flow=row justify=center",
         "    31 text label=\"\" \"\"",
         "  32 text \"the same\"",
         "  33 text \"the same\"",
         "  40 ?1040 fallback=box",
         "    41 text \"in it\"",
-        "  34 text \"the same\"",
-        "  35 box flow=row"
+        "  34 text \"the same\""
       ]
     },
     {
@@ -1330,14 +1266,13 @@
         "    21 heading fallback=box heading_level=3",
         "      22 text \"t\"",
         "    23 link_box fallback=box href=\"/u\"",
-        "  30 box key=\"\"",
+        "  30 box key=\"\" flow=row justify=center",
         "    31 text label=\"\" \"\"",
         "  32 text \"the same\"",
         "  33 text \"the same\"",
         "  40 ?1040 fallback=box",
         "    41 text \"in it\"",
-        "  34 text \"the same\"",
-        "  35 box flow=row"
+        "  34 text \"the same\""
       ]
     },
     {
@@ -1362,14 +1297,13 @@
         "    21 heading fallback=box heading_level=3",
         "      22 text \"t\"",
         "    23 link_box fallback=box href=\"/u\"",
-        "  30 box key=\"\"",
+        "  30 box key=\"\" flow=row justify=center",
         "    31 text label=\"\" \"\"",
         "  32 text \"the same\"",
         "  33 text \"the same\"",
         "  40 ?1040 fallback=box",
         "    41 text \"in it\"",
-        "  34 text \"the same\"",
-        "  35 box flow=row"
+        "  34 text \"the same\""
       ]
     },
     {
@@ -1394,14 +1328,13 @@
         "    21 heading fallback=box heading_level=3",
         "      22 text \"t\"",
         "    23 link_box fallback=box href=\"/u\"",
-        "  30 box key=\"\"",
+        "  30 box key=\"\" flow=row justify=center",
         "    31 text label=\"\" \"\"",
         "  32 text \"the same\"",
         "  33 text \"the same\"",
         "  40 ?1040 fallback=box",
         "    41 text \"in it\"",
-        "  34 text \"the same\"",
-        "  35 box flow=row"
+        "  34 text \"the same\""
       ]
     },
     {
@@ -1426,14 +1359,13 @@
         "    21 heading fallback=box heading_level=3",
         "      22 text \"t\"",
         "    23 link_box fallback=box href=\"/u\"",
-        "  30 box key=\"\"",
+        "  30 box key=\"\" flow=row justify=center",
         "    31 text label=\"\" \"\"",
         "  32 text \"the same\"",
         "  33 text \"the same\"",
         "  40 ?1040 fallback=box",
         "    41 text \"in it\"",
-        "  34 text \"the same\"",
-        "  35 box flow=row"
+        "  34 text \"the same\""
       ]
     },
     {
@@ -1459,14 +1391,13 @@
         "    21 heading fallback=box heading_level=3",
         "      22 text \"t\"",
         "    23 link_box fallback=box href=\"/u\"",
-        "  30 box key=\"\"",
+        "  30 box key=\"\" flow=row justify=center",
         "    31 text label=\"\" \"\"",
         "  32 text \"the same\"",
         "  33 text \"the same\"",
         "  40 ?1040 fallback=box",
         "    41 text \"in it\"",
-        "  34 text \"the same\"",
-        "  35 box flow=row"
+        "  34 text \"the same\""
       ]
     },
     {
@@ -1493,14 +1424,13 @@
         "    21 heading fallback=box heading_level=3",
         "      22 text \"t\"",
         "    23 link_box fallback=box href=\"/u\"",
-        "  30 box key=\"\"",
+        "  30 box key=\"\" flow=row justify=center",
         "    31 text label=\"\" \"\"",
         "  32 text \"the same\"",
         "  33 text \"the same\"",
         "  40 ?1040 fallback=box",
         "    41 text \"in it\"",
-        "  34 text \"the same\"",
-        "  35 box flow=row"
+        "  34 text \"the same\""
       ]
     },
     {
@@ -1525,14 +1455,13 @@
         "    21 heading fallback=box heading_level=3",
         "      22 text \"t\"",
         "    23 link_box fallback=box href=\"/u\"",
-        "  30 box key=\"\"",
+        "  30 box key=\"\" flow=row justify=center",
         "    31 text label=\"\" \"\"",
         "  32 text \"the same\"",
         "  33 text \"the same\"",
         "  40 ?1040 fallback=box",
         "    41 text \"in it\"",
-        "  34 text \"the same\"",
-        "  35 box flow=row"
+        "  34 text \"the same\""
       ]
     },
     {
@@ -1558,14 +1487,13 @@
         "    21 heading fallback=box heading_level=3",
         "      22 text \"t\"",
         "    23 link_box fallback=box href=\"/u\"",
-        "  30 box key=\"\"",
+        "  30 box key=\"\" flow=row justify=center",
         "    31 text label=\"\" \"\"",
         "  32 text \"the same\"",
         "  33 text \"the same\"",
         "  40 ?1040 fallback=box",
         "    41 text \"in it\"",
-        "  34 text \"the same\"",
-        "  35 box flow=row"
+        "  34 text \"the same\""
       ]
     },
     {
@@ -1590,14 +1518,13 @@
         "    21 heading fallback=box heading_level=3",
         "      22 text \"t\"",
         "    23 link_box fallback=box href=\"/u\"",
-        "  30 box key=\"\"",
+        "  30 box key=\"\" flow=row justify=center",
         "    31 text label=\"\" \"\"",
         "  32 text \"the same\"",
         "  33 text \"the same\"",
         "  40 ?1040 fallback=box",
         "    41 text \"in it\"",
-        "  34 text \"the same\"",
-        "  35 box flow=row"
+        "  34 text \"the same\""
       ]
     },
     {
@@ -1723,7 +1650,70 @@
     {
       "name": "with the two there are, as many templates as a tree may have",
       "kind": "patch",
-      "bytes": "100603000300010010060400030001001006050003000100100606000300010010060700030001001006080003000100100609000300010010060a000300010010060b000300010010060c000300010010060d000300010010060e000300010010060f0003000100100610000300010010061100030001001006120003000100100613000300010010061400030001001006150003000100100616000300010010061700030001001006180003000100100619000300010010061a000300010010061b000300010010061c000300010010061d000300010010061e000300010010061f0003000100100620000300010010062100030001001006220003000100100623000300010010062400030001001006250003000100100626000300010010062700030001001006280003000100100629000300010010062a000300010010062b000300010010062c000300010010062d000300010010062e000300010010062f0003000100100630000300010010063100030001001006320003000100100633000300010010063400030001001006350003000100100636000300010010063700030001001006380003000100100639000300010010063a000300010010063b000300010010063c000300010010063d000300010010063e000300010010063f00030001001006400003000100",
+      "records": [
+        ["template 3 0 0:box", "1006030003000100"],
+        ["template 4 0 0:box", "1006040003000100"],
+        ["template 5 0 0:box", "1006050003000100"],
+        ["template 6 0 0:box", "1006060003000100"],
+        ["template 7 0 0:box", "1006070003000100"],
+        ["template 8 0 0:box", "1006080003000100"],
+        ["template 9 0 0:box", "1006090003000100"],
+        ["template 10 0 0:box", "10060a0003000100"],
+        ["template 11 0 0:box", "10060b0003000100"],
+        ["template 12 0 0:box", "10060c0003000100"],
+        ["template 13 0 0:box", "10060d0003000100"],
+        ["template 14 0 0:box", "10060e0003000100"],
+        ["template 15 0 0:box", "10060f0003000100"],
+        ["template 16 0 0:box", "1006100003000100"],
+        ["template 17 0 0:box", "1006110003000100"],
+        ["template 18 0 0:box", "1006120003000100"],
+        ["template 19 0 0:box", "1006130003000100"],
+        ["template 20 0 0:box", "1006140003000100"],
+        ["template 21 0 0:box", "1006150003000100"],
+        ["template 22 0 0:box", "1006160003000100"],
+        ["template 23 0 0:box", "1006170003000100"],
+        ["template 24 0 0:box", "1006180003000100"],
+        ["template 25 0 0:box", "1006190003000100"],
+        ["template 26 0 0:box", "10061a0003000100"],
+        ["template 27 0 0:box", "10061b0003000100"],
+        ["template 28 0 0:box", "10061c0003000100"],
+        ["template 29 0 0:box", "10061d0003000100"],
+        ["template 30 0 0:box", "10061e0003000100"],
+        ["template 31 0 0:box", "10061f0003000100"],
+        ["template 32 0 0:box", "1006200003000100"],
+        ["template 33 0 0:box", "1006210003000100"],
+        ["template 34 0 0:box", "1006220003000100"],
+        ["template 35 0 0:box", "1006230003000100"],
+        ["template 36 0 0:box", "1006240003000100"],
+        ["template 37 0 0:box", "1006250003000100"],
+        ["template 38 0 0:box", "1006260003000100"],
+        ["template 39 0 0:box", "1006270003000100"],
+        ["template 40 0 0:box", "1006280003000100"],
+        ["template 41 0 0:box", "1006290003000100"],
+        ["template 42 0 0:box", "10062a0003000100"],
+        ["template 43 0 0:box", "10062b0003000100"],
+        ["template 44 0 0:box", "10062c0003000100"],
+        ["template 45 0 0:box", "10062d0003000100"],
+        ["template 46 0 0:box", "10062e0003000100"],
+        ["template 47 0 0:box", "10062f0003000100"],
+        ["template 48 0 0:box", "1006300003000100"],
+        ["template 49 0 0:box", "1006310003000100"],
+        ["template 50 0 0:box", "1006320003000100"],
+        ["template 51 0 0:box", "1006330003000100"],
+        ["template 52 0 0:box", "1006340003000100"],
+        ["template 53 0 0:box", "1006350003000100"],
+        ["template 54 0 0:box", "1006360003000100"],
+        ["template 55 0 0:box", "1006370003000100"],
+        ["template 56 0 0:box", "1006380003000100"],
+        ["template 57 0 0:box", "1006390003000100"],
+        ["template 58 0 0:box", "10063a0003000100"],
+        ["template 59 0 0:box", "10063b0003000100"],
+        ["template 60 0 0:box", "10063c0003000100"],
+        ["template 61 0 0:box", "10063d0003000100"],
+        ["template 62 0 0:box", "10063e0003000100"],
+        ["template 63 0 0:box", "10063f0003000100"],
+        ["template 64 0 0:box", "1006400003000100"]
+      ],
       "dump": [
         "1 box",
         "  50 box",

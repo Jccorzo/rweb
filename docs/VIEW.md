@@ -552,7 +552,7 @@ order to one tree that starts empty. A step has:
 - `name`, and `kind`: `snapshot` or `patch`;
 - either `records`, a list of `[text, hex]` pairs (an operation in the text form and its
   record's bytes; the batch is the records' bytes in order), or `bytes`, the whole batch in hex
-  (for input no operation can express, or that would fill pages as text);
+  (for refused input that no operation can express, or that would fill pages as text);
 - `canonical: true` when the batch is the tree's one encoding (section 7);
 - `error`, when the batch is refused: `offset` and `code`;
 - `dump`: the tree's dump after the step, as lines (unchanged by a refused step).
