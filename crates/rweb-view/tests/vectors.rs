@@ -806,7 +806,7 @@ insert 1 2 300
         },
         Source {
             file: "18-rows.json",
-            about: "The rows of long lists as a producer sends them to a reader that knows templates (docs/VIEW.md, section 20). Each step is what one producer makes of the page the step's dump shows, the steps in order; a snapshot after the first is of one that was told its reader no longer follows. So a producer in any language, given the same pages, writes these bytes. The steps: rows that are alike; the list moved on, by a row that is a use of what was declared before; what was the same in all of them differing in some; rows of a second kind among them; rows that are alike but have too little in common for a template to pay, and one that no other is like; the same page, which sends nothing; two rows whose own lists hold rows, alike and not; and the view whole again, which declares anew what it uses, before one row more of it. Then what a rule only near this one gets wrong: one row that says another word, which gets a template because there is one of its kind; two rows whose template goes on from the last of their kind and not from the first; two new kinds in one batch, their templates in the order of the first row of each, and the same two the other way round; a whole view after a node in two of its rows was replaced, whose ids count up only as far as that node; the rows in rows of two kinds, looked at in the order of the batch and not a kind at a time; and a row of more nodes than a template may have, whose inner row is looked at together with the rows around it.",
+            about: "The rows of long lists as a producer sends them to a reader that knows templates (docs/VIEW.md, section 20). Each step is what one producer makes of the page the step's dump shows, the steps in order; a snapshot after the first is of one that was told its reader no longer follows. So a producer in any language, given the same pages, writes these bytes. The steps: rows that are alike; the list moved on, by a row that is a use of what was declared before; what was the same in all of them differing in some; rows of a second kind among them; rows that are alike but have too little in common for a template to pay, and one that no other is like; the same page, which sends nothing; two rows whose own lists hold rows, alike and not; and the view whole again, which declares anew what it uses, before one row more of it. Then what a rule only near this one gets wrong: one row that says another word, which gets a template because there is one of its kind; two rows whose template goes on from the last of their kind and not from the first; two new kinds in one batch, their templates in the order of the first row of each, and the same two the other way round; a whole view after a node in two of its rows was replaced, whose ids count up only as far as that node; the rows in rows of two kinds, looked at in the order of the batch and not a kind at a time; a row of more nodes than a template may have, whose inner row is looked at together with the rows around it; and a whole view after a node of a row that holds rows was replaced, twice: before the list of them, and in the second of them. The rows that begin after that node are looked at together with the rows around the one that holds them.",
             steps: rows(),
         },
     ]
@@ -963,6 +963,21 @@ fn rows() -> Vec<Step> {
         (
             "a whole view of it, with one template for the row after that text and the one beside",
             list([after(60, Desc::text("Later")), sent("sent")(61)]),
+        ),
+        (
+            "a row that holds three, the second with a box where the others have a text",
+            list([
+                holds(70, list([sent("sent")(0), empty(1), sent("sent")(2)])),
+                sent("sent")(71),
+            ]),
+        ),
+        (
+            "the text there, inside",
+            list([of_lists(70, 0..3), sent("sent")(71)]),
+        ),
+        (
+            "a whole view of it, with the third looked at beside the row around it, before the first",
+            list([of_lists(70, 0..3), sent("sent")(71)]),
         ),
     ];
     let steps = pages.into_iter().map(|(name, page)| {

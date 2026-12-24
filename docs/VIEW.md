@@ -1837,7 +1837,8 @@ rows that the batch creates said shorter, by one rule:
 - **A row is taken only as far as its nodes' ids count up** by one from its first, since a use gives no
   others. So it is in a snapshot, where a node of a row was replaced since the row was made: the row is
   of the kind of what it has before that node. What follows is no part of it and goes as it is, but for
-  the rows of the lists in it, which are looked at together with the rows around it.
+  the rows that begin after that node, in whichever list: they are looked at together with the rows
+  around it.
 - **A snapshot** starts again with no template, the one after `Producer::resync` too, and declares
   what it uses.
 
