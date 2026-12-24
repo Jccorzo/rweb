@@ -172,7 +172,7 @@ function f32(n: number): number {
   return Math.fround(n) + 0;
 }
 
-/** What a field that is left out says. */
+/** What a field that is left out says. A scene that is read has copies of these: it is its owner's to change. */
 const LEFT_OUT = {
   clip: [f32(0.1), 1000],
   eye: [0, 0, 5],
@@ -416,7 +416,7 @@ class SceneReader {
     const there = new Map<string, number>();
     let sees = 0;
     let [near, far]: readonly number[] = LEFT_OUT.clip;
-    let [eye, target, up]: Vec3[] = [LEFT_OUT.eye, LEFT_OUT.target, LEFT_OUT.up];
+    let [eye, target, up]: Vec3[] = [[...LEFT_OUT.eye], [...LEFT_OUT.target], [...LEFT_OUT.up]];
     let orbit: SceneOrbit | null = null;
     for (const { tag, value: v } of this.fields(record, CAMERA, there)) {
       if (tag === CAMERA.fov_y) sees = this.numbers(v, "fov_y", 1, ([d]) => d! > 0 && d! < 180)[0]!;
@@ -481,8 +481,8 @@ class SceneReader {
   model(record: Item): SceneModel {
     const there = new Map<string, number>();
     let [id, src] = ["", ""];
-    let translation: Vec3 = LEFT_OUT.translation;
-    let rotation: Vec4 = LEFT_OUT.rotation;
+    let translation: Vec3 = [...LEFT_OUT.translation];
+    let rotation: Vec4 = [...LEFT_OUT.rotation];
     let scale: Vec3 = [1, 1, 1];
     let [pickable, cast_shadows] = [false, true];
     for (const { tag, value: v } of this.fields(record, MODEL, there)) {

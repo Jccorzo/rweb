@@ -149,6 +149,19 @@ test("a scene that leaves something out says what a scene that says it does", ()
   assert.deepEqual(decodeScene(encodeScene(short)), rounded({ ...long, lights: long.lights!.map((l) => ({ ...l, color: [1, 1, 1, 1] })), camera: { ...long.camera, target: [0, 0, 0] }, shader: { source: "s", params: Array(4).fill([0, 0, 0, 0]) } }));
 });
 
+test("a scene that was read is its owner's to change", () => {
+  const short: Scene = { camera, lights: [{ kind: "ambient", intensity: 1 }], models: [chair], shader: { source: "" } };
+  const [hex, before] = [toHex(encodeScene(short)), structuredClone(decodeScene(encodeScene(short)))];
+  const read = decodeScene(encodeScene(short));
+  const { eye, target, up } = read.camera;
+  const { translation, rotation, scale } = read.models[0]!;
+  // Only the compiler keeps a page from this, and a page in JavaScript has none.
+  for (const list of [eye, target, up, read.lights[0]!.color, translation, rotation, scale, ...read.shader!.params!] as unknown as number[][]) list.fill(9);
+  assert.deepEqual(decodeScene(encodeScene(short)), before);
+  assert.equal(toHex(encodeScene(short)), hex);
+  assert.notEqual(toHex(encodeScene({ camera: { fov_y: 45, eye: [9, 9, 9], target: [0, 0, 0] } })), toHex(encodeScene({ camera })));
+});
+
 test("a number is written as the nearest binary32, and a zero without a sign", () => {
   const at = (x: number): Scene => ({ camera: { fov_y: 45, eye: [x, 1, 5] }, models: [{ ...chair, translation: [x, 1, 0], scale: [1, x, 1] }], background: [x, 0, 0], shader: { source: "", params: [[1, x, 0, 0]] } });
   for (const zero of [-0, 1e-50, -1e-50]) assert.equal(toHex(encodeScene(at(zero))), toHex(encodeScene(at(0))), String(zero));
