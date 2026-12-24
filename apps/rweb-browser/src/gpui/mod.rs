@@ -735,20 +735,14 @@ impl BrowserWindow {
             .filter_map(|i| self.tabs.id(i))
             .collect();
         self.ui.retain(|id, _| live.contains(id));
-        // Only the tab in front is shown: the others do nothing ahead, and their pages' timers
-        // wait.
-        let active = self.tabs.active_index();
-        for i in 0..self.tabs.len() {
-            let Some(tab) = self.tabs.get_mut(i) else {
-                continue;
-            };
-            let hidden = i != active;
-            if tab.is_hidden() != hidden {
-                tab.set_hidden(hidden);
-                if let Some(id) = self.tabs.id(i) {
-                    self.await_due(id, cx);
-                }
-            }
+    }
+
+    /// Other tabs may be on screen now: the timers of a page wait while its tab is not, and go on
+    /// once it is.
+    fn await_shown(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<u64> = self.tabs.ids().collect();
+        for id in ids {
+            self.await_due(id, cx);
         }
     }
 
@@ -759,6 +753,7 @@ impl BrowserWindow {
         self.set_engine_info(false, cx);
         self.tabs.new_tab();
         self.ensure_ui(window, cx);
+        self.await_shown(cx);
         self.find.apply(FindEvent::Close);
         self.focus_url(window, cx);
         cx.notify();
@@ -770,6 +765,7 @@ impl BrowserWindow {
         self.tabs.close(index);
         self.send_departures(cx);
         self.ensure_ui(window, cx);
+        self.await_shown(cx);
         self.find.apply(FindEvent::Close);
         cx.notify();
     }
@@ -778,6 +774,7 @@ impl BrowserWindow {
     pub fn select_tab(&mut self, index: usize, cx: &mut Context<Self>) {
         self.set_engine_info(false, cx);
         if self.tabs.select(index) {
+            self.await_shown(cx);
             self.find.apply(FindEvent::Close);
         }
         cx.notify();

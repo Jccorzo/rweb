@@ -2,10 +2,11 @@
 //! which there are and which show.
 //!
 //! What tabs there are, in what order, on which desk, which is active and which are squares on
-//! the stage is [`Desks`]'. A move of it goes through [`Tabs::apply`], which has the pages, the web
+//! the stage is [`Desks`]'. A move of it goes through [`Tabs::apply`], which has the pages and the web
 //! surfaces follow: a page is made for a tab that was opened, closed with one that was closed, and
-//! the window's [`WebSurfaces`] are told which tab is in front, whose surface their pool shows, hiding
-//! (or hibernating) the others. The find through the stage ([`StageFind`]) is asked with what the
+//! hidden exactly while its tab is not on screen ([`BrowserTab::set_hidden`]); and the window's
+//! [`WebSurfaces`] are told which tabs are on screen, whose surfaces their pool shows, hiding (or
+//! hibernating) the others. The find through the stage ([`StageFind`]) is asked with what the
 //! squares on screen show at the time, so it follows by itself.
 //!
 //! What the other methods say of tabs by index is of the desk in front, in its bar's order; a
@@ -106,6 +107,15 @@ impl Tabs {
             }
         }
         self.front();
+        let shown = self.desks.on_screen();
+        for (desk, pages) in self.desks.all().iter().zip(&mut self.pages) {
+            for (id, tab) in desk.tabs().zip(pages) {
+                let hidden = !shown.contains(&id);
+                if tab.is_hidden() != hidden {
+                    tab.set_hidden(hidden);
+                }
+            }
+        }
         Ok(effects)
     }
 
@@ -162,9 +172,11 @@ impl Tabs {
         tabs.map(BrowserTab::web_key).collect()
     }
 
-    /// Tells the surfaces which tab is in front: none while the stage is empty.
+    /// Tells the surfaces which tabs are on screen: none while the stage is empty.
     fn front(&self) {
-        self.web.set_active(self.web_on_screen().first().copied());
+        // There are never more than may show, and a web view that cannot be made again is closed:
+        // there is nothing to show instead.
+        let _ = self.web.set_shown(&self.web_on_screen());
     }
 
     /// Hands what the web surfaces sent to their tabs, on every desk (see
@@ -204,13 +216,17 @@ impl Tabs {
     /// Makes tab `index` active, alone on the stage unless it is a square already; whether it
     /// exists.
     pub fn select(&mut self, index: usize) -> bool {
-        self.id(index).is_some_and(|tab| {
-            let mv = if self.desks.current().is_on_stage(tab) {
-                StageMove::Focus(tab)
-            } else {
-                StageMove::Solo(tab)
-            };
-            self.apply(mv).is_ok()
+        self.to_select(index)
+            .is_some_and(|mv| self.apply(mv).is_ok())
+    }
+
+    /// The move that makes tab `index` active, if it exists ([`Tabs::select`]).
+    pub fn to_select(&self, index: usize) -> Option<StageMove> {
+        let tab = self.id(index)?;
+        Some(if self.desks.current().is_on_stage(tab) {
+            StageMove::Focus(tab)
+        } else {
+            StageMove::Solo(tab)
         })
     }
 
@@ -300,6 +316,11 @@ impl Tabs {
         } else {
             Err(NotAhead::Hidden)
         }
+    }
+
+    /// The ids of the tabs of every desk, a desk's in its bar's order.
+    pub fn ids(&self) -> impl Iterator<Item = TabKey> + '_ {
+        self.desks.all().iter().flat_map(|desk| desk.tabs())
     }
 
     /// A stable id per tab (not reused): what the window keys its per-tab views by, and the

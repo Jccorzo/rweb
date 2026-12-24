@@ -11,8 +11,7 @@
 //! # Which are shown, and where
 //!
 //! The window says which tabs are on the screen ([`WebSurfaces::set_shown`], up to
-//! [`MAX_SHOWN_SURFACES`]; the tab list, which has one tab in front, says it with
-//! [`WebSurfaces::set_active`]), where each is ([`WebSurfaces::place_many`], or
+//! [`MAX_SHOWN_SURFACES`]; [`WebSurfaces::set_active`] says it of one), where each is ([`WebSurfaces::place_many`], or
 //! [`WebSurfaces::place`] for one page area they all fill) and which of them moves on or off
 //! the screen ([`WebSurfaces::set_in_flight`]). All of it is said of tabs, not of surfaces: a
 //! tab whose page is still loading, or is not HTML, has no surface, and the one it opens later
@@ -444,8 +443,8 @@ impl WebSurfaces {
         key
     }
 
-    /// The tab `key` is the one in front (or none is): its surface is shown, any other
-    /// hidden. The tab list calls this on every select, new tab and close.
+    /// The tab `key` is the only one on the screen (or none is): its surface is shown, any other
+    /// hidden.
     pub fn set_active(&self, key: Option<TabKey>) {
         // A web view that cannot be made again is closed; there is nothing to show instead.
         let _ = self.set_shown(key.as_slice());

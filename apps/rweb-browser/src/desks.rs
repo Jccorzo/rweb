@@ -70,7 +70,7 @@ pub enum MobileStageMode {
     /// The active one.
     #[default]
     OneUp,
-    /// The active one and the one after it, one above the other, each half as high as the stage.
+    /// The active one and one beside it, one above the other, each half as high as the stage.
     TwoUpSplit,
 }
 
@@ -95,6 +95,8 @@ pub struct Desk {
     tabs: Vec<(TabKey, TabMeta)>,
     tree: Option<BspNode>,
     active: Option<TabKey>,
+    /// The first of the squares a narrow window showed last ([`Desks::on_screen`]).
+    first: Option<TabKey>,
     arrivals: u64,
 }
 
@@ -263,7 +265,7 @@ pub enum StageMove {
     /// was the only square, the tab after it in the bar (else the one before) comes on the stage;
     /// if it was the last tab, an empty one is opened.
     Close(TabKey),
-    /// Makes a square the active one.
+    /// Makes a square the active one. One that is on screen changes nothing of what is.
     Focus(TabKey),
     /// Puts a tab on the stage: a docked one comes out of the bar, a square goes elsewhere. It
     /// becomes active.
@@ -513,9 +515,13 @@ impl Desks {
                 MobileStageMode::OneUp => 1,
                 MobileStageMode::TwoUpSplit => 2,
             };
-            let active = squares.iter().position(|t| Some(*t) == desk.active);
-            // The active one and those after it, or as many of the last ones as it takes.
-            let first = active.unwrap_or(0).min(squares.len().saturating_sub(most));
+            let at = |tab: Option<TabKey>| squares.iter().position(|t| Some(*t) == tab);
+            let active = at(desk.active).unwrap_or(0);
+            // From the first one shown before, but for as far as the active one is not among them;
+            // or as many of the last ones as it takes.
+            let first = at(desk.first).unwrap_or(active);
+            let first = first.clamp((active + 1).saturating_sub(most), active);
+            let first = first.min(squares.len().saturating_sub(most));
             squares.drain(..first);
             squares.truncate(most);
         }
@@ -527,9 +533,12 @@ impl Desks {
         self.on_screen().contains(&tab)
     }
 
-    /// How the squares on screen are framed. `pulling`: a tab is being pulled out of the bar.
+    /// How the squares on screen are framed. `pulling`: a tab is being pulled out of the bar. In a
+    /// narrow window one is framed while there are others on the stage, which do not show; one that
+    /// has the stage alone goes from edge to edge in a window of any width.
     pub fn frame_mode(&self, pulling: bool) -> StageFrameMode {
-        StageFrameMode::of(self.on_screen().len(), pulling, self.narrow)
+        let others = self.narrow && self.current().squares().len() > 1;
+        StageFrameMode::of(self.on_screen().len(), pulling, others)
     }
 
     /// Where the squares on screen are on `stage`, and the gutters that can be dragged: none in a
@@ -730,6 +739,7 @@ impl Desks {
                 if !force_split && let Some(meta) = self.current_mut().meta_mut(search) {
                     meta.companion = Some(tab);
                 }
+                self.current_mut().first = Some(search);
                 if !self.is_on_screen(tab) {
                     self.current_mut().active = Some(tab);
                 }
@@ -775,6 +785,9 @@ impl Desks {
                 self.current_mut().arrive(*tab);
             }
         }
+        // What a narrow window shows now is where the next move starts from.
+        let shown = self.narrow.then(|| self.on_screen());
+        self.current_mut().first = shown.and_then(|shown| shown.first().copied());
         Ok(effects)
     }
 
@@ -1368,7 +1381,7 @@ mod tests {
         );
         // From left to right and from top to bottom: 1, 2, 3, 4.
         assert_eq!(desks.current().squares(), [1, 2, 3, 4]);
-        for (active, shown) in [(1, [1, 2]), (2, [2, 3]), (3, [3, 4]), (4, [3, 4])] {
+        for (active, shown) in [(1, [1, 2]), (2, [1, 2]), (3, [2, 3]), (4, [3, 4])] {
             go(&mut desks, StageMove::Focus(active));
             assert_eq!(desks.on_screen(), shown);
             assert!(desks.is_on_screen(active));
@@ -1386,6 +1399,62 @@ mod tests {
         go(&mut desks, StageMove::SetMobileMode(MobileStageMode::OneUp));
         go(&mut desks, result(1, "/b", false));
         assert_eq!((active(&desks), desks.on_screen()), (5, vec![5]));
+    }
+
+    #[test]
+    fn what_a_narrow_window_shows_moves_only_when_the_active_square_would_not_show() {
+        let mut desks = with_squares(4);
+        go(&mut desks, StageMove::Focus(2));
+        go(&mut desks, StageMove::Resized(NARROW_PX));
+        let two = StageMove::SetMobileMode(MobileStageMode::TwoUpSplit);
+        go(&mut desks, two.clone());
+        assert_eq!(desks.on_screen(), [2, 3]);
+        let layout = desks.layout(STAGE, false);
+        for (tab, shown) in [
+            (3, [2, 3]),
+            (2, [2, 3]),
+            (1, [1, 2]),
+            (2, [1, 2]),
+            (4, [3, 4]),
+        ] {
+            go(&mut desks, StageMove::Focus(tab));
+            assert_eq!(desks.on_screen(), shown, "{tab}");
+        }
+        go(&mut desks, StageMove::Focus(3));
+        go(&mut desks, StageMove::Focus(2));
+        assert_eq!(desks.on_screen(), [2, 3]);
+        assert_eq!(desks.layout(STAGE, false), layout, "where they were");
+        // Whatever else is done with the ones that show.
+        go(&mut desks, StageMove::ToggleLock(3));
+        go(&mut desks, StageMove::Focus(3));
+        go(&mut desks, drop_on(3, 2, DropAction::Swap));
+        assert_eq!((active(&desks), desks.on_screen()), (3, vec![3, 2]));
+        go(&mut desks, StageMove::DockToBar(1));
+        assert_eq!(desks.on_screen(), [3, 2]);
+        // With one shown it is the active one.
+        go(&mut desks, StageMove::SetMobileMode(MobileStageMode::OneUp));
+        for tab in [2, 4, 3] {
+            go(&mut desks, StageMove::Focus(tab));
+            assert_eq!(desks.on_screen(), [tab]);
+        }
+        // What showed before the window was wide is forgotten.
+        go(&mut desks, two);
+        go(&mut desks, StageMove::Resized(1200.0));
+        go(&mut desks, StageMove::Focus(2));
+        go(&mut desks, StageMove::Resized(NARROW_PX));
+        assert_eq!(desks.on_screen(), [2, 4]);
+    }
+
+    #[test]
+    fn one_tab_alone_has_no_frame_in_a_narrow_window() {
+        let mut desks = with_squares(2);
+        go(&mut desks, StageMove::Resized(NARROW_PX));
+        assert_eq!(desks.on_screen(), [2]);
+        assert_eq!(desks.frame_mode(false), StageFrameMode::FramedTiles);
+        go(&mut desks, StageMove::Solo(2));
+        assert_eq!(desks.frame_mode(false), StageFrameMode::SoloBleed);
+        assert_eq!(desks.layout(STAGE, false).rects[&2], STAGE);
+        assert_eq!(desks.frame_mode(true), StageFrameMode::FramedTiles);
     }
 
     #[test]
@@ -1496,12 +1565,16 @@ mod tests {
                 };
                 let before = desks.clone();
                 let name = format!("{mv:?}");
+                let stays = matches!(mv, StageMove::Focus(tab) if before.is_on_screen(tab));
                 let Ok(effects) = desks.apply(mv) else {
                     refused += 1;
                     assert_eq!(desks, before, "{name}");
                     continue;
                 };
                 holds(&desks);
+                if stays {
+                    assert_eq!(desks.on_screen(), before.on_screen(), "{name}");
+                }
                 made += 1;
                 full += usize::from(effects.iter().any(|e| matches!(e, AutoDocked(_))));
                 let was = before.all().get(desks.current_index());

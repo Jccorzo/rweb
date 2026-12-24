@@ -239,19 +239,20 @@ fn the_web_surfaces_follow_what_is_on_screen() {
         let keys = ids.iter().map(|id| tabs.tab(*id).unwrap().web_key());
         keys.collect::<Vec<_>>()
     };
-    // Both are on screen; the pool shows the one in front.
+    // Both are on screen, and both show, whichever is active.
     assert_eq!(tabs.web_on_screen(), keys(&tabs, &[2, 1]));
-    assert!(two.is_visible() && !one.is_visible());
+    assert!(two.is_visible() && one.is_visible());
     go(&mut tabs, StageMove::Focus(1));
     assert_eq!(tabs.web_on_screen(), keys(&tabs, &[1, 2]));
-    assert!(one.is_visible() && !two.is_visible());
+    assert!(one.is_visible() && two.is_visible());
 
     // None of the desk left behind, or of an empty stage; closed with its tab.
     go(&mut tabs, StageMove::SwitchDesk(1));
     assert!(!one.is_visible() && !two.is_visible() && !one.is_closed());
     go(&mut tabs, StageMove::SwitchDesk(0));
-    assert!(one.is_visible());
+    assert!(one.is_visible() && two.is_visible());
     go(&mut tabs, StageMove::DockToBar(1));
+    assert!(!one.is_visible() && two.is_visible());
     go(&mut tabs, StageMove::DockToBar(2));
     assert!(!one.is_visible() && !two.is_visible());
     assert!(tabs.web_on_screen().is_empty());
@@ -274,6 +275,37 @@ fn the_web_surfaces_follow_what_is_on_screen() {
         tabs.tab(1).unwrap().load_state(),
         rweb_browser::tab::LoadState::Ready { .. }
     ));
+}
+
+#[test]
+fn a_tab_is_hidden_exactly_while_it_is_not_on_screen() {
+    let mut tabs = Browser::scripted(&ScriptedFactory::new()).tabs();
+    let hidden = |tabs: &Tabs| {
+        let ids: Vec<TabKey> = tabs.ids().collect();
+        let mut hidden = ids.clone();
+        hidden.retain(|id| tabs.tab(*id).unwrap().is_hidden());
+        (ids, hidden)
+    };
+    assert_eq!(hidden(&tabs), (vec![1], vec![]));
+    go(&mut tabs, StageMove::Open { beside: None });
+    assert_eq!(hidden(&tabs), (vec![1, 2], vec![]));
+    go(&mut tabs, StageMove::DockToBar(1));
+    assert_eq!(hidden(&tabs), (vec![1, 2], vec![1]));
+    // All of a desk that is not in front, and what was docked there stays so.
+    go(&mut tabs, StageMove::SwitchDesk(1));
+    assert_eq!(hidden(&tabs), (vec![1, 2, 3], vec![1, 2]));
+    go(&mut tabs, StageMove::SwitchDesk(0));
+    assert_eq!(hidden(&tabs), (vec![1, 2, 3], vec![1, 3]));
+    go(&mut tabs, StageMove::Spread);
+    assert_eq!(hidden(&tabs), (vec![1, 2, 3], vec![3]));
+    // A square a narrow window does not show.
+    go(&mut tabs, StageMove::Resized(NARROW_PX));
+    assert_eq!(hidden(&tabs), (vec![1, 2, 3], vec![1, 3]));
+    go(&mut tabs, StageMove::Focus(1));
+    assert_eq!(hidden(&tabs), (vec![1, 2, 3], vec![2, 3]));
+    let effects = go(&mut tabs, StageMove::Solo(2));
+    assert_eq!(effects, [StageEffect::FlyToBar(1)]);
+    assert_eq!(hidden(&tabs), (vec![1, 2, 3], vec![1, 3]));
 }
 
 #[test]
