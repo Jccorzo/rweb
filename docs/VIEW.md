@@ -270,8 +270,10 @@ at the operation that carries the count): section 14.
 A batch may exceed the node bound, and hold a list's rows out of order or twice, in the middle
 (create, then remove) as long as it holds at the end.
 
-Cost: an `insert` walks up from the parent (at most `max_depth` steps) and scans the old and new
-parent's children; the depth check at the end visits the subtrees the batch inserted or made
+Cost: an `insert` walks up from the parent (at most `max_depth` steps), and it and a `remove` go
+over the children beside the one they move, but not for every operation of a batch that moves many: a
+reader then keeps the children it moves in blocks, so that a batch costs what its operations are and
+what it touches once, and not its operations times their siblings. The depth check at the end visits the subtrees the batch inserted or made
 root, or the whole tree when that is cheaper; the checks on controls visit the same subtrees and
 the forms and lists around them, and those on text and links, on long lists and on blocks the same
 subtrees and the nodes a `set`, `clear`, `insert` or `remove` could have broken. Nothing recurses on the
@@ -359,7 +361,11 @@ Every refusal is an error code and a byte offset into the batch:
 ## 6. What a reader does with what it does not know
 
 - An **unknown record** or **property** is skipped when its tag is odd and refuses the batch
-  when it is even.
+  when it is even. A reader that applies the batch keeps nothing of a property it skips in a `set`,
+  in a `clear` or in what a use of a template writes out, so how many there may be has no limit of
+  its own: they count in `max_batch_bytes`, and records in `max_ops` too, as all that is sent does,
+  and as all that a use writes out. A template keeps such properties for as long as it lasts, since
+  each use counts them: as many as its size (`max_template_bytes`) has room for.
 - A **known property with an unknown value** (an enumerated value or a unit from a later
   vocabulary) clears that property.
 - An **unknown element** is kept as a node of unknown kind with its declared fallback element.

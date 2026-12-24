@@ -864,7 +864,11 @@ impl<'a> Plain<'a> {
                 declared: Templates::new(),
             });
         }
-        let ops = located.into_iter().map(|(at, op)| (at, Cow::Owned(op)));
+        // A record ends where the next one starts.
+        let starts = located.iter().map(|(at, _)| *at);
+        let ends: Vec<usize> = starts.skip(1).chain([total]).collect();
+        let ops = located.into_iter().zip(ends);
+        let ops = ops.map(|((at, op), end)| (at, end - at, Cow::Owned(op)));
         Writing::new(known, limits).batch(ops, total)
     }
 
@@ -885,9 +889,9 @@ impl<'a> Plain<'a> {
         }
         let mut next = 0;
         let ops = ops.iter().map(|op| {
-            let at = next;
-            next += op.encoded_len();
-            (at, Cow::Borrowed(op))
+            let (at, len) = (next, op.encoded_len());
+            next += len;
+            (at, len, Cow::Borrowed(op))
         });
         Writing::new(known, limits).batch(ops, total)
     }
@@ -928,17 +932,18 @@ impl<'t> Writing<'t> {
         }
     }
 
+    /// Writes out `located`: each operation with the offset and the length of its record.
     fn batch<'a>(
         mut self,
-        located: impl Iterator<Item = (usize, Cow<'a, Op>)>,
+        located: impl Iterator<Item = (usize, usize, Cow<'a, Op>)>,
         total: usize,
     ) -> Result<Plain<'static>, Error> {
         let mut offsets = Vec::new();
-        for (offset, op) in located {
+        for (offset, len, op) in located {
             match op.as_ref() {
                 Op::Template { id, template } => self.declare(*id, template),
                 Op::UseTemplate(u) => self.write(u),
-                _ => self.push(op.into_owned()),
+                _ => self.push_sized(op.into_owned(), len),
             }
             .map_err(|kind| Error { offset, kind })?;
             offsets.resize(self.ops.len(), offset);
@@ -975,12 +980,18 @@ impl<'t> Writing<'t> {
     }
 
     fn push(&mut self, op: Op) -> Result<(), ErrorKind> {
+        let len = op.encoded_len();
+        self.push_sized(op, len)
+    }
+
+    /// Adds `op`, whose record takes `len` bytes: with the properties that this reader does not know,
+    /// which `op` may be without.
+    fn push_sized(&mut self, op: Op, len: usize) -> Result<(), ErrorKind> {
         if self.ops.len() >= self.limits.max_ops {
             return Err(ErrorKind::TooManyOps {
                 limit: self.limits.max_ops,
             });
         }
-        let len = op.encoded_len();
         self.room(len)?;
         self.bytes += len;
         self.ops.push(op);
@@ -1037,21 +1048,29 @@ impl<'t> Writing<'t> {
                 element: node.element,
                 fallback: node.fallback,
             })?;
-            let mut props = Vec::with_capacity(node.props.len());
-            let mut bytes = 0;
+            let mut props = Vec::new();
+            // The bytes of all the values, and those of the properties that are skipped.
+            let (mut bytes, mut skipped) = (0, 0);
             for slot in &node.props {
-                bytes += match slot {
+                let len = match slot {
                     PropSlot::Fixed(p) => p.payload_len(),
                     PropSlot::Hole { hole, .. } => value(*hole).len(),
                 };
+                bytes += len;
                 self.room(bytes)?;
+                if Prop::from_tag(slot.tag()).is_none() {
+                    skipped += uleb_len(slot.tag()) + sized(len);
+                    continue;
+                }
                 props.push(match slot {
                     PropSlot::Fixed(p) => p.clone(),
                     PropSlot::Hole { tag, hole } => value(*hole).entry(*tag),
                 });
             }
-            if !props.is_empty() {
-                self.push(Op::Set { id: id_here, props })?;
+            if !node.props.is_empty() {
+                let set = Op::Set { id: id_here, props };
+                let len = set.encoded_len_with(skipped);
+                self.push_sized(set, len)?;
             }
             let text = match &node.text {
                 None => "",

@@ -9,7 +9,8 @@ use crate::behaviour::Named;
 use crate::control::Write;
 use crate::error::{Error, ErrorKind};
 use crate::limits::Limits;
-use crate::op::{NodeId, Op, PropEntry, decode_located, element_text, write_entry};
+use crate::op::{NodeId, Op, PropEntry, Unknown, decode_located, element_text, write_entry};
+use crate::order::Order;
 use crate::overlay::{Overlay, OverlayKind};
 use crate::produce::BatchKind;
 use crate::template::{Plain, Template, TemplateId, Templates};
@@ -199,7 +200,7 @@ impl Eq for Tree {}
 /// falls together more than any other would (multiply-shift hashing is universal). A batch looks
 /// each node up many times, which with the general hash was most of what it cost.
 #[derive(Clone, Copy, Debug)]
-struct Ids(u64);
+pub(crate) struct Ids(u64);
 
 impl Default for Ids {
     fn default() -> Self {
@@ -218,7 +219,7 @@ impl BuildHasher for Ids {
     }
 }
 
-struct IdHasher {
+pub(crate) struct IdHasher {
     by: u64,
     hash: u64,
 }
@@ -407,7 +408,7 @@ impl Tree {
         bytes: &[u8],
         limits: &Limits,
     ) -> Result<Plain<'static>, Error> {
-        let located = decode_located(bytes, limits)?;
+        let located = decode_located(bytes, limits, Unknown::Skipped)?;
         Plain::read(self.known(kind), located, bytes.len(), limits)
     }
 
@@ -487,25 +488,7 @@ impl Tree {
             let nodes = ops.iter().filter(|op| matches!(op, Op::Create { .. }));
             self.nodes.reserve(nodes.count().min(limits.max_nodes));
         }
-        let mut batch = Batch {
-            backup: (!fresh).then(HashMap::new),
-            root_before: self.root,
-            bytes_before: self.bytes,
-            images_before: self.images,
-            declared_before: self.declared,
-            tree: self,
-            limits,
-            gone: HashSet::new(),
-            detached: BTreeSet::new(),
-            placed: Vec::new(),
-            named: Vec::new(),
-            changed: Vec::new(),
-            listed: Vec::new(),
-            headed: Vec::new(),
-            removed: Vec::new(),
-            keyed: false,
-            checked: false,
-        };
+        let mut batch = Batch::new(self, fresh, limits);
         for (i, op) in ops.iter().enumerate() {
             if let Err(kind) = batch.op(op) {
                 batch.rollback();
@@ -515,6 +498,7 @@ impl Tree {
                 });
             }
         }
+        batch.settle_orders();
         if let Err(kind) = batch.finish().and_then(|()| batch.settle_named()) {
             batch.rollback();
             return Err(Error {
@@ -627,7 +611,8 @@ pub(crate) fn push_node_ops(
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Applied {
     /// The operations, in order, each use of a template as the operations it stands for: there is
-    /// no [`Op::Template`] and no [`Op::UseTemplate`] among them.
+    /// no [`Op::Template`] and no [`Op::UseTemplate`] among them. Of a batch read from its bytes they
+    /// are without the properties that this reader does not know, which change nothing.
     pub ops: Vec<Op>,
     /// Every node the batch's `remove` operations took out of the tree, each removed node with
     /// the subtree it had when it went, in the order taken. Empty for a snapshot.
@@ -696,6 +681,44 @@ struct Batch<'t> {
     keyed: bool,
     /// Whether the batch set a `checked`: how many overlays are open is counted again.
     checked: bool,
+    /// How many children were gone over to take one out or to put one before others.
+    passed: usize,
+    /// The children of the nodes whose order is kept in blocks, from when [`Batch::passed`] is
+    /// [`PASSED`]. The nodes themselves have none meanwhile: they get them back when the
+    /// operations are done ([`Batch::settle_orders`]).
+    orders: HashMap<NodeId, Order, Ids>,
+}
+
+/// How many children a batch may go over before it keeps those of the nodes it changes in blocks. To
+/// make the blocks takes longer than to go over the children a few times, which is all that most
+/// batches do.
+const PASSED: usize = 1 << 20;
+
+impl<'t> Batch<'t> {
+    /// A batch for `tree`, which is empty when it is `fresh`.
+    fn new(tree: &'t mut Tree, fresh: bool, limits: &'t Limits) -> Self {
+        Self {
+            backup: (!fresh).then(HashMap::new),
+            root_before: tree.root,
+            bytes_before: tree.bytes,
+            images_before: tree.images,
+            declared_before: tree.declared,
+            tree,
+            limits,
+            gone: HashSet::new(),
+            detached: BTreeSet::new(),
+            placed: Vec::new(),
+            named: Vec::new(),
+            changed: Vec::new(),
+            listed: Vec::new(),
+            headed: Vec::new(),
+            removed: Vec::new(),
+            keyed: false,
+            checked: false,
+            passed: 0,
+            orders: HashMap::default(),
+        }
+    }
 }
 
 impl Batch<'_> {
@@ -830,11 +853,9 @@ impl Batch<'_> {
                 {
                     self.named.push(*id);
                 }
-                if props.iter().any(|p| {
-                    matches!(
-                        p,
-                        PropEntry::Raw { .. } | PropEntry::Value(Prop::Clickable, _)
-                    )
+                if props.iter().any(|p| match p {
+                    PropEntry::Raw { tag, .. } => Prop::from_tag(*tag).is_some(),
+                    PropEntry::Value(prop, _) => *prop == Prop::Clickable,
                 }) {
                     self.changed.push(*id);
                 }
@@ -990,28 +1011,84 @@ impl Batch<'_> {
         match old_parent {
             Some(old) => {
                 self.listed.push(old);
-                let node = self.node_mut(old)?;
-                if let NodeContent::Children(c) = &mut node.content {
-                    c.retain(|x| *x != child);
-                }
+                self.take_child(old, child)?;
             }
             None => {
                 self.detached.remove(&child);
             }
         }
-        let node = self.node_mut(parent)?;
-        let NodeContent::Children(children) = &mut node.content else {
-            return Err(ErrorKind::NotContainer(parent));
-        };
-        let len = children.len();
-        let at = usize::try_from(index).unwrap_or(usize::MAX);
-        if at > len {
-            return Err(ErrorKind::IndexOutOfRange { parent, index, len });
-        }
-        children.insert(at, child);
+        self.put_child(parent, index, child)?;
         self.node_mut(child)?.parent = Some(parent);
         self.placed.push(child);
         Ok(())
+    }
+
+    /// The children of `parent` when they are kept in blocks, which they are from now on if there
+    /// are many and the batch has gone over so many children that it pays.
+    fn order(&mut self, parent: NodeId) -> Result<Option<&mut Order>, ErrorKind> {
+        if self.passed < PASSED {
+            return Ok(None);
+        }
+        if !self.orders.contains_key(&parent) {
+            let NodeContent::Children(children) = &mut self.node_mut(parent)?.content else {
+                return Ok(None);
+            };
+            let Some(order) = Order::of(children) else {
+                return Ok(None);
+            };
+            children.clear();
+            self.orders.insert(parent, order);
+        }
+        Ok(self.orders.get_mut(&parent))
+    }
+
+    /// Takes `child` out of the children of `parent`.
+    fn take_child(&mut self, parent: NodeId, child: NodeId) -> Result<(), ErrorKind> {
+        if let Some(order) = self.order(parent)? {
+            order.remove(child);
+        } else if let NodeContent::Children(children) = &mut self.node_mut(parent)?.content {
+            let passed = children.len();
+            children.retain(|c| *c != child);
+            self.passed += passed;
+        }
+        Ok(())
+    }
+
+    /// Puts `child` among the children of `parent`, before the one at `index` or last.
+    fn put_child(&mut self, parent: NodeId, index: u32, child: NodeId) -> Result<(), ErrorKind> {
+        let at = usize::try_from(index).unwrap_or(usize::MAX);
+        let past = |len| Err(ErrorKind::IndexOutOfRange { parent, index, len });
+        if let Some(order) = self.order(parent)? {
+            if at > order.len() {
+                return past(order.len());
+            }
+            order.insert(at, child);
+        } else if let NodeContent::Children(children) = &mut self.node_mut(parent)?.content {
+            let len = children.len();
+            if at > len {
+                return past(len);
+            }
+            children.insert(at, child);
+            self.passed += len - at;
+        }
+        Ok(())
+    }
+
+    /// Gives node `id` its children back, if they are kept in blocks.
+    fn settle_order(&mut self, id: NodeId) {
+        if let Some(order) = self.orders.remove(&id)
+            && let Some(node) = self.tree.nodes.get_mut(&id)
+        {
+            node.content = NodeContent::Children(order.into_children());
+        }
+    }
+
+    /// Gives every node its children back: what is read from here on is the nodes.
+    fn settle_orders(&mut self) {
+        let ids: Vec<NodeId> = self.orders.keys().copied().collect();
+        for id in ids {
+            self.settle_order(id);
+        }
     }
 
     fn remove(&mut self, id: NodeId) -> Result<(), ErrorKind> {
@@ -1020,15 +1097,13 @@ impl Batch<'_> {
             self.tree.root = None;
         } else if let Some(p) = parent {
             self.listed.push(p);
-            let node = self.node_mut(p)?;
-            if let NodeContent::Children(c) = &mut node.content {
-                c.retain(|x| *x != id);
-            }
+            self.take_child(p, id)?;
         } else {
             self.detached.remove(&id);
         }
         let mut stack = vec![id];
         while let Some(n) = stack.pop() {
+            self.settle_order(n);
             let Some(node) = self.tree.nodes.remove(&n) else {
                 continue;
             };
@@ -1903,5 +1978,61 @@ fn check_table(tree: &Tree, id: NodeId, limits: &Limits) -> Result<(), ErrorKind
     match node.children().iter().skip(1).find(header) {
         Some(row) => Err(ErrorKind::Misplaced(*row)),
         None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ops::Range;
+
+    use super::*;
+
+    /// However many operations change the children of one node, so many of the others are gone over
+    /// one by one, no more and no fewer: from then on they are kept in blocks. That is so of a batch
+    /// that only takes children out, of one that only puts some in, and of one that does both.
+    #[test]
+    fn what_a_batch_goes_over_does_not_grow_with_its_operations() {
+        const CHILDREN: u32 = 2_000;
+        const NEW: u32 = 10_000;
+        let id = |n: u32| NodeId::new(n).unwrap();
+        let insert = |index: u32, child: u32| Op::Insert {
+            parent: id(1),
+            index,
+            child: id(child),
+        };
+        let make =
+            |index: u32, child: u32| [Op::create(id(child), Element::Box), insert(index, child)];
+        let there = 2..2 + CHILDREN;
+        let new = NEW..NEW + CHILDREN;
+        let mut page = vec![Op::create(id(1), Element::Box), Op::Root { id: id(1) }];
+        page.extend(there.clone().flat_map(|n| make(n - 2, n)));
+
+        let out = |children: Range<u32>| children.map(|n| Op::Remove { id: id(n) });
+        let taken: Vec<Op> = out(there.clone()).collect();
+        let put: Vec<Op> = new.clone().flat_map(|n| make(0, n)).collect();
+        // The last child goes first, until each has; then as many are made in the middle, and all
+        // that were made go.
+        let mut both: Vec<Op> = there.clone().rev().map(|n| insert(0, n)).collect();
+        both.extend(new.clone().flat_map(|n| make(CHILDREN / 2, n)));
+        both.extend(out(new.clone()));
+
+        for (what, ops, left) in [
+            ("taken out", taken, vec![]),
+            ("put in", put, new.rev().chain(there.clone()).collect()),
+            ("both", both, there.collect::<Vec<u32>>()),
+        ] {
+            let limits = Limits::DEFAULT;
+            let mut tree = Tree::new();
+            tree.apply_snapshot_ops(&page, &limits).unwrap();
+            let mut batch = Batch::new(&mut tree, false, &limits);
+            for op in &ops {
+                batch.op(op).unwrap();
+            }
+            let most = PASSED + 2 * CHILDREN as usize;
+            assert!((PASSED..most).contains(&batch.passed), "{what}");
+            batch.settle_orders();
+            let children = tree.nodes[&id(1)].children().iter().map(|c| c.get());
+            assert!(children.eq(left), "{what}");
+        }
     }
 }

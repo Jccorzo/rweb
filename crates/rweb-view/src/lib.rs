@@ -44,6 +44,7 @@ pub mod html;
 mod limits;
 pub mod list;
 mod op;
+mod order;
 pub mod overlay;
 mod produce;
 mod rows;
