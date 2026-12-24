@@ -5,13 +5,15 @@
 use std::collections::BTreeSet;
 
 use proptest::prelude::*;
+use rweb_view::template::{HoleType, PropSlot, TemplateNode, TextSlot};
 use rweb_view::url::Url;
 use rweb_view::vocab::{
     Align, Cursor, Flow, Justify, Report, Role, ScrollAxis, Side, SideAlign, TextAlign, Unit,
 };
 use rweb_view::{
-    BatchKind, Color, Desc, DescContent, Element, ErrorKind, Length, Limits, NodeId, NodeKind, Op,
-    Prop, PropEntry, Props, Tree, Value, ValueType, decode, encode,
+    Attach, BatchKind, Color, Controls, Desc, DescContent, Element, ErrorKind, HoleValue, Length,
+    Limits, NodeId, NodeKind, Op, Producer, Prop, PropEntry, Props, Template, TemplateId,
+    TemplateUse, Tree, Value, ValueType, decode, encode, html,
 };
 
 fn config() -> ProptestConfig {
@@ -167,7 +169,98 @@ fn any_op() -> impl Strategy<Value = Op> {
                 payload,
             }
         }),
+        (template_id(), template()).prop_map(|(id, template)| Op::Template { id, template }),
+        template_use().prop_map(Op::from),
     ]
+}
+
+fn template_id() -> impl Strategy<Value = TemplateId> {
+    prop_oneof![1u32..4, 1u32..=u32::MAX].prop_map(|n| TemplateId::new(n).unwrap())
+}
+
+/// Any template: its nodes at any depth they may be at, with any property, known or not, and any
+/// of what it has a hole, some of them one hole in several places.
+fn template() -> impl Strategy<Value = Template> {
+    let node = (
+        any::<prop::sample::Index>(),
+        (1u32..=u32::MAX, any::<u32>()),
+        prop::option::of(".{0,8}"),
+        ascending_entries(),
+        prop::collection::vec(prop::option::of(any::<bool>()), 7),
+    );
+    prop::collection::vec(node, 1..8).prop_map(|nodes| {
+        let mut holes: Vec<Option<HoleType>> = Vec::new();
+        // A new hole, or the last one if it may be here too.
+        let mut hole = |new: Option<bool>, ty: Option<HoleType>| {
+            let last = holes.last().copied();
+            if new? || last != Some(ty) {
+                holes.push(ty);
+            }
+            u32::try_from(holes.len()).ok()
+        };
+        let mut deepest = 0;
+        let nodes = nodes
+            .into_iter()
+            .map(|(at, (element, fallback), text, props, new)| {
+                let depth = if deepest == 0 {
+                    0
+                } else {
+                    1 + at.index(deepest)
+                };
+                deepest = depth + 1;
+                TemplateNode {
+                    depth: u32::try_from(depth).unwrap(),
+                    element,
+                    fallback,
+                    text: text.map(|text| match hole(new[6], Some(HoleType::String)) {
+                        Some(hole) => TextSlot::Hole(hole),
+                        None => TextSlot::Fixed(text),
+                    }),
+                    props: props
+                        .into_iter()
+                        .zip(new)
+                        .map(|(p, new)| {
+                            let ty = Prop::from_tag(p.tag()).map(|p| HoleType::of(p.ty()));
+                            match hole(new, ty) {
+                                Some(hole) => PropSlot::Hole { tag: p.tag(), hole },
+                                None => PropSlot::Fixed(p),
+                            }
+                        })
+                        .collect(),
+                }
+            });
+        Template::new(nodes.collect()).unwrap()
+    })
+}
+
+fn hole_value() -> impl Strategy<Value = HoleValue> {
+    let known = prop::sample::select(Prop::ALL.to_vec())
+        .prop_flat_map(|p| value_of(p.ty()).prop_map(|v| HoleValue::from(&v)));
+    let later_length = (1u8..=255, 0u16..100).prop_map(|(unit, v)| {
+        let [a, b, c, d] = f32::from(v).to_le_bytes();
+        HoleValue::LaterLength([unit, a, b, c, d])
+    });
+    prop_oneof![
+        8 => known,
+        1 => later_length,
+        1 => any::<u32>().prop_map(HoleValue::Enum),
+    ]
+}
+
+fn template_use() -> impl Strategy<Value = TemplateUse> {
+    let attach = prop_oneof![
+        1 => Just(Attach::Root),
+        3 => (node_id(), any::<u32>()).prop_map(|(parent, index)| Attach::Under { parent, index }),
+    ];
+    let values = prop::collection::vec(hole_value(), 0..8);
+    (template_id(), node_id(), attach, values).prop_map(|(template, first, attach, values)| {
+        TemplateUse {
+            template,
+            first,
+            attach,
+            values,
+        }
+    })
 }
 
 /// Properties from a small set, so renders often agree and keys often collide.
@@ -312,6 +405,185 @@ fn desc() -> impl Strategy<Value = Desc> {
     })
 }
 
+/// A form with one of each control in it, each in some state.
+fn form() -> impl Strategy<Value = Desc> {
+    let words = || prop::sample::select(vec!["", "a", "héllo"]);
+    (props(), words(), words(), any::<[bool; 3]>()).prop_map(|(p, line, lines, on)| {
+        let named = |name: &str| {
+            let mut p = Props::new();
+            p.set_name(name);
+            p
+        };
+        let text = |text: &str| DescContent::Text(text.into());
+        let empty = || DescContent::Children(vec![]);
+        let [mut check, mut switch, mut choice] = ["check", "switch", "choice"].map(named);
+        check.set_checked(on[0]);
+        switch.set_checked(on[1]);
+        choice.set_value(if on[2] { "1" } else { "2" });
+        let option = |value: &str| {
+            let mut p = Props::new();
+            p.set_value(value);
+            known(Element::Option, p, text(value))
+        };
+        let options = DescContent::Children(vec![option("1"), option("2")]);
+        let controls = vec![
+            known(Element::TextInput, named("line"), text(line)),
+            known(Element::TextArea, named("lines"), text(lines)),
+            known(Element::Checkbox, check, empty()),
+            known(Element::Switch, switch, empty()),
+            known(Element::Select, choice, options),
+        ];
+        known(Element::Form, p, DescContent::Children(controls))
+    })
+}
+
+/// `desc` with other values for what may be anything: the texts of its texts, its colors, lengths,
+/// labels and URLs, whether it is bold, and what its controls are set to.
+fn varied(desc: &Desc, seed: u32) -> Desc {
+    let mut out = desc.clone();
+    let mut stack = vec![&mut out];
+    let mut n = seed;
+    let mut some = || {
+        n = n.wrapping_mul(0x9e37_79b1).rotate_left(7).wrapping_add(1);
+        n >> 24
+    };
+    while let Some(d) = stack.pop() {
+        let p = &mut d.props;
+        if p.gap().is_some() {
+            p.set_gap(Length::whole_px(u16::from(some() % 2 == 0) + 4));
+        }
+        if p.background().is_some() {
+            p.set_background(Color::from_rgba(some()));
+        }
+        if p.label().is_some() {
+            p.set_label(format!("label {}", some() % 3));
+        }
+        if p.bold().is_some() {
+            p.set_bold(some() % 2 == 0);
+        }
+        if p.href().is_some() {
+            p.set_href(Url::new(format!("/{}", some())).unwrap());
+        }
+        if p.checked().is_some() {
+            p.set_checked(some() % 2 == 0);
+        }
+        match &mut d.content {
+            DescContent::Children(c) => stack.extend(c.iter_mut()),
+            DescContent::Text(t) => match some() % 4 {
+                0 => t.clear(),
+                1 => t.push('!'),
+                2 => *t = some().to_string(),
+                _ => {}
+            },
+        }
+    }
+    out
+}
+
+/// A list whose rows are alike but for some values, or a box whose children are.
+fn many_alike() -> impl Strategy<Value = Desc> {
+    let one = prop_oneof![3 => desc(), 1 => form()];
+    let how_many = prop::collection::vec(any::<u32>(), 1..5);
+    (one, how_many, any::<bool>()).prop_map(|(one, seeds, in_list)| {
+        let alike = seeds.iter().map(|seed| varied(&one, *seed));
+        if !in_list {
+            return Desc::boxed(Props::new(), alike.collect());
+        }
+        let mut p = Props::new();
+        p.set_total_rows(9);
+        p.set_row_height(20);
+        let mut rows: Vec<Desc> = (0..)
+            .zip(alike)
+            .map(|(index, inside)| {
+                let mut row = Props::new();
+                row.set_row_index(index);
+                known(Element::Row, row, DescContent::Children(vec![inside]))
+            })
+            .collect();
+        let rest = DescContent::Children(vec![]);
+        rows.push(known(Element::ListRest, Props::new(), rest));
+        known(Element::List, p, DescContent::Children(rows))
+    })
+}
+
+/// The bounds, but for those on one template, which some of what is described here has more nodes
+/// than.
+fn roomy() -> Limits {
+    Limits {
+        max_template_nodes: 1000,
+        max_template_holes: 1000,
+        ..Limits::default()
+    }
+}
+
+/// A page whose rows are uses of one template, with the ids a producer gives its nodes.
+struct Templated {
+    /// The whole page.
+    snapshot: Vec<Op>,
+    /// The page without the rows.
+    before: Vec<Op>,
+    /// What puts the rows in it.
+    patch: Vec<Op>,
+}
+
+impl Templated {
+    /// `page`, whose children are alike, but for a `list_rest`.
+    fn new(page: &Desc) -> Self {
+        let limits = roomy();
+        let rest = NodeKind::Known(Element::ListRest);
+        let rows = page.children();
+        let rows = &rows[..rows.iter().filter(|d| d.kind != rest).count()];
+        let template = Template::of(rows, &limits).unwrap();
+        let size = u32::try_from(template.nodes().len()).unwrap();
+        let count = u32::try_from(rows.len()).unwrap();
+        // The page is node 1; then come the nodes of the rows, and what is after them.
+        let of_rows = 2..2 + size * count;
+        let mut others = Producer::new(limits).render(page).unwrap().ops;
+        others.retain(|op| match op {
+            Op::Create { id, .. }
+            | Op::Set { id, .. }
+            | Op::Text { id, .. }
+            | Op::Insert { child: id, .. } => !of_rows.contains(&id.get()),
+            _ => true,
+        });
+        let id = TemplateId::new(7).unwrap();
+        let root = NodeId::new(1).unwrap();
+        let uses = (0..).zip(rows).map(|(index, row)| {
+            Op::from(TemplateUse {
+                template: id,
+                first: NodeId::new(of_rows.start + size * index).unwrap(),
+                attach: Attach::Under {
+                    parent: root,
+                    index,
+                },
+                values: template.values(row, &limits).unwrap(),
+            })
+        });
+        let declare = Op::Template {
+            id,
+            template: template.clone(),
+        };
+        let patch: Vec<Op> = std::iter::once(declare).chain(uses).collect();
+        let own = others.iter().position(|op| *op == Op::Root { id: root });
+        let own = own.unwrap() + 1;
+        let mut snapshot = others.clone();
+        snapshot.splice(own..own, patch.iter().cloned());
+        let mut before = others;
+        for op in &mut before {
+            if let Op::Insert { parent, index, .. } = op
+                && *parent == root
+            {
+                *index -= count;
+            }
+        }
+        Self {
+            snapshot,
+            before,
+            patch,
+        }
+    }
+}
+
 // ---- helpers --------------------------------------------------------------------------------
 
 /// The tree's invariants, read through its public surface.
@@ -369,6 +641,25 @@ fn apply(t: &mut Tree, kind: BatchKind, bytes: &[u8], limits: &Limits) -> Result
     .map_err(|e| e.kind)
 }
 
+/// Changes, adds or takes out a byte, or cuts the rest off, at each place in turn.
+fn mutate(bytes: &mut Vec<u8>, cuts: Vec<(prop::sample::Index, u8, u8)>) {
+    for (at, byte, how) in cuts {
+        if bytes.is_empty() {
+            bytes.push(byte);
+            continue;
+        }
+        let i = at.index(bytes.len());
+        match how {
+            0 => bytes[i] ^= byte | 1,
+            1 => bytes.insert(i, byte),
+            2 => {
+                bytes.remove(i);
+            }
+            _ => bytes.truncate(i),
+        }
+    }
+}
+
 // ---- properties -----------------------------------------------------------------------------
 
 proptest! {
@@ -420,19 +711,7 @@ proptest! {
         p.render(&a).unwrap();
         let before = p.tree().clone();
         let mut bytes = p.render(&b).unwrap().encode();
-        for (at, byte, how) in cuts {
-            if bytes.is_empty() {
-                bytes.push(byte);
-                continue;
-            }
-            let i = at.index(bytes.len());
-            match how {
-                0 => bytes[i] ^= byte | 1,
-                1 => bytes.insert(i, byte),
-                2 => { bytes.remove(i); }
-                _ => bytes.truncate(i),
-            }
-        }
+        mutate(&mut bytes, cuts);
         let mut t = before.clone();
         match t.apply_patch(&bytes, &limits) {
             Ok(_) => check_tree(&t, &limits),
@@ -466,6 +745,85 @@ proptest! {
             let again = p.render(d).unwrap();
             prop_assert!(again.kind == BatchKind::Patch && again.is_empty(), "{:?}", again.ops);
             twin.render(d).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_use_of_a_template_is_the_rows_sent_plainly(page in many_alike()) {
+        let limits = roomy();
+        let Templated { snapshot, before, patch } = Templated::new(&page);
+        let mut producer = Producer::new(limits);
+        let plain = producer.render(&page).unwrap();
+        prop_assert_eq!(decode(&encode(&snapshot), &limits).unwrap(), snapshot.clone());
+
+        // The same operations, so the same tree, HTML, lists and controls.
+        let mut sent = (Tree::new(), Controls::new());
+        let mut same = (Tree::new(), Controls::new());
+        let applied = sent.1.apply(&mut sent.0, BatchKind::Snapshot, &encode(&snapshot), &limits).unwrap();
+        let expected = same.1.apply(&mut same.0, BatchKind::Snapshot, &plain.encode(), &limits).unwrap();
+        prop_assert_eq!(&applied, &expected);
+        prop_assert_eq!(&applied.ops, &plain.ops);
+        prop_assert_eq!(&sent.0, &same.0);
+        prop_assert_eq!(&sent.0, producer.tree());
+        prop_assert_eq!(html::tree(&sent.0), html::tree(&same.0));
+        prop_assert!(sent.1.iter().eq(same.1.iter()));
+        prop_assert_eq!(Desc::of_tree(&sent.0), Some(page.clone()));
+        prop_assert_eq!(sent.0.templates().count(), 1);
+        check_tree(&sent.0, &limits);
+
+        // And when a patch puts them in the page. (A list that holds no row yet is one.)
+        let mut later = Tree::new();
+        later.apply_snapshot(&encode(&before), &limits).unwrap();
+        later.apply_patch(&encode(&patch), &limits).unwrap();
+        prop_assert_eq!(&later, &same.0);
+        let mut in_memory = Tree::new();
+        in_memory.apply_snapshot_ops(&before, &limits).unwrap();
+        in_memory.apply_patch_ops(&patch, &limits).unwrap();
+        prop_assert_eq!(&in_memory, &same.0);
+    }
+
+    #[test]
+    fn mutated_templates_never_panic_or_change_a_tree_they_break(
+        page in many_alike(),
+        cuts in prop::collection::vec((any::<prop::sample::Index>(), any::<u8>(), 0u8..4), 0..4),
+        ops in prop::collection::vec(any_op(), 0..4),
+        few in 1usize..200,
+    ) {
+        let Templated { before, patch, .. } = Templated::new(&page);
+        let limits = roomy();
+        let mut start = Tree::new();
+        start.apply_snapshot(&encode(&before), &limits).unwrap();
+        let mut bytes = encode(&[patch, ops].concat());
+        mutate(&mut bytes, cuts);
+        // With the usual bounds, and with some that a small batch passes.
+        let tight = Limits {
+            max_ops: few,
+            max_batch_bytes: bytes.len() + few,
+            max_template_nodes: 1 + few / 8,
+            max_template_holes: few / 8,
+            max_hole_bytes: few / 8,
+            ..limits
+        };
+        for limits in [limits, tight] {
+            let mut t = start.clone();
+            match t.apply_patch(&bytes, &limits) {
+                Ok(applied) => {
+                    check_tree(&t, &limits);
+                    prop_assert!(applied.ops.len() <= limits.max_ops);
+                    prop_assert!(encode(&applied.ops).len() <= limits.max_batch_bytes);
+                    let plain = |op: &Op| !matches!(op, Op::Template { .. } | Op::UseTemplate(_));
+                    prop_assert!(applied.ops.iter().all(plain));
+                    // What was applied is all there is to it.
+                    let mut again = start.clone();
+                    again.apply_patch_ops(&applied.ops, &limits).unwrap();
+                    prop_assert_eq!(&again, &t);
+                }
+                Err(e) => {
+                    prop_assert!(e.offset <= bytes.len());
+                    prop_assert_eq!(&t, &start);
+                    prop_assert!(t.templates().eq(start.templates()));
+                }
+            }
         }
     }
 
