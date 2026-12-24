@@ -286,6 +286,10 @@ info, start)` makes it, in a tab context of its own; its start call gives back t
 stream brought, and each later call is one events request, whose answer reaches the driver output
 by output (`GuestInstance::more`), so a batch is drawn as it arrives. `GuestPage::revision` moves
 on with each, for an embedder to repaint on. No engine takes part, and no module is fetched.
+However much of an answer is there at once, the driver lets the thread go whenever what it showed
+of it makes a turn (`guest::TURN_BYTES`, counted with every use of a template written out). An
+embedder that polls the page's work again by itself, to draw between two batches, lets the thread go
+there too.
 
 What the user does meanwhile waits in the driver's queue, whose rules are a busy guest's
 (`docs/VIEW.md`, section 14, "What waits to be sent"): an input's newest value takes the place of
