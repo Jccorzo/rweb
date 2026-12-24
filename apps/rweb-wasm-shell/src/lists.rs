@@ -204,7 +204,7 @@ fn key_of(tree: &Tree, element: Element, id: NodeId) -> Option<Option<String>> {
 pub struct Lists {
     /// In document order.
     lists: Vec<(NodeId, List)>,
-    /// What was at the top of each area before a batch: it stays there after it.
+    /// What was at the top of each area before what shows changed: it stays there after it.
     kept: Vec<Kept>,
     /// What the closed disclosures of the page hide.
     hidden: BTreeSet<NodeId>,
@@ -255,7 +255,8 @@ fn areas(tree: &Tree, id: NodeId) -> Vec<Option<NodeId>> {
 }
 
 impl Lists {
-    /// A batch is about to change the page: notes what is at the top of each area.
+    /// A batch or the user is about to change what shows of the page: notes what is at the top of
+    /// each area.
     pub fn before(&mut self, view: &dyn Layout) {
         self.kept = self.marks(view);
     }
@@ -431,9 +432,10 @@ impl Lists {
         there
     }
 
-    /// The user opened or closed a disclosure, and `hidden` is hidden now: the lists are looked
-    /// at before the browser draws. What was at the top of each area is there again then, as when
-    /// something above it turned out higher.
+    /// The user opened or closed a disclosure, and `hidden` is hidden now: the lists leave their
+    /// room before anything is measured, as after a batch ([`Lists::after`]), and what was at the top
+    /// of each area is there again. The rows that show now are measured when the lists are looked at,
+    /// before the browser draws.
     pub fn hide(&mut self, tree: &Tree, hidden: &BTreeSet<NodeId>, view: &mut dyn Layout) {
         self.hidden.clone_from(hidden);
         for (id, _, _, shown) in behaviour::walk(tree, hidden) {
@@ -441,6 +443,9 @@ impl Lists {
                 list.shown = shown;
             }
         }
+        self.leave_room(tree, view);
+        let kept = std::mem::take(&mut self.kept);
+        self.keep(tree, view, &kept);
         if !self.lists.is_empty() {
             view.look_soon();
         }
@@ -525,7 +530,7 @@ impl Lists {
             }
         }
         if scrolling {
-            self.place(tree, view);
+            self.leave_room(tree, view);
         }
     }
 
@@ -898,6 +903,7 @@ mod tests {
 
         /// The user opened or closed disclosures: `nodes` are what is hidden now.
         fn hide(&mut self, nodes: &[u32]) {
+            self.lists.before(&self.fake);
             self.fake.away = nodes.iter().copied().map(id).collect();
             let hidden = self.fake.away.clone();
             self.lists.hide(&self.tree, &hidden, &mut self.fake);
@@ -1184,7 +1190,8 @@ mod tests {
 
         // Two rows above what the user reads are hidden, the first one held among them.
         s.hide(&[2 * ROW + 490, 2 * ROW + 495]);
-        s.draw(None, 10_058, true);
+        let at = s.fake.at(None) / PX;
+        s.draw(None, at, true);
         assert_eq!(s.fake.list_height(id(2)), 998 * 20 * PX);
         assert_eq!(s.fake.top(2, id(2 * ROW + 491)), 490 * 20 * PX);
         assert_eq!(s.fake.shown(2, 500), -8);
@@ -1195,6 +1202,34 @@ mod tests {
         assert_eq!(s.fake.list_height(id(2)), 999 * 20 * PX);
         assert_eq!(s.fake.top(2, id(2 * ROW + 491)), 491 * 20 * PX);
         assert_eq!(s.fake.shown(2, 500), -8);
+    }
+
+    #[test]
+    fn the_first_row_held_is_hidden_and_the_room_above_it_does_not_go_with_it() {
+        let mut s = Shown::new();
+        s.draw(None, 18_050, true);
+        s.patch(&(take(2, 0..10) + &put(2, 0, 890..915)));
+        s.draw(None, 18_058, true);
+        assert_eq!(s.fake.shown(2, 900), -8);
+        let first = 2 * ROW + 890;
+        for scrolling in [false, true] {
+            s.fake.scrolling = scrolling;
+            // Whoever hides it: there is less room below the rows held than above them.
+            for by_the_user in [true, false] {
+                s.hide(&[]);
+                s.draw(None, s.fake.at(None) / PX, true);
+                let scrolls = s.fake.scrolls;
+                if by_the_user {
+                    s.hide(&[first]);
+                } else {
+                    s.patch_and_hide("set 1 gap=1px\n", [id(first)].into());
+                }
+                assert_eq!(s.fake.shown(2, 900), -8);
+                s.draw(None, s.fake.at(None) / PX, true);
+                assert_eq!(s.fake.shown(2, 900), -8);
+                assert_eq!(s.fake.scrolls, scrolls + usize::from(!scrolling));
+            }
+        }
     }
 
     fn at(list: &str, row: u32, below: i64) -> AtRow {
