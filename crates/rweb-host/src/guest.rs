@@ -396,18 +396,6 @@ pub(crate) async fn let_go() {
     .await;
 }
 
-/// What `work` resolves to, and whether it was waited for: whether the thread was let go.
-async fn waited<T>(work: impl Future<Output = T>) -> (T, bool) {
-    let mut work = std::pin::pin!(work);
-    let mut waited = false;
-    std::future::poll_fn(|cx| {
-        let polled = work.as_mut().poll(cx);
-        waited |= polled.is_pending();
-        polled.map(|out| (out, waited))
-    })
-    .await
-}
-
 // ---- limits ---------------------------------------------------------------------------------
 
 /// How many bytes of an answer in parts ([`GuestInstance::more`]) are read in one turn, where that
@@ -417,8 +405,9 @@ async fn waited<T>(work: impl Future<Output = T>) -> (T, bool) {
 /// Each part is a turn of its own besides, whatever its size: how long it takes to show does not
 /// follow from its bytes.
 ///
-/// What the embedder does with its thread then is its own: one that only asks the driver again, as
-/// a web browser does with the tasks of a page, draws nothing in between.
+/// To let it go, the work of the driver is pending, and has asked to be polled again already. What the
+/// embedder does with its thread then is its own: one that only polls again at once draws nothing in
+/// between, so it does that in a later task of the thread's (the wasm shell in one of the browser's).
 pub const TURN_BYTES: usize = 256 * 1024;
 
 /// The bounds of a guest page.
@@ -1592,7 +1581,11 @@ impl GuestDriver {
     /// to do, or when the page watches no more (or stopped): the embedder then draws, settles, and
     /// listens again while the page watches. It may wait beside a `settle` and be dropped at any
     /// time: nothing is lost with it. One listens at a time.
-    pub async fn listen(&self) {
+    ///
+    /// Returns whether it took an output that drew or asked for something. That is a turn of its own
+    /// ([`TURN_BYTES`]), and the next may be there already: the embedder lets its thread go before it
+    /// goes on.
+    pub async fn listen(&self) -> bool {
         std::future::poll_fn(|cx| {
             let (instance, generation) = {
                 let mut inner = self.inner.borrow_mut();
@@ -1603,32 +1596,30 @@ impl GuestDriver {
                 }
                 let ready = inner.state == GuestState::Idle && inner.watches();
                 if !ready || inner.has_input() || !inner.in_flight.is_empty() {
-                    return Poll::Ready(());
+                    return Poll::Ready(false);
                 }
                 inner.listener = Some(cx.waker().clone());
                 (inner.instance.clone(), inner.generation)
             };
             // Polled out of the page's cell, as a request's answer is.
             let Some(instance) = instance else {
-                return Poll::Ready(());
+                return Poll::Ready(false);
             };
             match instance.poll_own(cx) {
-                Poll::Ready(out) => {
-                    self.take_own(generation, out);
-                    Poll::Ready(())
-                }
+                Poll::Ready(out) => Poll::Ready(self.take_own(generation, out)),
                 Poll::Pending if instance.watches() => Poll::Pending,
-                Poll::Pending => Poll::Ready(()),
+                Poll::Pending => Poll::Ready(false),
             }
         })
-        .await;
+        .await
     }
 
-    /// Takes an output no call asked for: checked and shown as a call's.
-    fn take_own(&self, generation: u64, out: Result<CallOutput, CallFailed>) {
-        if let Some(out) = self.resume(generation, self.logged(out)) {
-            self.take_output(out);
-        }
+    /// Takes an output no call asked for: checked and shown as a call's. Returns whether that was a
+    /// turn's work.
+    fn take_own(&self, generation: u64, out: Result<CallOutput, CallFailed>) -> bool {
+        self.resume(generation, self.logged(out))
+            .and_then(|out| self.take_output(out))
+            .unwrap_or(false)
     }
 
     /// Compiles (unless it was made from a compiled module), instantiates and starts the guest.
@@ -1682,9 +1673,11 @@ impl GuestDriver {
 
     /// Takes the output of a call begun in `generation`, part by part when the instance
     /// answers in parts ([`GuestInstance::more`]): each part is checked and shown as it
-    /// arrives, and the call returns after the last. Where the next one is there already, the
-    /// thread is let go before it is taken. Not so after a refused patch that asked for nothing:
-    /// the whole view that makes it good may be next, and then nobody sees the page without it.
+    /// arrives, and the call returns after the last. The thread is let go before the next one is
+    /// taken, also when that had to be waited for: a wait may be over in the same task of the
+    /// embedder's thread (a web browser's promise), so it says nothing. Not so after a refused
+    /// patch that asked for nothing: the whole view that makes it good may be next, and then nobody
+    /// sees the page without it.
     async fn take_call(
         &self,
         generation: u64,
@@ -1697,11 +1690,8 @@ impl GuestDriver {
         let Some(mut took_turn) = self.take_output(out) else {
             return;
         };
-        loop {
-            let (Some(part), let_go_for_it) = waited(instance.more()).await else {
-                break;
-            };
-            if took_turn && !let_go_for_it {
+        while let Some(part) = instance.more().await {
+            if took_turn {
                 let_go().await;
             }
             let Some(out) = self.resume(generation, self.logged(part)) else {
@@ -1946,7 +1936,7 @@ impl GuestDriver {
     /// next may be there already.
     async fn wait_for_answers(&self) {
         let generation = self.inner.borrow().generation;
-        let drew = std::future::poll_fn(|cx| {
+        let took_turn = std::future::poll_fn(|cx| {
             // Polled out of the page's cell, so an answer's work may reach the page.
             let mut flights = {
                 let mut inner = self.inner.borrow_mut();
@@ -1991,15 +1981,12 @@ impl GuestDriver {
             let instance = inner.instance.clone();
             drop(inner);
             match instance.map(|i| i.poll_own(cx)) {
-                Some(Poll::Ready(out)) => {
-                    self.take_own(generation, out);
-                    Poll::Ready(true)
-                }
+                Some(Poll::Ready(out)) => Poll::Ready(self.take_own(generation, out)),
                 _ => Poll::Pending,
             }
         })
         .await;
-        if drew {
+        if took_turn {
             let_go().await;
         }
     }

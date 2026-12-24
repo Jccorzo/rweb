@@ -312,9 +312,13 @@ driver lets the thread go before it takes the next one, and also after every `gu
 reads, whether or not they were an output. That is so for a held request's answer too, whether or
 not a request of the page waits meanwhile. A refused patch that asks for nothing is not one: the
 whole view that makes it good, when it follows in the same answer, is shown with it, so the page is
-not seen without it (unless that view is itself longer than what is read in a turn). An embedder
-that polls the page's work again by itself, to draw between two batches, lets the thread go there
-too.
+not seen without it (unless that view is itself longer than what is read in a turn).
+
+To let the thread go, the page's work is pending and has asked to be polled again already;
+`GuestDriver::listen`, which is over after each output, says that it took a turn. When to go on is the
+embedder's: at once, where what runs the work lets the window draw between two polls, as in the desktop
+browser; the wasm shell goes on in a later task of the browser (`docs/WEB.md`). An embedder that polls
+the page's work again by itself, to draw between two batches, lets the thread go there too.
 
 What the user does meanwhile waits in the driver's queue, whose rules are a busy guest's
 (`docs/VIEW.md`, section 14, "What waits to be sent"): an input's newest value takes the place of

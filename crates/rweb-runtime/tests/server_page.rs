@@ -329,7 +329,7 @@ fn each_batch_of_an_answer_is_drawn_as_it_arrives() {
         assert!(poll_once(&mut tasks).is_none());
         assert_eq!(l.page.revision(), seen);
         pipe.push(&out[3..]);
-        assert!(poll_once(&mut tasks).is_none());
+        assert!(poll_on(&mut tasks).is_none());
         assert_eq!(l.shown(), n);
         assert!(l.page.revision() > seen, "nothing told the window");
         seen = l.page.revision();
@@ -378,7 +378,7 @@ fn a_lost_answer_is_asked_for_again_and_nothing_is_applied_twice() {
     assert_eq!(sent[0].body, sent[1].body);
     // Applied already: the server answers with the page as it is now.
     retry.push(&bytes_of(&[l.native.snapshot(), QUIET]));
-    assert!(poll_once(&mut tasks).is_some());
+    assert!(poll_on(&mut tasks).is_some());
     assert_eq!(l.shown(), "1");
     assert_eq!(l.page.state(), GuestState::Idle);
     // The next one goes on from there.
@@ -646,9 +646,9 @@ fn an_answer_that_never_ends_is_bounded_and_the_page_gives_up() {
     assert!(poll_once(&mut tasks).is_none());
     assert_eq!(l.numbers(), ["1", "1"]);
     second.push(&bytes_of(&[l.native.snapshot()]));
-    assert!(poll_once(&mut tasks).is_none());
+    assert!(poll_on(&mut tasks).is_none());
     timer.fire();
-    assert!(poll_once(&mut tasks).is_some());
+    assert!(poll_on(&mut tasks).is_some());
     assert!(matches!(l.stopped(), StopReason::ServerSilent(_)));
     assert_eq!(
         *timer.asked.borrow(),

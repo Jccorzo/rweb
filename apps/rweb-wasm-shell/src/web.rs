@@ -17,7 +17,8 @@
 //! submits anything (the loader prevents it): a submit is a click on its button, or Enter.
 //!
 //! A page that runs on its server has no module, so no worker is made for it: its answers are
-//! read from `fetch`'s body as they arrive, and their time bound is a timer of this document.
+//! read from `fetch`'s body as they arrive, their time bound is a timer of this document, and each
+//! turn of a long one is a task of its own ([`Tasks`]).
 //!
 //! The worker (`js/worker.js`, written into the loader) holds one instance of the guest and
 //! runs one call at a time (see `docs/WEB.md` for its messages). Each call (and the
@@ -32,7 +33,7 @@
 //! identity (and focus) across batches.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
@@ -53,7 +54,7 @@ use rweb_view::{Action, ControlKind, ControlValue, NodeId, Tree, html};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{Document, Element, MessageEvent, Node, Window, Worker};
+use web_sys::{Document, Element, MessageChannel, MessageEvent, MessagePort, Node, Window, Worker};
 
 use crate::boot::BootGuest;
 use crate::dom::{DomItem, DomRead, adoption, fill};
@@ -263,6 +264,7 @@ pub fn boot(
         origin,
         worker: RefCell::new(worker),
         compile,
+        tasks: Tasks::new()?,
     });
     let shell = Rc::new(Shell::new(Box::new(mount), platform.clone()));
     if dropped > 0 {
@@ -292,6 +294,7 @@ struct WebPlatform {
     /// The worker `boot.js` started, until the guest's instance takes it.
     worker: RefCell<Option<Worker>>,
     compile: Function,
+    tasks: Tasks,
 }
 
 /// A JavaScript error's message.
@@ -355,6 +358,10 @@ impl Platform for WebPlatform {
         Rc::new(WebLink {
             window: self.window.clone(),
         })
+    }
+
+    fn next_task(&self) -> LocalFuture<()> {
+        Box::pin(self.tasks.next())
     }
 
     fn origin(&self) -> String {
@@ -738,11 +745,9 @@ impl Drop for Timer {
     }
 }
 
-/// Resolves once its time passed.
-struct Timeout {
-    slot: Rc<RefCell<Passed>>,
-    _timer: Timer,
-}
+/// Resolves once it is said to have passed.
+#[derive(Clone, Default)]
+struct Passing(Rc<RefCell<Passed>>);
 
 #[derive(Default)]
 struct Passed {
@@ -750,22 +755,45 @@ struct Passed {
     waker: Option<Waker>,
 }
 
+impl Passing {
+    fn passed(&self) {
+        let waker = {
+            let mut s = self.0.borrow_mut();
+            s.passed = true;
+            s.waker.take()
+        };
+        if let Some(w) = waker {
+            w.wake();
+        }
+    }
+}
+
+impl Future for Passing {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let mut s = self.0.borrow_mut();
+        if s.passed {
+            return Poll::Ready(());
+        }
+        s.waker = Some(cx.waker().clone());
+        Poll::Pending
+    }
+}
+
+/// Resolves once its time passed.
+struct Timeout {
+    passing: Passing,
+    _timer: Timer,
+}
+
 impl Timeout {
     fn new(time: Duration) -> Self {
-        let slot = Rc::new(RefCell::new(Passed::default()));
-        let fired = slot.clone();
-        let timer = Timer::new(time, move || {
-            let waker = {
-                let mut s = fired.borrow_mut();
-                s.passed = true;
-                s.waker.take()
-            };
-            if let Some(w) = waker {
-                w.wake();
-            }
-        });
+        let passing = Passing::default();
+        let fired = passing.clone();
+        let timer = Timer::new(time, move || fired.passed());
         Self {
-            slot,
+            passing,
             _timer: timer,
         }
     }
@@ -774,13 +802,50 @@ impl Timeout {
 impl Future for Timeout {
     type Output = ();
 
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        let mut s = self.slot.borrow_mut();
-        if s.passed {
-            return Poll::Ready(());
-        }
-        s.waker = Some(cx.waker().clone());
-        Poll::Pending
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        Pin::new(&mut self.passing).poll(cx)
+    }
+}
+
+/// Later tasks of the page's thread, each begun by a message the page sends itself. The browser may
+/// draw between two. A timer would do in a tab in front; in one behind another the browser holds
+/// timers back, and draws no frame to wait for, but delivers messages as ever.
+struct Tasks {
+    /// Where the messages go in; the port they come out of lives as long as this one.
+    to: MessagePort,
+    /// Those asked for, in the order of their messages.
+    asked: Rc<RefCell<VecDeque<Passing>>>,
+    _begun: Closure<dyn FnMut()>,
+}
+
+impl Tasks {
+    fn new() -> Result<Self, JsValue> {
+        let channel = MessageChannel::new()?;
+        let asked = Rc::new(RefCell::new(VecDeque::<Passing>::new()));
+        let begun = {
+            let asked = asked.clone();
+            Closure::<dyn FnMut()>::new(move || {
+                let next = asked.borrow_mut().pop_front();
+                if let Some(next) = next {
+                    next.passed();
+                }
+            })
+        };
+        let begins = Some(begun.as_ref().unchecked_ref());
+        channel.port1().set_onmessage(begins);
+        Ok(Self {
+            to: channel.port2(),
+            asked,
+            _begun: begun,
+        })
+    }
+
+    fn next(&self) -> Passing {
+        let next = Passing::default();
+        self.asked.borrow_mut().push_back(next.clone());
+        // It fails only for what cannot be copied.
+        let _ = self.to.post_message(&JsValue::NULL);
+        next
     }
 }
 

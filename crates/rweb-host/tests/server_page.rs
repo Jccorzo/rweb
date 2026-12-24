@@ -202,17 +202,13 @@ fn poll_turn(work: &mut Work) -> Turn {
 }
 
 /// Drives `work`, which has all it waits for, to its end.
-fn run(work: impl Future<Output = ()>) {
+fn run<T>(work: impl Future<Output = T>) -> T {
     let mut work: Pin<Box<_>> = Box::pin(work);
     loop {
         let woken = Arc::new(Woken::default());
         let waker = Waker::from(woken.clone());
-        if work
-            .as_mut()
-            .poll(&mut Context::from_waker(&waker))
-            .is_ready()
-        {
-            return;
+        if let Poll::Ready(out) = work.as_mut().poll(&mut Context::from_waker(&waker)) {
+            return out;
         }
         assert!(woken.0.load(Ordering::SeqCst), "it waits for something");
     }
@@ -799,7 +795,7 @@ fn answers_that_were_in_flight_stop_no_page_however_large_they_are() {
 }
 
 #[test]
-fn a_part_of_an_answer_that_was_waited_for_is_shown_when_it_comes() {
+fn a_part_of_an_answer_that_was_waited_for_is_a_turn_of_its_own() {
     let live = Live::open();
     let pipe = live.answer();
     pipe.push(&bytes_of(&[patch(1)]));
@@ -807,11 +803,14 @@ fn a_part_of_an_answer_that_was_waited_for_is_shown_when_it_comes() {
     let mut work = live.settle();
     assert_eq!(poll_turn(&mut work), Turn::Waits);
     assert_eq!(live.shown(), "1");
-    // The thread was let go for it already.
+    // The wait may be over in the same task of the embedder's thread: it draws in between only when
+    // the thread is let go.
     pipe.push(&bytes_of(&[patch(2), patch(3), QUIET]));
     pipe.close();
-    assert_eq!(poll_turn(&mut work), Turn::GoesOn);
-    assert_eq!(live.shown(), "2");
+    for n in ["1", "2"] {
+        assert_eq!(poll_turn(&mut work), Turn::GoesOn);
+        assert_eq!(live.shown(), n);
+    }
     assert_eq!(poll_turn(&mut work), Turn::Over);
     assert_eq!(live.shown(), "3");
 }
@@ -1249,7 +1248,7 @@ fn what_an_answer_given_up_on_brings_later_lands_nowhere() {
     assert!(poll_once(&mut work).is_none());
     assert_eq!(live.shown(), "1");
     again.push(&bytes_of(&[whole(2), QUIET]));
-    assert!(poll_once(&mut work).is_some());
+    assert!(poll_on(&mut work).is_some());
     assert_eq!(live.shown(), "2");
 }
 
@@ -1958,7 +1957,7 @@ impl Live {
 
     fn listen(&self) -> Work {
         let driver = self.driver.clone();
-        Box::pin(async move { driver.listen().await })
+        Box::pin(async move { _ = driver.listen().await })
     }
 
     /// Where the client was at each held request it sent.
@@ -2484,9 +2483,20 @@ fn what_the_page_draws_by_itself_is_shown_one_output_at_a_turn() {
     let (watching, _work, held) = Live::listening();
     feed(&held, &outputs);
     for n in 2..6 {
-        assert!(poll_once(&mut watching.listen()).is_some());
+        assert!(run(watching.driver.listen()), "it was a turn");
         assert_eq!(watching.shown(), n.to_string());
     }
+    // What the user does is none, nor is an output that says nothing.
+    watching.click();
+    assert!(!run(watching.driver.listen()));
+    watching.answer_with(&WATCHING);
+    run(watching.driver.settle());
+    let held = watching.answer();
+    assert!(poll_once(&mut watching.listen()).is_none());
+    feed(&held, &[AnswerRecord::Output(Vec::new()), patch(6)]);
+    assert!(!run(watching.driver.listen()));
+    assert!(run(watching.driver.listen()));
+    assert_eq!(watching.shown(), "6");
 }
 
 // ---- what the browser owns, and what comes by itself ----------------------------------------
@@ -2517,7 +2527,7 @@ fn what_comes_by_itself_takes_nothing_from_the_user() {
         run(page.driver.settle());
         let held = page.answer();
         let driver = page.driver.clone();
-        let mut work: Work = Box::pin(async move { driver.listen().await });
+        let mut work: Work = Box::pin(async move { _ = driver.listen().await });
         assert!(poll_once(&mut work).is_none());
         // The user types, and opens the disclosure: the server hears of neither yet.
         page.types("ann");
@@ -2566,7 +2576,7 @@ fn heard(page: &Typed) -> (Work, Pipe) {
 
 fn listening(page: &Typed) -> Work {
     let driver = page.driver.clone();
-    Box::pin(async move { driver.listen().await })
+    Box::pin(async move { _ = driver.listen().await })
 }
 
 #[test]
