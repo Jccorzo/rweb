@@ -86,6 +86,12 @@ fn shader(fields: &[u8]) -> Vec<u8> {
     after_camera(&item(10, fields))
 }
 
+/// A record of `fields` and of one more, whose `n` bytes are yet to come.
+fn open(record: usize, fields: &[u8], tag: usize, n: usize) -> Vec<u8> {
+    let fields = cat(&[fields, &integer(tag), &integer(n)]);
+    cat(&[&integer(record), &integer(fields.len() + n), &fields])
+}
+
 // ---- the scenes -----------------------------------------------------------------------------
 
 fn plain() -> Scene3dDesc {
@@ -164,7 +170,16 @@ fn scenes() -> Vec<(&'static str, Scene3dDesc)> {
                     range: 7.5,
                 })
                 .light(cone(20.0, 30.0))
-                .light(cone(0.0, 90.0)),
+                .light(cone(0.0, 90.0))
+                .light(Light3d::Spot {
+                    position: [0.0, 2.0, 0.0],
+                    direction: [1.0, 0.0, 0.0],
+                    color: Color::WHITE,
+                    intensity: 5.0,
+                    range: 20.0,
+                    inner_degrees: 15.0,
+                    outer_degrees: 25.0,
+                }),
         ),
         (
             "models placed, turned and sized",
@@ -185,6 +200,10 @@ fn scenes() -> Vec<(&'static str, Scene3dDesc)> {
                     cast_shadows: false,
                     ..Model3d::new("floor", "/")
                 }),
+        ),
+        (
+            "an id that starts with U+FEFF, which is a character like any other",
+            plain().model(Model3d::new("\u{feff}a", "/m.glb")),
         ),
         (
             "a background and a shader canvas",
@@ -260,6 +279,28 @@ fn read() -> Vec<(&'static str, Vec<u8>, Scene3dDesc)> {
             lit,
         ),
         (
+            "a spot light that says its range",
+            light(
+                4,
+                &cat(&[
+                    &field(6, &[40.0]),
+                    &field(8, &[0.0; 3]),
+                    &field(10, &[0.0, -1.0, 0.0]),
+                    &field(12, &[20.0]),
+                    &field(14, &[20.0, 30.0]),
+                ]),
+            ),
+            plain().light(Light3d::Spot {
+                position: [0.0; 3],
+                direction: [0.0, -1.0, 0.0],
+                color: Color::WHITE,
+                intensity: 40.0,
+                range: 20.0,
+                inner_degrees: 20.0,
+                outer_degrees: 30.0,
+            }),
+        ),
+        (
             "a model that says all of its place",
             placed(&cat(&[
                 &field(6, &[0.0; 3]),
@@ -286,6 +327,15 @@ fn read() -> Vec<(&'static str, Vec<u8>, Scene3dDesc)> {
                 &[1],
                 &item(1, b""),
                 &item(2, &cat(&[&field(2, &[45.0]), &item(3, b"new")])),
+                &item(
+                    4,
+                    &cat(&[
+                        &[2, 1, 1],
+                        &item(3, b"new"),
+                        &field(6, &[1.0]),
+                        &item(17, b""),
+                    ]),
+                ),
                 &item(5, &[0xff]),
                 &item(5, b"again"),
                 &item(
@@ -297,22 +347,56 @@ fn read() -> Vec<(&'static str, Vec<u8>, Scene3dDesc)> {
                         &item(15, &[0x20; 32]),
                     ]),
                 ),
+                &item(
+                    10,
+                    &cat(&[&item(1, b"new"), &item(2, b"//"), &item(5, b"")]),
+                ),
                 &item(1001, b"last"),
             ]),
-            plain().model(Model3d::new("m", "/m")),
+            plain()
+                .light(Light3d::ambient(Color::WHITE, 1.0))
+                .model(Model3d::new("m", "/m"))
+                .shader(ShaderCanvas::new("//")),
         ),
     ]
 }
 
-/// Bytes that are no scene, with the offset and the name of the error: `refused` in the file. The
-/// bytes are the first ones and then the second ones, as many times as the number says.
-type Refused = (
-    &'static str,
-    Vec<u8>,
-    Option<(Vec<u8>, usize)>,
-    usize,
-    &'static str,
-);
+/// What follows the bytes of a row, and how many times.
+type Repeat = Option<(Vec<u8>, usize)>;
+
+/// Bytes that are as much as a limit allows: `taken` in the file.
+fn taken() -> Vec<(&'static str, Vec<u8>, Repeat)> {
+    let ambient = item(4, &cat(&[&[2, 1, 1], &field(6, &[1.0])]));
+    let small = item(6, &cat(&[&item(2, b""), &item(4, b"/")]));
+    let address = open(6, &item(2, b"m"), 4, wire::MAX_ADDRESS_BYTES);
+    vec![
+        ("the most lights", camera(&[]), Some((ambient, 64))),
+        ("the most models", camera(&[]), Some((small, 1024))),
+        (
+            "the longest id",
+            after_camera(&item(6, &cat(&[&item(2, &[b'a'; 1024]), &item(4, b"/m")]))),
+            None,
+        ),
+        (
+            "the longest address",
+            after_camera(&cat(&[&address, b"/"])),
+            Some((b"a".to_vec(), 8191)),
+        ),
+        (
+            "the longest shader",
+            after_camera(&open(10, &[], 2, wire::MAX_SHADER_BYTES)),
+            Some((b" ".to_vec(), 65536)),
+        ),
+        (
+            "the most bytes",
+            after_camera(&item(11, &[0; 5])),
+            Some((item(11, &[0; 1017]), 1028)),
+        ),
+    ]
+}
+
+/// Bytes that are no scene, with the offset and the name of the error: `refused` in the file.
+type Refused = (&'static str, Vec<u8>, Repeat, usize, &'static str);
 
 #[rustfmt::skip] // a table: one row a line
 fn refused() -> Vec<Refused> {
@@ -362,6 +446,7 @@ fn refused() -> Vec<Refused> {
             23,
             "records_out_of_order",
         ),
+        one("a record that may be skipped, after a later one", after_camera(&item(1, b"")), 9, "records_out_of_order"),
         one("two cameras", after_camera(&camera(&[])[1..]), 9, "duplicate_record"),
         one("two backgrounds", after_camera(&cat(&[&ground, &ground])), 23, "duplicate_record"),
         one(
@@ -376,6 +461,12 @@ fn refused() -> Vec<Refused> {
         one("a field of a shader that must be understood", shader(&item(6, b"")), 11, "unknown_field"),
         one("a field 0", vec![1, 2, 2, 0, 0], 3, "unknown_field"),
         one("a field twice", camera(&field(2, &[45.0])), 9, "fields_out_of_order"),
+        one(
+            "a field twice, longer than its record",
+            vec![1, 2, 8, 2, 4, 0, 0, 0x34, 0x42, 2, 9],
+            10,
+            "length_past_end",
+        ),
         one(
             "a field after a later one",
             camera(&cat(&[&field(10, &[0.0; 3]), &field(8, &[0.0, 0.0, 5.0])])),
@@ -466,11 +557,33 @@ fn refused() -> Vec<Refused> {
         one("a zero below zero in a model", placed(&field(6, &[-0.0; 3])), 20, "negative_zero"),
         // Limits.
         many("one light too many", camera(&[]), &ambient, 65, 9 + 64 * 11, "too_many_lights"),
+        one(
+            "a light too many, without a kind",
+            cat(&[&camera(&[]), &ambient.repeat(64), &item(4, b"")]),
+            9 + 64 * 11,
+            "too_many_lights",
+        ),
         many("one model too many", camera(&[]), &small, 1025, 9 + 1024 * 7, "too_many_models"),
         many(
             "an id one byte too long",
             after_camera(&[6, 0x84, 8, 2, 0x81, 8]),
             b"a",
+            1025,
+            15,
+            "too_long",
+        ),
+        many(
+            "an id one byte too long, though not in characters",
+            after_camera(&[6, 0x84, 8, 2, 0x81, 8, b'a']),
+            "\u{e9}".as_bytes(),
+            512,
+            15,
+            "too_long",
+        ),
+        many(
+            "an id one byte too long that is not UTF-8",
+            after_camera(&[6, 0x84, 8, 2, 0x81, 8]),
+            &[0xff],
             1025,
             15,
             "too_long",
@@ -493,9 +606,9 @@ fn refused() -> Vec<Refused> {
         ),
         many(
             "a scene one byte too long",
-            after_camera(&item(11, &[0; 5])),
-            &item(11, &[0; 1022]),
-            1023,
+            after_camera(&item(11, &[0; 6])),
+            &item(11, &[0; 1017]),
+            1028,
             0,
             "scene_too_large",
         ),
@@ -504,11 +617,19 @@ fn refused() -> Vec<Refused> {
         one("a light and no camera", cat(&[&[1], &ambient]), 12, "missing_camera"),
         one("a camera without an angle or a height", vec![1, 2, 0], 1, "missing_field"),
         one("a camera with both an angle and a height", camera(&field(4, &[10.0])), 9, "misplaced_field"),
+        one(
+            "a camera with both an angle and a height, at what it looks at",
+            camera(&cat(&[&field(4, &[10.0]), &field(8, &[0.0; 3])])),
+            9,
+            "misplaced_field",
+        ),
         one("an angle of zero", vec![1, 2, 6, 2, 4, 0, 0, 0, 0], 5, "out_of_range"),
         one("an angle of 180 degrees", vec![1, 2, 6, 2, 4, 0, 0, 0x34, 0x43], 5, "out_of_range"),
         one("an angle below zero", vec![1, 2, 6, 2, 4, 0, 0, 0x34, 0xc2], 5, "out_of_range"),
         one("a height of zero", vec![1, 2, 6, 4, 4, 0, 0, 0, 0], 5, "out_of_range"),
+        one("a height below zero", vec![1, 2, 6, 4, 4, 0, 0, 0x80, 0xbf], 5, "out_of_range"),
         one("a clip from zero", camera(&field(6, &[0.0, 10.0])), 11, "out_of_range"),
+        one("a clip from below zero", camera(&field(6, &[-1.0, 10.0])), 11, "out_of_range"),
         one("a clip of no depth", camera(&field(6, &[10.0, 10.0])), 11, "out_of_range"),
         one("a clip that ends before it begins", camera(&field(6, &[10.0, 1.0])), 11, "out_of_range"),
         one("an up that is no direction", camera(&field(12, &[0.0; 3])), 11, "zero_vector"),
@@ -558,7 +679,20 @@ fn refused() -> Vec<Refused> {
             20,
             "misplaced_field",
         ),
+        one("an ambient light with a place and no intensity", light(1, &field(8, &[0.0; 3])), 9, "missing_field"),
+        one(
+            "an ambient light with a place and a cone",
+            light(1, &cat(&[&field(6, &[1.0]), &field(8, &[0.0; 3]), &field(14, &[20.0, 30.0])])),
+            20,
+            "misplaced_field",
+        ),
         one("a directional light without its direction", light(2, &field(6, &[1.0])), 9, "missing_field"),
+        one(
+            "a directional light with a range and without its direction",
+            light(2, &cat(&[&field(6, &[1.0]), &field(12, &[1.0])])),
+            9,
+            "missing_field",
+        ),
         one("a direction of no length", light(2, &field(10, &[0.0; 3])), 16, "zero_vector"),
         one(
             "a directional light with a range",
@@ -579,6 +713,12 @@ fn refused() -> Vec<Refused> {
             "misplaced_field",
         ),
         one("a point light without its place", light(3, &field(6, &[1.0])), 9, "missing_field"),
+        one(
+            "a point light with a direction and without its place",
+            light(3, &cat(&[&field(6, &[1.0]), &field(10, &[1.0; 3])])),
+            9,
+            "missing_field",
+        ),
         one(
             "a point light with a direction",
             light(3, &cat(&[&field(6, &[1.0]), &field(8, &[0.0; 3]), &field(10, &[1.0; 3])])),
@@ -611,6 +751,7 @@ fn refused() -> Vec<Refused> {
             "missing_field",
         ),
         one("a cone that is wider inside", light(4, &field(14, &[30.0, 20.0])), 16, "out_of_range"),
+        one("a cone that starts below zero", light(4, &field(14, &[-10.0, 30.0])), 16, "out_of_range"),
         one("a cone past a right angle", light(4, &field(14, &[30.0, 90.5])), 16, "out_of_range"),
         one("a model without an id", after_camera(&item(6, &item(4, b"/m"))), 9, "missing_field"),
         one("a model without an address", model(&[]), 9, "missing_field"),
@@ -625,7 +766,11 @@ fn refused() -> Vec<Refused> {
         one("an address with a space", at("/m n.glb"), 16, "bad_address"),
         one("an address with a wide space", at("/m\u{3000}n.glb"), 16, "bad_address"),
         one("an address with a line break", at("/m\r\nn.glb"), 16, "bad_address"),
-        one("an address with a control character past ASCII", at("/m\u{85}"), 16, "bad_address"),
+        one("an address with a next line", at("/m\u{85}"), 16, "bad_address"),
+        one("an address with a zero byte", at("/m\u{0}.glb"), 16, "bad_address"),
+        one("an address with the last control character of ASCII", at("/m\u{7f}.glb"), 16, "bad_address"),
+        one("an address with a control character past ASCII", at("/m\u{9f}.glb"), 16, "bad_address"),
+        one("an address that starts with U+FEFF", at("\u{feff}/m"), 16, "bad_address"),
         one("a shader without a source", shader(&field(4, &[1.0; 4])), 9, "missing_field"),
     ]
 }
@@ -738,6 +883,39 @@ fn unwritten() -> Vec<(&'static str, Scene3dDesc, &'static str)> {
             "bad_address",
         ),
         (
+            "another host's model",
+            placed(|m| m.src = "//elsewhere.test/m.glb".into()),
+            "bad_address",
+        ),
+        (
+            "an address with a backslash",
+            placed(|m| m.src = "/\\elsewhere.test/m.glb".into()),
+            "bad_address",
+        ),
+        (
+            "an address with a space",
+            placed(|m| m.src = "/m n.glb".into()),
+            "bad_address",
+        ),
+        (
+            "an address with a control character",
+            placed(|m| m.src = "/m\u{0}.glb".into()),
+            "bad_address",
+        ),
+        (
+            "an id one byte too long, though not in characters",
+            placed(|m| m.id = format!("a{}", "\u{e9}".repeat(512))),
+            "too_long",
+        ),
+        (
+            "one light too many",
+            Scene3dDesc {
+                lights: vec![Light3d::ambient(Color::WHITE, 1.0); 65],
+                ..plain()
+            },
+            "too_many_lights",
+        ),
+        (
             "an address relative to the page's",
             placed(|m| m.src = "m.glb".into()),
             "bad_address",
@@ -753,6 +931,109 @@ fn unwritten() -> Vec<(&'static str, Scene3dDesc, &'static str)> {
             "not_finite",
         ),
     ]
+}
+
+/// Scenes whose numbers no [`Scene3dDesc`] holds as they are, as the file has them, and the bytes a
+/// writer gives them: `written` in the file. A number is rounded, and zero without a sign, before a
+/// writer looks at it.
+fn written() -> Vec<(&'static str, String, Vec<u8>)> {
+    let lit = plain().light(Light3d::ambient(Color::WHITE, 1.0));
+    let model = |scale| plain().model(Model3d::new("m", "/m").scale(scale));
+    let canvas = ShaderCanvas::new("//").param(0, [1.0, 0.0, 0.0, 0.0]);
+    vec![
+        (
+            "an eye with a zero below zero",
+            with(
+                &Scene3dDesc::new(Camera3d::perspective(45.0).eye([0.0, 0.0, 4.0])),
+                r#""eye": [0, 0, 4]"#,
+                r#""eye": [-0.0, 0, 4]"#,
+            ),
+            camera(&field(8, &[0.0, 0.0, 4.0])),
+        ),
+        (
+            "parameters with zeros below zero, of which the last are left out",
+            with(
+                &plain().shader(canvas),
+                r#""params": [[1, 0, 0, 0], [0, 0, 0, 0]"#,
+                r#""params": [[1, -0.0, 0, 0], [0, -0.0, 0, 0]"#,
+            ),
+            shader(&cat(&[&item(2, b"//"), &field(4, &[1.0, 0.0, 0.0, 0.0])])),
+        ),
+        (
+            "a far plane that is the usual one once it is rounded",
+            with(&plain(), r#""far": 1000"#, r#""far": 1000.00001"#),
+            camera(&[]),
+        ),
+        (
+            "a light that is white once its color is rounded",
+            with(
+                &lit,
+                r#""color": [1, 1, 1, 1]"#,
+                r#""color": [1, 1, 0.99999999999, 1]"#,
+            ),
+            light(1, &field(6, &[1.0])),
+        ),
+        (
+            "a background that is opaque once it is rounded",
+            with(
+                &plain().background(Color::BLACK),
+                r#""background": [0, 0, 0, 1]"#,
+                r#""background": [0, 0, 0, 0.99999999999]"#,
+            ),
+            after_camera(&field(8, &[0.0; 3])),
+        ),
+        (
+            "a scale that is the same on every axis once it is rounded",
+            with(
+                &model(2.0),
+                r#""scale": [2, 2, 2]"#,
+                r#""scale": [2, 2.00000000001, 2]"#,
+            ),
+            placed(&field(10, &[2.0])),
+        ),
+        (
+            "a place that is no place once it is rounded",
+            with(
+                &model(1.0),
+                r#""translation": [0, 0, 0]"#,
+                r#""translation": [1e-50, 0, -1e-50]"#,
+            ),
+            placed(&[]),
+        ),
+    ]
+}
+
+/// Scenes that have no bytes once their numbers are rounded: more of `unwritten` in the file.
+fn unwritten_once_rounded() -> Vec<(&'static str, String, &'static str)> {
+    let near = Camera3d::perspective(45.0).target([0.0, 0.0, 1.0]);
+    vec![
+        (
+            "an angle that is 180 degrees once it is rounded",
+            with(&plain(), r#""fov_y": 45"#, r#""fov_y": 179.9999999"#),
+            "out_of_range",
+        ),
+        (
+            "an up that is no direction once it is rounded",
+            with(&plain(), r#""up": [0, 1, 0]"#, r#""up": [1e-50, 0, 0]"#),
+            "zero_vector",
+        ),
+        (
+            "a camera that is at what it looks at once it is rounded",
+            with(
+                &Scene3dDesc::new(near),
+                r#""eye": [0, 0, 5]"#,
+                r#""eye": [0, 0, 1.00000001]"#,
+            ),
+            "eye_on_target",
+        ),
+    ]
+}
+
+/// `scene` as the file has it, with `text` in the place of `here`.
+fn with(scene: &Scene3dDesc, here: &str, text: &str) -> String {
+    let scene = scene_json(scene);
+    assert_eq!(scene.matches(here).count(), 1, "`{here}` in {scene}");
+    scene.replace(here, text)
 }
 
 // ---- the file -------------------------------------------------------------------------------
@@ -774,7 +1055,9 @@ fn numbers(numbers: &[f32]) -> String {
 }
 
 fn text(text: &str) -> String {
-    serde_json::to_string(text).unwrap()
+    let text = serde_json::to_string(text).unwrap();
+    // One that nobody sees in a file.
+    text.replace('\u{feff}', "\\ufeff")
 }
 
 fn color(c: Color) -> String {
@@ -904,10 +1187,12 @@ fn to_hex(bytes: &[u8]) -> String {
 
 const ABOUT: &str = "The written form of a 3D scene, docs/SCENE.md, which every writer and reader \
 must agree on. A `scene` says every value, as section 7 of that document describes; `bytes` are in \
-hex. `scenes`: a scene and the one encoding a writer gives it, which is read as that scene. `read`: \
-bytes that are read as the scene though a writer gives it others. `refused`: bytes a reader refuses, \
-with the offset and the name of the error; where there is a `repeat`, its bytes follow `bytes` that \
-many times. `unwritten`: scenes a writer refuses, with the name of the error.";
+hex, and where there is a `repeat`, its bytes follow them that many times. `scenes`: a scene and the \
+one encoding a writer gives it, which is read as that scene. `written`: a scene with numbers wider \
+than the format's, and the bytes a writer gives it. `read`: bytes that are read as the scene though a \
+writer gives it others. `taken`: bytes that are as much as a limit allows, which a reader takes. \
+`refused`: bytes a reader refuses, with the offset and the name of the error. `unwritten`: scenes a \
+writer refuses, with the name of the error.";
 
 fn rendered() -> String {
     let scenes: Vec<_> = scenes()
@@ -918,6 +1203,13 @@ fn rendered() -> String {
             format!(r#"{{"name": {name}, "scene": {scene}, "bytes": "{bytes}"}}"#)
         })
         .collect();
+    let written: Vec<_> = written()
+        .iter()
+        .map(|(name, scene, bytes)| {
+            let (name, bytes) = (text(name), to_hex(bytes));
+            format!(r#"{{"name": {name}, "scene": {scene}, "bytes": "{bytes}"}}"#)
+        })
+        .collect();
     let read: Vec<_> = read()
         .iter()
         .map(|(name, bytes, scene)| {
@@ -925,23 +1217,32 @@ fn rendered() -> String {
             format!(r#"{{"name": {name}, "bytes": "{bytes}", "scene": {scene}}}"#)
         })
         .collect();
+    let repeated = |bytes: &[u8], repeat: &Repeat| {
+        let repeat = repeat.as_ref().map_or(String::new(), |(bytes, times)| {
+            let bytes = to_hex(bytes);
+            format!(r#", "repeat": {{"bytes": "{bytes}", "times": {times}}}"#)
+        });
+        format!(r#""bytes": "{}"{repeat}"#, to_hex(bytes))
+    };
+    let taken: Vec<_> = taken()
+        .iter()
+        .map(|(name, bytes, repeat)| {
+            format!(r#"{{"name": {}, {}}}"#, text(name), repeated(bytes, repeat))
+        })
+        .collect();
     let refused: Vec<_> = refused()
         .iter()
         .map(|(name, bytes, repeat, offset, code)| {
-            let repeat = repeat.as_ref().map_or(String::new(), |(bytes, times)| {
-                let bytes = to_hex(bytes);
-                format!(r#", "repeat": {{"bytes": "{bytes}", "times": {times}}}"#)
-            });
-            let (name, bytes) = (text(name), to_hex(bytes));
-            format!(
-                r#"{{"name": {name}, "bytes": "{bytes}"{repeat}, "offset": {offset}, "code": "{code}"}}"#
-            )
+            let (name, bytes) = (text(name), repeated(bytes, repeat));
+            format!(r#"{{"name": {name}, {bytes}, "offset": {offset}, "code": "{code}"}}"#)
         })
         .collect();
     let unwritten: Vec<_> = unwritten()
         .iter()
+        .map(|(name, scene, code)| (*name, scene_json(scene), *code))
+        .chain(unwritten_once_rounded())
         .map(|(name, scene, code)| {
-            let (name, scene) = (text(name), scene_json(scene));
+            let name = text(name);
             format!(r#"{{"name": {name}, "scene": {scene}, "code": "{code}"}}"#)
         })
         .collect();
@@ -949,7 +1250,7 @@ fn rendered() -> String {
         |name: &str, rows: &[String]| format!("  \"{name}\": [\n    {}\n  ]", rows.join(",\n    "));
     format!(
         "{{\n  \"about\": {},\n  \"version\": {},\n  \"limits\": {{\"scene_bytes\": {}, \"lights\": \
-         {}, \"models\": {}, \"id_bytes\": {}, \"src_bytes\": {}, \"source_bytes\": {}}},\n{},\n{},\n{},\n{}\n}}\n",
+         {}, \"models\": {}, \"id_bytes\": {}, \"src_bytes\": {}, \"source_bytes\": {}}},\n{},\n{},\n{},\n{},\n{},\n{}\n}}\n",
         text(ABOUT),
         wire::FORMAT_VERSION,
         wire::MAX_SCENE_BYTES,
@@ -959,7 +1260,9 @@ fn rendered() -> String {
         wire::MAX_ADDRESS_BYTES,
         wire::MAX_SHADER_BYTES,
         rows("scenes", &scenes),
+        rows("written", &written),
         rows("read", &read),
+        rows("taken", &taken),
         rows("refused", &refused),
         rows("unwritten", &unwritten),
     )
@@ -1001,6 +1304,16 @@ fn from_hex(v: &Value) -> Vec<u8> {
 
 fn list<'a>(v: &'a Value, name: &str) -> &'a Vec<Value> {
     v[name].as_array().unwrap()
+}
+
+/// All the bytes of a row, those that are repeated among them.
+fn bytes_of(row: &Value) -> Vec<u8> {
+    let mut bytes = from_hex(&row["bytes"]);
+    if let Some(repeat) = row.get("repeat") {
+        let again = from_hex(&repeat["bytes"]);
+        bytes.extend(again.repeat(repeat["times"].as_u64().unwrap() as usize));
+    }
+    bytes
 }
 
 fn f(v: &Value) -> f32 {
@@ -1114,12 +1427,26 @@ fn the_vectors_of_scenes_both_ways() {
             }
         }
     }
+    for row in list(&file, "written") {
+        let (name, bytes) = (&row["name"], from_hex(&row["bytes"]));
+        let written = encode(&scene_of(&row["scene"])).unwrap();
+        assert_eq!(to_hex(&written), to_hex(&bytes), "{name}");
+        // What is read is the scene as it was rounded.
+        assert_eq!(encode(&decode(&bytes).unwrap()).unwrap(), bytes, "{name}");
+    }
     for row in list(&file, "read") {
         let (name, bytes) = (&row["name"], from_hex(&row["bytes"]));
         let scene = scene_of(&row["scene"]);
         assert_eq!(decode(&bytes).unwrap(), scene, "{name}");
         let written = encode(&scene).unwrap();
         assert_ne!(written, bytes, "{name}");
+        assert_eq!(decode(&written).unwrap(), scene, "{name}");
+    }
+    for row in list(&file, "taken") {
+        let name = row["name"].as_str().unwrap();
+        let scene = decode(&bytes_of(row)).unwrap_or_else(|e| panic!("{name}: {e}"));
+        // A writer takes as much.
+        let written = encode(&scene).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(decode(&written).unwrap(), scene, "{name}");
     }
 }
@@ -1129,12 +1456,7 @@ fn the_vectors_of_what_is_refused() {
     let file = file();
     for row in list(&file, "refused") {
         let name = &row["name"];
-        let mut bytes = from_hex(&row["bytes"]);
-        if let Some(repeat) = row.get("repeat") {
-            let again = from_hex(&repeat["bytes"]);
-            bytes.extend(again.repeat(repeat["times"].as_u64().unwrap() as usize));
-        }
-        let e = decode(&bytes).expect_err(name.as_str().unwrap());
+        let e = decode(&bytes_of(row)).expect_err(name.as_str().unwrap());
         let said = (Value::from(e.code()), Value::from(e.offset));
         assert_eq!(
             said,
@@ -1151,8 +1473,8 @@ fn the_vectors_of_what_is_refused() {
 
 // ---- docs/SCENE.md --------------------------------------------------------------------------
 
-/// Every error has a row in the document's table and one among the refused vectors, and the
-/// document's example is a scene.
+/// Every error has a row in the document's table and one among the refused vectors, every list of the
+/// vectors is one the document tells of, and the document's example is a scene.
 #[test]
 fn the_document_names_every_error_and_its_example_is_a_scene() {
     let doc = std::fs::read_to_string(repo("docs/SCENE.md")).unwrap();
@@ -1169,6 +1491,14 @@ fn the_document_names_every_error_and_its_example_is_a_scene() {
         .collect();
     assert_eq!(in_doc, in_vectors);
     assert_eq!(in_doc.len(), 26);
+
+    let (_, vectors) = doc.split_once("\n## 7. The vectors\n").unwrap();
+    let (vectors, _) = vectors.split_once("\n## ").unwrap();
+    for (name, rows) in file.as_object().unwrap() {
+        if rows.is_array() {
+            assert!(vectors.contains(&format!("\n- `{name}`: ")), "{name}");
+        }
+    }
 
     let (_, example) = doc.split_once("\n## 8. An example\n").unwrap();
     let block = example.split("```").nth(1).unwrap();

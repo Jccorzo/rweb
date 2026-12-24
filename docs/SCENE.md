@@ -60,9 +60,10 @@ infinity, so it is `not_finite`, and `1e-50` rounds to zero.
 
 ### Text
 
-UTF-8, without a length of its own and without a byte order mark or a terminator: a text is the
-whole value of its field. Bytes that are not UTF-8 are `invalid_utf8`. A writer whose language
-has text that is not Unicode (a lone surrogate) refuses it with the same name.
+UTF-8, without a length of its own or a terminator: a text is the whole value of its field. U+FEFF
+at the start of a text (`ef bb bf`) is a character like any other, which a reader keeps: it is no
+byte order mark. Bytes that are not UTF-8 are `invalid_utf8`. A writer whose language has text that is
+not Unicode (a lone surrogate) refuses it with the same name.
 
 ### Records and fields
 
@@ -291,10 +292,17 @@ offset.
 - `version` and `limits`, the numbers of section 5;
 - `scenes`: each a `scene` and its one encoding, `bytes`, in hex. A writer gives those bytes for that
   scene, and a reader that scene for those bytes;
+- `written`: each a `scene` with numbers that are no binary32, or with a zero below zero, and the
+  `bytes` a writer gives it: it rounds a number, and gives a zero no sign, before it looks at it. What
+  a reader gives for those bytes has the rounded numbers;
 - `read`: `bytes` that a reader takes as `scene` though a writer gives it others;
-- `refused`: `bytes` that a reader refuses, with the `offset` and the `code` of section 6. Where a row
-  has a `repeat`, its `bytes` follow the row's own as many `times` as it says;
-- `unwritten`: scenes that a writer refuses, with the `code`.
+- `taken`: `bytes` that a reader takes, each as much as one limit of section 5 allows. What scene they
+  are is not said; a writer takes it too;
+- `refused`: `bytes` that a reader refuses, with the `offset` and the `code` of section 6;
+- `unwritten`: scenes that a writer refuses, with the `code`. Some have numbers that only break a rule
+  once they are rounded.
+
+Where a row has a `repeat`, its `bytes` follow the row's own as many `times` as it says.
 
 A `scene` in the file says every value, also those that are left out of the bytes:
 

@@ -16,15 +16,18 @@ import { decodeScene, encodeScene, SCENE_LIMITS, SCENE_VERSION, scenePage, type 
 import { ShellAssets } from "../src/shell.js";
 import { Site } from "../src/site.js";
 import { isOriginPath } from "../src/url.js";
-import { concat, toHex } from "../src/wire.js";
+import { toHex } from "../src/wire.js";
 import { decodeStream } from "./client.js";
 import { SCENE_ROWS } from "./paths.js";
 
-interface Refused {
+interface Taken {
   readonly name: string;
   readonly bytes: string;
   /** What follows `bytes`, over and over. */
   readonly repeat?: { readonly bytes: string; readonly times: number };
+}
+
+interface Refused extends Taken {
   readonly offset: number;
   readonly code: string;
 }
@@ -33,12 +36,17 @@ const rows = JSON.parse(fs.readFileSync(SCENE_ROWS, "utf8")) as {
   version: number;
   limits: Record<string, number>;
   scenes: { name: string; scene: Scene; bytes: string }[];
+  written: { name: string; scene: Scene; bytes: string }[];
   read: { name: string; scene: Scene; bytes: string }[];
+  taken: Taken[];
   refused: Refused[];
   unwritten: { name: string; scene: Scene; code: string }[];
 };
 
 const bytes = (hex: string) => new Uint8Array(Buffer.from(hex, "hex"));
+
+/** All the bytes of a row, those that are repeated among them. */
+const whole = ({ bytes: hex, repeat }: Taken) => bytes(hex + (repeat === undefined ? "" : repeat.bytes.repeat(repeat.times)));
 
 /** `value` with each number as the binary32 that the format carries. */
 function rounded(value: unknown): unknown {
@@ -63,10 +71,15 @@ test("the vectors: each scene and its bytes", () => {
   assert.equal(SCENE_VERSION, rows.version);
   const { sceneBytes, lights, models, idBytes, srcBytes, sourceBytes } = SCENE_LIMITS;
   assert.deepEqual({ scene_bytes: sceneBytes, lights, models, id_bytes: idBytes, src_bytes: srcBytes, source_bytes: sourceBytes }, rows.limits);
-  assert.ok(rows.scenes.length > 0 && rows.read.length > 0);
+  assert.ok(rows.scenes.length > 0 && rows.written.length > 0 && rows.read.length > 0 && rows.taken.length > 0);
   for (const { name, scene, bytes: hex } of rows.scenes) {
     assert.equal(toHex(encodeScene(scene)), hex, name);
     assert.deepEqual(decodeScene(bytes(hex)), rounded(scene), name);
+  }
+  // Numbers wider than the format's, which are rounded before anything is asked of them.
+  for (const { name, scene, bytes: hex } of rows.written) {
+    assert.equal(toHex(encodeScene(scene)), hex, name);
+    assert.equal(toHex(encodeScene(decodeScene(bytes(hex)))), hex, name);
   }
   // What a reader takes and no writer writes.
   for (const { name, scene, bytes: hex } of rows.read) {
@@ -75,14 +88,18 @@ test("the vectors: each scene and its bytes", () => {
     assert.notEqual(toHex(encodeScene(read)), hex, name);
     assert.deepEqual(decodeScene(encodeScene(read)), read, name);
   }
+  // As much as each limit allows, which a writer takes too.
+  for (const row of rows.taken) {
+    const read = decodeScene(whole(row));
+    assert.deepEqual(decodeScene(encodeScene(read)), read, row.name);
+  }
 });
 
 test("the vectors: what is refused, and where", () => {
   assert.ok(rows.refused.length > 0);
-  for (const { name, bytes: hex, repeat, offset, code } of rows.refused) {
-    const all = repeat === undefined ? bytes(hex) : concat([bytes(hex), ...Array.from({ length: repeat.times }, () => bytes(repeat.bytes))]);
-    const err = refusal(() => decodeScene(all));
-    assert.deepEqual([err.code, err.offset], [code, offset], `${name}: ${err.message}`);
+  for (const row of rows.refused) {
+    const err = refusal(() => decodeScene(whole(row)));
+    assert.deepEqual([err.code, err.offset], [row.code, row.offset], `${row.name}: ${err.message}`);
   }
 });
 
