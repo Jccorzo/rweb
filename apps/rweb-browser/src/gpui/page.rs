@@ -282,6 +282,15 @@ impl PageInputs {
         }
     }
 
+    /// The one-line field with the focus.
+    #[cfg(feature = "gpui-test")]
+    pub(super) fn line_with_focus(&self, window: &Window, cx: &App) -> Option<Entity<InputState>> {
+        match &self.fields.get(&self.focused(window, cx)?)?.field {
+            Field::Line(s) => Some(s.clone()),
+            Field::Lines(_) => None,
+        }
+    }
+
     /// The text input whose field has the focus.
     pub(super) fn focused(&self, window: &Window, cx: &App) -> Option<NodeId> {
         let has_it = |field: &Field| match field {

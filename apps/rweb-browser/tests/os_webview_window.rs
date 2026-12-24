@@ -15,7 +15,9 @@
 //!    application menu); the web view follows a window resize.
 //! 3. Two origins: the app's cookies never reach the provider, the provider's never enter the
 //!    Rust jar, and they are in the web view's own store.
-//! 4. Closing a tab that shows an HTML page closes its web view.
+//! 4. Two HTML pages in two squares show side by side, each over its own page area; a shortcut
+//!    goes to the square of the one with the keyboard focus. Closing a tab that shows an HTML
+//!    page closes its web view.
 //!
 //! Run it on macOS with `RWEB_WINDOW_TEST=1 cargo test -p rweb-browser --features gpui
 //! --test os_webview_window` (screenshots go to `$RWEB_EVIDENCE_DIR` when it is set). Without
@@ -47,6 +49,7 @@ mod mac {
         AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, Entity, Keystroke, Subscription,
         WindowBounds, WindowOptions, px, size,
     };
+    use rweb_browser::desks::StageMove;
     use rweb_browser::embedder::BrowserEmbedder;
     use rweb_browser::gpui::{BrowserWindow, NativeWebViews, PlatformFilePicker};
     use rweb_browser::history::Engine;
@@ -155,6 +158,10 @@ mod mac {
         provider.answer(
             "/about",
             Reply::html("<!doctype html><title>About</title><p>An HTML page.</p>"),
+        );
+        provider.answer(
+            "/terms",
+            Reply::html("<!doctype html><title>Terms</title><p>Another HTML page.</p>"),
         );
         Sites {
             app,
@@ -693,7 +700,7 @@ mod mac {
             "both apps are known Rust origins",
         )?;
 
-        // --- 4. Closing a tab that shows an HTML page closes its web view. ----------------
+        // --- 4. Two web views side by side; closing a tab closes its own. -----------------
         run.keystroke(cx, "cmd-t")?;
         run.until(cx, "a new tab", |w, _| w.tabs().len() == 2)
             .await?;
@@ -713,11 +720,66 @@ mod mac {
         })
         .await?;
         let about_view = run.only_surface()?;
+        let active = |cx: &mut AsyncApp, run: &Run| {
+            cx.update(|cx| run.window.read(cx).tabs().desks().current().active())
+        };
+        let about_tab = active(cx, run);
+        run.with_window(cx, |w, _, cx| {
+            w.apply_stage(StageMove::Open { beside: None }, cx)
+        })?
+        .map_err(|e| format!("no second square: {e:?}"))?;
+        let terms = s.provider.url("/terms");
+        run.with_window(cx, |w, _, cx| w.submit(&terms, cx))?;
+        run.until(cx, "the HTML page in the second square", |w, _| {
+            ready(w) && active_title(w) == "Terms"
+        })
+        .await?;
+        let views = run.views.clone();
+        run.until(cx, "both web views side by side", move |w, _| {
+            let area = w.tabs().web().bounds();
+            let natives: Option<Vec<NativeState>> =
+                (views.surfaces().iter().map(MacSurfaceRef::native_state)).collect();
+            let (Some(area), Some([left, right])) = (area, natives.as_deref()) else {
+                return false;
+            };
+            // The second is the active one, whose page area is the window's; the first is as high
+            // and ends before it.
+            let (l, r) = (left.frame, right.frame);
+            !left.hidden
+                && !right.hidden
+                && over_page_area(right, area)
+                && l.x + l.width <= r.x
+                && (l.y - r.y).abs() <= 1.0
+                && (l.height - r.height).abs() <= 1.0
+        })
+        .await?;
+        run.check(
+            run.surfaces().len() == 2,
+            "AppKit: two web views side by side, each in its own square",
+        )?;
+        run.next_frame(cx).await?;
+        run.screenshot(window_number, "4-two-web-views.png");
+        let terms_tab = active(cx, run);
+        about_view.focus().map_err(|e| e.to_string())?;
+        run.keystroke(cx, "cmd-w")?;
+        run.until(cx, "the first square closed", |w, _| w.tabs().len() == 2)
+            .await?;
+        run.check(
+            about_tab != terms_tab
+                && active(cx, run) == terms_tab
+                && about_view.state_name() == "closed",
+            "the shortcut went to the square whose web view had the keyboard focus",
+        )?;
+        let terms_view = run.only_surface()?;
+        run.check(
+            terms_view.native_state().is_some_and(|n| !n.hidden),
+            "the other web view still shows",
+        )?;
         run.keystroke(cx, "cmd-w")?;
         run.until(cx, "the tab closed", |w, _| w.tabs().len() == 1)
             .await?;
         run.check(
-            about_view.state_name() == "closed" && run.surfaces().is_empty(),
+            terms_view.state_name() == "closed" && run.surfaces().is_empty(),
             "closing the tab closed its web view",
         )?;
         Ok(())

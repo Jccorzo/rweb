@@ -686,6 +686,15 @@ impl BrowserWindow {
         self.ui.get(&id).map(|u| &u.document)
     }
 
+    /// The one-line text field with the keyboard focus, of a page or of an address: what an input
+    /// method writes in.
+    #[cfg(feature = "gpui-test")]
+    pub fn field_with_focus(&self, window: &Window, cx: &App) -> Option<Entity<InputState>> {
+        let of_page = |ui: &TabUi| ui.inputs.line_with_focus(window, cx);
+        let of_address = |ui: &TabUi| Some(ui.url.clone()).filter(|f| has_focus(f, window, cx));
+        (self.ui.values()).find_map(|ui| of_page(ui).or_else(|| of_address(ui)))
+    }
+
     /// The active tab's scene view, while it shows a scene.
     pub fn scene_view(&self) -> Option<&Entity<Scene3dView>> {
         self.ui

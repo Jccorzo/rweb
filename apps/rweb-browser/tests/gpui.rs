@@ -24,6 +24,7 @@ mod growing;
 mod node;
 mod overlays;
 mod scrolling;
+mod tiling;
 use scripted as support;
 
 use std::cell::{Cell, RefCell};
@@ -104,6 +105,17 @@ fn open_with(
     limits: RuntimeLimits,
     with: impl FnOnce(Runtime) -> Runtime,
 ) -> Harness {
+    open_made(cx, fetcher, limits, with, |w, _| w)
+}
+
+/// [`open_with`], its window as `made` makes it.
+fn open_made(
+    cx: &mut TestAppContext,
+    fetcher: Rc<dyn Fetcher>,
+    limits: RuntimeLimits,
+    with: impl FnOnce(Runtime) -> Runtime,
+    made: impl FnOnce(BrowserWindow, Rc<BrowserEmbedder>) -> BrowserWindow + 'static,
+) -> Harness {
     cx.executor().allow_parking();
     let embedder = Rc::new(BrowserEmbedder::new());
     let runtime = rweb_browser::runtime(fetcher, embedder.clone(), limits, None).with_guest_engine(
@@ -122,12 +134,12 @@ fn open_with(
         };
         gpui_kit::open_window(options, cx, move |window, cx| {
             cx.new(|cx| {
-                BrowserWindow::new(rt, embedder, Rc::new(NoPicker), window, cx).with_scene_options(
-                    Scene3dOptions {
-                        gpu: false,
-                        ..Scene3dOptions::default()
-                    },
-                )
+                let w = BrowserWindow::new(rt, embedder.clone(), Rc::new(NoPicker), window, cx);
+                let without_gpu = Scene3dOptions {
+                    gpu: false,
+                    ..Scene3dOptions::default()
+                };
+                made(w.with_scene_options(without_gpu), embedder)
             })
         })
         .expect("the window opens")

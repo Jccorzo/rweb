@@ -2,7 +2,7 @@
 //! a page with every style, a page whose labels follow its state, a counter that outgrows a
 //! text bound, a page nested too deep, a page that writes a text input's value, a page of
 //! links and images, a page of nodes with keys, a page taller than a window, a page of scroll
-//! containers, long lists, a page of what is hidden among them, a page of what shows over it, and pages that use a capability (`Navigator`, `ClipboardRead`).
+//! containers, long lists, a page of what is hidden among them, pages of what shows over them, and pages that use a capability (`Navigator`, `ClipboardRead`).
 //!
 //! ```text
 //! cargo run -p rweb-guest-build -- rweb-fixture-guest
@@ -375,6 +375,60 @@ pub fn over(window: &mut Window, cx: &mut App) -> Div {
         .child(picture(2000))
 }
 
+/// A dialog with a menu in it that a button opens, and beside it what opens the dialog and a button
+/// that counts its presses.
+#[page("/layers")]
+pub fn layers(window: &mut Window, cx: &mut App) -> Div {
+    let state = window.use_keyed_state("count", cx, |_, _| Big { n: 0 });
+    let n = state.read(cx).n;
+    v_flex()
+        .id("root")
+        .gap_2()
+        .child(div().id("n").child(format!("{n}")))
+        .child(
+            button()
+                .id("inc")
+                .child("One more")
+                .on_click(move |_, _, cx| {
+                    state.update(cx, |v, cx| {
+                        v.n += 1;
+                        cx.notify();
+                    });
+                }),
+        )
+        .child(disclosure("sheet", false).id("ask").child("Ask"))
+        .child(
+            dialog()
+                .id("sheet")
+                .aria_label("A sheet")
+                .child(text_input("").id("name").aria_label("Name"))
+                .child(disclosure("choices", false).id("more").child("More"))
+                .child(
+                    menu()
+                        .id("choices")
+                        .aria_label("Choices")
+                        .child(button().id("one").child("One"))
+                        .child(button().id("two").child("Two")),
+                )
+                .child(heading(2).id("title").child("A sheet of its own")),
+        )
+}
+
+/// A menu with a link in it that leads to no other page, and what opens it.
+#[page("/menu")]
+pub fn menu_of_links() -> Div {
+    v_flex()
+        .id("root")
+        .child(disclosure("choices", false).id("more").child("More"))
+        .child(
+            menu().id("choices").aria_label("Choices").child(
+                link_box("mailto:help@app.test")
+                    .id("on")
+                    .child("Write to us"),
+            ),
+        )
+}
+
 /// A page of several views' height: a button that counts its presses and a text input at the
 /// top, a link in a text in the middle, and a button at the bottom.
 #[page("/tall")]
@@ -733,6 +787,23 @@ pub async fn server_word() -> Result<String, RpcError> {
 }
 
 rweb::guest_pages!(
-    counter, styled, labels, growing, too_deep, navigate, clipboard, draft, links, keys, over,
-    tall, panels, rows, closed, boxed, folds
+    counter,
+    styled,
+    labels,
+    growing,
+    too_deep,
+    navigate,
+    clipboard,
+    draft,
+    links,
+    keys,
+    over,
+    layers,
+    menu_of_links,
+    tall,
+    panels,
+    rows,
+    closed,
+    boxed,
+    folds
 );
