@@ -2732,6 +2732,78 @@ async fn the_page_about_an_order_is_driven_by_its_server(cx: &mut TestAppContext
     use_the_page_about_an_order(&h, cx, &origin).await;
 }
 
+/// The stream of a page of the scripted server that is driven by it: a button, and the text
+/// `shown`, which says 0.
+fn driven_page(path: &str) -> Vec<u8> {
+    use rweb_protocol::frame::{Frame, FrameEncoder, StreamFlags};
+    use rweb_protocol::payload::{RouteHeader, ServerPage};
+    use rweb_protocol::server_page::PageToken;
+    let view = "create 1 box\ncreate 3 box\nset 3 key=\"go\" clickable=true\ninsert 1 0 3\n\
+                create 4 text\ntext 4 \"Go\"\ninsert 3 0 4\n\
+                create 5 text\nset 5 key=\"shown\"\ntext 5 \"0\"\ninsert 1 1 5\nroot 1";
+    let view = rweb_view::encode(&rweb_view::parse_ops(view).unwrap());
+    let mut stream = FrameEncoder::new(StreamFlags::NONE);
+    for frame in [
+        Frame::RouteHeader(RouteHeader {
+            target: path.to_owned(),
+            capabilities: CapabilityMask::EMPTY,
+        }),
+        Frame::FirstFrame(scripted::compress(&view)),
+        Frame::ServerPage(ServerPage {
+            token: PageToken::parse("a-token-of-the-test").unwrap(),
+            busy: false,
+        }),
+    ] {
+        stream.push(&frame).unwrap();
+    }
+    let mut bytes = stream.take_bytes();
+    bytes.extend(stream.finish().unwrap());
+    bytes
+}
+
+#[gpui_kit::test]
+async fn a_long_answer_of_a_page_s_server_leaves_the_window_its_turns(cx: &mut TestAppContext) {
+    use rweb_protocol::server_page::{MEDIA_OUTPUT, PAGE_PATH};
+    use rweb_runtime::guest::TURN_BYTES;
+    use rweb_view::BatchKind;
+    use rweb_view::guest::Output;
+    use rweb_view::guest::answer::AnswerRecord;
+    let server = scripted::Server::default();
+    server.answer("/driven", scripted::Answer::frames(&driven_page("/driven")));
+    // Five outputs, each a turn: the labels they write, one over the other, are as long as one.
+    let mut answer = Vec::new();
+    let label = format!("\nset 1 label=\"{}\"", "x".repeat(1024));
+    let labels = label.repeat(TURN_BYTES / 1024);
+    for n in 1..=5 {
+        let ops = format!("text 5 \"{n}\"{labels}");
+        let ops = rweb_view::encode(&rweb_view::parse_ops(&ops).unwrap());
+        let output = Output {
+            batch: Some((BatchKind::Patch, ops)),
+            requests: Vec::new(),
+        };
+        AnswerRecord::Output(output.encode()).encode(&mut answer);
+    }
+    AnswerRecord::End { busy: false }.encode(&mut answer);
+    server.answer(
+        PAGE_PATH,
+        scripted::Answer::full(200, MEDIA_OUTPUT, &answer),
+    );
+    let h = open(cx, Rc::new(server.clone()));
+    go(&h, cx, "/driven");
+    h.ready(cx).await;
+    cx.run_until_parked();
+    h.click(cx, "go");
+    // What the window shows whenever it has the thread: all of it is there from the start.
+    let mut seen = vec![h.update(cx, |w, _| button(w, "shown"))];
+    while cx.executor().tick() {
+        let shown = h.update(cx, |w, _| button(w, "shown"));
+        if seen.last() != Some(&shown) {
+            seen.push(shown);
+        }
+    }
+    assert_eq!(seen, ["0", "1", "2", "3", "4", "5"]);
+}
+
 #[gpui_kit::test]
 async fn a_link_of_the_server_s_first_frame_is_followed_before_the_page_runs(
     cx: &mut TestAppContext,

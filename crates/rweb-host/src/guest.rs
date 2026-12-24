@@ -45,7 +45,7 @@ use rweb_view::guest::{
 use rweb_view::vocab::Outcome;
 use rweb_view::{
     Action, Applied, BatchKind, ControlError, ControlKind, ControlValue, Controls, Element, Event,
-    Focus, Left, NodeId, NodeKind, Phase, RowRange, Tree,
+    Focus, Left, NodeId, NodeKind, Op, Phase, RowRange, Tree,
 };
 
 use crate::diag::Diagnostic;
@@ -383,7 +383,26 @@ pub trait GuestInstance {
     }
 }
 
+/// Lets the thread go once: whoever polls this is asked to poll it again.
+async fn let_go() {
+    let mut gone = false;
+    std::future::poll_fn(|cx| {
+        if std::mem::replace(&mut gone, true) {
+            return Poll::Ready(());
+        }
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    })
+    .await;
+}
+
 // ---- limits ---------------------------------------------------------------------------------
+
+/// How much of an answer in parts ([`GuestInstance::more`]) is shown in one turn, where that
+/// much of it is there already, before the embedder's thread is let go: to draw it, and to hear
+/// the user. In bytes, of what the batches are with every use of a template written out, since
+/// that is what showing them takes. The batch that reaches it is shown whole.
+pub const TURN_BYTES: usize = 256 * 1024;
 
 /// The bounds of a guest page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1638,7 +1657,8 @@ impl GuestDriver {
 
     /// Takes the output of a call begun in `generation`, part by part when the instance
     /// answers in parts ([`GuestInstance::more`]): each part is checked and shown as it
-    /// arrives, and the call returns after the last.
+    /// arrives, and the call returns after the last. Between parts the thread is let go once
+    /// they make a turn ([`TURN_BYTES`]).
     async fn take_call(
         &self,
         generation: u64,
@@ -1648,19 +1668,24 @@ impl GuestDriver {
         let Some(out) = self.resume(generation, first) else {
             return;
         };
-        if !self.take_output(out) {
+        let Some(mut turn) = self.take_output(out) else {
             return;
-        }
+        };
         loop {
+            if turn >= TURN_BYTES {
+                turn = 0;
+                let_go().await;
+            }
             let Some(part) = instance.more().await else {
                 break;
             };
             let Some(out) = self.resume(generation, self.logged(part)) else {
                 return;
             };
-            if !self.take_output(out) {
+            let Some(shown) = self.take_output(out) else {
                 return;
-            }
+            };
+            turn = turn.saturating_add(shown);
         }
         if self.inner.borrow().generation == generation {
             self.inner.borrow_mut().apply(GuestEvent::Returned);
@@ -1740,21 +1765,23 @@ impl GuestDriver {
 
     /// Checks a call's output (or one part of it) against the contract and the limits, then
     /// shows its batch and begins its requests. Anything wrong stops the guest before any of
-    /// it takes effect. Returns whether the guest goes on.
-    fn take_output(&self, out: CallOutput) -> bool {
+    /// it takes effect. Returns how much its batch counts of a turn ([`TURN_BYTES`]), or `None`
+    /// when the guest does not go on.
+    fn take_output(&self, out: CallOutput) -> Option<usize> {
         let checked = self.check_output(out);
         let mut inner = self.inner.borrow_mut();
         let output = match checked {
             Ok(o) => o,
             Err(reason) => {
                 inner.apply(GuestEvent::Stop(reason));
-                return false;
+                return None;
             }
         };
         // The batch, unless it is a patch of a tree the reader does not hold.
         let batch = output
             .batch
             .filter(|(kind, _)| inner.follows != Follows::Lost || *kind == BatchKind::Snapshot);
+        let mut counts = 0;
         if let Some((kind, bytes)) = batch {
             match kind {
                 BatchKind::Snapshot => {
@@ -1772,6 +1799,7 @@ impl GuestDriver {
             inner.follows = Follows::Yes;
             match inner.reader.show(self.page, Ok(&batch)) {
                 Shown::Drawn(applied) => {
+                    counts = applied.ops.iter().map(Op::encoded_len).sum();
                     inner.revision += 1;
                     inner.view_error = None;
                     let (tree, controls) = (inner.reader.tree(), inner.reader.controls());
@@ -1786,12 +1814,14 @@ impl GuestDriver {
                     if kind == BatchKind::Snapshot =>
                 {
                     inner.apply(GuestEvent::Stop(StopReason::RefusedSnapshot(error.message)));
-                    return false;
+                    return None;
                 }
                 Shown::Kept { error, .. } | Shown::Failed { error, .. } => {
                     // The tree no longer follows the guest: it must send a whole snapshot.
                     inner.view_error = Some(error);
                     inner.follows = Follows::Lost;
+                    // How far the reader got with it is not known: it may have been far.
+                    counts = TURN_BYTES;
                 }
             }
         }
@@ -1826,7 +1856,7 @@ impl GuestDriver {
                 Begun::Now(answer) => inner.queue.answer(answer),
             }
         }
-        true
+        Some(counts)
     }
 
     /// The output of a call, if it keeps the contract: the guest did not give up, it is

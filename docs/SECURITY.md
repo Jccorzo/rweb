@@ -102,7 +102,10 @@ ordinary browser (below, and [`WEB.md`](WEB.md)).
   were drawn, and the number and its rows' indices are checked where the batch is read. A page
   does not learn where it is scrolled to and cannot scroll itself; one with a long list learns
   which rows of it the browser needs, so about where the user is in it. A refused patch keeps the
-  last good frame and the guest is asked for a snapshot; a refused snapshot stops it.
+  last good frame and the guest is asked for a snapshot; a refused snapshot stops it. The answer of
+  a server that drives its page may hold many batches, and with templates each may stand for far more
+  than its bytes: between them the window gets its turn whenever what they stand for passes a bound
+  (`rweb_host::guest::TURN_BYTES`), so the user can leave such a page while it is shown.
 - **The server's first frame.** A frame the server sends ahead of the guest
   (`FIRST_FRAME_ZSTD`) is applied as a snapshot under the same view format limits before it is
   drawn; one that fails is not drawn. It carries no code and no authority: clicks on it only

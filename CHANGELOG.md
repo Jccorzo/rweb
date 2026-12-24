@@ -764,7 +764,10 @@ Nothing is on crates.io; every crate has `publish = false`.
     (`docs/PROTOCOL.md`, sections 1 and 11.1);
   - `rweb-protocol`: `http::accept_plain_level`, for a client that takes its frames plain and says
     which level it reads; `rweb-host`'s `stream_headers` and the wasm shell's loader say theirs, as
-    the rweb browser does already.
+    the rweb browser does already;
+  - `rweb-host`, `rweb-browser`: an answer of a page's server that holds many batches, or batches that
+    stand for much more than their bytes, no longer keeps the window from drawing and from hearing the
+    user until all of it is shown (`guest::TURN_BYTES`).
 - Texts to read (articles, documentation, descriptions) as view trees, which any language can write,
   and sent a screen at a time (`docs/VIEW.md`, section 19; `docs/PROTOCOL.md`, section 4.12):
   - `rweb-view`, vocabulary level 6: the elements `article`, `item_list`, `item`, `quote`,

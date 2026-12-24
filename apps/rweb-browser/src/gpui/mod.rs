@@ -1727,6 +1727,8 @@ impl BrowserWindow {
                         if shown.is_err() {
                             return;
                         }
+                        // The window draws it, and hears the user, before the work goes on.
+                        yield_now().await;
                     }
                 }
             };
