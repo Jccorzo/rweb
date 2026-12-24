@@ -1252,7 +1252,12 @@ mod tests {
              create 17 picture\ntext 17 \"A chair\"\ninsert 1 8 17\n\
              create 18 picture\nset 18 src=\"/a.png\"\ntext 18 \"A lamp\"\ninsert 1 9 18\n\
              create 19 paragraph\ninsert 1 10 19\n\
-             create 20 disclosure fallback=box\nset 20 checked=false toggles=\"ask\"\ninsert 1 11 20",
+             create 20 disclosure fallback=box\nset 20 checked=false toggles=\"ask\"\ninsert 1 11 20\n\
+             create 21 list fallback=box\nset 21 total_rows=9 row_height=20\ninsert 1 12 21\n\
+             create 22 row fallback=box\nset 22 row_index=0\ninsert 21 0 22\n\
+             create 23 text\ntext 23 \"A row\"\ninsert 22 0 23\n\
+             create 24 list_rest fallback=box\ninsert 21 1 24\n\
+             create 25 text\ntext 25 \"8 more\"\ninsert 24 0 25",
         ));
         let f = PageFrame::new(t.clone());
         let texts = |f: &PageFrame| {
@@ -1268,6 +1273,7 @@ mod tests {
             (15, "Red"),
             (16, "a  b"),
             (17, "A chair"),
+            (23, "A row"),
         ]
         .map(|(id, text)| (id, text.to_owned()))
         .into();
