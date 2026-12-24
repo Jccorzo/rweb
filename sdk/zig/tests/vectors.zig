@@ -8,6 +8,7 @@
 const std = @import("std");
 const testing = std.testing;
 const rweb = @import("rweb");
+const template = rweb.template;
 const vocab = rweb.vocab;
 const view = rweb.view;
 const wire = rweb.wire;
@@ -145,6 +146,117 @@ fn encodedProp(arena: std.mem.Allocator, token: []const u8) !view.Encoded {
     return .{ .tag = tag, .value = value };
 }
 
+/// `$3` as the number of a hole; null for anything else.
+fn holeNumber(s: []const u8) !?u32 {
+    return if (s[0] == '$') try std.fmt.parseInt(u32, s[1..], 10) else null;
+}
+
+/// The nodes of a template, after its id and how many holes it has: each starts with its depth,
+/// then a colon.
+fn wireNodes(arena: std.mem.Allocator, t: *Tokens) ![]const template.WireNode {
+    var nodes: std.ArrayList(template.WireNode) = .empty;
+    var token = t.next();
+    while (token) |head| {
+        const colon = std.mem.indexOfScalar(u8, head, ':').?;
+        var node: template.WireNode = .{
+            .depth = try std.fmt.parseInt(u32, head[0..colon], 10),
+            .element = try elementTag(head[colon + 1 ..]),
+            .fallback = 0,
+            .slots = &.{},
+        };
+        var slots: std.ArrayList(template.Slot) = .empty;
+        token = t.next();
+        while (token) |s| : (token = t.next()) {
+            if (std.ascii.isDigit(s[0])) break;
+            if (std.mem.startsWith(u8, s, "fallback=")) {
+                node.fallback = try elementTag(s["fallback=".len..]);
+            } else if (try holeNumber(s)) |hole| {
+                try slots.append(arena, .{ .tag = 0, .hole = hole });
+            } else if (s[0] == '"') {
+                try slots.append(arena, .{ .tag = 0, .value = try unquote(arena, s) });
+            } else {
+                const eq = std.mem.indexOfScalar(u8, s, '=').?;
+                if (try holeNumber(s[eq + 1 ..])) |hole| {
+                    try slots.append(arena, .{ .tag = try propertyTag(s[0..eq]), .hole = hole });
+                } else {
+                    const p = try encodedProp(arena, s);
+                    try slots.append(arena, .{ .tag = p.tag, .value = p.value });
+                }
+            }
+        }
+        node.slots = slots.items;
+        try nodes.append(arena, node);
+    }
+    return nodes.items;
+}
+
+/// The nodes of a template as a page gives them, of elements and properties it knows.
+fn pageNodes(arena: std.mem.Allocator, t: *Tokens) ![]const template.Node {
+    var nodes: std.ArrayList(template.Node) = .empty;
+    var token = t.next();
+    while (token) |head| {
+        const colon = std.mem.indexOfScalar(u8, head, ':').?;
+        var node: template.Node = .{
+            .depth = try std.fmt.parseInt(u32, head[0..colon], 10),
+            .element = std.meta.stringToEnum(vocab.Element, head[colon + 1 ..]).?,
+        };
+        var props: std.ArrayList(vocab.Prop) = .empty;
+        var holes: std.ArrayList(template.Hole) = .empty;
+        token = t.next();
+        while (token) |s| : (token = t.next()) {
+            if (std.ascii.isDigit(s[0])) break;
+            // Which one it is, the element says.
+            if (std.mem.startsWith(u8, s, "fallback=")) continue;
+            if (try holeNumber(s)) |hole| {
+                node.text = .{ .hole = hole };
+            } else if (s[0] == '"') {
+                node.text = .{ .same = try unquote(arena, s) };
+            } else {
+                const eq = std.mem.indexOfScalar(u8, s, '=').?;
+                if (try holeNumber(s[eq + 1 ..])) |hole| {
+                    try holes.append(arena, .{ std.meta.stringToEnum(vocab.Property, s[0..eq]).?, hole });
+                } else try props.append(arena, try typedProp(arena, s[0..eq], s[eq + 1 ..]));
+            }
+        }
+        node.props = props.items;
+        node.holes = holes.items;
+        try nodes.append(arena, node);
+    }
+    return nodes.items;
+}
+
+/// A value that fills a hole.
+fn holeValue(arena: std.mem.Allocator, s: []const u8) !template.Value {
+    if (s[0] == '"') return .{ .string = try unquote(arena, s) };
+    if (s[0] == '#') return .{ .color = (try typedProp(arena, "background", s)).background };
+    if (std.mem.eql(u8, s, "true") or std.mem.eql(u8, s, "false")) return .{ .bool = s[0] == 't' };
+    if (std.mem.startsWith(u8, s, "url:")) return .{ .url = try unquote(arena, s["url:".len..]) };
+    if (std.mem.startsWith(u8, s, "enum:")) return .{ .@"enum" = try std.fmt.parseInt(u32, s["enum:".len..], 10) };
+    if (std.mem.endsWith(u8, s, "px")) return .{ .length = (try typedProp(arena, "gap", s)).gap };
+    return .{ .count = try std.fmt.parseInt(u32, s, 10) };
+}
+
+/// That value as the bytes have it, also of a unit there is not (`length:x"..."`).
+fn filling(arena: std.mem.Allocator, s: []const u8) !template.Filling {
+    if (std.mem.startsWith(u8, s, "length:")) return .{ .type = .length, .value = (try rawBytes(arena, s["length:".len..])).? };
+    const buf = try arena.create([5]u8);
+    const value = try holeValue(arena, s);
+    return .{ .type = value, .value = switch (value) {
+        .string, .url => |v| v,
+        .@"enum", .count => |n| wire.encodeInteger(buf, n),
+        .bool => |v| try view.encodeValue(.{ .bold = v }, buf, .{}),
+        .length => |v| try view.encodeValue(.{ .gap = v }, buf, .{}),
+        .color => |v| try view.encodeValue(.{ .background = v }, buf, .{}),
+    } };
+}
+
+/// Where a use goes: `root`, or a node and an index.
+fn attachment(t: *Tokens) !template.Attach {
+    const at = t.next().?;
+    if (std.mem.eql(u8, at, "root")) return .root;
+    return .{ .under = .{ .parent = try std.fmt.parseInt(u32, at, 10), .index = try int(t) } };
+}
+
 fn int(t: *Tokens) !u32 {
     return std.fmt.parseInt(u32, t.next().?, 10);
 }
@@ -181,6 +293,17 @@ fn encodeOp(arena: std.mem.Allocator, line: []const u8) ![]const u8 {
         try b.remove(try int(&t));
     } else if (std.mem.eql(u8, op, "root")) {
         try b.root(try int(&t));
+    } else if (std.mem.eql(u8, op, "template")) {
+        const id = try int(&t);
+        const holes = try int(&t);
+        try b.template(id, holes, try wireNodes(arena, &t));
+    } else if (std.mem.eql(u8, op, "use_template")) {
+        const id = try int(&t);
+        const first = try int(&t);
+        const attach = try attachment(&t);
+        var values: std.ArrayList(template.Filling) = .empty;
+        while (t.next()) |s| try values.append(arena, try filling(arena, s));
+        try b.useTemplate(id, first, attach, values.items);
     } else if (op[0] == '?') {
         try b.record(try std.fmt.parseInt(u32, op[1..], 10), (try rawBytes(arena, t.next().?)).?);
     } else return error.UnknownOperation;
@@ -218,6 +341,19 @@ fn applyOp(arena: std.mem.Allocator, tree: *view.Tree, line: []const u8) !void {
         try tree.remove(try int(&t));
     } else if (std.mem.eql(u8, op, "root")) {
         try tree.setRoot(try int(&t));
+    } else if (std.mem.eql(u8, op, "template")) {
+        const id = try int(&t);
+        _ = try int(&t);
+        try testing.expectEqual(id, @backingInt(try tree.template(try pageNodes(arena, &t))));
+    } else if (std.mem.eql(u8, op, "use_template")) {
+        const id = try int(&t);
+        const first = try int(&t);
+        const attach = try attachment(&t);
+        var values: std.ArrayList(template.Value) = .empty;
+        while (t.next()) |s| try values.append(arena, try holeValue(arena, s));
+        // Whoever wrote the batch may have passed over ids.
+        tree.next_id = @max(tree.next_id, first);
+        try testing.expectEqual(first, try tree.use(@fromBackingInt(id), attach, values.items));
     } else return error.UnknownOperation;
 }
 
@@ -306,9 +442,16 @@ fn dump(arena: std.mem.Allocator, tree: *const view.Tree) ![]const []const u8 {
     return lines.items;
 }
 
+/// The bytes of a step's records.
+fn stepBytes(arena: std.mem.Allocator, step: Value) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (step.object.get("records").?.array.items) |pair| try out.appendSlice(arena, try hex(arena, pair.array.items[1].string));
+    return out.items;
+}
+
 // ---- the view vectors -----------------------------------------------------------------------
 
-const view_vectors = [_][]const u8{ "01-every-value.json", "02-patches.json", "03-unknowns.json", "04-refused.json", "07-controls.json", "10-text-and-links.json", "11-scroll-and-lists.json", "13-behaviours.json", "14-overlays.json", "16-article.json" };
+const view_vectors = [_][]const u8{ "01-every-value.json", "02-patches.json", "03-unknowns.json", "04-refused.json", "07-controls.json", "10-text-and-links.json", "11-scroll-and-lists.json", "13-behaviours.json", "14-overlays.json", "16-article.json", "17-templates.json", "18-rows.json" };
 
 test "every operation's text is written as its bytes" {
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
@@ -369,10 +512,8 @@ test "a canonical step's tree encodes as exactly its bytes, and each patch leave
             }
             try tree.check();
             if (step.object.get("canonical")) |c| if (c.bool) {
-                var want: std.ArrayList(u8) = .empty;
-                for (records.array.items) |pair| try want.appendSlice(arena, try hex(arena, pair.array.items[1].string));
                 const got = try tree.snapshotBytes(arena);
-                try testing.expectEqualSlices(u8, want.items, got);
+                try testing.expectEqualSlices(u8, try stepBytes(arena, step), got);
                 canonical += 1;
             };
             const lines = try dump(arena, &tree);
@@ -387,6 +528,27 @@ test "a canonical step's tree encodes as exactly its bytes, and each patch leave
     }
     try testing.expect(canonical >= 4);
     try testing.expect(dumps >= 12);
+}
+
+test "a page's templates and uses go to a host that reads them as the vector's bytes" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const steps = (try load(arena, "17-templates.json")).object.get("steps").?.array.items;
+    var tree = view.Tree.init(arena, .{});
+    tree.level = template.level;
+    // The first page, and then patches of it.
+    for ([_]usize{ 0, 3, 4, 5 }) |at| {
+        for (steps[at].object.get("records").?.array.items) |pair| try applyOp(arena, &tree, pair.array.items[0].string);
+        try testing.expectEqualSlices(u8, try stepBytes(arena, steps[at]), tree.pendingPatch());
+        tree.takePatch();
+        if (at > 0) continue;
+        // The page without templates, and again with them, as whole trees.
+        try testing.expectEqualSlices(u8, try stepBytes(arena, steps[1]), try tree.snapshotBytes(arena));
+        var whole = view.Batch.init(arena);
+        try tree.takeSnapshot(&whole);
+        try testing.expectEqualSlices(u8, try stepBytes(arena, steps[2]), whole.bytes());
+    }
 }
 
 test "the page's tree refuses each arrangement of controls, text and links the vector's reader refuses" {

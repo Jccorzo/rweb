@@ -24,6 +24,7 @@ const builtin = @import("builtin");
 pub const wire = @import("wire.zig");
 pub const vocab = @import("vocab.zig");
 pub const values = @import("values.zig");
+pub const template = @import("template.zig");
 pub const view = @import("view.zig");
 pub const guest = @import("guest.zig");
 pub const section = @import("section.zig");
@@ -50,7 +51,9 @@ pub const panic = std.debug.FullPanic(guest.panicFn);
 
 test {
     std.testing.refAllDecls(wire);
+    std.testing.refAllDecls(template);
     std.testing.refAllDecls(view);
     std.testing.refAllDecls(section);
     _ = @import("guest_test.zig");
+    _ = @import("template_test.zig");
 }
