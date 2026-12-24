@@ -2,7 +2,7 @@
 //! section 1), seen from HTTP: the rows of a long list as uses of templates when it reads them,
 //! plainly when it reads less or says nothing, and the same page either way. That holds for the
 //! first frame of every kind of stream, for the page's HTML, and for all that an instance sends as
-//! long as it lives.
+//! long as it lives. What else a client says it reads changes nothing of that, nor that of it.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -13,9 +13,11 @@ use http_body_util::BodyExt;
 use rweb::guest::{PageArgs, PageError, first_frame_for_level};
 use rweb::meta::{PageMeta, Runs};
 use rweb::prelude::*;
-use rweb_protocol::frame::{Frame, FrameDecoder, FrameLimits};
+use rweb::scene::wire;
+use rweb_protocol::frame::{Frame, FrameDecoder, FrameKind, FrameLimits};
 use rweb_protocol::http::{
-    ACCEPT_PLAIN_FRAMES, HEADER_MODE, MEDIA_FRAME, RequestMode, accept_level, accept_plain_level,
+    ACCEPT_PLAIN_FRAMES, HEADER_MODE, MEDIA_FRAME, RequestMode, accept_frames, accept_level,
+    accept_plain_level,
 };
 use rweb_protocol::server_page::{
     HEADER_PAGE, HEADER_SEQ, HEADER_TAKEN, HEADER_WAIT, MEDIA_INPUT, PAGE_PATH,
@@ -25,7 +27,7 @@ use rweb_server::shell::ShellAssets;
 use rweb_view::guest::answer::{AnswerLimits, AnswerReader, AnswerRecord};
 use rweb_view::guest::{Input, decode_output, encode_input};
 use rweb_view::{
-    BatchKind, Event, Limits, NodeId, Op, RowRange, Tree, decode, encode_events, template,
+    BatchKind, Event, Limits, NodeId, Op, RowRange, Tree, decode, encode_events, template, vocab,
 };
 use tokio::sync::oneshot;
 use tower::ServiceExt;
@@ -124,6 +126,9 @@ fn accepts() -> Vec<(String, u32)> {
         (accept_level(templates), templates),
         (accept_plain_level(templates), templates),
         (accept_level(templates + 1), templates + 1),
+        // Which form of a scene it reads is no level.
+        (accept_frames(templates - 1, templates), templates - 1),
+        (accept_frames(templates, wire::FORMAT_VERSION), templates),
     ]
 }
 
@@ -351,6 +356,44 @@ async fn a_page_s_html_is_the_same_whatever_its_client_reads() {
         let mut tree = Tree::new();
         tree.apply_snapshot(&frame, &Limits::DEFAULT).unwrap();
         assert!(pages[0].contains(&rweb_view::html::tree(&tree)));
+    }
+}
+
+#[tokio::test]
+async fn a_client_that_reads_every_newer_form_gets_each_page_in_its_own() {
+    let server = server(Runs::Guest);
+    let compressed = accept_frames(vocab::LEVEL, wire::FORMAT_VERSION);
+    let plain = format!("{compressed};frames=plain");
+    let kinds = async |accept: &str, path: &str| {
+        let bytes = body(&server, get(accept, path).body(Body::empty()).unwrap()).await;
+        let mut decoder = FrameDecoder::new(FrameLimits::DEFAULT);
+        let (mut input, mut kinds) = (&bytes[..], Vec::new());
+        while let Some(frame) = decoder.feed(&mut input).unwrap() {
+            kinds.push(frame.kind());
+        }
+        (kinds, bytes)
+    };
+    for (accept, first_frame, content, scene) in [
+        (
+            &compressed,
+            FrameKind::FirstFrame,
+            FrameKind::Content,
+            FrameKind::SceneDesc,
+        ),
+        (
+            &plain,
+            FrameKind::FirstFramePlain,
+            FrameKind::ContentPlain,
+            FrameKind::SceneDescPlain,
+        ),
+    ] {
+        let (frames, bytes) = kinds(accept, "/orders/7/actions").await;
+        assert!(frames.contains(&first_frame), "{accept}: {frames:?}");
+        assert_eq!(counts(&read(&bytes).0), (1, 50, 4), "{accept}");
+        let (frames, _) = kinds(accept, "/handbook").await;
+        assert_eq!(frames[1], content, "{accept}");
+        let (frames, _) = kinds(accept, "/showroom").await;
+        assert_eq!(frames[1..], [scene], "{accept}");
     }
 }
 

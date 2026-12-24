@@ -83,6 +83,20 @@ impl Running {
     }
 }
 
+/// `router` as a server that does not know the written form of a scene reads its requests: what a
+/// client says of that form is nothing to it.
+pub fn without_written_scenes(router: axum::Router) -> axum::Router {
+    router.layer(axum::middleware::map_request(
+        async |mut req: axum::extract::Request| {
+            let accept = req.headers().get("accept").and_then(|v| v.to_str().ok());
+            if let Some(accept) = accept.map(|a| a.replace(";scene=", ";unknown=")) {
+                req.headers_mut().insert("accept", accept.parse().unwrap());
+            }
+            req
+        },
+    ))
+}
+
 /// The example's guest module (`examples/orders-guest`), built once per test process by the
 /// build tool, never by several tests at once.
 pub fn orders_module() -> Vec<u8> {

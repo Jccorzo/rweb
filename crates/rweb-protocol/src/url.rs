@@ -123,6 +123,14 @@ pub fn check_url_text(text: &str) -> Result<(), UrlError> {
     Ok(())
 }
 
+/// Whether `text` is a path on the origin of the page that names it, which is where a page's models
+/// and images load from (`/models/a.glb`): it starts with one `/` (`//` names another host), and is
+/// text that names a place ([`check_url_text`]). Another origin, a scheme and a relative path are
+/// not.
+pub fn is_origin_path(text: &str) -> bool {
+    text.starts_with('/') && !text.starts_with("//") && check_url_text(text).is_ok()
+}
+
 /// Parses an absolute `http(s)` URL strictly. Any other scheme is an error.
 pub fn parse_url(url: &str) -> Result<ParsedUrl, UrlError> {
     check_url_text(url)?;
@@ -248,6 +256,38 @@ mod tests {
         }
         let long = format!("https://a.test/{}", "a".repeat(MAX_URL_BYTES));
         assert!(parse_url(&long).is_err());
+    }
+
+    #[test]
+    fn a_path_on_the_page_s_origin_names_no_other_place() {
+        let longest = format!("/{}", "a".repeat(MAX_URL_BYTES - 1));
+        for path in [
+            "/",
+            "/models/a.glb",
+            "/models/a.glb?v=2#lid",
+            "/a//b",
+            "/\u{e9}.glb",
+            &longest,
+        ] {
+            assert!(is_origin_path(path), "{path}");
+        }
+        let longer = format!("{longest}a");
+        for text in [
+            "",
+            "a.glb",
+            "./a.glb",
+            "//elsewhere.test/a.glb",
+            "https://elsewhere.test/a.glb",
+            "data:model/gltf-binary;base64,AA==",
+            "/a b.glb",
+            "/a\u{a0}b.glb",
+            "/a\tb.glb",
+            "/a\u{0}b.glb",
+            "/\\elsewhere.test/a.glb",
+            &longer,
+        ] {
+            assert!(!is_origin_path(text), "{text}");
+        }
     }
 
     #[test]

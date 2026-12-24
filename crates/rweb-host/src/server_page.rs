@@ -390,6 +390,8 @@ async fn read_stream(
                 | Frame::Scene(_)
                 | Frame::DocumentPlain(_)
                 | Frame::ScenePlain(_)
+                | Frame::SceneDesc(_)
+                | Frame::SceneDescPlain(_)
                 | Frame::Content(_)
                 | Frame::ContentPlain(_)
                 | Frame::ContentEnd => return Err(not_driven()),

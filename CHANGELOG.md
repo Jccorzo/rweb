@@ -769,7 +769,7 @@ Nothing is on crates.io; every crate has `publish = false`.
   - `sdk/typescript`: the same for a page served from Node, by the same rule and with the same bytes, in
     its first frame and in every answer: `new Producer(limits, level)`, the option `level` of a `PageRun`,
     `Produced.plainLength`; `Template`, with `Template.of` and `values`; `Tree` reads both operations
-    with the reader's limits and errors;
+    with the reader's limits and errors, and `CONTENT_LIMITS` allows no template;
   - `sdk/zig`: `Tree.template` and `Tree.use`, with which a page makes its rows by a template it
     declares. The host is sent uses of it when its start record names level 7 or later, else the plain
     nodes; `Batch.template` and `Batch.useTemplate` write the records. `examples/zig-guest` makes its
@@ -841,6 +841,25 @@ Nothing is on crates.io; every crate has `publish = false`.
     `on.timer`; `sdk/zig`: the same, with `Page.startTimer`, `Page.stopTimer` and the page's `timer`;
   - `examples/orders`: the page of an order's shipping (`/orders/{id}/shipping`), with all of it;
     `rweb-bench --shell-check` uses it in Chrome, run by its guest and driven by its server.
+- A 3D scene as bytes that any language can write (`docs/SCENE.md`): a camera, lights, models by their
+  address, a background and a shader, with limits, a version and a name for every error:
+  - `rweb-protocol`: the frames `SCENE_DESC_ZSTD` and `SCENE_DESC`, allowed where `SCENE_ZSTD` and
+    `SCENE` are; the `scene` parameter of the frame media type, with which a client says which version
+    it reads (`http::asked_scene`, `accept_frames`); `url::is_origin_path`, the rule for the address
+    of a model or an image; `vectors/scene.json`, for a writer or a reader in any language;
+  - `rweb-sdk`: `rweb::scene::wire`: `encode`, `decode`, the limits and `SceneError`. A page builds its
+    `Scene3dDesc` as before;
+  - `rweb-server`: a 3D page's scene goes in this form to a client that says it reads it, full,
+    frame-only and plain streams alike; to any other client, and when the scene has no such form,
+    it goes as before. Why a scene has none is a warning in the log, once per route;
+  - `rweb-runtime`: asks for pages with the version it reads, and shows a scene that comes in either
+    form; one that breaks the form is a load error that says what is wrong. The desktop browser draws
+    the same of both;
+  - `sdk/typescript`: `scenePage`, a page that shows a scene and says the same in words, for whoever
+    gets no scene; `encodeScene`, which refuses a member that a scene does not have, `decodeScene` and
+    `SceneError`; `FrameWriter.scene`, `askedScene`, `isOriginPath`;
+  - `examples/node-pages`: the showroom of the orders example (`/showroom`), with models it makes when it
+    starts; `rweb-bench --shell-check` reads it in Chrome, in words.
 
 ### Changed
 

@@ -5,12 +5,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { contentPage } from "../src/article.js";
 import type { Desc, Props } from "../src/build.js";
-import { box, button, link_box, list, list_rest, row, text, text_input } from "../src/elements.js";
+import { article, box, button, link_box, list, list_rest, row, rule, text, text_input } from "../src/elements.js";
+import { KIND } from "../src/frames.js";
 import { DEFAULT_LIMITS, type Limits } from "../src/limits.js";
 import { livePage } from "../src/live.js";
 import { opLength, type Op } from "../src/ops.js";
 import { Producer, type Produced } from "../src/producer.js";
+import { SCENE_VERSION, scenePage } from "../src/scene.js";
 import { ShellAssets } from "../src/shell.js";
 import { Site } from "../src/site.js";
 import { Template } from "../src/template.js";
@@ -451,4 +454,24 @@ test("a page without logic, and one that is fetched ahead, are for the client th
   const html = new TextDecoder().decode(await get("/live", { accept: `text/html, application/x-rweb-frame;level=${LEVEL};q=0.5` }));
   const boot = /id="rweb-boot">([^<]*)</.exec(html)![1]!;
   assert.deepEqual(templates(new Uint8Array(Buffer.from((JSON.parse(boot) as { frame: string }).frame, "base64url"))), [0, 0]);
+});
+
+test("a client that says all it reads gets each page in the newest form of it", async () => {
+  const read = () => article({}, rule({}));
+  const site = new Site([
+    { route: "/rows", render: () => long(...range(0, 5).map((i) => order(i))) },
+    scrolling(5, 5, "/live"),
+    contentPage({ route: "/read", content: read }),
+    scenePage({ route: "/scene", scene: () => ({ camera: { fov_y: 45, eye: [0, 1, 3] } }), describe: read }),
+  ], QUIET);
+  for (const more of ["", ";frames=plain"]) {
+    const kinds = more === "" ? [KIND.FIRST_FRAME_ZSTD, KIND.CONTENT_ZSTD, KIND.SCENE_DESC_ZSTD] : [KIND.FIRST_FRAME, KIND.CONTENT, KIND.SCENE_DESC];
+    const second = async (path: string) => decodeStream((await site.answer(siteRequest({ method: "GET", path, headers: { host: HOST, accept: `application/x-rweb-frame;level=${LEVEL};scene=${SCENE_VERSION}${more}` } }))).body).frames[1]!;
+    for (const path of ["/rows", "/live"]) {
+      const { kind, payload } = await second(path);
+      assert.equal(kind, kinds[0], path);
+      assert.deepEqual(counts(decodeOps(payload)).slice(0, 2), [1, 5], path);
+    }
+    assert.deepEqual([(await second("/read")).kind, (await second("/scene")).kind], kinds.slice(1));
+  }
 });

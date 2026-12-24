@@ -14,6 +14,11 @@
 //! the same view tree, and a tab draws the same document from either. A long one
 //! (`/handbook/{chapters}`) comes from Node in parts, and is whole in the end.
 //!
+//! A 3D scene (`/showroom`) is the orders example's in the one and written by hand in the other:
+//! both send the same bytes, a tab hands the renderer the same scene, and an ordinary browser
+//! and an agent get the same words. A client from before that form of a scene gets the scene
+//! from Rust, in Rust's own encoding, and from Node the page in words.
+//!
 //! It needs Node and the built package, so it is ignored by default. With Node 20 or later
 //! installed and `npm ci --ignore-scripts && npm run build` run in `sdk/typescript`:
 //!
@@ -31,7 +36,7 @@ use http_body_util::{BodyExt, Empty};
 use hyper::body::Bytes;
 use hyper_util::rt::TokioIo;
 use node::{NodeServer, block_on};
-use rweb::data::DataKind;
+use rweb::data::{DataKind, PageData};
 use rweb::doc::content::{Content, ContentReader};
 use rweb::doc::{
     Alignment, CodeBlock, DocBlock, Document, InlineSpan, ListBlock, TableBlock, TableCell,
@@ -40,7 +45,11 @@ use rweb::guest::{PageArgs, PageError};
 use rweb::meta::{
     AppManifest, BoxFuture, LoadError, Loaded, PageMeta, Rendered, RouteParams, Runs, Wants,
 };
+use rweb::scene::{Scene3dDesc, wire};
 use rweb::ui::{App, Div, Window, div, v_flex};
+use rweb_3d::draw::CleanScene;
+use rweb_3d::loader::{GltfLimits, ImageState, ModelData, load as load_model};
+use rweb_3d::quota::GpuAccount;
 use rweb_browser::embedder::BrowserEmbedder;
 use rweb_browser::net::ThreadedFetcher;
 use rweb_browser::page::draw;
@@ -54,7 +63,10 @@ use rweb_runtime::RuntimeLimits;
 use rweb_runtime::cookies::CookieJar;
 use rweb_runtime::guest::{GuestEngine, GuestModule as Compiled, StopReason, VerifiedModule};
 use rweb_runtime::native::NativeConfig;
-use rweb_runtime::transport::{LocalFuture, StreamItem, TransferStats, decompress, open_page};
+use rweb_runtime::transport::{
+    FetchError, Fetcher, LocalFuture, Request, Response, StreamItem, TransferStats, decompress,
+    fetch_asset, open_page,
+};
 use rweb_server::AppBundle;
 use rweb_server::guest::GuestModule;
 use rweb_server::http::{Server, ServerConfig};
@@ -63,6 +75,7 @@ use rweb_view::{Limits, Tree, decode, encode_sized};
 
 const ROUTE: &str = "/hello/{name}";
 const GUIDE: &str = "/guide";
+const SHOWROOM: &str = "/showroom";
 
 /// What the page says besides the greeting: true of both servers' copies.
 const NOTE: &str = "Nothing on this page responds to input.";
@@ -183,6 +196,52 @@ fn load_guide(_: RouteParams, wants: Wants) -> BoxFuture<Result<Loaded, LoadErro
     })
 }
 
+/// The scene that `examples/node-pages/src/showroom.ts` describes.
+fn showroom() -> Scene3dDesc {
+    rweb_example_orders::showroom::showroom_page()
+}
+
+/// The same in words, as that file writes them.
+fn showroom_in_words() -> Document {
+    let edges = ["60", "70", "80", "90", "100"];
+    let parcels = ListBlock {
+        start: Some(1),
+        items: edges
+            .map(|edge| {
+                vec![DocBlock::text(format!(
+                    "a cardboard box with a strip of tape, {edge} cm on each side"
+                ))]
+            })
+            .to_vec(),
+    };
+    Document {
+        title: Some("The showroom".into()),
+        blocks: vec![
+            DocBlock::heading(1, "The showroom"),
+            DocBlock::text(
+                "The parcels of the day, side by side on a grey floor under a blue sky:",
+            ),
+            DocBlock::List(parcels),
+            DocBlock::Paragraph(vec![InlineSpan::link(GUIDE, "How we pack an order")]),
+        ],
+    }
+}
+
+fn load_showroom(_: RouteParams, wants: Wants) -> BoxFuture<Result<Loaded, LoadError>> {
+    Box::pin(async move {
+        Ok(Loaded {
+            props: Vec::new(),
+            rendered: match wants {
+                Wants::Props => None,
+                Wants::PropsAndRender => Some(Ok(Rendered::Scene {
+                    scene: Box::new(showroom()),
+                    described: showroom_in_words(),
+                })),
+            },
+        })
+    })
+}
+
 fn bundle() -> AppBundle {
     let hello = PageMeta {
         route: ROUTE,
@@ -206,7 +265,15 @@ fn bundle() -> AppBundle {
         first_frame: None,
         ..hello
     };
-    AppBundle::new(AppManifest::new().page(hello).page(guide)).expect("the app builds")
+    let showroom = PageMeta {
+        route: SHOWROOM,
+        function: "showroom",
+        data: Some(DataKind::Scene),
+        load: load_showroom,
+        ..guide
+    };
+    let manifest = AppManifest::new().page(hello).page(guide).page(showroom);
+    AppBundle::new(manifest).expect("the app builds")
 }
 
 /// A module that says it serves the page (the server never runs it; it only starts with one).
@@ -383,11 +450,13 @@ fn frames(bytes: &[u8]) -> Body {
             | Frame::Document(c)
             | Frame::Scene(c)
             | Frame::GuestBytes(c)
-            | Frame::Content(c) => decompress(c, &limits).expect("it decompresses"),
+            | Frame::Content(c)
+            | Frame::SceneDesc(c) => decompress(c, &limits).expect("it decompresses"),
             Frame::FirstFramePlain(b)
             | Frame::DocumentPlain(b)
             | Frame::ScenePlain(b)
-            | Frame::ContentPlain(b) => b.clone(),
+            | Frame::ContentPlain(b)
+            | Frame::SceneDescPlain(b) => b.clone(),
             Frame::ContentEnd => Vec::new(),
         };
         out.push((kind, payload));
@@ -576,8 +645,23 @@ impl GuestEngine for Untouched {
     }
 }
 
+/// A client from before scenes had a form any language writes: it does not say that it reads one.
+#[derive(Clone)]
+struct Older(ThreadedFetcher);
+
+impl Fetcher for Older {
+    fn fetch(&self, mut request: Request) -> LocalFuture<Result<Response, FetchError>> {
+        for (name, value) in &mut request.headers {
+            if name == "accept" {
+                *value = value.replace(";scene=1", "");
+            }
+        }
+        self.0.fetch(request)
+    }
+}
+
 /// A browser tab with the page at `path` on `addr`, all of it.
-fn tab(fetcher: &ThreadedFetcher, addr: &str, path: &str) -> BrowserTab {
+fn tab(fetcher: &(impl Fetcher + Clone + 'static), addr: &str, path: &str) -> BrowserTab {
     let runtime = rweb_browser::runtime(
         Rc::new(fetcher.clone()),
         Rc::new(BrowserEmbedder::new()),
@@ -613,7 +697,7 @@ fn opened(fetcher: &ThreadedFetcher, addr: &str, path: &str) -> (String, String,
 }
 
 /// The document a browser tab draws of the page at `path` on `addr`.
-fn document(fetcher: &ThreadedFetcher, addr: &str, path: &str) -> Document {
+fn document(fetcher: &(impl Fetcher + Clone + 'static), addr: &str, path: &str) -> Document {
     let mut tab = tab(fetcher, addr, path);
     assert_eq!(tab.notice(), None, "{path}");
     match tab.render() {
@@ -624,6 +708,65 @@ fn document(fetcher: &ThreadedFetcher, addr: &str, path: &str) -> Document {
         } => doc,
         other => panic!("not a document: {other:?}"),
     }
+}
+
+/// The scene a browser tab hands to the renderer of the page at `path` on `addr`.
+fn scene(fetcher: &(impl Fetcher + Clone + 'static), addr: &str, path: &str) -> Box<Scene3dDesc> {
+    let mut tab = tab(fetcher, addr, path);
+    assert_eq!(tab.notice(), None, "{path}");
+    match tab.render() {
+        PageView::Page {
+            output: PageOutput::Scene(scene),
+            banner: None,
+            ..
+        } => scene,
+        other => panic!("not a scene: {other:?}"),
+    }
+}
+
+/// The title and the words of an HTML page, piece by piece between its tags.
+fn words(answer: &Answer) -> (String, Vec<String>) {
+    let Body::Bytes(html) = &answer.body else {
+        panic!("not HTML: {answer:?}")
+    };
+    let within = |tag: &str| {
+        let from = html.split_once(&format!("<{tag}>")).expect("its start").1;
+        from.split_once(&format!("</{tag}>")).expect("its end").0
+    };
+    let pieces = within("main")
+        .split('<')
+        .filter_map(|piece| piece.split_once('>'));
+    let words = pieces.map(|(_, text)| text.trim().to_owned());
+    (
+        within("title").to_owned(),
+        words.filter(|text| !text.is_empty()).collect(),
+    )
+}
+
+/// The model in `file`, with its pictures decoded.
+fn model(file: &[u8]) -> ModelData {
+    let account = GpuAccount::standalone(64 << 20);
+    let mut model = load_model(file, &GltfLimits::DEFAULT, &account).expect("a model");
+    while model.decode_next_image(&GltfLimits::DEFAULT, &account) {}
+    model
+}
+
+/// What is drawn of `model`: each mesh's vertices and triangles, the materials, the pixels of
+/// the pictures, and where the meshes are.
+fn drawn_of(model: &ModelData) -> impl PartialEq + std::fmt::Debug + use<> {
+    let primitives = model.meshes.iter().flat_map(|mesh| &mesh.primitives);
+    let pictures = model.images.iter().map(|image| match image {
+        ImageState::Decoded(d) => (d.width, d.height, d.rgba.clone()),
+        other => panic!("not decoded: {other:?}"),
+    });
+    (
+        primitives
+            .map(|p| (p.vertices.clone(), p.indices.clone(), p.material))
+            .collect::<Vec<_>>(),
+        model.materials.clone(),
+        pictures.collect::<Vec<_>>(),
+        model.instances.clone(),
+    )
 }
 
 /// The text the document view draws of `doc`, block by block: what is read, found and copied.
@@ -694,6 +837,142 @@ fn an_article_served_by_node_is_the_article_served_by_rust() {
         encode_sized(&ops, &mut whole);
         let (_, read) = ContentReader::first(&whole).expect("an article");
         assert_eq!(read, guide());
+    }
+}
+
+const SCENE: &[u8] = b"application/x-rweb-frame;level=6;scene=1";
+const SCENE_PLAIN: &[u8] = b"application/x-rweb-frame;level=6;scene=1;frames=plain";
+
+#[test]
+#[ignore = "needs Node and the built TypeScript package; see the module's documentation"]
+fn a_scene_served_by_node_is_the_scene_served_by_rust() {
+    let rust = RustServer::start();
+    let fetcher =
+        ThreadedFetcher::native(NativeConfig::default(), CookieJar::default()).expect("a fetcher");
+    let written = wire::encode(&showroom()).expect("a scene");
+    let frame = ("x-rweb-mode", b"frame".as_slice());
+    let ahead = ("x-rweb-purpose", b"ahead".as_slice());
+    for raw in [false, true] {
+        let node = NodeServer::start(if raw { &[("RWEB_ZSTD", "raw")] } else { &[] });
+        // The same answers: the route header and the scene, byte for byte.
+        for (method, headers) in [
+            ("GET", vec![("accept", SCENE)]),
+            ("GET", vec![("accept", SCENE), frame]),
+            ("GET", vec![("accept", SCENE), frame, ahead]),
+            ("GET", vec![("accept", SCENE_PLAIN)]),
+            ("GET", vec![("accept", SCENE_PLAIN), frame]),
+            ("HEAD", vec![("accept", SCENE)]),
+            ("HEAD", vec![("accept", SCENE_PLAIN)]),
+            ("GET", vec![("accept", MARKDOWN)]),
+            ("HEAD", vec![("accept", HTML)]),
+        ] {
+            let from_rust = send(&rust.rt, &rust.addr, method, SHOWROOM, &headers);
+            let from_node = send(&rust.rt, &node.addr, method, SHOWROOM, &headers);
+            let what = format!("{method} {}", shown(&headers));
+            assert_eq!(from_node, from_rust, "{what}");
+            assert_eq!(from_node.status, 200, "{what}");
+            if let Body::Frames(_, frames) = &from_node.body {
+                let kind = if headers[0].1 == SCENE {
+                    FrameKind::SceneDesc
+                } else {
+                    FrameKind::SceneDescPlain
+                };
+                assert_eq!(frames.len(), 2, "{what}");
+                assert_eq!(frames[1], (kind.as_u8(), written.clone()), "{what}");
+            }
+        }
+        // The same scene in a tab, and in the renderer's hands with nothing of it mended.
+        let from_node = scene(&fetcher, &node.addr, SHOWROOM);
+        assert_eq!(from_node, scene(&fetcher, &rust.addr, SHOWROOM));
+        assert_eq!(*from_node, showroom());
+        let clean = CleanScene::new(&from_node);
+        assert_eq!(clean, CleanScene::new(&showroom()));
+        assert_eq!(clean.warnings, Vec::<String>::new());
+        assert_eq!(clean.models.len(), 6);
+        // The same words for an ordinary browser, and nothing that runs or draws.
+        let html = |addr| send(&rust.rt, addr, "GET", SHOWROOM, &[("accept", HTML)]);
+        let (from_rust, from_node) = (html(&rust.addr), html(&node.addr));
+        assert_eq!(from_node.headers, from_rust.headers);
+        assert_eq!(words(&from_node), words(&from_rust));
+        let (title, said) = words(&from_node);
+        assert_eq!(title, "The showroom");
+        assert_eq!(said.len(), 8, "{said:?}");
+        let Body::Bytes(html) = from_node.body else {
+            panic!("not HTML")
+        };
+        for nothing in ["<script", "<canvas", ".glb"] {
+            assert!(!html.contains(nothing), "{nothing}: {html}");
+        }
+    }
+}
+
+/// A client that names no version of the written form is one of this SDK's from before it: the
+/// Rust server sends it the scene in the SDK's own encoding, which no other server writes. From
+/// Node it gets the page in words.
+#[test]
+#[ignore = "needs Node and the built TypeScript package; see the module's documentation"]
+fn an_older_client_gets_rusts_own_scene_from_rust_and_the_words_from_node() {
+    let rust = RustServer::start();
+    let fetcher =
+        ThreadedFetcher::native(NativeConfig::default(), CookieJar::default()).expect("a fetcher");
+    let older = Older(fetcher);
+    let own = PageData::Scene(Box::new(showroom()))
+        .encode()
+        .expect("its encoding");
+    let content = Content::new(&showroom_in_words()).expect("a view");
+    let node = NodeServer::start(&[]);
+    let asked = |addr: &str, accept| {
+        let answer = send(&rust.rt, addr, "GET", SHOWROOM, &[("accept", accept)]);
+        let Body::Frames(flags, frames) = answer.body else {
+            panic!("not frames")
+        };
+        assert_eq!(answer.status, 200);
+        (flags, frames)
+    };
+    let data = rweb_protocol::frame::StreamFlags::PAGE_DATA.bits();
+    for (accept, scene, words) in [
+        (VIEW, FrameKind::Scene, FrameKind::Content),
+        (VIEW_PLAIN, FrameKind::ScenePlain, FrameKind::ContentPlain),
+    ] {
+        let (flags, frames) = asked(&rust.addr, accept);
+        assert_eq!((flags, frames.len()), (data, 2));
+        assert_eq!(frames[1], (scene.as_u8(), own.clone()));
+        let (flags, frames) = asked(&node.addr, accept);
+        assert_eq!((flags, frames.len()), (data, 3));
+        assert_eq!(
+            frames[1],
+            (words.as_u8(), content.first(usize::MAX).to_vec())
+        );
+        assert_eq!(frames[2].0, FrameKind::ContentEnd.as_u8());
+    }
+    // One that says nothing at all gets the words as a first frame, as an article's.
+    let (flags, frames) = asked(&node.addr, FRAME);
+    assert_eq!((flags, frames.len()), (0, 2));
+    assert_eq!(frames[1].0, FrameKind::FirstFrame.as_u8());
+    // In the browser: the scene from the one, the words from the other.
+    assert_eq!(*scene(&older, &rust.addr, SHOWROOM), showroom());
+    assert_eq!(document(&older, &node.addr, SHOWROOM), showroom_in_words());
+}
+
+#[test]
+#[ignore = "needs Node and the built TypeScript package; see the module's documentation"]
+fn the_models_of_the_scene_node_serves_are_drawn_as_the_orders_examples_are() {
+    let fetcher =
+        ThreadedFetcher::native(NativeConfig::default(), CookieJar::default()).expect("a fetcher");
+    let node = NodeServer::start(&[]);
+    let files = rweb_example_orders::assets::files();
+    for src in ["/models/floor.glb", "/models/parcel.glb"] {
+        let (fetcher, origin) = (fetcher.clone(), format!("http://{}", node.addr));
+        let file = block_on(async move {
+            let limit = RuntimeLimits::DEFAULT.max_model_bytes;
+            fetch_asset(&fetcher, &origin, src, limit, &TransferStats::default()).await
+        })
+        .expect("the file");
+        let from_node = model(&file);
+        assert_eq!(from_node.triangle_count(), 12, "{src}");
+        let (_, _, file) = files.iter().find(|(path, ..)| *path == src).expect(src);
+        let from_rust = model(file);
+        assert_eq!(drawn_of(&from_node), drawn_of(&from_rust), "{src}");
     }
 }
 

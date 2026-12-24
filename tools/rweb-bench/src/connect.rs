@@ -11,9 +11,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use rweb_protocol::cookie::SiteContext;
-use rweb_protocol::http::accept_level;
+use rweb_protocol::http::RequestMode;
 use rweb_runtime::native::{NativeConfig, NativeFetcher, NativeLimits, TrustRoots};
-use rweb_runtime::transport::{Credentials, Fetcher, Method, Request, next_chunk};
+use rweb_runtime::transport::{Fetcher, Request, next_chunk, page_request};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls::crypto::aws_lc_rs;
@@ -172,17 +172,13 @@ pub fn load(
     })
 }
 
-/// Gets `url` as a page's request does: how long it took, and whether it went on a connection
+/// Gets `url` with the browser's request for a page: how long it took, and whether it went on a connection
 /// that was open already.
 async fn get(fetcher: &NativeFetcher, url: &str) -> Result<(Duration, bool)> {
     let failed = |e: &dyn std::fmt::Display| Error::new(format!("{url}: {e}"));
     let request = Request {
-        method: Method::Get,
         url: url.to_owned(),
-        headers: vec![("accept".into(), accept_level(rweb_view::vocab::LEVEL))],
-        body: Vec::new(),
-        credentials: Credentials::Navigation(SiteContext::SameSite),
-        idempotent: false,
+        ..page_request("", "", RequestMode::Full, None, SiteContext::SameSite)
     };
     let start = Instant::now();
     let mut answer = fetcher.fetch(request).await.map_err(|e| failed(&e))?;

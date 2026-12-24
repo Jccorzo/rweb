@@ -1,5 +1,6 @@
 //! Pages that are read, in a real browser: a text is the elements HTML has for it, whole, and
-//! nothing runs it or is loaded for it, though the server has the shell's files.
+//! nothing runs it or is loaded for it, though the server has the shell's files. So is a page
+//! that shows a 3D scene to a browser that draws one: here it is the same in words.
 
 use std::time::{Duration, Instant};
 
@@ -12,6 +13,8 @@ use super::{DOCUMENT, Outcome, WAIT, expect, load, outcome};
 const GUIDE: &str = "/guide";
 /// The TypeScript example's long article, which its server sends in parts.
 const LONG: &str = "/handbook/1500";
+/// The TypeScript example's 3D page.
+const SHOWROOM: &str = "/showroom";
 
 /// Loads the text at `url`, which no script may run and nothing else may be loaded for.
 fn read(c: &mut Chrome, url: &str, guard: Duration) -> Result<()> {
@@ -50,7 +53,7 @@ pub fn document(c: &mut Chrome, base: &str, guard: Duration) -> Outcome {
     )
 }
 
-/// The TypeScript example's articles.
+/// The TypeScript example's articles, and the words of its 3D page.
 pub fn article(c: &mut Chrome, base: &str, guard: Duration) -> Vec<Outcome> {
     let short = (|| {
         read(c, &format!("{base}{GUIDE}"), guard)?;
@@ -93,6 +96,17 @@ pub fn article(c: &mut Chrome, base: &str, guard: Duration) -> Vec<Outcome> {
             || "not all of it is there".into(),
         )
     })();
+    let scene = (|| {
+        read(c, &format!("{base}{SHOWROOM}"), guard)?;
+        has(c, &["> h1", "> ol > li:nth-child(5) > p", "> p > a[href]"])?;
+        expect(
+            &c.evaluate(
+                "document.title === 'The showroom' && document.querySelector('canvas') === null",
+                Instant::now() + WAIT,
+            )?,
+            || "it is not the page in words".into(),
+        )
+    })();
     vec![
         outcome(
             "an article of a server in TypeScript is the elements of its text, and nothing is \
@@ -100,5 +114,10 @@ pub fn article(c: &mut Chrome, base: &str, guard: Duration) -> Vec<Outcome> {
             short,
         ),
         outcome("a long article is whole when its last part is in", long),
+        outcome(
+            "a 3D page of a server in TypeScript is what its scene shows, in words, and nothing \
+             is loaded for it",
+            scene,
+        ),
     ]
 }

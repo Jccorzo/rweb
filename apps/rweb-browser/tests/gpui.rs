@@ -2144,6 +2144,40 @@ async fn a_page_driven_by_a_node_server_in_the_window(cx: &mut TestAppContext) {
     .await;
 }
 
+/// The 3D page of the same server: the window takes its scene, and loads the models it names from
+/// that server.
+#[gpui_kit::test]
+#[ignore = "needs Node and the built TypeScript package; see tests/node_pages.rs"]
+async fn a_scene_of_a_node_server_in_the_window(cx: &mut TestAppContext) {
+    use rweb_3d::loading::Phase;
+
+    let server = node::NodeServer::start(&[]);
+    let h = open(cx, network());
+    h.update(cx, |w, cx| {
+        w.submit(&format!("http://{}/showroom", server.addr), cx)
+    });
+    h.ready(cx).await;
+    h.frame(cx, |_, _| ());
+    let scene = h
+        .update(cx, |w, _| w.scene_view().cloned())
+        .expect("a scene view");
+    let phases = |cx: &gpui_kit::App| scene.read(cx).viewport().store().phases();
+    h.until_notified(cx, &scene, "the showroom's models to load", |_, cx| {
+        phases(cx)
+            .iter()
+            .all(|(_, phase)| matches!(phase, Phase::Ready | Phase::Failed))
+    })
+    .await;
+    let ready = |src: &str| (src.to_owned(), Phase::Ready);
+    assert_eq!(
+        cx.read(phases),
+        [ready("/models/floor.glb"), ready("/models/parcel.glb")]
+    );
+    let clean = cx.read(|cx| scene.read(cx).viewport().scene().cloned());
+    let written = rweb_example_orders::showroom::showroom_page();
+    assert_eq!(clean, Some(rweb_3d::draw::CleanScene::new(&written)));
+}
+
 #[gpui_kit::test]
 async fn a_smoke_run_that_clicks_waits_for_the_answer(cx: &mut TestAppContext) {
     use rweb_browser::cli::{SmokeLine, SmokeOutcome};

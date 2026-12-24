@@ -2,11 +2,13 @@
 // frames in the order section 4.3 allows. This writer covers what a page without a guest
 // module sends: a route header, at most one first frame (compressed, or plain for a client that
 // asked for that: section 4.11), the token of a page whose logic runs on its server, the parts of
-// a page that is read (section 4.12), or a server error. It refuses, writing nothing, a frame a reader would refuse:
-// out of order, over a limit, or with a capability bit no capability has.
+// a page that is read (section 4.12), the scene of a 3D page in its written form (section 4.9), or
+// a server error. It refuses, writing nothing, a frame a reader would refuse: out of order, over a
+// limit, or with a capability bit no capability has.
 
 import { FrameError } from "./errors.js";
 import { CAPABILITY_BITS, isToken } from "./protocol.js";
+import { SCENE_LIMITS } from "./scene.js";
 import { ByteWriter, utf8Length } from "./wire.js";
 import { zstdFrame, type ZstdMethod } from "./zstd.js";
 
@@ -36,10 +38,12 @@ export const KIND = {
   CONTENT_ZSTD: 0x4a,
   CONTENT: 0x4b,
   CONTENT_END: 0x4c,
+  SCENE_DESC_ZSTD: 0x4d,
+  SCENE_DESC: 0x4e,
   SERVER_ERROR: 0x7f,
 } as const;
 
-/** How a frame with a view batch goes: plain, or as a zstd frame made in one of the ways [`zstdFrame`] knows. */
+/** How a frame with a view batch, or a scene, goes: plain, or as a zstd frame made in one of the ways [`zstdFrame`] knows. */
 export type FrameForm = "plain" | "auto" | ZstdMethod;
 
 /** Where a stream is: what may come next. */
@@ -138,6 +142,15 @@ export class FrameWriter {
     return this;
   }
 
+  /** A 3D page's scene, in its written form (`encodeScene`): all there is of such a page after its route header. */
+  scene(scene: Uint8Array, form: FrameForm = "auto"): this {
+    this.expect(this.frameOnly ? "first_frame" : "data", "a scene");
+    if (scene.length > SCENE_LIMITS.sceneBytes) throw new FrameError("frame_too_large", `the scene is ${scene.length} bytes, over the limit of ${SCENE_LIMITS.sceneBytes}`);
+    this.batch(KIND.SCENE_DESC, KIND.SCENE_DESC_ZSTD, scene, form, "the scene");
+    this.phase = "tail";
+    return this;
+  }
+
   /** That the page's logic stays on its server, as the instance `token` names there. `busy` when the client should ask at once: the page works, or has more to say. Only in a full stream, after its first frame. */
   serverPage(token: string, busy: boolean): this {
     this.expect("framed", "a page's token");
@@ -171,10 +184,10 @@ export class FrameWriter {
     return bytes;
   }
 
-  /** The stream's bytes (those not taken). A stream without its route header (and not failed) is not one a reader takes, nor is one whose page's content does not say that it is all. */
+  /** The stream's bytes (those not taken). A stream without its route header (and not failed) is not one a reader takes, nor is one of a page that is data without that data, or whose content does not say that it is all. */
   finish(): Uint8Array {
     if (this.phase === "route_header") throw new FrameError("out_of_order", "a stream ends after its route header or a server error");
-    if (this.phase === "data" || this.phase === "growing") throw new FrameError("out_of_order", "the stream of a page that is data ends after its content's end or a server error");
+    if (this.phase === "data" || this.phase === "growing") throw new FrameError("out_of_order", "the stream of a page that is data ends after its content's end, its scene or a server error");
     return this.out.finish();
   }
 }
@@ -189,6 +202,11 @@ export function pageStream(target: string, capabilities: number, frame: Uint8Arr
 /** The full stream of a page whose logic runs on its server: its instance's first output `frame`, then its token. */
 export function livePageStream(target: string, capabilities: number, frame: Uint8Array, token: string, busy: boolean, form: FrameForm = "auto"): Uint8Array {
   return new FrameWriter().routeHeader(target, capabilities).firstFrame(frame, form).serverPage(token, busy).finish();
+}
+
+/** A 3D page's stream: its scene, as `encodeScene` writes it. */
+export function scenePageStream(target: string, scene: Uint8Array, frameOnly: boolean, form: FrameForm = "auto"): Uint8Array {
+  return new FrameWriter(frameOnly, true).routeHeader(target).scene(scene, form).finish();
 }
 
 /** The stream of a page that could not be loaded: its route header, then why. `pageData` when the page is data. */
