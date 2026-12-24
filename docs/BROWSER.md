@@ -524,9 +524,10 @@ draws and asks for are a guest page's.
   window does not: the server drops the page when it was idle for long enough. Back and forward
   load the page again, as for a guest.
 
-To see one, run the orders example with `RWEB_SERVER_DRIVEN=1`: its interactive pages (an order's
-actions, its delivery form and the page about it) then run on the server, from the same source. The
-page of an order's parcel (`/orders/42/parcel`) always does, and changes while you look.
+To see one, run the orders example with `RWEB_SERVER_DRIVEN=1`: its six interactive pages (an
+order's actions, its delivery form, the page about it, its items and its shipping, and the archive)
+then run on the server, from the same source. The page of an order's parcel (`/orders/42/parcel`)
+always does, and changes while you look.
 
 ## Chrome
 

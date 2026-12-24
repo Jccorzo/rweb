@@ -240,12 +240,13 @@ integer, then its message). An unknown outcome is to be treated as `error`.
 
 A `call` is a server function call (`docs/PROTOCOL.md`): a `POST` of the argument bytes to
 the function's path on the page's origin, with the schema hash. The server answers a hash
-that is not its current one with a `409` and a short plain-text body, which the host gives
+that is not a current one with a `409` and a short plain-text body, which the host gives
 the guest as `stale`; the guest decides what to do with the outcome. The rweb server derives
-each function's hash from its name and the guest module it offers (`docs/PROTOCOL.md`,
-section 8), so a new module makes every page loaded before it stale on its next call. The
-desktop browser and the wasm shell also load the page again, once per module, and after that
-say the page is out of date (`rweb_host::guest::stale_step`, `docs/BROWSER.md`).
+each function's hash from its name and the guest module that runs the page (`docs/PROTOCOL.md`,
+section 8), so a new module makes every page of the one it replaces stale on its next call, and no
+page of another. The desktop browser and the wasm shell also load the page again, once per
+module, and after that say the page is out of date (`rweb_host::guest::stale_step`,
+`docs/BROWSER.md`).
 
 ### Timers
 

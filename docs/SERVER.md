@@ -90,12 +90,12 @@ in `PATH` (empty: none), and loads the wasm shell from `RWEB_SHELL_DIR` when it 
 ([`WEB.md`](WEB.md)). Its interactive pages run as guests, so without the module of each it does not
 start: it says which pages have none, and names the command that builds each module it needs (the
 server library knows no crate's name, so the library's own message is general, and the example adds
-its own from the routes in the error). With `RWEB_SERVER_DRIVEN=1` its
-interactive pages (an order's actions, its delivery form and the page about it) run on the server
-instead (section 5): clients are sent no module, and the server needs none. The page of an order's
-parcel always runs on the server; the parcels somebody looks at move on every 4 seconds, or every
-`RWEB_PARCELS_MS` milliseconds (0: only when the page's button is pressed). It serves `Server::router` with the
-3D showroom's model files added (`rweb_example_orders::router`).
+its own from the routes in the error). With `RWEB_SERVER_DRIVEN=1` its six interactive pages (an
+order's actions, its delivery form, the page about it, its items and its shipping, and the archive)
+run on the server instead (section 5): clients are sent no module, and the server needs none. The
+page of an order's parcel always runs on the server; the parcels somebody looks at move on every 4
+seconds, or every `RWEB_PARCELS_MS` milliseconds (0: only when the page's button is pressed). It
+serves `Server::router` with the 3D showroom's model files added (`rweb_example_orders::router`).
 
 ## 2. What the server is built from
 
@@ -275,7 +275,7 @@ build, and is loaded again as the server has it now. The module's bytes stay at 
 When no module runs a page, the hashes are those of a server without one.
 
 A call whose `X-Rweb-Schema` is not a current hash gets `409` before its body is read, with a
-short plain-text body (`the server function changed; load the page again`), the current hash in
+short plain-text body (`the server function changed; load the page again`), a current hash in
 `X-Rweb-Schema` (`Server::schema`) and `X-Rweb-Idempotent`. It carries no code. The client loads
 the page again (`docs/PROTOCOL.md`, section 7).
 
@@ -353,8 +353,8 @@ list is bounded), and the bound keeps that to about one round trip of a slow lin
 module, a client without the header and one that listed the module get the announcement only.
 Frame-only and page-data streams never carry the bytes, nor does a stream that failed.
 `Server::modules_in_stream()` counts the streams that carried them, and
-`Server::module_in_stream_size()` gives the most one adds: the compressed size of the largest
-module that goes this way. The header is read leniently
+`Server::module_in_stream_size()` gives the compressed size of the largest module, whether or not
+the bound lets it go this way. The header is read leniently
 (`docs/PROTOCOL.md`, section 2): a value over 1,024 bytes is as if absent, tokens that are not
 hash prefixes and any past the 16th are ignored; a repeated or non-text header is a `400`.
 
@@ -704,8 +704,8 @@ server checks, in this order: the method, the name, the media type, `X-Rweb-Sche
 once, well formed, current: a stale one is the `409` of section 4, before the body is read), the
 body limit (by `Content-Length` and as the body streams), then decodes the arguments within the
 decode limits, runs the function and encodes its result. Every response for a function that
-exists carries `X-Rweb-Schema` (the current hash) and `X-Rweb-Idempotent` (`true` or `false`, as
-the current function is declared). Error bodies are short plain text; a decode failure, a failed
+exists carries `X-Rweb-Schema` (the call's own hash when it is current, else `Server::schema`'s) and
+`X-Rweb-Idempotent` (`true` or `false`, as the current function is declared). Error bodies are short plain text; a decode failure, a failed
 encoding and a panic are generic messages, and the detail goes to `tracing`.
 
 ### Errors
@@ -767,8 +767,9 @@ The other suites:
   that does not start while an interactive page has no module, the guest frames in the streams
   of the pages the module serves and only those, the module endpoint, the HTML that loads the
   shell and what it says runs the page), `several_modules.rs` (each page with its own module in
-  the stream, in the HTML and in its calls, a deployment that changes one of two modules, a page
-  in two modules or in none), `module_in_stream.rs`, `first_frame.rs`, `page_data.rs`,
+  the stream, in the HTML and in its calls, a deployment that changes one of two modules, a call
+  from a page of a module that runs none now, a page in two modules or in none),
+  `module_in_stream.rs`, `first_frame.rs`, `page_data.rs`,
   `content.rs` (a document page in parts for a client that reads them, its value for one that does
   not say so, the first part written before the rest is made, in frames and in HTML),
   `fetch_ahead.rs` and `plain_frames.rs` (the same pages for a client that asked for plain
@@ -777,11 +778,12 @@ The other suites:
   the wire before the loader finishes, graceful shutdown, the checks on page and server function
   requests, the retired mode and path, the short `409`, the canary of section 3), `client.rs`
   (the runtime against the example's server: pages from data, a late response of an older
-  navigation dropped, the guest calling both server functions, a server built from changed types
+  navigation dropped, the guests calling the server functions, a server built from changed types
   answering `stale` and never running a call twice, the showroom's scene and models), `guest.rs`
   (every interactive page's first frame as the server renders it is, byte for byte, the guest's
   first snapshot, and the example's list of its modules is what each of them says of itself),
   `serve.rs` (the example's binary: the modules it finds beside itself or is given, and the commands
-  it names when one is missing, unreadable or built from other source), `html_frame.rs`,
+  it names when one is missing, unreadable or built from other source, and when a page is in two),
+  `html_frame.rs`,
   `page_data.rs` and `shell.rs`.
 - `tools/rweb-guest-build/tests/server_only.rs` (section 3).

@@ -442,7 +442,8 @@ mod tests {
 
     /// The encodings of the SDK's types a server function may take or return, pinned: a page
     /// and its server read these bytes the same way only while they stay as they are. (A new
-    /// guest module changes every schema hash, so a page loaded before a change reloads.)
+    /// guest module changes every schema hash its pages call with, so a page loaded before a
+    /// change reloads.)
     #[test]
     fn the_wire_encodings_of_the_sdk_s_types_stay_as_they_are() {
         let enc = |v: &dyn erased::Enc| v.bytes();

@@ -8,14 +8,16 @@
 //! `cargo run -p rweb-guest-build -- rweb-example-orders-fulfillment-guest` wrote into the same
 //! target directory as this binary, as far as they are there. The app's interactive pages run as
 //! guests, so without the module of each the server does not start: it says so, and names the
-//! command that builds what is missing. A module the server refuses stops it with the reason too.
+//! command that builds what is missing. A module the server refuses stops it with the reason too,
+//! and so does a page in two modules: it then names the command of each.
 //!
-//! With `RWEB_SERVER_DRIVEN=1` the interactive pages (an order's actions, its delivery form and
-//! the page about it) are driven by the server instead: from the same source, their logic runs
-//! here and clients are sent no module for them, so none is needed (`docs/SERVER.md`,
-//! "Server-driven pages"). With `RWEB_LIVE_PAGES=1` as well, each line on standard input is
-//! answered on standard output with how many such pages are live now (`live pages: 2`): how the
-//! check in Chrome counts them. A line `move 42` first moves the parcel of order 42 one step on.
+//! With `RWEB_SERVER_DRIVEN=1` the six interactive pages (an order's actions, its delivery form,
+//! the page about it, its items and its shipping, and the archive) are driven by the server
+//! instead: from the same source, their logic runs here and clients are sent no module for them, so
+//! none is needed (`docs/SERVER.md`, "Server-driven pages"). With `RWEB_LIVE_PAGES=1` as well, each
+//! line on standard input is answered on standard output with how many such pages are live now
+//! (`live pages: 2`): how the check in Chrome counts them. A line `move 42` first moves the parcel
+//! of order 42 one step on.
 //!
 //! The page of an order's parcel (`/orders/42/parcel`) always runs here, and changes when the
 //! parcel moves on: every 4 seconds while somebody looks, or as many milliseconds as

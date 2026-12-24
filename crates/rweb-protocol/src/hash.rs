@@ -68,7 +68,7 @@ fn decode_hex(text: &str, out: &mut [u8], offset: usize) -> Result<(), HashParse
 /// [`STATUS_SCHEMA_CONFLICT`](crate::http::STATUS_SCHEMA_CONFLICT)).
 ///
 /// This crate only carries the value. The server computes it, in one place, from the function's
-/// name and the guest module it serves; a client never computes one.
+/// name and the guest module that runs the calling page; a client never computes one.
 ///
 /// Text form (the `X-Rweb-Schema` header): `0x` followed by exactly 16 uppercase hex digits,
 /// such as `0x8F2A19C04411B002`; parsing accepts either case but requires the prefix and all 16
