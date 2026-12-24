@@ -93,13 +93,18 @@ impl fmt::Display for Url {
 
 /// Characters a URL keeps as they are (RFC 3986's unreserved and reserved characters, and `%`).
 fn url_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || URL_CHARACTERS.contains(c)
+    // They are all ASCII. To look for a character in a text brings what looks for a text in a text
+    // into every guest, for those that are not.
+    u8::try_from(c)
+        .is_ok_and(|b| b.is_ascii_alphanumeric() || URL_CHARACTERS.as_bytes().contains(&b))
 }
 
 /// Whether `text` is relative or has a scheme of [`URL_SCHEMES`].
 fn scheme_allowed(text: &str) -> bool {
-    let end = text.find(['/', '?', '#']).unwrap_or(text.len());
-    match text[..end].split_once(':') {
+    // A colon after the first of these is no scheme's. To cut the text there brings the message for
+    // a cut inside a character into every guest, and all it takes to write one.
+    let start = text.split(['/', '?', '#']).next().unwrap_or_default();
+    match start.split_once(':') {
         Some((scheme, _)) => URL_SCHEMES.iter().any(|s| s.eq_ignore_ascii_case(scheme)),
         None => true,
     }
