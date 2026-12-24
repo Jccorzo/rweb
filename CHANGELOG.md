@@ -747,7 +747,8 @@ Nothing is on crates.io; every crate has `publish = false`.
     `Tree::templates`, what the next patch may use; `Template::of` and `Template::values`, for a
     producer that is written by hand; `Attach`, `HoleValue`, `TemplateId` and
     `TemplateUse`; the limits `max_templates`, `max_template_bytes`, `max_template_nodes`,
-    `max_template_holes` and `max_hole_bytes`, with typed errors; `vectors/17-templates.json`;
+    `max_template_holes` and `max_hole_bytes`, with typed errors, and no template in a content page
+    (`Limits::CONTENT`); `vectors/17-templates.json`;
   - `rweb-view`: `Producer::for_level`, for a reader whose vocabulary level is known: from
     `template::LEVEL` on, rows of a list that have the same elements and properties in the same
     places go as uses of templates wherever that takes fewer bytes, and what a reader writes out is

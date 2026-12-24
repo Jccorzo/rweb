@@ -676,10 +676,11 @@ A `FRAME_ONLY` stream holds the first frame only, and then a `CONTENT_END` if th
 page. Without it the client knows that there is more, and the full load brings it.
 
 A reader decodes every frame as hostile, the hundredth as the first. The whole page is held to the
-limits of a content tree (`docs/VIEW.md`, section 9), whatever number of frames it came in, and to
-the stream limit (section 4.2), so a stream that never ends ends there. A server checks its document
-against the same limits before it sends a byte; one that is past them goes as its value (section
-4.9), or, from a server that has no such value to send, is refused with a `SERVER_ERROR`.
+limits of a content tree (`docs/VIEW.md`, section 4), whatever number of frames it came in, and to
+the stream limit (section 4.2), so a stream that never ends ends there. No batch of it declares a
+template. A server checks its document against the same limits before it sends a byte; one that is
+past them goes as its value (section 4.9), or, from a server that has no such value to send, is
+refused with a `SERVER_ERROR`.
 
 **A server in another language** sends an older client the page as an interactive page without logic
 (section 4.3): one `FIRST_FRAME_ZSTD` with the whole tree, which an older reader draws by the

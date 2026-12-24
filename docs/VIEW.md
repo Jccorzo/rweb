@@ -322,8 +322,9 @@ refused. A producer of today's surface checks the depth and node bounds while it
 own tree (`style::Budget`), so a page past them is refused before any batch is made. What uses of
 templates write out counts in `max_ops` and `max_batch_bytes` as if it had been sent.
 
-A **content page** (section 19) is read with the same limits but one: `Limits::CONTENT` allows
-100,000 nodes, since a reader lays out only what of a long text is near the window.
+A **content page** (section 19) is read with the same limits but two, `Limits::CONTENT`: it may have
+100,000 nodes, since a reader lays out only what of a long text is near the window, and no template
+(`max_templates` is 0).
 
 ## 5. Errors
 
@@ -1680,7 +1681,8 @@ an article with some of the blocks, and the page is their blocks, one after anot
 the first (`docs/PROTOCOL.md`, section 4.12, has how they travel). Nothing in one refers to a node of
 another, so a later one cannot change, move or remove what is there: what the user reads, has selected
 or has found stays where it is. A reader checks each as any snapshot; one it refuses changes nothing,
-and it keeps what it has.
+and it keeps what it has. There may be any number of them, so none declares a template (section 20;
+`too_many_templates`): each says all that it is with its own bytes.
 
 **Bounds.** What nests, rows and columns are bounded (section 4); a code block is a text and bounded as
 one. Over all the articles of a content page together, its nodes, its bytes and its images are bounded
