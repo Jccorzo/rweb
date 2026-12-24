@@ -4,6 +4,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{BuildHasher, Hasher, RandomState};
+use std::ops::{Deref, DerefMut};
 
 use crate::behaviour::{Named, Names};
 use crate::control::Write;
@@ -158,7 +159,7 @@ impl Node {
 /// batches they came from declared.
 #[derive(Clone, Debug, Default)]
 pub struct Tree {
-    nodes: HashMap<NodeId, Node, Ids>,
+    nodes: Nodes,
     root: Option<NodeId>,
     /// Bytes of text and string values in all nodes.
     bytes: usize,
@@ -171,6 +172,37 @@ pub struct Tree {
     named: Named,
     /// What the batches since the last snapshot, and that one, declared.
     templates: Templates,
+}
+
+/// The nodes of a tree by their ids. It is the map, except that a guest has what looks a node up
+/// once, and calls it: a tree does that in so many places that copies of it make a module larger,
+/// and a page no faster.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Nodes(HashMap<NodeId, Node, Ids>);
+
+impl Nodes {
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn get(&self, id: &NodeId) -> Option<&Node> {
+        self.0.get(id)
+    }
+
+    fn contains_key(&self, id: &NodeId) -> bool {
+        self.get(id).is_some()
+    }
+}
+
+impl Deref for Nodes {
+    type Target = HashMap<NodeId, Node, Ids>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl DerefMut for Nodes {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
 }
 
 impl PartialEq for Tree {
@@ -287,7 +319,7 @@ impl Tree {
     /// An empty tree.
     pub fn new() -> Self {
         Self {
-            nodes: HashMap::default(),
+            nodes: Nodes::default(),
             root: None,
             bytes: 0,
             images: 0,
