@@ -5,8 +5,8 @@
 use rweb_view::control::focusable;
 use rweb_view::url::{Url, UrlError};
 use rweb_view::{
-    Controls, Element, ErrorKind, Limits, NodeId, NodeKind, Op, Prop, PropEntry, Tree, encode,
-    html, parse_ops,
+    Controls, Element, Error, ErrorKind, Limits, NodeId, NodeKind, Op, Prop, PropEntry, Tree,
+    encode, html, parse_ops,
 };
 
 /// A page with a heading, a paragraph of every run, an image and a card that is a link.
@@ -299,19 +299,32 @@ fn a_node_has_what_its_element_must_have() {
 }
 
 #[test]
-fn an_unknown_property_does_not_say_which_node_a_refusal_names() {
-    // Of two links without a place to go the one that lost it first is named, also when an unknown
-    // property was set on the other before: from bytes, and as operations.
-    let patch = parse_ops("set 11 ?1001=x\"01\"\nclear 9 href\nclear 11 href").unwrap();
-    let missing = ErrorKind::MissingProperty {
-        node: id(9),
-        prop: Prop::Href,
-    };
+fn an_unknown_property_does_not_say_which_fault_a_refusal_names() {
+    // Of two nodes that are wrong the one that a change made so first is named, with what is wrong
+    // with it, also when an unknown property was set on the other before: from bytes, and as
+    // operations.
     let limits = Limits::DEFAULT;
-    let e = page().apply_patch(&encode(&patch), &limits).unwrap_err();
-    assert_eq!(e.kind, missing);
-    let e = page().apply_patch_ops(&patch, &limits).unwrap_err();
-    assert_eq!(e.kind, missing);
+    let mut before = page();
+    let inside = parse_ops("create 20 box\ninsert 11 1 20").unwrap();
+    before.apply_patch_ops(&inside, &limits).unwrap();
+    for patch in [
+        "set 11 ?1001=x\"01\"\nclear 9 href\nclear 11 href",
+        "set 20 ?1001=x\"01\"\nclear 9 href\nset 20 clickable=true",
+    ] {
+        let ops = parse_ops(patch).unwrap();
+        let bytes = encode(&ops);
+        let refusal = Error {
+            offset: bytes.len(),
+            kind: ErrorKind::MissingProperty {
+                node: id(9),
+                prop: Prop::Href,
+            },
+        };
+        let e = before.apply_patch(&bytes, &limits).unwrap_err();
+        assert_eq!(e, refusal, "{patch}");
+        let e = before.apply_patch_ops(&ops, &limits).unwrap_err();
+        assert_eq!(e, refusal, "{patch}");
+    }
 }
 
 #[test]
