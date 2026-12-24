@@ -610,7 +610,7 @@ impl RpcName {
     /// The name of function `fn_name` declared in the module whose `module_path!()` is
     /// `module_path` (its first segment, the crate name, is dropped).
     pub fn from_module_path(module_path: &str, fn_name: &str) -> Result<Self, RpcNameError> {
-        Self::from_segments(module_path.split("::").skip(1).chain([fn_name]))
+        Self::from_segments(segments(module_path).skip(1).chain([fn_name]))
     }
 
     fn from_segments<'a>(segments: impl Iterator<Item = &'a str>) -> Result<Self, RpcNameError> {
@@ -655,6 +655,18 @@ impl RpcName {
         }
         Self::from_segments(rest.split('/')).ok()
     }
+}
+
+/// What `::` stands between in `path`, as [`str::split`] gives it. Every guest that calls a server
+/// function holds this, and what looks for a text in a text is far more code.
+fn segments(path: &str) -> impl Iterator<Item = &str> {
+    let mut rest = Some(path);
+    std::iter::from_fn(move || {
+        let here = rest?;
+        let end = here.as_bytes().windows(2).position(|two| two == b"::");
+        rest = end.and_then(|at| here.get(at + 2..));
+        here.get(..end.unwrap_or(here.len()))
+    })
 }
 
 fn is_ascii_ident(s: &str) -> bool {
@@ -717,6 +729,12 @@ mod tests {
                 .as_str(),
             "type::match"
         );
+        for path in [
+            "", "a", "a::b", "::", "::a::", "a:::b", "a::::b", "a:b", ":", "é::ü",
+        ] {
+            let split: Vec<_> = path.split("::").collect();
+            assert_eq!(segments(path).collect::<Vec<_>>(), split, "{path}");
+        }
         assert_eq!(RpcName::parse(""), Err(RpcNameError::Empty));
         assert_eq!(RpcName::parse("a::::b"), Err(RpcNameError::Empty));
         assert_eq!(
