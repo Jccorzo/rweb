@@ -3421,6 +3421,30 @@ fn a_page_of_text_links_and_an_image_is_the_same_elements_in_the_html_the_dom_an
     });
 }
 
+/// The page about an order links to its delivery form, a page of the example's other module: the
+/// browser loads that page, which starts its own module and calls the server as a page of it.
+#[test]
+fn the_page_a_link_leads_to_starts_the_module_that_has_it() {
+    run(async {
+        let modules = example_modules()
+            .map(|module| rweb_protocol::http::guest_path(&ModuleHash::of(&module).0));
+        let about = example(ABOUT).await;
+        assert_eq!(about.module(), modules[0]);
+        about.boot().await;
+        assert!(about.page.main.contains(&format!("href=\"{FORM}\"")));
+        let form = example(FORM).await;
+        assert_eq!(form.module(), modules[1]);
+        form.boot().await;
+        work(form.shell.click(form.id("save"))).await;
+        assert_eq!(form.platform.calls_to(SAVE), 1);
+        assert_eq!(form.platform.reloads.get(), 0, "its call is not stale");
+        assert_eq!(
+            form.outcome(),
+            "Say who receives the order. Choose a delivery window."
+        );
+    });
+}
+
 #[test]
 fn a_change_of_text_links_and_images_is_made_on_the_same_nodes() {
     let doc = Rc::new(RefCell::new(Doc::parse("")));

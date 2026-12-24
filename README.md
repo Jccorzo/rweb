@@ -198,8 +198,9 @@ as a server build and as a client build, and test the macros' output in both.
   deployment with a new module, a page of the old one gets `409` and is loaded again once, and a
   second `409` says the page is out of date.
 - **One guest module, or several.** An app can split its interactive pages over several modules,
-  so that a visitor has only the code of the pages they use. Each page runs from one; a
-  deployment that changes one leaves the pages of the others alone.
+  so that a visitor has only the code of the pages they use. Each page runs from one, and a link
+  to a page of another brings that one; a deployment that changes one leaves the pages of the
+  others alone.
 
 The bytes, headers and paths are specified in [`docs/PROTOCOL.md`](docs/PROTOCOL.md); what the
 server sends to clients and what it refuses is in [`docs/SERVER.md`](docs/SERVER.md); the trust

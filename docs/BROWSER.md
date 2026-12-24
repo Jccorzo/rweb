@@ -18,7 +18,8 @@ The crate builds in two layers:
   which engine shows a page. Its tests (`tests/controller.rs`, `tests/draw.rs` and
   `tests/no_module.rs` against a scripted server whose interactive pages are
   `tests/fixture-guest`'s guest module, `tests/example.rs` against the orders example,
-  `tests/guest.rs` with guest pages on the real engine against the orders example, and over
+  `tests/guest.rs` with guest pages on the real engine against the orders example, a link from a
+  page of one of its modules to a page of the other among them, and over
   real HTTP `tests/navigation.rs`, `tests/router.rs`, `tests/surfaces.rs` and
   `tests/e2e_dual_engine_oauth_handoff.rs`) run with plain `cargo test`. The guest modules
   they need are built by the build tool once per test process.

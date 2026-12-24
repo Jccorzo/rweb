@@ -2733,6 +2733,67 @@ async fn the_page_about_an_order_is_driven_by_its_server(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
+async fn a_link_from_a_page_of_one_module_to_a_page_of_the_other_is_followed(
+    cx: &mut TestAppContext,
+) {
+    use rweb_browser::devtools::Snapshot;
+    use rweb_browser::guest::GuestPhase;
+    let line = |module: Vec<u8>, state: &str| {
+        let hash = rweb_runtime::guest::ModuleHash::of(&module);
+        format!("module {hash}: {state}")
+    };
+    let about = line(orders::orders_module(), "ready");
+    let delivery = line(orders::fulfillment_module(), "ready");
+    let (_server, origin) = serve_guest_example();
+    let h = open(cx, network());
+    let running = |cx: &mut TestAppContext| {
+        h.update(cx, |w, _| {
+            assert_eq!(w.active().guest_phase(), Some(GuestPhase::Running));
+            Snapshot::of(w.active()).module_lines()
+        })
+    };
+    h.update(cx, |w, cx| {
+        w.submit(&format!("{origin}/orders/1/about"), cx)
+    });
+    h.ready(cx).await;
+    assert_eq!(running(cx), [about.clone()]);
+
+    // A click on the card, whose link the browser follows: the form runs, by its own module.
+    h.click(cx, "card");
+    h.until(cx, "the delivery form", |w, _| {
+        button(w, "save") == "Save" && w.active().guest_phase() == Some(GuestPhase::Running)
+    })
+    .await;
+    assert_eq!(running(cx), [delivery.clone(), about.clone()]);
+    h.frame(cx, |w, _| {
+        let url = format!("{origin}/orders/1/delivery");
+        assert_eq!(w.find("url").label(), Some(&*url));
+    });
+    h.click(cx, "save");
+    h.until(cx, "the server's problems", |w, _| {
+        button(w, "outcome") == "Say who receives the order. Choose a delivery window."
+    })
+    .await;
+
+    // Back on the first: its module is still there. Devtools show both.
+    h.update(cx, |w, cx| w.back(cx));
+    h.until(cx, "the page about the order", |w, _| {
+        button(w, "opened") == "Opened 0 times."
+            && w.active().guest_phase() == Some(GuestPhase::Running)
+    })
+    .await;
+    assert_eq!(running(cx), [about.clone(), delivery.clone()]);
+    h.frame(cx, |w, cx| w.click("devtools-toggle", cx));
+    h.frame(cx, |w, _| {
+        let stats = w.find("devtools-stats").label().unwrap_or("").to_owned();
+        assert!(
+            stats.contains(&about) && stats.contains(&delivery),
+            "{stats}"
+        );
+    });
+}
+
+#[gpui_kit::test]
 async fn a_link_of_the_server_s_first_frame_is_followed_before_the_page_runs(
     cx: &mut TestAppContext,
 ) {

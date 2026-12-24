@@ -3,9 +3,9 @@
 //! a fresh profile, and checks what the shell's native tests cannot: the browser's parser,
 //! WebAssembly, the worker, the DOM and the requests a cold load makes (Chrome's network log,
 //! `Network.requestWillBeSent`); then the page of text, links and a picture, its links
-//! followed; then the page with a form, typed into and submitted; then a page of what the browser
-//! carries out by itself ([`behaviours`]), and one that shows a menu and a dialog over itself and has
-//! timers ([`overlays`]). Then the interactive pages driven by their server
+//! followed, one of them to a page of the example's other module; then the page with a form, typed
+//! into and submitted; then a page of what the browser carries out by itself ([`behaviours`]), and
+//! one that shows a menu and a dialog over itself and has timers ([`overlays`]). Then the interactive pages driven by their server
 //! ([`driven`]), and a server whose guest loops forever in a click.
 //! Each check prints `ok` or why it failed; any failure fails the run. It writes nothing and
 //! times nothing. Then the Zig guest example's server (`examples/zig-guest`): a page with no
@@ -694,7 +694,62 @@ fn about(c: &mut Chrome, base: &str, guard: Duration) -> Vec<Outcome> {
             follow(c, "card", FORM)
         })(),
     ));
+    out.push(outcome(
+        "a link to a page of another guest module loads that one, which runs the page, and back",
+        open(c).and_then(|()| to_the_other_module(c)),
+    ));
     out
+}
+
+/// The address of the guest module the page shown names in its head, which a guest runs.
+fn module_named(c: &mut Chrome) -> Result<String> {
+    let named = c.evaluate(
+        "document.querySelector('link[rel=preload][href*=\"/_rweb/guest/\"]').href",
+        Instant::now() + WAIT,
+    )?;
+    let named = named.as_str().map(str::to_owned);
+    named.ok_or(Error::new("the page names no guest module"))
+}
+
+/// On [`ABOUT`], run by its guest: follows the card to [`FORM`], which is in the example's other
+/// module, and goes back. Following it asks for that module, once, and not for the first again;
+/// its guest takes the page over; and the server answers what the page calls it with, as a page of
+/// that module.
+fn to_the_other_module(c: &mut Chrome) -> Result<()> {
+    let interactive = "performance.getEntriesByName('rweb-interactive').length > 0";
+    let first = module_named(c)?;
+    c.take_events();
+    follow(c, "card", FORM)?;
+    wait_for(c, interactive)?;
+    let second = module_named(c)?;
+    if first == second {
+        return Err(Error::new(format!("both pages are of {first}")));
+    }
+    let (events, dropped) = c.take_events();
+    let mut asked: Vec<String> = requests(&events).into_iter().map(|(url, _)| url).collect();
+    asked.retain(|url| url.contains("/_rweb/guest/"));
+    if dropped > 0 || asked != [second.as_str()] {
+        return Err(Error::new(format!(
+            "modules asked for: {asked:?} ({dropped} events dropped), not {second} alone"
+        )));
+    }
+    click(c, "[data-rweb-id=\"save\"]")?;
+    let problems = "Say who receives the order. Choose a delivery window.";
+    wait_for(c, &format!("{} === '{problems}'", text_of("outcome")))?;
+    c.evaluate("history.back()", Instant::now() + WAIT)?;
+    wait_for(
+        c,
+        &format!("location.pathname === '{ABOUT}' && {interactive}"),
+    )?;
+    click(c, "[data-rweb-id=\"note\"]")?;
+    wait_for(c, &format!("{} === 'Opened 1 times.'", text_of("opened")))?;
+    expect(
+        &c.evaluate(
+            "document.querySelector('.rweb-notice') === null",
+            Instant::now() + WAIT,
+        )?,
+        || "a notice shows".into(),
+    )
 }
 
 /// The page of text, links and a picture of a server without the shell's files, so without

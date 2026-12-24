@@ -9,8 +9,9 @@
 //! first frame: shown before the module arrives, taken over by the guest, its clicks delivered
 //! once or dropped, and gone with a navigation or a close; and the same frame fetched ahead,
 //! shown at the click before any answer; and the two modules of the example: each page run by its
-//! own, tabs that need one module at once sharing its fetch and its compile, a failure they shared
-//! tried again, and a deployment that changes one module leaving the other's pages alone.
+//! own, a link from a page of one to a page of the other, tabs that need one module at once sharing
+//! its fetch and its compile, a failure they shared tried again, and a deployment that changes one
+//! module leaving the other's pages alone.
 
 #[allow(dead_code)]
 #[path = "../../../examples/orders/tests/support/mod.rs"]
@@ -2494,6 +2495,7 @@ fn a_module_over_the_server_s_bound_is_announced_and_fetched() {
 // ---- several modules on one origin --------------------------------------------------------------
 
 const DELIVERY: &str = "/orders/1/delivery";
+const ABOUT: &str = "/orders/1/about";
 
 fn module_path(module: &[u8]) -> String {
     rweb_protocol::http::guest_path(&rweb_runtime::guest::ModuleHash::of(module).0)
@@ -2602,6 +2604,71 @@ fn a_page_of_each_of_two_modules_runs_from_its_own_which_is_had_once() {
             ModuleFrom::Stream => assert!(asked.is_empty(), "{asked:?}"),
             _ => assert_eq!(asked, addresses),
         }
+    }
+}
+
+/// The page about an order links to its delivery form, a page of the other module: the link brings
+/// that module with the page, and going back finds the first one there.
+#[test]
+fn a_link_to_a_page_of_the_other_module_is_followed_and_so_is_the_way_back() {
+    use rweb_runtime::guest::{ModuleFrom, ModuleHash};
+    let hash = |module: Vec<u8>| ModuleHash::of(&module);
+    let (orders, fulfillment) = (hash(orders_module()), hash(fulfillment_module()));
+    // Followed as it is, or fetched ahead first, as a pointer resting on the link has it.
+    for ahead in [false, true] {
+        let served = Served::start(streaming_server());
+        let (mut t, engine) = tab_and_engine();
+        open(&mut t, &served, ABOUT);
+        assert_eq!(t.guest_phase(), Some(GuestPhase::Running));
+        assert!(producer_line(&t).contains(&orders.to_string()));
+        element(&mut t);
+        let href = t.link("card").expect("the card is a link");
+        assert_eq!(href, DELIVERY);
+        if ahead {
+            let held = block_on(t.fetch_ahead(&href).unwrap());
+            assert!(
+                matches!(held, rweb_runtime::ahead::AheadPhase::Held { .. }),
+                "{held:?}"
+            );
+            // The page's frame came ahead of the click; its module did not.
+            assert_eq!(module_from(&t), [ModuleFrom::Stream]);
+            assert_eq!(engine.cached_modules(), 1);
+        }
+
+        let nav = t.follow_link(&href).unwrap();
+        drive(&mut t, Some(nav));
+        assert_eq!(t.guest_phase(), Some(GuestPhase::Running));
+        assert!(producer_line(&t).contains(&fulfillment.to_string()));
+        assert_eq!(module_from(&t), [ModuleFrom::Stream; 2]);
+        assert_eq!(engine.cached_modules(), 2);
+        // The load said which module the tab had: the linking page's.
+        let mut held = rweb_protocol::http::HeldGuests::new();
+        held.push(&orders.0);
+        assert_eq!(
+            served.listed(DELIVERY).last(),
+            Some(&Some(held.to_header()))
+        );
+        // The page works, and calls the server as a page of its own module: not `stale`.
+        click(&mut t, "save");
+        let (page, banner) = element(&mut t);
+        assert_eq!(banner, None);
+        assert_eq!(
+            page.find("outcome").unwrap().text(),
+            "Say who receives the order. Choose a delivery window."
+        );
+
+        let back = t.back();
+        assert!(back.is_some());
+        drive(&mut t, back);
+        assert_eq!(t.address().unwrap().path, ABOUT);
+        assert_eq!(t.guest_phase(), Some(GuestPhase::Running));
+        assert!(producer_line(&t).contains(&orders.to_string()));
+        assert_eq!(module_from(&t).last(), Some(&ModuleFrom::Memory));
+        click(&mut t, "note");
+        let (page, _) = element(&mut t);
+        assert_eq!(page.find("opened").unwrap().text(), "Opened 1 times.");
+        assert_eq!(module_requests(&served), 0);
+        assert_eq!(engine.cached_modules(), 2);
     }
 }
 

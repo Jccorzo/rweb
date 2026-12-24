@@ -151,7 +151,8 @@ the example server it starts with --shell-dir, and prints one line per check:
   example's form before the shell, before the guest and while the server answers stays as
   typed, Enter and the button submit it, and without scripts it shows and submits
   nothing. A page of text, links and a picture is taken over as it was written, and its
-  links are followed, with scripts and without. A long list, run by its guest and by its
+  links are followed, with scripts and without; one leads to a page of the example's other
+  guest module, which is asked for then and runs that page. A long list, run by its guest and by its
   server, is taken over with room for the rows it does not hold, draws those scrolled to
   while what is seen stays where it is, and shows empty room, asking once for the last
   place, while an answer is held; without scripts it says that it is not all there. Then the

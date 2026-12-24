@@ -650,9 +650,10 @@ is out of sight. For timers, with the same clock: that each calls the page when 
 stopped, that a page nobody sees is not called and is once after, and that a page that goes has no
 clock left. For text,
 links and images: that the example's page about an order is the same elements in the HTML, in the
-DOM (taken over, and built from nothing) and in the tree, and that a change to one is made on the
-same nodes, a heading's level included. For long lists, with a guest and driven by the example's
-server by one test body: that the page of the archive is taken over as it is, with room for the
+DOM (taken over, and built from nothing) and in the tree, that a change to one is made on the
+same nodes, a heading's level included, and that the page its card leads to, of the example's other
+module, starts that module and calls the server as a page of it. For long lists, with a guest and
+driven by the example's server by one test body: that the page of the archive is taken over as it is, with room for the
 rows that are not there; that scrolling asks for the rows of the place once, keeps those that stay
 as the same nodes, and keeps the row at the top where it is; and that of the places passed while
 an answer is held only the last is asked for; and that a list a disclosure hides is asked no rows
@@ -699,8 +700,10 @@ focused button each act as one click and a held key's repeats do nothing; that a
 is HTML's own elements for a text (`h2`, `p`, `ul`), with no script and nothing loaded for it; that the page about an order is taken over as the server wrote it, its picture
 shows in the box the page says and keeps that box when it fails, a click on a link inside a
 clickable box is left to the browser with nothing sent to the page, and a link in a paragraph and a
-card that is a link are followed, with the shell and without scripts; that the example's form, typed into with the keyboard while the check holds
-the shell, then the guest, then the server's answer, keeps every character and the caret, submits
+card that is a link are followed, with the shell and without scripts; that the page that card leads
+to, of the example's other guest module, asks for that module alone and once, is run by it and calls
+the server, and that going back finds the first page interactive again; that the example's form,
+typed into with the keyboard while the check holds the shell, then the guest, then the server's answer, keeps every character and the caret, submits
 once on Enter with its button busy, takes text composed with an input method once, saves with the
 button, and without scripts shows and submits nothing; and that a guest that loops forever on a
 click is stopped with its frame and a notice while the page still answers. It loads the

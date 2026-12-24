@@ -821,7 +821,9 @@ Nothing is on crates.io; every crate has `publish = false`.
     the browser's devtools list the modules of the page's origin;
   - `examples/orders` has two: `examples/orders-guest` and `examples/orders-fulfillment-guest`.
     `RWEB_GUEST_MODULE` lists files, separated as in `PATH`, and a server that lacks a module, or
-    has one of other source, names the command that builds it.
+    has one of other source, names the command that builds it;
+  - `rweb-bench --shell-check` follows a link from a page of one module to a page of the other in
+    Chrome, and back.
 
 ### Changed
 
