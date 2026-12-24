@@ -15,7 +15,7 @@
 //! - [`cookie_bridge`]: which cookies may cross between a surface and the Rust engine's jar,
 //!   in both directions;
 //! - [`lifecycle`]: [`SurfacePool`], the live, hibernated and closed surfaces of a window and
-//!   which one is visible;
+//!   which of them are visible;
 //! - [`handover`]: a surface whose web view is built later, when a window is at hand, with
 //!   every call defined while it waits;
 //! - `os` (feature `os-webview`, macOS): the web view backend, WebKit through wry;

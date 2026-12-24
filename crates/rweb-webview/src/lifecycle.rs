@@ -1,4 +1,4 @@
-//! The web surfaces of one window: which are live, which are hibernated, which is visible.
+//! The web surfaces of one window: which are live, which are hibernated, which are visible.
 //!
 //! A surface is [`SurfaceState::Live`] (a web view exists and keeps its page),
 //! [`SurfaceState::Hibernated`] (the web view is gone; its address and scroll offset are kept
@@ -6,20 +6,28 @@
 //! A [`SurfacePool`] holds them, and [`SurfacePool::apply`] is the one function that moves
 //! them: it changes the pool and returns the [`Effect`]s a backend must carry out, in order.
 //!
-//! - **Visible** is computed, never stored: a surface is visible when it is live, its tab is
-//!   the one shown ([`SurfaceMove::Show`]) and no overlay is open over the page area (the
-//!   count comes in with [`SurfaceMove::Overlays`]; the window owns it). Each move compares
-//!   visibility before and after and emits [`Effect::SetVisible`] for what changed.
+//! - **Shown**: up to [`MAX_SHOWN_SURFACES`] surfaces at once, those whose tabs are on the
+//!   screen ([`SurfaceMove::SetShown`], or [`SurfaceMove::Show`] for one alone). A move that
+//!   would show more, or one that is closed, is refused whole.
+//! - **In flight**: a surface whose tab moves on or off the screen
+//!   ([`SurfaceMove::SetInFlight`]). A web view is above everything the window draws, so it
+//!   hides while the window draws the tab moving; the other surfaces stay as they are. The
+//!   mark goes when the tab lands, when others are shown without it, and when the surface
+//!   hides or closes.
+//! - **Visible** is computed, never stored: a surface is visible when it is live, shown, not in
+//!   flight, and no overlay is open over the page area (the count comes in with
+//!   [`SurfaceMove::Overlays`]; the window owns it). Each move compares visibility before and
+//!   after and emits [`Effect::SetVisible`] for what changed.
 //! - **Hibernation**: at most `max_hidden_live` live surfaces (8 by default) are not shown;
-//!   past that, the least recently used (shown, opened or navigated) is hibernated. The one
-//!   shown is never hibernated.
+//!   past that, the least recently used (shown, opened or navigated) is hibernated. One shown
+//!   is never hibernated.
 //! - **Waking**: showing or navigating a hibernated surface makes a new web view, with a new
 //!   [`SurfaceGeneration`], at the kept address and scroll offset (or at the new address).
 //! - **Generations**: what a surface reports ([`SurfaceMove::Committed`],
 //!   [`SurfaceMove::Scrolled`]) is applied only when it comes from the current generation;
 //!   anything from an older one is [`MoveError::Stale`] and changes nothing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use rweb_protocol::url::MAX_URL_BYTES;
@@ -28,6 +36,9 @@ use crate::surface::{Scroll, SurfaceGeneration};
 
 /// How many live surfaces may be hidden at once by default.
 pub const DEFAULT_MAX_HIDDEN_LIVE: usize = 8;
+
+/// How many surfaces may be shown at once.
+pub const MAX_SHOWN_SURFACES: usize = 4;
 
 /// A surface of a [`SurfacePool`]; made only by the pool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -65,8 +76,8 @@ pub enum SurfaceState {
 /// A move of the pool.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SurfaceMove {
-    /// A new surface at `url`, live; the one shown when `show` (its tab is in front), so it
-    /// is made visible and never counts as a hidden one.
+    /// A new surface at `url`, live; the only one shown when `show` (its tab is in front), so
+    /// it is made visible and never counts as a hidden one.
     Open {
         /// The first page.
         url: String,
@@ -76,10 +87,32 @@ pub enum SurfaceMove {
         /// Whether it is the one shown.
         show: bool,
     },
+    /// A new surface at `url`, live and shown beside those shown already (its tab is one of
+    /// several on the screen); it never counts as a hidden one either.
+    OpenBeside {
+        /// The first page.
+        url: String,
+        /// Where to scroll it once loaded.
+        scroll: Scroll,
+        /// Whether its tab is still in flight (see [`SurfaceMove::SetInFlight`]).
+        flying: bool,
+    },
     /// Its tab became the one shown (any other surface is no longer shown).
     Show(SurfaceId),
     /// Its tab is no longer shown.
     Hide(SurfaceId),
+    /// These surfaces are the ones shown, each in its own place, and no other is: at most
+    /// [`MAX_SHOWN_SURFACES`], none of them closed.
+    SetShown(BTreeSet<SurfaceId>),
+    /// Its tab started moving on or off the screen, or landed. It may start before the surface
+    /// is shown, so one that flies in is not seen before it lands; one that is not among those
+    /// shown next has landed.
+    SetInFlight {
+        /// The surface.
+        id: SurfaceId,
+        /// Whether its tab is in flight.
+        flying: bool,
+    },
     /// The browser sends it to `url` (waking it if hibernated).
     Navigate {
         /// The surface.
@@ -185,6 +218,13 @@ pub enum MoveError {
     },
     /// The address is longer than [`MAX_URL_BYTES`].
     UrlTooLong,
+    /// More surfaces would be shown at once than may be.
+    TooManyShown {
+        /// How many would be.
+        count: usize,
+        /// How many may be.
+        max: usize,
+    },
 }
 
 impl fmt::Display for MoveError {
@@ -197,6 +237,10 @@ impl fmt::Display for MoveError {
                 generation.get()
             ),
             Self::UrlTooLong => write!(f, "the address is longer than {MAX_URL_BYTES} bytes"),
+            Self::TooManyShown { count, max } => write!(
+                f,
+                "{count} web pages cannot be shown at once: {max} is the most"
+            ),
         }
     }
 }
@@ -228,7 +272,8 @@ struct Entry {
 #[derive(Clone, Debug)]
 pub struct SurfacePool {
     entries: BTreeMap<SurfaceId, Entry>,
-    shown: Option<SurfaceId>,
+    shown: BTreeSet<SurfaceId>,
+    in_flight: BTreeSet<SurfaceId>,
     overlays: usize,
     max_hidden_live: usize,
     next_id: u64,
@@ -247,7 +292,8 @@ impl SurfacePool {
     pub fn new(max_hidden_live: usize) -> Self {
         Self {
             entries: BTreeMap::new(),
-            shown: None,
+            shown: BTreeSet::new(),
+            in_flight: BTreeSet::new(),
             overlays: 0,
             max_hidden_live,
             next_id: 0,
@@ -284,21 +330,33 @@ impl SurfacePool {
         }
     }
 
-    /// Whether `id` is visible: live, its tab shown, and no overlay open.
+    /// Whether `id` is visible: live, its tab shown and not in flight, and no overlay open.
     pub fn is_visible(&self, id: SurfaceId) -> bool {
-        self.generation(id).is_some() && self.shown == Some(id) && self.overlays == 0
+        self.overlays == 0
+            && self.shown.contains(&id)
+            && !self.in_flight.contains(&id)
+            && self.generation(id).is_some()
     }
 
-    /// The surface whose tab is shown.
+    /// The surface whose tab is shown, when it is the only one (see
+    /// [`SurfacePool::all_shown`]).
     pub fn shown(&self) -> Option<SurfaceId> {
-        self.shown
+        match self.shown.len() {
+            1 => self.shown.first().copied(),
+            _ => None,
+        }
+    }
+
+    /// Every surface whose tab is shown, visible or not.
+    pub fn all_shown(&self) -> &BTreeSet<SurfaceId> {
+        &self.shown
     }
 
     /// How many live surfaces are not shown.
     pub fn hidden_live(&self) -> usize {
         self.entries
             .iter()
-            .filter(|(id, e)| matches!(e.held, Held::Live { .. }) && self.shown != Some(**id))
+            .filter(|(id, e)| matches!(e.held, Held::Live { .. }) && !self.shown.contains(id))
             .count()
     }
 
@@ -310,37 +368,39 @@ impl SurfacePool {
         match mv {
             SurfaceMove::Open { url, scroll, show } => {
                 check_url(&url)?;
-                let id = SurfaceId(self.next_id);
-                self.next_id += 1;
-                let generation = self.new_generation();
-                let last_used = self.tick();
-                effects.push(create(id, generation, url.clone(), scroll));
-                self.entries.insert(
-                    id,
-                    Entry {
-                        held: Held::Live {
-                            generation,
-                            url,
-                            scroll,
-                        },
-                        last_used,
-                    },
-                );
+                let id = self.open(url, scroll, effects);
                 transition.opened = Some(id);
                 if show {
-                    self.shown = Some(id);
+                    self.set_shown(BTreeSet::from([id]));
                 }
             }
-            SurfaceMove::Show(id) => {
-                self.held(id)?;
-                self.touch(id);
-                self.shown = Some(id);
-                self.wake(id, None, effects);
+            SurfaceMove::OpenBeside {
+                url,
+                scroll,
+                flying,
+            } => {
+                check_url(&url)?;
+                check_shown(self.shown.len() + 1)?;
+                let id = self.open(url, scroll, effects);
+                transition.opened = Some(id);
+                self.shown.insert(id);
+                if flying {
+                    self.in_flight.insert(id);
+                }
             }
+            SurfaceMove::Show(id) => self.show(BTreeSet::from([id]), effects)?,
+            SurfaceMove::SetShown(ids) => self.show(ids, effects)?,
             SurfaceMove::Hide(id) => {
                 self.held(id)?;
-                if self.shown == Some(id) {
-                    self.shown = None;
+                self.shown.remove(&id);
+                self.in_flight.remove(&id);
+            }
+            SurfaceMove::SetInFlight { id, flying } => {
+                self.held(id)?;
+                if flying {
+                    self.in_flight.insert(id);
+                } else {
+                    self.in_flight.remove(&id);
                 }
             }
             SurfaceMove::Navigate { id, url } => {
@@ -385,9 +445,8 @@ impl SurfacePool {
             }
             SurfaceMove::Close(id) => {
                 let entry = self.entries.remove(&id).ok_or(MoveError::Closed(id))?;
-                if self.shown == Some(id) {
-                    self.shown = None;
-                }
+                self.shown.remove(&id);
+                self.in_flight.remove(&id);
                 if let Held::Live { generation, .. } = entry.held {
                     effects.push(Effect::Destroy { id, generation });
                 }
@@ -396,7 +455,7 @@ impl SurfacePool {
         }
         self.hibernate_beyond_cap(effects);
         // A web view made by this move starts as it should be; the others change as needed:
-        // hidden ones first, so two never show at once.
+        // hidden ones first, so one that goes never shows over one that comes.
         for effect in effects.iter_mut() {
             if let Effect::Create { id, visible, .. } = effect {
                 *visible = self.is_visible(*id);
@@ -428,6 +487,52 @@ impl SurfacePool {
             .chain(show)
             .collect();
         Ok(transition)
+    }
+
+    /// A new live surface, not shown.
+    fn open(&mut self, url: String, scroll: Scroll, effects: &mut Vec<Effect>) -> SurfaceId {
+        let id = SurfaceId(self.next_id);
+        self.next_id += 1;
+        let generation = self.new_generation();
+        let last_used = self.tick();
+        effects.push(create(id, generation, url.clone(), scroll));
+        self.entries.insert(
+            id,
+            Entry {
+                held: Held::Live {
+                    generation,
+                    url,
+                    scroll,
+                },
+                last_used,
+            },
+        );
+        id
+    }
+
+    /// Shows `ids` and no other, waking those that sleep; nothing changes when one is closed
+    /// or they are too many.
+    fn show(
+        &mut self,
+        ids: BTreeSet<SurfaceId>,
+        effects: &mut Vec<Effect>,
+    ) -> Result<(), MoveError> {
+        check_shown(ids.len())?;
+        for id in &ids {
+            self.held(*id)?;
+        }
+        for id in &ids {
+            self.touch(*id);
+            self.wake(*id, None, effects);
+        }
+        self.set_shown(ids);
+        Ok(())
+    }
+
+    /// `ids` are the ones shown now. Any other has nowhere to land: its flight is over.
+    fn set_shown(&mut self, ids: BTreeSet<SurfaceId>) {
+        self.in_flight.retain(|id| ids.contains(id));
+        self.shown = ids;
     }
 
     fn tick(&mut self) -> u64 {
@@ -508,7 +613,7 @@ impl SurfacePool {
             let Some(victim) = self
                 .entries
                 .iter()
-                .filter(|(id, e)| matches!(e.held, Held::Live { .. }) && self.shown != Some(**id))
+                .filter(|(id, e)| matches!(e.held, Held::Live { .. }) && !self.shown.contains(id))
                 .min_by_key(|(id, e)| (e.last_used, **id))
                 .map(|(id, _)| *id)
             else {
@@ -566,6 +671,17 @@ fn create(id: SurfaceId, generation: SurfaceGeneration, url: String, scroll: Scr
 fn check_url(url: &str) -> Result<(), MoveError> {
     if url.len() > MAX_URL_BYTES {
         Err(MoveError::UrlTooLong)
+    } else {
+        Ok(())
+    }
+}
+
+fn check_shown(count: usize) -> Result<(), MoveError> {
+    if count > MAX_SHOWN_SURFACES {
+        Err(MoveError::TooManyShown {
+            count,
+            max: MAX_SHOWN_SURFACES,
+        })
     } else {
         Ok(())
     }
@@ -1070,5 +1186,435 @@ mod tests {
         assert!(
             matches!(pool.state(a), SurfaceState::Live { ref url, .. } if url == "https://a.test/")
         );
+    }
+
+    fn set(ids: &[SurfaceId]) -> BTreeSet<SurfaceId> {
+        ids.iter().copied().collect()
+    }
+
+    /// `n` surfaces, opened in order and none shown.
+    fn opened(pool: &mut SurfacePool, n: usize) -> Vec<SurfaceId> {
+        (0..n)
+            .map(|i| open(pool, &format!("https://s{i}.test/")).0)
+            .collect()
+    }
+
+    fn fly(pool: &mut SurfacePool, id: SurfaceId, flying: bool) -> Vec<Effect> {
+        effects(pool, SurfaceMove::SetInFlight { id, flying })
+    }
+
+    #[test]
+    fn several_surfaces_are_shown_at_once_and_only_what_changed_moves() {
+        let mut pool = SurfacePool::default();
+        let ids = opened(&mut pool, 3);
+        let g: Vec<_> = ids.iter().map(|id| generation(&pool, *id)).collect();
+        let (a, b, c) = (ids[0], ids[1], ids[2]);
+        assert_eq!(
+            effects(&mut pool, SurfaceMove::SetShown(set(&[c, a]))),
+            [visible(a, g[0], true), visible(c, g[2], true)],
+            "in the order of their ids"
+        );
+        assert_eq!(pool.all_shown(), &set(&[a, c]));
+        assert_eq!(pool.shown(), None, "no one surface is the one shown");
+        assert_eq!(pool.hidden_live(), 1);
+        // `a` stays as it is; the one that goes hides before the one that comes shows, though
+        // its id is the larger.
+        assert_eq!(
+            effects(&mut pool, SurfaceMove::SetShown(set(&[a, b]))),
+            [visible(c, g[2], false), visible(b, g[1], true)]
+        );
+        assert_eq!(
+            effects(&mut pool, SurfaceMove::SetShown(set(&[a, b]))),
+            [],
+            "the same ones"
+        );
+        // One alone, or one less, goes through the same set.
+        assert_eq!(
+            effects(&mut pool, SurfaceMove::Hide(a)),
+            [visible(a, g[0], false)]
+        );
+        assert_eq!(pool.shown(), Some(b));
+        effects(&mut pool, SurfaceMove::SetShown(set(&[a, b])));
+        assert_eq!(
+            effects(&mut pool, SurfaceMove::Show(c)),
+            [
+                visible(a, g[0], false),
+                visible(b, g[1], false),
+                visible(c, g[2], true)
+            ]
+        );
+        effects(&mut pool, SurfaceMove::SetShown(set(&[a, b])));
+        effects(&mut pool, SurfaceMove::Close(a));
+        assert_eq!(pool.all_shown(), &set(&[b]));
+        assert_eq!(
+            effects(&mut pool, SurfaceMove::SetShown(BTreeSet::new())),
+            [visible(b, g[1], false)]
+        );
+    }
+
+    #[test]
+    fn more_shown_surfaces_than_may_be_are_refused_whole() {
+        // Two are shown; the last opened sleeps, and is among those asked for.
+        let mut pool = SurfacePool::new(3);
+        let ids = opened(&mut pool, MAX_SHOWN_SURFACES + 1);
+        effects(&mut pool, SurfaceMove::SetShown(set(&ids[1..3])));
+        effects(&mut pool, SurfaceMove::Show(ids[0]));
+        assert!(matches!(
+            pool.state(ids[3]),
+            SurfaceState::Hibernated { .. }
+        ));
+        let (shown, visible) = (pool.all_shown().clone(), pool.visibility());
+        let refused = MoveError::TooManyShown {
+            count: MAX_SHOWN_SURFACES + 1,
+            max: MAX_SHOWN_SURFACES,
+        };
+        assert_eq!(
+            pool.apply(SurfaceMove::SetShown(set(&ids))),
+            Err(refused.clone())
+        );
+        assert_eq!(pool.all_shown(), &shown);
+        assert_eq!(pool.visibility(), visible, "none woke, showed or hid");
+        assert!(refused.to_string().contains('5') && refused.to_string().contains('4'));
+        // As many as may be are shown; one more cannot open beside them.
+        effects(&mut pool, SurfaceMove::SetShown(set(&ids[1..])));
+        let visible = pool.visibility();
+        let beside = SurfaceMove::OpenBeside {
+            url: "https://more.test/".into(),
+            scroll: Scroll::default(),
+            flying: false,
+        };
+        assert_eq!(pool.apply(beside), Err(refused));
+        assert_eq!(pool.visibility(), visible);
+        assert_eq!(pool.all_shown().len(), MAX_SHOWN_SURFACES);
+    }
+
+    #[test]
+    fn a_closed_surface_among_those_to_show_changes_nothing() {
+        let mut pool = SurfacePool::new(1);
+        let ids = opened(&mut pool, 4);
+        effects(&mut pool, SurfaceMove::Show(ids[2]));
+        effects(&mut pool, SurfaceMove::Close(ids[1]));
+        assert!(matches!(
+            pool.state(ids[0]),
+            SurfaceState::Hibernated { .. }
+        ));
+        let visible = pool.visibility();
+        assert_eq!(
+            pool.apply(SurfaceMove::SetShown(set(&ids))),
+            Err(MoveError::Closed(ids[1]))
+        );
+        assert_eq!(pool.all_shown(), &set(&[ids[2]]));
+        assert_eq!(pool.visibility(), visible, "the first one still sleeps");
+    }
+
+    #[test]
+    fn hibernated_surfaces_wake_together_when_they_are_shown() {
+        let mut pool = SurfacePool::new(0);
+        let ids = opened(&mut pool, 3);
+        let (a, b, c) = (ids[0], ids[1], ids[2]);
+        effects(&mut pool, SurfaceMove::Show(b));
+        let gb = generation(&pool, b);
+        let woke = effects(&mut pool, SurfaceMove::SetShown(set(&[c, a])));
+        let (ga, gc) = (generation(&pool, a), generation(&pool, c));
+        assert!(ga > gb && gc > ga, "web views of their own");
+        let made = |id, generation, url: &str| Effect::Create {
+            id,
+            generation,
+            url: url.into(),
+            scroll: Scroll::default(),
+            visible: true,
+        };
+        assert_eq!(
+            woke,
+            [
+                made(a, ga, "https://s0.test/"),
+                made(c, gc, "https://s2.test/"),
+                Effect::Hibernate {
+                    id: b,
+                    generation: gb
+                },
+            ]
+        );
+        assert!(pool.is_visible(a) && pool.is_visible(c));
+        // Under an overlay, or in flight, one is made but not visible yet.
+        effects(&mut pool, SurfaceMove::SetShown(BTreeSet::new()));
+        fly(&mut pool, a, true);
+        let woke = effects(&mut pool, SurfaceMove::SetShown(set(&[a, b])));
+        let starts: Vec<_> = woke
+            .iter()
+            .filter_map(|e| match e {
+                Effect::Create { id, visible, .. } => Some((*id, *visible)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(starts, [(a, false), (b, true)]);
+    }
+
+    #[test]
+    fn a_surface_in_flight_hides_alone_and_shows_when_it_lands() {
+        let mut pool = SurfacePool::default();
+        let ids = opened(&mut pool, 3);
+        let (a, b, c) = (ids[0], ids[1], ids[2]);
+        let (ga, gc) = (generation(&pool, a), generation(&pool, c));
+        effects(&mut pool, SurfaceMove::SetShown(set(&[a, b])));
+        assert_eq!(fly(&mut pool, a, true), [visible(a, ga, false)]);
+        assert_eq!(fly(&mut pool, a, true), [], "in flight already");
+        assert!(!pool.is_visible(a) && pool.is_visible(b));
+        assert_eq!(pool.all_shown(), &set(&[a, b]), "still shown");
+        assert_eq!(pool.hidden_live(), 1, "and not counted as hidden");
+        assert_eq!(fly(&mut pool, a, false), [visible(a, ga, true)]);
+        assert_eq!(fly(&mut pool, a, false), [], "landed already");
+        // One that takes off before it is shown is not seen before it lands.
+        assert_eq!(fly(&mut pool, c, true), []);
+        assert_eq!(
+            effects(&mut pool, SurfaceMove::SetShown(set(&[a, b, c]))),
+            []
+        );
+        assert_eq!(fly(&mut pool, c, false), [visible(c, gc, true)]);
+    }
+
+    #[test]
+    fn a_flight_ends_when_its_surface_is_no_longer_shown() {
+        // However it leaves, it is visible as soon as it is shown again.
+        for leave in [
+            SurfaceMove::SetShown(set(&[SurfaceId(1)])),
+            SurfaceMove::Show(SurfaceId(1)),
+            SurfaceMove::Hide(SurfaceId(0)),
+        ] {
+            let mut pool = SurfacePool::default();
+            let ids = opened(&mut pool, 2);
+            let g = generation(&pool, ids[0]);
+            effects(&mut pool, SurfaceMove::SetShown(set(&ids)));
+            fly(&mut pool, ids[0], true);
+            assert_eq!(effects(&mut pool, leave.clone()), [], "{leave:?}");
+            assert_eq!(
+                effects(&mut pool, SurfaceMove::SetShown(set(&ids))),
+                [visible(ids[0], g, true)],
+                "{leave:?}"
+            );
+        }
+        // So is the flight of one that others are shown without, before it ever was.
+        let mut pool = SurfacePool::default();
+        let ids = opened(&mut pool, 2);
+        fly(&mut pool, ids[0], true);
+        effects(&mut pool, SurfaceMove::Show(ids[1]));
+        effects(&mut pool, SurfaceMove::SetShown(set(&ids)));
+        assert!(pool.is_visible(ids[0]));
+        // The flight of one that stays shown goes on.
+        let mut pool = SurfacePool::default();
+        let ids = opened(&mut pool, 3);
+        effects(&mut pool, SurfaceMove::SetShown(set(&ids)));
+        fly(&mut pool, ids[0], true);
+        effects(&mut pool, SurfaceMove::SetShown(set(&ids[..2])));
+        assert!(!pool.is_visible(ids[0]) && pool.is_visible(ids[1]));
+        // Closing one in flight leaves no mark, and one closed cannot take off.
+        effects(&mut pool, SurfaceMove::Close(ids[0]));
+        assert!(pool.in_flight.is_empty());
+        for flying in [true, false] {
+            let mv = SurfaceMove::SetInFlight { id: ids[0], flying };
+            assert_eq!(pool.apply(mv), Err(MoveError::Closed(ids[0])));
+        }
+        assert!(pool.in_flight.is_empty());
+    }
+
+    #[test]
+    fn overlays_hide_every_shown_surface_and_give_back_those_not_in_flight() {
+        let mut pool = SurfacePool::default();
+        let ids = opened(&mut pool, 4);
+        let g: Vec<_> = ids.iter().map(|id| generation(&pool, *id)).collect();
+        effects(&mut pool, SurfaceMove::SetShown(set(&ids[..3])));
+        fly(&mut pool, ids[1], true);
+        assert_eq!(
+            effects(&mut pool, SurfaceMove::Overlays(1)),
+            [visible(ids[0], g[0], false), visible(ids[2], g[2], false)]
+        );
+        assert_eq!(
+            effects(&mut pool, SurfaceMove::Overlays(0)),
+            [visible(ids[0], g[0], true), visible(ids[2], g[2], true)]
+        );
+        // One that lands under an overlay shows once the overlay closes, not before.
+        effects(&mut pool, SurfaceMove::Overlays(1));
+        assert_eq!(fly(&mut pool, ids[1], false), []);
+        assert_eq!(
+            effects(&mut pool, SurfaceMove::Overlays(0)),
+            [
+                visible(ids[0], g[0], true),
+                visible(ids[1], g[1], true),
+                visible(ids[2], g[2], true)
+            ]
+        );
+    }
+
+    #[test]
+    fn no_shown_surface_is_hibernated_however_long_ago_it_was_used() {
+        let mut pool = SurfacePool::new(1);
+        let ids = opened(&mut pool, MAX_SHOWN_SURFACES);
+        effects(&mut pool, SurfaceMove::SetShown(set(&ids)));
+        // In flight and under an overlay they are still shown.
+        fly(&mut pool, ids[0], true);
+        effects(&mut pool, SurfaceMove::Overlays(1));
+        let shown: Vec<_> = ids.iter().map(|id| generation(&pool, *id)).collect();
+        for i in 0..3 {
+            open(&mut pool, &format!("https://n{i}.test/"));
+            assert_eq!(pool.hidden_live(), 1);
+        }
+        let now: Vec<_> = ids.iter().map(|id| generation(&pool, *id)).collect();
+        assert_eq!(now, shown, "the same web views");
+        // Those that leave are hidden ones: the least recently used beyond the cap sleep. The
+        // three were shown together after the third was used again.
+        let mut pool = SurfacePool::new(1);
+        let ids = opened(&mut pool, 4);
+        effects(&mut pool, SurfaceMove::SetShown(set(&ids[..3])));
+        effects(
+            &mut pool,
+            SurfaceMove::Navigate {
+                id: ids[0],
+                url: "https://s0.test/2".into(),
+            },
+        );
+        let g: Vec<_> = ids[..3].iter().map(|id| generation(&pool, *id)).collect();
+        let gone = effects(&mut pool, SurfaceMove::Show(ids[3]));
+        let slept: Vec<_> = gone
+            .iter()
+            .filter(|e| matches!(e, Effect::Hibernate { .. }))
+            .cloned()
+            .collect();
+        let sleep = |i: usize| Effect::Hibernate {
+            id: ids[i],
+            generation: g[i],
+        };
+        assert_eq!(slept, [sleep(1), sleep(2)], "the first was used since");
+        assert!(matches!(pool.state(ids[0]), SurfaceState::Live { .. }));
+    }
+
+    #[test]
+    fn a_surface_opened_beside_others_hides_and_hibernates_none() {
+        let mut pool = SurfacePool::new(1);
+        let ids = opened(&mut pool, 3);
+        effects(&mut pool, SurfaceMove::SetShown(set(&ids[..2])));
+        let beside = |flying| SurfaceMove::OpenBeside {
+            url: "https://new.test/".into(),
+            scroll: AT,
+            flying,
+        };
+        let t = pool.apply(beside(false)).unwrap();
+        let new = t.opened.unwrap();
+        assert_eq!(
+            t.effects,
+            [Effect::Create {
+                id: new,
+                generation: generation(&pool, new),
+                url: "https://new.test/".into(),
+                scroll: AT,
+                visible: true,
+            }]
+        );
+        assert_eq!(pool.all_shown(), &set(&[ids[0], ids[1], new]));
+        // One whose tab is still in flight is not seen before it lands.
+        let t = pool.apply(beside(true)).unwrap();
+        let flying = t.opened.unwrap();
+        assert!(matches!(
+            t.effects[..],
+            [Effect::Create { visible: false, .. }]
+        ));
+        let g = generation(&pool, flying);
+        assert_eq!(fly(&mut pool, flying, false), [visible(flying, g, true)]);
+        let long = SurfaceMove::OpenBeside {
+            url: format!("https://a.test/{}", "a".repeat(MAX_URL_BYTES)),
+            scroll: AT,
+            flying: false,
+        };
+        assert_eq!(
+            SurfacePool::default().apply(long),
+            Err(MoveError::UrlTooLong)
+        );
+    }
+
+    /// Carrying out the effects of any moves gives what the pool says: which web views there
+    /// are, and which of them are visible.
+    #[test]
+    fn the_effects_of_any_moves_give_what_the_pool_says() {
+        for seed in 1..=64u64 {
+            let mut state = seed;
+            let mut pick = |n: usize| {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                usize::try_from(state >> 33).unwrap() % n
+            };
+            let mut pool = SurfacePool::new(pick(3));
+            let mut ids = opened(&mut pool, 6);
+            let mut views = pool.visibility();
+            for step in 0..200 {
+                let id = ids[pick(ids.len())];
+                let url = || format!("https://step{step}.test/");
+                let scroll = Scroll::default();
+                let mv = match pick(9) {
+                    0 => SurfaceMove::Open {
+                        url: url(),
+                        scroll,
+                        show: pick(2) == 0,
+                    },
+                    1 => SurfaceMove::OpenBeside {
+                        url: url(),
+                        scroll,
+                        flying: pick(2) == 0,
+                    },
+                    2 => SurfaceMove::Show(id),
+                    3 => SurfaceMove::Hide(id),
+                    4 => SurfaceMove::Navigate { id, url: url() },
+                    5 => SurfaceMove::Close(id),
+                    6 => SurfaceMove::Overlays(pick(2)),
+                    7 => SurfaceMove::SetInFlight {
+                        id,
+                        flying: pick(2) == 0,
+                    },
+                    _ => {
+                        let n = pick(MAX_SHOWN_SURFACES + 2);
+                        SurfaceMove::SetShown((0..n).map(|_| ids[pick(ids.len())]).collect())
+                    }
+                };
+                match pool.apply(mv.clone()) {
+                    Ok(t) => {
+                        ids.extend(t.opened);
+                        for e in t.effects {
+                            match e {
+                                Effect::Create {
+                                    id,
+                                    generation,
+                                    visible,
+                                    ..
+                                } => {
+                                    let old = views.insert(id, (generation, visible));
+                                    assert_eq!(old, None, "one web view each: {mv:?}");
+                                }
+                                Effect::SetVisible {
+                                    id,
+                                    generation,
+                                    visible,
+                                } => {
+                                    let old = views.insert(id, (generation, visible));
+                                    assert_eq!(old, Some((generation, !visible)), "{mv:?}");
+                                }
+                                Effect::Hibernate { id, generation }
+                                | Effect::Destroy { id, generation } => {
+                                    let old = views.remove(&id);
+                                    assert_eq!(old.map(|(g, _)| g), Some(generation), "{mv:?}");
+                                }
+                                Effect::Navigate { id, .. } => {
+                                    assert!(views.contains_key(&id), "{mv:?}");
+                                }
+                            }
+                        }
+                    }
+                    Err(_) => assert_eq!(pool.visibility(), views, "{mv:?} changed something"),
+                }
+                assert_eq!(pool.visibility(), views, "seed {seed}, {mv:?}");
+                assert!(pool.all_shown().len() <= MAX_SHOWN_SURFACES);
+                assert!(pool.all_shown().iter().all(|id| views.contains_key(id)));
+                assert!(pool.in_flight.iter().all(|id| pool.held(*id).is_ok()));
+                assert!(pool.hidden_live() <= pool.max_hidden_live);
+            }
+        }
     }
 }

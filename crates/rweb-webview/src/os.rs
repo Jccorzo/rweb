@@ -9,6 +9,9 @@
 //! browser asked of a pending surface is applied when it is built: the cookies first, then the
 //! bounds and visibility, then the first page.
 //!
+//! Several may be visible at once, each with a frame of its own. At most one has the keyboard
+//! focus, and [`MacWebViews::has_focus`] and [`MacWebViews::release_focus`] look at all of them.
+//!
 //! # What the platform gives, through wry
 //!
 //! - **Navigations** are asked of the listener synchronously from wry's navigation handler
@@ -212,7 +215,8 @@ impl NativeView for WryView {
     }
 
     fn set_visible(&self, visible: bool) -> Result<(), SurfaceError> {
-        // A hidden view keeps no keyboard focus: the window gets it back.
+        // A hidden view keeps no keyboard focus: the window gets it back, before the view hides,
+        // or AppKit would pass it on to the next view that takes keys (another web view).
         if !visible && self.is_focused() {
             self.webview.focus_parent().map_err(backend)?;
         }
