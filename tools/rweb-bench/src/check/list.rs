@@ -337,9 +337,11 @@ pub fn plain(c: &mut Chrome, base: &str) -> Outcome {
                 )?,
                 || "it looks as if it were all, or leaves room for nothing".into(),
             )?;
+            let before = driven::document(c)?;
             click(c, "[data-rweb-id=\"orders\"] > :last-child a")?;
-            wait_for(
+            driven::next_document(
                 c,
+                before,
                 &format!(
                     "location.pathname === '{ARCHIVE}/pages/1' \
                      && document.querySelector('a[href=\"{ARCHIVE}/pages/2\"]') !== null"
