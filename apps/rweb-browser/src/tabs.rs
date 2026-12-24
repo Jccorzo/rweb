@@ -3,9 +3,10 @@
 //!
 //! What tabs there are, in what order, on which desk, which is active and which are squares on
 //! the stage is [`Desks`]'. A move of it goes through [`Tabs::apply`], which has the pages, the web
-//! surfaces and the find through the stage follow: a page is made for a tab that was opened, closed
-//! with one that was closed, and the window's [`WebSurfaces`] are told which tab is in front, whose
-//! surface their pool shows, hiding (or hibernating) the others.
+//! surfaces follow: a page is made for a tab that was opened, closed with one that was closed, and
+//! the window's [`WebSurfaces`] are told which tab is in front, whose surface their pool shows, hiding
+//! (or hibernating) the others. The find through the stage ([`StageFind`]) is asked with what the
+//! squares on screen show at the time, so it follows by itself.
 //!
 //! What the other methods say of tabs by index is of the desk in front, in its bar's order; a
 //! navigation or an answer that comes later finds its tab by id, on whatever desk it is
@@ -14,14 +15,15 @@
 
 use std::rc::Rc;
 
+use rweb_flow::flow::FindSummary;
 use rweb_runtime::Runtime;
 
 use crate::address::Address;
 use crate::ahead::{Ahead, MayGo, NotAhead};
 use crate::desks::{ContextRefused, Desks, StageEffect, StageMove, StageRefused};
 use crate::embedder::BrowserEmbedder;
-use crate::find::{StageFind, StageFindEvent};
-use crate::tab::{BrowserTab, Nav, Slot};
+use crate::find::{StageFind, StageFindEvent, StageSearch};
+use crate::tab::{BrowserTab, Nav, Revision, Slot};
 use crate::web::{TabKey, WebProfile, WebSurfaces};
 
 /// The tabs of a window. The desk in front always has one: closing its last tab leaves one empty
@@ -86,9 +88,9 @@ impl Tabs {
         &self.desks
     }
 
-    /// Makes a move of the desks, and has the pages, the web surfaces and the find through the stage
-    /// follow. What is left to the window is what it returns, in order: what flies, and what a tab
-    /// has to load. A move that is refused changes nothing.
+    /// Makes a move of the desks, and has the pages and the web surfaces follow. What is left to the
+    /// window is what it returns, in order: what flies, and what a tab has to load. A move that is
+    /// refused changes nothing.
     pub fn apply(&mut self, mv: StageMove) -> Result<Vec<StageEffect>, StageRefused> {
         let effects = self.desks.apply(mv)?;
         self.pages.resize_with(self.desks.all().len(), Vec::new);
@@ -104,29 +106,44 @@ impl Tabs {
             }
         }
         self.front();
-        let on_screen = self.desks.on_screen();
-        self.find.apply(StageFindEvent::OnScreen(on_screen));
         Ok(effects)
     }
 
-    /// The find through the stage.
+    /// The squares on screen, and what each shows: what the find through the stage is asked with.
+    fn shown(&self) -> Vec<(TabKey, Revision)> {
+        let on_screen = self.desks.on_screen().into_iter();
+        on_screen
+            .filter_map(|tab| Some((tab, self.tab(tab)?.revision())))
+            .collect()
+    }
+
+    /// The find through the stage: its query, while it is open.
     pub fn stage_find(&self) -> &StageFind {
         &self.find
     }
 
-    /// Moves the find through the stage. What was found in a tab that is not on screen is dropped.
+    /// Moves the find through the stage. What was found of an older query, in a tab that is not on
+    /// screen, or in what a square does not show any more, is dropped.
     pub fn apply_find(&mut self, event: StageFindEvent) {
-        let gone =
-            matches!(&event, StageFindEvent::Summary { tab, .. } if !self.desks.is_on_screen(*tab));
-        if !gone {
-            self.find.apply(event);
-        }
+        let shown = self.shown();
+        self.find.apply(event, &shown);
     }
 
-    /// The squares the window still has to search for the query of the find through the stage
-    /// ([`StageFind::to_search`]).
-    pub fn to_search(&self) -> Vec<TabKey> {
-        self.find.to_search(&self.desks.on_screen())
+    /// The searches the window still has to make for the find through the stage: of each square on
+    /// screen that was not searched for the query since what it shows may have changed. It answers
+    /// each with [`StageFindEvent::Summary`], also where nothing can be searched.
+    pub fn to_search(&self) -> Vec<StageSearch> {
+        self.find.to_search(&self.shown())
+    }
+
+    /// What the find through the stage found in square `tab`, by what it shows now.
+    pub fn found_in(&self, tab: TabKey) -> Option<FindSummary> {
+        self.find.found_in(tab, &self.shown())
+    }
+
+    /// What the find through the stage found in all of it ([`StageFind::total_label`]).
+    pub fn find_label(&self) -> String {
+        self.find.total_label(&self.shown())
     }
 
     /// Opens an empty tab after the others and makes it active, alone on the stage; its index.
@@ -175,9 +192,10 @@ impl Tabs {
         navs
     }
 
-    /// Closes tab `index` (its runtime tab and everything it held go). The tab to its right
-    /// becomes active if it was, else the one before; the last tab closed leaves an empty
-    /// one. Returns whether `index` was a tab.
+    /// Closes tab `index` (its runtime tab and everything it held go). If it was active, the next
+    /// square on the stage is, and with no other square there the tab to its right, else the one
+    /// before ([`StageMove::Close`]); the last tab closed leaves an empty one. Returns whether
+    /// `index` was a tab.
     pub fn close(&mut self, index: usize) -> bool {
         let tab = self.id(index);
         tab.is_some_and(|tab| self.apply(StageMove::Close(tab)).is_ok())

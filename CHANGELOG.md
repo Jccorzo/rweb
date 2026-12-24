@@ -893,12 +893,13 @@ Nothing is on crates.io; every crate has `publish = false`.
     which square is next in a direction;
   - `flight`: the curve a tab flies along between the bar and the stage, and the spring that takes a
     square to its place, computed from the caller's times;
-  - `find`: `StageFind`, one query for every square on screen, and `find_in_page`, which searches what
-    an interactive page shows (`PageFrame::shown_texts`);
+  - `find`: `StageFind`, one query for every square on screen, which counts what was found in what they
+    show now (`BrowserTab::revision` says when that may have changed), and `find_in_page`, which
+    searches what an interactive page shows (`PageFrame::shown_texts`);
   - `ahead`: `Tabs::may_go` works for a link of any square on screen, and `MayGo::InView` is for a link
     that is only in view, in the active tab alone;
   - `BrowserTab::read_link` and `BrowserTab::open_link`: a link of one tab's page, opened in another
-    with the cookies a link carries.
+    with the cookies a link carries. The links of an HTML page cannot be read.
 
 ### Changed
 

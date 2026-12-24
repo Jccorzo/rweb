@@ -715,7 +715,8 @@ be done (`StageRefused`), and then nothing changed. The window keeps no second c
   back to the one before. `force_split` opens it in a square of its own. The link is read from the
   search page (`BrowserTab::read_link`) and opened as one that page's user followed
   (`BrowserTab::open_link`), so it carries the cookies a link carries: to another site, none that is
-  `SameSite=Strict`.
+  `SameSite=Strict`. This is for a search page the Rust engine shows. The links of an HTML page are
+  its web view's: `read_link` refuses, and a result clicked there opens in the search's own square.
 - **The lock.** A locked square is read by nothing but the user: `Tabs::read_square` is what hands one
   square to another, or to what acts for the user, and it refuses (`ContextRefused::SquareLocked`). It
   refuses too what is not on screen, what the reading square was told not to read, and anything to a
@@ -768,8 +769,15 @@ For a [stage](#desks-and-the-stage) there is one query for every square on scree
 moved by `Tabs::apply_find`; the window has no bar for it yet), which finds characters whatever their
 case. Documents are searched by the document view, and interactive pages by `find::find_in_page`: in
 the texts the page shows, a paragraph's as one, and not in what is closed or what the user typed.
-`Tabs::to_search` says which squares are still to be searched: those that came on screen, show
-something else, or were searched for an older query. HTML pages and scenes are not searched.
+HTML pages and scenes are not searched.
+
+`Tabs::to_search` says which squares are still to be searched: those not searched for the query
+yet, and those where what shows may have changed since (another page, more of a page that comes in
+parts, an interactive page that drew, a part of it that was opened). The window answers each with
+what it found, or with `None` for a square that shows nothing it can search. That square counts for
+nothing, and is not asked for again until it changes. `Tabs::found_in` and `Tabs::find_label` count
+what was found in what the squares show now; a search that ends when its query, its square or its
+page is gone counts for nothing.
 
 ## Devtools
 

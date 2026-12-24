@@ -9,11 +9,13 @@
 //! a document: a match is within one text the page shows, over the runs of a paragraph. An HTML
 //! page and a scene are not searched.
 //!
-//! A find through the stage has one query and what was found of it in each square. A summary says
-//! which query it is of, so one of an older query counts for nothing; what was found in a square
-//! goes when the square shows something else or is not on screen any more. The squares that have
-//! none yet are the ones to search ([`StageFind::to_search`]). The window's is
-//! [`crate::tabs::Tabs`]'s, which knows what is on screen.
+//! A find through the stage has one query and what was found of it in each square, with what the
+//! square showed then ([`Revision`]). Whether that still counts is not kept but seen when it is
+//! read, by what the squares on screen show at the time: of one that shows something else since, or
+//! is not on screen, it does not. The squares left are the ones to search
+//! ([`StageFind::to_search`]), and what comes of a search that is not one of these any more, of an
+//! older query or an older page, is dropped. The window's find is [`crate::tabs::Tabs`]'s, which
+//! knows what the squares show.
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -25,6 +27,7 @@ use rweb_flow::flow::FindSummary;
 use rweb_view::NodeId;
 
 use crate::page::PageFrame;
+use crate::tab::Revision;
 use crate::web::TabKey;
 
 /// What counts as the same text in a find through the stage: characters whatever their case, in
@@ -102,7 +105,8 @@ impl FindBar {
     }
 }
 
-/// A find through the squares on screen.
+/// A find through the squares on screen. What it is asked takes these squares, each with what it
+/// shows now ([`crate::tab::BrowserTab::revision`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum StageFind {
     /// Not shown.
@@ -112,9 +116,21 @@ pub enum StageFind {
     Open {
         /// The query.
         query: String,
-        /// What was found of it, in each square searched.
-        per_tab: BTreeMap<TabKey, FindSummary>,
+        /// What came of searching each square for it, and what the square showed then.
+        per_tab: BTreeMap<TabKey, (Revision, Option<FindSummary>)>,
     },
+}
+
+/// A square to search ([`StageFind::to_search`]). What came of it goes back with it
+/// ([`StageFindEvent::Summary`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StageSearch {
+    /// The square.
+    pub tab: TabKey,
+    /// What for.
+    pub query: String,
+    /// What it showed when it was to be searched.
+    pub revision: Revision,
 }
 
 /// What moves a find through the stage.
@@ -126,24 +142,18 @@ pub enum StageFindEvent {
     Query(String),
     /// A square was searched.
     Summary {
-        /// The square.
-        tab: TabKey,
-        /// What for.
-        query: String,
-        /// What was found.
-        summary: FindSummary,
+        /// Which, and for what.
+        search: StageSearch,
+        /// What was found; `None` where nothing can be searched: an HTML page, a scene, no page.
+        summary: Option<FindSummary>,
     },
-    /// What a square shows changed: it is to be searched again.
-    Changed(TabKey),
-    /// These squares are on screen now.
-    OnScreen(Vec<TabKey>),
     /// Close it.
     Close,
 }
 
 impl StageFind {
-    /// The transition function.
-    pub fn apply(&mut self, event: StageFindEvent) {
+    /// The transition function, while the squares on screen are `shown`.
+    pub fn apply(&mut self, event: StageFindEvent, shown: &[(TabKey, Revision)]) {
         match (&mut *self, event) {
             (Self::Closed, StageFindEvent::Open) => {
                 *self = Self::Open {
@@ -153,24 +163,18 @@ impl StageFind {
             }
             (_, StageFindEvent::Close) => *self = Self::Closed,
             (Self::Closed, _) | (Self::Open { .. }, StageFindEvent::Open) => {}
-            (Self::Open { query, per_tab }, event) => match event {
-                StageFindEvent::Query(new) if new != *query => {
+            (Self::Open { query, per_tab }, StageFindEvent::Query(new)) => {
+                if new != *query {
                     *query = new;
                     per_tab.clear();
                 }
-                StageFindEvent::Summary {
-                    tab,
-                    query: of,
-                    summary,
-                } if of == *query => {
-                    per_tab.insert(tab, summary);
+            }
+            (Self::Open { query, per_tab }, StageFindEvent::Summary { search, summary }) => {
+                let of = (search.tab, search.revision);
+                if search.query == *query && shown.contains(&of) {
+                    per_tab.insert(search.tab, (search.revision, summary));
                 }
-                StageFindEvent::Changed(tab) => {
-                    per_tab.remove(&tab);
-                }
-                StageFindEvent::OnScreen(tabs) => per_tab.retain(|tab, _| tabs.contains(tab)),
-                _ => {}
-            },
+            }
         }
     }
 
@@ -182,35 +186,49 @@ impl StageFind {
         }
     }
 
-    /// What was found in square `tab`, once it was searched.
-    pub fn found_in(&self, tab: TabKey) -> Option<FindSummary> {
-        match self {
-            Self::Open { per_tab, .. } => per_tab.get(&tab).copied(),
-            Self::Closed => None,
-        }
+    /// What came of searching square `tab` as it is in `shown`, once it was.
+    fn searched(&self, tab: TabKey, shown: &[(TabKey, Revision)]) -> Option<Option<FindSummary>> {
+        let Self::Open { per_tab, .. } = self else {
+            return None;
+        };
+        let (revision, summary) = per_tab.get(&tab)?;
+        shown.contains(&(tab, *revision)).then_some(*summary)
     }
 
-    /// Which of the squares `on_screen` are still to be searched for the query. None for an empty
-    /// one.
-    pub fn to_search(&self, on_screen: &[TabKey]) -> Vec<TabKey> {
-        match self {
-            Self::Open { query, per_tab } if !query.is_empty() => {
-                let left = on_screen.iter().filter(|t| !per_tab.contains_key(t));
-                left.copied().collect()
-            }
-            _ => Vec::new(),
+    /// What was found in square `tab`, once it was searched and if it can be.
+    pub fn found_in(&self, tab: TabKey, shown: &[(TabKey, Revision)]) -> Option<FindSummary> {
+        self.searched(tab, shown)?
+    }
+
+    /// The squares still to be searched for the query. None for an empty one.
+    pub fn to_search(&self, shown: &[(TabKey, Revision)]) -> Vec<StageSearch> {
+        let query = self.query().unwrap_or_default();
+        if query.is_empty() {
+            return Vec::new();
         }
+        let left = shown
+            .iter()
+            .filter(|(tab, _)| self.searched(*tab, shown).is_none());
+        left.map(|(tab, revision)| StageSearch {
+            tab: *tab,
+            query: query.to_owned(),
+            revision: *revision,
+        })
+        .collect()
     }
 
     /// `7 hits · 2 squares` (those with a hit in them), `no matches`, or nothing for an empty query
-    /// and while no square was searched.
-    pub fn total_label(&self) -> String {
-        let per_tab = match self {
-            Self::Open { query, per_tab } if !query.is_empty() && !per_tab.is_empty() => per_tab,
-            _ => return String::new(),
-        };
-        let hits: usize = per_tab.values().map(|s| s.matches).sum();
-        let squares = per_tab.values().filter(|s| s.matches > 0).count();
+    /// and while no square was searched, or none can be.
+    pub fn total_label(&self, shown: &[(TabKey, Revision)]) -> String {
+        let found = shown
+            .iter()
+            .filter_map(|(tab, _)| self.found_in(*tab, shown));
+        let found: Vec<usize> = found.map(|s| s.matches).collect();
+        if found.is_empty() || self.query() == Some("") {
+            return String::new();
+        }
+        let hits: usize = found.iter().sum();
+        let squares = found.iter().filter(|matches| **matches > 0).count();
         let plural = |n: usize| if n == 1 { "" } else { "s" };
         match hits {
             0 => "no matches".into(),
@@ -272,60 +290,112 @@ mod tests {
 
     use rweb_view::{Limits, Tree, encode, parse_ops};
 
-    fn found(matches: usize) -> FindSummary {
-        FindSummary {
+    fn found(matches: usize) -> Option<FindSummary> {
+        Some(FindSummary {
             matches,
             current: None,
+        })
+    }
+
+    /// What a square shows after `n` changes.
+    fn revision(n: u64) -> Revision {
+        Revision {
+            runtime: Some(n),
+            ..Revision::default()
         }
+    }
+
+    /// What came of searching `tab` for `query`, when it had changed `n` times.
+    fn summary(tab: TabKey, n: u64, query: &str, summary: Option<FindSummary>) -> StageFindEvent {
+        let search = StageSearch {
+            tab,
+            query: query.into(),
+            revision: revision(n),
+        };
+        StageFindEvent::Summary { search, summary }
+    }
+
+    fn to_search(f: &StageFind, shown: &[(TabKey, Revision)]) -> Vec<TabKey> {
+        f.to_search(shown).into_iter().map(|s| s.tab).collect()
     }
 
     #[test]
     fn a_find_through_the_stage_counts_each_square_once_searched() {
         let mut f = StageFind::default();
-        let summary = |tab, query: &str, matches| StageFindEvent::Summary {
-            tab,
-            query: query.into(),
-            summary: found(matches),
+        let shown = [1, 2, 3].map(|tab| (tab, revision(0)));
+        let mut go = |event| {
+            f.apply(event, &shown);
+            f.clone()
         };
-        f.apply(StageFindEvent::Query("x".into()));
-        f.apply(summary(1, "", 3));
+        go(StageFindEvent::Query("x".into()));
+        let f = go(summary(1, 0, "", found(3)));
         assert_eq!(f, StageFind::Closed, "nothing while closed");
-        f.apply(StageFindEvent::Open);
-        assert_eq!((f.query(), f.total_label().as_str()), (Some(""), ""));
-        assert!(f.to_search(&[1, 2]).is_empty(), "for nothing");
+        let f = go(StageFindEvent::Open);
+        assert_eq!((f.query(), f.total_label(&shown).as_str()), (Some(""), ""));
+        assert!(f.to_search(&shown).is_empty(), "for nothing");
 
-        f.apply(StageFindEvent::Query("order".into()));
-        assert_eq!(f.to_search(&[1, 2, 3]), [1, 2, 3]);
-        assert_eq!(f.total_label(), "", "no square was searched yet");
-        f.apply(summary(2, "order", 0));
-        assert_eq!(f.total_label(), "no matches");
-        assert_eq!(f.to_search(&[1, 2, 3]), [1, 3]);
-        f.apply(summary(1, "order", 1));
-        assert_eq!(f.total_label(), "1 hit · 1 square");
-        f.apply(summary(3, "order", 6));
-        assert_eq!(f.total_label(), "7 hits · 2 squares");
-        assert_eq!(f.found_in(3), Some(found(6)));
-        assert_eq!(f.found_in(4), None);
+        let f = go(StageFindEvent::Query("order".into()));
+        assert_eq!(to_search(&f, &shown), [1, 2, 3]);
+        assert_eq!(f.total_label(&shown), "", "no square was searched yet");
+        let f = go(summary(2, 0, "order", found(0)));
+        assert_eq!(f.total_label(&shown), "no matches");
+        assert_eq!(to_search(&f, &shown), [1, 3]);
+        let f = go(summary(1, 0, "order", found(1)));
+        assert_eq!(f.total_label(&shown), "1 hit · 1 square");
+        let f = go(summary(3, 0, "order", found(6)));
+        assert_eq!(f.total_label(&shown), "7 hits · 2 squares");
+        assert_eq!(f.found_in(3, &shown), found(6));
+        assert_eq!(f.found_in(4, &shown), None);
         // Asked for again, it stays as it is.
-        let before = f.clone();
-        f.apply(StageFindEvent::Open);
-        f.apply(StageFindEvent::Query("order".into()));
-        assert_eq!(f, before);
-
-        // What a square shows now is not what was searched, and one off the screen is not counted.
-        f.apply(StageFindEvent::Changed(1));
-        assert_eq!(f.to_search(&[1, 2, 3]), [1]);
-        f.apply(StageFindEvent::OnScreen(vec![1, 2]));
-        assert_eq!(f.total_label(), "no matches");
-        assert_eq!(f.found_in(3), None);
+        go(StageFindEvent::Open);
+        assert_eq!(go(StageFindEvent::Query("order".into())), f);
 
         // A search for the query before ends late.
-        f.apply(StageFindEvent::Query("orders".into()));
-        assert_eq!(f.to_search(&[1, 2]), [1, 2]);
-        f.apply(summary(1, "order", 9));
-        assert_eq!(f.found_in(1), None);
-        f.apply(StageFindEvent::Close);
-        assert_eq!((f.query(), f.total_label().as_str()), (None, ""));
+        let f = go(StageFindEvent::Query("orders".into()));
+        assert_eq!(to_search(&f, &shown), [1, 2, 3]);
+        let f = go(summary(1, 0, "order", found(9)));
+        assert_eq!(f.found_in(1, &shown), None);
+        let f = go(StageFindEvent::Close);
+        assert_eq!((f.query(), f.total_label(&shown).as_str()), (None, ""));
+    }
+
+    #[test]
+    fn what_was_found_counts_for_what_was_searched_and_nothing_after_it() {
+        let mut f = StageFind::default();
+        let before = [(1, revision(0)), (2, revision(0))];
+        f.apply(StageFindEvent::Open, &before);
+        f.apply(StageFindEvent::Query("x".into()), &before);
+        f.apply(summary(1, 0, "x", found(9)), &before);
+        f.apply(summary(2, 0, "x", found(1)), &before);
+        assert_eq!(f.total_label(&before), "10 hits · 2 squares");
+        // One is not on screen.
+        assert_eq!(f.total_label(&before[1..]), "1 hit · 1 square");
+        assert_eq!(f.found_in(1, &before[1..]), None);
+        // The first shows something else, and the search of what it showed before ends late:
+        // before the one of what it shows now, and after it.
+        let after = [(1, revision(1)), (2, revision(0))];
+        let old = summary(1, 0, "x", found(9));
+        f.apply(old.clone(), &after);
+        assert_eq!(f.total_label(&after), "1 hit · 1 square");
+        assert_eq!(to_search(&f, &after), [1]);
+        f.apply(summary(1, 1, "x", found(3)), &after);
+        f.apply(old, &after);
+        assert_eq!(f.found_in(1, &after), found(3));
+        assert!(f.to_search(&after).is_empty());
+    }
+
+    #[test]
+    fn a_square_that_cannot_be_searched_is_asked_once_and_not_counted() {
+        let mut f = StageFind::default();
+        let shown = [(1, revision(0)), (2, revision(0))];
+        f.apply(StageFindEvent::Open, &shown);
+        f.apply(StageFindEvent::Query("x".into()), &shown);
+        f.apply(summary(1, 0, "x", None), &shown);
+        assert_eq!(to_search(&f, &shown), [2]);
+        assert_eq!(f.total_label(&shown), "", "nothing was searched");
+        assert_eq!(f.found_in(1, &shown), None);
+        f.apply(summary(2, 0, "x", found(1)), &shown);
+        assert_eq!(f.total_label(&shown), "1 hit · 1 square");
     }
 
     #[test]

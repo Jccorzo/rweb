@@ -20,15 +20,16 @@ use rweb_browser::desks::{
     ContextRefused, MobileStageMode, NARROW_PX, StageEffect, StageMove, StageRefused,
 };
 use rweb_browser::embedder::BrowserEmbedder;
-use rweb_browser::find::{STAGE_FIND, StageFind, StageFindEvent, find_in_page};
+use rweb_browser::find::{STAGE_FIND, StageFind, StageFindEvent, StageSearch, find_in_page};
 use rweb_browser::tab::{BrowserTab, PageOutput, PageView};
 use rweb_browser::tabs::Tabs;
 use rweb_browser::web::TabKey;
-use rweb_flow::find::{FindTicket, search};
+use rweb_flow::find::{FindTicket, search as search_in};
 use rweb_flow::flat::DocIndex;
 use rweb_flow::flow::FindSummary;
 use rweb_protocol::CapabilityMask;
 use rweb_runtime::ahead::NotFetched;
+use rweb_view::{Limits, Tree, encode, parse_ops};
 use rweb_webview::scripted::ScriptedFactory;
 use sites::frames::{self as support, Answer, ORIGIN, Server};
 use sites::{Browser, Reply, Site, settle, visit};
@@ -308,6 +309,22 @@ fn a_window_without_a_stage_shows_one_tab_at_a_time() {
     assert_eq!((tabs.len(), tabs.id(0)), (1, Some(5)));
 }
 
+#[test]
+fn a_desk_that_is_added_has_a_page_of_its_own() {
+    let mut tabs = Browser::scripted(&ScriptedFactory::new()).tabs();
+    let desks = tabs.desks().all().len();
+    let effects = go(&mut tabs, StageMove::AddDesk);
+    assert_eq!(effects, [StageEffect::Opened(2)]);
+    assert_eq!(tabs.desks().current_index(), desks);
+    assert_eq!((tabs.len(), tabs.id(0)), (1, Some(2)));
+    assert!(tabs.active().address().is_none());
+    assert_ne!(
+        tabs.active().web_key(),
+        tabs.tab(1).unwrap().web_key(),
+        "a page of its own"
+    );
+}
+
 /// The pages follow the desks whatever is done: each tab keeps the page it was opened with, on its
 /// desk and in its place, until it is closed.
 #[test]
@@ -355,14 +372,15 @@ fn every_tab_keeps_its_page_whatever_moves_are_made() {
     }
 }
 
-/// Searches a square, as the window does: a document through its find, a view tree here.
-fn searched(tabs: &mut Tabs, tab: TabKey) -> StageFindEvent {
-    let query = tabs.stage_find().query().unwrap().to_owned();
-    let matches = match tabs.tab_mut(tab).unwrap().render() {
+/// Searches a square, as the window does: a document through its find, a view tree here, and
+/// nothing else.
+fn searched(tabs: &mut Tabs, search: StageSearch) -> StageFindEvent {
+    let query = &search.query;
+    let matches = match tabs.tab_mut(search.tab).unwrap().render() {
         PageView::Page {
             output: PageOutput::Element(page),
             ..
-        } => find_in_page(&page, &query).len(),
+        } => Some(find_in_page(&page, query).len()),
         PageView::Page {
             output: PageOutput::Document(d),
             ..
@@ -374,18 +392,35 @@ fn searched(tabs: &mut Tabs, tab: TabKey) -> StageFindEvent {
                 document: 0,
                 refine: None,
             };
-            search(&DocIndex::new(&d.blocks), &ticket).matches.len()
+            Some(search_in(&DocIndex::new(&d.blocks), &ticket).matches.len())
         }
-        _ => 0,
+        _ => None,
     };
-    StageFindEvent::Summary {
-        tab,
-        query,
-        summary: FindSummary {
-            matches,
-            current: None,
-        },
+    let summary = matches.map(|matches| FindSummary {
+        matches,
+        current: None,
+    });
+    StageFindEvent::Summary { search, summary }
+}
+
+/// Searches every square that is still to be searched; the squares, in order.
+fn search_all(tabs: &mut Tabs) -> Vec<TabKey> {
+    let mut asked = Vec::new();
+    while let Some(search) = tabs.to_search().into_iter().next() {
+        asked.push(search.tab);
+        let event = searched(tabs, search);
+        tabs.apply_find(event);
     }
+    asked
+}
+
+fn to_search(tabs: &Tabs) -> Vec<TabKey> {
+    tabs.to_search().into_iter().map(|s| s.tab).collect()
+}
+
+fn find(tabs: &mut Tabs, query: &str) {
+    tabs.apply_find(StageFindEvent::Open);
+    tabs.apply_find(StageFindEvent::Query(query.into()));
 }
 
 #[test]
@@ -418,14 +453,11 @@ fn a_find_goes_through_every_square_on_screen() {
     tabs.apply_find(StageFindEvent::Open);
     assert!(tabs.to_search().is_empty());
     tabs.apply_find(StageFindEvent::Query("pAgE".into()));
-    assert_eq!(tabs.to_search(), tabs.desks().on_screen());
-    while let Some(tab) = tabs.to_search().first().copied() {
-        let event = searched(&mut tabs, tab);
-        tabs.apply_find(event);
-    }
-    assert_eq!(tabs.stage_find().total_label(), "3 hits · 2 squares");
-    let found = tabs.stage_find().found_in(4).unwrap();
-    assert_eq!(found.matches, 1);
+    assert_eq!(to_search(&tabs), tabs.desks().on_screen());
+    let late = tabs.to_search().into_iter().find(|s| s.tab == 2).unwrap();
+    assert_eq!(search_all(&mut tabs), tabs.desks().on_screen());
+    assert_eq!(tabs.find_label(), "3 hits · 2 squares");
+    assert_eq!(tabs.found_in(4).unwrap().matches, 1);
 
     // One that comes on the screen is searched, one that goes does not count.
     let pull = StageMove::PullToStage {
@@ -434,26 +466,167 @@ fn a_find_goes_through_every_square_on_screen() {
         ratio: None,
     };
     go(&mut tabs, pull);
-    assert_eq!(tabs.to_search(), [1]);
-    assert_eq!(tabs.stage_find().total_label(), "1 hit · 1 square");
-    let event = searched(&mut tabs, 1);
-    tabs.apply_find(event);
-    assert_eq!(tabs.stage_find().total_label(), "2 hits · 2 squares");
+    assert_eq!(tabs.find_label(), "1 hit · 1 square");
+    assert_eq!(search_all(&mut tabs), [1]);
+    assert_eq!(tabs.find_label(), "2 hits · 2 squares");
     // What comes late of one that is gone neither.
-    let event = searched(&mut tabs, 2);
+    let event = searched(&mut tabs, late);
     tabs.apply_find(event);
-    assert_eq!(tabs.stage_find().found_in(2), None);
+    assert_eq!(tabs.found_in(2), None);
     // A narrow window shows the active one alone.
     go(&mut tabs, StageMove::Focus(4));
     go(&mut tabs, StageMove::Resized(NARROW_PX));
-    assert_eq!(tabs.stage_find().total_label(), "1 hit · 1 square");
+    assert_eq!(tabs.find_label(), "1 hit · 1 square");
     go(
         &mut tabs,
         StageMove::SetMobileMode(MobileStageMode::TwoUpSplit),
     );
-    assert_eq!(tabs.to_search().len(), 1);
+    // The one that shows beside it again shows what was searched.
+    assert_eq!(tabs.find_label(), "1 hit · 1 square");
+    assert_eq!(tabs.desks().on_screen(), [3, 4]);
+    assert!(to_search(&tabs).is_empty());
     tabs.apply_find(StageFindEvent::Close);
     assert_eq!(*tabs.stage_find(), StageFind::Closed);
+}
+
+#[test]
+fn a_square_that_shows_another_page_is_searched_again() {
+    let site = Site::start("127.0.0.1");
+    let html = Site::start("localhost");
+    let to_html = html.url("/html");
+    // "two" is in the texts of their links: once, twice and once.
+    for (path, links) in [
+        ("/search", &["/one", "/two", to_html.as_str()][..]),
+        ("/one", &["/two", "/two"]),
+        ("/two", &["/two"]),
+    ] {
+        site.answer(path, Reply::frames(sites::document(path, path, links)));
+    }
+    html.answer("/html", Reply::html("<p>two</p>"));
+    let factory = ScriptedFactory::new();
+    let b = Browser::scripted(&factory);
+    let mut tabs = stage_of(&b, &site, &["/search"]);
+    let open = |tabs: &mut Tabs, href: &str| {
+        let link = tabs.tab_mut(1).unwrap().read_link(href).unwrap();
+        let mv = StageMove::OpenSearchResult {
+            search: 1,
+            link,
+            force_split: false,
+        };
+        go(tabs, mv);
+    };
+    open(&mut tabs, "/one");
+    find(&mut tabs, "two");
+    let late = tabs.to_search().pop().unwrap();
+    assert_eq!(search_all(&mut tabs), [1, 2]);
+    let (once, twice) = (tabs.found_in(1), tabs.found_in(2));
+    assert_eq!(tabs.find_label(), "3 hits · 2 squares");
+    assert_eq!(twice.unwrap().matches, 2);
+
+    // The next result opens in the same square: what was found in the one before counts no more,
+    // and neither does a search of it that ends only now.
+    open(&mut tabs, "/two");
+    let event = StageFindEvent::Summary {
+        search: late,
+        summary: twice,
+    };
+    for _ in 0..2 {
+        assert_eq!((tabs.found_in(2), to_search(&tabs)), (None, vec![2]));
+        tabs.apply_find(event.clone());
+    }
+    assert_eq!(search_all(&mut tabs), [2]);
+    assert_eq!(tabs.found_in(2), once);
+    let page = tabs.tab_mut(2).unwrap();
+    visit(page, BrowserTab::back);
+    assert_eq!(search_all(&mut tabs), [2]);
+    assert_eq!(tabs.found_in(2), twice);
+
+    // An HTML page is not searched: it is asked once, and counts for nothing.
+    open(&mut tabs, &to_html);
+    factory.last().unwrap().run_pending();
+    assert!(tabs.serve_web().is_empty());
+    let page = tabs.tab_mut(2).unwrap().render();
+    assert!(matches!(page, PageView::Web { .. }), "{page:?}");
+    assert_eq!(search_all(&mut tabs), [2]);
+    assert_eq!(tabs.found_in(2), None);
+    go(&mut tabs, StageMove::Solo(2));
+    assert_eq!(
+        (tabs.find_label(), to_search(&tabs)),
+        (String::new(), vec![])
+    );
+    // It has no links to read either, and says that rather than that nothing is open.
+    let why = tabs.active_mut().read_link("/one").unwrap_err();
+    assert!(why.contains("links"), "{why}");
+}
+
+#[test]
+fn a_page_that_comes_in_parts_is_searched_as_it_comes() {
+    let server = Server::default();
+    let mut tabs = Tabs::new(fixture::runtime(&server, Rc::new(BrowserEmbedder::new())));
+    find(&mut tabs, "part");
+    let open = |tabs: &mut Tabs, path: &str| {
+        let (answer, pipe) = Answer::fed();
+        server.answer(path, answer);
+        let nav = tabs.active_mut().open(Address {
+            origin: ORIGIN.into(),
+            path: path.into(),
+        });
+        (nav, pipe)
+    };
+    let label = |tabs: &mut Tabs| {
+        assert_eq!(search_all(tabs), [1]);
+        tabs.find_label()
+    };
+    // A document, each block of which is one.
+    let doc = Document::new();
+    let doc = (0..3).fold(doc, |doc, _| doc.block(DocBlock::text("a part")));
+    let parts = support::content_parts("/doc", &doc, &[1]);
+    let (mut nav, pipe) = open(&mut tabs, "/doc");
+    for (part, found) in [(0, ""), (1, "1 hit · 1 square"), (2, "3 hits · 1 square")] {
+        pipe.push(&parts[part]);
+        assert!(support::poll_on(&mut nav.future).is_none());
+        assert_eq!(label(&mut tabs), found);
+    }
+    // An interactive page, whose first frame comes before the module that runs it.
+    let mut tree = Tree::new();
+    let ops = parse_ops("create 1 text\ntext 1 \"its first part\"\nroot 1").unwrap();
+    tree.apply_snapshot(&encode(&ops), &Limits::DEFAULT)
+        .unwrap();
+    let page = support::GuestSpec::page("/app").frame(&tree.snapshot());
+    let page = page.encode();
+    let (mut nav, pipe) = open(&mut tabs, "/app");
+    pipe.push(&page.head);
+    assert!(support::poll_on(&mut nav.future).is_none());
+    label(&mut tabs);
+    pipe.push(&page.frame);
+    assert!(support::poll_on(&mut nav.future).is_none());
+    assert_eq!(label(&mut tabs), "1 hit · 1 square");
+}
+
+#[test]
+fn an_interactive_page_is_searched_again_when_it_changes() {
+    let server = Server::default();
+    fixture::serve(&server, "/keys", "/keys", CapabilityMask::EMPTY);
+    let mut tabs = Tabs::new(fixture::runtime(&server, Rc::new(BrowserEmbedder::new())));
+    let nav = tabs.active_mut().open(Address {
+        origin: ORIGIN.into(),
+        path: "/keys".into(),
+    });
+    fixture::drive(tabs.active_mut(), nav);
+    find(&mut tabs, "box");
+    assert_eq!(search_all(&mut tabs), [1]);
+    assert_eq!(tabs.find_label(), "1 hit · 1 square");
+    // It draws what it was told.
+    assert!(fixture::click(tabs.active_mut(), "box").is_none());
+    assert_eq!(search_all(&mut tabs), [1]);
+    assert_eq!(tabs.find_label(), "2 hits · 1 square");
+    // The user opens a part of it, which it is not told.
+    find(&mut tabs, "more");
+    assert_eq!(search_all(&mut tabs), [1]);
+    assert_eq!(tabs.find_label(), "1 hit · 1 square");
+    assert!(fixture::click(tabs.active_mut(), "open").is_none());
+    assert_eq!(search_all(&mut tabs), [1]);
+    assert_eq!(tabs.find_label(), "2 hits · 1 square");
 }
 
 #[test]
