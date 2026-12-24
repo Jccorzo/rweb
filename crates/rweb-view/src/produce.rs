@@ -9,6 +9,7 @@ use crate::control::{ControlKind, ControlValue};
 use crate::error::{Error, ErrorKind};
 use crate::limits::Limits;
 use crate::op::{NodeId, Op, PropEntry, encode};
+use crate::template::Attach;
 use crate::tree::{NodeContent, NodeKind, Tree, push_node_ops};
 use crate::value::{Content, Props};
 use crate::vocab::{Element, Prop, Value};
@@ -336,13 +337,6 @@ fn alloc(next: &mut u64) -> Result<NodeId, ProduceError> {
     Ok(id)
 }
 
-/// Where a new subtree goes.
-#[derive(Clone, Copy)]
-enum Attach {
-    Root,
-    Under(NodeId, u32),
-}
-
 /// Appends the operations that create `desc` with fresh ids (in document order) and attach it.
 fn create(
     ops: &mut Vec<Op>,
@@ -364,16 +358,10 @@ fn create(
             props.to_mut().remove(Prop::Edits);
         }
         push_node_ops(ops, id, d.kind, &props, text);
-        ops.push(match at {
-            Attach::Root => Op::Root { id },
-            Attach::Under(parent, index) => Op::Insert {
-                parent,
-                index,
-                child: id,
-            },
-        });
+        ops.push(at.op(id));
         for (i, c) in d.children().iter().enumerate().rev() {
-            stack.push((c, Attach::Under(id, index_u32(i))));
+            let index = index_u32(i);
+            stack.push((c, Attach::Under { parent: id, index }));
         }
     }
     first.ok_or(ProduceError::ContentMismatch)
@@ -583,7 +571,8 @@ fn diff_children(
                 out.push(Some(id));
             }
             None => {
-                let id = create(ops, d, Attach::Under(parent, index_u32(after)), next)?;
+                let index = index_u32(after);
+                let id = create(ops, d, Attach::Under { parent, index }, next)?;
                 cur.insert(after, id);
                 prev = Some(after);
                 out.push(None);

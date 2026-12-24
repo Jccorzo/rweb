@@ -739,6 +739,15 @@ Nothing is on crates.io; every crate has `publish = false`.
     once, as `/basket` in `examples/node-pages` does;
   - `examples/orders`: a page that finds the items of an order (`/orders/{id}/items`), with all four;
     `rweb-bench --shell-check` uses it in Chrome, run by its guest and driven by its server.
+- Templates in the view format: a subtree is sent once, with holes for what differs, and each row that
+  is like it as what fills them (`docs/VIEW.md`, section 20):
+  - `rweb-view`, vocabulary level 7: the operations `template` and `use_template` (`Op::Template`,
+    `Op::UseTemplate`), which a reader writes out as the plain operations they stand for before it
+    checks them, so the tree, the controls and `Applied::ops` know nothing of them;
+    `Tree::templates`, what the next patch may use; `Template::of` and `Template::values`, for a
+    producer that writes them (`Producer` does not yet); `Attach`, `HoleValue`, `TemplateId` and
+    `TemplateUse`; the limits `max_templates`, `max_template_bytes`, `max_template_nodes`,
+    `max_template_holes` and `max_hole_bytes`, with typed errors; `vectors/17-templates.json`.
 - Texts to read (articles, documentation, descriptions) as view trees, which any language can write,
   and sent a screen at a time (`docs/VIEW.md`, section 19; `docs/PROTOCOL.md`, section 4.12):
   - `rweb-view`, vocabulary level 6: the elements `article`, `item_list`, `item`, `quote`,

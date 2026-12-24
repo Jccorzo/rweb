@@ -65,6 +65,11 @@ impl<'a> Reader<'a> {
         self.pos >= self.bytes.len()
     }
 
+    /// How many bytes were not read yet.
+    pub(crate) const fn left(&self) -> usize {
+        self.bytes.len().saturating_sub(self.pos)
+    }
+
     /// The bytes not read yet.
     pub(crate) fn rest(&mut self) -> &'a [u8] {
         let rest = self.bytes.get(self.pos..).unwrap_or(&[]);
@@ -91,7 +96,7 @@ impl<'a> Reader<'a> {
 
     /// The next `n` bytes, checked against the bytes left before anything else happens.
     pub(crate) fn take(&mut self, n: usize) -> Result<&'a [u8], Error> {
-        let left = self.bytes.len().saturating_sub(self.pos);
+        let left = self.left();
         if n > left {
             return Err(self.error(ErrorKind::UnexpectedEnd));
         }
@@ -148,7 +153,7 @@ impl<'a> Reader<'a> {
     pub(crate) fn sized(&mut self) -> Result<Reader<'a>, Error> {
         let len_at = self.offset();
         let len = self.uleb()?;
-        let left = self.bytes.len().saturating_sub(self.pos);
+        let left = self.left();
         if len as usize > left {
             return Err(Error {
                 offset: len_at,

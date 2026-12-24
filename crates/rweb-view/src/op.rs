@@ -6,6 +6,7 @@ use std::num::NonZeroU32;
 
 use crate::error::{Error, ErrorKind};
 use crate::limits::Limits;
+use crate::template::{Template, TemplateId, TemplateUse};
 use crate::value::{read_hex, read_value, read_value_text, value_len, write_hex, write_value};
 use crate::vocab::{Element, Prop, Value, op};
 use crate::wire::{Reader, len_u32, put_uleb, skippable, uleb_len};
@@ -70,10 +71,19 @@ impl PropEntry {
         }
     }
 
-    fn payload_len(&self) -> usize {
+    /// How many bytes its value takes.
+    pub(crate) fn payload_len(&self) -> usize {
         match self {
             Self::Value(_, v) => value_len(v),
             Self::Raw { payload, .. } => payload.len(),
+        }
+    }
+
+    /// Appends its value's bytes to `out`.
+    pub(crate) fn put_payload(&self, out: &mut Vec<u8>) {
+        match self {
+            Self::Value(_, v) => crate::value::put_value(out, v),
+            Self::Raw { payload, .. } => out.extend_from_slice(payload),
         }
     }
 }
@@ -131,6 +141,17 @@ pub enum Op {
         /// The node.
         id: NodeId,
     },
+    /// Declares a template, for the uses of it in this batch and in later ones. It draws nothing.
+    /// None is among the operations a tree applied ([`crate::Applied::ops`]).
+    Template {
+        /// Its id, which no template of the tree has yet.
+        id: TemplateId,
+        /// The template.
+        template: Template,
+    },
+    /// Creates the nodes of a template and attaches them. A tree applies the plain operations it
+    /// stands for, and has those in its place among what it applied ([`crate::Applied::ops`]).
+    UseTemplate(Box<TemplateUse>),
     /// A record this reader does not know whose tag says it may be skipped: kept, and ignored
     /// when applied.
     Unknown {
@@ -161,6 +182,8 @@ impl Op {
             Self::Insert { .. } => op::INSERT,
             Self::Remove { .. } => op::REMOVE,
             Self::Root { .. } => op::ROOT,
+            Self::Template { .. } => op::TEMPLATE,
+            Self::UseTemplate(_) => op::USE_TEMPLATE,
             Self::Unknown { tag, .. } => *tag,
         }
     }
@@ -191,6 +214,8 @@ impl Op {
                 child,
             } => id(parent) + uleb_len(*index) + id(child),
             Self::Remove { id: n } | Self::Root { id: n } => id(n),
+            Self::Template { id, template } => crate::template::payload_len(*id, template),
+            Self::UseTemplate(u) => u.payload_len(),
             Self::Unknown { payload, .. } => payload.len(),
         }
     }
@@ -220,10 +245,7 @@ impl Op {
                 for p in props {
                     put_uleb(out, p.tag());
                     put_uleb(out, len_u32(p.payload_len()));
-                    match p {
-                        PropEntry::Value(_, v) => crate::value::put_value(out, v),
-                        PropEntry::Raw { payload, .. } => out.extend_from_slice(payload),
-                    }
+                    p.put_payload(out);
                 }
             }
             Self::Clear { id, tags } => {
@@ -246,6 +268,8 @@ impl Op {
                 put_uleb(out, child.get());
             }
             Self::Remove { id } | Self::Root { id } => put_uleb(out, id.get()),
+            Self::Template { id, template } => crate::template::put_payload(out, *id, template),
+            Self::UseTemplate(u) => u.put_payload(out),
             Self::Unknown { payload, .. } => out.extend_from_slice(payload),
         }
     }
@@ -315,8 +339,11 @@ pub(crate) fn decode_located(bytes: &[u8], limits: &Limits) -> Result<Vec<(usize
         }
         let rec = r.record()?;
         let op = read_op(rec.tag, rec.payload, limits).map_err(|mut e| {
-            // An unknown record is refused at its tag.
-            if matches!(e.kind, ErrorKind::UnknownRecord { .. }) {
+            // An unknown record is refused at its tag, and one that is too large.
+            if matches!(
+                e.kind,
+                ErrorKind::UnknownRecord { .. } | ErrorKind::TemplateTooLarge { .. }
+            ) {
                 e.offset = rec.offset;
             }
             e
@@ -326,7 +353,8 @@ pub(crate) fn decode_located(bytes: &[u8], limits: &Limits) -> Result<Vec<(usize
     Ok(out)
 }
 
-fn id(r: &mut Reader<'_>) -> Result<NodeId, Error> {
+/// A node's id.
+pub(crate) fn id(r: &mut Reader<'_>) -> Result<NodeId, Error> {
     let at = r.offset();
     let v = r.uleb()?;
     NodeId::new(v).ok_or(Error {
@@ -341,6 +369,44 @@ fn end(r: &Reader<'_>) -> Result<(), Error> {
     } else {
         Err(r.error(ErrorKind::TrailingBytes))
     }
+}
+
+/// The value `payload` of property `tag`, which is known or skippable: its bytes when this reader
+/// does not know the property, or the value.
+pub(crate) fn read_entry(
+    tag: u32,
+    mut payload: Reader<'_>,
+    limits: &Limits,
+) -> Result<PropEntry, Error> {
+    if let Some(prop) = Prop::from_tag(tag)
+        && let Some(v) = read_value(prop, payload, limits)?
+    {
+        return Ok(PropEntry::Value(prop, v));
+    }
+    Ok(PropEntry::Raw {
+        tag,
+        payload: payload.rest().to_vec(),
+    })
+}
+
+/// The text that is the rest of `r`.
+pub(crate) fn read_text(r: &mut Reader<'_>, limits: &Limits) -> Result<String, Error> {
+    let at = r.offset();
+    let bytes = r.rest();
+    if bytes.len() > limits.max_text_bytes {
+        return Err(Error {
+            offset: at,
+            kind: ErrorKind::TextTooLong {
+                bytes: bytes.len(),
+                limit: limits.max_text_bytes,
+            },
+        });
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| Error {
+        offset: at,
+        kind: ErrorKind::InvalidUtf8,
+    })?;
+    Ok(text.to_owned())
 }
 
 fn read_op(tag: u32, mut r: Reader<'_>, limits: &Limits) -> Result<Op, Error> {
@@ -375,26 +441,13 @@ fn read_op(tag: u32, mut r: Reader<'_>, limits: &Limits) -> Result<Op, Error> {
                     });
                 }
                 last = Some(rec.tag);
-                let mut payload = rec.payload;
-                props.push(match Prop::from_tag(rec.tag) {
-                    Some(prop) => match read_value(prop, payload, limits)? {
-                        Some(v) => PropEntry::Value(prop, v),
-                        None => PropEntry::Raw {
-                            tag: rec.tag,
-                            payload: payload.rest().to_vec(),
-                        },
-                    },
-                    None if skippable(rec.tag) => PropEntry::Raw {
-                        tag: rec.tag,
-                        payload: payload.rest().to_vec(),
-                    },
-                    None => {
-                        return Err(Error {
-                            offset: rec.offset,
-                            kind: ErrorKind::UnknownProperty { tag: rec.tag },
-                        });
-                    }
-                });
+                if Prop::from_tag(rec.tag).is_none() && !skippable(rec.tag) {
+                    return Err(Error {
+                        offset: rec.offset,
+                        kind: ErrorKind::UnknownProperty { tag: rec.tag },
+                    });
+                }
+                props.push(read_entry(rec.tag, rec.payload, limits)?);
             }
             Op::Set { id, props }
         }
@@ -424,24 +477,9 @@ fn read_op(tag: u32, mut r: Reader<'_>, limits: &Limits) -> Result<Op, Error> {
         }
         op::TEXT => {
             let id = id(&mut r)?;
-            let at = r.offset();
-            let bytes = r.rest();
-            if bytes.len() > limits.max_text_bytes {
-                return Err(Error {
-                    offset: at,
-                    kind: ErrorKind::TextTooLong {
-                        bytes: bytes.len(),
-                        limit: limits.max_text_bytes,
-                    },
-                });
-            }
-            let text = std::str::from_utf8(bytes).map_err(|_| Error {
-                offset: at,
-                kind: ErrorKind::InvalidUtf8,
-            })?;
             Op::Text {
                 id,
-                text: text.to_owned(),
+                text: read_text(&mut r, limits)?,
             }
         }
         op::INSERT => {
@@ -456,6 +494,11 @@ fn read_op(tag: u32, mut r: Reader<'_>, limits: &Limits) -> Result<Op, Error> {
         }
         op::REMOVE => Op::Remove { id: id(&mut r)? },
         op::ROOT => Op::Root { id: id(&mut r)? },
+        op::TEMPLATE => {
+            let (id, template) = crate::template::read(&mut r, limits)?;
+            Op::Template { id, template }
+        }
+        op::USE_TEMPLATE => TemplateUse::read(&mut r, limits)?.into(),
         tag if skippable(tag) => Op::Unknown {
             tag,
             payload: r.rest().to_vec(),
@@ -495,7 +538,17 @@ pub(crate) fn element_text(tag: u32) -> String {
     Element::from_tag(tag).map_or_else(|| format!("?{tag}"), |e| e.name().to_owned())
 }
 
-fn prop_text(tag: u32) -> String {
+/// Writes an element and, if there is one, its fallback.
+pub(crate) fn write_element(out: &mut String, element: u32, fallback: u32) {
+    out.push_str(&element_text(element));
+    if fallback != 0 {
+        out.push_str(" fallback=");
+        out.push_str(&element_text(fallback));
+    }
+}
+
+/// A property tag as text: its name, or `?tag`.
+pub(crate) fn prop_text(tag: u32) -> String {
     Prop::from_tag(tag).map_or_else(|| format!("?{tag}"), |p| p.name().to_owned())
 }
 
@@ -517,11 +570,8 @@ impl fmt::Display for Op {
                 element,
                 fallback,
             } => {
-                let mut out = format!("create {id} {}", element_text(*element));
-                if *fallback != 0 {
-                    out.push_str(" fallback=");
-                    out.push_str(&element_text(*fallback));
-                }
+                let mut out = format!("create {id} ");
+                write_element(&mut out, *element, *fallback);
                 out
             }
             Self::Set { id, props } => {
@@ -552,6 +602,16 @@ impl fmt::Display for Op {
             } => format!("insert {parent} {index} {child}"),
             Self::Remove { id } => format!("remove {id}"),
             Self::Root { id } => format!("root {id}"),
+            Self::Template { id, template } => {
+                let mut out = String::new();
+                crate::template::write_text(&mut out, *id, template);
+                out
+            }
+            Self::UseTemplate(u) => {
+                let mut out = String::new();
+                u.write_text(&mut out);
+                out
+            }
             Self::Unknown { tag, payload } => {
                 let mut out = format!("?{tag} ");
                 write_hex(&mut out, payload);
@@ -619,13 +679,17 @@ pub(crate) fn parse_tag(
     }
 }
 
-fn parse_id(token: &str) -> Option<NodeId> {
+/// A number in its one spelling: decimal digits, no sign, no leading zero.
+pub(crate) fn parse_number(token: &str) -> Option<u32> {
     let n: u32 = token.parse().ok()?;
-    (n.to_string() == token).then_some(())?;
-    NodeId::new(n)
+    (n.to_string() == token).then_some(n)
 }
 
-fn parse_element(token: &str) -> Option<u32> {
+pub(crate) fn parse_id(token: &str) -> Option<NodeId> {
+    NodeId::new(parse_number(token)?)
+}
+
+pub(crate) fn parse_element(token: &str) -> Option<u32> {
     parse_tag(
         token,
         |n| Element::from_name(n).map(Element::tag),
@@ -633,7 +697,7 @@ fn parse_element(token: &str) -> Option<u32> {
     )
 }
 
-fn parse_prop(token: &str) -> Option<u32> {
+pub(crate) fn parse_prop(token: &str) -> Option<u32> {
     parse_tag(
         token,
         |n| Prop::from_name(n).map(Prop::tag),
@@ -703,13 +767,9 @@ impl Op {
             }
             "insert" => {
                 n_args(3)?;
-                let index: u32 = arg(1)?.parse().map_err(|_| bad())?;
-                if index.to_string() != arg(1)? {
-                    return Err(bad());
-                }
                 Self::Insert {
                     parent: parse_id(arg(0)?).ok_or_else(bad)?,
-                    index,
+                    index: parse_number(arg(1)?).ok_or_else(bad)?,
                     child: parse_id(arg(2)?).ok_or_else(bad)?,
                 }
             }
@@ -725,6 +785,11 @@ impl Op {
                     id: parse_id(arg(0)?).ok_or_else(bad)?,
                 }
             }
+            "template" => {
+                let (id, template) = crate::template::parse_text(rest).ok_or_else(bad)?;
+                Self::Template { id, template }
+            }
+            "use_template" => TemplateUse::parse_text(rest).ok_or_else(bad)?.into(),
             unknown => {
                 n_args(1)?;
                 let tag = parse_tag(unknown, |_| None, is_op_tag).ok_or_else(bad)?;
@@ -741,7 +806,15 @@ impl Op {
 fn is_op_tag(t: u32) -> bool {
     matches!(
         t,
-        op::CREATE | op::SET | op::CLEAR | op::TEXT | op::INSERT | op::REMOVE | op::ROOT
+        op::CREATE
+            | op::SET
+            | op::CLEAR
+            | op::TEXT
+            | op::INSERT
+            | op::REMOVE
+            | op::ROOT
+            | op::TEMPLATE
+            | op::USE_TEMPLATE
     )
 }
 

@@ -561,6 +561,171 @@ insert 1 2 300
                 ),
             ],
         },
+        Source {
+            file: "17-templates.json",
+            about: "Templates (docs/VIEW.md, section 20): a page that declares one and uses it for two rows of a list, which is the page the next step sends row by row; a use in a later patch, with the later changes to its nodes by their ids; a template with a hole of every type, one that is a whole page, and what a reader does not know in one; then what is refused, in a template, in a use and in what the uses write out, and that a refused batch adds no template; then a snapshot, which begins again with none. A step's dump shows the nodes only: the last steps say which templates there are. Then the first page as a reader sees it that does not know the level: the same bytes with the two records under tags no level has, which are even, so it refuses them.",
+            steps: vec![
+                Step {
+                    name: "two rows of one template",
+                    snapshot: true,
+                    canonical: false,
+                    input: Input::Ops(TEMPLATES),
+                },
+                Step {
+                    name: "the same rows without it",
+                    snapshot: true,
+                    canonical: true,
+                    input: Input::Ops(TEMPLATES_PLAIN),
+                },
+                Step {
+                    name: "the page again",
+                    snapshot: true,
+                    canonical: false,
+                    input: Input::Ops(TEMPLATES),
+                },
+                patch(
+                    "a row of a template declared before, in the place of another",
+                    "remove 3\nuse_template 1 12 2 1 11 url:\"/orders/11\" \"Order 11\"",
+                ),
+                patch(
+                    "changes to nodes of uses, by their ids",
+                    "text 8 \"Nine\"\nset 14 label=\"last\"\nclear 12 gap",
+                ),
+                patch(
+                    "a hole of every type",
+                    "template 2 8 0:box key=$1 clickable=$2 flow=$3 gap=$4 background=$5 1:heading fallback=box heading_level=$6 2:text $7 1:link_box fallback=box href=$8\nuse_template 2 20 1 1 \"k\" true enum:1 0.5px #01020304 3 \"t\" url:\"/u\"",
+                ),
+                patch(
+                    "a hole in two places, a text that is empty, and no hole at all",
+                    "template 3 1 0:box key=$1 1:text $1 label=$1\ntemplate 4 0 0:text \"the same\"\nuse_template 3 30 1 2 \"\"\nuse_template 4 32 1 3\nuse_template 4 33 1 4",
+                ),
+                patch(
+                    "what the reader does not know: an element, a property and values",
+                    "template 5 3 0:?1040 fallback=box flow=$1 gap=$2 ?1001=x\"00ff\" ?1003=$3 1:text \"in it\"\nuse_template 5 40 1 5 enum:99 length:x\"0900000041\" \"any\"",
+                ),
+                raw("a template with id 0", "1006000003000100"),
+                raw("a template with no node", "10020600"),
+                raw("more holes than a template may have", "1006064103000100"),
+                raw("a node longer than its template", "1006060004000100"),
+                raw("a first node inside another", "1006060003010100"),
+                raw("two first nodes", "100a06000300010003000100"),
+                raw(
+                    "a node two deeper than the one before it",
+                    "100a06000300010003020100",
+                ),
+                raw("an element of 0", "1006060003000000"),
+                raw("a hole past those it says it has", "10080601050002000002"),
+                raw("a hole no node has", "10080602050002000001"),
+                raw(
+                    "one hole for a string and a bool",
+                    "100a06010700010001010701",
+                ),
+                raw(
+                    "a node's properties out of order",
+                    "100a06010700010001010101",
+                ),
+                raw(
+                    "a hole in an unknown property that is not skippable",
+                    "10080601050001000201",
+                ),
+                raw(
+                    "a fixed value that is not of its type",
+                    "100a06000700010007000102",
+                ),
+                raw("a use of template 0", "120400320106"),
+                raw("a use whose first node is 0", "120404000106"),
+                raw("a use with no index", "1203043201"),
+                raw("a value of a type there is not", "1206013202010800"),
+                raw("a bool of 2", "1206013202010102"),
+                raw("a length that is no number", "120a0132020102000000c07f"),
+                raw("a string longer than its use", "120701320201040261"),
+                raw("a string that is not UTF-8", "1207013202010401ff"),
+                raw("a URL no page may lead to", "1209013202010503613a62"),
+                patch("an id another template has", "template 1 0 0:box"),
+                patch("a template there is not", "use_template 6 50 1 0"),
+                patch(
+                    "a template declared after its use",
+                    "use_template 6 50 1 0\ntemplate 6 0 0:box",
+                ),
+                patch(
+                    "fewer values than holes",
+                    "use_template 1 50 2 0 8 url:\"/\"",
+                ),
+                patch(
+                    "more values than holes",
+                    "use_template 1 50 2 0 8 url:\"/\" \"a\" \"b\"",
+                ),
+                patch(
+                    "a value of another type than its hole's",
+                    "use_template 1 50 2 0 8 \"/\" \"a\"",
+                ),
+                patch(
+                    "a node's id that is in the tree",
+                    "use_template 1 11 2 0 8 url:\"/\" \"a\"",
+                ),
+                patch(
+                    "ids past the last there is",
+                    "use_template 1 4294967294 2 0 8 url:\"/\" \"a\"",
+                ),
+                patch(
+                    "a place under a node there is not",
+                    "use_template 1 50 99 0 8 url:\"/\" \"a\"",
+                ),
+                patch(
+                    "a place under itself",
+                    "use_template 1 50 50 0 8 url:\"/\" \"a\"",
+                ),
+                patch(
+                    "a place past the end",
+                    "use_template 1 50 2 9 8 url:\"/\" \"a\"",
+                ),
+                patch(
+                    "a row where no row may be",
+                    "use_template 1 50 1 0 8 url:\"/\" \"a\"",
+                ),
+                patch(
+                    "a row with the index of another",
+                    "use_template 1 50 2 1 9 url:\"/\" \"a\"",
+                ),
+                patch(
+                    "a text for a node that holds none",
+                    "template 6 1 0:box $1\nuse_template 6 50 1 0 \"a\"",
+                ),
+                patch(
+                    "a template and its use, and then an error",
+                    "template 6 0 0:box\nuse_template 6 50 1 0\nremove 99",
+                ),
+                patch("the template of the refused batch", "use_template 6 50 1 0"),
+                Step {
+                    name: "a whole page of one template",
+                    snapshot: true,
+                    canonical: false,
+                    input: Input::Ops(
+                        "template 1 1 0:box 1:text \"Hello\" 1:text $1\nuse_template 1 1 root \"you\"",
+                    ),
+                },
+                patch(
+                    "a template of the page before",
+                    "use_template 2 50 1 0 \"k\" true enum:1 0.5px #01020304 3 \"t\" url:\"/u\"",
+                ),
+                patch(
+                    "its id is free",
+                    "template 2 0 0:box\nuse_template 2 50 1 0",
+                ),
+                Step {
+                    name: "a snapshot that uses one it does not declare",
+                    snapshot: true,
+                    canonical: false,
+                    input: Input::Ops("use_template 1 1 root \"you\""),
+                },
+                Step {
+                    name: "the first page, to a reader that does not know the level",
+                    snapshot: true,
+                    canonical: false,
+                    input: Input::Ops(TEMPLATES_UNKNOWN),
+                },
+            ],
+        },
     ]
 }
 
@@ -1102,6 +1267,69 @@ text 11 "100 orders in all"
 insert 10 0 11
 "#;
 
+const TEMPLATES: &str = r#"
+create 1 box
+root 1
+create 2 list fallback=box
+set 2 total_rows=100 row_height=20
+insert 1 0 2
+template 1 3 0:row fallback=box gap=4px row_index=$1 1:link_box fallback=box href=$2 2:text $3
+use_template 1 3 2 0 7 url:"/orders/7" "Order 7"
+use_template 1 6 2 1 9 url:"/orders/9" "Order 9"
+create 9 list_rest fallback=box
+insert 2 2 9
+create 10 text
+text 10 "100 orders in all"
+insert 9 0 10
+"#;
+
+const TEMPLATES_PLAIN: &str = r#"
+create 1 box
+root 1
+create 2 list fallback=box
+set 2 total_rows=100 row_height=20
+insert 1 0 2
+create 3 row fallback=box
+set 3 gap=4px row_index=7
+insert 2 0 3
+create 4 link_box fallback=box
+set 4 href="/orders/7"
+insert 3 0 4
+create 5 text
+text 5 "Order 7"
+insert 4 0 5
+create 6 row fallback=box
+set 6 gap=4px row_index=9
+insert 2 1 6
+create 7 link_box fallback=box
+set 7 href="/orders/9"
+insert 6 0 7
+create 8 text
+text 8 "Order 9"
+insert 7 0 8
+create 9 list_rest fallback=box
+insert 2 2 9
+create 10 text
+text 10 "100 orders in all"
+insert 9 0 10
+"#;
+
+const TEMPLATES_UNKNOWN: &str = r#"
+create 1 box
+root 1
+create 2 list fallback=box
+set 2 total_rows=100 row_height=20
+insert 1 0 2
+?1040 x"01030e001a011300050000008040810101050113014702050202000003"
+?1042 x"01030200070705092f6f72646572732f3704074f726465722037"
+?1042 x"01060201070905092f6f72646572732f3904074f726465722039"
+create 9 list_rest fallback=box
+insert 2 2 9
+create 10 text
+text 10 "100 orders in all"
+insert 9 0 10
+"#;
+
 // ---- generating -----------------------------------------------------------------------------
 
 fn hex(bytes: &[u8]) -> String {
@@ -1508,6 +1736,8 @@ fn each_step_decodes_to_its_dump_or_its_error() {
                     );
                     assert_eq!(e.kind.code(), str_of(expected, "code"), "{file}: {name}");
                     assert_eq!(tree, before, "{file}: {name}: the tree is unchanged");
+                    let same = tree.templates().eq(before.templates());
+                    assert!(same, "{file}: {name}: and so are its templates");
                     refusals += 1;
                 }
                 (r, expected) => panic!("{file}: {name}: {r:?}, expected {expected:?}"),
