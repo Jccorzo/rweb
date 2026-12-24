@@ -65,7 +65,7 @@ interface CameraPlace {
   readonly eye?: Vec3;
   /** The point it looks at. 0, 0, 0. */
   readonly target?: Vec3;
-  /** Which way is up, of any length. 0, 1, 0. */
+  /** Which way is up, best with length 1. 0, 1, 0. */
   readonly up?: Vec3;
   /** Lets the user turn it around its target and move it nearer and farther. None: it stays where it is. */
   readonly orbit?: SceneOrbit | null;
@@ -98,7 +98,7 @@ export type SceneLight =
   | (Lit & { readonly kind: "ambient" })
   | (Lit & {
       readonly kind: "directional";
-      /** The way the light travels, of any length. */
+      /** The way the light travels, best with length 1. */
       readonly direction: Vec3;
     })
   | (Lit & {
@@ -110,7 +110,7 @@ export type SceneLight =
   | (Lit & {
       readonly kind: "spot";
       readonly position: Vec3;
-      /** The way the light in its middle travels, of any length. */
+      /** The way the light in its middle travels, best with length 1. */
       readonly direction: Vec3;
       /** How far away it has faded out; 0 for no such distance. 20. */
       readonly range?: number;

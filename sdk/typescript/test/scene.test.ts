@@ -482,6 +482,8 @@ test("a page is what its functions make it, whatever else it holds", async () =>
   // What is `undefined` is not there.
   assert.deepEqual(await kinds({ scene: () => room, describe, content: undefined }), scene);
   assert.deepEqual(await kinds({ content: describe, scene: undefined }), read);
+  // Nor is a `scene` that shows none: a page that is read may have a member of that name.
+  assert.deepEqual(await kinds({ content: describe, scene: "kitchen" }), read);
   assert.deepEqual(await kinds({ render, start: undefined, content: undefined, scene: undefined }), drawn);
   // A page that draws its view may have a `scene`, a `content` or a `describe` of its own.
   const own = [{ scene: "kitchen" }, { content: "kitchen" }, { scene: () => "kitchen", describe: () => "a kitchen" }, { content: () => "kitchen" }];

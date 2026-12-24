@@ -127,7 +127,7 @@ function draws(page: BoundPage["page"]): boolean {
 }
 
 function isScene(page: BoundPage["page"]): page is ScenePage {
-  return !draws(page) && "scene" in page && page.scene !== undefined;
+  return !draws(page) && "scene" in page && typeof page.scene === "function";
 }
 
 function isContent(page: BoundPage["page"]): page is ContentPage {
