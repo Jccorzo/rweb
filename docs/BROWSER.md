@@ -718,7 +718,8 @@ be done (`StageRefused`), and then nothing changed. The window keeps no second c
   `SameSite=Strict`.
 - **The lock.** A locked square is read by nothing but the user: `Tabs::read_square` is what hands one
   square to another, or to what acts for the user, and it refuses (`ContextRefused::SquareLocked`). It
-  refuses too what is not on screen, and what the reading square was told not to read.
+  refuses too what is not on screen, what the reading square was told not to read, and anything to a
+  square that was closed meanwhile or whose desk is not in front.
 - **A narrow window** (at most 740 pixels) shows the active square, or it and the next one, one above
   the other; a search result that would not show beside its search is active instead of it. The desk's
   splits stay as they were for when the window is wide again. A bar on the left or the right is at the

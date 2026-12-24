@@ -211,7 +211,6 @@ impl Desk {
     /// Puts docked `tab` on the stage, at `at`, or by itself when the stage is empty: the square
     /// docked for it, when the stage was full. The active tab is still the one before.
     fn enter(&mut self, tab: TabKey, at: At) -> Option<TabKey> {
-        self.arrive(tab);
         let Some((tree, target)) = self.tree.take().zip(at.beside.or(self.active)) else {
             self.tree = Some(BspNode::Leaf(tab));
             return None;
@@ -260,8 +259,9 @@ pub enum StageMove {
     /// Docks every square and opens this many empty tabs (1 to [`MAX_STAGE_TILES`]) in their
     /// place, spread evenly, the first one active.
     OpenGroup(usize),
-    /// Closes a tab. If it was the only square, the tab after it in the bar (else the one before)
-    /// comes on the stage; if it was the last tab, an empty one is opened.
+    /// Closes a tab. If it was the active one of several squares, the next square is active. If it
+    /// was the only square, the tab after it in the bar (else the one before) comes on the stage;
+    /// if it was the last tab, an empty one is opened.
     Close(TabKey),
     /// Makes a square the active one.
     Focus(TabKey),
@@ -411,6 +411,8 @@ pub enum ContextRefused {
     Muted,
     /// It is not on screen.
     NotOnScreen,
+    /// The square that asked was closed, or is on a desk that is not in front.
+    ReaderGone,
 }
 
 impl fmt::Display for ContextRefused {
@@ -419,6 +421,7 @@ impl fmt::Display for ContextRefused {
             Self::SquareLocked => "the square is locked",
             Self::Muted => "the square is left out here",
             Self::NotOnScreen => "the square is not on screen",
+            Self::ReaderGone => "the square that asked is not on this desk any more",
         })
     }
 }
@@ -546,19 +549,24 @@ impl Desks {
 
     /// Whether `square` may be read for square `reader`, or for something that acts for the user
     /// and is no square (`None`): the one guard on reading across squares. A locked square never
-    /// is. [`crate::tabs::Tabs::read_square`] reads.
+    /// is, and none is for a reader the desk in front does not have: what the user told that one to
+    /// leave out is not known any more. [`crate::tabs::Tabs::read_square`] reads.
     pub fn may_read(&self, reader: Option<TabKey>, square: TabKey) -> Result<(), ContextRefused> {
         let desk = self.current();
         let locked = desk.meta(square).is_some_and(|m| m.locked);
-        let reader = reader.and_then(|r| desk.meta(r));
         if locked {
-            Err(ContextRefused::SquareLocked)
-        } else if !self.is_on_screen(square) {
-            Err(ContextRefused::NotOnScreen)
-        } else if reader.is_some_and(|m| m.muted_context.contains(&square)) {
-            Err(ContextRefused::Muted)
-        } else {
-            Ok(())
+            return Err(ContextRefused::SquareLocked);
+        }
+        if !self.is_on_screen(square) {
+            return Err(ContextRefused::NotOnScreen);
+        }
+        let Some(reader) = reader else {
+            return Ok(());
+        };
+        match desk.meta(reader) {
+            None => Err(ContextRefused::ReaderGone),
+            Some(meta) if meta.muted_context.contains(&square) => Err(ContextRefused::Muted),
+            Some(_) => Ok(()),
         }
     }
 
@@ -584,10 +592,7 @@ impl Desks {
                 let desk = self.current_mut();
                 desk.tree = BspNode::balanced(&group);
                 desk.active = group.first().copied();
-                for tab in group {
-                    desk.arrive(tab);
-                    effects.push(Opened(tab));
-                }
+                effects.extend(group.into_iter().map(Opened));
             }
             StageMove::Close(tab) => {
                 let index = desk.index_of(tab).ok_or(StageRefused::NoSuchTab(tab))?;
@@ -626,10 +631,7 @@ impl Desks {
                 match drop {
                     Some((target, DropAction::Swap)) => {
                         desk.tree = desk.tree.take().map(|t| t.swap(target, tab));
-                        if docked {
-                            desk.arrive(tab);
-                            effects.push(FlyToBar(target));
-                        }
+                        effects.extend(docked.then_some(FlyToBar(target)));
                     }
                     Some((target, DropAction::Split(side))) if !docked => {
                         let without = desk.tree.take().and_then(|t| t.remove(tab));
@@ -667,10 +669,7 @@ impl Desks {
                 let docked = !desk.is_on_stage(tab);
                 let others = desk.squares().into_iter().filter(|t| *t != tab);
                 effects.extend(others.map(FlyToBar));
-                if docked {
-                    desk.arrive(tab);
-                    effects.push(FlyToStage(tab));
-                }
+                effects.extend(docked.then_some(FlyToStage(tab)));
                 desk.tree = Some(BspNode::Leaf(tab));
                 desk.active = Some(tab);
             }
@@ -685,10 +684,7 @@ impl Desks {
                 if !desk.active.is_some_and(|t| squares.contains(&t)) {
                     desk.active = squares.first().copied();
                 }
-                for tab in waiting {
-                    desk.arrive(tab);
-                    effects.push(FlyToStage(tab));
-                }
+                effects.extend(waiting.into_iter().map(FlyToStage));
             }
             StageMove::ResetBalancedGrid => desk.tree = BspNode::balanced(&desk.squares()),
             StageMove::Resize { path, ratio } => {
@@ -759,6 +755,12 @@ impl Desks {
             StageMove::SetDockEdge(edge) => self.edge = edge,
             StageMove::SetMobileMode(mode) => self.mobile = mode,
             StageMove::Resized(width) => self.narrow = width <= NARROW_PX,
+        }
+        // Whatever brought them there, these came on the stage just now, in this order.
+        for effect in &effects {
+            if let Opened(tab) | FlyToStage(tab) = effect {
+                self.current_mut().arrive(*tab);
+            }
         }
         Ok(effects)
     }
@@ -967,6 +969,41 @@ mod tests {
         assert_eq!(go(&mut desks, pull(4)), [AutoDocked(3), FlyToStage(4)]);
         // No tab was closed.
         assert_eq!(desks.current().len(), 5);
+    }
+
+    /// However a tab came on the stage, it is there for less long than those that were there.
+    #[test]
+    fn who_is_on_the_stage_for_longest_is_known_however_they_came() {
+        // The square a full stage docks for one more, with `active` the active one.
+        let docked = |desks: &mut Desks, active| {
+            go(desks, StageMove::Focus(active));
+            match go(desks, StageMove::Open { beside: None })[..] {
+                [AutoDocked(tab), Opened(_)] => tab,
+                ref other => panic!("{other:?}"),
+            }
+        };
+        // 1 comes back in the place of 2, by a swap.
+        let mut desks = with_squares(4);
+        go(&mut desks, StageMove::DockToBar(1));
+        go(&mut desks, drop_on(1, 2, DropAction::Swap));
+        go(&mut desks, pull(2));
+        assert_eq!(docked(&mut desks, 4), 3);
+        assert_eq!(docked(&mut desks, 5), 4);
+        assert_eq!(docked(&mut desks, 6), 1);
+
+        // 1, 2 and 3 come out of the bar at once, to 4, which was there.
+        let mut desks = with_squares(4);
+        go(&mut desks, StageMove::Solo(4));
+        go(&mut desks, StageMove::Spread);
+        assert_eq!(docked(&mut desks, 1), 4);
+        assert_eq!(docked(&mut desks, 5), 1);
+
+        // 3, 4 and 5 are opened at once, in this order, and 1 was there before them.
+        let mut desks = with_squares(2);
+        go(&mut desks, StageMove::OpenGroup(3));
+        go(&mut desks, drop_on(3, 5, DropAction::Swap));
+        go(&mut desks, pull(1));
+        assert_eq!(docked(&mut desks, 1), 3);
     }
 
     #[test]
@@ -1229,11 +1266,24 @@ mod tests {
         go(&mut desks, mute.clone());
         assert_eq!(desks.may_read(Some(1), 2), Err(ContextRefused::Muted));
         assert_eq!(desks.may_read(Some(3), 2), Ok(()));
-        go(&mut desks, mute);
+        go(&mut desks, mute.clone());
         assert_eq!(desks.may_read(Some(1), 2), Ok(()));
-        // On another desk, nothing of this one is on screen.
+        // A reader that was closed takes what it was to leave out with it: it reads nothing. A
+        // docked one reads on.
+        go(&mut desks, mute);
+        go(&mut desks, StageMove::DockToBar(3));
+        assert_eq!(desks.may_read(Some(3), 2), Ok(()));
+        go(&mut desks, StageMove::Close(1));
+        for gone in [1, 99] {
+            let refused = desks.may_read(Some(gone), 2);
+            assert_eq!(refused, Err(ContextRefused::ReaderGone));
+        }
+        // On another desk, nothing of this one is on screen, and nothing of this one reads.
         go(&mut desks, StageMove::SwitchDesk(1));
-        assert_eq!(desks.may_read(None, 1), Err(ContextRefused::NotOnScreen));
+        assert_eq!(desks.may_read(None, 2), Err(ContextRefused::NotOnScreen));
+        assert_eq!(on_stage(&desks), [4]);
+        assert_eq!(desks.may_read(None, 4), Ok(()));
+        assert_eq!(desks.may_read(Some(2), 4), Err(ContextRefused::ReaderGone));
     }
 
     #[test]
