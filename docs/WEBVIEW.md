@@ -320,6 +320,11 @@ whose page still loads has no surface yet; the one it opens later is shown, plac
 as the tab is then. A tab keeps its place while it is on the screen or has a surface, so a web
 view made again starts where its tab was last.
 
+That may not be where the tab is when it comes on the screen again, beside others or in a window of
+another size. So in a window that places its tabs (`place_many`), the web view of a tab that comes, or
+lands, waits hidden until the tab is placed next. One tab alone that comes for another that was alone
+gets the place of that one and shows at once.
+
 - **Every navigation goes to the Rust engine first.** The runtime asks for frames. A frame
   stream stays in the runtime and its origin is noted as a known Rust origin. An answer of
   `text/html` or `application/xhtml+xml` (nothing of its body read, its `Set-Cookie` headers

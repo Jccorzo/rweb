@@ -919,7 +919,9 @@ Nothing is on crates.io; every crate has `publish = false`.
   - each web view shows in its own square. `NativeWebViews::focused` says which one has the keyboard, and
     a shortcut goes to its tab (`Tabs::tab_of_surface`);
   - a tab is hidden exactly while it is not on screen, and a narrow window moves what it shows only when
-    the active square would not show.
+    the active square would not show;
+  - a web view that comes on the screen shows when its square was drawn, never over a neighbour
+    (`WebSurfaces::place_many`).
 - `apps/rweb-browser`: the model of searches and AI services, without a window yet (`docs/BROWSER.md`,
   "Search and AI services"; `docs/SECURITY.md`, "AI services"):
   - `providers`: Kagi, Google, DuckDuckGo and a search of the user's own; Claude, Gemini, ChatGPT and a

@@ -740,8 +740,7 @@ fn each_web_view_has_a_place_of_its_own_and_moves_only_when_that_changes() {
             .web
             .open(key, &url, Scroll::default(), Vec::new())
             .unwrap();
-        b.web.set_shown(&[key]).unwrap();
-        assert!(b.web.is_visible(id));
+        b.web.set_shown(&[keys[0], key]).unwrap();
         assert_eq!(factory.last().unwrap().config().bounds, at(0.0, 800.0));
         id
     };
@@ -752,6 +751,72 @@ fn each_web_view_has_a_place_of_its_own_and_moves_only_when_that_changes() {
     b.web.set_shown(&keys[..1]).unwrap();
     b.web.close(id);
     opens_over_the_page_area();
+}
+
+#[test]
+fn a_page_that_comes_on_the_screen_shows_once_its_tab_is_placed() {
+    let idp = html_site("localhost");
+    let factory = ScriptedFactory::new();
+    let b = Browser::scripted(&factory);
+    let tabs = html_tabs(&b, &factory, &idp, 3);
+    let keys = keys(&tabs);
+    let [one, two, three] = [&tabs[0].1, &tabs[1].1, &tabs[2].1];
+    let (all, half) = (at(0.0, 800.0), at(410.0, 390.0));
+    b.web.set_shown(&keys[..1]).unwrap();
+    assert!(one.is_visible(), "a window that places no tab");
+    b.web.place_many(&[(keys[0], all)], 1.0);
+
+    // It has no place yet, and the one that stays is left alone.
+    one.take_calls();
+    two.take_calls();
+    b.web.set_shown(&keys[..2]).unwrap();
+    assert!(!two.is_visible());
+    assert_eq!(b.web.place_many(&[(keys[1], half)], 1.0), 1);
+    let (moved, shown) = (Call::SetBounds(half), Call::SetVisible(true));
+    assert_eq!(two.take_calls(), [moved.clone(), shown.clone()]);
+    assert_eq!(one.take_calls(), []);
+    // It left and is back, before the window drew it once.
+    b.web.set_shown(&keys[..1]).unwrap();
+    b.web.set_shown(&keys[..2]).unwrap();
+    b.web.place_many(&[(keys[0], all)], 1.0);
+    assert!(!two.is_visible(), "another was placed");
+    b.web.place_many(&[(keys[1], half)], 1.0);
+    assert!(two.is_visible(), "also where it was");
+    // Under an overlay it is placed too, and does not show for that.
+    b.web.set_shown(&keys[..1]).unwrap();
+    b.web.set_overlays(1);
+    b.web.set_shown(&keys[..2]).unwrap();
+    b.web.place_many(&[(keys[1], half)], 1.0);
+    assert!(!two.is_visible());
+    b.web.set_overlays(0);
+    assert!(two.is_visible());
+
+    // On its way it is placed wherever it is drawn; what counts is where it lands.
+    b.web.set_in_flight(keys[1], true);
+    b.web.place_many(&[(keys[1], all)], 1.0);
+    b.web.set_in_flight(keys[1], false);
+    assert!(!two.is_visible());
+    b.web.place_many(&[(keys[1], half)], 1.0);
+    assert!(two.is_visible() && two.bounds() == half);
+
+    // One tab alone for another has its place, at once.
+    b.web.set_shown(&keys[..1]).unwrap();
+    three.take_calls();
+    b.web.set_shown(&keys[2..]).unwrap();
+    assert_eq!(three.take_calls(), [Call::SetBounds(all), shown]);
+    // Unless that one had none itself.
+    b.web.set_active(None);
+    b.web.set_shown(&keys[1..2]).unwrap();
+    b.web.set_shown(&keys[..1]).unwrap();
+    assert!(!one.is_visible() && !two.is_visible());
+
+    // A page that opens meanwhile waits as well.
+    let mut new = b.tab();
+    b.web.set_shown(&[keys[0], new.web_key()]).unwrap();
+    let opened = open_html(&mut new, &factory, &idp.url("/doc2"));
+    assert!(!opened.config().visible && !opened.is_visible());
+    b.web.place_many(&[(new.web_key(), half)], 1.0);
+    assert!(opened.is_visible() && opened.bounds() == half);
 }
 
 #[test]

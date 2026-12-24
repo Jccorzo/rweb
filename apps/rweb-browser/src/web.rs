@@ -17,6 +17,11 @@
 //! tab whose page is still loading, or is not HTML, has no surface, and the one it opens later
 //! starts as the tab is then.
 //!
+//! In a window that gives each tab a place of its own, the place of a tab that comes on the screen
+//! is the one it had when it left, until the window has drawn it once more. A web view lies over all
+//! that the window draws, so it shows when its tab was placed, not before. Only where one tab alone
+//! comes for another that was alone does it show at once: it is where that one was.
+//!
 //! # What surfaces send
 //!
 //! A surface calls its listener from inside platform callbacks, where the tab may be borrowed.
@@ -324,6 +329,10 @@ struct Backend {
     shown: BTreeSet<TabKey>,
     /// The tabs that move on or off the screen, with a surface or without.
     in_flight: BTreeSet<TabKey>,
+    /// The tabs that came on the screen, or landed there, and were not placed since.
+    unplaced: BTreeSet<TabKey>,
+    /// Whether the window gives each tab a place of its own.
+    places_tabs: bool,
     /// Where the page area is: the web view of a tab without a place of its own sits there.
     page_area: Placement,
     /// Where each tab placed on its own is, while it is shown or has a surface.
@@ -340,6 +349,12 @@ impl Backend {
             .map(|(id, _)| *id)
     }
 
+    /// Whether the web view of tab `key` waits, though the tab is on the screen: until the tab has
+    /// landed, and was placed there.
+    fn waits(&self, key: TabKey) -> bool {
+        self.in_flight.contains(&key) || self.unplaced.contains(&key)
+    }
+
     /// Where surface `id` sits: where its tab was last placed, else the page area.
     fn bounds_of(&self, id: SurfaceId) -> SurfaceBounds {
         self.owners
@@ -348,6 +363,18 @@ impl Backend {
             .unwrap_or(&self.page_area)
             .bounds()
             .unwrap_or_default()
+    }
+
+    /// Tab `key` is at `place`.
+    fn put(&mut self, key: TabKey, place: Placement) {
+        self.unplaced.remove(&key);
+        if self.placements.insert(key, place) != Some(place)
+            && let Some(bounds) = place.bounds()
+            && let Some(s) = self.surface_of(key).and_then(|id| self.live.get_mut(&id))
+        {
+            // As in [`WebSurfaces::place`].
+            let _ = s.set_bounds(bounds);
+        }
     }
 
     /// Surface `id` is closed: no tab has it any more.
@@ -419,6 +446,8 @@ impl WebSurfaces {
             owners: BTreeMap::new(),
             shown: BTreeSet::new(),
             in_flight: BTreeSet::new(),
+            unplaced: BTreeSet::new(),
+            places_tabs: false,
             page_area: Placement::default(),
             placements: BTreeMap::new(),
             devtools: cfg!(debug_assertions),
@@ -451,7 +480,9 @@ impl WebSurfaces {
     }
 
     /// The tabs `keys` are the ones on the screen: their surfaces are shown, any other hidden.
-    /// A tab without a surface counts too, and one it opens later is shown. More than
+    /// A tab without a surface counts too, and one it opens later is shown. Once the window has
+    /// placed tabs ([`WebSurfaces::place_many`]), the surface of one that comes is shown when the
+    /// window places it next, or at once where one tab alone comes for another. More than
     /// [`MAX_SHOWN_SURFACES`] tabs are refused, and nothing changes. A web view that could not
     /// be made or shown is an error too, once the others are; one not made is closed. Without
     /// a backend there is nothing to show, and that is `Ok`.
@@ -463,34 +494,52 @@ impl WebSurfaces {
                 max: MAX_SHOWN_SURFACES,
             }));
         }
-        let owned = {
+        let (owned, waiting): (_, Vec<SurfaceId>) = {
             let mut guard = self.backend.borrow_mut();
             let Some(b) = guard.as_mut() else {
                 return Ok(());
             };
             // As in the pool: a tab that is not on the screen has nowhere to land.
             b.in_flight.retain(|key| keys.contains(key));
+            let came: Vec<TabKey> = keys.difference(&b.shown).copied().collect();
+            if b.places_tabs {
+                let alone =
+                    |tabs: &BTreeSet<TabKey>| tabs.first().copied().filter(|_| tabs.len() == 1);
+                let place = alone(&b.shown).filter(|from| !b.unplaced.contains(from));
+                let place = place.and_then(|from| b.placements.get(&from).copied());
+                b.unplaced.extend(&came);
+                if let (Some(to), Some(place)) = (alone(&keys), place) {
+                    b.put(to, place);
+                }
+            }
+            b.unplaced.retain(|key| keys.contains(key));
             b.shown = keys;
             b.forget_places();
-            b.shown.iter().filter_map(|k| b.surface_of(*k)).collect()
+            let waiting = came.iter().filter(|key| b.waits(**key));
+            let waiting = waiting.filter_map(|key| b.surface_of(*key)).collect();
+            let owned = b.shown.iter().filter_map(|k| b.surface_of(*k)).collect();
+            (owned, waiting)
         };
+        for id in waiting {
+            let _ = self.apply(SurfaceMove::SetInFlight { id, flying: true }, None);
+        }
         self.apply(SurfaceMove::SetShown(owned), None).map(|_| ())
     }
 
     /// The tab `key` started moving on or off the screen, or landed. The window draws the tab
     /// while it moves, and a web view is above everything the window draws: its surface hides,
-    /// alone, until it lands. A tab may start before it is shown; one that is not among those
-    /// shown next has landed.
+    /// alone, until it lands, and is placed where it landed if the window places tabs. A tab may
+    /// start before it is shown; one that is not among those shown next has landed.
     pub fn set_in_flight(&self, key: TabKey, flying: bool) {
-        let owned = {
+        let (owned, flying) = {
             let mut guard = self.backend.borrow_mut();
             let Some(b) = guard.as_mut() else { return };
             if flying {
                 b.in_flight.insert(key);
-            } else {
-                b.in_flight.remove(&key);
+            } else if b.in_flight.remove(&key) && b.places_tabs && b.shown.contains(&key) {
+                b.unplaced.insert(key);
             }
-            b.surface_of(key)
+            (b.surface_of(key), b.waits(key))
         };
         if let Some(id) = owned {
             let _ = self.apply(SurfaceMove::SetInFlight { id, flying }, None);
@@ -511,7 +560,7 @@ impl WebSurfaces {
         let (shown, flying) = {
             let guard = self.backend.borrow();
             let b = guard.as_ref().ok_or(WebError::NoBackend)?;
-            (b.shown.contains(&key), b.in_flight.contains(&key))
+            (b.shown.contains(&key), b.waits(key))
         };
         let mv = if shown {
             SurfaceMove::OpenBeside {
@@ -611,14 +660,20 @@ impl WebSurfaces {
     /// window reports it every frame, and only the web views whose own bounds, or the scale,
     /// changed move. Returns how many moved. A tab keeps its place while it is shown or has a
     /// surface, so a web view made for it later (its page is still loading, or its surface
-    /// sleeps) starts there; a tab of `areas` without a web view moves nothing.
+    /// sleeps) starts there; a tab of `areas` without a web view moves nothing. The web view of a
+    /// tab that came on the screen since the last time shows now that it is in its place.
     pub fn place_many(&self, areas: &[(TabKey, SurfaceBounds)], scale: f64) -> usize {
         let mut guard = self.backend.borrow_mut();
         let Some(b) = guard.as_mut() else {
             return 0;
         };
+        b.places_tabs = true;
         let mut moved = 0;
+        let mut there = Vec::new();
         for (key, bounds) in areas {
+            if b.unplaced.remove(key) && !b.waits(*key) {
+                there.extend(b.surface_of(*key));
+            }
             let placement = b.placements.entry(*key).or_default();
             let Some(bounds) = placement.place(*bounds, scale) else {
                 continue;
@@ -629,6 +684,10 @@ impl WebSurfaces {
             {
                 moved += 1;
             }
+        }
+        drop(guard);
+        for id in there {
+            let _ = self.apply(SurfaceMove::SetInFlight { id, flying: false }, None);
         }
         moved
     }
@@ -651,8 +710,8 @@ impl WebSurfaces {
             .map_or(SurfaceState::Closed, |b| b.pool.state(id))
     }
 
-    /// Whether `id` is visible: live, its tab on the screen and not in flight, no overlay
-    /// open.
+    /// Whether `id` is visible: live, its tab on the screen, in its place there and not in flight,
+    /// no overlay open.
     pub fn is_visible(&self, id: SurfaceId) -> bool {
         self.backend
             .borrow()

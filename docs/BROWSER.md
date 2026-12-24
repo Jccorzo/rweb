@@ -679,7 +679,9 @@ On macOS:
 - The only thing the window draws over a page area is the engine popover; while it is open,
   the web views are hidden and the areas show the page's title and address instead (no image of
   the page). Text field menus and the file dialog are windows of their own, above the web view.
-- A web view is shown exactly while its tab is on screen. Making another tab the active one moves the
+- A web view is shown exactly while its tab is on screen, from when the window has drawn the tab's
+  square and told the web view its place. Where one tab alone takes the place of another, it shows
+  there at once. Making another tab the active one moves the
   keyboard focus back to the window; closing the tab, or handing the page back to the Rust
   engine, closes it.
 - A click into a web page is the platform's, and the window is not told of it. It asks which web view
