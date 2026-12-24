@@ -1266,3 +1266,12 @@ Nothing is on crates.io; every crate has `publish = false`.
   as long as it may, where it came just as the page had rested from the draw before.
 - `rweb-runtime`: a tab kept the bytes of a guest module its stream brought after whoever waited for
   them had gone, until the next navigation. They are not kept.
+- The wasm shell: End or Home on a page with a long list could stop halfway, and any other glide with
+  it. To place what is open over the page, the shell asked for the size of the window before the list
+  had left the room of the rows that went, and the browser, which laid the page out that short, took
+  the user up to where there was content in the middle of the glide. A user who hid the first row such
+  a list held, far down in it, was taken elsewhere the same way. The room is left first
+  (`docs/WEB.md`, "Long lists").
+- The wasm shell: a page that was busy for a moment took the browser to be done scrolling while it
+  still was. For rows that came then the shell scrolled too, and the browser's glide could end as far
+  off as that. The browser tells of scrolling before it draws, so silence counts only once it drew.

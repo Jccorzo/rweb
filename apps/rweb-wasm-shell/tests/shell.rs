@@ -378,12 +378,14 @@ impl Stage for Recorded {
     }
 
     fn rect(&self, node: NodeId) -> Option<Rect> {
-        let d = self.0.borrow();
+        let mut d = self.0.borrow_mut();
+        d.lay_out();
         d.bound.get(&node)?;
         Some(d.staged.at.get(&node).copied().unwrap_or_default())
     }
 
     fn window(&self) -> (f64, f64) {
+        self.0.borrow_mut().lay_out();
         (800.0, 600.0)
     }
 
@@ -392,7 +394,9 @@ impl Stage for Recorded {
     }
 
     fn set_focus(&mut self, node: Option<NodeId>) {
-        self.0.borrow_mut().focus = node;
+        let mut d = self.0.borrow_mut();
+        d.lay_out();
+        d.focus = node;
     }
 }
 
@@ -406,6 +410,8 @@ struct Laid {
     hidden: HashSet<NodeId>,
     /// How far the window is scrolled.
     scrolled: i64,
+    /// The browser scrolls it still.
+    scrolling: bool,
     /// The user did something before the shell started.
     touched: bool,
     /// How often the shell asked to look before the next frame.
@@ -425,29 +431,66 @@ impl Doc {
         let notice = if self.notice.is_some() { NOTICE } else { 0 };
         LIST_TOP + notice - self.laid.scrolled
     }
+
+    /// Whether element `n` is in a dialog the browser does not show.
+    fn is_unopened(&self, n: usize) -> bool {
+        let mut around = std::iter::successors(Some(n), |n| self.nodes[*n].parent);
+        let over = |n: usize| self.staged.over.iter().any(|(_, over)| *over == n);
+        around.any(|n| self.tag(n) == "dialog" && !over(n))
+    }
+
+    /// How high row `n`'s element is.
+    fn row_height(&self, n: usize) -> i64 {
+        if self.is_away(n) || self.is_unopened(n) {
+            return 0;
+        }
+        let paragraphs = self.nodes[n].children.len() as i64;
+        (i64::from(ROW_HEIGHT) + 24 * (paragraphs - 1)) * UNITS
+    }
+
+    /// The browser lays the page out, as it does to say where anything of it is: then nothing stays
+    /// scrolled further down than there is content.
+    fn lay_out(&mut self) {
+        let is_a = |n: &usize, role| self.attr(*n, "role") == Some(role);
+        let mut lists = self.attached().into_iter().filter(|n| is_a(n, "list"));
+        // What a dialog is scrolled to it is again when it shows.
+        let Some(list) = lists.find(|n| !self.is_unopened(*n)) else {
+            return;
+        };
+        // What is hidden has no box, and no room around it.
+        let room = |n| match self.is_away(n) {
+            true => 0,
+            false => *self.laid.room.get(&self.node_id(n)).unwrap_or(&0),
+        };
+        let rows = self.nodes[list].children.iter().copied();
+        let rows = rows.filter(|n| is_a(n, "listitem"));
+        let high: i64 = rows.map(|n| room(n) + self.row_height(n)).sum();
+        let ends = self.list_at() + self.laid.scrolled + high + room(list);
+        self.laid.scrolled = self.laid.scrolled.min((ends - WINDOW).max(0));
+    }
 }
 
 impl Layout for Recorded {
     fn height(&self, node: NodeId) -> Option<i64> {
-        let d = self.0.borrow();
+        let mut d = self.0.borrow_mut();
+        d.lay_out();
         let n = *d.bound.get(&node)?;
-        if d.is_away(n) {
-            return Some(0);
-        }
-        let paragraphs = d.nodes[n].children.len() as i64;
-        Some((i64::from(ROW_HEIGHT) + 24 * (paragraphs - 1)) * UNITS)
+        Some(d.row_height(n))
     }
 
     fn scrolled(&self, _: Option<NodeId>) -> i64 {
-        self.0.borrow().laid.scrolled
+        let mut d = self.0.borrow_mut();
+        d.lay_out();
+        d.laid.scrolled
     }
 
     fn scrolling(&self) -> bool {
-        false
+        self.0.borrow().laid.scrolling
     }
 
     fn seen(&self, list: NodeId, _: Option<NodeId>) -> Option<(i64, i64)> {
-        let d = self.0.borrow();
+        let mut d = self.0.borrow_mut();
+        d.lay_out();
         if d.is_away(*d.bound.get(&list)?) {
             // What a browser says of an element that has no box.
             return Some((0, WINDOW));
@@ -3192,16 +3235,16 @@ impl Setup {
     /// Where row `row` (counted from 0) begins below the top of the window, by the rows and
     /// the room above it.
     fn row_at(&self, row: u32) -> i64 {
-        let mount = Recorded(self.doc.clone());
         let d = self.doc.borrow();
         let mut at = d.list_at();
         for n in &d.nodes[d.element("orders")].children {
-            let id = d.node_id(*n);
-            at += d.laid.room[&id];
+            if !d.is_away(*n) {
+                at += d.laid.room[&d.node_id(*n)];
+            }
             if d.attr(*n, "aria-posinset") == Some(&(row + 1).to_string()) {
                 return at;
             }
-            at += mount.height(id).unwrap();
+            at += d.row_height(*n);
         }
         panic!("row {row} is not there");
     }
@@ -3336,6 +3379,25 @@ fn a_long_list_draws_the_rows_the_user_scrolls_to_from_its_server() {
         );
         assert_eq!(s.row_at(row), -above);
         assert_eq!(s.row_at(row + 15), s.row_at(row) + s.heights(row..row + 15));
+        s.agrees();
+    });
+}
+
+#[test]
+fn rows_that_come_while_the_browser_scrolls_leave_the_page_where_it_is() {
+    run(async {
+        let s = example(ARCHIVE).await;
+        s.boot().await;
+        // A key glides to the end of the page and back. Wherever it is, other rows come in the
+        // place of all that were there, and it goes on from where it was.
+        s.doc.borrow_mut().laid.scrolling = true;
+        for y in [100_000, 300_000, 500_000, 200_000, 3_000] {
+            let before = s.rows();
+            s.scrolls_to(y);
+            work(s.shell.look()).await;
+            assert!(!s.rows().iter().any(|row| before.contains(row)));
+            assert_eq!(s.doc.borrow().laid.scrolled, y * UNITS);
+        }
         s.agrees();
     });
 }
@@ -5653,6 +5715,85 @@ fn a_tooltip_is_the_title_of_its_element_as_long_as_the_page_says_it() {
         assert_eq!(titles(), [Some("What it does".to_owned()), None]);
         work(s.shell.click(s.id("act"))).await;
         assert_eq!(titles(), [None, Some("Shows more".to_owned())]);
+    });
+}
+
+/// The disclosure `more`, closed, which toggles `target`; a list `orders` that holds rows `held` of
+/// `total`, each `row-` and its index, in `inside`; and a clickable box `poke`.
+fn with_a_long_list(
+    target: &str,
+    total: u32,
+    held: std::ops::Range<u32>,
+    inside: impl FnOnce(Desc) -> Desc,
+) -> Vec<Desc> {
+    let said = |text: &str| DescContent::Children(vec![Desc::text(text)]);
+    let count = |p: Prop, n| (p, Value::Count(n));
+    let rest = (held.len() < total as usize)
+        .then(|| keyed(Element::ListRest, "rest", vec![], said("There are more.")));
+    let row = |n: u32| {
+        let index = vec![count(Prop::RowIndex, n)];
+        keyed(Element::Row, &format!("row-{n}"), index, said("A row"))
+    };
+    let rows = DescContent::Children(held.map(row).chain(rest).collect());
+    let long = vec![
+        count(Prop::TotalRows, total),
+        count(Prop::RowHeight, ROW_HEIGHT),
+    ];
+    let toggles = vec![(Prop::Toggles, Value::String(target.to_owned()))];
+    let clickable = vec![(Prop::Clickable, Value::Bool(true))];
+    vec![
+        keyed(Element::Disclosure, "more", toggles, said("More")),
+        inside(keyed(Element::List, "orders", long, rows)),
+        keyed(Element::Box, "poke", clickable, said("Poke")),
+    ]
+}
+
+#[test]
+fn a_list_in_a_dialog_that_opens_is_where_it_was() {
+    let children = with_a_long_list("ask", 60, 0..60, |list| {
+        let list = DescContent::Children(vec![list]);
+        keyed(Element::Dialog, "ask", vec![], list)
+    });
+    run(async {
+        let s = form_page(children, "set 2 checked=true edits=2").await;
+        work(s.shell.click(s.id("more"))).await;
+        work(s.shell.look()).await;
+        s.scrolls_to(500);
+        work(s.shell.look()).await;
+        // Its rows have no height until the browser shows the dialog, and are not measured before:
+        // when the page opens it, and when the user does while the browser scrolls something.
+        for (opens, scrolling) in [("poke", false), ("more", true)] {
+            assert!(s.presses("Escape").await && s.over().is_empty());
+            work(s.shell.look()).await;
+            s.doc.borrow_mut().laid.scrolling = scrolling;
+            work(s.shell.click(s.id(opens))).await;
+            assert_eq!(s.over(), ["ask"]);
+            s.doc.borrow_mut().laid.scrolling = false;
+            work(s.shell.look()).await;
+            assert_eq!(s.doc.borrow().laid.scrolled, 500 * UNITS, "{opens}");
+        }
+    });
+}
+
+#[test]
+fn the_user_shows_and_hides_the_first_row_held_and_the_others_stay_where_they_are() {
+    let children = with_a_long_list("row-900", 1000, 900..960, |list| list);
+    run(async {
+        let s = form_page(children, "set 2 label=\"heard\"").await;
+        s.scrolls_to(108 + 920 * i64::from(ROW_HEIGHT));
+        work(s.shell.look()).await;
+        // The room above all the rows is that row's margin, and goes with it.
+        let at = s.row_at(925);
+        for (hides, scrolling) in [(false, false), (true, false), (false, true), (true, true)] {
+            s.doc.borrow_mut().laid.scrolling = scrolling;
+            let scrolled = s.doc.borrow().laid.scrolled;
+            work(s.shell.click(s.id("more"))).await;
+            assert_eq!(s.hides("row-900"), hides);
+            work(s.shell.look()).await;
+            assert_eq!(s.row_at(925), at, "{hides} {scrolling}");
+            // While the browser scrolls, nothing else takes the page anywhere.
+            assert!(!scrolling || s.doc.borrow().laid.scrolled == scrolled);
+        }
     });
 }
 

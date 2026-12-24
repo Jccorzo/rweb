@@ -230,8 +230,12 @@ not loaded again when the user had entered something: it stays, not interactive,
 view but what they closed, which they can still open, and a notice asks the user to copy it. When
 they had only opened, closed or scrolled something, it is loaded again without. A page whose guest is out of date goes on running.
 
-Two things are lost all the same: what the user entered, when the load fails or is led to another
-address; and what the page wrote in a control the user never touched, which is the new page's to say.
+Three things are lost all the same: what the user entered, when the load fails or is led to another
+address; what they entered in a page they left and go back to, when the browser did not keep that page
+in its memory; and what the page wrote in a control the user never touched, which is the new page's to
+say. Of the second the shell has left no word, and the browser puts back what it saved of the form by
+itself, which may be nothing. Chrome may give up a page that draws just as it is left with the focus in
+a text input, and gives up any when memory is short.
 
 **One instance for each view.** The request for the stream costs the server an instance, so a page
 view makes it once, and one holder at a time answers for what it makes: the loader, until it hands
@@ -441,8 +445,12 @@ holds, a `<div role="listitem">`. Once the shell has the page (`src/lists.rs`), 
   For that the browser's own scroll anchoring is off (`overflow-anchor:none`) in what a list
   scrolls in. While the browser scrolls (a key glides to the end of the page, a finger's momentum
   runs out) the shell scrolls nothing itself: it leaves as much more or less room above the rows
-  instead, and puts both right once the browser is done (its `scrollend` event, or no scrolling for
-  a moment where there is none).
+  instead, and puts both right once the browser is done (its `scrollend` event, or, where there is
+  none, no scrolling for a moment and until the browser draws next: a page that was busy hears of it
+  only then);
+- leaves that room before it measures anything of a page a batch changed, or in which the user
+  opened or closed something, what is open over it included: a browser that lays the page out
+  without it takes the user up to where there is content, and a glide ends halfway.
 
 What a closed disclosure hides ("Behaviours in the DOM" below) is `hidden`, so a list there has no
 place in the page: the shell neither measures it nor asks for its rows, and looks at the lists again
