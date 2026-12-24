@@ -34,9 +34,14 @@ pub fn describing(routes: &[&str]) -> Vec<u8> {
 
 /// The same, with the build identity `build`.
 pub fn describing_build(routes: &[&str], build: Option<Vec<u8>>) -> Vec<u8> {
+    describing_level(routes, build, rweb_view::vocab::LEVEL)
+}
+
+/// The same, for clients that read level `level` of the view vocabulary.
+pub fn describing_level(routes: &[&str], build: Option<Vec<u8>>, level: u32) -> Vec<u8> {
     let payload = Description {
         contract: rweb_view::guest::CONTRACT,
-        level: Some(rweb_view::vocab::LEVEL),
+        level: Some(level),
         routes: routes.iter().map(|r| (*r).to_owned()).collect(),
         build,
     }

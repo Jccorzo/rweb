@@ -67,7 +67,7 @@ serde_json.workspace = true
 postcard.workspace = true
 zstd.workspace = true
 http-body-util.workspace = true
-# The guest tests build the orders example's guest module, and write hostile modules by hand.
+# The guest tests build the orders example's guest modules, and write hostile modules by hand.
 rweb-guest-build.workspace = true
 wat.workspace = true
 

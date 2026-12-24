@@ -39,7 +39,8 @@ const ORIGIN: &str = "http://shop.test";
 
 // ---- the page ---------------------------------------------------------------------------------
 
-/// What makes the page of an order go on to other rows by itself, by the order's number.
+/// What makes the page of an order go on to other rows by itself, by the order's number. The
+/// first page of that order takes it, so the tests ask for orders of their own.
 static CALLS: Mutex<BTreeMap<u64, oneshot::Receiver<u32>>> = Mutex::new(BTreeMap::new());
 
 /// Fifty rows of a long list, from the one it was last asked for, or called to.
@@ -318,13 +319,13 @@ async fn the_first_frame_of_every_stream_is_what_its_client_reads() {
         let server = server(runs);
         for (accept, level) in accepts() {
             for mode in [RequestMode::Full, RequestMode::FrameOnly] {
-                let req = get(&accept, "/orders/7/actions").header(HEADER_MODE, mode.as_str());
+                let req = get(&accept, "/orders/70/actions").header(HEADER_MODE, mode.as_str());
                 let bytes = body(&server, req.body(Body::empty()).unwrap()).await;
                 let (first, page) = read(&bytes);
                 let expected = if level < template::LEVEL {
-                    rendered(7, 0)
+                    rendered(70, 0)
                 } else {
-                    rendered(7, template::LEVEL)
+                    rendered(70, template::LEVEL)
                 };
                 assert!(first == expected, "{runs:?} {accept} {mode:?}");
                 let named = runs == Runs::Server && mode == RequestMode::Full;
@@ -332,8 +333,8 @@ async fn the_first_frame_of_every_stream_is_what_its_client_reads() {
             }
         }
     }
-    assert_eq!(counts(&rendered(7, 0)), (0, 0, 204));
-    assert_eq!(counts(&rendered(7, template::LEVEL)), (1, 50, 4));
+    assert_eq!(counts(&rendered(70, 0)), (0, 0, 204));
+    assert_eq!(counts(&rendered(70, template::LEVEL)), (1, 50, 4));
 }
 
 #[tokio::test]
@@ -352,7 +353,7 @@ async fn a_page_s_html_is_the_same_whatever_its_client_reads() {
         let (boot, _) = boot.split_once("</script>").unwrap();
         let boot: serde_json::Value = serde_json::from_str(boot).unwrap();
         let frame = rweb_protocol::base64::decode(boot["frame"].as_str().unwrap()).unwrap();
-        assert_eq!(frame, rendered(7, 0));
+        assert_eq!(frame, rendered(70, 0));
         let mut tree = Tree::new();
         tree.apply_snapshot(&frame, &Limits::DEFAULT).unwrap();
         assert!(pages[0].contains(&rweb_view::html::tree(&tree)));

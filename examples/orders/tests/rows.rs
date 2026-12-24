@@ -1,5 +1,5 @@
 //! The archive's rows on their way to a client that reads templates and to one that does not
-//! (`docs/VIEW.md`, section 20), from the page's one source, as the example's guest module and
+//! (`docs/VIEW.md`, section 20), from the page's one source, run by the guest module it is in and
 //! driven by its server. One test body scrolls it for all four over loopback, and every step shows
 //! the same page. What each was sent is taken down as it came, and is all that differs: uses of
 //! templates for the one, every node of every row for the other.

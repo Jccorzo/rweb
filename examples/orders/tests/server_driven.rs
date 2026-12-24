@@ -1,5 +1,5 @@
 //! The interactive pages from their one source, run in either place: as the example's guest
-//! module in the client, and driven by their server (their logic on the server, their events
+//! modules in the client, and driven by their server (their logic on the server, their events
 //! sent up). One test body drives both over loopback, and every step shows the same frame:
 //! the clicks of the actions page, and the delivery form as a user fills it in, types on while
 //! its save waits, and saves it; an order's items, where most of what the user does is carried

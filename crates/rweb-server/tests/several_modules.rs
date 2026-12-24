@@ -25,7 +25,7 @@ use rweb_server::http::{GUEST_BUILD_COMMAND, Server, ServerConfig, StartError};
 use rweb_server::shell::ShellAssets;
 use support::{
     ABOUT, ACTIONS, ARCHIVE, DELIVERY, ITEMS, SHIPPING, app_build, describing, describing_build,
-    padded,
+    describing_level, padded,
 };
 use tower::ServiceExt;
 
@@ -47,6 +47,30 @@ fn module(bytes: Vec<u8>) -> GuestModule {
 /// The two modules, both of the example's build.
 fn two() -> [GuestModule; 2] {
     [module(describing(&ORDER)), module(describing(&REST))]
+}
+
+/// The level of the view vocabulary the page at `path` is announced to need, in its stream and in
+/// its HTML.
+async fn needed(server: &Server, path: &str) -> [u64; 2] {
+    let stream = announced(&frames(server, path, None).await).level;
+    let req = Request::get(path).header(header::ACCEPT, "text/html");
+    let (status, _, html) = send(server, req.body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
+    let html = String::from_utf8(html).unwrap();
+    let (_, boot) = html.split_once("id=\"rweb-boot\">").expect("boot data");
+    let (boot, _) = boot.split_once("</script>").unwrap();
+    let boot: serde_json::Value = serde_json::from_str(boot).unwrap();
+    [stream.into(), boot["guest"]["level"].as_u64().unwrap()]
+}
+
+/// The files of a shell, of which the HTML of an interactive page loads the first.
+fn shell() -> ShellAssets {
+    ShellAssets::from_files([
+        ("boot.js".to_owned(), b"import './glue.js';".to_vec()),
+        ("glue.js".to_owned(), b"export {}".to_vec()),
+        ("glue_bg.wasm".to_owned(), b"\0asm\x01\0\0\0".to_vec()),
+    ])
+    .unwrap()
 }
 
 fn start(guests: impl IntoIterator<Item = GuestModule>) -> Result<Server, StartError> {
@@ -175,6 +199,19 @@ async fn each_page_is_announced_with_the_module_that_lists_it() {
 }
 
 #[tokio::test]
+async fn each_page_needs_what_its_own_module_needs() {
+    // Modules are built again one by one, so they may need different levels.
+    let needing = |routes: &[&str], level| module(describing_level(routes, app_build(), level));
+    let (order, rest) = (needing(&ORDER, 3), needing(&REST, 7));
+    for guests in [[order.clone(), rest.clone()], [rest, order]] {
+        let config = ServerConfig::default().with_guests(guests);
+        let server = Server::new(bundle(), config.with_shell(shell())).unwrap();
+        assert_eq!(needed(&server, ORDER_PAGE).await, [3, 3]);
+        assert_eq!(needed(&server, REST_PAGE).await, [7, 7]);
+    }
+}
+
+#[tokio::test]
 async fn each_module_has_its_own_address_tag_and_compressed_form() {
     let [order, rest] = two();
     let server = start([order.clone(), rest.clone()]).unwrap();
@@ -206,18 +243,12 @@ async fn each_module_has_its_own_address_tag_and_compressed_form() {
 
 #[tokio::test]
 async fn a_page_s_html_preloads_and_starts_its_own_module() {
-    let shell = ShellAssets::from_files([
-        ("boot.js".to_owned(), b"import './glue.js';".to_vec()),
-        ("glue.js".to_owned(), b"export {}".to_vec()),
-        ("glue_bg.wasm".to_owned(), b"\0asm\x01\0\0\0".to_vec()),
-    ])
-    .unwrap();
     let [order, rest] = two();
     let server = Server::new(
         bundle(),
         ServerConfig::default()
             .with_guests([order.clone(), rest.clone()])
-            .with_shell(shell),
+            .with_shell(shell()),
     )
     .unwrap();
     for (path, module, other) in [(ORDER_PAGE, &order, &rest), (REST_PAGE, &rest, &order)] {
