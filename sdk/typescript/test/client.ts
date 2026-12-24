@@ -5,12 +5,58 @@
 import assert from "node:assert/strict";
 
 import type { ControlState } from "../src/events.js";
-import type { Op } from "../src/ops.js";
+import { DEFAULT_LIMITS } from "../src/limits.js";
+import type { Op, PropEntry } from "../src/ops.js";
 import type { Answer, SiteRequest } from "../src/request.js";
 import type { Site } from "../src/site.js";
-import { controlOf, Tree } from "../src/tree.js";
+import { Template, type PropSlot, type TemplateNode } from "../src/template.js";
+import { controlOf, propOfTag, Tree } from "../src/tree.js";
+import { decodeValue, type HoleValue } from "../src/values.js";
 import { EVENTS, OPERATIONS, PROPERTIES } from "../src/vocab.js";
 import { ByteReader, ByteWriter, concat, utf8 } from "../src/wire.js";
+
+/** A property with these bytes: as its value, where this vocabulary has one. */
+function entry(tag: number, raw: Uint8Array): PropEntry {
+  const prop = propOfTag(tag);
+  const read = prop === undefined ? undefined : decodeValue(prop, raw, DEFAULT_LIMITS);
+  return read !== undefined && "value" in read && read.value !== undefined ? { tag, value: read.value } : { tag, raw };
+}
+
+/** A node of a template, from its bytes: what is not a hole's number is 0 and the value itself. */
+function node(r: ByteReader): TemplateNode {
+  const [depth, element, fallback] = [r.uleb(), r.uleb(), r.uleb()];
+  const props: PropSlot[] = [];
+  let text: TemplateNode["text"];
+  while (r.left > 0) {
+    const [tag, hole] = [r.uleb(), r.uleb()];
+    if (tag === 0) text = hole === 0 ? r.sized().text() : { hole };
+    else props.push(hole === 0 ? entry(tag, r.sized().rest()) : { tag, hole });
+  }
+  return { depth, element, fallback, text, props };
+}
+
+/** One value of a use: its type's byte, then its own bytes. */
+function hole(r: ByteReader): HoleValue {
+  const bytes = (n: number) => Uint8Array.from({ length: n }, () => r.u8());
+  switch (r.u8()) {
+    case 1:
+      return { type: "bool", value: r.u8() === 1 };
+    case 2:
+      return { type: "length", unit: r.u8(), value: new DataView(bytes(4).buffer).getFloat32(0, true) };
+    case 3:
+      return { type: "color", rgba: new DataView(bytes(4).buffer).getUint32(0) };
+    case 4:
+      return { type: "string", value: r.sized().text() };
+    case 5:
+      return { type: "url", value: r.sized().text() };
+    case 6:
+      return { type: "enum", value: r.uleb() };
+    case 7:
+      return { type: "count", value: r.uleb() };
+    default:
+      throw new Error("not a type of value");
+  }
+}
 
 /** Reads a batch. Every record must be an operation this vocabulary has. */
 export function decodeOps(bytes: Uint8Array): Op[] {
@@ -27,7 +73,7 @@ export function decodeOps(bytes: Uint8Array): Op[] {
       case "set": {
         const id = p.uleb();
         const props = [];
-        while (p.left > 0) props.push({ tag: p.uleb(), raw: p.sized().rest() });
+        while (p.left > 0) props.push(entry(p.uleb(), p.sized().rest()));
         ops.push({ op, id, props });
         break;
       }
@@ -48,6 +94,23 @@ export function decodeOps(bytes: Uint8Array): Op[] {
       case "root":
         ops.push({ op, id: p.uleb() });
         break;
+      case "template": {
+        const [id, holes] = [p.uleb(), p.uleb()];
+        const nodes = [];
+        while (p.left > 0) nodes.push(node(p.sized()));
+        const template = new Template(nodes);
+        assert.equal(template.holes.length, holes);
+        ops.push({ op, id, template });
+        break;
+      }
+      case "use_template": {
+        const [template, first, parent] = [p.uleb(), p.uleb(), p.uleb()];
+        const attach = parent === 0 ? "root" : { parent, index: p.uleb() };
+        const values = [];
+        while (p.left > 0) values.push(hole(p));
+        ops.push({ op, template, first, attach, values });
+        break;
+      }
       default:
         throw new Error("not an operation");
     }

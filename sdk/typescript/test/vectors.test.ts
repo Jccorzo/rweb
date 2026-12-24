@@ -27,17 +27,11 @@ interface Step {
   dump: string[];
 }
 
-/**
- * What this SDK does not write: templates (docs/VIEW.md, section 20). Its producer sends each row by
- * itself, which every reader takes, and its tree is only ever given what its producer wrote.
- */
-const NOT_WRITTEN = ["17-templates.json"];
-
 /** The files of batches: those with `steps`. The others (events, a guest's exchange) are not a producer's. */
 function batchFiles(): string[] {
   return fs
     .readdirSync(VECTORS)
-    .filter((f) => f.endsWith(".json") && !NOT_WRITTEN.includes(f))
+    .filter((f) => f.endsWith(".json"))
     .sort()
     .filter((f) => "steps" in JSON.parse(fs.readFileSync(path.join(VECTORS, f), "utf8")));
 }

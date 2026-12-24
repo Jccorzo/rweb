@@ -49,6 +49,16 @@ export interface Limits {
   readonly maxTableRows: number;
   /** Cells of a table's row. */
   readonly maxTableColumns: number;
+  /** Templates of the tree. */
+  readonly maxTemplates: number;
+  /** Bytes of the payload of the record that declares a template. */
+  readonly maxTemplateBytes: number;
+  /** Nodes of one template. */
+  readonly maxTemplateNodes: number;
+  /** Holes of one template, and values of one use. */
+  readonly maxTemplateHoles: number;
+  /** Bytes of one string or URL that fills a hole. */
+  readonly maxHoleBytes: number;
   /** Bytes of all text and string values in the tree. */
   readonly maxTreeBytes: number;
   /** Records in one batch. */
@@ -84,6 +94,11 @@ export const DEFAULT_LIMITS: Limits = Object.freeze({
   maxBlockDepth: 32,
   maxTableRows: 4096,
   maxTableColumns: 128,
+  maxTemplates: 64,
+  maxTemplateBytes: 64 << 10,
+  maxTemplateNodes: 64,
+  maxTemplateHoles: 64,
+  maxHoleBytes: 64 << 10,
   maxTreeBytes: 16 << 20,
   maxOps: 131_072,
   maxBatchBytes: 16 << 20,
