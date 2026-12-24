@@ -664,3 +664,47 @@ fn error_page(
             )
         })
 }
+
+#[cfg(all(test, feature = "gpui-test"))]
+mod tests {
+    use gpui_kit::{Bounds, Point, TestAppContext, WindowBounds, WindowOptions, size};
+    use rweb_webview::scripted::ScriptedFactory;
+
+    use super::*;
+    use crate::embedder::BrowserEmbedder;
+    use crate::web::WebProfile;
+
+    /// Draws a page area that is larger than what it is in.
+    struct Clipped(Rc<WebSurfaces>);
+
+    impl Render for Clipped {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let page = page_area_reporter(self.0.clone(), 1, true);
+            let page = div().relative().flex_none().size(px(200.)).child(page);
+            div().w(px(120.)).h(px(80.)).overflow_hidden().child(page)
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_web_view_is_told_the_part_of_its_page_area_that_is_seen(cx: &mut TestAppContext) {
+        let embedder = Rc::new(BrowserEmbedder::new());
+        let web = WebSurfaces::new(Rc::new(WebProfile::default()), embedder);
+        let web = Rc::new(web.with_backend(ScriptedFactory::new()));
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                origin: Point::default(),
+                size: size(px(500.), px(500.)),
+            })),
+            ..Default::default()
+        };
+        let drawn = web.clone();
+        cx.update(|cx| {
+            super::super::init(cx);
+            gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Clipped(drawn)))
+        })
+        .expect("the window opens");
+        cx.run_until_parked();
+        let area = web.bounds().expect("a frame was drawn");
+        assert_eq!((area.width, area.height), (120.0, 80.0));
+    }
+}
