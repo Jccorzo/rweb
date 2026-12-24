@@ -1452,6 +1452,19 @@ fn docs_vocabulary_section_is_current() {
 }
 
 #[test]
+fn a_producer_sends_templates_from_the_level_that_has_them() {
+    let of_templates: Vec<(String, u32)> = vocabulary()
+        .operations
+        .into_iter()
+        .filter(|op| op.name.contains("template"))
+        .map(|op| (op.name, op.level))
+        .collect();
+    let level = rweb_view::template::LEVEL;
+    let expected = ["template", "use_template"].map(|name| (name.to_owned(), level));
+    assert_eq!(of_templates, expected);
+}
+
+#[test]
 fn every_assigned_tag_keeps_its_number_and_type() {
     let v = assigned_from(&vocabulary());
     let assigned = parse_assigned(&read(&crate_dir().join("assigned-tags.txt")));

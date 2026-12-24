@@ -19,8 +19,10 @@
 //! **What a use writes out is bounded as it grows**: by the operations and the bytes a batch may
 //! have, as if they had been sent.
 //!
-//! For a producer, [`Template::of`] finds the template several described nodes are uses of, and
-//! [`Template::values`] what a use fills it with to give one of them.
+//! A [`crate::Producer`] sends the rows of lists so by itself, to a reader that knows how
+//! ([`crate::Producer::for_level`]). For one that is written by hand, [`Template::of`] finds the
+//! template several described nodes are uses of, and [`Template::values`] what a use fills it with
+//! to give one of them.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -39,6 +41,9 @@ use crate::url::Url;
 use crate::value::{Color, Content, Length, read_hex, read_quoted, write_hex, write_quoted};
 use crate::vocab::{Prop, Unit, Value, ValueType};
 use crate::wire::{Reader, len_u32, put_uleb, skippable, uleb_len};
+
+/// The level of the vocabulary that has templates: a producer sends none to a reader below it.
+pub const LEVEL: u32 = 7;
 
 /// A template's id: non-zero, chosen by the producer, and no other template's while the tree
 /// lasts. The ids of nodes are others.
@@ -590,111 +595,197 @@ impl From<TemplateUse> for Op {
 
 // ---- making one from described nodes -----------------------------------------------------------
 
-/// The nodes of `desc` in document order, each with its depth; `None` past `most` of them, or when
-/// one's content is not what its element holds.
-fn flat(desc: &Desc, most: usize) -> Option<Vec<(u32, &Desc)>> {
-    let mut out = Vec::new();
-    let mut stack = vec![(0, desc)];
-    while let Some((depth, d)) = stack.pop() {
-        let holds = matches!(
-            (&d.content, d.kind.content()),
-            (DescContent::Children(_), Content::Children) | (DescContent::Text(_), Content::Text)
-        );
-        if out.len() >= most || !holds {
-            return None;
-        }
-        out.push((depth, d));
-        stack.extend(d.children().iter().rev().map(|c| (depth + 1, c)));
-    }
-    Some(out)
+/// A subtree in two halves: what its nodes are, and what they have.
+///
+/// Two subtrees with the same `shape` have the same elements in the same places, and each node of
+/// one has a value for the same properties as that node of the other. So their `given` go side by
+/// side, and a template of both says what is the same there and has holes for the rest.
+#[derive(Default)]
+pub(crate) struct Flat<'a> {
+    /// For each node, in document order: its depth, its element and fallback tags, how many
+    /// properties it has, and the tag of each.
+    pub(crate) shape: Vec<u32>,
+    /// For each node its text, empty when it has none, then the value of each of its properties.
+    pub(crate) given: Vec<Given<'a>>,
 }
 
-/// What a described node has, in the order of a template's slots: its text, which a node with
-/// children has not, then its properties. The count a control's writes are based on is the
-/// producer's to keep ([`crate::Producer::saw`]), never a description's.
-fn described(d: &Desc) -> (Option<&str>, impl Iterator<Item = (Prop, &Value)>) {
-    let text = match &d.content {
-        DescContent::Text(t) => Some(t.as_str()),
-        DescContent::Children(_) => None,
-    };
-    (text, d.props.iter().filter(|(p, _)| *p != Prop::Edits))
+/// What a node has in one place of a [`Flat`].
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Given<'a> {
+    /// Its text.
+    Text(&'a str),
+    /// The value of a property.
+    Value(&'a Value),
+}
+
+impl From<Given<'_>> for HoleValue {
+    fn from(given: Given<'_>) -> Self {
+        match given {
+            Given::Text(text) => Self::String(text.to_owned()),
+            Given::Value(value) => Self::from(value),
+        }
+    }
+}
+
+impl<'a> Flat<'a> {
+    /// Takes in the next node: its depth, its element and fallback tags, its text (empty for none)
+    /// and its properties, in ascending tag order.
+    pub(crate) fn node(
+        &mut self,
+        depth: u32,
+        (element, fallback): (u32, u32),
+        text: &'a str,
+        props: impl Iterator<Item = (Prop, &'a Value)>,
+    ) {
+        self.shape.extend([depth, element, fallback, 0]);
+        let count = self.shape.len() - 1;
+        self.given.push(Given::Text(text));
+        for (prop, value) in props {
+            self.shape[count] += 1;
+            self.shape.push(prop.tag());
+            self.given.push(Given::Value(value));
+        }
+    }
+
+    /// `desc`, but for the count a control's writes are based on, which is the producer's to keep
+    /// ([`crate::Producer::saw`]), never a description's. `None` past `most` nodes, or when the
+    /// content of one is not what its element holds.
+    fn of(desc: &'a Desc, most: usize) -> Option<Self> {
+        let mut out = Self::default();
+        let mut stack = vec![(0, desc)];
+        let mut nodes = 0;
+        while let Some((depth, d)) = stack.pop() {
+            let text = match (&d.content, d.kind.content()) {
+                (DescContent::Text(text), Content::Text) => text,
+                (DescContent::Children(_), Content::Children) => "",
+                _ => return None,
+            };
+            if nodes >= most {
+                return None;
+            }
+            nodes += 1;
+            let props = d.props.iter().filter(|(p, _)| *p != Prop::Edits);
+            out.node(depth, d.kind.tags(), text, props);
+            stack.extend(d.children().iter().rev().map(|c| (depth + 1, c)));
+        }
+        Some(out)
+    }
+}
+
+/// What a template says of one place of a [`Flat`].
+enum Slot<'a> {
+    /// The same in every use.
+    Fixed(Given<'a>),
+    /// What a use fills this hole with.
+    Hole(u32),
+    /// A property or a value this crate does not know: nothing it describes has it.
+    Later,
 }
 
 impl Template {
+    /// The shape of what its uses are ([`Flat::shape`]).
+    pub(crate) fn shape(&self) -> Vec<u32> {
+        let mut shape = Vec::new();
+        for node in self.nodes() {
+            let props = len_u32(node.props.len());
+            shape.extend([node.depth, node.element, node.fallback, props]);
+            shape.extend(node.props.iter().map(PropSlot::tag));
+        }
+        shape
+    }
+
+    /// What it says of each place of one with its shape.
+    fn slots(&self) -> impl Iterator<Item = Slot<'_>> {
+        self.nodes().iter().flat_map(|node| {
+            let text = match &node.text {
+                None => Slot::Fixed(Given::Text("")),
+                Some(TextSlot::Fixed(text)) => Slot::Fixed(Given::Text(text)),
+                Some(TextSlot::Hole(hole)) => Slot::Hole(*hole),
+            };
+            let props = node.props.iter().map(|slot| match slot {
+                PropSlot::Hole { hole, .. } => Slot::Hole(*hole),
+                PropSlot::Fixed(PropEntry::Value(_, value)) => Slot::Fixed(Given::Value(value)),
+                PropSlot::Fixed(PropEntry::Raw { .. }) => Slot::Later,
+            });
+            std::iter::once(text).chain(props)
+        })
+    }
+
     /// The template each of `descs` is a use of: what is the same in all of them is fixed, and what
     /// differs is a hole, each a hole of its own, numbered in document order. `None` when there is
     /// none: they are not alike (a node of one has another element than the same node of another,
     /// other children, or other properties, whatever their values), there are none of them, or it
     /// would be past `limits`.
     pub fn of<'d>(descs: impl IntoIterator<Item = &'d Desc>, limits: &Limits) -> Option<Self> {
-        let mut descs = descs.into_iter();
-        let one = flat(descs.next()?, limits.max_template_nodes)?;
-        // For each node, whether its text and its properties differ.
-        let mut differs: Vec<Vec<bool>> = one
-            .iter()
-            .map(|(_, d)| vec![false; 1 + described(d).1.count()])
-            .collect();
+        let mut flats = Vec::new();
         for desc in descs {
-            let other = flat(desc, limits.max_template_nodes)?;
-            if other.len() != one.len() {
-                return None;
-            }
-            for (((depth, a), (other_depth, b)), differs) in
-                one.iter().zip(&other).zip(&mut differs)
-            {
-                let ((a_text, mut a_props), (b_text, mut b_props)) = (described(a), described(b));
-                if depth != other_depth || a.kind != b.kind {
-                    return None;
-                }
-                differs[0] |= a_text != b_text;
-                for differs in &mut differs[1..] {
-                    let ((a, a_value), (b, b_value)) = (a_props.next()?, b_props.next()?);
-                    if a != b {
-                        return None;
-                    }
-                    *differs |= a_value != b_value;
-                }
-                if b_props.next().is_some() {
-                    return None;
-                }
-            }
+            flats.push(Flat::of(desc, limits.max_template_nodes)?);
         }
+        let shape = &flats.first()?.shape;
+        if flats.iter().any(|flat| flat.shape != *shape) {
+            return None;
+        }
+        let given: Vec<_> = flats.iter().map(|flat| flat.given.as_slice()).collect();
+        Self::of_alike(shape, &given, None, limits)
+    }
+
+    /// The template of what has the shape `shape` and is given `given`: a hole for what differs from
+    /// one of them to another, or from what `known`, a template of the same shape, says, and for
+    /// each hole that one has. `None` when there are none, or past `limits`.
+    pub(crate) fn of_alike(
+        shape: &[u32],
+        given: &[&[Given<'_>]],
+        known: Option<&Self>,
+        limits: &Limits,
+    ) -> Option<Self> {
+        let (one, others) = given.split_first()?;
+        let mut slots = known.map(Self::slots);
         let mut holes = 0;
-        let mut hole = |differs: bool| {
-            differs.then(|| {
+        // The hole of the place `i`, if it is one.
+        let mut hole = |i: usize| {
+            let known = match slots.as_mut().and_then(Iterator::next) {
+                Some(Slot::Fixed(fixed)) => fixed == one[i],
+                Some(Slot::Hole(_) | Slot::Later) => false,
+                None => true,
+            };
+            let fixed = known && others.iter().all(|other| other[i] == one[i]);
+            (!fixed).then(|| {
                 holes += 1;
                 holes
             })
         };
-        let nodes = one
-            .iter()
-            .zip(&differs)
-            .map(|((depth, d), differs)| {
-                let (element, fallback) = d.kind.tags();
-                let (text, props) = described(d);
-                TemplateNode {
-                    depth: *depth,
-                    element,
-                    fallback,
-                    text: match hole(differs[0]) {
-                        Some(hole) => Some(TextSlot::Hole(hole)),
-                        None => text
-                            .filter(|t| !t.is_empty())
-                            .map(|t| TextSlot::Fixed(t.to_owned())),
-                    },
-                    props: props
-                        .zip(&differs[1..])
-                        .map(|((prop, value), differs)| match hole(*differs) {
-                            Some(hole) => PropSlot::Hole {
-                                tag: prop.tag(),
-                                hole,
-                            },
-                            None => PropSlot::Fixed(PropEntry::Value(prop, value.clone())),
-                        })
-                        .collect(),
+        let mut nodes = Vec::new();
+        let (mut left, mut at) = (shape, 0);
+        while let [depth, element, fallback, count, rest @ ..] = left {
+            let (tags, rest) = rest.split_at_checked(*count as usize)?;
+            left = rest;
+            let text = match (hole(at), one[at]) {
+                (Some(hole), _) => Some(TextSlot::Hole(hole)),
+                (None, Given::Text(text)) if !text.is_empty() => {
+                    Some(TextSlot::Fixed(text.to_owned()))
                 }
-            })
-            .collect();
+                _ => None,
+            };
+            at += 1;
+            let mut props = Vec::with_capacity(tags.len());
+            for &tag in tags {
+                props.push(match (hole(at), one[at]) {
+                    (Some(hole), _) => PropSlot::Hole { tag, hole },
+                    (None, Given::Value(value)) => {
+                        PropSlot::Fixed(PropEntry::Value(Prop::from_tag(tag)?, value.clone()))
+                    }
+                    (None, Given::Text(_)) => return None,
+                });
+                at += 1;
+            }
+            nodes.push(TemplateNode {
+                depth: *depth,
+                element: *element,
+                fallback: *fallback,
+                text,
+                props,
+            });
+        }
         let template = Self::new(nodes).ok()?;
         // Whatever id it gets.
         let widest = TemplateId(NonZeroU32::MAX);
@@ -704,44 +795,29 @@ impl Template {
     /// What a use fills the holes with to be `desc`. `None` when no use of it is, within `limits`:
     /// `desc` is not like the template, or has something else where that is the same in every use.
     pub fn values(&self, desc: &Desc, limits: &Limits) -> Option<Vec<HoleValue>> {
-        let nodes = flat(desc, self.nodes().len())?;
-        if nodes.len() != self.nodes().len() {
-            return None;
-        }
+        let flat = Flat::of(desc, self.nodes().len())?;
+        (flat.shape == self.shape()).then_some(())?;
+        self.values_of(&flat.given, limits)
+    }
+
+    /// [`Template::values`] of what has its shape and is given `given`.
+    pub(crate) fn values_of(&self, given: &[Given<'_>], limits: &Limits) -> Option<Vec<HoleValue>> {
         let mut values: Vec<Option<HoleValue>> = vec![None; self.holes().len()];
-        // A hole that is in several places takes one value.
-        let mut fill = |hole: u32, value: HoleValue| {
-            let slot = values.get_mut((hole as usize).checked_sub(1)?)?;
-            if value.len() > limits.max_hole_bytes || slot.as_ref().is_some_and(|v| *v != value) {
-                return None;
-            }
-            *slot = Some(value);
-            Some(())
-        };
-        for (node, (depth, d)) in self.nodes().iter().zip(nodes) {
-            let (text, mut props) = described(d);
-            if node.depth != depth || (node.element, node.fallback) != d.kind.tags() {
-                return None;
-            }
-            match &node.text {
-                Some(TextSlot::Hole(hole)) => fill(*hole, HoleValue::String(text?.to_owned()))?,
-                Some(TextSlot::Fixed(fixed)) if text != Some(fixed) => return None,
-                None if text.is_some_and(|t| !t.is_empty()) => return None,
-                _ => {}
-            }
-            for slot in &node.props {
-                let (prop, value) = props.next()?;
-                if prop.tag() != slot.tag() {
-                    return None;
+        for (slot, given) in self.slots().zip(given) {
+            match slot {
+                Slot::Fixed(fixed) if fixed == *given => {}
+                Slot::Fixed(_) | Slot::Later => return None,
+                Slot::Hole(hole) => {
+                    let value = HoleValue::from(*given);
+                    let filled = values.get_mut((hole as usize).checked_sub(1)?)?;
+                    // A hole that is in several places takes one value.
+                    if value.len() > limits.max_hole_bytes
+                        || filled.as_ref().is_some_and(|v| *v != value)
+                    {
+                        return None;
+                    }
+                    *filled = Some(value);
                 }
-                match slot {
-                    PropSlot::Hole { hole, .. } => fill(*hole, HoleValue::from(value))?,
-                    PropSlot::Fixed(PropEntry::Value(_, fixed)) if fixed == value => {}
-                    PropSlot::Fixed(_) => return None,
-                }
-            }
-            if props.next().is_some() {
-                return None;
             }
         }
         values.into_iter().collect()

@@ -13,7 +13,7 @@ use rweb_view::vocab::{
 use rweb_view::{
     Attach, BatchKind, Color, Controls, Desc, DescContent, Element, ErrorKind, HoleValue, Length,
     Limits, NodeId, NodeKind, Op, Producer, Prop, PropEntry, Props, Template, TemplateId,
-    TemplateUse, Tree, Value, ValueType, decode, encode, html,
+    TemplateUse, Tree, Value, ValueType, decode, encode, html, template,
 };
 
 fn config() -> ProptestConfig {
@@ -506,6 +506,43 @@ fn many_alike() -> impl Strategy<Value = Desc> {
     })
 }
 
+/// What a page that lists its rows renders one after another, and before which of the renders its
+/// producer starts again. A row holds one of a few things by its index, with values of its own that
+/// change now and then.
+fn scrolled() -> impl Strategy<Value = Vec<(Desc, bool)>> {
+    let one = prop_oneof![3 => desc(), 1 => form()];
+    let render = (0u32..12, 0u32..9, 0u32..3, prop::bool::weighted(0.2));
+    (
+        prop::collection::vec(one, 1..4),
+        prop::collection::vec(render, 1..6),
+        any::<bool>(),
+    )
+        .prop_map(|(kinds, renders, keyed)| {
+            let render = |(from, count, now, resync)| {
+                let mut p = Props::new();
+                p.set_total_rows(30);
+                p.set_row_height(20);
+                let row = |index: u32| {
+                    let mut row = Props::new();
+                    row.set_row_index(index);
+                    if keyed {
+                        // The first of them come and go, so the others move.
+                        row.set_key(format!("row {}", index + now));
+                    }
+                    let kind = &kinds[index as usize % kinds.len()];
+                    let seed = index * 3 + if index.is_multiple_of(4) { now } else { 0 };
+                    let inside = vec![varied(kind, seed)];
+                    known(Element::Row, row, DescContent::Children(inside))
+                };
+                let mut rows: Vec<Desc> = (from..from + count).map(row).collect();
+                let rest = DescContent::Children(vec![]);
+                rows.push(known(Element::ListRest, Props::new(), rest));
+                (known(Element::List, p, DescContent::Children(rows)), resync)
+            };
+            renders.into_iter().map(render).collect()
+        })
+}
+
 /// The bounds, but for those on one template, which some of what is described here has more nodes
 /// than.
 fn roomy() -> Limits {
@@ -780,6 +817,58 @@ proptest! {
         in_memory.apply_snapshot_ops(&before, &limits).unwrap();
         in_memory.apply_patch_ops(&patch, &limits).unwrap();
         prop_assert_eq!(&in_memory, &same.0);
+    }
+
+    #[test]
+    fn what_a_producer_sends_as_templates_is_what_it_sends_without(
+        renders in scrolled(),
+        few in 0usize..80,
+    ) {
+        // With room for every template, with the usual bounds, and with some that templates pass.
+        let tight = Limits {
+            max_templates: few % 4,
+            max_template_nodes: few,
+            max_template_holes: few / 4,
+            max_template_bytes: few * 8,
+            max_hole_bytes: few / 8,
+            ..Limits::default()
+        };
+        for limits in [roomy(), Limits::default(), tight] {
+            let mut producer = Producer::for_level(limits, template::LEVEL);
+            let mut twin = Producer::for_level(limits, template::LEVEL);
+            let mut without = Producer::new(limits);
+            let mut reader = (Tree::new(), Controls::new());
+            for (page, resync) in &renders {
+                if *resync {
+                    producer.resync();
+                    twin.resync();
+                    without.resync();
+                }
+                let sent = producer.render(page).unwrap();
+                let plain = without.render(page).unwrap();
+                prop_assert_eq!(&sent, &twin.render(page).unwrap(), "deterministic");
+                prop_assert_eq!(sent.kind, plain.kind);
+                let bytes = sent.encode();
+                prop_assert!(bytes.len() <= plain.encode().len());
+                // Written out it is the same batch, so the same tree, which holds the same nodes.
+                let applied = reader.1.apply(&mut reader.0, sent.kind, &bytes, &limits).unwrap();
+                prop_assert_eq!(&applied.ops, &plain.ops);
+                prop_assert_eq!(&reader.0, without.tree());
+                prop_assert_eq!(producer.tree(), without.tree());
+                prop_assert_eq!(Desc::of_tree(&reader.0), Some(page.clone()));
+                // Every template it declares is used, and the reader has each it uses.
+                let declared: BTreeSet<_> = sent.ops.iter().filter_map(|op| match op {
+                    Op::Template { id, .. } => Some(*id),
+                    _ => None,
+                }).collect();
+                let used: BTreeSet<_> = sent.ops.iter().filter_map(|op| match op {
+                    Op::UseTemplate(u) => Some(u.template),
+                    _ => None,
+                }).collect();
+                prop_assert!(declared.is_subset(&used));
+                prop_assert!(used.iter().all(|id| reader.0.templates().any(|(of, _)| of == *id)));
+            }
+        }
     }
 
     #[test]

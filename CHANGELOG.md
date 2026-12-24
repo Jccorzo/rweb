@@ -745,9 +745,13 @@ Nothing is on crates.io; every crate has `publish = false`.
     `Op::UseTemplate`), which a reader writes out as the plain operations they stand for before it
     checks them, so the tree, the controls and `Applied::ops` know nothing of them;
     `Tree::templates`, what the next patch may use; `Template::of` and `Template::values`, for a
-    producer that writes them (`Producer` does not yet); `Attach`, `HoleValue`, `TemplateId` and
+    producer that is written by hand; `Attach`, `HoleValue`, `TemplateId` and
     `TemplateUse`; the limits `max_templates`, `max_template_bytes`, `max_template_nodes`,
-    `max_template_holes` and `max_hole_bytes`, with typed errors; `vectors/17-templates.json`.
+    `max_template_holes` and `max_hole_bytes`, with typed errors; `vectors/17-templates.json`;
+  - `rweb-view`: `Producer::for_level`, for a reader whose vocabulary level is known: from
+    `template::LEVEL` on, rows of a list that have the same elements and properties in the same
+    places go as uses of templates wherever that takes fewer bytes, and what a reader writes out is
+    the batch of `Producer::new`, operation for operation.
 - Texts to read (articles, documentation, descriptions) as view trees, which any language can write,
   and sent a screen at a time (`docs/VIEW.md`, section 19; `docs/PROTOCOL.md`, section 4.12):
   - `rweb-view`, vocabulary level 6: the elements `article`, `item_list`, `item`, `quote`,

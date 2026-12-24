@@ -9,7 +9,8 @@ use crate::control::{ControlKind, ControlValue};
 use crate::error::{Error, ErrorKind};
 use crate::limits::Limits;
 use crate::op::{NodeId, Op, PropEntry, encode};
-use crate::template::Attach;
+use crate::rows::RowTemplates;
+use crate::template::{self, Attach};
 use crate::tree::{NodeContent, NodeKind, Tree, push_node_ops};
 use crate::value::{Content, Props};
 use crate::vocab::{Element, Prop, Value};
@@ -169,6 +170,9 @@ impl std::error::Error for ProduceError {}
 
 /// A producer's state: the last tree it sent and the next id. See `docs/VIEW.md` for how
 /// nodes are matched between renders.
+///
+/// To a reader that knows templates it sends the rows of lists as uses of them
+/// ([`Producer::for_level`]); a page says nothing about it and nothing else changes.
 #[derive(Clone, Debug)]
 pub struct Producer {
     tree: Tree,
@@ -179,17 +183,42 @@ pub struct Producer {
     /// Writes of what the reader reported ([`Producer::saw`]), already in the tree, that the
     /// next batch starts with.
     pending: Vec<Op>,
+    /// The templates the reader has. `None` for a reader that knows none.
+    rows: Option<RowTemplates>,
 }
 
 impl Producer {
-    /// A producer that has sent nothing, whose batches keep within `limits`.
+    /// A producer that has sent nothing, whose batches keep within `limits`. They are of plain
+    /// operations, which a reader of any vocabulary level takes.
     pub fn new(limits: Limits) -> Self {
+        Self::for_level(limits, 0)
+    }
+
+    /// [`Producer::new`] for a reader that knows the vocabulary up to `level`, 0 for one that did
+    /// not say. From [`template::LEVEL`] on, the rows its batches create under a list go as uses
+    /// of templates wherever that takes fewer bytes; to a reader below it nothing of templates is
+    /// ever sent.
+    ///
+    /// **Which rows share a template.** Two rows do only if they are alike: the same elements in
+    /// the same places, and the same properties set on each, whatever the values and the texts
+    /// are. A row that is like no other goes plainly.
+    ///
+    /// **When.** A template is declared in the batch that first uses it, and only if it takes fewer
+    /// bytes there, together with its uses, than the rows it stands for: a batch is never larger
+    /// than [`Producer::new`]'s. The reader keeps the template for the batches after, until a
+    /// snapshot, which starts with none.
+    ///
+    /// **What it changes.** Nothing but the bytes. Written out, a batch is the one
+    /// [`Producer::new`] makes, operation for operation, so every node has the id it has there and
+    /// later batches change, move and remove it by that id. The same renders give the same bytes.
+    pub fn for_level(limits: Limits, level: u32) -> Self {
         Self {
             tree: Tree::new(),
             next_id: 1,
             limits,
             resync: false,
             pending: Vec::new(),
+            rows: (level >= template::LEVEL).then(RowTemplates::default),
         }
     }
 
@@ -258,7 +287,8 @@ impl Producer {
         Ok(true)
     }
 
-    /// The tree as its last batch left it: what a reader that applied every batch holds.
+    /// The tree as its last batch left it: what a reader that applied every batch holds, but for
+    /// the templates it was sent.
     pub fn tree(&self) -> &Tree {
         &self.tree
     }
@@ -266,7 +296,8 @@ impl Producer {
     /// Makes the next render a snapshot of the whole tree: what a producer does when its
     /// reader refused a batch and no longer follows it. The render is matched against the last
     /// tree as usual, so a node that stays keeps its id (a reader still showing an older frame
-    /// can name it), and the snapshot is the resulting tree's ([`Tree::snapshot_ops`]).
+    /// can name it), and the snapshot is the resulting tree's ([`Tree::snapshot_ops`]), with the
+    /// templates it needs declared again.
     pub fn resync(&mut self) {
         self.resync = true;
     }
@@ -291,15 +322,23 @@ impl Producer {
         self.next_id = next;
         let pending = std::mem::take(&mut self.pending);
         if std::mem::take(&mut self.resync) {
-            return Ok(Produced {
-                kind: BatchKind::Snapshot,
-                ops: self.tree.snapshot_ops(),
-            });
+            return Ok(self.send(BatchKind::Snapshot, self.tree.snapshot_ops()));
         }
         if kind == BatchKind::Patch && !pending.is_empty() {
             ops.splice(0..0, pending);
         }
-        Ok(Produced { kind, ops })
+        Ok(self.send(kind, ops))
+    }
+
+    /// The batch `ops`, which the tree has taken, as its reader gets it.
+    fn send(&mut self, kind: BatchKind, mut ops: Vec<Op>) -> Produced {
+        if let Some(rows) = &mut self.rows {
+            if kind == BatchKind::Snapshot {
+                rows.forget();
+            }
+            ops = rows.shorten(ops, &self.limits);
+        }
+        Produced { kind, ops }
     }
 }
 

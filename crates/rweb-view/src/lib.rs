@@ -46,6 +46,7 @@ pub mod list;
 mod op;
 pub mod overlay;
 mod produce;
+mod rows;
 pub mod style;
 pub mod template;
 pub mod text;

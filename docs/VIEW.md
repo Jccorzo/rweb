@@ -431,6 +431,10 @@ batch left (exactly what a reader that applied every batch holds).
   ignored. One the page has no handler for never reaches the producer: the page goes on describing
   the value it had, and a write of that, based on the count just taken, would take back what the
   user did.
+- **Rows of long lists** go shorter to a reader that knows templates: `Producer::for_level` is told
+  the vocabulary level of the reader, and from 7 on sends rows that are alike as uses of templates
+  (section 20). Written out, every batch is the one described here, operation for operation and id
+  for id. `Producer::new` sends no templates, to any reader.
 - A render that would break a limit or a rule fails with nothing changed; the ids it would have
   used stay free.
 - **Resync.** A reader that refused a batch no longer follows the producer. `Producer::resync`
@@ -443,7 +447,8 @@ batch left (exactly what a reader that applied every batch holds).
 - A `Desc` drops without recursing, however deep it is.
 
 Producers in other languages need not produce the same patches: a reader accepts any valid
-batch. They must produce the same snapshot for the same tree (section 7).
+batch. They must produce the same snapshot for the same tree (section 7), its uses of templates
+written out.
 
 ## 9. Today's elements and styles
 
@@ -1787,7 +1792,30 @@ Both records have even tags: a reader of an earlier level refuses the batch, so 
 only for a reader that is known to read level 7. They are a shorter way to send what can be sent without
 them, and a producer may always do that.
 
-In the crate, `Template::of` finds the template that several described nodes are uses of: they have the
-same elements, the same children and the same properties, what is the same in all of them is fixed, and
-what differs is a hole. `Template::values` is what a use fills it with to be one of them.
-`Producer::render` does not write either by itself.
+Any producer may write any template. The crate's does it by itself, for the rows of lists
+(`Producer::for_level`, for a reader of level 7 or later), and the author of a page has nothing to do
+with it. It makes its batch as section 8 says, and then has rows that the batch creates said shorter:
+
+- **Which rows share a template.** Two rows are **alike** when they have the same elements in the same
+  places, and each node of one has the same properties set as that node of the other. The values and
+  the texts may be anything, an empty text included. What is alike is found by comparing just that, so
+  it is never a guess: a row that has one node or one property more is of another kind, and each kind
+  has templates of its own.
+- **A row that a template says**, one the reader has, for a row of its kind, and with nothing else
+  where that is the same in every use, is sent as a use of it: of several, of the first.
+- **The rows of a kind that are left** get one new template together, at the start of the batch. What is
+  the same in all of them, and in the last template of their kind, is fixed. What differs is a hole,
+  each a hole of its own, numbered in document order. So what differed once has a hole from then on.
+- **They get it only** if there are two of them, or a template of their kind before it, and only if it is
+  shorter: if its record and those of its uses take fewer bytes than the operations they stand for,
+  before anything compresses them. Otherwise, and past one of the bounds above, they go as they are; so
+  a batch is never larger than without templates. In a row that goes as it is, the rows of a list that
+  it holds are looked at in the same way.
+- **A snapshot** starts again with no template, the one after `Producer::resync` too, and declares
+  what it uses.
+
+The same descriptions in the same order give the same bytes. Which templates there are is no rule of
+the format, though: a reader takes any, and a producer in another language may choose others.
+
+For a producer written by hand, `Template::of` finds the template that several described nodes are uses
+of, by the same comparison, and `Template::values` is what a use fills it with to be one of them.
