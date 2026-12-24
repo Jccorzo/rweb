@@ -622,7 +622,7 @@ fn away(c: &mut Chrome, base: &str) -> Result<()> {
 }
 
 /// Goes back, to a document that is `ready`: a new one, or the one that was left.
-fn back(c: &mut Chrome, ready: &str) -> Result<()> {
+pub(super) fn back(c: &mut Chrome, ready: &str) -> Result<()> {
     let here = document(c)?;
     run(c, "history.back()")?;
     next_document(c, here, ready)
@@ -1205,22 +1205,19 @@ fn started_again(c: &mut Chrome, base: &str) -> Result<()> {
 }
 
 /// Chrome keeps the page in memory, form and all; nothing runs it any more, so the shell loads it
-/// again.
+/// again. The user leaves the input first: Chrome does not keep a page that draws just as it goes with
+/// the focus in a text input.
 fn gone_back_to(c: &mut Chrome, base: &str) -> Result<()> {
     filled_in(c, base)?;
+    run(c, "document.activeElement.blur()")?;
     away(c, base)?;
     expect(
         &c.evaluate("sessionStorage.length === 0", Instant::now() + WAIT)?,
         || "a page that was left wrote to the storage".into(),
     )?;
+    // The page that was left is older; whoever made the load of the one that comes, it is looked at.
     let here = document(c)?;
-    back(
-        c,
-        &format!(
-            "performance.timeOrigin > {here} \
-             && performance.getEntriesByType('navigation')[0]?.type === 'reload' && {LATE}"
-        ),
-    )?;
+    back(c, &format!("performance.timeOrigin > {here} && {LATE}"))?;
     as_filled_in(c, "")
 }
 

@@ -230,8 +230,12 @@ not loaded again when the user had entered something: it stays, not interactive,
 view but what they closed, which they can still open, and a notice asks the user to copy it. When
 they had only opened, closed or scrolled something, it is loaded again without. A page whose guest is out of date goes on running.
 
-Two things are lost all the same: what the user entered, when the load fails or is led to another
-address; and what the page wrote in a control the user never touched, which is the new page's to say.
+Three things are lost all the same: what the user entered, when the load fails or is led to another
+address; what they entered in a page they left and go back to, when the browser did not keep that page
+in its memory; and what the page wrote in a control the user never touched, which is the new page's to
+say. Of the second the shell has left no word, and the browser puts back what it saved of the form by
+itself, which may be nothing. Chrome does not keep a page that draws just as it is left with the focus
+in a text input, nor any when memory is short.
 
 **One instance for each view.** The request for the stream costs the server an instance, so a page
 view makes it once, and one holder at a time answers for what it makes: the loader, until it hands
