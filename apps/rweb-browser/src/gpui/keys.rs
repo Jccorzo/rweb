@@ -67,7 +67,7 @@ actions!(
 
 /// The application menu: every browser action, with its shortcut. The edit items are the
 /// platform's own (on macOS AppKit sends them to whichever view has the keyboard focus, a web
-/// view included). Its titles are what [`NativeWebViews::edit`] names.
+/// view included). Its titles are what [`super::NativeWebViews::edit`] names.
 pub fn menus() -> Vec<Menu> {
     vec![
         Menu::new("rweb").items([MenuItem::action("Quit rweb", Quit)]),
