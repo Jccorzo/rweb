@@ -7,7 +7,8 @@
 use gpui_kit::component::window_paddings;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, Decorations, Pixels, TestSupportExt as _, Window, div, px, rgba,
+    AnyElement, Context, Decorations, DispatchPhase, HitboxBehavior, MouseDownEvent, Pixels,
+    TestSupportExt as _, Window, canvas, div, px, rgba,
 };
 
 use super::BrowserWindow;
@@ -76,6 +77,7 @@ impl BrowserWindow {
         }
         if let Some(tab) = active.filter(|_| active != before.active) {
             self.find.apply(FindEvent::Close);
+            self.refocus = true;
             self.schedule_idle(tab, cx);
             self.release_native_focus();
         }
@@ -194,8 +196,53 @@ impl BrowserWindow {
                     .children(web)
                     .children(self.render_engine_info(id, cx)),
             )
+            .child(presses(cx, move |w, window, cx| {
+                w.square_pressed(id, window, cx)
+            }))
             .into_any_element()
     }
+
+    /// Any button of the pointer was pressed on the square of tab `id`, before what is under it
+    /// hears of it: the square is the active one from now on, with the focus where it was in it,
+    /// until what was pressed takes it.
+    fn square_pressed(&mut self, id: TabKey, window: &mut Window, cx: &mut Context<Self>) {
+        if id != self.active_id() && self.apply_stage(StageMove::Focus(id), cx).is_ok() {
+            self.give_focus(id, window, cx);
+        }
+    }
+
+    /// Any button of the pointer was pressed on what the window draws, after the square it is on
+    /// heard of it. That is outside of every web view (AppKit gives clicks on a web view to the web
+    /// view): the keyboard focus comes back.
+    pub(super) fn pressed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.release_native_focus();
+        self.tip_sent_away(cx);
+        self.page_pressed(window, cx);
+    }
+}
+
+/// Lies over all of the element it is the last child of, takes no room and nothing of the pointer
+/// from what is under it, and has `heard` hear of every press there before that does: also on a
+/// dialog, a menu or a popover of a page, whose element keeps presses from those around it.
+pub(super) fn presses<F>(cx: &mut Context<BrowserWindow>, heard: F) -> impl IntoElement + use<F>
+where
+    F: Fn(&mut BrowserWindow, &mut Window, &mut Context<BrowserWindow>) + 'static,
+{
+    let view = cx.weak_entity();
+    canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        move |_, over, window, _| {
+            window.on_mouse_event(move |_: &MouseDownEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture && over.is_hovered(window) {
+                    let _ = view.update(cx, |w, cx| heard(w, window, cx));
+                }
+            });
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
 }
 
 /// Where in the window its content is: all of it, or what is inside the shadow and the frame where

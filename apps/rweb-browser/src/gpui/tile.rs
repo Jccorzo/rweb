@@ -22,13 +22,19 @@ use crate::urlbar::{EngineBadge, UrlBar};
 use crate::web::{TabKey, WebSurfaces};
 
 impl BrowserWindow {
-    /// What the page area of tab `id` shows.
+    /// What the page area of tab `id` shows. The active one takes the focus, if it is to be given.
     pub(super) fn render_page(
         &mut self,
         id: TabKey,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let page = self.page_of(id, window, cx);
+        self.focus_asked(id, window, cx);
+        page
+    }
+
+    fn page_of(&mut self, id: TabKey, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         // The document page drawn before, and how much of it.
         let drawn = self.ui.get(&id).and_then(|ui| {
             let (tab, page) = ui.shown?;
@@ -168,6 +174,9 @@ impl BrowserWindow {
             PageOutput::Element(frame) => {
                 ui.inputs.sync(&frame, id, window, cx);
                 ui.focus.sync(frame.tree(), cx);
+                // What of it is gone has no handle any more, and what the page wants the focus for
+                // goes before what had it.
+                self.focus_asked(id, window, cx);
                 self.sync_focus(id, &frame, window, cx);
                 let (Some(tab), Some(ui)) = (self.tabs.tab(id), self.ui.get_mut(&id)) else {
                     return div().into_any_element();

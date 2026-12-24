@@ -83,8 +83,9 @@ use crate::tab::PageOutput;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, AnyWindowHandle, App, Context, Entity, FocusHandle, PathPromptOptions,
-    SharedString, Subscription, Task, TestSupportExt as _, Window, div, px, rgba,
+    AnyElement, AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable as _,
+    PathPromptOptions, SharedString, Subscription, Task, TestSupportExt as _, Window, div, px,
+    rgba,
 };
 use rweb_3d::gpui::{FetchFuture, ModelSource, Scene3dOptions, Scene3dView};
 use rweb_flow::fenwick::{ScrollAlign, ScrollAnchor};
@@ -255,6 +256,8 @@ impl TabWork {
 struct TabUi {
     /// Its page area: whether the focus is in it.
     page_focus: FocusHandle,
+    /// What in its page area had the focus last.
+    had_focus: Option<FocusHandle>,
     /// The field of its address, with the caret and what is half typed.
     url: Entity<InputState>,
     document: Entity<DocumentFlow>,
@@ -354,6 +357,30 @@ impl TabUi {
         }
     }
 
+    /// Whether the page area shows a document.
+    fn shows_document(&self) -> bool {
+        self.shown.is_some() && self.scrolls.is_none() && self.scene.is_none()
+    }
+
+    /// Whether `handle` is that of something its page shows.
+    fn holds(&self, handle: &FocusHandle, cx: &App) -> bool {
+        self.focus.has(handle)
+            || self.inputs.has(handle, cx)
+            || self.shows_document() && self.document.focus_handle(cx) == *handle
+    }
+
+    /// What in its page area has the focus.
+    fn focused(&self, window: &Window, cx: &App) -> Option<FocusHandle> {
+        let focused = window.focused(cx)?;
+        if let Some(node) = self.focus.node(window, cx) {
+            return self.focus.get(node).cloned();
+        }
+        // What was given the focus since the last frame is not known to be in the page area by that
+        // frame.
+        let here = self.page_focus.contains_focused(window, cx) || self.holds(&focused, cx);
+        here.then_some(focused)
+    }
+
     /// The tab shows no page of its own (a failure, a web view, nothing).
     fn no_page(&mut self) {
         self.scene = None;
@@ -375,10 +402,12 @@ pub struct BrowserWindow {
     find_input: Entity<InputState>,
     find: FindBar,
     devtools: Devtools,
+    /// The window's root.
     focus: FocusHandle,
-    /// Whether the focus was in the active tab's page area when last checked
-    /// ([`BrowserWindow::keep_page_focus`]).
-    page_had_focus: bool,
+    /// The next frame gives the active square the focus ([`BrowserWindow::settle_focus`]).
+    refocus: bool,
+    /// What had the focus when the last frame was made.
+    seen: Option<FocusHandle>,
     scene_options: Scene3dOptions,
     cookies: Option<CookieJar>,
     native: Option<Rc<dyn NativeWebViews>>,
@@ -452,7 +481,8 @@ impl BrowserWindow {
             find: FindBar::Closed,
             devtools: Devtools::Closed,
             focus: cx.focus_handle(),
-            page_had_focus: false,
+            refocus: false,
+            seen: None,
             scene_options: Scene3dOptions::default(),
             cookies: None,
             native: None,
@@ -622,45 +652,6 @@ impl BrowserWindow {
             && self.native.as_ref().is_some_and(|n| n.has_focus())
     }
 
-    /// The URL bar's field is drawn only while the user types in it, and the find field only
-    /// while find is open: a field that is not drawn cannot keep the keyboard focus (closing
-    /// or switching tabs while typing would leave it focused and gone, and every shortcut with
-    /// it). The focus goes back to the window's root.
-    fn keep_focus_drawn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let url_gone = self
-            .typing_in(window, cx)
-            .is_some_and(|id| id != self.active_id() || !self.tabs.active().typing().is_text());
-        let find_gone =
-            !matches!(self.find, FindBar::Open { .. }) && has_focus(&self.find_input, window, cx);
-        if url_gone || find_gone {
-            window.focus(&self.focus, cx);
-        }
-        self.keep_page_focus(window, cx);
-    }
-
-    /// Brings the focus back to the window when the page's element that had it is no longer
-    /// drawn (the page changed, or another shows): key events go nowhere from an element that
-    /// is not there. The frame that drops the element is the one being made, so the check
-    /// runs again after it.
-    fn keep_page_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let ui = self.ui.get(&self.active_id());
-        let on_page = ui.is_some_and(|ui| ui.page_focus.contains_focused(window, cx));
-        let elsewhere = self.focus.contains_focused(window, cx)
-            || self.typing_in(window, cx).is_some()
-            || has_focus(&self.find_input, window, cx);
-        if self.page_had_focus && !on_page && !elsewhere {
-            window.focus(&self.focus, cx);
-        }
-        self.page_had_focus = on_page;
-    }
-
-    /// The tab the focus is in the address field of.
-    fn typing_in(&self, window: &Window, cx: &App) -> Option<TabKey> {
-        let mut fields = self.ui.iter();
-        let (id, _) = fields.find(|(_, ui)| has_focus(&ui.url, window, cx))?;
-        Some(*id)
-    }
-
     /// The tabs.
     pub fn tabs(&self) -> &Tabs {
         &self.tabs
@@ -774,6 +765,7 @@ impl BrowserWindow {
                 id,
                 TabUi {
                     page_focus: cx.focus_handle().tab_stop(false),
+                    had_focus: None,
                     url,
                     document,
                     scene: None,
@@ -812,13 +804,6 @@ impl BrowserWindow {
     /// Closes tab `index`: its page, runtime tab, views and tasks go.
     pub fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.set_engine_info(None, cx);
-        // Its address field goes with it.
-        if self
-            .typing_in(window, cx)
-            .is_some_and(|id| self.tabs.id(index) == Some(id))
-        {
-            window.focus(&self.focus, cx);
-        }
         if let Some(tab) = self.tabs.id(index) {
             let _ = self.apply_stage(StageMove::Close(tab), cx);
         }
@@ -858,7 +843,9 @@ impl BrowserWindow {
             Typing::Text { text } => text.clone(),
             _ => current,
         };
-        ui.url.update(cx, |s, cx| {
+        let url = ui.url.clone();
+        self.end_composition(window, cx);
+        url.update(cx, |s, cx| {
             s.set_value(text, window, cx);
             s.focus(window, cx);
         });
@@ -888,7 +875,7 @@ impl BrowserWindow {
             InputEvent::PressEnter { .. } => {
                 let text = state.read(cx).value().to_string();
                 self.submit_in(id, &text, cx);
-                window.focus(&self.focus, cx);
+                self.take_focus(&self.focus.clone(), window, cx);
             }
             InputEvent::Blur => {
                 // A blur is reported after the fact: when the bar has the focus again by now
@@ -913,6 +900,7 @@ impl BrowserWindow {
     pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.release_native_focus();
         self.find.apply(FindEvent::Open);
+        self.end_composition(window, cx);
         self.find_input.update(cx, |s, cx| s.focus(window, cx));
         cx.notify();
     }
@@ -1106,7 +1094,7 @@ impl BrowserWindow {
 
 /// Whether the focus is in the text field `field`.
 fn has_focus(field: &Entity<InputState>, window: &Window, cx: &App) -> bool {
-    gpui_kit::Focusable::focus_handle(field.read(cx), cx).is_focused(window)
+    field.focus_handle(cx).is_focused(window)
 }
 
 fn chrome_button(
@@ -1130,12 +1118,14 @@ impl Render for BrowserWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_ui(window, cx);
         self.fit(window, cx);
-        self.keep_focus_drawn(window, cx);
-        if self.page_had_focus {
-            cx.on_next_frame(window, |this, window, cx| this.keep_page_focus(window, cx));
-        }
+        self.settle_focus(window, cx);
         let stage = self.render_stage(window, cx);
         self.sync_overlays();
+        // What this frame leaves out may be what has the focus.
+        self.seen = window.focused(cx);
+        if !self.focus.is_focused(window) {
+            cx.on_next_frame(window, |this, window, cx| this.bring_focus_back(window, cx));
+        }
         div()
             .id("browser")
             .key_context(KEY_CONTEXT)
@@ -1191,13 +1181,6 @@ impl Render for BrowserWindow {
             .on_action(cx.listener(|this, _: &ScrollToBottom, window, cx| {
                 this.scroll_key(Key::End, false, window, cx)
             }))
-            // A click anywhere the window draws is a click outside every web view (AppKit
-            // gives clicks on a web view to the web view): the keyboard focus comes back.
-            .capture_any_mouse_down(cx.listener(|this, _, window, cx| {
-                this.release_native_focus();
-                this.tip_sent_away(cx);
-                this.page_pressed(window, cx);
-            }))
             .capture_key_down(cx.listener(|this, event, window, cx| {
                 this.page_key(event, window, cx);
             }))
@@ -1208,7 +1191,7 @@ impl Render for BrowserWindow {
                 }
                 if this.tabs.active().typing().is_text() {
                     this.tabs.active_mut().type_event(TypingEvent::Escape);
-                    window.focus(&this.focus, cx);
+                    this.take_focus(&this.focus.clone(), window, cx);
                 } else {
                     this.close_find(cx);
                 }
@@ -1217,5 +1200,7 @@ impl Render for BrowserWindow {
             .child(self.render_tab_strip(cx))
             .child(stage)
             .children(self.render_devtools(cx))
+            // The last child, so that it hears a press whatever it is on.
+            .child(stage::presses(cx, Self::pressed))
     }
 }

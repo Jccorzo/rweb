@@ -559,6 +559,11 @@ impl PageFocus {
         self.held.get(id).map(|held| &held.handle)
     }
 
+    /// Whether `handle` is that of a node.
+    pub(super) fn has(&self, handle: &FocusHandle) -> bool {
+        self.held.iter().any(|(_, held)| held.handle == *handle)
+    }
+
     /// The node with the focus.
     pub(super) fn node(&self, window: &Window, cx: &App) -> Option<NodeId> {
         self.held_by(window, cx).map(|(id, _)| id)

@@ -49,9 +49,9 @@ use gpui_kit::component::radio::Radio;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, BoxShadow, Context, ElementId, Entity, FocusHandle, Focusable as _,
-    FontWeight, ObjectFit, Role, SharedString, StyleRefinement, Subscription, TestSupportExt as _,
-    WeakEntity, Window, canvas, div, img, px, rgba,
+    AnyElement, App, BoxShadow, Context, ElementId, Entity, EntityInputHandler as _, FocusHandle,
+    Focusable as _, FontWeight, ObjectFit, Role, SharedString, StyleRefinement, Subscription,
+    TestSupportExt as _, WeakEntity, Window, canvas, div, img, px, rgba,
 };
 use rweb_flow::flat::style as text_style;
 use rweb_flow::gpui::{TextView, TextViews};
@@ -262,6 +262,24 @@ impl PageInputs {
         };
         window.focus(&handle, cx);
         true
+    }
+
+    /// Whether `handle` is that of a field.
+    pub(super) fn has(&self, handle: &FocusHandle, cx: &App) -> bool {
+        self.fields.values().any(|held| match &held.field {
+            Field::Line(s) => s.read(cx).focus_handle(cx) == *handle,
+            Field::Lines(s) => s.read(cx).focus_handle(cx) == *handle,
+        })
+    }
+
+    /// The field with the focus keeps what an input method is composing in it, as it stands.
+    pub(super) fn end_composition(&self, window: &mut Window, cx: &mut App) {
+        let focused = self.focused(window, cx).and_then(|id| self.fields.get(&id));
+        match focused.map(|held| &held.field) {
+            Some(Field::Line(s)) => s.update(cx, |s, cx| s.unmark_text(window, cx)),
+            Some(Field::Lines(s)) => s.update(cx, |s, cx| s.unmark_text(window, cx)),
+            None => {}
+        }
     }
 
     /// The text input whose field has the focus.

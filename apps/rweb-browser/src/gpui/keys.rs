@@ -4,8 +4,9 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    App, Context, KeyBinding, KeyBindingContextPredicate, KeyDownEvent, Keystroke, Menu, MenuItem,
-    OsAction, Window, actions,
+    App, Context, EntityInputHandler as _, FocusHandle, Focusable as _, KeyBinding,
+    KeyBindingContextPredicate, KeyContext, KeyDownEvent, Keystroke, Menu, MenuItem, OsAction,
+    Window, actions,
 };
 use rweb_flow::gpui::{
     ScrollLineDown, ScrollLineUp, ScrollPageDown, ScrollPageUp, ScrollToBottom, ScrollToTop,
@@ -13,7 +14,9 @@ use rweb_flow::gpui::{
 use rweb_view::behaviour;
 use rweb_view::overlay::{OverlayKey, OverlayKind};
 
-use super::{BrowserWindow, TabUi, page};
+use super::{BrowserWindow, TabUi, has_focus, page};
+use crate::desks::StageMove;
+use crate::find::FindBar;
 use crate::page::PageFrame;
 use crate::scroll::Key;
 use crate::tab::{PageOutput, PageView};
@@ -194,7 +197,160 @@ fn stroke<'a>(k: &'a Keystroke, cx: &App) -> behaviour::Keystroke<'a> {
     }
 }
 
+/// Whether a menu that the component library draws has the focus, as the context menu of a text field
+/// on Linux: `stack` is of the key contexts around what has it. It lies beside all that is the
+/// browser's, keeps its keys, and gives the focus back by itself.
+fn menu_has_focus(stack: &[KeyContext]) -> bool {
+    !stack.is_empty() && !stack.iter().any(|context| context.contains(KEY_CONTEXT))
+}
+
 impl BrowserWindow {
+    // --- The focus ---------------------------------------------------------------------------
+    //
+    // A key goes to what has the focus. From what the last frame did not draw it goes nowhere, and
+    // no shortcut does anything: so the focus is always in something that is drawn. Where nothing
+    // else can have it, the window's root has it, which stands for the active square while that is
+    // the only one; with several, the page area of the active one does, for Tab goes on from there.
+
+    /// Has the active square be the one with the focus, once per frame and before the pages are
+    /// made. What it leaves for a page to be given ([`BrowserWindow::refocus`]) that page is given
+    /// as it is made.
+    pub(super) fn settle_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let on_screen = self.tabs.desks().on_screen();
+        for id in &on_screen {
+            if let Some(ui) = self.ui.get_mut(id)
+                && let Some(focused) = ui.focused(window, cx)
+            {
+                ui.had_focus = Some(focused);
+            }
+        }
+        if self.is_in_menu(window) {
+            return;
+        }
+        if !self.refocus
+            && let Some(id) = self.square_with_focus(window, cx)
+            && id != self.active_id()
+        {
+            // Tab went on into another square.
+            let _ = self.apply_stage(StageMove::Focus(id), cx);
+            self.refocus = false;
+        }
+        if self.refocus && !on_screen.contains(&self.active_id()) {
+            self.take_focus(&self.focus.clone(), window, cx);
+            self.refocus = false;
+        }
+        if !self.refocus {
+            self.bring_focus_back(window, cx);
+        }
+    }
+
+    /// Brings the focus back to the window when what had it is not drawn any more: its square went,
+    /// or its page changed. The frame that leaves it out is the one being made, so this is done
+    /// again after it.
+    pub(super) fn bring_focus_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focus_is_nowhere(window, cx) {
+            self.take_focus(&self.focus.clone(), window, cx);
+        }
+        let on_screen = self.tabs.desks().on_screen();
+        let id = self.active_id();
+        if self.focus.is_focused(window)
+            && on_screen.len() > 1
+            && on_screen.contains(&id)
+            && let Some(ui) = self.ui.get(&id)
+        {
+            window.focus(&ui.page_focus, cx);
+        }
+    }
+
+    /// Whether the focus is in nothing that is drawn. The address field is drawn only while the user
+    /// types in it, and the find field only while find is open.
+    fn focus_is_nowhere(&self, window: &Window, cx: &App) -> bool {
+        let Some(focused) = window.focused(cx) else {
+            return true;
+        };
+        let mut fields = self.ui.iter();
+        if let Some((id, _)) = fields.find(|(_, ui)| has_focus(&ui.url, window, cx)) {
+            let typing = self.tabs.tab(*id).is_some_and(|t| t.typing().is_text());
+            return !typing || !self.tabs.desks().is_on_screen(*id);
+        }
+        if has_focus(&self.find_input, window, cx) {
+            return !matches!(self.find, FindBar::Open { .. })
+                || !self.tabs.desks().is_on_screen(self.active_id());
+        }
+        // All that is in the window is in its key context, and what the last frame did not draw in
+        // none. What was given the focus since is drawn by the next one.
+        self.seen.as_ref() == Some(&focused) && window.context_stack().is_empty()
+    }
+
+    /// Whether a menu of the component library has the focus. A window that has drawn nothing has no
+    /// contexts to ask for.
+    fn is_in_menu(&self, window: &Window) -> bool {
+        self.seen.is_some() && menu_has_focus(&window.context_stack())
+    }
+
+    /// The square on screen with the focus in its page area or its address field.
+    fn square_with_focus(&self, window: &Window, cx: &App) -> Option<TabKey> {
+        let mut on_screen = self.tabs.desks().on_screen().into_iter();
+        on_screen.find(|id| {
+            self.ui.get(id).is_some_and(|ui| {
+                ui.focused(window, cx).is_some() || has_focus(&ui.url, window, cx)
+            })
+        })
+    }
+
+    /// Gives the focus to the square of tab `id` if a move of the stage asked for that and it is the
+    /// active one.
+    pub(super) fn focus_asked(&mut self, id: TabKey, window: &mut Window, cx: &mut Context<Self>) {
+        if self.refocus && id == self.active_id() && !self.is_in_menu(window) {
+            self.give_focus(id, window, cx);
+        }
+    }
+
+    /// Gives the focus to square `id`, the active one: to the field of its address while the user
+    /// types in it, else to what had it there last, else to its document, else to what stands for
+    /// the square.
+    pub(super) fn give_focus(&mut self, id: TabKey, window: &mut Window, cx: &mut Context<Self>) {
+        self.refocus = false;
+        let (Some(tab), Some(ui)) = (self.tabs.tab(id), self.ui.get(&id)) else {
+            return;
+        };
+        let had = ui.had_focus.as_ref().filter(|had| ui.holds(had, cx));
+        let to = if tab.typing().is_text() {
+            ui.url.focus_handle(cx)
+        } else if let Some(had) = had {
+            had.clone()
+        } else if ui.shows_document() {
+            ui.document.focus_handle(cx)
+        } else if self.tabs.desks().on_screen().len() > 1 {
+            ui.page_focus.clone()
+        } else {
+            self.focus.clone()
+        };
+        self.take_focus(&to, window, cx);
+    }
+
+    /// Moves the focus to `to`: the one way the window itself does. A press moves it by itself.
+    pub(super) fn take_focus(&self, to: &FocusHandle, window: &mut Window, cx: &mut Context<Self>) {
+        if !to.is_focused(window) {
+            self.end_composition(window, cx);
+            window.focus(to, cx);
+        }
+    }
+
+    /// The field with the focus keeps what an input method is composing in it, as it stands. A field
+    /// that only loses the focus goes on composing: the next letter typed in it would take the
+    /// place of what was.
+    pub(super) fn end_composition(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut fields: Vec<_> = self.ui.values().map(|ui| ui.url.clone()).collect();
+        fields.push(self.find_input.clone());
+        if let Some(field) = fields.iter().find(|f| has_focus(f, window, cx)) {
+            field.update(cx, |s, cx| s.unmark_text(window, cx));
+        }
+        for ui in self.ui.values() {
+            ui.inputs.end_composition(window, cx);
+        }
+    }
+
     // --- Scrolling an interactive page -------------------------------------------------------
 
     /// The user pressed a key that scrolls: the interactive page in front takes it, when the
@@ -280,14 +436,15 @@ impl BrowserWindow {
         }
     }
 
-    /// Whether the page of tab `id` has the keys: the tab is the active one, the focus is in the
-    /// page, or nowhere, and nothing the browser shows lies over it.
+    /// Whether the page of tab `id` has the keys: its square is the active one and on screen, the
+    /// focus is in the page, or nowhere, and nothing the browser shows lies over it.
     fn has_keys(&self, id: TabKey, window: &Window, cx: &App) -> bool {
-        let Some(ui) = self.ui.get(&id).filter(|_| id == self.active_id()) else {
+        if id != self.active_id() || !self.tabs.desks().is_on_screen(id) {
             return false;
-        };
-        let on_page = ui.page_focus.contains_focused(window, cx) || self.focus.is_focused(window);
-        on_page && self.engine_info.is_none()
+        }
+        let ui = self.ui.get(&id);
+        let on_page = ui.is_some_and(|ui| ui.focused(window, cx).is_some());
+        (on_page || self.focus.is_focused(window)) && self.engine_info.is_none()
     }
 
     // --- Dialogs, popovers and menus of the page ---------------------------------------------
@@ -416,6 +573,10 @@ impl BrowserWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if id != self.active_id() {
+            // What its page wants the focus for waits until the square is the active one.
+            return;
+        }
         let (tree, controls) = (frame.tree(), frame.controls());
         let has_keys = self.has_keys(id, window, cx);
         let Some(ui) = self.ui.get_mut(&id) else {
