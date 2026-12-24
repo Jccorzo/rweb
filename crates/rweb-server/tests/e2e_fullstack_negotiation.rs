@@ -43,8 +43,8 @@ use rweb_example_orders::models::{Order, OrderLine, OrderStatus, money};
 use rweb_example_orders::orders;
 use rweb_protocol::frame::{Frame, FrameDecoder, FrameKind, FrameLimits};
 use rweb_protocol::http::{
-    HEADER_GUESTS, MEDIA_FRAME, MEDIA_HTML, MEDIA_MARKDOWN, RpcName, STATUS_SCHEMA_CONFLICT,
-    guest_path,
+    ACCEPT_PLAIN_FRAMES, HEADER_GUESTS, MEDIA_FRAME, MEDIA_HTML, MEDIA_MARKDOWN, RpcName,
+    STATUS_SCHEMA_CONFLICT, guest_path,
 };
 use rweb_protocol::payload::RouteHeader;
 use rweb_protocol::route::RoutePattern;
@@ -603,13 +603,34 @@ async fn no_server_only_token_reaches_a_client() {
         let asked = paths.iter().any(|path| route.matches(path).is_some());
         assert!(asked, "no path is of {}", page.route);
     }
+    // As a client asks for it, and with frames that are not compressed, whose text can be read: as
+    // the values of the Rust SDK, and in the forms any language can write.
+    let written = format!(
+        "{ACCEPT_PLAIN_FRAMES};level={};scene={}",
+        rweb_view::vocab::LEVEL,
+        rweb::scene::wire::FORMAT_VERSION,
+    );
     for path in paths {
-        let reply = guard("a page's frame stream", get(&running, path, MEDIA_FRAME)).await;
-        assert_eq!(reply.status, StatusCode::OK, "{path}");
-        received.push((
-            format!("{path} stream"),
-            String::from_utf8_lossy(&reply.body()).into_owned(),
-        ));
+        for accept in [MEDIA_FRAME, ACCEPT_PLAIN_FRAMES, &written] {
+            let reply = guard("a page's frame stream", get(&running, path, accept)).await;
+            assert_eq!(reply.status, StatusCode::OK, "{path}");
+            received.push((
+                format!("{path} stream ({accept})"),
+                String::from_utf8_lossy(&reply.body()).into_owned(),
+            ));
+        }
+    }
+    // The check reads what a page shows.
+    for (path, shows) in [
+        ("/orders", "Customer"),
+        (DELIVERY, "Recipient"),
+        ("/showroom", "/models/"),
+    ] {
+        for accept in [ACCEPT_PLAIN_FRAMES, &written] {
+            let what = format!("{path} stream ({accept})");
+            let (_, text) = received.iter().find(|(w, _)| *w == what).unwrap();
+            assert!(text.contains(shows), "{what} does not say `{shows}`");
+        }
     }
     for name in [
         "orders::load_order",
