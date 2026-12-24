@@ -21,6 +21,7 @@ pub mod address;
 pub mod ahead;
 pub mod bsp;
 pub mod cli;
+pub mod desks;
 pub mod devtools;
 pub mod embedder;
 pub mod find;
