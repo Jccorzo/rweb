@@ -31,6 +31,7 @@ pub mod net;
 pub mod page;
 pub mod providers;
 pub mod scroll;
+pub mod synthesis;
 pub mod tab;
 pub mod tabs;
 pub mod tip;
