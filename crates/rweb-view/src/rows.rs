@@ -83,7 +83,8 @@ impl RowTemplates {
     /// the templates it declares for them: see the module documentation.
     pub(crate) fn shorten(&mut self, mut ops: Vec<Op>, limits: &Limits) -> Vec<Op> {
         let before = self.0.len();
-        // A use takes the place of the first operation of its row, and the others go at the end.
+        // A use takes the place of its row's first operation, and the row's others are dropped once
+        // all rows were looked at.
         let mut stays = vec![true; ops.len()];
         let mut look: Vec<Range<usize>> = std::iter::once(0..ops.len()).collect();
         while !look.is_empty() {
