@@ -2824,6 +2824,55 @@ fn two_tabs_whose_streams_break_off_ask_the_module_s_address_once_for_both() {
 }
 
 #[test]
+fn a_tab_whose_stream_breaks_off_after_the_address_gave_nothing_says_so() {
+    use rweb_runtime::transport::TransferKind;
+    let served = Served::start(offering_several(
+        [actions_module(1), others_module(1)],
+        ServerConfig::default(),
+    ));
+    served.stream_bytes(StreamBytes::Cut);
+    served.answer(ModuleAnswer::NotFound);
+    served.module_gate.close();
+    let (mut tabs, _) = two_tabs();
+    // The first tab's stream broke off: it asked the address, whose answer waits.
+    let mut first = tabs[0].submit(&served.url(ACTIONS)).unwrap();
+    let ended = poll_until(&mut first.future, || module_requests(&served) == 1);
+    assert!(ended.is_none(), "the navigation ended before it asked");
+    // The second waits for its own stream.
+    served.bytes_gate.close();
+    let mut second = tabs[1].submit(&served.url(ACTIONS)).unwrap();
+    let ended = poll_until(&mut second.future, || {
+        tabs[1].guest_progress() == Some(GuestPhase::Fetching)
+    });
+    assert!(ended.is_none(), "the navigation ended before `fetching`");
+    // The address gives nothing. The second's stream may still bring the module, for both.
+    served.module_gate.open();
+    let stats = tabs[0].runtime_tab().unwrap().context().stats.clone();
+    let ended = poll_until(&mut first.future, || {
+        let mut log = stats.log().into_iter();
+        log.any(|e| matches!(e.kind, TransferKind::Answer { status: 404, .. }))
+    });
+    assert!(ended.is_none(), "it waits for the other's stream");
+    for t in &tabs {
+        assert_eq!(t.guest_progress(), Some(GuestPhase::Fetching));
+    }
+    // It does not.
+    served.bytes_gate.open();
+    drive_both(&mut tabs, [first, second]);
+    for t in &tabs {
+        assert!(
+            matches!(
+                t.guest_phase(),
+                Some(GuestPhase::Failed { step: GuestStep::Fetch, ref reason }) if reason.contains("404")
+            ),
+            "{:?}",
+            t.guest_phase()
+        );
+    }
+    assert_eq!(module_requests(&served), 1);
+}
+
+#[test]
 fn a_tab_closed_while_two_share_a_fetch_leaves_the_other_its_module() {
     let served = Served::start(split_server(actions_module(1), others_module(1)));
     let (mut tabs, compiles) = two_tabs();
