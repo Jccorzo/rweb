@@ -883,6 +883,16 @@ Nothing is on crates.io; every crate has `publish = false`.
     `SceneError`; `FrameWriter.scene`, `askedScene`, `isOriginPath`;
   - `examples/node-pages`: the showroom of the orders example (`/showroom`), with models it makes when it
     starts; `rweb-bench --shell-check` reads it in Chrome, in words.
+- Several web surfaces of a window shown at once, each in a place of its own (`docs/WEBVIEW.md`). The
+  browser's window still shows one page at a time:
+  - `rweb-webview`: `SurfaceMove::SetShown` shows up to 4 surfaces (`MAX_SHOWN_SURFACES`) and no other,
+    and wakes those that sleep; more, or a closed one among them, are refused and nothing changes
+    (`MoveError::TooManyShown`). `SurfaceMove::OpenBeside` opens one beside those shown, and
+    `SurfaceMove::SetInFlight` hides one alone while its tab moves on or off the screen.
+    `SurfacePool::all_shown`; `SurfacePool::shown` is the one shown when it is alone;
+  - `apps/rweb-browser`: `WebSurfaces::set_shown`, `set_in_flight` and `place_many` say which tabs are on
+    the screen, which of them move and where each is; only the web views whose own place changed
+    move. A page a tab opens later is shown, placed and hidden as its tab is then.
 
 ### Changed
 

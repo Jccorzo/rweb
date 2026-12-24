@@ -6,9 +6,17 @@
 //! itself: it holds the [`SurfaceId`] of one in its slot (see [`crate::tab::Slot::Web`]), and
 //! [`WebSurfaces`] owns the window's [`SurfacePool`] and the surfaces a backend made. Every
 //! move goes through [`SurfacePool::apply`], and [`WebSurfaces`] carries out the effects it
-//! returns in one place (create, navigate, show or hide, hibernate, destroy). The tab list
-//! says which tab is in front ([`WebSurfaces::set_active`]); the surface of that tab is the
-//! one shown.
+//! returns in one place (create, navigate, show or hide, hibernate, destroy).
+//!
+//! # Which are shown, and where
+//!
+//! The window says which tabs are on the screen ([`WebSurfaces::set_shown`], up to
+//! [`MAX_SHOWN_SURFACES`]; the tab list, which has one tab in front, says it with
+//! [`WebSurfaces::set_active`]), where each is ([`WebSurfaces::place_many`], or
+//! [`WebSurfaces::place`] for one page area they all fill) and which of them moves on or off
+//! the screen ([`WebSurfaces::set_in_flight`]). All of it is said of tabs, not of surfaces: a
+//! tab whose page is still loading, or is not HTML, has no surface, and the one it opens later
+//! starts as the tab is then.
 //!
 //! # What surfaces send
 //!
@@ -28,7 +36,7 @@
 //! ([`crate::tab::NotShown::NoWebView`]), never a panic and never the generic error.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::rc::Rc;
 
@@ -38,7 +46,7 @@ use rweb_webview::cookie_bridge::{
     Dropped, WebCookie, export_to_surface, import_from_surface, purge_after_handoff,
 };
 use rweb_webview::lifecycle::{
-    DEFAULT_MAX_HIDDEN_LIVE, Effect, MoveError, SurfaceMove, Transition,
+    DEFAULT_MAX_HIDDEN_LIVE, Effect, MAX_SHOWN_SURFACES, MoveError, SurfaceMove, Transition,
 };
 use rweb_webview::surface::{
     NavigationRequest, NavigationResponse, Scroll, SurfaceBounds, SurfaceConfig, SurfaceError,
@@ -313,10 +321,48 @@ struct Backend {
     pool: SurfacePool,
     live: BTreeMap<SurfaceId, Box<dyn WebSurface>>,
     owners: BTreeMap<SurfaceId, TabKey>,
-    active: Option<TabKey>,
-    /// Where the page area is: every web view sits there.
-    placement: Placement,
+    /// The tabs on the screen, with a surface or without.
+    shown: BTreeSet<TabKey>,
+    /// The tabs that move on or off the screen, with a surface or without.
+    in_flight: BTreeSet<TabKey>,
+    /// Where the page area is: the web view of a tab without a place of its own sits there.
+    page_area: Placement,
+    /// Where each tab placed on its own is, while it is shown or has a surface.
+    placements: BTreeMap<TabKey, Placement>,
     devtools: bool,
+}
+
+impl Backend {
+    /// The surface tab `key` has.
+    fn surface_of(&self, key: TabKey) -> Option<SurfaceId> {
+        self.owners
+            .iter()
+            .find(|(_, owner)| **owner == key)
+            .map(|(id, _)| *id)
+    }
+
+    /// Where surface `id` sits: where its tab was last placed, else the page area.
+    fn bounds_of(&self, id: SurfaceId) -> SurfaceBounds {
+        self.owners
+            .get(&id)
+            .and_then(|key| self.placements.get(key))
+            .unwrap_or(&self.page_area)
+            .bounds()
+            .unwrap_or_default()
+    }
+
+    /// Surface `id` is closed: no tab has it any more.
+    fn disown(&mut self, id: SurfaceId) {
+        self.owners.remove(&id);
+        self.forget_places();
+    }
+
+    /// Drops the places of tabs that are neither shown nor have a surface.
+    fn forget_places(&mut self) {
+        let (shown, owners) = (&self.shown, &self.owners);
+        self.placements
+            .retain(|key, _| shown.contains(key) || owners.values().any(|owner| owner == key));
+    }
 }
 
 /// One window's web surfaces. See the module documentation.
@@ -372,8 +418,10 @@ impl WebSurfaces {
             pool: SurfacePool::new(max_hidden_live),
             live: BTreeMap::new(),
             owners: BTreeMap::new(),
-            active: None,
-            placement: Placement::default(),
+            shown: BTreeSet::new(),
+            in_flight: BTreeSet::new(),
+            page_area: Placement::default(),
+            placements: BTreeMap::new(),
             devtools: cfg!(debug_assertions),
         });
         self
@@ -399,28 +447,59 @@ impl WebSurfaces {
     /// The tab `key` is the one in front (or none is): its surface is shown, any other
     /// hidden. The tab list calls this on every select, new tab and close.
     pub fn set_active(&self, key: Option<TabKey>) {
-        let target = {
+        // A web view that cannot be made again is closed; there is nothing to show instead.
+        let _ = self.set_shown(key.as_slice());
+    }
+
+    /// The tabs `keys` are the ones on the screen: their surfaces are shown, any other hidden.
+    /// A tab without a surface counts too, and one it opens later is shown. More than
+    /// [`MAX_SHOWN_SURFACES`] tabs are refused, and nothing changes. A web view that could not
+    /// be made or shown is an error too, once the others are; one not made is closed. Without
+    /// a backend there is nothing to show, and that is `Ok`.
+    pub fn set_shown(&self, keys: &[TabKey]) -> Result<(), WebError> {
+        let keys: BTreeSet<TabKey> = keys.iter().copied().collect();
+        if keys.len() > MAX_SHOWN_SURFACES {
+            return Err(WebError::Move(MoveError::TooManyShown {
+                count: keys.len(),
+                max: MAX_SHOWN_SURFACES,
+            }));
+        }
+        let owned = {
+            let mut guard = self.backend.borrow_mut();
+            let Some(b) = guard.as_mut() else {
+                return Ok(());
+            };
+            // As in the pool: a tab that is not on the screen has nowhere to land.
+            b.in_flight.retain(|key| keys.contains(key));
+            b.shown = keys;
+            b.forget_places();
+            b.shown.iter().filter_map(|k| b.surface_of(*k)).collect()
+        };
+        self.apply(SurfaceMove::SetShown(owned), None).map(|_| ())
+    }
+
+    /// The tab `key` started moving on or off the screen, or landed. The window draws the tab
+    /// while it moves, and a web view is above everything the window draws: its surface hides,
+    /// alone, until it lands. A tab may start before it is shown; one that is not among those
+    /// shown next has landed.
+    pub fn set_in_flight(&self, key: TabKey, flying: bool) {
+        let owned = {
             let mut guard = self.backend.borrow_mut();
             let Some(b) = guard.as_mut() else { return };
-            b.active = key;
-            let owned = key.and_then(|k| {
-                b.owners
-                    .iter()
-                    .find(|(_, owner)| **owner == k)
-                    .map(|(id, _)| *id)
-            });
-            match owned {
-                Some(id) => Some(SurfaceMove::Show(id)),
-                None => b.pool.shown().map(SurfaceMove::Hide),
+            if flying {
+                b.in_flight.insert(key);
+            } else {
+                b.in_flight.remove(&key);
             }
+            b.surface_of(key)
         };
-        if let Some(mv) = target {
-            let _ = self.apply(mv, Vec::new());
+        if let Some(id) = owned {
+            let _ = self.apply(SurfaceMove::SetInFlight { id, flying }, None);
         }
     }
 
     /// Opens a surface for tab `key` at `url`, scrolled to `scroll` once loaded, with
-    /// `cookies` in its store first; shown if the tab is in front.
+    /// `cookies` in its store first; shown, beside any others, if the tab is on the screen.
     pub fn open(
         &self,
         key: TabKey,
@@ -428,26 +507,27 @@ impl WebSurfaces {
         scroll: Scroll,
         cookies: Vec<WebCookie>,
     ) -> Result<SurfaceId, WebError> {
-        let show = self
-            .backend
-            .borrow()
-            .as_ref()
-            .ok_or(WebError::NoBackend)?
-            .active
-            == Some(key);
-        let t = self.apply(
-            SurfaceMove::Open {
-                url: url.to_owned(),
+        let url = url.to_owned();
+        let (shown, flying) = {
+            let guard = self.backend.borrow();
+            let b = guard.as_ref().ok_or(WebError::NoBackend)?;
+            (b.shown.contains(&key), b.in_flight.contains(&key))
+        };
+        let mv = if shown {
+            SurfaceMove::OpenBeside {
+                url,
                 scroll,
-                show,
-            },
-            cookies,
-        )?;
-        let id = t.opened.ok_or(WebError::NoBackend)?;
-        if let Some(b) = self.backend.borrow_mut().as_mut() {
-            b.owners.insert(id, key);
-        }
-        Ok(id)
+                flying,
+            }
+        } else {
+            SurfaceMove::Open {
+                url,
+                scroll,
+                show: false,
+            }
+        };
+        let t = self.apply(mv, Some((key, cookies)))?;
+        t.opened.ok_or(WebError::NoBackend)
     }
 
     /// Sends surface `id` to `url` (the browser's own load).
@@ -457,16 +537,16 @@ impl WebSurfaces {
                 id,
                 url: url.to_owned(),
             },
-            Vec::new(),
+            None,
         )
         .map(|_| ())
     }
 
     /// Closes surface `id` for good (its tab closed, or went back to the Rust engine).
     pub fn close(&self, id: SurfaceId) {
-        let _ = self.apply(SurfaceMove::Close(id), Vec::new());
+        let _ = self.apply(SurfaceMove::Close(id), None);
         if let Some(b) = self.backend.borrow_mut().as_mut() {
-            b.owners.remove(&id);
+            b.disown(id);
         }
     }
 
@@ -478,7 +558,7 @@ impl WebSurfaces {
             generation,
             url: url.to_owned(),
         };
-        self.apply(mv, Vec::new()).is_ok()
+        self.apply(mv, None).is_ok()
     }
 
     /// Surface `id`'s web view of `generation` reported its scroll offset; `false` when that
@@ -489,38 +569,68 @@ impl WebSurfaces {
             generation,
             scroll,
         };
-        self.apply(mv, Vec::new()).is_ok()
+        self.apply(mv, None).is_ok()
     }
 
     /// The number of overlays open over the page area (the window owns the count): no
     /// surface is visible while one is.
     pub fn set_overlays(&self, n: usize) {
-        let _ = self.apply(SurfaceMove::Overlays(n), Vec::new());
+        let _ = self.apply(SurfaceMove::Overlays(n), None);
     }
 
     /// The page area is at `bounds` (logical pixels from the window's top-left corner) on a
     /// display of `scale` device pixels per logical pixel: the window reports it every frame,
     /// and the web views move only when either changed (see [`Placement`]). Returns whether
-    /// they moved.
+    /// they moved. For a window that shows one page at a time: every web view sits there, but
+    /// those whose tab [`WebSurfaces::place_many`] gave a place of its own.
     pub fn place(&self, bounds: SurfaceBounds, scale: f64) -> bool {
         let mut guard = self.backend.borrow_mut();
         let Some(b) = guard.as_mut() else {
             return false;
         };
-        let Some(bounds) = b.placement.place(bounds, scale) else {
+        let Some(bounds) = b.page_area.place(bounds, scale) else {
             return false;
         };
-        for s in b.live.values_mut() {
-            // A web view that cannot move now is moved on the next change; its error is the
-            // backend's to report.
-            let _ = s.set_bounds(bounds);
+        for (id, s) in &mut b.live {
+            let own = b.owners.get(id).and_then(|key| b.placements.get(key));
+            if own.is_none() {
+                // A web view that cannot move now is moved on the next change; its error is
+                // the backend's to report.
+                let _ = s.set_bounds(bounds);
+            }
         }
         true
     }
 
-    /// Where the web views were last placed, if anywhere yet.
+    /// Each tab of `areas` has its page at the bounds beside it, on a display of `scale`: the
+    /// window reports it every frame, and only the web views whose own bounds, or the scale,
+    /// changed move. Returns how many moved. A tab keeps its place while it is shown or has a
+    /// surface, so a web view made for it later (its page is still loading, or its surface
+    /// sleeps) starts there; a tab of `areas` without a web view moves nothing.
+    pub fn place_many(&self, areas: &[(TabKey, SurfaceBounds)], scale: f64) -> usize {
+        let mut guard = self.backend.borrow_mut();
+        let Some(b) = guard.as_mut() else {
+            return 0;
+        };
+        let mut moved = 0;
+        for (key, bounds) in areas {
+            let placement = b.placements.entry(*key).or_default();
+            let Some(bounds) = placement.place(*bounds, scale) else {
+                continue;
+            };
+            let id = b.surface_of(*key);
+            if let Some(s) = id.and_then(|id| b.live.get_mut(&id))
+                && s.set_bounds(bounds).is_ok()
+            {
+                moved += 1;
+            }
+        }
+        moved
+    }
+
+    /// Where the page area was last placed ([`WebSurfaces::place`]), if anywhere yet.
     pub fn bounds(&self) -> Option<SurfaceBounds> {
-        self.backend.borrow().as_ref()?.placement.bounds()
+        self.backend.borrow().as_ref()?.page_area.bounds()
     }
 
     /// The generation of `id`'s web view, if it is live.
@@ -536,7 +646,8 @@ impl WebSurfaces {
             .map_or(SurfaceState::Closed, |b| b.pool.state(id))
     }
 
-    /// Whether `id` is visible: live, its tab in front, no overlay open.
+    /// Whether `id` is visible: live, its tab on the screen and not in flight, no overlay
+    /// open.
     pub fn is_visible(&self, id: SurfaceId) -> bool {
         self.backend
             .borrow()
@@ -612,14 +723,24 @@ impl WebSurfaces {
     }
 
     /// Applies `mv` to the pool and carries out its effects: the one place surfaces are made,
-    /// sent somewhere, shown, hidden and closed. `cookies` go into the store of the surface
-    /// the move opens.
-    fn apply(&self, mv: SurfaceMove, cookies: Vec<WebCookie>) -> Result<Transition, WebError> {
+    /// sent somewhere, shown, hidden and closed. A surface the move opens is `opener`'s: its
+    /// tab's, with the cookies that go into its store.
+    fn apply(
+        &self,
+        mv: SurfaceMove,
+        opener: Option<(TabKey, Vec<WebCookie>)>,
+    ) -> Result<Transition, WebError> {
         let mut guard = self.backend.borrow_mut();
         let b = guard.as_mut().ok_or(WebError::NoBackend)?;
         let t = b.pool.apply(mv).map_err(WebError::Move)?;
+        let mut cookies = Vec::new();
+        if let (Some(id), Some((key, its))) = (t.opened, opener) {
+            b.owners.insert(id, key);
+            cookies = its;
+        }
         let mut failure = None;
-        let mut cookies = Some(cookies);
+        // Web views that could not be made.
+        let mut unmade = Vec::new();
         for effect in &t.effects {
             let result = match effect {
                 Effect::Create {
@@ -634,11 +755,11 @@ impl WebSurfaces {
                         url: url.clone(),
                         scroll: *scroll,
                         visible: *visible,
-                        bounds: b.placement.bounds().unwrap_or_default(),
+                        bounds: b.bounds_of(*id),
                         ephemeral: self.profile.is_ephemeral(),
                         devtools: b.devtools,
                         cookies: if t.opened == Some(*id) {
-                            cookies.take().unwrap_or_default()
+                            std::mem::take(&mut cookies)
                         } else {
                             Vec::new()
                         },
@@ -656,15 +777,18 @@ impl WebSurfaces {
                             }
                             Ok(())
                         }
-                        Err(e) => Err((Some(*id), e)),
+                        Err(e) => {
+                            unmade.push(*id);
+                            Err(e)
+                        }
                     }
                 }
                 Effect::Navigate { id, url, .. } => match b.live.get_mut(id) {
-                    Some(s) => s.navigate(url).map_err(|e| (None, e)),
+                    Some(s) => s.navigate(url),
                     None => Ok(()),
                 },
                 Effect::SetVisible { id, visible, .. } => match b.live.get_mut(id) {
-                    Some(s) => s.set_visible(*visible).map_err(|e| (None, e)),
+                    Some(s) => s.set_visible(*visible),
                     None => Ok(()),
                 },
                 Effect::Hibernate { id, .. } | Effect::Destroy { id, .. } => {
@@ -680,16 +804,14 @@ impl WebSurfaces {
                 failure = Some(e);
             }
         }
+        // A web view that could not be made leaves nothing behind in the pool.
+        for id in unmade {
+            let _ = b.pool.apply(SurfaceMove::Close(id));
+            b.disown(id);
+        }
         match failure {
             None => Ok(t),
-            Some((made, e)) => {
-                // A web view that could not be made leaves nothing behind in the pool.
-                if let Some(id) = made {
-                    let _ = b.pool.apply(SurfaceMove::Close(id));
-                    b.owners.remove(&id);
-                }
-                Err(WebError::Surface(e))
-            }
+            Some(e) => Err(WebError::Surface(e)),
         }
     }
 }
