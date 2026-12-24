@@ -668,6 +668,29 @@ Splitting pays when most visitors need only one of them:
 - Keep to a handful. A client tells the server of at most 16 modules of an origin it holds
   (`X-Rweb-Guests`), and may be sent the bytes of one past those again.
 
+A page's address, its code and the links to it are the same in whichever module it is, so an app can
+begin with one and move pages later: only the guest crates' `rweb::guest_pages!` lists change. The
+modules of pages declared in one crate, as the example's are, change together, with every change to
+that crate; to deploy one and leave the pages of the others as they are, declare each module's pages
+in a crate of their own (section 4).
+
+**When to leave a page on the server.** A page need not be in a module at all: with `runs = server`
+its logic stays here ("Server-driven pages", above), and none of its code goes to a visitor. That
+suits:
+
+- a page few visitors open and use briefly, such as a settings form, whose code everybody else would
+  carry in the module it shared;
+- a page whose every click asks the server anyway: a search, a filter over data the client does not
+  have, a form that is checked here;
+- a page that changes when something here does, which a guest would have to ask for;
+- a page whose rules are not to be in a client's hands: a module's code is public.
+
+A page belongs in a module when it answers by itself what the user does (typing that changes the
+page, sorting what it already has, anything done many times in a row): driven from here, each of
+those is a round trip, and none of it happens while the connection is away. So does a page that many
+people keep open, since each open one is memory in one process here, which its requests must reach.
+A page that only shows something, a document or a scene, needs neither.
+
 ### Server functions
 
 `POST /_rweb/rpc/<name>`, the name's `::` written as `/` (`docs/PROTOCOL.md`, section 7). The
