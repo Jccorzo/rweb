@@ -40,7 +40,7 @@
 //! closed, the focus goes into a dialog or menu that opened and back to where it was when it
 //! closes, and nothing outside the last dialog that opened can be used ([`Controls::is_inert`]).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::time::Duration;
 
@@ -52,7 +52,7 @@ use crate::op::{NodeId, Op, PropEntry};
 use crate::overlay::{Overlay, OverlayKind, chain, menu_around, overlay_around};
 use crate::produce::BatchKind;
 use crate::template::Plain;
-use crate::tree::{Applied, Node, NodeKind, Tree};
+use crate::tree::{Applied, Ids, Node, NodeKind, Tree};
 use crate::vocab::{Element, Prop, Report, Value};
 use crate::wire::{Reader, len_u32, put_uleb};
 
@@ -2324,16 +2324,21 @@ pub fn taken(tree: &Tree, event: Event) -> Option<Event> {
                 return None;
             }
             submitter_in(tree, node)?;
-            let mut given: BTreeMap<NodeId, Field> =
-                fields.into_iter().map(|f| (f.node, f)).collect();
+            let mut fields: Vec<Option<Field>> = fields.into_iter().map(Some).collect();
+            // Where the field of each control is, the last one if there are several.
+            let mut places: HashMap<NodeId, usize, Ids> = HashMap::default();
+            for (i, field) in fields.iter().flatten().enumerate() {
+                places.insert(field.node, i);
+            }
             let fields = form_controls(tree, node)
                 .into_iter()
                 .filter_map(|id| {
                     let n = tree.get(id)?;
                     let kind = ControlKind::of(n.kind())?;
                     let name = n.props().name()?.to_owned();
-                    let field = given
-                        .remove(&id)
+                    let field = places
+                        .get(&id)
+                        .and_then(|i| fields[*i].take())
                         .filter(|f| f.edits >= seen(tree, id) && can_be(tree, id, &f.value));
                     Some(match field {
                         Some(f) => Field { name, ..f },
