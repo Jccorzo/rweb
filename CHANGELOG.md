@@ -944,6 +944,9 @@ Nothing is on crates.io; every crate has `publish = false`.
   error's text.
 - `apps/rweb-browser`: a press on a page's dialog closes a menu that is open in it, as a press on the
   page closes one that is open there.
+- `apps/rweb-browser`: going back to a tab gives the keyboard focus to what had it there, a field with
+  its caret or an address half typed; only the window had it. The menu of a text field keeps its keys
+  on Linux: the arrows and escape did nothing in it.
 - `apps/rweb-browser`: a document's images are fetched and drawn; they were boxes with their
   description. `rweb-runtime`: `transport::asset_url` takes paths as long as a navigation's.
 - `rweb-view`: `html::attrs` takes the tree and a node id; a producer sends the fallback a
