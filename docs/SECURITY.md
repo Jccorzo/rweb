@@ -487,8 +487,9 @@ guest module or web view takes part.
   it is locked for as long as one of those is, and so is a conversation that was told of it in turn: no
   other service gets anything of them.
 - Text that was read for a question before the square was locked stays in that conversation, and its
-  own service gets it with each later question and each time that question is asked again, also when
-  it did not get it before, as while there was no key. A new conversation has none of it.
+  own service gets it again with each later question. A service that is not known to have it does not
+  get it any more, as when the question waited for a key or its request failed: neither that question
+  nor a later one is asked then (`AskRefused::Locked`). A new conversation has none of it.
 - A page can have text that the user does not see and that tells the service something. What the page
   does not draw (what is closed, what stands for an image) is not read. What it draws where the user
   does not look, or in the colour of what is behind it, is.

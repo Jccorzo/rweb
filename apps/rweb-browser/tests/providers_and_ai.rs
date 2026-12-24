@@ -245,7 +245,9 @@ const CHAT_END: &str =
 
 /// Asks `question`, and sends it.
 fn ask(c: &mut AiConversation, question: &str, net: &ThreadedFetcher) -> AnswerStream {
-    c.ask(AiPrompt::new(question), &Keys).unwrap().send(net)
+    c.ask(AiPrompt::new(question), &Keys, &|_| false)
+        .unwrap()
+        .send(net)
 }
 
 /// Gives the conversation what the stream brings, to its end.
@@ -384,7 +386,9 @@ fn without_a_key_nothing_is_sent() {
     let service = Service::start();
     let net = ai::network().unwrap();
     let mut c = service.talk(ProviderId::Gemini);
-    let refused = c.ask(AiPrompt::new("When?"), &NoKeys).unwrap_err();
+    let refused = c
+        .ask(AiPrompt::new("When?"), &NoKeys, &|_| false)
+        .unwrap_err();
     assert_eq!(
         refused.to_string(),
         "Gemini needs a key: set GEMINI_API_KEY"
@@ -395,7 +399,7 @@ fn without_a_key_nothing_is_sent() {
         200,
         "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Noon.\"}]},\"finishReason\":\"STOP\"}]}\n\n",
     );
-    let stream = c.retry(&Keys).unwrap().send(&net);
+    let stream = c.retry(&Keys, &|_| false).unwrap().send(&net);
     finish(&mut c, stream);
     assert_eq!(service.asked().len(), 1);
     assert_eq!(c.answer_to_query(), Some("Noon."));
@@ -574,7 +578,7 @@ fn a_question_goes_with_the_squares_the_user_left_open_to_it() {
     let mut c = AiConversation::new(claude.clone());
     service.says(200, "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"The felt one.\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n");
     let prompt = AiPrompt::new(launch.query()).with(context.sources);
-    let stream = c.ask(prompt, &Keys).unwrap().send(&net);
+    let stream = c.ask(prompt, &Keys, &|_| false).unwrap().send(&net);
     finish(&mut c, stream);
     let sent = service.asked()[0].body.to_string();
     for part in [
@@ -596,7 +600,7 @@ fn a_question_goes_with_the_squares_the_user_left_open_to_it() {
     service.says(200, &format!("{}{CHAT_END}", chat("Wool.")));
     let mut c = service.talk(ProviderId::Local);
     let prompt = build_highlight_prompt(&squares[0], "felt hat").unwrap();
-    let stream = c.ask(prompt, &NoKeys).unwrap().send(&net);
+    let stream = c.ask(prompt, &NoKeys, &|_| false).unwrap().send(&net);
     finish(&mut c, stream);
     assert_eq!(c.answer_to_query(), Some("Wool."));
     assert_eq!(service.asked().len(), 2);

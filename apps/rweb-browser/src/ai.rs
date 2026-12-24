@@ -217,6 +217,15 @@ pub enum AiTurn {
     },
 }
 
+impl AiTurn {
+    fn question(&self) -> Option<&AiPrompt> {
+        match self {
+            Self::Question(prompt) => Some(prompt),
+            Self::Answer { .. } => None,
+        }
+    }
+}
+
 /// Why no answer, or not a whole one, came.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AiError {
@@ -470,6 +479,11 @@ fn next_generation() -> u64 {
     LAST.fetch_add(1, Ordering::Relaxed) + 1
 }
 
+/// The tabs whose text goes with `prompt`.
+fn told_by(prompt: &AiPrompt) -> impl Iterator<Item = u64> + '_ {
+    prompt.told().flat_map(|s| &s.squares).copied()
+}
+
 /// Why nothing was asked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AskRefused {
@@ -481,6 +495,9 @@ pub enum AskRefused {
     Full,
     /// The service cannot be asked: what is missing.
     Unconfigured(String),
+    /// The user locked a square whose text goes with the question, or with one before it that the
+    /// service never had: another conversation has to be started.
+    Locked,
 }
 
 impl fmt::Display for AskRefused {
@@ -490,6 +507,9 @@ impl fmt::Display for AskRefused {
             Self::TooLong => f.write_str("the question, with what goes with it, is too long"),
             Self::Full => f.write_str("this conversation is full: start another"),
             Self::Unconfigured(reason) => f.write_str(reason),
+            Self::Locked => f.write_str(
+                "a square this was to be told of is locked now: start another conversation",
+            ),
         }
     }
 }
@@ -502,6 +522,8 @@ pub struct AiConversation {
     service: AiService,
     turns: Vec<AiTurn>,
     exchange: AiExchange,
+    /// How many of the turns the service is known to have: it answered a request with them.
+    had: usize,
 }
 
 impl AiConversation {
@@ -511,6 +533,7 @@ impl AiConversation {
             service,
             turns: Vec::new(),
             exchange: AiExchange::Idle,
+            had: 0,
         }
     }
 
@@ -545,10 +568,7 @@ impl AiConversation {
     }
 
     fn questions(&self) -> impl Iterator<Item = &AiPrompt> {
-        self.turns.iter().filter_map(|t| match t {
-            AiTurn::Question(prompt) => Some(prompt),
-            AiTurn::Answer { .. } => None,
-        })
+        self.turns.iter().filter_map(AiTurn::question)
     }
 
     /// The answer to the first question, once all of it has come: one that was stopped or cut is
@@ -567,17 +587,22 @@ impl AiConversation {
     /// the answers can say any of it, so whatever keeps one of these squares from a service keeps
     /// this conversation from it too ([`crate::synthesis`]).
     pub fn squares(&self) -> BTreeSet<u64> {
-        self.questions()
-            .flat_map(AiPrompt::told)
-            .flat_map(|s| &s.squares)
-            .copied()
-            .collect()
+        self.questions().flat_map(told_by).collect()
     }
 
     /// Asks `prompt`, with everything said before. A request under way is stopped. Without a key
     /// the service needs, the question is kept ([`AiConversation::retry`]) and
     /// [`AiExchange::Unconfigured`] says what is missing.
-    pub fn ask(&mut self, prompt: AiPrompt, secrets: &dyn SecretLookup) -> Result<Ask, AskRefused> {
+    ///
+    /// `locked` says of a tab's id whether the user locked it
+    /// ([`Desks::is_locked`](crate::desks::Desks::is_locked)). Text of one that is does not go to
+    /// the service, unless it had it before.
+    pub fn ask(
+        &mut self,
+        prompt: AiPrompt,
+        secrets: &dyn SecretLookup,
+        locked: &dyn Fn(u64) -> bool,
+    ) -> Result<Ask, AskRefused> {
         if prompt.question.trim().is_empty() {
             return Err(AskRefused::Nothing);
         }
@@ -589,19 +614,36 @@ impl AiConversation {
         if self.turns.len() + under_way + 2 > MAX_TURNS {
             return Err(AskRefused::Full);
         }
+        if told_by(&prompt).any(locked) || self.new_to_the_service().any(locked) {
+            return Err(AskRefused::Locked);
+        }
         self.stop();
         self.turns.push(AiTurn::Question(prompt));
         self.send(secrets)
     }
 
-    /// Asks the last question again, when no answer to it came.
-    pub fn retry(&mut self, secrets: &dyn SecretLookup) -> Result<Ask, AskRefused> {
+    /// Asks the last question again, when no answer to it came. `locked` as in
+    /// [`AiConversation::ask`].
+    pub fn retry(
+        &mut self,
+        secrets: &dyn SecretLookup,
+        locked: &dyn Fn(u64) -> bool,
+    ) -> Result<Ask, AskRefused> {
         match (&self.exchange, self.turns.last()) {
             (AiExchange::Streaming { .. }, _) | (_, None | Some(AiTurn::Answer { .. })) => {
                 Err(AskRefused::Nothing)
             }
+            (_, Some(AiTurn::Question(_))) if self.new_to_the_service().any(locked) => {
+                Err(AskRefused::Locked)
+            }
             (_, Some(AiTurn::Question(_))) => self.send(secrets),
         }
+    }
+
+    /// The tabs whose text went with the questions that the service is not known to have.
+    fn new_to_the_service(&self) -> impl Iterator<Item = u64> + '_ {
+        let new = self.turns.iter().skip(self.had);
+        new.filter_map(AiTurn::question).flat_map(told_by)
     }
 
     /// Makes the request for what follows the turns.
@@ -673,6 +715,12 @@ impl AiConversation {
             | AiEvent::Failed { generation, .. } => Some(*generation),
             AiEvent::Unconfigured { .. } | AiEvent::Stopped => None,
         };
+        // It answers, so it has what it was asked: every turn there is. A request that failed may
+        // never have reached it.
+        let answers = matches!(event, AiEvent::Text { .. } | AiEvent::Ended { .. });
+        if answers && self.exchange.streaming() == of {
+            self.had = self.turns.len();
+        }
         self.turns.extend(self.exchange.apply(event));
         of.is_some() && self.exchange.streaming() == of
     }
@@ -970,7 +1018,10 @@ mod tests {
 
     /// Asks `question`, and answers it with `reply`.
     fn exchange(c: &mut AiConversation, question: &str, reply: &str) {
-        let generation = c.ask(AiPrompt::new(question), &KEY).unwrap().generation();
+        let generation = c
+            .ask(AiPrompt::new(question), &KEY, &|_| false)
+            .unwrap()
+            .generation();
         assert!(c.apply(text(generation, reply)));
         assert!(!c.apply(ended(generation)));
     }
@@ -978,7 +1029,9 @@ mod tests {
     #[test]
     fn an_answer_comes_in_parts_and_becomes_a_turn() {
         let mut c = talk(ProviderId::Local);
-        let ask = c.ask(AiPrompt::new(" When is high tide? "), &NONE).unwrap();
+        let ask = c
+            .ask(AiPrompt::new(" When is high tide? "), &NONE, &|_| false)
+            .unwrap();
         let n = ask.generation();
         assert_eq!(c.exchange().streaming(), Some(n));
         assert!(c.apply(text(n, "At ")));
@@ -1001,10 +1054,16 @@ mod tests {
     #[test]
     fn what_comes_of_an_older_request_is_dropped() {
         let mut c = talk(ProviderId::Local);
-        let old = c.ask(AiPrompt::new("a"), &NONE).unwrap().generation();
+        let old = c
+            .ask(AiPrompt::new("a"), &NONE, &|_| false)
+            .unwrap()
+            .generation();
         assert!(c.apply(text(old, "half")));
         // Another question while it answers: what had come stays, stopped.
-        let new = c.ask(AiPrompt::new("b"), &NONE).unwrap().generation();
+        let new = c
+            .ask(AiPrompt::new("b"), &NONE, &|_| false)
+            .unwrap()
+            .generation();
         assert!(new > old);
         assert_eq!(c.turns()[1], answer("half", Ending::Stopped));
         let before = c.exchange().clone();
@@ -1027,7 +1086,7 @@ mod tests {
         assert!(!c.apply(text(new, "late")));
         assert_eq!((c.exchange(), c.turns().len()), (&AiExchange::Idle, 4));
         // One that has brought nothing leaves nothing.
-        let _ = c.ask(AiPrompt::new("c"), &NONE).unwrap();
+        let _ = c.ask(AiPrompt::new("c"), &NONE, &|_| false).unwrap();
         c.stop();
         assert_eq!(c.turns().len(), 5);
     }
@@ -1057,7 +1116,10 @@ mod tests {
     #[test]
     fn a_turn_and_a_conversation_are_bounded() {
         let mut c = talk(ProviderId::Local);
-        let n = c.ask(AiPrompt::new("a"), &NONE).unwrap().generation();
+        let n = c
+            .ask(AiPrompt::new("a"), &NONE, &|_| false)
+            .unwrap()
+            .generation();
         assert!(c.apply(text(n, &"é".repeat(MAX_TURN_BYTES / 2 - 1))));
         // Two bytes are left: the first of the last two fits, and is not cut in half.
         assert!(!c.apply(text(n, "a€")));
@@ -1083,17 +1145,20 @@ mod tests {
             AiPrompt::new("a").with(vec![long()]),
             AiPrompt::new("a").about(long()),
         ] {
-            assert_eq!(c.ask(long, &NONE).unwrap_err(), AskRefused::TooLong);
+            assert_eq!(
+                c.ask(long, &NONE, &|_| false).unwrap_err(),
+                AskRefused::TooLong
+            );
         }
         assert_eq!(
-            c.ask(AiPrompt::new(" \n"), &NONE).unwrap_err(),
+            c.ask(AiPrompt::new(" \n"), &NONE, &|_| false).unwrap_err(),
             AskRefused::Nothing
         );
         while c.turns().len() < MAX_TURNS {
             exchange(&mut c, "a", "b");
         }
         assert_eq!(
-            c.ask(AiPrompt::new("a"), &NONE).unwrap_err(),
+            c.ask(AiPrompt::new("a"), &NONE, &|_| false).unwrap_err(),
             AskRefused::Full
         );
         assert_eq!(c.turns().len(), MAX_TURNS);
@@ -1102,11 +1167,14 @@ mod tests {
         while c.turns().len() < MAX_TURNS - 4 {
             exchange(&mut c, "a", "b");
         }
-        let _ = c.ask(AiPrompt::new("a"), &NONE).unwrap();
-        let n = c.ask(AiPrompt::new("a"), &NONE).unwrap().generation();
+        let _ = c.ask(AiPrompt::new("a"), &NONE, &|_| false).unwrap();
+        let n = c
+            .ask(AiPrompt::new("a"), &NONE, &|_| false)
+            .unwrap()
+            .generation();
         assert!(c.apply(text(n, "b")));
         assert_eq!(
-            c.ask(AiPrompt::new("a"), &NONE).unwrap_err(),
+            c.ask(AiPrompt::new("a"), &NONE, &|_| false).unwrap_err(),
             AskRefused::Full
         );
         assert_eq!(c.exchange().streaming(), Some(n));
@@ -1115,23 +1183,78 @@ mod tests {
     #[test]
     fn without_a_key_the_question_waits_and_says_what_is_missing() {
         let mut c = talk(ProviderId::Claude);
-        let refused = c.ask(AiPrompt::new("a"), &NONE).unwrap_err();
+        let refused = c.ask(AiPrompt::new("a"), &NONE, &|_| false).unwrap_err();
         let reason = "Claude needs a key: set ANTHROPIC_API_KEY".to_owned();
         assert_eq!(refused, AskRefused::Unconfigured(reason.clone()));
         assert_eq!(c.exchange(), &AiExchange::Unconfigured { reason });
         // One that no request can carry is none, and is not shown.
-        let refused = c.retry(&Keys("not a key")).unwrap_err().to_string();
+        let refused = c
+            .retry(&Keys("not a key"), &|_| false)
+            .unwrap_err()
+            .to_string();
         assert!(refused.contains("ANTHROPIC_API_KEY") && !refused.contains("not a key"));
         // Once there is one the same question is asked.
-        assert!(c.retry(&KEY).is_ok());
+        assert!(c.retry(&KEY, &|_| false).is_ok());
         assert_eq!(c.turns(), [AiTurn::Question(AiPrompt::new("a"))]);
-        assert_eq!(c.retry(&KEY).unwrap_err(), AskRefused::Nothing);
+        assert_eq!(c.retry(&KEY, &|_| false).unwrap_err(), AskRefused::Nothing);
+    }
+
+    #[test]
+    fn a_service_gets_nothing_new_of_a_square_that_is_locked_now() {
+        let of = |tab| PromptSource {
+            title: "Bank".into(),
+            url: String::new(),
+            text: "4711 EUR".into(),
+            squares: BTreeSet::from([tab]),
+        };
+        let about = |tab| AiPrompt::new("How much?").with(vec![of(tab)]);
+        let two = |tab| tab == 2;
+        // Locked between the reading and the asking: the question is not taken.
+        let mut c = talk(ProviderId::Claude);
+        for prompt in [about(2), AiPrompt::new("Why?").about(of(2))] {
+            assert_eq!(c.ask(prompt, &KEY, &two).unwrap_err(), AskRefused::Locked);
+        }
+        assert_eq!((c.turns(), c.exchange()), (&[][..], &AiExchange::Idle));
+        // It waited for a key, and the square was locked meanwhile: neither it nor a later question
+        // takes the text along, until the square is open again.
+        let _ = c.ask(about(2), &NONE, &|_| false).unwrap_err();
+        assert_eq!(c.retry(&KEY, &two).unwrap_err(), AskRefused::Locked);
+        let later = c.ask(AiPrompt::new("And?"), &KEY, &two);
+        assert_eq!(later.unwrap_err(), AskRefused::Locked);
+        assert_eq!(c.turns().len(), 1);
+        assert!(matches!(c.exchange(), AiExchange::Unconfigured { .. }));
+        // A request that failed may not have reached the service.
+        let n = c.retry(&KEY, &|_| false).unwrap().generation();
+        assert!(!c.apply(AiEvent::Failed {
+            generation: n,
+            error: AiError::Cut
+        }));
+        assert_eq!(c.retry(&KEY, &two).unwrap_err(), AskRefused::Locked);
+        // What is of another request says nothing of this one.
+        let n = c.retry(&KEY, &|_| false).unwrap().generation();
+        c.apply(text(n - 1, "4"));
+        c.stop();
+        assert_eq!(c.retry(&KEY, &two).unwrap_err(), AskRefused::Locked);
+        // Once it answered, it has the text, and gets it with what is asked next. What another
+        // locked square gives still does not go.
+        let n = c.retry(&KEY, &|_| false).unwrap().generation();
+        c.apply(text(n, "4711"));
+        c.apply(ended(n));
+        assert!(c.ask(AiPrompt::new("And?"), &KEY, &two).is_ok());
+        let three = |tab| tab == 3;
+        let other = c.ask(about(3), &KEY, &three);
+        assert_eq!(other.unwrap_err(), AskRefused::Locked);
+        assert!(c.exchange().streaming().is_some(), "the one before goes on");
+        assert!(c.ask(about(3), &KEY, &two).is_ok());
     }
 
     #[test]
     fn a_request_that_fails_says_why_and_can_be_made_again() {
         let mut c = talk(ProviderId::Local);
-        let n = c.ask(AiPrompt::new("a"), &NONE).unwrap().generation();
+        let n = c
+            .ask(AiPrompt::new("a"), &NONE, &|_| false)
+            .unwrap()
+            .generation();
         assert!(c.apply(text(n, "half")));
         assert!(!c.apply(AiEvent::Failed {
             generation: n,
@@ -1144,7 +1267,7 @@ mod tests {
         };
         assert_eq!(c.exchange(), &failed("half", AiError::Cut));
         assert_eq!(c.turns().len(), 1);
-        let n = c.retry(&NONE).unwrap().generation();
+        let n = c.retry(&NONE, &|_| false).unwrap().generation();
         // A service that declines takes back what it said, and one that says nothing failed.
         assert!(c.apply(text(n, "I will")));
         assert!(!c.apply(AiEvent::Failed {
@@ -1155,7 +1278,7 @@ mod tests {
             c.exchange(),
             AiExchange::Failed { partial, .. } if partial.is_empty()
         ));
-        let n = c.retry(&NONE).unwrap().generation();
+        let n = c.retry(&NONE, &|_| false).unwrap().generation();
         assert!(c.apply(text(n, " \n")));
         assert!(!c.apply(ended(n)));
         assert!(matches!(
@@ -1226,7 +1349,7 @@ mod tests {
         );
         // The user sees it as a quotation, and in the title.
         let mut c = talk(ProviderId::Local);
-        let _ = c.ask(prompt, &NONE).unwrap();
+        let _ = c.ask(prompt, &NONE, &|_| false).unwrap();
         assert_eq!(
             c.to_document(),
             Document::new()
@@ -1242,7 +1365,9 @@ mod tests {
         );
         let mut c = talk(ProviderId::Local);
         let long = source("Hats", &"é".repeat(MAX_TITLE_BYTES));
-        let _ = c.ask(AiPrompt::new("a").about(long), &NONE).unwrap();
+        let _ = c
+            .ask(AiPrompt::new("a").about(long), &NONE, &|_| false)
+            .unwrap();
         let title = c.to_document().title.unwrap();
         assert!(title.len() < MAX_TITLE_BYTES + 20 && title.ends_with("é…”"));
     }
@@ -1251,8 +1376,11 @@ mod tests {
     fn what_comes_for_one_conversation_is_not_taken_by_another() {
         // The second has the place of the first, whose stream is still read.
         let (mut old, mut new) = (talk(ProviderId::Local), talk(ProviderId::Local));
-        let first = old.ask(AiPrompt::new("a"), &NONE).unwrap().generation();
-        let _ = new.ask(AiPrompt::new("b"), &NONE).unwrap();
+        let first = old
+            .ask(AiPrompt::new("a"), &NONE, &|_| false)
+            .unwrap()
+            .generation();
+        let _ = new.ask(AiPrompt::new("b"), &NONE, &|_| false).unwrap();
         for late in [text(first, "late"), ended(first)] {
             assert!(!new.apply(late));
             assert!(matches!(
@@ -1276,8 +1404,8 @@ mod tests {
         let prompt = AiPrompt::new("c")
             .about(source(&[4]))
             .with(vec![source(&[1]), source(&[2, 3])]);
-        let _ = c.ask(prompt, &NONE).unwrap();
-        let _ = c.ask(AiPrompt::new("d"), &NONE).unwrap();
+        let _ = c.ask(prompt, &NONE, &|_| false).unwrap();
+        let _ = c.ask(AiPrompt::new("d"), &NONE, &|_| false).unwrap();
         assert_eq!(c.squares(), BTreeSet::from([1, 2, 3, 4]));
     }
 
@@ -1285,7 +1413,10 @@ mod tests {
     fn only_a_whole_answer_answers_the_question() {
         for ending in [Ending::Length, Ending::Stopped, Ending::TooLong] {
             let mut c = talk(ProviderId::Local);
-            let generation = c.ask(AiPrompt::new("a"), &NONE).unwrap().generation();
+            let generation = c
+                .ask(AiPrompt::new("a"), &NONE, &|_| false)
+                .unwrap()
+                .generation();
             assert!(c.apply(text(generation, "It")));
             assert!(!c.apply(AiEvent::Ended { generation, ending }));
             assert_eq!(c.turns()[1], answer("It", ending));
@@ -1298,9 +1429,9 @@ mod tests {
         let mut c = talk(ProviderId::Local);
         exchange(&mut c, "a", "b");
         // Its answer never came: it is one message with the next.
-        let _ = c.ask(AiPrompt::new("c"), &NONE).unwrap();
+        let _ = c.ask(AiPrompt::new("c"), &NONE, &|_| false).unwrap();
         c.stop();
-        let _ = c.ask(AiPrompt::new("d"), &NONE).unwrap();
+        let _ = c.ask(AiPrompt::new("d"), &NONE, &|_| false).unwrap();
         assert_eq!(
             c.messages(),
             [
@@ -1329,7 +1460,7 @@ mod tests {
                 ..Default::default()
             },
         ]);
-        let n = c.ask(prompt, &KEY).unwrap().generation();
+        let n = c.ask(prompt, &KEY, &|_| false).unwrap().generation();
         assert!(c.apply(text(n, "- Hats: **12**\n")));
         let asked = Document::new().title("Compare them.").blocks([
             DocBlock::heading(2, "Compare them."),
@@ -1346,7 +1477,7 @@ mod tests {
         c.stop();
         let stopped = asked.block(list).block(note("Stopped here."));
         assert_eq!(c.to_document(), stopped);
-        let _ = c.ask(AiPrompt::new("And?"), &NONE).unwrap_err();
+        let _ = c.ask(AiPrompt::new("And?"), &NONE, &|_| false).unwrap_err();
         assert_eq!(
             c.to_document(),
             stopped
@@ -1354,7 +1485,7 @@ mod tests {
                 .block(DocBlock::heading(2, "And?"))
                 .block(note("Claude needs a key: set ANTHROPIC_API_KEY."))
         );
-        let n = c.retry(&KEY).unwrap().generation();
+        let n = c.retry(&KEY, &|_| false).unwrap().generation();
         c.apply(text(n, "So"));
         c.apply(AiEvent::Failed {
             generation: n,
@@ -1372,7 +1503,7 @@ mod tests {
     #[test]
     fn no_debug_output_holds_a_key() {
         let mut c = talk(ProviderId::Claude);
-        let ask = c.ask(AiPrompt::new("a"), &KEY).unwrap();
+        let ask = c.ask(AiPrompt::new("a"), &KEY, &|_| false).unwrap();
         // The request does, in one header.
         assert!(format!("{:?}", ask.request).contains("key-1234"));
         assert!(!format!("{ask:?}").contains("key-1234"));
@@ -1418,7 +1549,7 @@ mod tests {
     /// Why the answer of service `id`, which says this, failed.
     fn failure(id: ProviderId, says: Says) -> AiError {
         const LONG: Keys = Keys("sk-proj-abcdefghijklmnop1234");
-        let ask = talk(id).ask(AiPrompt::new("a"), &LONG).unwrap();
+        let ask = talk(id).ask(AiPrompt::new("a"), &LONG, &|_| false).unwrap();
         let mut stream = ask.send(&Service(says));
         let mut cx = Context::from_waker(Waker::noop());
         loop {

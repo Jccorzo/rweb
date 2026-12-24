@@ -258,7 +258,6 @@ pub fn find_in_page(page: &PageFrame, query: &str) -> Vec<PageMatch> {
     }
     let (nodes, blocks): (Vec<NodeId>, Vec<DocBlock>) = page
         .shown_texts()
-        .into_iter()
         .map(|shown| {
             let text = InlineSpan::Text(shown.text);
             (shown.node, DocBlock::Paragraph(vec![text]))

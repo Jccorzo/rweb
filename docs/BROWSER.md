@@ -803,8 +803,9 @@ disclosure, dialog or menu hides, what stands for an image, or what is in a text
 a page in a web view have none the browser reads; the snapshot names them.
 
 A conversation knows the squares it was told of (`AiConversation::squares`), and is locked and left out
-with them. Whoever makes a `ScreenSquareSource` or an `AiSquare` says of any tab's id whether it is
-locked, on screen or not, and still yes for one that was closed while it was locked.
+with them. It also asks nothing that would give its service text of a locked square for the first
+time. `Desks::is_locked` says of any tab's id whether it is locked, on screen or not, and still yes for
+one that was closed while it was locked; a `ScreenSquareSource`, an `AiSquare` and `ask` are given it.
 
 **The answers of several services to one question** can be compared (`Consensus`): what all say, and
 what not all say. Conversations about a passage were asked the same only if it is the same passage. An

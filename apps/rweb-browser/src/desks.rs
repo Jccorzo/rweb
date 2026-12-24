@@ -434,6 +434,8 @@ pub struct Desks {
     desks: Vec<Desk>,
     current: usize,
     last_key: TabKey,
+    /// The tabs that were locked when they were closed. No other tab ever has their keys.
+    closed_locked: BTreeSet<TabKey>,
     edge: DockEdge,
     mobile: MobileStageMode,
     narrow: bool,
@@ -452,6 +454,7 @@ impl Desks {
             desks: vec![Desk::default(); DEFAULT_DESKS],
             current: 0,
             last_key: 0,
+            closed_locked: BTreeSet::new(),
             edge: DockEdge::default(),
             mobile: MobileStageMode::default(),
             narrow: false,
@@ -547,14 +550,21 @@ impl Desks {
         layout
     }
 
+    /// Whether the user locked `tab`, on whatever desk it is, on its stage or not. One that was
+    /// closed while it was locked stays so: what was read of it before can still be held, by a
+    /// conversation with a service for one ([`crate::synthesis`], [`crate::ai`]).
+    pub fn is_locked(&self, tab: TabKey) -> bool {
+        let mut metas = self.desks.iter().filter_map(|desk| desk.meta(tab));
+        metas.any(|m| m.locked) || self.closed_locked.contains(&tab)
+    }
+
     /// Whether `square` may be read for square `reader`, or for something that acts for the user
     /// and is no square (`None`): the one guard on reading across squares. A locked square never
     /// is, and none is for a reader the desk in front does not have: what the user told that one to
     /// leave out is not known any more. [`crate::tabs::Tabs::read_square`] reads.
     pub fn may_read(&self, reader: Option<TabKey>, square: TabKey) -> Result<(), ContextRefused> {
         let desk = self.current();
-        let locked = desk.meta(square).is_some_and(|m| m.locked);
-        if locked {
+        if self.is_locked(square) {
             return Err(ContextRefused::SquareLocked);
         }
         if !self.is_on_screen(square) {
@@ -598,7 +608,10 @@ impl Desks {
                 let index = desk.index_of(tab).ok_or(StageRefused::NoSuchTab(tab))?;
                 let was_square = desk.is_on_stage(tab);
                 desk.leave(tab);
-                desk.tabs.remove(index);
+                let (_, meta) = desk.tabs.remove(index);
+                if meta.locked {
+                    self.closed_locked.insert(tab);
+                }
                 for (_, meta) in &mut desk.tabs {
                     meta.companion = meta.companion.filter(|c| *c != tab);
                     meta.muted_context.remove(&tab);
@@ -1284,6 +1297,25 @@ mod tests {
         assert_eq!(on_stage(&desks), [4]);
         assert_eq!(desks.may_read(None, 4), Ok(()));
         assert_eq!(desks.may_read(Some(2), 4), Err(ContextRefused::ReaderGone));
+    }
+
+    #[test]
+    fn a_tab_is_locked_wherever_it_is_and_after_it_was_closed() {
+        let mut desks = with_squares(3);
+        assert!((1..=3).all(|tab| !desks.is_locked(tab)));
+        go(&mut desks, StageMove::ToggleLock(1));
+        go(&mut desks, StageMove::ToggleLock(2));
+        go(&mut desks, StageMove::DockToBar(1));
+        go(&mut desks, StageMove::SwitchDesk(1));
+        assert!(desks.is_locked(1) && desks.is_locked(2) && !desks.is_locked(3));
+        // On another desk it is not on screen either: that it is locked is what is said.
+        assert_eq!(desks.may_read(None, 2), Err(ContextRefused::SquareLocked));
+        go(&mut desks, StageMove::SwitchDesk(0));
+        go(&mut desks, StageMove::ToggleLock(1));
+        for tab in 1..=3 {
+            go(&mut desks, StageMove::Close(tab));
+        }
+        assert!(!desks.is_locked(1) && desks.is_locked(2) && !desks.is_locked(3));
     }
 
     #[test]

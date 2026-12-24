@@ -168,30 +168,34 @@ impl PageFrame {
     /// what is not drawn: what a closed disclosure hides, a dialog, popover or menu that is not open
     /// among it. Nor what the user typed, what stands for an image, and what a long list says of the
     /// rows it does not hold.
-    pub fn shown_texts(&self) -> Vec<ShownText> {
-        let mut out = Vec::new();
+    pub fn shown_texts(&self) -> impl Iterator<Item = ShownText> + '_ {
         let mut stack: Vec<NodeId> = self.tree.root().into_iter().collect();
-        while let Some(id) = stack.pop() {
-            let Some(n) = self.tree.get(id).filter(|_| !self.hides(id)) else {
-                continue;
-            };
-            let text = match draw(n) {
-                Draw::Runs(..) => runs(&self.tree, id).into_iter().map(|r| r.text).collect(),
-                Draw::Text(t) | Draw::Code(_, t) | Draw::Option { label: t, .. } => t.to_owned(),
-                Draw::Picture { src: None, alt, .. } => alt.to_owned(),
-                Draw::Image { .. } | Draw::Picture { .. } | Draw::Input { .. } | Draw::Rest(_) => {
+        std::iter::from_fn(move || {
+            while let Some(id) = stack.pop() {
+                let Some(n) = self.tree.get(id).filter(|_| !self.hides(id)) else {
                     continue;
+                };
+                let text = match draw(n) {
+                    Draw::Runs(..) => runs(&self.tree, id).into_iter().map(|r| r.text).collect(),
+                    Draw::Text(t) | Draw::Code(_, t) | Draw::Option { label: t, .. } => {
+                        t.to_owned()
+                    }
+                    Draw::Picture { src: None, alt, .. } => alt.to_owned(),
+                    Draw::Image { .. }
+                    | Draw::Picture { .. }
+                    | Draw::Input { .. }
+                    | Draw::Rest(_) => continue,
+                    _ => {
+                        stack.extend(n.children().iter().rev());
+                        continue;
+                    }
+                };
+                if !text.is_empty() {
+                    return Some(ShownText { node: id, text });
                 }
-                _ => {
-                    stack.extend(n.children().iter().rev());
-                    continue;
-                }
-            };
-            if !text.is_empty() {
-                out.push(ShownText { node: id, text });
             }
-        }
-        out
+            None
+        })
     }
 
     /// All text, in document order, joined with spaces.
@@ -1261,7 +1265,7 @@ mod tests {
         ));
         let f = PageFrame::new(t.clone());
         let texts = |f: &PageFrame| {
-            let shown = f.shown_texts().into_iter();
+            let shown = f.shown_texts();
             shown
                 .map(|s| (s.node.get(), s.text))
                 .collect::<Vec<(u32, String)>>()

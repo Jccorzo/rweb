@@ -19,7 +19,7 @@ use crate::ai::{
     self, AiConversation, AiEvent, AiExchange, AiPrompt, Ask, MAX_TITLE_BYTES, PromptSource,
     one_line, shortened,
 };
-use crate::page::{Draw, PageFrame, draw, runs};
+use crate::page::PageFrame;
 use crate::providers::{AiService, ProviderId, SecretLookup};
 use crate::tab::PageOutput;
 
@@ -99,9 +99,9 @@ impl<'a> ScreenSquareSource<'a> {
         source
     }
 
-    /// Whether it is locked, when `locked` says of a tab's id whether the user locked it. It is
-    /// asked of other tabs too, on screen or not. For one that was closed while it was locked the
-    /// answer is still yes.
+    /// Whether it is locked, when `locked` says of a tab's id whether the user locked it
+    /// ([`Desks::is_locked`](crate::desks::Desks::is_locked)). It is asked of other tabs too, on
+    /// screen or not. For one that was closed while it was locked the answer is still yes.
     #[must_use]
     pub fn locked(mut self, locked: impl Fn(u64) -> bool) -> Self {
         self.locked = self.holds.iter().copied().any(locked);
@@ -278,34 +278,17 @@ fn blocks_text(blocks: &[DocBlock]) -> String {
     out
 }
 
-/// The texts `frame` draws, each on lines of its own: not what a closed disclosure, dialog,
-/// popover or menu hides, what stands for an image, or what is in a text field.
+/// The texts `frame` draws ([`PageFrame::shown_texts`]), each on lines of its own.
 fn frame_text(frame: &PageFrame) -> String {
-    let tree = frame.tree();
     let mut out = String::new();
-    let mut stack: Vec<_> = tree.root().into_iter().collect();
-    while let Some(id) = stack.pop()
-        && out.len() <= MAX_SQUARE_BYTES
-    {
-        let Some(node) = tree.get(id).filter(|_| !frame.hides(id)) else {
-            continue;
-        };
-        let text = match draw(node) {
-            Draw::Runs(..) => runs(tree, id).into_iter().map(|r| r.text).collect(),
-            Draw::Text(t) | Draw::Code(_, t) | Draw::Option { label: t, .. } => t.to_owned(),
-            Draw::Picture { src: None, alt, .. } => alt.to_owned(),
-            Draw::Image { .. } | Draw::Picture { .. } | Draw::Input { .. } | Draw::Rest(_) => {
-                continue;
-            }
-            _ => {
-                stack.extend(node.children().iter().rev());
-                continue;
-            }
-        };
-        if !out.is_empty() && !text.is_empty() {
+    for shown in frame.shown_texts() {
+        if out.len() > MAX_SQUARE_BYTES {
+            break;
+        }
+        if !out.is_empty() {
             out.push('\n');
         }
-        out.push_str(&text);
+        out.push_str(&shown.text);
     }
     out
 }
@@ -816,7 +799,8 @@ impl Consensus {
         self.look(visible);
         let (own, prompt) = (compare(visible)?, consensus_prompt(visible)?);
         let mut conversation = AiConversation::new(service);
-        match conversation.ask(prompt, secrets) {
+        // The answers are of squares that are not locked ([`AiSquare::new`]).
+        match conversation.ask(prompt, secrets, &|_| false) {
             Ok(ask) => {
                 self.generation = ask.generation();
                 self.asked = Some((conversation, own));
@@ -1169,7 +1153,7 @@ mod tests {
 
     fn told(id: ProviderId, prompt: AiPrompt, answer: &str) -> AiConversation {
         let mut c = AiConversation::new(service(id));
-        let _ = c.ask(prompt, &AnyKey);
+        let _ = c.ask(prompt, &AnyKey, &|_| false);
         if !answer.is_empty() {
             let generation = c.exchange().streaming().unwrap();
             let text = answer.to_owned();
