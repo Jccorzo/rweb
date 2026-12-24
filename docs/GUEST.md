@@ -161,7 +161,7 @@ this level sends every field below.
 
 | Tag | Field | Payload | Meaning |
 |---|---|---|---|
-| 1 | `level` | an integer | The view vocabulary level the reader understands (`docs/VIEW.md`, section 12). |
+| 1 | `level` | an integer | The view vocabulary level the reader understands (`docs/VIEW.md`, section 12), for as long as the page runs. A guest sends nothing of a later level that has no fallback: rows as uses of templates (section 20 there) only to a level of 7 or more. |
 | 3 | `origin` | UTF-8 | The page's origin (`https://example.com`). |
 | 5 | `route` | UTF-8 | The page's route pattern (`/orders/{id}/actions`). |
 | 7 | `path` | UTF-8 | The path that matched it (`/orders/7/actions`). |
@@ -448,7 +448,8 @@ The SDK's guest needs the start record's `route` and `params` fields and gives u
 them; a missing `origin`, `grants` or `input` reads as empty.
 
 The SDK's guest side runs each page's render through `rweb::view::NativeView`, so its batches
-are the bytes the server's first frame gives, and turns server function calls and capability uses
+are the bytes the server's first frame gives (at the start record's `level`; a record that names none
+gets what a reader of any level takes), and turns server function calls and capability uses
 into requests. A small single-threaded executor runs the page's tasks; each call renders at
 most once per notify, and a second render in one call is folded into a snapshot, so a call
 never gives two batches. Capability values gained asynchronous methods for this

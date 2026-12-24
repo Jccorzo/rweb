@@ -1,7 +1,8 @@
 //! The guest side of the SDK, run natively: a page declared with `#[page]` started from a
 //! start record, clicked by node id, its server function call made as a request and resumed
-//! by the answer, a resync answered with a snapshot, and every call out of order refused; and
-//! the same page rendered natively for its first frame, as the server renders it.
+//! by the answer, a resync answered with a snapshot, and every call out of order refused; the rows
+//! of its list in the form its host reads; and the same page rendered natively for its first
+//! frame, as the server renders it.
 
 // `#[page]` and `#[server]` test the app's `ssr` feature, which this crate does not have: here
 // the code is always the client build's.
@@ -12,13 +13,15 @@ use std::time::Duration;
 
 use rweb::guest::{
     FirstFrameError, GuestFault, GuestPageDef, GuestRuntime, PageInput, first_frame,
+    first_frame_for_level,
 };
 use rweb::prelude::*;
 use rweb::timer::{Every, after, every};
 use rweb_view::guest::{Command, Input, Output, Response, Start, decode_output, encode_input};
 use rweb_view::vocab::Outcome;
 use rweb_view::{
-    BatchKind, ControlValue, Event, Field, Limits, NodeId, RowRange, Tree, encode_events,
+    BatchKind, ControlValue, Event, Field, Limits, NodeId, Op, RowRange, Tree, decode,
+    encode_events, template,
 };
 
 /// Doubles a number on the server.
@@ -732,6 +735,138 @@ fn of_what_comes_at_once_an_input_s_newest_value_and_a_list_s_newest_rows_are_he
         ]),
         "a;sent a;abc;"
     );
+}
+
+/// A page with a long list, which holds the rows it is asked for, each a link and a text; and a
+/// button after which it is drawn twice in one call: the first time starts a task that ends at once.
+#[page("/rows")]
+pub fn rows(window: &mut Window, cx: &mut App) -> Div {
+    let shown = window.use_keyed_state("shown", cx, |_, _| ViewportEvent::start(10));
+    let drawn = window.use_keyed_state("drawn", cx, |_, _| 0);
+    let rows = shown.read(cx).rows(1000);
+    let times = *drawn.read(cx);
+    if times == 1 {
+        let drawn = drawn.clone();
+        cx.spawn(async move |cx| {
+            drawn.update(cx, |n, cx| {
+                *n = 2;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    v_flex()
+        .child(
+            div()
+                .id("again")
+                .child(format!("drawn {times} times more"))
+                .on_click(move |_, _, cx| {
+                    drawn.update(cx, |n, cx| {
+                        *n = 1;
+                        cx.notify();
+                    });
+                }),
+        )
+        .child(
+            list(1000, 24)
+                .id("rows")
+                .on_viewport(move |e, _, cx| {
+                    let e = *e;
+                    shown.update(cx, |rows, cx| {
+                        *rows = e;
+                        cx.notify();
+                    });
+                })
+                .children(rows.map(|n| {
+                    row(n).id(format!("row-{n}")).child(
+                        paragraph()
+                            .child(link(format!("/orders/{n}"), format!("Order {n}")))
+                            .child(" is on its way."),
+                    )
+                })),
+        )
+}
+
+/// What the page `/rows` sends to a host that says it reads `level`: its first frame, then the rows
+/// after those it held, then all of it again, and then what two renders in one call come to. Each
+/// with what a reader that took every one of them holds.
+fn rows_sent_to(level: Option<u32>) -> Vec<(BatchKind, Vec<u8>, String)> {
+    static ROWS: &[GuestPageDef] = &[__rweb_guest_page_rows];
+    let mut rt = GuestRuntime::new(ROWS);
+    let mut tree = Tree::new();
+    let mut sent = Vec::new();
+    let mut take = |tree: &mut Tree, out: Vec<u8>| {
+        let (kind, batch) = apply(tree, &out).batch.unwrap();
+        sent.push((kind, batch, tree.dump()));
+    };
+    let start = Start {
+        contract: 1,
+        level,
+        route: Some("/rows".into()),
+        params: Some(Vec::new()),
+        ..Start::default()
+    };
+    let out = rt.start(&encode_input(&[Input::Start(start)])).unwrap();
+    take(&mut tree, out);
+    let viewport = |tree: &Tree, first: u32| {
+        encode_input(&[Input::Events(encode_events(&[Event::Viewport {
+            node: node(tree, "rows"),
+            rows: RowRange {
+                first,
+                last: first + 9,
+            },
+        }]))])
+    };
+    let out = rt.input(&viewport(&tree, 5)).unwrap();
+    take(&mut tree, out);
+    let out = rt.input(&encode_input(&[Input::Resync])).unwrap();
+    take(&mut tree, out);
+    let out = rt.input(&viewport(&tree, 500)).unwrap();
+    take(&mut tree, out);
+    let out = rt.input(&click(node(&tree, "again"))).unwrap();
+    take(&mut tree, out);
+    sent
+}
+
+#[test]
+fn the_rows_of_a_list_go_in_the_form_the_host_reads() {
+    let uses = |sent: &[(BatchKind, Vec<u8>, String)]| -> Vec<(usize, usize)> {
+        let count = |ops: &[Op], f: fn(&Op) -> bool| ops.iter().filter(|op| f(op)).count();
+        sent.iter()
+            .map(|(_, batch, _)| {
+                let ops = decode(batch, &Limits::DEFAULT).unwrap();
+                (
+                    count(&ops, |op| matches!(op, Op::Template { .. })),
+                    count(&ops, |op| matches!(op, Op::UseTemplate(_))),
+                )
+            })
+            .collect()
+    };
+    // A host that knows templates: the rows go as uses of one, declared again in each snapshot.
+    let shorter = rows_sent_to(Some(template::LEVEL));
+    assert_eq!(uses(&shorter), [(1, 10), (0, 5), (1, 10), (0, 10), (1, 10)]);
+    let (snapshot, patch) = (BatchKind::Snapshot, BatchKind::Patch);
+    let kinds: Vec<BatchKind> = shorter.iter().map(|(kind, ..)| *kind).collect();
+    assert_eq!(kinds, [snapshot, patch, snapshot, patch, snapshot]);
+    assert!(shorter[4].2.contains("drawn 2 times"), "{}", shorter[4].2);
+    assert_eq!(rows_sent_to(Some(rweb_view::vocab::LEVEL)), shorter);
+    // One that does not, or does not say what it knows: plainly, and the same page.
+    let plain = rows_sent_to(None);
+    assert_eq!(uses(&plain), [(0, 0); 5]);
+    for level in 0..template::LEVEL {
+        assert_eq!(rows_sent_to(Some(level)), plain, "level {level}");
+    }
+    for (short, plain) in shorter.iter().zip(&plain) {
+        assert_eq!((short.0, &short.2), (plain.0, &plain.2));
+        assert!(short.1.len() < plain.1.len());
+    }
+    // The first frame a server renders of it is the guest's, at the same level.
+    let render = __rweb_guest_page_rows.render;
+    let frame = |level| first_frame_for_level(render, Vec::new(), Vec::new(), level).unwrap();
+    assert_eq!(frame(template::LEVEL), shorter[0].1);
+    assert_eq!(frame(template::LEVEL - 1), plain[0].1);
+    let of_any = first_frame(render, Vec::new(), Vec::new()).unwrap();
+    assert_eq!(of_any, plain[0].1);
 }
 
 struct Changes {

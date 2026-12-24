@@ -12,8 +12,9 @@
 //!
 //! - starts the page the start record names: its route parameters, props and capabilities
 //!   become the page function's arguments ([`PageArgs`]; `#[page]` writes the adapter);
-//! - renders it through [`NativeView`], so its batches are the bytes the page gives natively
-//!   (and the server's first frame of it);
+//! - renders it through [`NativeView`], for the vocabulary level the start record says the host
+//!   reads, so its batches are the bytes the page gives natively (and the server's first frame of
+//!   it) at that level;
 //! - runs click handlers by node id, and the tasks they spawn on a small single-threaded
 //!   executor, until every task is waiting;
 //! - turns server function calls ([`crate::rpc`]) and capability uses into requests, and
@@ -272,8 +273,8 @@ impl fmt::Display for FirstFrameError {
 impl std::error::Error for FirstFrameError {}
 
 /// The first frame of an interactive page, rendered natively (on the server): the bytes of
-/// the view snapshot batch its first render gives, the same bytes a guest's first render of
-/// the page gives from the same arguments.
+/// the view snapshot batch its first render gives, in the form a reader of any vocabulary level
+/// takes ([`first_frame_for_level`] at level 0).
 ///
 /// `render` is the page's adapter (`#[page]` writes it), `params` its route parameters and
 /// `props` its loader's result (postcard; empty for a page without a loader). Only the first
@@ -287,10 +288,22 @@ pub fn first_frame(
     params: Vec<(String, String)>,
     props: Vec<u8>,
 ) -> Result<Vec<u8>, FirstFrameError> {
+    first_frame_for_level(render, params, props, 0)
+}
+
+/// [`first_frame`] for a reader that knows the vocabulary up to `level`, 0 for one that did not
+/// say: the same bytes a guest's first render of the page gives from the same arguments under a
+/// host of that level ([`NativeView::for_level`]).
+pub fn first_frame_for_level(
+    render: RenderFn,
+    params: Vec<(String, String)>,
+    props: Vec<u8>,
+    level: u32,
+) -> Result<Vec<u8>, FirstFrameError> {
     let args = PageArgs::for_first_frame(params, props);
     let (mut window, mut app) = (Window::new(), App::new());
     let root = render(&args, &mut window, &mut app).map_err(FirstFrameError::Page)?;
-    let produced = NativeView::new(Limits::DEFAULT)
+    let produced = NativeView::for_level(Limits::DEFAULT, level)
         .render(&root)
         .map_err(FirstFrameError::Render)?;
     // What the render spawned never runs.
@@ -639,7 +652,9 @@ impl GuestRuntime {
                 ),
             },
             render: def.render,
-            view: NativeView::new(self.limits),
+            // As long as the page runs it has this one reader. A host that does not say what it
+            // reads is given what any does.
+            view: NativeView::for_level(self.limits, start.level.unwrap_or(0)),
             window: Window::new(),
             app: App::new(),
             tasks: Vec::new(),

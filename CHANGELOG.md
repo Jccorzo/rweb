@@ -751,7 +751,11 @@ Nothing is on crates.io; every crate has `publish = false`.
   - `rweb-view`: `Producer::for_level`, for a reader whose vocabulary level is known: from
     `template::LEVEL` on, rows of a list that have the same elements and properties in the same
     places go as uses of templates wherever that takes fewer bytes, and what a reader writes out is
-    the batch of `Producer::new`, operation for operation.
+    the batch of `Producer::new`, operation for operation;
+  - `rweb-sdk`: every page of `rweb::ui` sends its lists that way under a host that says it reads
+    them, with nothing for its author to do: a guest is told the level in its start record;
+    `NativeView::for_level` and `guest::first_frame_for_level`, `first_frame` being the one for a
+    reader of any level.
 - Texts to read (articles, documentation, descriptions) as view trees, which any language can write,
   and sent a screen at a time (`docs/VIEW.md`, section 19; `docs/PROTOCOL.md`, section 4.12):
   - `rweb-view`, vocabulary level 6: the elements `article`, `item_list`, `item`, `quote`,
