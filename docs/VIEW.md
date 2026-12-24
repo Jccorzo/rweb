@@ -1712,7 +1712,7 @@ use by its id. A use whose last id would be past 32 bits is `integer_too_large`.
 **How long a template lasts.** It can be used in the batch that declares it, after the declaration, and
 in every later patch. A snapshot starts again with none: it uses only what it declares itself, and a
 use of a template from before it is `no_such_template`. No record takes a template back or changes it:
-declaring an id that is in use is `template_exists`. A refused batch adds no template. Two trees with
+declaring one with the id of another is `template_exists`. A refused batch adds no template. Two trees with
 the same nodes are the same tree, whatever templates were declared on the way.
 
 ### The bytes of a template
@@ -1777,9 +1777,9 @@ clears its property, as in a `set`.
 A template's size, nodes and holes, the size of a value and the number of templates are bounded (section
 4). What uses write out is bounded by what a batch may be, as if it had been sent: `max_ops` operations
 and `max_batch_bytes` bytes, counted while they are written, so a short batch that stands for an endless
-one is refused where it passes the bound, and no more than the bound is ever written out. The limits of a node's text,
-of a property's value and of the tree are those of any batch. Nothing is allocated by a number that a
-template or a use says.
+one is refused where it passes the bound, and no more than the bound is ever written out. The limits of
+a node's text, of a property's value and of the tree are those of any batch. Nothing is allocated by a
+number that a template or a use says.
 
 ### Who writes them
 
