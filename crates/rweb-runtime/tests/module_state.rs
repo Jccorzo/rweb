@@ -1,7 +1,7 @@
 //! A guest module's state in the runtime: what pages of several tabs that need one module share
 //! (one request, one compile, one outcome), what each of them hears, what happens when one goes
-//! or a source of the bytes gives nothing, that a failure is not handed on, and how many modules
-//! are known.
+//! or crashes or a source of the bytes gives nothing, that a failure is not handed on, and how
+//! many modules are known.
 //!
 //! The pages are futures polled by hand, each only when something woke it, as an executor would.
 
@@ -9,6 +9,7 @@ mod support;
 
 use std::cell::{Cell, RefCell};
 use std::future::Future;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -37,7 +38,14 @@ const ADDRESS: ModuleStep = ModuleStep::Awaiting(Awaiting::Address);
 // ---- the engine -----------------------------------------------------------------------------
 
 /// A value that comes when the test gives it, and what waits for it.
-struct Later<T>(Rc<RefCell<(Option<T>, Option<Waker>)>>);
+struct Later<T>(Rc<RefCell<(Given<T>, Option<Waker>)>>);
+
+enum Given<T> {
+    Nothing,
+    Value(T),
+    /// The next poll panics.
+    Fault,
+}
 
 impl<T> Clone for Later<T> {
     fn clone(&self) -> Self {
@@ -47,13 +55,22 @@ impl<T> Clone for Later<T> {
 
 impl<T> Later<T> {
     fn new() -> Self {
-        Self(Rc::new(RefCell::new((None, None))))
+        Self(Rc::new(RefCell::new((Given::Nothing, None))))
     }
 
     fn give(&self, value: T) {
+        self.is(Given::Value(value));
+    }
+
+    /// The next poll of it panics, as a fault in an engine would.
+    fn breaks(&self) {
+        self.is(Given::Fault);
+    }
+
+    fn is(&self, given: Given<T>) {
         let waker = {
             let mut s = self.0.borrow_mut();
-            s.0 = Some(value);
+            s.0 = given;
             s.1.take()
         };
         if let Some(w) = waker {
@@ -72,9 +89,10 @@ impl<T> Future for Later<T> {
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<T> {
         let mut s = self.0.borrow_mut();
-        match s.0.take() {
-            Some(v) => Poll::Ready(v),
-            None => {
+        match std::mem::replace(&mut s.0, Given::Nothing) {
+            Given::Value(v) => Poll::Ready(v),
+            Given::Fault => panic!("a fault in the engine"),
+            Given::Nothing => {
                 s.1 = Some(cx.waker().clone());
                 Poll::Pending
             }
@@ -206,6 +224,15 @@ fn turn(pages: &mut [&mut Page]) {
             }
         }
     }
+}
+
+/// Polls `page`, whose poll panics, and drops it, as the browser does with a page that crashed.
+fn crashes(page: &mut Page) {
+    let mut ask = page.ask.take().expect("a page that still waits");
+    let waker = Waker::from(page.woken.clone());
+    let cx = &mut Context::from_waker(&waker);
+    let polled = catch_unwind(AssertUnwindSafe(|| ask.as_mut().poll(cx).is_ready()));
+    assert!(polled.is_err(), "its poll did not panic");
 }
 
 struct Setup {
@@ -657,6 +684,62 @@ fn without_an_engine_there_is_no_module() {
     assert!(server.requests.borrow().is_empty());
 }
 
+// ---- pages that crash -----------------------------------------------------------------------
+
+#[test]
+fn a_page_that_crashes_as_it_carries_the_compile_on_ends_it_for_the_others() {
+    let s = setup();
+    let m = module(1);
+    feed(&s.answers(&m), &m);
+    let (mut a, mut b) = (s.page(&m), s.page(&m));
+    turn(&mut [&mut a, &mut b]);
+    assert_eq!(s.state(&m), ModuleState::Compiling(ModuleFrom::Fetched));
+    s.engine.compile(0).breaks();
+    crashes(&mut a);
+    turn(&mut [&mut b]);
+    let lost = ModuleError::Compile(StopReason::Engine("the compile was given up".into()));
+    assert_eq!(b.error(), Some(lost.clone()));
+    assert_eq!(s.state(&m), ModuleState::Failed(lost));
+    // The next page compiles it again.
+    let mut c = s.page(&m);
+    turn(&mut [&mut c]);
+    s.engine.done(1);
+    turn(&mut [&mut c]);
+    assert!(c.got.as_ref().unwrap().is_ok());
+    assert_eq!((s.requests(&m), s.engine.asked()), (1, 2));
+}
+
+#[test]
+fn a_page_that_crashes_as_it_carries_the_request_on_leaves_the_others_their_streams() {
+    let m = module(1);
+    for comes in [true, false] {
+        let s = setup();
+        let body = s.answers(&m);
+        let (mut a, mut b) = (s.page(&m), s.page(&m));
+        let (mut c, of_c) = s.streaming(&m);
+        turn(&mut [&mut a, &mut b, &mut c]);
+        body.breaks();
+        crashes(&mut a);
+        turn(&mut [&mut b, &mut c]);
+        assert_eq!(s.state(&m), ModuleState::Fetching);
+        assert!(b.got.is_none() && c.got.is_none());
+        of_c.give(comes.then(|| compress(&m)));
+        turn(&mut [&mut b, &mut c]);
+        if comes {
+            s.engine.done(0);
+            turn(&mut [&mut b, &mut c]);
+            assert!(Rc::ptr_eq(b.module(), c.module()));
+        } else {
+            let lost = ModuleFetchError::Fetch("the request was given up".into());
+            let lost = ModuleError::Fetch(lost);
+            assert_eq!(b.error(), Some(lost.clone()));
+            assert_eq!(c.error(), Some(lost.clone()));
+            assert_eq!(s.state(&m), ModuleState::Failed(lost));
+        }
+        assert_eq!(s.requests(&m), 1);
+    }
+}
+
 // ---- failures -------------------------------------------------------------------------------
 
 #[test]
@@ -775,6 +858,42 @@ fn an_outcome_is_its_own_run_s_when_another_has_begun_since() {
     assert!(c.got.unwrap().is_ok());
 }
 
+#[test]
+fn a_page_that_asks_after_the_address_failed_has_it_asked_again() {
+    let s = setup();
+    let m = module(1);
+    s.server.answer(
+        &guest_path(&ModuleHash::of(&m).0),
+        Answer::full(503, "text/plain", b"busy"),
+    );
+    // The run goes on after the address failed: one of its pages waits for its stream.
+    let (mut a, of_a) = s.streaming(&m);
+    let mut b = s.page(&m);
+    turn(&mut [&mut a, &mut b]);
+    assert_eq!((s.requests(&m), s.state(&m)), (1, ModuleState::Fetching));
+    assert!(b.got.is_none());
+    // Its page is loaded again, and another is opened: by now the address has the module.
+    b.leaves();
+    let body = s.answers(&m);
+    let (mut again, mut c) = (s.page(&m), s.page(&m));
+    turn(&mut [&mut again, &mut c, &mut a]);
+    assert_eq!(s.requests(&m), 2, "asked again, once for both");
+    feed(&body, &m);
+    turn(&mut [&mut again, &mut c, &mut a]);
+    assert_eq!(s.state(&m), ModuleState::Compiling(ModuleFrom::Fetched));
+    // The page that waits for its stream is not of their run: without the bytes it has what the
+    // address said to its own.
+    of_a.give(None);
+    turn(&mut [&mut again, &mut c, &mut a]);
+    let busy = ModuleError::Fetch(ModuleFetchError::Status(503));
+    assert_eq!(a.error(), Some(busy));
+    assert_eq!(s.state(&m), ModuleState::Compiling(ModuleFrom::Fetched));
+    s.engine.done(0);
+    turn(&mut [&mut again, &mut c]);
+    assert!(Rc::ptr_eq(again.module(), c.module()));
+    assert_eq!(s.state(&m), ModuleState::Ready);
+}
+
 // ---- the bound ------------------------------------------------------------------------------
 
 #[test]
@@ -818,4 +937,43 @@ fn the_modules_asked_for_last_are_known_and_those_on_their_way() {
     feed(&body, &on_its_way);
     turn(&mut [&mut waits]);
     assert_eq!(s.state(&on_its_way).name(), "compiling");
+}
+
+#[test]
+fn a_module_that_failed_counts_toward_the_bound() {
+    let s = setup();
+    for n in 0..40 {
+        let m = module(n);
+        s.server.answer(
+            &guest_path(&ModuleHash::of(&m).0),
+            Answer::full(404, "text/plain", b"not found"),
+        );
+        let mut page = s.page(&m);
+        turn(&mut [&mut page]);
+        assert!(page.error().is_some(), "{n}");
+    }
+    assert_eq!(s.rt.module_states(ORIGIN).len(), MAX_SETTLED_MODULES);
+    assert_eq!(s.state(&module(39)).name(), "failed");
+}
+
+#[test]
+fn the_bound_is_of_every_origin_together() {
+    let s = setup();
+    let origins = [ORIGIN, OTHER, "http://third.test"];
+    for origin in origins {
+        for n in 0..10 {
+            let m = module(n);
+            let path = guest_path(&ModuleHash::of(&m).0);
+            s.server.answer_url(
+                &format!("{origin}{path}"),
+                Answer::full(404, "text/plain", b"not found"),
+            );
+            let mut page = s.page_with(origin, &m, m.len(), None, |_| true);
+            turn(&mut [&mut page]);
+            assert!(page.error().is_some(), "{origin} {n}");
+        }
+    }
+    // The last origin's ten, and what is left of the bound for the one before it.
+    let known = origins.map(|o| s.rt.module_states(o).len());
+    assert_eq!(known, [0, MAX_SETTLED_MODULES - 10, 10]);
 }

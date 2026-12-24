@@ -212,12 +212,16 @@ its own.
   did not come or did not check. Pages that need a module at the same time share one run of that:
   the address is asked once, the first bytes that check serve every page, whichever brought them,
   the engine compiles once, and each page gets the outcome. A page that goes leaves the others
-  theirs, and the last one takes the work along. The run fails when the address gave no module
+  theirs, and the last one takes the work along. One that crashes while it carries the work on
+  ends that work for the others, as if it had failed. The run fails when the address gave no module
   and no page waits for its stream any more, or when the module does not compile; a failure is
-  that run's, and the next page that asks starts another. Modules on their way are known while a
+  that run's, and the next page that asks starts another. So does a page that asks once the address
+  gave no module, while the pages before it still wait for their streams: it has the address asked
+  again, and they go on by themselves. Modules on their way are known while a
   page waits for them; of the ready and failed ones the 16 asked for last are
   (`MAX_SETTLED_MODULES`). A ready module holds neither its bytes nor its code there: the bytes
-  are the runtime's to keep (below) and the code the engine's.
+  are the runtime's to keep (below) and the code the engine's, so ready says that it compiled when
+  it was last asked for, not that its code is still there.
 
 - **Identity.** A module is its BLAKE3 hash (`ModuleHash`). `VerifiedModule::verify` checks the
   bytes against the announced hash and the size limit; an engine is only ever given a

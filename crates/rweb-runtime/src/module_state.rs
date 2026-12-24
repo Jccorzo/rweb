@@ -18,9 +18,10 @@
 //! ```
 //!
 //! From the first page that asks to the outcome is a *run* of the module, and its state moves in
-//! one function (`Run::apply`). A run that ended takes no more pages: the next one that asks
-//! starts another, so a failure is never handed on, and an outcome never reaches a page of
-//! another run.
+//! one function (`Run::apply`). A run that ended takes no more pages, and neither does one whose
+//! address failed (it goes on for its own pages, below): the next one that asks starts another, so
+//! a failure is never handed on, and an outcome never reaches a page of another run. A module's
+//! state is that of the run begun last.
 //!
 //! # Where the bytes come from
 //!
@@ -30,14 +31,16 @@
 //! ([`Awaiting::Address`]). The first of a run's pages to need the address has it asked, once in
 //! the run. The first bytes that check end the search for every page of the run, whichever
 //! brought them; the run fails when the address failed and no page waits for its stream any more.
+//! Any page of a run carries its work on; when the poll that does so panics, the work has failed
+//! for the run's other pages.
 //!
 //! # What is kept
 //!
 //! A module on its way is known as long as a page waits for it, so there are never more of those
 //! than pages loading. Of the others the [`MAX_SETTLED_MODULES`] asked for last are known, over
 //! all origins. A module that is ready holds nothing here: its bytes are the runtime's to keep
-//! ([`crate::cache::kept`]) and its code the engine's, which drops what was asked for longest ago
-//! as this does. Asking for it again takes both from there, at once while they are kept.
+//! ([`crate::cache::kept`]) and its code the engine's, each by its own count. Asking for it again
+//! takes both from there, at once while they are kept.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -71,7 +74,8 @@ pub enum ModuleState {
     /// Its bytes were checked, having come from there; the engine compiles it (or it waits for
     /// its turn).
     Compiling(ModuleFrom),
-    /// It compiled.
+    /// It compiled when it was last asked for. Whether its code is still there is the engine's to
+    /// know: if not, the next page that asks has it compiled again.
     Ready,
     /// It could not be had, or did not compile. The next page that asks starts over.
     Failed(ModuleError),
@@ -198,6 +202,17 @@ enum Stage {
     Failed(ModuleError),
 }
 
+impl Stage {
+    /// Whether a page that asks now has a place here. Not once there is an outcome, nor after the
+    /// address failed: that page is to have it asked again.
+    fn takes_pages(&self) -> bool {
+        !matches!(
+            self,
+            Self::Ready | Self::Failed(_) | Self::Fetching(Address::Failed(_))
+        )
+    }
+}
+
 /// What became of a module's address in a run.
 enum Address {
     /// No page needed it yet.
@@ -264,7 +279,7 @@ impl Run {
         }
     }
 
-    /// Whether it ended with an outcome: it takes no more pages.
+    /// Whether it ended with an outcome.
     fn settled(&self) -> bool {
         matches!(self.stage, Stage::Ready | Stage::Failed(_))
     }
@@ -277,8 +292,12 @@ impl Run {
     /// stands (work that comes back to a run that went on without it) changes nothing.
     fn apply(&mut self, mv: Move) -> bool {
         match (&mut self.stage, mv) {
-            (Stage::Ready | Stage::Failed(_), Move::Join(_)) => return false,
-            (_, Move::Join(asker)) => self.askers.push(asker),
+            (stage, Move::Join(asker)) => {
+                if !stage.takes_pages() {
+                    return false;
+                }
+                self.askers.push(asker);
+            }
             (Stage::Absent, Move::Begin) => self.stage = Stage::Fetching(Address::NotAsked),
             (Stage::Fetching(address @ Address::NotAsked), Move::Ask { by, fetch }) => {
                 *address = Address::Asked {
@@ -416,6 +435,35 @@ enum Work {
     Compile(Compiling),
 }
 
+impl Work {
+    /// What it comes to for the run's pages when nothing carries it on.
+    fn given_up(&self) -> Move {
+        match self {
+            Self::Fetch(..) => Move::NotFetched(ModuleFetchError::Fetch(
+                "the request was given up".to_owned(),
+            )),
+            Self::Compile(_) => Move::Compiled(Err(StopReason::Engine(
+                "the compile was given up".to_owned(),
+            ))),
+        }
+    }
+}
+
+/// A run's work while it is out of the run. Dropped with a move left, it applies it: the poll of
+/// the work panicked, the work is lost, and the run's other pages would wait for it for ever.
+struct Out<'a> {
+    attempt: &'a Attempt,
+    lost: Option<Move>,
+}
+
+impl Drop for Out<'_> {
+    fn drop(&mut self) {
+        if let Some(mv) = self.lost.take() {
+            self.attempt.go(mv);
+        }
+    }
+}
+
 /// The wakers of the pages of a run, by their ids: what the run's work wakes, and what a move
 /// wakes. Any of the pages can carry the work on, so each of them is woken.
 #[derive(Default)]
@@ -486,8 +534,9 @@ struct Known {
 }
 
 impl ModuleTable {
-    /// The run of module `hash` of `origin` that is on its way, else a new one; it is then the
-    /// module asked for last.
+    /// The run of module `hash` of `origin` that is on its way and takes pages, else a new one;
+    /// it is then the module asked for last. A run whose address failed is not among those known
+    /// any more when another begins: it goes on for its own pages.
     fn attempt(&mut self, origin: &str, hash: ModuleHash) -> Attempt {
         let at = self
             .known
@@ -496,7 +545,7 @@ impl ModuleTable {
         let found = at
             .and_then(|i| self.known.remove(i))
             .map(|k| k.attempt)
-            .filter(|a| !a.run.borrow().settled());
+            .filter(|a| a.run.borrow().stage.takes_pages());
         let attempt = found.unwrap_or_else(Attempt::new);
         self.known.push_back(Known {
             origin: origin.to_owned(),
@@ -694,12 +743,17 @@ fn carry_on(shared: &Shared, engine: &dyn GuestEngine, origin: &str, attempt: &A
     let Some(work) = attempt.run.borrow_mut().take_work() else {
         return false;
     };
+    let mut out = Out {
+        attempt,
+        lost: Some(work.given_up()),
+    };
     let waker = Waker::from(attempt.wakers.clone());
     let cx = &mut Context::from_waker(&waker);
     let mv = match work {
         Work::Fetch(by, mut fetch) => match fetch.as_mut().poll(cx) {
             Poll::Pending => {
                 attempt.run.borrow_mut().put_back(Work::Fetch(by, fetch));
+                out.lost = None;
                 return false;
             }
             Poll::Ready(Ok(module)) => {
@@ -711,11 +765,13 @@ fn carry_on(shared: &Shared, engine: &dyn GuestEngine, origin: &str, attempt: &A
         Work::Compile(mut compile) => match compile.as_mut().poll(cx) {
             Poll::Pending => {
                 attempt.run.borrow_mut().put_back(Work::Compile(compile));
+                out.lost = None;
                 return false;
             }
             Poll::Ready(answer) => Move::Compiled(answer),
         },
     };
+    out.lost = None;
     attempt.go(mv)
 }
 
@@ -813,6 +869,22 @@ mod tests {
                 assert_eq!(run.askers.len(), 1);
             }
         }
+    }
+
+    #[test]
+    fn a_run_whose_address_failed_goes_on_for_its_own_pages_only() {
+        let mut run = run([
+            Move::Begin,
+            join(2, Awaiting::Stream),
+            ask(1),
+            Move::NotFetched(ModuleFetchError::Status(503)),
+        ]);
+        assert_eq!(run.state().name(), "fetching");
+        assert!(!run.apply(join(3, Awaiting::Address)));
+        assert!(!run.apply(join(3, Awaiting::Stream)));
+        assert_eq!(run.askers.len(), 2);
+        assert!(run.apply(verified(2)));
+        assert_eq!(run.state().name(), "compiling");
     }
 
     #[test]

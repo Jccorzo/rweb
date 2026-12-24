@@ -26,6 +26,7 @@ pub struct Pipe(Rc<RefCell<PipeState>>);
 pub struct PipeState {
     chunks: VecDeque<Vec<u8>>,
     closed: bool,
+    broken: bool,
     waker: Option<Waker>,
 }
 
@@ -41,6 +42,15 @@ impl Pipe {
     pub fn close(&self) {
         let mut s = self.0.borrow_mut();
         s.closed = true;
+        if let Some(w) = s.waker.take() {
+            w.wake();
+        }
+    }
+
+    /// The next read of it panics, as a fault in a fetcher would.
+    pub fn breaks(&self) {
+        let mut s = self.0.borrow_mut();
+        s.broken = true;
         if let Some(w) = s.waker.take() {
             w.wake();
         }
@@ -62,6 +72,7 @@ impl Stream for PipeBody {
     type Item = Result<Vec<u8>, FetchError>;
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let mut s = self.0.0.borrow_mut();
+        assert!(!s.broken, "a fault in the fetcher");
         if let Some(c) = s.chunks.pop_front() {
             return Poll::Ready(Some(Ok(c)));
         }

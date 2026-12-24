@@ -50,8 +50,9 @@ pub fn guest_engine() -> Result<Rc<dyn rweb_runtime::guest::GuestEngine>, String
     Ok(Rc::new(rweb_guest::WasmtimeEngine::new()?))
 }
 
-// What the runtime says is ready, the engine has the code of: both forget the module asked for
-// longest ago, of every origin.
+// The engine keeps at least as many modules as the runtime calls ready. Each drops the one asked
+// for longest ago by its own count, so a module that is ready has compiled, and is compiled again
+// when the engine has let its code go.
 const _: () =
     assert!(rweb_runtime::module_state::MAX_SETTLED_MODULES <= rweb_guest::DEFAULT_CACHE_CAPACITY);
 
