@@ -562,13 +562,16 @@ The size of each data frame is recorded as a first frame's is: raw and compresse
 same first-flight budget, and never enforced. A document sent as its value is not split, however
 long.
 
-**When `DOCUMENT_ZSTD` can be retired.** Two readers still need it. One is a client that does not
-name a level of 6 or more: every client from before content frames. The other is any client, for a
-document that is past what a reader takes as content (section 4.12). The kind, and its plain twin,
-can go when both have: with the next protocol major, whose clients all read content, once a server
-answers a document past those limits with an error or splits it over pages. Until then a server
-sends it and a reader reads it. Retiring it takes the postcard encoding of `Document` out of the
-protocol, the last page value but the scene that only one language writes.
+**When `DOCUMENT_ZSTD` and `SCENE_ZSTD` can be retired.** Two readers still need each. One is a
+client that does not say it reads the newer form: every client from before content frames names no
+level of 6 or more, and every client from before the written form of a scene names no version of it.
+The other is any client, for a value the newer form does not hold: a document that is past what a
+reader takes as content (section 4.12), a scene that `docs/SCENE.md` refuses. The two kinds, and
+their plain twins, can go when both have: with the next protocol major, whose clients all read both
+forms, once a server answers such a value with an error, or splits the document over pages and mends
+the scene. Until then a server sends them and a reader reads them. Retiring them takes the postcard
+encodings of `Document` and `Scene3dDesc` out of the protocol, the last page values that only one
+language writes.
 
 ### 4.10 Server-driven page
 

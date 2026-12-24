@@ -814,6 +814,9 @@ Nothing is on crates.io; every crate has `publish = false`.
     of a model or an image; `vectors/scene.json`, for a writer or a reader in any language;
   - `rweb-sdk`: `rweb::scene::wire`: `encode`, `decode`, the limits and `SceneError`. A page builds its
     `Scene3dDesc` as before;
+  - `rweb-server`: a 3D page's scene goes in this form to a client that says it reads it, full,
+    frame-only and plain streams alike; to any other client, and when the scene has no such form,
+    it goes as before;
   - `rweb-runtime`: a page whose data comes in either frame shows its scene.
 
 ### Changed

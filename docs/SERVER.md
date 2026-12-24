@@ -374,11 +374,20 @@ so a client that goes away costs no more than what it read. Every cut is between
 as one with more than 256 pictures) goes as its value to every client. The size on record is the first
 frame's.
 
+**Scenes** (`docs/PROTOCOL.md`, section 4.9). A client that says in `Accept` that it reads version 1 of
+the written form of a scene (`docs/SCENE.md`) gets a 3D page's scene in that form: one
+`SCENE_DESC_ZSTD` frame in the place of the `SCENE_ZSTD`, in a full stream and in a frame-only one. The
+page returns the same `Scene3dDesc`; `rweb::scene::wire` writes it, once per request, and reads it
+back under the limits a client has before any of it goes out. A scene that has no such form goes as
+its value to every client, and the reason to the log at debug level: more than 1,024 models or 64
+lights, a number that is not finite or out of its range, a camera at the point it looks at, a model
+that is not on the page's origin. The 3D view shows what it can of such a scene, as it always did.
+
 **Frame-only streams.** `X-Rweb-Mode: frame` answers with the route header and the page's frame,
 nothing else, under the `FRAME_ONLY` flag, so the server can tell it from a load. It runs the
 loader and the render and nothing else. An interactive page answers with its first frame, a
 document page with its document (or the first part of its content, for a client that reads it) and a
-3D page with its scene; a page whose render fails with the
+3D page with its scene (in the form the client reads); a page whose render fails with the
 route header alone; a loader that fails with its `SERVER_ERROR` after the route header.
 
 **Fetches ahead.** A frame-only request marked `X-Rweb-Purpose: ahead` is a browser fetching the
