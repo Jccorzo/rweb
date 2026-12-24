@@ -12,9 +12,11 @@
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
+use rweb_view::url::Url;
 use rweb_view::{
-    ControlValue, Event, Field, Limits, NodeId, Op, RowRange, Tree, decode, decode_events, encode,
-    encode_events, parse_ops,
+    BatchKind, ControlValue, Desc, DescContent, Element, Event, Field, Limits, NodeId, NodeKind,
+    Op, Producer, Props, RowRange, Tree, decode, decode_events, encode, encode_events, parse_ops,
+    template,
 };
 use serde_json::Value as Json;
 
@@ -25,6 +27,8 @@ enum Input {
     Ops(&'static str),
     /// Raw bytes in hex, for input no operation can express.
     Bytes(&'static str),
+    /// What a producer sends for a page, to a reader that knows templates.
+    Produced(Vec<Op>),
 }
 
 struct Step {
@@ -726,7 +730,125 @@ insert 1 2 300
                 },
             ],
         },
+        Source {
+            file: "18-rows.json",
+            about: "The rows of long lists as a producer sends them to a reader that knows templates (docs/VIEW.md, section 20). Each step is what one producer makes of the page the step's dump shows, the steps in order; a snapshot after the first is of one that was told its reader no longer follows. So a producer in any language, given the same pages, writes these bytes. The steps: rows that are alike; the list moved on, by a row that is a use of what was declared before; what was the same in all of them differing in some; rows of a second kind among them; rows that are alike but have too little in common for a template to pay, and one that no other is like; the same page, which sends nothing; two rows whose own lists hold rows, alike and not; and the view whole again, which declares anew what it uses, before one row more of it.",
+            steps: rows(),
+        },
     ]
+}
+
+/// The pages of `18-rows.json`, and what a producer sends for each.
+fn rows() -> Vec<Step> {
+    let mut producer = Producer::for_level(Limits::DEFAULT, template::LEVEL);
+    let sent = |state| move |index| order(index, state, None);
+    let late = |index| order(index, "late", Some("It is snowing."));
+    // Each of its values is its own.
+    let named = |index: u32| {
+        known(Element::Row, vec![], |p| {
+            p.set_row_index(index);
+            p.set_key(format!("a{index}"));
+            p.set_label(format!("b{index}"));
+            p.set_name(format!("c{index}"));
+            p.set_tooltip(format!("d{index}"));
+            p.set_value(format!("e{index}"));
+        })
+    };
+    let of_lists = |index, held: std::ops::Range<u32>| {
+        let inner = list(held.map(sent("sent")));
+        known(Element::Row, vec![inner], |p| p.set_row_index(index))
+    };
+    let pages = [
+        ("rows that are alike", list((7..10).map(sent("sent")))),
+        (
+            "one row more, and one less",
+            list((8..11).map(sent("sent"))),
+        ),
+        (
+            "a word that is another in some of the new rows",
+            list([
+                sent("sent")(10),
+                sent("packed")(11),
+                sent("packed")(12),
+                sent("sent")(13),
+            ]),
+        ),
+        (
+            "rows of two kinds",
+            list([
+                sent("lost")(13),
+                late(14),
+                late(15),
+                sent("lost")(16),
+                late(17),
+            ]),
+        ),
+        (
+            "rows with too little in common for a template, and one that no other is like",
+            list([named(18), named(19), late(20), of_lists(21, 0..1)]),
+        ),
+        (
+            "the same rows",
+            list([named(18), named(19), late(20), of_lists(21, 0..1)]),
+        ),
+        (
+            "lists in rows that are alike",
+            list([of_lists(30, 0..3), of_lists(31, 3..6)]),
+        ),
+        (
+            "lists in rows that are not alike",
+            list([of_lists(32, 6..9), of_lists(33, 9..10)]),
+        ),
+        ("the view whole again", list((0..4).map(sent("sent")))),
+        ("one row more of it", list((1..5).map(sent("sent")))),
+    ];
+    let steps = pages.into_iter().map(|(name, page)| {
+        if name == "the view whole again" {
+            producer.resync();
+        }
+        let sent = producer.render(&page).expect(name);
+        Step {
+            name,
+            snapshot: sent.kind == BatchKind::Snapshot,
+            input: Input::Produced(sent.ops),
+            canonical: false,
+        }
+    });
+    steps.collect()
+}
+
+fn known(element: Element, children: Vec<Desc>, set: impl Fn(&mut Props)) -> Desc {
+    let mut props = Props::new();
+    set(&mut props);
+    Desc {
+        kind: NodeKind::Known(element),
+        props,
+        content: DescContent::Children(children),
+    }
+}
+
+/// Row `index` of a list of orders: a link to the order, with what it is and, in some, why.
+fn order(index: u32, state: &str, why: Option<&str>) -> Desc {
+    let mut words = vec![Desc::text(format!("Order {index}")), Desc::text(state)];
+    words.extend(why.map(Desc::text));
+    let inside = known(Element::Box, words, |p| p.set_label("an order"));
+    let link = known(Element::LinkBox, vec![inside], |p| {
+        p.set_href(Url::new(format!("/orders/{index}")).expect("a URL"));
+    });
+    known(Element::Row, vec![link], |p| p.set_row_index(index))
+}
+
+/// A list of 1,000 rows that holds `rows`.
+fn list(rows: impl IntoIterator<Item = Desc>) -> Desc {
+    let rest = known(Element::ListRest, vec![], |_| {});
+    known(
+        Element::List,
+        rows.into_iter().chain([rest]).collect(),
+        |p| {
+            p.set_total_rows(1000);
+            p.set_row_height(20);
+        },
+    )
 }
 
 const ARTICLE_OVER: &str = r#"
@@ -1357,6 +1479,23 @@ fn apply(t: &mut Tree, snapshot: bool, bytes: &[u8]) -> Result<(), rweb_view::Er
     }
 }
 
+/// Writes the records of `ops`, and gives their bytes.
+fn write_records(out: &mut String, ops: &[Op]) -> Vec<u8> {
+    writeln!(out, "      \"records\": [").unwrap();
+    for (j, op) in ops.iter().enumerate() {
+        let comma = if j + 1 < ops.len() { "," } else { "" };
+        writeln!(
+            out,
+            "        [{}, \"{}\"]{comma}",
+            q(&op.to_string()),
+            hex(&encode(std::slice::from_ref(op)))
+        )
+        .unwrap();
+    }
+    writeln!(out, "      ],").unwrap();
+    encode(ops)
+}
+
 fn generate(src: &Source) -> String {
     let mut out = String::new();
     writeln!(out, "{{\n  \"about\": {},\n  \"steps\": [", q(src.about)).unwrap();
@@ -1372,19 +1511,11 @@ fn generate(src: &Source) -> String {
                 if step.canonical {
                     writeln!(out, "      \"canonical\": true,").unwrap();
                 }
-                writeln!(out, "      \"records\": [").unwrap();
-                for (j, op) in ops.iter().enumerate() {
-                    let comma = if j + 1 < ops.len() { "," } else { "" };
-                    writeln!(
-                        out,
-                        "        [{}, \"{}\"]{comma}",
-                        q(&op.to_string()),
-                        hex(&encode(std::slice::from_ref(op)))
-                    )
-                    .unwrap();
-                }
-                writeln!(out, "      ],").unwrap();
-                encode(&ops)
+                write_records(&mut out, &ops)
+            }
+            Input::Produced(ops) => {
+                writeln!(out, "      \"produced\": true,").unwrap();
+                write_records(&mut out, ops)
             }
             Input::Bytes(h) => {
                 writeln!(out, "      \"bytes\": \"{h}\",").unwrap();
@@ -1759,6 +1890,36 @@ fn each_step_decodes_to_its_dump_or_its_error() {
         }
     }
     assert!(refusals >= 20, "{refusals}");
+}
+
+#[test]
+fn a_producer_given_the_same_pages_writes_the_same_bytes() {
+    let mut steps = 0;
+    for (file, v) in vector_files() {
+        let Some(all) = v["steps"].as_array() else {
+            continue;
+        };
+        let mut producer = Producer::for_level(Limits::DEFAULT, template::LEVEL);
+        let mut tree = Tree::new();
+        for step in all.iter().filter(|step| step["produced"] == true) {
+            let name = str_of(step, "name");
+            let records = step["records"].as_array().unwrap();
+            let bytes: Vec<u8> = records
+                .iter()
+                .flat_map(|r| unhex(r[1].as_str().unwrap()))
+                .collect();
+            let snapshot = str_of(step, "kind") == "snapshot";
+            apply(&mut tree, snapshot, &bytes).unwrap();
+            if snapshot {
+                producer.resync();
+            }
+            let page = Desc::of_tree(&tree).unwrap();
+            let sent = producer.render(&page).unwrap();
+            assert_eq!(sent.encode(), bytes, "{file}: {name}");
+            steps += 1;
+        }
+    }
+    assert!(steps >= 10, "{steps}");
 }
 
 #[test]

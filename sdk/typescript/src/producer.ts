@@ -4,6 +4,7 @@
 // description; later renders are patches, nodes matched among siblings by element and key.
 // Every batch is applied to the producer's own tree, checked as a reader checks it, before it
 // is handed out: a batch a reader would refuse is never written, and the error names the node.
+// To a reader that knows templates it sends the rows of lists as uses of them (`rows.ts`).
 // What the user did with a control is told to the producer (`saw`), so that a write to the
 // control's value says which edit it is based on (section 14).
 
@@ -11,10 +12,11 @@ import { ViewError } from "./errors.js";
 import type { ControlState } from "./events.js";
 import { DEFAULT_LIMITS, type Limits } from "./limits.js";
 import { encodeOps, opLength, type Op } from "./ops.js";
+import { RowTemplates } from "./rows.js";
 import { controlOf, kindOf, pushNodeOps, Tree, type NodeKind, type TreeNode } from "./tree.js";
-import { sameValue, toValue, type Value } from "./values.js";
-import { ELEMENTS, PROPERTIES, type PropName } from "./vocab.js";
-import type { Desc, Props } from "./build.js";
+import { sameValue, type Value } from "./values.js";
+import { ELEMENTS, OPERATIONS, PROPERTIES } from "./vocab.js";
+import { valuesOf, type Desc } from "./build.js";
 
 const KEY = PROPERTIES.key.tag;
 /** The count a control's writes are based on: the producer's to keep, never a description's. */
@@ -29,6 +31,12 @@ export interface Produced {
   readonly ops: readonly Op[];
   /** The batch's bytes. */
   readonly bytes: Uint8Array;
+  /** How many bytes it takes in plain operations: what a reader makes of the templates in it. As many as `bytes` when it has none. */
+  readonly plainLength: number;
+}
+
+function lengthOf(ops: readonly Op[]): number {
+  return ops.reduce((n, op) => n + opLength(op), 0);
 }
 
 /** A described node, checked and with its values in their tree form. */
@@ -68,19 +76,12 @@ function check(desc: Desc, limits: Limits): Spec {
     if (text && !(d.content as string).isWellFormed()) {
       throw new ViewError("invalid_utf8", "the text holds a lone surrogate, which UTF-8 cannot carry", { where });
     }
-    const props = new Map<number, Value>();
-    for (const [name, given] of Object.entries(d.props as Props)) {
-      if (given === undefined) continue;
-      if (!Object.hasOwn(PROPERTIES, name)) {
-        throw new ViewError("unknown_name", `the vocabulary has no property \`${name}\``, { where });
-      }
-      try {
-        props.set(PROPERTIES[name as PropName].tag, toValue(name as PropName, given));
-      } catch (err) {
-        throw err instanceof ViewError ? err.at(where) : err;
-      }
+    let props: Map<number, Value>;
+    try {
+      props = valuesOf(d.props);
+    } catch (err) {
+      throw err instanceof ViewError ? err.at(where) : err;
     }
-    props.delete(EDITS);
     const kind = kindOf(e.tag, 0);
     return {
       kind,
@@ -120,8 +121,22 @@ export class Producer {
   private resyncNext = false;
   /** What `saw` changed in the tree since the last batch, by node: the next batch starts with it, so the reader's tree stays this one. */
   private readonly seen = new Map<number, readonly Op[]>();
+  /** What the reader has of the rows' templates; `undefined` when it knows none. */
+  private readonly rows: RowTemplates | undefined;
 
-  constructor(private readonly limits: Limits = DEFAULT_LIMITS) {}
+  /**
+   * One for a reader with the limits `limits` that knows the vocabulary up to `level`, 0 for one
+   * that did not say: that one gets every batch in the operations a reader of any level takes.
+   * From level 7 on, the rows its batches create under a list go as uses of templates where that
+   * is shorter (`docs/VIEW.md`, section 20), and what the reader makes of them is the same: the
+   * same nodes, with the same ids.
+   */
+  constructor(
+    private readonly limits: Limits = DEFAULT_LIMITS,
+    level = 0,
+  ) {
+    this.rows = level >= OPERATIONS.template.level ? new RowTemplates() : undefined;
+  }
 
   /** The tree as its last batch left it. */
   get tree(): Tree {
@@ -176,9 +191,7 @@ export class Producer {
     const next = { n: this.nextId };
     const where = new Map<number, string>();
     const ops = diff(this.current, spec, next, where);
-    let bytes: Uint8Array;
     try {
-      bytes = encodeOps(ops);
       if (kind === "snapshot") this.current.applySnapshot(ops, this.limits);
       else this.current.applyPatch(ops, this.limits);
     } catch (err) {
@@ -188,21 +201,31 @@ export class Producer {
     this.nextId = next.n;
     const seen = [...this.seen.values()].flat();
     this.seen.clear();
-    if (this.resyncNext) return this.snapshot();
-    if (seen.length === 0) return { kind, ops, bytes };
-    const all = [...seen, ...ops];
-    return { kind, ops: all, bytes: encodeOps(all) };
+    return this.resyncNext ? this.snapshot() : this.send(kind, [...seen, ...ops]);
   }
 
   /** The tree as it is, as a snapshot: what a reader that no longer follows needs. */
   snapshot(): Produced {
     this.resyncNext = false;
     const ops = this.current.snapshotOps();
-    const total = ops.reduce((n, op) => n + opLength(op), 0);
+    const total = lengthOf(ops);
     if (total > this.limits.maxBatchBytes) {
       throw new ViewError("batch_too_large", `the page's snapshot is ${total} bytes, over the limit of ${this.limits.maxBatchBytes}`);
     }
-    return { kind: "snapshot", ops, bytes: encodeOps(ops) };
+    return this.send("snapshot", ops);
+  }
+
+  /** How many bytes a snapshot of the tree as it is takes in plain operations (`Produced.plainLength`). */
+  get snapshotLength(): number {
+    return lengthOf(this.current.snapshotOps());
+  }
+
+  /** The batch `ops`, which the tree has taken, as its reader gets it. */
+  private send(kind: BatchKind, ops: readonly Op[]): Produced {
+    if (kind === "snapshot") this.rows?.forget();
+    const sent = this.rows?.shorten(ops, this.limits) ?? ops;
+    const bytes = encodeOps(sent);
+    return { kind, ops: sent, bytes, plainLength: sent === ops ? bytes.length : lengthOf(ops) };
   }
 }
 

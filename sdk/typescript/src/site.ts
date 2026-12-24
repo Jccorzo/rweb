@@ -266,10 +266,10 @@ export class Site {
     return repr === "frame" ? this.framePage(req, path, found.page, ctx, { plainForm: plainFrames(accept), level: askedLevel(accept) ?? 0 }, head) : this.documentPage(req, repr, path, found.page, ctx, head);
   }
 
-  /** Runs `render`: its snapshot's bytes and the tree they build; `undefined` (logged once per route) when there is no view. */
-  private firstFrame(page: BoundPage, render: () => Desc) {
+  /** Runs `render`: its snapshot's bytes, for a client of vocabulary level `level`, and the tree they build; `undefined` (logged once per route) when there is no view. */
+  private firstFrame(page: BoundPage, render: () => Desc, level: number) {
     try {
-      const producer = new Producer(this.options.limits);
+      const producer = new Producer(this.options.limits, level);
       const bytes = producer.render(render()).bytes;
       return { bytes, tree: producer.tree };
     } catch (err) {
@@ -380,24 +380,24 @@ export class Site {
       form: plainForm ? "plain" : this.options.zstd,
       answer: (stream) => ({ status: 200, headers, body: coding === undefined ? stream : coding.code(stream) }),
     };
-    if (live && !frameOnly) return this.openPage(req, page, p, ctx, carried);
+    if (live && !frameOnly) return this.openPage(req, page, p, ctx, asked.level, carried);
     let render = () => p.render(ctx as never);
     if (live) {
       const started = await this.start(req, p, ctx);
       if (!started.ok) return carried.answer(failedPageStream(ctx.route, page.capabilities, started.status, started.message, true));
       render = () => p.render(started.state);
     }
-    const frame = this.firstFrame(page, render);
+    const frame = this.firstFrame(page, render, asked.level);
     return carried.answer(pageStream(ctx.route, page.capabilities, frame?.bytes, frameOnly, carried.form));
   }
 
-  /** The full stream of a live page: a new instance's first frame and its token, or, in their place, why there is none. */
-  private async openPage(req: SiteRequest, bound: BoundPage, page: LivePage<unknown>, ctx: PageContext, carried: Carried): Promise<Answer> {
+  /** The full stream of a live page: a new instance's first frame and its token, or, in their place, why there is none. The instance is for a client of vocabulary level `level` as long as it is there: no later request says one. */
+  private async openPage(req: SiteRequest, bound: BoundPage, page: LivePage<unknown>, ctx: PageContext, level: number, carried: Carried): Promise<Answer> {
     const failed = (status: number, message: string) => carried.answer(failedPageStream(ctx.route, bound.capabilities, status, message, false));
     const started = await this.start(req, page, ctx);
     if (!started.ok) return failed(started.status, started.message);
     const { limits, pageLimits, log } = this.options;
-    const run = new PageRun(page, ctx, started.state, { limits, pageLimits, log, note: (about, message) => this.once(`${about} ${ctx.route}`, message) });
+    const run = new PageRun(page, ctx, started.state, { limits, level, pageLimits, log, note: (about, message) => this.once(`${about} ${ctx.route}`, message) });
     let frame: Uint8Array;
     try {
       frame = run.first();
@@ -446,7 +446,8 @@ export class Site {
     // A page here has no document: its Markdown is empty, its HTML holds its first frame.
     let text: string;
     if (repr === "html") {
-      const frame = this.firstFrame(page, render);
+      // A shell reads the frame that is in it, and nothing said which vocabulary that one knows.
+      const frame = this.firstFrame(page, render, 0);
       // Something runs the page when it has logic. It is not started here: HTML is read by programs that never run it.
       const shell = this.shell === undefined || !isLive(p) ? undefined : { assets: this.shell.assets, route: ctx.route, capabilities: page.capabilities, frame: frame?.bytes };
       text = pageHtml(frame?.tree, { path, origin: this.options.origin, shell });
