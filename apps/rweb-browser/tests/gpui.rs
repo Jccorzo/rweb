@@ -50,7 +50,6 @@ use rweb_flow::gpui::DocumentFlowEvent;
 use rweb_protocol::server_page::{MEDIA_OUTPUT, PAGE_PATH};
 use rweb_protocol::{Capability, CapabilityMask};
 use rweb_runtime::cookies::CookieJar;
-use rweb_runtime::guest::TURN_BYTES;
 use rweb_runtime::native::NativeConfig;
 use rweb_runtime::transport::{Fetcher, LocalFuture};
 use rweb_runtime::{Runtime, RuntimeLimits};
@@ -2801,15 +2800,12 @@ fn driven_page(path: &str) -> Vec<u8> {
     bytes
 }
 
-/// An answer of a page's server of five outputs, which show 1 to 5, each long enough for a turn:
-/// the labels they write, one over the other, are as long as one.
+/// An answer of a page's server of five outputs, which show 1 to 5.
 fn long_answer() -> Vec<u8> {
     let mut answer = Vec::new();
-    let label = format!("\nset 1 label=\"{}\"", "x".repeat(1024));
-    let labels = label.repeat(TURN_BYTES / 1024);
     for n in 1..=5 {
-        let ops = format!("text 5 \"{n}\"{labels}");
-        let ops = rweb_view::encode(&rweb_view::parse_ops(&ops).unwrap());
+        let ops = rweb_view::parse_ops(&format!("text 5 \"{n}\"")).unwrap();
+        let ops = rweb_view::encode(&ops);
         let output = Output {
             batch: Some((BatchKind::Patch, ops)),
             requests: Vec::new(),

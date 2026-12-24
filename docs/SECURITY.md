@@ -96,19 +96,22 @@ ordinary browser (below, and [`WEB.md`](WEB.md)).
   a stopped guest is never called again, and an answer that arrives after the stop is dropped.
   Its neighbours, other guests and the browser keep running (tested with hostile modules in
   `crates/rweb-guest/tests/hostile.rs`).
-- **What it cannot do to the view.** A batch goes through the `ViewReader` checks: the
-  format's limits, a patch only on top of the frame it follows. A list may say it has a million
-  rows: nothing is allocated or counted by what it says, only by the rows it holds and those that
-  were drawn, and the number and its rows' indices are checked where the batch is read. A page
-  does not learn where it is scrolled to and cannot scroll itself; one with a long list learns
-  which rows of it the browser needs, so about where the user is in it. A refused patch keeps the
-  last good frame and the guest is asked for a snapshot; a refused snapshot stops it. The answer of
-  a server that drives its page may hold many batches, and with templates each may stand for far more
-  than its bytes: between them the window gets its turn whenever what they stand for passes a bound
-  (`rweb_host::guest::TURN_BYTES`), and after each that comes by itself, so the user can leave such a
-  page while it is shown. That is so in the desktop browser. In an ordinary one the page has a tab of
-  its own, as the page of any site has, and all that is there of an answer is shown before the tab
-  draws.
+- **What it cannot do to the view.** A batch goes through the `ViewReader` checks: the format's
+  limits, a patch only on top of the frame it follows. A list may say it has a million rows: nothing
+  is allocated or counted by what it says, only by the rows it holds and those that were drawn, and
+  the number and its rows' indices are checked where the batch is read. A page does not learn where
+  it is scrolled to and cannot scroll itself; one with a long list learns which rows of it the
+  browser needs, so about where the user is in it. A refused patch keeps the last good frame and the
+  guest is asked for a snapshot; a refused snapshot stops it. The answer of a server that drives its
+  page may hold many outputs, each of which may take far more than its bytes say (a use of a
+  template stands for many operations, and a node moved has all that is in it checked again), and
+  any number of records that are none and are skipped. So the window gets its turn after every
+  output that draws or asks for something, and while an answer is read after every so many bytes of
+  it (`rweb_host::guest::TURN_BYTES`): the user can leave such a page while its answer goes on. One
+  output is taken whole, within the limits on its size, its nodes and its operations. That is so in
+  the desktop browser. In an ordinary one the page has a tab of its own, as the page of any site
+  has, and all that is there of an answer is shown before the tab draws. In both, what the answers
+  that are given at once (from the store, say) may take while they wait for the page is bounded.
 - **The server's first frame.** A frame the server sends ahead of the guest
   (`FIRST_FRAME_ZSTD`) is applied as a snapshot under the same view format limits before it is
   drawn; one that fails is not drawn. It carries no code and no authority: clicks on it only

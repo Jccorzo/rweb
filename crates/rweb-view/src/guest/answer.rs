@@ -136,7 +136,10 @@ impl Default for AnswerLimits {
 pub struct AnswerReader {
     limits: AnswerLimits,
     buffer: Vec<u8>,
-    /// Bytes read before `buffer[0]`, for error offsets.
+    /// How far `buffer` was read. What was read is let go when more comes, and not record by
+    /// record: that would move the rest each time, and the records may be tiny and very many.
+    read: usize,
+    /// Bytes read since the answer's start, for error offsets.
     consumed: usize,
     outputs: usize,
     /// Its last record was read: nothing may follow.
@@ -149,6 +152,7 @@ impl AnswerReader {
         Self {
             limits,
             buffer: Vec::new(),
+            read: 0,
             consumed: 0,
             outputs: 0,
             over: false,
@@ -163,6 +167,8 @@ impl AnswerReader {
         if self.over {
             return Err(self.fault(0, ErrorKind::TrailingBytes));
         }
+        self.buffer.drain(..self.read);
+        self.read = 0;
         self.buffer.extend_from_slice(bytes);
         Ok(())
     }
@@ -170,13 +176,14 @@ impl AnswerReader {
     /// The next whole record, if its bytes are in; `Ok(None)` when more must arrive.
     pub fn next_record(&mut self) -> Result<Option<AnswerRecord>, GuestError> {
         loop {
+            let rest = &self.buffer[self.read..];
             if self.over {
-                if !self.buffer.is_empty() {
+                if !rest.is_empty() {
                     return Err(self.fault(0, ErrorKind::TrailingBytes));
                 }
                 return Ok(None);
             }
-            let mut r = Reader::new(&self.buffer, self.consumed);
+            let mut r = Reader::new(rest, self.consumed);
             let (tag, len) = match (r.uleb(), r.uleb()) {
                 (Ok(tag), Ok(len)) => (tag, len as usize),
                 (Err(e), _) | (_, Err(e)) if e.kind == ErrorKind::UnexpectedEnd => {
@@ -193,12 +200,12 @@ impl AnswerReader {
                 ));
             }
             let head = r.offset() - self.consumed;
-            if self.buffer.len() < head + len {
+            if rest.len() < head + len {
                 return Ok(None);
             }
             let at = self.consumed;
-            let payload: Vec<u8> = self.buffer[head..head + len].to_vec();
-            self.buffer.drain(..head + len);
+            let payload: Vec<u8> = rest[head..head + len].to_vec();
+            self.read += head + len;
             self.consumed += head + len;
             let base = at + head;
             let record = match tag {
@@ -311,6 +318,10 @@ mod tests {
             assert_eq!(read_all(&bytes, chunk).unwrap(), records);
             assert_eq!(read_all(&with_unknown, chunk).unwrap(), records);
         }
+        // So are very many, in one piece.
+        let mut many = [7, 0].repeat(1 << 20);
+        many.extend(&bytes);
+        assert_eq!(read_all(&many, many.len()).unwrap(), records);
         let ended = AnswerRecord::Ended {
             kind: ended::REFUSED,
             message: "signed out".into(),

@@ -45,7 +45,7 @@ use rweb_view::guest::{
 use rweb_view::vocab::Outcome;
 use rweb_view::{
     Action, Applied, BatchKind, ControlError, ControlKind, ControlValue, Controls, Element, Event,
-    Focus, Left, NodeId, NodeKind, Op, Phase, RowRange, Tree,
+    Focus, Left, NodeId, NodeKind, Phase, RowRange, Tree,
 };
 
 use crate::diag::Diagnostic;
@@ -384,7 +384,7 @@ pub trait GuestInstance {
 }
 
 /// Lets the thread go once: whoever polls this is asked to poll it again.
-async fn let_go() {
+pub(crate) async fn let_go() {
     let mut gone = false;
     std::future::poll_fn(|cx| {
         if std::mem::replace(&mut gone, true) {
@@ -410,10 +410,12 @@ async fn waited<T>(work: impl Future<Output = T>) -> (T, bool) {
 
 // ---- limits ---------------------------------------------------------------------------------
 
-/// How much of an answer in parts ([`GuestInstance::more`]) is shown in one turn, where that
-/// much of it is there already, before the embedder's thread is let go: to draw it, and to hear
-/// the user. In bytes, of what the batches are with every use of a template written out, since
-/// that is what showing them takes. The batch that reaches it is shown whole.
+/// How many bytes of an answer in parts ([`GuestInstance::more`]) are read in one turn, where that
+/// many are there already, before the embedder's thread is let go: to draw, and to hear the user.
+/// Not all of them need be a part: a reader skips what it does not know.
+///
+/// Each part is a turn of its own besides, whatever its size: how long it takes to show does not
+/// follow from its bytes.
 ///
 /// What the embedder does with its thread then is its own: one that only asks the driver again, as
 /// a web browser does with the tasks of a page, draws nothing in between.
@@ -432,7 +434,9 @@ pub struct GuestLimits {
     pub max_output_bytes: usize,
     /// The most requests in the output of one call.
     pub max_requests_per_call: usize,
-    /// The most requests waiting for their answer at once.
+    /// The most requests waiting for their answer at once. Of a request that is answered at once, the
+    /// answer waits for the page's next call: those may take as many bytes as the page itself
+    /// ([`GuestLimits::max_memory_bytes`]).
     pub max_in_flight: usize,
     /// The most event records waiting to be delivered (more are dropped, newest first).
     pub max_queued_events: usize,
@@ -519,6 +523,9 @@ pub enum StopReason {
     TooManyRequests,
     /// More requests were waiting for their answer than the limit.
     TooManyInFlight,
+    /// The answers given at once that waited for the page's next call took more bytes than the
+    /// page's memory may.
+    TooMuchWaits,
     /// The guest asked for a capability the page was not granted.
     Ungranted(Capability),
     /// The reader refused a whole snapshot.
@@ -575,6 +582,9 @@ impl fmt::Display for StopReason {
                 f.write_str("the page made more requests in one call than it may")
             }
             Self::TooManyInFlight => f.write_str("the page has more requests waiting than it may"),
+            Self::TooMuchWaits => {
+                f.write_str("the page asked for far more than it takes at a time")
+            }
             Self::Ungranted(cap) => {
                 write!(f, "the page asked for `{cap}`, which it was not granted")
             }
@@ -1672,9 +1682,9 @@ impl GuestDriver {
 
     /// Takes the output of a call begun in `generation`, part by part when the instance
     /// answers in parts ([`GuestInstance::more`]): each part is checked and shown as it
-    /// arrives, and the call returns after the last. Once those shown make a turn
-    /// ([`TURN_BYTES`]), the thread is let go before the next one is. A part that had to be
-    /// waited for begins a new turn.
+    /// arrives, and the call returns after the last. Where the next one is there already, the
+    /// thread is let go before it is taken. Not so after a refused patch that asked for nothing:
+    /// the whole view that makes it good may be next, and then nobody sees the page without it.
     async fn take_call(
         &self,
         generation: u64,
@@ -1684,29 +1694,23 @@ impl GuestDriver {
         let Some(out) = self.resume(generation, first) else {
             return;
         };
-        let Some(mut turn) = self.take_output(out) else {
+        let Some(mut took_turn) = self.take_output(out) else {
             return;
         };
         loop {
             let (Some(part), let_go_for_it) = waited(instance.more()).await else {
                 break;
             };
-            // After a refused patch only a whole view is shown: the two are one turn, and what
-            // is left out between them takes none.
-            let shows = self.inner.borrow().follows != Follows::Lost;
-            if let_go_for_it {
-                turn = 0;
-            } else if turn >= TURN_BYTES && shows {
+            if took_turn && !let_go_for_it {
                 let_go().await;
-                turn = 0;
             }
             let Some(out) = self.resume(generation, self.logged(part)) else {
                 return;
             };
-            let Some(shown) = self.take_output(out) else {
+            let Some(took) = self.take_output(out) else {
                 return;
             };
-            turn = turn.saturating_add(shown);
+            took_turn = took;
         }
         if self.inner.borrow().generation == generation {
             self.inner.borrow_mut().apply(GuestEvent::Returned);
@@ -1786,9 +1790,10 @@ impl GuestDriver {
 
     /// Checks a call's output (or one part of it) against the contract and the limits, then
     /// shows its batch and begins its requests. Anything wrong stops the guest before any of
-    /// it takes effect. Returns how much its batch counts of a turn ([`TURN_BYTES`]), or `None`
-    /// when the guest does not go on.
-    fn take_output(&self, out: CallOutput) -> Option<usize> {
+    /// it takes effect; only what its requests are answered at once is known as each is begun.
+    /// Returns whether that was a turn's work: it drew, or asked for something. `None` when the
+    /// guest does not go on.
+    fn take_output(&self, out: CallOutput) -> Option<bool> {
         let checked = self.check_output(out);
         let mut inner = self.inner.borrow_mut();
         let output = match checked {
@@ -1802,7 +1807,7 @@ impl GuestDriver {
         let batch = output
             .batch
             .filter(|(kind, _)| inner.follows != Follows::Lost || *kind == BatchKind::Snapshot);
-        let mut counts = 0;
+        let mut took_turn = !output.requests.is_empty();
         if let Some((kind, bytes)) = batch {
             match kind {
                 BatchKind::Snapshot => {
@@ -1820,7 +1825,7 @@ impl GuestDriver {
             inner.follows = Follows::Yes;
             match inner.reader.show(self.page, Ok(&batch)) {
                 Shown::Drawn(applied) => {
-                    counts = applied.ops.iter().map(Op::encoded_len).sum();
+                    took_turn = true;
                     inner.revision += 1;
                     inner.view_error = None;
                     let (tree, controls) = (inner.reader.tree(), inner.reader.controls());
@@ -1841,12 +1846,11 @@ impl GuestDriver {
                     // The tree no longer follows the guest: it must send a whole snapshot.
                     inner.view_error = Some(error);
                     inner.follows = Follows::Lost;
-                    // How far the reader got with it is not known: it may have been far.
-                    counts = TURN_BYTES;
                 }
             }
         }
         // The requests.
+        let mut waits = inner.queue.bytes_at_once();
         for request in output.requests {
             inner.last_request = request.number.get();
             let number = request.number;
@@ -1874,10 +1878,17 @@ impl GuestDriver {
             };
             match begun {
                 Begun::Later(answer) => inner.in_flight.push(InFlight { number, answer }),
-                Begun::Now(answer) => inner.queue.answer(answer),
+                Begun::Now(answer) => {
+                    waits += answer.body.len();
+                    if waits > self.limits.max_memory_bytes {
+                        inner.apply(GuestEvent::Stop(StopReason::TooMuchWaits));
+                        return None;
+                    }
+                    inner.queue.answer_at_once(answer);
+                }
             }
         }
-        Some(counts)
+        Some(took_turn)
     }
 
     /// The output of a call, if it keeps the contract: the guest did not give up, it is

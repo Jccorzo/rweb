@@ -774,9 +774,9 @@ Nothing is on crates.io; every crate has `publish = false`.
     declares. The host is sent uses of it when its start record names level 7 or later, else the plain
     nodes; `Batch.template` and `Batch.useTemplate` write the records. `examples/zig-guest` makes its
     rows that way;
-  - `rweb-host`, `rweb-browser`: an answer of a page's server that holds many batches, or batches that
-    stand for much more than their bytes, no longer keeps the window from drawing and from hearing the
-    user until all of it is shown (`guest::TURN_BYTES`).
+  - `rweb-host`, `rweb-browser`: an answer of a page's server that holds many batches no longer keeps the
+    window from drawing and from hearing the user until all of it is shown: each output is a turn of its
+    own.
 - Texts to read (articles, documentation, descriptions) as view trees, which any language can write,
   and sent a screen at a time (`docs/VIEW.md`, section 19; `docs/PROTOCOL.md`, section 4.12):
   - `rweb-view`, vocabulary level 6: the elements `article`, `item_list`, `item`, `quote`,
@@ -1095,6 +1095,16 @@ Nothing is on crates.io; every crate has `publish = false`.
 
 ### Fixed
 
+- `rweb-view`, `rweb-host`: an answer of a page's server that is full of records a reader skips no longer
+  keeps the window from drawing and from hearing the user for as long as they come. Each record is read
+  once, the thread is let go after every so many bytes of an answer (`guest::TURN_BYTES`), and the answer
+  to a held request is given up at its time bound even while more of it is there.
+- `rweb-host`: a page that asks for far more than one call can bring it, in requests answered at once, is
+  stopped (`StopReason::TooMuchWaits`) when those answers take more than its memory may
+  (`GuestLimits::max_memory_bytes`), and one answer too large for a call is refused before it is written
+  out.
+- `rweb-view`: opening a dialog or menu finds what takes the focus in one walk of the page, and a batch that
+  moves one part of a page many times has it checked once. Both took very long on a large, deep page.
 - `rweb-runtime`: `TabHandle::resolve_link` read a relative link of a page a guest runs from `/`,
   and `fetch_ahead` took a tab holding such a page for one that shows none.
 - `apps/rweb-browser`: a relative link of a page fetched ahead, followed before its load answered,

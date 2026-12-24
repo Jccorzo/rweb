@@ -8,7 +8,9 @@ use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
-use std::task::{Context, Poll, Waker};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context, Poll, Wake, Waker};
 
 use futures_core::Stream;
 use rweb_protocol::frame::{Compressed, StreamFlags};
@@ -419,4 +421,30 @@ pub fn poll_once<F: Future + Unpin>(f: &mut F) -> Option<F::Output> {
         Poll::Ready(v) => Some(v),
         Poll::Pending => None,
     }
+}
+
+#[derive(Default)]
+struct Asked(AtomicBool);
+
+impl Wake for Asked {
+    fn wake(self: Arc<Self>) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Polls `f` for as long as it only lets the thread go, asking to be polled again: until it
+/// completes, or waits for something. Returns its output if it completed.
+pub fn poll_on<F: Future + Unpin>(f: &mut F) -> Option<F::Output> {
+    let asked = Arc::new(Asked::default());
+    let waker = Waker::from(asked.clone());
+    let mut cx = Context::from_waker(&waker);
+    for _ in 0..10_000 {
+        if let Poll::Ready(v) = Pin::new(&mut *f).poll(&mut cx) {
+            return Some(v);
+        }
+        if !asked.0.swap(false, Ordering::SeqCst) {
+            return None;
+        }
+    }
+    panic!("the future asks to be polled again without end");
 }

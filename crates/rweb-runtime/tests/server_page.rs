@@ -431,7 +431,7 @@ fn a_retry_s_requests_are_not_carried_out_again() {
     let last = l.answer();
     assert!(l.click());
     let mut tasks = l.tasks();
-    assert!(poll_once(&mut tasks).is_none());
+    assert!(poll_on(&mut tasks).is_none());
     // Each was answered once, in the next request.
     let answered: Vec<u32> = decode_input(&l.sent()[2].body)
         .unwrap()

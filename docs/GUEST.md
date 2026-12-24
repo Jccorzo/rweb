@@ -321,6 +321,7 @@ Every way a guest ends:
 | malformed output | the output breaks section 3 (records, two batches, no snapshot when one was due, a request number that does not increase, a command payload of the wrong shape) |
 | too many requests | the output of one call held more requests than the limit |
 | too many in flight | more requests would be waiting for their answer than the limit |
+| too much waits | the answers the host gave at once (from the store, say), which wait for the next call, take more bytes than the limit |
 | ungranted | a request needs a capability the page was not granted |
 | refused snapshot | the reader refused a snapshot (a patch it refuses asks for a snapshot instead) |
 | guest failed | `rweb_start` or `rweb_input` returned a value other than 0 |
@@ -381,6 +382,7 @@ by the rweb browser and the wasm shell alike):
 | output of one call | 16 MiB + 64 KiB (a whole batch and its requests) | the engine while the guest calls `output`, and the host again | the same (the worker while the guest calls `output`) |
 | requests in the output of one call | 64 | the host | the same |
 | requests waiting for their answer | 64 | the host | the same |
+| answers given at once that wait for the next call | as many bytes as the linear memory | the host | the same |
 | timers that run (section 4) | 16, none shorter than 100 milliseconds | the host (`rweb_view::guest::timer`) | the same; a page out of sight gets none |
 | queued event records | 64 (while the guest is busy, more clicks, changes and submits do nothing; an input's newest value, and the rows a list needs, take the place of the last ones waiting) | the host | the same; clicks made before the guest starts wait in a queue of the same size |
 | log lines of one call | 64, each cut at 4096 bytes | the host (`rweb_view::guest::log`) | the same (to the developer console) |

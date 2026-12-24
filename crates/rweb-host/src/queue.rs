@@ -25,6 +25,8 @@ enum Waiting {
     Bytes(Vec<u8>),
     /// The answer to a request of the page.
     Answer(Response),
+    /// The answer to a request that was never in flight: it was given at once.
+    AtOnce(Response),
 }
 
 impl Waiting {
@@ -34,7 +36,7 @@ impl Waiting {
         match self {
             Self::Events(events) => events.iter().flat_map(event_record).collect(),
             Self::Bytes(bytes) => encode_input(&[Input::Events(bytes.clone())]),
-            Self::Answer(r) => encode_input(&[Input::Response(r.clone())]),
+            Self::Answer(r) | Self::AtOnce(r) => encode_input(&[Input::Response(r.clone())]),
         }
     }
 
@@ -43,7 +45,15 @@ impl Waiting {
         match self {
             Self::Events(events) => events.len(),
             Self::Bytes(_) => 1,
-            Self::Answer(_) => 0,
+            Self::Answer(_) | Self::AtOnce(_) => 0,
+        }
+    }
+
+    /// The answer it is, if it is one.
+    fn answer(&self) -> Option<&Response> {
+        match self {
+            Self::Answer(r) | Self::AtOnce(r) => Some(r),
+            Self::Events(_) | Self::Bytes(_) => None,
         }
     }
 
@@ -103,10 +113,7 @@ impl InputQueue {
 
     /// How many records of events wait.
     pub(crate) fn events(&self) -> usize {
-        self.waiting
-            .iter()
-            .filter(|w| !matches!(w, Waiting::Answer(_)))
-            .count()
+        self.waiting.iter().filter(|w| w.answer().is_none()).count()
     }
 
     /// The events that wait, in order.
@@ -165,6 +172,23 @@ impl InputQueue {
         self.waiting.push_back(Waiting::Answer(answer));
     }
 
+    /// Queues the answer to a request that was given at once.
+    pub(crate) fn answer_at_once(&mut self, answer: Response) {
+        self.waiting.push_back(Waiting::AtOnce(answer));
+    }
+
+    /// How many bytes the answers given at once hold that wait. Nothing else bounds them: one that
+    /// was in flight took one of the places there are for those.
+    pub(crate) fn bytes_at_once(&self) -> usize {
+        self.waiting
+            .iter()
+            .map(|w| match w {
+                Waiting::AtOnce(r) => r.body.len(),
+                _ => 0,
+            })
+            .sum()
+    }
+
     /// Drops the time of timer `timer` that waits: the page stopped it.
     pub(crate) fn drop_timer(&mut self, timer: NonZeroU32) {
         for w in &mut self.waiting {
@@ -199,9 +223,9 @@ impl InputQueue {
         let mut input = Vec::new();
         while let Some(mut next) = self.waiting.pop_front() {
             // One that is larger by its body alone is not written out to learn that.
-            let too_large = matches!(&next, Waiting::Answer(r) if r.body.len() > limit.bytes);
+            let too_large = next.answer().is_some_and(|r| r.body.len() > limit.bytes);
             let mut record = if too_large { Vec::new() } else { next.encode() };
-            if let Waiting::Answer(r) = &next
+            if let Some(r) = next.answer()
                 && (too_large || record.len() > limit.bytes)
             {
                 let why = format!(

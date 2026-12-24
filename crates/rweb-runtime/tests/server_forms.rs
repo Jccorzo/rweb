@@ -315,7 +315,8 @@ impl Live {
         events_of(&self.sent()[n])
     }
 
-    /// Answers the page's next request with what the page does on it, at once.
+    /// Answers the page's next request with what the page does on it, at once. All of it is taken,
+    /// in as many turns as its length asks for.
     fn exchange(&mut self) {
         let n = self.sent().len();
         let pipe = self.answer();
@@ -323,7 +324,7 @@ impl Live {
         assert!(poll_once(&mut tasks).is_none(), "nothing was sent");
         let out = self.handled(n);
         pipe.push(&bytes_of(&[out, QUIET]));
-        assert!(poll_once(&mut tasks).is_some());
+        assert!(poll_on(&mut tasks).is_some());
     }
 }
 
@@ -721,10 +722,10 @@ fn what_one_request_cannot_carry_goes_with_the_next_in_order() {
     assert!(poll_once(&mut tasks).is_none());
     let out = l.handled(1);
     second.push(&bytes_of(&[out, QUIET]));
-    assert!(poll_once(&mut tasks).is_none());
+    assert!(poll_on(&mut tasks).is_none());
     let out = l.handled(2);
     third.push(&bytes_of(&[out, QUIET]));
-    assert!(poll_once(&mut tasks).is_some());
+    assert!(poll_on(&mut tasks).is_some());
     assert_eq!(l.numbers(), ["1", "2", "3"]);
     assert!(l.sent().iter().all(|r| r.body.len() <= most));
     let sent: Vec<u32> = (1..=2)

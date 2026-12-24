@@ -99,7 +99,7 @@ use rweb_view::guest::{GuestError, Output, decode_logs, decode_output, encode_lo
 use crate::LocalFuture;
 use crate::guest::{
     CallFailed, CallOutput, Export, GuestInstance, GuestLimits, GuestModule, InstanceLimits,
-    StopReason,
+    StopReason, TURN_BYTES, let_go,
 };
 
 /// What a page driven by its server starts from: what its stream brought.
@@ -472,6 +472,25 @@ struct Answering {
     /// Bytes sent and received, for the transfer log.
     up: usize,
     down: usize,
+    turn: Turn,
+}
+
+/// How many bytes of an answer were read since the thread was let go for it. Not all of them need
+/// be an output: a reader skips records it does not know, and there may be any number of them.
+#[derive(Default)]
+struct Turn(usize);
+
+impl Turn {
+    /// Counts `bytes` more. Whether they make a turn ([`TURN_BYTES`]): the thread is let go then,
+    /// though more may be there already, and the next turn begins.
+    fn is_over(&mut self, bytes: usize) -> bool {
+        self.0 += bytes;
+        let over = self.0 >= TURN_BYTES;
+        if over {
+            self.0 = 0;
+        }
+        over
+    }
 }
 
 /// Where a held request is.
@@ -495,6 +514,7 @@ struct Reading {
     watching: bool,
     deadline: Option<LocalFuture<()>>,
     down: usize,
+    turn: Turn,
 }
 
 /// What came of polling a held request.
@@ -687,6 +707,7 @@ impl Remote {
                         watching: false,
                         deadline,
                         down: 0,
+                        turn: Turn::default(),
                     })),
                     Poll::Ready(Err(_)) => return,
                     Poll::Pending if passed(&mut deadline, cx) => return,
@@ -778,6 +799,7 @@ impl Remote {
             deadline,
             up,
             down: 0,
+            turn: Turn::default(),
         })));
         Ok(())
     }
@@ -892,7 +914,11 @@ impl Remote {
                         self.set(Exchange::Over(reason.clone()));
                         return Some(Err(reason.into()));
                     }
+                    let over = a.turn.is_over(bytes.len());
                     self.set(Exchange::Answering(a));
+                    if over {
+                        let_go().await;
+                    }
                     continue;
                 }
                 Ok(Some(Err(e))) => e,
@@ -1034,6 +1060,7 @@ impl Remote {
                         watching: false,
                         deadline,
                         down: 0,
+                        turn: Turn::default(),
                     }),
                     STATUS_UNKNOWN_PAGE => return Polled::Over(StopReason::ServerGone),
                     STATUS_REFUSED => return Polled::Over(refused()),
@@ -1064,6 +1091,13 @@ impl Remote {
                         reading.down += bytes.len();
                         if let Err(e) = reading.reader.feed(&bytes) {
                             return Polled::Over(malformed_answer(&e));
+                        }
+                        if reading.turn.is_over(bytes.len()) {
+                            if passed(&mut reading.deadline, cx) {
+                                return Polled::Lost;
+                            }
+                            cx.waker().wake_by_ref();
+                            return Polled::Pending(Held::Reading(reading));
                         }
                     }
                     Poll::Ready(Some(Err(_)) | None) => return Polled::Lost,

@@ -297,21 +297,24 @@ lost.
 
 ## Server-driven pages
 
-`server_page` runs the pages whose logic stays on their server (`docs/PROTOCOL.md`, section 11).
-How they are driven (the exchange below, its bounds, the retry, the leave, what a page's stream
-must hold) is `rweb_host::server_page`, which the wasm shell calls too (`docs/WEB.md`); this module
-carries its requests over the runtime's `Fetcher`, with the embedder's timer.
-Such a page is a `GuestPage` whose instance is remote: the same driver, the same check of every
-output, the same reader, grants, requests, states and notices. `Runtime::open_server_page(origin,
-info, start)` makes it, in a tab context of its own; its start call gives back the first frame the
-stream brought, and each later call is one events request, whose answer reaches the driver output
-by output (`GuestInstance::more`), so a batch is drawn as it arrives. `GuestPage::revision` moves
-on with each, for an embedder to repaint on. No engine takes part, and no module is fetched.
-However much of an answer is there at once, the driver lets the thread go before it shows more, once
-what it showed of it makes a turn (`guest::TURN_BYTES`, counted with every use of a template written
-out). Each output of a held request's answer is a turn of its own, whether or not a request of the
-page waits meanwhile. An embedder that polls the page's work again by itself, to draw between two
-batches, lets the thread go there too.
+`server_page` runs the pages whose logic stays on their server (`docs/PROTOCOL.md`, section 11). How
+they are driven (the exchange below, its bounds, the retry, the leave, what a page's stream must
+hold) is `rweb_host::server_page`, which the wasm shell calls too (`docs/WEB.md`); this module
+carries its requests over the runtime's `Fetcher`, with the embedder's timer. Such a page is a
+`GuestPage` whose instance is remote: the same driver, the same check of every output, the same
+reader, grants, requests, states and notices. `Runtime::open_server_page(origin, info, start)` makes
+it, in a tab context of its own; its start call gives back the first frame the stream brought, and
+each later call is one events request, whose answer reaches the driver output by output
+(`GuestInstance::more`), so a batch is drawn as it arrives. `GuestPage::revision` moves on with
+each, for an embedder to repaint on. No engine takes part, and no module is fetched. However much of
+an answer is there at once, each output that draws or asks for something is a turn of its own: the
+driver lets the thread go before it takes the next one, and also after every `guest::TURN_BYTES` it
+reads, whether or not they were an output. That is so for a held request's answer too, whether or
+not a request of the page waits meanwhile. A refused patch that asks for nothing is not one: the
+whole view that makes it good, when it follows in the same answer, is shown with it, so the page is
+not seen without it (unless that view is itself longer than what is read in a turn). An embedder
+that polls the page's work again by itself, to draw between two batches, lets the thread go there
+too.
 
 What the user does meanwhile waits in the driver's queue, whose rules are a busy guest's
 (`docs/VIEW.md`, section 14, "What waits to be sent"): an input's newest value takes the place of

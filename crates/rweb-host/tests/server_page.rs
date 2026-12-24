@@ -170,23 +170,75 @@ fn poll_once(work: &mut Work) -> Option<()> {
     }
 }
 
+/// Polls `work` for as long as it only lets the thread go, asking to go on: until it is done, or
+/// waits for something.
+fn poll_on(work: &mut Work) -> Option<()> {
+    loop {
+        match poll_turn(work) {
+            Turn::Over => return Some(()),
+            Turn::GoesOn => {}
+            Turn::Waits => return None,
+        }
+    }
+}
+
+/// How one poll of a page's work ended.
+#[derive(Debug, PartialEq, Eq)]
+enum Turn {
+    Over,
+    /// It let the thread go, and asked to go on.
+    GoesOn,
+    Waits,
+}
+
+fn poll_turn(work: &mut Work) -> Turn {
+    let woken = Arc::new(Woken::default());
+    let waker = Waker::from(woken.clone());
+    match work.as_mut().poll(&mut Context::from_waker(&waker)) {
+        Poll::Ready(()) => Turn::Over,
+        Poll::Pending if woken.0.load(Ordering::SeqCst) => Turn::GoesOn,
+        Poll::Pending => Turn::Waits,
+    }
+}
+
 /// Drives `work`, which has all it waits for, to its end.
 fn run(work: impl Future<Output = ()>) {
     let mut work: Pin<Box<_>> = Box::pin(work);
-    let done = work.as_mut().poll(&mut Context::from_waker(Waker::noop()));
-    assert!(done.is_ready(), "it waits for something");
+    loop {
+        let woken = Arc::new(Woken::default());
+        let waker = Waker::from(woken.clone());
+        if work
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_ready()
+        {
+            return;
+        }
+        assert!(woken.0.load(Ordering::SeqCst), "it waits for something");
+    }
 }
 
 // ---- the page -------------------------------------------------------------------------------
 
-/// The page's host: notes the requests it was asked to carry out, and answers each at once.
+/// The page's host: notes the requests it was asked to carry out, and answers each at once, but
+/// those up to number `later` when it is asked for the answer. Each answer has `bytes`.
 #[derive(Default)]
-struct Host(RefCell<Vec<u32>>);
+struct Host {
+    asked: RefCell<Vec<u32>>,
+    bytes: Cell<usize>,
+    later: Cell<u32>,
+}
 
 impl GuestHost for Host {
     fn begin(&self, request: Request) -> Begun {
-        self.0.borrow_mut().push(request.number.get());
-        Begun::Now(Response::new(request.number, Outcome::Ok, Vec::new()))
+        self.asked.borrow_mut().push(request.number.get());
+        let body = vec![0; self.bytes.get()];
+        let answer = Response::new(request.number, Outcome::Ok, body);
+        if request.number.get() <= self.later.get() {
+            Begun::Later(Box::pin(std::future::ready(answer)))
+        } else {
+            Begun::Now(answer)
+        }
     }
 
     fn log(&self, _: Logs) {}
@@ -640,78 +692,131 @@ fn a_stream_that_never_names_its_page_is_given_up_on_at_its_time_bound() {
 
 // ---- the exchange ---------------------------------------------------------------------------
 
-/// An output that shows `n`, small as it is sent: the uses of its template, each taken away
-/// again, stand for a little more than half of what is shown in one turn.
-fn heavy(n: u32, declares: bool) -> AnswerRecord {
-    const LABEL: usize = 8 * 1024;
-    let mut text = String::new();
-    if declares {
-        text += &format!("template 1 0 0:box label=\"{}\"\n", "x".repeat(LABEL));
-    }
-    for i in 0..TURN_BYTES / LABEL / 2 + 1 {
-        let id = 100 + i;
-        text += &format!("use_template 1 {id} 1 2\nremove {id}\n");
-    }
-    text += &format!("text 5 \"{n}\"");
-    output((BatchKind::Patch, ops(&text)), Vec::new())
-}
-
 /// What the page shows each time its work lets the thread go, until it is done.
 fn turns(live: &Live) -> Vec<String> {
     let mut work = live.settle();
     let mut shown = Vec::new();
     loop {
-        let done = poll_once(&mut work).is_some();
+        let turn = poll_turn(&mut work);
         shown.push(live.shown());
-        if done {
-            return shown;
+        match turn {
+            Turn::Over => return shown,
+            Turn::GoesOn => {}
+            Turn::Waits => panic!("it waits for something"),
         }
-        assert!(shown.len() < 100, "it waits for something");
     }
 }
 
+/// An output that draws nothing and makes request `n`.
+fn asks(n: u32) -> AnswerRecord {
+    let requests = vec![Request {
+        number: NonZeroU32::new(n).unwrap(),
+        command: Command::StoreGet { key: "k".into() },
+    }];
+    AnswerRecord::Output(
+        Output {
+            batch: None,
+            requests,
+        }
+        .encode(),
+    )
+}
+
 #[test]
-fn a_long_answer_lets_the_thread_go_by_what_its_batches_stand_for() {
+fn each_output_of_an_answer_is_a_turn_of_its_own() {
     let live = Live::open();
-    // The first declares the template, and is long as it is sent, too.
-    live.answer_with(&[heavy(1, true), QUIET]);
-    live.click_and_settle();
-    // Two make a turn, however few bytes they are.
-    let long: Vec<_> = (2..9).map(|n| heavy(n, false)).chain([QUIET]).collect();
-    assert!(bytes_of(&long).len() < TURN_BYTES / 16);
+    // However little each of them is: how long one takes to show does not follow from its bytes.
+    let long: Vec<_> = (1..60).map(patch).chain([QUIET]).collect();
     live.answer_with(&long);
     live.click();
-    assert_eq!(turns(&live), ["3", "5", "7", "8"]);
+    let each: Vec<String> = (1..60).map(|n: u32| n.to_string()).collect();
+    assert_eq!(turns(&live), each);
     // Nothing follows the last, so there is nothing to let the thread go for.
-    live.answer_with(&[heavy(9, false), heavy(10, false), QUIET]);
+    live.answer_with(&[patch(60), QUIET]);
     live.click();
-    assert_eq!(turns(&live), ["10"]);
-    // What stands for little is shown in one turn, however many parts it comes in.
-    let short: Vec<_> = (11..70).map(patch).chain([QUIET]).collect();
-    live.answer_with(&short);
-    live.click();
-    assert_eq!(turns(&live), ["69"]);
+    assert_eq!(turns(&live), ["60"]);
 }
 
 #[test]
-fn a_part_of_an_answer_that_was_waited_for_begins_a_new_turn() {
+fn an_output_that_only_asks_is_a_turn_too() {
     let live = Live::open();
-    live.answer_with(&[heavy(1, true), QUIET]);
-    live.click_and_settle();
-    let pipe = live.answer();
-    pipe.push(&bytes_of(&[heavy(2, false)]));
+    live.answer_with(&[asks(1), asks(2), patch(1), QUIET]);
+    live.answer_with(&[QUIET]);
     live.click();
     let mut work = live.settle();
-    assert!(poll_once(&mut work).is_none());
-    assert_eq!(live.shown(), "2");
-    // With the one before they would be two turns.
-    pipe.push(&bytes_of(&[heavy(3, false), heavy(4, false), QUIET]));
-    pipe.close();
-    assert!(poll_once(&mut work).is_some());
-    assert_eq!(live.shown(), "4");
+    for asked in 1..3 {
+        assert_eq!(poll_turn(&mut work), Turn::GoesOn);
+        assert_eq!(live.host.asked.borrow().len(), asked);
+        assert_eq!(live.shown(), "0");
+    }
+    // The answers go up with the next request.
+    assert_eq!(poll_turn(&mut work), Turn::Over);
+    assert_eq!((live.shown().as_str(), live.sent().len()), ("1", 2));
 }
 
-/// A patch that is refused at its last operation, after nothing that stands for much.
+#[test]
+fn a_page_that_asks_for_far_more_than_it_takes_is_stopped_at_once() {
+    let live = Live::open();
+    // Of answers this large, ten are as much as waits for a page.
+    live.host
+        .bytes
+        .set(GuestLimits::DEFAULT.max_memory_bytes / 10);
+    let long: Vec<_> = (1..60).map(asks).chain([QUIET]).collect();
+    live.answer_with(&long);
+    live.click();
+    assert!(poll_on(&mut live.settle()).is_some());
+    assert_eq!(live.stopped(), StopReason::TooMuchWaits);
+    // The rest of its answer was not looked at.
+    assert_eq!(live.host.asked.borrow().len(), 11);
+}
+
+#[test]
+fn answers_that_were_in_flight_stop_no_page_however_large_they_are() {
+    let live = Live::open();
+    live.host.later.set(20);
+    let many: Vec<_> = (1..21).map(asks).chain([QUIET]).collect();
+    live.answer_with(&many);
+    live.answer_with(&[asks(21), QUIET]);
+    live.answer_with(&[QUIET]);
+    live.click();
+    // The first two are more than one request carries, so the second waits for the one after, and
+    // behind it the others: far more than may wait of what is answered at once, as the last is.
+    live.host.bytes.set(600 * 1024);
+    let mut work = live.settle();
+    for _ in 0..2 {
+        assert_eq!(poll_turn(&mut work), Turn::GoesOn);
+    }
+    live.host
+        .bytes
+        .set(GuestLimits::DEFAULT.max_memory_bytes / 10);
+    assert!(poll_on(&mut work).is_some());
+    assert_eq!(live.driver.state(), GuestState::Idle);
+    assert_eq!(live.host.asked.borrow().len(), 21);
+    // The click, and then every answer once: those too large for a request say so instead.
+    let answers = |r: &ServerRequest| decode_input(&r.body).unwrap().len();
+    let sent: Vec<usize> = live.sent().iter().map(answers).collect();
+    assert_eq!(sent, [1, 1, 20]);
+}
+
+#[test]
+fn a_part_of_an_answer_that_was_waited_for_is_shown_when_it_comes() {
+    let live = Live::open();
+    let pipe = live.answer();
+    pipe.push(&bytes_of(&[patch(1)]));
+    live.click();
+    let mut work = live.settle();
+    assert_eq!(poll_turn(&mut work), Turn::Waits);
+    assert_eq!(live.shown(), "1");
+    // The thread was let go for it already.
+    pipe.push(&bytes_of(&[patch(2), patch(3), QUIET]));
+    pipe.close();
+    assert_eq!(poll_turn(&mut work), Turn::GoesOn);
+    assert_eq!(live.shown(), "2");
+    assert_eq!(poll_turn(&mut work), Turn::Over);
+    assert_eq!(live.shown(), "3");
+}
+
+/// A patch that is refused at its last operation.
 fn refused() -> AnswerRecord {
     let batch = (BatchKind::Patch, ops("text 5 \"refused\"\nremove 99"));
     output(batch, Vec::new())
@@ -720,7 +825,6 @@ fn refused() -> AnswerRecord {
 #[test]
 fn a_refused_patch_and_the_view_that_makes_it_good_are_one_turn() {
     let live = Live::open();
-    // How far the reader got with a patch it refused is not known, so each counts as a turn.
     let again: Vec<_> = (1..4).flat_map(|n| [refused(), whole(n)]).collect();
     live.answer_with(&[&again[..], &[QUIET]].concat());
     live.click();
@@ -729,21 +833,43 @@ fn a_refused_patch_and_the_view_that_makes_it_good_are_one_turn() {
     live.answer_with(&[refused(), patch(5), patch(6), patch(7), whole(8), QUIET]);
     live.click();
     assert_eq!(turns(&live), ["8"]);
+    // What it asks for meanwhile is not left out.
+    live.answer_with(&[refused(), asks(1), asks(2), whole(9), QUIET]);
+    live.answer_with(&[QUIET]);
+    live.click();
+    assert_eq!(turns(&live), ["8", "8", "9"]);
+}
+
+/// `turns` turns of an answer that say nothing: records a reader skips, in the chunks they come in.
+fn nothing(turns: usize) -> Vec<Vec<u8>> {
+    const CHUNK: usize = 16 * 1024;
+    // A record of no bytes, whose tag a later version may give a meaning.
+    vec![[7, 0].repeat(CHUNK / 2); turns * TURN_BYTES / CHUNK]
+}
+
+#[test]
+fn an_answer_that_says_nothing_for_long_lets_the_thread_go() {
+    let live = Live::open();
+    let pipe = live.answer();
+    for chunk in nothing(3) {
+        pipe.push(&chunk);
+    }
+    pipe.push(&bytes_of(&[patch(1), QUIET]));
+    pipe.close();
+    live.click();
+    assert_eq!(turns(&live), ["0", "0", "0", "1"]);
 }
 
 #[test]
 fn a_page_left_while_its_long_answer_lets_the_thread_go_shows_no_more_of_it() {
     let live = Live::open();
-    live.answer_with(&[heavy(1, true), QUIET]);
-    live.click_and_settle();
-    live.answer_with(&[heavy(2, false), heavy(3, false), heavy(4, false), QUIET]);
+    live.answer_with(&[patch(1), patch(2), patch(3), QUIET]);
     live.click();
     let mut work = live.settle();
-    assert!(poll_once(&mut work).is_none());
-    let shown = live.shown();
+    assert_eq!(poll_turn(&mut work), Turn::GoesOn);
     live.driver.stop(StopReason::Ended);
     assert!(poll_once(&mut work).is_some());
-    assert_eq!(live.shown(), shown);
+    assert_eq!(live.shown(), "1");
 }
 
 #[test]
@@ -1055,7 +1181,7 @@ impl Loss {
     /// Drives `work` until this loss happened.
     fn happens(self, live: &Live, work: &mut Work) {
         if matches!(self, Self::NoHead | Self::NoEnd) {
-            assert!(poll_once(work).is_none(), "{self:?}");
+            assert!(poll_on(work).is_none(), "{self:?}");
             live.time_passes();
         }
     }
@@ -1071,7 +1197,7 @@ fn a_lost_answer_is_asked_for_once_more_and_nothing_is_applied_twice() {
         live.click();
         let mut work = live.settle();
         loss.happens(&live, &mut work);
-        assert!(poll_once(&mut work).is_some(), "{loss:?}");
+        assert!(poll_on(&mut work).is_some(), "{loss:?}");
         assert_eq!(live.shown(), "1", "{loss:?}");
         let sent = live.sent();
         assert_eq!(live.numbers(), ["1", "1"], "{loss:?}");
@@ -1094,7 +1220,7 @@ fn an_answer_lost_twice_ends_the_page_at_its_last_frame() {
         let mut work = live.settle();
         loss.happens(&live, &mut work);
         loss.happens(&live, &mut work);
-        assert!(poll_once(&mut work).is_some(), "{loss:?}");
+        assert!(poll_on(&mut work).is_some(), "{loss:?}");
         let why = live.stopped();
         assert!(
             matches!(why, StopReason::ServerSilent(_)),
@@ -1144,7 +1270,7 @@ fn a_request_that_comes_down_again_is_carried_out_once() {
     // Their answers go up together.
     live.answer_with(&[QUIET]);
     live.click_and_settle();
-    assert_eq!(*live.host.0.borrow(), [4, 5]);
+    assert_eq!(*live.host.asked.borrow(), [4, 5]);
     assert_eq!(live.driver.state(), GuestState::Idle);
     let answered: Vec<u32> = decode_input(&live.sent()[2].body)
         .unwrap()
@@ -1784,7 +1910,7 @@ fn a_host_without_a_clock_runs_no_timer() {
     live.click_and_settle();
     assert_eq!(said(&live.sent()[1].body), ["error 1"]);
     assert_eq!(
-        live.host.0.borrow().len(),
+        live.host.asked.borrow().len(),
         0,
         "it is no business of the host's"
     );
@@ -2243,7 +2369,7 @@ fn a_request_of_the_page_that_comes_by_itself_is_carried_out() {
     let batch = (BatchKind::Patch, ops("text 5 \"1\""));
     feed(&pipe, &[output(batch, vec![ask])]);
     assert!(poll_once(&mut work).is_some());
-    assert_eq!(*live.host.0.borrow(), [1]);
+    assert_eq!(*live.host.asked.borrow(), [1]);
     assert!(live.driver.has_work(), "its answer goes up");
     live.answer_with(&WATCHING);
     run(live.driver.settle());
@@ -2322,13 +2448,37 @@ fn what_the_page_draws_by_itself_does_not_wait_for_a_request_of_its_own() {
 }
 
 #[test]
+fn a_held_answer_that_says_nothing_for_long_lets_the_thread_go_and_keeps_its_time_bound() {
+    let (live, mut work, held) = Live::listening();
+    for chunk in nothing(3) {
+        held.push(&chunk);
+    }
+    feed(&held, &[patch(1)]);
+    for _ in 0..3 {
+        assert_eq!(poll_turn(&mut work), Turn::GoesOn);
+        assert_eq!(live.shown(), "0");
+    }
+    assert!(poll_once(&mut work).is_some());
+    assert_eq!(live.shown(), "1");
+    // However much comes, it is given up at its time, and what it took is asked for no more.
+    for chunk in nothing(3) {
+        held.push(&chunk);
+    }
+    live.link.timers.borrow().last().unwrap().1.set(true);
+    let _next = live.answer();
+    assert!(poll_once(&mut live.listen()).is_none());
+    assert!(held.dropped());
+    assert_eq!(live.places(), [(1, 0), (1, 1)]);
+}
+
+#[test]
 fn what_the_page_draws_by_itself_is_shown_one_output_at_a_turn() {
     // While a request of the page waits, and while none does.
     let (asking, mut settle, held) = asking();
-    let outputs: Vec<_> = (2..6).map(|n| heavy(n, n == 2)).collect();
+    let outputs: Vec<_> = (2..6).map(patch).collect();
     feed(&held, &outputs);
     for n in 2..6 {
-        assert!(poll_once(&mut settle).is_none());
+        assert_eq!(poll_turn(&mut settle), Turn::GoesOn);
         assert_eq!(asking.shown(), n.to_string());
     }
     let (watching, _work, held) = Live::listening();
