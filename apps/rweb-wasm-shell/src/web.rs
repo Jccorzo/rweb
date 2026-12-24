@@ -18,7 +18,7 @@
 //!
 //! A page that runs on its server has no module, so no worker is made for it: its answers are
 //! read from `fetch`'s body as they arrive, their time bound is a timer of this document, and each
-//! turn of a long one is a task of its own ([`Tasks`]).
+//! turn of a long one is a task of its own (`Tasks`).
 //!
 //! The worker (`js/worker.js`, written into the loader) holds one instance of the guest and
 //! runs one call at a time (see `docs/WEB.md` for its messages). Each call (and the
