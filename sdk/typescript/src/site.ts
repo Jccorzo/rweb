@@ -121,12 +121,17 @@ function isLive(page: BoundPage["page"]): page is LivePage<unknown> {
   return page.start !== undefined;
 }
 
-function isContent(page: BoundPage["page"]): page is ContentPage {
-  return "content" in page;
+/** Whether it draws a view. A page that does is no page of another kind, whatever else it holds: a `scene` or a `content` in it is its own. */
+function draws(page: BoundPage["page"]): boolean {
+  return page.start !== undefined || page.render !== undefined;
 }
 
 function isScene(page: BoundPage["page"]): page is ScenePage {
-  return "scene" in page;
+  return !draws(page) && "scene" in page && page.scene !== undefined;
+}
+
+function isContent(page: BoundPage["page"]): page is ContentPage {
+  return !draws(page) && !isScene(page) && "content" in page;
 }
 
 /** A page that shows a scene as the page that is read which it is for whoever reads no scene. */

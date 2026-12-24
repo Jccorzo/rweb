@@ -10,6 +10,7 @@ import { contentPage } from "../src/article.js";
 import { article, box, paragraph, text } from "../src/elements.js";
 import { LoadError, Refusal, SceneError, SiteError } from "../src/errors.js";
 import { FLAGS, KIND } from "../src/frames.js";
+import { livePage } from "../src/live.js";
 import { askedScene } from "../src/protocol.js";
 import type { Answer } from "../src/request.js";
 import { decodeScene, encodeScene, SCENE_LIMITS, SCENE_VERSION, scenePage, type Scene, type SceneCamera, type SceneLight, type SceneModel, type ScenePage } from "../src/scene.js";
@@ -337,4 +338,40 @@ test("a page with a scene says both what it shows and what that is in words", ()
   const without = (page: object) => () => new Site([page as ScenePage]);
   assert.throws(without({ route: "/a", scene: () => room }), (e: unknown) => e instanceof SiteError && /`describe`/.test(e.message));
   assert.throws(without({ route: "/a", scene: room, describe }), (e: unknown) => e instanceof SiteError);
+});
+  // `HEAD` asks for no frames: neither function runs.
+  assert.equal((await ask("/only-words", { accept: SCENE }, "HEAD")).status, 200);
+  assert.equal((await ask("/only-scene", { accept: "application/x-rweb-frame;level=6" }, "HEAD")).status, 200);
+
+test("a page is what its functions make it, whatever else it holds", async () => {
+  const kinds = async (page: object) => {
+    const log: string[] = [];
+    const of = new Site([{ route: "/a", ...page } as ScenePage], { zstd: "raw", log: (m) => log.push(m) });
+    const html = await ask("/a", { accept: "text/html" }, "GET", of);
+    assert.match(utf8(html.body), /A chair in a black room/);
+    const frames = [];
+    for (const accept of [SCENE, "application/x-rweb-frame;level=6"]) frames.push(decodeStream((await ask("/a", { accept }, "GET", of)).body).frames.map((f) => f.kind));
+    assert.deepEqual([html.status, log], [200, []]);
+    return frames;
+  };
+  const { ROUTE_HEADER, SCENE_DESC_ZSTD, CONTENT_ZSTD, CONTENT_END, FIRST_FRAME_ZSTD, SERVER_PAGE } = KIND;
+  const scene = [[ROUTE_HEADER, SCENE_DESC_ZSTD], [ROUTE_HEADER, CONTENT_ZSTD, CONTENT_END]];
+  const read = [scene[1], scene[1]];
+  const drawn = [[ROUTE_HEADER, FIRST_FRAME_ZSTD], [ROUTE_HEADER, FIRST_FRAME_ZSTD]];
+  const live = [[ROUTE_HEADER, FIRST_FRAME_ZSTD, SERVER_PAGE], [ROUTE_HEADER, FIRST_FRAME_ZSTD, SERVER_PAGE]];
+  const render = () => box({}, text("A chair in a black room"));
+  // What is `undefined` is not there.
+  assert.deepEqual(await kinds({ scene: () => room, describe, content: undefined }), scene);
+  assert.deepEqual(await kinds({ content: describe, scene: undefined }), read);
+  assert.deepEqual(await kinds({ render, start: undefined, content: undefined, scene: undefined }), drawn);
+  // A page that draws its view may have a `scene`, a `content` or a `describe` of its own.
+  const own = [{ scene: "kitchen" }, { content: "kitchen" }, { scene: () => "kitchen", describe: () => "a kitchen" }, { content: () => "kitchen" }];
+  for (const members of own) {
+    assert.deepEqual(await kinds({ render, ...members }), drawn);
+    assert.deepEqual(await kinds(Object.assign(livePage({ route: "/a", start: () => 0, render }), members)), live);
+  }
+  // A page of two kinds is the same one in every form.
+  assert.deepEqual(await kinds({ scene: () => room, describe, content: () => { throw new Error("nobody asked for this"); } }), scene);
+  // One with a state and nothing that draws it is none.
+  assert.throws(() => new Site([{ route: "/a", start: () => 0, scene: () => room, describe } as unknown as ScenePage]), (e: unknown) => e instanceof SiteError);
 });
