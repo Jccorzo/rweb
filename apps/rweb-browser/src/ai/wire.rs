@@ -595,6 +595,13 @@ mod tests {
             "",
             Err(AiError::Service(None)),
         );
+        // One that says there is none is not.
+        reads(
+            OpenAiChat,
+            "{\"error\":null,\"choices\":[{\"delta\":{\"content\":\"a\"},\"finish_reason\":\"stop\"}]}\n",
+            "a",
+            Ok(Ending::Whole),
+        );
     }
 
     #[test]

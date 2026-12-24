@@ -362,6 +362,8 @@ mod tests {
             ("[x](data:text/html,y)", "x"),
             ("[x](http://plain.test/)", "x"),
             ("[x](/orders)", "x"),
+            // A file beside it, not a site.
+            ("[x](notes.md)", "x"),
             ("![x](file:///etc/passwd)", "x"),
             ("<b onclick=\"y()\">x</b>", "<b onclick=\"y()\">x</b>"),
         ] {

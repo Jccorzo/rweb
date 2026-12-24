@@ -561,11 +561,11 @@ fn a_question_goes_with_the_squares_the_user_left_open_to_it() {
         ScreenSquareSource::new(2, "Bank", "https://bank.test/", || {
             unreachable!("it is locked")
         })
-        .locked(true),
+        .locked(|id| id == 2),
         ScreenSquareSource::new(3, "News", "https://news.test/", || {
             unreachable!("it is muted")
         })
-        .muted(true),
+        .muted(|id| id == 3),
         ScreenSquareSource::new(4, "The conversation", "", || unreachable!("it asks")),
     ];
     let context = collect_screen_context(4, &squares);
@@ -626,11 +626,7 @@ fn what_two_services_answered_is_compared_by_a_third() {
     let squares: Vec<_> = answers
         .iter()
         .zip(1..)
-        .map(|(conversation, id)| AiSquare {
-            id,
-            locked: false,
-            conversation,
-        })
+        .map(|(conversation, id)| AiSquare::new(id, conversation, |_| false))
         .collect();
     let mut consensus = Consensus::default();
     // Nothing is sent for the browser's own.
