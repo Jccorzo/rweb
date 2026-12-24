@@ -42,9 +42,8 @@ interface Shown {
 
 type Changed = (s: Shown, ctx: HandlerContext<Shown>) => Shown | Promise<Shown>;
 
-function world(bounds: Partial<PageLimits> = {}, changed?: Changed) {
+function world(bounds: Partial<PageLimits> = {}, changed?: Changed, clock = new ManualClock()) {
   const board = new Board();
-  const clock = new ManualClock();
   const logged: string[] = [];
   const page = livePage<Shown>({
     route: "/",
@@ -225,6 +224,38 @@ test("a page draws of its own accord only so often, and an event never waits for
   w.board.set(4);
   assert.equal(await c.click("add"), "quiet");
   assert.deepEqual([c.text("value"), c.text("clicks")], ["4", "1"]);
+});
+
+/** A clock that goes on right after somebody read it, as every real one does. */
+class Going extends ManualClock {
+  /** How far it goes after it is read next. */
+  then = 0;
+
+  override now(): number {
+    const now = super.now();
+    const { then } = this;
+    this.then = 0;
+    this.advance(then);
+    return now;
+  }
+}
+
+test("a page that changes just before it has rested draws once it has, whatever the clock does meanwhile", async () => {
+  const clock = new Going();
+  const w = world({}, undefined, clock);
+  const c = await w.open();
+  w.board.set(1);
+  assert.deepEqual(await (await Held.by(w.site, c)).whole(), PATCH);
+  const held = await Held.by(w.site, c);
+  assert.deepEqual(await held.now(), WAITS);
+  clock.advance(49);
+  // It is too early when the answer looks, and no longer when it has looked.
+  clock.then = 1;
+  w.board.set(2);
+  assert.deepEqual(await held.now(), WAITS);
+  clock.advance(1);
+  assert.deepEqual(await held.whole(), PATCH);
+  assert.equal(c.text("value"), "2");
 });
 
 test("a held answer is over in time with nothing in it, and the page is not idle until then", async () => {

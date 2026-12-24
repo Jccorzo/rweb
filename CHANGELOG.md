@@ -1180,3 +1180,5 @@ Nothing is on crates.io; every crate has `publish = false`.
 - `rweb-runtime`: a request sent as soon as a page had its answer could open a second HTTP/1.1
   connection, as the first went back to the pool only when the body was asked for more than its last
   byte. It goes back with that byte, where the answer said how long it is.
+- `sdk/typescript`: a change of a page that watches could go down only when its held request had waited
+  as long as it may, where it came just as the page had rested from the draw before.
