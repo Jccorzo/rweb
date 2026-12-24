@@ -961,6 +961,28 @@ mod tests {
     }
 
     #[test]
+    fn what_had_come_is_a_turn_whatever_ends_the_request() {
+        for event in [
+            AiEvent::Stopped,
+            AiEvent::Sent { generation: 2 },
+            AiEvent::Unconfigured {
+                reason: "no key".into(),
+            },
+        ] {
+            let mut exchange = AiExchange::default();
+            assert_eq!(exchange.apply(AiEvent::Sent { generation: 1 }), None);
+            assert_eq!(exchange.apply(text(1, "half")), None);
+            assert_eq!(
+                exchange.apply(event.clone()),
+                Some(answer("half", Ending::Stopped)),
+                "{event:?}"
+            );
+            // Once.
+            assert_eq!(exchange.apply(AiEvent::Stopped), None);
+        }
+    }
+
+    #[test]
     fn a_turn_and_a_conversation_are_bounded() {
         let mut c = talk(ProviderId::Local);
         let n = c.ask(AiPrompt::new("a"), &NONE).unwrap().generation();
@@ -999,11 +1021,12 @@ mod tests {
             AskRefused::Full
         );
         assert_eq!(c.turns().len(), MAX_TURNS);
-        // The answer under way counts too.
+        // The answer under way counts too: here after a question that got none.
         let mut c = talk(ProviderId::Local);
-        while c.turns().len() < MAX_TURNS - 2 {
+        while c.turns().len() < MAX_TURNS - 4 {
             exchange(&mut c, "a", "b");
         }
+        let _ = c.ask(AiPrompt::new("a"), &NONE).unwrap();
         let n = c.ask(AiPrompt::new("a"), &NONE).unwrap().generation();
         assert!(c.apply(text(n, "b")));
         assert_eq!(

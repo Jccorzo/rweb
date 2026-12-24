@@ -11,8 +11,8 @@
 //! on the process's one engine, unless guest pages are switched off; see [`guest`].
 //!
 //! The model (addresses, the URL bar, history, tabs, prompts, devtools, find, searches and
-//! conversations with AI services, the network thread) has no windowing dependency and is always compiled; the window is behind the
-//! `gpui` feature (module `gpui`).
+//! conversations with AI services, the network thread) has no windowing dependency and is always
+//! compiled; the window is behind the `gpui` feature (module `gpui`).
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
