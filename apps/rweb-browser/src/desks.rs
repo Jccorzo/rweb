@@ -293,8 +293,8 @@ pub enum StageMove {
         ratio: f32,
     },
     /// Opens a result of a search square beside it. The next one opens in the same square, its
-    /// companion, whose history goes back to the one before. The search square stays active: the
-    /// user goes on in its list.
+    /// companion, whose history goes back to the one before. The search square stays active, as the
+    /// user goes on in its list, unless the window is too narrow to show both.
     OpenSearchResult {
         /// The search square.
         search: TabKey,
@@ -720,6 +720,9 @@ impl Desks {
                 };
                 if !force_split && let Some(meta) = self.current_mut().meta_mut(search) {
                     meta.companion = Some(tab);
+                }
+                if !self.is_on_screen(tab) {
+                    self.current_mut().active = Some(tab);
                 }
                 effects.push(Navigate { tab, link });
             }
@@ -1287,7 +1290,22 @@ mod tests {
         assert_eq!(layout.rects[&4], TileRect::new(10.0, 305.0, 980.0, 285.0));
         // A gutter of it would be one of the desk's splits.
         assert!(layout.gutters.is_empty());
-        // What does not show is not read, and is there again in a wide window.
+        // A result that would not show beside its search is active instead of it.
+        go(&mut desks, StageMove::Focus(1));
+        go(&mut desks, StageMove::Solo(1));
+        go(&mut desks, result(1, "/a", false));
+        assert_eq!((active(&desks), desks.on_screen()), (1, vec![1, 5]));
+        go(&mut desks, StageMove::SetMobileMode(MobileStageMode::OneUp));
+        go(&mut desks, result(1, "/b", false));
+        assert_eq!((active(&desks), desks.on_screen()), (5, vec![5]));
+    }
+
+    #[test]
+    fn what_a_narrow_window_does_not_show_is_not_read_and_comes_back_in_a_wide_one() {
+        let mut desks = with_squares(4);
+        go(&mut desks, StageMove::SetDockEdge(DockEdge::Left));
+        go(&mut desks, StageMove::Resized(NARROW_PX));
+        assert_eq!(desks.may_read(None, 4), Ok(()));
         assert_eq!(desks.may_read(None, 1), Err(ContextRefused::NotOnScreen));
         go(&mut desks, StageMove::Resized(1200.0));
         assert_eq!(desks.on_screen(), [1, 2, 3, 4]);

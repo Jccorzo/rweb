@@ -720,8 +720,9 @@ be done (`StageRefused`), and then nothing changed. The window keeps no second c
   square to another, or to what acts for the user, and it refuses (`ContextRefused::SquareLocked`). It
   refuses too what is not on screen, and what the reading square was told not to read.
 - **A narrow window** (at most 740 pixels) shows the active square, or it and the next one, one above
-  the other. The desk's splits stay as they were for when it is wide again. A bar on the left or the
-  right is at the top meanwhile.
+  the other; a search result that would not show beside its search is active instead of it. The desk's
+  splits stay as they were for when the window is wide again. A bar on the left or the right is at the
+  top meanwhile.
 - **Motion** (module `flight`). A tab flies between the bar and the stage along a curve that depends on
   the edge the bar is at, and a square goes to its new place on a spring, at once while a gutter is
   dragged. Both are computed from the times the caller gives; nothing there reads a clock.
