@@ -23,8 +23,9 @@
 //!    lifecycle, limits and output checks as the client runtime; takes the page over by the
 //!    rweb browser's rules ([`shell`]); replays its view batches on the DOM ([`dom`]); keeps
 //!    room for the rows of a long list it does not hold ([`lists`]); shows its open dialogs,
-//!    popovers and menus over it ([`overlays`]); and carries out its requests on the web
-//!    ([`commands`]).
+//!    popovers and menus over it ([`overlays`]); carries out its requests on the web
+//!    ([`commands`]); and gives the browser its thread back between two turns of a long answer of
+//!    the page's server (`turns`).
 //!
 //! Everything but the browser glue (`web`, on wasm32 only, and the
 //! two scripts in `js/`) is plain Rust tested natively, with the real example guest on the
@@ -43,6 +44,7 @@ pub mod mount;
 pub mod overlays;
 pub mod platform;
 pub mod shell;
+mod turns;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 

@@ -1134,6 +1134,15 @@ Nothing is on crates.io; every crate has `publish = false`.
 
 ### Fixed
 
+- `apps/rweb-wasm-shell`: an answer of a page's server that holds many outputs no longer keeps the
+  browser's tab from drawing and from hearing the user until all of it is shown: each turn of it is a
+  task of its own there too, also in a tab behind another. A page that is left in between takes no more
+  of the answer. `rweb-host`: the thread is let go before each further output of an answer, also before
+  one that was waited for, since such a wait may be over in the same task of a browser. For what a page
+  draws by itself its instance does so: `GuestInstance::took_turn` tells it of the output before.
+- `rweb-host`: an answer of a page's server that takes long to show is no longer lost for that. The time
+  bound of an answer (`server_page::ANSWER_TIME`, `RuntimeLimits::server_answer_time`) is on how long the
+  page waits for it: from the sending of the request, and again from each output that took a turn.
 - `rweb-view`, `rweb-host`: an answer of a page's server that is full of records a reader skips no longer
   keeps the window from drawing and from hearing the user for as long as they come. Each record is read
   once, the thread is let go after every so many bytes of an answer (`guest::TURN_BYTES`), and the answer

@@ -101,6 +101,7 @@ use crate::lists::Lists;
 use crate::mount::Mount;
 use crate::overlays::{Overlays, position};
 use crate::platform::{Platform, StreamAnswer};
+use crate::turns::in_turns;
 
 /// The most clicks that wait for the guest; more are dropped, counted.
 pub const MAX_QUEUED_CLICKS: usize = 64;
@@ -1131,13 +1132,17 @@ impl Shell {
     }
 
     /// The browser is leaving the page (`pagehide`). The server that runs it is told, whatever
-    /// became of the page, if it still has it; a page a guest runs has nobody to tell.
+    /// became of the page, if it still has it, and nothing more is taken of an answer the page had
+    /// begun with; a page a guest runs has nobody to tell.
     pub fn hide(&self) {
         let runs = self.inner.runs.borrow();
         if let Runs::Server(page) = &*runs {
             self.inner.apply(ShellEvent::Hide);
             if let Some(page) = page {
                 page.leave();
+            }
+            if let Some(driver) = &*self.inner.driver.borrow() {
+                driver.stop(StopReason::Ended);
             }
         }
     }
@@ -1515,15 +1520,15 @@ async fn drive(inner: &Rc<Inner>, driver: &Rc<GuestDriver>, mut driving: Option<
     }
 }
 
-/// Awaits `work` of the driver with the page's `clock` running beside it, handing the guest what
-/// waits for it as soon as the driver is free.
+/// Awaits `work` of the driver, a turn of it at a time ([`in_turns`]), with the page's `clock`
+/// running beside it, handing the guest what waits for it as soon as the driver is free.
 async fn beside_clock(
     inner: &Rc<Inner>,
     driver: &Rc<GuestDriver>,
     clock: &mut Option<LocalFuture<()>>,
     work: impl Future<Output = ()>,
 ) {
-    let mut work = std::pin::pin!(work);
+    let mut work = std::pin::pin!(in_turns(&*inner.platform, work));
     std::future::poll_fn(|cx| {
         let polled = work.as_mut().poll(cx);
         hand_over(inner, driver);

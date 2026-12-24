@@ -106,16 +106,15 @@ ordinary browser (below, and [`WEB.md`](WEB.md)).
   guest is asked for a snapshot; a refused snapshot stops it. The answer of a server that drives its
   page may hold many outputs, each of which may take far more than its bytes say (a use of a
   template stands for many operations, and a node moved has all that is in it checked again), and
-  any number of records that are none and are skipped. So the window gets its turn after every
-  output that draws or asks for something, and while an answer is read after every so many bytes of
-  it (`rweb_host::guest::TURN_BYTES`): the user can leave such a page while its answer goes on. One
-  output is taken whole, within the limits on its size, its nodes and its operations, and takes as
-  long as those say: a batch that moves many children of one node does not go over all of them for
-  each, and of the properties the reader does not know only those of a template are kept, whose size
-  and number are bounded. That is so in the desktop browser. In an ordinary one the page has a tab of
-  its own, as the page of any site has, and all that is there of an answer is shown before the tab
-  draws. In both, what the answers that are given at once (from the store, say) may take while they
-  wait for the page is bounded.
+  any number of records that are none and are skipped. So the window, or in an ordinary browser the
+  tab, gets its turn after every output that draws or asks for something, and while an answer is read
+  after every so many bytes of it (`rweb_host::guest::TURN_BYTES`): the user can leave such a page
+  while its answer goes on, and nothing more of it is drawn or carried out then. One output is taken
+  whole, within the limits on its size, its nodes and its operations, and takes as long as those say:
+  a batch that moves many children of one node does not go over all of them for each, and of the
+  properties the reader does not know only those of a template are kept, whose size and number are
+  bounded. What the answers that are given at once (from the store, say) may take while they wait for
+  the page is bounded.
 - **The server's first frame.** A frame the server sends ahead of the guest
   (`FIRST_FRAME_ZSTD`) is applied as a snapshot under the same view format limits before it is
   drawn; one that fails is not drawn. It carries no code and no authority: clicks on it only
@@ -207,9 +206,10 @@ control's name in it is the page's, cut to 40 characters.
 **What a server can make the browser do**: exactly what a guest module of the same page could, no
 more. Every output passes the same reader, limits and grant check; a request for a capability
 the route header did not list stops the page, and an elevated one asks the user. A server that
-never ends an answer is cut off by the time bound, and one that always says its work goes on, or
-that answers each held request at once, gets one small request at a time for as long as the page is
-open (a held one, for as long as it is shown).
+never ends an answer is cut off by the time bound (which counts again after an output that draws or
+asks for something, of which an answer holds only so many), and one that always says its work goes
+on, or that answers each held request at once, gets one small request at a time for as long as the
+page is open (a held one, for as long as it is shown).
 
 **In an ordinary browser** the wasm shell is the client ([`WEB.md`](WEB.md)), by the same code for
 the exchange and its checks as the rweb browser's: what comes down is checked as any guest's

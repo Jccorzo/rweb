@@ -27,7 +27,8 @@ wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
 js-sys.workspace = true
 # `Abort*` and `Request*` are the exchange of a page that runs on its server: a request given up
-# on is aborted, and none is answered from the browser's cache or by another address.
+# on is aborted, and none is answered from the browser's cache or by another address. `MessageChannel`
+# and `MessagePort` are how the page goes on in a later task.
 web-sys = { workspace = true, features = [
     "AbortController",
     "AbortSignal",
@@ -39,7 +40,9 @@ web-sys = { workspace = true, features = [
     "History",
     "HtmlCollection",
     "Location",
+    "MessageChannel",
     "MessageEvent",
+    "MessagePort",
     "Node",
     "NodeList",
     "Performance",

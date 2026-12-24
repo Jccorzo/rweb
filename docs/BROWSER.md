@@ -514,7 +514,7 @@ draws and asks for are a guest page's.
   like any other: it takes nothing the user typed, opened or has the focus in. When the connection is
   gone the browser asks again, with pauses that grow to 30 seconds, and the page stays as it is and
   takes input. A tab behind another leaves no request; it catches up when it comes to the front.
-- **The connection failed**, or the answer did not end in time (30 seconds): the request is sent
+- **The connection failed**, or no more of the answer came in time (30 seconds): the request is sent
   once more, and the server sees to it that it counts once. If that fails too, the page stops: its
   last frame stays with a banner saying why, and clicks do nothing.
 - **The server refused** the user (signed out since, say), or ended the page: the same, with the

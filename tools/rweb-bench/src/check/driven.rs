@@ -262,7 +262,7 @@ pub(super) fn next_document(c: &mut Chrome, before: f64, ready: &str) -> Result<
 }
 
 /// Loads order `id`'s actions page and waits until it is live.
-fn live(c: &mut Chrome, base: &str, id: u32) -> Result<()> {
+pub(super) fn live(c: &mut Chrome, base: &str, id: u32) -> Result<()> {
     load(c, &format!("{base}/orders/{id}/actions"), QUIET)
 }
 
@@ -273,13 +273,13 @@ pub(super) fn load(c: &mut Chrome, url: &str, ready: &str) -> Result<()> {
     next_document(c, before, ready)
 }
 
-fn run(c: &mut Chrome, script: &str) -> Result<()> {
+pub(super) fn run(c: &mut Chrome, script: &str) -> Result<()> {
     c.evaluate(&format!("{script}, true"), Instant::now() + WAIT)
         .map(drop)
 }
 
 /// Waits until the status text starts with `text`.
-fn status(c: &mut Chrome, text: &str) -> Result<()> {
+pub(super) fn status(c: &mut Chrome, text: &str) -> Result<()> {
     let read = text_of("status");
     let starts = format!("{read}?.startsWith({}) === true", json!(text));
     wait_for(c, &starts).map_err(|e| {
@@ -288,7 +288,7 @@ fn status(c: &mut Chrome, text: &str) -> Result<()> {
     })
 }
 
-fn press(c: &mut Chrome, key: &str) -> Result<()> {
+pub(super) fn press(c: &mut Chrome, key: &str) -> Result<()> {
     click(c, &format!("[data-rweb-id=\"{key}\"]"))
 }
 
@@ -864,7 +864,7 @@ fn unknown(c: &mut Chrome, base: &str) -> Result<()> {
 }
 
 /// The answer made of `outputs`, to its end.
-fn answer(outputs: &[Vec<u8>]) -> Vec<u8> {
+pub(super) fn answer(outputs: &[Vec<u8>]) -> Vec<u8> {
     let mut bytes = Vec::new();
     for o in outputs {
         AnswerRecord::Output(o.clone()).encode(&mut bytes);
@@ -873,7 +873,7 @@ fn answer(outputs: &[Vec<u8>]) -> Vec<u8> {
     bytes
 }
 
-fn instead(c: &mut Chrome, bytes: &[u8], ends: bool) -> Result<()> {
+pub(super) fn instead(c: &mut Chrome, bytes: &[u8], ends: bool) -> Result<()> {
     run(
         c,
         &format!("__rwebDriven.instead({}, {ends})", json!(bytes)),

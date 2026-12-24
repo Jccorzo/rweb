@@ -1025,11 +1025,12 @@ request that a retry's answer brings again is carried out once.
 ### 11.5 A lost answer
 
 An answer is lost when the connection fails, when it is cut short, when its status is `5xx`, or
-when it has not ended within the client's bound (30 seconds by default, from sending the
-request). The client then sends the same request again, once: the same number and the same body.
-A server that applied it answers with a snapshot, and one that never got it applies it now;
-either way the page is as if the answer had come. If the second answer is lost too, the page stops:
-its last frame stays, not interactive, with a notice.
+when the client has waited for it longer than its bound (30 seconds by default). The wait begins
+with sending the request, and again once the client has shown an output that draws or asks for
+something, so what an answer takes to show does not count. The client then sends the same request
+again, once: the same number and the same body. A server that applied it answers with a snapshot, and
+one that never got it applies it now; either way the page is as if the answer had come. If the second
+answer is lost too, the page stops: its last frame stays, not interactive, with a notice.
 
 ### 11.6 The end of an instance
 

@@ -75,6 +75,11 @@ pub trait Platform {
     /// What carries the exchange of a page that runs on its server.
     fn server(&self) -> Rc<dyn ServerLink>;
 
+    /// Resolves in a later task of the page's thread, soon and once: until then the browser may draw
+    /// and tell the page what the user did. In a page nobody sees, too, where the browser draws
+    /// nothing and has its timers wait: what is left of an answer is taken there as well.
+    fn next_task(&self) -> LocalFuture<()>;
+
     /// The page's origin (`https://example.com`).
     fn origin(&self) -> String;
 

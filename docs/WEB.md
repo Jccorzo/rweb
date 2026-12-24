@@ -137,7 +137,7 @@ both call it. The page's instance on the server is a guest to them like any othe
 are carried by requests, so its output meets the same reader, limits and grants, its events wait
 in the same bounded queue, and a request the web cannot carry out (below) is answered
 `unsupported`. The shell supplies the requests (`fetch`), a response's body as it arrives, a
-timer, and the DOM.
+timer, a later task of the browser, and the DOM.
 
 1. The HTML starts nothing on the server and carries no name of an instance, so a reader who
    only looks at it, and a cache that keeps it, cost the server nothing.
@@ -157,6 +157,27 @@ timer, and the DOM.
    shown (`document.visibilityState`), and draws what its answer brings (`docs/PROTOCOL.md`, section
    11.9). It is an ordinary `fetch`: no socket, no event stream, and a content security policy that
    allows the events allows it.
+
+**A long answer.** What a turn of an answer is, the driver says (`docs/RUNTIME.md`, "Server-driven
+pages"): an output that draws or asks for something, or so many bytes read. A browser draws, and tells
+a page what the user did, only between two tasks, and what waits for a promise goes on before the task
+that keeps it is over; a part of a response that is there already comes with such a promise. So
+between two turns the shell waits for a later task, however the answer came (`Platform::next_task`,
+used in one place, `src/turns.rs`), and only there: an answer of one turn, a held request's too, is
+shown, and the page asks for the next, in the task that brought it, and the first frame is drawn when it
+always was. How long the page takes to show an answer is no time of its server's: the time bound counts
+again after each output that took a turn.
+
+What the user does between two turns waits, as while any answer is on its way, and goes up in order
+with the next request. A page that is left takes nothing more of the answer: no output of it is drawn,
+and nothing it asks for is carried out. A refused patch is no turn, so the whole view that makes it
+good, when it follows in the same answer, is shown in the task that took the patch, unless that view is
+longer than what is read in a turn: then a task may end before it is whole, and the page stays as it was
+until it is. (A held request's answer is given up at such a patch, and the page asks for the view.)
+
+The later task is a message the page sends itself (`MessageChannel`). A browser draws no frame of a tab
+behind another (`requestAnimationFrame`) and lets its timers wait, but delivers messages in it as ever,
+so an answer goes on there too.
 
 | What happens | What the page shows |
 |---|---|
@@ -281,6 +302,11 @@ which traps it. The shell sets a timer of the page's time per call around `init`
 wherever it is, and the guest stops with `budget`. A call that failed also ends the worker.
 The worker is the shell's own code; what the guest controls reaches the shell only as the
 bytes and numbers above, each checked against its limit.
+
+A guest never runs on the page's own thread, and one call has one output, which its `done` message
+brings: the message is a task of its own, so the browser has its thread between two outputs of a guest
+however many calls follow each other. Nothing else is needed for that ("A long answer", above, is for a
+server's answer, which holds many outputs).
 
 ## Limits on the web
 
@@ -678,10 +704,17 @@ stays when it is lost again; that hostile streams and answers, one that never en
 end at the last good frame; that a page left, live or not yet, is not kept on the server and
 takes nothing that was on its way; that what is typed while an answer is held stays as typed and
 goes up once, in its first report's place; that no request is over the size every server takes,
-the rest going with the next, in order; and, of one that watches, that what changes there shows with
-no event sent and in the same nodes, that a click and a report that waited for its quiet time go up
-while a request is left with the server, that leaving the page ends that request, and that a page
-that does not show leaves none until it does. For a page that is loaded again, of either kind: that every
+the rest going with the next, in order; of a long answer, with the browser's tasks in the test's
+hand: that each output is shown in a task of its own, also when it comes in pieces that are there
+already and when it is a held request's, that an answer of one turn and the first frame take no
+other task, a held answer of one turn as little as another, that what the user does between two turns
+goes up in order with the next request, and in place of the rest of a held answer, that a page left
+there takes no more, that a refused patch and the view that makes it good are shown in one task, unless
+that view is longer than what is read in a turn, and that an answer that takes long to show is shown to
+its end; and, of one that watches, that what changes there shows with no event sent and in the same
+nodes, that a click and a report that waited for its quiet time go up while a request is left with the
+server, that leaving the page ends that request, and that a page that does not show leaves none until it
+does. For a page that is loaded again, of either kind: that every
 control of the form shows what the user had entered before the page is live, and its server or guest
 hears of it; that it is kept only between the two pages; that what was typed in the new
 page first stays; that what has no place is said, also by a page that stopped or never started; that
@@ -723,7 +756,9 @@ clicks made while the check holds the stream, or an answer, go up in order, once
 the check loses is asked for again, its click not applied twice; a page the server dropped is
 loaded again once;
 malformed, oversized and endless answers put in place of the server's stop the page at its last
-frame (its time bound passes when the check says so); leaving the page is told to the
+frame (its time bound passes when the check says so); a long answer, whose parts are all there when
+they are asked for, is drawn before it is over, and a click made then goes up after it, and it goes on
+with no frame and no timer, as in a tab behind another; leaving the page is told to the
 server, and going back to it makes it live; and a link of the page about an order, driven by the
 server too, is followed by the browser with no click told to the server. It asks the example server
 how many pages it holds, and finds one for a view that went live, none once that was left, none for
