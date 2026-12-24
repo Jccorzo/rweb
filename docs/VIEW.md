@@ -361,9 +361,11 @@ Every refusal is an error code and a byte offset into the batch:
 ## 6. What a reader does with what it does not know
 
 - An **unknown record** or **property** is skipped when its tag is odd and refuses the batch
-  when it is even. A reader that applies the batch keeps nothing of a property it skips, so how many
-  there may be has no limit of its own: they count in `max_batch_bytes`, and records in `max_ops`
-  too, as all that is sent does, and as all that a use of a template writes out.
+  when it is even. A reader that applies the batch keeps nothing of a property it skips in a `set`,
+  in a `clear` or in what a use of a template writes out, so how many there may be has no limit of
+  its own: they count in `max_batch_bytes`, and records in `max_ops` too, as all that is sent does,
+  and as all that a use writes out. A template keeps such properties for as long as it lasts, since
+  each use counts them: as many as its size (`max_template_bytes`) has room for.
 - A **known property with an unknown value** (an enumerated value or a unit from a later
   vocabulary) clears that property.
 - An **unknown element** is kept as a node of unknown kind with its declared fallback element.

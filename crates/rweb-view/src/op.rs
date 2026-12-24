@@ -316,7 +316,7 @@ pub fn batches(bytes: &[u8]) -> impl Iterator<Item = Result<(usize, &[u8]), Erro
 }
 
 /// What becomes of the properties that a batch sets or clears and this reader does not know, all of
-/// which may be skipped.
+/// which may be skipped. (A template always keeps those it has: a use counts them.)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Unknown {
     /// They are kept as they are: for who wants the batch.

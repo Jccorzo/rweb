@@ -801,6 +801,20 @@ set 20";
         l.max_batch_bytes = n
     });
     assert_eq!(at, last);
+
+    // It counts in a later batch too: the template keeps what each use of it writes out.
+    let lines: Vec<&str> = batch.lines().collect();
+    let sent = encode(&ops(sent)[..6]).len();
+    let (declared, _) = patch_on(&snapshot(PAGE), &bytes(lines[0]), &Limits::DEFAULT).unwrap();
+    let used = |most| {
+        patch_on(
+            &declared,
+            &bytes(lines[1]),
+            &limits(|l| l.max_batch_bytes = most),
+        )
+    };
+    used(sent).unwrap();
+    assert_eq!(used(sent - 1).unwrap_err().1.code(), "batch_too_large");
 }
 
 #[test]
