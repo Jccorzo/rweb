@@ -1155,6 +1155,15 @@ Nothing is on crates.io; every crate has `publish = false`.
 
 - `apps/rweb-browser`: what find marked goes with its bar also when the tab goes to another page or another
   tab becomes the active one. The marks stayed, and the tab's next document had them too.
+- `apps/rweb-wasm-shell`: an answer of a page's server that holds many outputs no longer keeps the
+  browser's tab from drawing and from hearing the user until all of it is shown: each turn of it is a
+  task of its own there too, also in a tab behind another. A page that is left in between takes no more
+  of the answer. `rweb-host`: the thread is let go before each further output of an answer, also before
+  one that was waited for, since such a wait may be over in the same task of a browser. For what a page
+  draws by itself its instance does so: `GuestInstance::took_turn` tells it of the output before.
+- `rweb-host`: an answer of a page's server that takes long to show is no longer lost for that. The time
+  bound of an answer (`server_page::ANSWER_TIME`, `RuntimeLimits::server_answer_time`) is on how long the
+  page waits for it: from the sending of the request, and again from each output that took a turn.
 - `rweb-view`, `rweb-host`: an answer of a page's server that is full of records a reader skips no longer
   keeps the window from drawing and from hearing the user for as long as they come. Each record is read
   once, the thread is let go after every so many bytes of an answer (`guest::TURN_BYTES`), and the answer
@@ -1287,3 +1296,12 @@ Nothing is on crates.io; every crate has `publish = false`.
   as long as it may, where it came just as the page had rested from the draw before.
 - `rweb-runtime`: a tab kept the bytes of a guest module its stream brought after whoever waited for
   them had gone, until the next navigation. They are not kept.
+- The wasm shell: End or Home on a page with a long list could stop halfway, and any other glide with
+  it. To place what is open over the page, the shell asked for the size of the window before the list
+  had left the room of the rows that went, and the browser, which laid the page out that short, took
+  the user up to where there was content in the middle of the glide. A user who hid the first row such
+  a list held, far down in it, was taken elsewhere the same way. The room is left first
+  (`docs/WEB.md`, "Long lists").
+- The wasm shell: a page that was busy for a moment took the browser to be done scrolling while it
+  still was. For rows that came then the shell scrolled too, and the browser's glide could end as far
+  off as that. The browser tells of scrolling before it draws, so silence counts only once it drew.

@@ -435,7 +435,7 @@ fn a_focused_input_is_not_overwritten_by_an_answer_or_a_snapshot() {
     assert_eq!(l.shown("name"), "ada lo");
     let out = l.handled(3);
     last.push(&bytes_of(&[out, QUIET]));
-    assert!(poll_once(&mut tasks).is_some());
+    assert!(poll_on(&mut tasks).is_some());
     assert_eq!(l.log(), "name ada; name ada l; name ada lo");
     assert_eq!(l.shown("name"), "ADA LO");
 }

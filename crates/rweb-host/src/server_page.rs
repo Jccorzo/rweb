@@ -115,9 +115,11 @@ pub struct ServerPageStart {
     pub busy: bool,
 }
 
-/// The longest one answer of a page driven by its server may take, with a link that has a
-/// timer; past it the answer is lost (asked for once more, then the page stops). A server ends
-/// its answers well before (a few seconds).
+/// The longest an answer of a page driven by its server is waited for, with a link that has a timer:
+/// from the sending of its request, and again from each output that took a turn
+/// ([`GuestInstance::took_turn`]), since what showing the page takes is no time of the server's. Past
+/// it the answer is lost (asked for once more, then the page stops). A server ends its answers well
+/// before (a few seconds).
 pub const ANSWER_TIME: Duration = Duration::from_secs(30);
 
 /// The longest pause between two held requests that were lost one after the other. The first is
@@ -134,7 +136,7 @@ pub struct ServerPageLimits {
     pub answer: AnswerLimits,
     /// The most requests in one output.
     pub max_requests_per_call: usize,
-    /// The longest one answer may take ([`ANSWER_TIME`]).
+    /// The longest an answer is waited for ([`ANSWER_TIME`]).
     pub answer_time: Duration,
 }
 
@@ -467,7 +469,7 @@ struct Answering {
     reader: AnswerReader,
     /// It said that the page watches something on its server.
     watching: bool,
-    /// Resolves when the answer ran past its time bound.
+    /// Resolves when the answer ran past its time bound ([`ANSWER_TIME`]).
     deadline: Option<LocalFuture<()>>,
     /// Bytes sent and received, for the transfer log.
     up: usize,
@@ -515,6 +517,30 @@ struct Reading {
     deadline: Option<LocalFuture<()>>,
     down: usize,
     turn: Turn,
+    /// Its last output took a turn: the thread is let go before the next one is handed over.
+    took_turn: bool,
+    /// That next one, meanwhile.
+    next: Option<Vec<u8>>,
+}
+
+impl Reading {
+    /// The answer whose body is `body`, given up when `deadline` resolves.
+    fn new(
+        body: Box<dyn AnswerBody>,
+        limits: AnswerLimits,
+        deadline: Option<LocalFuture<()>>,
+    ) -> Box<Self> {
+        Box::new(Self {
+            body,
+            reader: AnswerReader::new(limits),
+            watching: false,
+            deadline,
+            down: 0,
+            turn: Turn::default(),
+            took_turn: false,
+            next: None,
+        })
+    }
 }
 
 /// What came of polling a held request.
@@ -701,14 +727,9 @@ impl Remote {
                     mut answer,
                     mut deadline,
                 } => match answer.as_mut().poll(cx) {
-                    Poll::Ready(Ok(a)) => Held::Reading(Box::new(Reading {
-                        body: a.body,
-                        reader: AnswerReader::new(self.limits.answer),
-                        watching: false,
-                        deadline,
-                        down: 0,
-                        turn: Turn::default(),
-                    })),
+                    Poll::Ready(Ok(a)) => {
+                        Held::Reading(Reading::new(a.body, self.limits.answer, deadline))
+                    }
                     Poll::Ready(Err(_)) => return,
                     Poll::Pending if passed(&mut deadline, cx) => return,
                     Poll::Pending => {
@@ -762,8 +783,8 @@ impl Remote {
         if let Some(n) = taken {
             request.headers.push((HEADER_TAKEN.into(), n.to_string()));
         }
-        // The bound covers the whole answer, from its sending on: one whose head never comes
-        // is as lost as one that never ends.
+        // The bound counts from the sending on: an answer whose head never comes is as lost as one
+        // that never ends.
         let mut deadline = self.link.after(self.limits.answer_time);
         let answer = self
             .draining(bounded(self.link.send(request), &mut deadline))
@@ -935,6 +956,19 @@ impl Remote {
         }
     }
 
+    /// The output handed over last is shown, and took a turn ([`GuestInstance::took_turn`]).
+    fn took_turn(&self) {
+        let from_now = || self.link.after(self.limits.answer_time);
+        match &mut *self.exchange.borrow_mut() {
+            Exchange::Answering(a) => a.deadline = from_now(),
+            Exchange::Held(Held::Reading(r)) => {
+                r.deadline = from_now();
+                r.took_turn = true;
+            }
+            _ => {}
+        }
+    }
+
     /// An output of the page, for the driver: it is the client's from here on.
     fn took(&self, bytes: Vec<u8>) -> CallOutput {
         let place = self.place.get();
@@ -1054,14 +1088,9 @@ impl Remote {
                 Poll::Pending => return Polled::Pending(Held::Asked { answer, deadline }),
                 Poll::Ready(Err(_)) => return Polled::Lost,
                 Poll::Ready(Ok(a)) => match a.status {
-                    200 if a.media().as_deref() == Some(MEDIA_OUTPUT) => Box::new(Reading {
-                        body: a.body,
-                        reader: AnswerReader::new(self.limits.answer),
-                        watching: false,
-                        deadline,
-                        down: 0,
-                        turn: Turn::default(),
-                    }),
+                    200 if a.media().as_deref() == Some(MEDIA_OUTPUT) => {
+                        Reading::new(a.body, self.limits.answer, deadline)
+                    }
                     STATUS_UNKNOWN_PAGE => return Polled::Over(StopReason::ServerGone),
                     STATUS_REFUSED => return Polled::Over(refused()),
                     s if (400..500).contains(&s) => return Polled::NotHeld,
@@ -1071,10 +1100,18 @@ impl Remote {
             },
             Held::Reading(r) => r,
         };
+        if let Some(bytes) = reading.next.take() {
+            return Polled::Output(bytes, Held::Reading(reading));
+        }
         loop {
             match reading.reader.next_record() {
                 Ok(Some(AnswerRecord::Output(bytes))) => {
-                    return Polled::Output(bytes, Held::Reading(reading));
+                    if !std::mem::take(&mut reading.took_turn) {
+                        return Polled::Output(bytes, Held::Reading(reading));
+                    }
+                    reading.next = Some(bytes);
+                    cx.waker().wake_by_ref();
+                    return Polled::Pending(Held::Reading(reading));
                 }
                 Ok(Some(AnswerRecord::Watching)) => reading.watching = true,
                 Ok(Some(AnswerRecord::End { busy })) => {
@@ -1226,6 +1263,10 @@ impl GuestInstance for ServerInstance {
 
     fn poll_own(&self, cx: &mut Context<'_>) -> Poll<Result<CallOutput, CallFailed>> {
         self.0.poll_own(cx)
+    }
+
+    fn took_turn(&self) {
+        self.0.took_turn();
     }
 
     fn set_shown(&self, shown: bool) {

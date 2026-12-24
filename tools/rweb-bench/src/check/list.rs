@@ -15,7 +15,7 @@ use crate::error::{Error, Result};
 /// the shell scrolled by what it had kept back. Now and then Chrome does not say that it is done
 /// (seen where a key took it to the end of the list, which then turned out shorter): it is, too,
 /// once it told of no scrolling for twice as long as the shell waits for that (`DONE_AFTER_MS` in
-/// `boot.js`).
+/// `boot.js`) and until it draws next, as the shell takes it.
 const READ: &str = r#"let scrolls = false;
 let silent;
 const done = () => {
@@ -25,7 +25,12 @@ const done = () => {
 addEventListener('scroll', () => {
   clearTimeout(silent);
   scrolls = true;
-  silent = setTimeout(done, 300);
+  const silence = setTimeout(() => {
+    requestAnimationFrame(() => {
+      if (silent === silence) done();
+    });
+  }, 300);
+  silent = silence;
 }, { capture: true });
 addEventListener('scrollend', done, { capture: true });
 window.__rwebRests = () => !scrolls && new Promise((done) =>
@@ -332,9 +337,11 @@ pub fn plain(c: &mut Chrome, base: &str) -> Outcome {
                 )?,
                 || "it looks as if it were all, or leaves room for nothing".into(),
             )?;
+            let before = driven::document(c)?;
             click(c, "[data-rweb-id=\"orders\"] > :last-child a")?;
-            wait_for(
+            driven::next_document(
                 c,
+                before,
                 &format!(
                     "location.pathname === '{ARCHIVE}/pages/1' \
                      && document.querySelector('a[href=\"{ARCHIVE}/pages/2\"]') !== null"

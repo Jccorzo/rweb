@@ -14,8 +14,9 @@ use std::future::Future;
 use std::num::NonZeroU32;
 use std::pin::Pin;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
@@ -27,6 +28,7 @@ use rweb_example_orders::GUESTS;
 use rweb_example_orders::archive::{ARCHIVED, Archived, FIRST_ROWS, ROW_HEIGHT};
 use rweb_guest::WasmtimeEngine;
 use rweb_host::LocalFuture;
+use rweb_host::guest::TURN_BYTES;
 use rweb_host::guest::{
     GuestEngine, GuestLimits, GuestState, ModuleHash, StopReason, VerifiedModule, not_started_again,
 };
@@ -378,12 +380,14 @@ impl Stage for Recorded {
     }
 
     fn rect(&self, node: NodeId) -> Option<Rect> {
-        let d = self.0.borrow();
+        let mut d = self.0.borrow_mut();
+        d.lay_out();
         d.bound.get(&node)?;
         Some(d.staged.at.get(&node).copied().unwrap_or_default())
     }
 
     fn window(&self) -> (f64, f64) {
+        self.0.borrow_mut().lay_out();
         (800.0, 600.0)
     }
 
@@ -392,7 +396,9 @@ impl Stage for Recorded {
     }
 
     fn set_focus(&mut self, node: Option<NodeId>) {
-        self.0.borrow_mut().focus = node;
+        let mut d = self.0.borrow_mut();
+        d.lay_out();
+        d.focus = node;
     }
 }
 
@@ -406,6 +412,8 @@ struct Laid {
     hidden: HashSet<NodeId>,
     /// How far the window is scrolled.
     scrolled: i64,
+    /// The browser scrolls it still.
+    scrolling: bool,
     /// The user did something before the shell started.
     touched: bool,
     /// How often the shell asked to look before the next frame.
@@ -425,29 +433,66 @@ impl Doc {
         let notice = if self.notice.is_some() { NOTICE } else { 0 };
         LIST_TOP + notice - self.laid.scrolled
     }
+
+    /// Whether element `n` is in a dialog the browser does not show.
+    fn is_unopened(&self, n: usize) -> bool {
+        let mut around = std::iter::successors(Some(n), |n| self.nodes[*n].parent);
+        let over = |n: usize| self.staged.over.iter().any(|(_, over)| *over == n);
+        around.any(|n| self.tag(n) == "dialog" && !over(n))
+    }
+
+    /// How high row `n`'s element is.
+    fn row_height(&self, n: usize) -> i64 {
+        if self.is_away(n) || self.is_unopened(n) {
+            return 0;
+        }
+        let paragraphs = self.nodes[n].children.len() as i64;
+        (i64::from(ROW_HEIGHT) + 24 * (paragraphs - 1)) * UNITS
+    }
+
+    /// The browser lays the page out, as it does to say where anything of it is: then nothing stays
+    /// scrolled further down than there is content.
+    fn lay_out(&mut self) {
+        let is_a = |n: &usize, role| self.attr(*n, "role") == Some(role);
+        let mut lists = self.attached().into_iter().filter(|n| is_a(n, "list"));
+        // What a dialog is scrolled to it is again when it shows.
+        let Some(list) = lists.find(|n| !self.is_unopened(*n)) else {
+            return;
+        };
+        // What is hidden has no box, and no room around it.
+        let room = |n| match self.is_away(n) {
+            true => 0,
+            false => *self.laid.room.get(&self.node_id(n)).unwrap_or(&0),
+        };
+        let rows = self.nodes[list].children.iter().copied();
+        let rows = rows.filter(|n| is_a(n, "listitem"));
+        let high: i64 = rows.map(|n| room(n) + self.row_height(n)).sum();
+        let ends = self.list_at() + self.laid.scrolled + high + room(list);
+        self.laid.scrolled = self.laid.scrolled.min((ends - WINDOW).max(0));
+    }
 }
 
 impl Layout for Recorded {
     fn height(&self, node: NodeId) -> Option<i64> {
-        let d = self.0.borrow();
+        let mut d = self.0.borrow_mut();
+        d.lay_out();
         let n = *d.bound.get(&node)?;
-        if d.is_away(n) {
-            return Some(0);
-        }
-        let paragraphs = d.nodes[n].children.len() as i64;
-        Some((i64::from(ROW_HEIGHT) + 24 * (paragraphs - 1)) * UNITS)
+        Some(d.row_height(n))
     }
 
     fn scrolled(&self, _: Option<NodeId>) -> i64 {
-        self.0.borrow().laid.scrolled
+        let mut d = self.0.borrow_mut();
+        d.lay_out();
+        d.laid.scrolled
     }
 
     fn scrolling(&self) -> bool {
-        false
+        self.0.borrow().laid.scrolling
     }
 
     fn seen(&self, list: NodeId, _: Option<NodeId>) -> Option<(i64, i64)> {
-        let d = self.0.borrow();
+        let mut d = self.0.borrow_mut();
+        d.lay_out();
         if d.is_away(*d.bound.get(&list)?) {
             // What a browser says of an element that has no box.
             return Some((0, WINDOW));
@@ -1137,6 +1182,9 @@ struct TestPlatform {
     address: RefCell<String>,
     /// What its clock says, once the test sets it.
     now: Cell<Option<Duration>>,
+    /// The later tasks of the browser that were asked for and did not begin, once the test has
+    /// them wait ([`Setup::tasks_wait`]).
+    tasks: RefCell<Option<VecDeque<tokio::sync::oneshot::Sender<()>>>>,
 }
 
 impl TestPlatform {
@@ -1147,6 +1195,7 @@ impl TestPlatform {
             keeps_nothing: Cell::new(false),
             address: RefCell::new(PATH.to_owned()),
             now: Cell::new(None),
+            tasks: RefCell::default(),
             router,
             engine: Rc::new(WasmtimeEngine::with_time_held().unwrap()),
             modules: RefCell::new(HashMap::new()),
@@ -1301,6 +1350,15 @@ impl Platform for TestPlatform {
 
     fn server(&self) -> Rc<dyn ServerLink> {
         self.link.clone()
+    }
+
+    fn next_task(&self) -> LocalFuture<()> {
+        let Some(tasks) = &mut *self.tasks.borrow_mut() else {
+            return Box::pin(std::future::ready(()));
+        };
+        let (begin, begun) = tokio::sync::oneshot::channel();
+        tasks.push_back(begin);
+        Box::pin(async move { begun.await.expect("the test begins the task") })
     }
 
     fn interactive(&self) {
@@ -2029,6 +2087,9 @@ enum Fate {
         bytes: Vec<u8>,
         ends: bool,
     },
+    /// The server never sees it: these pieces of an answer come back, each promised by the browser
+    /// and there before the task that asked for it is over ([`TestLink::promises`]).
+    Pieces(VecDeque<Vec<u8>>),
 }
 
 /// A request of a page that runs on its server, as it went.
@@ -2066,6 +2127,9 @@ struct TestLink {
     level: Cell<u32>,
     /// How many bytes the answers brought.
     brought: Rc<Cell<usize>>,
+    /// Who waits for a promise of the browser that is kept already: heard once the browser is done
+    /// with what it does now, and still in the same task ([`Setup::one_task`]).
+    promises: Rc<RefCell<Vec<Waker>>>,
 }
 
 impl TestLink {
@@ -2080,6 +2144,7 @@ impl TestLink {
             knows_no_plain_frames: Cell::default(),
             level: Cell::new(vocab::LEVEL),
             brought: Rc::default(),
+            promises: Rc::default(),
         })
     }
 
@@ -2159,7 +2224,19 @@ impl TestLink {
         let brought = self.brought.clone();
         let numbered = request.header(HEADER_SEQ).is_some();
         let answered = numbered.then(|| self.answered.clone());
+        let promises = self.promises.clone();
         Box::pin(async move {
+            if let Some(Fate::Pieces(pieces)) = fate {
+                return Ok(ServerAnswer {
+                    status: 200,
+                    content_type: Some(MEDIA_OUTPUT.to_owned()),
+                    body: Box::new(Promised {
+                        pieces,
+                        asked: false,
+                        promises,
+                    }),
+                });
+            }
             if let Some(Fate::Instead {
                 status,
                 media,
@@ -2240,6 +2317,24 @@ impl AnswerBody for Canned {
             None if self.ends => Poll::Ready(None),
             None => Poll::Pending,
         }
+    }
+}
+
+/// A body the test wrote, whose pieces the browser promises ([`Fate::Pieces`]).
+struct Promised {
+    pieces: VecDeque<Vec<u8>>,
+    asked: bool,
+    promises: Rc<RefCell<Vec<Waker>>>,
+}
+
+impl AnswerBody for Promised {
+    fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Option<Result<Vec<u8>, String>>> {
+        self.asked = !self.asked;
+        if self.asked {
+            self.promises.borrow_mut().push(cx.waker().clone());
+            return Poll::Pending;
+        }
+        Poll::Ready(self.pieces.pop_front().map(Ok))
     }
 }
 
@@ -3192,16 +3287,16 @@ impl Setup {
     /// Where row `row` (counted from 0) begins below the top of the window, by the rows and
     /// the room above it.
     fn row_at(&self, row: u32) -> i64 {
-        let mount = Recorded(self.doc.clone());
         let d = self.doc.borrow();
         let mut at = d.list_at();
         for n in &d.nodes[d.element("orders")].children {
-            let id = d.node_id(*n);
-            at += d.laid.room[&id];
+            if !d.is_away(*n) {
+                at += d.laid.room[&d.node_id(*n)];
+            }
             if d.attr(*n, "aria-posinset") == Some(&(row + 1).to_string()) {
                 return at;
             }
-            at += mount.height(id).unwrap();
+            at += d.row_height(*n);
         }
         panic!("row {row} is not there");
     }
@@ -3336,6 +3431,25 @@ fn a_long_list_draws_the_rows_the_user_scrolls_to_from_its_server() {
         );
         assert_eq!(s.row_at(row), -above);
         assert_eq!(s.row_at(row + 15), s.row_at(row) + s.heights(row..row + 15));
+        s.agrees();
+    });
+}
+
+#[test]
+fn rows_that_come_while_the_browser_scrolls_leave_the_page_where_it_is() {
+    run(async {
+        let s = example(ARCHIVE).await;
+        s.boot().await;
+        // A key glides to the end of the page and back. Wherever it is, other rows come in the
+        // place of all that were there, and it goes on from where it was.
+        s.doc.borrow_mut().laid.scrolling = true;
+        for y in [100_000, 300_000, 500_000, 200_000, 3_000] {
+            let before = s.rows();
+            s.scrolls_to(y);
+            work(s.shell.look()).await;
+            assert!(!s.rows().iter().any(|row| before.contains(row)));
+            assert_eq!(s.doc.borrow().laid.scrolled, y * UNITS);
+        }
         s.agrees();
     });
 }
@@ -5656,6 +5770,85 @@ fn a_tooltip_is_the_title_of_its_element_as_long_as_the_page_says_it() {
     });
 }
 
+/// The disclosure `more`, closed, which toggles `target`; a list `orders` that holds rows `held` of
+/// `total`, each `row-` and its index, in `inside`; and a clickable box `poke`.
+fn with_a_long_list(
+    target: &str,
+    total: u32,
+    held: std::ops::Range<u32>,
+    inside: impl FnOnce(Desc) -> Desc,
+) -> Vec<Desc> {
+    let said = |text: &str| DescContent::Children(vec![Desc::text(text)]);
+    let count = |p: Prop, n| (p, Value::Count(n));
+    let rest = (held.len() < total as usize)
+        .then(|| keyed(Element::ListRest, "rest", vec![], said("There are more.")));
+    let row = |n: u32| {
+        let index = vec![count(Prop::RowIndex, n)];
+        keyed(Element::Row, &format!("row-{n}"), index, said("A row"))
+    };
+    let rows = DescContent::Children(held.map(row).chain(rest).collect());
+    let long = vec![
+        count(Prop::TotalRows, total),
+        count(Prop::RowHeight, ROW_HEIGHT),
+    ];
+    let toggles = vec![(Prop::Toggles, Value::String(target.to_owned()))];
+    let clickable = vec![(Prop::Clickable, Value::Bool(true))];
+    vec![
+        keyed(Element::Disclosure, "more", toggles, said("More")),
+        inside(keyed(Element::List, "orders", long, rows)),
+        keyed(Element::Box, "poke", clickable, said("Poke")),
+    ]
+}
+
+#[test]
+fn a_list_in_a_dialog_that_opens_is_where_it_was() {
+    let children = with_a_long_list("ask", 60, 0..60, |list| {
+        let list = DescContent::Children(vec![list]);
+        keyed(Element::Dialog, "ask", vec![], list)
+    });
+    run(async {
+        let s = form_page(children, "set 2 checked=true edits=2").await;
+        work(s.shell.click(s.id("more"))).await;
+        work(s.shell.look()).await;
+        s.scrolls_to(500);
+        work(s.shell.look()).await;
+        // Its rows have no height until the browser shows the dialog, and are not measured before:
+        // when the page opens it, and when the user does while the browser scrolls something.
+        for (opens, scrolling) in [("poke", false), ("more", true)] {
+            assert!(s.presses("Escape").await && s.over().is_empty());
+            work(s.shell.look()).await;
+            s.doc.borrow_mut().laid.scrolling = scrolling;
+            work(s.shell.click(s.id(opens))).await;
+            assert_eq!(s.over(), ["ask"]);
+            s.doc.borrow_mut().laid.scrolling = false;
+            work(s.shell.look()).await;
+            assert_eq!(s.doc.borrow().laid.scrolled, 500 * UNITS, "{opens}");
+        }
+    });
+}
+
+#[test]
+fn the_user_shows_and_hides_the_first_row_held_and_the_others_stay_where_they_are() {
+    let children = with_a_long_list("row-900", 1000, 900..960, |list| list);
+    run(async {
+        let s = form_page(children, "set 2 label=\"heard\"").await;
+        s.scrolls_to(108 + 920 * i64::from(ROW_HEIGHT));
+        work(s.shell.look()).await;
+        // The room above all the rows is that row's margin, and goes with it.
+        let at = s.row_at(925);
+        for (hides, scrolling) in [(false, false), (true, false), (false, true), (true, true)] {
+            s.doc.borrow_mut().laid.scrolling = scrolling;
+            let scrolled = s.doc.borrow().laid.scrolled;
+            work(s.shell.click(s.id("more"))).await;
+            assert_eq!(s.hides("row-900"), hides);
+            work(s.shell.look()).await;
+            assert_eq!(s.row_at(925), at, "{hides} {scrolling}");
+            // While the browser scrolls, nothing else takes the page anywhere.
+            assert!(!scrolling || s.doc.borrow().laid.scrolled == scrolled);
+        }
+    });
+}
+
 #[test]
 fn a_dialog_the_browser_closed_is_closed_or_there_again() {
     run(async {
@@ -6005,6 +6198,417 @@ fn a_page_that_does_not_show_holds_no_request_until_it_does() {
         assert_eq!(tab.link().held()[0], place("1", "0"));
         s.shell.hide();
         work.await.unwrap();
+    });
+}
+
+// ---- a long answer --------------------------------------------------------------------------
+
+/// Whether what the work of a page waits for is there.
+struct Woken(AtomicBool);
+
+impl Wake for Woken {
+    fn wake(self: Arc<Self>) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// The records of an answer: `outputs`, then its end.
+fn answer(outputs: &[Vec<u8>]) -> VecDeque<Vec<u8>> {
+    let outputs = outputs.iter().cloned().map(AnswerRecord::Output);
+    let records = outputs.chain([AnswerRecord::End { busy: false }]);
+    let encoded = records.map(|r| {
+        let mut bytes = Vec::new();
+        r.encode(&mut bytes);
+        bytes
+    });
+    encoded.collect()
+}
+
+/// An answer that is there at once, in one piece.
+fn whole(records: &VecDeque<Vec<u8>>) -> Fate {
+    Fate::Instead {
+        status: 200,
+        media: MEDIA_OUTPUT,
+        bytes: records.iter().flatten().copied().collect(),
+        ends: true,
+    }
+}
+
+/// An output that has the page of [`Tab::canned`] show `n`.
+fn shows(n: u32) -> Vec<u8> {
+    let ops = rweb_view::parse_ops(&format!("text 2 \"{n}\"")).unwrap();
+    let mut out = Vec::new();
+    encode_batch(&mut out, BatchKind::Patch, &rweb_view::encode(&ops));
+    out
+}
+
+/// An output whose patch the page refuses at its last operation.
+fn refused() -> Vec<u8> {
+    let ops = rweb_view::parse_ops("text 2 \"refused\"\nremove 99").unwrap();
+    let mut out = Vec::new();
+    encode_batch(&mut out, BatchKind::Patch, &rweb_view::encode(&ops));
+    out
+}
+
+impl Tab {
+    /// Loads a page that shows `0` and may read its own origin. Its server is not asked for
+    /// anything: every answer is one the test wrote, so nothing here waits for another thread.
+    async fn canned(&self) -> Setup {
+        let s = self.load().await;
+        let mut stream = FrameEncoder::new(StreamFlags::NONE);
+        for f in [
+            Frame::RouteHeader(RouteHeader {
+                target: ACTIONS.into(),
+                capabilities: CapabilityMask::EMPTY.with(Capability::OriginHttp),
+            }),
+            Frame::FirstFramePlain(snapshot_batch("0")),
+            names("a-page"),
+        ] {
+            stream.push(&f).unwrap();
+        }
+        self.link().next_is(Fate::Instead {
+            status: 200,
+            media: MEDIA_FRAME,
+            bytes: stream.take_bytes(),
+            ends: true,
+        });
+        s.tasks_wait();
+        s
+    }
+
+    /// The same, live.
+    async fn canned_live(&self) -> Setup {
+        let s = self.canned().await;
+        assert!(s.one_task(&mut s.boot()), "no other task is needed");
+        s
+    }
+}
+
+impl Setup {
+    /// The browser's later tasks begin when the test says so.
+    fn tasks_wait(&self) {
+        self.platform.tasks.replace(Some(VecDeque::new()));
+    }
+
+    /// How many later tasks were asked for and did not begin.
+    fn tasks(&self) -> usize {
+        self.platform.tasks.borrow().as_ref().unwrap().len()
+    }
+
+    /// The next of them begins.
+    fn next_begins(&self) {
+        let next = self
+            .platform
+            .tasks
+            .borrow_mut()
+            .as_mut()
+            .unwrap()
+            .pop_front();
+        let begun = next.expect("a task was asked for").send(());
+        begun.expect("the page waits for it");
+    }
+
+    /// What the browser does with `work` of the page in one task: it goes on for as long as what
+    /// that waits for is there, or comes with a promise that is kept already. Returns whether it is
+    /// over. The browser draws, and hears the user, after it.
+    fn one_task(&self, work: &mut LocalFuture<()>) -> bool {
+        let woken = Arc::new(Woken(AtomicBool::new(true)));
+        let waker = Waker::from(woken.clone());
+        while woken.0.swap(false, Ordering::SeqCst) {
+            let polled = work.as_mut().poll(&mut Context::from_waker(&waker));
+            if polled.is_ready() {
+                return true;
+            }
+            let kept = self.platform.link.promises.take();
+            kept.into_iter().for_each(Waker::wake);
+        }
+        false
+    }
+
+    /// Its whole text.
+    fn text(&self) -> String {
+        let d = self.doc.borrow();
+        d.nodes[0].children.iter().map(|n| d.text(*n)).collect()
+    }
+
+    /// What the page shows after each task `work` takes, until it is over or waits for something
+    /// else.
+    fn shown_by_task(&self, work: &mut LocalFuture<()>) -> Vec<String> {
+        let mut shown = Vec::new();
+        loop {
+            let over = self.one_task(work);
+            shown.push(self.text());
+            assert!(self.tasks() <= usize::from(!over), "one at a time");
+            if self.tasks() == 0 {
+                return shown;
+            }
+            self.next_begins();
+        }
+    }
+
+    /// The user clicks the page, which runs nothing yet.
+    fn clicked(&self) -> LocalFuture<()> {
+        self.shell.click(NodeId::new(1).unwrap()).expect("it runs")
+    }
+}
+
+#[test]
+fn the_browser_has_its_thread_between_two_outputs_of_a_long_answer() {
+    run(async {
+        let tab = Tab::new();
+        let s = tab.canned_live().await;
+        let records = answer(&[shows(1), shows(2), shows(3)]);
+        tab.link().next_is(whole(&records));
+        assert_eq!(s.shown_by_task(&mut s.clicked()), ["1", "2", "3"]);
+        // In pieces that are there when they are asked for it is no other answer: to wait for a
+        // promise that is kept already is not to give the thread back.
+        tab.link().next_is(Fate::Pieces(records));
+        assert_eq!(s.shown_by_task(&mut s.clicked()), ["1", "2", "3"]);
+        assert_eq!(tab.link().numbers(), ["1", "2"]);
+    });
+}
+
+#[test]
+fn an_answer_of_one_turn_takes_no_other_task_of_the_browser() {
+    run(async {
+        let tab = Tab::new();
+        // The first frame too: it is there, and the page takes input, in the task that began it.
+        let s = tab.canned().await;
+        assert!(s.one_task(&mut s.boot()));
+        assert_eq!(s.text(), "0");
+        assert_eq!(s.platform.interactive.get(), 1);
+        for (n, records) in [
+            (1, answer(&[shows(1)])),
+            (1, answer(&[])),
+            (2, answer(&[shows(2)])),
+        ] {
+            for fate in [whole(&records), Fate::Pieces(records.clone())] {
+                tab.link().next_is(fate);
+                assert!(s.one_task(&mut s.clicked()));
+                assert_eq!(s.text(), n.to_string());
+            }
+        }
+        assert_eq!(s.tasks(), 0);
+    });
+}
+
+#[test]
+fn an_answer_that_draws_nothing_for_long_leaves_the_browser_its_thread() {
+    run(async {
+        let tab = Tab::new();
+        let s = tab.canned_live().await;
+        // Records of no bytes, whose tag a later version may give a meaning.
+        let mut records = VecDeque::from([[7, 0].repeat(TURN_BYTES / 2), [7, 0].repeat(8)]);
+        records.extend(answer(&[shows(1)]));
+        tab.link().next_is(Fate::Pieces(records));
+        assert_eq!(s.shown_by_task(&mut s.clicked()), ["0", "1"]);
+    });
+}
+
+#[test]
+fn what_the_user_does_between_two_turns_of_an_answer_goes_up_in_order_with_the_next_request() {
+    run(async {
+        let tab = Tab::new();
+        let s = tab.canned_live().await;
+        tab.link().next_is(whole(&answer(&[shows(1), shows(2)])));
+        tab.link().next_is(whole(&answer(&[shows(3)])));
+        let mut work = s.clicked();
+        assert!(!s.one_task(&mut work));
+        assert_eq!(s.text(), "1");
+        // The page runs already: nothing else has to run it for what the user does.
+        let nodes = [2, 1, 2].map(|n| NodeId::new(n).unwrap());
+        for node in nodes {
+            assert!(s.shell.click(node).is_none());
+        }
+        assert!(!s.one_task(&mut work));
+        assert_eq!(
+            (s.text().as_str(), s.tasks()),
+            ("1", 1),
+            "the turn is not over"
+        );
+        assert_eq!(tab.link().numbers(), ["1"], "one request at a time");
+        s.next_begins();
+        assert!(s.one_task(&mut work));
+        assert_eq!(s.text(), "3");
+        assert_eq!(tab.link().exchange(), [one("1", 1), one("2", 3)]);
+        assert_eq!(tab.link().told(), nodes.map(|node| Event::Click { node }));
+    });
+}
+
+#[test]
+fn a_page_left_between_two_turns_of_an_answer_takes_no_more_of_it() {
+    run(async {
+        for pieces in [false, true] {
+            let tab = Tab::new();
+            let s = tab.canned_live().await;
+            let read = Command::OriginGet {
+                path: "/orders/1".into(),
+            };
+            let records = answer(&[shows(1), with_request(shows(2), 1, read), shows(3)]);
+            tab.link().next_is(match pieces {
+                false => whole(&records),
+                true => Fate::Pieces(records),
+            });
+            let mut work = s.clicked();
+            assert!(!s.one_task(&mut work));
+            assert_eq!(s.text(), "1");
+            let calls = s.doc.borrow().calls.len();
+            s.shell.hide();
+            // The browser may begin the task in a page that is gone, or in one it keeps.
+            s.next_begins();
+            assert!(s.one_task(&mut work));
+            assert_eq!(s.shell.state(), ShellState::Left);
+            assert_eq!(s.doc.borrow().calls.len(), calls, "the page is not touched");
+            assert!(
+                s.platform.fetches.borrow().is_empty(),
+                "nothing is asked for"
+            );
+            assert_eq!(
+                (tab.link().leaves(), tab.link().numbers()),
+                (1, vec!["1".into()])
+            );
+            assert_eq!(s.tasks(), 0);
+        }
+    });
+}
+
+#[test]
+fn a_refused_patch_and_the_view_that_makes_it_good_show_in_one_task() {
+    run(async {
+        let tab = Tab::new();
+        let s = tab.canned_live().await;
+        let records = answer(&[refused(), snapshot("4"), refused(), shows(5), snapshot("6")]);
+        tab.link().next_is(whole(&records));
+        assert_eq!(s.shown_by_task(&mut s.clicked()), ["4", "6"]);
+        tab.link().next_is(Fate::Pieces(records));
+        assert_eq!(s.shown_by_task(&mut s.clicked()), ["4", "6"]);
+        assert_eq!(
+            tab.link().exchange(),
+            [one("1", 1), one("2", 1)],
+            "nothing is asked for again"
+        );
+        // Not so where more bytes than a turn has come before that view is whole: until then the
+        // page stays as it was.
+        let mut records = VecDeque::from([AnswerRecord::Output(refused()).to_bytes()]);
+        records.push_back([7, 0].repeat(TURN_BYTES / 2));
+        records.extend(answer(&[snapshot("7")]));
+        tab.link().next_is(Fate::Pieces(records));
+        assert_eq!(s.shown_by_task(&mut s.clicked()), ["6", "7"]);
+    });
+}
+
+#[test]
+fn an_answer_that_takes_long_to_show_is_shown_to_its_end() {
+    run(async {
+        let tab = Tab::new();
+        let s = tab.canned_live().await;
+        let records = answer(&[shows(1), shows(2), shows(3)]);
+        tab.link().next_is(Fate::Pieces(records));
+        let mut work = s.clicked();
+        for n in ["1", "2"] {
+            assert!(!s.one_task(&mut work));
+            assert_eq!(s.text(), n);
+            // Each turn takes the browser as long as an answer is waited for.
+            tab.link().time_passes();
+            s.next_begins();
+        }
+        assert!(s.one_task(&mut work));
+        assert_eq!(s.text(), "3");
+        assert_eq!(tab.link().numbers(), ["1"], "it is not asked for again");
+        // So is what the page draws by itself.
+        tab.link().next_is(whole(&watching(&[])));
+        let held = watching(&[shows(4), shows(5), shows(6)]);
+        tab.link().next_is(Fate::Pieces(held));
+        tab.link().next_is(silence());
+        let mut work = s.clicked();
+        for n in ["4", "5"] {
+            assert!(!s.one_task(&mut work));
+            assert_eq!(s.text(), n);
+            tab.link().time_passes();
+            s.next_begins();
+        }
+        assert_eq!(s.shown_by_task(&mut work), ["6"]);
+        assert_eq!(tab.link().held(), [place("2", "0"), place("2", "3")]);
+    });
+}
+
+/// The records of an answer of a page that watches something on its server.
+fn watching(outputs: &[Vec<u8>]) -> VecDeque<Vec<u8>> {
+    let mut records = answer(outputs);
+    let mut watches = Vec::new();
+    AnswerRecord::Watching.encode(&mut watches);
+    records.push_front(watches);
+    records
+}
+
+/// An answer of which nothing comes.
+fn silence() -> Fate {
+    Fate::Instead {
+        status: 200,
+        media: MEDIA_OUTPUT,
+        bytes: Vec::new(),
+        ends: false,
+    }
+}
+
+#[test]
+fn what_a_page_draws_by_itself_is_shown_an_output_a_task() {
+    run(async {
+        let tab = Tab::new();
+        let s = tab.canned_live().await;
+        tab.link().next_is(whole(&watching(&[])));
+        let held = watching(&[shows(1), shows(2), shows(3)]);
+        tab.link().next_is(whole(&held));
+        // The next is held in its turn, and nothing comes.
+        tab.link().next_is(silence());
+        let mut work = s.clicked();
+        assert_eq!(s.shown_by_task(&mut work), ["1", "2", "3"]);
+        assert_eq!(tab.link().held(), [place("1", "0"), place("1", "3")]);
+        // What the user does goes up at once.
+        tab.link().next_is(whole(&answer(&[shows(4)])));
+        assert!(s.shell.click(NodeId::new(1).unwrap()).is_none());
+        assert_eq!(s.shown_by_task(&mut work), ["4"]);
+        assert_eq!(tab.link().numbers(), ["1", "2"]);
+    });
+}
+
+#[test]
+fn a_held_answer_of_one_turn_takes_no_other_task_of_the_browser() {
+    run(async {
+        let tab = Tab::new();
+        let s = tab.canned_live().await;
+        tab.link().next_is(whole(&watching(&[])));
+        // One after the other, each shown and the next asked for in the task that brought it.
+        for n in [1, 3] {
+            tab.link().next_is(whole(&watching(&[shows(n)])));
+            tab.link().next_is(Fate::Pieces(watching(&[shows(n + 1)])));
+        }
+        tab.link().next_is(silence());
+        assert_eq!(s.shown_by_task(&mut s.clicked()), ["4"]);
+        let places = ["0", "1", "2", "3", "4"].map(|taken| place("1", taken));
+        assert_eq!(tab.link().held(), places);
+    });
+}
+
+#[test]
+fn a_click_between_two_turns_of_a_held_answer_goes_up_next_and_says_what_was_shown() {
+    run(async {
+        let tab = Tab::new();
+        let s = tab.canned_live().await;
+        tab.link().next_is(whole(&watching(&[])));
+        tab.link().next_is(whole(&watching(&[shows(1), shows(2)])));
+        // The server draws it again whole: the client is not where the server is.
+        tab.link().next_is(whole(&answer(&[snapshot("3")])));
+        let mut work = s.clicked();
+        assert!(!s.one_task(&mut work));
+        assert_eq!(s.text(), "1");
+        assert!(s.shell.click(NodeId::new(1).unwrap()).is_none());
+        s.next_begins();
+        assert_eq!(s.shown_by_task(&mut work), ["3"]);
+        let sent = tab.link().posts(false);
+        assert_eq!(sent.len(), 3);
+        assert_eq!(sent[2].header(HEADER_SEQ), Some("2"));
+        assert_eq!(sent[2].header(HEADER_TAKEN), Some("1"));
     });
 }
 

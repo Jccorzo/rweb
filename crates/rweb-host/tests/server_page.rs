@@ -694,15 +694,20 @@ fn a_stream_that_never_names_its_page_is_given_up_on_at_its_time_bound() {
 
 /// What the page shows each time its work lets the thread go, until it is done.
 fn turns(live: &Live) -> Vec<String> {
-    let mut work = live.settle();
+    let (shown, end) = turns_of(live, &mut live.settle());
+    assert_eq!(end, Turn::Over);
+    shown
+}
+
+/// What the page shows each time `work` lets the thread go, until it is done or waits for something:
+/// which of the two.
+fn turns_of(live: &Live, work: &mut Work) -> (Vec<String>, Turn) {
     let mut shown = Vec::new();
     loop {
-        let turn = poll_turn(&mut work);
+        let turn = poll_turn(work);
         shown.push(live.shown());
-        match turn {
-            Turn::Over => return shown,
-            Turn::GoesOn => {}
-            Turn::Waits => panic!("it waits for something"),
+        if turn != Turn::GoesOn {
+            return (shown, turn);
         }
     }
 }
@@ -799,7 +804,7 @@ fn answers_that_were_in_flight_stop_no_page_however_large_they_are() {
 }
 
 #[test]
-fn a_part_of_an_answer_that_was_waited_for_is_shown_when_it_comes() {
+fn a_part_of_an_answer_that_was_waited_for_is_a_turn_of_its_own() {
     let live = Live::open();
     let pipe = live.answer();
     pipe.push(&bytes_of(&[patch(1)]));
@@ -807,11 +812,14 @@ fn a_part_of_an_answer_that_was_waited_for_is_shown_when_it_comes() {
     let mut work = live.settle();
     assert_eq!(poll_turn(&mut work), Turn::Waits);
     assert_eq!(live.shown(), "1");
-    // The thread was let go for it already.
+    // The wait may be over in the same task of the embedder's thread: it draws in between only when
+    // the thread is let go.
     pipe.push(&bytes_of(&[patch(2), patch(3), QUIET]));
     pipe.close();
-    assert_eq!(poll_turn(&mut work), Turn::GoesOn);
-    assert_eq!(live.shown(), "2");
+    for n in ["1", "2"] {
+        assert_eq!(poll_turn(&mut work), Turn::GoesOn);
+        assert_eq!(live.shown(), n);
+    }
     assert_eq!(poll_turn(&mut work), Turn::Over);
     assert_eq!(live.shown(), "3");
 }
@@ -1249,7 +1257,7 @@ fn what_an_answer_given_up_on_brings_later_lands_nowhere() {
     assert!(poll_once(&mut work).is_none());
     assert_eq!(live.shown(), "1");
     again.push(&bytes_of(&[whole(2), QUIET]));
-    assert!(poll_once(&mut work).is_some());
+    assert!(poll_on(&mut work).is_some());
     assert_eq!(live.shown(), "2");
 }
 
@@ -1296,7 +1304,8 @@ fn each_try_of_an_answer_has_the_whole_time_bound() {
     live.time_passes();
     assert!(poll_once(&mut work).is_some());
     let timers: Vec<Duration> = live.link.timers.borrow().iter().map(|t| t.0).collect();
-    assert_eq!(timers, [limits.answer_time; 2]);
+    // Each request has it, and what follows an output that drew.
+    assert_eq!(timers, [limits.answer_time; 3]);
     assert_eq!(live.shown(), "1");
 }
 
@@ -2474,19 +2483,79 @@ fn a_held_answer_that_says_nothing_for_long_lets_the_thread_go_and_keeps_its_tim
 #[test]
 fn what_the_page_draws_by_itself_is_shown_one_output_at_a_turn() {
     // While a request of the page waits, and while none does.
-    let (asking, mut settle, held) = asking();
-    let outputs: Vec<_> = (2..6).map(patch).collect();
-    feed(&held, &outputs);
-    for n in 2..6 {
-        assert_eq!(poll_turn(&mut settle), Turn::GoesOn);
-        assert_eq!(asking.shown(), n.to_string());
+    let (asking, settle, held) = asking();
+    let (watching, _work, other) = Live::listening();
+    let driver = watching.driver.clone();
+    let listens: Work = Box::pin(async move {
+        loop {
+            driver.listen().await;
+        }
+    });
+    for (live, mut work, held) in [(asking, settle, held), (watching, listens, other)] {
+        // An output that says nothing is no turn.
+        let nothing = AnswerRecord::Output(Vec::new());
+        let outputs = [patch(2), patch(3), nothing.clone(), nothing, patch(4)];
+        feed(&held, &outputs);
+        let (shown, end) = turns_of(&live, &mut work);
+        assert_eq!(shown, ["2", "3", "4"]);
+        assert_eq!(end, Turn::Waits);
+        // The next request is held as soon as the answer is over, and what answers that follows
+        // nothing.
+        feed(&held, &WATCHING);
+        feed(&live.answer(), &[patch(5)]);
+        assert_eq!(turns_of(&live, &mut work), (vec!["5".into()], Turn::Waits));
     }
-    let (watching, _work, held) = Live::listening();
-    feed(&held, &outputs);
-    for n in 2..6 {
-        assert!(poll_once(&mut watching.listen()).is_some());
-        assert_eq!(watching.shown(), n.to_string());
+}
+
+#[test]
+fn what_the_page_takes_to_show_an_answer_is_no_time_of_its_server() {
+    let bound = |live: &Live| {
+        let timers = live.link.timers.borrow();
+        assert_eq!(timers.last().unwrap().0, ANSWER_TIME);
+        timers.last().unwrap().1.clone()
+    };
+    let live = Live::open();
+    let pipe = live.answer();
+    for n in 1..4 {
+        pipe.push(&bytes_of(&[patch(n)]));
     }
+    live.click();
+    let mut work = live.settle();
+    for n in ["1", "2"] {
+        assert_eq!(poll_turn(&mut work), Turn::GoesOn);
+        assert_eq!(live.shown(), n);
+        live.time_passes();
+    }
+    // From there on the server has its time again, and an output that says nothing gives it no more.
+    assert_eq!(poll_turn(&mut work), Turn::Waits);
+    assert_eq!(live.shown(), "3");
+    let last = bound(&live);
+    pipe.push(&bytes_of(&[AnswerRecord::Output(Vec::new())]));
+    assert!(poll_on(&mut work).is_none());
+    last.set(true);
+    let _again = live.answer();
+    assert_eq!(poll_turn(&mut work), Turn::Waits);
+    assert!(pipe.dropped());
+    assert_eq!(live.numbers(), ["1", "1"]);
+
+    // So it is with what the page draws by itself.
+    let (live, mut work, held) = Live::listening();
+    feed(&held, &[patch(1), patch(2)]);
+    let first = bound(&live);
+    assert_eq!(poll_turn(&mut work), Turn::Over);
+    first.set(true);
+    let mut work = live.listen();
+    assert_eq!(poll_turn(&mut work), Turn::GoesOn);
+    live.time_passes();
+    assert_eq!(poll_turn(&mut work), Turn::Over);
+    assert_eq!(live.shown(), "2");
+    let mut work = live.listen();
+    assert_eq!(poll_turn(&mut work), Turn::Waits);
+    bound(&live).set(true);
+    let _again = live.answer();
+    assert_eq!(poll_turn(&mut work), Turn::Waits);
+    assert!(held.dropped());
+    assert_eq!(live.places(), [(1, 0), (1, 2)]);
 }
 
 // ---- what the browser owns, and what comes by itself ----------------------------------------
@@ -2666,7 +2735,7 @@ fn what_comes_by_itself_leaves_what_the_user_opened_and_the_focus_in_it() {
         assert!(poll_once(&mut work).is_none());
         let gone = (BatchKind::Patch, ops("remove 6\nremove 4"));
         feed(&held, &[output(gone, Vec::new())]);
-        assert!(poll_once(&mut work).is_some());
+        assert!(poll_on(&mut work).is_some());
         assert_eq!(page.driver.banner(), None);
         assert_eq!(page.over(), (vec![], None));
     }

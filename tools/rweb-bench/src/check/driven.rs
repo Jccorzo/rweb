@@ -262,7 +262,7 @@ pub(super) fn next_document(c: &mut Chrome, before: f64, ready: &str) -> Result<
 }
 
 /// Loads order `id`'s actions page and waits until it is live.
-fn live(c: &mut Chrome, base: &str, id: u32) -> Result<()> {
+pub(super) fn live(c: &mut Chrome, base: &str, id: u32) -> Result<()> {
     load(c, &format!("{base}/orders/{id}/actions"), QUIET)
 }
 
@@ -273,13 +273,13 @@ pub(super) fn load(c: &mut Chrome, url: &str, ready: &str) -> Result<()> {
     next_document(c, before, ready)
 }
 
-fn run(c: &mut Chrome, script: &str) -> Result<()> {
+pub(super) fn run(c: &mut Chrome, script: &str) -> Result<()> {
     c.evaluate(&format!("{script}, true"), Instant::now() + WAIT)
         .map(drop)
 }
 
 /// Waits until the status text starts with `text`.
-fn status(c: &mut Chrome, text: &str) -> Result<()> {
+pub(super) fn status(c: &mut Chrome, text: &str) -> Result<()> {
     let read = text_of("status");
     let starts = format!("{read}?.startsWith({}) === true", json!(text));
     wait_for(c, &starts).map_err(|e| {
@@ -288,7 +288,7 @@ fn status(c: &mut Chrome, text: &str) -> Result<()> {
     })
 }
 
-fn press(c: &mut Chrome, key: &str) -> Result<()> {
+pub(super) fn press(c: &mut Chrome, key: &str) -> Result<()> {
     click(c, &format!("[data-rweb-id=\"{key}\"]"))
 }
 
@@ -622,7 +622,7 @@ fn away(c: &mut Chrome, base: &str) -> Result<()> {
 }
 
 /// Goes back, to a document that is `ready`: a new one, or the one that was left.
-fn back(c: &mut Chrome, ready: &str) -> Result<()> {
+pub(super) fn back(c: &mut Chrome, ready: &str) -> Result<()> {
     let here = document(c)?;
     run(c, "history.back()")?;
     next_document(c, here, ready)
@@ -864,7 +864,7 @@ fn unknown(c: &mut Chrome, base: &str) -> Result<()> {
 }
 
 /// The answer made of `outputs`, to its end.
-fn answer(outputs: &[Vec<u8>]) -> Vec<u8> {
+pub(super) fn answer(outputs: &[Vec<u8>]) -> Vec<u8> {
     let mut bytes = Vec::new();
     for o in outputs {
         AnswerRecord::Output(o.clone()).encode(&mut bytes);
@@ -873,7 +873,7 @@ fn answer(outputs: &[Vec<u8>]) -> Vec<u8> {
     bytes
 }
 
-fn instead(c: &mut Chrome, bytes: &[u8], ends: bool) -> Result<()> {
+pub(super) fn instead(c: &mut Chrome, bytes: &[u8], ends: bool) -> Result<()> {
     run(
         c,
         &format!("__rwebDriven.instead({}, {ends})", json!(bytes)),
@@ -1205,22 +1205,19 @@ fn started_again(c: &mut Chrome, base: &str) -> Result<()> {
 }
 
 /// Chrome keeps the page in memory, form and all; nothing runs it any more, so the shell loads it
-/// again.
+/// again. The user leaves the input first: Chrome may give up a page that draws just as it goes with
+/// the focus in a text input.
 fn gone_back_to(c: &mut Chrome, base: &str) -> Result<()> {
     filled_in(c, base)?;
+    run(c, "document.activeElement.blur()")?;
     away(c, base)?;
     expect(
         &c.evaluate("sessionStorage.length === 0", Instant::now() + WAIT)?,
         || "a page that was left wrote to the storage".into(),
     )?;
+    // The page that was left is older; whoever made the load of the one that comes, it is looked at.
     let here = document(c)?;
-    back(
-        c,
-        &format!(
-            "performance.timeOrigin > {here} \
-             && performance.getEntriesByType('navigation')[0]?.type === 'reload' && {LATE}"
-        ),
-    )?;
+    back(c, &format!("performance.timeOrigin > {here} && {LATE}"))?;
     as_filled_in(c, "")
 }
 

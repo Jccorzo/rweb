@@ -220,13 +220,15 @@ impl Gate {
 /// A loopback HTTP/1.1 server answering `/` with a document linking to `/next`, and `/next`
 /// with `next` (frame-only to a fetch ahead, page data to a navigation, which waits at the
 /// gate), and `/long` with `parts` as content (cut after that many blocks: what follows them
-/// waits at the gate); counting its connections and logging its requests.
+/// waits at the gate, and all of it that a navigation gets at the first gate); counting its
+/// connections and logging its requests.
 struct Served {
     _rt: tokio::runtime::Runtime,
     origin: String,
     accepts: Arc<AtomicUsize>,
     seen: Arc<Mutex<Vec<Seen>>>,
     gate: Arc<Gate>,
+    first: Arc<Gate>,
     next: Arc<Mutex<Document>>,
     parts: Arc<Mutex<Option<(Document, usize)>>>,
 }
@@ -251,15 +253,17 @@ impl Served {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let gate = Arc::new(Gate::default());
         gate.set(true);
+        let first = Arc::new(Gate::default());
+        first.set(true);
         let next = Arc::new(Mutex::new(doc("Next", None)));
         let parts = Arc::new(Mutex::new(None::<(Document, usize)>));
         let (count, log, door, page) = (accepts.clone(), seen.clone(), gate.clone(), next.clone());
-        let long = parts.clone();
+        let (long, begins) = (parts.clone(), first.clone());
         rt.spawn(async move {
             while let Ok((tcp, _)) = listener.accept().await {
                 count.fetch_add(1, Ordering::SeqCst);
                 let (log, door, page) = (log.clone(), door.clone(), page.clone());
-                let long = long.clone();
+                let (long, begins) = (long.clone(), begins.clone());
                 let service = hyper::service::service_fn(move |req: hyper::Request<Incoming>| {
                     let path = req.uri().path().to_owned();
                     let ahead = req.headers().get(http::HEADER_PURPOSE).is_some();
@@ -269,7 +273,7 @@ impl Served {
                     });
                     let next = page.lock().unwrap().clone();
                     let long = long.lock().unwrap().clone();
-                    let door = door.clone();
+                    let (door, begins) = (door.clone(), begins.clone());
                     async move {
                         let flags = match ahead {
                             true => StreamFlags::FRAME_ONLY,
@@ -284,7 +288,12 @@ impl Served {
                                 }
                                 whole(stream(flags, "/next", &next))
                             }
-                            ("/long", Some((d, first))) => content(flags, "/long", &d, first),
+                            ("/long", Some((d, first))) => {
+                                if !ahead {
+                                    begins.pass().await;
+                                }
+                                content(flags, "/long", &d, first)
+                            }
                             _ => whole(Vec::new()),
                         };
                         let body = Parts::new(parts, door);
@@ -310,6 +319,7 @@ impl Served {
             accepts,
             seen,
             gate,
+            first,
             next,
             parts,
         }
@@ -446,11 +456,13 @@ fn a_held_first_part_of_a_document_goes_on_with_the_load_and_replaces_nothing() 
             AheadPhase::Held { .. }
         ));
 
-        // What was held shows at once.
+        // What was held shows at once, before anything of the load is there.
         served.gate.set(!waits);
+        served.first.set(false);
         let mut nav = tab.follow_link("/long").unwrap();
         assert_eq!(blocks(&mut tab), 2);
         assert_eq!(tab.frame_phase(), Some(FramePhase::Ahead { waiting: 0 }));
+        served.first.set(true);
         if waits {
             // The load's first part is the same: the page is the load's from here on, and still
             // the page that was drawn.

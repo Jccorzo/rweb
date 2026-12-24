@@ -6,7 +6,8 @@
 //! followed, one of them to a page of the example's other module; then the page with a form, typed
 //! into and submitted; then a page of what the browser carries out by itself ([`behaviours`]), and
 //! one that shows a menu and a dialog over itself and has timers ([`overlays`]). Then the interactive pages driven by their server
-//! ([`driven`]), and a server whose guest loops forever in a click.
+//! ([`driven`]), a long answer of that server among it ([`turns`]), and a server whose guest loops
+//! forever in a click.
 //! Each check prints `ok` or why it failed; any failure fails the run. It writes nothing and
 //! times nothing. Then the Zig guest example's server (`examples/zig-guest`): a page with no
 //! first frame, whose guest was written in Zig against the guest contract alone. Last, a page
@@ -18,6 +19,7 @@ mod behaviours;
 mod driven;
 mod list;
 mod overlays;
+mod turns;
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -176,6 +178,9 @@ pub fn run(
         let base = format!("http://{}", server.addr());
         let mut page = open(chrome, tmp, guard)?;
         outcomes.extend(driven::driven(&mut page, &base));
+        page.close();
+        let mut page = open(chrome, tmp, guard)?;
+        outcomes.extend(turns::turns(&mut page, &base));
         page.close();
         let mut page = open(chrome, tmp, guard)?;
         outcomes.extend(list::driven(&mut page, &base));
@@ -592,9 +597,11 @@ const PICTURE_SHOWN: &str = "(() => { \
 /// Follows the link `key` of the page shown with a click and waits until `path` is the page's
 /// address and it has a heading.
 fn follow(c: &mut Chrome, key: &str, path: &str) -> Result<()> {
+    let before = driven::document(c)?;
     click(c, &format!("[data-rweb-id=\"{key}\"]"))?;
-    wait_for(
+    driven::next_document(
         c,
+        before,
         &format!(
             "location.pathname === '{path}' && document.readyState === 'complete' \
              && document.querySelector('main') !== null"
@@ -736,8 +743,7 @@ fn to_the_other_module(c: &mut Chrome) -> Result<()> {
     click(c, "[data-rweb-id=\"save\"]")?;
     let problems = "Say who receives the order. Choose a delivery window.";
     wait_for(c, &format!("{} === '{problems}'", text_of("outcome")))?;
-    c.evaluate("history.back()", Instant::now() + WAIT)?;
-    wait_for(
+    driven::back(
         c,
         &format!("location.pathname === '{ABOUT}' && {interactive}"),
     )?;

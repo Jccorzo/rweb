@@ -231,13 +231,19 @@ const look = () => {
 };
 // The browser scrolls until it says that it is done (a key glides, a finger's momentum runs out)
 // or, when it does not say so, until it told of no scrolling for a while. The shell looks once more
-// then, since until then it scrolls nothing itself.
+// then, since until then it scrolls nothing itself. It tells of scrolling before it draws: a page
+// that was busy for longer than the while has not heard of any yet, and waits for the next drawing.
 const DONE_AFTER_MS = 150;
 let scrolls;
 const scrolling = () => scrolls !== undefined;
 const scrolled = () => {
   clearTimeout(scrolls);
-  scrolls = setTimeout(done, DONE_AFTER_MS);
+  const silence = setTimeout(() => {
+    requestAnimationFrame(() => {
+      if (scrolls === silence) done();
+    });
+  }, DONE_AFTER_MS);
+  scrolls = silence;
   look();
 };
 const done = () => {

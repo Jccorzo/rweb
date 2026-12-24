@@ -730,8 +730,10 @@ async fn a_guest_that_cannot_run_leaves_its_first_frame_not_interactive(cx: &mut
     h.update(cx, |w, cx| {
         w.submit(&format!("{origin}/orders/1/actions"), cx)
     });
-    h.until(cx, "the guest to fail", |w, _| {
-        matches!(w.active().load_state(), LoadState::Failed { .. })
+    // The load reports back after the page is known not to run, and says so on the notice line then.
+    h.until(cx, "the guest to fail and the page to say so", |w, _| {
+        let tab = w.active();
+        matches!(tab.load_state(), LoadState::Failed { .. }) && tab.notice().is_some()
     })
     .await;
     assert!(matches!(

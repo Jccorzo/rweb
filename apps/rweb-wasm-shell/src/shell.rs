@@ -66,7 +66,7 @@
 //! or closes what it toggles at once, before the page's code runs and after it stopped, too. Which
 //! elements are hidden follows from the user's side of the controls
 //! ([`rweb_view::Controls::hidden`]), set on the mount after each such click and each batch
-//! (`show_disclosures`). A dialog, popover or menu is what a disclosure toggles, so all of this is
+//! (`disclose`). A dialog, popover or menu is what a disclosure toggles, so all of this is
 //! true of one too: what opens and closes it needs nothing of the page.
 
 use std::cell::{Cell, RefCell};
@@ -101,6 +101,7 @@ use crate::lists::Lists;
 use crate::mount::Mount;
 use crate::overlays::{Overlays, position};
 use crate::platform::{Platform, StreamAnswer};
+use crate::turns::in_turns;
 
 /// The most clicks that wait for the guest; more are dropped, counted.
 pub const MAX_QUEUED_CLICKS: usize = 64;
@@ -449,7 +450,7 @@ struct Inner {
     sync: RefCell<Vec<NodeId>>,
     /// The page's elements were built again: the focus they had is gone.
     rebuilt: Cell<bool>,
-    /// The nodes the mount shows as some disclosure's ([`show_disclosures`]).
+    /// The nodes the mount shows as some disclosure's ([`disclose`]).
     disclosed: RefCell<BTreeSet<NodeId>>,
     /// The page's clock runs (or was handed out to run): see [`in_time`].
     timing: Cell<bool>,
@@ -541,9 +542,13 @@ impl GuestHost for Host {
             Vec::new()
         };
         if matches!(*inner.state.borrow(), ShellState::Running(_)) {
-            let hidden = show_disclosures(&inner, tree, controls);
+            let hidden = disclose(&inner, tree, controls);
+            // The room of the rows that went first: to show what is over the page, the browser lays
+            // the page out. And a list in a dialog has nothing to measure until that shows.
             let mut lists = inner.lists.borrow_mut();
             lists.after(tree, &hidden, &mut **inner.mount.borrow_mut());
+            show_overlays(&inner, tree, controls);
+            lists.shown(tree, &mut **inner.mount.borrow_mut());
         }
         inner.sync.borrow_mut().extend(synced);
     }
@@ -1051,7 +1056,7 @@ impl Shell {
         let inner = &self.inner;
         let driver = inner.driver.borrow().clone();
         match driver {
-            Some(d) => moved_disclosures(inner, &d),
+            Some(d) => show_disclosures(inner, &d.tree(), &d.controls()),
             None => {
                 if let Some((tree, controls)) = &*inner.frame.borrow() {
                     show_disclosures(inner, tree, controls);
@@ -1127,13 +1132,17 @@ impl Shell {
     }
 
     /// The browser is leaving the page (`pagehide`). The server that runs it is told, whatever
-    /// became of the page, if it still has it; a page a guest runs has nobody to tell.
+    /// became of the page, if it still has it, and nothing more is taken of an answer the page had
+    /// begun with; a page a guest runs has nobody to tell.
     pub fn hide(&self) {
         let runs = self.inner.runs.borrow();
         if let Runs::Server(page) = &*runs {
             self.inner.apply(ShellEvent::Hide);
             if let Some(page) = page {
                 page.leave();
+            }
+            if let Some(driver) = &*self.inner.driver.borrow() {
+                driver.stop(StopReason::Ended);
             }
         }
     }
@@ -1288,7 +1297,7 @@ async fn place_in_first_frame(inner: &Inner, driver: &GuestDriver) {
     let now: Vec<NodeId> = made.moved.iter().map(|(_, now)| *now).collect();
     let left = if driver.carry_over(made.controls) {
         inner.sync.borrow_mut().extend(now);
-        moved_disclosures(inner, driver);
+        show_disclosures(inner, &driver.tree(), &driver.controls());
         made.left
     } else {
         place(&entered, &Tree::new()).left
@@ -1511,15 +1520,15 @@ async fn drive(inner: &Rc<Inner>, driver: &Rc<GuestDriver>, mut driving: Option<
     }
 }
 
-/// Awaits `work` of the driver with the page's `clock` running beside it, handing the guest what
-/// waits for it as soon as the driver is free.
+/// Awaits `work` of the driver, a turn of it at a time ([`in_turns`]), with the page's `clock`
+/// running beside it, handing the guest what waits for it as soon as the driver is free.
 async fn beside_clock(
     inner: &Rc<Inner>,
     driver: &Rc<GuestDriver>,
     clock: &mut Option<LocalFuture<()>>,
     work: impl Future<Output = ()>,
 ) {
-    let mut work = std::pin::pin!(work);
+    let mut work = std::pin::pin!(in_turns(&*inner.platform, work));
     std::future::poll_fn(|cx| {
         let polled = work.as_mut().poll(cx);
         hand_over(inner, driver);
@@ -1664,10 +1673,9 @@ fn replayed(inner: &Inner, tree: &Tree, applied: &Applied, whole: bool) -> Vec<N
 }
 
 /// Sets on the mount what each disclosure of `tree`, the page shown, says and hides, as `controls`
-/// have it, and shows again what none toggles any more; and what of it is over the page is
-/// ([`Overlays::sync`]). All of them each time: an element built again has nothing of it. Returns
-/// what is hidden.
-fn show_disclosures(inner: &Inner, tree: &Tree, controls: &Controls) -> BTreeSet<NodeId> {
+/// have it, and shows again what none toggles any more. All of them each time: an element built
+/// again has nothing of it. Returns what is hidden.
+fn disclose(inner: &Inner, tree: &Tree, controls: &Controls) -> BTreeSet<NodeId> {
     let mut mount = inner.mount.borrow_mut();
     let hidden = controls.hidden(tree);
     let now: BTreeSet<NodeId> = tree.toggles().map(|(_, target)| target).collect();
@@ -1684,19 +1692,24 @@ fn show_disclosures(inner: &Inner, tree: &Tree, controls: &Controls) -> BTreeSet
         let over = tree.get(target).and_then(|n| OverlayKind::of(n.kind()));
         mount.set_disclosed(node, target, !hidden.contains(&target), over);
     }
-    drop(mount);
-    let overlays = &mut *inner.overlays.borrow_mut();
-    placing(inner, |mount| overlays.sync(tree, controls, mount));
     hidden
 }
 
-/// [`show_disclosures`] when what is open changed and no batch came: what shows of the long lists
-/// may be other rows.
-fn moved_disclosures(inner: &Inner, driver: &GuestDriver) {
-    let tree = driver.tree();
-    let hidden = show_disclosures(inner, &tree, &driver.controls());
+/// Shows over the page what is open of `tree`'s dialogs, popovers and menus ([`Overlays::sync`]).
+fn show_overlays(inner: &Inner, tree: &Tree, controls: &Controls) {
+    let overlays = &mut *inner.overlays.borrow_mut();
+    placing(inner, |mount| overlays.sync(tree, controls, mount));
+}
+
+/// Shows what the disclosures of `tree`, the page shown, open and hide, when no batch came. What
+/// shows of the long lists may be other rows, and their room is left before what is over the page
+/// is shown, as after a batch ([`Host::drawn`]).
+fn show_disclosures(inner: &Inner, tree: &Tree, controls: &Controls) {
     let mut lists = inner.lists.borrow_mut();
-    lists.hide(&tree, &hidden, &mut **inner.mount.borrow_mut());
+    lists.before(&**inner.mount.borrow());
+    let hidden = disclose(inner, tree, controls);
+    lists.hide(tree, &hidden, &mut **inner.mount.borrow_mut());
+    show_overlays(inner, tree, controls);
 }
 
 /// What a settled guest leaves to the shell: nothing, once the page is over (it was left while

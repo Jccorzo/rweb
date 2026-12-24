@@ -457,7 +457,11 @@ test("the shell looks once before the browser draws, and once more when it is do
   p.fire("resize");
   assert.deepEqual([p.draws(), p.draws(), scrolling()], [1, 0, false]);
   // The browser says that it is done, or does not know how to: then no scrolling for a while does.
-  for (const ends of [() => p.fire("scrollend"), p.passes]) {
+  const silent = () => {
+    p.passes();
+    assert.deepEqual([scrolling(), p.draws()], [true, 0], "it may tell of more before it draws");
+  };
+  for (const ends of [() => p.fire("scrollend"), silent]) {
     for (let i = 0; i < 3; i++) {
       p.fire("scroll");
       p.fire("scroll");
@@ -466,6 +470,28 @@ test("the shell looks once before the browser draws, and once more when it is do
     ends();
     assert.deepEqual([scrolling(), p.draws(), p.draws(), p.timers.size], [false, 1, 0, 0]);
   }
+});
+
+test("a page too busy to hear of the scrolling does not take the browser for done", async () => {
+  const p = page();
+  p.module.resolve();
+  await settled();
+  const { scrolling } = p.booted[0][5];
+  p.draws();
+  for (let i = 0; i < 3; i++) {
+    p.fire("scroll");
+    p.draws();
+    // The page worked for longer than the while: it hears of the scrolling before the next frame.
+    p.passes();
+    assert.equal(scrolling(), true);
+  }
+  p.fire("scroll");
+  assert.deepEqual([p.draws(), scrolling()], [1, true]);
+  // Nor does it when the browser said so meanwhile, and scrolls something again.
+  p.passes();
+  p.fire("scrollend");
+  p.fire("scroll");
+  assert.deepEqual([p.draws(), scrolling(), p.timers.size], [1, true, 1]);
 });
 
 test("the shell is told whether the user did anything in the page before it started", async () => {
