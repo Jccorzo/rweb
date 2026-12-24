@@ -204,7 +204,7 @@ impl AnswerReader {
                 return Ok(None);
             }
             let at = self.consumed;
-            let payload: Vec<u8> = rest[head..head + len].to_vec();
+            let payload = &rest[head..head + len];
             self.read += head + len;
             self.consumed += head + len;
             let base = at + head;
@@ -219,10 +219,10 @@ impl AnswerReader {
                         });
                     }
                     self.outputs += 1;
-                    AnswerRecord::Output(payload)
+                    AnswerRecord::Output(payload.to_vec())
                 }
                 END => {
-                    let mut p = Reader::new(&payload, base);
+                    let mut p = Reader::new(payload, base);
                     let value = p.uleb()?;
                     if !p.is_empty() {
                         return Err(p.error(ErrorKind::TrailingBytes).into());
@@ -243,7 +243,7 @@ impl AnswerReader {
                 // know it.)
                 WATCHING => AnswerRecord::Watching,
                 ENDED => {
-                    let mut p = Reader::new(&payload, base);
+                    let mut p = Reader::new(payload, base);
                     let kind = p.uleb()?;
                     let at = p.offset();
                     let message = super::utf8(at, p.rest())?;
