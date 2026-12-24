@@ -1107,6 +1107,9 @@ Nothing is on crates.io; every crate has `publish = false`.
   moves one part of a page many times has it checked once. Both took very long on a large, deep page.
 - `rweb-view`: a batch that moves, adds or removes many children of one node costs what its operations are.
   Each went over all the others, so the most a batch may have took very long under a node with many.
+- `rweb-view`: a reader that applies a batch keeps nothing of the properties it does not know, which it
+  skips. A batch full of them took many times its bytes of memory, and most of its time for that.
+  `Applied::ops` is without them; `decode` still gives all that was sent.
 - `rweb-runtime`: `TabHandle::resolve_link` read a relative link of a page a guest runs from `/`,
   and `fetch_ahead` took a tab holding such a page for one that shows none.
 - `apps/rweb-browser`: a relative link of a page fetched ahead, followed before its load answered,

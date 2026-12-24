@@ -270,7 +270,8 @@ use_template 1 1 root enum:99 length:x\"0900000041\" \"any\"";
     let applied = again
         .apply_snapshot(&bytes(page), &Limits::DEFAULT)
         .unwrap();
-    let set = "set 1 flow=x\"63\" gap=x\"0900000041\" ?1001=x\"00ff\" ?1003=x\"616e79\"";
+    // What is applied is without the properties: they change nothing.
+    let set = "set 1 flow=x\"63\" gap=x\"0900000041\"";
     assert_eq!(applied.ops[1], Op::parse(set).unwrap());
     for other in ["true", "8px", "#01020304", "url:\"/a\"", "enum:1", "300"] {
         let page = page.replace("\"any\"", other);
@@ -763,6 +764,40 @@ fn what_uses_write_out_is_bounded_as_what_is_sent() {
     assert_eq!(at, last);
     let size = encode(&applied.ops).len();
     let at = exact(&batch, "batch_too_large", size, |l, n| {
+        l.max_batch_bytes = n
+    });
+    assert_eq!(at, last);
+}
+
+#[test]
+fn what_a_reader_skips_of_a_use_counts_as_if_it_had_been_sent() {
+    let batch = "\
+template 2 1 0:box bold=true ?1001=x\"0102\" ?1003=$1 1:box ?1001=x\"01\"
+use_template 2 20 1 0 \"filled\"
+set 20 ?1005=x\"010203\"";
+    let sent = "\
+create 20 box
+set 20 bold=true ?1001=x\"0102\" ?1003=x\"66696c6c6564\"
+insert 1 0 20
+create 21 box
+set 21 ?1001=x\"01\"
+insert 20 0 21
+set 20 ?1005=x\"010203\"";
+    // Nothing is kept of it.
+    let kept = "\
+create 20 box
+set 20 bold=true
+insert 1 0 20
+create 21 box
+set 21
+insert 20 0 21
+set 20";
+    let (_, applied) = patch_on(&snapshot(PAGE), &bytes(batch), &Limits::DEFAULT).unwrap();
+    assert_eq!(applied.ops, ops(kept));
+    let at = exact(batch, "too_many_ops", 7, |l, n| l.max_ops = n);
+    let last = encode(&ops(batch)[..2]).len();
+    assert_eq!(at, last);
+    let at = exact(batch, "batch_too_large", bytes(sent).len(), |l, n| {
         l.max_batch_bytes = n
     });
     assert_eq!(at, last);

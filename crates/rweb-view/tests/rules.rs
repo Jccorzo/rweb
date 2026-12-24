@@ -331,6 +331,17 @@ fn unknown_properties_are_skipped_only_when_their_tag_says_so() {
 }
 
 #[test]
+fn who_applies_a_batch_keeps_nothing_of_an_unknown_property() {
+    let sent = "set 1 gap=8px ?1001=x\"0102\" ?1003=x\"\"\nclear 3 flow ?1001\nset 3 ?1001=x\"01\"";
+    let applied = base()
+        .apply_patch(&bytes(sent), &Limits::default())
+        .unwrap();
+    assert_eq!(applied.ops, ops("set 1 gap=8px\nclear 3 flow\nset 3"));
+    // Who reads it for something else has all of it.
+    assert_eq!(decode(&bytes(sent), &Limits::default()).unwrap(), ops(sent));
+}
+
+#[test]
 fn a_known_property_with_an_unknown_value_is_cleared() {
     // flow=7 and a length in unit 9: well formed, from a later vocabulary.
     let t = patch("set 1 flow=x\"07\" gap=x\"0900000041\"").unwrap();

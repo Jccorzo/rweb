@@ -9,7 +9,7 @@ use crate::behaviour::Named;
 use crate::control::Write;
 use crate::error::{Error, ErrorKind};
 use crate::limits::Limits;
-use crate::op::{NodeId, Op, PropEntry, decode_located, element_text, write_entry};
+use crate::op::{NodeId, Op, PropEntry, Unknown, decode_located, element_text, write_entry};
 use crate::order::Order;
 use crate::overlay::{Overlay, OverlayKind};
 use crate::produce::BatchKind;
@@ -408,7 +408,7 @@ impl Tree {
         bytes: &[u8],
         limits: &Limits,
     ) -> Result<Plain<'static>, Error> {
-        let located = decode_located(bytes, limits)?;
+        let located = decode_located(bytes, limits, Unknown::Skipped)?;
         Plain::read(self.known(kind), located, bytes.len(), limits)
     }
 
@@ -611,7 +611,8 @@ pub(crate) fn push_node_ops(
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Applied {
     /// The operations, in order, each use of a template as the operations it stands for: there is
-    /// no [`Op::Template`] and no [`Op::UseTemplate`] among them.
+    /// no [`Op::Template`] and no [`Op::UseTemplate`] among them. Of a batch read from its bytes they
+    /// are without the properties that this reader does not know, which change nothing.
     pub ops: Vec<Op>,
     /// Every node the batch's `remove` operations took out of the tree, each removed node with
     /// the subtree it had when it went, in the order taken. Empty for a snapshot.
@@ -852,11 +853,9 @@ impl Batch<'_> {
                 {
                     self.named.push(*id);
                 }
-                if props.iter().any(|p| {
-                    matches!(
-                        p,
-                        PropEntry::Raw { .. } | PropEntry::Value(Prop::Clickable, _)
-                    )
+                if props.iter().any(|p| match p {
+                    PropEntry::Raw { tag, .. } => Prop::from_tag(*tag).is_some(),
+                    PropEntry::Value(prop, _) => *prop == Prop::Clickable,
                 }) {
                     self.changed.push(*id);
                 }

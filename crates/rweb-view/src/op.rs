@@ -222,7 +222,12 @@ impl Op {
 
     /// How many bytes its record takes.
     pub fn encoded_len(&self) -> usize {
-        let len = self.payload_len();
+        self.encoded_len_with(0)
+    }
+
+    /// How many bytes its record would take with `more` in its payload.
+    pub(crate) fn encoded_len_with(&self, more: usize) -> usize {
+        let len = self.payload_len() + more;
         uleb_len(self.tag()) + uleb_len(len_u32(len)) + len
     }
 
@@ -310,16 +315,31 @@ pub fn batches(bytes: &[u8]) -> impl Iterator<Item = Result<(usize, &[u8]), Erro
     })
 }
 
+/// What becomes of the properties that a batch sets or clears and this reader does not know, all of
+/// which may be skipped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Unknown {
+    /// They are kept as they are: for who wants the batch.
+    Kept,
+    /// They are read past, and nothing is kept for them: for who applies it. A batch has room for
+    /// millions, and each would take many times what it takes there.
+    Skipped,
+}
+
 /// The operations in `bytes`, checked against `limits` before anything is allocated for them.
 pub fn decode(bytes: &[u8], limits: &Limits) -> Result<Vec<Op>, Error> {
-    Ok(decode_located(bytes, limits)?
+    Ok(decode_located(bytes, limits, Unknown::Kept)?
         .into_iter()
         .map(|(_, op)| op)
         .collect())
 }
 
 /// Each operation with the offset of its record.
-pub(crate) fn decode_located(bytes: &[u8], limits: &Limits) -> Result<Vec<(usize, Op)>, Error> {
+pub(crate) fn decode_located(
+    bytes: &[u8],
+    limits: &Limits,
+    unknown: Unknown,
+) -> Result<Vec<(usize, Op)>, Error> {
     if bytes.len() > limits.max_batch_bytes {
         return Err(Error {
             offset: 0,
@@ -338,7 +358,7 @@ pub(crate) fn decode_located(bytes: &[u8], limits: &Limits) -> Result<Vec<(usize
             }));
         }
         let rec = r.record()?;
-        let op = read_op(rec.tag, rec.payload, limits).map_err(|mut e| {
+        let op = read_op(rec.tag, rec.payload, limits, unknown).map_err(|mut e| {
             // An unknown record is refused at its tag, and one that is too large.
             if matches!(
                 e.kind,
@@ -409,7 +429,7 @@ pub(crate) fn read_text(r: &mut Reader<'_>, limits: &Limits) -> Result<String, E
     Ok(text.to_owned())
 }
 
-fn read_op(tag: u32, mut r: Reader<'_>, limits: &Limits) -> Result<Op, Error> {
+fn read_op(tag: u32, mut r: Reader<'_>, limits: &Limits, unknown: Unknown) -> Result<Op, Error> {
     let op = match tag {
         op::CREATE => {
             let id = id(&mut r)?;
@@ -441,11 +461,16 @@ fn read_op(tag: u32, mut r: Reader<'_>, limits: &Limits) -> Result<Op, Error> {
                     });
                 }
                 last = Some(rec.tag);
-                if Prop::from_tag(rec.tag).is_none() && !skippable(rec.tag) {
-                    return Err(Error {
-                        offset: rec.offset,
-                        kind: ErrorKind::UnknownProperty { tag: rec.tag },
-                    });
+                if Prop::from_tag(rec.tag).is_none() {
+                    if !skippable(rec.tag) {
+                        return Err(Error {
+                            offset: rec.offset,
+                            kind: ErrorKind::UnknownProperty { tag: rec.tag },
+                        });
+                    }
+                    if unknown == Unknown::Skipped {
+                        continue;
+                    }
                 }
                 props.push(read_entry(rec.tag, rec.payload, limits)?);
             }
@@ -465,11 +490,16 @@ fn read_op(tag: u32, mut r: Reader<'_>, limits: &Limits) -> Result<Op, Error> {
                     });
                 }
                 last = Some(t);
-                if Prop::from_tag(t).is_none() && !skippable(t) {
-                    return Err(Error {
-                        offset: at,
-                        kind: ErrorKind::UnknownProperty { tag: t },
-                    });
+                if Prop::from_tag(t).is_none() {
+                    if !skippable(t) {
+                        return Err(Error {
+                            offset: at,
+                            kind: ErrorKind::UnknownProperty { tag: t },
+                        });
+                    }
+                    if unknown == Unknown::Skipped {
+                        continue;
+                    }
                 }
                 tags.push(t);
             }
