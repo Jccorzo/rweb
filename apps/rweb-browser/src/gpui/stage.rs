@@ -79,13 +79,33 @@ impl BrowserWindow {
             self.find.apply(FindEvent::Close);
             self.refocus = true;
             self.schedule_idle(tab, cx);
-            self.release_native_focus();
+            if self.native_focus() != Some(tab) {
+                self.release_native_focus();
+            }
         }
         if self.engine_info.is_some_and(|t| !on_screen.contains(&t)) {
             self.engine_info = None;
         }
         self.sync_overlays();
         cx.notify();
+    }
+
+    /// The tab whose web view has the keyboard focus, as far as that is known.
+    fn native_focus(&self) -> Option<TabKey> {
+        let generation = self.native.as_ref()?.focused()?;
+        self.tabs.tab_of_surface(generation)
+    }
+
+    /// Makes the square active whose web view has the keyboard focus. A click in a web view is the
+    /// platform's: the window is not told of it, so this is asked before a key is acted on, whenever a
+    /// web view sent something, and as the pointer is over what the window draws again.
+    pub(super) fn adopt_native_focus(&mut self, cx: &mut Context<Self>) {
+        if let Some(tab) = self.native_focus()
+            && tab != self.active_id()
+            && self.tabs.desks().is_on_screen(tab)
+        {
+            let _ = self.apply_stage(StageMove::Focus(tab), cx);
+        }
     }
 
     /// Tells the stage how wide the window is, when that changed.
@@ -139,6 +159,7 @@ impl BrowserWindow {
         }
         div()
             .id("stage")
+            .test_support()
             .relative()
             .flex_1()
             .min_h_0()
@@ -161,7 +182,10 @@ impl BrowserWindow {
         let page = self.render_page(id, window, cx);
         let find = active.then(|| self.render_find(cx)).flatten();
         let area = self.ui.get(&id).map(|ui| ui.page_focus.clone());
-        let web = active.then(|| page_area_reporter(self.tabs.web().clone()));
+        let web = self.tabs.tab(id).map(|tab| {
+            let web = self.tabs.web().clone();
+            page_area_reporter(web, tab.web_key(), active)
+        });
         div()
             .id(("square", id))
             .test_support()

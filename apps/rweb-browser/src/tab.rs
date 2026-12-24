@@ -967,7 +967,7 @@ impl BrowserTab {
         }
     }
 
-    /// Says whether the tab is hidden (another tab is in front, or its window is): a hidden
+    /// Says whether the tab is hidden (it is not on screen, or its window is not): a hidden
     /// tab does nothing ahead, its page's timers wait until it is shown, and its page leaves no
     /// request with its server.
     pub fn set_hidden(&mut self, hidden: bool) {

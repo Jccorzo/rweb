@@ -21,7 +21,7 @@ use rweb_browser::desks::{
 };
 use rweb_browser::embedder::BrowserEmbedder;
 use rweb_browser::find::{STAGE_FIND, StageFind, StageFindEvent, StageSearch, find_in_page};
-use rweb_browser::tab::{BrowserTab, PageOutput, PageView};
+use rweb_browser::tab::{BrowserTab, PageOutput, PageView, Slot};
 use rweb_browser::tabs::Tabs;
 use rweb_browser::web::TabKey;
 use rweb_flow::find::{FindTicket, search as search_in};
@@ -31,6 +31,7 @@ use rweb_protocol::CapabilityMask;
 use rweb_runtime::ahead::NotFetched;
 use rweb_view::{Limits, Tree, encode, parse_ops};
 use rweb_webview::scripted::ScriptedFactory;
+use rweb_webview::surface::SurfaceGeneration;
 use sites::frames::{self as support, Answer, ORIGIN, Server};
 use sites::{Browser, Reply, Site, settle, visit};
 
@@ -275,6 +276,32 @@ fn the_web_surfaces_follow_what_is_on_screen() {
         tabs.tab(1).unwrap().load_state(),
         rweb_browser::tab::LoadState::Ready { .. }
     ));
+}
+
+#[test]
+fn the_tab_of_a_surface_is_found_on_any_desk() {
+    let html = Site::start("localhost");
+    html.answer("/1", Reply::html("<p>a page</p>"));
+    let b = Browser::scripted(&ScriptedFactory::new());
+    let mut tabs = b.tabs();
+    // One that shows a page of the Rust engine first, and the HTML page behind it.
+    let rust = site("127.0.0.1", &["/app"]);
+    visit(tabs.active_mut(), |t| t.submit(&rust.url("/app")));
+    go(&mut tabs, StageMove::OpenGroup(1));
+    visit(tabs.active_mut(), |t| t.submit(&html.url("/1")));
+    let Slot::Web(page) = tabs.tab(2).unwrap().slot() else {
+        panic!("an HTML page")
+    };
+    let generation = b.web.generation(page.surface).unwrap();
+    assert_eq!(tabs.tab_of_surface(generation), Some(2));
+    go(&mut tabs, StageMove::SwitchDesk(1));
+    assert_eq!(tabs.tab_of_surface(generation), Some(2));
+    let next = SurfaceGeneration::new(generation.get() + 1);
+    assert_eq!(tabs.tab_of_surface(next), None);
+    // None once the page is gone.
+    go(&mut tabs, StageMove::SwitchDesk(0));
+    go(&mut tabs, StageMove::Close(2));
+    assert_eq!(tabs.tab_of_surface(generation), None);
 }
 
 #[test]

@@ -7,12 +7,21 @@
 //!
 //! # Layout
 //!
-//! From the top: the tab strip; the toolbar (back, forward, reload or stop, the security
-//! state, the URL bar with the origin in bold, find and devtools); the permission prompt and
-//! the granted-permission pills; the notice line; the find bar; the page area; the devtools
-//! drawer. The chrome is drawn by the browser only. The page area comes after it and clips
-//! what the page draws, its open dialogs, popovers and menus too, and a page's styles have no
-//! positioning, so a page cannot draw over the chrome or imitate a prompt there.
+//! From the top: the tab strip; the stage; the devtools drawer. On the stage is one square for each
+//! tab on screen ([`crate::desks::Desks::on_screen`]). In a square, from the top: the toolbar (back,
+//! forward, reload or stop, the security state, the URL bar with the origin in bold, find and
+//! devtools); the permission prompt and the granted-permission pills; the notice line; the find
+//! bar, in the active one; the page area. The chrome is drawn by the browser only. The page area
+//! comes after it and clips what the page draws, its open dialogs, popovers and menus too, and a
+//! page's styles have no positioning, so a page cannot draw over the chrome or imitate a prompt
+//! there.
+//!
+//! # The stage
+//!
+//! [`BrowserWindow::apply_stage`] is the one place that changes which tabs there are and which are on
+//! screen, and has all that hangs on it follow. It needs no window and draws nothing, so what a tab
+//! does (its navigation, its timers) goes on whether or not it was ever drawn. What draws a page is
+//! kept by tab, and found by tab: a method of the window that takes no tab is about the active one.
 //!
 //! # Runs and redraws
 //!
@@ -28,8 +37,8 @@
 //! # HTML pages
 //!
 //! A tab whose page is HTML holds a web surface of the window's [`WebSurfaces`] (see
-//! [`BrowserWindow::with_web`]). The page area reports where it is on every frame
-//! ([`WebSurfaces::place`]); web views move only when it or the display's scale changed. On
+//! [`BrowserWindow::with_web`]). Each page area reports where it is on every frame
+//! ([`WebSurfaces::place_many`]); web views move only when it or the display's scale changed. On
 //! macOS the web views are WebKit views of this window ([`NativeWebViews`], given with
 //! [`BrowserWindow::with_native_web_views`]): the service task builds each one waiting for the
 //! window, and clicking the browser's own chrome takes the keyboard focus back from them.
@@ -39,8 +48,8 @@
 //!
 //! # Overlays
 //!
-//! A web view is a native view above everything the window draws, so anything the window
-//! draws over the page area must hide it: the engine popover of the URL bar's badge is the
+//! A web view is a native view above everything the window draws, so all of them are hidden while
+//! the window draws anything over a page area: the engine popover of the URL bar's badge is the
 //! one such overlay, and [`BrowserWindow::overlays`] counts it for
 //! [`WebSurfaces::set_overlays`]. The permission prompt, the notice line, the find bar and the
 //! devtools drawer are rows beside the page area (they make it smaller, the web view follows),
@@ -50,8 +59,9 @@
 //! # Keys
 //!
 //! The browser's shortcuts are bound in the window's key context, and on macOS the same
-//! actions are in the application menu. GPUI's view sees every key with the command key
-//! before the web view does, so they work while a web view has the keyboard focus. Cut, copy,
+//! actions are in the application menu. What they do to a page they do to that of the active tab.
+//! GPUI's view sees every key with the command key before the web view does, so they work while a
+//! web view has the keyboard focus, whose tab is made the active one first. Cut, copy,
 //! paste and select all on an HTML page go on to the menu's edit items, which AppKit sends to
 //! the web view. Keys without the command key (typing, arrows, escape) belong to the page.
 //!
@@ -98,6 +108,7 @@ use rweb_flow::units::Lu;
 use rweb_runtime::cookies::CookieJar;
 use rweb_runtime::transport::LocalFuture;
 use rweb_runtime::{PageId, Runtime, TabContext, TabId};
+use rweb_webview::surface::SurfaceGeneration;
 
 use crate::ahead::MayGo;
 use crate::desks::StageMove;
@@ -110,7 +121,6 @@ use crate::tabs::Tabs;
 use crate::urlbar::{Typing, TypingEvent};
 use crate::web::{TabKey, WebSurfaces};
 
-use keys::edit_command;
 pub use keys::{
     Back, CloseTab, CopySelection, Cut, Dismiss, Find, FocusUrl, Forward, KEY_CONTEXT, NewTab,
     Paste, Quit, Reload, ScrollBack, ScrollOn, SelectAll, Stop, ToggleDevtools, ToggleEngineInfo,
@@ -127,6 +137,10 @@ pub trait NativeWebViews {
     fn attach(&self, window: &Window) -> usize;
     /// Whether one of them has the keyboard focus.
     fn has_focus(&self) -> bool;
+    /// Which one has it, when that can be told: the window makes its square the active one.
+    fn focused(&self) -> Option<SurfaceGeneration> {
+        None
+    }
     /// Gives the keyboard focus back to the window.
     fn release_focus(&self);
     /// Sends the Edit menu's item `command` (for example "Copy") to whichever view has the
@@ -142,6 +156,14 @@ impl NativeWebViews for rweb_webview::os::MacWebViews {
 
     fn has_focus(&self) -> bool {
         rweb_webview::os::MacWebViews::has_focus(self)
+    }
+
+    fn focused(&self) -> Option<SurfaceGeneration> {
+        let surfaces = self.surfaces();
+        let mut focused = surfaces
+            .iter()
+            .filter(|s| s.native_state().is_some_and(|state| state.focused));
+        focused.next()?.generation()
     }
 
     fn release_focus(&self) {
@@ -433,15 +455,11 @@ impl BrowserWindow {
     ) -> Self {
         let find_input = cx.new(|cx| InputState::new(window, cx).placeholder("Find in page"));
         let (view, own) = (cx.weak_entity(), window.window_handle());
-        // Before any binding: what is open in a page has its keys first.
         let keys = cx.intercept_keystrokes(move |event, window, cx| {
             if window.window_handle() != own {
                 return;
             }
-            let taken = view.update(cx, |w, cx| {
-                w.tip_sent_away(cx);
-                w.overlay_key(&event.keystroke, window, cx)
-            });
+            let taken = view.update(cx, |w, cx| w.key_first(event, window, cx));
             if taken.unwrap_or(false) {
                 cx.stop_propagation();
             }
@@ -464,6 +482,7 @@ impl BrowserWindow {
                     if let Some(native) = w.native.clone() {
                         native.attach(window);
                     }
+                    w.adopt_native_focus(cx);
                     w.serve_requests(cx)
                 });
                 if served.is_err() {
@@ -542,39 +561,6 @@ impl BrowserWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let root = self.focus.clone();
-        let handle = self.handle;
-        let watch = native.clone();
-        // A web view took the keyboard focus from one of the window's text fields (a click in
-        // the page): GPUI's focus is still in that field, and the shortcuts would go there. The
-        // key goes to the window's root instead, and the edit keys on to the web view.
-        let interceptor = cx.intercept_keystrokes(move |event, window, cx| {
-            if window.window_handle() != handle
-                || !event.keystroke.modifiers.secondary(cx)
-                || root.is_focused(window)
-                || !watch.has_focus()
-            {
-                return;
-            }
-            window.focus(&root, cx);
-            cx.stop_propagation();
-            match edit_command(&event.keystroke, cx) {
-                Some(command) => {
-                    let native = watch.clone();
-                    cx.spawn(async move |_| {
-                        native.edit(command);
-                    })
-                    .detach();
-                }
-                None => {
-                    let keystroke = event.keystroke.clone();
-                    window.defer(cx, move |window, cx| {
-                        window.dispatch_keystroke(keystroke, cx);
-                    });
-                }
-            }
-        });
-        self._subscriptions.push(interceptor);
         self.native = Some(native);
         window.refresh();
         cx.notify();
@@ -645,11 +631,10 @@ impl BrowserWindow {
         }
     }
 
-    /// An edit key on an HTML page whose web view has the keyboard focus goes on to it (the
-    /// platform sends it through the Edit menu); `true` when it does.
+    /// An edit key while a web view has the keyboard focus goes on to it (the platform sends it
+    /// through the Edit menu); `true` when it does.
     fn edit_goes_to_web_view(&self) -> bool {
-        matches!(self.tabs.active().slot(), Slot::Web(_))
-            && self.native.as_ref().is_some_and(|n| n.has_focus())
+        self.native.as_ref().is_some_and(|n| n.has_focus())
     }
 
     /// The tabs.
@@ -1197,6 +1182,7 @@ impl Render for BrowserWindow {
                 }
                 cx.notify();
             }))
+            .on_mouse_move(cx.listener(|this, _, _, cx| this.adopt_native_focus(cx)))
             .child(self.render_tab_strip(cx))
             .child(stage)
             .children(self.render_devtools(cx))

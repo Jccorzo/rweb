@@ -601,18 +601,29 @@ fn web_placeholder(url: &str, title: Option<&str>, loading: bool) -> impl IntoEl
         )))
 }
 
-/// Reports where the page area is to the window's web surfaces on every frame (they move
-/// only when it, or the display's scale, changed).
-pub(super) fn page_area_reporter(web: Rc<WebSurfaces>) -> impl IntoElement {
+/// Reports where the page area of the tab the surfaces know as `key` is to the window's web surfaces
+/// on every frame (they move only when it, or the display's scale, changed). What is clipped of it
+/// does not count: a web view lies over all that the window draws. That of the `active` tab is the
+/// window's.
+pub(super) fn page_area_reporter(
+    web: Rc<WebSurfaces>,
+    key: TabKey,
+    active: bool,
+) -> impl IntoElement {
     canvas(
         move |bounds, window, _| {
+            let bounds = bounds.intersect(&window.content_mask().bounds);
             let area = SurfaceBounds {
                 x: f64::from(bounds.origin.x),
                 y: f64::from(bounds.origin.y),
                 width: f64::from(bounds.size.width),
                 height: f64::from(bounds.size.height),
             };
-            web.place(area, f64::from(window.scale_factor()));
+            let scale = f64::from(window.scale_factor());
+            web.place_many(&[(key, area)], scale);
+            if active {
+                web.place(area, scale);
+            }
         },
         |_, _, _, _| {},
     )

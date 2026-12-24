@@ -1,12 +1,13 @@
 //! The browser's keys: its actions, what binds them and the application's menus; and what a key, or a
-//! press of the pointer, does in the interactive page in front.
+//! press of the pointer, does in the interactive page of the active tab. Which square has the keyboard
+//! focus, and what in it.
 
 use std::rc::Rc;
 
 use gpui_kit::{
     App, Context, EntityInputHandler as _, FocusHandle, Focusable as _, KeyBinding,
-    KeyBindingContextPredicate, KeyContext, KeyDownEvent, Keystroke, Menu, MenuItem, OsAction,
-    Window, actions,
+    KeyBindingContextPredicate, KeyContext, KeyDownEvent, Keystroke, KeystrokeEvent, Menu,
+    MenuItem, OsAction, Window, actions,
 };
 use rweb_flow::gpui::{
     ScrollLineDown, ScrollLineUp, ScrollPageDown, ScrollPageUp, ScrollToBottom, ScrollToTop,
@@ -100,7 +101,7 @@ pub fn menus() -> Vec<Menu> {
 
 /// The edit command a keystroke names (the title of its item in the Edit menu), for keys
 /// that must reach a web view.
-pub(super) fn edit_command(keystroke: &Keystroke, cx: &App) -> Option<&'static str> {
+fn edit_command(keystroke: &Keystroke, cx: &App) -> Option<&'static str> {
     let m = keystroke.modifiers;
     if !m.secondary(cx) || m.alt || m.shift || (m.control && m.platform) {
         return None;
@@ -205,6 +206,60 @@ fn menu_has_focus(stack: &[KeyContext]) -> bool {
 }
 
 impl BrowserWindow {
+    /// A key was pressed in the window, before any binding or listener hears of it: whether it was
+    /// taken. There is one such place, for every interceptor of the program hears every key, also
+    /// one that another took.
+    pub(super) fn key_first(
+        &mut self,
+        event: &KeystrokeEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.tip_sent_away(cx);
+        if menu_has_focus(&event.context_stack) {
+            return false;
+        }
+        self.key_of_web_view(&event.keystroke, window, cx)
+            || self.overlay_key(&event.keystroke, window, cx)
+    }
+
+    /// Key `k` was pressed while a web view may have the keyboard focus. It took that focus from the
+    /// window by itself (a click in its page), so that one of the window's text fields may have what
+    /// GPUI calls the focus, and a shortcut would go there. It goes to the active square instead,
+    /// which is that of the web view, and an edit key on to the web view.
+    fn key_of_web_view(
+        &mut self,
+        k: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(native) = self.native.clone().filter(|n| n.has_focus()) else {
+            return false;
+        };
+        self.adopt_native_focus(cx);
+        let ui = self.ui.get(&self.active_id());
+        let in_no_field =
+            self.focus.is_focused(window) || ui.is_some_and(|ui| ui.page_focus.is_focused(window));
+        if !k.modifiers.secondary(cx) || in_no_field {
+            return false;
+        }
+        self.take_focus(&self.focus.clone(), window, cx);
+        match edit_command(k, cx) {
+            Some(command) => cx
+                .spawn(async move |_, _| {
+                    native.edit(command);
+                })
+                .detach(),
+            None => {
+                let k = k.clone();
+                window.defer(cx, move |window, cx| {
+                    window.dispatch_keystroke(k, cx);
+                });
+            }
+        }
+        true
+    }
+
     // --- The focus ---------------------------------------------------------------------------
     //
     // A key goes to what has the focus. From what the last frame did not draw it goes nowhere, and

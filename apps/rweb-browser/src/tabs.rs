@@ -18,6 +18,7 @@ use std::rc::Rc;
 
 use rweb_flow::flow::FindSummary;
 use rweb_runtime::Runtime;
+use rweb_webview::surface::SurfaceGeneration;
 
 use crate::address::Address;
 use crate::ahead::{Ahead, MayGo, NotAhead};
@@ -268,6 +269,15 @@ impl Tabs {
     pub fn tab_mut(&mut self, id: TabKey) -> Option<&mut BrowserTab> {
         let (desk, index) = self.desks.find(id)?;
         self.pages.get_mut(desk)?.get_mut(index)
+    }
+
+    /// The tab whose web view is the one of `generation`, on whatever desk it is.
+    pub fn tab_of_surface(&self, generation: SurfaceGeneration) -> Option<TabKey> {
+        self.ids()
+            .find(|id| match self.tab(*id).map(BrowserTab::slot) {
+                Some(Slot::Web(w)) => self.web.generation(w.surface) == Some(generation),
+                _ => false,
+            })
     }
 
     /// Square `square`, to be read for square `reader` or for something that acts for the user and
