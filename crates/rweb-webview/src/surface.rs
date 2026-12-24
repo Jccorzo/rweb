@@ -70,10 +70,11 @@ impl SurfaceBounds {
     }
 }
 
-/// Where a window's page area was last placed, and the rule for when its web views move: only
-/// when the bounds or the window's scale factor changed since the last placement. A window
-/// reports the page area on every frame it draws; this keeps the platform calls (a native view
-/// moved, a window server round trip) to the frames where something moved.
+/// Where a page area was last placed (a window's, or one tab's of several on the screen), and
+/// the rule for when the web views there move: only when the bounds or the window's scale factor
+/// changed since the last placement. A window reports its page areas on every frame it draws;
+/// this keeps the platform calls (a native view moved, a window server round trip) to the frames
+/// where something moved.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Placement {
     last: Option<(SurfaceBounds, f64)>,

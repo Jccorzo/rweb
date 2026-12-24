@@ -156,16 +156,29 @@ the browser's.
 `SurfacePool` holds a window's surfaces. Each is live (a web view exists and keeps its page),
 hibernated (the web view is gone; its address and scroll offset are kept) or closed (gone for
 good: every move on it is refused). `SurfacePool::apply` is the one function that moves them:
-open (at a scroll offset, and shown at once when its tab is the active one, so it never counts
-as a hidden surface), show (its tab became the active one), hide, navigate, a page committed or scrolled
-(reported by the surface), close (its tab closed or went back to the Rust engine), and the count
-of overlays open over the page area. It returns the effects for the backend, in order: create,
-navigate, show or hide, hibernate, destroy.
+open (at a scroll offset, and shown at once when its tab is on the screen, alone or beside the
+others there, so it never counts as a hidden surface), show one alone, show these and no other,
+hide, navigate, a page committed or scrolled (reported by the surface), a tab in flight or
+landed, close (its tab closed or went back to the Rust engine), and the count of overlays open
+over the page area. It returns the effects for the backend (create, navigate, show or hide,
+hibernate, destroy), in the order to carry them out.
 
-- A surface is visible when it is live, its tab is the active one and no overlay is open; this
-  is computed, never stored. A move that changes visibility hides before it shows.
+- Up to 4 surfaces are shown at once (`MAX_SHOWN_SURFACES`): those whose tabs are on the
+  screen. A move that would show more is refused (`MoveError::TooManyShown`), as is one that
+  names a closed surface, and nothing changes. Hibernated ones among those to show wake
+  together.
+- A shown surface may be in flight (`SurfaceMove::SetInFlight`): its tab moves on or off the
+  screen. A web view is above everything the window draws, so it hides while the window draws
+  the tab moving, and the others stay as they are. The mark goes when the tab lands, when others
+  are shown without it, and when the surface hides or closes. A tab may take off before it is
+  shown, so that its surface is not seen before it lands.
+- A surface is visible when it is live, shown, not in flight, and no overlay is open; this is
+  computed, never stored. An overlay hides every surface. A move that changes visibility hides
+  before it shows, each in the order the surfaces were opened. A visible one that the move
+  hibernates is not hidden first: its web view is dropped, after the move's new ones are made.
 - At most 8 live surfaces (a parameter) may be hidden; past that, the least recently used
-  (shown, opened or navigated) is hibernated. The active one never is.
+  (shown, opened or navigated) is hibernated. One that is shown never is, also while it is in
+  flight or under an overlay.
 - Showing or navigating a hibernated surface makes a new web view with a new generation, at the
   kept address and scroll offset or at the new address. Reports from the old web view are stale
   and change nothing.
@@ -213,6 +226,12 @@ window builds every pending web view on its next turn with `MacWebViews::attach_
 anything with a window handle, and `MacWebViews::on_pending` tells it one waits. Each web view is
 a child view of the window, built with wry; nothing in the crate uses `unsafe`.
 
+- **Several at once.** Each web view has a frame of its own in the window's view and is hidden
+  or shown alone; wry places it in whole logical pixels. At most one has the keyboard focus:
+  `MacWebViews::has_focus` says whether any does, and `release_focus` gives it back to the
+  window from whichever has it. A web view with the focus gives it to the window before it
+  hides, because AppKit would hand it on to the next view that takes keys, which may be another
+  web view.
 - **Navigations.** wry's navigation handler (WebKit's `decidePolicyForNavigationAction`) asks the
   listener synchronously and obeys its answer.
 - **Loads, title, process.** A load is reported when the top frame commits (with the committed
@@ -294,6 +313,13 @@ cookie jar (the one the network thread applies); each window has one `WebSurface
 the window's `SurfacePool`, the surfaces a backend made, and carries out the pool's effects in
 one place. A tab's slot holds the `SurfaceId` of its surface, never a web view.
 
+The window tells `WebSurfaces` of tabs, by their key, not of surfaces: which are on the screen
+(`set_shown`, at most 4; `set_active` for one in front), where each is (`place_many`, or `place`
+for one page area that all fill) and which moves on or off the screen (`set_in_flight`). A tab
+whose page still loads has no surface yet; the one it opens later is shown, placed and hidden
+as the tab is then. A tab keeps its place while it is on the screen or has a surface, so a web
+view made again starts where its tab was last.
+
 - **Every navigation goes to the Rust engine first.** The runtime asks for frames. A frame
   stream stays in the runtime and its origin is noted as a known Rust origin. An answer of
   `text/html` or `application/xhtml+xml` (nothing of its body read, its `Set-Cookie` headers
@@ -328,12 +354,13 @@ one place. A tab's slot holds the `SurfaceId` of its surface, never a web view.
 - **History across engines.** Each entry remembers which engine showed it and where it was
   scrolled. Back, forward and reload decide the engine again: an entry that was HTML may come
   back as a Rust page and the other way round; an HTML page comes back where it was scrolled.
-- **The tab list** tells the window's surfaces which tab is in front on every select, new tab
-  and close: that tab's surface is shown, the others hidden (hibernated past the bound);
+- **The tab list** has one tab in front, and tells the window's surfaces which on every select,
+  new tab and close: that tab's surface is shown, the others hidden (hibernated past the bound);
   closing a tab closes its surface.
-- **The window** (`apps/rweb-browser/src/gpui`) reports where the page area is on every frame
-  (`WebSurfaces::place`); web views move only when the area or the display's scale changed
-  (`Placement`). On macOS it builds pending web views on its service turn, takes the keyboard
+- **The window** (`apps/rweb-browser/src/gpui`) shows one page at a time and reports where the
+  page area is on every frame (`WebSurfaces::place`); web views move only when the area or the
+  display's scale changed (`Placement`, one for the page area and one for each tab placed on
+  its own). On macOS it builds pending web views on its service turn, takes the keyboard
   focus back from a web view when its own chrome is clicked or focused, and keeps its shortcuts
   working while a web view has the focus. The engine popover of the URL bar's badge is the one
   overlay the window draws over the page area; while it is open, `WebSurfaces::set_overlays`

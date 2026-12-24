@@ -2,16 +2,25 @@
 //! the surface sends (dropped when an older web view sent it), a page handed back to the Rust
 //! engine with its cookies, navigations the policy stops, new windows, a content process that
 //! ends, late answers of overtaken navigations for each pair of engines, history across the
-//! engines, and the window's pool driven by the tab list.
+//! engines, the window's pool driven by the tab list, and several tabs on the screen at once,
+//! each web view in a place of its own.
 
 mod sites;
+
+use std::cell::Cell;
+use std::rc::Rc;
 
 use rweb_browser::history::Engine;
 use rweb_browser::tab::PageOutput;
 use rweb_browser::tab::{BrowserTab, Finished, LoadState, NotShown, Slot, WebPhase};
 use rweb_browser::urlbar::Progress;
+use rweb_browser::web::WebError;
+use rweb_webview::lifecycle::MoveError;
 use rweb_webview::scripted::{Call, Pending, ScriptedFactory, ScriptedSurface};
-use rweb_webview::surface::{Frame, NavigationResponse, Scroll, SurfaceBounds, SurfaceError};
+use rweb_webview::surface::{
+    Frame, NavigationResponse, Scroll, SurfaceBounds, SurfaceConfig, SurfaceError, SurfaceListener,
+    WebSurfaceFactory,
+};
 use rweb_webview::{SurfaceState, UnlistedHtml, WebFallbackMode};
 use sites::{Browser, Reply, Site, block_on, settle, visit};
 
@@ -529,4 +538,336 @@ fn the_tab_list_shows_hides_hibernates_and_closes_surfaces() {
     tabs.close(0);
     tabs.close(0);
     assert_eq!(b.web.live(), 0);
+}
+
+fn at(x: f64, width: f64) -> SurfaceBounds {
+    SurfaceBounds {
+        x,
+        y: 40.0,
+        width,
+        height: 500.0,
+    }
+}
+
+fn moves(s: &ScriptedSurface) -> usize {
+    let calls = s.calls().into_iter();
+    calls.filter(|c| matches!(c, Call::SetBounds(_))).count()
+}
+
+/// A browser that keeps at most `cap` hidden surfaces live.
+fn keeping(factory: &ScriptedFactory, cap: usize) -> Browser {
+    let mode = WebFallbackMode::UnrestrictedPublic;
+    Browser::new(mode, &[], Some(factory.clone()), cap, false)
+}
+
+/// `n` tabs, each showing its own HTML page in a surface; none on the screen.
+fn html_tabs(
+    b: &Browser,
+    factory: &ScriptedFactory,
+    site: &Site,
+    n: usize,
+) -> Vec<(BrowserTab, ScriptedSurface)> {
+    let tabs = (0..n)
+        .map(|_| {
+            let mut tab = b.tab();
+            let surface = open_html(&mut tab, factory, &site.url("/doc"));
+            surface.take_calls();
+            (tab, surface)
+        })
+        .collect();
+    b.web.set_active(None);
+    tabs
+}
+
+fn keys<'a>(tabs: impl IntoIterator<Item = &'a (BrowserTab, ScriptedSurface)>) -> Vec<u64> {
+    tabs.into_iter().map(|(t, _)| t.web_key()).collect()
+}
+
+fn surface_of(tab: &BrowserTab) -> rweb_webview::SurfaceId {
+    match tab.slot() {
+        Slot::Web(w) => w.surface,
+        _ => panic!("the tab shows its HTML page"),
+    }
+}
+
+#[test]
+fn tabs_on_the_screen_together_show_their_pages_and_send_what_happens_in_them() {
+    let idp = html_site("localhost");
+    let factory = ScriptedFactory::new();
+    let b = Browser::scripted(&factory);
+    let mut tabs = html_tabs(&b, &factory, &idp, 3);
+    let keys = keys(&tabs);
+    let visible = |tabs: &[(BrowserTab, ScriptedSurface)]| {
+        let shown: Vec<_> = tabs.iter().map(|(_, s)| s.is_visible()).collect();
+        let model: Vec<_> = tabs
+            .iter()
+            .map(|(t, _)| b.web.is_visible(surface_of(t)))
+            .collect();
+        assert_eq!(shown, model, "the web views are as the pool says");
+        shown
+    };
+    assert_eq!(visible(&tabs), [false, false, false]);
+    b.web.set_shown(&keys[..2]).unwrap();
+    assert_eq!(visible(&tabs), [true, true, false]);
+    // One gives way to another; the one that stays is not touched.
+    tabs[0].1.take_calls();
+    b.web.set_shown(&[keys[2], keys[0]]).unwrap();
+    assert_eq!(visible(&tabs), [true, false, true]);
+    assert_eq!(tabs[0].1.calls(), []);
+    // An overlay hides them all, and gives them all back.
+    b.web.set_overlays(1);
+    assert_eq!(visible(&tabs), [false, false, false]);
+    b.web.set_overlays(0);
+    assert_eq!(visible(&tabs), [true, false, true]);
+    // Each tab hears its own page.
+    tabs[0].1.set_title("left");
+    tabs[2].1.set_title("right");
+    for (tab, _) in &mut tabs {
+        assert!(tab.serve_web().is_none());
+    }
+    assert_eq!(
+        (tabs[0].0.title(), tabs[2].0.title()),
+        ("left".into(), "right".into())
+    );
+    // A page that opens in a tab on the screen shows beside the others.
+    let mut new = b.tab();
+    b.web.set_shown(&[keys[0], keys[2], new.web_key()]).unwrap();
+    let opened = open_html(&mut new, &factory, &idp.url("/doc2"));
+    assert!(opened.config().visible && opened.is_visible());
+    assert_eq!(visible(&tabs), [true, false, true]);
+    // The tab list's way: one tab in front.
+    b.web.set_active(Some(keys[1]));
+    assert_eq!(visible(&tabs), [false, true, false]);
+    assert!(!opened.is_visible());
+}
+
+#[test]
+fn more_tabs_on_the_screen_than_may_be_are_refused_and_nothing_changes() {
+    let idp = html_site("localhost");
+    let factory = ScriptedFactory::new();
+    let b = Browser::scripted(&factory);
+    let tabs = html_tabs(&b, &factory, &idp, 2);
+    let shown = keys(&tabs);
+    b.web.set_shown(&shown).unwrap();
+    // Tabs without a surface count: each may open one.
+    let empty: Vec<_> = (0..4).map(|_| b.web.register()).collect();
+    let five = [shown[0], empty[0], empty[1], empty[2], empty[3]];
+    let refused = b.web.set_shown(&five).unwrap_err();
+    assert_eq!(
+        refused,
+        WebError::Move(MoveError::TooManyShown { count: 5, max: 4 })
+    );
+    assert!(tabs.iter().all(|(_, s)| s.is_visible()));
+    // The same tab said twice is one.
+    let twice = [shown[0], shown[0], empty[0], empty[1], empty[2]];
+    b.web.set_shown(&twice).unwrap();
+    assert!(tabs[0].1.is_visible() && !tabs[1].1.is_visible());
+    // A window without a web view has nothing to show.
+    let none = Browser::new(
+        WebFallbackMode::UnrestrictedPublic,
+        &[],
+        None::<ScriptedFactory>,
+        8,
+        false,
+    );
+    assert_eq!(none.web.set_shown(&[1]), Ok(()));
+    assert_eq!(none.web.place_many(&[(1, at(0.0, 10.0))], 1.0), 0);
+}
+
+#[test]
+fn each_web_view_has_a_place_of_its_own_and_moves_only_when_that_changes() {
+    let idp = html_site("localhost");
+    let factory = ScriptedFactory::new();
+    let b = keeping(&factory, 0);
+    let mut tabs = html_tabs(&b, &factory, &idp, 2);
+    let keys = keys(&tabs);
+    b.web.set_shown(&keys).unwrap();
+    // Both slept with no place yet; they are placed once awake.
+    let (left, right) = {
+        let all = factory.surfaces();
+        (all[2].clone(), all[3].clone())
+    };
+    let (l, r) = (at(0.0, 400.0), at(410.0, 390.0));
+    let split = [(keys[0], l), (keys[1], r)];
+    assert_eq!(b.web.place_many(&split, 2.0), 2);
+    assert_eq!((left.bounds(), right.bounds()), (l, r));
+    for _ in 0..3 {
+        assert_eq!(b.web.place_many(&split, 2.0), 0, "an idle frame");
+    }
+    assert_eq!((moves(&left), moves(&right)), (1, 1));
+    // Only the one that changed moves; another scale moves both.
+    let narrow = at(500.0, 300.0);
+    let split = [(keys[0], l), (keys[1], narrow)];
+    assert_eq!(b.web.place_many(&split, 2.0), 1);
+    assert_eq!((moves(&left), moves(&right)), (1, 2));
+    assert_eq!(b.web.place_many(&split, 1.0), 2);
+    // The page area is for tabs without a place of their own.
+    assert!(b.web.place(at(0.0, 800.0), 1.0));
+    assert_eq!((left.bounds(), right.bounds()), (l, narrow));
+
+    // A surface that sleeps wakes where its tab was last placed, also when that changed
+    // meanwhile.
+    b.web.set_shown(&keys[..1]).unwrap();
+    assert!(right.is_closed());
+    let wide = at(200.0, 600.0);
+    assert_eq!(b.web.place_many(&[(keys[1], wide)], 1.0), 0, "none to move");
+    b.web.set_shown(&keys).unwrap();
+    let woken = factory.last().unwrap();
+    assert_eq!(woken.config().bounds, wide);
+    assert_eq!(
+        b.web.place_many(&[(keys[1], wide)], 1.0),
+        0,
+        "there already"
+    );
+
+    // Another page in the same tab starts there too, and so does the first page of a tab
+    // that was placed before it had one.
+    let again = open_html(&mut tabs[1].0, &factory, &idp.url("/doc2"));
+    assert!(woken.is_closed());
+    assert_eq!(again.config().bounds, wide);
+    let mut new = b.tab();
+    b.web.set_shown(&[keys[0], new.web_key()]).unwrap();
+    assert_eq!(b.web.place_many(&[(new.web_key(), r)], 1.0), 0);
+    let opened = open_html(&mut new, &factory, &idp.url("/doc3"));
+    assert_eq!(opened.config().bounds, r);
+
+    // A tab that is gone from the screen and has no surface any more keeps no place, whichever
+    // went first.
+    let key = new.web_key();
+    let opens_over_the_page_area = || {
+        let url = idp.url("/doc");
+        let id = b
+            .web
+            .open(key, &url, Scroll::default(), Vec::new())
+            .unwrap();
+        b.web.set_shown(&[key]).unwrap();
+        assert!(b.web.is_visible(id));
+        assert_eq!(factory.last().unwrap().config().bounds, at(0.0, 800.0));
+        id
+    };
+    b.web.close(surface_of(&new));
+    b.web.set_shown(&keys[..1]).unwrap();
+    let id = opens_over_the_page_area();
+    assert_eq!(b.web.place_many(&[(key, r)], 1.0), 1);
+    b.web.set_shown(&keys[..1]).unwrap();
+    b.web.close(id);
+    opens_over_the_page_area();
+}
+
+#[test]
+fn a_tab_in_flight_hides_its_page_alone_until_it_lands() {
+    let idp = html_site("localhost");
+    let factory = ScriptedFactory::new();
+    let b = Browser::scripted(&factory);
+    let tabs = html_tabs(&b, &factory, &idp, 2);
+    let keys = keys(&tabs);
+    let (still, flyer) = (&tabs[0].1, &tabs[1].1);
+    b.web.set_shown(&keys).unwrap();
+    still.take_calls();
+    b.web.set_in_flight(keys[1], true);
+    assert!(still.is_visible() && !flyer.is_visible());
+    b.web.set_in_flight(keys[1], false);
+    assert!(flyer.is_visible());
+    assert_eq!(still.calls(), [], "the other page is left alone");
+
+    // Its page may open on the way: it is not seen before the tab lands. The tab takes off
+    // before it is on the screen.
+    let mut new = b.tab();
+    b.web.set_active(None);
+    b.web.set_in_flight(new.web_key(), true);
+    b.web.set_shown(&[keys[0], new.web_key()]).unwrap();
+    let opened = open_html(&mut new, &factory, &idp.url("/doc2"));
+    assert!(!opened.config().visible && !opened.is_visible());
+    let again = open_html(&mut new, &factory, &idp.url("/doc3"));
+    assert!(!again.config().visible, "nor is the page after it");
+    b.web.set_in_flight(new.web_key(), false);
+    assert!(again.is_visible());
+    let next = open_html(&mut new, &factory, &idp.url("/doc"));
+    assert!(next.is_visible(), "the tab has landed");
+
+    // A tab that leaves the screen on its way has landed: a page it opens is seen when the tab
+    // is back.
+    let mut late = b.tab();
+    b.web.set_shown(&[late.web_key()]).unwrap();
+    b.web.set_in_flight(late.web_key(), true);
+    b.web.set_shown(&keys[..1]).unwrap();
+    b.web.set_shown(&[late.web_key()]).unwrap();
+    let opened = open_html(&mut late, &factory, &idp.url("/doc"));
+    assert!(opened.is_visible());
+}
+
+#[test]
+fn a_page_that_opens_in_a_tab_in_flight_before_the_tab_is_shown_waits_for_the_landing() {
+    let idp = html_site("localhost");
+    let factory = ScriptedFactory::new();
+    let b = Browser::scripted(&factory);
+    let mut tab = b.tab();
+    b.web.set_active(None);
+    b.web.set_in_flight(tab.web_key(), true);
+    // The second page is in a surface of its own; the tab is still on its way.
+    for page in ["/doc", "/doc2"] {
+        let opened = open_html(&mut tab, &factory, &idp.url(page));
+        assert!(!opened.is_visible());
+    }
+    let opened = factory.last().unwrap();
+    b.web.set_shown(&[tab.web_key()]).unwrap();
+    assert!(!opened.is_visible(), "the tab still moves");
+    b.web.set_in_flight(tab.web_key(), false);
+    assert!(opened.is_visible());
+}
+
+/// Makes surfaces with `factory` until `broken` is set.
+struct Breaking {
+    factory: ScriptedFactory,
+    broken: Rc<Cell<bool>>,
+}
+
+impl WebSurfaceFactory for Breaking {
+    type Surface = ScriptedSurface;
+
+    fn create(
+        &mut self,
+        config: SurfaceConfig,
+        listener: Rc<dyn SurfaceListener>,
+    ) -> Result<ScriptedSurface, SurfaceError> {
+        if self.broken.get() {
+            return Err(SurfaceError::Backend("no web view".into()));
+        }
+        self.factory.create(config, listener)
+    }
+}
+
+#[test]
+fn web_views_that_cannot_wake_leave_no_surface_behind() {
+    let idp = html_site("localhost");
+    let factory = ScriptedFactory::new();
+    let broken = Rc::new(Cell::new(false));
+    let b = Browser::new(
+        WebFallbackMode::UnrestrictedPublic,
+        &[],
+        Some(Breaking {
+            factory: factory.clone(),
+            broken: broken.clone(),
+        }),
+        0,
+        false,
+    );
+    let tabs = html_tabs(&b, &factory, &idp, 3);
+    let keys = keys(&tabs);
+    broken.set(true);
+    assert_eq!(
+        b.web.set_shown(&keys[..2]),
+        Err(WebError::Surface(SurfaceError::Backend(
+            "no web view".into()
+        )))
+    );
+    for (tab, _) in &tabs[..2] {
+        assert_eq!(b.web.state(surface_of(tab)), SurfaceState::Closed);
+    }
+    assert_eq!(b.web.live(), 0);
+    // Their tabs have none any more, and may be on the screen beside one that has.
+    broken.set(false);
+    assert_eq!(b.web.set_shown(&keys), Ok(()));
+    assert!(b.web.is_visible(surface_of(&tabs[2].0)));
+    assert_eq!(b.web.live(), 1);
 }
