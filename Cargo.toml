@@ -171,7 +171,14 @@ rayon = "1.12.0"
 # - wat turns the WebAssembly text of the tests' hand-written guests into modules (dev-only).
 wat = "1.263.0"
 
-# Dev-only (and serde_json, which also reads a page's boot data in the wasm shell).
+# The AI services' answers (the browser only):
+# - pulldown-cmark reads the Markdown the services write (CommonMark, tables and struck text),
+#   event by event, so how deep it nests is the reader's to bound. Without its default features
+#   it has no HTML writer and no command line.
+pulldown-cmark = { version = "0.13.6", default-features = false }
+
+# Dev-only (and serde_json, which also reads a page's boot data in the wasm shell and the AI
+# services' streams in the browser).
 proptest = { version = "1.12", default-features = false, features = ["std"] }
 serde_json = "1.0.149"
 # Clients for the server's tests: a real HTTP/1.1 and HTTP/2 client over loopback, and tower's

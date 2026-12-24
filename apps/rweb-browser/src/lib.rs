@@ -10,8 +10,8 @@
 //! A page whose frame stream announces a guest module runs that module (`rweb_runtime::guest`)
 //! on the process's one engine, unless guest pages are switched off; see [`guest`].
 //!
-//! The model (addresses, the URL bar, history, tabs, prompts, devtools, find, the network
-//! thread) has no windowing dependency and is always compiled; the window is behind the
+//! The model (addresses, the URL bar, history, tabs, prompts, devtools, find, searches and
+//! conversations with AI services, the network thread) has no windowing dependency and is always compiled; the window is behind the
 //! `gpui` feature (module `gpui`).
 
 #![forbid(unsafe_code)]
@@ -19,6 +19,7 @@
 
 pub mod address;
 pub mod ahead;
+pub mod ai;
 pub mod cli;
 pub mod devtools;
 pub mod embedder;
@@ -28,6 +29,7 @@ pub mod history;
 pub mod kept;
 pub mod net;
 pub mod page;
+pub mod providers;
 pub mod scroll;
 pub mod tab;
 pub mod tabs;

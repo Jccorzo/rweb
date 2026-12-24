@@ -42,6 +42,10 @@ rweb-webview.workspace = true
 # module. The browser's own; the runtime and the server never depend on it.
 rweb-guest.workspace = true
 futures-core.workspace = true
+# The AI services' requests and the chunks of their answers are JSON, and the answers are
+# Markdown, which the document view draws.
+serde_json.workspace = true
+pulldown-cmark.workspace = true
 tokio = { workspace = true, features = ["rt", "net", "time", "sync", "macros"] }
 gpui-kit = { workspace = true, optional = true }
 
@@ -62,8 +66,6 @@ hyper-util = { workspace = true, features = ["tokio"] }
 tower = { workspace = true, features = ["util"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
 serde.workspace = true
-# The exchanges both servers of server-driven pages are held to are a JSON file.
-serde_json.workspace = true
 postcard.workspace = true
 zstd.workspace = true
 http-body-util.workspace = true
