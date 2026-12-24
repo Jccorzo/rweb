@@ -7,6 +7,7 @@
 //! one. Time is the server's clock, which the tests turn.
 
 use std::collections::BTreeMap;
+use std::pin::pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -29,7 +30,7 @@ use rweb_view::guest::{Input, decode_output, encode_input};
 use rweb_view::{BatchKind, Event, Limits, NodeId, Tree, encode_events};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Semaphore, mpsc, oneshot, watch};
+use tokio::sync::{Notify, Semaphore, mpsc, oneshot};
 use tower::ServiceExt;
 
 const ROUTE: &str = "/orders/{id}/actions";
@@ -48,10 +49,54 @@ const PRIVATE: u32 = 1_001;
 /// The board's value at which its page panics.
 const PANIC: u32 = 1_002;
 
+/// A board's value: each time it is set wakes whoever waits for that once, and nobody else. (A
+/// [`tokio::sync::watch`] may wake one who waits again already a second time. Its page rests by
+/// then, with an answer open until the clock says that it may run, and these tests turn the
+/// clock.)
+#[derive(Clone, Default)]
+struct Value(Arc<Set>);
+
+#[derive(Default)]
+struct Set {
+    /// The value, and how often it was set.
+    now: Mutex<(u32, u64)>,
+    again: Notify,
+}
+
+impl Value {
+    fn set(&self, to: u32) {
+        let mut now = self.0.now.lock().unwrap();
+        *now = (to, now.1 + 1);
+        // Under the lock: who saw the value before this waits already, who comes after sees it.
+        self.0.again.notify_waiters();
+    }
+
+    /// The value as it is, once it was set more than `seen` times.
+    async fn set_since(&self, seen: &mut u64) -> u32 {
+        loop {
+            let mut again = pin!(self.0.again.notified());
+            {
+                let now = self.0.now.lock().unwrap();
+                if now.1 != *seen {
+                    *seen = now.1;
+                    return now.0;
+                }
+                again.as_mut().enable();
+            }
+            again.await;
+        }
+    }
+
+    /// How many hold it, this one among them.
+    fn holders(&self) -> usize {
+        Arc::strong_count(&self.0)
+    }
+}
+
 /// What the page of one test watches.
 #[derive(Clone)]
 struct Board {
-    value: watch::Sender<u32>,
+    value: Value,
     /// Each value the page took, said once its task ran.
     took: mpsc::UnboundedSender<u32>,
     /// What each change makes the page work for, if it does: one permit.
@@ -62,9 +107,9 @@ struct Board {
 static BOARDS: Mutex<BTreeMap<u64, Board>> = Mutex::new(BTreeMap::new());
 
 /// A new board: its id, its value and what its page took of it.
-fn board(work: Option<Arc<Semaphore>>) -> (u64, watch::Sender<u32>, mpsc::UnboundedReceiver<u32>) {
+fn board(work: Option<Arc<Semaphore>>) -> (u64, Value, mpsc::UnboundedReceiver<u32>) {
     let (took, taken) = mpsc::unbounded_channel();
-    let value = watch::Sender::new(0);
+    let value = Value::default();
     let mut boards = BOARDS.lock().unwrap();
     let id = boards.len() as u64 + 1;
     let board = Board {
@@ -96,15 +141,15 @@ fn board_page(args: &PageArgs, window: &mut Window, cx: &mut App) -> Result<Div,
     {
         let state = state.clone();
         cx.spawn(async move |cx| {
-            let mut value = board.value.subscribe();
+            let mut seen = 0;
             let show = |cx: &mut AsyncApp, text: String| {
                 state.update(cx, |s, cx| {
                     s.text = text;
                     cx.notify();
                 });
             };
-            while rweb::watch(value.changed()).await.is_ok() {
-                let now = *value.borrow_and_update();
+            loop {
+                let now = rweb::watch(board.value.set_since(&mut seen)).await;
                 let _ = board.took.send(now);
                 match now {
                     PRIVATE if rweb::request::cookie("session").as_deref() != Some("ok") => {
@@ -412,8 +457,8 @@ fn ended_as(records: &[AnswerRecord]) -> u32 {
 
 /// Sets the board and waits until the page took it and drew: the page thread does one thing after
 /// another, so what it is asked after the page ran is answered after the page drew.
-async fn change(server: &Server, value: &watch::Sender<u32>, taken: &mut Taken, to: u32) {
-    value.send(to).unwrap();
+async fn change(server: &Server, value: &Value, taken: &mut Taken, to: u32) {
+    value.set(to);
     assert_eq!(taken.recv().await, Some(to));
     server.live_pages().await;
 }
@@ -741,7 +786,7 @@ async fn a_page_draws_of_its_own_accord_only_so_often() {
     // All of these come sooner than the next draw may: they are one, and it is as they left it.
     let mut held = client.hold().await;
     for n in 2..=9 {
-        value.send(n).unwrap();
+        value.set(n);
         server.live_pages().await;
     }
     assert!(taken.try_recv().is_err());
@@ -753,7 +798,7 @@ async fn a_page_draws_of_its_own_accord_only_so_often() {
     assert_eq!(taken.recv().await, Some(9));
     assert!(taken.try_recv().is_err(), "it ran once");
     // The user does not wait: an event is handled at once, and what waited is drawn with it.
-    value.send(10).unwrap();
+    value.set(10);
     server.live_pages().await;
     let click = client.click();
     client.events(click, None).await;
@@ -879,8 +924,9 @@ async fn leaving_ends_the_held_answer_at_once() {
     // As after any other request, with no last record: nobody reads it.
     assert_eq!(held.rest().await, (Vec::new(), false));
     // Nothing of the page is left to watch the board, and nothing comes to its token.
-    assert_eq!(value.receiver_count(), 0);
-    let _ = value.send(1);
+    // (The board of the table above has it, and this test.)
+    assert_eq!(value.holders(), 2);
+    value.set(1);
     assert_eq!(client.hold_at(1, 0).await.err(), Some(STATUS_UNKNOWN_PAGE));
 }
 
@@ -894,7 +940,7 @@ async fn a_change_is_drawn_for_who_asks_now() {
         let mut client = Client::open(&server, id).await;
         client.cookie = cookie;
         let held = client.hold().await;
-        value.send(PRIVATE).unwrap();
+        value.set(PRIVATE);
         assert_eq!(taken.recv().await, Some(PRIVATE));
         let records = client.read(held).await;
         if refused {
@@ -912,7 +958,7 @@ async fn a_page_that_fails_by_itself_says_so_in_the_held_answer() {
     let (id, value, _taken) = board(None);
     let mut client = Client::open(&server, id).await;
     let held = client.hold().await;
-    value.send(PANIC).unwrap();
+    value.set(PANIC);
     let records = client.read(held).await;
     assert_eq!(ended_as(&records), ended::FAILED);
     assert_eq!(server.live_pages().await, 0);
