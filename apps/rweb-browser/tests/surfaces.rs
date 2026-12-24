@@ -788,6 +788,26 @@ fn a_tab_in_flight_hides_its_page_alone_until_it_lands() {
     assert!(opened.is_visible());
 }
 
+#[test]
+fn a_page_that_opens_in_a_tab_in_flight_before_the_tab_is_shown_waits_for_the_landing() {
+    let idp = html_site("localhost");
+    let factory = ScriptedFactory::new();
+    let b = Browser::scripted(&factory);
+    let mut tab = b.tab();
+    b.web.set_active(None);
+    b.web.set_in_flight(tab.web_key(), true);
+    // The second page is in a surface of its own; the tab is still on its way.
+    for page in ["/doc", "/doc2"] {
+        let opened = open_html(&mut tab, &factory, &idp.url(page));
+        assert!(!opened.is_visible());
+    }
+    let opened = factory.last().unwrap();
+    b.web.set_shown(&[tab.web_key()]).unwrap();
+    assert!(!opened.is_visible(), "the tab still moves");
+    b.web.set_in_flight(tab.web_key(), false);
+    assert!(opened.is_visible());
+}
+
 /// Makes surfaces with `factory` until `broken` is set.
 struct Breaking {
     factory: ScriptedFactory,

@@ -499,7 +499,8 @@ impl WebSurfaces {
     }
 
     /// Opens a surface for tab `key` at `url`, scrolled to `scroll` once loaded, with
-    /// `cookies` in its store first; shown, beside any others, if the tab is on the screen.
+    /// `cookies` in its store first; shown, beside any others, if the tab is on the screen, and
+    /// in flight if the tab is.
     pub fn open(
         &self,
         key: TabKey,
@@ -527,7 +528,12 @@ impl WebSurfaces {
             }
         };
         let t = self.apply(mv, Some((key, cookies)))?;
-        t.opened.ok_or(WebError::NoBackend)
+        let id = t.opened.ok_or(WebError::NoBackend)?;
+        if flying {
+            // Also for a tab not on the screen yet: it may be shown while it still moves.
+            let _ = self.apply(SurfaceMove::SetInFlight { id, flying }, None);
+        }
+        Ok(id)
     }
 
     /// Sends surface `id` to `url` (the browser's own load).
