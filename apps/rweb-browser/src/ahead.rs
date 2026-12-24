@@ -5,9 +5,14 @@
 //! | The user | Where | What is done |
 //! |---|---|---|
 //! | rests the pointer on a link | the page's own origin | its page is fetched ahead ([`rweb_runtime::ahead`]) |
+//! | has a link of the active tab in view | the page's own origin | its page is fetched ahead |
 //! | rests the pointer on a link | another origin the policy lets the link go to in this browser | a connection to it is opened ([`rweb_runtime::Runtime::connect_ahead`]) |
 //! | types an address | an origin a tab of the window has shown a page of | a connection to it is opened |
 //! | anything else | | nothing ([`NotAhead`] says why) |
+//!
+//! The pointer may rest on a link of any square on screen; links that are only in view count in the
+//! active tab alone, so that a stage of several pages does not fetch for all of them at once. A tab
+//! that is not on screen does nothing ahead.
 //!
 //! A connection opened ahead carries the handshake and nothing else, and the runtime's switch,
 //! the fetcher's bounds and its pool decide whether one is opened at all (see
@@ -26,6 +31,14 @@ pub enum MayGo<'a> {
     /// To a link of a page: the pointer rests on it.
     Link {
         /// The tab that shows the page ([`crate::tabs::Tabs::id`]).
+        tab: u64,
+        /// The link, as the page wrote it.
+        href: &'a str,
+    },
+    /// To a link that is in view of a page that has come to rest, though the user did nothing to go
+    /// there.
+    InView {
+        /// The tab that shows the page.
         tab: u64,
         /// The link, as the page wrote it.
         href: &'a str,
@@ -66,8 +79,10 @@ pub enum NotAhead {
     NoAddress(String),
     /// No tab of the window has shown a page of the origin typed.
     NeverShown,
-    /// The tab is hidden.
+    /// The tab is hidden: it is not on screen, or its window is not.
     Hidden,
+    /// The link is only in view, and the tab is not the active one.
+    NotActive,
     /// The tab shows no page of the Rust engine.
     NotShowing,
     /// The link does not resolve (why).
@@ -84,6 +99,7 @@ impl fmt::Display for NotAhead {
             Self::NoAddress(why) => write!(f, "it is not an address to open: {why}"),
             Self::NeverShown => f.write_str("no tab has shown a page of that origin"),
             Self::Hidden => f.write_str("the tab is hidden"),
+            Self::NotActive => f.write_str("the link is only in view, and its tab is not active"),
             Self::NotShowing => f.write_str("the tab shows no page"),
             Self::BadLink(why) => write!(f, "the link does not resolve: {why}"),
             Self::NotAllowed => f.write_str("the policy does not let the link go there"),

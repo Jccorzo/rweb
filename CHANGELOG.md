@@ -893,6 +893,23 @@ Nothing is on crates.io; every crate has `publish = false`.
   - `apps/rweb-browser`: `WebSurfaces::set_shown`, `set_in_flight` and `place_many` say which tabs are on
     the screen, which of them move and where each is; only the web views whose own place changed
     move. A page a tab opens later is shown, placed and hidden as its tab is then.
+- `rweb-browser`: the model of a stage where several pages show at once (`docs/BROWSER.md`, "Desks and
+  the stage"). The window does not draw it yet:
+  - `desks`: up to nine desks, each with its tabs and at most four of them as squares on its stage.
+    `Tabs::apply` makes every change and says what the window has to carry out, or why it cannot be
+    done. A fifth square docks the oldest one and closes nothing; the results of a search open in one
+    square beside it, with its history; a locked square is not read by others (`Tabs::read_square`);
+  - `bsp`: how the stage is split, where each square and gutter is, what a drop at a point does, and
+    which square is next in a direction;
+  - `flight`: the curve a tab flies along between the bar and the stage, and the spring that takes a
+    square to its place, computed from the caller's times;
+  - `find`: `StageFind`, one query for every square on screen, which counts what was found in what they
+    show now (`BrowserTab::revision` says when that may have changed), and `find_in_page`, which
+    searches what an interactive page shows (`PageFrame::shown_texts`);
+  - `ahead`: `Tabs::may_go` works for a link of any square on screen, and `MayGo::InView` is for a link
+    that is only in view, in the active tab alone;
+  - `BrowserTab::read_link` and `BrowserTab::open_link`: a link of one tab's page, opened in another
+    with the cookies a link carries. The links of an HTML page cannot be read.
 
 ### Changed
 

@@ -163,6 +163,37 @@ impl PageFrame {
             })
     }
 
+    /// The texts it shows, in document order: each paragraph or heading as one, with its white
+    /// space as it is drawn, and each text that is by itself, code and options among them. Not
+    /// what is not drawn: what a closed disclosure hides, a dialog, popover or menu that is not open
+    /// among it. Nor what the user typed, what stands for an image, and what a long list says of the
+    /// rows it does not hold.
+    pub fn shown_texts(&self) -> Vec<ShownText> {
+        let mut out = Vec::new();
+        let mut stack: Vec<NodeId> = self.tree.root().into_iter().collect();
+        while let Some(id) = stack.pop() {
+            let Some(n) = self.tree.get(id).filter(|_| !self.hides(id)) else {
+                continue;
+            };
+            let text = match draw(n) {
+                Draw::Runs(..) => runs(&self.tree, id).into_iter().map(|r| r.text).collect(),
+                Draw::Text(t) | Draw::Code(_, t) | Draw::Option { label: t, .. } => t.to_owned(),
+                Draw::Picture { src: None, alt, .. } => alt.to_owned(),
+                Draw::Image { .. } | Draw::Picture { .. } | Draw::Input { .. } | Draw::Rest(_) => {
+                    continue;
+                }
+                _ => {
+                    stack.extend(n.children().iter().rev());
+                    continue;
+                }
+            };
+            if !text.is_empty() {
+                out.push(ShownText { node: id, text });
+            }
+        }
+        out
+    }
+
     /// All text, in document order, joined with spaces.
     pub fn text(&self) -> String {
         match self.tree.root() {
@@ -170,6 +201,15 @@ impl PageFrame {
             None => String::new(),
         }
     }
+}
+
+/// A text a page shows ([`PageFrame::shown_texts`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShownText {
+    /// The node that draws it: of a paragraph or heading the paragraph, whose [`runs`] make it up.
+    pub node: NodeId,
+    /// The text.
+    pub text: String,
 }
 
 /// A node of a [`PageFrame`], seen as a box.
@@ -1188,6 +1228,66 @@ mod tests {
             .unwrap();
         let f = PageFrame::with_controls(t, controls);
         assert!(f.hides(more) && !f.hides(button));
+    }
+
+    #[test]
+    fn a_page_s_texts_are_those_it_draws() {
+        let t = Rc::new(tree(
+            "create 1 box\nroot 1\n\
+             create 2 paragraph\ninsert 1 0 2\n\
+             create 3 text\ntext 3 \" Two \"\ninsert 2 0 3\n\
+             create 4 strong\ntext 4 \" words\"\ninsert 2 1 4\n\
+             create 5 button fallback=box\ninsert 1 1 5\n\
+             create 6 text\ntext 6 \"Go\"\ninsert 5 0 6\n\
+             create 7 disclosure fallback=box\nset 7 checked=false toggles=\"more\"\ninsert 1 2 7\n\
+             create 8 text\ntext 8 \"More\"\ninsert 7 0 8\n\
+             create 9 box\nset 9 key=\"more\"\ninsert 1 3 9\n\
+             create 10 text\ntext 10 \"hidden\"\ninsert 9 0 10\n\
+             create 11 dialog fallback=box\nset 11 key=\"ask\"\ninsert 1 4 11\n\
+             create 12 text\ntext 12 \"Sure?\"\ninsert 11 0 12\n\
+             create 13 text_input fallback=text\ntext 13 \"typed\"\ninsert 1 5 13\n\
+             create 14 select fallback=box\ninsert 1 6 14\n\
+             create 15 option fallback=text\nset 15 value=\"r\"\ntext 15 \"Red\"\ninsert 14 0 15\n\
+             create 16 code_block\ntext 16 \"a  b\"\ninsert 1 7 16\n\
+             create 17 picture\ntext 17 \"A chair\"\ninsert 1 8 17\n\
+             create 18 picture\nset 18 src=\"/a.png\"\ntext 18 \"A lamp\"\ninsert 1 9 18\n\
+             create 19 paragraph\ninsert 1 10 19\n\
+             create 20 disclosure fallback=box\nset 20 checked=false toggles=\"ask\"\ninsert 1 11 20\n\
+             create 21 list fallback=box\nset 21 total_rows=9 row_height=20\ninsert 1 12 21\n\
+             create 22 row fallback=box\nset 22 row_index=0\ninsert 21 0 22\n\
+             create 23 text\ntext 23 \"A row\"\ninsert 22 0 23\n\
+             create 24 list_rest fallback=box\ninsert 21 1 24\n\
+             create 25 text\ntext 25 \"8 more\"\ninsert 24 0 25",
+        ));
+        let f = PageFrame::new(t.clone());
+        let texts = |f: &PageFrame| {
+            let shown = f.shown_texts().into_iter();
+            shown
+                .map(|s| (s.node.get(), s.text))
+                .collect::<Vec<(u32, String)>>()
+        };
+        let mut expected: Vec<_> = [
+            (2, "Two words"),
+            (6, "Go"),
+            (8, "More"),
+            (15, "Red"),
+            (16, "a  b"),
+            (17, "A chair"),
+            (23, "A row"),
+        ]
+        .map(|(id, text)| (id, text.to_owned()))
+        .into();
+        assert_eq!(texts(&f), expected);
+
+        // What the user opens is shown, and found.
+        let mut controls = f.controls().clone();
+        let disclosure = NodeId::new(7).unwrap();
+        controls
+            .act(&t, rweb_view::Action::Toggle(disclosure), &Limits::DEFAULT)
+            .unwrap();
+        let f = PageFrame::with_controls(t, controls);
+        expected.insert(3, (10, "hidden".to_owned()));
+        assert_eq!(texts(&f), expected);
     }
 
     #[test]

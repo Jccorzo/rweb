@@ -491,6 +491,17 @@ struct Start {
     undo: Undo,
 }
 
+/// A link of a page, for another tab to open: see [`BrowserTab::read_link`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PageLink {
+    /// Where it leads.
+    pub address: Address,
+    /// The URL of the page that shows it.
+    pub from: String,
+    /// The cookie context it is followed in.
+    pub site: SiteContext,
+}
+
 impl Start {
     fn user(undo: Undo) -> Self {
         Self {
@@ -523,6 +534,20 @@ enum Meanwhile {
     },
 }
 
+/// What a tab shows, as a mark: another one once that may have changed. See
+/// [`BrowserTab::revision`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Revision {
+    /// How often its runtime tab moved; `None` without one.
+    pub(crate) runtime: Option<u64>,
+    /// How often its guest's cell changed what a reader shows; a navigation does so too.
+    pub(crate) guest: u64,
+    /// The revision of the page its guest draws, once there is one.
+    pub(crate) page: Option<u64>,
+    /// How often the browser itself opened or closed a part of its page.
+    pub(crate) opened: u64,
+}
+
 /// A browser tab. See the module documentation.
 pub struct BrowserTab {
     runtime: Rc<Runtime>,
@@ -546,6 +571,8 @@ pub struct BrowserTab {
     restarted: bool,
     /// Whether the tab is hidden: it does nothing ahead then.
     hidden: bool,
+    /// How often the browser itself opened or closed a part of its page ([`Revision`]).
+    opened: u64,
 }
 
 impl std::fmt::Debug for BrowserTab {
@@ -586,6 +613,7 @@ impl BrowserTab {
             stale_marks: std::collections::VecDeque::new(),
             restarted: false,
             hidden: false,
+            opened: 0,
         }
     }
 
@@ -650,6 +678,18 @@ impl BrowserTab {
     /// The generation of the latest navigation.
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// What it shows, as a mark that is another one once that may have changed: a navigation began
+    /// or ended, more of a page came, an interactive page drew, or a part of it was opened or
+    /// closed. Who read the page keeps it, to know whether what was read still holds.
+    pub fn revision(&self) -> Revision {
+        Revision {
+            runtime: self.runtime_tab().map(|t| t.borrow().moves()),
+            guest: self.guest.borrow().version(),
+            page: self.guest_page().map(|page| page.revision()),
+            opened: self.opened,
+        }
     }
 
     /// The current entry's address.
@@ -985,10 +1025,18 @@ impl BrowserTab {
         })
     }
 
-    /// A navigation the shown Rust page started, to `address`: the policy decides the
-    /// engine and the cookie context when it leaves the page's origin. `ahead` is the link's
-    /// answer fetched ahead, if the runtime held one.
+    /// A navigation the shown Rust page started, to `address`. `ahead` is the link's answer
+    /// fetched ahead, if the runtime held one.
     fn link_out(&mut self, address: Address, ahead: Option<Rc<Held>>) -> Result<Nav, String> {
+        let link = self.leave_by(address)?;
+        let meanwhile = ahead.map_or(Meanwhile::Nothing, Meanwhile::Ahead);
+        Ok(self.go_by(link, meanwhile))
+    }
+
+    /// What a navigation to `address` that the shown Rust page started goes with: the policy
+    /// decides the engine and the cookie context when it leaves the page's origin. One it opens
+    /// outside the browser goes there.
+    fn leave_by(&mut self, address: Address) -> Result<PageLink, String> {
         let from = self.current_url().unwrap_or_default();
         let same_origin = self
             .runtime_tab()
@@ -1008,14 +1056,39 @@ impl BrowserTab {
                 Decision::Blocked(reason) => return Err(reason.explain().to_owned()),
             }
         };
-        let start = Start {
-            from: Some(from),
+        Ok(PageLink {
+            address,
+            from,
             site,
+        })
+    }
+
+    fn go_by(&mut self, link: PageLink, meanwhile: Meanwhile) -> Nav {
+        let start = Start {
+            from: Some(link.from),
+            site: link.site,
             hops: Vec::new(),
             undo: Undo::Discard,
         };
-        let meanwhile = ahead.map_or(Meanwhile::Nothing, Meanwhile::Ahead);
-        Ok(self.go_with(address, How::Push, start, meanwhile))
+        self.go_with(link.address, How::Push, start, meanwhile)
+    }
+
+    /// Reads link `href` of the shown page for another tab to open ([`BrowserTab::open_link`]): by
+    /// the rules of [`BrowserTab::follow_link`], with what it goes with, and why not when it is
+    /// refused or went out of the browser. This tab stays where it is. Only a page the Rust engine
+    /// shows has links to read: of an HTML page, in a web view, the browser sees none.
+    pub fn read_link(&mut self, href: &str) -> Result<PageLink, String> {
+        let origin = self.runtime_tab();
+        let origin = origin.ok_or("no page is open whose links the browser can read")?;
+        let origin = origin.context().origin.clone();
+        let target = self.resolve(href)?;
+        self.leave_by(Address::of_target(&origin, &target))
+    }
+
+    /// Opens a link another tab's page showed ([`BrowserTab::read_link`]), as a new entry. It is a
+    /// navigation that page started, not the user: its cookies are the ones the link would carry.
+    pub fn open_link(&mut self, link: PageLink) -> Nav {
+        self.go_by(link, Meanwhile::Nothing)
     }
 
     /// Queues `url` for the system browser; the notice line says so (and it is returned).
@@ -2066,6 +2139,7 @@ impl BrowserTab {
     /// while it runs and once it stopped, or could not run. The page is told if it runs and asks to
     /// be.
     fn act_itself(&mut self, action: Action) -> Result<Tasks, Diagnostic> {
+        self.opened += 1;
         let refused = |why: String| Diagnostic::general("view", why);
         let framed = {
             let cell = self.guest.borrow();

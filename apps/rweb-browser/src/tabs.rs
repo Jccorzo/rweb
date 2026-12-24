@@ -1,28 +1,41 @@
-//! The window's tabs: an ordered list with one active, never empty.
+//! The window's tabs: the pages of its desks' tabs, and the one place that asks for changes to
+//! which there are and which show.
 //!
-//! The list also says which tab's web surface is shown: every select, new tab and close tells
-//! the window's [`WebSurfaces`] which tab is in front, and its pool shows that tab's surface
-//! and hides (or hibernates) the others.
+//! What tabs there are, in what order, on which desk, which is active and which are squares on
+//! the stage is [`Desks`]'. A move of it goes through [`Tabs::apply`], which has the pages, the web
+//! surfaces follow: a page is made for a tab that was opened, closed with one that was closed, and
+//! the window's [`WebSurfaces`] are told which tab is in front, whose surface their pool shows, hiding
+//! (or hibernating) the others. The find through the stage ([`StageFind`]) is asked with what the
+//! squares on screen show at the time, so it follows by itself.
+//!
+//! What the other methods say of tabs by index is of the desk in front, in its bar's order; a
+//! navigation or an answer that comes later finds its tab by id, on whatever desk it is
+//! ([`Tabs::tab`], [`Tabs::tab_mut`]). [`Tabs::new_tab`] and [`Tabs::select`] show one tab at a
+//! time, as a window without a stage does.
 
 use std::rc::Rc;
 
+use rweb_flow::flow::FindSummary;
 use rweb_runtime::Runtime;
 
 use crate::address::Address;
 use crate::ahead::{Ahead, MayGo, NotAhead};
+use crate::desks::{ContextRefused, Desks, StageEffect, StageMove, StageRefused};
 use crate::embedder::BrowserEmbedder;
-use crate::tab::{BrowserTab, Nav, Slot};
-use crate::web::{WebProfile, WebSurfaces};
+use crate::find::{StageFind, StageFindEvent, StageSearch};
+use crate::tab::{BrowserTab, Nav, Revision, Slot};
+use crate::web::{TabKey, WebProfile, WebSurfaces};
 
-/// The tab strip's model. Closing the last tab leaves one empty tab.
+/// The tabs of a window. The desk in front always has one: closing its last tab leaves one empty
+/// tab.
 #[derive(Debug)]
 pub struct Tabs {
     runtime: Rc<Runtime>,
     web: Rc<WebSurfaces>,
-    tabs: Vec<BrowserTab>,
-    active: usize,
-    next_id: u64,
-    ids: Vec<u64>,
+    desks: Desks,
+    /// The tabs' pages: of each desk, in its bar's order.
+    pages: Vec<Vec<BrowserTab>>,
+    find: StageFind,
 }
 
 impl Tabs {
@@ -37,21 +50,23 @@ impl Tabs {
 
     /// One empty tab on `runtime`, whose HTML pages go to `web`.
     pub fn with_web(runtime: Rc<Runtime>, web: Rc<WebSurfaces>) -> Self {
-        let mut t = Self {
+        let desks = Desks::new();
+        let page = |_| BrowserTab::with_web(runtime.clone(), web.clone());
+        let pages = desks.all().iter().map(|d| d.tabs().map(page).collect());
+        let t = Self {
+            pages: pages.collect(),
+            desks,
+            find: StageFind::Closed,
             runtime,
             web,
-            tabs: Vec::new(),
-            active: 0,
-            next_id: 0,
-            ids: Vec::new(),
         };
-        t.new_tab();
+        t.front();
         t
     }
 
     /// Moves every tab to `web` (see [`BrowserTab::set_web`]).
     pub fn set_web(&mut self, web: Rc<WebSurfaces>) {
-        for tab in &mut self.tabs {
+        for tab in self.pages.iter_mut().flatten() {
             tab.set_web(web.clone());
         }
         self.web = web;
@@ -68,36 +83,106 @@ impl Tabs {
         &self.web
     }
 
-    /// Opens an empty tab after the others and makes it active; its index.
-    pub fn new_tab(&mut self) -> usize {
-        self.tabs
-            .push(BrowserTab::with_web(self.runtime.clone(), self.web.clone()));
-        self.next_id += 1;
-        self.ids.push(self.next_id);
-        self.active = self.tabs.len() - 1;
+    /// The desks: which tabs there are, and where.
+    pub fn desks(&self) -> &Desks {
+        &self.desks
+    }
+
+    /// Makes a move of the desks, and has the pages and the web surfaces follow. What is left to the
+    /// window is what it returns, in order: what flies, and what a tab has to load. A move that is
+    /// refused changes nothing.
+    pub fn apply(&mut self, mv: StageMove) -> Result<Vec<StageEffect>, StageRefused> {
+        let effects = self.desks.apply(mv)?;
+        self.pages.resize_with(self.desks.all().len(), Vec::new);
+        let pages = &mut self.pages[self.desks.current_index()];
+        for effect in &effects {
+            match effect {
+                StageEffect::Opened(_) => {
+                    let page = BrowserTab::with_web(self.runtime.clone(), self.web.clone());
+                    pages.push(page);
+                }
+                StageEffect::Closed { index, .. } => pages.remove(*index).close(),
+                _ => {}
+            }
+        }
         self.front();
-        self.active
+        Ok(effects)
     }
 
-    /// Tells the surfaces which tab is in front.
+    /// The squares on screen, and what each shows: what the find through the stage is asked with.
+    fn shown(&self) -> Vec<(TabKey, Revision)> {
+        let on_screen = self.desks.on_screen().into_iter();
+        on_screen
+            .filter_map(|tab| Some((tab, self.tab(tab)?.revision())))
+            .collect()
+    }
+
+    /// The find through the stage: its query, while it is open.
+    pub fn stage_find(&self) -> &StageFind {
+        &self.find
+    }
+
+    /// Moves the find through the stage. What was found of an older query, in a tab that is not on
+    /// screen, or in what a square does not show any more, is dropped.
+    pub fn apply_find(&mut self, event: StageFindEvent) {
+        let shown = self.shown();
+        self.find.apply(event, &shown);
+    }
+
+    /// The searches the window still has to make for the find through the stage: of each square on
+    /// screen that was not searched for the query since what it shows may have changed. It answers
+    /// each with [`StageFindEvent::Summary`], also where nothing can be searched.
+    pub fn to_search(&self) -> Vec<StageSearch> {
+        self.find.to_search(&self.shown())
+    }
+
+    /// What the find through the stage found in square `tab`, by what it shows now.
+    pub fn found_in(&self, tab: TabKey) -> Option<FindSummary> {
+        self.find.found_in(tab, &self.shown())
+    }
+
+    /// What the find through the stage found in all of it ([`StageFind::total_label`]).
+    pub fn find_label(&self) -> String {
+        self.find.total_label(&self.shown())
+    }
+
+    /// Opens an empty tab after the others and makes it active, alone on the stage; its index.
+    pub fn new_tab(&mut self) -> usize {
+        // A group of one is never refused.
+        let _ = self.apply(StageMove::OpenGroup(1));
+        self.active_index()
+    }
+
+    /// The tabs on screen as the surfaces know them ([`BrowserTab::web_key`]), the active one first.
+    pub fn web_on_screen(&self) -> Vec<TabKey> {
+        let active = self.desks.current().active();
+        let mut shown = self.desks.on_screen();
+        shown.sort_by_key(|tab| Some(*tab) != active);
+        let tabs = shown.into_iter().filter_map(|tab| self.tab(tab));
+        tabs.map(BrowserTab::web_key).collect()
+    }
+
+    /// Tells the surfaces which tab is in front: none while the stage is empty.
     fn front(&self) {
-        self.web
-            .set_active(self.tabs.get(self.active).map(BrowserTab::web_key));
+        self.web.set_active(self.web_on_screen().first().copied());
     }
 
-    /// Hands what the web surfaces sent to their tabs (see [`BrowserTab::serve_web`]): the
-    /// navigations they started, by tab id, for the window to run. What no tab's surface sent
-    /// any more is dropped.
+    /// Hands what the web surfaces sent to their tabs, on every desk (see
+    /// [`BrowserTab::serve_web`]): the navigations they started, by tab id, for the window to run.
+    /// What no tab's surface sent any more is dropped.
     pub fn serve_web(&mut self) -> Vec<(u64, Nav)> {
         let mut navs = Vec::new();
-        for (tab, id) in self.tabs.iter_mut().zip(&self.ids) {
-            if let Some(nav) = tab.serve_web() {
-                navs.push((*id, nav));
+        for (desk, pages) in self.desks.all().iter().zip(&mut self.pages) {
+            for (id, tab) in desk.tabs().zip(pages) {
+                if let Some(nav) = tab.serve_web() {
+                    navs.push((id, nav));
+                }
             }
         }
         let held: Vec<_> = self
-            .tabs
+            .pages
             .iter()
+            .flatten()
             .filter_map(|t| match t.slot() {
                 Slot::Web(w) => Some(w.surface),
                 _ => None,
@@ -107,59 +192,78 @@ impl Tabs {
         navs
     }
 
-    /// Closes tab `index` (its runtime tab and everything it held go). The tab to its right
-    /// becomes active if it was, else the one before; the last tab closed leaves an empty
-    /// one. Returns whether `index` was a tab.
+    /// Closes tab `index` (its runtime tab and everything it held go). If it was active, the next
+    /// square on the stage is, and with no other square there the tab to its right, else the one
+    /// before ([`StageMove::Close`]); the last tab closed leaves an empty one. Returns whether
+    /// `index` was a tab.
     pub fn close(&mut self, index: usize) -> bool {
-        if index >= self.tabs.len() {
-            return false;
-        }
-        let mut tab = self.tabs.remove(index);
-        tab.close();
-        self.ids.remove(index);
-        if self.tabs.is_empty() {
-            self.new_tab();
-        } else if index < self.active || self.active >= self.tabs.len() {
-            self.active = self.active.saturating_sub(1).min(self.tabs.len() - 1);
-        }
-        self.front();
-        true
+        let tab = self.id(index);
+        tab.is_some_and(|tab| self.apply(StageMove::Close(tab)).is_ok())
     }
 
-    /// Makes tab `index` active; whether it exists.
+    /// Makes tab `index` active, alone on the stage unless it is a square already; whether it
+    /// exists.
     pub fn select(&mut self, index: usize) -> bool {
-        if index < self.tabs.len() {
-            self.active = index;
-            self.front();
-            true
-        } else {
-            false
-        }
+        self.id(index).is_some_and(|tab| {
+            let mv = if self.desks.current().is_on_stage(tab) {
+                StageMove::Focus(tab)
+            } else {
+                StageMove::Solo(tab)
+            };
+            self.apply(mv).is_ok()
+        })
     }
 
     /// The active tab's index.
     pub fn active_index(&self) -> usize {
-        self.active
+        let desk = self.desks.current();
+        let index = desk.active().and_then(|tab| desk.index_of(tab));
+        index.unwrap_or(0)
     }
 
     /// The active tab.
     pub fn active(&self) -> &BrowserTab {
-        &self.tabs[self.active]
+        &self.all()[self.active_index()]
     }
 
     /// The active tab, to change.
     pub fn active_mut(&mut self) -> &mut BrowserTab {
-        &mut self.tabs[self.active]
+        let index = self.active_index();
+        &mut self.pages[self.desks.current_index()][index]
     }
 
     /// Every tab, in strip order.
     pub fn all(&self) -> &[BrowserTab] {
-        &self.tabs
+        &self.pages[self.desks.current_index()]
     }
 
     /// Tab `index`, to change.
     pub fn get_mut(&mut self, index: usize) -> Option<&mut BrowserTab> {
-        self.tabs.get_mut(index)
+        self.pages[self.desks.current_index()].get_mut(index)
+    }
+
+    /// The tab with id `id`, on whatever desk it is.
+    pub fn tab(&self, id: TabKey) -> Option<&BrowserTab> {
+        let (desk, index) = self.desks.find(id)?;
+        self.pages.get(desk)?.get(index)
+    }
+
+    /// The tab with id `id`, on whatever desk it is, to change.
+    pub fn tab_mut(&mut self, id: TabKey) -> Option<&mut BrowserTab> {
+        let (desk, index) = self.desks.find(id)?;
+        self.pages.get_mut(desk)?.get_mut(index)
+    }
+
+    /// Square `square`, to be read for square `reader` or for something that acts for the user and
+    /// is no square (`None`). Everything that reads one square for another asks here: a square the
+    /// user locked is never handed out ([`Desks::may_read`]).
+    pub fn read_square(
+        &mut self,
+        reader: Option<TabKey>,
+        square: TabKey,
+    ) -> Result<&mut BrowserTab, ContextRefused> {
+        self.desks.may_read(reader, square)?;
+        self.tab_mut(square).ok_or(ContextRefused::NotOnScreen)
     }
 
     /// The user may go to `to` next: what is worth doing ahead of it is started. The one place
@@ -170,38 +274,53 @@ impl Tabs {
             MayGo::Typed(text) => {
                 let address = Address::parse(text).map_err(|e| NotAhead::NoAddress(e.0))?;
                 let shown = |tab: &BrowserTab| tab.history().has_shown(&address.origin);
-                if !self.tabs.iter().any(shown) {
+                if !self.pages.iter().flatten().any(shown) {
                     return Err(NotAhead::NeverShown);
                 }
                 let opening = self.runtime.connect_ahead(&address.origin);
                 Ok(Ahead::Connection(opening))
             }
-            MayGo::Link { tab, href } => self
-                .index_of(tab)
-                .and_then(|i| self.tabs.get(i))
-                .ok_or(NotAhead::NotShowing)?
-                .may_follow(href),
+            MayGo::Link { tab, href } => self.on_screen(tab)?.may_follow(href),
+            MayGo::InView { tab, href } => {
+                let page = self.on_screen(tab)?;
+                if self.desks.current().active() != Some(tab) {
+                    return Err(NotAhead::NotActive);
+                }
+                let fetch = page.fetch_ahead(href).map_err(NotAhead::NotFetched)?;
+                Ok(Ahead::Page(fetch))
+            }
         }
     }
 
-    /// A stable id per tab (not reused): what the window keys its per-tab views by.
+    /// Tab `tab`, if it is a square on screen: only from there does the user go anywhere.
+    fn on_screen(&self, tab: TabKey) -> Result<&BrowserTab, NotAhead> {
+        let page = self.tab(tab).ok_or(NotAhead::NotShowing)?;
+        if self.desks.is_on_screen(tab) {
+            Ok(page)
+        } else {
+            Err(NotAhead::Hidden)
+        }
+    }
+
+    /// A stable id per tab (not reused): what the window keys its per-tab views by, and the
+    /// [`Desks`] their squares.
     pub fn id(&self, index: usize) -> Option<u64> {
-        self.ids.get(index).copied()
+        self.desks.current().tabs().nth(index)
     }
 
     /// The index of the tab with id `id`.
     pub fn index_of(&self, id: u64) -> Option<usize> {
-        self.ids.iter().position(|&i| i == id)
+        self.desks.current().index_of(id)
     }
 
     /// How many tabs.
     pub fn len(&self) -> usize {
-        self.tabs.len()
+        self.all().len()
     }
 
     /// Never: there is always a tab. (For the lint's sake.)
     pub fn is_empty(&self) -> bool {
-        self.tabs.is_empty()
+        self.all().is_empty()
     }
 }
 
