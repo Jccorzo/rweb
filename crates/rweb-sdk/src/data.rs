@@ -9,7 +9,9 @@
 //! with the protocol; they are not part of the view format's vocabulary.
 //!
 //! [`PageData::encode`] and [`PageData::decode`] are the one definition of that encoding: the
-//! server writes it, the client runtime reads it, under [`PageData::DECODE_LIMITS`].
+//! server writes it, the client runtime reads it, under [`PageData::DECODE_LIMITS`]. Each value
+//! also has a form that any language can write, which has a version of its own:
+//! [`doc::content`](crate::doc::content) and [`scene::wire`](crate::scene::wire).
 
 use core::fmt;
 

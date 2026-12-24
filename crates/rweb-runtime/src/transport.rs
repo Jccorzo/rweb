@@ -21,6 +21,7 @@ use rweb::data::PageData;
 use rweb::doc::content::ContentReader;
 use rweb::doc::{DocBlock, Document};
 use rweb::rpc::RpcError;
+use rweb::scene::wire;
 use rweb_protocol::cookie::SiteContext;
 use rweb_protocol::frame::{Compressed, FrameError, StreamFlags, VersionSkew};
 use rweb_protocol::http::{self, DataKind, RequestMode};
@@ -483,9 +484,10 @@ pub fn decompress(c: &Compressed, limits: &FrameLimits) -> Result<Vec<u8>, LoadE
 }
 
 /// The `Accept` value of a page request: a frame stream, for a client that reads this level of
-/// the view vocabulary (a server sends a content page as a view only to one that says so).
+/// the view vocabulary and this version of the written form of a scene (a server sends a content
+/// page as a view, and a scene in that form, only to one that says so).
 fn accept_frames() -> String {
-    http::accept_level(rweb_view::vocab::LEVEL)
+    http::accept_frames(rweb_view::vocab::LEVEL, wire::FORMAT_VERSION)
 }
 
 /// The request for a page: `GET` with the frame media type, the mode and, for a client that
@@ -531,8 +533,8 @@ pub enum StreamItem {
     /// they came: still compressed, and not checked against the announcement yet (see
     /// [`crate::Runtime::accept_streamed_module`]).
     GuestBytes(Compressed),
-    /// A document or scene page's data (`DOCUMENT_ZSTD`, `SCENE_ZSTD`), decompressed and
-    /// decoded: the value the page renders.
+    /// A document or scene page's data (`DOCUMENT_ZSTD`, `SCENE_ZSTD`, `SCENE_DESC_ZSTD`),
+    /// decompressed and decoded: the value the page renders.
     Data {
         /// The value.
         data: PageData,
@@ -668,17 +670,28 @@ impl PageStream {
             Frame::FirstFrame(c) => StreamItem::FirstFrame(decompress(&c, &self.limits)?),
             Frame::Document(c) => self.data(DataKind::Document, &decompress(&c, &self.limits)?)?,
             Frame::Scene(c) => self.data(DataKind::Scene, &decompress(&c, &self.limits)?)?,
-            // Not asked for (`page_request`), but the same page.
-            Frame::FirstFramePlain(raw) => StreamItem::FirstFrame(raw),
-            Frame::DocumentPlain(raw) => self.data(DataKind::Document, &raw)?,
-            Frame::ScenePlain(raw) => self.data(DataKind::Scene, &raw)?,
+            Frame::SceneDesc(c) => scene(&decompress(&c, &self.scene_limits())?)?,
             Frame::Content(c) => self.content(&decompress(&c, &self.limits)?)?,
-            Frame::ContentPlain(raw) => self.content(&raw)?,
             Frame::ContentEnd => StreamItem::ContentEnd,
             Frame::GuestBytes(c) => StreamItem::GuestBytes(c),
             Frame::ServerPage(p) => StreamItem::ServerPage(p),
             Frame::ServerError(e) => StreamItem::ServerError(e),
+            // Not asked for (`page_request`), but the same page.
+            Frame::FirstFramePlain(raw) => StreamItem::FirstFrame(raw),
+            Frame::DocumentPlain(raw) => self.data(DataKind::Document, &raw)?,
+            Frame::ScenePlain(raw) => self.data(DataKind::Scene, &raw)?,
+            Frame::SceneDescPlain(raw) => scene(&raw)?,
+            Frame::ContentPlain(raw) => self.content(&raw)?,
         })
+    }
+
+    /// What a scene in its written form may decompress to: no more than one can be.
+    fn scene_limits(&self) -> FrameLimits {
+        let most = self
+            .limits
+            .max_uncompressed_bytes
+            .min(wire::MAX_SCENE_BYTES as u32);
+        self.limits.with_max_uncompressed_bytes(most)
     }
 
     fn data(&self, kind: DataKind, bytes: &[u8]) -> Result<StreamItem, LoadError> {
@@ -710,6 +723,16 @@ impl PageStream {
     }
 }
 
+/// A scene page's data, in the form any language can write (`docs/SCENE.md`).
+fn scene(bytes: &[u8]) -> Result<StreamItem, LoadError> {
+    let scene = wire::decode(bytes)
+        .map_err(|e| LoadError::Frames(format!("the page's scene does not decode: {e}")))?;
+    Ok(StreamItem::Data {
+        data: PageData::Scene(Box::new(scene)),
+        bytes: bytes.len(),
+    })
+}
+
 /// A decoder's error as a load error: a stream of another major says which side is out of
 /// date.
 fn frame_error(e: FrameError) -> LoadError {
@@ -727,7 +750,9 @@ fn frame_kind(frame: &Frame) -> &'static str {
         Frame::GuestInput(_) => "guest input",
         Frame::FirstFrame(_) | Frame::FirstFramePlain(_) => "first frame",
         Frame::Document(_) | Frame::DocumentPlain(_) => "document",
-        Frame::Scene(_) | Frame::ScenePlain(_) => "scene",
+        Frame::Scene(_) | Frame::ScenePlain(_) | Frame::SceneDesc(_) | Frame::SceneDescPlain(_) => {
+            "scene"
+        }
         Frame::Content(_) | Frame::ContentPlain(_) => "content",
         Frame::ContentEnd => "content end",
         Frame::GuestBytes(_) => "guest bytes",
@@ -830,13 +855,7 @@ pub(crate) async fn open_request(
 /// relative path, control characters) is refused: a page reaches other origins only through
 /// capabilities.
 pub fn asset_url(origin: &str, src: &str) -> Result<String, String> {
-    let ok = src.starts_with('/')
-        && !src.starts_with("//")
-        && src.len() <= crate::nav::MAX_TARGET_BYTES
-        && !src
-            .chars()
-            .any(|c| c.is_control() || c.is_whitespace() || c == '\\');
-    if ok {
+    if rweb_protocol::url::is_origin_path(src) {
         Ok(format!("{origin}{src}"))
     } else {
         Err(format!(

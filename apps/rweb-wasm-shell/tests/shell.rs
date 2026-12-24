@@ -16,7 +16,7 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use http_body_util::BodyExt;
@@ -2377,15 +2377,15 @@ impl Setup {
     }
 }
 
-/// Lets what was spawned go on until `done`.
+/// Lets what was spawned go on until `done`. A page its server runs has a thread of its own, so
+/// how many turns of this one that takes says nothing. The deadline is a deadlock guard only.
 async fn until(what: &str, done: impl Fn() -> bool) {
-    for _ in 0..10_000 {
-        if done() {
-            return;
-        }
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !done() {
+        assert!(Instant::now() < deadline, "never: {what}");
         tokio::task::yield_now().await;
+        std::thread::yield_now();
     }
-    panic!("never: {what}");
 }
 
 fn one(seq: &str, events: usize) -> (String, usize) {

@@ -134,7 +134,7 @@ export function decodeStream(bytes: Uint8Array): { flags: number; frames: { kind
     const raw = u32(i + 1);
     const wire = u32(i + 5);
     const payload = at(i + 9, wire);
-    frames.push({ kind, payload: (kind >= 0x42 && kind <= 0x45) || kind === 0x4a ? openRaw(payload, raw) : payload });
+    frames.push({ kind, payload: (kind >= 0x42 && kind <= 0x45) || kind === 0x4a || kind === 0x4d ? openRaw(payload, raw) : payload });
     i += 9 + wire;
   }
   return { flags: bytes[5]!, frames };

@@ -826,6 +826,25 @@ Nothing is on crates.io; every crate has `publish = false`.
     of each);
   - `rweb-bench --shell-check` follows a link from a page of one module to a page of the other in
     Chrome, and back.
+- A 3D scene as bytes that any language can write (`docs/SCENE.md`): a camera, lights, models by their
+  address, a background and a shader, with limits, a version and a name for every error:
+  - `rweb-protocol`: the frames `SCENE_DESC_ZSTD` and `SCENE_DESC`, allowed where `SCENE_ZSTD` and
+    `SCENE` are; the `scene` parameter of the frame media type, with which a client says which version
+    it reads (`http::asked_scene`, `accept_frames`); `url::is_origin_path`, the rule for the address
+    of a model or an image; `vectors/scene.json`, for a writer or a reader in any language;
+  - `rweb-sdk`: `rweb::scene::wire`: `encode`, `decode`, the limits and `SceneError`. A page builds its
+    `Scene3dDesc` as before;
+  - `rweb-server`: a 3D page's scene goes in this form to a client that says it reads it, full,
+    frame-only and plain streams alike; to any other client, and when the scene has no such form,
+    it goes as before. Why a scene has none is a warning in the log, once per route;
+  - `rweb-runtime`: asks for pages with the version it reads, and shows a scene that comes in either
+    form; one that breaks the form is a load error that says what is wrong. The desktop browser draws
+    the same of both;
+  - `sdk/typescript`: `scenePage`, a page that shows a scene and says the same in words, for whoever
+    gets no scene; `encodeScene`, which refuses a member that a scene does not have, `decodeScene` and
+    `SceneError`; `FrameWriter.scene`, `askedScene`, `isOriginPath`;
+  - `examples/node-pages`: the showroom of the orders example (`/showroom`), with models it makes when it
+    starts; `rweb-bench --shell-check` reads it in Chrome, in words.
 
 ### Changed
 

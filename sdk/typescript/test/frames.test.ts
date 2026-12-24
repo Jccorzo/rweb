@@ -8,6 +8,7 @@ import * as zlib from "node:zlib";
 import { FrameError } from "../src/errors.js";
 import { errorStream, failedPageStream, FrameWriter, livePageStream, MAX_FRAME_BYTES, MAX_TARGET_BYTES, pageStream } from "../src/frames.js";
 import { capabilityMask } from "../src/protocol.js";
+import { SCENE_LIMITS } from "../src/scene.js";
 import { toHex } from "../src/wire.js";
 import { headerFits, nativeZstdAvailable, rawZstdFrame, zstdFrame } from "../src/zstd.js";
 
@@ -135,6 +136,19 @@ test("the writer refuses what a reader would refuse, writing nothing", () => {
   refuses(() => new FrameWriter(true).routeHeader("/").content(nothing).content(nothing), "out_of_order");
   assert.doesNotThrow(() => data().content(nothing).serverError(500, "x").finish());
   assert.doesNotThrow(() => new FrameWriter(true).routeHeader("/").content(nothing).finish());
+  // Or its scene, whole, and nothing else.
+  refuses(() => data().scene(nothing).scene(nothing), "out_of_order");
+  refuses(() => data().scene(nothing).content(nothing), "out_of_order");
+  refuses(() => data().content(nothing).scene(nothing), "out_of_order");
+  refuses(() => new FrameWriter().routeHeader("/").scene(nothing), "out_of_order");
+  refuses(() => new FrameWriter(true).routeHeader("/").scene(nothing).firstFrame(nothing), "out_of_order");
+  refuses(() => new FrameWriter(false, true).scene(nothing), "out_of_order");
+  for (const form of ["raw", "plain"] as const) {
+    refuses(() => data().scene(new Uint8Array(SCENE_LIMITS.sceneBytes + 1), form), "frame_too_large");
+    assert.doesNotThrow(() => data().scene(new Uint8Array(SCENE_LIMITS.sceneBytes), form).finish());
+  }
+  assert.doesNotThrow(() => data().scene(nothing).serverError(500, "x").finish());
+  assert.doesNotThrow(() => new FrameWriter(true).routeHeader("/").scene(nothing).finish());
   // A refused frame leaves the stream as it was.
   const w = new FrameWriter().routeHeader("/");
   refuses(() => w.firstFrame(new Uint8Array(MAX_FRAME_BYTES + 1)), "frame_too_large");

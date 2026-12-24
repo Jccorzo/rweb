@@ -40,8 +40,8 @@ pub fn order_actions(id: u64, window: &mut Window, cx: &mut App) -> Div {
 
 | Crate | What it is | State |
 |---|---|---|
-| `crates/rweb-protocol` | The wire protocol, major 2: frame streams (incremental decoder for hostile input, encoder, the frame order rules in one place, a refused major said as which side is out of date), the route header, the guest module's announcement and input, schema hashes as values, capability masks, header names and values, content negotiation, URL paths, route patterns, HTTP cookie parsing and matching (RFC 6265), the one absolute URL parser, the manifest grammar and the page and server function signature rules the macros check. `vectors/server-driven.json` is what a server of server-driven pages answers, request by request, as data for a server in any language. Builds for `wasm32-unknown-unknown`. See [`docs/PROTOCOL.md`](docs/PROTOCOL.md). | built |
-| `crates/rweb-sdk` (library `rweb`) | What apps import: `#[page]` (an interactive page runs in the browser or, with `runs = server`, on its server), `#[server]`, `manifest!`, opaque capability values, the document model, declarative 3D scene descriptions, the RPC client side, the manifest types. Builds for `wasm32-unknown-unknown`. | built |
+| `crates/rweb-protocol` | The wire protocol, major 2: frame streams (incremental decoder for hostile input, encoder, the frame order rules in one place, a refused major said as which side is out of date), the route header, the guest module's announcement and input, schema hashes as values, capability masks, header names and values, content negotiation, URL paths, route patterns, HTTP cookie parsing and matching (RFC 6265), the one absolute URL parser, the manifest grammar and the page and server function signature rules the macros check. `vectors/server-driven.json` is what a server of server-driven pages answers, request by request, as data for a server in any language; `vectors/scene.json` is scenes and their bytes. Builds for `wasm32-unknown-unknown`. See [`docs/PROTOCOL.md`](docs/PROTOCOL.md). | built |
+| `crates/rweb-sdk` (library `rweb`) | What apps import: `#[page]` (an interactive page runs in the browser or, with `runs = server`, on its server), `#[server]`, `manifest!`, opaque capability values, the document model, declarative 3D scene descriptions and their form as bytes, the RPC client side, the manifest types. Builds for `wasm32-unknown-unknown`. | built |
 | `crates/rweb-macros` | The proc macros behind `#[page]`, `#[server]` and `manifest!`. | built |
 | `crates/rweb-server` | The server, built from the app's manifest, its native pages and server functions, and its guest modules (one, or several that share its pages): the one schema hash computation, an axum server (HTTP/1.1 and HTTP/2) with negotiation, frame streams that announce the guest module and send the route header before the loader finishes, the page's first frame rendered natively, document and scene pages as data, HTML and Markdown rendering, the guest module, wasm shell and RPC endpoints, and a bounded table of the pages whose logic stays on the server, with the endpoint their events come to. See [`docs/SERVER.md`](docs/SERVER.md). | built |
 | `crates/rweb-runtime` | A browser tab without a window: transport, the tab state machine, document and scene pages kept as data, interactive pages held for their guest and the guest pages that run them, pages driven by their server under the same checks, verified guest modules kept in memory and on disk and fetched and compiled once for every page that needs one at the time, capabilities, memory limits, pages fetched ahead of a link being followed (bounded, never authority), and a native fetcher with a cookie jar, connections kept open per origin or opened ahead of a request, and TLS sessions resumed per origin (feature `native`). Its core builds for `wasm32-unknown-unknown`. See [`docs/RUNTIME.md`](docs/RUNTIME.md). | built |
@@ -53,7 +53,7 @@ pub fn order_actions(id: u64, window: &mut Window, cx: &mut App) -> Div {
 | `apps/rweb-browser` | The desktop browser on GPUI: tabs, history across origins with scroll restore, a URL bar with security state and retry, permission prompts in the chrome with revocable grant pills, find and copy, a devtools drawer (what produces the page and where its guest module came from, transfers, memory, GPU, diagnostics, console, cookies), an in-memory cookie jar per process, a tab router that sends HTML answers through the HTML fallback policy (set on the command line) and hands a sign-in back to the Rust page with its session, HTML pages in WebKit web views over the page area on macOS with an engine badge in the URL bar, links' pages, of documents and of interactive pages, fetched ahead from the page's own origin when the pointer rests on them (`--no-fetch-ahead` turns it off) and drawn at once when followed, connections opened ahead to another origin the user may go to (`--no-connect-ahead` turns it off), `--smoke`. Documents and scenes come as their data, interactive pages run as their guest modules, a page whose guest cannot run shows its first frame, not interactive, with why, a page whose logic stays on its server runs with no module at all, and a stream of another protocol major shows a page saying whether the site or the browser is out of date. The window needs feature `gpui`. See [`docs/BROWSER.md`](docs/BROWSER.md). | built |
 | `crates/rweb-host` | The guest host's core, without an engine: the guest lifecycle and its one mover, the limits, the interface checks (also read from a module's bytes), the driver that runs a guest page with the queue of what the user did meanwhile, the rules by which a page is driven by its server, and the view reader. The client runtime and the wasm shell both use it. Builds for `wasm32-unknown-unknown`. See [`docs/GUEST.md`](docs/GUEST.md). | built |
 | `apps/rweb-wasm-shell` | The WebAssembly shell that makes interactive pages interactive in ordinary browsers: a small host that takes over the first frame in the server's HTML, runs the page's guest module with the browser's WebAssembly in a dedicated worker, or exchanges events with the server that keeps the page's logic, applies the view batches to the DOM in place and carries out the page's requests with `fetch`. See [`docs/WEB.md`](docs/WEB.md). | built |
-| `sdk/typescript` | A second implementation of the view format's producer side, in TypeScript for Node, with no runtime dependencies: its tables generated from the vocabulary file, elements to build a tree with, canonical snapshots, the producer's patches between two trees, the retained tree, the text forms, the same HTML, frame streams at protocol major 2 with the first frame as a zstd frame, negotiation as the Rust server does it, route patterns with checked parameters, and a site served by Node's own `http` module. A page's logic runs in it too, as plain functions over a state: it is the second server that drives pages (events, a bounded table of open pages, answers that come in parts), so the desktop browser opens such a page and clicks through it with no module and nothing of its own changed. It serves articles too, sent a screen at a time and as plain HTML. Checked against the conformance vectors, against the Rust producer on generated trees, and against the Rust server on one page written for both. Given the wasm shell's files, its HTML loads them and an ordinary browser runs those pages too; without them it shows their HTML, not interactive. See [`sdk/typescript/README.md`](sdk/typescript/README.md). | built |
+| `sdk/typescript` | A second implementation of the view format's producer side, in TypeScript for Node, with no runtime dependencies: its tables generated from the vocabulary file, elements to build a tree with, canonical snapshots, the producer's patches between two trees, the retained tree, the text forms, the same HTML, frame streams at protocol major 2 with the first frame as a zstd frame, negotiation as the Rust server does it, route patterns with checked parameters, and a site served by Node's own `http` module. A page's logic runs in it too, as plain functions over a state: it is the second server that drives pages (events, a bounded table of open pages, answers that come in parts), so the desktop browser opens such a page and clicks through it with no module and nothing of its own changed. It serves articles too, sent a screen at a time and as plain HTML, and 3D scenes, described as plain objects. Checked against the conformance vectors, against the Rust producer on generated trees, and against the Rust server on one page written for both. Given the wasm shell's files, its HTML loads them and an ordinary browser runs those pages too; without them it shows their HTML, not interactive. See [`sdk/typescript/README.md`](sdk/typescript/README.md). | built |
 | `tools/rweb-shell-build` | Builds the shell's served files (wasm-bindgen as a library) and its loader, with the worker's source written into it. | built |
 | `tools/rweb-guest-build` | Builds an app's guest module (its client build for `wasm32-unknown-unknown`) and prints its hash, the identity of the app build it belongs to, and its size. | built |
 | `sdk/zig` | A guest SDK in Zig, written from the guest contract and the view format alone: records with every length checked, a retained tree whose changes are a call's patch, requests and answers, the entry points, the self-description written by its build, tables generated from the vocabulary file. Tested against the shared conformance vectors. See [`sdk/zig/README.md`](sdk/zig/README.md). | built |
@@ -138,18 +138,19 @@ cargo run -p rweb-browser --features gpui -- localhost:3000/counter
 (cd examples/zig-guest && zig build update)                   # after changing page/counter.zig
 ```
 
-`examples/node-pages` is six pages written in TypeScript, served by plain Node `http`
+`examples/node-pages` is seven pages written in TypeScript, served by plain Node `http`
 ([its README](examples/node-pages/README.md)). Three have their logic in that server: `/basket` (a
 counter, a list, a form), `/note` (a note in the browser's store) and `/orders/{id}/parcel` (where
 the parcel of an order is, which changes while you look). `/hello/{name}` has none, and
 the desktop browser says that it does not respond to input. `/guide` and `/handbook/{chapters}` are
-articles, which the desktop browser draws as it draws a Rust server's documents. `apps/rweb-browser/tests/node_driven.rs`
+articles, which the desktop browser draws as it draws a Rust server's documents, and `/showroom` is
+the 3D page of `examples/orders`, its models generated too. `apps/rweb-browser/tests/node_driven.rs`
 takes the browser through `/basket` and the parcel's page, and through the same pages written in
 Rust, with the same tree after every step and the same bytes in the answers, and sends both servers
 the requests of `crates/rweb-protocol/vectors/server-driven.json`, most of which no browser sends;
-`node_pages.rs` compares what the two serve of `/hello/{name}`, failures included, and of `/guide`,
-written as a `Document` in Rust: the same view tree, the same text on screen. With Node 20 or
-later:
+`node_pages.rs` compares what the two serve of `/hello/{name}`, failures included, of `/guide`,
+written as a `Document` in Rust: the same view tree, the same text on screen, and of `/showroom`: the
+same bytes, the same scene for the renderer. With Node 20 or later:
 
 ```sh
 cd sdk/typescript && npm ci --ignore-scripts && npm run build && cd ../..
@@ -189,7 +190,7 @@ as a server build and as a client build, and test the macros' output in both.
   second request. A document or 3D page needs no code at all: the server calls the page natively
   with its loader's result and sends the document or scene, and the browser draws that. A document
   goes as a view tree any language can write, its first screen first: the browser draws that while
-  the rest is on its way. An
+  the rest is on its way. A scene goes in a form of its own that any language can write too. An
   interactive page asked for as HTML shows its first frame, written with the same element
   definition the wasm shell uses.
 - **One schema hash.** `rweb_server::build::schema_hash` is the only definition of a server
@@ -207,7 +208,8 @@ server sends to clients and what it refuses is in [`docs/SERVER.md`](docs/SERVER
 boundaries and what is not defended against are in [`docs/SECURITY.md`](docs/SECURITY.md).
 [`docs/SERVER_DRIVEN.md`](docs/SERVER_DRIVEN.md) says how a server in any language drives a page. The
 view format, the UI tree as bytes that interactive pages reach the desktop browser and the wasm
-shell in, is specified in [`docs/VIEW.md`](docs/VIEW.md). The guest contract, how a page whose logic is a
+shell in, is specified in [`docs/VIEW.md`](docs/VIEW.md), and a 3D scene as bytes that any language
+can write in [`docs/SCENE.md`](docs/SCENE.md). The guest contract, how a page whose logic is a
 WebAssembly module talks to its host, is in [`docs/GUEST.md`](docs/GUEST.md).
 
 ## Checks
@@ -251,7 +253,7 @@ npm test                                                    # builds it and the 
 cd ../..
 node --test apps/rweb-wasm-shell/js/boot.test.mjs           # the wasm shell's loader, in Node
 cargo test -p rweb-view --test typescript -- --ignored      # against the Rust producer
-cargo test -p rweb-browser --test node_pages -- --ignored   # a Node page and article in the client runtime
+cargo test -p rweb-browser --test node_pages -- --ignored   # a Node page, article and scene in the client runtime
 cargo test -p rweb-browser --test node_driven -- --ignored  # a page Node drives, next to one Rust drives
 cargo test -p rweb-browser --all-features --test gpui node_server -- --ignored   # and in the window (GPUI: not in CI)
 ```

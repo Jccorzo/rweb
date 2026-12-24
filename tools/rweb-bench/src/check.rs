@@ -10,8 +10,8 @@
 //! Each check prints `ok` or why it failed; any failure fails the run. It writes nothing and
 //! times nothing. Then the Zig guest example's server (`examples/zig-guest`): a page with no
 //! first frame, whose guest was written in Zig against the guest contract alone. Last, a page
-//! that a server written in TypeScript drives (`examples/node-pages`), and its articles, which
-//! nothing runs ([`article`]).
+//! that a server written in TypeScript drives (`examples/node-pages`), and its articles and its 3D
+//! page in words, which nothing runs ([`article`]).
 
 mod article;
 mod behaviours;

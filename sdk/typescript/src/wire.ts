@@ -184,6 +184,14 @@ export class ByteReader {
     }
   }
 
+  /** An IEEE 754 binary32, little-endian, whatever number it is. */
+  f32le(): number {
+    if (this.left < 4) throw new ViewError("unexpected_end", "the bytes end where a number is due", { offset: this.offset + this.left });
+    const n = new DataView(this.bytes.buffer, this.bytes.byteOffset + this.at, 4).getFloat32(0, true);
+    this.at += 4;
+    return n;
+  }
+
   /** A length and that many bytes, as a reader of their own. */
   sized(): ByteReader {
     const first = this.offset;

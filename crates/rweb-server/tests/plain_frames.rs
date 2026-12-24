@@ -118,6 +118,7 @@ fn plain(frame: Frame) -> Frame {
         Frame::FirstFrame(c) => Frame::FirstFramePlain(raw(c)),
         Frame::Document(c) => Frame::DocumentPlain(raw(c)),
         Frame::Scene(c) => Frame::ScenePlain(raw(c)),
+        Frame::SceneDesc(c) => Frame::SceneDescPlain(raw(c)),
         other => unnamed(other),
     }
 }

@@ -2,7 +2,9 @@
 
 `rweb-3d` shows a page's `Scene3dDesc`: glTF models with physically based shading, lights, an
 orbit camera, picking, and an optional full-surface WGSL shader written by the page. A page
-builds the description with the SDK (`rweb::scene`); the runtime hands it to the view;
+builds the description with the SDK (`rweb::scene`, or in TypeScript `scenePage`); it reaches the
+browser as bytes that any language can write ([`SCENE.md`](SCENE.md)), or in the Rust SDK's own
+encoding when the server or the scene does not have that form; the runtime hands it to the view;
 nothing the page writes reaches a GPU without passing the checks below.
 
 ```rust

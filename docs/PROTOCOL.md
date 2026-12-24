@@ -31,8 +31,8 @@ Negotiation follows RFC 9110. Each representation gets the quality (`q`, default
 specific media range that matches it (`type/subtype` over `type/*` over `*/*`; of several
 equally specific ones, the last); a range whose `q` is not a valid qvalue (`0`, `1`, `0.`,
 `0.d`, `0.dd`, `0.ddd`, `1.`, `1.0`, `1.00`, `1.000`) is ignored; type and subtype compare
-case-insensitively (ASCII); parameters other than `q` are ignored, except `frames` and `level` on
-the frame stream's own media type (below), which never change what is picked. The highest non-zero quality
+case-insensitively (ASCII); parameters other than `q` are ignored, except `frames`, `level` and
+`scene` on the frame stream's own media type (below), which never change what is picked. The highest non-zero quality
 wins. On equal quality, the representation matched by the more specific range wins, then the
 earlier of HTML, Markdown, frame stream. Several `Accept` headers are one list, joined with
 `, `; one whose value is not visible ASCII (spaces and tabs allowed) leaves the request as if it
@@ -56,6 +56,12 @@ content (section 4.12) only to a client whose level is 6 or more. To any other i
 always did (section 4.9). Nothing else of a stream depends on it: a page's view frames are the same
 at every level, and an older reader draws the fallback of what it does not know. A server that does
 not know the parameter ignores it.
+
+A client says the same way which version of the written form of a scene it reads (`docs/SCENE.md`):
+`Accept: application/x-rweb-frame;level=6;scene=1`, a number as `level` is, read where it is read. A
+server sends a `SCENE_DESC_ZSTD` or a `SCENE_DESC` (section 4.9) only to a client that said a version
+of 1 or more, and no scene of a later version than that. What any other client gets is in section 4.9.
+A server that does not know the parameter ignores it.
 
 Every page response carries `Vary: Accept, X-Rweb-Mode, X-Rweb-Purpose, X-Rweb-Guests`: the
 body depends on all four (the last three only for frame streams, which a server may decline
@@ -323,6 +329,8 @@ arrive.
 | `0x4A` | `CONTENT_ZSTD` | zstd | some of a document page's content, as view snapshots (4.12) |
 | `0x4B` | `CONTENT` | no | what `CONTENT_ZSTD` carries, as it is (4.11) |
 | `0x4C` | `CONTENT_END` | no | nothing: the content before it is all of the page (4.12) |
+| `0x4D` | `SCENE_DESC_ZSTD` | zstd | a 3D page's scene, as any language writes it (4.9) |
+| `0x4E` | `SCENE_DESC` | no | what `SCENE_DESC_ZSTD` carries, as it is (4.11) |
 | `0x7F` | `SERVER_ERROR` | no | server error (4.6) |
 
 Kinds `0x02` to `0x05` are retired (section 5). Unknown kinds in `0x40..=0x7E` are optional
@@ -370,17 +378,17 @@ A stream moves through these phases; a frame not allowed in the current phase is
 | awaiting guest bytes | `GUEST_BYTES_ZSTD` | tail |
 | unannounced | `FIRST_FRAME_ZSTD` | framed |
 | framed | `SERVER_PAGE` | tail |
-| awaiting frame (`FRAME_ONLY`) | `FIRST_FRAME_ZSTD`, `DOCUMENT_ZSTD`, `SCENE_ZSTD` | tail |
+| awaiting frame (`FRAME_ONLY`) | `FIRST_FRAME_ZSTD`, `DOCUMENT_ZSTD`, `SCENE_ZSTD`, `SCENE_DESC_ZSTD` | tail |
 | awaiting frame (`FRAME_ONLY`) | `CONTENT_ZSTD` | begun |
 | begun | `CONTENT_END` | tail |
-| awaiting data (`PAGE_DATA`) | `DOCUMENT_ZSTD`, `SCENE_ZSTD` | tail |
+| awaiting data (`PAGE_DATA`) | `DOCUMENT_ZSTD`, `SCENE_ZSTD`, `SCENE_DESC_ZSTD` | tail |
 | awaiting data (`PAGE_DATA`), growing | `CONTENT_ZSTD` | growing |
 | growing | `CONTENT_END` | tail |
 | tail | nothing but ignorable kinds | |
 | failed | nothing | |
 
-`FIRST_FRAME`, `DOCUMENT`, `SCENE` and `CONTENT` are allowed where the compressed kind that carries
-the same is, in its place, and lead where it leads.
+`FIRST_FRAME`, `DOCUMENT`, `SCENE`, `CONTENT` and `SCENE_DESC` are allowed where the compressed kind
+that carries the same is, in its place, and lead where it leads.
 
 `SERVER_ERROR` is allowed in every phase except failed, and moves to failed: it may replace any
 frame, and nothing follows it. A stream may end only in tail, failed, unannounced, framed or
@@ -504,7 +512,7 @@ In a full stream the server sends it after the route header and before `GUEST_IN
 `FRAME_ONLY` flag: the route header, then the page's frame, if it has one, and nothing else: no
 `GUEST_MODULE`, no `GUEST_INPUT`. An interactive page's
 frame is its first frame; a document page's is its `DOCUMENT_ZSTD` and a 3D page's its
-`SCENE_ZSTD` (section 4.9), or, for a client that takes content, the first `CONTENT_ZSTD` of a
+`SCENE_ZSTD` or `SCENE_DESC_ZSTD` (section 4.9), or, for a client that takes content, the first `CONTENT_ZSTD` of a
 document page, with a `CONTENT_END` after it when that is all of it (section 4.12). A page whose render fails ends after the route header; a loader
 that fails sends its `SERVER_ERROR` instead of the frame. The flag tells the server's logs and a reader that this is
 not a load. Nothing with a side effect runs beyond the loader.
@@ -528,7 +536,7 @@ result, and the client draws what comes. A full load of such a page gets a strea
 
 ```text
 ROUTE_HEADER      the route and the capabilities
-DOCUMENT_ZSTD     or SCENE_ZSTD: the page's value
+DOCUMENT_ZSTD     or SCENE_ZSTD, or SCENE_DESC_ZSTD: the page's value
 ```
 
 and nothing else: no guest frames. A document page sends its content instead (section 4.12) to a
@@ -546,17 +554,32 @@ part of the view vocabulary (`docs/VIEW.md`). A reader decodes them as hostile: 
 reader bounds nesting at 192 levels and the number of values at the frame limit, and refuses
 trailing bytes.
 
+A scene has a second form, `SCENE_DESC_ZSTD`, for a client that says it reads it (section 1): a zstd
+frame whose decompressed bytes are the scene as `docs/SCENE.md` describes it. It is no SDK's encoding,
+so a server in any language can write it, and it has a version and limits of its own. It says the
+same page: a stream carries one of the two, never both. A scene that has no such form (one past its
+limits, say, or with a number or an address it does not allow) goes to every client as a
+`SCENE_ZSTD`, from a server that can write one.
+
+**A server in another language** writes the scene in this second form alone. `SCENE_ZSTD` it need not
+write: a client that does not say it reads the second form gets a page that says in words what the scene
+shows, as any page of that server's that is read: its content (section 4.12), one first frame when the
+client is older still, HTML and Markdown.
+
 The size of each data frame is recorded as a first frame's is: raw and compressed, against the
 same first-flight budget, and never enforced. A document sent as its value is not split, however
 long.
 
-**When `DOCUMENT_ZSTD` can be retired.** Two readers still need it. One is a client that does not
-name a level of 6 or more: every client from before content frames. The other is any client, for a
-document that is past what a reader takes as content (section 4.12). The kind, and its plain twin,
-can go when both have: with the next protocol major, whose clients all read content, once a server
-answers a document past those limits with an error or splits it over pages. Until then a server
-sends it and a reader reads it. Retiring it takes the postcard encoding of `Document` out of the
-protocol, the last page value but the scene that only one language writes.
+**When `DOCUMENT_ZSTD` and `SCENE_ZSTD` can be retired.** Two readers still need each. One is a
+client that does not say it reads the newer form: every client from before content frames names no
+level of 6 or more, and every client from before the written form of a scene names no version of it.
+The other is any client, for a value the newer form does not hold: a document that is past what a
+reader takes as content (section 4.12), a scene that `docs/SCENE.md` refuses. The two kinds, and
+their plain twins, can go when both have: with the next protocol major, whose clients all read both
+forms, once a server answers such a value with an error, or splits the document over pages and mends
+the scene. Until then a server sends them and a reader reads them. Retiring them takes the postcard
+encodings of `Document` and `Scene3dDesc` out of the protocol, the last page values that only one
+language writes.
 
 ### 4.10 Server-driven page
 
@@ -594,10 +617,10 @@ frame, no token, and no instance is made.
 
 A client that asked for plain frames (`frames=plain`, section 1) gets a stream with no compressed
 payload in it: the page's first frame comes in a `FIRST_FRAME`, a document or a scene in a
-`DOCUMENT` or a `SCENE`, its content in `CONTENT` frames, each holding exactly the bytes its compressed twin decompresses to, and a
+`DOCUMENT`, a `SCENE` or a `SCENE_DESC`, its content in `CONTENT` frames, each holding exactly the bytes its compressed twin decompresses to, and a
 guest module's bytes never come in the stream (`X-Rweb-Guests` is checked and otherwise ignored):
 the module is at its address, section 3.4. Nothing else of the stream differs. A server sends the
-four kinds only to a client that asked: one that did not know them would skip them.
+five kinds only to a client that asked: one that did not know them would skip them.
 
 What is worth compressing is compressed by HTTP instead, for the client's HTTP to undo: a server
 may give the answer a `Content-Encoding` the request's `Accept-Encoding` takes, as long as that

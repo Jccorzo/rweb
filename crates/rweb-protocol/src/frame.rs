@@ -53,9 +53,9 @@
 //! A stream flagged [`StreamFlags::FRAME_ONLY`] (the answer to an `X-Rweb-Mode: frame`
 //! request) holds the route header, then at most one `FIRST_FRAME_ZSTD`, and nothing else: no
 //! guest module and no input. It may end right after the route header (the page has no first
-//! frame). For a document or scene page, the frame is its `DOCUMENT_ZSTD` or `SCENE_ZSTD`
-//! instead of a first frame, or the first `CONTENT_ZSTD` of its content, with a `CONTENT_END`
-//! after it when that is all of it.
+//! frame). For a document or scene page, the frame is its `DOCUMENT_ZSTD`, `SCENE_ZSTD` or
+//! `SCENE_DESC_ZSTD` instead of a first frame, or the first `CONTENT_ZSTD` of its content, with a
+//! `CONTENT_END` after it when that is all of it.
 //!
 //! # Page-data streams
 //!
@@ -66,6 +66,9 @@
 //!   page's `Document` (the SDK's value);
 //! - `SCENE_ZSTD` (`0x44`, [`Frame::Scene`]): zstd-compressed postcard bytes of the page's
 //!   `Scene3dDesc`;
+//! - `SCENE_DESC_ZSTD` (`0x4D`, [`Frame::SceneDesc`]): the page's scene in the form any language
+//!   can write (`docs/SCENE.md`), zstd-compressed. It is sent to a client that said it reads that
+//!   form ([`asked_scene`](crate::http::asked_scene));
 //! - `CONTENT_ZSTD` (`0x4A`, [`Frame::Content`]), any number of them, and then one `CONTENT_END`
 //!   (`0x4C`, [`Frame::ContentEnd`]): a document page as view trees, a screen at a time. Each
 //!   holds view snapshot batches, each after its length, zstd-compressed together: articles whose
@@ -78,9 +81,9 @@
 //! # Plain frames
 //!
 //! A client that asked for plain frames ([`Payloads::Plain`](crate::http::Payloads::Plain))
-//! gets no compressed kind: `FIRST_FRAME` (`0x47`), `DOCUMENT` (`0x48`), `SCENE` (`0x49`) and
-//! `CONTENT` (`0x4B`) carry what their compressed twins do as it is, in the same places ([`FrameKind::plain`]), and
-//! a module's bytes stay at its address.
+//! gets no compressed kind: `FIRST_FRAME` (`0x47`), `DOCUMENT` (`0x48`), `SCENE` (`0x49`),
+//! `CONTENT` (`0x4B`) and `SCENE_DESC` (`0x4E`) carry what their compressed twins do as it is, in
+//! the same places ([`FrameKind::plain`]), and a module's bytes stay at its address.
 //!
 //! # Unknown frame kinds
 //!
@@ -172,7 +175,7 @@ impl StreamFlags {
     /// mode request): no guest module, no input.
     pub const FRAME_ONLY: Self = Self(1 << 4);
     /// Bit 5: the stream carries the route header and the page's data only (a document page's
-    /// `DOCUMENT_ZSTD` or a scene page's `SCENE_ZSTD`).
+    /// `DOCUMENT_ZSTD` or content, or a scene page's `SCENE_ZSTD` or `SCENE_DESC_ZSTD`).
     pub const PAGE_DATA: Self = Self(1 << 5);
     /// No flags.
     pub const NONE: Self = Self(0);
@@ -268,6 +271,10 @@ pub enum FrameKind {
     ContentPlain = 0x4B,
     /// `0x4C`: the content frames before it are all of the page. It carries nothing.
     ContentEnd = 0x4C,
+    /// `0x4D`: a 3D scene page's scene, in the form `docs/SCENE.md` describes, zstd-compressed.
+    SceneDesc = 0x4D,
+    /// `0x4E`: what a [`FrameKind::SceneDesc`] carries, not compressed.
+    SceneDescPlain = 0x4E,
     /// `0x7F`: the server failed ([`ServerError`]); the stream ends.
     ServerError = 0x7F,
 }
@@ -285,7 +292,7 @@ pub enum KindClass {
 
 impl FrameKind {
     /// Every known kind.
-    pub const ALL: [FrameKind; 15] = [
+    pub const ALL: [FrameKind; 17] = [
         Self::RouteHeader,
         Self::GuestModule,
         Self::GuestInput,
@@ -300,6 +307,8 @@ impl FrameKind {
         Self::Content,
         Self::ContentPlain,
         Self::ContentEnd,
+        Self::SceneDesc,
+        Self::SceneDescPlain,
         Self::ServerError,
     ];
 
@@ -324,7 +333,12 @@ impl FrameKind {
     pub const fn is_compressed(self) -> bool {
         matches!(
             self,
-            Self::FirstFrame | Self::Document | Self::Scene | Self::GuestBytes | Self::Content
+            Self::FirstFrame
+                | Self::Document
+                | Self::Scene
+                | Self::GuestBytes
+                | Self::Content
+                | Self::SceneDesc
         )
     }
 
@@ -337,6 +351,7 @@ impl FrameKind {
             Self::Document => Some(Self::DocumentPlain),
             Self::Scene => Some(Self::ScenePlain),
             Self::Content => Some(Self::ContentPlain),
+            Self::SceneDesc => Some(Self::SceneDescPlain),
             _ => None,
         }
     }
@@ -383,6 +398,10 @@ pub enum Frame {
     ContentPlain(Vec<u8>),
     /// `CONTENT_END`: the content frames before it are all of the page.
     ContentEnd,
+    /// `SCENE_DESC_ZSTD`: a scene page's scene in the form any language can write, compressed.
+    SceneDesc(Compressed),
+    /// `SCENE_DESC`: a scene page's scene in that form, as it is.
+    SceneDescPlain(Vec<u8>),
     /// `SERVER_ERROR`.
     ServerError(ServerError),
 }
@@ -405,6 +424,8 @@ impl Frame {
             Self::Content(_) => FrameKind::Content,
             Self::ContentPlain(_) => FrameKind::ContentPlain,
             Self::ContentEnd => FrameKind::ContentEnd,
+            Self::SceneDesc(_) => FrameKind::SceneDesc,
+            Self::SceneDescPlain(_) => FrameKind::SceneDescPlain,
             Self::ServerError(_) => FrameKind::ServerError,
         }
     }
@@ -572,7 +593,9 @@ impl StreamPhase {
                 FrameKind::Document
                 | FrameKind::Scene
                 | FrameKind::DocumentPlain
-                | FrameKind::ScenePlain,
+                | FrameKind::ScenePlain
+                | FrameKind::SceneDesc
+                | FrameKind::SceneDescPlain,
             ) => true,
             (
                 Self::AwaitingFrame | Self::AwaitingData | Self::Growing,
@@ -621,6 +644,8 @@ impl StreamPhase {
                 | Frame::DocumentPlain(_)
                 | Frame::Scene(_)
                 | Frame::ScenePlain(_)
+                | Frame::SceneDesc(_)
+                | Frame::SceneDescPlain(_)
                 | Frame::GuestBytes(_)
                 | Frame::ServerPage(_)
                 | Frame::ContentEnd,
@@ -1074,6 +1099,11 @@ impl FrameDecoder {
                 bytes: payload,
             }),
             FrameKind::ContentPlain => Frame::ContentPlain(payload),
+            FrameKind::SceneDesc => Frame::SceneDesc(Compressed {
+                uncompressed_len,
+                bytes: payload,
+            }),
+            FrameKind::SceneDescPlain => Frame::SceneDescPlain(payload),
             FrameKind::ContentEnd if payload.is_empty() => Frame::ContentEnd,
             FrameKind::ContentEnd => {
                 return Err(payload_error(PayloadError::TrailingBytes(payload.len())));
@@ -1162,11 +1192,13 @@ impl FrameEncoder {
             | Frame::Document(c)
             | Frame::Scene(c)
             | Frame::GuestBytes(c)
-            | Frame::Content(c) => (c.uncompressed_len as usize, &c.bytes),
+            | Frame::Content(c)
+            | Frame::SceneDesc(c) => (c.uncompressed_len as usize, &c.bytes),
             Frame::FirstFramePlain(raw)
             | Frame::DocumentPlain(raw)
             | Frame::ScenePlain(raw)
-            | Frame::ContentPlain(raw) => (raw.len(), raw),
+            | Frame::ContentPlain(raw)
+            | Frame::SceneDescPlain(raw) => (raw.len(), raw),
             Frame::ContentEnd => (0, &[]),
         };
         let too_large = |len: usize| u32::try_from(len).ok().filter(|l| *l <= MAX_FRAME_BYTES);
@@ -1317,7 +1349,9 @@ mod tests {
             | Frame::DocumentPlain(_)
             | Frame::ScenePlain(_)
             | Frame::Content(_)
-            | Frame::ContentPlain(_) => StreamPhase::AwaitingData,
+            | Frame::ContentPlain(_)
+            | Frame::SceneDesc(_)
+            | Frame::SceneDescPlain(_) => StreamPhase::AwaitingData,
             Frame::ContentEnd => StreamPhase::Growing,
             Frame::GuestBytes(_) => StreamPhase::AwaitingGuestBytes,
             Frame::ServerPage(_) => StreamPhase::Framed,
@@ -1695,6 +1729,61 @@ mod tests {
                 "{frames:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_scene_described_for_any_reader_goes_where_a_scene_does() {
+        let forms = [
+            Frame::SceneDesc(compressed(20, 4, 7)),
+            Frame::SceneDescPlain(vec![1, 2, 0]),
+        ];
+        for desc in &forms {
+            for flags in [StreamFlags::PAGE_DATA, StreamFlags::FRAME_ONLY] {
+                let frames = [route(), desc.clone()];
+                let bytes = stream(flags, &frames).unwrap();
+                assert_eq!(decode_all(&bytes, FrameLimits::DEFAULT).unwrap(), frames);
+            }
+            // It is all of the page's data, so nothing comes with it; and it is no part of a page
+            // that runs.
+            let refused: [(StreamFlags, &[Frame]); 8] = [
+                (StreamFlags::PAGE_DATA, &[route(), desc.clone(), scene()]),
+                (StreamFlags::PAGE_DATA, &[route(), scene(), desc.clone()]),
+                (
+                    StreamFlags::PAGE_DATA,
+                    &[route(), desc.clone(), desc.clone()],
+                ),
+                (
+                    StreamFlags::PAGE_DATA,
+                    &[route(), desc.clone(), Frame::ContentEnd],
+                ),
+                (
+                    StreamFlags::PAGE_DATA,
+                    &[route(), content(1), desc.clone(), Frame::ContentEnd],
+                ),
+                (StreamFlags::PAGE_DATA, std::slice::from_ref(desc)),
+                (
+                    StreamFlags::FRAME_ONLY,
+                    &[route(), first_frame(), desc.clone()],
+                ),
+                (StreamFlags::NONE, &[route(), desc.clone()]),
+            ];
+            for (flags, frames) in refused {
+                assert!(stream(flags, frames).is_err(), "{flags:?} {frames:?}");
+                assert!(
+                    decode_all(&raw(flags, frames), FrameLimits::DEFAULT).is_err(),
+                    "{flags:?} {frames:?}"
+                );
+            }
+        }
+        // The bytes: the kind, then both lengths, which are the same for the plain one.
+        let mut enc = FrameEncoder::new(StreamFlags::PAGE_DATA);
+        enc.push(&route()).unwrap();
+        enc.take_bytes();
+        let mut packed = enc.clone();
+        packed.push(&forms[0]).unwrap();
+        assert_eq!(packed.take_bytes()[..9], [0x4D, 20, 0, 0, 0, 7, 0, 0, 0]);
+        enc.push(&forms[1]).unwrap();
+        assert_eq!(enc.take_bytes(), [0x4E, 3, 0, 0, 0, 3, 0, 0, 0, 1, 2, 0]);
     }
 
     #[test]

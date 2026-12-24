@@ -33,6 +33,9 @@ use rweb_view::{BatchKind, ControlValue, Event, Field, Limits, NodeId, Tree, enc
 use tokio::sync::mpsc::UnboundedSender;
 use tower::ServiceExt;
 
+mod support;
+use support::log;
+
 const ACTIONS: &str = "/orders/{id}/actions";
 const DELIVERY: &str = "/orders/{id}/delivery";
 const ABOUT: &str = "/orders/{id}/about";
@@ -866,51 +869,6 @@ async fn an_answer_ends_at_its_time_bound_while_work_goes_on() {
     assert_eq!(server.live_pages().await, 1);
 }
 
-/// The server's log: the lines of every test here.
-static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-struct Log;
-
-impl tracing::Subscriber for Log {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut line = String::new();
-        event.record(
-            &mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
-                line.push_str(&format!("{field}={value:?} "));
-            },
-        );
-        LOG.lock().unwrap().push(line);
-    }
-
-    fn enter(&self, _: &tracing::span::Id) {}
-
-    fn exit(&self, _: &tracing::span::Id) {}
-}
-
-/// Has the server's log kept from here on: the first test to ask sets it up, and any other waits
-/// until it has.
-fn keep_the_log() {
-    static KEPT: std::sync::Once = std::sync::Once::new();
-    KEPT.call_once(|| tracing::subscriber::set_global_default(Log).unwrap());
-}
-
-/// Whether a line of the server's log holds `text`.
-fn logged(text: &str) -> bool {
-    LOG.lock().unwrap().iter().any(|l| l.contains(text))
-}
-
 /// A tree no page may draw, naming what only its server should know.
 fn undrawn(n: u32) -> Div {
     let url = format!("javascript:db.internal/{n}");
@@ -936,7 +894,7 @@ fn undrawn_once_clicked(_: &PageArgs, window: &mut Window, cx: &mut App) -> Resu
 
 #[tokio::test]
 async fn a_client_hears_that_a_page_failed_and_the_log_hears_why() {
-    keep_the_log();
+    log::keep();
     const FAILED: &str = "the page failed on its server";
     let actions = *rweb_example_orders::manifest()
         .pages()
@@ -962,7 +920,7 @@ async fn a_client_hears_that_a_page_failed_and_the_log_hears_why() {
         panic!("{frames:?}")
     };
     assert_eq!((e.status, e.message.as_str()), (500, FAILED));
-    assert!(logged("db.internal/1"));
+    assert!(log::logged("db.internal/1"));
 
     // While it handles an event: in the answer.
     let server = server(undrawn_once_clicked);
@@ -973,13 +931,13 @@ async fn a_client_hears_that_a_page_failed_and_the_log_hears_why() {
         message: FAILED.into(),
     };
     assert_eq!(answer.records, [failed]);
-    assert!(logged("db.internal/2"));
+    assert!(log::logged("db.internal/2"));
     assert_eq!(server.live_pages().await, 0);
 }
 
 #[tokio::test]
 async fn a_page_that_panics_ends_alone_and_says_nothing_of_why() {
-    keep_the_log();
+    log::keep();
     let server = server_with(guarded_bundle(), config());
     let bad = load(&server, "/orders/1/actions").await;
     let good = load(&server, "/orders/1/actions").await;
@@ -989,7 +947,7 @@ async fn a_page_that_panics_ends_alone_and_says_nothing_of_why() {
     };
     assert_eq!(*kind, ended::FAILED);
     assert_eq!(message, "the page failed on its server");
-    assert!(logged("the page panicked at db.internal"));
+    assert!(log::logged("the page panicked at db.internal"));
     // The other page, on the same thread, goes on.
     let answer = events(&server, &good.token, 1, encode_input(&[Input::Resync])).await;
     assert_eq!(answer.last(), &AnswerRecord::End { busy: false });

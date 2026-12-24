@@ -11,6 +11,8 @@ use rweb_server::guest::GuestModule;
 use rweb_server::http::{Server, ServerConfig};
 use rweb_view::guest::section::{Description, NAME};
 
+pub mod log;
+
 /// The orders example's page of actions.
 pub const ACTIONS: &str = "/orders/{id}/actions";
 /// The orders example's form page.

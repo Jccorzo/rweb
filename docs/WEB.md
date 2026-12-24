@@ -40,7 +40,7 @@ no script at all:
 | Interactive, no guest module | Not served by the reference server, which does not start while an interactive page has no module. Another server's such page is the first frame, with no script; its links work, its buttons do nothing. |
 | Interactive, driven by its server | The first frame in `<main>`; the head preloads the shell, and no module; the shell takes the page over and exchanges its events with the server ("A page driven by its server", below). |
 | Document | The document, no script. |
-| 3D scene | The server's HTML, no script (the shell does not draw scenes). |
+| 3D scene | The server's HTML, no script (the shell does not draw scenes): the page's props described, or, from a server in TypeScript, the words the page has for its scene. |
 | Error page | The server's HTML, no script. |
 
 The rweb browser asks for frame streams instead (`docs/PROTOCOL.md` section 4.3) and runs the
@@ -758,15 +758,16 @@ clicks with the store answering, and adds, moves and removes rows that stay the 
 Last, the pages written in TypeScript (`examples/node-pages`, built with `npm run build` in
 `sdk/typescript`; `--node-server` names another script, `RWEB_NODE` the `node` that runs it): the
 basket's page counts a click and takes what is typed in its form, in the nodes that server wrote;
-and its articles are lists, a quote, a table with a header, code, with no script though the server
-has the shell's files, the long one whole once its last part is in.
+its articles are lists, a quote, a table with a header, code, with no script though the server
+has the shell's files, the long one whole once its last part is in; and its 3D page is the same in
+words, with no script and nothing loaded for it.
 It skips, saying
 so, when Chrome is not installed. CI does not run it (no browser there). It has been run only in
 Chrome; other browsers are not checked by any tool here.
 
 ## Gaps
 
-- 3D scene pages are not drawn by the shell; their HTML is the page.
+- 3D scene pages are not drawn by the shell; their HTML is the page, without the 3D.
 - A page that has no guest module and is not driven by its server is HTML only in an ordinary
   browser.
 - A page driven by its server that changes by itself keeps one connection open while it is shown.

@@ -34,8 +34,9 @@
 //!
 //! A request for a document or scene page waits for the loader, and the page rendered natively
 //! from the loader's props: the stream is the route header and the page's data
-//! (`DOCUMENT_ZSTD` or `SCENE_ZSTD`). A loader that fails gives a stream of its `SERVER_ERROR`
-//! alone, and so does a render that fails (`500`).
+//! (`DOCUMENT_ZSTD` or `SCENE_ZSTD`, or the forms any language can write, `CONTENT_ZSTD` and
+//! `SCENE_DESC_ZSTD`, to a client that reads them). A loader that fails gives a stream of its
+//! `SERVER_ERROR` alone, and so does a render that fails (`500`).
 //! A page that runs on the server ([`Server::runs`]) gets no module: its stream is the route
 //! header, then, once the loader has finished and the page's instance started, its first frame
 //! and the `SERVER_PAGE` frame naming the instance ([`crate::pages`]). Its HTML starts no
@@ -80,7 +81,7 @@ use tokio::task::JoinHandle;
 
 use crate::build::{AppBundle, BoundRoute, schema_hash};
 use crate::content::{Parts as ContentParts, Takes};
-use crate::first_frame::{FirstFrameOutcome, FirstFrames};
+use crate::first_frame::{FirstFrameOutcome, FirstFrames, SceneForm};
 use crate::guest::GuestModule;
 use crate::html_body;
 use crate::pages::{ClockHandle, PageClock, PageLimits, Pages};
@@ -303,8 +304,8 @@ struct App {
     bundle: AppBundle,
     /// Its configuration, without the guest modules: those are [`App::modules`].
     config: ServerConfig,
-    /// What the server knows about its pages' first frames (their last outcome, whether a
-    /// failure was logged): the only state requests write, with the fetch-ahead counters.
+    /// What the server knows about its pages' first frames (their last outcome, what was said
+    /// of them once): the only state requests write, with the fetch-ahead counters.
     frames: FirstFrames,
     /// Fetches ahead of a navigation answered.
     ahead_served: AtomicU64,
@@ -1133,8 +1134,8 @@ async fn page(app: &Arc<App>, req: &Parts, path: &str) -> Response {
     match repr {
         Representation::Frame => {
             let carried = Carried::asked(req, accept.as_deref());
-            let takes = Takes::asked(accept.as_deref());
-            frame_page(app, req, path, index, (params, raw), carried, takes, head)
+            let forms = Forms::asked(accept.as_deref());
+            frame_page(app, req, path, index, (params, raw), carried, forms, head)
         }
         Representation::Html | Representation::Markdown => {
             document_page(app, repr, path, route, (params, raw), &request_context(req)).await
@@ -1455,6 +1456,26 @@ impl Carried {
     }
 }
 
+/// The forms a client takes the data of a document or scene page in, as its request said
+/// (`docs/PROTOCOL.md`, section 1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Forms {
+    /// Of a document.
+    document: Takes,
+    /// Of a scene.
+    scene: SceneForm,
+}
+
+impl Forms {
+    /// What a request whose `Accept` value is `accept` said.
+    fn asked(accept: Option<&str>) -> Self {
+        Self {
+            document: Takes::asked(accept),
+            scene: SceneForm::asked(accept),
+        }
+    }
+}
+
 /// A page's frame stream. `params` are its route values decoded (the loader's) and as the
 /// path has them (the first frame's).
 #[allow(clippy::too_many_arguments)]
@@ -1465,7 +1486,7 @@ fn frame_page(
     route_index: usize,
     params: (RouteParams, Vec<(String, String)>),
     carried: Carried,
-    takes: Takes,
+    forms: Forms,
     head: bool,
 ) -> Response {
     let (params, raw) = params;
@@ -1547,7 +1568,7 @@ fn frame_page(
                     app: app.clone(),
                     kind,
                     route_index,
-                    takes,
+                    forms,
                 }),
             })
         }
@@ -1560,7 +1581,7 @@ fn frame_page(
             };
             // Start the loader first, so it runs while the start of the stream is sent.
             let loading = Some(spawn_load(route, params, wants, &ctx));
-            let start = stream_start(app, route, shape, raw, req, &ctx, path, takes);
+            let start = stream_start(app, route, shape, raw, req, &ctx, path, forms);
             match (start.next, loading) {
                 (Some(next), Some(task)) => BodyState::Ready {
                     bytes: start.bytes,
@@ -1604,7 +1625,7 @@ struct StreamStart {
 }
 
 /// The start of a `shape` stream of `route`, for request `req` (of `path`, in context `ctx`),
-/// whose client takes a document as `takes` says.
+/// whose client takes a page's data as `forms` says.
 #[allow(clippy::too_many_arguments)]
 fn stream_start(
     app: &Arc<App>,
@@ -1614,7 +1635,7 @@ fn stream_start(
     req: &Parts,
     ctx: &Arc<RequestContext>,
     path: &str,
-    takes: Takes,
+    forms: Forms,
 ) -> StreamStart {
     let frame_only = shape == StreamShape::FrameOnly;
     let part = match shape {
@@ -1692,7 +1713,7 @@ fn stream_start(
             encoder,
             frame: match (first_frame, route.meta.data) {
                 (Some(job), _) => FrameJob::First(job),
-                (None, Some(_)) => FrameJob::Data(app.clone(), takes),
+                (None, Some(_)) => FrameJob::Data(app.clone(), forms),
                 (None, None) => FrameJob::Nothing,
             },
         }),
@@ -1892,8 +1913,8 @@ async fn server_rest(
 enum FrameJob {
     /// An interactive page's first frame.
     First(FirstFrameJob),
-    /// A document or scene page's data (its load rendered it), a document as the client takes it.
-    Data(Arc<App>, Takes),
+    /// A document or scene page's data (its load rendered it), in the forms the client takes.
+    Data(Arc<App>, Forms),
     /// None: the page has neither.
     Nothing,
 }
@@ -1914,8 +1935,8 @@ struct DataJob {
     kind: DataKind,
     /// The page's route (in `app.bundle.routes`).
     route_index: usize,
-    /// How the client takes a document.
-    takes: Takes,
+    /// The forms the client takes it in.
+    forms: Forms,
 }
 
 /// The guest module a page's stream announces, and what its input needs besides the loader's
@@ -2206,8 +2227,8 @@ fn after_load(
                         let level = job.app.config.zstd_level;
                         job.app.frames.first_frame(route, raw, payloads, level)
                     }),
-                FrameJob::Data(app, takes) => {
-                    page_data(&app, route, loaded.rendered, payloads, takes).map(|sent| {
+                FrameJob::Data(app, forms) => {
+                    page_data(&app, route, loaded.rendered, payloads, forms).map(|sent| {
                         whole = sent.parts.is_some_and(|p| p.at_end());
                         sent.frame
                     })
@@ -2238,7 +2259,7 @@ fn after_load(
                 status: 500,
                 message: "the server could not render this page".into(),
             };
-            let Some(sent) = page_data(&job.app, route, loaded.rendered, payloads, job.takes)
+            let Some(sent) = page_data(&job.app, route, loaded.rendered, payloads, job.forms)
                 .filter(|sent| sent.kind == job.kind)
             else {
                 // The page rendered no data (recorded, and logged once per route).
@@ -2284,21 +2305,21 @@ fn after_load(
 struct PageDataFrames {
     /// What the page rendered.
     kind: DataKind,
-    /// The value, or the first part of a document as a view.
+    /// The value, or a scene in its written form, or the first part of a document as a view.
     frame: Frame,
     /// The parts after that one.
     parts: Option<ContentParts>,
 }
 
-/// The data of a document or scene page whose load rendered `rendered`, a document as `takes`
-/// says; `None` when it rendered none, or its frame cannot be made (recorded, and logged once per
-/// route).
+/// The data of a document or scene page whose load rendered `rendered`, in the form `forms` says of
+/// it, or as its value when it has no such form; `None` when it rendered none, or its frame cannot
+/// be made (recorded, and logged once per route).
 fn page_data(
     app: &App,
     route: &str,
     rendered: Option<Result<Rendered, RenderError>>,
     payloads: Payloads,
-    takes: Takes,
+    forms: Forms,
 ) -> Option<PageDataFrames> {
     let data = match rendered {
         Some(Ok(rendered)) => rendered.into_data(),
@@ -2315,21 +2336,25 @@ fn page_data(
         return None;
     };
     let level = app.config.zstd_level;
-    let kind = data.kind();
-    if let (Takes::View, PageData::Document(doc)) = (takes, &data)
-        && let Some((frame, parts)) = app.frames.content(route, doc, payloads, level)
-    {
-        return Some(PageDataFrames {
-            kind,
-            frame,
-            parts: Some(parts),
-        });
-    }
-    let frame = app.frames.data(route, &data, payloads, level)?;
+    let asked = match &data {
+        PageData::Document(doc) if forms.document == Takes::View => app
+            .frames
+            .content(route, doc, payloads, level)
+            .map(|(frame, parts)| (frame, Some(parts))),
+        PageData::Scene(scene) if forms.scene == SceneForm::Written => app
+            .frames
+            .scene(route, scene, payloads, level)
+            .map(|frame| (frame, None)),
+        _ => None,
+    };
+    let (frame, parts) = match asked {
+        Some(asked) => asked,
+        None => (app.frames.data(route, &data, payloads, level)?, None),
+    };
     Some(PageDataFrames {
-        kind,
+        kind: data.kind(),
         frame,
-        parts: None,
+        parts,
     })
 }
 

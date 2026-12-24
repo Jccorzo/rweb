@@ -156,9 +156,63 @@ export class InputError extends Error {
   }
 }
 
+/** Why the bytes are no scene, or a scene has none: the codes of `docs/SCENE.md`, section 6. */
+export type SceneErrorCode =
+  | "unexpected_end"
+  | "overlong_integer"
+  | "integer_too_large"
+  | "length_past_end"
+  | "scene_too_large"
+  | "unsupported_version"
+  | "unknown_record"
+  | "records_out_of_order"
+  /** A second camera, background or shader canvas. */
+  | "duplicate_record"
+  | "too_many_lights"
+  | "too_many_models"
+  | "missing_camera"
+  /** A field that its record does not have, or a member that an object of a scene does not. */
+  | "unknown_field"
+  | "fields_out_of_order"
+  | "missing_field"
+  /** A field that this kind of light, or this camera, does not have. */
+  | "misplaced_field"
+  /** A camera at the point it looks at. */
+  | "eye_on_target"
+  /** A value that does not have its field's shape, or is of another type than its member's. */
+  | "bad_value"
+  | "too_long"
+  | "invalid_utf8"
+  /** An infinity or a NaN, as a binary32. */
+  | "not_finite"
+  | "negative_zero"
+  | "out_of_range"
+  /** An `up`, a `direction` or a `rotation` of zeros. */
+  | "zero_vector"
+  | "unknown_light"
+  /** A model's address that is not a path on the page's own origin. */
+  | "bad_address";
+
+/** A refusal of a scene, by its reader or by its writer: its code, the part it is about and where that is. */
+export class SceneError extends Error {
+  override readonly name = "SceneError";
+
+  constructor(
+    readonly code: SceneErrorCode,
+    /** The part of the scene: `the camera`, `lights[0]`, `models[3]`, or `the scene` for what is no part of its own. */
+    readonly part: string,
+    /** What went wrong, without the code and the place. */
+    readonly text: string,
+    /** The byte offset in the scene, or in what a scene that is not written would have had; `undefined` for what has no bytes: a text that is not Unicode, a value of another type, a member or a kind of light that there is not. */
+    readonly offset?: number,
+  ) {
+    super(`${code}: ${part}: ${text}${offset === undefined ? "" : ` (byte ${offset})`}`);
+  }
+}
+
 /** Why a frame stream could not be written (`docs/PROTOCOL.md`, section 4). */
 export type FrameErrorCode =
-  /** A payload over the protocol's 16 MiB a frame. */
+  /** A payload over the protocol's 16 MiB a frame, or a scene over the 1 MiB of its form. */
   | "frame_too_large"
   /** A route header's target over the reader's 4 KiB. */
   | "target_too_long"
