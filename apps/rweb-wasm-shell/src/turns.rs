@@ -1,11 +1,10 @@
 //! The browser has its thread between two turns of a long answer.
 //!
-//! What a turn is, the driver says ([`rweb_host::guest::TURN_BYTES`]): after one its work is
-//! pending, and has asked already to be polled again ([`in_turns`]), or is over and says so
-//! ([`listen`]). What runs that work in a browser goes on with it before the task it is in is over,
-//! and the browser draws and hears the user only between two tasks. So these go on in a later one
-//! ([`Platform::next_task`]). Work that waits for something else goes on as soon as that is there, as
-//! any other.
+//! What a turn is, the driver says ([`rweb_host::guest::TURN_BYTES`]): between two its work is
+//! pending, and has asked already to be polled again. What runs that work in a browser goes on with it
+//! before the task it is in is over, and the browser draws and hears the user only between two tasks.
+//! So it goes on in a later one ([`Platform::next_task`]). Work that waits for something else goes on as
+//! soon as that is there, as any other.
 
 use std::future::Future;
 use std::pin::pin;
@@ -14,7 +13,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Wake, Waker, ready};
 
 use rweb_host::LocalFuture;
-use rweb_host::guest::GuestDriver;
 
 use crate::platform::Platform;
 
@@ -58,12 +56,4 @@ pub(crate) async fn in_turns(platform: &dyn Platform, work: impl Future<Output =
         }
     })
     .await;
-}
-
-/// Waits for what the page draws by itself and shows it ([`GuestDriver::listen`]); after a turn of
-/// that it is over in a later task, since the next may be there already.
-pub(crate) async fn listen(platform: &dyn Platform, driver: &GuestDriver) {
-    if driver.listen().await {
-        platform.next_task().await;
-    }
 }

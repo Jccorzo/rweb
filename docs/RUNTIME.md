@@ -315,11 +315,10 @@ whole view that makes it good, when it follows in the same answer, is shown with
 not seen without it (unless that view is itself longer than what is read in a turn). A held request's
 answer is given up at such a patch, and the page asks for the view.
 
-To let the thread go, the page's work is pending and has asked to be polled again already;
-`GuestDriver::listen`, which is over after each output, says that it took a turn. When to go on is the
-embedder's: at once, where what runs the work lets the window draw between two polls, as in the desktop
-browser; the wasm shell goes on in a later task of the browser (`docs/WEB.md`). An embedder that polls
-the page's work again by itself, to draw between two batches, lets the thread go there too.
+To let the thread go, the page's work is pending and has asked to be polled again already. When to go
+on is the embedder's: at once, where what runs the work lets the window draw between two polls, as in
+the desktop browser; the wasm shell goes on in a later task of the browser (`docs/WEB.md`). An embedder
+that polls the page's work again by itself, to draw between two batches, lets the thread go there too.
 
 What the user does meanwhile waits in the driver's queue, whose rules are a busy guest's
 (`docs/VIEW.md`, section 14, "What waits to be sent"): an input's newest value takes the place of
@@ -367,9 +366,10 @@ its way drops it: the driver's generation guard is the one a guest's late answer
 
 What an embedder does for these pages:
 
-- **A timer.** The runtime has no clock, so `Runtime::set_timer` gives it one; with it an answer,
-  counted from sending the request to its last record, is bounded by `server_answer_time`. Without
-  it only the fetcher's own timeouts apply, and a held request that is lost twice is not sent again
+- **A timer.** The runtime has no clock, so `Runtime::set_timer` gives it one; with it an answer is
+  waited for no longer than `server_answer_time`, counted from sending the request and again from each
+  output that took a turn: what the page takes to show them is no time of the server's. Without it
+  only the fetcher's own timeouts apply, and a held request that is lost twice is not sent again
   before the page's next event.
 - **A clock**, for these pages and for a guest's: a text input's quiet time (`docs/VIEW.md`,
   section 17) and the page's timers (`docs/GUEST.md`, section 4) are counted by `Runtime::with_clock`.
@@ -543,7 +543,7 @@ limit hit is an error value or a diagnostic; the tab and the runtime stay usable
 | tab memory, soft / hard (`MemoryLimits::DEFAULT`) | 48 MiB / 96 MiB |
 | a guest page (`GuestLimits::DEFAULT`): module size, time per call, memory, output per call, requests per call and in flight, queued events | 16 MiB, 1 s, 64 MiB, 16 MiB + 64 KiB, 64, 64, 64 (`docs/GUEST.md`, section 6) |
 | a guest call's input | twice the server function response bound plus 1 MiB |
-| an answer of a server that drives its page: its time, from sending the request (`RuntimeLimits::server_answer_time`, with a timer set) / its outputs (`max_answer_outputs`) / each output | 30 s / 64 / a guest call's output bound |
+| an answer of a server that drives its page: how long it is waited for, from sending the request and again from each output that took a turn (`RuntimeLimits::server_answer_time`, with a timer set) / its outputs (`max_answer_outputs`) / each output | 30 s / 64 / a guest call's output bound |
 | leaves waiting for the embedder (`server_page::MAX_DEPARTURES`) | 16 |
 | a guest call's log lines | 64, each cut at 4096 bytes |
 | modules held in memory, across every origin | 16 and 32 MiB |

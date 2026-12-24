@@ -76,9 +76,11 @@ pub struct RuntimeLimits {
     pub guest: crate::guest::GuestLimits,
     /// The bounds of fetching pages ahead of a navigation (see [`crate::ahead`]).
     pub ahead: crate::ahead::AheadLimits,
-    /// The longest one answer of a page driven by its server may take, with the embedder's
-    /// timer ([`crate::Runtime::set_timer`]); past it the answer is lost (asked for once
-    /// more, then the page stops). A server ends its answers well before (a few seconds).
+    /// The longest an answer of a page driven by its server is waited for, with the embedder's
+    /// timer ([`crate::Runtime::set_timer`]): from the sending of its request, and again from each
+    /// output that took a turn ([`rweb_host::server_page::ANSWER_TIME`]); past it the answer is lost
+    /// (asked for once more, then the page stops). A server ends its answers well before (a few
+    /// seconds).
     pub server_answer_time: std::time::Duration,
     /// The most outputs in one answer of a page driven by its server.
     pub max_answer_outputs: usize,
@@ -89,7 +91,7 @@ impl RuntimeLimits {
     /// responses, 50 history entries, a 1 MiB key-value store per origin, a 64 KiB console per
     /// tab, [`MemoryLimits::DEFAULT`], 64 MiB of GPU memory per origin, 32 MiB model files,
     /// 8 MiB image files, [`crate::guest::GuestLimits::DEFAULT`], [`crate::ahead::AheadLimits::DEFAULT`], and
-    /// answers of pages driven by their server of at most 30 seconds and 64 outputs.
+    /// answers of pages driven by their server waited for 30 seconds, of at most 64 outputs.
     pub const DEFAULT: Self = Self {
         frames: FrameLimits::DEFAULT,
         max_rpc_response_bytes: 16 * 1024 * 1024,

@@ -6356,6 +6356,41 @@ fn a_refused_patch_and_the_view_that_makes_it_good_show_in_one_task() {
     });
 }
 
+#[test]
+fn an_answer_that_takes_long_to_show_is_shown_to_its_end() {
+    run(async {
+        let tab = Tab::new();
+        let s = tab.canned_live().await;
+        let records = answer(&[shows(1), shows(2), shows(3)]);
+        tab.link().next_is(Fate::Pieces(records));
+        let mut work = s.clicked();
+        for n in ["1", "2"] {
+            assert!(!s.one_task(&mut work));
+            assert_eq!(s.text(), n);
+            // Each turn takes the browser as long as an answer is waited for.
+            tab.link().time_passes();
+            s.next_begins();
+        }
+        assert!(s.one_task(&mut work));
+        assert_eq!(s.text(), "3");
+        assert_eq!(tab.link().numbers(), ["1"], "it is not asked for again");
+        // So is what the page draws by itself.
+        tab.link().next_is(whole(&watching(&[])));
+        let held = watching(&[shows(4), shows(5), shows(6)]);
+        tab.link().next_is(Fate::Pieces(held));
+        tab.link().next_is(silence());
+        let mut work = s.clicked();
+        for n in ["4", "5"] {
+            assert!(!s.one_task(&mut work));
+            assert_eq!(s.text(), n);
+            tab.link().time_passes();
+            s.next_begins();
+        }
+        assert_eq!(s.shown_by_task(&mut work), ["6"]);
+        assert_eq!(tab.link().held(), [place("2", "0"), place("2", "3")]);
+    });
+}
+
 /// The records of an answer of a page that watches something on its server.
 fn watching(outputs: &[Vec<u8>]) -> VecDeque<Vec<u8>> {
     let mut records = answer(outputs);
@@ -6363,6 +6398,16 @@ fn watching(outputs: &[Vec<u8>]) -> VecDeque<Vec<u8>> {
     AnswerRecord::Watching.encode(&mut watches);
     records.push_front(watches);
     records
+}
+
+/// An answer of which nothing comes.
+fn silence() -> Fate {
+    Fate::Instead {
+        status: 200,
+        media: MEDIA_OUTPUT,
+        bytes: Vec::new(),
+        ends: false,
+    }
 }
 
 #[test]
@@ -6374,20 +6419,33 @@ fn what_a_page_draws_by_itself_is_shown_an_output_a_task() {
         let held = watching(&[shows(1), shows(2), shows(3)]);
         tab.link().next_is(whole(&held));
         // The next is held in its turn, and nothing comes.
-        tab.link().next_is(Fate::Instead {
-            status: 200,
-            media: MEDIA_OUTPUT,
-            bytes: Vec::new(),
-            ends: false,
-        });
+        tab.link().next_is(silence());
         let mut work = s.clicked();
-        assert_eq!(s.shown_by_task(&mut work), ["1", "2", "3", "3"]);
+        assert_eq!(s.shown_by_task(&mut work), ["1", "2", "3"]);
         assert_eq!(tab.link().held(), [place("1", "0"), place("1", "3")]);
         // What the user does goes up at once.
         tab.link().next_is(whole(&answer(&[shows(4)])));
         assert!(s.shell.click(NodeId::new(1).unwrap()).is_none());
         assert_eq!(s.shown_by_task(&mut work), ["4"]);
         assert_eq!(tab.link().numbers(), ["1", "2"]);
+    });
+}
+
+#[test]
+fn a_held_answer_of_one_turn_takes_no_other_task_of_the_browser() {
+    run(async {
+        let tab = Tab::new();
+        let s = tab.canned_live().await;
+        tab.link().next_is(whole(&watching(&[])));
+        // One after the other, each shown and the next asked for in the task that brought it.
+        for n in [1, 3] {
+            tab.link().next_is(whole(&watching(&[shows(n)])));
+            tab.link().next_is(Fate::Pieces(watching(&[shows(n + 1)])));
+        }
+        tab.link().next_is(silence());
+        assert_eq!(s.shown_by_task(&mut s.clicked()), ["4"]);
+        let places = ["0", "1", "2", "3", "4"].map(|taken| place("1", taken));
+        assert_eq!(tab.link().held(), places);
     });
 }
 

@@ -202,13 +202,17 @@ fn poll_turn(work: &mut Work) -> Turn {
 }
 
 /// Drives `work`, which has all it waits for, to its end.
-fn run<T>(work: impl Future<Output = T>) -> T {
+fn run(work: impl Future<Output = ()>) {
     let mut work: Pin<Box<_>> = Box::pin(work);
     loop {
         let woken = Arc::new(Woken::default());
         let waker = Waker::from(woken.clone());
-        if let Poll::Ready(out) = work.as_mut().poll(&mut Context::from_waker(&waker)) {
-            return out;
+        if work
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_ready()
+        {
+            return;
         }
         assert!(woken.0.load(Ordering::SeqCst), "it waits for something");
     }
@@ -690,15 +694,20 @@ fn a_stream_that_never_names_its_page_is_given_up_on_at_its_time_bound() {
 
 /// What the page shows each time its work lets the thread go, until it is done.
 fn turns(live: &Live) -> Vec<String> {
-    let mut work = live.settle();
+    let (shown, end) = turns_of(live, &mut live.settle());
+    assert_eq!(end, Turn::Over);
+    shown
+}
+
+/// What the page shows each time `work` lets the thread go, until it is done or waits for something:
+/// which of the two.
+fn turns_of(live: &Live, work: &mut Work) -> (Vec<String>, Turn) {
     let mut shown = Vec::new();
     loop {
-        let turn = poll_turn(&mut work);
+        let turn = poll_turn(work);
         shown.push(live.shown());
-        match turn {
-            Turn::Over => return shown,
-            Turn::GoesOn => {}
-            Turn::Waits => panic!("it waits for something"),
+        if turn != Turn::GoesOn {
+            return (shown, turn);
         }
     }
 }
@@ -1295,7 +1304,8 @@ fn each_try_of_an_answer_has_the_whole_time_bound() {
     live.time_passes();
     assert!(poll_once(&mut work).is_some());
     let timers: Vec<Duration> = live.link.timers.borrow().iter().map(|t| t.0).collect();
-    assert_eq!(timers, [limits.answer_time; 2]);
+    // Each request has it, and what follows an output that drew.
+    assert_eq!(timers, [limits.answer_time; 3]);
     assert_eq!(live.shown(), "1");
 }
 
@@ -1957,7 +1967,7 @@ impl Live {
 
     fn listen(&self) -> Work {
         let driver = self.driver.clone();
-        Box::pin(async move { _ = driver.listen().await })
+        Box::pin(async move { driver.listen().await })
     }
 
     /// Where the client was at each held request it sent.
@@ -2473,30 +2483,79 @@ fn a_held_answer_that_says_nothing_for_long_lets_the_thread_go_and_keeps_its_tim
 #[test]
 fn what_the_page_draws_by_itself_is_shown_one_output_at_a_turn() {
     // While a request of the page waits, and while none does.
-    let (asking, mut settle, held) = asking();
-    let outputs: Vec<_> = (2..6).map(patch).collect();
-    feed(&held, &outputs);
-    for n in 2..6 {
-        assert_eq!(poll_turn(&mut settle), Turn::GoesOn);
-        assert_eq!(asking.shown(), n.to_string());
+    let (asking, settle, held) = asking();
+    let (watching, _work, other) = Live::listening();
+    let driver = watching.driver.clone();
+    let listens: Work = Box::pin(async move {
+        loop {
+            driver.listen().await;
+        }
+    });
+    for (live, mut work, held) in [(asking, settle, held), (watching, listens, other)] {
+        // An output that says nothing is no turn.
+        let nothing = AnswerRecord::Output(Vec::new());
+        let outputs = [patch(2), patch(3), nothing.clone(), nothing, patch(4)];
+        feed(&held, &outputs);
+        let (shown, end) = turns_of(&live, &mut work);
+        assert_eq!(shown, ["2", "3", "4"]);
+        assert_eq!(end, Turn::Waits);
+        // The next request is held as soon as the answer is over, and what answers that follows
+        // nothing.
+        feed(&held, &WATCHING);
+        feed(&live.answer(), &[patch(5)]);
+        assert_eq!(turns_of(&live, &mut work), (vec!["5".into()], Turn::Waits));
     }
-    let (watching, _work, held) = Live::listening();
-    feed(&held, &outputs);
-    for n in 2..6 {
-        assert!(run(watching.driver.listen()), "it was a turn");
-        assert_eq!(watching.shown(), n.to_string());
+}
+
+#[test]
+fn what_the_page_takes_to_show_an_answer_is_no_time_of_its_server() {
+    let bound = |live: &Live| {
+        let timers = live.link.timers.borrow();
+        assert_eq!(timers.last().unwrap().0, ANSWER_TIME);
+        timers.last().unwrap().1.clone()
+    };
+    let live = Live::open();
+    let pipe = live.answer();
+    for n in 1..4 {
+        pipe.push(&bytes_of(&[patch(n)]));
     }
-    // What the user does is none, nor is an output that says nothing.
-    watching.click();
-    assert!(!run(watching.driver.listen()));
-    watching.answer_with(&WATCHING);
-    run(watching.driver.settle());
-    let held = watching.answer();
-    assert!(poll_once(&mut watching.listen()).is_none());
-    feed(&held, &[AnswerRecord::Output(Vec::new()), patch(6)]);
-    assert!(!run(watching.driver.listen()));
-    assert!(run(watching.driver.listen()));
-    assert_eq!(watching.shown(), "6");
+    live.click();
+    let mut work = live.settle();
+    for n in ["1", "2"] {
+        assert_eq!(poll_turn(&mut work), Turn::GoesOn);
+        assert_eq!(live.shown(), n);
+        live.time_passes();
+    }
+    // From there on the server has its time again, and an output that says nothing gives it no more.
+    assert_eq!(poll_turn(&mut work), Turn::Waits);
+    assert_eq!(live.shown(), "3");
+    let last = bound(&live);
+    pipe.push(&bytes_of(&[AnswerRecord::Output(Vec::new())]));
+    assert!(poll_on(&mut work).is_none());
+    last.set(true);
+    let _again = live.answer();
+    assert_eq!(poll_turn(&mut work), Turn::Waits);
+    assert!(pipe.dropped());
+    assert_eq!(live.numbers(), ["1", "1"]);
+
+    // So it is with what the page draws by itself.
+    let (live, mut work, held) = Live::listening();
+    feed(&held, &[patch(1), patch(2)]);
+    let first = bound(&live);
+    assert_eq!(poll_turn(&mut work), Turn::Over);
+    first.set(true);
+    let mut work = live.listen();
+    assert_eq!(poll_turn(&mut work), Turn::GoesOn);
+    live.time_passes();
+    assert_eq!(poll_turn(&mut work), Turn::Over);
+    assert_eq!(live.shown(), "2");
+    let mut work = live.listen();
+    assert_eq!(poll_turn(&mut work), Turn::Waits);
+    bound(&live).set(true);
+    let _again = live.answer();
+    assert_eq!(poll_turn(&mut work), Turn::Waits);
+    assert!(held.dropped());
+    assert_eq!(live.places(), [(1, 0), (1, 2)]);
 }
 
 // ---- what the browser owns, and what comes by itself ----------------------------------------
@@ -2527,7 +2586,7 @@ fn what_comes_by_itself_takes_nothing_from_the_user() {
         run(page.driver.settle());
         let held = page.answer();
         let driver = page.driver.clone();
-        let mut work: Work = Box::pin(async move { _ = driver.listen().await });
+        let mut work: Work = Box::pin(async move { driver.listen().await });
         assert!(poll_once(&mut work).is_none());
         // The user types, and opens the disclosure: the server hears of neither yet.
         page.types("ann");
@@ -2576,7 +2635,7 @@ fn heard(page: &Typed) -> (Work, Pipe) {
 
 fn listening(page: &Typed) -> Work {
     let driver = page.driver.clone();
-    Box::pin(async move { _ = driver.listen().await })
+    Box::pin(async move { driver.listen().await })
 }
 
 #[test]
@@ -2676,7 +2735,7 @@ fn what_comes_by_itself_leaves_what_the_user_opened_and_the_focus_in_it() {
         assert!(poll_once(&mut work).is_none());
         let gone = (BatchKind::Patch, ops("remove 6\nremove 4"));
         feed(&held, &[output(gone, Vec::new())]);
-        assert!(poll_once(&mut work).is_some());
+        assert!(poll_on(&mut work).is_some());
         assert_eq!(page.driver.banner(), None);
         assert_eq!(page.over(), (vec![], None));
     }

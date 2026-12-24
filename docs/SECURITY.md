@@ -202,9 +202,10 @@ control's name in it is the page's, cut to 40 characters.
 **What a server can make the browser do**: exactly what a guest module of the same page could, no
 more. Every output passes the same reader, limits and grant check; a request for a capability
 the route header did not list stops the page, and an elevated one asks the user. A server that
-never ends an answer is cut off by the time bound, and one that always says its work goes on, or
-that answers each held request at once, gets one small request at a time for as long as the page is
-open (a held one, for as long as it is shown).
+never ends an answer is cut off by the time bound (which counts again after an output that draws or
+asks for something, of which an answer holds only so many), and one that always says its work goes
+on, or that answers each held request at once, gets one small request at a time for as long as the
+page is open (a held one, for as long as it is shown).
 
 **In an ordinary browser** the wasm shell is the client ([`WEB.md`](WEB.md)), by the same code for
 the exchange and its checks as the rweb browser's: what comes down is checked as any guest's

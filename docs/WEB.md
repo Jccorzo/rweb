@@ -163,8 +163,10 @@ pages"): an output that draws or asks for something, or so many bytes read. A br
 a page what the user did, only between two tasks, and what waits for a promise goes on before the task
 that keeps it is over; a part of a response that is there already comes with such a promise. So
 between two turns the shell waits for a later task, however the answer came (`Platform::next_task`,
-used in one place, `src/turns.rs`), and only there: an answer of one turn is shown, and the page asks
-for the next, in the task that brought it, and the first frame is drawn when it always was.
+used in one place, `src/turns.rs`), and only there: an answer of one turn, a held request's too, is
+shown, and the page asks for the next, in the task that brought it, and the first frame is drawn when it
+always was. How long the page takes to show an answer is no time of its server's: the time bound counts
+again after each output that took a turn.
 
 What the user does between two turns waits, as while any answer is on its way, and goes up in order
 with the next request. A page that is left takes nothing more of the answer: no output of it is drawn,
@@ -697,14 +699,14 @@ goes up once, in its first report's place; that no request is over the size ever
 the rest going with the next, in order; of a long answer, with the browser's tasks in the test's
 hand: that each output is shown in a task of its own, also when it comes in pieces that are there
 already and when it is a held request's, that an answer of one turn and the first frame take no
-other task, that what the user does between two turns goes up in order with the next request, and in
-place of the rest of a held answer, that a page left there takes no more, and that a refused patch
-and the view that makes it good are shown in one task, unless that view is longer than what is read in a
-turn; and, of one that watches, that what changes there
-shows with
-no event sent and in the same nodes, that a click and a report that waited for its quiet time go up
-while a request is left with the server, that leaving the page ends that request, and that a page
-that does not show leaves none until it does. For a page that is loaded again, of either kind: that every
+other task, a held answer of one turn as little as another, that what the user does between two turns
+goes up in order with the next request, and in place of the rest of a held answer, that a page left
+there takes no more, that a refused patch and the view that makes it good are shown in one task, unless
+that view is longer than what is read in a turn, and that an answer that takes long to show is shown to
+its end; and, of one that watches, that what changes there shows with no event sent and in the same
+nodes, that a click and a report that waited for its quiet time go up while a request is left with the
+server, that leaving the page ends that request, and that a page that does not show leaves none until it
+does. For a page that is loaded again, of either kind: that every
 control of the form shows what the user had entered before the page is live, and its server or guest
 hears of it; that it is kept only between the two pages; that what was typed in the new
 page first stays; that what has no place is said, also by a page that stopped or never started; that

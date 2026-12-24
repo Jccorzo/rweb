@@ -101,7 +101,7 @@ use crate::lists::Lists;
 use crate::mount::Mount;
 use crate::overlays::{Overlays, position};
 use crate::platform::{Platform, StreamAnswer};
-use crate::turns::{in_turns, listen};
+use crate::turns::in_turns;
 
 /// The most clicks that wait for the guest; more are dropped, counted.
 pub const MAX_QUEUED_CLICKS: usize = 64;
@@ -1501,8 +1501,7 @@ async fn drive(inner: &Rc<Inner>, driver: &Rc<GuestDriver>, mut driving: Option<
                 continue;
             }
             if driver.watches() {
-                let listening = listen(&*inner.platform, driver);
-                beside_clock(inner, driver, &mut clock, listening).await;
+                beside_clock(inner, driver, &mut clock, driver.listen()).await;
             } else {
                 driving = None;
             }

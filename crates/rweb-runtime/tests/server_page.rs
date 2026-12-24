@@ -624,8 +624,9 @@ impl ManualTimer {
         }));
     }
 
+    /// The waits so far are over.
     fn fire(&self) {
-        self.fired.set(self.fired.get() + 1);
+        self.fired.set(self.waits.get());
     }
 }
 
@@ -652,7 +653,8 @@ fn an_answer_that_never_ends_is_bounded_and_the_page_gives_up() {
     assert!(matches!(l.stopped(), StopReason::ServerSilent(_)));
     assert_eq!(
         *timer.asked.borrow(),
-        [RuntimeLimits::DEFAULT.server_answer_time; 2]
+        [RuntimeLimits::DEFAULT.server_answer_time; 4],
+        "for each answer, and again once it drew"
     );
     l.assert_over("1");
 }
