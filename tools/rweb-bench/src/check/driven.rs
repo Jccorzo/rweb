@@ -1205,7 +1205,7 @@ fn started_again(c: &mut Chrome, base: &str) -> Result<()> {
 }
 
 /// Chrome keeps the page in memory, form and all; nothing runs it any more, so the shell loads it
-/// again. The user leaves the input first: Chrome does not keep a page that draws just as it goes with
+/// again. The user leaves the input first: Chrome may give up a page that draws just as it goes with
 /// the focus in a text input.
 fn gone_back_to(c: &mut Chrome, base: &str) -> Result<()> {
     filled_in(c, base)?;
