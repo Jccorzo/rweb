@@ -180,6 +180,41 @@ fn a_held_page_s_module_bytes_arrive_after_its_input_and_are_handed_out_once() {
 }
 
 #[test]
+fn bytes_whoever_waited_for_them_does_not_need_any_more_are_not_kept() {
+    let module = module_bytes(8);
+    let hash = ModuleHash::of(&module).0;
+    for arrived in [false, true] {
+        let server = Server::default();
+        let (answer, pipe) = Answer::fed();
+        server.answer("/about/ada", answer);
+        let rt = runtime(&server, true);
+        let t = rt.open_tab(ORIGIN).unwrap();
+        let h = t.clone();
+        let mut nav = Box::pin(t.navigate("/about/ada"));
+        let [head, rest, last] = guest_stream(&module, true);
+        pipe.push(&head);
+        pipe.push(&rest);
+        assert!(poll_once(&mut nav).is_none());
+        let h2 = h.clone();
+        let mut bytes = Box::pin(async move { h2.streamed_module(&hash).await });
+        assert!(poll_once(&mut bytes).is_none());
+        if !arrived {
+            drop(bytes);
+            pipe.push(&last);
+            pipe.close();
+            assert!(poll_once(&mut nav).is_some());
+        } else {
+            pipe.push(&last);
+            pipe.close();
+            assert!(poll_once(&mut nav).is_some());
+            drop(bytes);
+        }
+        assert!(is_held(&t), "the page is as it was");
+        assert_eq!(run(h.streamed_module(&hash)), None, "arrived: {arrived}");
+    }
+}
+
+#[test]
 fn a_stream_that_ends_without_the_promised_bytes_resolves_none_and_the_page_stays_held() {
     let module = module_bytes(2);
     let hash = ModuleHash::of(&module);

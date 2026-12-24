@@ -18,7 +18,8 @@
 //!   (none) ──refuse──▶ Failed(offer)          (the page came with no module)
 //!   Announced ──Verified(memory | disk)──▶ Compiling   (the runtime held it already)
 //!   Announced ──Fetch(stream | address)──▶ Fetching    Announced ──Fail(offer)──▶ Failed
-//!   Fetching(stream) ──Verified(stream)──▶ Compiling   (the bytes after the input checked)
+//!   Fetching(stream) ──Verified(stream | memory)──▶ Compiling   (the bytes after the input
+//!                                               checked, or another page had the module by then)
 //!   Fetching(stream) ──Refetch──▶ Fetching(address)    (they did not come, or did not check)
 //!   Fetching(address) ──Verified(fetched | memory | disk)──▶ Compiling
 //!   Fetching(address) ──Fail(fetch | verify)──▶ Failed
@@ -39,6 +40,13 @@
 //! ended, failed, or was overtaken), or that did not check, move the run to its address once:
 //! `Refetch` applies only to a run waiting for the stream, so a module is never asked for
 //! twice. From there the fetch's own failures are failures of the page.
+//!
+//! The run is this tab's; the module is its origin's. Pages of several tabs that need one module
+//! at the same time share its fetch and its compile, and each hears of them in its own run: the
+//! module's own state is the runtime's (`rweb_runtime::module_state`), and `prepare` follows it.
+//! A run that needs its module no more (a newer navigation began, the user stopped, the load
+//! failed) gives up its place among them at once, whoever still holds the older navigation: what
+//! that asked for goes unless another tab waits for it, and a page loaded again asks for itself.
 //!
 //! Once it is a [`GuestRun::Page`], the guest page's own state (`rweb_runtime::guest`) says
 //! whether it starts, runs or stopped; [`GuestCell::phase`] derives the one [`GuestPhase`]
@@ -152,7 +160,7 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::future::Future;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::task::{Context, Poll, Waker};
 
 use rweb::data::PageData;
@@ -162,7 +170,10 @@ pub use rweb_runtime::guest::ModuleFrom;
 use rweb_runtime::guest::{
     GuestModule, GuestPage, GuestPageInfo, GuestState, ModuleFetchError, ModuleHash,
 };
+pub use rweb_runtime::module_state::Awaiting;
+use rweb_runtime::module_state::{ModuleError, ModuleStep, Wanted};
 use rweb_runtime::tab::FirstFrame;
+use rweb_runtime::transport::LocalFuture;
 use rweb_runtime::{PageId, Runtime, TabContext, TabId};
 use rweb_view::control::submitter;
 use rweb_view::guest::CONTRACT;
@@ -218,15 +229,6 @@ pub fn failure_notice(step: GuestStep, reason: &str) -> String {
             step.label()
         ),
     }
-}
-
-/// Where a run that is fetching its module waits for the bytes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Awaiting {
-    /// In the page's own stream, after its input (the announcement said they follow).
-    Stream,
-    /// At the module's address (`/_rweb/guest/<hash>`).
-    Address,
 }
 
 /// The tab's guest, for the navigation that announced it. Moved by [`GuestCell::advance`]
@@ -635,6 +637,8 @@ pub struct GuestCell {
     left: Vec<Left>,
     /// First frames from the server that what took over replaced, in this tab's life.
     replaced: u64,
+    /// The run's wait for its module, held by [`prepare`]: ended with the run's need of it.
+    wait: Weak<ModuleWait>,
     version: u64,
     waker: Option<Waker>,
 }
@@ -648,6 +652,7 @@ impl Default for GuestCell {
             continued: None,
             left: Vec::new(),
             replaced: 0,
+            wait: Weak::new(),
             version: 0,
             waker: None,
         }
@@ -743,12 +748,12 @@ impl GuestCell {
                         GuestMove::Verified(ModuleFrom::Memory | ModuleFrom::Disk),
                     ) => true,
                     (GuestRun::Fetching(Awaiting::Stream), GuestMove::Refetch) => true,
+                    // Its own stream's bytes, or those another page had meanwhile.
                     (
                         GuestRun::Fetching(Awaiting::Stream),
-                        GuestMove::Verified(ModuleFrom::Stream),
+                        GuestMove::Verified(ModuleFrom::Stream | ModuleFrom::Memory),
                     ) => true,
-                    // The runtime may find it held when it goes to fetch it (another tab
-                    // kept it meanwhile).
+                    // Likewise: fetched for this page, or for another.
                     (GuestRun::Fetching(Awaiting::Address), GuestMove::Verified(from)) => {
                         *from != ModuleFrom::Stream
                     }
@@ -1525,8 +1530,24 @@ impl GuestCell {
         Poll::Pending
     }
 
-    /// Something a reader shows changed: wakes whoever waits in [`GuestCell::poll_changed`].
+    /// Whether the run still needs its module: it is announced, awaited or compiled.
+    fn awaits_module(&self) -> bool {
+        self.run.as_ref().is_some_and(|r| {
+            matches!(
+                r.run,
+                GuestRun::Announced | GuestRun::Fetching(_) | GuestRun::Compiling(_)
+            )
+        })
+    }
+
+    /// Something a reader shows changed: wakes whoever waits in [`GuestCell::poll_changed`],
+    /// and ends the wait for a module the run needs no more.
     fn touch(&mut self) {
+        if !self.awaits_module()
+            && let Some(wait) = std::mem::take(&mut self.wait).upgrade()
+        {
+            wait.end();
+        }
         self.version += 1;
         if let Some(w) = self.waker.take() {
             w.wake();
@@ -1595,24 +1616,81 @@ pub fn check_offer(offer: &Offer, max_module_bytes: usize) -> Result<(), String>
     Ok(())
 }
 
-/// Has, verifies and compiles the module `offer` announced for the navigation of epoch
-/// `epoch` in the runtime tab `ctx`, writing each step into `cell`: run as soon as the stream
-/// announces it, alongside the rest of the stream. The bytes are those the runtime holds
-/// (memory, then disk), else those the page's stream carries after its input when the
-/// announcement says they follow (`bytes`, polled only then), else fetched from the module's
-/// address: once, also when the stream's did not come or did not check. Does nothing when the
-/// epoch is over or a module was announced already.
+/// A page's wait for its module, which its run can end from outside ([`ModuleWait::end`]): the
+/// work is dropped there and then, not when the navigation it is part of is next polled.
+struct ModuleWait(RefCell<Waiting>);
+
+/// How a [`ModuleWait`] stands.
+enum Waiting {
+    /// The runtime's work, and who polled it last.
+    Idle(Having, Option<Waker>),
+    /// The work is out, being polled.
+    Polled,
+    /// It gave what it had, or the run ended it.
+    Over,
+}
+
+type Having = LocalFuture<Result<Rc<dyn GuestModule>, ModuleError>>;
+
+impl ModuleWait {
+    fn new(work: Having) -> Rc<Self> {
+        Rc::new(Self(RefCell::new(Waiting::Idle(work, None))))
+    }
+
+    /// Drops the work, or lets go of it once it is polled, and wakes whoever waits.
+    fn end(&self) {
+        if let Waiting::Idle(work, waker) = self.0.replace(Waiting::Over) {
+            drop(work);
+            if let Some(waker) = waker {
+                waker.wake();
+            }
+        }
+    }
+
+    /// The module, or why there is none; `None` once the run ended the wait.
+    fn poll(&self, cx: &mut Context<'_>) -> Poll<Option<<Having as Future>::Output>> {
+        let mut work = match self.0.replace(Waiting::Polled) {
+            Waiting::Idle(work, _) => work,
+            Waiting::Polled | Waiting::Over => {
+                self.0.replace(Waiting::Over);
+                return Poll::Ready(None);
+            }
+        };
+        let polled = work.as_mut().poll(cx);
+        let mut waiting = self.0.borrow_mut();
+        match (polled, &*waiting) {
+            (Poll::Ready(had), Waiting::Polled) => {
+                *waiting = Waiting::Over;
+                Poll::Ready(Some(had))
+            }
+            (Poll::Pending, Waiting::Polled) => {
+                *waiting = Waiting::Idle(work, Some(cx.waker().clone()));
+                Poll::Pending
+            }
+            // Ended while it was polled.
+            _ => Poll::Ready(None),
+        }
+    }
+}
+
+/// Has the module `offer` announced ready to run for the navigation of epoch `epoch` in the
+/// runtime tab `ctx`, writing each step into `cell`: run as soon as the stream announces it,
+/// alongside the rest of the stream. The runtime has the bytes (those it holds, else those the
+/// page's stream carries after its input when the announcement says they follow, `bytes`, else
+/// those at the module's address) and compiles them, once for every page that needs the module at
+/// the time ([`Runtime::compiled_module`]). Does nothing when the epoch is over or a module was
+/// announced already, and ends as soon as the run needs the module no more.
 pub(crate) async fn prepare(
     cell: Rc<RefCell<GuestCell>>,
     epoch: u64,
     runtime: Rc<Runtime>,
     ctx: Rc<TabContext>,
     offer: Offer,
-    bytes: impl Future<Output = Option<Compressed>>,
+    bytes: impl Future<Output = Option<Compressed>> + 'static,
 ) {
-    let Some(engine) = runtime.guest_engine().cloned() else {
+    if runtime.guest_engine().is_none() {
         return;
-    };
+    }
     let hash = ModuleHash(offer.module);
     if !cell.borrow_mut().announce(epoch, hash) {
         return;
@@ -1628,66 +1706,47 @@ pub(crate) async fn prepare(
         );
         return;
     }
-    let size = offer.size as usize;
-    let had = match runtime.kept_guest_module(&ctx.origin, hash, size, &ctx.stats) {
-        Some(kept) => kept,
-        None => {
-            let streamed = offer.bytes == GuestBytes::Stream;
-            let awaiting = if streamed {
+    let run = Rc::downgrade(&cell);
+    let step = move |step| {
+        let Some(cell) = run.upgrade() else {
+            return false;
+        };
+        let mut cell = cell.borrow_mut();
+        let mv = match step {
+            ModuleStep::Awaiting(at) if cell.awaiting().is_none() => GuestMove::Fetch(at),
+            // The stream's bytes did not come or did not check.
+            ModuleStep::Awaiting(_) => GuestMove::Refetch,
+            ModuleStep::Verified(from) => GuestMove::Verified(from),
+        };
+        cell.advance(epoch, mv)
+    };
+    let wait = ModuleWait::new(Box::pin(async move {
+        let wanted = Wanted {
+            origin: &ctx.origin,
+            hash,
+            size: offer.size as usize,
+            bytes: if offer.bytes == GuestBytes::Stream {
                 Awaiting::Stream
             } else {
                 Awaiting::Address
-            };
-            if !cell.borrow_mut().advance(epoch, GuestMove::Fetch(awaiting)) {
-                return;
-            }
-            let mut from_stream = None;
-            if streamed {
-                // The bytes come after the input: whatever does not come or does not check
-                // is fetched from the module's address instead.
-                from_stream = bytes.await.and_then(|c| {
-                    runtime
-                        .accept_streamed_module(&ctx.origin, hash, size, &c, &ctx.stats)
-                        .ok()
-                });
-                if from_stream.is_none() && !cell.borrow_mut().advance(epoch, GuestMove::Refetch) {
-                    return;
-                }
-            }
-            match from_stream {
-                Some(module) => (module, ModuleFrom::Stream),
-                None => match runtime
-                    .fetch_guest_module(&ctx.origin, hash, size, &ctx.stats)
-                    .await
-                {
-                    Ok(had) => had,
-                    Err(e) => {
-                        let step = match e {
-                            ModuleFetchError::Verify(_) => GuestStep::Verify,
-                            _ => GuestStep::Fetch,
-                        };
-                        cell.borrow_mut().advance(
-                            epoch,
-                            GuestMove::Fail {
-                                step,
-                                reason: e.to_string(),
-                            },
-                        );
-                        return;
-                    }
-                },
-            }
-        }
-    };
-    let (module, from) = had;
-    if !cell.borrow_mut().advance(epoch, GuestMove::Verified(from)) {
-        return;
-    }
-    let mv = match engine.compile(module).await {
-        Ok(compiled) => GuestMove::Compiled(compiled),
-        Err(reason) => GuestMove::Fail {
-            step: GuestStep::Compile,
-            reason: reason.to_string(),
+            },
+        };
+        runtime
+            .compiled_module(wanted, bytes, &ctx.stats, step)
+            .await
+    }));
+    cell.borrow_mut().wait = Rc::downgrade(&wait);
+    let mv = match std::future::poll_fn(|cx| wait.poll(cx)).await {
+        Some(Ok(compiled)) => GuestMove::Compiled(compiled),
+        // The run is over.
+        None | Some(Err(ModuleError::LeftOff)) => return,
+        Some(Err(e)) => GuestMove::Fail {
+            step: match &e {
+                ModuleError::Fetch(ModuleFetchError::Verify(_)) => GuestStep::Verify,
+                ModuleError::Compile(_) => GuestStep::Compile,
+                _ => GuestStep::Fetch,
+            },
+            reason: e.to_string(),
         },
     };
     cell.borrow_mut().advance(epoch, mv);
@@ -2048,6 +2107,14 @@ mod tests {
         assert_eq!(cell.module_from(), Some(ModuleFrom::Stream));
         assert_eq!(cell.awaiting(), None);
 
+        // Another page had them meanwhile, from wherever: in memory for this one.
+        let (mut cell, epoch) = announced();
+        assert!(cell.advance(epoch, GuestMove::Fetch(Awaiting::Stream)));
+        assert!(!cell.advance(epoch, GuestMove::Verified(ModuleFrom::Disk)));
+        assert!(cell.advance(epoch, GuestMove::Verified(ModuleFrom::Memory)));
+        assert_eq!(cell.module_from(), Some(ModuleFrom::Memory));
+        assert_eq!(cell.awaiting(), None);
+
         // Not there, or not checking: to the address, once; only that fetch fails the run.
         let (mut cell, epoch) = announced();
         assert!(cell.advance(epoch, GuestMove::Fetch(Awaiting::Stream)));
@@ -2096,6 +2163,74 @@ mod tests {
         assert!(!cell.advance(old, GuestMove::Refetch));
         assert!(!cell.advance(old, GuestMove::Verified(ModuleFrom::Stream)));
         assert_eq!(cell.progress(), Some(GuestPhase::Announced));
+    }
+
+    #[test]
+    fn a_run_that_needs_its_module_no_more_ends_its_wait_at_once() {
+        /// Counts how often it wakes its page.
+        #[derive(Default)]
+        struct Woken(std::sync::atomic::AtomicUsize);
+        impl std::task::Wake for Woken {
+            fn wake(self: std::sync::Arc<Self>) {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        let woken = std::sync::Arc::new(Woken::default());
+        let waker = Waker::from(woken.clone());
+        let mut cx = Context::from_waker(&waker);
+        // A wait of the run, polled once; what it holds says whether the work is there still.
+        let mut waiting = |cell: &mut GuestCell| {
+            let held = Rc::new(());
+            let work = held.clone();
+            let wait = ModuleWait::new(Box::pin(async move {
+                let _work = work;
+                std::future::pending().await
+            }));
+            cell.wait = Rc::downgrade(&wait);
+            assert!(wait.poll(&mut cx).is_pending());
+            (wait, Rc::downgrade(&held))
+        };
+        type Ends = fn(&mut GuestCell, u64);
+        let ends: [Ends; 3] = [
+            |cell, _| {
+                cell.begin();
+            },
+            |cell, epoch| assert!(cell.advance(epoch, fail(GuestStep::Interrupted))),
+            |cell, epoch| assert!(cell.load_failed(epoch, None, "cut".into())),
+        ];
+        for (i, end) in ends.into_iter().enumerate() {
+            let (mut cell, epoch) = announced();
+            let (wait, work) = waiting(&mut cell);
+            // It goes on while the module is awaited, whatever else changes.
+            assert!(cell.advance(epoch, GuestMove::Fetch(Awaiting::Stream)));
+            assert!(cell.advance(epoch, GuestMove::Refetch));
+            assert!(cell.advance(epoch, arrive(b"frame", 4)));
+            assert!(cell.advance(epoch, GuestMove::Verified(ModuleFrom::Fetched)));
+            assert_eq!(work.strong_count(), 1);
+            assert_eq!(woken.0.load(std::sync::atomic::Ordering::SeqCst), i);
+            end(&mut cell, epoch);
+            assert_eq!(work.strong_count(), 0, "dropped without a poll");
+            assert_eq!(woken.0.load(std::sync::atomic::Ordering::SeqCst), i + 1);
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(matches!(wait.poll(&mut cx), Poll::Ready(None)));
+        }
+
+        // The run may end while the work is polled: what that brings is nobody's.
+        for ready in [false, true] {
+            let slot: Rc<RefCell<Weak<ModuleWait>>> = Rc::default();
+            let inside = slot.clone();
+            let wait = ModuleWait::new(Box::pin(std::future::poll_fn(move |_| {
+                inside.borrow().upgrade().unwrap().end();
+                match ready {
+                    true => Poll::Ready(Err(ModuleError::NoEngine)),
+                    false => Poll::Pending,
+                }
+            })));
+            *slot.borrow_mut() = Rc::downgrade(&wait);
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(matches!(wait.poll(&mut cx), Poll::Ready(None)));
+            assert!(matches!(wait.poll(&mut cx), Poll::Ready(None)));
+        }
     }
 
     #[test]

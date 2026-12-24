@@ -46,6 +46,11 @@ impl Pipe {
         }
     }
 
+    /// Whether a response whose body it is, or one still to come, is held by anyone.
+    pub fn wanted(&self) -> bool {
+        Rc::strong_count(&self.0) > 1
+    }
+
     fn body(&self) -> Body {
         Box::pin(PipeBody(self.clone()))
     }

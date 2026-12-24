@@ -8,7 +8,9 @@
 //! module), a guest that stops after it ran, its log lines in the console, and the server's
 //! first frame: shown before the module arrives, taken over by the guest, its clicks delivered
 //! once or dropped, and gone with a navigation or a close; and the same frame fetched ahead,
-//! shown at the click before any answer.
+//! shown at the click before any answer; and an origin with two modules: each page run by its
+//! own, tabs that need one module at once sharing its fetch and its compile, a failure they
+//! shared tried again, and a deployment that changes one module leaving the other's pages alone.
 
 #[allow(dead_code)]
 #[path = "../../../examples/orders/tests/support/mod.rs"]
@@ -668,15 +670,19 @@ fn hand_module_showing(snapshot: &[u8], start: &str, input: &str) -> Vec<u8> {
         build: orders_build(),
     }
     .encode();
-    let name = rweb_view::guest::section::NAME.as_bytes();
+    push_section(&mut bytes, rweb_view::guest::section::NAME, &payload);
+    bytes
+}
+
+/// Ends `module` with the custom section `name` holding `payload`.
+fn push_section(module: &mut Vec<u8>, name: &str, payload: &[u8]) {
     let mut section = Vec::new();
     leb(&mut section, name.len());
-    section.extend_from_slice(name);
-    section.extend_from_slice(&payload);
-    bytes.push(0);
-    leb(&mut bytes, section.len());
-    bytes.extend_from_slice(&section);
-    bytes
+    section.extend_from_slice(name.as_bytes());
+    section.extend_from_slice(payload);
+    module.push(0);
+    leb(module, section.len());
+    module.extend_from_slice(&section);
 }
 
 fn leb(out: &mut Vec<u8>, mut n: usize) {
@@ -1728,7 +1734,10 @@ fn stopping_the_load_while_the_module_is_fetched_leaves_the_first_frame_not_inte
         held.is_none(),
         "the navigation ended before the page was held"
     );
+    assert_eq!(Snapshot::of(&t).module_lines().len(), 1);
     t.stop();
+    // Its request goes with it, before the navigation is polled again.
+    assert!(Snapshot::of(&t).module_lines().is_empty());
     served.module_gate.open();
     finish_overtaken(&mut t, nav);
     assert_eq!(engine.cached_modules(), 0, "nothing was compiled");
@@ -2488,4 +2497,408 @@ fn a_module_over_the_server_s_bound_is_announced_and_fetched() {
         "{}",
         producer_line(&t)
     );
+}
+
+// ---- several modules on one origin --------------------------------------------------------------
+
+const DELIVERY: &str = "/orders/1/delivery";
+
+/// The example's guest module describing itself as serving `routes` alone, and as version
+/// `version` of that (another version has other bytes, so another hash). Its code still runs
+/// every page of the example.
+fn serving(routes: &[&str], version: u8) -> Vec<u8> {
+    let whole = orders_module();
+    let mut description = Description::decode(
+        rweb_view::guest::section::find(&whole)
+            .unwrap()
+            .expect("a self-description"),
+    )
+    .unwrap();
+    assert!(
+        routes
+            .iter()
+            .all(|r| description.routes.iter().any(|d| d == r))
+    );
+    description.routes = routes.iter().map(|r| (*r).to_owned()).collect();
+    // The module without the section, then the section as it says now.
+    let mut out = whole[..8].to_vec();
+    let mut at = 8;
+    while at < whole.len() {
+        let start = at;
+        let id = whole[at];
+        at += 1;
+        let size = read_leb(&whole, &mut at);
+        let end = at + size;
+        let name = (id == 0).then(|| {
+            let len = read_leb(&whole, &mut at);
+            &whole[at..at + len]
+        });
+        if name != Some(rweb_view::guest::section::NAME.as_bytes()) {
+            out.extend_from_slice(&whole[start..end]);
+        }
+        at = end;
+    }
+    push_section(
+        &mut out,
+        rweb_view::guest::section::NAME,
+        &description.encode(),
+    );
+    push_section(&mut out, "version", &[version]);
+    out
+}
+
+fn read_leb(bytes: &[u8], at: &mut usize) -> usize {
+    let (mut n, mut shift) = (0, 0);
+    loop {
+        let b = bytes[*at];
+        *at += 1;
+        n |= usize::from(b & 0x7f) << shift;
+        shift += 7;
+        if b & 0x80 == 0 {
+            return n;
+        }
+    }
+}
+
+/// The module of the actions page alone.
+fn actions_module(version: u8) -> Vec<u8> {
+    serving(&["/orders/{id}/actions"], version)
+}
+
+/// The module of the example's other interactive pages.
+fn others_module(version: u8) -> Vec<u8> {
+    serving(
+        &[
+            "/orders/{id}/delivery",
+            "/orders/{id}/about",
+            "/orders/{id}/items",
+            "/orders/{id}/shipping",
+            "/archive",
+        ],
+        version,
+    )
+}
+
+/// The example's server offering `modules` with `config`.
+fn offering_several<const N: usize>(modules: [Vec<u8>; N], config: ServerConfig) -> Server {
+    let bundle = support::server().bundle().clone();
+    let modules = modules.map(|m| GuestModule::from_bytes(m, &bundle).unwrap());
+    Server::new(bundle, config.with_guests(modules)).unwrap()
+}
+
+/// The same, each module at its address only.
+fn split_server(actions: Vec<u8>, others: Vec<u8>) -> Server {
+    offering_several(
+        [actions, others],
+        ServerConfig::default().with_module_in_stream_limit(0),
+    )
+}
+
+fn module_path(module: &[u8]) -> String {
+    rweb_protocol::http::guest_path(&rweb_runtime::guest::ModuleHash::of(module).0)
+}
+
+/// An engine that counts the compiles it is asked for (each one that is begun).
+struct Counting {
+    engine: WasmtimeEngine,
+    compiles: Rc<Cell<usize>>,
+}
+
+impl rweb_runtime::guest::GuestEngine for Counting {
+    fn compile(
+        &self,
+        module: rweb_runtime::guest::VerifiedModule,
+    ) -> LocalFuture<
+        Result<Rc<dyn rweb_runtime::guest::GuestModule>, rweb_runtime::guest::StopReason>,
+    > {
+        let compiles = self.compiles.clone();
+        let compile = self.engine.compile(module);
+        Box::pin(async move {
+            compiles.set(compiles.get() + 1);
+            compile.await
+        })
+    }
+}
+
+/// Two tabs of one browser (one runtime), and how many compiles its engine was asked for.
+fn two_tabs() -> ([BrowserTab; 2], Rc<Cell<usize>>) {
+    let compiles = Rc::new(Cell::new(0));
+    let engine = Counting {
+        engine: WasmtimeEngine::with_time_held().unwrap(),
+        compiles: compiles.clone(),
+    };
+    let runtime = Rc::new(runtime().with_guest_engine(Rc::new(engine)));
+    let tabs = [
+        BrowserTab::new(runtime.clone()),
+        BrowserTab::new(runtime.clone()),
+    ];
+    (tabs, compiles)
+}
+
+/// Loads `path` in both tabs, each until it waits for the module's address, whose answer is
+/// held.
+fn both_fetching(tabs: &mut [BrowserTab; 2], served: &Served, path: &str) -> [Nav; 2] {
+    served.module_gate.close();
+    tabs.each_mut().map(|t| {
+        let mut nav = t.submit(&served.url(path)).unwrap();
+        let ended = poll_until(&mut nav.future, || {
+            t.guest_progress() == Some(GuestPhase::Fetching)
+        });
+        assert!(ended.is_none(), "the navigation ended before `fetching`");
+        nav
+    })
+}
+
+#[test]
+fn a_page_of_each_of_two_modules_runs_from_its_own_which_is_had_once() {
+    use rweb_runtime::guest::{ModuleFrom, ModuleHash};
+    let modules = [actions_module(1), others_module(1)];
+    let hashes = modules.each_ref().map(|m| ModuleHash::of(m));
+    let addresses = modules.each_ref().map(|m| module_path(m));
+    let in_stream = ServerConfig::default();
+    let at_address = ServerConfig::default().with_module_in_stream_limit(0);
+    for (config, from) in [
+        (in_stream, ModuleFrom::Stream),
+        (at_address, ModuleFrom::Fetched),
+    ] {
+        let served = Served::start(offering_several(modules.clone(), config));
+        let (mut t, engine) = tab_and_engine();
+        for (i, page) in [ACTIONS, DELIVERY].into_iter().enumerate() {
+            open(&mut t, &served, page);
+            assert_eq!(t.guest_phase(), Some(GuestPhase::Running), "{page}");
+            assert!(
+                producer_line(&t).contains(&hashes[i].to_string()),
+                "{}",
+                producer_line(&t)
+            );
+            assert_eq!(module_from(&t).last(), Some(&from));
+            assert_eq!(engine.cached_modules(), i + 1);
+            // Its page's request listed what was held then: the modules of the pages before.
+            let mut held = rweb_protocol::http::HeldGuests::new();
+            for hash in &hashes[..i] {
+                held.push(&hash.0);
+            }
+            assert_eq!(served.listed(page), [Some(held.to_header())]);
+        }
+        // Back on the first: its module is there.
+        open(&mut t, &served, ACTIONS);
+        assert_eq!(t.guest_phase(), Some(GuestPhase::Running));
+        assert_eq!(module_from(&t).last(), Some(&ModuleFrom::Memory));
+        assert_eq!(engine.cached_modules(), 2);
+        interactive(&mut t);
+        // Devtools list both, the one asked for last first.
+        assert_eq!(
+            Snapshot::of(&t).module_lines(),
+            [
+                format!("module {}: ready", hashes[0]),
+                format!("module {}: ready", hashes[1])
+            ]
+        );
+        let asked: Vec<_> = (served.paths().into_iter())
+            .filter(|p| p.starts_with("/_rweb/guest/"))
+            .collect();
+        match from {
+            ModuleFrom::Stream => assert!(asked.is_empty(), "{asked:?}"),
+            _ => assert_eq!(asked, addresses),
+        }
+    }
+}
+
+#[test]
+fn two_tabs_that_need_one_module_at_once_share_its_fetch_and_its_compile() {
+    use rweb_runtime::guest::ModuleFrom;
+    let served = Served::start(split_server(actions_module(1), others_module(1)));
+    let (mut tabs, compiles) = two_tabs();
+    let navs = both_fetching(&mut tabs, &served, ACTIONS);
+    let hash = rweb_runtime::guest::ModuleHash::of(&actions_module(1));
+    for t in &tabs {
+        assert_eq!(
+            Snapshot::of(t).module_lines(),
+            [format!("module {hash}: fetching")]
+        );
+    }
+    served.module_gate.open();
+    for (t, nav) in tabs.iter_mut().zip(navs) {
+        drive(t, Some(nav));
+        assert_eq!(t.guest_phase(), Some(GuestPhase::Running));
+        interactive(t);
+    }
+    assert_eq!(module_requests(&served), 1);
+    assert_eq!(compiles.get(), 1);
+    // The first asked for it; the second found it there.
+    assert_eq!(module_from(&tabs[0]), [ModuleFrom::Fetched]);
+    assert_eq!(module_from(&tabs[1]), [ModuleFrom::Memory]);
+}
+
+#[test]
+fn the_first_stream_that_brings_a_module_serves_the_tabs_that_wait_for_their_own() {
+    use rweb_runtime::guest::ModuleFrom;
+    let served = Served::start(offering_several(
+        [actions_module(1), others_module(1)],
+        ServerConfig::default(),
+    ));
+    // Both pages came, each with the module's bytes to follow.
+    served.bytes_gate.close();
+    let (mut tabs, compiles) = two_tabs();
+    let navs = both_fetching(&mut tabs, &served, ACTIONS);
+    served.bytes_gate.open();
+    for (t, nav) in tabs.iter_mut().zip(navs) {
+        drive(t, Some(nav));
+        assert_eq!(t.guest_phase(), Some(GuestPhase::Running));
+        interactive(t);
+    }
+    assert_eq!((module_requests(&served), compiles.get()), (0, 1));
+    assert_eq!(module_from(&tabs[0]), [ModuleFrom::Stream]);
+    assert_eq!(module_from(&tabs[1]), [ModuleFrom::Memory]);
+}
+
+/// Drives the navigations of both tabs together, as a window does, to their ends.
+fn drive_both(tabs: &mut [BrowserTab; 2], navs: [Nav; 2]) {
+    let generations = navs.each_ref().map(|n| n.generation);
+    let mut futures = navs.map(|n| n.future);
+    let mut results = [None, None];
+    let results = block_on(std::future::poll_fn(move |cx| {
+        for (future, result) in futures.iter_mut().zip(&mut results) {
+            if result.is_none()
+                && let Poll::Ready(r) = future.as_mut().poll(cx)
+            {
+                *result = Some(r);
+            }
+        }
+        if results.iter().any(Option::is_none) {
+            return Poll::Pending;
+        }
+        Poll::Ready(std::mem::take(&mut results).map(Option::unwrap))
+    }));
+    for ((t, generation), result) in tabs.iter_mut().zip(generations).zip(results) {
+        let next = t.finished(generation, result).next();
+        drive(t, next);
+    }
+}
+
+#[test]
+fn two_tabs_whose_streams_break_off_ask_the_module_s_address_once_for_both() {
+    use rweb_runtime::guest::ModuleFrom;
+    let served = Served::start(offering_several(
+        [actions_module(1), others_module(1)],
+        ServerConfig::default(),
+    ));
+    served.stream_bytes(StreamBytes::Cut);
+    let both = |answer, asked| {
+        served.answer(answer);
+        served.bytes_gate.close();
+        let (mut tabs, compiles) = two_tabs();
+        let navs = both_fetching(&mut tabs, &served, ACTIONS);
+        served.bytes_gate.open();
+        served.module_gate.open();
+        drive_both(&mut tabs, navs);
+        assert_eq!(module_requests(&served), asked);
+        (tabs, compiles.get())
+    };
+    // It answers: both run. Whichever stream ended first asked.
+    let (mut tabs, compiles) = both(ModuleAnswer::Serve, 1);
+    assert_eq!(compiles, 1);
+    let mut from: Vec<_> = tabs.iter().flat_map(module_from).collect();
+    from.sort_by_key(|f| *f == ModuleFrom::Memory);
+    assert_eq!(from, [ModuleFrom::Fetched, ModuleFrom::Memory]);
+    for t in &mut tabs {
+        assert_eq!(t.guest_phase(), Some(GuestPhase::Running));
+        interactive(t);
+    }
+    // It does not: both say so, also the one whose stream ended after that.
+    let (tabs, compiles) = both(ModuleAnswer::NotFound, 2);
+    assert_eq!(compiles, 0);
+    for t in &tabs {
+        assert!(
+            matches!(
+                t.guest_phase(),
+                Some(GuestPhase::Failed {
+                    step: GuestStep::Fetch,
+                    ..
+                })
+            ),
+            "{:?}",
+            t.guest_phase()
+        );
+    }
+}
+
+#[test]
+fn a_tab_closed_while_two_share_a_fetch_leaves_the_other_its_module() {
+    let served = Served::start(split_server(actions_module(1), others_module(1)));
+    let (mut tabs, compiles) = two_tabs();
+    let [first, second] = both_fetching(&mut tabs, &served, ACTIONS);
+    // The tab that asked for it goes. The request stays: the other waits for it.
+    tabs[0].close();
+    assert_eq!(Snapshot::of(&tabs[1]).module_lines().len(), 1);
+    served.module_gate.open();
+    drive(&mut tabs[1], Some(second));
+    finish_overtaken(&mut tabs[0], first);
+    assert_eq!(tabs[1].guest_phase(), Some(GuestPhase::Running));
+    interactive(&mut tabs[1]);
+    assert_eq!((module_requests(&served), compiles.get()), (1, 1));
+}
+
+#[test]
+fn a_failure_two_tabs_shared_is_tried_again_by_the_next_load_alone() {
+    let served = Served::start(split_server(actions_module(1), others_module(1)));
+    served.answer(ModuleAnswer::NotFound);
+    let (mut tabs, compiles) = two_tabs();
+    let navs = both_fetching(&mut tabs, &served, ACTIONS);
+    // Its request is there, and got its `404`, which waits.
+    served.wait_modules(1);
+    served.module_gate.open();
+    for (t, nav) in tabs.iter_mut().zip(navs) {
+        drive(t, Some(nav));
+        assert!(
+            matches!(
+                t.guest_phase(),
+                Some(GuestPhase::Failed { step: GuestStep::Fetch, ref reason }) if reason.contains("404")
+            ),
+            "{:?}",
+            t.guest_phase()
+        );
+        let lines = Snapshot::of(t).module_lines();
+        assert!(
+            lines.len() == 1 && lines[0].contains(": failed (") && lines[0].contains("404"),
+            "{lines:?}"
+        );
+    }
+    assert_eq!((module_requests(&served), compiles.get()), (1, 0));
+    // A page of the other module is not concerned.
+    served.answer(ModuleAnswer::Serve);
+    open(&mut tabs[0], &served, DELIVERY);
+    assert_eq!(tabs[0].guest_phase(), Some(GuestPhase::Running));
+    assert_eq!((module_requests(&served), compiles.get()), (2, 1));
+    // The next load of the page asks again, and the one after has it.
+    for t in &mut tabs {
+        open(t, &served, ACTIONS);
+        assert_eq!(t.guest_phase(), Some(GuestPhase::Running));
+        interactive(t);
+        assert_eq!(module_requests(&served), 3);
+    }
+}
+
+#[test]
+fn deployments_that_change_one_module_leave_the_pages_of_the_other_as_they_are() {
+    let served = Served::start(split_server(actions_module(1), others_module(1)));
+    let mut t = tab();
+    open(&mut t, &served, ACTIONS);
+    assert_eq!(t.guest_phase(), Some(GuestPhase::Running));
+    let loads = || served.paths().iter().filter(|p| *p == ACTIONS).count();
+    // The other module is built again, twice: the page's calls still match the server's.
+    for version in [2, 3] {
+        served.swap(split_server(actions_module(1), others_module(version)));
+        interactive(&mut t);
+        assert_eq!(t.notice(), None);
+        assert_eq!(loads(), 1, "never loaded again");
+    }
+    // Its own is: the page loads again, once, and works.
+    served.swap(split_server(actions_module(2), others_module(3)));
+    let reload = refresh(&mut t).expect("a stale answer reloads the page");
+    drive(&mut t, Some(reload));
+    assert_eq!(t.guest_phase(), Some(GuestPhase::Running));
+    assert_eq!(loads(), 2);
+    interactive(&mut t);
+    assert_eq!(module_requests(&served), 2, "the module of each version");
 }

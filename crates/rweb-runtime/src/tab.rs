@@ -388,8 +388,8 @@ struct Ahead {
 
 /// Where the bytes of the module a navigation's stream announced are, as far as the stream
 /// goes: they arrive once, are handed out once ([`TabHandle::streamed_module`]), and a stream
-/// that ends without them says so, so whoever waits for them stops waiting. Moved only by
-/// [`TabInstance::move_bytes`].
+/// that ends without them says so, so whoever waits for them stops waiting. When whoever waited
+/// has the module otherwise, they are not kept. Moved only by [`TabInstance::move_bytes`].
 #[derive(Debug)]
 enum StreamedBytes {
     /// The announcement said they are at the module's address: the stream carries none.
@@ -398,7 +398,7 @@ enum StreamedBytes {
     Expected,
     /// They arrived, as the stream carried them (not checked yet).
     Arrived(Compressed),
-    /// They were handed out.
+    /// They were handed out, or whoever waited for them went: they are not kept when they come.
     Taken,
     /// The stream ended, failed or was dropped before they arrived.
     Gone,
@@ -413,6 +413,8 @@ enum BytesMove {
     End,
     /// Whoever waits for them takes them.
     Take,
+    /// Whoever waited for them does not any more.
+    Decline,
 }
 
 /// What moves a tab. Load events carry their navigation's id.
@@ -710,6 +712,9 @@ impl TabInstance {
             (StreamedBytes::Expected, BytesMove::Arrive(c)) => (StreamedBytes::Arrived(c), None),
             (StreamedBytes::Expected, BytesMove::End) => (StreamedBytes::Gone, None),
             (StreamedBytes::Arrived(c), BytesMove::Take) => (StreamedBytes::Taken, Some(c)),
+            (StreamedBytes::Expected | StreamedBytes::Arrived(_), BytesMove::Decline) => {
+                (StreamedBytes::Taken, None)
+            }
             (state, _) => {
                 ahead.bytes = state;
                 return None;
@@ -1394,8 +1399,20 @@ impl TabHandle {
     /// or was dropped without them, or a newer navigation began, or the tab closed.
     ///
     /// It is about the newest navigation when first polled: once that one is overtaken, it
-    /// resolves with `None`, never with a newer navigation's bytes.
+    /// resolves with `None`, never with a newer navigation's bytes. Dropped before it resolved
+    /// (the module was had otherwise), it declines the bytes: the tab does not keep them.
     pub async fn streamed_module(&self, module: &[u8; 32]) -> Option<Compressed> {
+        /// The navigation whose bytes are waited for; dropping it declines them, which is
+        /// nothing once they were taken or cannot come.
+        struct Waits<'a>(&'a TabHandle, Option<NavId>);
+        impl Drop for Waits<'_> {
+            fn drop(&mut self) {
+                if let (Some(nav), Ok(mut tab)) = (self.1, self.0.0.try_borrow_mut()) {
+                    tab.move_bytes(nav, BytesMove::Decline);
+                }
+            }
+        }
+        let mut waits = Waits(self, None);
         let mut about: Option<Option<NavId>> = None;
         std::future::poll_fn(|cx| {
             let mut tab = self.0.borrow_mut();
@@ -1413,6 +1430,7 @@ impl TabHandle {
             if !tab.is_newest(nav) {
                 return std::task::Poll::Ready(None);
             }
+            waits.1 = Some(nav);
             match tab
                 .ahead
                 .as_ref()

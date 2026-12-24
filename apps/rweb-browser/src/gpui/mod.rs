@@ -2857,6 +2857,7 @@ impl BrowserWindow {
             s.engine_line(),
         ]);
         stats.extend(s.first_frame_line());
+        stats.extend(s.module_lines());
         stats.extend(s.ahead_lines());
         if let Some(ui) = self.ui.get(&self.active_id()) {
             stats.extend(ui.images.failures());

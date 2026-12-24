@@ -42,7 +42,8 @@ use crate::transport::{LocalFuture, RpcOutcome};
 pub enum ModuleFrom {
     /// In the page's own stream (`GUEST_BYTES_ZSTD`), after the page's part of it.
     Stream,
-    /// Held in memory from an earlier page of the origin in this process.
+    /// Held in memory from an earlier page of the origin in this process, or brought by another
+    /// page that needed it at the same time.
     Memory,
     /// Read back from the module store on disk ([`crate::cache::modules`]).
     Disk,

@@ -50,6 +50,11 @@ pub fn guest_engine() -> Result<Rc<dyn rweb_runtime::guest::GuestEngine>, String
     Ok(Rc::new(rweb_guest::WasmtimeEngine::new()?))
 }
 
+// What the runtime says is ready, the engine has the code of: both forget the module asked for
+// longest ago, of every origin.
+const _: () =
+    assert!(rweb_runtime::module_state::MAX_SETTLED_MODULES <= rweb_guest::DEFAULT_CACHE_CAPACITY);
+
 /// The browser's runtime: over `fetcher` and `embedder` with `limits`, timing transfers from
 /// now, and keeping the guest modules it fetched under `cache_dir` when given (else in memory).
 /// Document and scene pages come as their data (the browser draws documents in `rweb_flow`'s

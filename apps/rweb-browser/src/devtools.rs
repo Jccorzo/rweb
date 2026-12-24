@@ -20,6 +20,8 @@ use rweb_runtime::TabId;
 use rweb_runtime::ahead::{AheadEntry, AheadPhase};
 use rweb_runtime::console::{ConsoleLine, Stream};
 use rweb_runtime::cookies::CookieJar;
+use rweb_runtime::guest::ModuleHash;
+use rweb_runtime::module_state::ModuleState;
 use rweb_runtime::transport::{TransferEvent, TransferKind};
 
 use crate::tab::BrowserTab;
@@ -86,6 +88,9 @@ pub struct Snapshot {
     /// What produces a Rust page: its data, or its guest module and how that stands (see
     /// [`crate::tab::Producer`]).
     pub producer: Option<String>,
+    /// The guest modules of the page's origin the runtime knows, whichever tab asked for them,
+    /// and how each stands: the one asked for last first.
+    pub modules: Vec<(ModuleHash, ModuleState)>,
     /// How the server's first frame of the page stands, if one came (see `crate::guest`).
     pub first_frame: Option<String>,
     /// How many of the server's first frames what took over replaced, in the tab's life.
@@ -262,6 +267,7 @@ impl Snapshot {
             cookies: Vec::new(),
             engine,
             producer,
+            modules: tab.runtime().module_states(&ctx.origin),
             first_frame,
             frames_replaced,
             policy,
@@ -287,6 +293,18 @@ impl Snapshot {
     /// `page: guest module … (running)`), or `None` without a Rust page.
     pub fn producer_line(&self) -> Option<String> {
         self.producer.as_ref().map(|p| format!("page: {p}"))
+    }
+
+    /// One line per guest module of the page's origin: `module <hash>: ready`, or why it is not
+    /// (`module <hash>: failed (…)`).
+    pub fn module_lines(&self) -> Vec<String> {
+        self.modules
+            .iter()
+            .map(|(hash, state)| match state {
+                ModuleState::Failed(why) => format!("module {hash}: failed ({why})"),
+                state => format!("module {hash}: {}", state.name()),
+            })
+            .collect()
     }
 
     /// The first frame line: how the server's first frame of the page stands, and how many

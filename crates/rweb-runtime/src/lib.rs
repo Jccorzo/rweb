@@ -31,6 +31,7 @@ pub mod diag;
 pub mod guest;
 pub mod limits;
 pub mod memory;
+pub mod module_state;
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 pub mod native;
 pub mod nav;
@@ -42,6 +43,7 @@ pub mod view;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fmt;
+use std::future::Future;
 use std::rc::Rc;
 
 pub use caps::{DefaultEmbedder, Embedder};
@@ -105,6 +107,7 @@ impl Runtime {
                 ahead: RefCell::new(ahead::AheadStore::default()),
                 clock: RefCell::new(None),
                 modules: RefCell::new(cache::kept::ModuleKeep::new()),
+                module_table: RefCell::default(),
                 timer: RefCell::new(None),
                 departures: RefCell::new(Vec::new()),
             }),
@@ -147,25 +150,47 @@ impl Runtime {
         Some(found)
     }
 
-    /// The module with hash `hash`, announced at `size` bytes, of `origin`: the one the runtime
-    /// holds ([`Runtime::kept_guest_module`]), else fetched from its address over the runtime's
-    /// fetcher, counted in `stats`, and verified (see [`guest::fetch_module`]), then held.
-    pub async fn fetch_guest_module(
+    /// The guest module `wanted`, compiled on the runtime's engine: what an embedder asks for as
+    /// soon as a page's stream announces it. The bytes are those the runtime holds
+    /// ([`Runtime::kept_guest_module`]), else those the page's own stream carries when `wanted`
+    /// says they follow (`bytes`, [`tab::TabHandle::streamed_module`], polled only then), else
+    /// those at the module's address ([`guest::fetch_module`]), also when the stream's did not
+    /// come or did not check. They pass the same check wherever they come from, and are held.
+    ///
+    /// Pages that ask for one module at the same time share the work, and its outcome
+    /// ([`module_state`]): its address is asked once, and it is compiled once. The page that
+    /// drops this future before the outcome leaves the others theirs; when the last one does, the
+    /// work is dropped too. A failure is this time's: whoever asks later starts over.
+    ///
+    /// `step` hears each step on the way ([`module_state::ModuleStep`]); when it answers `false`
+    /// nothing more is done for this page, which gets [`module_state::ModuleError::LeftOff`].
+    /// `stats` is the page's transfer log: it counts the request when this page was the first to
+    /// need the address, and says where the module came from.
+    pub async fn compiled_module(
+        &self,
+        wanted: module_state::Wanted<'_>,
+        bytes: impl Future<Output = Option<rweb_protocol::frame::Compressed>>,
+        stats: &TransferStats,
+        step: impl FnMut(module_state::ModuleStep) -> bool,
+    ) -> Result<Rc<dyn guest::GuestModule>, module_state::ModuleError> {
+        let Some(engine) = &self.guest_engine else {
+            return Err(module_state::ModuleError::NoEngine);
+        };
+        module_state::compiled(&self.shared, &**engine, wanted, bytes, stats, step).await
+    }
+
+    /// How the module with hash `hash` of `origin` stands (see [`module_state`]).
+    pub fn module_state(&self, origin: &str, hash: guest::ModuleHash) -> module_state::ModuleState {
+        self.shared.module_table.borrow().state(origin, hash)
+    }
+
+    /// The modules of `origin` that are on their way, ready or failed, the one asked for last
+    /// first: for developer tools.
+    pub fn module_states(
         &self,
         origin: &str,
-        hash: guest::ModuleHash,
-        size: usize,
-        stats: &TransferStats,
-    ) -> Result<(guest::VerifiedModule, guest::ModuleFrom), guest::ModuleFetchError> {
-        if let Some(found) = self.kept_guest_module(origin, hash, size, stats) {
-            return Ok(found);
-        }
-        let limits = &self.shared.limits.guest;
-        let module =
-            guest::fetch_module(&*self.shared.fetcher, origin, hash, size, limits, stats).await?;
-        self.shared.modules.borrow_mut().keep(origin, &module);
-        stats.add_module(guest::ModuleFrom::Fetched, module.bytes().len());
-        Ok((module, guest::ModuleFrom::Fetched))
+    ) -> Vec<(guest::ModuleHash, module_state::ModuleState)> {
+        self.shared.module_table.borrow().of(origin)
     }
 
     /// The module with hash `hash`, announced at `size` bytes, of `origin`, from `bytes`: what
@@ -184,27 +209,7 @@ impl Runtime {
         bytes: &rweb_protocol::frame::Compressed,
         stats: &TransferStats,
     ) -> Result<guest::VerifiedModule, guest::ModuleFetchError> {
-        let max = self.shared.limits.guest.max_module_bytes;
-        if size > max {
-            return Err(guest::ModuleFetchError::TooLarge {
-                limit: max,
-                announced: size,
-            });
-        }
-        if bytes.uncompressed_len as usize != size {
-            return Err(guest::ModuleFetchError::Fetch(format!(
-                "the stream carried {} bytes of the module, not the {size} announced",
-                bytes.uncompressed_len
-            )));
-        }
-        // Decompressed to exactly the announced size, never more.
-        let mut limits = self.shared.limits.frames;
-        limits.max_uncompressed_bytes = u32::try_from(size).unwrap_or(u32::MAX);
-        let raw = transport::decompress(bytes, &limits)
-            .map_err(|e| guest::ModuleFetchError::Fetch(e.to_string()))?;
-        let module = guest::VerifiedModule::verify(hash, raw, max)
-            .map_err(guest::ModuleFetchError::Verify)?;
-        self.shared.modules.borrow_mut().keep(origin, &module);
+        let module = self.shared.accept_module(origin, hash, size, bytes)?;
         stats.add_module(guest::ModuleFrom::Stream, module.bytes().len());
         Ok(module)
     }

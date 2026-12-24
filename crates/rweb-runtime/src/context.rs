@@ -7,8 +7,11 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use rweb_protocol::frame::Compressed;
+
 use crate::caps::{Embedder, GrantTable};
 use crate::console::Console;
+use crate::guest::{ModuleFetchError, ModuleHash, VerifiedModule};
 use crate::limits::RuntimeLimits;
 use crate::nav::NavigationRequest;
 use crate::transport::{Fetcher, TransferStats};
@@ -46,6 +49,9 @@ pub struct Shared {
     /// The guest modules the runtime holds, per origin: the one home of their bytes, which a
     /// page request lists (see [`crate::cache::kept`]).
     pub(crate) modules: RefCell<crate::cache::kept::ModuleKeep>,
+    /// How each module stands, per origin: the one home of that, and of the work of having one
+    /// ready (see [`crate::module_state`]).
+    pub(crate) module_table: RefCell<crate::module_state::ModuleTable>,
     /// The embedder's timer, if it gave one ([`crate::Runtime::set_timer`]).
     pub timer: RefCell<Option<crate::server_page::Timer>>,
     /// Leaves of pages driven by their server, for the embedder to send
@@ -63,6 +69,39 @@ impl Shared {
     pub(crate) fn ahead_do(&self, mv: crate::ahead::AheadMove) -> crate::ahead::AheadOutcome {
         let now = self.now().unwrap_or_default();
         self.ahead.borrow_mut().apply(mv, now, &self.limits.ahead)
+    }
+
+    /// The module `hash` of `origin`, announced at `size` bytes, from `bytes`, which a page's
+    /// stream carried: checked as a fetched one is, then held
+    /// ([`crate::Runtime::accept_streamed_module`]).
+    pub(crate) fn accept_module(
+        &self,
+        origin: &str,
+        hash: ModuleHash,
+        size: usize,
+        bytes: &Compressed,
+    ) -> Result<VerifiedModule, ModuleFetchError> {
+        let max = self.limits.guest.max_module_bytes;
+        if size > max {
+            return Err(ModuleFetchError::TooLarge {
+                limit: max,
+                announced: size,
+            });
+        }
+        if bytes.uncompressed_len as usize != size {
+            return Err(ModuleFetchError::Fetch(format!(
+                "the stream carried {} bytes of the module, not the {size} announced",
+                bytes.uncompressed_len
+            )));
+        }
+        // Decompressed to exactly the announced size, never more.
+        let mut limits = self.limits.frames;
+        limits.max_uncompressed_bytes = u32::try_from(size).unwrap_or(u32::MAX);
+        let raw = crate::transport::decompress(bytes, &limits)
+            .map_err(|e| ModuleFetchError::Fetch(e.to_string()))?;
+        let module = VerifiedModule::verify(hash, raw, max).map_err(ModuleFetchError::Verify)?;
+        self.modules.borrow_mut().keep(origin, &module);
+        Ok(module)
     }
 
     /// Runs `f` on the grant table, then tells the embedder if the prompts changed (after the
