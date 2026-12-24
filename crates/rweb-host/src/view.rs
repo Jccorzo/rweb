@@ -142,13 +142,12 @@ impl ViewReader {
     /// Carries `controls`, the user's side of a frame shown before the page's logic ran
     /// ([`Controls::waiting`]), over to the tree shown now, the page's first frame: the tree's
     /// snapshot is applied through them as any snapshot is, so what the user changed stays
-    /// where the node and its kind did. On error nothing changes.
+    /// where the node and its kind did. The tree is the same one after it, with the templates its
+    /// producer goes on using, which no snapshot of a tree holds. On error nothing changes.
     pub fn carry_over(&mut self, mut controls: Controls) -> Result<(), rweb_view::Error> {
         let bytes = self.tree.snapshot();
-        let mut fresh = Tree::new();
-        controls.apply(&mut fresh, BatchKind::Snapshot, &bytes, &self.limits)?;
+        controls.apply(&mut Tree::new(), BatchKind::Snapshot, &bytes, &self.limits)?;
         self.controls = controls;
-        self.tree = Rc::new(fresh);
         Ok(())
     }
 

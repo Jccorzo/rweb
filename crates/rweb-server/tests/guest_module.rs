@@ -76,7 +76,8 @@ fn describing(routes: &[&str]) -> Vec<u8> {
 fn describing_build(routes: &[&str], build: Option<Vec<u8>>) -> Vec<u8> {
     let d = Description {
         contract: rweb_view::guest::CONTRACT,
-        level: Some(rweb_view::vocab::LEVEL),
+        // What the SDK writes in a module, and not the level this server's own vocabulary has.
+        level: Some(rweb_view::vocab::NEEDED_LEVEL),
         routes: routes.iter().map(|r| (*r).to_owned()).collect(),
         build,
     };
@@ -148,7 +149,7 @@ async fn the_page_it_serves_announces_the_module_first_and_its_input_last() {
     assert_eq!(&g.module, module.hash());
     assert_eq!(g.size as usize, module.bytes().len());
     assert_eq!(g.contract, rweb_view::guest::CONTRACT);
-    assert_eq!(g.level, rweb_view::vocab::LEVEL);
+    assert_eq!(g.level, rweb_view::vocab::NEEDED_LEVEL);
     let input: rweb::guest::PageInput = postcard::from_bytes(&i.input).unwrap();
     assert_eq!(
         input.props,
@@ -669,7 +670,7 @@ async fn only_interactive_pages_load_the_shell_and_their_boot_data_says_what_run
     assert_eq!(boot["guest"]["module"], module.hash_hex());
     assert_eq!(boot["guest"]["size"], module.bytes().len());
     assert_eq!(boot["guest"]["contract"], rweb_view::guest::CONTRACT);
-    assert_eq!(boot["guest"]["level"], rweb_view::vocab::LEVEL);
+    assert_eq!(boot["guest"]["level"], rweb_view::vocab::NEEDED_LEVEL);
     // The frame is the first frame's snapshot bytes, which `<main>` was written from; the
     // input is what the stream's `GUEST_INPUT` carries.
     let b64 = |v: &serde_json::Value| rweb_protocol::base64::decode(v.as_str().unwrap()).unwrap();

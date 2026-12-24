@@ -586,6 +586,12 @@ know:
 | 3 | `route` | a route pattern the module serves (UTF-8, not empty); once per page, after `level` |
 | 5 | `build` | the identity of the app build this module belongs to; a server may require it (opaque bytes, 1 to 64); optional, once, after the routes |
 
+The `level` is not the highest the module knows. It is the highest of what it sends without a look at
+the `level` in its start record (section 5): what it sends only to a host that says it reads it, it
+does not need. The Rust SDK writes `vocab::NEEDED_LEVEL` (`docs/VIEW.md`, section 12). That is 6, where
+the vocabulary is at 7, so its modules run in a host of level 6 too, which gets the rows of lists node
+by node. The server announces the level that the module says.
+
 At most 64 KiB and 256 routes; a field repeated or out of order, a `build` that is empty or
 longer than 64 bytes, an unknown field with an even tag, or bytes after the last record refuse
 it (`rweb_view::guest::section`). The `build` bytes mean nothing to the contract: a server

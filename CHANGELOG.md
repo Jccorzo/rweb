@@ -747,7 +747,8 @@ Nothing is on crates.io; every crate has `publish = false`.
     `Tree::templates`, what the next patch may use; `Template::of` and `Template::values`, for a
     producer that is written by hand; `Attach`, `HoleValue`, `TemplateId` and
     `TemplateUse`; the limits `max_templates`, `max_template_bytes`, `max_template_nodes`,
-    `max_template_holes` and `max_hole_bytes`, with typed errors; `vectors/17-templates.json`;
+    `max_template_holes` and `max_hole_bytes`, with typed errors, and no template in a content page
+    (`Limits::CONTENT`); `vectors/17-templates.json`;
   - `rweb-view`: `Producer::for_level`, for a reader whose vocabulary level is known: from
     `template::LEVEL` on, rows of a list that have the same elements and properties in the same
     places go as uses of templates wherever that takes fewer bytes, and what a reader writes out is
@@ -756,7 +757,8 @@ Nothing is on crates.io; every crate has `publish = false`.
   - `rweb-sdk`: every page of `rweb::ui` sends its lists that way under a host that says it reads
     them, with nothing for its author to do: a guest is told the level in its start record;
     `NativeView::for_level` and `guest::first_frame_for_level`, `first_frame` being the one for a
-    reader of any level;
+    reader of any level; a module says it needs level 6 (`vocab::NEEDED_LEVEL`), so it runs in a host
+    that knows no templates;
   - `rweb-server`: the rows of a page's lists go that way to a client whose `Accept` names level 7 or
     later, in the page's first frame and, when the server drives it, in everything it sends as long as
     it is open. Any other client gets what it did, and so does who asks for the HTML

@@ -125,11 +125,14 @@ impl Limits {
     };
 
     /// The bounds on a content page (`docs/VIEW.md`, section 19): the defaults, but for its
-    /// nodes, 100,000 of them, in place of the 20,000 a page that is laid out whole may have. A
-    /// document view lays out only what is near the window, so a long text costs its reader the
-    /// text, not the layout.
+    /// nodes, 100,000 of them, in place of the 20,000 a page that is laid out whole may have, and
+    /// for templates, of which it has none. A document view lays out only what is near the window,
+    /// so a long text costs its reader the text, not the layout. And a frame of such a page may
+    /// hold any number of trees, each bounded by itself, so what each says has to be there: with
+    /// templates a few bytes would stand for as much as a tree may hold.
     pub const CONTENT: Self = Self {
         max_nodes: 100_000,
+        max_templates: 0,
         ..Self::DEFAULT
     };
 

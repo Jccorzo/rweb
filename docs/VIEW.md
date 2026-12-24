@@ -323,8 +323,9 @@ refused. A producer of today's surface checks the depth and node bounds while it
 own tree (`style::Budget`), so a page past them is refused before any batch is made. What uses of
 templates write out counts in `max_ops` and `max_batch_bytes` as if it had been sent.
 
-A **content page** (section 19) is read with the same limits but one: `Limits::CONTENT` allows
-100,000 nodes, since a reader lays out only what of a long text is near the window.
+A **content page** (section 19) is read with the same limits but two, `Limits::CONTENT`: it may have
+100,000 nodes, since a reader lays out only what of a long text is near the window, and no template
+(`max_templates` is 0).
 
 ## 5. Errors
 
@@ -336,14 +337,14 @@ Every refusal is an error code and a byte offset into the batch:
 | `overlong_integer`, `integer_too_large`, `zero_id`, `zero_element` | the integer's first byte |
 | `length_past_end` | the record length's first byte |
 | `trailing_bytes` | the first byte left over |
-| `invalid_utf8`, `bad_value`, `bad_url`, `text_too_long`, `value_too_long`, `bad_state` | the first byte of the text, value or state |
+| `invalid_utf8`, `bad_value`, `bad_url`, `text_too_long`, `value_too_long`, `url_too_long`, `bad_state` | the first byte of the text, value or state; for one that is too long and fills a hole, the record of the use |
 | `unknown_record` | the record's tag |
 | `unknown_property`, `properties_out_of_order` | the property's tag |
 | `batch_too_large` | 0; when it is so with its uses of templates written out, the record that passes the limit |
 | `too_many_ops` | the first record past the limit, or the use that passes it |
 | `id_in_use`, `id_reused`, `no_such_node`, `not_text`, `not_container`, `cycle`, `root_as_child`, `has_parent`, `index_out_of_range`, `too_deep` (on insert) | the operation's record |
 | `input_too_long` | the operation's record; in an event, the value's first byte |
-| `url_too_long`, `out_of_range`, `bad_shortcut` | the operation's record |
+| `out_of_range`, `bad_shortcut` | the operation's record |
 | `edits_backwards`, `edits_ahead` | the record of the operation that carries the count |
 | `submit_too_large` | the event's record |
 | `bad_template` | the depth, or the number of the hole, that cannot be there; the payload's end for a template of no nodes or with a hole no node has |
@@ -553,7 +554,7 @@ order to one tree that starts empty. A step has:
 - `name`, and `kind`: `snapshot` or `patch`;
 - either `records`, a list of `[text, hex]` pairs (an operation in the text form and its
   record's bytes; the batch is the records' bytes in order), or `bytes`, the whole batch in hex
-  (for input no operation can express);
+  (for refused input that no operation can express, or that would fill pages as text);
 - `canonical: true` when the batch is the tree's one encoding (section 7);
 - `error`, when the batch is refused: `offset` and `code`;
 - `produced: true` when the batch is what the rule of section 20 makes of the page in `dump`, for a
@@ -596,6 +597,10 @@ vocabulary level it appeared in, and a description. Tags are only ever added:
   reader understands in its start record (`docs/GUEST.md`), and a server the level a client
   understands in the `Accept` of a page's `GET` (`docs/PROTOCOL.md`, section 1). What has a fallback
   is sent to every reader; what has none, only to one that is known to read its level.
+- `needed_level` in the file, `vocab::NEEDED_LEVEL` in the crate, is the highest level of what is sent to
+  every reader: 6, since only templates (section 20) came later. It is what a guest module says it
+  needs (`docs/GUEST.md`, section 10). A test fails when an entry that is sent to every reader is of a
+  later level, and another when a producer sends templates to a reader that did not say it reads them.
 
 <!-- vocabulary: generated from crates/rweb-view/vocabulary.json -->
 
@@ -1686,7 +1691,8 @@ an article with some of the blocks, and the page is their blocks, one after anot
 the first (`docs/PROTOCOL.md`, section 4.12, has how they travel). Nothing in one refers to a node of
 another, so a later one cannot change, move or remove what is there: what the user reads, has selected
 or has found stays where it is. A reader checks each as any snapshot; one it refuses changes nothing,
-and it keeps what it has.
+and it keeps what it has. There may be any number of them, so none declares a template (section 20;
+`too_many_templates`): each says all that it is with its own bytes.
 
 **Bounds.** What nests, rows and columns are bounded (section 4); a code block is a text and bounded as
 one. Over all the articles of a content page together, its nodes, its bytes and its images are bounded
@@ -1724,8 +1730,11 @@ use by its id. A use whose last id would be past 32 bits is `integer_too_large`.
 **How long a template lasts.** It can be used in the batch that declares it, after the declaration, and
 in every later patch. A snapshot starts again with none: it uses only what it declares itself, and a
 use of a template from before it is `no_such_template`. No record takes a template back or changes it:
-declaring one with the id of another is `template_exists`. A refused batch adds no template. Two trees with
-the same nodes are the same tree, whatever templates were declared on the way.
+declaring one with the id of another is `template_exists`, also in one batch. A refused batch adds no
+template, and a refused snapshot leaves the templates there were, as it leaves the tree. Two trees with
+the same nodes are the same tree, whatever templates were declared on the way, and the encoding of a tree
+(section 7) says none of them: a reader that goes on taking a producer's patches keeps its templates with
+its tree, and does not build that again from its encoding.
 
 ### The bytes of a template
 
@@ -1753,8 +1762,9 @@ for none; and with 0 for the hole, the value, as its length and its bytes. Tags 
 a node, as in a `set`, so the text comes first and nothing comes twice. A value has the bytes it has in
 a `set`, and what is said there of tags and values a reader does not know holds here.
 
-Holes are numbered from 1. One may be in several places, all of which take values of one type, and each
-is in at least one; otherwise it is `bad_template`. A number past `holes` is `hole_out_of_range`.
+Holes are numbered from 1. One may be in several places, all of which take values of one type of the
+table below (any two enumerated properties take the same), and each is in at least one; otherwise it is
+`bad_template`. A number past `holes` is `hole_out_of_range`.
 
 ### The bytes of a use
 

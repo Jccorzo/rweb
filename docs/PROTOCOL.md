@@ -436,7 +436,7 @@ produced it.
 [u8; 32]          module: the BLAKE3 hash of the module's bytes (its address, section 3.4)
 u32               size: the module's length in bytes
 u32               contract: the guest contract level it speaks
-u32               level: the view vocabulary level it needs
+u32               level: the view vocabulary level it needs, as it says itself
 u32               flags (optional): bit 0 = the module's bytes follow in this stream, in a
                   GUEST_BYTES_ZSTD frame after the input; other bits are written 0 and ignored
 ```
@@ -676,10 +676,11 @@ A `FRAME_ONLY` stream holds the first frame only, and then a `CONTENT_END` if th
 page. Without it the client knows that there is more, and the full load brings it.
 
 A reader decodes every frame as hostile, the hundredth as the first. The whole page is held to the
-limits of a content tree (`docs/VIEW.md`, section 9), whatever number of frames it came in, and to
-the stream limit (section 4.2), so a stream that never ends ends there. A server checks its document
-against the same limits before it sends a byte; one that is past them goes as its value (section
-4.9), or, from a server that has no such value to send, is refused with a `SERVER_ERROR`.
+limits of a content tree (`docs/VIEW.md`, section 4), whatever number of frames it came in, and to
+the stream limit (section 4.2), so a stream that never ends ends there. No batch of it declares a
+template. A server checks its document against the same limits before it sends a byte; one that is
+past them goes as its value (section 4.9), or, from a server that has no such value to send, is
+refused with a `SERVER_ERROR`.
 
 **A server in another language** sends an older client the page as an interactive page without logic
 (section 4.3): one `FIRST_FRAME_ZSTD` with the whole tree, which an older reader draws by the

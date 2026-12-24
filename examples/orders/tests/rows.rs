@@ -25,9 +25,12 @@ use rweb_runtime::native::NativeFetcher;
 use rweb_runtime::transport::{Body, FetchError, Fetcher, LocalFuture, Request, Response};
 use rweb_server::http::ServerConfig;
 use rweb_view::guest::answer::{AnswerLimits, AnswerReader, AnswerRecord};
+use rweb_view::guest::section::{self, Description};
 use rweb_view::guest::{Input, decode_input, decode_output, encode_input};
-use rweb_view::{Action, Element, Limits, NodeId, Op, RowRange, decode, template, vocab};
-use support::{On, Running, keyed, order_guest_in, runtime, server_driven, server_with};
+use rweb_view::{Action, Controls, Element, Limits, NodeId, Op, RowRange, decode, template, vocab};
+use support::{
+    On, Running, keyed, order_guest_in, orders_module, runtime, server_driven, server_with,
+};
 
 const ARCHIVE: &str = "/archive";
 
@@ -225,6 +228,11 @@ async fn scrolled(page: &GuestPage) -> Steps {
 /// The archive, run `on`, scrolled by a client that reads the view vocabulary up to `level`: what
 /// it showed, and what it was sent.
 async fn seen(on: On, level: u32) -> (Steps, Vec<Vec<u8>>) {
+    seen_after(on, level, |_| {}).await
+}
+
+/// The same, once `first` was done with the page's first frame.
+async fn seen_after(on: On, level: u32, first: impl Fn(&GuestPage)) -> (Steps, Vec<Vec<u8>>) {
     let running = Running::start(server_with(on.config(ServerConfig::default()))).await;
     let origin = running.origin();
     let sent = Sent::default();
@@ -249,6 +257,7 @@ async fn seen(on: On, level: u32) -> (Steps, Vec<Vec<u8>>) {
             server_driven(&rt, &origin, ARCHIVE, 0).await.0
         }
     };
+    first(&page);
     let steps = scrolled(&page).await;
     (steps, sent.take())
 }
@@ -267,10 +276,15 @@ fn counts(bytes: &[u8]) -> (usize, usize, usize) {
 
 #[tokio::test]
 async fn the_archive_is_the_same_page_to_a_client_that_reads_templates_and_to_one_that_does_not() {
-    let (plain_steps, plain) = seen(On::Guest, template::LEVEL - 1).await;
+    // The oldest client the module says it runs in is one that knows no templates.
+    let module = orders_module();
+    let payload = section::find(&module).unwrap().unwrap();
+    let needed = Description::decode(payload).unwrap().level.unwrap();
+    assert!(needed < template::LEVEL, "{needed}");
+    let (plain_steps, plain) = seen(On::Guest, needed).await;
     let (steps, short) = seen(On::Guest, template::LEVEL).await;
     assert_eq!(steps, plain_steps);
-    for (level, as_guest) in [(template::LEVEL - 1, &plain), (template::LEVEL, &short)] {
+    for (level, as_guest) in [(needed, &plain), (template::LEVEL, &short)] {
         let (steps, sent) = seen(On::Server, level).await;
         assert_eq!(steps, plain_steps, "driven by its server at level {level}");
         assert!(sent == *as_guest, "at level {level} the bytes differ");
@@ -287,5 +301,19 @@ async fn the_archive_is_the_same_page_to_a_client_that_reads_templates_and_to_on
     assert_eq!(sent(&short), as_uses);
     for (short, plain) in short.iter().zip(&plain) {
         assert!(short.len() <= plain.len());
+    }
+}
+
+#[tokio::test]
+async fn a_page_that_takes_over_a_frame_shown_before_it_ran_scrolls_as_any_other() {
+    for on in [On::Guest, On::Server] {
+        let usual = seen(on, template::LEVEL).await;
+        // What the user did on that frame is carried over to the page's own.
+        let taken_over = seen_after(on, template::LEVEL, |page| {
+            assert!(page.driver().carry_over(Controls::waiting()));
+        })
+        .await;
+        assert_eq!(taken_over.0, usual.0, "{on:?}");
+        assert!(taken_over.1 == usual.1, "{on:?}: the bytes differ");
     }
 }
