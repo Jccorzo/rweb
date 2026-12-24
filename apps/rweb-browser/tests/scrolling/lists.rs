@@ -502,3 +502,93 @@ async fn open_an_order_of_the_archive(cx: &mut TestAppContext, on: On) {
     let rows = full(&h, cx, "page").await;
     assert!(stayed(&left, &rows), "{left:?}, {rows:?}");
 }
+
+/// The browser's network, for one that says it reads the view vocabulary up to `level`.
+struct Reads {
+    network: Rc<dyn Fetcher>,
+    level: u32,
+}
+
+impl Fetcher for Reads {
+    fn fetch(
+        &self,
+        mut request: rweb_runtime::transport::Request,
+    ) -> LocalFuture<Result<rweb_runtime::transport::Response, rweb_runtime::transport::FetchError>>
+    {
+        use rweb_protocol::http::{MEDIA_FRAME, accept_level};
+        for (name, value) in &mut request.headers {
+            if name == "accept" && value.starts_with(MEDIA_FRAME) {
+                *value = accept_level(self.level);
+            }
+        }
+        self.network.fetch(request)
+    }
+}
+
+/// What is drawn of a row: which, where, and the words of its link.
+type Drawn = (u32, [Pixels; 2], String);
+
+/// The archive, run `on`, in a browser that says it reads the view vocabulary up to `level`: what
+/// it draws a little down, where new rows came, and far down; and how many bytes its first frame
+/// took.
+async fn the_archive_in(cx: &mut TestAppContext, on: On, level: u32) -> ([Vec<Drawn>; 3], usize) {
+    use rweb_example_orders::archive::ARCHIVED;
+    use rweb_runtime::transport::TransferKind;
+    let (_rt, origin, _gate) = serve_gated_example(on, "/no/such/address");
+    let network = network();
+    let h = open(cx, Rc::new(Reads { network, level }));
+    h.update(cx, |w, cx| w.submit(&format!("{origin}/archive"), cx));
+    h.ready(cx).await;
+    let mut drawn = Vec::new();
+    for down in [300., 900., 300_000.] {
+        wheel(&h, cx, down);
+        let rows = full(&h, cx, "page").await;
+        drawn.push(h.frame(cx, |w, _| {
+            let page = w.within("page");
+            let words = |row| {
+                let link = SharedString::from(format!("order-{}", ARCHIVED - row));
+                let link = page.find(ElementId::from(link));
+                link.label().unwrap_or_default().to_owned()
+            };
+            let rows = rows.iter().map(|(row, at)| (*row, *at, words(*row)));
+            rows.collect()
+        }));
+    }
+    let tab = h.update(cx, |w, _| {
+        let page = w.active().guest_page().expect("a page runs");
+        assert_eq!(page.banner(), None);
+        rweb_browser::devtools::Snapshot::of(w.active())
+    });
+    assert_eq!(tab.frames_replaced, 0, "the first frame was the page's own");
+    let first = tab.transfers.iter().find_map(|e| match e.kind {
+        TransferKind::Frame { kind, bytes } if kind == "first frame" => Some(bytes),
+        _ => None,
+    });
+    let drawn = drawn.try_into().expect("three places");
+    (drawn, first.expect("the server sent it"))
+}
+
+#[gpui_kit::test]
+async fn a_list_is_drawn_alike_whether_its_rows_come_as_templates_or_not(cx: &mut TestAppContext) {
+    use rweb_view::template;
+    for on in On::BOTH {
+        // Of the page that is a guest it is the server's first frame that has none: the guest's own
+        // has, and takes that one over as the same page.
+        let (plain, bytes) = the_archive_in(cx, on, template::LEVEL - 1).await;
+        let (drawn, fewer) = the_archive_in(cx, on, template::LEVEL).await;
+        assert!(
+            fewer < bytes,
+            "{on:?}: the rows came as {fewer} and {bytes} bytes"
+        );
+        assert_eq!(drawn, plain, "{on:?}");
+        for rows in &drawn {
+            assert!(rows.len() > 10, "{on:?}: {rows:?}");
+            for (row, _, words) in rows {
+                let number = rweb_example_orders::archive::ARCHIVED - row;
+                assert_eq!(*words, format!("Order #{number}"), "{on:?}");
+            }
+        }
+        let far = drawn[2][0].0;
+        assert!(far > 5_000 && far < 8_000, "{on:?}: {far}");
+    }
+}

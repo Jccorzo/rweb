@@ -26,6 +26,7 @@ rweb-3d = { workspace = true, optional = true }
 rweb-protocol.workspace = true
 axum.workspace = true
 bytes.workspace = true
+futures-core.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
 hyper = { workspace = true, features = ["client", "http1", "http2"] }
 hyper-util = { workspace = true, features = ["tokio"] }
@@ -63,6 +64,10 @@ required-features = ["ssr"]
 
 [[test]]
 name = "server_driven"
+required-features = ["ssr"]
+
+[[test]]
+name = "rows"
 required-features = ["ssr"]
 
 [[test]]

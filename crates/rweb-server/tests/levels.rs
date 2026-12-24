@@ -353,3 +353,18 @@ async fn a_page_s_html_is_the_same_whatever_its_client_reads() {
         assert!(pages[0].contains(&rweb_view::html::tree(&tree)));
     }
 }
+
+#[tokio::test]
+async fn a_page_with_no_list_is_the_same_bytes_from_the_level_of_texts_on() {
+    let server = server(Runs::Guest);
+    for path in ["/handbook", "/orders/1", "/orders/1/about", "/showroom"] {
+        let sent = async |level| {
+            let req = get(&accept_level(level), path).body(Body::empty());
+            body(&server, req.unwrap()).await
+        };
+        assert!(
+            sent(template::LEVEL).await == sent(template::LEVEL - 1).await,
+            "{path}"
+        );
+    }
+}
