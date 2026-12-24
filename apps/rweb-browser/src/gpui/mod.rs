@@ -105,7 +105,7 @@ use crate::scroll::Key;
 use crate::tab::{BrowserTab, Slot};
 use crate::tabs::Tabs;
 use crate::urlbar::{Typing, TypingEvent};
-use crate::web::WebSurfaces;
+use crate::web::{TabKey, WebSurfaces};
 
 use keys::edit_command;
 pub use keys::{
@@ -220,11 +220,10 @@ impl ModelSource for TabModels {
     }
 }
 
-/// What draws one tab's page, and the tasks running for it.
-struct TabUi {
-    document: Entity<DocumentFlow>,
-    scene: Option<(TabId, Entity<Scene3dView>)>,
-    shown: Option<(TabId, PageId)>,
+/// What runs for one tab, whether or not it was ever drawn: a tab can load before its first frame.
+/// It ends with the tab, on whatever desk that is.
+#[derive(Default)]
+struct TabWork {
     nav: Option<Task<()>>,
     /// The link the pointer rests on, and the wait before acting ahead on it: replaced (so
     /// cancelled) when the pointer moves to another link or off the links. What it started is
@@ -239,6 +238,23 @@ struct TabUi {
     /// The wait for what the page draws by itself, while it watches something on its server, and
     /// the runtime tab of that page: one for as long as the page is shown.
     changes: Option<(TabId, Task<()>)>,
+    /// The wait for the pointer to rest on what has a tooltip.
+    tip_wait: Option<Task<()>>,
+}
+
+impl TabWork {
+    /// Forgets what waited for something of a page: it was left, or none is shown.
+    fn page_left(&mut self) {
+        self.report = None;
+        self.tip_wait = None;
+    }
+}
+
+/// What draws one tab's page.
+struct TabUi {
+    document: Entity<DocumentFlow>,
+    scene: Option<(TabId, Entity<Scene3dView>)>,
+    shown: Option<(TabId, PageId)>,
     /// The text fields of the interactive page shown.
     inputs: page::PageInputs,
     /// The images of the page shown.
@@ -256,9 +272,8 @@ struct TabUi {
     focus: scroll::PageFocus,
     /// What the last frame drew of its dialogs, popovers and menus.
     overs: overlay::Overs,
-    /// Which of its tooltips shows, and what waits for the pointer to rest.
+    /// Which of its tooltips shows.
     tips: overlay::SharedTips,
-    tip_wait: Option<Task<()>>,
     /// The window's focus goes where the page's controls have it, when the page is drawn next.
     follow: Follow,
     _subscription: Subscription,
@@ -277,7 +292,6 @@ struct Follow {
 impl TabUi {
     /// Forgets what belongs to a page: it was left, or none is shown.
     fn page_left(&mut self) {
-        self.report = None;
         self.inputs.clear();
         self.images.clear();
         self.focus.clear();
@@ -285,7 +299,6 @@ impl TabUi {
         self.awaited = None;
         self.overs.begin();
         self.tips.take();
-        self.tip_wait = None;
         self.follow = Follow::default();
     }
 
@@ -348,7 +361,10 @@ impl TabUi {
 /// The browser window's root view. See the module documentation.
 pub struct BrowserWindow {
     tabs: Tabs,
-    ui: HashMap<u64, TabUi>,
+    /// What draws each tab, of every desk: made by the first frame after the tab was opened.
+    ui: HashMap<TabKey, TabUi>,
+    /// What runs for each tab ([`BrowserWindow::work_of`]).
+    work: HashMap<TabKey, TabWork>,
     embedder: Rc<BrowserEmbedder>,
     picker: Rc<dyn FilePicker>,
     url: Entity<InputState>,
@@ -426,6 +442,7 @@ impl BrowserWindow {
         let mut w = Self {
             tabs: Tabs::new(runtime),
             ui: HashMap::new(),
+            work: HashMap::new(),
             embedder,
             picker,
             url,
@@ -684,9 +701,18 @@ impl BrowserWindow {
         self.tabs.id(self.tabs.active_index()).unwrap_or(0)
     }
 
+    /// What runs for tab `id`; `None` once it was closed, and then what was to run for it is
+    /// dropped.
+    fn work_of(&mut self, id: TabKey) -> Option<&mut TabWork> {
+        self.tabs.desks().find(id)?;
+        Some(self.work.entry(id).or_default())
+    }
+
+    /// Makes what draws the tabs that were opened, and drops all there is of those that were
+    /// closed.
     fn ensure_ui(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        for i in 0..self.tabs.len() {
-            let Some(id) = self.tabs.id(i) else { continue };
+        let ids: Vec<TabKey> = self.tabs.ids().collect();
+        for id in ids {
             if self.ui.contains_key(&id) {
                 continue;
             }
@@ -711,11 +737,6 @@ impl BrowserWindow {
                     document,
                     scene: None,
                     shown: None,
-                    nav: None,
-                    hover: None,
-                    idle: None,
-                    report: None,
-                    changes: None,
                     inputs: page::PageInputs::default(),
                     images: images::PageImages::default(),
                     texts: TextViews::new(window),
@@ -725,22 +746,20 @@ impl BrowserWindow {
                     focus: scroll::PageFocus::default(),
                     overs: overlay::Overs::default(),
                     tips: overlay::SharedTips::default(),
-                    tip_wait: None,
                     follow: Follow::default(),
                     _subscription: subscription,
                 },
             );
         }
-        let live: Vec<u64> = (0..self.tabs.len())
-            .filter_map(|i| self.tabs.id(i))
-            .collect();
-        self.ui.retain(|id, _| live.contains(id));
+        let desks = self.tabs.desks();
+        self.ui.retain(|id, _| desks.find(*id).is_some());
+        self.work.retain(|id, _| desks.find(*id).is_some());
     }
 
     /// Other tabs may be on screen now: the timers of a page wait while its tab is not, and go on
     /// once it is.
     fn await_shown(&mut self, cx: &mut Context<Self>) {
-        let ids: Vec<u64> = self.tabs.ids().collect();
+        let ids: Vec<TabKey> = self.tabs.ids().collect();
         for id in ids {
             self.await_due(id, cx);
         }

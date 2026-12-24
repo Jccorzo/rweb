@@ -13,7 +13,7 @@ use rweb_flow::gpui::{
 use rweb_view::behaviour;
 use rweb_view::overlay::{OverlayKey, OverlayKind};
 
-use super::{BrowserWindow, page};
+use super::{BrowserWindow, TabUi, page};
 use crate::page::PageFrame;
 use crate::scroll::Key;
 use crate::tab::{PageOutput, PageView};
@@ -240,11 +240,7 @@ impl BrowserWindow {
         rows: rweb_view::RowRange,
         cx: &mut Context<Self>,
     ) {
-        let tab = self
-            .tabs
-            .index_of(id)
-            .and_then(|index| self.tabs.all().get(index));
-        let Some(tasks) = tab.and_then(|t| t.viewport(list, rows)) else {
+        let Some(tasks) = self.tabs.tab(id).and_then(|t| t.viewport(list, rows)) else {
             return;
         };
         if let Some(page) = self.ui.get(&id).and_then(|ui| ui.scrolls.as_ref()) {
@@ -466,11 +462,11 @@ impl BrowserWindow {
     /// shows, now or once it rested there.
     pub(super) fn tip_moved(&mut self, id: u64, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
-        let Some(ui) = self.ui.get_mut(&id) else {
+        let left = self.ui.get(&id).and_then(|ui| ui.tips.borrow().due(now));
+        let Some(work) = self.work_of(id) else {
             return;
         };
-        let left = ui.tips.borrow().due(now);
-        ui.tip_wait = left.map(|left| {
+        work.tip_wait = left.map(|left| {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(left).await;
                 let _ = this.update(cx, |_, cx| cx.notify());
@@ -482,10 +478,11 @@ impl BrowserWindow {
     /// The user pressed a key or a button of the pointer: a tooltip is in the way.
     pub(super) fn tip_sent_away(&mut self, cx: &mut Context<Self>) {
         let id = self.active_id();
-        if let Some(ui) = self.ui.get_mut(&id)
-            && ui.tips.borrow_mut().send_away()
-        {
-            ui.tip_wait = None;
+        let away = |ui: &TabUi| ui.tips.borrow_mut().send_away();
+        if self.ui.get(&id).is_some_and(away) {
+            if let Some(work) = self.work.get_mut(&id) {
+                work.tip_wait = None;
+            }
             cx.notify();
         }
     }

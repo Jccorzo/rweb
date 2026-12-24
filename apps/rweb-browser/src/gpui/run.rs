@@ -42,10 +42,10 @@ impl BrowserWindow {
     /// The pointer came to rest on link `href` of tab `id`'s page (or left the links): after
     /// [`HOVER_REST`] still there, the user may follow it.
     pub(super) fn link_hovered(&mut self, id: u64, href: Option<String>, cx: &mut Context<Self>) {
-        let Some(ui) = self.ui.get_mut(&id) else {
+        let Some(work) = self.work_of(id) else {
             return;
         };
-        ui.hover = href.map(|href| {
+        work.hover = href.map(|href| {
             let target = href.clone();
             let wait = cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(HOVER_REST).await;
@@ -75,39 +75,26 @@ impl BrowserWindow {
         if over {
             self.link_hovered(id, Some(href.to_owned()), cx);
         } else if self
-            .ui
+            .work
             .get(&id)
-            .and_then(|ui| ui.hover.as_ref())
+            .and_then(|work| work.hover.as_ref())
             .is_some_and(|(at, _)| at == href)
         {
             self.link_hovered(id, None, cx);
         }
     }
 
-    /// Starts fetching ahead the answer of tab `id`'s link `href`, if the runtime agrees (see
-    /// `rweb_runtime::ahead`): the returned task is the fetch (dropping it abandons it), and
-    /// devtools redraw when it ends. `None` when nothing was started.
-    fn fetch_ahead(&mut self, id: u64, href: &str, cx: &mut Context<Self>) -> Option<Task<()>> {
-        let tab = self.tabs.all().get(self.tabs.index_of(id)?)?;
-        let future = tab.fetch_ahead(href).ok()?;
-        let task = cx.spawn(async move |this, cx| {
-            future.await;
-            let _ = this.update(cx, |_, cx| cx.notify());
-        });
-        Some(task)
-    }
-
     /// Tab `id`'s navigation ended: once it shows a page, after [`IDLE_AFTER`] the first
     /// [`IDLE_LINKS`] links in view are fetched ahead, one after the other.
     pub(super) fn schedule_idle(&mut self, id: u64, cx: &mut Context<Self>) {
-        let Some(ui) = self.ui.get_mut(&id) else {
+        let Some(work) = self.work_of(id) else {
             return;
         };
-        ui.idle = Some(cx.spawn(async move |this, cx| {
+        work.idle = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(IDLE_AFTER).await;
             let links = this
                 .update(cx, |w, cx| {
-                    let tab = w.tabs.all().get(w.tabs.index_of(id)?)?;
+                    let tab = w.tabs.tab(id)?;
                     if tab.is_hidden() || !tab.is_settled() {
                         return None;
                     }
@@ -121,10 +108,14 @@ impl BrowserWindow {
                 .flatten()
                 .unwrap_or_default();
             for href in links {
-                let Ok(Some(task)) = this.update(cx, |w, cx| w.fetch_ahead(id, &href, cx)) else {
+                let view = |w: &mut Self, cx: &mut Context<Self>| {
+                    let href = &href;
+                    w.may_go(MayGo::InView { tab: id, href }, cx)
+                };
+                let Ok(Some(ahead)) = this.update(cx, view) else {
                     continue;
                 };
-                task.await;
+                ahead.await;
             }
         }));
     }
@@ -161,8 +152,8 @@ impl BrowserWindow {
     pub fn stop(&mut self, cx: &mut Context<Self>) {
         let id = self.active_id();
         self.tabs.active_mut().stop();
-        if let Some(ui) = self.ui.get_mut(&id) {
-            ui.nav = None;
+        if let Some(work) = self.work.get_mut(&id) {
+            work.nav = None;
         }
         cx.notify();
     }
@@ -190,26 +181,17 @@ impl BrowserWindow {
     /// followed, anything else is the page's.
     pub fn click_active_page(&mut self, element: &str, cx: &mut Context<Self>) {
         let id = self.active_id();
-        let Some(index) = self.tabs.index_of(id) else {
-            return;
-        };
         if let Some(href) = self.tabs.active().link(element) {
             self.follow_link(id, &href, cx);
             return;
         }
-        let Some(tab) = self.tabs.get_mut(index) else {
-            return;
-        };
-        let clicked = tab.click(element);
-        self.after_page_click(id, index, clicked, cx);
+        let clicked = self.tabs.active_mut().click(element);
+        self.after_page_click(id, clicked, cx);
     }
 
     pub(super) fn follow_link(&mut self, id: u64, href: &str, cx: &mut Context<Self>) {
-        let Some(index) = self.tabs.index_of(id) else {
-            return;
-        };
         self.before_leaving(id, cx);
-        let Some(tab) = self.tabs.get_mut(index) else {
+        let Some(tab) = self.tabs.tab_mut(id) else {
             return;
         };
         if let Ok(nav) = tab.follow_link(href) {
@@ -223,10 +205,7 @@ impl BrowserWindow {
         let Some(ui) = self.ui.get(&id) else { return };
         let Some((_, page)) = ui.shown else { return };
         let anchor = ui.anchor(cx);
-        let Some(index) = self.tabs.index_of(id) else {
-            return;
-        };
-        if let Some(tab) = self.tabs.get_mut(index) {
+        if let Some(tab) = self.tabs.tab_mut(id) {
             tab.note_scroll(page, anchor);
         }
         self.find.apply(FindEvent::Close);
@@ -274,10 +253,10 @@ impl BrowserWindow {
                 yield_now().await;
             }
         });
-        if let Some(ui) = self.ui.get_mut(&id) {
-            ui.nav = Some(task);
-            ui.idle = None;
-            ui.hover = None;
+        if let Some(work) = self.work_of(id) {
+            work.nav = Some(task);
+            work.idle = None;
+            work.hover = None;
         }
     }
 
@@ -288,9 +267,7 @@ impl BrowserWindow {
         result: Result<(), String>,
         cx: &mut Context<Self>,
     ) {
-        if let Some(index) = self.tabs.index_of(id)
-            && let Some(tab) = self.tabs.get_mut(index)
-        {
+        if let Some(tab) = self.tabs.tab_mut(id) {
             match tab.finished(generation, result) {
                 Finished::Continue(next) => self.run_nav(id, next, cx),
                 Finished::Taken => {
@@ -308,28 +285,22 @@ impl BrowserWindow {
 
     /// Clicks node `node` of the page of tab `id` (what a click in the page area does).
     pub fn click_page(&mut self, id: u64, node: rweb_view::NodeId, cx: &mut Context<Self>) {
-        let Some(index) = self.tabs.index_of(id) else {
-            return;
-        };
-        let Some(tab) = self.tabs.get_mut(index) else {
+        let Some(tab) = self.tabs.tab_mut(id) else {
             return;
         };
         let clicked = tab.click_node(node);
-        self.after_page_click(id, index, clicked, cx);
+        self.after_page_click(id, clicked, cx);
     }
 
     /// What the user did with a control of the page of tab `id` (an edit, the focus, a
     /// choice): carried out by the tab, the one path every input of the page area takes
     /// ([`BrowserTab::act`]).
     pub fn act_page(&mut self, id: u64, action: rweb_view::Action, cx: &mut Context<Self>) {
-        let Some(index) = self.tabs.index_of(id) else {
-            return;
-        };
-        let Some(tab) = self.tabs.get_mut(index) else {
+        let Some(tab) = self.tabs.tab_mut(id) else {
             return;
         };
         let acted = tab.act(action);
-        self.after_page_click(id, index, acted, cx);
+        self.after_page_click(id, acted, cx);
     }
 
     /// An event of the text field of node `node` of tab `id`'s page, which holds `text`. A
@@ -347,14 +318,11 @@ impl BrowserWindow {
         cx: &mut Context<Self>,
     ) {
         use rweb_view::Action;
-        let Some(index) = self.tabs.index_of(id) else {
-            return;
-        };
         let action = match ev {
             InputEvent::Change => Action::Edit { node, text },
             // The page bound it: `page_key` has it.
             InputEvent::PressEnter { secondary, shift }
-                if self.tabs.get_mut(index).is_some_and(|tab| {
+                if self.tabs.tab_mut(id).is_some_and(|tab| {
                     let enter = behaviour::Keystroke {
                         key: "enter",
                         secondary: *secondary,
@@ -370,27 +338,22 @@ impl BrowserWindow {
             InputEvent::PressEnter { .. } => return,
             InputEvent::Focus => Action::Focus(node),
             // A blur reported after another field took the focus is not this one's.
-            InputEvent::Blur => match self
-                .tabs
-                .all()
-                .get(index)
-                .and_then(BrowserTab::control_focus)
-            {
+            InputEvent::Blur => match self.tabs.tab(id).and_then(BrowserTab::control_focus) {
                 Some(n) if n == node => Action::Blur,
                 _ => return,
             },
         };
         let edit = matches!(action, Action::Edit { .. });
-        let Some(tab) = self.tabs.get_mut(index) else {
+        let Some(tab) = self.tabs.tab_mut(id) else {
             return;
         };
         // Typing is the focus's: a field that kept the keyboard while the page's controls lost
         // the focus (the input was disabled for a while) takes it again first.
         if edit && tab.control_focus() != Some(node) {
             let focused = tab.act(Action::Focus(node));
-            self.after_page_click(id, index, focused, cx);
+            self.after_page_click(id, focused, cx);
         }
-        let Some(tab) = self.tabs.get_mut(index) else {
+        let Some(tab) = self.tabs.tab_mut(id) else {
             return;
         };
         let acted = tab.act(action);
@@ -403,23 +366,20 @@ impl BrowserWindow {
                 page.typed();
             }
         }
-        self.after_page_click(id, index, acted, cx);
+        self.after_page_click(id, acted, cx);
     }
 
     fn after_page_click(
         &mut self,
         id: u64,
-        index: usize,
         clicked: Result<Tasks, rweb_runtime::Diagnostic>,
         cx: &mut Context<Self>,
     ) {
         if let Ok(tasks) = clicked {
             self.run_tasks(id, tasks, cx);
         }
-        let nav = self
-            .tabs
-            .get_mut(index)
-            .and_then(BrowserTab::take_page_navigation);
+        let tab = self.tabs.tab_mut(id);
+        let nav = tab.and_then(BrowserTab::take_page_navigation);
         if let Some(nav) = nav {
             self.before_leaving(id, cx);
             self.run_nav(id, nav, cx);
@@ -430,20 +390,18 @@ impl BrowserWindow {
 
     /// Has what waits for its time in the page of tab `id` done once it is due: a report after its
     /// quiet time, a timer of the page. Called after everything that can change when that is: what
-    /// the user does, what the page draws and asks for, and whether the tab is in front. The tab
+    /// the user does, what the page draws and asks for, and whether the tab is on screen. The tab
     /// alone knows what is due.
     pub(super) fn await_due(&mut self, id: u64, cx: &mut Context<Self>) {
-        let tab = self.tabs.index_of(id).and_then(|i| self.tabs.all().get(i));
-        let left = tab.and_then(BrowserTab::next_due);
-        let Some(ui) = self.ui.get_mut(&id) else {
+        let left = self.tabs.tab(id).and_then(BrowserTab::next_due);
+        let Some(work) = self.work_of(id) else {
             return;
         };
-        ui.report = left.map(|left| {
+        work.report = left.map(|left| {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(left).await;
                 let _ = this.update(cx, |w, cx| {
-                    let tab = w.tabs.index_of(id).and_then(|i| w.tabs.all().get(i));
-                    if let Some(tasks) = tab.and_then(BrowserTab::due) {
+                    if let Some(tasks) = w.tabs.tab(id).and_then(BrowserTab::due) {
                         w.run_tasks(id, tasks, cx);
                     }
                     w.await_due(id, cx);
@@ -456,26 +414,24 @@ impl BrowserWindow {
     /// server. Called after everything that can change whether it does: a page that was loaded, and
     /// tasks of it that ended. Once it drew, its tasks run, and it is heard again after them.
     fn await_changes(&mut self, id: u64, cx: &mut Context<Self>) {
-        let tab = self.tabs.index_of(id).and_then(|i| self.tabs.all().get(i));
-        let changes = tab.and_then(BrowserTab::changes);
-        let Some(ui) = self.ui.get_mut(&id) else {
+        let changes = self.tabs.tab(id).and_then(BrowserTab::changes);
+        let Some(work) = self.work_of(id) else {
             return;
         };
         let Some((page, future)) = changes.and_then(|c| Some((c.tab?, c.future))) else {
-            ui.changes = None;
+            work.changes = None;
             return;
         };
-        if matches!(&ui.changes, Some((heard, _)) if *heard == page) {
+        if matches!(&work.changes, Some((heard, _)) if *heard == page) {
             return;
         }
         let wait = cx.spawn(async move |this, cx| {
             let result = future.await;
             let _ = this.update(cx, |w, cx| {
-                if let Some(ui) = w.ui.get_mut(&id) {
-                    ui.changes = None;
+                if let Some(work) = w.work.get_mut(&id) {
+                    work.changes = None;
                 }
-                let tab = w.tabs.index_of(id).and_then(|i| w.tabs.all().get(i));
-                match (result, tab) {
+                match (result, w.tabs.tab(id)) {
                     (Ok(_), Some(tab)) => {
                         let tasks = tab.tasks();
                         w.run_tasks(id, tasks, cx);
@@ -485,18 +441,14 @@ impl BrowserWindow {
                 cx.notify();
             });
         });
-        ui.changes = Some((page, wait));
+        work.changes = Some((page, wait));
     }
 
     pub(super) fn run_tasks(&mut self, id: u64, tasks: Tasks, cx: &mut Context<Self>) {
         let Tasks { tab, mut future } = tasks;
         // The page's guest, watched while its tasks run: what it draws before they end (each
         // batch of an answer from the page's server, say) is painted as it comes.
-        let page = self
-            .tabs
-            .index_of(id)
-            .and_then(|i| self.tabs.all().get(i))
-            .and_then(BrowserTab::guest_page);
+        let page = self.tabs.tab(id).and_then(BrowserTab::guest_page);
         cx.spawn(async move |this, cx| {
             let mut seen = page.as_ref().map(|p| p.revision());
             let result = loop {
@@ -544,13 +496,10 @@ impl BrowserWindow {
         result: Result<Vec<rweb_runtime::Diagnostic>, String>,
         cx: &mut Context<Self>,
     ) {
-        let Some(index) = self.tabs.index_of(id) else {
+        let Some(tab) = self.tabs.tab_mut(id) else {
             return;
         };
-        let nav = self
-            .tabs
-            .get_mut(index)
-            .and_then(|t| t.tasks_done(runtime_tab, result));
+        let nav = tab.tasks_done(runtime_tab, result);
         if let Some(nav) = nav {
             self.before_leaving(id, cx);
             self.run_nav(id, nav, cx);

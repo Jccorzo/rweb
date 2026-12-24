@@ -28,7 +28,6 @@ impl BrowserWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = self.active_id();
-        let index = self.tabs.active_index();
         // The document page drawn before, and how much of it.
         let drawn = self.ui.get(&id).and_then(|ui| {
             let (tab, page) = ui.shown?;
@@ -41,6 +40,10 @@ impl BrowserWindow {
         if queued {
             let tasks = self.tabs.active().tasks();
             self.run_tasks(id, tasks, cx);
+        }
+        let shows_page = matches!(view, PageView::Page { .. });
+        if let Some(work) = self.work.get_mut(&id).filter(|_| !shows_page) {
+            work.page_left();
         }
         let Some(ui) = self.ui.get_mut(&id) else {
             return div().into_any_element();
@@ -104,7 +107,10 @@ impl BrowserWindow {
         let mut restore = None;
         if new_page {
             ui.page_left();
-            let tab = self.tabs.get_mut(index);
+            if let Some(work) = self.work.get_mut(&id) {
+                work.page_left();
+            }
+            let tab = self.tabs.tab_mut(id);
             restore = tab.and_then(|t| t.take_scroll_restore(page));
         }
         if !matches!(output, PageOutput::Scene(_)) {
@@ -212,6 +218,10 @@ impl BrowserWindow {
                     .into_any_element()
             }
         };
+        if new_page {
+            // It may have loaded while its tab was not on screen.
+            self.await_due(id, cx);
+        }
         div()
             .size_full()
             .flex()
