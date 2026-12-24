@@ -682,11 +682,33 @@ fn a_long_answer_lets_the_thread_go_by_what_its_batches_stand_for() {
     live.answer_with(&long);
     live.click();
     assert_eq!(turns(&live), ["3", "5", "7", "8"]);
+    // Nothing follows the last, so there is nothing to let the thread go for.
+    live.answer_with(&[heavy(9, false), heavy(10, false), QUIET]);
+    live.click();
+    assert_eq!(turns(&live), ["10"]);
     // What stands for little is shown in one turn, however many parts it comes in.
-    let short: Vec<_> = (10..70).map(patch).chain([QUIET]).collect();
+    let short: Vec<_> = (11..70).map(patch).chain([QUIET]).collect();
     live.answer_with(&short);
     live.click();
     assert_eq!(turns(&live), ["69"]);
+}
+
+#[test]
+fn a_part_of_an_answer_that_was_waited_for_begins_a_new_turn() {
+    let live = Live::open();
+    live.answer_with(&[heavy(1, true), QUIET]);
+    live.click_and_settle();
+    let pipe = live.answer();
+    pipe.push(&bytes_of(&[heavy(2, false)]));
+    live.click();
+    let mut work = live.settle();
+    assert!(poll_once(&mut work).is_none());
+    assert_eq!(live.shown(), "2");
+    // With the one before they would be two turns.
+    pipe.push(&bytes_of(&[heavy(3, false), heavy(4, false), QUIET]));
+    pipe.close();
+    assert!(poll_once(&mut work).is_some());
+    assert_eq!(live.shown(), "4");
 }
 
 #[test]

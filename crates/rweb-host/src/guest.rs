@@ -396,6 +396,18 @@ async fn let_go() {
     .await;
 }
 
+/// What `work` resolves to, and whether it was waited for: whether the thread was let go.
+async fn waited<T>(work: impl Future<Output = T>) -> (T, bool) {
+    let mut work = std::pin::pin!(work);
+    let mut waited = false;
+    std::future::poll_fn(|cx| {
+        let polled = work.as_mut().poll(cx);
+        waited |= polled.is_pending();
+        polled.map(|out| (out, waited))
+    })
+    .await
+}
+
 // ---- limits ---------------------------------------------------------------------------------
 
 /// How much of an answer in parts ([`GuestInstance::more`]) is shown in one turn, where that
@@ -1657,8 +1669,9 @@ impl GuestDriver {
 
     /// Takes the output of a call begun in `generation`, part by part when the instance
     /// answers in parts ([`GuestInstance::more`]): each part is checked and shown as it
-    /// arrives, and the call returns after the last. Between parts the thread is let go once
-    /// they make a turn ([`TURN_BYTES`]).
+    /// arrives, and the call returns after the last. Once those shown make a turn
+    /// ([`TURN_BYTES`]), the thread is let go before the next one is. A part that had to be
+    /// waited for begins a new turn.
     async fn take_call(
         &self,
         generation: u64,
@@ -1672,13 +1685,18 @@ impl GuestDriver {
             return;
         };
         loop {
-            if turn >= TURN_BYTES {
-                turn = 0;
-                let_go().await;
-            }
-            let Some(part) = instance.more().await else {
+            let (Some(part), let_go_for_it) = waited(instance.more()).await else {
                 break;
             };
+            // After a refused patch only a whole view is shown: the two are one turn, and what
+            // is left out between them takes none.
+            let shows = self.inner.borrow().follows != Follows::Lost;
+            if let_go_for_it {
+                turn = 0;
+            } else if turn >= TURN_BYTES && shows {
+                let_go().await;
+                turn = 0;
+            }
             let Some(out) = self.resume(generation, self.logged(part)) else {
                 return;
             };
