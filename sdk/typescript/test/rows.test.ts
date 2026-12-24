@@ -444,6 +444,33 @@ test("the patches of several renders go as the whole view when they stand for mo
   }
 });
 
+test("a page whose view and patches both pass the limit of a batch ends, and the log says why", async () => {
+  const words = "w".repeat(1500);
+  // Each click adds rows that take more than half of what a batch may be.
+  const growing = livePage<number>({
+    route: "/",
+    start: () => 0,
+    render: (rows) => box({}, button({ key: "more", clickable: true }, text("more")), long(...range(0, rows).map((i) => order(i, words)))),
+    on: { click: { more: (rows) => rows + 400 } },
+  });
+  for (const level of [undefined, TEMPLATES]) {
+    const logged: string[] = [];
+    const site = new Site([growing], { zstd: "raw", log: (line) => logged.push(line), limits: { ...DEFAULT_LIMITS, maxBatchBytes: 1 << 20 } });
+    // One such patch goes down.
+    const one = await new Watching(direct(site), accept(level)).load("/");
+    assert.equal(await one.click("more"), "quiet");
+    assert.deepEqual([one.batches, logged], [["patch"], []], `level ${level}`);
+    // Two in one request come to more than a browser takes, however short templates make them, and
+    // so does the whole view.
+    const c = await new Watching(direct(site), accept(level)).load("/");
+    const more = c.id("more");
+    assert.deepEqual(await c.post(events(event.click(more), event.click(more))), { why: 0, message: "the page failed on its server" }, `level ${level}`);
+    assert.deepEqual(c.batches, []);
+    assert.equal(logged.length, 1, logged.join("\n"));
+    assert.match(logged[0]!, /its view cannot be sent whole: ViewError: batch_too_large/);
+  }
+});
+
 test("the length of the whole view is counted without making one", async () => {
   // After two renders for one request, every row says why it came back: the whole view would be
   // with other templates then than those the client has. The patches are long enough to be held

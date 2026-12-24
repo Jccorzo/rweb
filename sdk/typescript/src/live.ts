@@ -529,10 +529,11 @@ export class PageRun<S> {
     try {
       const patch = this.producer.render(this.page.render(this.state));
       if (patch.bytes.length > 0) this.patches.push(patch);
-      // Several renders' patches that come to more than the whole view: the view goes instead. Both
-      // count as the browser writes them out, which is what its limit on a batch is for.
+      // Several renders' patches that come to more than the whole view, or than a batch may be: the
+      // view goes instead, and a page whose view is too long as well ends there. Both count as the
+      // browser writes them out, which is what its limit on a batch is for.
       const size = this.patches.reduce((n, p) => n + p.plainLength, 0);
-      if (this.patches.length > 1 && size > SMALL_PATCHES && size > this.producer.snapshotLength) {
+      if (this.patches.length > 1 && size > SMALL_PATCHES && size > Math.min(this.producer.snapshotLength, this.limits.maxBatchBytes)) {
         this.whole = true;
         this.patches = [];
       }

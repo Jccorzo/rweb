@@ -204,7 +204,13 @@ export class Producer {
     return this.resyncNext ? this.snapshot() : this.send(kind, [...seen, ...ops]);
   }
 
-  /** The tree as it is, as a snapshot: what a reader that no longer follows needs. */
+  /**
+   * The tree as it is, as a snapshot: what a reader that no longer follows needs.
+   *
+   * It has to be sent. To a reader that knows templates, the batches after it use those that it
+   * declares and no others, so one that did not get it shows wrong values or refuses them.
+   * `snapshotLength` says how long it is, in plain operations, and changes nothing.
+   */
   snapshot(): Produced {
     this.resyncNext = false;
     const ops = this.current.snapshotOps();
