@@ -213,6 +213,10 @@ is not decoded or resolved: `..` and `%2e` are sent as they are, to the page's o
 is `rweb_protocol::url::is_origin_path`, and the browser checks an address with it again when it
 fetches the file.
 
+Characters outside ASCII are written percent-encoded (`/caf%C3%A9.glb`). An address that has them as
+they are is no error of the scene, but the browser requests no such address, and says of that model
+that it did not load.
+
 ## 5. Limits
 
 They are part of the form, the same for every writer and reader:
