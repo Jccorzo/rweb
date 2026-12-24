@@ -469,18 +469,26 @@ guest module or web view takes part.
   host; there is no way to make one that is neither (`Endpoint`), and the native fetcher refuses it
   again. A redirect is not followed, to another origin or within the same: it is an error.
 - The requests go through a fetcher with no cookie jar, on connections of their own.
-- No `Debug` output, error, document or devtools entry holds a key. An error the service writes is
-  shown without it, on one short line, and what a service says of a key it did not take is not shown
-  at all, as it can repeat a part of it.
+- No `Debug` output, error, document or devtools entry holds a key. A service can repeat a part of a
+  key it did not take, with any status and also in the stream of an answer. So what it says with a
+  401 is not shown at all, and of any other error, which is shown on one short line, a word with four
+  characters of the key running is left out.
 - A guest module cannot read it: it has no access to the host's environment.
 
 **What goes to a service.**
 
 - A locked square is never read. The rule is where the text is taken (`ScreenSquareSource`), before
   the function that gives the text is called, and holds for what goes with a question, for a passage
-  the user selected and for the comparison of answers. Text that went with a question before the
-  square was locked stays in that conversation, and its service gets it again with each later
-  question: a new conversation has none of it.
+  the user selected and for the comparison of answers.
+- A conversation shows some of what it was told of other squares, and its answers can say any of it. So
+  it is locked for as long as one of those is, and so is a conversation that was told of it in turn: no
+  other service gets anything of them.
+- Text that was read for a question before the square was locked stays in that conversation, and its
+  own service gets it with each later question and each time that question is asked again, also when
+  it did not get it before, as while there was no key. A new conversation has none of it.
+- A page can have text that the user does not see and that tells the service something. What the page
+  does not draw (what is closed, what stands for an image) is not read. What it draws where the user
+  does not look, or in the colour of what is behind it, is.
 - Of a page's address the query and the fragment stay here: they can hold what signs the user in.
 - The rest of an open square that is not left out goes to the service that is asked, also what only
   this user may see. The service that compares answers gets those answers. The one asked when the
@@ -488,9 +496,11 @@ guest module or web view takes part.
 
 **What comes back** is as little trusted as a page.
 
-- A page's text can tell a service to do something. It goes between marks that occur nowhere in the
-  text, called data and not the user's words. **This does not stop every service from following it**,
-  so an answer is only ever text: nothing the browser does is started by one.
+- A page's text can tell a service to do something. All of it, a passage the user selected too, goes
+  between marks that occur nowhere else in what is sent with it, called data and not the user's words;
+  the question outside them has nothing of a page in it (`AiPrompt`). The same holds for the answers
+  that go to a service to be compared. **This does not stop every service from following it**, so an
+  answer is only ever text: nothing the browser does is started by one.
 - An image in an answer is not loaded, as its URL could tell another site what the service was told: it
   is a link the user can follow. A link leads only to an absolute address the browser opens. HTML is
   text. Even the name of a link's host can say something, so nothing may be fetched or connected

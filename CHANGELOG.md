@@ -892,9 +892,9 @@ Nothing is on crates.io; every crate has `publish = false`.
   - `ai`: conversations whose answers stream in, with one state for the answer under way and a
     generation for each request; requests and answers in the formats of OpenAI, Anthropic and Gemini;
     a conversation as a document;
-  - `synthesis`: the text of the squares on screen that goes with a question, without the locked ones;
-    a question about a selected passage; and the answers of several services to one question compared,
-    by the browser or by a service.
+  - `synthesis`: the text of the squares on screen that goes with a question, without the locked ones
+    and the conversations told of them; a question about a selected passage; and the answers of several
+    services to one question compared, by the browser or by a service.
 
 ### Changed
 

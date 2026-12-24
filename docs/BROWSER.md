@@ -715,8 +715,11 @@ when the user names none: `local`, unless they choose another.
 - prefixes at its start name the services the rest goes to, whatever is selected; a word that only
   looks like one (`@property`) is part of the query;
 - without a prefix, and with at most one web search selected, one word that reads as an address is
-  opened as in the URL bar: a scheme with `//`, a loopback host, an IPv4 address, a name with a port,
-  or one whose last part is letters (`shop.test/orders`, not `1.100` or `and/or`);
+  opened as in the URL bar: a scheme with `//`, a loopback host, an IPv4 address (`0.13.6.1` is a
+  version), a name whose last part is letters (`shop.test/orders`, not `1.100` or `and/or`), or any
+  name with a port and a slash after it (`printer:631/`; `john3:16` and `16:9` are looked for). Text
+  that starts with a scheme and has a space in it is refused like any URL the browser cannot open: a
+  search is not told a URL by mistake;
 - all else is a query for one to four services. A search's results open as any page does.
 
 **A conversation** (`AiConversation`) is with one service. `ask` makes a request with everything said
@@ -724,14 +727,16 @@ before and `Ask::send` sends it; the `AnswerStream` that returns brings events f
 answer's text as it comes among them. `to_document` gives the conversation as a document, so the
 document view draws it, with selection, copy and find. A request has a generation: another question
 while an answer comes stops that answer, keeps what had come, and what still arrives of it is
-dropped. Dropping the stream ends the request.
+dropped. No two requests have the same generation, so what arrives for a conversation that another
+took the place of is not taken for the other's. Dropping the stream ends the request.
 
 - An answer is read as Markdown: headings, lists, tables, code, quotations and links to addresses the
   browser opens. HTML in it is text, and an image is a link, never loaded
   ([`SECURITY.md`](SECURITY.md#ai-services)).
 - Without a key the question waits and the conversation says which variable to set; `retry` asks it
   once there is one, and again after a failure. A service that declines to answer, an answer cut off
-  and an error of the service each say so, in the service's words where it has some.
+  and an error of the service each say so, in the service's words where it has some, with an ellipsis
+  for a word that has a part of the key in it.
 - The requests go over a network thread of their own (`rweb_browser::ai::network`): the native
   fetcher and its TLS, as for pages, but with no cookie jar, and it waits up to five minutes for the
   next part of an answer, as a model may have to be read from the disk first.
@@ -740,14 +745,20 @@ dropped. Dropping the stream ends the request.
 screen beside the one that asks, except those the user locked or left out, and
 `build_highlight_prompt` asks about a passage the user selected. A locked square is never read. The
 service gets a square's title, its address without the query, and its text: a document's, an
-interactive page's, or a conversation's. A 3D page and a page in a web view have none the browser
-reads; the snapshot names them.
+interactive page's, or a conversation's. The text is what the page draws: not what a closed
+disclosure, dialog or menu hides, what stands for an image, or what is in a text field. A 3D page and
+a page in a web view have none the browser reads; the snapshot names them.
+
+A conversation knows the squares it was told of (`AiConversation::squares`), and is locked and left out
+with them. Whoever makes a `ScreenSquareSource` or an `AiSquare` says of any tab's id whether it is
+locked, on screen or not, and still yes for one that was closed while it was locked.
 
 **The answers of several services to one question** can be compared (`Consensus`): what all say, and
-what not all say. The browser compares them itself, by their words: statements with most of the same
-words, the same numbers and as many negations are one. It knows what is said alike, not what means
-the same. Or an AI service compares them; when that fails, the browser's own comparison stands in
-for it and says why.
+what not all say. Conversations about a passage were asked the same only if it is the same passage. An
+answer that was stopped or cut is not compared, and the summary names those that were. The browser
+compares them itself, by their words: statements with most of the same words, the same numbers and as
+many negations are one. It knows what is said alike, not what means the same. Or an AI service
+compares them; when that fails, the browser's own comparison stands in for it and says why.
 
 The tests ask services on a loopback port that speak each format. No request has been made to the
 real ones.
