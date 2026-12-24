@@ -168,8 +168,10 @@ for the next, in the task that brought it, and the first frame is drawn when it 
 
 What the user does between two turns waits, as while any answer is on its way, and goes up in order
 with the next request. A page that is left takes nothing more of the answer: no output of it is drawn,
-and nothing it asks for is carried out. A refused patch and the whole view that makes it good are one
-turn, so no task ends between them.
+and nothing it asks for is carried out. A refused patch is no turn, so the whole view that makes it
+good, when it follows in the same answer, is shown in the task that took the patch, unless that view is
+longer than what is read in a turn: then a task may end before it is whole, and the page stays as it was
+until it is. (A held request's answer is given up at such a patch, and the page asks for the view.)
 
 The later task is a message the page sends itself (`MessageChannel`). A browser draws no frame of a tab
 behind another (`requestAnimationFrame`) and lets its timers wait, but delivers messages in it as ever,
@@ -697,7 +699,8 @@ hand: that each output is shown in a task of its own, also when it comes in piec
 already and when it is a held request's, that an answer of one turn and the first frame take no
 other task, that what the user does between two turns goes up in order with the next request, and in
 place of the rest of a held answer, that a page left there takes no more, and that a refused patch
-and the view that makes it good are never apart; and, of one that watches, that what changes there
+and the view that makes it good are shown in one task, unless that view is longer than what is read in a
+turn; and, of one that watches, that what changes there
 shows with
 no event sent and in the same nodes, that a click and a report that waited for its quiet time go up
 while a request is left with the server, that leaving the page ends that request, and that a page

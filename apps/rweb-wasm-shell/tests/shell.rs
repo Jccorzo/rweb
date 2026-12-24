@@ -6346,6 +6346,13 @@ fn a_refused_patch_and_the_view_that_makes_it_good_show_in_one_task() {
             [one("1", 1), one("2", 1)],
             "nothing is asked for again"
         );
+        // Not so where more bytes than a turn has come before that view is whole: until then the
+        // page stays as it was.
+        let mut records = VecDeque::from([AnswerRecord::Output(refused()).to_bytes()]);
+        records.push_back([7, 0].repeat(TURN_BYTES / 2));
+        records.extend(answer(&[snapshot("7")]));
+        tab.link().next_is(Fate::Pieces(records));
+        assert_eq!(s.shown_by_task(&mut s.clicked()), ["6", "7"]);
     });
 }
 
