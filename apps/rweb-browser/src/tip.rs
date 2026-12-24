@@ -49,6 +49,13 @@ impl Tips {
         }
     }
 
+    /// The browser gave the keyboard focus back to `node`, where the user had left it: its tooltip
+    /// does not show for that.
+    pub fn focus_returned(&mut self, node: NodeId) {
+        self.focus = Some(node);
+        self.sent_away = true;
+    }
+
     /// The user pressed a key or a button of the pointer. Whether one showed or was about to.
     pub fn send_away(&mut self) -> bool {
         let any = self.pointer.is_some() || self.focus.is_some();
@@ -131,6 +138,22 @@ mod tests {
         assert_eq!(tips.shown(start + REST), Some(node(1)));
         tips.focus(None);
         assert_eq!(tips.shown(start + REST), None);
+    }
+
+    #[test]
+    fn none_shows_for_a_focus_the_browser_gave_back() {
+        let start = Instant::now();
+        let mut tips = Tips::default();
+        tips.focus(Some(node(1)));
+        tips.focus(None);
+        tips.focus_returned(node(1));
+        tips.focus(Some(node(1)));
+        assert_eq!(tips.shown(start), None);
+        // The user goes on, and back.
+        tips.focus(Some(node(2)));
+        assert_eq!(tips.shown(start), Some(node(2)));
+        tips.focus(Some(node(1)));
+        assert_eq!(tips.shown(start), Some(node(1)));
     }
 
     #[test]

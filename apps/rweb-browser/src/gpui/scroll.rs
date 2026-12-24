@@ -178,6 +178,12 @@ impl PageScrolls {
         self.0.borrow_mut().seen = None;
     }
 
+    /// The browser gave the focus back to element `node`, where the user had left it: it stays where
+    /// it is, in view or not, for the user may have read on since.
+    pub(super) fn focus_returned(&self, node: NodeId) {
+        self.0.borrow_mut().seen = Some(node);
+    }
+
     /// The last frame is drawn, and the last thing the user did was with the keyboard or not.
     /// Whatever got the focus since the frame before is brought into view, unless the pointer
     /// gave it: what was clicked stays under it. Returns whether something moved.

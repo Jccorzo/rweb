@@ -16,7 +16,6 @@ use super::tile::page_area_reporter;
 use super::tools::DEVTOOLS_PX;
 use crate::bsp::{StageFrameMode, TileRect};
 use crate::desks::{StageEffect, StageMove, StageRefused};
-use crate::find::FindEvent;
 use crate::web::TabKey;
 
 /// How high the bar with the tabs is while the squares are framed, in pixels. Else it is as high as
@@ -26,7 +25,7 @@ pub(super) const BAR_PX: f32 = 35.0;
 /// The stage before a move, to tell what the move changed.
 struct Before {
     on_screen: Vec<TabKey>,
-    active: Option<TabKey>,
+    front: Option<TabKey>,
 }
 
 impl BrowserWindow {
@@ -37,10 +36,9 @@ impl BrowserWindow {
         mv: StageMove,
         cx: &mut Context<Self>,
     ) -> Result<(), StageRefused> {
-        let desks = self.tabs.desks();
         let before = Before {
-            on_screen: desks.on_screen(),
-            active: desks.current().active(),
+            on_screen: self.tabs.desks().on_screen(),
+            front: self.front(),
         };
         let effects = self.tabs.apply(mv)?;
         self.carry_out(effects, before, cx);
@@ -66,8 +64,7 @@ impl BrowserWindow {
                 | StageEffect::LockChanged { .. } => {}
             }
         }
-        let desks = self.tabs.desks();
-        let (on_screen, active) = (desks.on_screen(), desks.current().active());
+        let on_screen = self.tabs.desks().on_screen();
         let came = on_screen.iter().filter(|t| !before.on_screen.contains(t));
         let went = before.on_screen.iter().filter(|t| !on_screen.contains(t));
         let changed: Vec<TabKey> = came.chain(went).copied().collect();
@@ -75,11 +72,11 @@ impl BrowserWindow {
             // The timers of a page wait while its tab is not on screen, and go on once it is.
             self.await_due(tab, cx);
         }
-        if let Some(tab) = active.filter(|_| active != before.active) {
-            self.find.apply(FindEvent::Close);
+        let front = self.front();
+        if front != before.front {
+            self.close_find(cx);
             self.refocus = true;
-            self.schedule_idle(tab, cx);
-            if self.native_focus() != Some(tab) {
+            if front.is_none() || self.native_focus() != front {
                 self.release_native_focus();
             }
         }
@@ -88,6 +85,14 @@ impl BrowserWindow {
         }
         self.sync_overlays();
         cx.notify();
+    }
+
+    /// The active tab, while it is on screen: the one the user sees, and types to. The active tab of
+    /// a desk with an empty stage is one in the bar.
+    pub(super) fn front(&self) -> Option<TabKey> {
+        let desks = self.tabs.desks();
+        let active = desks.current().active();
+        active.filter(|tab| desks.is_on_screen(*tab))
     }
 
     /// The tab whose web view has the keyboard focus, as far as that is known.
@@ -187,7 +192,9 @@ impl BrowserWindow {
         let active = id == self.active_id();
         let page = self.render_page(id, window, cx);
         let find = active.then(|| self.render_find(cx)).flatten();
-        let area = self.ui.get(&id).map(|ui| ui.page_focus.clone());
+        let focus = self.ui.get(&id);
+        let focus = focus.map(|ui| (ui.square_focus.clone(), ui.page_focus.clone()));
+        let (square, area) = focus.unzip();
         let web = self.tabs.tab(id).map(|tab| {
             let web = self.tabs.web().clone();
             page_area_reporter(web, tab.web_key(), active)
@@ -195,7 +202,7 @@ impl BrowserWindow {
         div()
             .id(("square", id))
             .test_support()
-            .absolute()
+            .when_some(square, |d, focus| d.track_focus(&focus))
             .map(|d| match at {
                 None => d.relative().flex_1(),
                 Some(at) => d
@@ -236,11 +243,14 @@ impl BrowserWindow {
     }
 
     /// Any button of the pointer was pressed on the square of tab `id`, before what is under it
-    /// hears of it: the square is the active one from now on, with the focus where it was in it,
-    /// until what was pressed takes it.
+    /// hears of it: the square is the active one from now on, with the focus where it was in it, or
+    /// where its page wanted it meanwhile, until what was pressed takes it.
     fn square_pressed(&mut self, id: TabKey, window: &mut Window, cx: &mut Context<Self>) {
         if id != self.active_id() && self.apply_stage(StageMove::Focus(id), cx).is_ok() {
             self.give_focus(id, window, cx);
+            if let Some(frame) = self.interactive_page(id) {
+                self.follow_focus(id, &frame, window, cx);
+            }
         }
     }
 

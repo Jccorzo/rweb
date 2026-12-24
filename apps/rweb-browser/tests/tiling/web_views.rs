@@ -3,7 +3,7 @@
 use rweb_browser::tab::Slot;
 use rweb_browser::web::{WebProfile, WebSurfaces};
 use rweb_webview::policy::WebFallbackMode;
-use rweb_webview::scripted::{ScriptedFactory, ScriptedSurface};
+use rweb_webview::scripted::{Call, ScriptedFactory, ScriptedSurface};
 use rweb_webview::surface::{SurfaceBounds, SurfaceGeneration};
 
 use super::*;
@@ -116,10 +116,8 @@ impl NativeWebViews for Focused {
     }
 }
 
-#[gpui_kit::test]
-async fn a_shortcut_goes_to_the_square_whose_web_view_has_the_keyboard(cx: &mut TestAppContext) {
-    let (h, views) = html_squares(cx).await;
-    let [(one, _), (two, _)] = views;
+/// Has the window use such web views, and says which has the focus.
+fn native(h: &Harness, cx: &mut TestAppContext) -> Rc<Focused> {
     let native = Rc::new(Focused::default());
     let given: Rc<dyn NativeWebViews> = native.clone();
     let view = h.view.clone();
@@ -127,14 +125,24 @@ async fn a_shortcut_goes_to_the_square_whose_web_view_has_the_keyboard(cx: &mut 
         view.update(cx, |w, cx| w.set_native_web_views(given, window, cx))
     })
     .unwrap();
-    let generation = |h: &Harness, cx: &mut TestAppContext, tab| {
-        h.update(cx, |w, _| {
-            let Slot::Web(page) = w.tabs().tab(tab).unwrap().slot() else {
-                panic!("an HTML page")
-            };
-            w.tabs().web().generation(page.surface)
-        })
-    };
+    native
+}
+
+/// What the web view of `tab` is known by.
+fn generation(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> Option<SurfaceGeneration> {
+    h.update(cx, |w, _| {
+        let Slot::Web(page) = w.tabs().tab(tab).unwrap().slot() else {
+            panic!("an HTML page")
+        };
+        w.tabs().web().generation(page.surface)
+    })
+}
+
+#[gpui_kit::test]
+async fn a_shortcut_goes_to_the_square_whose_web_view_has_the_keyboard(cx: &mut TestAppContext) {
+    let (h, views) = html_squares(cx).await;
+    let [(one, _), (two, _)] = views;
+    let native = native(&h, cx);
     let (first, second) = (generation(&h, cx, one), generation(&h, cx, two));
     assert!(first.is_some() && second.is_some() && first != second);
     let typing = |h: &Harness, cx: &mut TestAppContext, tab| {
@@ -172,4 +180,78 @@ async fn a_shortcut_goes_to_the_square_whose_web_view_has_the_keyboard(cx: &mut 
     // A press there does.
     mouse(&h, cx, bar, MouseButton::Right, true);
     assert_eq!(native.generation.get(), None);
+}
+
+/// A native view lies over all the window draws, so one that is where its square was before would hide
+/// its neighbour until the next frame.
+#[gpui_kit::test]
+async fn a_web_view_that_comes_on_the_screen_shows_in_its_place(cx: &mut TestAppContext) {
+    let (h, views) = html_squares(cx).await;
+    let [(one, first), (two, second)] = &views;
+    // Alone it is as wide as the window, and it comes back to half of it.
+    stage(&h, cx, StageMove::Solo(*one));
+    let wide = first.bounds();
+    stage(&h, cx, StageMove::Solo(*two));
+    let back = StageMove::PullToStage {
+        tab: *one,
+        drop: Some((*two, DropAction::Split(SplitSide::Right))),
+        ratio: None,
+    };
+    first.take_calls();
+    h.update(cx, |w, cx| {
+        w.apply_stage(back, cx).unwrap();
+        assert!(!first.is_visible(), "it was not placed yet");
+        assert!(second.is_visible(), "the other stays");
+    });
+    drawn(&h, cx);
+    assert!(first.is_visible() && first.bounds().width < wide.width / 1.9);
+    let calls = first.take_calls();
+    let shown = calls.iter().position(|c| *c == Call::SetVisible(true));
+    let placed = calls
+        .iter()
+        .position(|c| *c == Call::SetBounds(first.bounds()));
+    assert!(placed.is_some() && placed < shown, "{calls:?}");
+
+    // One tab after another has the place of that one at once, also if it changed meanwhile.
+    stage(&h, cx, StageMove::Solo(*one));
+    let view = h.view.clone();
+    h.frame(cx, |w, cx| {
+        view.update(cx, |b, cx| b.toggle_devtools(w, cx))
+    });
+    drawn(&h, cx);
+    let less = first.bounds();
+    assert!(less.height < wide.height);
+    h.update(cx, |w, cx| {
+        w.apply_stage(StageMove::Solo(*two), cx).unwrap();
+        assert!(second.is_visible() && !first.is_visible());
+        assert_eq!(second.bounds(), less);
+    });
+}
+
+#[gpui_kit::test]
+async fn a_web_view_in_the_bar_gives_the_keyboard_up(cx: &mut TestAppContext) {
+    let (h, views) = html_squares(cx).await;
+    let [(one, _), (two, _)] = views;
+    let native = native(&h, cx);
+    let second = generation(&h, cx, two);
+    stage(&h, cx, StageMove::Close(one));
+    native.generation.set(second);
+    stage(&h, cx, StageMove::DockToBar(two));
+    assert_eq!(active(&h, cx), two, "the only tab");
+    assert_eq!(native.generation.get(), None);
+}
+
+#[gpui_kit::test]
+async fn a_web_view_the_user_clicked_in_is_known_as_soon_as_it_says_something(
+    cx: &mut TestAppContext,
+) {
+    let (h, views) = html_squares(cx).await;
+    let [(one, first), (two, _)] = views;
+    let native = native(&h, cx);
+    assert_eq!(active(&h, cx), two);
+    native.generation.set(generation(&h, cx, one));
+    first.set_title("Clicked");
+    cx.run_until_parked();
+    assert_eq!(active(&h, cx), one);
+    assert!(native.generation.get().is_some(), "and keeps the keyboard");
 }

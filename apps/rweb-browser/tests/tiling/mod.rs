@@ -455,6 +455,46 @@ async fn a_load_that_ends_on_another_desk_is_there_when_it_comes_back(cx: &mut T
 }
 
 #[gpui_kit::test]
+async fn a_tab_that_was_closed_loads_nothing_more(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft", "/tall"]).await;
+    let (answer, body) = scripted::Answer::fed();
+    server.answer("/slow", answer);
+    go(&h, cx, "/slow");
+    cx.run_until_parked();
+    assert!(body.wanted());
+    stage(&h, cx, StageMove::Close(tabs[1]));
+    cx.run_until_parked();
+    assert!(!body.wanted());
+}
+
+#[gpui_kit::test]
+async fn going_back_to_a_tab_fetches_nothing_ahead_again(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    fixture::serve(&server, "/links", "/links", CapabilityMask::EMPTY);
+    let h = open_clocked(cx, Rc::new(server.clone()));
+    go(&h, cx, "/links");
+    h.ready(cx).await;
+    drawn(&h, cx);
+    let wait = |cx: &mut TestAppContext, ms| {
+        cx.executor().advance_clock(Duration::from_millis(ms));
+        cx.run_until_parked();
+    };
+    wait(cx, 600);
+    assert_eq!(asked_ahead(&server), ["/b", "/c"]);
+    for _ in 0..3 {
+        h.press(cx, "secondary-t", 1);
+        // What was held is let go of meanwhile.
+        wait(cx, 60_000);
+        h.press(cx, "secondary-w", 1);
+        drawn(&h, cx);
+        wait(cx, 1_000);
+        drawn(&h, cx);
+    }
+    assert_eq!(asked_ahead(&server), ["/b", "/c"]);
+}
+
+#[gpui_kit::test]
 async fn a_result_loads_though_its_square_was_never_drawn_before(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
     let (h, tabs) = squares(cx, &server, &["/links"]).await;

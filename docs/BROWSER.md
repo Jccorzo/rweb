@@ -767,10 +767,15 @@ closed, web views shown and hidden, timers set, a search result loaded.
 - **A press** with any button of the mouse makes its square the active one, and then does what it does
   there. Whatever it is on, a menu open in another square closes.
 - **The keyboard** is the active square's. Tab goes from the last control of a square into the next one,
-  which is then the active one. When a square becomes active, the focus goes to where it was in it:
-  an address half typed, a control, a field with its caret, the document. A dialog that opened in a
-  square that is not active stays in it and gets the focus when the square is made active. Text that an
-  input method was composing stands as it is when the field loses the focus.
+  which is then the active one. When a square becomes active, or the active one is on screen again, the
+  focus goes to where it was in it: a control, a field with its caret, the document. The page does not
+  scroll for that, and stays where it was read. An address half typed is there again when the square was
+  left with a key or a move of the stage; a press elsewhere ends the typing. A dialog that opened in a
+  square that is not active stays in it and gets the focus when the square is made active, unless the
+  user goes to something in it themselves. Text that an input method was composing stands as it is when
+  the field loses the focus.
+- **An empty stage** has no active square: the active tab is one in the bar, and no key scrolls its page
+  or copies from it.
 
 ## Search and AI services
 

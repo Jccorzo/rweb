@@ -276,6 +276,9 @@ impl TabWork {
 
 /// What draws one tab's page.
 struct TabUi {
+    /// Its square, which has the focus while nothing in it does and it is the active one of several
+    /// ([`BrowserWindow::free_focus`]).
+    square_focus: FocusHandle,
     /// Its page area: whether the focus is in it.
     page_focus: FocusHandle,
     /// What in its page area had the focus last.
@@ -401,6 +404,19 @@ impl TabUi {
         // frame.
         let here = self.page_focus.contains_focused(window, cx) || self.holds(&focused, cx);
         here.then_some(focused)
+    }
+
+    /// The browser gave the focus back to what had it in the page. That is no step of the user's: the
+    /// page does not scroll for it, and no tooltip shows.
+    fn focus_returned(&self, window: &Window, cx: &App) {
+        let node = self.inputs.focused(window, cx);
+        let Some(node) = node.or_else(|| self.focus.node(window, cx)) else {
+            return;
+        };
+        if let Some(page) = &self.scrolls {
+            page.focus_returned(node);
+        }
+        self.tips.borrow_mut().focus_returned(node);
     }
 
     /// The tab shows no page of its own (a failure, a web view, nothing).
@@ -727,8 +743,7 @@ impl BrowserWindow {
         Some(self.work.entry(id).or_default())
     }
 
-    /// Makes what draws the tabs that were opened, and drops all there is of those that were
-    /// closed.
+    /// Makes what draws the tabs that were opened, and drops that of those that were closed.
     fn ensure_ui(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ids: Vec<TabKey> = self.tabs.ids().collect();
         for id in ids {
@@ -758,6 +773,7 @@ impl BrowserWindow {
             self.ui.insert(
                 id,
                 TabUi {
+                    square_focus: cx.focus_handle().tab_stop(false),
                     page_focus: cx.focus_handle().tab_stop(false),
                     had_focus: None,
                     url,
@@ -780,7 +796,6 @@ impl BrowserWindow {
         }
         let desks = self.tabs.desks();
         self.ui.retain(|id, _| desks.find(*id).is_some());
-        self.work.retain(|id, _| desks.find(*id).is_some());
     }
 
     // --- Tabs ---------------------------------------------------------------------------------
@@ -965,7 +980,8 @@ impl BrowserWindow {
             cx.propagate();
             return;
         }
-        if let Some(doc) = self.document_view().cloned() {
+        let document = self.front().and_then(|id| self.document_of(id)).cloned();
+        if let Some(doc) = document {
             doc.update(cx, |d, cx| d.copy(cx));
         }
     }
@@ -1183,7 +1199,7 @@ impl Render for BrowserWindow {
                     this.set_engine_info(None, cx);
                     return;
                 }
-                if this.tabs.active().typing().is_text() {
+                if this.front().is_some() && this.tabs.active().typing().is_text() {
                     this.tabs.active_mut().type_event(TypingEvent::Escape);
                     this.take_focus(&this.focus.clone(), window, cx);
                 } else {

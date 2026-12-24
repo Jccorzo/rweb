@@ -15,7 +15,7 @@ use rweb_flow::gpui::{
 use rweb_view::behaviour;
 use rweb_view::overlay::{OverlayKey, OverlayKind};
 
-use super::{BrowserWindow, TabUi, has_focus, page};
+use super::{BrowserWindow, Follow, TabUi, has_focus, page};
 use crate::desks::StageMove;
 use crate::find::FindBar;
 use crate::page::PageFrame;
@@ -239,7 +239,7 @@ impl BrowserWindow {
         self.adopt_native_focus(cx);
         let ui = self.ui.get(&self.active_id());
         let in_no_field =
-            self.focus.is_focused(window) || ui.is_some_and(|ui| ui.page_focus.is_focused(window));
+            self.focus_is_free(window) || ui.is_some_and(|ui| ui.page_focus.is_focused(window));
         if !k.modifiers.secondary(cx) || in_no_field {
             return false;
         }
@@ -265,7 +265,22 @@ impl BrowserWindow {
     // A key goes to what has the focus. From what the last frame did not draw it goes nowhere, and
     // no shortcut does anything: so the focus is always in something that is drawn. Where nothing
     // else can have it, the window's root has it, which stands for the active square while that is
-    // the only one; with several, the page area of the active one does, for Tab goes on from there.
+    // the only one; with several, the active square itself does, for Tab goes on from there. Neither
+    // counts as what had the focus in the page: that is what gets it back.
+
+    /// What has the focus while nothing else does.
+    fn free_focus(&self) -> FocusHandle {
+        let several = self.tabs.desks().on_screen().len() > 1;
+        let square = self.front().filter(|_| several);
+        let square = square.and_then(|id| self.ui.get(&id));
+        square.map_or(&self.focus, |ui| &ui.square_focus).clone()
+    }
+
+    /// Whether nothing has the focus.
+    fn focus_is_free(&self, window: &Window) -> bool {
+        let square = self.front().and_then(|id| self.ui.get(&id));
+        self.focus.is_focused(window) || square.is_some_and(|ui| ui.square_focus.is_focused(window))
+    }
 
     /// Has the active square be the one with the focus, once per frame and before the pages are
     /// made. What it leaves for a page to be given ([`BrowserWindow::refocus`]) that page is given
@@ -286,11 +301,20 @@ impl BrowserWindow {
             && let Some(id) = self.square_with_focus(window, cx)
             && id != self.active_id()
         {
-            // Tab went on into another square.
+            // Tab went on into another square. That is later than what its page wanted the focus for
+            // meanwhile.
             let _ = self.apply_stage(StageMove::Focus(id), cx);
             self.refocus = false;
+            if let Some(frame) = self.interactive_page(id)
+                && let Some(ui) = self.ui.get_mut(&id)
+            {
+                ui.follow = Follow {
+                    asked: false,
+                    moves: frame.controls().focus_moves(),
+                };
+            }
         }
-        if self.refocus && !on_screen.contains(&self.active_id()) {
+        if self.refocus && self.front().is_none() {
             self.take_focus(&self.focus.clone(), window, cx);
             self.refocus = false;
         }
@@ -303,17 +327,8 @@ impl BrowserWindow {
     /// or its page changed. The frame that leaves it out is the one being made, so this is done
     /// again after it.
     pub(super) fn bring_focus_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.focus_is_nowhere(window, cx) {
-            self.take_focus(&self.focus.clone(), window, cx);
-        }
-        let on_screen = self.tabs.desks().on_screen();
-        let id = self.active_id();
-        if self.focus.is_focused(window)
-            && on_screen.len() > 1
-            && on_screen.contains(&id)
-            && let Some(ui) = self.ui.get(&id)
-        {
-            window.focus(&ui.page_focus, cx);
+        if self.focus.is_focused(window) || self.focus_is_nowhere(window, cx) {
+            self.take_focus(&self.free_focus(), window, cx);
         }
     }
 
@@ -376,12 +391,13 @@ impl BrowserWindow {
             had.clone()
         } else if ui.shows_document() {
             ui.document.focus_handle(cx)
-        } else if self.tabs.desks().on_screen().len() > 1 {
-            ui.page_focus.clone()
         } else {
-            self.focus.clone()
+            self.free_focus()
         };
         self.take_focus(&to, window, cx);
+        if let Some(ui) = self.ui.get(&id) {
+            ui.focus_returned(window, cx);
+        }
     }
 
     /// Moves the focus to `to`: the one way the window itself does. A press moves it by itself.
@@ -419,19 +435,19 @@ impl BrowserWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let id = self.active_id();
-        let moved = self.ui.get(&id).is_some_and(|ui| {
-            let Some(page) = &ui.scrolls else {
+        let moved = self.front().filter(|id| {
+            let Some((ui, page)) =
+                (self.ui.get(id)).and_then(|ui| Some((ui, ui.scrolls.as_ref()?)))
+            else {
                 return false;
             };
-            let here = self.focus.is_focused(window) || ui.page_focus.contains_focused(window, cx);
+            let here = self.focus_is_free(window) || ui.page_focus.contains_focused(window, cx);
             let pressed = space && ui.focus.takes_space(window, cx);
             here && !pressed && ui.inputs.focused(window, cx).is_none() && page.key(key)
         });
-        if moved {
-            self.page_scrolled(id, cx);
-        } else {
-            cx.propagate();
+        match moved {
+            Some(id) => self.page_scrolled(id, cx),
+            None => cx.propagate(),
         }
     }
 
@@ -494,27 +510,32 @@ impl BrowserWindow {
     /// Whether the page of tab `id` has the keys: its square is the active one and on screen, the
     /// focus is in the page, or nowhere, and nothing the browser shows lies over it.
     fn has_keys(&self, id: TabKey, window: &Window, cx: &App) -> bool {
-        if id != self.active_id() || !self.tabs.desks().is_on_screen(id) {
-            return false;
-        }
         let ui = self.ui.get(&id);
-        let on_page = ui.is_some_and(|ui| ui.focused(window, cx).is_some());
-        (on_page || self.focus.is_focused(window)) && self.engine_info.is_none()
+        let on_page = || ui.is_some_and(|ui| ui.focused(window, cx).is_some());
+        self.front() == Some(id)
+            && self.engine_info != Some(id)
+            && (self.focus_is_free(window) || on_page())
     }
 
     // --- Dialogs, popovers and menus of the page ---------------------------------------------
 
-    /// The page of tab `id`, when it is interactive and has a dialog, popover or menu open.
-    fn page_with_open(&mut self, id: TabKey) -> Option<PageFrame> {
-        // Nothing is open in what is not drawn as one.
+    /// The page of tab `id`, when it is drawn as an interactive one.
+    pub(super) fn interactive_page(&mut self, id: TabKey) -> Option<PageFrame> {
         self.ui.get(&id)?.scrolls.as_ref()?;
         match self.tabs.tab_mut(id)?.render() {
             PageView::Page {
                 output: PageOutput::Element(frame),
                 ..
-            } if frame.controls().open_overlays().next().is_some() => Some(frame),
+            } => Some(frame),
             _ => None,
         }
+    }
+
+    /// The same, when it has a dialog, popover or menu open.
+    fn page_with_open(&mut self, id: TabKey) -> Option<PageFrame> {
+        let frame = self.interactive_page(id)?;
+        let open = frame.controls().open_overlays().next().is_some();
+        open.then_some(frame)
     }
 
     /// Key `k` was pressed, before anything else is made of it: whether it did something in what
@@ -618,6 +639,38 @@ impl BrowserWindow {
         Some(node.map_or(Action::Blur, Action::Focus))
     }
 
+    /// Gives the focus to what the controls of the page `frame` of tab `id` have it on, when they moved
+    /// it there since they were last followed, or the window has it outside of an open dialog. Whether
+    /// they were followed: not while the page does not have the keys.
+    pub(super) fn follow_focus(
+        &mut self,
+        id: TabKey,
+        frame: &PageFrame,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let (tree, controls) = (frame.tree(), frame.controls());
+        let has_keys = self.has_keys(id, window, cx);
+        let Some(ui) = self.ui.get_mut(&id) else {
+            return false;
+        };
+        let moves = controls.focus_moves();
+        let follow = std::mem::take(&mut ui.follow.asked) || ui.follow.moves != moves;
+        ui.follow.moves = moves;
+        let node = ui.inputs.focused(window, cx);
+        let node = node.or_else(|| ui.focus.node(window, cx));
+        let outside = node.is_some_and(|node| controls.is_inert(tree, node));
+        if !has_keys || !(follow || outside) {
+            return false;
+        }
+        let to = controls.focus().node();
+        let to = to.filter(|to| controls.can_focus(tree, *to));
+        if let Some(to) = to.or(controls.modal(tree)) {
+            self.focus_node(id, to, window, cx);
+        }
+        true
+    }
+
     /// Brings the window's focus and the one the controls of the page `frame` of tab `id` have in
     /// line, as the page is drawn. The controls move it when something opens or closes; else the
     /// window does, but not out of a dialog.
@@ -632,26 +685,10 @@ impl BrowserWindow {
             // What its page wants the focus for waits until the square is the active one.
             return;
         }
-        let (tree, controls) = (frame.tree(), frame.controls());
-        let has_keys = self.has_keys(id, window, cx);
-        let Some(ui) = self.ui.get_mut(&id) else {
-            return;
-        };
-        let moves = controls.focus_moves();
-        let follow = std::mem::take(&mut ui.follow.asked) || ui.follow.moves != moves;
-        ui.follow.moves = moves;
-        let node = ui.inputs.focused(window, cx);
-        let node = node.or_else(|| ui.focus.node(window, cx));
-        let outside = node.is_some_and(|node| controls.is_inert(tree, node));
-        if has_keys && (follow || outside) {
-            let to = controls.focus().node();
-            let to = to.filter(|to| controls.can_focus(tree, *to));
-            if let Some(to) = to.or(controls.modal(tree)) {
-                self.focus_node(id, to, window, cx);
-            }
+        if self.follow_focus(id, frame, window, cx) {
             return;
         }
-        if controls.open_overlays().next().is_some()
+        if frame.controls().open_overlays().next().is_some()
             && let Some(action) = self.focus_to_tell(id, frame, window, cx)
         {
             let window = cx.weak_entity();
