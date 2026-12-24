@@ -1,6 +1,7 @@
 //! The example's binary, started as a user starts it: it offers the guest modules it is given in
 //! `RWEB_GUEST_MODULE`, or finds built beside it, and without the module of every page it does not
-//! start and names the commands that build the ones it lacks, and those only.
+//! start and names the commands that build the ones it lacks, and those only. With a page in two of
+//! them it does not start either, and names the command of each, since either can be out of date.
 
 // The guest modules; the rest serves the client tests.
 #[allow(dead_code)]
@@ -209,6 +210,83 @@ fn a_module_of_other_source_is_named_with_the_command_that_builds_it() {
     let why = start(target.command(None)).unwrap_err();
     assert!(why.contains("was built from other source"), "{why}");
     assert_eq!(packages(&commands_in(&why)), [FULFILLMENT.package], "{why}");
+}
+
+/// The smallest module of this build of the app that says it has the pages at `routes`: a
+/// WebAssembly binary with its self-description alone, which is all a server reads.
+fn describing(routes: &[&str]) -> Vec<u8> {
+    use rweb_view::guest::section::{Description, NAME};
+    let pages = rweb_example_orders::manifest();
+    let payload = Description {
+        contract: rweb_view::guest::CONTRACT,
+        level: Some(rweb_view::vocab::LEVEL),
+        routes: routes.iter().map(|r| (*r).to_owned()).collect(),
+        build: pages
+            .pages()
+            .iter()
+            .find_map(|p| p.build)
+            .map(|b| b.as_bytes().to_vec()),
+    }
+    .encode();
+    // The preamble, then a custom section: its length, in groups of seven bits, and its name's,
+    // then its name.
+    let mut module = b"\0asm\x01\0\0\0\0".to_vec();
+    let mut left = 1 + NAME.len() + payload.len();
+    while left > 0x7F {
+        module.push((left & 0x7F) as u8 | 0x80);
+        left >>= 7;
+    }
+    module.push(left as u8);
+    module.push(NAME.len() as u8);
+    module.extend_from_slice(NAME.as_bytes());
+    module.extend_from_slice(&payload);
+    module
+}
+
+#[test]
+fn for_a_page_in_two_modules_it_names_the_command_of_each() {
+    // A page moved to the other crate, and only that crate was built since: the module that is out
+    // of date is that of the crate that has the page no more.
+    for (moved, stale) in [("/archive", &ORDERS), ("/orders/{id}/about", &FULFILLMENT)] {
+        let target = Target::with(&[]);
+        for guest in &GUESTS {
+            let mut routes = guest.routes.to_vec();
+            if guest.package == stale.package {
+                routes.push(moved);
+            }
+            std::fs::write(target.module(guest), describing(&routes)).unwrap();
+        }
+        let why = start(target.command(None)).unwrap_err();
+        assert!(why.contains("more than one of the guest modules"), "{why}");
+        assert!(why.contains(moved), "{why}");
+        let named = commands_in(&why);
+        assert_eq!(packages(&named), packages(&GUESTS), "{moved}: {why}");
+    }
+}
+
+#[test]
+fn a_module_listed_twice_does_not_start_and_its_pages_are_named() {
+    let target = Target::with(&GUESTS);
+    let files = [&ORDERS, &FULFILLMENT, &ORDERS].map(|g| target.module(g));
+    let listed = std::env::join_paths(&files).unwrap();
+    let why = start(target.command(Some(listed))).unwrap_err();
+    // The pages that are there twice, each with the module that has them, twice.
+    let hash = ModuleHash::of(&support::module_of(ORDERS.routes[0]));
+    let found: Vec<String> = ORDERS
+        .routes
+        .iter()
+        .map(|route| format!("`{route}` ({hash}, {hash})"))
+        .collect();
+    let (said, _) = why.split_once('\n').unwrap();
+    for page in &found {
+        assert!(said.contains(page), "{page}: {why}");
+    }
+    for route in FULFILLMENT.routes {
+        assert!(!said.contains(route), "{route} is there once: {why}");
+    }
+    assert!(said.contains("give the server each module once"), "{why}");
+    // The commands are those of any page in two modules: it does not look at which two they are.
+    assert_eq!(packages(&commands_in(&why)), packages(&GUESTS), "{why}");
 }
 
 #[test]

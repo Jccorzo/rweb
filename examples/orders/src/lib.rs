@@ -91,8 +91,10 @@ pub const GUESTS: [GuestCrate; 2] = [
     },
 ];
 
-/// The guest crates of the pages that `error` names: the ones to build, when the server does not
-/// start for want of a module it can offer.
+/// The guest crates whose modules to build, when the server does not start with the modules it was
+/// given: those of the pages `error` names, and all of them when a page is in two modules, since
+/// the one that is out of date can be any crate's (a page that moved is still in the module of the
+/// crate it was in before).
 #[cfg(feature = "ssr")]
 pub fn guests_of(error: &rweb_server::http::StartError) -> Vec<GuestCrate> {
     use rweb_server::http::StartError;
@@ -100,7 +102,7 @@ pub fn guests_of(error: &rweb_server::http::StartError) -> Vec<GuestCrate> {
         StartError::UnservedPages { routes, .. } | StartError::OtherSource { routes, .. } => {
             routes.iter().map(String::as_str).collect()
         }
-        StartError::DuplicatePages { pages } => pages.iter().map(|(r, _)| r.as_str()).collect(),
+        StartError::DuplicatePages { .. } => return GUESTS.to_vec(),
         _ => Vec::new(),
     };
     let names_one_of = |g: &GuestCrate| g.routes.iter().any(|r| named.contains(r));
