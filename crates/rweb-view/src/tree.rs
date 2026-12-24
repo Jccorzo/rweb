@@ -393,6 +393,19 @@ impl Tree {
         self.commit(BatchKind::Patch, plain, limits).map(|_| ())
     }
 
+    /// Applies `ops`, a batch of `kind` that the tree's own producer made, checked as any other. A
+    /// producer's batch is plain until it goes out ([`crate::Producer::for_level`]), so nothing here
+    /// knows how to write out the use of a template.
+    pub(crate) fn apply_own(
+        &mut self,
+        kind: BatchKind,
+        ops: &[Op],
+        limits: &Limits,
+    ) -> Result<(), Error> {
+        let plain = Plain::of_plain(ops, encoded_len(ops, limits)?);
+        self.change(kind, &plain, limits).map(|_| ())
+    }
+
     /// The templates a batch of `kind` may use besides those it declares.
     fn known(&self, kind: BatchKind) -> &Templates {
         match kind {
@@ -419,25 +432,7 @@ impl Tree {
         ops: &'a [Op],
         limits: &Limits,
     ) -> Result<Plain<'a>, Error> {
-        let total: usize = ops.iter().map(Op::encoded_len).sum();
-        if total > limits.max_batch_bytes {
-            return Err(Error {
-                offset: 0,
-                kind: ErrorKind::BatchTooLarge {
-                    bytes: total,
-                    limit: limits.max_batch_bytes,
-                },
-            });
-        }
-        if ops.len() > limits.max_ops {
-            let offset = ops[..limits.max_ops].iter().map(Op::encoded_len).sum();
-            return Err(Error {
-                offset,
-                kind: ErrorKind::TooManyOps {
-                    limit: limits.max_ops,
-                },
-            });
-        }
+        let total = encoded_len(ops, limits)?;
         Plain::of_ops(self.known(kind), ops, total, limits)
     }
 
@@ -464,17 +459,27 @@ impl Tree {
         plain: Plain<'a>,
         limits: &Limits,
     ) -> Result<(Cow<'a, [Op]>, Vec<NodeId>), Error> {
-        let removed = match kind {
-            BatchKind::Snapshot => {
-                let mut fresh = Self::new();
-                let removed = fresh.apply(true, &plain, limits)?;
-                *self = fresh;
-                removed
-            }
-            BatchKind::Patch => self.apply(false, &plain, limits)?,
-        };
+        let removed = self.change(kind, &plain, limits)?;
         self.templates.extend(plain.declared);
         Ok((plain.ops, removed))
+    }
+
+    /// Applies the operations of `plain`, and gives what they removed.
+    fn change(
+        &mut self,
+        kind: BatchKind,
+        plain: &Plain<'_>,
+        limits: &Limits,
+    ) -> Result<Vec<NodeId>, Error> {
+        match kind {
+            BatchKind::Snapshot => {
+                let mut fresh = Self::new();
+                let removed = fresh.apply(true, plain, limits)?;
+                *self = fresh;
+                Ok(removed)
+            }
+            BatchKind::Patch => self.apply(false, plain, limits),
+        }
     }
 
     fn apply(
@@ -574,6 +579,30 @@ impl Tree {
         }
         out
     }
+}
+
+/// How many bytes the batch `ops` takes, within the bounds on a batch.
+fn encoded_len(ops: &[Op], limits: &Limits) -> Result<usize, Error> {
+    let total: usize = ops.iter().map(Op::encoded_len).sum();
+    if total > limits.max_batch_bytes {
+        return Err(Error {
+            offset: 0,
+            kind: ErrorKind::BatchTooLarge {
+                bytes: total,
+                limit: limits.max_batch_bytes,
+            },
+        });
+    }
+    if ops.len() > limits.max_ops {
+        let offset = ops[..limits.max_ops].iter().map(Op::encoded_len).sum();
+        return Err(Error {
+            offset,
+            kind: ErrorKind::TooManyOps {
+                limit: limits.max_ops,
+            },
+        });
+    }
+    Ok(total)
 }
 
 /// Appends the operations that make node `id` (not where it goes).

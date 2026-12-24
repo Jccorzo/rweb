@@ -880,12 +880,7 @@ impl<'a> Plain<'a> {
         limits: &Limits,
     ) -> Result<Self, Error> {
         if !ops.iter().any(of_templates) {
-            return Ok(Self {
-                ops: Cow::Borrowed(ops),
-                offsets: None,
-                total,
-                declared: Templates::new(),
-            });
+            return Ok(Self::of_plain(ops, total));
         }
         let mut next = 0;
         let ops = ops.iter().map(|op| {
@@ -894,6 +889,17 @@ impl<'a> Plain<'a> {
             (at, len, Cow::Borrowed(op))
         });
         Writing::new(known, limits).batch(ops, total)
+    }
+
+    /// The batch of the operations `ops`, whose bytes would be `total`, with no template and no use
+    /// among them.
+    pub(crate) fn of_plain(ops: &'a [Op], total: usize) -> Self {
+        Self {
+            ops: Cow::Borrowed(ops),
+            offsets: None,
+            total,
+            declared: Templates::new(),
+        }
     }
 
     /// The offset in the batch of the record operation `i` comes from.

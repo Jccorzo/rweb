@@ -281,7 +281,7 @@ impl Producer {
             _ => return Ok(false),
         };
         self.tree
-            .apply_patch_ops(&ops, &self.limits)
+            .apply_own(BatchKind::Patch, &ops, &self.limits)
             .map_err(ProduceError::Refused)?;
         self.pending.extend(ops);
         Ok(true)
@@ -314,18 +314,17 @@ impl Producer {
             BatchKind::Patch
         };
         let mut ops = diff(&self.tree, desc, &mut next)?;
-        let applied = match kind {
-            BatchKind::Snapshot => self.tree.apply_snapshot_ops(&ops, &self.limits),
-            BatchKind::Patch => self.tree.apply_patch_ops(&ops, &self.limits),
-        };
-        applied.map_err(ProduceError::Refused)?;
+        self.tree
+            .apply_own(kind, &ops, &self.limits)
+            .map_err(ProduceError::Refused)?;
         self.next_id = next;
-        let pending = std::mem::take(&mut self.pending);
+        let mut pending = std::mem::take(&mut self.pending);
         if std::mem::take(&mut self.resync) {
             return Ok(self.send(BatchKind::Snapshot, self.tree.snapshot_ops()));
         }
         if kind == BatchKind::Patch && !pending.is_empty() {
-            ops.splice(0..0, pending);
+            pending.append(&mut ops);
+            ops = pending;
         }
         Ok(self.send(kind, ops))
     }
