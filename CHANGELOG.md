@@ -1131,6 +1131,12 @@ Nothing is on crates.io; every crate has `publish = false`.
   runtime holds, in the page's stream and at the module's address, and compiles what it found.
 - `rweb-guest`: the engine keeps the compiled modules that were asked for last. It dropped the one it
   had compiled first, however often that was used.
+- `rweb-sdk`, `rweb-view` and `rweb-protocol`: a guest module is smaller, so it is there and compiled
+  sooner; its pages send what they sent, byte for byte. It no longer holds the words for faults it
+  only has a number for, what writes a template out, or, when its pages have no list, what makes
+  templates of rows (`docs/GUEST.md`, section 8). `GuestFault::BadInput` has an `InputFault` and
+  `GuestFault::Render` a `RenderError` in place of text; shown, they say the same.
+  `Producer::shorten_rows` tells a producer the level of its reader after it was made.
 
 ### Fixed
 
