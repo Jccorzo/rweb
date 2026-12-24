@@ -159,6 +159,19 @@ for an identity, `.app_build` writes the bytes that server compares with, in hex
 when the committed module is not what the source builds), for a guest whose module is
 committed so that tools without Zig can use it.
 
+**Validate what you build.** The linker of Zig 0.17.1 can write a module that is not valid
+WebAssembly, and say nothing of it: when the page calls through a function pointer of a type that no
+function in the module has, such as an optional hook that nothing sets. The build goes through, and
+`zig build check` only compares bytes; a server reads the module's description and not its code, so
+the first to refuse it would be a browser. Any engine finds it at once. With Node:
+
+```sh
+node -e 'assert(WebAssembly.validate(fs.readFileSync("counter.wasm")))'
+```
+
+It fails for a module that is not valid. A function of that type that the page uses mends it, and so
+does a call that goes through no pointer.
+
 ## The vocabulary
 
 `src/vocab.zig` is generated from `crates/rweb-view/vocabulary.json` by `tools/vocab.zig`:

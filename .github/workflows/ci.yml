@@ -101,6 +101,9 @@ jobs:
         working-directory: sdk/zig
       - run: zig build check
         working-directory: examples/zig-guest
+      # That compares bytes, and Zig's linker can write a module that is not valid WebAssembly.
+      - run: node -e 'assert(WebAssembly.validate(fs.readFileSync("counter.wasm")))'
+        working-directory: examples/zig-guest
 
   msrv:
     name: MSRV (1.100)

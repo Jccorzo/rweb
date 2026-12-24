@@ -253,6 +253,7 @@ check needs Zig):
 zig fmt --check sdk/zig examples/zig-guest
 (cd sdk/zig && zig build test && zig build check)        # the SDK, the vectors, fresh tables
 (cd examples/zig-guest && zig build check)               # the committed module is what it builds
+(cd examples/zig-guest && node -e 'assert(WebAssembly.validate(fs.readFileSync("counter.wasm")))')  # and is valid WebAssembly
 ```
 
 The wasm shell's browser glue is checked in headless Chrome, locally (CI has no browser), after
