@@ -211,7 +211,7 @@ export class SceneError extends Error {
 
 /** Why a frame stream could not be written (`docs/PROTOCOL.md`, section 4). */
 export type FrameErrorCode =
-  /** A payload over the protocol's 16 MiB a frame. */
+  /** A payload over the protocol's 16 MiB a frame, or a scene over the 1 MiB of its form. */
   | "frame_too_large"
   /** A route header's target over the reader's 4 KiB. */
   | "target_too_long"

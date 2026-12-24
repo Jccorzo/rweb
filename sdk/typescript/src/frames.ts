@@ -8,6 +8,7 @@
 
 import { FrameError } from "./errors.js";
 import { CAPABILITY_BITS, isToken } from "./protocol.js";
+import { SCENE_LIMITS } from "./scene.js";
 import { ByteWriter, utf8Length } from "./wire.js";
 import { zstdFrame, type ZstdMethod } from "./zstd.js";
 
@@ -144,6 +145,7 @@ export class FrameWriter {
   /** A 3D page's scene, in its written form (`encodeScene`): all there is of such a page after its route header. */
   scene(scene: Uint8Array, form: FrameForm = "auto"): this {
     this.expect(this.frameOnly ? "first_frame" : "data", "a scene");
+    if (scene.length > SCENE_LIMITS.sceneBytes) throw new FrameError("frame_too_large", `the scene is ${scene.length} bytes, over the limit of ${SCENE_LIMITS.sceneBytes}`);
     this.batch(KIND.SCENE_DESC, KIND.SCENE_DESC_ZSTD, scene, form, "the scene");
     this.phase = "tail";
     return this;
