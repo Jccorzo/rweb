@@ -18,31 +18,32 @@ use crate::error::{Error, Result};
 /// What the page says after its status while the long answer goes on.
 const SO_FAR: &str = " so far ";
 
-/// The next answer is the server's own with the outputs `first`, and then `one` and `other` by turns,
-/// before it: each is there when it is asked for. That goes on until a frame of the browser shows
-/// that part of the answer is in the page (`__rwebTurns.frame`), in which the page's button is
-/// clicked; or until there were so many that no browser takes them all before it draws, unless it
-/// cannot draw.
-const UNTIL_DRAWN: &str = r#"(([first, one, other], soFar) => {
+/// The next answer is the server's own with `outputs` before it, and then records a reader skips, for
+/// as long as no frame of the browser shows that a part of the answer is in the page: each piece is
+/// there when it is asked for. In that frame (`__rwebTurns.frame`) the page's button is clicked, and
+/// the answer ends. It also ends after so many pieces that a browser which can draw has drawn.
+const UNTIL_DRAWN: &str = r#"((outputs, soFar) => {
   const key = (k) => document.querySelector(`[data-rweb-id="${k}"]`);
   const seen = (window.__rwebTurns = { frame: null });
-  let outputs = 0;
+  // Records of no bytes, whose tag a later version may give a meaning.
+  const nothing = Uint8Array.from({ length: 65_536 }, (_, i) => (i % 2 ? 0 : 7));
+  let left = 10_000;
   const frame = () => {
     const text = key('status').textContent;
     if (!text.includes(soFar)) return requestAnimationFrame(frame);
-    if (outputs === MOST) return;
+    if (left === 0) return;
     seen.frame = text;
     key('refresh').click();
   };
-  const MOST = 20_000;
   __rwebDriven.fates.push(async (send) => {
     const last = new Uint8Array(await (await send()).arrayBuffer());
     requestAnimationFrame(frame);
     const body = new ReadableStream({
       pull(c) {
-        if (seen.frame === null && outputs < MOST) {
-          c.enqueue(Uint8Array.from(outputs === 0 ? first : outputs % 2 ? one : other));
-          outputs++;
+        if (seen.frame === null && left > 0) {
+          left--;
+          const next = outputs.shift();
+          c.enqueue(next ? Uint8Array.from(next) : nothing);
         } else {
           c.enqueue(last);
           c.close();
@@ -80,31 +81,29 @@ pub fn turns(c: &mut Chrome, base: &str) -> Vec<Outcome> {
     ]
 }
 
-/// Outputs that say `n` after the page's status, for each `n` of `says`; the first adds the text.
-fn outputs(c: &mut Chrome, says: &[u32]) -> Result<Vec<Vec<u8>>> {
+/// So many outputs, which say their number after the page's status; the first adds the text.
+fn outputs(c: &mut Chrome, many: u32) -> Result<Vec<Vec<u8>>> {
     // One the page's server never gives to a node.
     const TEXT: u32 = 1_000_000;
     let status = "document.querySelector('[data-rweb-id=\"status\"]').dataset.rwebNode";
     let status = c.evaluate(status, Instant::now() + WAIT)?;
     let status = status.as_str().unwrap_or_default();
     let adds = format!("create {TEXT} text\ninsert {status} 1 {TEXT}\n");
-    let output = |(i, n): (usize, &u32)| {
-        let ops = format!(
-            "{}text {TEXT} \"{SO_FAR}{n}\"",
-            if i == 0 { &adds } else { "" }
-        );
+    let output = |n: u32| {
+        let adds = if n == 1 { &adds } else { "" };
+        let ops = format!("{adds}text {TEXT} \"{SO_FAR}{n}\"");
         let ops = parse_ops(&ops).map_err(|e| Error::new(format!("{e}: {ops}")))?;
         let mut out = Vec::new();
         encode_batch(&mut out, BatchKind::Patch, &encode(&ops));
         Ok(out)
     };
-    says.iter().enumerate().map(output).collect()
+    (1..=many).map(output).collect()
 }
 
 fn drawn(c: &mut Chrome, base: &str) -> Result<()> {
     live(c, base, 2)?;
     let mut records = Vec::new();
-    for o in outputs(c, &[1, 2, 3])? {
+    for o in outputs(c, 32)? {
         let mut record = Vec::new();
         AnswerRecord::Output(o).encode(&mut record);
         records.push(record);
@@ -125,7 +124,7 @@ fn drawn(c: &mut Chrome, base: &str) -> Result<()> {
 
 fn behind(c: &mut Chrome, base: &str) -> Result<()> {
     live(c, base, 2)?;
-    let outputs = outputs(c, &[1, 2, 3, 4])?;
+    let outputs = outputs(c, 4)?;
     instead(c, &answer(&outputs), true)?;
     run(c, BEHIND)?;
     press(c, "refresh")?;
