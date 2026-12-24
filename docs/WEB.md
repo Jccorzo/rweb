@@ -692,12 +692,13 @@ stays when it is lost again; that hostile streams and answers, one that never en
 end at the last good frame; that a page left, live or not yet, is not kept on the server and
 takes nothing that was on its way; that what is typed while an answer is held stays as typed and
 goes up once, in its first report's place; that no request is over the size every server takes,
-the rest going with the next, in order; of a long answer, with the browser's tasks in the test's hand:
-that each output is shown in a task of its own, also when it comes in pieces that are there already and
-when it is a held request's, that an answer of one turn and the first frame take no other task, that
-what the user does between two turns goes up in order with the next request, that a page left there
-takes no more, and that a refused patch and the view that makes it good are never apart; and, of one
-that watches, that what changes there shows with
+the rest going with the next, in order; of a long answer, with the browser's tasks in the test's
+hand: that each output is shown in a task of its own, also when it comes in pieces that are there
+already and when it is a held request's, that an answer of one turn and the first frame take no
+other task, that what the user does between two turns goes up in order with the next request, and in
+place of the rest of a held answer, that a page left there takes no more, and that a refused patch
+and the view that makes it good are never apart; and, of one that watches, that what changes there
+shows with
 no event sent and in the same nodes, that a click and a report that waited for its quiet time go up
 while a request is left with the server, that leaving the page ends that request, and that a page
 that does not show leaves none until it does. For a page that is loaded again, of either kind: that every

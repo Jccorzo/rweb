@@ -6349,23 +6349,24 @@ fn a_refused_patch_and_the_view_that_makes_it_good_show_in_one_task() {
     });
 }
 
+/// The records of an answer of a page that watches something on its server.
+fn watching(outputs: &[Vec<u8>]) -> VecDeque<Vec<u8>> {
+    let mut records = answer(outputs);
+    let mut watches = Vec::new();
+    AnswerRecord::Watching.encode(&mut watches);
+    records.push_front(watches);
+    records
+}
+
 #[test]
 fn what_a_page_draws_by_itself_is_shown_an_output_a_task() {
     run(async {
         let tab = Tab::new();
         let s = tab.canned_live().await;
-        let watches = || {
-            let mut bytes = Vec::new();
-            AnswerRecord::Watching.encode(&mut bytes);
-            bytes
-        };
-        let mut first = answer(&[]);
-        first.push_front(watches());
-        tab.link().next_is(whole(&first));
-        let mut held = answer(&[shows(1), shows(2), shows(3)]);
-        held.push_front(watches());
+        tab.link().next_is(whole(&watching(&[])));
+        let held = watching(&[shows(1), shows(2), shows(3)]);
         tab.link().next_is(whole(&held));
-        // Held in its turn, and nothing comes.
+        // The next is held in its turn, and nothing comes.
         tab.link().next_is(Fate::Instead {
             status: 200,
             media: MEDIA_OUTPUT,
@@ -6374,12 +6375,34 @@ fn what_a_page_draws_by_itself_is_shown_an_output_a_task() {
         });
         let mut work = s.clicked();
         assert_eq!(s.shown_by_task(&mut work), ["1", "2", "3", "3"]);
-        assert_eq!(tab.link().held().len(), 2);
+        assert_eq!(tab.link().held(), [place("1", "0"), place("1", "3")]);
         // What the user does goes up at once.
         tab.link().next_is(whole(&answer(&[shows(4)])));
         assert!(s.shell.click(NodeId::new(1).unwrap()).is_none());
         assert_eq!(s.shown_by_task(&mut work), ["4"]);
         assert_eq!(tab.link().numbers(), ["1", "2"]);
+    });
+}
+
+#[test]
+fn a_click_between_two_turns_of_a_held_answer_goes_up_next_and_says_what_was_shown() {
+    run(async {
+        let tab = Tab::new();
+        let s = tab.canned_live().await;
+        tab.link().next_is(whole(&watching(&[])));
+        tab.link().next_is(whole(&watching(&[shows(1), shows(2)])));
+        // The server draws it again whole: the client is not where the server is.
+        tab.link().next_is(whole(&answer(&[snapshot("3")])));
+        let mut work = s.clicked();
+        assert!(!s.one_task(&mut work));
+        assert_eq!(s.text(), "1");
+        assert!(s.shell.click(NodeId::new(1).unwrap()).is_none());
+        s.next_begins();
+        assert_eq!(s.shown_by_task(&mut work), ["3"]);
+        let sent = tab.link().posts(false);
+        assert_eq!(sent.len(), 3);
+        assert_eq!(sent[2].header(HEADER_SEQ), Some("2"));
+        assert_eq!(sent[2].header(HEADER_TAKEN), Some("1"));
     });
 }
 
