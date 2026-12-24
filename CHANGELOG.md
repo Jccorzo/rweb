@@ -756,7 +756,8 @@ Nothing is on crates.io; every crate has `publish = false`.
   - `rweb-sdk`: every page of `rweb::ui` sends its lists that way under a host that says it reads
     them, with nothing for its author to do: a guest is told the level in its start record;
     `NativeView::for_level` and `guest::first_frame_for_level`, `first_frame` being the one for a
-    reader of any level;
+    reader of any level; a module says it needs level 6 (`vocab::NEEDED_LEVEL`), so it runs in a host
+    that knows no templates;
   - `rweb-server`: the rows of a page's lists go that way to a client whose `Accept` names level 7 or
     later, in the page's first frame and, when the server drives it, in everything it sends as long as
     it is open. Any other client gets what it did, and so does who asks for the HTML

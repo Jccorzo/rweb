@@ -8,7 +8,8 @@ use proptest::prelude::*;
 use rweb_view::template::{HoleType, PropSlot, TemplateNode, TextSlot};
 use rweb_view::url::Url;
 use rweb_view::vocab::{
-    Align, Cursor, Flow, Justify, Report, Role, ScrollAxis, Side, SideAlign, TextAlign, Unit,
+    Align, Cursor, Flow, Justify, NEEDED_LEVEL, Report, Role, ScrollAxis, Side, SideAlign,
+    TextAlign, Unit,
 };
 use rweb_view::{
     Attach, BatchKind, Color, Controls, Desc, DescContent, Element, ErrorKind, HoleValue, Length,
@@ -553,6 +554,37 @@ fn roomy() -> Limits {
     }
 }
 
+/// The level each entry of the vocabulary came with, from the file that defines it.
+struct Levels(serde_json::Value);
+
+impl Levels {
+    fn new() -> Self {
+        Self(serde_json::from_str(include_str!("../vocabulary.json")).unwrap())
+    }
+
+    /// The level of the entry of `list` with the tag or number `n`, which is under `key`.
+    fn of(list: &serde_json::Value, key: &str, n: u32) -> u64 {
+        let entry = list.as_array().unwrap().iter().find(|e| e[key] == n);
+        entry.unwrap()["level"].as_u64().unwrap()
+    }
+
+    fn of_prop(&self, tag: u32) -> u64 {
+        Self::of(&self.0["properties"], "tag", tag)
+    }
+
+    /// The highest level of what `op` says.
+    fn of_op(&self, op: &Op) -> u64 {
+        let own = Self::of(&self.0["operations"], "tag", op.tag());
+        let said = match op {
+            Op::Create { element, .. } => Self::of(&self.0["elements"], "tag", *element),
+            Op::Clear { tags, .. } => tags.iter().map(|tag| self.of_prop(*tag)).max().unwrap(),
+            Op::Set { props, .. } => props.iter().map(|p| self.of_prop(p.tag())).max().unwrap(),
+            _ => 0,
+        };
+        own.max(said)
+    }
+}
+
 /// A page whose rows are uses of one template, with the ids a producer gives its nodes.
 struct Templated {
     /// The whole page.
@@ -867,6 +899,25 @@ proptest! {
                 }).collect();
                 prop_assert!(declared.is_subset(&used));
                 prop_assert!(used.iter().all(|id| reader.0.templates().any(|(of, _)| of == *id)));
+            }
+        }
+    }
+
+    #[test]
+    fn a_reader_that_does_not_say_a_later_level_is_sent_nothing_of_one(renders in scrolled()) {
+        let levels = Levels::new();
+        let limits = Limits::default();
+        let any = Producer::new(limits);
+        let said = (0..=NEEDED_LEVEL).map(|level| Producer::for_level(limits, level));
+        for (i, mut producer) in std::iter::once(any).chain(said).enumerate() {
+            for (page, resync) in &renders {
+                if *resync {
+                    producer.resync();
+                }
+                for op in producer.render(page).unwrap().ops {
+                    let level = levels.of_op(&op);
+                    prop_assert!(level <= u64::from(NEEDED_LEVEL), "{i}: {level}: {op}");
+                }
             }
         }
     }

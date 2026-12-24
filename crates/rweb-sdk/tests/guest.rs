@@ -366,7 +366,8 @@ fn the_self_description_guest_pages_writes_reads_back() {
         section::<{ section_len(ROUTES, BUILD) }>(ROUTES, BUILD);
     let d = Description::decode(&BYTES).unwrap();
     assert_eq!(d.contract, rweb_view::guest::CONTRACT);
-    assert_eq!(d.level, Some(rweb_view::vocab::LEVEL));
+    // A host that knows no templates runs its pages too: they look at the level before they send any.
+    assert_eq!(d.level, Some(rweb_view::vocab::NEEDED_LEVEL));
     assert_eq!(d.routes, ROUTES);
     // The identity `#[page]` computed for this crate, as the module carries it.
     let build = BUILD.expect("a page compiled by cargo has a build identity");

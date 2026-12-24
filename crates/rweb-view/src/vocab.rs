@@ -11,6 +11,11 @@ use crate::value::{Color, Content, Length, Props};
 /// The vocabulary level this crate reads and writes.
 pub const LEVEL: u32 = 7;
 
+/// The highest level that has something a page is sent, or sends, without a look at the level
+/// the other side says it reads: the level a guest module says it needs (`docs/GUEST.md`,
+/// section 10). What is of a later level goes only to a reader that says it reads it.
+pub const NEEDED_LEVEL: u32 = 6;
+
 /// The schemes an absolute URL in a page or document may have: the one list of them
 /// ([`crate::url`]).
 pub const URL_SCHEMES: [&str; 3] = ["http", "https", "mailto"];

@@ -25,9 +25,12 @@ use rweb_runtime::native::NativeFetcher;
 use rweb_runtime::transport::{Body, FetchError, Fetcher, LocalFuture, Request, Response};
 use rweb_server::http::ServerConfig;
 use rweb_view::guest::answer::{AnswerLimits, AnswerReader, AnswerRecord};
+use rweb_view::guest::section::{self, Description};
 use rweb_view::guest::{Input, decode_input, decode_output, encode_input};
 use rweb_view::{Action, Controls, Element, Limits, NodeId, Op, RowRange, decode, template, vocab};
-use support::{On, Running, keyed, order_guest_in, runtime, server_driven, server_with};
+use support::{
+    On, Running, keyed, order_guest_in, orders_module, runtime, server_driven, server_with,
+};
 
 const ARCHIVE: &str = "/archive";
 
@@ -273,10 +276,15 @@ fn counts(bytes: &[u8]) -> (usize, usize, usize) {
 
 #[tokio::test]
 async fn the_archive_is_the_same_page_to_a_client_that_reads_templates_and_to_one_that_does_not() {
-    let (plain_steps, plain) = seen(On::Guest, template::LEVEL - 1).await;
+    // The oldest client the module says it runs in is one that knows no templates.
+    let module = orders_module();
+    let payload = section::find(&module).unwrap().unwrap();
+    let needed = Description::decode(payload).unwrap().level.unwrap();
+    assert!(needed < template::LEVEL, "{needed}");
+    let (plain_steps, plain) = seen(On::Guest, needed).await;
     let (steps, short) = seen(On::Guest, template::LEVEL).await;
     assert_eq!(steps, plain_steps);
-    for (level, as_guest) in [(template::LEVEL - 1, &plain), (template::LEVEL, &short)] {
+    for (level, as_guest) in [(needed, &plain), (template::LEVEL, &short)] {
         let (steps, sent) = seen(On::Server, level).await;
         assert_eq!(steps, plain_steps, "driven by its server at level {level}");
         assert!(sent == *as_guest, "at level {level} the bytes differ");

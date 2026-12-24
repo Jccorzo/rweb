@@ -436,7 +436,7 @@ produced it.
 [u8; 32]          module: the BLAKE3 hash of the module's bytes (its address, section 3.4)
 u32               size: the module's length in bytes
 u32               contract: the guest contract level it speaks
-u32               level: the view vocabulary level it needs
+u32               level: the view vocabulary level it needs, as it says itself
 u32               flags (optional): bit 0 = the module's bytes follow in this stream, in a
                   GUEST_BYTES_ZSTD frame after the input; other bits are written 0 and ignored
 ```

@@ -591,6 +591,10 @@ vocabulary level it appeared in, and a description. Tags are only ever added:
   reader understands in its start record (`docs/GUEST.md`), and a server the level a client
   understands in the `Accept` of a page's `GET` (`docs/PROTOCOL.md`, section 1). What has a fallback
   is sent to every reader; what has none, only to one that is known to read its level.
+- `needed_level` in the file, `vocab::NEEDED_LEVEL` in the crate, is the highest level of what is sent to
+  every reader: 6, since only templates (section 20) came later. It is what a guest module says it
+  needs (`docs/GUEST.md`, section 10). A test fails if an entry of a later level is not one of those a
+  producer looks for its reader's level before it sends, and another if it sends one without looking.
 
 <!-- vocabulary: generated from crates/rweb-view/vocabulary.json -->
 

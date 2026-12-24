@@ -56,6 +56,8 @@ struct Enum {
 #[derive(Clone, Debug)]
 struct Vocabulary {
     level: u32,
+    /// The highest level of what is sent without a look at the level its reader says.
+    needed_level: u32,
     /// The schemes an absolute `url` value may have.
     url_schemes: Vec<String>,
     /// What a `url` value may hold besides ASCII letters and digits.
@@ -212,6 +214,7 @@ fn vocabulary() -> Vocabulary {
     let urls = field(&root, "urls", "vocabulary");
     let v = Vocabulary {
         level: number(&root, "level", "vocabulary"),
+        needed_level: number(&root, "needed_level", "vocabulary"),
         url_schemes: field(urls, "schemes", "urls")
             .as_array()
             .expect("`urls.schemes` is a list")
@@ -816,6 +819,15 @@ fn generate_rust(v: &Vocabulary) -> String {
         out,
         "/// The vocabulary level this crate reads and writes.\npub const LEVEL: u32 = {};\n",
         v.level
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "/// The highest level that has something a page is sent, or sends, without a look at the level\n\
+         /// the other side says it reads: the level a guest module says it needs (`docs/GUEST.md`,\n\
+         /// section 10). What is of a later level goes only to a reader that says it reads it.\n\
+         pub const NEEDED_LEVEL: u32 = {};\n",
+        v.needed_level
     )
     .unwrap();
     writeln!(
@@ -1462,6 +1474,27 @@ fn a_producer_sends_templates_from_the_level_that_has_them() {
     let level = rweb_view::template::LEVEL;
     let expected = ["template", "use_template"].map(|name| (name.to_owned(), level));
     assert_eq!(of_templates, expected);
+}
+
+#[test]
+fn a_module_needs_the_level_of_all_that_is_sent_to_any_reader() {
+    let v = vocabulary();
+    // All there is, but for what goes only to a reader that says it reads it. What is added here
+    // is sent to no other: `tests/props.rs` reads what a producer sends, record by record.
+    let asked_for = ["template", "use_template"];
+    let sent_to_any = v
+        .operations
+        .iter()
+        .filter(|op| !asked_for.contains(&op.name.as_str()))
+        .chain(v.elements.iter().chain(&v.properties))
+        .chain(v.events.iter().chain(&v.commands))
+        .chain(v.enums.iter().flat_map(|e| &e.values))
+        .map(|e| e.level)
+        .chain(v.enums.iter().map(|e| e.level))
+        .max();
+    assert_eq!(sent_to_any, Some(v.needed_level));
+    assert_eq!(rweb_view::vocab::NEEDED_LEVEL, v.needed_level);
+    assert!(v.needed_level <= v.level);
 }
 
 #[test]
