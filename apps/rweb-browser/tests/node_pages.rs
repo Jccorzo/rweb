@@ -383,11 +383,13 @@ fn frames(bytes: &[u8]) -> Body {
             | Frame::Document(c)
             | Frame::Scene(c)
             | Frame::GuestBytes(c)
-            | Frame::Content(c) => decompress(c, &limits).expect("it decompresses"),
+            | Frame::Content(c)
+            | Frame::SceneDesc(c) => decompress(c, &limits).expect("it decompresses"),
             Frame::FirstFramePlain(b)
             | Frame::DocumentPlain(b)
             | Frame::ScenePlain(b)
-            | Frame::ContentPlain(b) => b.clone(),
+            | Frame::ContentPlain(b)
+            | Frame::SceneDescPlain(b) => b.clone(),
             Frame::ContentEnd => Vec::new(),
         };
         out.push((kind, payload));

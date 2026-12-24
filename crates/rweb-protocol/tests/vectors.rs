@@ -7,7 +7,7 @@ use rweb_protocol::frame::{
     Compressed, Frame, FrameDecoder, FrameEncoder, FrameKind, FrameLimits, StreamFlags,
 };
 use rweb_protocol::http::{
-    ACCEPT_PLAIN_FRAMES, MEDIA_FRAME, Payloads, Representation, asked_level,
+    ACCEPT_PLAIN_FRAMES, MEDIA_FRAME, Payloads, Representation, asked_level, asked_scene,
 };
 use rweb_protocol::payload::{RouteHeader, ServerError, ServerPage};
 use rweb_protocol::server_page::PageToken;
@@ -51,6 +51,11 @@ fn frame(v: &Value) -> Frame {
         }),
         "CONTENT" => Frame::ContentPlain(hex(&v["payload"])),
         "CONTENT_END" => Frame::ContentEnd,
+        "SCENE_DESC_ZSTD" => Frame::SceneDesc(Compressed {
+            uncompressed_len: n("uncompressed"),
+            bytes: hex(&v["payload"]),
+        }),
+        "SCENE_DESC" => Frame::SceneDescPlain(hex(&v["payload"])),
         "SERVER_PAGE" => Frame::ServerPage(ServerPage {
             token: PageToken::parse(&text("token")).unwrap(),
             busy: v["busy"].as_bool().unwrap(),
@@ -91,6 +96,8 @@ fn an_accept_header_picks_the_representation_and_how_its_frames_travel() {
         assert_eq!(Some(frames), row["frames"].as_str(), "{accept:?}");
         let level = row.get("level").and_then(Value::as_u64);
         assert_eq!(asked_level(accept).map(u64::from), level, "{accept:?}");
+        let scene = row.get("scene").and_then(Value::as_u64);
+        assert_eq!(asked_scene(accept).map(u64::from), scene, "{accept:?}");
     }
     assert_eq!(Payloads::asked(Some(ACCEPT_PLAIN_FRAMES)), Payloads::Plain);
     assert_eq!(Payloads::asked(Some(MEDIA_FRAME)), Payloads::Zstd);

@@ -672,6 +672,10 @@ impl PageStream {
             Frame::FirstFramePlain(raw) => StreamItem::FirstFrame(raw),
             Frame::DocumentPlain(raw) => self.data(DataKind::Document, &raw)?,
             Frame::ScenePlain(raw) => self.data(DataKind::Scene, &raw)?,
+            Frame::SceneDesc(_) | Frame::SceneDescPlain(_) => {
+                let e = "a scene in a form this client did not ask for";
+                return Err(LoadError::Frames(e.into()));
+            }
             Frame::Content(c) => self.content(&decompress(&c, &self.limits)?)?,
             Frame::ContentPlain(raw) => self.content(&raw)?,
             Frame::ContentEnd => StreamItem::ContentEnd,
@@ -727,7 +731,9 @@ fn frame_kind(frame: &Frame) -> &'static str {
         Frame::GuestInput(_) => "guest input",
         Frame::FirstFrame(_) | Frame::FirstFramePlain(_) => "first frame",
         Frame::Document(_) | Frame::DocumentPlain(_) => "document",
-        Frame::Scene(_) | Frame::ScenePlain(_) => "scene",
+        Frame::Scene(_) | Frame::ScenePlain(_) | Frame::SceneDesc(_) | Frame::SceneDescPlain(_) => {
+            "scene"
+        }
         Frame::Content(_) | Frame::ContentPlain(_) => "content",
         Frame::ContentEnd => "content end",
         Frame::GuestBytes(_) => "guest bytes",
@@ -830,13 +836,7 @@ pub(crate) async fn open_request(
 /// relative path, control characters) is refused: a page reaches other origins only through
 /// capabilities.
 pub fn asset_url(origin: &str, src: &str) -> Result<String, String> {
-    let ok = src.starts_with('/')
-        && !src.starts_with("//")
-        && src.len() <= crate::nav::MAX_TARGET_BYTES
-        && !src
-            .chars()
-            .any(|c| c.is_control() || c.is_whitespace() || c == '\\');
-    if ok {
+    if rweb_protocol::url::is_origin_path(src) {
         Ok(format!("{origin}{src}"))
     } else {
         Err(format!(

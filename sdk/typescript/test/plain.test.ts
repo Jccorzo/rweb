@@ -35,7 +35,7 @@ test("the shared rows: streams are written as they say", () => {
   let written = 0;
   for (const { name, flags, frames, bytes } of rows.streams) {
     // Document values and scenes are pages this package has none of.
-    if (frames.some((f) => f["kind"] === "DOCUMENT" || f["kind"] === "SCENE")) continue;
+    if (frames.some((f) => /^(DOCUMENT|SCENE)/.test(f["kind"] as string))) continue;
     const w = new FrameWriter((flags & FLAGS.FRAME_ONLY) !== 0, (flags & FLAGS.PAGE_DATA) !== 0);
     for (const f of frames) {
       const payload = () => new Uint8Array(Buffer.from(f["payload"] as string, "hex"));

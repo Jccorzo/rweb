@@ -183,7 +183,7 @@ pub enum DataKind {
     /// `DOCUMENT_ZSTD`.
     Document,
     /// A 3D scene page (it returns the SDK's `Scene3dDesc`): token `scene`, frame
-    /// `SCENE_ZSTD`.
+    /// `SCENE_ZSTD`, or `SCENE_DESC_ZSTD` for a client that reads that form ([`asked_scene`]).
     Scene,
 }
 
@@ -199,7 +199,7 @@ impl DataKind {
         }
     }
 
-    /// The frame that carries such a page's data.
+    /// The frame that carries such a page's data as the SDK's value.
     pub const fn frame_kind(self) -> crate::frame::FrameKind {
         match self {
             Self::Document => crate::frame::FrameKind::Document,
@@ -382,10 +382,28 @@ pub fn asked_level(accept: Option<&str>) -> Option<u32> {
     }
 }
 
+/// The version of the written form of a scene (`docs/SCENE.md`) a request that gets a frame stream
+/// says its client reads, if it says one: the number `1` of `application/x-rweb-frame;scene=1`, read
+/// where [`Payloads::asked`] reads `frames`. A client that says none, or 0, reads no
+/// [`FrameKind::SceneDesc`](crate::frame::FrameKind::SceneDesc).
+pub fn asked_scene(accept: Option<&str>) -> Option<u32> {
+    match MediaRange::deciding(accept?, Representation::Frame) {
+        Some((2, range)) => range.scene,
+        _ => None,
+    }
+}
+
 /// The `Accept` value of a client that takes frame streams and reads the view vocabulary up to
 /// `level`: what [`asked_level`] reads back.
 pub fn accept_level(level: u32) -> String {
     format!("{MEDIA_FRAME};level={level}")
+}
+
+/// The `Accept` value of a client that takes frame streams, reads the view vocabulary up to `level`
+/// and the written form of a scene up to version `scene`: what [`asked_level`] and [`asked_scene`]
+/// read back.
+pub fn accept_frames(level: u32, scene: u32) -> String {
+    format!("{MEDIA_FRAME};level={level};scene={scene}")
 }
 
 /// One `type/subtype;params` element of an `Accept` header, quality in thousandths.
@@ -397,6 +415,8 @@ struct MediaRange<'a> {
     plain: bool,
     /// Its last `level` parameter, when that is a number.
     level: Option<u32>,
+    /// Its last `scene` parameter, when that is a number.
+    scene: Option<u32>,
 }
 
 impl<'a> MediaRange<'a> {
@@ -421,6 +441,7 @@ impl<'a> MediaRange<'a> {
         let mut quality = 1000;
         let mut plain = false;
         let mut level = None;
+        let mut scene = None;
         for param in parts {
             let Some((name, value)) = param.split_once('=') else {
                 continue;
@@ -431,9 +452,9 @@ impl<'a> MediaRange<'a> {
             } else if name.eq_ignore_ascii_case("frames") {
                 plain = value.eq_ignore_ascii_case("plain");
             } else if name.eq_ignore_ascii_case("level") {
-                let number =
-                    (1..=9).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_digit());
-                level = number.then(|| value.parse().ok()).flatten();
+                level = parse_number(value);
+            } else if name.eq_ignore_ascii_case("scene") {
+                scene = parse_number(value);
             }
         }
         Some(Self {
@@ -442,6 +463,7 @@ impl<'a> MediaRange<'a> {
             quality,
             plain,
             level,
+            scene,
         })
     }
 
@@ -459,6 +481,12 @@ impl<'a> MediaRange<'a> {
             None
         }
     }
+}
+
+/// The number of a `level` or `scene` parameter: one to nine decimal digits.
+fn parse_number(text: &str) -> Option<u32> {
+    let number = (1..=9).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit());
+    number.then(|| text.parse().ok()).flatten()
 }
 
 /// RFC 9110 `qvalue`: `0`, `1`, or up to three decimals. Anything else is invalid.
@@ -744,6 +772,23 @@ mod tests {
             Representation::negotiate(Some("Text/Markdown; charset=utf-8")),
             Some(Markdown)
         );
+    }
+
+    #[test]
+    fn what_a_client_says_it_reads_is_read_back() {
+        let accept = accept_frames(6, 1);
+        assert_eq!(accept, "application/x-rweb-frame;level=6;scene=1");
+        assert_eq!(
+            Representation::negotiate(Some(&accept)),
+            Some(Representation::Frame)
+        );
+        assert_eq!(asked_level(Some(&accept)), Some(6));
+        assert_eq!(asked_scene(Some(&accept)), Some(1));
+        assert_eq!(Payloads::asked(Some(&accept)), Payloads::Zstd);
+        // One says nothing of the other.
+        assert_eq!(asked_scene(Some(&accept_level(6))), None);
+        assert_eq!(asked_level(Some("application/x-rweb-frame;scene=1")), None);
+        assert_eq!(asked_scene(None), None);
     }
 
     #[test]

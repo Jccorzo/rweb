@@ -72,12 +72,12 @@ fn stream() -> impl Strategy<Value = (StreamFlags, Vec<Frame>)> {
         prop::option::of(compressed()),
         bytes(64),
         compressed(),
-        any::<bool>(),
+        0u8..3,
         prop::option::of(server_error()),
         0usize..6,
     )
         .prop_map(
-            |((shape, plain), header, module, frame, input, data, scene, error, error_at)| {
+            |((shape, plain), header, module, frame, input, data, value, error, error_at)| {
                 let mut frames = Vec::new();
                 let flags = match shape {
                     // An interactive page, with or without a module.
@@ -104,10 +104,10 @@ fn stream() -> impl Strategy<Value = (StreamFlags, Vec<Frame>)> {
                     // A document or scene page.
                     _ => {
                         frames.push(Frame::RouteHeader(header));
-                        frames.push(if scene {
-                            Frame::Scene(data)
-                        } else {
-                            Frame::Document(data)
+                        frames.push(match value {
+                            0 => Frame::Document(data),
+                            1 => Frame::Scene(data),
+                            _ => Frame::SceneDesc(data),
                         });
                         StreamFlags::PAGE_DATA
                     }
@@ -119,6 +119,7 @@ fn stream() -> impl Strategy<Value = (StreamFlags, Vec<Frame>)> {
                             Frame::FirstFrame(c) => Frame::FirstFramePlain(c.bytes),
                             Frame::Document(c) => Frame::DocumentPlain(c.bytes),
                             Frame::Scene(c) => Frame::ScenePlain(c.bytes),
+                            Frame::SceneDesc(c) => Frame::SceneDescPlain(c.bytes),
                             other => other,
                         };
                     }
