@@ -498,9 +498,9 @@ guest module or web view takes part.
 
 - A page's text can tell a service to do something. All of it, a passage the user selected too, goes
   between marks that occur nowhere else in what is sent with it, called data and not the user's words;
-  the question outside them has nothing of a page in it (`AiPrompt`). The same holds for the answers
-  that go to a service to be compared. **This does not stop every service from following it**, so an
-  answer is only ever text: nothing the browser does is started by one.
+  the browser puts nothing of a page in the question outside them (`AiPrompt`). The same holds for the
+  answers that go to a service to be compared. **This does not stop every service from following it**,
+  so an answer is only ever text: nothing the browser does is started by one.
 - An image in an answer is not loaded, as its URL could tell another site what the service was told: it
   is a link the user can follow. A link leads only to an absolute address the browser opens. HTML is
   text. Even the name of a link's host can say something, so nothing may be fetched or connected
