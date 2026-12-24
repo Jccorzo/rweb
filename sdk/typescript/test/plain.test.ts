@@ -9,7 +9,7 @@ import * as zlib from "node:zlib";
 import { box, button, text } from "../src/elements.js";
 import { FLAGS, FrameWriter, KIND } from "../src/frames.js";
 import { livePage } from "../src/live.js";
-import { askedLevel, negotiate, plainFrames, takesCoding, VARY_PAGE } from "../src/protocol.js";
+import { askedLevel, askedScene, negotiate, plainFrames, takesCoding, VARY_PAGE } from "../src/protocol.js";
 import type { Answer } from "../src/request.js";
 import { Site } from "../src/site.js";
 import { toHex } from "../src/wire.js";
@@ -18,24 +18,25 @@ import { decodeStream } from "./client.js";
 import { FRAME_ROWS } from "./paths.js";
 
 const rows = JSON.parse(fs.readFileSync(FRAME_ROWS, "utf8")) as {
-  accept: { accept: string | null; gets: string | null; frames: string; level?: number }[];
+  accept: { accept: string | null; gets: string | null; frames: string; level?: number; scene?: number }[];
   streams: { name: string; flags: number; frames: Record<string, unknown>[]; bytes: string }[];
 };
 
 test("the shared rows: what an Accept header asks for", () => {
   assert.ok(rows.accept.length > 0);
-  for (const { accept, gets, frames, level } of rows.accept) {
+  for (const { accept, gets, frames, level, scene } of rows.accept) {
     assert.equal(negotiate(accept ?? undefined) ?? null, gets, String(accept));
     assert.equal(plainFrames(accept ?? undefined) ? "plain" : "zstd", frames, String(accept));
     assert.equal(askedLevel(accept ?? undefined), level, String(accept));
+    assert.equal(askedScene(accept ?? undefined), scene, String(accept));
   }
 });
 
 test("the shared rows: streams are written as they say", () => {
   let written = 0;
   for (const { name, flags, frames, bytes } of rows.streams) {
-    // Document values and scenes are pages this package has none of.
-    if (frames.some((f) => /^(DOCUMENT|SCENE)/.test(f["kind"] as string))) continue;
+    // Document values, and scenes in the encoding of one SDK, are frames this package has none of.
+    if (frames.some((f) => /^(DOCUMENT|SCENE)(_ZSTD)?$/.test(f["kind"] as string))) continue;
     const w = new FrameWriter((flags & FLAGS.FRAME_ONLY) !== 0, (flags & FLAGS.PAGE_DATA) !== 0);
     for (const f of frames) {
       const payload = () => new Uint8Array(Buffer.from(f["payload"] as string, "hex"));
@@ -46,6 +47,8 @@ test("the shared rows: streams are written as they say", () => {
       else if (f["kind"] === "CONTENT") w.content(payload(), "plain");
       else if (f["kind"] === "CONTENT_ZSTD") w.content(payload().slice(-(f["uncompressed"] as number)), "raw");
       else if (f["kind"] === "CONTENT_END") w.contentEnd();
+      else if (f["kind"] === "SCENE_DESC") w.scene(payload(), "plain");
+      else if (f["kind"] === "SCENE_DESC_ZSTD") w.scene(payload().slice(-(f["uncompressed"] as number)), "raw");
       else if (f["kind"] === "SERVER_PAGE") w.serverPage(f["token"] as string, f["busy"] as boolean);
       else if (f["kind"] === "SERVER_ERROR") w.serverError(f["status"] as number, f["message"] as string);
       else assert.fail(`a frame of kind ${String(f["kind"])}`);

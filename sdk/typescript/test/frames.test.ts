@@ -135,6 +135,16 @@ test("the writer refuses what a reader would refuse, writing nothing", () => {
   refuses(() => new FrameWriter(true).routeHeader("/").content(nothing).content(nothing), "out_of_order");
   assert.doesNotThrow(() => data().content(nothing).serverError(500, "x").finish());
   assert.doesNotThrow(() => new FrameWriter(true).routeHeader("/").content(nothing).finish());
+  // Or its scene, whole, and nothing else.
+  refuses(() => data().scene(nothing).scene(nothing), "out_of_order");
+  refuses(() => data().scene(nothing).content(nothing), "out_of_order");
+  refuses(() => data().content(nothing).scene(nothing), "out_of_order");
+  refuses(() => new FrameWriter().routeHeader("/").scene(nothing), "out_of_order");
+  refuses(() => new FrameWriter(true).routeHeader("/").scene(nothing).firstFrame(nothing), "out_of_order");
+  refuses(() => new FrameWriter(false, true).scene(nothing), "out_of_order");
+  refuses(() => data().scene(new Uint8Array(MAX_FRAME_BYTES + 1)), "frame_too_large");
+  assert.doesNotThrow(() => data().scene(nothing).serverError(500, "x").finish());
+  assert.doesNotThrow(() => new FrameWriter(true).routeHeader("/").scene(nothing).finish());
   // A refused frame leaves the stream as it was.
   const w = new FrameWriter().routeHeader("/");
   refuses(() => w.firstFrame(new Uint8Array(MAX_FRAME_BYTES + 1)), "frame_too_large");

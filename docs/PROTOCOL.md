@@ -60,8 +60,8 @@ not know the parameter ignores it.
 A client says the same way which version of the written form of a scene it reads (`docs/SCENE.md`):
 `Accept: application/x-rweb-frame;level=6;scene=1`, a number as `level` is, read where it is read. A
 server sends a `SCENE_DESC_ZSTD` or a `SCENE_DESC` (section 4.9) only to a client that said a version
-of 1 or more, and no scene of a later version than that. To any other it sends the scene as it always
-did. A server that does not know the parameter ignores it.
+of 1 or more, and no scene of a later version than that. What any other client gets is in section 4.9.
+A server that does not know the parameter ignores it.
 
 Every page response carries `Vary: Accept, X-Rweb-Mode, X-Rweb-Purpose, X-Rweb-Guests`: the
 body depends on all four (the last three only for frame streams, which a server may decline
@@ -557,6 +557,11 @@ so a server in any language can write it, and it has a version and limits of its
 same page: a stream carries one of the two, never both. A scene that has no such form (one past its
 limits, say, or with a number or an address it does not allow) goes to every client as a
 `SCENE_ZSTD`, from a server that can write one.
+
+**A server in another language** writes the scene in this second form alone. `SCENE_ZSTD` it need not
+write: a client that does not say it reads the second form gets a page that says in words what the scene
+shows, as any page of that server's that is read: its content (section 4.12), one first frame when the
+client is older still, HTML and Markdown.
 
 The size of each data frame is recorded as a first frame's is: raw and compressed, against the
 same first-flight budget, and never enforced. A document sent as its value is not split, however

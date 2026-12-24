@@ -382,6 +382,8 @@ back under the limits a client has before any of it goes out. A scene that has n
 its value to every client, and the reason to the log at debug level: more than 1,024 models or 64
 lights, a number that is not finite or out of its range, a camera at the point it looks at, a model
 that is not on the page's origin. The 3D view shows what it can of such a scene, as it always did.
+A server in TypeScript sends an older client the page in words in the place of the `SCENE_ZSTD`
+([its README](../sdk/typescript/README.md)); this one never does.
 
 **Frame-only streams.** `X-Rweb-Mode: frame` answers with the route header and the page's frame,
 nothing else, under the `FRAME_ONLY` flag, so the server can tell it from a load. It runs the

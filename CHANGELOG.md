@@ -819,7 +819,10 @@ Nothing is on crates.io; every crate has `publish = false`.
     it goes as before;
   - `rweb-runtime`: asks for pages with the version it reads, and shows a scene that comes in either
     form; one that breaks the form is a load error that says what is wrong. The desktop browser draws
-    the same of both.
+    the same of both;
+  - `sdk/typescript`: `scenePage`, a page that shows a scene and says the same in words, for whoever
+    gets no scene; `encodeScene`, `decodeScene` and `SceneError`; `FrameWriter.scene`, `askedScene`,
+    `isOriginPath`.
 
 ### Changed
 

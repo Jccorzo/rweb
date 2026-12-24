@@ -144,9 +144,10 @@ progress says `loading the page` until the data is in. A page whose render faile
 server comes as the server's error alone (`500`), which the error page shows.
 
 A scene comes in the form any language can write ([`SCENE.md`](SCENE.md)) from a server that writes
-it, and as the encoding of the SDK's type from any other. The scene view gets the same `Scene3dDesc`
-either way, so a page fetched ahead in one form and loaded in the other is not drawn again. One that
-breaks the form is not shown in part: the error page says what is wrong with it.
+it, in Rust or in TypeScript, and as the encoding of the Rust SDK's type from any other. The scene
+view gets the same `Scene3dDesc` either way, so a page fetched ahead in one form and loaded in the
+other is not drawn again. One that breaks the form is not shown in part: the error page says what is
+wrong with it.
 
 A document comes in parts from a server that writes them (`PROTOCOL.md` section 4.12), as a view tree
 any language can produce. The browser reads the tree back into a `Document`

@@ -167,6 +167,45 @@ Markdown it is the text as Markdown. An article that a reader would refuse is a 
 says what is wrong with it: at most 100,000 nodes and 32 levels of lists and quotes, and tables of at
 most 4,096 rows and 128 columns.
 
+## A page with a 3D scene
+
+`scenePage` serves a scene, which is plain data with the names of
+[`docs/SCENE.md`](../../docs/SCENE.md); what may be left out has the values that document gives:
+
+```ts
+import { article, paragraph, scenePage, text } from "rweb-sdk";
+
+const showroom = scenePage({
+  route: "/showroom",
+  scene: () => ({
+    camera: { fov_y: 45, eye: [0, 3, 8], orbit: { min: 3, max: 20 } },
+    lights: [{ kind: "ambient", intensity: 0.3 }, { kind: "directional", direction: [0, -1, -1], intensity: 3 }],
+    models: [{ id: "chair", src: "/models/chair.glb", pickable: true }],
+  }),
+  describe: () => article({ title: "The showroom" }, paragraph({}, text("A chair, seen from the front."))),
+});
+```
+
+Who gets what (section 4.9 of the protocol):
+
+| Client | What it gets | From |
+|---|---|---|
+| says `scene=1`, as the rweb browser does | the scene, in a `SCENE_DESC_ZSTD` frame, or a `SCENE_DESC` in a plain stream | `scene` |
+| an rweb browser from before that | the page in words, as a page that is read; not the frame the Rust server has for it, whose encoding is that SDK's own | `describe` |
+| an ordinary browser, an agent | the page in words: HTML with no script and no 3D, Markdown | `describe` |
+
+Each request runs one of the two functions, once; either may be `async`. `describe` gives an `article`
+and a page without it is refused when the site is made, so nobody gets an empty page.
+
+`encodeScene(scene)` gives the bytes, the same as the Rust SDK's for the same scene, and
+`decodeScene(bytes)` reads them with every value said. The writer reads what it wrote: a scene that a
+browser would refuse (a model that is not on the page's own origin, a number out of its range, more than
+`SCENE_LIMITS` allow) is a `SceneError` with a code, the part it is about (`models[3]`) and a byte
+offset. From a page that is a `500`, and the log has the error.
+
+A model is a glTF binary (`.glb`) the browser fetches from the page's origin. The site serves pages, not
+files: with `listener`, the server around it answers for those, as `examples/node-pages` does.
+
 ## What it offers
 
 - **Building a tree.** One function per element of the vocabulary (`box`, `text`, `form`,
@@ -181,6 +220,7 @@ most 4,096 rows and 128 columns.
   same patch the Rust producer writes, which a Rust reader applies.
 - **Pages that are read**, as above: `contentPage`, and under it `Article`, `articleParts` (its content
   frames), `articleHtml` and `articleMarkdown`.
+- **3D scenes**, as above: `scenePage`, and under it `encodeScene` and `decodeScene`.
 - **What needs no logic.** `link` and `link_box` lead to their `href`, which the browser
   follows, and a `scroll` box scrolls: they work on pages without logic too.
 - **What the browser does by itself.** A node's looks under the pointer, pressed, focused and disabled
@@ -228,7 +268,7 @@ and what it draws is all there is. The rweb browser shows it marked not interact
 and the browser's other commands: HTTP requests through it (`origin_get`, `cross_origin_get`), the
 clipboard and the file picker. Without the shell's files, and for a page without logic with them too,
 an ordinary browser shows HTML that does not respond to input: its links work; a form shows, and what
-is typed in it goes nowhere.
+is typed in it goes nowhere. It never draws a 3D scene. What a user picks in one is not told to the page.
 
 ## Generated tables
 
@@ -268,7 +308,7 @@ the package with the Rust side. They are ignored by default and run after `npm t
 
 ```sh
 cargo test -p rweb-view --test typescript -- --ignored      # producer, patches, HTML
-cargo test -p rweb-browser --test node_pages -- --ignored   # a page without logic and an article, in the client runtime
+cargo test -p rweb-browser --test node_pages -- --ignored   # a page without logic, an article and a scene, in the client runtime
 cargo test -p rweb-browser --test node_driven -- --ignored  # a page Node drives, next to one Rust drives
 # and in the browser's window, drawn without a screen:
 cargo test -p rweb-browser --all-features --test gpui node_server -- --ignored

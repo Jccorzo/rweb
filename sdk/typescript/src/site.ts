@@ -2,11 +2,13 @@
 // (`docs/PROTOCOL.md`, sections 1 to 4 and 11), without HTTP plumbing. `node.ts` connects it to
 // Node's `http` module; a test calls `answer` directly.
 //
-// A page is one of three. A `Page` has no logic: its render function describes its view from its
+// A page is one of four. A `Page` has no logic: its render function describes its view from its
 // route values, and nothing on it answers input. A `LivePage` has a state, made for each
 // request, and handlers that run here while someone has it open. Either way the view is the
 // page's first frame, its HTML and (empty, as a page without a document has) its Markdown. A
-// `ContentPage` is read: its article goes a screen at a time, and is its Markdown too.
+// `ContentPage` is read: its article goes a screen at a time, and is its Markdown too. A
+// `ScenePage` is a 3D scene for a browser that reads one, and for everybody else a page that is
+// read, whose article says what the scene shows.
 
 import { Article, articleParts, FIRST_FLIGHT_BYTES, PART_BYTES, type ArticlePart, type ContentPage } from "./article.js";
 import { articleMarkdown } from "./articletext.js";
@@ -15,7 +17,7 @@ import type { Clock } from "./clock.js";
 import { LoadError, Refusal, SiteError, ViewError } from "./errors.js";
 import { answerEvents } from "./exchange.js";
 import { codingFor, type Coding } from "./coding.js";
-import { errorStream, failedPageStream, FrameWriter, livePageStream, pageStream, type FrameForm } from "./frames.js";
+import { errorStream, failedPageStream, FrameWriter, livePageStream, pageStream, scenePageStream, type FrameForm } from "./frames.js";
 import { articleHtml, documentHtml, documentMarkdown, pageHtml, type SimpleDocument } from "./html.js";
 import { Instances } from "./instances.js";
 import { DEFAULT_LIMITS, DEFAULT_PAGE_LIMITS, type Limits, type PageLimits } from "./limits.js";
@@ -23,6 +25,7 @@ import { PageRun, type LivePage } from "./live.js";
 import { Producer } from "./producer.js";
 import {
   askedLevel,
+  askedScene,
   capabilityMask,
   contentType,
   HEADER_GUESTS,
@@ -42,6 +45,7 @@ import {
 } from "./protocol.js";
 import { isText, one, pageRequest, plain, type Answer, type BodyStream, type SiteRequest } from "./request.js";
 import { compareSpecificity, MAX_PARAM_BYTES, percentDecode, RoutePattern } from "./routes.js";
+import { encodeScene, SCENE_VERSION, type ScenePage } from "./scene.js";
 import { ShellFiles, type ShellAssets } from "./shell.js";
 import { ELEMENTS } from "./vocab.js";
 import type { ZstdMethod } from "./zstd.js";
@@ -110,7 +114,7 @@ const encoder = new TextEncoder();
 interface BoundPage {
   readonly pattern: RoutePattern;
   readonly capabilities: number;
-  readonly page: Page | LivePage<unknown> | ContentPage;
+  readonly page: Page | LivePage<unknown> | ContentPage | ScenePage;
 }
 
 function isLive(page: BoundPage["page"]): page is LivePage<unknown> {
@@ -119,6 +123,15 @@ function isLive(page: BoundPage["page"]): page is LivePage<unknown> {
 
 function isContent(page: BoundPage["page"]): page is ContentPage {
   return "content" in page;
+}
+
+function isScene(page: BoundPage["page"]): page is ScenePage {
+  return "scene" in page;
+}
+
+/** A page that shows a scene as the page that is read which it is for whoever reads no scene. */
+function inWords(page: ScenePage): ContentPage {
+  return { route: page.route, content: (ctx) => page.describe(ctx) };
 }
 
 /** A body of `parts`, each made when it is asked for. */
@@ -133,10 +146,11 @@ function inParts(parts: Iterator<Uint8Array, void>): BodyStream {
 /** A page's state for one request, or the status and message of why there is none. */
 type Started = { readonly ok: true; readonly state: unknown } | { readonly ok: false; readonly status: number; readonly message: string };
 
-/** How a request's client takes a frame stream: with plain frames or compressed ones, and the level of the vocabulary it reads (0 when it says none). */
+/** How a request's client takes a frame stream: with plain frames or compressed ones, the level of the vocabulary it reads and the version of the written form of a scene (each 0 when it says none). */
 interface Asked {
   readonly plainForm: boolean;
   readonly level: number;
+  readonly scene: number;
 }
 
 /** A frame stream's answer: how its first frame goes, and what every stream sent as it is wrapped in. */
@@ -158,14 +172,15 @@ export class Site {
   private readonly shell: ShellFiles | undefined;
 
   /** A site of `pages`. A bad route pattern, or two pages on one pattern, is a `SiteError`. */
-  constructor(pages: readonly (Page | AnyLivePage | ContentPage)[], options: SiteOptions = {}) {
+  constructor(pages: readonly (Page | AnyLivePage | ContentPage | ScenePage)[], options: SiteOptions = {}) {
     const seen = new Set<string>();
     this.pages = pages.map((page) => {
       const pattern = RoutePattern.parse(page.route);
       if (seen.has(pattern.source)) throw new SiteError(`two pages on route \`${pattern.source}\``);
       seen.add(pattern.source);
-      const shows = isContent(page) ? page.content : page.render;
+      const shows = isScene(page) ? page.scene : isContent(page) ? page.content : page.render;
       if (typeof shows !== "function") throw new SiteError(`the page on \`${pattern.source}\` has no render function`);
+      if (isScene(page) && typeof page.describe !== "function") throw new SiteError(`the page on \`${pattern.source}\` has a scene and no \`describe\` function, for whoever gets no scene`);
       return { pattern, capabilities: capabilityMask(page.capabilities ?? []), page };
     });
     this.pages.sort((a, b) => compareSpecificity(a.pattern, b.pattern));
@@ -263,7 +278,7 @@ export class Site {
         return v;
       },
     };
-    return repr === "frame" ? this.framePage(req, path, found.page, ctx, { plainForm: plainFrames(accept), level: askedLevel(accept) ?? 0 }, head) : this.documentPage(req, repr, path, found.page, ctx, head);
+    return repr === "frame" ? this.framePage(req, path, found.page, ctx, { plainForm: plainFrames(accept), level: askedLevel(accept) ?? 0, scene: askedScene(accept) ?? 0 }, head) : this.documentPage(req, repr, path, found.page, ctx, head);
   }
 
   /** Runs `render`: its snapshot's bytes and the tree they build; `undefined` (logged once per route) when there is no view. */
@@ -303,6 +318,15 @@ export class Site {
       return { ok: true, article: new Article(await page.content({ ...ctx, request: pageRequest(req) })) };
     } catch (err) {
       return this.notStarted(ctx, err, "its content failed");
+    }
+  }
+
+  /** The bytes of a page's scene, for `req`, or why there are none. */
+  private async scene(req: SiteRequest, page: ScenePage, ctx: PageContext): Promise<{ readonly ok: true; readonly bytes: Uint8Array } | (Started & { ok: false })> {
+    try {
+      return { ok: true, bytes: encodeScene(await page.scene({ ...ctx, request: pageRequest(req) })) };
+    } catch (err) {
+      return this.notStarted(ctx, err, "its scene failed");
     }
   }
 
@@ -369,6 +393,8 @@ export class Site {
     const { page: p } = page;
     const headers: [string, string][] = [["content-type", MEDIA_FRAME], ["vary", plainForm ? `${VARY_PAGE}, Accept-Encoding` : VARY_PAGE]];
     if (isContent(p)) return this.contentFrames(req, p, ctx, asked, frameOnly, headers, head);
+    // What other clients read of a scene is one SDK's own encoding: they get the page in words.
+    if (isScene(p) && asked.scene < SCENE_VERSION) return this.contentFrames(req, inWords(p), ctx, asked, frameOnly, headers, head);
     const live = isLive(p);
     // It names a page that is one browser's.
     if (live && !frameOnly) headers.push(["cache-control", "no-store"]);
@@ -380,6 +406,10 @@ export class Site {
       form: plainForm ? "plain" : this.options.zstd,
       answer: (stream) => ({ status: 200, headers, body: coding === undefined ? stream : coding.code(stream) }),
     };
+    if (isScene(p)) {
+      const made = await this.scene(req, p, ctx);
+      return carried.answer(made.ok ? scenePageStream(ctx.route, made.bytes, frameOnly, carried.form) : failedPageStream(ctx.route, 0, made.status, made.message, frameOnly, true));
+    }
     if (live && !frameOnly) return this.openPage(req, page, p, ctx, carried);
     let render = () => p.render(ctx as never);
     if (live) {
@@ -421,7 +451,8 @@ export class Site {
   }
 
   private async documentPage(req: SiteRequest, repr: Representation, path: string, page: BoundPage, ctx: PageContext, head: boolean): Promise<Answer> {
-    const { page: p } = page;
+    // A scene is for a browser that draws it: a document is the page in words.
+    const p = isScene(page.page) ? inWords(page.page) : page.page;
     const headers: [string, string][] = [["content-type", contentType(repr)], ["vary", VARY_PAGE]];
     if (isContent(p)) {
       const made = await this.article(req, p, ctx);

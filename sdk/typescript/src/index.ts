@@ -22,6 +22,7 @@ export * from "./protocol.js";
 export * from "./records.js";
 export * from "./request.js";
 export * from "./routes.js";
+export * from "./scene.js";
 export * from "./shell.js";
 export * from "./shortcut.js";
 export * from "./site.js";

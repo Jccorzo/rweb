@@ -99,6 +99,13 @@ interface MediaRange {
   plain: boolean;
   /** Its last `level` parameter, when that is a number. */
   level: number | undefined;
+  /** Its last `scene` parameter, when that is a number. */
+  scene: number | undefined;
+}
+
+/** The value of a parameter that is a number: one to nine decimal digits; anything else is as none. */
+function count(value: string): number | undefined {
+  return /^[0-9]{1,9}$/.test(value) ? Number(value) : undefined;
 }
 
 function mediaRange(text: string): MediaRange | undefined {
@@ -111,6 +118,7 @@ function mediaRange(text: string): MediaRange | undefined {
   let q = 1000;
   let plain = false;
   let level: number | undefined;
+  let scene: number | undefined;
   for (const p of params) {
     const eq = p.indexOf("=");
     if (eq < 0) continue;
@@ -121,9 +129,10 @@ function mediaRange(text: string): MediaRange | undefined {
       if (v === undefined) return undefined;
       q = v;
     } else if (name === "frames") plain = asciiLower(value) === "plain";
-    else if (name === "level") level = /^[0-9]{1,9}$/.test(value) ? Number(value) : undefined;
+    else if (name === "level") level = count(value);
+    else if (name === "scene") scene = count(value);
   }
-  return { ty, sub, q, plain, level };
+  return { ty, sub, q, plain, level, scene };
 }
 
 /** How specifically `r` matches `ty/sub`: 2 exactly, 1 `type/*`, 0 `*\/*`. */
@@ -184,6 +193,16 @@ export function plainFrames(accept: string | undefined): boolean {
 export function askedLevel(accept: string | undefined): number | undefined {
   const found = accept === undefined ? undefined : deciding(accept, "frame");
   return found !== undefined && found.s === 2 ? found.range.level : undefined;
+}
+
+/**
+ * The version of the written form of a scene (`docs/SCENE.md`) that an `Accept` header says its
+ * client reads, if it says one: the number `1` of `application/x-rweb-frame;scene=1`, read where
+ * `plainFrames` reads `frames`. A client that says none, or 0, reads no scene this package writes.
+ */
+export function askedScene(accept: string | undefined): number | undefined {
+  const found = accept === undefined ? undefined : deciding(accept, "frame");
+  return found !== undefined && found.s === 2 ? found.range.scene : undefined;
 }
 
 /** Whether the `Accept-Encoding` lines `values` take content coding `coding`: listed, or as `*`, with a quality that is not zero. */

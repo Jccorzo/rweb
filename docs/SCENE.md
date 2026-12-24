@@ -2,7 +2,8 @@
 
 This document describes a 3D scene as bytes: a camera, lights, models by their address, a
 background and a shader canvas. It is precise enough to write an encoder or a reader in another
-language. The reference implementation is `rweb::scene::wire` (`crates/rweb-sdk`); the vectors in
+language. The reference implementation is `rweb::scene::wire` (`crates/rweb-sdk`), and
+`sdk/typescript/src/scene.ts` is a second one; the vectors in
 `crates/rweb-protocol/vectors/scene.json` are the test every implementation must pass. Where this
 document and the code disagree, that is a bug in one of them.
 
@@ -10,8 +11,9 @@ document and the code disagree, that is a bug in one of them.
 stream. A `SCENE_DESC_ZSTD` or `SCENE_DESC` frame carries one scene in this form
 ([`PROTOCOL.md`](PROTOCOL.md), sections 4.9 and 4.11), to a client that said it reads it with
 `scene=1` in its `Accept` (section 1 there). A page's author never sees the form: the SDK's
-`Scene3dDesc` and its builders are the same with it and without it. What the browser draws of a
-scene is in [`THREE_D.md`](THREE_D.md).
+`Scene3dDesc` and its builders are the same with it and without it, and in TypeScript a page's scene is
+an object with the names of this document ([`sdk/typescript`](../sdk/typescript/README.md)). What the
+browser draws of a scene is in [`THREE_D.md`](THREE_D.md).
 
 **What is never in it.** A mesh, a texture or a buffer. A model is the address of its glTF binary
 (`.glb`), which the browser fetches from the page's own origin under its own limits.

@@ -335,7 +335,9 @@ as the frame has bytes, no trailing bytes; anything else is a load error, never 
 the form of [`SCENE.md`](SCENE.md) has a bounded decoder of its own (`rweb::scene::wire`): at most
 1 MiB (a frame that declares more is refused before it is decompressed), with limits for its lights,
 models and texts, every number finite and within its range, and every model's address a path on the
-page's own origin. Its shader is text to that decoder, and passes the same gate as any other's.
+page's own origin. Its shader is text to that decoder, and passes the same gate as any other's. A
+server in TypeScript writes scenes under the same rules (`sdk/typescript/src/scene.ts`): what a
+browser would refuse is an error in its log and a `500`, not a page.
 
 The native fetcher speaks TLS (rustls, platform roots) and plain HTTP only to loopback, follows
 redirects only within the origin, and bounds every stage of a request in time and size. With a
