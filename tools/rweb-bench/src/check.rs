@@ -592,9 +592,11 @@ const PICTURE_SHOWN: &str = "(() => { \
 /// Follows the link `key` of the page shown with a click and waits until `path` is the page's
 /// address and it has a heading.
 fn follow(c: &mut Chrome, key: &str, path: &str) -> Result<()> {
+    let before = driven::document(c)?;
     click(c, &format!("[data-rweb-id=\"{key}\"]"))?;
-    wait_for(
+    driven::next_document(
         c,
+        before,
         &format!(
             "location.pathname === '{path}' && document.readyState === 'complete' \
              && document.querySelector('main') !== null"
@@ -736,8 +738,7 @@ fn to_the_other_module(c: &mut Chrome) -> Result<()> {
     click(c, "[data-rweb-id=\"save\"]")?;
     let problems = "Say who receives the order. Choose a delivery window.";
     wait_for(c, &format!("{} === '{problems}'", text_of("outcome")))?;
-    c.evaluate("history.back()", Instant::now() + WAIT)?;
-    wait_for(
+    driven::back(
         c,
         &format!("location.pathname === '{ABOUT}' && {interactive}"),
     )?;
