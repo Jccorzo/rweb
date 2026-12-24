@@ -31,7 +31,8 @@
 //! too long, is of no kind: the rows in it are looked at with those around it.
 //!
 //! A row is taken as far as the ids of its nodes count up by one, since a use gives no others. What
-//! it has after that stays as it was.
+//! it has after that stays as it was, but for the rows of the lists in it: they are looked at with
+//! those around the row.
 //!
 //! So a batch is never larger than it was, and the same batches in the same order give the same
 //! bytes.

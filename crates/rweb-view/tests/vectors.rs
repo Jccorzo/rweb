@@ -855,6 +855,11 @@ fn rows() -> Vec<Step> {
         let held = boxes.chain([list([sent("sent")(0)])]).collect();
         known(Element::Row, held, |p| p.set_row_index(index))
     };
+    // A row that holds `first`, and after it a list of one order.
+    let after = |index, first| {
+        let held = vec![first, list([sent("sent")(0)])];
+        known(Element::Row, held, |p| p.set_row_index(index))
+    };
     let pages = [
         ("rows that are alike", list((7..10).map(sent("sent")))),
         (
@@ -943,6 +948,21 @@ fn rows() -> Vec<Step> {
         (
             "a whole view with a row of more nodes than a template may have, and in it one like the next",
             list([of_boxes(50), sent("sent")(51)]),
+        ),
+        (
+            "a row with a box and a list of one row, and one like that beside it",
+            list([
+                after(60, known(Element::Box, vec![], |_| {})),
+                sent("sent")(61),
+            ]),
+        ),
+        (
+            "a text where the box was, which is a later node",
+            list([after(60, Desc::text("Later")), sent("sent")(61)]),
+        ),
+        (
+            "a whole view of it, with one template for the row after that text and the one beside",
+            list([after(60, Desc::text("Later")), sent("sent")(61)]),
         ),
     ];
     let steps = pages.into_iter().map(|(name, page)| {

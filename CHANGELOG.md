@@ -766,9 +766,6 @@ Nothing is on crates.io; every crate has `publish = false`.
   - `rweb-protocol`: `http::accept_plain_level`, for a client that takes its frames plain and says
     which level it reads; `rweb-host`'s `stream_headers` and the wasm shell's loader say theirs, as
     the rweb browser does already;
-  - `rweb-host`, `rweb-browser`: an answer of a page's server that holds many batches, or batches that
-    stand for much more than their bytes, no longer keeps the window from drawing and from hearing the
-    user until all of it is shown (`guest::TURN_BYTES`);
   - `sdk/typescript`: the same for a page served from Node, by the same rule and with the same bytes, in
     its first frame and in every answer: `new Producer(limits, level)`, the option `level` of a `PageRun`,
     `Produced.plainLength`; `Template`, with `Template.of` and `values`; `Tree` reads both operations
@@ -776,7 +773,10 @@ Nothing is on crates.io; every crate has `publish = false`.
   - `sdk/zig`: `Tree.template` and `Tree.use`, with which a page makes its rows by a template it
     declares. The host is sent uses of it when its start record names level 7 or later, else the plain
     nodes; `Batch.template` and `Batch.useTemplate` write the records. `examples/zig-guest` makes its
-    rows that way.
+    rows that way;
+  - `rweb-host`, `rweb-browser`: an answer of a page's server that holds many batches, or batches that
+    stand for much more than their bytes, no longer keeps the window from drawing and from hearing the
+    user until all of it is shown (`guest::TURN_BYTES`).
 - Texts to read (articles, documentation, descriptions) as view trees, which any language can write,
   and sent a screen at a time (`docs/VIEW.md`, section 19; `docs/PROTOCOL.md`, section 4.12):
   - `rweb-view`, vocabulary level 6: the elements `article`, `item_list`, `item`, `quote`,
