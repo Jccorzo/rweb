@@ -806,6 +806,19 @@ Nothing is on crates.io; every crate has `publish = false`.
     `on.timer`; `sdk/zig`: the same, with `Page.startTimer`, `Page.stopTimer` and the page's `timer`;
   - `examples/orders`: the page of an order's shipping (`/orders/{id}/shipping`), with all of it;
     `rweb-bench --shell-check` uses it in Chrome, run by its guest and driven by its server.
+- Several guest modules in one app, so that a visitor has only the code of the pages they use
+  (`docs/SERVER.md`, section 5, "Several guest modules"):
+  - `rweb-server`: `ServerConfig::with_guests`, and `with_guest` once for each module. A page is
+    announced, preloaded and streamed with the module that lists it; each has its address, its
+    compressed form and its bound in a stream. A page in two of them is `StartError::DuplicatePages`,
+    which names the route and the modules. `Server::page_schema` gives the schema hash a page calls a
+    server function with: its own module's, so a deployment that changes one module leaves the pages
+    of the others as they are;
+  - `rweb-runtime`: `module_state`, the one home of how each module of each origin stands (absent,
+    fetching, compiling, ready, failed), and `Runtime::compiled_module`, which has one ready to run:
+    pages that need it at the same time share one request and one compile, and a failure is not
+    handed to the page that asks next. `Runtime::module_state` and `module_states` tell of it, and
+    the browser's devtools list the modules of the page's origin.
 
 ### Changed
 
@@ -1009,6 +1022,12 @@ Nothing is on crates.io; every crate has `publish = false`.
   them at the addresses the Rust server gives them, and the HTML of its pages with logic loads them,
   so an ordinary browser runs those pages. `crates/rweb-server/vectors/shell.json` has the addresses
   and the HTML both servers must agree on. `examples/node-pages` takes the folder in `RWEB_SHELL_DIR`.
+- `rweb-server`: `ServerConfig::guest` is `ServerConfig::guests`, a list. A server with one module, or
+  none, has the schema hashes it had.
+- `rweb-runtime`: `Runtime::fetch_guest_module` is gone; `Runtime::compiled_module` looks in what the
+  runtime holds, in the page's stream and at the module's address, and compiles what it found.
+- `rweb-guest`: the engine keeps the compiled modules that were asked for last. It dropped the one it
+  had compiled first, however often that was used.
 
 ### Fixed
 
@@ -1123,3 +1142,5 @@ Nothing is on crates.io; every crate has `publish = false`.
 - `rweb-runtime`: a request sent as soon as a page had its answer could open a second HTTP/1.1
   connection, as the first went back to the pool only when the body was asked for more than its last
   byte. It goes back with that byte, where the answer said how long it is.
+- `rweb-runtime`: a tab kept the bytes of a guest module its stream brought after whoever waited for
+  them had gone, until the next navigation. They are not kept.

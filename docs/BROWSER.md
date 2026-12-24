@@ -237,6 +237,16 @@ module's bytes follow, it waits for them there; else it fetches the module from
 size, and no more than the 16 MiB module limit). It verifies their length and BLAKE3 hash
 before the engine sees them, and compiles them.
 
+**One module, several pages.** The runtime knows each module by its origin and hash, with one
+state (absent, fetching, compiling, ready or failed), whichever tab asked for it
+([`RUNTIME.md`](RUNTIME.md), guest pages). Tabs that need a module at the same time share it: it
+is fetched once and compiled once, and each starts its own instance of it. A tab that closes or
+goes elsewhere meanwhile leaves the others theirs; when the last one goes, so does the work. A
+module that could not be had fails for the tabs that waited for it, each says so, and the next
+load of a page that needs it tries again. An origin may offer several modules, each with some of
+its pages: following a link from a page of one to a page of another brings the other with the
+page, and the first is still there on the way back.
+
 **The module in the page's stream.** Each full page request lists the origin's guest modules
 the browser holds (`X-Rweb-Guests`: at most 16 hash prefixes, nothing about other origins), and
 a server may answer a first visit with the module's bytes in the page's own stream, as its
@@ -255,7 +265,8 @@ page's module", and the page area shows the server's first frame when the stream
 (below), and is blank otherwise.
 
 The process has one guest engine (Wasmtime, crate `rweb-guest`), shared by every tab, made at
-startup (a browser that cannot make it does not start). It keeps the last 16 modules it compiled, by hash, so
+startup (a browser that cannot make it does not start). It keeps 16 compiled modules, by hash, and
+drops the one a page asked for longest ago, so
 a module already compiled in this process starts without compiling again. A compile spreads
 over all cores but one; one module compiles at a time, and the others wait their turn, in
 order. Compiled code is never written to disk.
@@ -355,9 +366,9 @@ Devtools show the frame's state (`server first frame: …`) and the count.
 
 **Stale.** A server function the guest calls may be answered `stale` (a `409` with a short
 plain-text body, `PROTOCOL.md` section 7): the schema hash the call carries, from the page's
-input, is not the server's current one. The server derives each function's hash from its name
-and the guest module it offers (`PROTOCOL.md` section 8), so a new module makes every page
-loaded before it stale on its next call. The tab then loads the page again, once per module,
+input, is not one the server has now. The server derives each function's hash from its name
+and the guest module that runs the page (`PROTOCOL.md` section 8), so a new module makes every
+page of the one it replaces stale on its next call, and no page of another. The tab then loads the page again, once per module,
 which brings the server's current announcement and input, and the notice line says `The site
 was updated; the page was loaded again.` If a page of a module the tab reloaded for already is
 answered `stale` again, the notice line says the page is out of date (`This page's code is
@@ -706,7 +717,9 @@ and grants the page nothing:
   module for it)`; the tab's memory against the soft and hard limits;
   GPU memory for the tab and its origin against the origin's budget; bytes received; which
   engine shows the page (`rust` or `web`), the HTML fallback policy's mode, and how many
-  origins are known to serve rweb frames; the server's first frame and how it stands; and the
+  origins are known to serve rweb frames; the server's first frame and how it stands; the guest
+  modules of the page's origin and how each stands, whichever tab asked for it (`module <hash>:
+  ready`, `fetching`, `compiling`, or `failed` with why); and the
   pages fetched ahead from the page shown and how each stands (`fetching`, `held` with its
   size, `used`, `dropped` with why, `declined`), or `fetch ahead: off`; `connect ahead: off`
   when that is off; and each image of the page that cannot be shown, with why (`image /logo.svg:

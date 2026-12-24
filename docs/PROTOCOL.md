@@ -94,8 +94,8 @@ Every path the protocol serves starts with `/_rweb/`. Routes of an app may not s
   written as `/`.
 - `GET /_rweb/shell/<hash>/<name>` (and `HEAD`): a file of the wasm shell, when the server is
   configured with one (section 3.3).
-- `GET /_rweb/guest/<hash>` (and `HEAD`): the app's guest module, when the server was given
-  one (section 3.4).
+- `GET /_rweb/guest/<hash>` (and `HEAD`): a guest module of the app, when the server was given
+  any (section 3.4).
 - `POST /_rweb/page`: the events of a page whose logic stays on the server, or word that it was
   left (section 11). The path names no page: the token is in a header, never in a URL.
 - Any other path under `/_rweb/`, and `/_rweb` itself, is `404`; so is `/_rweb/sym/`, major
@@ -237,19 +237,22 @@ servers read it.
 ### 3.4 The guest module
 
 An app may give its server a guest module at startup: its interactive pages compiled to
-WebAssembly, following the guest contract (`docs/GUEST.md`). The server reads the module's
+WebAssembly, following the guest contract (`docs/GUEST.md`). It may give several, each with some
+of the pages; what follows holds for each of them, and a page has to do with the one that lists
+its route. The server reads the module's
 self-description (`docs/GUEST.md`, section 10) when it starts, refuses to start with a module
 it cannot offer (no self-description, another contract level, a route the app does not have, a
 document page, more than 16 MiB), and announces the module in the frame stream of each page
 whose route the module lists (section 4.7), unless the server drives that page itself (section
 11). The reference server does not start while an interactive page that runs as a guest has no
-module serving it: no client could run that page. Nor does it start with a module for such pages
+module serving it: no client could run that page. Nor does it start while two of its modules
+serve one such page, nor with a module for such pages
 that does not carry the identity of the app build its pages were
 compiled from (the self-description's optional `build` field): its page code is not the
 server's (`docs/SERVER.md`, section 2).
 
 `GET /_rweb/guest/<hash>` serves the module's bytes, `<hash>` being their BLAKE3 hash as 64
-lowercase hex digits. The response is `200` with `Content-Type: application/wasm`,
+lowercase hex digits, whichever of the server's modules that is. The response is `200` with `Content-Type: application/wasm`,
 `Cache-Control: public, max-age=31536000, immutable`, `ETag: "<hash>"`,
 `X-Content-Type-Options: nosniff` and `Vary: Accept-Encoding`. A request whose
 `Accept-Encoding` takes `zstd` (a nonzero `q`, or `*`) gets the bytes zstd-compressed, with
@@ -461,7 +464,7 @@ of the page's origin it holds (`X-Rweb-Guests`, section 2: hash prefixes, at mos
 page's module is not in the list, a server may put the module's bytes in the stream: the
 announcement says they follow (flags bit 0) and `GUEST_BYTES_ZSTD` carries them as the stream's
 last frame, after the input, so nothing the page shows first waits for them. The reference
-server compresses the module once, when it starts, and sends it this way only when the
+server compresses each module once, when it starts, and sends it this way only when the
 compressed bytes are at most its bound (`ServerConfig::module_in_stream_limit`, 256 KiB by
 default); a larger module is announced only. It never sends the bytes to a client that did not
 send the header, to one that listed the module, in a `FRAME_ONLY` or `PAGE_DATA` stream (so
@@ -729,7 +732,7 @@ X-Rweb-Schema: 0x8F2A19C04411B002
 
 The success response (`200`, `Content-Type: application/x-rweb-rpc`) is the postcard encoding
 of the function's return value, a `Result<T, E>`; a function's own error is an `Err` inside a
-`200`. When the request's schema hash is not the server's current one, the page was loaded from
+`200`. When the request's schema hash is not a current one (section 8), the page was loaded from
 an older build: the server answers `409 Conflict` with a short plain-text body
 (`the server function changed; load the page again`), its current hash in `X-Rweb-Schema`, and
 nothing else. The answer carries no code. The client loads the page again, once per module: the
@@ -737,7 +740,8 @@ first stale answer of a module reloads the page (with a notice), and a second on
 reload, shows that the page is out of date instead of reloading again (`docs/GUEST.md`; the host
 core's `stale_step` decides it, for the browser and the wasm shell alike).
 
-Every response for a function that exists carries `X-Rweb-Schema` (the server's current hash)
+Every response for a function that exists carries `X-Rweb-Schema` (the call's own hash when it is
+current, else the server's)
 and `X-Rweb-Idempotent` (`true` or `false`, as the function is declared). The server checks, in
 this order, each failure ending the request:
 
@@ -767,11 +771,15 @@ context `rweb schema hash v2`, over:
 ```text
 u64      the length of the function's name (section 7), little-endian
 [u8]     the name
-[u8; 32] the BLAKE3 hash of the guest module the server offers (32 zero bytes without one)
+[u8; 32] the BLAKE3 hash of the guest module that runs the calling page (32 zero bytes on a
+         server without one)
 ```
 
-So every new guest module changes every hash: a page loaded before a deployment gets a `409` on
-its next call and is loaded again, and a server restarted with the same module keeps its hashes.
+So a new guest module changes every hash its pages call with: a page loaded before the
+deployment gets a `409` on its next call and is loaded again, and a server restarted with the
+same module keeps its hashes. A server with several modules has one current hash of a function
+for each and takes a call with any of them, so the pages of a module that did not change are not
+loaded again for one that did; a `409` from it names the hash of the first module it was given.
 The module's hash stands for the server's own build because the reference server refuses to
 start with a module from another build of the app (section 3.4): a server whose app source
 changed is given a module built from the changed source, and so a new hash for every function.

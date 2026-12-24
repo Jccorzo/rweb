@@ -6,7 +6,7 @@ that runs the page's **guest module** (`docs/GUEST.md`) with the browser's own W
 a dedicated worker, or, for a page whose logic stays on its server, exchanges events with that
 server; and that applies the view batches either hands back to the DOM the server wrote. A
 server opts in by serving the shell's files (it serves an app with interactive pages only with
-a guest module for them, or driving them itself); without the shell's files, or with scripting
+a guest module for each of them, or driving them itself); without the shell's files, or with scripting
 off, the HTML is the page.
 
 ```text

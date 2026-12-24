@@ -80,7 +80,8 @@ newer one, and its reader is told `None`. However a load ends, bytes it promised
 bring are marked gone, so whoever waits for them stops waiting. The bytes are checked by
 `Runtime::accept_streamed_module` as a fetch checks a module: the announced size within the
 module limit, a payload that decompresses to exactly that size, bytes that hash to the
-announced hash; then they are held as a fetched module is (below).
+announced hash; then they are held as a fetched module is (below). A reader that stops waiting
+before they came declines them, and the tab does not keep what arrives later.
 
 **A document or scene page** comes as a `PAGE_DATA` stream (section 4.9): the route header,
 then `DOCUMENT_ZSTD` or `SCENE_ZSTD`. The route header moves the tab to `AwaitingData`; the
@@ -193,14 +194,29 @@ A guest page's logic is a core WebAssembly module that follows the guest contrac
 (`docs/GUEST.md`). `guest` holds everything about one except running its code, which is an
 engine's (`GuestEngine`); the host's core (the module's identity, the engine traits, the
 limits, the lifecycle and the driver) lives in crate `rweb-host` and is re-exported there.
-The embedder has an announced module from what the runtime holds
-(`Runtime::kept_guest_module`), from the page's stream (`Runtime::accept_streamed_module`), or
-fetched with `Runtime::fetch_guest_module` (from the origin's `/_rweb/guest/<hash>`, at most
-the announced size, verified; it looks in what the runtime holds first). It opens the page
-with `Runtime::open_guest_page(origin, engine, module, info)`, in a tab context of its own, or
-compiles the module itself while the stream arrives and opens the page with
-`Runtime::open_compiled_guest_page`, which starts at `Compiled`. The desktop browser does the
-latter for a page whose stream announced a module (`docs/BROWSER.md`, guest pages).
+The embedder has an announced module, compiled on the runtime's engine, with
+`Runtime::compiled_module` while the stream arrives ("The state of a module", below), and opens
+the page with `Runtime::open_compiled_guest_page`, which starts at `Compiled`. The desktop browser
+does so for a page whose stream announced a module (`docs/BROWSER.md`, guest pages). An embedder
+that has a verified module some other way (`Runtime::kept_guest_module`,
+`Runtime::accept_streamed_module`, `guest::fetch_module`) opens the page with
+`Runtime::open_guest_page(origin, engine, module, info)`. Either way the page has a tab context of
+its own.
+
+- **The state of a module.** `module_state` is the one home of how each module stands, by its
+  origin and hash (`ModuleState`: absent, fetching, compiling, ready, failed), and one function
+  moves it. The bytes come from what the runtime holds, else from the page's own stream when its
+  announcement says they follow, else from the module's address (the origin's
+  `/_rweb/guest/<hash>`, at most the announced size), which is also asked when the stream's bytes
+  did not come or did not check. Pages that need a module at the same time share one run of that:
+  the address is asked once, the first bytes that check serve every page, whichever brought them,
+  the engine compiles once, and each page gets the outcome. A page that goes leaves the others
+  theirs, and the last one takes the work along. The run fails when the address gave no module
+  and no page waits for its stream any more, or when the module does not compile; a failure is
+  that run's, and the next page that asks starts another. Modules on their way are known while a
+  page waits for them; of the ready and failed ones the 16 asked for last are
+  (`MAX_SETTLED_MODULES`). A ready module holds neither its bytes nor its code there: the bytes
+  are the runtime's to keep (below) and the code the engine's.
 
 - **Identity.** A module is its BLAKE3 hash (`ModuleHash`). `VerifiedModule::verify` checks the
   bytes against the announced hash and the size limit; an engine is only ever given a
@@ -259,7 +275,7 @@ deadlines, behind the lock the thread waits on, `WasmtimeEngine::running_deadlin
 resource limiter bounds the whole instance: one memory, growing no further than the limit; at
 most four tables, with at most 100,000 elements between them; one instance per store. Every
 length the guest gives is checked before anything is copied, and compiled modules are kept by
-hash, at most 16 (`DEFAULT_CACHE_CAPACITY`). Cranelift compiles a module's functions in
+hash, the 16 asked for last (`DEFAULT_CACHE_CAPACITY`). Cranelift compiles a module's functions in
 parallel on the engine's own thread pool (one thread fewer than the machine's cores), at
 optimisation level `none` (`OPT_LEVEL`). One module compiles at a time per engine
 (`MAX_CONCURRENT_COMPILES`, `CompileGate`), since each already uses the whole pool: the others
@@ -507,6 +523,7 @@ limit hit is an error value or a diagnostic; the tab and the runtime stay usable
 | leaves waiting for the embedder (`server_page::MAX_DEPARTURES`) | 16 |
 | a guest call's log lines | 64, each cut at 4096 bytes |
 | modules held in memory, across every origin | 16 and 32 MiB |
+| modules known to be ready or failed, across every origin (`module_state::MAX_SETTLED_MODULES`) | 16 |
 | module bytes on disk, across every origin (`GuestLimits::max_stored_module_bytes`) | 128 MiB |
 | modules listed in `X-Rweb-Guests` | 16 |
 | entries one sweep of an old cache directory looks at | 4096 |

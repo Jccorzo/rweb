@@ -70,6 +70,9 @@ let server = rweb_server::http::Server::new(bundle, config)?;
 server.serve(tokio::net::TcpListener::bind(addr).await?, shutdown).await?;
 ```
 
+An app with many interactive pages can split them over several guest crates and give the server
+the module of each (`with_guest` for each, or `with_guests`): section 5, "Several guest modules".
+
 `examples/orders` is a complete app and `examples/orders-guest` its guest crate:
 
 ```text
@@ -106,7 +109,7 @@ The server reads no source. It is built from three things, each checked once, at
   its output is a document or a scene, its load function, its first-frame render, the identity
   of the app build, its file and line), a server function's `ServerFnMeta` (its handler,
   whether it is idempotent, its file and line).
-- **The guest module**, when the app has interactive pages (section 5).
+- **The guest module**, or modules, when the app has interactive pages (section 5).
 
 `AppBundle::new(manifest)` checks the manifest (`AppManifest::validate`: every route parses, no
 route twice, every server function name is valid, no name twice) and every route, and orders
@@ -127,13 +130,18 @@ vocabulary level it needs; or that names no route, names one twice, names a rout
 not have, or names a document or scene page.
 
 `Server::new(bundle, config)` returns `StartError::UnservedPages` when an interactive page of
-the app has no module serving it (none given, or one whose routes leave it out): such a page
+the app has no module serving it (none given, or none whose routes name it): such a page
 runs only as a guest. The error names those routes and the command that builds a module
 (`GUEST_BUILD_COMMAND`). An app with no interactive page needs no module, nor does one whose
 interactive pages are all driven by the server (section 5, "Server-driven pages").
 
-It returns `StartError::OtherSource` when the module was built from other source than the
-server's app. Like the check above it looks only at the pages that run as guests: the module
+It returns `StartError::DuplicatePages` when more than one of the modules given serve a page, or
+one was given twice: a page runs from one module, and which it is must not depend on the order
+they were given in. The error names each such route with the hashes of the modules that serve it,
+and the same command.
+
+It returns `StartError::OtherSource` when a module was built from other source than the
+server's app. Like the checks above it looks only at the pages that run as guests: the module
 of a page the server drives is never sent, so it stops nothing. `#[page]` records, in both builds of the crate it is used in, the crate's **build
 identity** (`rweb::meta::BuildIdentity`): a BLAKE3 hash, computed when the crate is compiled,
 of its `Cargo.toml` and every file under its `src/` folder whose name does not start with `.`
@@ -147,8 +155,8 @@ the server with an error naming the pages, both identities' first bytes and the 
 builds the module:
 
 ```text
-the guest module was built from other source than this server: it belongs to build
-1a2b3c4d5e6f7a8b, and the pages `/orders/{id}/actions` to build 9c8d7e6f5a4b3c2d; build it
+the guest module of the pages `/orders/{id}/actions` was built from other source than this
+server: it belongs to build 1a2b3c4d5e6f7a8b, and the pages to build 9c8d7e6f5a4b3c2d; build it
 again from the server's source (`cargo run -p rweb-guest-build -- <the app's guest crate>`)
 and give it to the server
 ```
@@ -181,8 +189,8 @@ fn main() {
 }
 ```
 
-That is everything checked at startup. The server knows the module by its bytes, its hash, the
-routes it lists and the build identity it carries.
+That is everything checked at startup, for each module. The server knows a module by its bytes,
+its hash, the routes it lists and the build identity it carries.
 
 ## 3. What keeps server-only code away from clients
 
@@ -233,29 +241,41 @@ A guest calls a server function with the function's schema hash, which the serve
 the page's input. `rweb_server::build::schema_hash(name, module)` is the one definition: the
 first 8 bytes, as a little-endian `u64`, of a BLAKE3 key derivation (context
 `rweb schema hash v2`) over the name's length (`u64`, little-endian), the name, and the BLAKE3
-hash of the guest module the server offers (32 zero bytes without one). `Server::schema(name)`
-gives the current hash of a function, and every page's input carries the hash of each of the
-app's server functions (`docs/PROTOCOL.md`, section 8).
+hash of the guest module that runs the calling page (32 zero bytes on a server without one).
+Every page's input carries the hash of each of the app's server functions
+(`docs/PROTOCOL.md`, section 8). `Server::page_schema(route, name)` gives the one a page has,
+and `Server::schema(name)` the one of the server's module (the first given, when there are
+several).
 
-So a new module changes every hash: a page loaded before it was deployed calls with an old hash,
-gets `409`, and is loaded again once. A server restarted with the same module keeps its hashes.
-A module built from changed types is a different module, and a server binary whose app source
-changed does not start with the old module (section 2), so a running server's module is always
-the one its functions were built with.
+So a new module changes every hash its pages call with: a page loaded before it was deployed
+calls with an old hash, gets `409`, and is loaded again once. A server restarted with the same
+module keeps its hashes. A module built from changed types is a different module, and a server
+binary whose app source changed does not start with the old module (section 2), so a running
+server's module is always the one its functions were built with.
 
-A call whose `X-Rweb-Schema` is not the current hash gets `409` before its body is read, with a
+**With several modules** a function has one hash for each, and a call with any of them is
+answered. A page whose own module did not change is therefore left as it is by a deployment that
+changed another: its calls still match, and nobody's page is loaded again for code that is not
+in it. That is as safe as with one module. A module's build identity covers the crate its pages
+are declared in, so a change to that crate's source makes other bytes, and other hashes, of
+every module with pages of it; what one module can miss (a change outside that crate) is what a
+single one can ([`SECURITY.md`](SECURITY.md)). It also says who gains: modules whose pages are
+declared in one crate change together, and modules whose pages have crates of their own change
+one at a time.
+
+A call whose `X-Rweb-Schema` is not a current hash gets `409` before its body is read, with a
 short plain-text body (`the server function changed; load the page again`), the current hash in
-`X-Rweb-Schema` and `X-Rweb-Idempotent`. It carries no code. The client loads the page again
-(`docs/PROTOCOL.md`, section 7).
+`X-Rweb-Schema` (`Server::schema`) and `X-Rweb-Idempotent`. It carries no code. The client loads
+the page again (`docs/PROTOCOL.md`, section 7).
 
 ## 5. Serving
 
 `Server` holds one immutable `AppBundle` and a `ServerConfig`: the server function body limit
 (`rpc_body_limit`, 1 MiB by default), the argument decode limits (`DecodeLimits::DEFAULT`), the
 public origin, the zstd level of frames compressed per request (`zstd_level`, 3 by default), the
-wasm shell's files, the guest module, the answer to fetches ahead and the bound on the module in
+wasm shell's files, the guest modules, the answer to fetches ahead and the bound on the module in
 a page's stream, and where pages run with the bounds of those that run here. Its other state is
-the table of pages it drives (below), what it computes once at startup (the module and the
+the table of pages it drives (below), what it computes once at startup (the modules and the
 shell's files compressed) and what requests record: per route, how the last first frame or page
 data went; two counters of fetches ahead; a counter of streams that carried the module.
 `Server::router` is an axum router with one handler; `Server::serve` serves HTTP/1.1 and HTTP/2
@@ -263,7 +283,7 @@ data went; two counters of fetches ahead; a counter of streams that carried the 
 finishing open responses.
 
 The handler classifies the path: `/_rweb/rpc/<name>` is a server function, `/_rweb/shell/...` a
-file of the wasm shell, `/_rweb/guest/<hash>` the guest module, `/_rweb/page` the events of the
+file of the wasm shell, `/_rweb/guest/<hash>` a guest module, `/_rweb/page` the events of the
 pages it drives, any other path under `/_rweb/`
 (and `/_rweb` itself) `404`, and anything else a page.
 
@@ -305,10 +325,10 @@ page's `FIRST_FRAME_ZSTD` (when it renders) and the `GUEST_INPUT` frame: a postc
 `PageInput { props, schemas }`, the loader's props and the schema hash of each server function.
 A loader that fails or panics sends its `SERVER_ERROR` after the route header and nothing else.
 If the input cannot be sent, the stream ends with a `SERVER_ERROR` (`500`) in its place, and
-the module's bytes are not sent. `Server::new` makes sure every such page has a module
-serving it, so every such stream announces one.
+the module's bytes are not sent. `Server::new` makes sure every such page has exactly one module
+serving it, so every such stream announces one, its page's.
 
-**The module in the stream.** At startup the server compresses the module once (zstd level 19,
+**The module in the stream.** At startup the server compresses each module once (zstd level 19,
 `GUEST_MODULE_ZSTD_LEVEL`) and holds both forms. A full load from a client that lists the
 origin's modules it holds (`X-Rweb-Guests`) and not this one gets an announcement saying the
 bytes follow, and the compressed bytes as the stream's last frame (`GUEST_BYTES_ZSTD`), after
@@ -322,7 +342,8 @@ list is bounded), and the bound keeps that to about one round trip of a slow lin
 module, a client without the header and one that listed the module get the announcement only.
 Frame-only and page-data streams never carry the bytes, nor does a stream that failed.
 `Server::modules_in_stream()` counts the streams that carried them, and
-`Server::module_in_stream_size()` gives their compressed size. The header is read leniently
+`Server::module_in_stream_size()` gives the most one adds: the compressed size of the largest
+module that goes this way. The header is read leniently
 (`docs/PROTOCOL.md`, section 2): a value over 1,024 bytes is as if absent, tokens that are not
 hash prefixes and any past the 16th are ignored; a repeated or non-text header is a `400`.
 
@@ -595,13 +616,48 @@ errors), and every page of a server without a shell, carries no script at all.
 
 ### The guest module
 
-The module is served at `/_rweb/guest/<hash>` (`docs/PROTOCOL.md`, section 3.4): immutable, with
+A module is served at `/_rweb/guest/<hash>` (`docs/PROTOCOL.md`, section 3.4): immutable, with
 the hash as its entity tag, and in its zstd form to a client whose `Accept-Encoding` takes
 `zstd`. One function (`immutable`) serves it and the shell's files. The server never runs the
 module and links no WebAssembly engine, so it does **not** refuse a module that uses WebAssembly
 features outside the contract's set (`docs/GUEST.md`, section 1), which would need a validator:
 that is the build tool's to keep. The rweb browser's engine refuses such a module; an ordinary
 browser may run it.
+
+### Several guest modules
+
+Whoever opens an interactive page has all of its module: the client downloads, checks and
+compiles the pages they never open along with it. An app with many of them can split them over
+several modules, each built from a small guest crate of its own (section 1) whose
+`rweb::guest_pages!` names some of the app's pages:
+
+```rust,ignore
+let modules = [shop, back_office]
+    .iter()
+    .map(|path| GuestModule::from_path(path, &bundle))
+    .collect::<Result<Vec<_>, _>>()?;
+let config = ServerConfig::default().with_guests(modules);
+```
+
+Each interactive page that runs as a guest is in exactly one of them (section 2 has the errors).
+Everything the server does with a module it does for each: a page's stream announces its own
+module and carries that one's bytes, its HTML preloads and starts that one, each has an address, a
+tag and a compressed form, and `module_in_stream_limit` bounds each by itself. The pages of
+different modules call with different schema hashes (section 4). A client keeps the modules it
+had, so a page of a module the visitor used before needs no download, and a link to a page of
+another module brings that one with the page.
+
+**When to split.** Every module carries the SDK's runtime, and the code its pages share with
+those of another module is in both, so two modules weigh more than one with the same pages.
+Splitting pays when most visitors need only one of them:
+
+- Split by what people do together, not by what the code has in common: the pages someone goes
+  through in one visit belong in one module, and the pages only staff open in another.
+- Keep one module while the app has fewer than about thirty interactive pages, and give a module
+  about ten pages or more. A page or two in a module of their own mostly bring the shared code
+  again.
+- Keep to a handful. A client tells the server of at most 16 modules of an origin it holds
+  (`X-Rweb-Guests`), and may be sent the bytes of one past those again.
 
 ### Server functions
 
@@ -672,7 +728,9 @@ The other suites:
 - `crates/rweb-server/tests`: `guest_module.rs` (every refusal of a module at startup, the server
   that does not start while an interactive page has no module, the guest frames in the streams
   of the pages the module serves and only those, the module endpoint, the HTML that loads the
-  shell and what it says runs the page), `module_in_stream.rs`, `first_frame.rs`, `page_data.rs`,
+  shell and what it says runs the page), `several_modules.rs` (each page with its own module in
+  the stream, in the HTML and in its calls, a deployment that changes one of two modules, a page
+  in two modules or in none), `module_in_stream.rs`, `first_frame.rs`, `page_data.rs`,
   `content.rs` (a document page in parts for a client that reads them, its value for one that does
   not say so, the first part written before the rest is made, in frames and in HTML),
   `fetch_ahead.rs` and `plain_frames.rs` (the same pages for a client that asked for plain
