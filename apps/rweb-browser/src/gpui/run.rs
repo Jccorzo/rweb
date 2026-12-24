@@ -17,6 +17,7 @@ use crate::ahead::MayGo;
 use crate::embedder::ServiceRequest;
 use crate::find::FindEvent;
 use crate::tab::{BrowserTab, Finished, Nav, Tasks};
+use crate::web::TabKey;
 
 /// How long the pointer rests on a link before the browser acts ahead on it.
 const HOVER_REST: Duration = Duration::from_millis(80);
@@ -124,48 +125,52 @@ impl BrowserWindow {
 
     /// Opens what was typed in the active tab (as the URL bar's enter does).
     pub fn submit(&mut self, text: &str, cx: &mut Context<Self>) {
-        let id = self.active_id();
-        self.before_leaving(id, cx);
-        let nav = self.tabs.active_mut().submit(text);
-        if let Some(nav) = nav {
-            self.run_nav(id, nav, cx);
-        }
-        cx.notify();
+        self.submit_in(self.active_id(), text, cx);
+    }
+
+    pub(super) fn submit_in(&mut self, id: TabKey, text: &str, cx: &mut Context<Self>) {
+        self.navigate_with(id, cx, |tab| tab.submit(text));
     }
 
     /// Goes back in the active tab.
     pub fn back(&mut self, cx: &mut Context<Self>) {
-        self.navigate_with(cx, BrowserTab::back);
+        self.navigate_with(self.active_id(), cx, BrowserTab::back);
     }
 
     /// Goes forward in the active tab.
     pub fn forward(&mut self, cx: &mut Context<Self>) {
-        self.navigate_with(cx, BrowserTab::forward);
+        self.navigate_with(self.active_id(), cx, BrowserTab::forward);
     }
 
     /// Reloads (or retries) the active tab.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
-        self.navigate_with(cx, BrowserTab::reload);
+        self.navigate_with(self.active_id(), cx, BrowserTab::reload);
     }
 
     /// Stops the active tab's load.
     pub fn stop(&mut self, cx: &mut Context<Self>) {
-        let id = self.active_id();
-        self.tabs.active_mut().stop();
+        self.stop_in(self.active_id(), cx);
+    }
+
+    pub(super) fn stop_in(&mut self, id: TabKey, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.tab_mut(id) {
+            tab.stop();
+        }
         if let Some(work) = self.work.get_mut(&id) {
             work.nav = None;
         }
         cx.notify();
     }
 
-    fn navigate_with(
+    /// Has tab `id` go somewhere: `f` says where, if anywhere.
+    pub(super) fn navigate_with(
         &mut self,
+        id: TabKey,
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut BrowserTab) -> Option<Nav>,
     ) {
-        let id = self.active_id();
         self.before_leaving(id, cx);
-        if let Some(nav) = f(self.tabs.active_mut()) {
+        if let Some(nav) = self.tabs.tab_mut(id).and_then(f) {
             self.run_nav(id, nav, cx);
         }
         cx.notify();
@@ -208,7 +213,9 @@ impl BrowserWindow {
         if let Some(tab) = self.tabs.tab_mut(id) {
             tab.note_scroll(page, anchor);
         }
-        self.find.apply(FindEvent::Close);
+        if id == self.active_id() {
+            self.find.apply(FindEvent::Close);
+        }
     }
 
     /// Tells the servers of pages they drove that those pages went (best effort: nothing
@@ -544,7 +551,12 @@ impl BrowserWindow {
 
     /// Answers the permission prompt the active tab shows.
     pub fn answer_prompt(&mut self, answer: Answer, cx: &mut Context<Self>) {
-        if let Some(prompt) = self.tabs.active().prompt() {
+        self.answer_prompt_of(self.active_id(), answer, cx);
+    }
+
+    /// Answers the permission prompt tab `id` shows.
+    pub fn answer_prompt_of(&mut self, id: TabKey, answer: Answer, cx: &mut Context<Self>) {
+        if let Some(prompt) = self.tabs.tab(id).and_then(BrowserTab::prompt) {
             // `false`: the prompt went meanwhile (its page was left); nothing to do.
             let _ = self.tabs.runtime().answer_prompt(prompt.id, answer);
         }
@@ -553,9 +565,15 @@ impl BrowserWindow {
 
     /// Revokes the active tab's granted permission pill `index`.
     pub fn revoke_pill(&mut self, index: usize, cx: &mut Context<Self>) {
-        let grants = self.tabs.active().grants();
-        if let Some((ask, _)) = grants.get(index) {
-            self.tabs.active().revoke(ask);
+        self.revoke_pill_of(self.active_id(), index, cx);
+    }
+
+    /// Revokes tab `id`'s granted permission pill `index`.
+    pub fn revoke_pill_of(&mut self, id: TabKey, index: usize, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.tab(id)
+            && let Some((ask, _)) = tab.grants().get(index)
+        {
+            tab.revoke(ask);
         }
         cx.notify();
     }

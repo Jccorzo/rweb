@@ -252,6 +252,10 @@ impl TabWork {
 
 /// What draws one tab's page.
 struct TabUi {
+    /// Its page area: whether the focus is in it.
+    page_focus: FocusHandle,
+    /// The field of its address, with the caret and what is half typed.
+    url: Entity<InputState>,
     document: Entity<DocumentFlow>,
     scene: Option<(TabId, Entity<Scene3dView>)>,
     shown: Option<(TabId, PageId)>,
@@ -276,7 +280,7 @@ struct TabUi {
     tips: overlay::SharedTips,
     /// The window's focus goes where the page's controls have it, when the page is drawn next.
     follow: Follow,
-    _subscription: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 /// Whether the focus is to go where the page's controls have it ([`rweb_view::Controls::focus`]).
@@ -367,20 +371,18 @@ pub struct BrowserWindow {
     work: HashMap<TabKey, TabWork>,
     embedder: Rc<BrowserEmbedder>,
     picker: Rc<dyn FilePicker>,
-    url: Entity<InputState>,
     find_input: Entity<InputState>,
     find: FindBar,
     devtools: Devtools,
     focus: FocusHandle,
-    /// The page area: whether the focus is in it.
-    page_focus: FocusHandle,
-    /// Whether the focus was in the page area when last checked
+    /// Whether the focus was in the active tab's page area when last checked
     /// ([`BrowserWindow::keep_page_focus`]).
     page_had_focus: bool,
     scene_options: Scene3dOptions,
     cookies: Option<CookieJar>,
     native: Option<Rc<dyn NativeWebViews>>,
-    engine_info: bool,
+    /// The tab whose engine popover is open.
+    engine_info: Option<TabKey>,
     smoke: Option<Smoke>,
     handle: AnyWindowHandle,
     _service: Task<()>,
@@ -397,7 +399,6 @@ impl BrowserWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let url = cx.new(|cx| InputState::new(window, cx).placeholder("Search or type an address"));
         let find_input = cx.new(|cx| InputState::new(window, cx).placeholder("Find in page"));
         let (view, own) = (cx.weak_entity(), window.window_handle());
         // Before any binding: what is open in a page has its keys first.
@@ -414,7 +415,6 @@ impl BrowserWindow {
             }
         });
         let subscriptions = vec![
-            cx.subscribe_in(&url, window, Self::on_url_event),
             cx.subscribe_in(&find_input, window, Self::on_find_event),
             keys,
         ];
@@ -445,17 +445,15 @@ impl BrowserWindow {
             work: HashMap::new(),
             embedder,
             picker,
-            url,
             find_input,
             find: FindBar::Closed,
             devtools: Devtools::Closed,
             focus: cx.focus_handle(),
-            page_focus: cx.focus_handle().tab_stop(false),
             page_had_focus: false,
             scene_options: Scene3dOptions::default(),
             cookies: None,
             native: None,
-            engine_info: false,
+            engine_info: None,
             smoke: None,
             handle: window.window_handle(),
             _service: service,
@@ -557,7 +555,7 @@ impl BrowserWindow {
     /// one does): the engine popover. Computed from the window's state, and handed to
     /// [`WebSurfaces::set_overlays`] whenever it changes.
     pub fn overlays(&self) -> usize {
-        usize::from(self.engine_info)
+        usize::from(self.engine_info.is_some())
     }
 
     fn sync_overlays(&self) {
@@ -566,15 +564,21 @@ impl BrowserWindow {
 
     /// Whether the engine popover is open.
     pub fn engine_info_open(&self) -> bool {
-        self.engine_info
+        self.engine_info.is_some()
     }
 
-    /// Opens or closes what the URL bar's engine badge says (an overlay over the page area).
+    /// Opens or closes what the engine badge of the active tab's URL bar says (an overlay over the
+    /// page area).
     pub fn toggle_engine_info(&mut self, cx: &mut Context<Self>) {
-        self.set_engine_info(!self.engine_info, cx);
+        self.toggle_engine_info_of(self.active_id(), cx);
     }
 
-    fn set_engine_info(&mut self, open: bool, cx: &mut Context<Self>) {
+    fn toggle_engine_info_of(&mut self, id: TabKey, cx: &mut Context<Self>) {
+        let open = self.engine_info != Some(id);
+        self.set_engine_info(open.then_some(id), cx);
+    }
+
+    fn set_engine_info(&mut self, open: Option<TabKey>, cx: &mut Context<Self>) {
         if self.engine_info != open {
             self.engine_info = open;
             self.sync_overlays();
@@ -585,16 +589,20 @@ impl BrowserWindow {
 
     /// Opens the web inspector of the active tab's HTML page (debug builds allow it).
     pub fn open_web_inspector(&mut self, cx: &mut Context<Self>) {
-        if let Slot::Web(w) = self.tabs.active().slot() {
+        self.open_web_inspector_of(self.active_id(), cx);
+    }
+
+    fn open_web_inspector_of(&mut self, id: TabKey, cx: &mut Context<Self>) {
+        if let Some(Slot::Web(w)) = self.tabs.tab(id).map(BrowserTab::slot) {
             let surface = w.surface;
             let result = self.tabs.web().with_surface(surface, |s| s.open_devtools());
-            if let Some(Err(e)) = result {
-                self.tabs
-                    .active_mut()
-                    .set_notice(format!("the web inspector did not open: {e}"));
+            if let Some(Err(e)) = result
+                && let Some(tab) = self.tabs.tab_mut(id)
+            {
+                tab.set_notice(format!("the web inspector did not open: {e}"));
             }
         }
-        self.set_engine_info(false, cx);
+        self.set_engine_info(None, cx);
     }
 
     fn release_native_focus(&self) {
@@ -615,10 +623,11 @@ impl BrowserWindow {
     /// or switching tabs while typing would leave it focused and gone, and every shortcut with
     /// it). The focus goes back to the window's root.
     fn keep_focus_drawn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let url_gone = !self.tabs.active().typing().is_text()
-            && gpui_kit::Focusable::focus_handle(self.url.read(cx), cx).is_focused(window);
-        let find_gone = !matches!(self.find, FindBar::Open { .. })
-            && gpui_kit::Focusable::focus_handle(self.find_input.read(cx), cx).is_focused(window);
+        let url_gone = self
+            .typing_in(window, cx)
+            .is_some_and(|id| id != self.active_id() || !self.tabs.active().typing().is_text());
+        let find_gone =
+            !matches!(self.find, FindBar::Open { .. }) && has_focus(&self.find_input, window, cx);
         if url_gone || find_gone {
             window.focus(&self.focus, cx);
         }
@@ -630,14 +639,22 @@ impl BrowserWindow {
     /// is not there. The frame that drops the element is the one being made, so the check
     /// runs again after it.
     fn keep_page_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let on_page = self.page_focus.contains_focused(window, cx);
+        let ui = self.ui.get(&self.active_id());
+        let on_page = ui.is_some_and(|ui| ui.page_focus.contains_focused(window, cx));
         let elsewhere = self.focus.contains_focused(window, cx)
-            || gpui_kit::Focusable::focus_handle(self.url.read(cx), cx).is_focused(window)
-            || gpui_kit::Focusable::focus_handle(self.find_input.read(cx), cx).is_focused(window);
+            || self.typing_in(window, cx).is_some()
+            || has_focus(&self.find_input, window, cx);
         if self.page_had_focus && !on_page && !elsewhere {
             window.focus(&self.focus, cx);
         }
         self.page_had_focus = on_page;
+    }
+
+    /// The tab the focus is in the address field of.
+    fn typing_in(&self, window: &Window, cx: &App) -> Option<TabKey> {
+        let mut fields = self.ui.iter();
+        let (id, _) = fields.find(|(_, ui)| has_focus(&ui.url, window, cx))?;
+        Some(*id)
     }
 
     /// The tabs.
@@ -680,24 +697,37 @@ impl BrowserWindow {
 
     /// The active tab's document view.
     pub fn document_view(&self) -> Option<&Entity<DocumentFlow>> {
-        let id = self.tabs.id(self.tabs.active_index())?;
+        self.document_of(self.active_id())
+    }
+
+    /// The document view of tab `id`, on whatever desk it is, once a frame was drawn since it was
+    /// opened.
+    pub fn document_of(&self, id: TabKey) -> Option<&Entity<DocumentFlow>> {
         self.ui.get(&id).map(|u| &u.document)
     }
 
     /// The active tab's scene view, while it shows a scene.
     pub fn scene_view(&self) -> Option<&Entity<Scene3dView>> {
-        let id = self.tabs.id(self.tabs.active_index())?;
-        self.ui.get(&id)?.scene.as_ref().map(|(_, s)| s)
+        self.ui
+            .get(&self.active_id())?
+            .scene
+            .as_ref()
+            .map(|(_, s)| s)
     }
 
     /// Where the active tab's interactive page is scrolled to, while it shows one: what its
     /// history entry will keep.
     pub fn page_scroll(&self) -> Option<ScrollAnchor> {
-        let page = self.ui.get(&self.active_id())?.scrolls.as_ref()?;
+        self.page_scroll_of(self.active_id())
+    }
+
+    /// Where the interactive page of tab `id` is scrolled to, on whatever desk the tab is.
+    pub fn page_scroll_of(&self, id: TabKey) -> Option<ScrollAnchor> {
+        let page = self.ui.get(&id)?.scrolls.as_ref()?;
         Some(page.anchor())
     }
 
-    fn active_id(&self) -> u64 {
+    fn active_id(&self) -> TabKey {
         self.tabs.id(self.tabs.active_index()).unwrap_or(0)
     }
 
@@ -716,24 +746,31 @@ impl BrowserWindow {
             if self.ui.contains_key(&id) {
                 continue;
             }
+            let url =
+                cx.new(|cx| InputState::new(window, cx).placeholder("Search or type an address"));
+            let typed = cx.subscribe_in(&url, window, move |this, url, ev, window, cx| {
+                this.on_url_event(id, url, ev, window, cx)
+            });
             let document = cx.new(|cx| DocumentFlow::new(window, cx));
-            let subscription = cx.subscribe(
+            let read = cx.subscribe(
                 &document,
                 move |this, _, ev: &DocumentFlowEvent, cx| match ev {
                     DocumentFlowEvent::LinkClicked { href } => this.follow_link(id, href, cx),
                     DocumentFlowEvent::LinkHovered { href } => {
                         this.link_hovered(id, href.clone(), cx)
                     }
-                    DocumentFlowEvent::FindUpdated(s) => {
+                    DocumentFlowEvent::FindUpdated(s) if id == this.active_id() => {
                         this.find.apply(FindEvent::Summary(*s));
                         cx.notify();
                     }
-                    DocumentFlowEvent::SelectionChanged => {}
+                    DocumentFlowEvent::FindUpdated(_) | DocumentFlowEvent::SelectionChanged => {}
                 },
             );
             self.ui.insert(
                 id,
                 TabUi {
+                    page_focus: cx.focus_handle().tab_stop(false),
+                    url,
                     document,
                     scene: None,
                     shown: None,
@@ -747,7 +784,7 @@ impl BrowserWindow {
                     overs: overlay::Overs::default(),
                     tips: overlay::SharedTips::default(),
                     follow: Follow::default(),
-                    _subscription: subscription,
+                    _subscriptions: [typed, read],
                 },
             );
         }
@@ -769,7 +806,7 @@ impl BrowserWindow {
 
     /// Opens a new tab.
     pub fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_engine_info(false, cx);
+        self.set_engine_info(None, cx);
         self.tabs.new_tab();
         self.ensure_ui(window, cx);
         self.await_shown(cx);
@@ -780,7 +817,14 @@ impl BrowserWindow {
 
     /// Closes tab `index`: its page, runtime tab, views and tasks go.
     pub fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_engine_info(false, cx);
+        self.set_engine_info(None, cx);
+        // Its address field goes with it.
+        if self
+            .typing_in(window, cx)
+            .is_some_and(|id| self.tabs.id(index) == Some(id))
+        {
+            window.focus(&self.focus, cx);
+        }
         self.tabs.close(index);
         self.send_departures(cx);
         self.ensure_ui(window, cx);
@@ -791,7 +835,7 @@ impl BrowserWindow {
 
     /// Makes tab `index` active.
     pub fn select_tab(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.set_engine_info(false, cx);
+        self.set_engine_info(None, cx);
         if self.tabs.select(index) {
             self.await_shown(cx);
             self.find.apply(FindEvent::Close);
@@ -803,29 +847,33 @@ impl BrowserWindow {
 
     /// Focuses the URL bar, starting from the page's address.
     pub fn focus_url(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_url_of(self.active_id(), window, cx);
+    }
+
+    fn focus_url_of(&mut self, id: TabKey, window: &mut Window, cx: &mut Context<Self>) {
         self.release_native_focus();
-        let current = self
-            .tabs
-            .active()
-            .address()
-            .map(|a| a.url())
-            .unwrap_or_default();
-        self.tabs.active_mut().type_event(TypingEvent::Focus {
+        let (Some(tab), Some(ui)) = (self.tabs.tab_mut(id), self.ui.get(&id)) else {
+            return;
+        };
+        let current = tab.address().map(|a| a.url()).unwrap_or_default();
+        tab.type_event(TypingEvent::Focus {
             current: current.clone(),
         });
-        let text = match self.tabs.active().typing() {
+        let text = match tab.typing() {
             Typing::Text { text } => text.clone(),
             _ => current,
         };
-        self.url.update(cx, |s, cx| {
+        ui.url.update(cx, |s, cx| {
             s.set_value(text, window, cx);
             s.focus(window, cx);
         });
         cx.notify();
     }
 
+    /// An event of the field of tab `id`'s address.
     fn on_url_event(
         &mut self,
+        id: TabKey,
         state: &Entity<InputState>,
         ev: &InputEvent,
         window: &mut Window,
@@ -838,21 +886,25 @@ impl BrowserWindow {
                 if let Some(ahead) = self.may_go(MayGo::Typed(&text), cx) {
                     ahead.detach();
                 }
-                self.tabs.active_mut().type_event(TypingEvent::Edit(text));
+                if let Some(tab) = self.tabs.tab_mut(id) {
+                    tab.type_event(TypingEvent::Edit(text));
+                }
             }
             InputEvent::PressEnter { .. } => {
                 let text = state.read(cx).value().to_string();
-                self.submit(&text, cx);
+                self.submit_in(id, &text, cx);
                 window.focus(&self.focus, cx);
             }
             InputEvent::Blur => {
                 // A blur is reported after the fact: when the bar has the focus again by now
                 // (a new tab focuses it right after a shortcut moved the focus away), it is
-                // not the user leaving the bar.
-                let refocused =
-                    gpui_kit::Focusable::focus_handle(state.read(cx), cx).is_focused(window);
-                if !refocused && self.tabs.active().typing().is_text() {
-                    self.tabs.active_mut().type_event(TypingEvent::Escape);
+                // not the user leaving the bar. Nor is it when the tab left the screen.
+                if !has_focus(state, window, cx)
+                    && self.tabs.desks().is_on_screen(id)
+                    && let Some(tab) = self.tabs.tab_mut(id)
+                    && tab.typing().is_text()
+                {
+                    tab.type_event(TypingEvent::Escape);
                 }
             }
             InputEvent::Focus => {}
@@ -1054,6 +1106,11 @@ impl BrowserWindow {
     }
 }
 
+/// Whether the focus is in the text field `field`.
+fn has_focus(field: &Entity<InputState>, window: &Window, cx: &App) -> bool {
+    gpui_kit::Focusable::focus_handle(field.read(cx), cx).is_focused(window)
+}
+
 fn chrome_button(
     id: &str,
     text: &str,
@@ -1078,30 +1135,9 @@ impl Render for BrowserWindow {
         if self.page_had_focus {
             cx.on_next_frame(window, |this, window, cx| this.keep_page_focus(window, cx));
         }
-        let page = self.render_page(window, cx);
-        let engine_info = self.render_engine_info(cx);
-        let notice = self.tabs.active().notice().map(|n| {
-            div()
-                .id("notice")
-                .test_support()
-                .aria_label(SharedString::from(n.to_owned()))
-                .flex()
-                .flex_row()
-                .gap(px(8.))
-                .px(px(8.))
-                .py(px(4.))
-                .bg(rgba(0xecfd_f5ff))
-                .text_size(px(12.))
-                .child(div().flex_1().child(SharedString::from(n.to_owned())))
-                .child(
-                    chrome_button("notice-dismiss", "×", "Dismiss").on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.tabs.active_mut().dismiss_notice();
-                            cx.notify();
-                        },
-                    )),
-                )
-        });
+        let id = self.active_id();
+        let page = self.render_page(id, window, cx);
+        let page_focus = self.ui.get(&id).map(|ui| ui.page_focus.clone());
         div()
             .id("browser")
             .key_context(KEY_CONTEXT)
@@ -1168,8 +1204,8 @@ impl Render for BrowserWindow {
                 this.page_key(event, window, cx);
             }))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
-                if this.engine_info {
-                    this.set_engine_info(false, cx);
+                if this.engine_info.is_some() {
+                    this.set_engine_info(None, cx);
                     return;
                 }
                 if this.tabs.active().typing().is_text() {
@@ -1181,22 +1217,22 @@ impl Render for BrowserWindow {
                 cx.notify();
             }))
             .child(self.render_tab_strip(cx))
-            .child(self.render_toolbar(cx))
-            .children(self.render_permissions(cx))
-            .children(notice)
+            .children(self.render_toolbar(id, cx))
+            .children(self.render_permissions(id, cx))
+            .children(self.render_notice(id, cx))
             .children(self.render_find(cx))
             .child(
                 div()
                     .id("page")
                     .test_support()
-                    .track_focus(&self.page_focus)
+                    .when_some(page_focus, |d, focus| d.track_focus(&focus))
                     .relative()
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
                     .child(page)
                     .child(page_area_reporter(self.tabs.web().clone()))
-                    .children(engine_info),
+                    .children(self.render_engine_info(id, cx)),
             )
             .children(self.render_devtools(cx))
     }

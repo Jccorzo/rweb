@@ -17,6 +17,7 @@ use super::{BrowserWindow, TabUi, page};
 use crate::page::PageFrame;
 use crate::scroll::Key;
 use crate::tab::{PageOutput, PageView};
+use crate::web::TabKey;
 
 actions!(
     rweb_browser,
@@ -212,8 +213,7 @@ impl BrowserWindow {
             let Some(page) = &ui.scrolls else {
                 return false;
             };
-            let here =
-                self.focus.is_focused(window) || self.page_focus.contains_focused(window, cx);
+            let here = self.focus.is_focused(window) || ui.page_focus.contains_focused(window, cx);
             let pressed = space && ui.focus.takes_space(window, cx);
             here && !pressed && ui.inputs.focused(window, cx).is_none() && page.key(key)
         });
@@ -262,10 +262,10 @@ impl BrowserWindow {
     ) {
         // The page has the keys while the focus is in it, or nowhere: not while it is in a field
         // or a button of the browser's, or what the browser shows lies over the page.
-        if !self.has_keys(window, cx) {
+        let id = self.active_id();
+        if !self.has_keys(id, window, cx) {
             return;
         }
-        let id = self.active_id();
         let tab = self.tabs.active_mut();
         let Some(node) = tab.shortcut(&stroke(&event.keystroke, cx)) else {
             return;
@@ -280,18 +280,23 @@ impl BrowserWindow {
         }
     }
 
-    /// Whether the page has the keys: the focus is in it, or nowhere, and nothing the browser shows
-    /// lies over it.
-    fn has_keys(&self, window: &Window, cx: &App) -> bool {
-        let on_page = self.page_focus.contains_focused(window, cx) || self.focus.is_focused(window);
-        on_page && !self.engine_info
+    /// Whether the page of tab `id` has the keys: the tab is the active one, the focus is in the
+    /// page, or nowhere, and nothing the browser shows lies over it.
+    fn has_keys(&self, id: TabKey, window: &Window, cx: &App) -> bool {
+        let Some(ui) = self.ui.get(&id).filter(|_| id == self.active_id()) else {
+            return false;
+        };
+        let on_page = ui.page_focus.contains_focused(window, cx) || self.focus.is_focused(window);
+        on_page && self.engine_info.is_none()
     }
 
     // --- Dialogs, popovers and menus of the page ---------------------------------------------
 
-    /// The page in front, when it is interactive and has a dialog, popover or menu open.
-    fn page_with_open(&mut self) -> Option<PageFrame> {
-        match self.tabs.active_mut().render() {
+    /// The page of tab `id`, when it is interactive and has a dialog, popover or menu open.
+    fn page_with_open(&mut self, id: TabKey) -> Option<PageFrame> {
+        // Nothing is open in what is not drawn as one.
+        self.ui.get(&id)?.scrolls.as_ref()?;
+        match self.tabs.tab_mut(id)?.render() {
             PageView::Page {
                 output: PageOutput::Element(frame),
                 ..
@@ -309,18 +314,18 @@ impl BrowserWindow {
         cx: &mut Context<Self>,
     ) -> bool {
         let m = &k.modifiers;
-        if m.control || m.alt || m.platform || m.function || !self.has_keys(window, cx) {
+        let id = self.active_id();
+        if m.control || m.alt || m.platform || m.function || !self.has_keys(id, window, cx) {
             return false;
         }
-        let id = self.active_id();
-        let Some(frame) = self.page_with_open() else {
+        let Some(frame) = self.page_with_open(id) else {
             return false;
         };
         // The controls hear where the focus is before they are asked what the key does with it.
         if let Some(action) = self.focus_to_tell(id, &frame, window, cx) {
             self.act_page(id, action, cx);
         }
-        let Some(frame) = self.page_with_open() else {
+        let Some(frame) = self.page_with_open(id) else {
             return false;
         };
         let (tree, controls) = (frame.tree(), frame.controls());
@@ -412,7 +417,7 @@ impl BrowserWindow {
         cx: &mut Context<Self>,
     ) {
         let (tree, controls) = (frame.tree(), frame.controls());
-        let has_keys = self.has_keys(window, cx);
+        let has_keys = self.has_keys(id, window, cx);
         let Some(ui) = self.ui.get_mut(&id) else {
             return;
         };
@@ -441,21 +446,21 @@ impl BrowserWindow {
     }
 
     /// The pointer was pressed anywhere in the window, before what is under it hears of it: what
-    /// the page has open and it is outside of closes.
+    /// a page on screen has open and it is outside of closes.
     pub(super) fn page_pressed(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let id = self.active_id();
-        let Some(frame) = self.page_with_open() else {
-            return;
-        };
-        let closes = frame.controls().open_overlays().any(|o| {
-            let overlay = frame.tree().overlay(o);
-            overlay.is_some_and(|o| o.kind != OverlayKind::Dialog)
-        });
-        if !closes {
-            return;
+        for id in self.tabs.desks().on_screen() {
+            let Some(frame) = self.page_with_open(id) else {
+                continue;
+            };
+            let closes = frame.controls().open_overlays().any(|o| {
+                let overlay = frame.tree().overlay(o);
+                overlay.is_some_and(|o| o.kind != OverlayKind::Dialog)
+            });
+            if closes {
+                let node = self.ui.get(&id).and_then(|ui| ui.overs.pressed(window));
+                self.act_page(id, rweb_view::Action::Press(node), cx);
+            }
         }
-        let node = self.ui.get(&id).and_then(|ui| ui.overs.pressed(window));
-        self.act_page(id, rweb_view::Action::Press(node), cx);
     }
 
     /// The pointer came onto a node with a tooltip of the page of tab `id`, or left one: another
@@ -475,15 +480,17 @@ impl BrowserWindow {
         cx.notify();
     }
 
-    /// The user pressed a key or a button of the pointer: a tooltip is in the way.
+    /// The user pressed a key or a button of the pointer: a tooltip is in the way, in whatever
+    /// square it is.
     pub(super) fn tip_sent_away(&mut self, cx: &mut Context<Self>) {
-        let id = self.active_id();
-        let away = |ui: &TabUi| ui.tips.borrow_mut().send_away();
-        if self.ui.get(&id).is_some_and(away) {
-            if let Some(work) = self.work.get_mut(&id) {
-                work.tip_wait = None;
+        for id in self.tabs.desks().on_screen() {
+            let away = |ui: &TabUi| ui.tips.borrow_mut().send_away();
+            if self.ui.get(&id).is_some_and(away) {
+                if let Some(work) = self.work.get_mut(&id) {
+                    work.tip_wait = None;
+                }
+                cx.notify();
             }
-            cx.notify();
         }
     }
 
@@ -495,7 +502,7 @@ impl BrowserWindow {
         href: &str,
         cx: &mut Context<Self>,
     ) {
-        if self.page_with_open().is_some() {
+        if self.page_with_open(id).is_some() {
             self.act_page(id, rweb_view::Action::Activate(node), cx);
         }
         self.follow_link(id, href, cx);

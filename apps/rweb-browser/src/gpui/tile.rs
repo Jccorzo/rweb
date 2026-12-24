@@ -17,35 +17,38 @@ use rweb_webview::surface::SurfaceBounds;
 
 use super::{BrowserWindow, TabModels, chrome_button, images, page, scroll};
 use crate::scroll::{AreaId, Axis};
-use crate::tab::{LoadState, PageOutput, PageView};
+use crate::tab::{BrowserTab, LoadState, PageOutput, PageView};
 use crate::urlbar::{EngineBadge, UrlBar};
-use crate::web::WebSurfaces;
+use crate::web::{TabKey, WebSurfaces};
 
 impl BrowserWindow {
+    /// What the page area of tab `id` shows.
     pub(super) fn render_page(
         &mut self,
+        id: TabKey,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let id = self.active_id();
         // The document page drawn before, and how much of it.
         let drawn = self.ui.get(&id).and_then(|ui| {
             let (tab, page) = ui.shown?;
             Some((tab, page, ui.document.read(cx).flow().block_count()))
         });
-        let view = self.tabs.active_mut().render_after(drawn);
+        let Some(tab) = self.tabs.tab_mut(id) else {
+            return div().into_any_element();
+        };
+        let view = tab.render_after(drawn);
         // The page's context: a running guest's, or the runtime tab's.
-        let runtime_ctx = self.tabs.active().page_context();
-        let queued = self.tabs.active().has_tasks();
-        if queued {
-            let tasks = self.tabs.active().tasks();
+        let runtime_ctx = tab.page_context();
+        if tab.has_tasks() {
+            let tasks = tab.tasks();
             self.run_tasks(id, tasks, cx);
         }
         let shows_page = matches!(view, PageView::Page { .. });
         if let Some(work) = self.work.get_mut(&id).filter(|_| !shows_page) {
             work.page_left();
         }
-        let Some(ui) = self.ui.get_mut(&id) else {
+        let (Some(tab), Some(ui)) = (self.tabs.tab(id), self.ui.get_mut(&id)) else {
             return div().into_any_element();
         };
         let (page, output, banner) = match view {
@@ -58,16 +61,17 @@ impl BrowserWindow {
             PageView::Error(e) => {
                 ui.no_page();
                 let (title, retry) = crate::tab::error_heading(&e);
+                let retry = retry.then_some(id);
                 return error_page(title, &e.to_string(), retry, cx).into_any_element();
             }
             PageView::Crashed(reason) => {
                 ui.no_page();
-                return error_page("The page crashed", &reason, true, cx).into_any_element();
+                return error_page("The page crashed", &reason, Some(id), cx).into_any_element();
             }
             PageView::Blocked { url, reason } => {
                 ui.no_page();
                 let title = format!("{url} was not shown");
-                return error_page(&title, &reason.to_string(), false, cx).into_any_element();
+                return error_page(&title, &reason.to_string(), None, cx).into_any_element();
             }
             PageView::Web {
                 url,
@@ -85,13 +89,11 @@ impl BrowserWindow {
             } => (page, output, banner),
         };
         let runtime_tab = runtime_ctx.as_ref().map(|c| c.tab);
-        let shown = self.tabs.active().loads_in().map(|t| (t, page));
+        let shown = tab.loads_in().map(|t| (t, page));
         // The load's page that continues data fetched ahead, or the page before that was started
         // again, is the same page to the reader.
         let continued = match (ui.shown, shown) {
-            (Some((t0, from)), Some((t1, to))) if t0 == t1 => {
-                self.tabs.active().page_moved(from, to)
-            }
+            (Some((t0, from)), Some((t1, to))) if t0 == t1 => tab.page_moved(from, to),
             _ => None,
         };
         let new_page = ui.shown != shown && continued.is_none();
@@ -113,6 +115,9 @@ impl BrowserWindow {
             let tab = self.tabs.tab_mut(id);
             restore = tab.and_then(|t| t.take_scroll_restore(page));
         }
+        let Some(tab) = self.tabs.tab(id) else {
+            return div().into_any_element();
+        };
         if !matches!(output, PageOutput::Scene(_)) {
             // Its models and frames go with the view.
             ui.scene = None;
@@ -127,15 +132,14 @@ impl BrowserWindow {
         }
         let body = match output {
             text @ (PageOutput::Document(_) | PageOutput::More(_)) => {
-                let growing = self.tabs.active().is_growing();
+                let growing = tab.is_growing();
                 ui.show_document(text, new_page.then_some(restore), growing, cx);
                 let document = ui.document.clone();
                 let all = document.read(cx).image_sources();
                 let over = all.len().saturating_sub(images::MAX_IMAGES);
                 let sources = all[..all.len() - over].to_vec();
                 let sources: Vec<&str> = sources.iter().map(String::as_str).collect();
-                ui.images
-                    .sync(&sources, over, id, self.tabs.active(), window, cx);
+                ui.images.sync(&sources, over, id, tab, window, cx);
                 document.update(cx, |d, cx| d.set_images(ui.images.shown(), cx));
                 document.into_any_element()
             }
@@ -165,13 +169,12 @@ impl BrowserWindow {
                 ui.inputs.sync(&frame, id, window, cx);
                 ui.focus.sync(frame.tree(), cx);
                 self.sync_focus(id, &frame, window, cx);
-                let Some(ui) = self.ui.get_mut(&id) else {
+                let (Some(tab), Some(ui)) = (self.tabs.tab(id), self.ui.get_mut(&id)) else {
                     return div().into_any_element();
                 };
                 let sources = page::image_sources(frame.tree());
                 // Its tree holds no more than may load.
-                ui.images
-                    .sync(&sources, 0, id, self.tabs.active(), window, cx);
+                ui.images.sync(&sources, 0, id, tab, window, cx);
                 let scrolls = ui
                     .scrolls
                     .get_or_insert_with(|| scroll::PageScrolls::new(restore));
@@ -245,8 +248,9 @@ impl BrowserWindow {
             .into_any_element()
     }
 
-    pub(super) fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let tab = self.tabs.active();
+    /// The toolbar of tab `id`.
+    pub(super) fn render_toolbar(&self, id: TabKey, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let tab = self.tabs.tab(id)?;
         let bar = tab.url_bar();
         let loading = matches!(bar, UrlBar::Loading { .. })
             || matches!(tab.load_state(), LoadState::Loading { .. });
@@ -260,25 +264,29 @@ impl BrowserWindow {
             .child(
                 chrome_button("back", "‹", "Back")
                     .when(!tab.history().can_go_back(), |d| d.opacity(0.4))
-                    .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.navigate_with(id, cx, BrowserTab::back)
+                    })),
             )
             .child(
                 chrome_button("forward", "›", "Forward")
                     .when(!tab.history().can_go_forward(), |d| d.opacity(0.4))
-                    .on_click(cx.listener(|this, _, _, cx| this.forward(cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.navigate_with(id, cx, BrowserTab::forward)
+                    })),
             );
         row = if loading {
             row.child(
                 chrome_button("stop", "✕", "Stop")
-                    .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| this.stop_in(id, cx))),
             )
         } else {
-            row.child(
-                chrome_button("reload", "↻", "Reload")
-                    .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
-            )
+            row.child(chrome_button("reload", "↻", "Reload").on_click(
+                cx.listener(move |this, _, _, cx| this.navigate_with(id, cx, BrowserTab::reload)),
+            ))
         };
-        row.child(self.render_url_bar(&bar, cx))
+        let row = row
+            .child(self.render_url_bar(id, tab, &bar, cx))
             .child(
                 chrome_button("find", "Find", "Find in page")
                     .on_click(cx.listener(|this, _, window, cx| this.open_find(window, cx))),
@@ -286,17 +294,23 @@ impl BrowserWindow {
             .child(
                 chrome_button("devtools-toggle", "Devtools", "Devtools")
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_devtools(window, cx))),
-            )
+            );
+        Some(row.into_any_element())
     }
 
-    fn render_url_bar(&self, bar: &UrlBar, cx: &mut Context<Self>) -> AnyElement {
-        let tab = self.tabs.active();
+    fn render_url_bar(
+        &self,
+        id: TabKey,
+        tab: &BrowserTab,
+        bar: &UrlBar,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let typing = tab.typing().clone();
         if let UrlBar::Editing { .. } = bar {
             return div()
                 .id("url-editing")
                 .flex_1()
-                .child(Input::new(&self.url))
+                .children(self.ui.get(&id).map(|ui| Input::new(&ui.url)))
                 .into_any_element();
         }
         let (security, host, path, full) = match tab.address() {
@@ -308,58 +322,60 @@ impl BrowserWindow {
             ),
             None => ("", String::new(), String::new(), String::new()),
         };
-        let status: Option<AnyElement> = match bar {
-            UrlBar::Loading { progress } => Some(
-                div()
-                    .id("url-progress")
-                    .test_support()
-                    .aria_label(SharedString::from(progress.label()))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(4.))
-                    .text_size(px(11.))
-                    .child(
-                        div().w(px(40.)).h(px(4.)).bg(rgba(0xd4d4_d8ff)).child(
-                            div()
-                                .h_full()
-                                .w(px(f32::from(progress.percent()) * 0.4))
-                                .bg(rgba(0x2563_ebff)),
-                        ),
-                    )
-                    .child(progress.label())
-                    .into_any_element(),
-            ),
-            UrlBar::Failed { error } => {
-                let retry = bar.offers_retry(&typing);
-                Some(
+        let status: Option<AnyElement> =
+            match bar {
+                UrlBar::Loading { progress } => Some(
                     div()
-                        .id("url-error")
+                        .id("url-progress")
                         .test_support()
-                        .aria_label(SharedString::from(error.clone()))
+                        .aria_label(SharedString::from(progress.label()))
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(6.))
+                        .gap(px(4.))
                         .text_size(px(11.))
-                        .text_color(rgba(0xb0_20_20_ff))
                         .child(
-                            div()
-                                .max_w(px(360.))
-                                .overflow_hidden()
-                                .child(SharedString::from(error.clone())),
+                            div().w(px(40.)).h(px(4.)).bg(rgba(0xd4d4_d8ff)).child(
+                                div()
+                                    .h_full()
+                                    .w(px(f32::from(progress.percent()) * 0.4))
+                                    .bg(rgba(0x2563_ebff)),
+                            ),
                         )
-                        .when(retry, |d| {
-                            d.child(
-                                chrome_button("retry", "Retry", "Retry")
-                                    .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
-                            )
-                        })
+                        .child(progress.label())
                         .into_any_element(),
-                )
-            }
-            UrlBar::Idle | UrlBar::Editing { .. } => None,
-        };
+                ),
+                UrlBar::Failed { error } => {
+                    let retry = bar.offers_retry(&typing);
+                    Some(
+                        div()
+                            .id("url-error")
+                            .test_support()
+                            .aria_label(SharedString::from(error.clone()))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.))
+                            .text_size(px(11.))
+                            .text_color(rgba(0xb0_20_20_ff))
+                            .child(
+                                div()
+                                    .max_w(px(360.))
+                                    .overflow_hidden()
+                                    .child(SharedString::from(error.clone())),
+                            )
+                            .when(retry, |d| {
+                                d.child(chrome_button("retry", "Retry", "Retry").on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.navigate_with(id, cx, BrowserTab::reload)
+                                    }),
+                                ))
+                            })
+                            .into_any_element(),
+                    )
+                }
+                UrlBar::Idle | UrlBar::Editing { .. } => None,
+            };
         div()
             .id("url")
             .test_support()
@@ -374,7 +390,7 @@ impl BrowserWindow {
             .rounded(px(6.))
             .bg(rgba(0xf4f4_f5ff))
             .cursor_text()
-            .on_click(cx.listener(|this, _, window, cx| this.focus_url(window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.focus_url_of(id, window, cx)))
             .children(tab.engine_badge().map(|badge| {
                 div()
                     .id("engine-badge")
@@ -388,9 +404,9 @@ impl BrowserWindow {
                         EngineBadge::Rust => rgba(0xffed_d5ff),
                         EngineBadge::Html => rgba(0xe0e7_ffff),
                     })
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        this.toggle_engine_info(cx);
+                        this.toggle_engine_info_of(id, cx);
                     }))
                     .child(badge.label())
             }))
@@ -426,8 +442,13 @@ impl BrowserWindow {
             .into_any_element()
     }
 
-    pub(super) fn render_permissions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let tab = self.tabs.active();
+    /// The permission prompt of tab `id` and the permissions its page has, if there are any.
+    pub(super) fn render_permissions(
+        &self,
+        id: TabKey,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let tab = self.tabs.tab(id)?;
         let prompt = tab.prompt();
         let grants = tab.grants();
         if prompt.is_none() && grants.is_empty() {
@@ -457,9 +478,9 @@ impl BrowserWindow {
                             "Allow on this page",
                             "Allow on this page",
                         )
-                        .on_click(
-                            cx.listener(|this, _, _, cx| this.answer_prompt(Answer::AllowPage, cx)),
-                        ),
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.answer_prompt_of(id, Answer::AllowPage, cx)
+                        })),
                     )
                     .child(
                         chrome_button(
@@ -467,13 +488,15 @@ impl BrowserWindow {
                             "Allow until quit",
                             "Allow until quit",
                         )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.answer_prompt(Answer::AllowSession, cx)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.answer_prompt_of(id, Answer::AllowSession, cx)
                         })),
                     )
-                    .child(chrome_button("prompt-deny", "Deny", "Deny").on_click(
-                        cx.listener(|this, _, _, cx| this.answer_prompt(Answer::Deny, cx)),
-                    )),
+                    .child(
+                        chrome_button("prompt-deny", "Deny", "Deny").on_click(cx.listener(
+                            move |this, _, _, cx| this.answer_prompt_of(id, Answer::Deny, cx),
+                        )),
+                    ),
             );
         }
         if !grants.is_empty() {
@@ -492,7 +515,7 @@ impl BrowserWindow {
                         .bg(rgba(0xe0e7_ffff))
                         .text_size(px(11.))
                         .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| this.revoke_pill(i, cx)))
+                        .on_click(cx.listener(move |this, _, _, cx| this.revoke_pill_of(id, i, cx)))
                         .child(SharedString::from(label))
                         .into_any_element()
                 })
@@ -500,6 +523,36 @@ impl BrowserWindow {
             col = col.child(div().flex().flex_row().gap(px(6.)).children(pills));
         }
         Some(col.into_any_element())
+    }
+
+    /// What the browser has to say to the user of tab `id`, if anything.
+    pub(super) fn render_notice(&self, id: TabKey, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let notice = self.tabs.tab(id)?.notice()?;
+        Some(
+            div()
+                .id("notice")
+                .test_support()
+                .aria_label(SharedString::from(notice.to_owned()))
+                .flex()
+                .flex_row()
+                .gap(px(8.))
+                .px(px(8.))
+                .py(px(4.))
+                .bg(rgba(0xecfd_f5ff))
+                .text_size(px(12.))
+                .child(div().flex_1().child(SharedString::from(notice.to_owned())))
+                .child(
+                    chrome_button("notice-dismiss", "×", "Dismiss").on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            if let Some(tab) = this.tabs.tab_mut(id) {
+                                tab.dismiss_notice();
+                            }
+                            cx.notify();
+                        },
+                    )),
+                )
+                .into_any_element(),
+        )
     }
 }
 
@@ -560,10 +613,11 @@ pub(super) fn page_area_reporter(web: Rc<WebSurfaces>) -> impl IntoElement {
     .size_full()
 }
 
+/// Why there is no page, with a button that has the tab `retry` try again.
 fn error_page(
     title: &str,
     detail: &str,
-    retry: bool,
+    retry: Option<TabKey>,
     cx: &mut Context<BrowserWindow>,
 ) -> impl IntoElement {
     div()
@@ -582,10 +636,11 @@ fn error_page(
                 .child(SharedString::from(title.to_owned())),
         )
         .child(SharedString::from(detail.to_owned()))
-        .when(retry, |d| {
+        .when_some(retry, |d, id| {
             d.child(
-                chrome_button("page-retry", "Try again", "Try again")
-                    .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
+                chrome_button("page-retry", "Try again", "Try again").on_click(cx.listener(
+                    move |this, _, _, cx| this.navigate_with(id, cx, BrowserTab::reload),
+                )),
             )
         })
 }

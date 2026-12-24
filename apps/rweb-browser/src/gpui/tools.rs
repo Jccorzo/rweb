@@ -6,15 +6,20 @@ use gpui_kit::{AnyElement, Context, FontWeight, SharedString, TestSupportExt as 
 use super::{BrowserWindow, chrome_button};
 use crate::devtools::{Snapshot, bytes_text};
 use crate::urlbar::EngineBadge;
+use crate::web::TabKey;
 
 impl BrowserWindow {
-    /// The engine popover: which engine shows the page and under which policy. Drawn over the
-    /// page area (an overlay: see [`BrowserWindow::overlays`]).
-    pub(super) fn render_engine_info(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.engine_info {
+    /// The engine popover of tab `id`, while it is open: which engine shows the page and under
+    /// which policy. Drawn over the page area (an overlay: see [`BrowserWindow::overlays`]).
+    pub(super) fn render_engine_info(
+        &self,
+        id: TabKey,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if self.engine_info != Some(id) {
             return None;
         }
-        let tab = self.tabs.active();
+        let tab = self.tabs.tab(id)?;
         let badge = tab.engine_badge();
         let what = badge.map_or("No page", EngineBadge::description);
         let line = Snapshot::of(tab).engine_line();
@@ -53,14 +58,14 @@ impl BrowserWindow {
                                     "Open web inspector",
                                     "Open web inspector",
                                 )
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.open_web_inspector(cx)),
-                                ),
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| this.open_web_inspector_of(id, cx),
+                                )),
                             )
                         })
                         .child(
                             chrome_button("engine-info-close", "Close", "Close").on_click(
-                                cx.listener(|this, _, _, cx| this.set_engine_info(false, cx)),
+                                cx.listener(|this, _, _, cx| this.set_engine_info(None, cx)),
                             ),
                         ),
                 )
