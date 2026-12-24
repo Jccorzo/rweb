@@ -28,8 +28,9 @@
 //!   `rweb.output`, the output so far) is checked against the memory's size and the limits
 //!   before anything is allocated or copied.
 //! - **Compiled modules** are kept in memory by hash (at most [`DEFAULT_CACHE_CAPACITY`], the
-//!   oldest dropped first). Nothing is cached on disk, and modules are only ever compiled from
-//!   their bytes (no precompiled code is loaded).
+//!   one asked for longest ago dropped first), a compile whose caller went away while it ran
+//!   included. Nothing is cached on disk, and modules are only ever compiled from their bytes
+//!   (no precompiled code is loaded).
 //!
 //! The engine uses Wasmtime's safe API only, with Cranelift and without WASI, the component
 //! model or async support.
@@ -109,7 +110,7 @@ pub struct WasmtimeEngine {
 struct Shared {
     engine: Engine,
     /// Where compiles run their parallel work.
-    pool: Arc<rayon::ThreadPool>,
+    pool: rayon::ThreadPool,
     cache: Mutex<ModuleCache>,
     ticker: Ticker,
     gate: Arc<CompileGate>,
@@ -238,16 +239,22 @@ impl Drop for TurnFuture {
     }
 }
 
-/// Compiled modules by hash, the oldest first out.
+/// Compiled modules by hash, the one asked for longest ago first out.
 struct ModuleCache {
     capacity: usize,
     modules: HashMap<ModuleHash, Module>,
+    /// The hashes of `modules`, the one asked for last at the back.
     order: VecDeque<ModuleHash>,
 }
 
 impl ModuleCache {
-    fn get(&self, hash: &ModuleHash) -> Option<Module> {
-        self.modules.get(hash).cloned()
+    /// The module compiled from the bytes with `hash`, if it is kept; it is then the last one
+    /// asked for.
+    fn get(&mut self, hash: &ModuleHash) -> Option<Module> {
+        let module = self.modules.get(hash).cloned()?;
+        self.order.retain(|h| h != hash);
+        self.order.push_back(*hash);
+        Some(module)
     }
 
     fn insert(&mut self, hash: ModuleHash, module: Module) {
@@ -436,7 +443,7 @@ impl WasmtimeEngine {
         Ok(Self {
             shared: Arc::new(Shared {
                 engine,
-                pool: Arc::new(pool),
+                pool,
                 cache: Mutex::new(ModuleCache {
                     capacity,
                     modules: HashMap::new(),
@@ -461,7 +468,7 @@ impl WasmtimeEngine {
 
     /// How many compiled modules it keeps now.
     pub fn cached_modules(&self) -> usize {
-        self.cache().modules.len()
+        self.shared.cache().modules.len()
     }
 
     /// An engine whose time is held ([`WasmtimeEngine::hold_time`]) from the start.
@@ -487,12 +494,11 @@ impl WasmtimeEngine {
         clock.lock().held = false;
         clock.changed.notify_all();
     }
+}
 
+impl Shared {
     fn cache(&self) -> std::sync::MutexGuard<'_, ModuleCache> {
-        self.shared
-            .cache
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        self.cache.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -510,35 +516,40 @@ impl GuestEngine for WasmtimeEngine {
         module: VerifiedModule,
     ) -> LocalFuture<Result<Rc<dyn GuestModule>, StopReason>> {
         let hash = module.hash();
-        if let Some(compiled) = self.cache().get(&hash) {
-            let shared = self.shared.clone();
+        let shared = self.shared.clone();
+        let cached = shared.cache().get(&hash);
+        if let Some(compiled) = cached {
             return Box::pin(async move { wrap(shared, compiled) });
         }
-        let this = self.clone();
         Box::pin(async move {
-            let turn = this.shared.gate.turn().await;
+            let turn = shared.gate.turn().await;
             // Compiled by someone else while this one waited.
-            let cached = this.cache().get(&hash);
+            let cached = shared.cache().get(&hash);
             if let Some(compiled) = cached {
-                return wrap(this.shared, compiled);
+                return wrap(shared, compiled);
             }
             let (reply, answer) = oneshot();
-            let engine = this.shared.engine.clone();
-            let pool = this.shared.pool.clone();
             let bytes = module.bytes().clone();
+            let of_thread = shared.clone();
             std::thread::Builder::new()
                 .name("rweb-guest-compile".into())
                 .spawn(move || {
+                    let shared = of_thread;
                     // Inside the pool, Cranelift's parallel work runs on its threads (a panic
                     // comes back to this thread, which then drops the reply).
-                    reply.send(pool.install(|| compile(&engine, &bytes)));
-                    // The turn ends with the work, even when nobody waits for the answer.
+                    let compiled = shared.pool.install(|| compile(&shared.engine, &bytes));
+                    // Kept before the turn ends: whoever has the next one finds it, even when
+                    // nobody waits for the answer any more.
+                    if let Ok(module) = &compiled {
+                        shared.cache().insert(hash, module.clone());
+                    }
+                    reply.send(compiled);
+                    // The turn ends with the work.
                     drop(turn);
                 })
                 .map_err(|e| StopReason::Engine(format!("no compile thread: {e}")))?;
             let compiled = answer.await??;
-            this.cache().insert(hash, compiled.clone());
-            wrap(this.shared, compiled)
+            wrap(shared, compiled)
         })
     }
 }
