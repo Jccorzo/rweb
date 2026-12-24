@@ -725,7 +725,9 @@ be done (`StageRefused`), and then nothing changed. The window keeps no second c
   top meanwhile.
 - **Motion** (module `flight`). A tab flies between the bar and the stage along a curve that depends on
   the edge the bar is at, and a square goes to its new place on a spring, at once while a gutter is
-  dragged. Both are computed from the times the caller gives; nothing there reads a clock.
+  dragged. `StageMotion::settle` is told what the stage is and what flies in one call, and has each
+  card begin where its tab is by then and look as that does, so one sent back in the air turns round
+  there. All of it is computed from the times the caller gives; nothing there reads a clock.
 
 What is on screen (`Desks::on_screen`) decides the rest: what is fetched and connected to ahead, what
 may be read across squares, what the stage's find counts, and which web views are to show

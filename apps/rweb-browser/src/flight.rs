@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use crate::bsp::{StageLayout, TILE_RADIUS_PX, TileRect};
+use crate::bsp::{StageLayout, TileRect};
 use crate::desks::DockEdge;
 use crate::web::TabKey;
 
@@ -55,7 +55,7 @@ impl FlightDir {
 pub struct FlightPose {
     /// Where it is, and how large.
     pub rect: TileRect,
-    /// Its corner radius, in pixels: a square's at the stage, a pill's at the bar.
+    /// Its corner radius, in pixels: its square's at the stage, a pill's at the bar.
     pub radius: f32,
     /// How it leans, in degrees clockwise: to the way it goes, and upright at both ends.
     pub tilt: f32,
@@ -63,12 +63,35 @@ pub struct FlightPose {
     pub opacity: f32,
 }
 
+impl FlightPose {
+    /// At the stage's end of its way: as the square it was, or will be.
+    pub fn at_square(look: TileLook) -> Self {
+        Self {
+            rect: look.rect,
+            radius: look.radius,
+            tilt: 0.0,
+            opacity: 1.0,
+        }
+    }
+
+    /// At the bar's end of its way: on its pill, as round as that.
+    pub fn at_pill(pill: TileRect) -> Self {
+        Self {
+            rect: pill,
+            radius: pill.w.min(pill.h) / 2.0,
+            tilt: 0.0,
+            opacity: BAR_OPACITY,
+        }
+    }
+}
+
 /// A tab's flight between the bar and the stage: along a quadratic Bezier curve that bends away
-/// from the straight line, by the edge the bar is at.
+/// from the straight line, by the edge the bar is at. On its way the card goes from how it looks
+/// at the one end to how it looks at the other.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BezierFlight {
-    from: TileRect,
-    to: TileRect,
+    from: FlightPose,
+    to: FlightPose,
     control: (f32, f32),
     direction: FlightDir,
     started_at: Duration,
@@ -78,13 +101,13 @@ impl BezierFlight {
     /// A flight from `from` to `to`, with the bar at `edge`, that begins at `started_at`. Before
     /// that the card is at `from`: tabs that fly together begin one after the other this way.
     pub fn new(
-        from: TileRect,
-        to: TileRect,
+        from: FlightPose,
+        to: FlightPose,
         edge: DockEdge,
         direction: FlightDir,
         started_at: Duration,
     ) -> Self {
-        let ((x0, y0), (x1, y1)) = (from.center(), to.center());
+        let ((x0, y0), (x1, y1)) = (from.rect.center(), to.rect.center());
         let to_bar = direction == FlightDir::ToBar;
         let sideways = if x1 >= x0 { -16.0 } else { 16.0 };
         let (bend_x, bend_y) = match (edge, to_bar) {
@@ -131,37 +154,29 @@ impl BezierFlight {
     pub fn at(&self, now: Duration) -> FlightPose {
         let progress = self.progress(now);
         if progress >= 1.0 {
-            return self.pose(self.to, 1.0, 0.0);
+            return self.to;
         }
         let t = 1.0 - (1.0 - progress).powi(3);
         let between = |a: f32, b: f32| a + (b - a) * t;
         let on_curve = |a: f32, c: f32, b: f32| {
             (1.0 - t) * (1.0 - t) * a + 2.0 * (1.0 - t) * t * c + t * t * b
         };
-        let ((x0, y0), (x1, y1)) = (self.from.center(), self.to.center());
+        let (from, to) = (&self.from, &self.to);
+        let ((x0, y0), (x1, y1)) = (from.rect.center(), to.rect.center());
         let x = on_curve(x0, self.control.0, x1);
         let y = on_curve(y0, self.control.1, y1);
         let (w, h) = (
-            between(self.from.w, self.to.w),
-            between(self.from.h, self.to.h),
+            between(from.rect.w, to.rect.w),
+            between(from.rect.h, to.rect.h),
         );
         let lean = if x1 >= x0 { 1.0 } else { -1.0 };
-        let tilt = lean * MAX_TILT_DEGREES * (std::f32::consts::PI * t).sin();
-        self.pose(TileRect::new(x - w / 2.0, y - h / 2.0, w, h), t, tilt)
-    }
-
-    fn pose(&self, rect: TileRect, t: f32, tilt: f32) -> FlightPose {
-        let pill = |r: &TileRect| r.w.min(r.h) / 2.0;
-        // How far it is from the stage's end of its way.
-        let (away, bar) = match self.direction {
-            FlightDir::ToBar => (t, pill(&self.to)),
-            FlightDir::ToStage => (1.0 - t, pill(&self.from)),
-        };
+        let lean = lean * MAX_TILT_DEGREES * (std::f32::consts::PI * t).sin();
         FlightPose {
-            rect,
-            radius: TILE_RADIUS_PX + (bar - TILE_RADIUS_PX) * away,
-            tilt,
-            opacity: 1.0 + (BAR_OPACITY - 1.0) * away,
+            rect: TileRect::new(x - w / 2.0, y - h / 2.0, w, h),
+            radius: between(from.radius, to.radius),
+            // One that turned round in the air leans already.
+            tilt: (between(from.tilt, to.tilt) + lean).clamp(-MAX_TILT_DEGREES, MAX_TILT_DEGREES),
+            opacity: between(from.opacity, to.opacity),
         }
     }
 }
@@ -277,10 +292,21 @@ impl RectSpring {
     }
 }
 
+/// A tab that flies between the bar and the stage: one [`StageMotion::settle`] is told of, for
+/// each flight among [`crate::desks::StageEffect`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Flyer {
+    /// The tab.
+    pub tab: TabKey,
+    /// Which way it goes.
+    pub direction: FlightDir,
+    /// The bar's end of its way: its pill, or where the user let go of that.
+    pub pill: TileRect,
+}
+
 /// Everything that moves on a stage: the springs of its squares and the flights of tabs between it
-/// and the bar, by tab. The window says what the stage is ([`StageMotion::settle`]) and what flies
-/// ([`StageMotion::fly`], for the flights among [`crate::desks::StageEffect`]), and draws what it
-/// is told is where.
+/// and the bar, by tab. The window says what the stage is and what flies ([`StageMotion::settle`]),
+/// and draws what it is told is where.
 #[derive(Clone, Debug, Default)]
 pub struct StageMotion {
     squares: BTreeMap<TabKey, RectSpring>,
@@ -291,13 +317,43 @@ impl StageMotion {
     /// The stage is `layout` from `now` on, with corners of `radius` pixels: its squares go there,
     /// one that was not on it is there at once (it flies in, or was opened there), and one that is
     /// not on it any more goes. `resizing_live`: a gutter is being dragged ([`RectSpring::aim`]).
+    ///
+    /// `flyers` fly from `now` on, with the bar at `edge`. A card begins where the tab is and looks
+    /// as that does: one in the air already turns round there, a square leaves from where it is by
+    /// now, and a docked tab from its pill. A tab that is nowhere on screen at the stage's end of
+    /// its way (a narrow window does not show every square) does not fly.
     pub fn settle(
         &mut self,
         layout: &StageLayout,
         radius: f32,
         resizing_live: bool,
+        flyers: &[Flyer],
+        edge: DockEdge,
         now: Duration,
     ) {
+        // Before the squares that left are gone, and the flights to them.
+        for flyer in flyers {
+            let (tab, pill) = (flyer.tab, FlightPose::at_pill(flyer.pill));
+            let in_the_air = self.flight(tab, now);
+            let (from, to) = match flyer.direction {
+                FlightDir::ToBar => {
+                    let square = self.square(tab, now).map(FlightPose::at_square);
+                    (in_the_air.or(square), Some(pill))
+                }
+                FlightDir::ToStage => {
+                    let place = layout.rects.get(&tab);
+                    let place = place.map(|rect| TileLook {
+                        rect: *rect,
+                        radius,
+                    });
+                    (in_the_air.or(Some(pill)), place.map(FlightPose::at_square))
+                }
+            };
+            if let Some((from, to)) = from.zip(to) {
+                let flight = BezierFlight::new(from, to, edge, flyer.direction, now);
+                self.flights.insert(tab, flight);
+            }
+        }
         self.squares.retain(|tab, _| layout.rects.contains_key(tab));
         self.flights.retain(|tab, flight| {
             flight.direction == FlightDir::ToBar || layout.rects.contains_key(tab)
@@ -313,22 +369,6 @@ impl StageMotion {
         }
     }
 
-    /// `tab` flies from `now` on, from `from` to `to`, with the bar at `edge`. One that is in the
-    /// air already turns round from where it is.
-    pub fn fly(
-        &mut self,
-        tab: TabKey,
-        from: TileRect,
-        to: TileRect,
-        edge: DockEdge,
-        direction: FlightDir,
-        now: Duration,
-    ) {
-        let from = self.flight(tab, now).map_or(from, |pose| pose.rect);
-        let flight = BezierFlight::new(from, to, edge, direction, now);
-        self.flights.insert(tab, flight);
-    }
-
     /// How the card of `tab` looks at `now`, while it is in the air: drawn over everything, and its
     /// square not at all.
     pub fn flight(&self, tab: TabKey, now: Duration) -> Option<FlightPose> {
@@ -341,7 +381,8 @@ impl StageMotion {
     }
 
     /// Takes the tabs whose flight is over at `now` out of the air: each, and which way it went.
-    /// A square goes on from where its card landed, if its place is elsewhere by now.
+    /// A square goes on from where its card landed, and as it looked there, if its place is
+    /// elsewhere by now.
     pub fn land(&mut self, now: Duration) -> Vec<(TabKey, FlightDir)> {
         let landed: Vec<_> = self
             .flights
@@ -354,10 +395,10 @@ impl StageMotion {
             if flight.direction == FlightDir::ToStage
                 && let Some(square) = self.squares.get_mut(tab)
             {
-                let (to, radius) = (square.to, square.to.radius);
+                let to = square.to;
                 *square = RectSpring::at_rest(TileLook {
-                    rect: flight.to,
-                    radius,
+                    rect: flight.to.rect,
+                    radius: flight.to.radius,
                 });
                 square.aim(to, false, now);
             }
@@ -390,7 +431,10 @@ mod tests {
         DockEdge::Left,
         DockEdge::Right,
     ];
-    const SQUARE: TileRect = TileRect::new(100.0, 200.0, 600.0, 400.0);
+    const SQUARE: TileLook = TileLook {
+        rect: TileRect::new(100.0, 200.0, 600.0, 400.0),
+        radius: 13.0,
+    };
 
     fn ms(ms: u64) -> Duration {
         Duration::from_millis(ms)
@@ -406,8 +450,28 @@ mod tests {
         }
     }
 
+    /// The ends of a flight between [`SQUARE`] and the pill of a bar at `edge`: from, and to.
+    fn ends(edge: DockEdge, direction: FlightDir) -> (FlightPose, FlightPose) {
+        let (square, pill) = (
+            FlightPose::at_square(SQUARE),
+            FlightPose::at_pill(pill(edge)),
+        );
+        match direction {
+            FlightDir::ToBar => (square, pill),
+            FlightDir::ToStage => (pill, square),
+        }
+    }
+
     fn near(a: (f32, f32), b: (f32, f32)) -> bool {
         (a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.01
+    }
+
+    /// Whether two looks cannot be told apart.
+    fn same(a: FlightPose, b: FlightPose) -> bool {
+        near(a.rect.center(), b.rect.center())
+            && near((a.rect.w, a.rect.h), (b.rect.w, b.rect.h))
+            && near((a.radius, a.tilt), (b.radius, b.tilt))
+            && (a.opacity - b.opacity).abs() < 0.001
     }
 
     #[test]
@@ -418,12 +482,10 @@ mod tests {
             (DockEdge::Left, (-28.0, -16.0), (24.0, -16.0)),
             (DockEdge::Right, (28.0, -16.0), (-24.0, -16.0)),
         ] {
-            for (from, to, direction, bend) in [
-                (SQUARE, pill(edge), FlightDir::ToBar, to_bar),
-                (pill(edge), SQUARE, FlightDir::ToStage, to_stage),
-            ] {
+            for (direction, bend) in [(FlightDir::ToBar, to_bar), (FlightDir::ToStage, to_stage)] {
+                let (from, to) = ends(edge, direction);
                 let flight = BezierFlight::new(from, to, edge, direction, ms(0));
-                let ((x0, y0), (x1, y1)) = (from.center(), to.center());
+                let ((x0, y0), (x1, y1)) = (from.rect.center(), to.rect.center());
                 let (x, y) = flight.control();
                 let bent = (x - (x0 + x1) / 2.0, y - (y0 + y1) / 2.0);
                 assert!(near(bent, bend), "{edge:?} {direction:?}: {bent:?}");
@@ -434,22 +496,19 @@ mod tests {
     #[test]
     fn a_flight_is_where_its_time_says_and_ends_in_its_place() {
         for edge in EDGES {
-            for (from, to, direction, takes) in [
-                (SQUARE, pill(edge), FlightDir::ToBar, 380),
-                (pill(edge), SQUARE, FlightDir::ToStage, 420),
-            ] {
+            for (direction, takes) in [(FlightDir::ToBar, 380), (FlightDir::ToStage, 420)] {
+                let (from, to) = ends(edge, direction);
                 let began = ms(5000);
                 let flight = BezierFlight::new(from, to, edge, direction, began);
                 // It waits at its beginning until it begins.
                 for early in [ms(0), began] {
                     let pose = flight.at(early);
-                    assert!(near(pose.rect.center(), from.center()));
-                    assert_eq!((pose.rect.w, pose.rect.h, pose.tilt), (from.w, from.h, 0.0));
+                    assert!(same(pose, from), "{pose:?}");
                 }
                 assert!(!flight.has_landed(began + ms(takes - 1)));
                 for late in [takes, takes + 5000] {
                     assert!(flight.has_landed(began + ms(late)));
-                    assert_eq!(flight.at(began + ms(late)).rect, to);
+                    assert_eq!(flight.at(began + ms(late)), to);
                 }
                 let (stage, bar) = match direction {
                     FlightDir::ToBar => (flight.at(began), flight.at(began + ms(takes))),
@@ -470,9 +529,27 @@ mod tests {
                     assert!((12.99..=14.01).contains(&pose.radius));
                     last = pose;
                 }
-                assert!(flight.at(began + ms(80)).tilt.abs() > 1.0);
+                // It leans the way it goes, and is most of the way there when half its time is over.
+                let half = flight.at(began + ms(takes / 2));
+                let way = to.rect.center().0 - from.rect.center().0;
+                assert!(flight.at(began + ms(80)).tilt * way.signum() > 1.0);
+                assert!((half.rect.w - from.rect.w) / (to.rect.w - from.rect.w) > 0.8);
             }
         }
+    }
+
+    #[test]
+    fn a_card_that_leans_already_leans_no_more_than_one_may() {
+        let edge = DockEdge::Left;
+        let (from, to) = ends(edge, FlightDir::ToStage);
+        let from = FlightPose {
+            tilt: MAX_TILT_DEGREES,
+            ..from
+        };
+        let flight = BezierFlight::new(from, to, edge, FlightDir::ToStage, ms(0));
+        let most = (0..420).map(|t| flight.at(ms(t)).tilt).fold(0.0, f32::max);
+        assert_eq!(most, MAX_TILT_DEGREES);
+        assert_eq!(flight.at(ms(420)).tilt, 0.0);
     }
 
     fn look(x: f32, w: f32, radius: f32) -> TileLook {
@@ -561,47 +638,62 @@ mod tests {
         assert_eq!(spring.at(ms(50)), look(30.0, 300.0, 13.0));
     }
 
-    fn stage(keys: &[TabKey]) -> (StageLayout, f32) {
+    /// The tabs `keys` are the squares of `motion`'s stage from `now` on, and `flyers` fly, with the
+    /// bar at the left; where the squares are.
+    fn stage(
+        motion: &mut StageMotion,
+        keys: &[TabKey],
+        flyers: &[(TabKey, FlightDir)],
+        now: Duration,
+    ) -> BTreeMap<TabKey, TileRect> {
         let mode = StageFrameMode::of(keys.len(), false, false);
-        let stage = TileRect::new(0.0, 40.0, 1200.0, 760.0);
-        let tree = BspNode::balanced(keys).unwrap();
-        (tree.layout(stage, mode), mode.radius())
+        let stage = TileRect::new(200.0, 0.0, 1000.0, 800.0);
+        let layout = BspNode::balanced(keys).unwrap().layout(stage, mode);
+        let edge = DockEdge::Left;
+        let flyers = flyers.iter().map(|(tab, direction)| Flyer {
+            tab: *tab,
+            direction: *direction,
+            pill: pill(edge),
+        });
+        let flyers: Vec<Flyer> = flyers.collect();
+        motion.settle(&layout, mode.radius(), false, &flyers, edge, now);
+        layout.rects
+    }
+
+    /// How `tab` looks on screen at `now`: its card while it is in the air, else its square.
+    fn drawn(motion: &StageMotion, tab: TabKey, now: Duration) -> FlightPose {
+        let square = motion.square(tab, now).map(FlightPose::at_square);
+        motion.flight(tab, now).or(square).unwrap()
     }
 
     #[test]
     fn a_stage_moves_its_squares_and_says_when_nothing_does() {
         let mut motion = StageMotion::default();
-        let (one, radius) = stage(&[1]);
-        motion.settle(&one, radius, false, ms(0));
+        let one = stage(&mut motion, &[1], &[], ms(0));
         assert!(
             !motion.is_moving(ms(0)),
             "the first square is there at once"
         );
         // A second one flies in: the first makes room, its corners go round.
-        let (two, radius) = stage(&[1, 2]);
-        motion.settle(&two, radius, false, ms(100));
-        let (edge, to) = (DockEdge::Top, two.rects[&2]);
-        motion.fly(2, pill(edge), to, edge, FlightDir::ToStage, ms(100));
+        let two = stage(&mut motion, &[1, 2], &[(2, FlightDir::ToStage)], ms(100));
         let first = motion.square(1, ms(100)).unwrap();
-        assert_eq!((first.rect, first.radius), (one.rects[&1], 0.0));
-        assert_eq!(motion.square(2, ms(100)).unwrap().rect, to);
+        assert_eq!((first.rect, first.radius), (one[&1], 0.0));
+        assert_eq!(motion.square(2, ms(100)).unwrap().rect, two[&2]);
         assert!(motion.is_moving(ms(100)));
         assert_eq!(motion.flying().collect::<Vec<_>>(), [2]);
         assert_eq!(motion.flight(1, ms(100)), None);
-        assert_eq!(motion.flight(2, ms(100)).unwrap().rect, pill(edge));
+        let pill = FlightPose::at_pill(pill(DockEdge::Left));
+        assert!(same(motion.flight(2, ms(100)).unwrap(), pill));
         assert_eq!(motion.land(ms(519)), []);
         assert_eq!(motion.land(ms(520)), [(2, FlightDir::ToStage)]);
         assert_eq!(motion.land(ms(520)), [], "once");
         assert_eq!(motion.flying().count(), 0);
         assert!(!motion.is_moving(ms(1000)));
         let first = motion.square(1, ms(1000)).unwrap();
-        assert_eq!((first.rect, first.radius), (two.rects[&1], 13.0));
+        assert_eq!((first.rect, first.radius), (two[&1], 13.0));
 
         // The first goes: its card flies on when its square is gone.
-        let (last, radius) = stage(&[2]);
-        motion.settle(&last, radius, false, ms(1000));
-        let from = two.rects[&1];
-        motion.fly(1, from, pill(edge), edge, FlightDir::ToBar, ms(1000));
+        stage(&mut motion, &[2], &[(1, FlightDir::ToBar)], ms(1000));
         assert_eq!(motion.square(1, ms(1000)), None);
         assert!(
             motion.is_moving(ms(9000)),
@@ -612,43 +704,79 @@ mod tests {
     }
 
     #[test]
-    fn a_tab_called_back_in_the_air_turns_round_where_it_is() {
-        let mut motion = StageMotion::default();
-        let (two, radius) = stage(&[1, 2]);
-        let (one, solo) = stage(&[1]);
-        motion.settle(&one, solo, false, ms(0));
-        let edge = DockEdge::Left;
-        motion.fly(2, two.rects[&2], pill(edge), edge, FlightDir::ToBar, ms(0));
-        let there = motion.flight(2, ms(120)).unwrap().rect;
-        motion.settle(&two, radius, false, ms(120));
-        let to = two.rects[&2];
-        motion.fly(2, pill(edge), to, edge, FlightDir::ToStage, ms(120));
-        let back = motion.flight(2, ms(120)).unwrap().rect;
-        assert!(near(back.center(), there.center()));
-        assert_eq!((back.w, back.h), (there.w, there.h));
-        // One flight, whose end is its own.
-        assert_eq!(motion.land(ms(380)), []);
-        assert_eq!(motion.land(ms(540)), [(2, FlightDir::ToStage)]);
-
-        // Docked before it landed, or its desk left: it does not land on the stage.
-        motion.fly(2, pill(edge), to, edge, FlightDir::ToStage, ms(600));
-        motion.settle(&one, solo, false, ms(700));
-        assert_eq!(motion.flying().count(), 0);
+    fn a_tab_sent_back_in_the_air_turns_round_where_it_is_and_as_it_looks() {
+        for (there, back) in [
+            (FlightDir::ToBar, FlightDir::ToStage),
+            (FlightDir::ToStage, FlightDir::ToBar),
+        ] {
+            // Which squares there are when tab 2 flies that way.
+            let squares = |direction| match direction {
+                FlightDir::ToBar => &[1][..],
+                FlightDir::ToStage => &[1, 2],
+            };
+            let mut motion = StageMotion::default();
+            stage(&mut motion, squares(back), &[], ms(0));
+            stage(&mut motion, squares(there), &[(2, there)], ms(0));
+            let before = drawn(&motion, 2, ms(80));
+            assert!(before.tilt.abs() > 1.0 && before.opacity < 0.9);
+            stage(&mut motion, squares(back), &[(2, back)], ms(80));
+            assert!(same(drawn(&motion, 2, ms(80)), before), "{back:?}");
+            // One flight, whose end is its own.
+            assert_eq!(motion.land(ms(79) + back.duration()), []);
+            assert_eq!(motion.land(ms(80) + back.duration()), [(2, back)]);
+        }
     }
 
     #[test]
-    fn a_square_whose_place_changed_in_the_air_goes_on_from_where_it_landed() {
+    fn a_square_leaves_from_where_it_is_and_as_it_looks() {
         let mut motion = StageMotion::default();
-        let (two, radius) = stage(&[1, 2]);
-        motion.settle(&two, radius, false, ms(0));
-        let (edge, to) = (DockEdge::Bottom, two.rects[&2]);
-        motion.fly(2, pill(edge), to, edge, FlightDir::ToStage, ms(0));
-        let (three, radius) = stage(&[1, 2, 3]);
-        motion.settle(&three, radius, false, ms(100));
-        motion.land(ms(420));
-        assert_eq!(motion.square(2, ms(420)).unwrap().rect, to, "no leap");
-        assert!(motion.is_moving(ms(420)));
-        let rested = motion.square(2, ms(1500)).unwrap();
-        assert_eq!(rested.rect, three.rects[&2]);
+        // The only square: from edge to edge, with no round corners.
+        stage(&mut motion, &[1], &[], ms(0));
+        let before = drawn(&motion, 1, ms(0));
+        assert_eq!(before.radius, 0.0);
+        stage(&mut motion, &[2], &[(1, FlightDir::ToBar)], ms(0));
+        assert!(same(drawn(&motion, 1, ms(0)), before));
+        // One that still makes room for another.
+        stage(&mut motion, &[2, 3], &[], ms(1000));
+        let before = drawn(&motion, 2, ms(1050));
+        assert!(before.radius > 1.0 && before.radius < 12.0);
+        stage(&mut motion, &[3], &[(2, FlightDir::ToBar)], ms(1050));
+        assert!(same(drawn(&motion, 2, ms(1050)), before));
+    }
+
+    #[test]
+    fn a_card_lands_as_its_square_looks() {
+        let mut motion = StageMotion::default();
+        let lands = |motion: &mut StageMotion, tab, now| {
+            let before = drawn(motion, tab, now);
+            assert_eq!(motion.land(now), [(tab, FlightDir::ToStage)]);
+            assert!(same(drawn(motion, tab, now), before), "a leap at {now:?}");
+        };
+        // As the only square.
+        stage(&mut motion, &[1], &[(1, FlightDir::ToStage)], ms(0));
+        lands(&mut motion, 1, ms(420));
+        assert_eq!(motion.square(1, ms(420)).unwrap().radius, 0.0);
+        assert!(!motion.is_moving(ms(420)));
+        // Its place changed while it was in the air, and the stage is framed now: it goes on from
+        // where it landed.
+        stage(&mut motion, &[2], &[(2, FlightDir::ToStage)], ms(1000));
+        let two = stage(&mut motion, &[1, 2], &[], ms(1100));
+        lands(&mut motion, 2, ms(1420));
+        assert!(motion.is_moving(ms(1420)));
+        let rested = motion.square(2, ms(2500)).unwrap();
+        assert_eq!((rested.rect, rested.radius), (two[&2], 13.0));
+    }
+
+    #[test]
+    fn what_is_not_on_the_stage_does_not_fly_there_or_from_there() {
+        let mut motion = StageMotion::default();
+        stage(&mut motion, &[1, 2], &[(2, FlightDir::ToStage)], ms(0));
+        // Its desk is left before it landed: it does not land on the stage.
+        stage(&mut motion, &[1], &[], ms(100));
+        assert_eq!(motion.flying().count(), 0);
+        // A narrow window does not show every square that comes or goes.
+        let hidden = [(3, FlightDir::ToStage), (4, FlightDir::ToBar)];
+        stage(&mut motion, &[1], &hidden, ms(1000));
+        assert_eq!(motion.flying().count(), 0);
     }
 }
