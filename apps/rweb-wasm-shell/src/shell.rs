@@ -541,9 +541,13 @@ impl GuestHost for Host {
             Vec::new()
         };
         if matches!(*inner.state.borrow(), ShellState::Running(_)) {
-            let hidden = show_disclosures(&inner, tree, controls);
+            let hidden = disclose(&inner, tree, controls);
+            // The room of the rows that went first: to show what is over the page, the browser lays
+            // the page out. And a list in a dialog has nothing to measure until that shows.
             let mut lists = inner.lists.borrow_mut();
             lists.after(tree, &hidden, &mut **inner.mount.borrow_mut());
+            show_overlays(&inner, tree, controls);
+            lists.shown(tree, &mut **inner.mount.borrow_mut());
         }
         inner.sync.borrow_mut().extend(synced);
     }
@@ -1663,11 +1667,17 @@ fn replayed(inner: &Inner, tree: &Tree, applied: &Applied, whole: bool) -> Vec<N
     placing(inner, |mount| replay(mount, tree, applied, whole))
 }
 
-/// Sets on the mount what each disclosure of `tree`, the page shown, says and hides, as `controls`
-/// have it, and shows again what none toggles any more; and what of it is over the page is
-/// ([`Overlays::sync`]). All of them each time: an element built again has nothing of it. Returns
-/// what is hidden.
+/// [`disclose`], and what of the page is over it is ([`show_overlays`]).
 fn show_disclosures(inner: &Inner, tree: &Tree, controls: &Controls) -> BTreeSet<NodeId> {
+    let hidden = disclose(inner, tree, controls);
+    show_overlays(inner, tree, controls);
+    hidden
+}
+
+/// Sets on the mount what each disclosure of `tree`, the page shown, says and hides, as `controls`
+/// have it, and shows again what none toggles any more. All of them each time: an element built
+/// again has nothing of it. Returns what is hidden.
+fn disclose(inner: &Inner, tree: &Tree, controls: &Controls) -> BTreeSet<NodeId> {
     let mut mount = inner.mount.borrow_mut();
     let hidden = controls.hidden(tree);
     let now: BTreeSet<NodeId> = tree.toggles().map(|(_, target)| target).collect();
@@ -1684,10 +1694,13 @@ fn show_disclosures(inner: &Inner, tree: &Tree, controls: &Controls) -> BTreeSet
         let over = tree.get(target).and_then(|n| OverlayKind::of(n.kind()));
         mount.set_disclosed(node, target, !hidden.contains(&target), over);
     }
-    drop(mount);
+    hidden
+}
+
+/// Shows over the page what is open of `tree`'s dialogs, popovers and menus ([`Overlays::sync`]).
+fn show_overlays(inner: &Inner, tree: &Tree, controls: &Controls) {
     let overlays = &mut *inner.overlays.borrow_mut();
     placing(inner, |mount| overlays.sync(tree, controls, mount));
-    hidden
 }
 
 /// [`show_disclosures`] when what is open changed and no batch came: what shows of the long lists

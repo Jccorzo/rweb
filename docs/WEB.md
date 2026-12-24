@@ -442,7 +442,10 @@ holds, a `<div role="listitem">`. Once the shell has the page (`src/lists.rs`), 
   scrolls in. While the browser scrolls (a key glides to the end of the page, a finger's momentum
   runs out) the shell scrolls nothing itself: it leaves as much more or less room above the rows
   instead, and puts both right once the browser is done (its `scrollend` event, or no scrolling for
-  a moment where there is none).
+  a moment where there is none);
+- leaves that room before it measures anything of a page a batch changed, what is open over it
+  included: a browser that lays the page out without it takes the user up to where there is content,
+  and a glide ends there.
 
 What a closed disclosure hides ("Behaviours in the DOM" below) is `hidden`, so a list there has no
 place in the page: the shell neither measures it nor asks for its rows, and looks at the lists again

@@ -283,8 +283,9 @@ impl Lists {
     }
 
     /// A batch changed the page, which `tree` is now, with `hidden` hidden: its lists are as they
-    /// say, the rows they hold are where they are, and what was at the top of each area is there
-    /// again.
+    /// say, and leave the room of the rows they do not hold. Until then nothing may be measured: the
+    /// browser would lay the page out without that room, and leave nothing scrolled further than
+    /// there is content.
     pub fn after(&mut self, tree: &Tree, hidden: &BTreeSet<NodeId>, view: &mut dyn Layout) {
         self.hidden.clone_from(hidden);
         let mut before: BTreeMap<NodeId, List> =
@@ -303,7 +304,13 @@ impl Lists {
             show_rest(tree, view, id, false);
             self.lists.push((id, list));
         }
-        self.place(tree, view);
+        self.leave_room(tree, view);
+    }
+
+    /// What the batch changed shows ([`Lists::after`], and what is open over the page): the rows
+    /// the lists hold are where they are, and what was at the top of each area is there again.
+    pub fn shown(&mut self, tree: &Tree, view: &mut dyn Layout) {
+        self.measure(tree, view);
         let kept = std::mem::take(&mut self.kept);
         self.keep(tree, view, &kept);
         self.go(tree, view, false);
@@ -442,9 +449,15 @@ impl Lists {
     /// Leaves the room of the rows not held, and measures those held. Returns whether a height
     /// was new.
     fn place(&mut self, tree: &Tree, view: &mut dyn Layout) -> bool {
+        // The room first: to measure, the browser lays the page out.
+        let news = self.leave_room(tree, view);
+        self.measure(tree, view) || news
+    }
+
+    /// The first half of [`Lists::place`], which measures nothing. Returns whether the height of a
+    /// hidden row was new: it has none.
+    fn leave_room(&mut self, tree: &Tree, view: &mut dyn Layout) -> bool {
         let mut news = false;
-        // The room first, which is by the rows not held: to measure, the browser lays the page
-        // out, and it leaves nothing scrolled further than there is content.
         for (id, list) in &mut self.lists {
             let (nodes, rows) = held(tree, *id);
             for (node, row) in nodes.iter().zip(&rows) {
@@ -473,6 +486,12 @@ impl Lists {
             let rows: Vec<(NodeId, i64)> = above.collect();
             view.set_room(*id, &rows, after + over);
         }
+        news
+    }
+
+    /// The second half of [`Lists::place`]: measures the rows held.
+    fn measure(&mut self, tree: &Tree, view: &dyn Layout) -> bool {
+        let mut news = false;
         for (id, list) in self.lists.iter_mut().filter(|(_, list)| list.shown) {
             let (nodes, rows) = held(tree, *id);
             let rows = nodes.into_iter().zip(rows);
@@ -851,6 +870,7 @@ mod tests {
             let mut s = Self { tree, lists, fake };
             s.lists.go_to(places);
             s.lists.after(&s.tree, &BTreeSet::new(), &mut s.fake);
+            s.lists.shown(&s.tree, &mut s.fake);
             s
         }
 
@@ -873,6 +893,7 @@ mod tests {
             self.fake.laid(&self.tree);
             self.fake.away.clone_from(&hidden);
             self.lists.after(&self.tree, &hidden, &mut self.fake);
+            self.lists.shown(&self.tree, &mut self.fake);
         }
 
         /// The user opened or closed disclosures: `nodes` are what is hidden now.
@@ -1300,6 +1321,7 @@ mod tests {
             tree.apply_patch(&ops, &Limits::DEFAULT).unwrap();
             fake.laid(&tree);
             lists.after(&tree, &BTreeSet::new(), &mut fake);
+            lists.shown(&tree, &mut fake);
             Shown { tree, lists, fake }
         };
         assert_eq!(s.fake.scrolls, 0);
