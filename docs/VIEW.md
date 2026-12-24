@@ -270,8 +270,10 @@ at the operation that carries the count): section 14.
 A batch may exceed the node bound, and hold a list's rows out of order or twice, in the middle
 (create, then remove) as long as it holds at the end.
 
-Cost: an `insert` walks up from the parent (at most `max_depth` steps) and scans the old and new
-parent's children; the depth check at the end visits the subtrees the batch inserted or made
+Cost: an `insert` walks up from the parent (at most `max_depth` steps), and it and a `remove` go
+over the children beside the one they move, but not for every operation of a batch that moves many: a
+reader then keeps the children it moves in blocks, so that a batch costs what its operations are and
+what it touches once, and not its operations times their siblings. The depth check at the end visits the subtrees the batch inserted or made
 root, or the whole tree when that is cheaper; the checks on controls visit the same subtrees and
 the forms and lists around them, and those on text and links, on long lists and on blocks the same
 subtrees and the nodes a `set`, `clear`, `insert` or `remove` could have broken. Nothing recurses on the

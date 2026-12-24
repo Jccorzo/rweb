@@ -1105,6 +1105,8 @@ Nothing is on crates.io; every crate has `publish = false`.
   out.
 - `rweb-view`: opening a dialog or menu finds what takes the focus in one walk of the page, and a batch that
   moves one part of a page many times has it checked once. Both took very long on a large, deep page.
+- `rweb-view`: a batch that moves, adds or removes many children of one node costs what its operations are.
+  Each went over all the others, so the most a batch may have took very long under a node with many.
 - `rweb-runtime`: `TabHandle::resolve_link` read a relative link of a page a guest runs from `/`,
   and `fetch_ahead` took a tab holding such a page for one that shows none.
 - `apps/rweb-browser`: a relative link of a page fetched ahead, followed before its load answered,
