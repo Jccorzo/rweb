@@ -25,6 +25,7 @@ pub mod desks;
 pub mod devtools;
 pub mod embedder;
 pub mod find;
+pub mod flight;
 pub mod guest;
 pub mod history;
 pub mod kept;
