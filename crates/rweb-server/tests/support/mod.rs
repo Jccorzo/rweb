@@ -27,22 +27,48 @@ pub const ARCHIVE: &str = "/archive";
 /// A WebAssembly 1.0 preamble, then the `rweb.guest` section describing a module of the
 /// example's build that serves `routes`.
 pub fn describing(routes: &[&str]) -> Vec<u8> {
+    describing_build(routes, app_build())
+}
+
+/// The same, with the build identity `build`.
+pub fn describing_build(routes: &[&str], build: Option<Vec<u8>>) -> Vec<u8> {
     let payload = Description {
         contract: rweb_view::guest::CONTRACT,
         level: Some(rweb_view::vocab::LEVEL),
         routes: routes.iter().map(|r| (*r).to_owned()).collect(),
-        build: app_build(),
+        build,
     }
     .encode();
-    let mut section = Vec::new();
-    leb(&mut section, NAME.len());
-    section.extend_from_slice(NAME.as_bytes());
-    section.extend_from_slice(&payload);
     let mut m = b"\0asm\x01\0\0\0".to_vec();
-    m.push(0);
-    leb(&mut m, section.len());
-    m.extend_from_slice(&section);
+    push_section(&mut m, NAME, &payload);
     m
+}
+
+/// `module` with a custom section of `n` bytes that compress poorly: another module that says
+/// the same of itself.
+pub fn padded(mut module: Vec<u8>, n: usize) -> Vec<u8> {
+    // xorshift: bytes that do not compress.
+    let mut x: u64 = 0x2545_F491_4F6C_DD1D;
+    let padding: Vec<u8> = (0..n)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 56) as u8
+        })
+        .collect();
+    push_section(&mut module, "padding", &padding);
+    module
+}
+
+fn push_section(module: &mut Vec<u8>, name: &str, payload: &[u8]) {
+    let mut section = Vec::new();
+    leb(&mut section, name.len());
+    section.extend_from_slice(name.as_bytes());
+    section.extend_from_slice(payload);
+    module.push(0);
+    leb(module, section.len());
+    module.extend_from_slice(&section);
 }
 
 /// The build identity of the example's pages, as the example's guest module carries it.

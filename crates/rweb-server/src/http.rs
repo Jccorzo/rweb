@@ -1,12 +1,13 @@
-//! The HTTP server: pages in three representations, the guest module and server functions.
+//! The HTTP server: pages in three representations, the guest modules and server functions.
 //!
 //! One [`Server`] value holds everything a request needs (the [`AppBundle`] and the
-//! [`ServerConfig`]); there is no other state. [`Server::new`] refuses an app with an
-//! interactive page that no guest module given serves, and a module built from other source
-//! than the app ([`StartError`]): such a page runs only as a guest. Every request goes through [`Server::router`],
+//! [`ServerConfig`]); there is no other state. An interactive page runs only as a guest, from
+//! the one module that serves it, so [`Server::new`] refuses an app with an interactive page
+//! that no guest module given serves or that two serve, and a module built from other source
+//! than the app ([`StartError`]). Every request goes through [`Server::router`],
 //! whose single handler classifies the path:
 //!
-//! - `/_rweb/guest/<hash>`: the app's guest module, immutable, when the server has one
+//! - `/_rweb/guest/<hash>`: one of the app's guest modules, immutable, when the server has any
 //!   ([`ServerConfig::with_guest`]);
 //! - `/_rweb/shell/<hash>/<name>`: a file of the wasm shell, when the server has one;
 //! - `/_rweb/rpc/<name>`: a server function;
@@ -103,13 +104,15 @@ pub struct ServerConfig {
     /// The wasm shell: served under `/_rweb/shell/<hash>/`, and loaded by every page's HTML.
     /// Without it (the default) pages have no script but their boot data.
     pub shell: Option<ShellAssets>,
-    /// The app's guest module: served under `/_rweb/guest/<hash>`, and announced in the frame
-    /// streams of the pages it serves. Without it (the default) no page is announced.
-    pub guest: Option<GuestModule>,
+    /// The app's guest modules: each served under `/_rweb/guest/<hash>`, and announced in the
+    /// frame streams of the pages it serves. Most apps have one; a large one splits its pages
+    /// over several, each page in exactly one of them. Without any (the default) no page is
+    /// announced.
+    pub guests: Vec<GuestModule>,
     /// What the server does with a page request a client makes ahead of a navigation
     /// (`X-Rweb-Purpose: ahead`). Default: [`FetchAhead::Serve`].
     pub fetch_ahead: FetchAhead,
-    /// The most bytes of the guest module, compressed, that go in a page's own stream for a
+    /// The most bytes of a guest module, compressed, that go in a page's own stream for a
     /// client that lacks the module (`X-Rweb-Guests`). A module that compresses to more is
     /// announced only, and the client fetches it from its address. `0` never sends it this
     /// way. Default: [`DEFAULT_MODULE_IN_STREAM_LIMIT`].
@@ -131,7 +134,7 @@ pub struct ServerConfig {
 /// about what sending them saves.
 pub const DEFAULT_MODULE_IN_STREAM_LIMIT: usize = 256 * 1024;
 
-/// The zstd level the guest module is compressed at, once, when the server starts: the
+/// The zstd level each guest module is compressed at, once, when the server starts: the
 /// highest of the usual levels, since it is paid once and every first visit gains from it.
 pub const GUEST_MODULE_ZSTD_LEVEL: i32 = 19;
 
@@ -168,7 +171,7 @@ impl Default for ServerConfig {
             public_origin: None,
             zstd_level: 3,
             shell: None,
-            guest: None,
+            guests: Vec::new(),
             fetch_ahead: FetchAhead::Serve,
             module_in_stream_limit: DEFAULT_MODULE_IN_STREAM_LIMIT,
             page_runs: Vec::new(),
@@ -207,11 +210,19 @@ impl ServerConfig {
         self
     }
 
-    /// With the app's guest module (loaded and checked once, at startup:
-    /// [`GuestModule::from_path`]).
+    /// With a guest module of the app (loaded and checked once, at startup:
+    /// [`GuestModule::from_path`]), besides those it already has. An app whose pages are all in
+    /// one module gives that one; an app that splits them gives each of its modules.
     #[must_use]
-    pub fn with_guest(mut self, guest: GuestModule) -> Self {
-        self.guest = Some(guest);
+    pub fn with_guest(self, guest: GuestModule) -> Self {
+        self.with_guests([guest])
+    }
+
+    /// With several guest modules of the app, besides those it already has. Their order does
+    /// not matter to a page: each page is served by the one module that lists it.
+    #[must_use]
+    pub fn with_guests(mut self, guests: impl IntoIterator<Item = GuestModule>) -> Self {
+        self.guests.extend(guests);
         self
     }
 
@@ -222,7 +233,7 @@ impl ServerConfig {
         self
     }
 
-    /// With a different bound on the guest module's bytes in a page's stream.
+    /// With a different bound on a guest module's bytes in a page's stream.
     #[must_use]
     pub fn with_module_in_stream_limit(mut self, bytes: usize) -> Self {
         self.module_in_stream_limit = bytes;
@@ -255,10 +266,38 @@ impl ServerConfig {
     }
 }
 
+/// A guest module as the server offers it: the module, and what was made of its bytes once, at
+/// startup.
+#[derive(Debug)]
+struct Offered {
+    module: GuestModule,
+    /// Its bytes as they go in a stream (`None` when they could not be compressed).
+    stream: Option<Compressed>,
+    /// The same bytes as the module's `zstd` form at its address.
+    zstd: Option<Bytes>,
+}
+
+impl Offered {
+    fn new(module: GuestModule) -> Self {
+        let stream = compress_module(&module);
+        Self {
+            zstd: stream.as_ref().map(|c| Bytes::from(c.bytes.clone())),
+            stream,
+            module,
+        }
+    }
+
+    /// How large its bytes are in a stream, if they can go in one.
+    fn stream_size(&self) -> Option<usize> {
+        self.stream.as_ref().map(|c| c.bytes.len())
+    }
+}
+
 /// The application state: the one value every request reads.
 #[derive(Debug)]
 struct App {
     bundle: AppBundle,
+    /// Its configuration, without the guest modules: those are [`App::modules`].
     config: ServerConfig,
     /// What the server knows about its pages' first frames (their last outcome, whether a
     /// failure was logged): the only state requests write, with the fetch-ahead counters.
@@ -267,15 +306,12 @@ struct App {
     ahead_served: AtomicU64,
     /// Fetches ahead of a navigation declined.
     ahead_declined: AtomicU64,
-    /// The guest module's bytes as they go in a stream: compressed once, at startup (`None`
-    /// without a module, or when it could not be compressed).
-    module_bytes: Option<Compressed>,
-    /// The same bytes as the module's `zstd` form at its address.
-    module_zstd: Option<Bytes>,
+    /// The app's guest modules, in the configuration's order.
+    modules: Vec<Arc<Offered>>,
     /// The `zstd` form of each shell file it saves bytes for, by name: compressed once, at
     /// startup.
     shell_zstd: Vec<(String, Bytes)>,
-    /// Streams that carried the guest module's bytes.
+    /// Streams that carried a guest module's bytes.
     modules_in_stream: AtomicU64,
     /// The instances of the pages that run on the server (`None` when none does).
     pages: Option<Pages>,
@@ -294,12 +330,24 @@ impl App {
         route.meta.data.is_none() && self.runs(route) == Runs::Guest
     }
 
-    /// The current schema hash of server function `name`, if the app has it.
-    fn schema(&self, name: &RpcName) -> Option<SchemaHash> {
-        self.bundle
-            .rpcs
-            .contains_key(name)
-            .then(|| schema_hash(name, self.config.guest.as_ref().map(GuestModule::hash)))
+    /// The guest module that runs the page at `route`: the one that lists it, when a guest runs
+    /// it. The one place that says which module is a page's.
+    fn guest_for(&self, route: &BoundRoute) -> Option<&Arc<Offered>> {
+        self.modules
+            .iter()
+            .find(|m| m.module.serves(route.pattern.as_str()))
+            .filter(|_| self.guest_runs(route))
+    }
+
+    /// The current schema hashes of server function `name`, one for each guest module, in the
+    /// configuration's order: the pages of a module call with the module's own. Without a
+    /// module there is one, of the name alone. Never empty.
+    fn schemas(&self, name: &RpcName) -> impl Iterator<Item = SchemaHash> {
+        let bare = self.modules.is_empty().then(|| schema_hash(name, None));
+        self.modules
+            .iter()
+            .map(|m| schema_hash(name, Some(m.module.hash())))
+            .chain(bare)
     }
 }
 
@@ -317,20 +365,29 @@ pub const GUEST_BUILD_COMMAND: &str = "cargo run -p rweb-guest-build -- <the app
 #[non_exhaustive]
 pub enum StartError {
     /// Interactive pages that no guest module serves: such a page runs only as a guest, so the
-    /// server would have nothing to offer for them. Either the server has no module, or its
-    /// module does not list these routes.
+    /// server would have nothing to offer for them. Either the server has no module, or none of
+    /// its modules lists these routes.
     UnservedPages {
         /// The route patterns, in the app's order.
         routes: Vec<String>,
         /// Whether the server was given a module at all.
         has_module: bool,
     },
+    /// Interactive pages that more than one of the guest modules given serve: a page runs from
+    /// one module, and nothing says which. Two guest crates list the page, or the same module
+    /// was given twice.
+    DuplicatePages {
+        /// Each such page, in the app's order: its route pattern, and the hashes of the modules
+        /// that list it (as `rweb-guest-build` prints them), in the configuration's order.
+        pages: Vec<(String, Vec<String>)>,
+    },
     /// The thread of the instances of pages that run on the server could not start.
     PageThread(String),
-    /// The guest module was built from other source than the app: the interactive pages it
+    /// A guest module was built from other source than the app: the interactive pages it
     /// serves carry a build identity (`rweb::meta::BuildIdentity`) and the module carries
     /// none, or another one. Its page code is not the server's, so the server does not offer
-    /// it.
+    /// it. When several modules carry the same wrong identity (or none), this names the pages of
+    /// all of them.
     ///
     /// Building the module again from the server's source clears it. When both were already
     /// built from the same source, one of them was compiled before a file no source names was
@@ -338,7 +395,7 @@ pub enum StartError {
     /// building both again clears that (`docs/SERVER.md`, section 2, also says how an app
     /// avoids it).
     OtherSource {
-        /// The routes whose identity the module does not carry, in the app's order.
+        /// The routes whose identity their module does not carry, in the app's order.
         routes: Vec<String>,
         /// The identity those pages carry (the first one's, should they differ).
         app: BuildIdentity,
@@ -348,30 +405,48 @@ pub enum StartError {
     },
 }
 
+/// Route patterns as an error names them: `` `/a`, `/b` ``.
+fn listed(routes: &[String]) -> String {
+    let quoted: Vec<String> = routes.iter().map(|r| format!("`{r}`")).collect();
+    quoted.join(", ")
+}
+
 impl fmt::Display for StartError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::UnservedPages { routes, has_module } => {
-                let routes = routes
+            Self::UnservedPages {
+                routes,
+                has_module: true,
+            } => write!(
+                f,
+                "no guest module given serves the interactive pages {}; list each in the \
+                 `rweb::guest_pages!` of one guest crate, build it again (`{GUEST_BUILD_COMMAND}`) \
+                 and give it to the server (`ServerConfig::with_guest`)",
+                listed(routes)
+            ),
+            Self::UnservedPages {
+                routes,
+                has_module: false,
+            } => write!(
+                f,
+                "the interactive pages {} run only as a guest module, and the server has none; \
+                 build it (`{GUEST_BUILD_COMMAND}`) and give it to the server \
+                 (`ServerConfig::with_guest`)",
+                listed(routes)
+            ),
+            Self::DuplicatePages { pages } => {
+                let pages: Vec<String> = pages
                     .iter()
-                    .map(|r| format!("`{r}`"))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                if *has_module {
-                    write!(
-                        f,
-                        "the guest module does not serve the interactive pages {routes}; build \
-                         it again from the app's current pages (`{GUEST_BUILD_COMMAND}`) and \
-                         give it to the server"
-                    )
-                } else {
-                    write!(
-                        f,
-                        "the interactive pages {routes} run only as a guest module, and the \
-                         server has none; build it (`{GUEST_BUILD_COMMAND}`) and give it to the \
-                         server (`ServerConfig::with_guest`)"
-                    )
-                }
+                    .map(|(route, modules)| format!("`{route}` ({})", modules.join(", ")))
+                    .collect();
+                write!(
+                    f,
+                    "more than one of the guest modules given serve the interactive pages {}, \
+                     and a page runs from one; leave each in the `rweb::guest_pages!` of one \
+                     guest crate, build the others again (`{GUEST_BUILD_COMMAND}`) and give the \
+                     server each module once",
+                    pages.join(", ")
+                )
             }
             Self::PageThread(e) => {
                 write!(f, "the thread of the pages that run on the server: {e}")
@@ -381,11 +456,6 @@ impl fmt::Display for StartError {
                 app,
                 module,
             } => {
-                let routes = routes
-                    .iter()
-                    .map(|r| format!("`{r}`"))
-                    .collect::<Vec<_>>()
-                    .join(", ");
                 let module = match module {
                     Some(bytes) => format!(
                         "it belongs to build {}",
@@ -399,9 +469,10 @@ impl fmt::Display for StartError {
                 };
                 write!(
                     f,
-                    "the guest module was built from other source than this server: {module}, \
-                     and the pages {routes} to build {app}; build it again from the server's \
-                     source (`{GUEST_BUILD_COMMAND}`) and give it to the server"
+                    "the guest module of the pages {} was built from other source than this \
+                     server: {module}, and the pages to build {app}; build it again from the \
+                     server's source (`{GUEST_BUILD_COMMAND}`) and give it to the server",
+                    listed(routes)
                 )
             }
         }
@@ -422,75 +493,82 @@ fn runs_under(config: &ServerConfig, route: &BoundRoute) -> Runs {
         .map_or(route.meta.runs, |(_, runs)| *runs)
 }
 
-/// The interactive pages of `bundle` that run as guests under `config` and that `guest` does
-/// not serve (every one without a module). A page that runs on the server needs no module.
-fn unserved_pages(
-    bundle: &AppBundle,
-    config: &ServerConfig,
-    guest: Option<&GuestModule>,
-) -> Vec<String> {
+/// The interactive pages of `bundle` that run as guests under `config`, each with the modules of
+/// `config` that list it. A page that runs on the server needs no module, and is not here: its
+/// code is the server's own.
+fn guest_pages<'a>(
+    bundle: &'a AppBundle,
+    config: &'a ServerConfig,
+) -> impl Iterator<Item = (&'a BoundRoute, Vec<&'a GuestModule>)> {
     bundle
         .routes
         .iter()
-        .filter(|r| r.meta.data.is_none())
-        .filter(|r| runs_under(config, r) == Runs::Guest)
-        .map(|r| r.pattern.as_str())
-        .filter(|route| !guest.is_some_and(|g| g.serves(route)))
-        .map(str::to_owned)
-        .collect()
+        .filter(|r| r.meta.data.is_none() && runs_under(config, r) == Runs::Guest)
+        .map(|r| {
+            let serve = |m: &&GuestModule| m.serves(r.pattern.as_str());
+            (r, config.guests.iter().filter(serve).collect())
+        })
 }
 
-/// [`StartError::OtherSource`] when `guest` does not carry the build identity of a page it
-/// serves and that runs as a guest under `config`; a page without an identity accepts any
-/// module.
-fn other_source(
-    bundle: &AppBundle,
-    config: &ServerConfig,
-    guest: &GuestModule,
-) -> Option<StartError> {
-    let module = guest.description().build.as_deref();
-    let mut app = None;
-    let routes: Vec<String> = bundle
-        .routes
-        .iter()
-        .filter(|r| r.meta.data.is_none() && guest.serves(r.pattern.as_str()))
-        .filter(|r| runs_under(config, r) == Runs::Guest)
-        .filter_map(|r| Some((r, r.meta.build?)))
-        .filter(|(_, build)| module != Some(&build.as_bytes()[..]))
-        .map(|(r, build)| {
-            app.get_or_insert(build);
-            r.pattern.as_str().to_owned()
-        })
-        .collect();
-    Some(StartError::OtherSource {
-        routes,
-        app: app?,
+/// Whether the modules of `config` are the ones `bundle`'s pages need: every page that runs as a
+/// guest is in exactly one of them, and that one carries the page's build identity (a page
+/// without one accepts any module). What is missing is said first, then what is there twice,
+/// then what was built from other source.
+fn check_guests(bundle: &AppBundle, config: &ServerConfig) -> Result<(), StartError> {
+    let mut unserved = Vec::new();
+    let mut twice = Vec::new();
+    // The pages whose module carries another identity than they do, with that module.
+    let mut other = Vec::new();
+    for (page, modules) in guest_pages(bundle, config) {
+        let route = page.pattern.as_str().to_owned();
+        match modules[..] {
+            [] => unserved.push(route),
+            [module] => {
+                let carried = module.description().build.as_deref();
+                if let Some(app) = page.meta.build
+                    && carried != Some(&app.as_bytes()[..])
+                {
+                    other.push((route, app, carried));
+                }
+            }
+            _ => {
+                let hashes = modules.iter().map(|m| m.hash_hex().to_owned());
+                twice.push((route, hashes.collect()));
+            }
+        }
+    }
+    if !unserved.is_empty() {
+        return Err(StartError::UnservedPages {
+            routes: unserved,
+            has_module: !config.guests.is_empty(),
+        });
+    }
+    if !twice.is_empty() {
+        return Err(StartError::DuplicatePages { pages: twice });
+    }
+    let Some(&(_, app, module)) = other.first() else {
+        return Ok(());
+    };
+    // One error is about one other source: the pages of every module built from it.
+    let of_it = other.into_iter().filter(|(_, _, m)| *m == module);
+    Err(StartError::OtherSource {
+        routes: of_it.map(|(route, ..)| route).collect(),
+        app,
         module: module.map(<[u8]>::to_vec),
     })
 }
 
 impl Server {
-    /// A server for `bundle`. Every interactive page of the app that runs as a guest needs the
-    /// config's guest module to serve it ([`ServerConfig::with_guest`]); an app without such
-    /// pages needs none. The module must also belong to the same build of the app as the pages
-    /// that run as guests: it carries the build identity they carry
-    /// (`rweb::meta::BuildIdentity`), unless they carry none. Otherwise the server does not
-    /// start: [`StartError::UnservedPages`] or [`StartError::OtherSource`] names the pages and
-    /// the command that builds the module. Neither check applies to a page that runs on the
-    /// server: its code is the server's own.
-    pub fn new(bundle: AppBundle, config: ServerConfig) -> Result<Self, StartError> {
-        let routes = unserved_pages(&bundle, &config, config.guest.as_ref());
-        if !routes.is_empty() {
-            return Err(StartError::UnservedPages {
-                routes,
-                has_module: config.guest.is_some(),
-            });
-        }
-        let guest = config.guest.as_ref();
-        if let Some(e) = guest.and_then(|g| other_source(&bundle, &config, g)) {
-            return Err(e);
-        }
-        let module_bytes = config.guest.as_ref().and_then(compress_module);
+    /// A server for `bundle`. Every interactive page of the app that runs as a guest needs
+    /// exactly one of the config's guest modules to serve it ([`ServerConfig::with_guest`]); an
+    /// app without such pages needs none. That module must also belong to the same build of the
+    /// app as the page: it carries the build identity the page carries
+    /// (`rweb::meta::BuildIdentity`), unless the page carries none. Otherwise the server does
+    /// not start: [`StartError::UnservedPages`], [`StartError::DuplicatePages`] or
+    /// [`StartError::OtherSource`] names the pages and the command that builds a module. No
+    /// check applies to a page that runs on the server: its code is the server's own.
+    pub fn new(bundle: AppBundle, mut config: ServerConfig) -> Result<Self, StartError> {
+        check_guests(&bundle, &config)?;
         let shell_zstd = config.shell.as_ref().map_or_else(Vec::new, compress_shell);
         let pages = if bundle
             .routes
@@ -504,6 +582,7 @@ impl Server {
         } else {
             None
         };
+        let modules = std::mem::take(&mut config.guests);
         Ok(Self {
             app: Arc::new(App {
                 bundle,
@@ -511,8 +590,10 @@ impl Server {
                 frames: FirstFrames::default(),
                 ahead_served: AtomicU64::new(0),
                 ahead_declined: AtomicU64::new(0),
-                module_zstd: module_bytes.as_ref().map(|c| Bytes::from(c.bytes.clone())),
-                module_bytes,
+                modules: modules
+                    .into_iter()
+                    .map(|m| Arc::new(Offered::new(m)))
+                    .collect(),
                 shell_zstd,
                 modules_in_stream: AtomicU64::new(0),
                 pages,
@@ -547,9 +628,25 @@ impl Server {
 
     /// The current schema hash of server function `name`, which a guest's call must carry
     /// ([`crate::build::schema_hash`] for this server's guest module); `None` for a name the
-    /// app has no function of.
+    /// app has no function of. With several modules the hash is each module's own
+    /// ([`Server::page_schema`]), and this is the first one's: the one the answer to a stale
+    /// call names.
     pub fn schema(&self, name: &RpcName) -> Option<SchemaHash> {
-        self.app.schema(name)
+        let (name, _) = self.app.bundle.rpcs.get_key_value(name)?;
+        self.app.schemas(name).next()
+    }
+
+    /// The current schema hash of server function `name` in a call of the page at route pattern
+    /// `route` (`/orders/{id}`), as the page's input carries it: the one of the guest module that
+    /// runs the page. `None` for a name the app has no function of, and for a page that no
+    /// module runs (it calls nothing: a document or scene page, a page that runs on the server,
+    /// a route the app does not have).
+    pub fn page_schema(&self, route: &str, name: &RpcName) -> Option<SchemaHash> {
+        let (name, _) = self.app.bundle.rpcs.get_key_value(name)?;
+        let mut routes = self.app.bundle.routes.iter();
+        let page = routes.find(|r| r.pattern.as_str() == route)?;
+        let module = &self.app.guest_for(page)?.module;
+        Some(schema_hash(name, Some(module.hash())))
     }
 
     /// What the latest first frame of the page at route pattern `route` (`/orders/{id}`) came
@@ -566,15 +663,16 @@ impl Server {
         }
     }
 
-    /// How many page streams carried the guest module's bytes since it started.
+    /// How many page streams carried a guest module's bytes since it started.
     pub fn modules_in_stream(&self) -> u64 {
         self.app.modules_in_stream.load(Ordering::Relaxed)
     }
 
     /// The guest module's size compressed, as it goes in a page's stream (`None` without a
-    /// module, or when it could not be compressed).
+    /// module, or when it could not be compressed); of several modules, the largest one's.
     pub fn module_in_stream_size(&self) -> Option<usize> {
-        self.app.module_bytes.as_ref().map(|c| c.bytes.len())
+        let sizes = self.app.modules.iter().filter_map(|m| m.stream_size());
+        sizes.max()
     }
 
     /// The router: every path goes to one handler.
@@ -767,7 +865,7 @@ fn immutable(
 
 // ----- the guest module -----
 
-/// The app's guest module, at the path naming its hash: immutable, with the hash as its
+/// The app's guest module that the path names by its hash: immutable, with the hash as its
 /// entity tag. To a client whose `Accept-Encoding` takes `zstd` it goes as the zstd form the
 /// server made at startup (`Content-Encoding: zstd`, its own entity tag); to any other, as it
 /// is. No module, another hash or a path that is not canonical is `404`.
@@ -777,19 +875,16 @@ fn guest_module(app: &App, req: &Parts, path: &str) -> Response {
         set(res.headers_mut(), "allow", "GET, HEAD");
         return res;
     }
-    let Some(module) = app
-        .config
-        .guest
-        .as_ref()
-        .filter(|g| parse_guest_path(path).as_ref() == Some(g.hash()))
-    else {
+    let named = parse_guest_path(path);
+    let named = named.and_then(|hash| app.modules.iter().find(|m| m.module.hash() == &hash));
+    let Some(offered) = named else {
         return plain(StatusCode::NOT_FOUND, "not found");
     };
     immutable(
         req,
-        Bytes::from_owner(module.bytes().clone()),
-        app.module_zstd.as_ref(),
-        module.etag(),
+        Bytes::from_owner(offered.module.bytes().clone()),
+        offered.zstd.as_ref(),
+        offered.module.etag(),
         MEDIA_WASM,
     )
 }
@@ -1180,7 +1275,7 @@ fn page_runner(app: &App, route: &BoundRoute, props: &[u8]) -> Option<PageRunner
     let offer = guest_offer(app, route, GuestBytes::Address)?;
     match page_input(&offer, props) {
         Ok(input) => Some(PageRunner::Guest {
-            module: app.config.guest.as_ref()?.hash_hex().to_owned(),
+            module: offer.offered.module.hash_hex().to_owned(),
             offer: offer.frame,
             input,
         }),
@@ -1410,14 +1505,9 @@ fn frame_page(
     // A module's bytes come compressed: never in a stream of plain frames.
     let held = held.filter(|_| carried == Carried::Zstd);
     let pattern = route.pattern.as_str();
-    let module = app
-        .config
-        .guest
-        .as_ref()
-        .filter(|m| m.serves(route.pattern.as_str()));
-    let facts = module.map(|m| GuestFacts {
-        hash: m.hash(),
-        compressed: app.module_bytes.as_ref().map(|c| c.bytes.len()),
+    let facts = app.guest_for(route).map(|m| GuestFacts {
+        hash: m.module.hash(),
+        compressed: m.stream_size(),
         limit: app.config.module_in_stream_limit,
         held: held.as_ref(),
     });
@@ -1821,19 +1911,19 @@ struct DataJob {
 /// The guest module a page's stream announces, and what its input needs besides the loader's
 /// output.
 struct GuestOffer {
+    /// The module: what the stream sends of its bytes is this one's.
+    offered: Arc<Offered>,
     /// The `GUEST_MODULE` frame's payload.
     frame: GuestModuleFrame,
-    /// The app's server functions, with their schema hashes.
+    /// The app's server functions, with their schema hashes for this module.
     schemas: Vec<(String, u64)>,
 }
 
-/// The guest module offered for `route`, if the server has one serving it, its bytes being
+/// The guest module offered for `route`, if the server has one that runs it, its bytes being
 /// where `bytes` says.
 fn guest_offer(app: &App, route: &BoundRoute, bytes: GuestBytes) -> Option<GuestOffer> {
-    let module = app.config.guest.as_ref()?;
-    if !module.serves(route.pattern.as_str()) || !app.guest_runs(route) {
-        return None;
-    }
+    let offered = app.guest_for(route)?.clone();
+    let module = &offered.module;
     let d = module.description();
     Some(GuestOffer {
         frame: GuestModuleFrame {
@@ -1846,8 +1936,12 @@ fn guest_offer(app: &App, route: &BoundRoute, bytes: GuestBytes) -> Option<Guest
         schemas: app
             .bundle
             .server_fns()
-            .filter_map(|name| Some((name.as_str().to_owned(), app.schema(name)?.as_u64())))
+            .map(|name| {
+                let schema = schema_hash(name, Some(module.hash()));
+                (name.as_str().to_owned(), schema.as_u64())
+            })
             .collect(),
+        offered,
     })
 }
 
@@ -2066,7 +2160,7 @@ fn after_load(
             let now = encoder.take_bytes();
             // The module's bytes last, once everything the page shows first went.
             let last = bytes.filter(|_| input_sent).and_then(|app| {
-                let compressed = app.module_bytes.clone()?;
+                let compressed = guest?.offered.stream.clone()?;
                 match encoder.push(&Frame::GuestBytes(compressed)) {
                     Ok(()) => {
                         app.modules_in_stream.fetch_add(1, Ordering::Relaxed);
@@ -2415,10 +2509,8 @@ async fn rpc_outcome<'a>(
     else {
         return (RpcOutcome::NotFound, None);
     };
-    let Some(current) = app.schema(name) else {
-        return (RpcOutcome::NotFound, None);
-    };
-    let known = Some((current, rpc));
+    // The hash the answer names: the caller's own when it is current, below.
+    let known = app.schemas(name).next().map(|current| (current, rpc));
     let content_type = req
         .headers
         .get(header::CONTENT_TYPE)
@@ -2450,9 +2542,11 @@ async fn rpc_outcome<'a>(
             );
         }
     };
-    if schema != current {
+    // Every module offered runs pages of the app, and each calls with its own module's hash.
+    if !app.schemas(name).any(|current| current == schema) {
         return (RpcOutcome::Conflict, known);
     }
+    let known = Some((schema, rpc));
     let limit = app.config.rpc_body_limit;
     let declared = req
         .headers

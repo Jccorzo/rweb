@@ -1,12 +1,13 @@
-//! An app's guest module (`docs/GUEST.md`): its interactive pages compiled to WebAssembly, the
-//! only way a browser runs them.
+//! An app's guest modules (`docs/GUEST.md`): its interactive pages compiled to WebAssembly, the
+//! only way a browser runs them. Most apps have one module with all of those pages; a large one
+//! splits them over several, each page in exactly one.
 //!
-//! The app gives the server its module once, at startup ([`GuestModule::from_path`] or
-//! [`GuestModule::from_bytes`], then [`crate::http::ServerConfig::with_guest`]). Loading it
-//! reads the bytes, hashes them (BLAKE3) and reads the module's self-description (its
-//! `rweb.guest` custom section: contract level, vocabulary level, routes, build identity) without compiling
-//! or running anything: the server never links a WebAssembly engine. A module the server
-//! cannot offer is refused there, with a [`GuestModuleError`] that says why:
+//! The app gives the server its modules once, at startup ([`GuestModule::from_path`] or
+//! [`GuestModule::from_bytes`] for each, then [`crate::http::ServerConfig::with_guest`]).
+//! Loading one reads the bytes, hashes them (BLAKE3) and reads the module's self-description
+//! (its `rweb.guest` custom section: contract level, vocabulary level, routes, build identity)
+//! without compiling or running anything: the server never links a WebAssembly engine. A module
+//! the server cannot offer is refused there, with a [`GuestModuleError`] that says why:
 //!
 //! - it cannot be read, is empty or is larger than [`MAX_GUEST_MODULE_BYTES`];
 //! - it is not a WebAssembly module, or has no self-description, or a malformed one;
@@ -17,9 +18,10 @@
 //!
 //! An app with an interactive page needs a module that serves it: without one
 //! [`crate::http::Server::new`] refuses to start ([`crate::http::StartError`]), and so it does
-//! with a module that does not carry the build identity of the pages it serves (the
-//! self-description's `build`, `rweb::meta::BuildIdentity`). An app with no interactive page
-//! needs none; no page is announced then, and the module endpoint answers `404`.
+//! with a page that two of its modules serve, and with a module that does not carry the build
+//! identity of the pages it serves (the self-description's `build`,
+//! `rweb::meta::BuildIdentity`). An app with no interactive page needs none; no page is
+//! announced then, and the module endpoint answers `404`.
 
 use std::fmt;
 use std::path::Path;

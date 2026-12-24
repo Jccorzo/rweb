@@ -11,9 +11,10 @@
 //!   schema checks;
 //! - the wasm shell's files ([`shell`]), served immutable and loaded by every page's HTML when
 //!   the server has them;
-//! - the app's guest module ([`guest`]): its pages compiled to WebAssembly, checked once at
-//!   startup from its self-description, served immutable and announced in the pages' frame
-//!   streams. The server reads the module's bytes only; it never compiles or runs them;
+//! - the app's guest modules ([`guest`]; one for most apps): its pages compiled to WebAssembly,
+//!   checked once at startup from each module's self-description, served immutable and announced
+//!   in the pages' frame streams. The server reads a module's bytes only; it never compiles or
+//!   runs them;
 //! - interactive pages' first frames ([`first_frame`], feature `http`): rendered natively once
 //!   the loader has finished, and sent in the page's frame stream as data.
 //!

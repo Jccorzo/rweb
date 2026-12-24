@@ -2,7 +2,7 @@
 //! them, checked once and held as an immutable [`AppBundle`].
 //!
 //! The server needs no source: an app is its manifest (`rweb::manifest!`, the pages and server
-//! functions compiled into the binary) and, for its interactive pages, its guest module
+//! functions compiled into the binary) and, for its interactive pages, its guest modules
 //! ([`crate::guest`]). [`AppBundle::new`] checks the manifest ([`AppManifest::validate`]) and
 //! every route, and orders the routes most specific first; a problem is a [`BuildError`] that
 //! names the page or function and where it is declared, and no half-built bundle is returned.
@@ -12,11 +12,16 @@
 //! A guest calls a server function with the function's schema hash, which the server gave it
 //! in the page's input; a call whose hash is not the current one is answered `409` (`stale`),
 //! and the browser loads the page again. [`schema_hash`] is the one definition: a key
-//! derivation of the function's name and the hash of the guest module the server offers. A
-//! module built from changed types is a different module, so every page loaded before it was
-//! deployed calls with old hashes and is loaded again once; a server restarted with the same
+//! derivation of the function's name and the hash of the guest module that runs the calling
+//! page. A module built from changed types is a different module, so every page loaded before it
+//! was deployed calls with old hashes and is loaded again once; a server restarted with the same
 //! module keeps its hashes. A server with no module (an app without interactive pages) has
 //! hashes of the name alone.
+//!
+//! With several modules a function has one current hash for each, and a call with any of them is
+//! answered. A deployment that changes some of an app's modules therefore leaves the pages of the
+//! others as they are: they call with hashes that are still current, and no page is loaded again
+//! whose own code did not change.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -30,8 +35,9 @@ use rweb_protocol::route::{RoutePattern, Segment};
 /// The key-derivation context of [`schema_hash`].
 const SCHEMA_CONTEXT: &str = "rweb schema hash v2";
 
-/// The schema hash of server function `name` for a server that offers the guest module whose
-/// BLAKE3 hash is `module` (`None`: it offers none). See the module documentation.
+/// The schema hash of server function `name` in the calls of the pages that the guest module
+/// whose BLAKE3 hash is `module` runs (`None`: the server offers none). See the module
+/// documentation.
 pub fn schema_hash(name: &RpcName, module: Option<&[u8; 32]>) -> SchemaHash {
     let mut hasher = blake3::Hasher::new_derive_key(SCHEMA_CONTEXT);
     hasher.update(&(name.as_str().len() as u64).to_le_bytes());
