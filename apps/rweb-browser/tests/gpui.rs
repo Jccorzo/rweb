@@ -27,6 +27,7 @@ mod scrolling;
 use scripted as support;
 
 use std::cell::{Cell, RefCell};
+use std::num::NonZeroU32;
 use std::pin::pin;
 use std::rc::Rc;
 use std::task::Poll;
@@ -46,11 +47,16 @@ use rweb_browser::net::ThreadedFetcher;
 use rweb_browser::tab::PageOutput;
 use rweb_browser::tab::{LoadState, PageView};
 use rweb_flow::gpui::DocumentFlowEvent;
+use rweb_protocol::server_page::{MEDIA_OUTPUT, PAGE_PATH};
 use rweb_protocol::{Capability, CapabilityMask};
 use rweb_runtime::cookies::CookieJar;
+use rweb_runtime::guest::TURN_BYTES;
 use rweb_runtime::native::NativeConfig;
 use rweb_runtime::transport::{Fetcher, LocalFuture};
 use rweb_runtime::{Runtime, RuntimeLimits};
+use rweb_view::BatchKind;
+use rweb_view::guest::answer::AnswerRecord;
+use rweb_view::guest::{Command, Output, Request};
 
 /// A picker that is never asked in these tests.
 struct NoPicker;
@@ -2795,16 +2801,9 @@ fn driven_page(path: &str) -> Vec<u8> {
     bytes
 }
 
-#[gpui_kit::test]
-async fn a_long_answer_of_a_page_s_server_leaves_the_window_its_turns(cx: &mut TestAppContext) {
-    use rweb_protocol::server_page::{MEDIA_OUTPUT, PAGE_PATH};
-    use rweb_runtime::guest::TURN_BYTES;
-    use rweb_view::BatchKind;
-    use rweb_view::guest::Output;
-    use rweb_view::guest::answer::AnswerRecord;
-    let server = scripted::Server::default();
-    server.answer("/driven", scripted::Answer::frames(&driven_page("/driven")));
-    // Five outputs, each a turn: the labels they write, one over the other, are as long as one.
+/// An answer of a page's server of five outputs, which show 1 to 5, each long enough for a turn:
+/// the labels they write, one over the other, are as long as one.
+fn long_answer() -> Vec<u8> {
     let mut answer = Vec::new();
     let label = format!("\nset 1 label=\"{}\"", "x".repeat(1024));
     let labels = label.repeat(TURN_BYTES / 1024);
@@ -2818,16 +2817,26 @@ async fn a_long_answer_of_a_page_s_server_leaves_the_window_its_turns(cx: &mut T
         AnswerRecord::Output(output.encode()).encode(&mut answer);
     }
     AnswerRecord::End { busy: false }.encode(&mut answer);
-    server.answer(
-        PAGE_PATH,
-        scripted::Answer::full(200, MEDIA_OUTPUT, &answer),
-    );
-    let h = open(cx, Rc::new(server.clone()));
+    answer
+}
+
+/// What the window shows whenever it has the thread after a click on the page `server` drives, all
+/// of whose `answers` are there from the start.
+async fn turns_of_the_window(
+    cx: &mut TestAppContext,
+    server: scripted::Server,
+    answers: &[Vec<u8>],
+) -> Vec<String> {
+    server.answer("/driven", scripted::Answer::frames(&driven_page("/driven")));
+    for answer in answers {
+        let answer = scripted::Answer::full(200, MEDIA_OUTPUT, answer);
+        server.answer(PAGE_PATH, answer);
+    }
+    let h = open(cx, Rc::new(server));
     go(&h, cx, "/driven");
     h.ready(cx).await;
     cx.run_until_parked();
     h.click(cx, "go");
-    // What the window shows whenever it has the thread: all of it is there from the start.
     let mut seen = vec![h.update(cx, |w, _| button(w, "shown"))];
     while cx.executor().tick() {
         let shown = h.update(cx, |w, _| button(w, "shown"));
@@ -2835,6 +2844,48 @@ async fn a_long_answer_of_a_page_s_server_leaves_the_window_its_turns(cx: &mut T
             seen.push(shown);
         }
     }
+    seen
+}
+
+#[gpui_kit::test]
+async fn a_long_answer_of_a_page_s_server_leaves_the_window_its_turns(cx: &mut TestAppContext) {
+    let seen = turns_of_the_window(cx, scripted::Server::default(), &[long_answer()]).await;
+    assert_eq!(seen, ["0", "1", "2", "3", "4", "5"]);
+}
+
+#[gpui_kit::test]
+async fn a_long_answer_beside_a_call_that_is_never_answered_leaves_the_window_its_turns(
+    cx: &mut TestAppContext,
+) {
+    let server = scripted::Server::default();
+    // The page calls a function whose answer begins and does not end, and watches: so its server
+    // holds a request, whose answer is the long one.
+    let (never, _open) = scripted::Answer::fed();
+    server.answer("/_rweb/rpc/a/b", never);
+    let call = Request {
+        number: NonZeroU32::new(1).unwrap(),
+        command: Command::Call {
+            name: "a::b".into(),
+            schema: 0,
+            body: Vec::new(),
+        },
+    };
+    let calls = Output {
+        batch: None,
+        requests: vec![call],
+    };
+    let mut answer = Vec::new();
+    for record in [
+        AnswerRecord::Output(calls.encode()),
+        AnswerRecord::Watching,
+        AnswerRecord::End { busy: false },
+    ] {
+        record.encode(&mut answer);
+    }
+    let answers = [answer, long_answer()];
+    let seen = turns_of_the_window(cx, server.clone(), &answers).await;
+    assert_eq!(server.requests_to("/_rweb/rpc/a/b"), 1);
+    assert_eq!(server.requests_to(PAGE_PATH), 2);
     assert_eq!(seen, ["0", "1", "2", "3", "4", "5"]);
 }
 

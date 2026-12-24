@@ -414,6 +414,9 @@ async fn waited<T>(work: impl Future<Output = T>) -> (T, bool) {
 /// much of it is there already, before the embedder's thread is let go: to draw it, and to hear
 /// the user. In bytes, of what the batches are with every use of a template written out, since
 /// that is what showing them takes. The batch that reaches it is shown whole.
+///
+/// What the embedder does with its thread then is its own: one that only asks the driver again, as
+/// a web browser does with the tasks of a page, draws nothing in between.
 pub const TURN_BYTES: usize = 256 * 1024;
 
 /// The bounds of a guest page.
@@ -1927,15 +1930,17 @@ impl GuestDriver {
     }
 
     /// Waits until a request is answered, input is queued, the page drew by itself or the guest
-    /// stops; moves the answers into the queue.
+    /// stops; moves the answers into the queue. What the page drew by itself is a turn of its own,
+    /// as it is for who [listens](GuestDriver::listen): the thread is let go after it, since the
+    /// next may be there already.
     async fn wait_for_answers(&self) {
         let generation = self.inner.borrow().generation;
-        std::future::poll_fn(|cx| {
+        let drew = std::future::poll_fn(|cx| {
             // Polled out of the page's cell, so an answer's work may reach the page.
             let mut flights = {
                 let mut inner = self.inner.borrow_mut();
                 if inner.generation != generation {
-                    return Poll::Ready(());
+                    return Poll::Ready(false);
                 }
                 inner.waker = Some(cx.waker().clone());
                 std::mem::take(&mut inner.in_flight)
@@ -1952,7 +1957,7 @@ impl GuestDriver {
             let mut inner = self.inner.borrow_mut();
             if inner.generation != generation {
                 // The guest stopped while they were polled: their answers go nowhere.
-                return Poll::Ready(());
+                return Poll::Ready(false);
             }
             // Requests made meanwhile stay after the ones that were waiting.
             flights.append(&mut inner.in_flight);
@@ -1968,7 +1973,7 @@ impl GuestDriver {
             }
             if progressed || inner.in_flight.is_empty() {
                 inner.waker = None;
-                return Poll::Ready(());
+                return Poll::Ready(false);
             }
             // A request may take as long as the user does: what the page draws by itself does not
             // wait for it.
@@ -1977,12 +1982,15 @@ impl GuestDriver {
             match instance.map(|i| i.poll_own(cx)) {
                 Some(Poll::Ready(out)) => {
                     self.take_own(generation, out);
-                    Poll::Ready(())
+                    Poll::Ready(true)
                 }
                 _ => Poll::Pending,
             }
         })
         .await;
+        if drew {
+            let_go().await;
+        }
     }
 }
 

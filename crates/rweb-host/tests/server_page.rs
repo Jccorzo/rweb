@@ -711,6 +711,26 @@ fn a_part_of_an_answer_that_was_waited_for_begins_a_new_turn() {
     assert_eq!(live.shown(), "4");
 }
 
+/// A patch that is refused at its last operation, after nothing that stands for much.
+fn refused() -> AnswerRecord {
+    let batch = (BatchKind::Patch, ops("text 5 \"refused\"\nremove 99"));
+    output(batch, Vec::new())
+}
+
+#[test]
+fn a_refused_patch_and_the_view_that_makes_it_good_are_one_turn() {
+    let live = Live::open();
+    // How far the reader got with a patch it refused is not known, so each counts as a turn.
+    let again: Vec<_> = (1..4).flat_map(|n| [refused(), whole(n)]).collect();
+    live.answer_with(&[&again[..], &[QUIET]].concat());
+    live.click();
+    assert_eq!(turns(&live), ["1", "2", "3"]);
+    // Nothing of what is left out until the whole view comes is shown, so nothing is let go for.
+    live.answer_with(&[refused(), patch(5), patch(6), patch(7), whole(8), QUIET]);
+    live.click();
+    assert_eq!(turns(&live), ["8"]);
+}
+
 #[test]
 fn a_page_left_while_its_long_answer_lets_the_thread_go_shows_no_more_of_it() {
     let live = Live::open();
@@ -2256,8 +2276,10 @@ impl GuestHost for Silent {
     fn log(&self, _: Logs) {}
 }
 
-#[test]
-fn what_the_page_draws_by_itself_does_not_wait_for_a_request_of_its_own() {
+/// A page whose first answer changed it to 1, asked its host, which never answers, for
+/// something, and said that it watches; and the work that settles it, which waits for that
+/// answer. The next request, the one it leaves with its server, is answered through the pipe.
+fn asking() -> (Live, Work, Pipe) {
     let link = Rc::new(Link::default());
     let limits = ServerPageLimits::of(&GuestLimits::DEFAULT);
     let module = remote_module(link.clone(), page_start(true), limits);
@@ -2283,6 +2305,12 @@ fn what_the_page_draws_by_itself_does_not_wait_for_a_request_of_its_own() {
     // It waits for the answer to its request, and for a change beside it.
     assert!(poll_once(&mut settle).is_none());
     assert_eq!(live.places(), [(1, 1)]);
+    (live, settle, held)
+}
+
+#[test]
+fn what_the_page_draws_by_itself_does_not_wait_for_a_request_of_its_own() {
+    let (live, mut settle, held) = asking();
     feed(&held, &[patch(2)]);
     assert!(poll_once(&mut settle).is_none());
     assert_eq!(live.shown(), "2");
@@ -2291,6 +2319,24 @@ fn what_the_page_draws_by_itself_does_not_wait_for_a_request_of_its_own() {
     assert!(poll_once(&mut listen).is_none());
     drop(settle);
     assert!(poll_once(&mut listen).is_some(), "there is work to settle");
+}
+
+#[test]
+fn what_the_page_draws_by_itself_is_shown_one_output_at_a_turn() {
+    // While a request of the page waits, and while none does.
+    let (asking, mut settle, held) = asking();
+    let outputs: Vec<_> = (2..6).map(|n| heavy(n, n == 2)).collect();
+    feed(&held, &outputs);
+    for n in 2..6 {
+        assert!(poll_once(&mut settle).is_none());
+        assert_eq!(asking.shown(), n.to_string());
+    }
+    let (watching, _work, held) = Live::listening();
+    feed(&held, &outputs);
+    for n in 2..6 {
+        assert!(poll_once(&mut watching.listen()).is_some());
+        assert_eq!(watching.shown(), n.to_string());
+    }
 }
 
 // ---- what the browser owns, and what comes by itself ----------------------------------------

@@ -105,7 +105,10 @@ ordinary browser (below, and [`WEB.md`](WEB.md)).
   last good frame and the guest is asked for a snapshot; a refused snapshot stops it. The answer of
   a server that drives its page may hold many batches, and with templates each may stand for far more
   than its bytes: between them the window gets its turn whenever what they stand for passes a bound
-  (`rweb_host::guest::TURN_BYTES`), so the user can leave such a page while it is shown.
+  (`rweb_host::guest::TURN_BYTES`), and after each that comes by itself, so the user can leave such a
+  page while it is shown. That is so in the desktop browser. In an ordinary one the page has a tab of
+  its own, as the page of any site has, and all that is there of an answer is shown before the tab
+  draws.
 - **The server's first frame.** A frame the server sends ahead of the guest
   (`FIRST_FRAME_ZSTD`) is applied as a snapshot under the same view format limits before it is
   drawn; one that fails is not drawn. It carries no code and no authority: clicks on it only

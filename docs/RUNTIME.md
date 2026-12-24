@@ -309,8 +309,9 @@ by output (`GuestInstance::more`), so a batch is drawn as it arrives. `GuestPage
 on with each, for an embedder to repaint on. No engine takes part, and no module is fetched.
 However much of an answer is there at once, the driver lets the thread go before it shows more, once
 what it showed of it makes a turn (`guest::TURN_BYTES`, counted with every use of a template written
-out). An embedder that polls the page's work again by itself, to draw between two batches, lets the
-thread go there too.
+out). Each output of a held request's answer is a turn of its own, whether or not a request of the
+page waits meanwhile. An embedder that polls the page's work again by itself, to draw between two
+batches, lets the thread go there too.
 
 What the user does meanwhile waits in the driver's queue, whose rules are a busy guest's
 (`docs/VIEW.md`, section 14, "What waits to be sent"): an input's newest value takes the place of
