@@ -123,21 +123,23 @@ impl BrowserWindow {
         self.tabs.desks().frame_mode(false) == StageFrameMode::FramedTiles
     }
 
+    /// How high the devtools drawer is while the squares are framed: it gives way in a short window,
+    /// so that half of what the bar leaves is the squares', whose toolbars and prompts are the user's
+    /// to reach.
+    pub(super) fn drawer_px(&self, window: &Window) -> f32 {
+        if self.devtools.is_open() {
+            DEVTOOLS_PX.min((window_rect(window).h - BAR_PX).max(0.0) / 2.0)
+        } else {
+            0.0
+        }
+    }
+
     /// Where the stage is in the window while the squares are framed: all of it but the bar and the
     /// devtools drawer.
     fn stage_rect(&self, window: &Window) -> TileRect {
         let all = window_rect(window);
-        let drawer = if self.devtools.is_open() {
-            DEVTOOLS_PX
-        } else {
-            0.0
-        };
-        TileRect::new(
-            all.x,
-            all.y + BAR_PX,
-            all.w,
-            (all.h - BAR_PX - drawer).max(0.0),
-        )
+        let taken = BAR_PX + self.drawer_px(window);
+        TileRect::new(all.x, all.y + BAR_PX, all.w, (all.h - taken).max(0.0))
     }
 
     /// The squares on screen, each in its place.
@@ -162,15 +164,19 @@ impl BrowserWindow {
             .test_support()
             .relative()
             .flex_1()
-            .min_h_0()
-            .overflow_hidden()
+            .map(|d| match framed {
+                true => d.min_h_0().overflow_hidden(),
+                // Never less high than the rows of the one square: the drawer gives way to them.
+                false => d.flex().flex_col(),
+            })
             .children(squares)
             .into_any_element()
     }
 
     /// The square of tab `id`: the rows of the browser about it, and its page. `at` is where it is on
-    /// the stage, with a frame; `None` is all of the stage, without one. Its id never says how the
-    /// squares lie, so that what GPUI keeps of a page by its id stays when the stage changes.
+    /// the stage, with a frame; `None` is all of the stage, without one, and then the page alone gives
+    /// way where the window is short. Its id never says how the squares lie, so that what GPUI keeps of a
+    /// page by its id stays when the stage changes.
     fn render_square(
         &mut self,
         id: TabKey,
@@ -191,8 +197,10 @@ impl BrowserWindow {
             .test_support()
             .absolute()
             .map(|d| match at {
-                None => d.left_0().top_0().size_full(),
+                None => d.relative().flex_1(),
                 Some(at) => d
+                    .absolute()
+                    .overflow_hidden()
                     .left(px(at.x))
                     .top(px(at.y))
                     .w(px(at.w))
@@ -200,7 +208,6 @@ impl BrowserWindow {
                     .border_1()
                     .border_color(rgba(0xd4d4_d8ff)),
             })
-            .overflow_hidden()
             .flex()
             .flex_col()
             .children(self.render_toolbar(id, cx))
@@ -214,6 +221,8 @@ impl BrowserWindow {
                     .when_some(area, |d, focus| d.track_focus(&focus))
                     .relative()
                     .flex_1()
+                    // Whatever is in it: a long page makes no square higher.
+                    .flex_basis(px(0.))
                     .min_h_0()
                     .overflow_hidden()
                     .child(page)

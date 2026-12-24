@@ -1,14 +1,16 @@
 //! What the browser says of a page to who asks: the engine popover and the devtools drawer.
 
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Context, FontWeight, SharedString, TestSupportExt as _, div, px, rgba};
+use gpui_kit::{
+    AnyElement, Context, FontWeight, SharedString, TestSupportExt as _, Window, div, px, rgba,
+};
 
 use super::{BrowserWindow, chrome_button};
 use crate::devtools::{Snapshot, bytes_text};
 use crate::urlbar::EngineBadge;
 use crate::web::TabKey;
 
-/// How high the devtools drawer is, in pixels.
+/// How high the devtools drawer is where there is room for it, in pixels.
 pub(super) const DEVTOOLS_PX: f32 = 300.0;
 
 impl BrowserWindow {
@@ -76,7 +78,7 @@ impl BrowserWindow {
         )
     }
 
-    pub(super) fn render_devtools(&self, _cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_devtools(&self, window: &Window) -> Option<AnyElement> {
         if !self.devtools.is_open() {
             return None;
         }
@@ -128,7 +130,12 @@ impl BrowserWindow {
         Some(
             div()
                 .id("devtools")
-                .h(px(DEVTOOLS_PX))
+                .test_support()
+                .map(|d| match self.is_framed() {
+                    true => d.flex_none().h(px(self.drawer_px(window))),
+                    // It gives way to the rows of the one square.
+                    false => d.h(px(DEVTOOLS_PX)),
+                })
                 .flex()
                 .flex_row()
                 .gap(px(8.))

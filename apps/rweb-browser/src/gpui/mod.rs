@@ -1194,7 +1194,7 @@ impl Render for BrowserWindow {
             .on_mouse_move(cx.listener(|this, _, _, cx| this.adopt_native_focus(cx)))
             .child(self.render_tab_strip(cx))
             .child(stage)
-            .children(self.render_devtools(cx))
+            .children(self.render_devtools(window))
             // The last child, so that it hears a press whatever it is on.
             .child(stage::presses(cx, Self::pressed))
     }

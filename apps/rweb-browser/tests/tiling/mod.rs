@@ -2,6 +2,7 @@
 //! wherever its square goes, two pages do not mix, and a press or a key goes to one of them.
 
 mod focus;
+mod rooms;
 mod web_views;
 
 use std::ops::Range;

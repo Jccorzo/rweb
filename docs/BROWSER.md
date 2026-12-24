@@ -591,7 +591,7 @@ find bar, and the tab strip and the devtools drawer are the window's.
    An HTML page shows in a web view placed exactly over the area (on macOS; elsewhere a page
    saying this build cannot show it); under the web view, and while it is hidden, the area
    names the page's title and address. A page that was not shown names the address and why.
-8. **Devtools drawer**, while open.
+8. **Devtools drawer**, while open. In a short window it gives way to the rows above the page.
 
 Plain HTTP is refused off loopback, in the URL bar and in links and `Navigator.go`.
 
@@ -758,7 +758,9 @@ closed, web views shown and hidden, timers set, a search result loaded.
 - **Drawing.** Every tab on screen is one square, with its toolbar, its prompts and its page. One alone
   fills the window below the tab strip, as [Chrome](#chrome) says. Several are framed, where
   `Desks::layout` says. That is worked out from the window's size and not measured, so the first frame
-  after a move is right; the tab strip then has a fixed height, and titles that do not fit are cut.
+  after a move is right; the tab strip then has a fixed height, and titles that do not fit are cut. The
+  devtools drawer takes at most half of what the strip leaves, so that in a short window too the
+  toolbars and prompts are there.
 - **A page stays.** What belongs to a page (where it is scrolled to, its selection, the text and the
   caret in its fields, its menus, the camera of a scene, what its code holds) is the tab's. It is the
   same wherever its square goes, in the bar and behind another desk.
