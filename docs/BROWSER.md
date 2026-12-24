@@ -14,14 +14,14 @@ page runs as the guest module its server announces, or does not run (see
 The crate builds in two layers:
 
 - Without features (the workspace's minimum Rust): the model. Addresses, the URL bar, history,
-  tabs, prompts and pills, find, devtools snapshots, the network thread, the command line, and
-  which engine shows a page. Its tests (`tests/controller.rs`, `tests/draw.rs` and
+  tabs, [desks and the stage](#desks-and-the-stage), prompts and pills, find, devtools snapshots,
+  the network thread, the command line, and which engine shows a page. Its tests (`tests/controller.rs`, `tests/draw.rs` and
   `tests/no_module.rs` against a scripted server whose interactive pages are
   `tests/fixture-guest`'s guest module, `tests/example.rs` against the orders example,
   `tests/guest.rs` with guest pages on the real engine against the orders example, a link from a
   page of one of its modules to a page of the other among them, and over
-  real HTTP `tests/navigation.rs`, `tests/router.rs`, `tests/surfaces.rs` and
-  `tests/e2e_dual_engine_oauth_handoff.rs`) run with plain `cargo test`. The guest modules
+  real HTTP `tests/navigation.rs`, `tests/router.rs`, `tests/surfaces.rs`,
+  `tests/stage_model.rs` and `tests/e2e_dual_engine_oauth_handoff.rs`) run with plain `cargo test`. The guest modules
   they need are built by the build tool once per test process.
 - Feature `gpui`: the window (`rweb_browser::gpui`) and the
   `rweb-browser` binary. Feature `gpui-test` adds the headless window tests (`tests/gpui.rs`).
@@ -177,7 +177,8 @@ once, and only from the page's own origin:
   a document, and those of an interactive page (see [Text, links and
   images](#text-links-and-images)), by the same rules; and those of an interactive page again
   half a second after it was last scrolled. Only in the tab in front: a tab behind
-  another fetches nothing ahead. Never for the page shown, a link to another origin, or anything
+  another fetches nothing ahead. (Where a [stage](#desks-and-the-stage) has several squares on
+  screen: for the pointer in any of them, for links in view in the active one.) Never for the page shown, a link to another origin, or anything
   but a page (no module, image, server call or form). The keyboard's focus on a link starts no
   fetch.
 - **What.** The page's frame-only answer, marked as fetched ahead (`PROTOCOL.md` section 4.8):
@@ -214,7 +215,7 @@ the navigation finds the name resolved, the TCP connection made and TLS negotiat
 - **When.** When the pointer has rested (80 ms) on a link of a document or of an interactive page
   to another origin, if the policy lets that link be followed in this browser; and when the text
   in the URL bar is an address on an origin a tab of the window has shown a page of (its history
-  says so), as Enter would open it. Only for the tab in front, and never for links that are only in view.
+  says so), as Enter would open it. Only for a tab on screen, and never for links that are only in view.
 - **What.** The handshake, to the origin only. No request, no cookie, and no TLS session that
   would tell the server who the user is.
 - **Then.** A navigation to that origin takes the connection, or waits for it while it opens.
@@ -225,7 +226,8 @@ the navigation finds the name resolved, the TCP connection made and TLS negotiat
 
 One function decides all this and what is fetched ahead for a link of the page's own origin:
 `Tabs::may_go` (module `ahead`). The URL bar, the links of the document view and those of
-interactive pages call it, and whatever else sees where the user may go should call it too.
+interactive pages call it, and whatever else sees where the user may go should call it too, also
+for a link that is only in view (`MayGo::InView`).
 
 `--no-connect-ahead` turns it off, and devtools then say `connect ahead: off`. A connection
 opened ahead shows in the transfer log only by the request that took it, which came on a
@@ -684,6 +686,50 @@ On macOS:
 - The web page cannot open windows (the tab judges the address instead), ask for permissions
   (refused) or download files (cancelled).
 
+## Desks and the stage
+
+Several pages can show at once, as squares on a stage. This is the model of it, without a window;
+**the window does not draw it yet** and shows one tab at a time, as [Chrome](#chrome) says.
+
+A window has desks, three at first and at most nine, one of them in front. A desk has its own tabs,
+in the bar's order, and its own stage. Some of its tabs are squares on the stage, at most four; the
+others are docked in the bar. `Tabs::desks` says which, and `Tabs::apply` is the one place that
+changes it: it takes a `StageMove`, and answers with what the window has to carry out
+(`StageEffect`: what flies, which tabs came and went, what a tab has to load) or with why it cannot
+be done (`StageRefused`), and then nothing changed. The window keeps no second copy of any of it.
+
+- **The split tree** (module `bsp`). The stage is halved, and each half may be again. A split has an
+  axis and a ratio (0.18 to 0.82), so the squares never overlap and always fill the stage.
+  `Desks::layout` gives the rectangle of each square and the gutters between them. One square alone
+  goes from edge to edge, with no border and no round corners. Several are framed, and so is one in a
+  narrow window or while a tab is pulled out of the bar.
+- **Dropping.** `detect_drop` says what a tab dropped at a point does: near an edge of a square (the
+  outer 26 %) it splits it on that side, in the middle the two change places. A tab brought on the
+  stage without a drop goes beside the square that was active. `spatial_neighbor` finds the square
+  the focus goes to with an arrow.
+- **A full stage.** A fifth square docks the one that has been on the stage for longest, never the
+  active one nor the one it goes beside (`StageEffect::AutoDocked`). No page is closed for it, and it
+  is as it was when it comes back.
+- **Results of a search.** `StageMove::OpenSearchResult` opens a result beside its search, which
+  keeps 44 % of the room and stays active. The next one opens in the same square, whose history goes
+  back to the one before. `force_split` opens it in a square of its own. The link is read from the
+  search page (`BrowserTab::read_link`) and opened as one that page's user followed
+  (`BrowserTab::open_link`), so it carries the cookies a link carries: to another site, none that is
+  `SameSite=Strict`.
+- **The lock.** A locked square is read by nothing but the user: `Tabs::read_square` is what hands one
+  square to another, or to what acts for the user, and it refuses (`ContextRefused::SquareLocked`). It
+  refuses too what is not on screen, and what the reading square was told not to read.
+- **A narrow window** (at most 740 pixels) shows the active square, or it and the next one, one above
+  the other. The desk's splits stay as they were for when it is wide again. A bar on the left or the
+  right is at the top meanwhile.
+- **Motion** (module `flight`). A tab flies between the bar and the stage along a curve that depends on
+  the edge the bar is at, and a square goes to its new place on a spring, at once while a gutter is
+  dragged. Both are computed from the times the caller gives; nothing there reads a clock.
+
+What is on screen (`Desks::on_screen`) decides the rest: what is fetched and connected to ahead, what
+may be read across squares, what the stage's find counts, and which web views are to show
+(`Tabs::web_on_screen`). The pool of web views shows the active one's.
+
 ## Permissions
 
 A page gets only the capabilities its signature declares (the route header lists them). Ordinary
@@ -713,6 +759,13 @@ open dialog (one file, at most 4 MiB, as text).
 `secondary-f` opens find for documents. Matches are counted as you type; enter and shift-enter
 (or the arrow buttons) go to the next and previous match, the first being the one nearest where
 you are reading. `secondary-c` copies the document's selection.
+
+For a [stage](#desks-and-the-stage) there is one query for every square on screen (`Tabs::stage_find`,
+moved by `Tabs::apply_find`; the window has no bar for it yet), which finds characters whatever their
+case. Documents are searched by the document view, and interactive pages by `find::find_in_page`: in
+the texts the page shows, a paragraph's as one, and not in what is closed or what the user typed.
+`Tabs::to_search` says which squares are still to be searched: those that came on screen, show
+something else, or were searched for an older query. HTML pages and scenes are not searched.
 
 ## Devtools
 

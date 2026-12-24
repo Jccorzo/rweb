@@ -1,0 +1,467 @@
+//! A window's desks and stage without a window (`rweb_browser::tabs::Tabs` over
+//! `rweb_browser::desks`): pages that stay when their squares are docked, results of a search in
+//! one square with its history and the cookies of a link, squares that are read for others or
+//! locked, what is done ahead where several squares show, the web surfaces of what is on screen,
+//! and a find through all of it.
+
+mod sites;
+
+mod fixture;
+
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use rweb::data::PageData;
+use rweb::doc::{DocBlock, Document, InlineSpan};
+use rweb_browser::address::Address;
+use rweb_browser::ahead::{Ahead, MayGo, NotAhead};
+use rweb_browser::bsp::{DropAction, MAX_STAGE_TILES, SplitSide};
+use rweb_browser::desks::{
+    ContextRefused, MobileStageMode, NARROW_PX, StageEffect, StageMove, StageRefused,
+};
+use rweb_browser::embedder::BrowserEmbedder;
+use rweb_browser::find::{STAGE_FIND, StageFind, StageFindEvent, find_in_page};
+use rweb_browser::tab::{BrowserTab, PageOutput, PageView};
+use rweb_browser::tabs::Tabs;
+use rweb_browser::web::TabKey;
+use rweb_flow::find::{FindTicket, search};
+use rweb_flow::flat::DocIndex;
+use rweb_flow::flow::FindSummary;
+use rweb_protocol::CapabilityMask;
+use rweb_runtime::ahead::NotFetched;
+use rweb_webview::scripted::ScriptedFactory;
+use sites::frames::{self as support, Answer, ORIGIN, Server};
+use sites::{Browser, Reply, Site, settle, visit};
+
+/// A site with the document pages `paths`, each titled as its path and linking to `/next`.
+fn site(host: &str, paths: &[&str]) -> Site {
+    let site = Site::start(host);
+    for path in paths {
+        let page = sites::document(path, path, &["/next"]);
+        site.answer(path, Reply::frames(page));
+    }
+    site
+}
+
+fn title(tab: &mut BrowserTab) -> String {
+    match tab.render() {
+        PageView::Page {
+            output: PageOutput::Document(d),
+            ..
+        } => d.title.unwrap_or_default(),
+        other => panic!("not a document page: {other:?}"),
+    }
+}
+
+fn path(tab: &BrowserTab) -> &str {
+    tab.address().map_or("", |a| a.path.as_str())
+}
+
+/// Makes a move, and carries out what it has a tab load.
+fn go(tabs: &mut Tabs, mv: StageMove) -> Vec<StageEffect> {
+    let effects = tabs.apply(mv).expect("a move that is made");
+    for effect in &effects {
+        if let StageEffect::Navigate { tab, link } = effect {
+            let page = tabs.tab_mut(*tab).expect("the tab it names");
+            let nav = page.open_link(link.clone());
+            settle(page, nav);
+        }
+    }
+    effects
+}
+
+/// A stage of one square for each of `paths` of `site`, tabs 1, 2, ..., the last one active.
+fn stage_of(browser: &Browser, site: &Site, paths: &[&str]) -> Tabs {
+    let mut tabs = browser.tabs();
+    for (i, path) in paths.iter().enumerate() {
+        if i > 0 {
+            go(&mut tabs, StageMove::Open { beside: None });
+        }
+        visit(tabs.active_mut(), |t| t.submit(&site.url(path)));
+    }
+    tabs
+}
+
+fn active(tabs: &Tabs) -> TabKey {
+    tabs.desks().current().active().unwrap()
+}
+
+#[test]
+fn a_square_docked_for_a_fifth_keeps_its_page() {
+    let paths = ["/1", "/2", "/3", "/4"];
+    let site = site("127.0.0.1", &paths);
+    let b = Browser::scripted(&ScriptedFactory::new());
+    let mut tabs = stage_of(&b, &site, &paths);
+    let effects = go(&mut tabs, StageMove::Open { beside: None });
+    let expected = [StageEffect::AutoDocked(1), StageEffect::Opened(5)];
+    assert_eq!(effects, expected);
+    assert_eq!((tabs.len(), active(&tabs)), (5, 5));
+    assert!(!tabs.desks().is_on_screen(1));
+    assert_eq!(title(tabs.tab_mut(1).unwrap()), "/1");
+    // Back on the stage, it is the page it was: nothing is asked for again.
+    go(&mut tabs, StageMove::Close(5));
+    let pull = StageMove::PullToStage {
+        tab: 1,
+        drop: Some((3, DropAction::Split(SplitSide::Left))),
+        ratio: None,
+    };
+    assert_eq!(go(&mut tabs, pull), [StageEffect::FlyToStage(1)]);
+    assert_eq!(title(tabs.active_mut()), "/1");
+    assert_eq!(site.seen_at("/1").len(), 1);
+}
+
+#[test]
+fn results_open_in_one_square_with_its_history_and_the_cookies_of_a_link() {
+    let search = Site::start("127.0.0.1");
+    let found = Site::start("localhost");
+    for path in ["/a", "/b", "/c"] {
+        let page = Reply::frames(sites::document(path, path, &[]));
+        let page = page.set_cookie("strict=1; SameSite=Strict; Path=/");
+        found.answer(path, page.set_cookie("lax=1; SameSite=Lax; Path=/"));
+    }
+    let results = [found.url("/a"), found.url("/b"), found.url("/c")];
+    let links: Vec<&str> = results.iter().map(String::as_str).collect();
+    let page = sites::document("/search", "Results", &links);
+    search.answer("/search", Reply::frames(page));
+    let b = Browser::scripted(&ScriptedFactory::new());
+    let mut tabs = stage_of(&b, &search, &["/search"]);
+
+    let open = |tabs: &mut Tabs, href: &str, force_split| {
+        let link = tabs.tab_mut(1).unwrap().read_link(href).unwrap();
+        let mv = StageMove::OpenSearchResult {
+            search: 1,
+            link,
+            force_split,
+        };
+        go(tabs, mv).len()
+    };
+    assert_eq!(open(&mut tabs, links[0], false), 2);
+    assert_eq!(open(&mut tabs, links[1], false), 1, "nothing new opened");
+    assert_eq!(tabs.len(), 2);
+    assert_eq!(title(tabs.tab_mut(2).unwrap()), "/b");
+    // The search is where it was, and active.
+    assert_eq!((active(&tabs), path(tabs.active())), (1, "/search"));
+    assert_eq!(search.seen().len(), 1);
+    // The second result was asked for as a link of another site's page is.
+    let seen = found.seen_at("/b");
+    assert!(seen[0].has_cookie("lax") && !seen[0].has_cookie("strict"));
+
+    // One in a square of its own leaves the companion, and what it went through, alone.
+    assert_eq!(open(&mut tabs, links[2], true), 2);
+    assert_eq!(path(tabs.tab(3).unwrap()), "/c");
+    let companion = tabs.tab_mut(2).unwrap();
+    assert_eq!(path(companion), "/b");
+    visit(companion, BrowserTab::back);
+    assert_eq!(title(companion), "/a");
+    assert!(!companion.history().can_go_back());
+
+    // A link that is none goes nowhere, and says so.
+    let refused = tabs.active_mut().read_link("javascript:alert(1)");
+    assert!(refused.is_err());
+}
+
+#[test]
+fn a_locked_square_is_never_handed_out() {
+    let site = site("127.0.0.1", &["/1", "/2"]);
+    let b = Browser::scripted(&ScriptedFactory::new());
+    let mut tabs = stage_of(&b, &site, &["/1", "/2"]);
+    let read = |tabs: &mut Tabs, reader| tabs.read_square(reader, 1).map(title);
+    assert_eq!(read(&mut tabs, Some(2)), Ok("/1".into()));
+    assert_eq!(read(&mut tabs, None), Ok("/1".into()));
+    go(&mut tabs, StageMove::ToggleLock(1));
+    for reader in [Some(2), None] {
+        assert_eq!(read(&mut tabs, reader), Err(ContextRefused::SquareLocked));
+    }
+    // The user sees and uses it as before.
+    assert!(tabs.desks().is_on_screen(1));
+    assert_eq!(title(tabs.tab_mut(1).unwrap()), "/1");
+    go(&mut tabs, StageMove::ToggleLock(1));
+    go(&mut tabs, StageMove::DockToBar(1));
+    assert_eq!(read(&mut tabs, None), Err(ContextRefused::NotOnScreen));
+}
+
+#[test]
+fn the_pointer_fetches_ahead_in_any_square_and_links_in_view_in_the_active_one() {
+    let site = site("127.0.0.1", &["/1", "/2", "/next"]);
+    let b = Browser::scripted(&ScriptedFactory::new());
+    let mut tabs = stage_of(&b, &site, &["/1", "/2"]);
+    let href = "/next";
+    let link = |tab| MayGo::Link { tab, href };
+    let in_view = |tab| MayGo::InView { tab, href };
+    // Nothing is fetched until what is returned is polled.
+    let why = |tabs: &Tabs, to| tabs.may_go(to).err();
+    assert_eq!(why(&tabs, in_view(1)), Some(NotAhead::NotActive));
+    assert!(matches!(tabs.may_go(link(1)), Ok(Ahead::Page(_))));
+    assert!(matches!(tabs.may_go(in_view(2)), Ok(Ahead::Page(_))));
+    // A link that leaves the origin is connected to when the user points at it, not in view.
+    let href = "http://localhost:9/";
+    let away = MayGo::InView { tab: 2, href };
+    let other = NotAhead::NotFetched(NotFetched::OtherOrigin);
+    assert_eq!(why(&tabs, away), Some(other));
+
+    go(&mut tabs, StageMove::Focus(1));
+    assert_eq!(why(&tabs, in_view(2)), Some(NotAhead::NotActive));
+    assert_ne!(why(&tabs, in_view(1)), Some(NotAhead::NotActive));
+    // Not from the bar, nor from another desk, nor from a tab there is not.
+    go(&mut tabs, StageMove::DockToBar(2));
+    assert_eq!(why(&tabs, link(2)), Some(NotAhead::Hidden));
+    go(&mut tabs, StageMove::SwitchDesk(1));
+    assert_eq!(why(&tabs, link(1)), Some(NotAhead::Hidden));
+    assert_eq!(why(&tabs, in_view(1)), Some(NotAhead::Hidden));
+    assert_eq!(why(&tabs, link(99)), Some(NotAhead::NotShowing));
+    // An address the user was at is one on whatever desk that was.
+    let typed = MayGo::Typed(&site.origin);
+    assert!(matches!(tabs.may_go(typed), Ok(Ahead::Connection(_))));
+}
+
+#[test]
+fn the_web_surfaces_follow_what_is_on_screen() {
+    let html = Site::start("localhost");
+    for path in ["/1", "/2"] {
+        html.answer(path, Reply::html("<p>a page</p>"));
+    }
+    let factory = ScriptedFactory::new();
+    let b = Browser::scripted(&factory);
+    let mut tabs = b.tabs();
+    let open = |tabs: &mut Tabs, path: &str| {
+        let nav = tabs.active_mut().submit(&html.url(path)).unwrap();
+        settle(tabs.active_mut(), nav);
+        let surface = factory.last().unwrap();
+        surface.run_pending();
+        assert!(tabs.serve_web().is_empty());
+        surface
+    };
+    let one = open(&mut tabs, "/1");
+    go(&mut tabs, StageMove::Open { beside: None });
+    let two = open(&mut tabs, "/2");
+    let keys = |tabs: &Tabs, ids: &[TabKey]| {
+        let keys = ids.iter().map(|id| tabs.tab(*id).unwrap().web_key());
+        keys.collect::<Vec<_>>()
+    };
+    // Both are on screen; the pool shows the one in front.
+    assert_eq!(tabs.web_on_screen(), keys(&tabs, &[2, 1]));
+    assert!(two.is_visible() && !one.is_visible());
+    go(&mut tabs, StageMove::Focus(1));
+    assert_eq!(tabs.web_on_screen(), keys(&tabs, &[1, 2]));
+    assert!(one.is_visible() && !two.is_visible());
+
+    // None of the desk left behind, or of an empty stage; closed with its tab.
+    go(&mut tabs, StageMove::SwitchDesk(1));
+    assert!(!one.is_visible() && !two.is_visible() && !one.is_closed());
+    go(&mut tabs, StageMove::SwitchDesk(0));
+    assert!(one.is_visible());
+    go(&mut tabs, StageMove::DockToBar(1));
+    go(&mut tabs, StageMove::DockToBar(2));
+    assert!(!one.is_visible() && !two.is_visible());
+    assert!(tabs.web_on_screen().is_empty());
+    go(&mut tabs, StageMove::Close(2));
+    assert!(two.is_closed() && !one.is_closed());
+
+    // What a surface sends reaches its tab on whatever desk that is.
+    let rust = site("127.0.0.1", &["/app"]);
+    go(&mut tabs, StageMove::Solo(1));
+    let page = Reply::html_moving_on("moving", &rust.url("/app"));
+    html.answer("/3", page);
+    visit(tabs.active_mut(), |t| t.submit(&html.url("/3")));
+    go(&mut tabs, StageMove::SwitchDesk(1));
+    factory.last().unwrap().run_pending();
+    for (tab, nav) in tabs.serve_web() {
+        assert_eq!(tab, 1);
+        settle(tabs.tab_mut(tab).unwrap(), nav);
+    }
+    assert!(matches!(
+        tabs.tab(1).unwrap().load_state(),
+        rweb_browser::tab::LoadState::Ready { .. }
+    ));
+}
+
+#[test]
+fn a_window_without_a_stage_shows_one_tab_at_a_time() {
+    let mut tabs = Browser::scripted(&ScriptedFactory::new()).tabs();
+    assert_eq!(
+        (tabs.len(), tabs.active_index(), tabs.id(0)),
+        (1, 0, Some(1))
+    );
+    assert_eq!(tabs.new_tab(), 1);
+    assert_eq!(tabs.new_tab(), 2);
+    assert_eq!(tabs.desks().on_screen(), [3]);
+    assert!(tabs.select(0));
+    assert_eq!(
+        (tabs.active_index(), tabs.desks().on_screen()),
+        (0, vec![1])
+    );
+    assert!(!tabs.select(7) && !tabs.close(7));
+    // On a stage of several, one of its squares is brought forward in its place.
+    let effects = tabs.apply(StageMove::Spread).unwrap();
+    assert_eq!(effects.len(), 2);
+    assert!(tabs.select(2));
+    assert_eq!(
+        (tabs.active_index(), tabs.desks().on_screen().len()),
+        (2, 3)
+    );
+    // The tabs by index are those of the desk in front.
+    tabs.apply(StageMove::SwitchDesk(1)).unwrap();
+    assert_eq!((tabs.len(), tabs.id(0)), (1, Some(4)));
+    assert_eq!((tabs.index_of(4), tabs.index_of(1)), (Some(0), None));
+    assert!(tabs.tab(1).is_some() && tabs.tab(9).is_none());
+    assert!(tabs.close(0));
+    assert_eq!((tabs.len(), tabs.id(0)), (1, Some(5)));
+}
+
+/// The pages follow the desks whatever is done: each tab keeps the page it was opened with, on its
+/// desk and in its place, until it is closed.
+#[test]
+fn every_tab_keeps_its_page_whatever_moves_are_made() {
+    let mut tabs = Browser::scripted(&ScriptedFactory::new()).tabs();
+    let mut pages: BTreeMap<TabKey, TabKey> = BTreeMap::new();
+    let mut state = 7u64;
+    let mut any = |n: u64| {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (state >> 33) % n
+    };
+    for _ in 0..2000 {
+        let tab = tabs.id(any(tabs.len() as u64) as usize).unwrap();
+        let other = tabs.id(any(tabs.len() as u64) as usize).unwrap();
+        let mv = match any(12) {
+            0 | 1 => StageMove::Open { beside: None },
+            2 => StageMove::OpenGroup(1 + any(4) as usize),
+            3..=5 => StageMove::Close(tab),
+            6 => StageMove::PullToStage {
+                tab,
+                drop: Some((other, DropAction::Swap)),
+                ratio: None,
+            },
+            7 => StageMove::DockToBar(tab),
+            8 => StageMove::Solo(tab),
+            9 => StageMove::Spread,
+            10 => StageMove::SwitchDesk(any(5) as usize),
+            _ => StageMove::Focus(tab),
+        };
+        let _ = tabs.apply(mv);
+        let desks = tabs.desks();
+        assert_eq!(tabs.len(), desks.current().len());
+        assert_eq!(tabs.id(tabs.active_index()), desks.current().active());
+        let there: Vec<TabKey> = desks.all().iter().flat_map(|d| d.tabs()).collect();
+        for id in &there {
+            let page = tabs.tab(*id).unwrap().web_key();
+            assert_eq!(*pages.entry(*id).or_insert(page), page, "tab {id}");
+        }
+        pages.retain(|id, _| there.contains(id));
+        assert!(desks.current().squares().len() <= MAX_STAGE_TILES);
+        let shown: Vec<TabKey> = desks.on_screen().iter().map(|id| pages[id]).collect();
+        assert!(shown.iter().all(|key| tabs.web_on_screen().contains(key)));
+    }
+}
+
+/// Searches a square, as the window does: a document through its find, a view tree here.
+fn searched(tabs: &mut Tabs, tab: TabKey) -> StageFindEvent {
+    let query = tabs.stage_find().query().unwrap().to_owned();
+    let matches = match tabs.tab_mut(tab).unwrap().render() {
+        PageView::Page {
+            output: PageOutput::Element(page),
+            ..
+        } => find_in_page(&page, &query).len(),
+        PageView::Page {
+            output: PageOutput::Document(d),
+            ..
+        } => {
+            let ticket = FindTicket {
+                query: query.clone(),
+                options: STAGE_FIND,
+                generation: 0,
+                document: 0,
+                refine: None,
+            };
+            search(&DocIndex::new(&d.blocks), &ticket).matches.len()
+        }
+        _ => 0,
+    };
+    StageFindEvent::Summary {
+        tab,
+        query,
+        summary: FindSummary {
+            matches,
+            current: None,
+        },
+    }
+}
+
+#[test]
+fn a_find_goes_through_every_square_on_screen() {
+    let server = Server::default();
+    let serve = |path: &str, text: &str| {
+        let doc = Document::new().block(DocBlock::paragraph([InlineSpan::text(text)]));
+        let page = support::data_page(path, &PageData::Document(doc));
+        server.answer(path, Answer::frames(&page));
+    };
+    serve("/doc", "Page after PAGE");
+    serve("/none", "nothing of it");
+    serve("/docked", "a page in the bar");
+    // The fixture's page of links: "next page" in a paragraph, across its runs.
+    fixture::serve(&server, "/links", "/links", CapabilityMask::EMPTY);
+    let runtime = fixture::runtime(&server, Rc::new(BrowserEmbedder::new()));
+    let mut tabs = Tabs::new(runtime);
+    for (i, path) in ["/docked", "/doc", "/none", "/links"].iter().enumerate() {
+        if i > 0 {
+            go(&mut tabs, StageMove::Open { beside: None });
+        }
+        let nav = tabs.active_mut().open(Address {
+            origin: ORIGIN.into(),
+            path: (*path).into(),
+        });
+        fixture::drive(tabs.active_mut(), nav);
+    }
+    go(&mut tabs, StageMove::DockToBar(1));
+
+    tabs.apply_find(StageFindEvent::Open);
+    assert!(tabs.to_search().is_empty());
+    tabs.apply_find(StageFindEvent::Query("pAgE".into()));
+    assert_eq!(tabs.to_search(), tabs.desks().on_screen());
+    while let Some(tab) = tabs.to_search().first().copied() {
+        let event = searched(&mut tabs, tab);
+        tabs.apply_find(event);
+    }
+    assert_eq!(tabs.stage_find().total_label(), "3 hits · 2 squares");
+    let found = tabs.stage_find().found_in(4).unwrap();
+    assert_eq!(found.matches, 1);
+
+    // One that comes on the screen is searched, one that goes does not count.
+    let pull = StageMove::PullToStage {
+        tab: 1,
+        drop: Some((2, DropAction::Swap)),
+        ratio: None,
+    };
+    go(&mut tabs, pull);
+    assert_eq!(tabs.to_search(), [1]);
+    assert_eq!(tabs.stage_find().total_label(), "1 hit · 1 square");
+    let event = searched(&mut tabs, 1);
+    tabs.apply_find(event);
+    assert_eq!(tabs.stage_find().total_label(), "2 hits · 2 squares");
+    // What comes late of one that is gone neither.
+    let event = searched(&mut tabs, 2);
+    tabs.apply_find(event);
+    assert_eq!(tabs.stage_find().found_in(2), None);
+    // A narrow window shows the active one alone.
+    go(&mut tabs, StageMove::Focus(4));
+    go(&mut tabs, StageMove::Resized(NARROW_PX));
+    assert_eq!(tabs.stage_find().total_label(), "1 hit · 1 square");
+    go(
+        &mut tabs,
+        StageMove::SetMobileMode(MobileStageMode::TwoUpSplit),
+    );
+    assert_eq!(tabs.to_search().len(), 1);
+    tabs.apply_find(StageFindEvent::Close);
+    assert_eq!(*tabs.stage_find(), StageFind::Closed);
+}
+
+#[test]
+fn a_refused_move_leaves_the_tabs_as_they_were() {
+    let mut tabs = Browser::scripted(&ScriptedFactory::new()).tabs();
+    let refused = tabs.apply(StageMove::Close(9));
+    assert_eq!(refused, Err(StageRefused::NoSuchTab(9)));
+    let refused = tabs.apply(StageMove::OpenGroup(5));
+    assert_eq!(refused, Err(StageRefused::GroupSize(5)));
+    assert_eq!((tabs.len(), tabs.desks().on_screen()), (1, vec![1]));
+}

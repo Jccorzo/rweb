@@ -883,6 +883,22 @@ Nothing is on crates.io; every crate has `publish = false`.
     `SceneError`; `FrameWriter.scene`, `askedScene`, `isOriginPath`;
   - `examples/node-pages`: the showroom of the orders example (`/showroom`), with models it makes when it
     starts; `rweb-bench --shell-check` reads it in Chrome, in words.
+- `rweb-browser`: the model of a stage where several pages show at once (`docs/BROWSER.md`, "Desks and
+  the stage"). The window does not draw it yet:
+  - `desks`: up to nine desks, each with its tabs and at most four of them as squares on its stage.
+    `Tabs::apply` makes every change and says what the window has to carry out, or why it cannot be
+    done. A fifth square docks the oldest one and closes nothing; the results of a search open in one
+    square beside it, with its history; a locked square is not read by others (`Tabs::read_square`);
+  - `bsp`: how the stage is split, where each square and gutter is, what a drop at a point does, and
+    which square is next in a direction;
+  - `flight`: the curve a tab flies along between the bar and the stage, and the spring that takes a
+    square to its place, computed from the caller's times;
+  - `find`: `StageFind`, one query for every square on screen, and `find_in_page`, which searches what
+    an interactive page shows (`PageFrame::shown_texts`);
+  - `ahead`: `Tabs::may_go` works for a link of any square on screen, and `MayGo::InView` is for a link
+    that is only in view, in the active tab alone;
+  - `BrowserTab::read_link` and `BrowserTab::open_link`: a link of one tab's page, opened in another
+    with the cookies a link carries.
 
 ### Changed
 
