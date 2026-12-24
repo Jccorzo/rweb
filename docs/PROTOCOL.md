@@ -778,8 +778,10 @@ u64      the length of the function's name (section 7), little-endian
 So a new guest module changes every hash its pages call with: a page loaded before the
 deployment gets a `409` on its next call and is loaded again, and a server restarted with the
 same module keeps its hashes. A server with several modules has one current hash of a function
-for each and takes a call with any of them, so the pages of a module that did not change are not
-loaded again for one that did; a `409` from it names the hash of the first module it was given.
+for each that runs a page and takes a call with any of them, so the pages of a module that did not
+change are not loaded again for one that did; a `409` from it names the hash of the first of these
+modules it was given. A module that runs no page, because the server drives all of its pages, was
+not checked against the server's build, and a call with its hash is stale.
 The module's hash stands for the server's own build because the reference server refuses to
 start with a module from another build of the app (section 3.4): a server whose app source
 changed is given a module built from the changed source, and so a new hash for every function.

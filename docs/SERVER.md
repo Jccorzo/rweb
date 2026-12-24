@@ -249,8 +249,8 @@ first 8 bytes, as a little-endian `u64`, of a BLAKE3 key derivation (context
 hash of the guest module that runs the calling page (32 zero bytes on a server without one).
 Every page's input carries the hash of each of the app's server functions
 (`docs/PROTOCOL.md`, section 8). `Server::page_schema(route, name)` gives the one a page has,
-and `Server::schema(name)` the one of the server's module (the first given, when there are
-several).
+and `Server::schema(name)` the one of the server's module (when there are several, of the first
+given that runs a page).
 
 So a new module changes every hash its pages call with: a page loaded before it was deployed
 calls with an old hash, gets `409`, and is loaded again once. A server restarted with the same
@@ -258,8 +258,8 @@ module keeps its hashes. A module built from changed types is a different module
 binary whose app source changed does not start with the old module (section 2), so a running
 server's module is always the one its functions were built with.
 
-**With several modules** a function has one hash for each, and a call with any of them is
-answered. A page whose own module did not change is therefore left as it is by a deployment that
+**With several modules** a function has one hash for each that runs a page, and a call with any of
+them is answered. A page whose own module did not change is therefore left as it is by a deployment that
 changed another: its calls still match, and nobody's page is loaded again for code that is not
 in it. That is as safe as with one module. A module's build identity covers the crate its pages
 are declared in, so a change to that crate's source makes other bytes, and other hashes, of
@@ -267,6 +267,12 @@ every module with pages of it; what one module can miss (a change outside that c
 single one can ([`SECURITY.md`](SECURITY.md)). It also says who gains: modules whose pages are
 declared in one crate change together, and modules whose pages have crates of their own change
 one at a time.
+
+A module given to the server that runs no page, because the server drives all of its pages
+(section 5), has no current hash. Its build was not compared with the app's (section 2), so a page
+of it that was loaded before, and calls with its hash, gets `409` like any other of an older
+build, and is loaded again as the server has it now. The module's bytes stay at their address.
+When no module runs a page, the hashes are those of a server without one.
 
 A call whose `X-Rweb-Schema` is not a current hash gets `409` before its body is read, with a
 short plain-text body (`the server function changed; load the page again`), the current hash in

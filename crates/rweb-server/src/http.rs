@@ -271,6 +271,9 @@ impl ServerConfig {
 #[derive(Debug)]
 struct Offered {
     module: GuestModule,
+    /// Whether it runs a page of the app: only then was it checked against the app's build, and
+    /// only then do calls come with its hash.
+    runs_a_page: bool,
     /// Its bytes as they go in a stream (`None` when they could not be compressed).
     stream: Option<Compressed>,
     /// The same bytes as the module's `zstd` form at its address.
@@ -278,12 +281,13 @@ struct Offered {
 }
 
 impl Offered {
-    fn new(module: GuestModule) -> Self {
+    fn new(module: GuestModule, runs_a_page: bool) -> Self {
         let stream = compress_module(&module);
         Self {
             zstd: stream.as_ref().map(|c| Bytes::from(c.bytes.clone())),
             stream,
             module,
+            runs_a_page,
         }
     }
 
@@ -339,13 +343,15 @@ impl App {
             .filter(|_| self.guest_runs(route))
     }
 
-    /// The current schema hashes of server function `name`, one for each guest module, in the
-    /// configuration's order: the pages of a module call with the module's own. Without a
-    /// module there is one, of the name alone. Never empty.
+    /// The current schema hashes of server function `name`, one for each guest module that runs
+    /// a page, in the configuration's order: the pages of a module call with the module's own.
+    /// A module that runs none may be of any build (the server's start checks those that run
+    /// pages), so a call from a page of it is stale. Without a module that runs a page there is
+    /// one hash, of the name alone. Never empty.
     fn schemas(&self, name: &RpcName) -> impl Iterator<Item = SchemaHash> {
-        let bare = self.modules.is_empty().then(|| schema_hash(name, None));
-        self.modules
-            .iter()
+        let mut running = self.modules.iter().filter(|m| m.runs_a_page).peekable();
+        let bare = running.peek().is_none().then(|| schema_hash(name, None));
+        running
             .map(|m| schema_hash(name, Some(m.module.hash())))
             .chain(bare)
     }
@@ -582,7 +588,14 @@ impl Server {
         } else {
             None
         };
-        let modules = std::mem::take(&mut config.guests);
+        let runs_a_page = |m: &GuestModule| {
+            guest_pages(&bundle, &config).any(|(page, _)| m.serves(page.pattern.as_str()))
+        };
+        let modules = config.guests.iter();
+        let modules = modules
+            .map(|m| Arc::new(Offered::new(m.clone(), runs_a_page(m))))
+            .collect();
+        config.guests.clear();
         Ok(Self {
             app: Arc::new(App {
                 bundle,
@@ -590,10 +603,7 @@ impl Server {
                 frames: FirstFrames::default(),
                 ahead_served: AtomicU64::new(0),
                 ahead_declined: AtomicU64::new(0),
-                modules: modules
-                    .into_iter()
-                    .map(|m| Arc::new(Offered::new(m)))
-                    .collect(),
+                modules,
                 shell_zstd,
                 modules_in_stream: AtomicU64::new(0),
                 pages,
@@ -629,8 +639,8 @@ impl Server {
     /// The current schema hash of server function `name`, which a guest's call must carry
     /// ([`crate::build::schema_hash`] for this server's guest module); `None` for a name the
     /// app has no function of. With several modules the hash is each module's own
-    /// ([`Server::page_schema`]), and this is the first one's: the one the answer to a stale
-    /// call names.
+    /// ([`Server::page_schema`]), and this is that of the first one that runs a page: the one the
+    /// answer to a stale call names.
     pub fn schema(&self, name: &RpcName) -> Option<SchemaHash> {
         let (name, _) = self.app.bundle.rpcs.get_key_value(name)?;
         self.app.schemas(name).next()
@@ -2542,7 +2552,7 @@ async fn rpc_outcome<'a>(
             );
         }
     };
-    // Every module offered runs pages of the app, and each calls with its own module's hash.
+    // Each page calls with the hash of the module that runs it.
     if !app.schemas(name).any(|current| current == schema) {
         return (RpcOutcome::Conflict, known);
     }

@@ -813,7 +813,8 @@ Nothing is on crates.io; every crate has `publish = false`.
     compressed form and its bound in a stream. A page in two of them is `StartError::DuplicatePages`,
     which names the route and the modules. `Server::page_schema` gives the schema hash a page calls a
     server function with: its own module's, so a deployment that changes one module leaves the pages
-    of the others as they are;
+    of the others as they are. A module that runs no page, since the server drives all of its pages,
+    has no current hash: a page of it that was loaded before is loaded again;
   - `rweb-runtime`: `module_state`, the one home of how each module of each origin stands (absent,
     fetching, compiling, ready, failed), and `Runtime::compiled_module`, which has one ready to run:
     pages that need it at the same time share one request and one compile, and a failure is not

@@ -481,15 +481,58 @@ fn a_module_built_from_other_source_is_refused_for_the_pages_it_serves() {
 
 #[test]
 fn a_page_that_runs_on_the_server_is_checked_against_no_module() {
-    // It is in both modules, one of them from other source; the server runs it itself.
+    // It is in all three modules, one of them from other source; the server runs it itself.
     let order = module(describing(&ORDER));
     let rest = module(describing(&[ITEMS, SHIPPING, ARCHIVE, ABOUT]));
+    let other = module(describing_build(&[ABOUT], Some(vec![1; 32])));
     let config = ServerConfig::default()
-        .with_guests([order, rest])
+        .with_guests([order, rest, other])
         .with_page_runs(ABOUT, Runs::Server);
     let server = Server::new(bundle(), config).unwrap();
     assert_eq!(server.page_schema(ABOUT, &load_order()), None);
     assert!(server.page_schema(ACTIONS, &load_order()).is_some());
+}
+
+#[tokio::test]
+async fn a_module_that_runs_no_page_has_no_current_hash() {
+    let name = load_order();
+    let hash = |m: &GuestModule| schema_hash(&name, Some(m.hash())).to_string();
+    let order = module(describing(&ORDER));
+    // From other source, which nothing refuses: the server runs all of its pages itself.
+    let old = module(describing_build(&REST, Some(vec![1; 32])));
+    let driven = |config: ServerConfig, routes: &[&str]| {
+        routes
+            .iter()
+            .fold(config, |c, r| c.with_page_runs(*r, Runs::Server))
+    };
+    for guests in [[order.clone(), old.clone()], [old.clone(), order.clone()]] {
+        let config = driven(ServerConfig::default().with_guests(guests), &REST);
+        let server = Server::new(bundle(), config).unwrap();
+        // A page of it that was loaded before the deployment, whose types may be others.
+        assert_eq!(
+            call(&server, &hash(&old)).await,
+            (StatusCode::CONFLICT, hash(&order))
+        );
+        assert_eq!(
+            call(&server, &hash(&order)).await,
+            (StatusCode::OK, hash(&order))
+        );
+        assert_eq!(server.schema(&name).unwrap().to_string(), hash(&order));
+        // Its bytes are still there for a page that loads now.
+        let get = Request::get(guest_path(old.hash()))
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(send(&server, get).await.0, StatusCode::OK);
+    }
+    // When no module runs a page, the hash is the one of a server without a module.
+    let bare = schema_hash(&name, None).to_string();
+    let config = driven(ServerConfig::default().with_guest(old.clone()), &ORDER);
+    let server = Server::new(bundle(), driven(config, &REST)).unwrap();
+    assert_eq!(
+        call(&server, &hash(&old)).await,
+        (StatusCode::CONFLICT, bare.clone())
+    );
+    assert_eq!(call(&server, &bare).await, (StatusCode::OK, bare.clone()));
 }
 
 #[test]

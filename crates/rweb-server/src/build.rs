@@ -18,10 +18,11 @@
 //! module keeps its hashes. A server with no module (an app without interactive pages) has
 //! hashes of the name alone.
 //!
-//! With several modules a function has one current hash for each, and a call with any of them is
-//! answered. A deployment that changes some of an app's modules therefore leaves the pages of the
-//! others as they are: they call with hashes that are still current, and no page is loaded again
-//! whose own code did not change.
+//! With several modules a function has one current hash for each that runs a page, and a call with
+//! any of them is answered. A deployment that changes some of an app's modules therefore leaves the
+//! pages of the others as they are: they call with hashes that are still current, and no page is
+//! loaded again whose own code did not change. A module that runs no page (the server drives all of
+//! its pages) was not checked against the app's build, and has no current hash.
 
 use std::collections::BTreeMap;
 use std::fmt;
