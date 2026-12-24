@@ -6,7 +6,7 @@
 //! its route header and its data; an interactive page's stream announces its guest module
 //! first and carries the page's input.
 
-// The guest module (every server with an interactive page has one); the rest serves the other
+// The guest modules (every server with interactive pages has them); the rest serves the other
 // client tests.
 #[allow(dead_code)]
 mod support;
@@ -57,9 +57,9 @@ fn server() -> Server {
     serve(bundle(), ServerConfig::default())
 }
 
-/// The server of `bundle`'s app with `config` and the example's guest module.
+/// The server of `bundle`'s app with `config` and the example's guest modules.
 fn serve(bundle: AppBundle, config: ServerConfig) -> Server {
-    let config = support::with_module(config, &bundle);
+    let config = support::with_modules(config, &bundle);
     Server::new(bundle, config).unwrap()
 }
 
@@ -745,9 +745,9 @@ impl http_body::Body for Chunks {
 async fn a_stale_schema_gets_a_short_409() {
     let v1 = server();
     let v1_schema = schema_of(&v1, "orders::load_order");
-    // The same app with the same module keeps its schemas: a restart makes nothing stale.
+    // The same app with the same modules keeps its schemas: a restart makes nothing stale.
     assert_eq!(schema_of(&server(), "orders::load_order"), v1_schema);
-    // The next version of the app: `Order` gained a field, and its module was built again.
+    // The next version of the app: `Order` gained a field, and its modules were built again.
     let v2 = support::v2_server(support::load_order_v2);
     let v2_schema = schema_of(&v2, "orders::load_order");
     assert_ne!(v1_schema, v2_schema);
@@ -792,7 +792,7 @@ async fn a_stale_schema_gets_a_short_409() {
 async fn canary_over_real_responses() {
     let server = server();
     let mut seen = Vec::new();
-    let mut module = None;
+    let mut modules = std::collections::BTreeSet::new();
     for path in [
         "/orders",
         "/orders/1",
@@ -810,21 +810,22 @@ async fn canary_over_real_responses() {
             if accept == FRAMES {
                 for frame in frames(&reply.body) {
                     if let Frame::GuestModule(m) = &frame {
-                        module = Some(m.module);
+                        modules.insert(m.module);
                     }
                 }
             }
             seen.push((what, String::from_utf8_lossy(&reply.body).into_owned()));
         }
     }
-    // The guest module: everything a browser runs.
-    let module = module.expect("the interactive page announces its module");
-    let reply = call(&server, get(&guest_path(&module), "*/*")).await;
-    assert_eq!(reply.status, StatusCode::OK);
-    seen.push((
-        "the guest module".into(),
-        String::from_utf8_lossy(&reply.body).into_owned(),
-    ));
+    // The guest modules: everything a browser runs.
+    assert_eq!(modules.len(), 2, "each interactive page announces its own");
+    for module in modules {
+        let path = guest_path(&module);
+        let reply = call(&server, get(&path, "*/*")).await;
+        assert_eq!(reply.status, StatusCode::OK);
+        let text = String::from_utf8_lossy(&reply.body).into_owned();
+        seen.push((format!("the guest module {path}"), text));
+    }
     for name in ["orders::load_order", "orders::cancel_order"] {
         let reply = call(&server, rpc_request(name, "0x0000000000000001", Vec::new())).await;
         seen.push((format!("409 {name}"), format!("{:?}", reply.headers)));

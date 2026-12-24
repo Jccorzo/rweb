@@ -1,10 +1,15 @@
-//! The orders example's interactive pages (`/orders/{id}/actions`, `/orders/{id}/delivery`,
-//! `/orders/{id}/about`, `/orders/{id}/items`, `/orders/{id}/shipping` and `/archive`) as guest pages (`docs/GUEST.md`): the
+//! The orders example's pages for working on an order (`/orders/{id}/actions`,
+//! `/orders/{id}/about` and `/orders/{id}/items`) as guest pages (`docs/GUEST.md`): the
 //! example's client build, compiled for `wasm32-unknown-unknown`.
 //!
 //! ```text
 //! cargo run -p rweb-guest-build -- rweb-example-orders-guest
 //! ```
+//!
+//! The example's other interactive pages, those about getting orders delivered, are a module of
+//! their own (`rweb-example-orders-fulfillment-guest`): an app of six such pages has no need of
+//! two, but the example shows how it is done, and `/orders/{id}/about` links from one to the
+//! other (`docs/SERVER.md`, section 5, "Several guest modules").
 //!
 //! The declaration lives in a crate of its own: the example's library is the same in every
 //! build, and this crate, which depends on it without its `ssr` feature (the server build), is
@@ -17,9 +22,6 @@
 #[cfg(target_arch = "wasm32")]
 rweb::guest_pages!(
     rweb_example_orders::orders::order_actions,
-    rweb_example_orders::orders::delivery_form,
     rweb_example_orders::orders::order_about,
-    rweb_example_orders::orders::order_items,
-    rweb_example_orders::orders::order_shipping,
-    rweb_example_orders::archive::archive
+    rweb_example_orders::orders::order_items
 );

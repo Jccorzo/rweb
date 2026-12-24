@@ -106,7 +106,7 @@ impl Server {
         ))
     }
 
-    /// [`Server::start`], with the guest module in the file `guest` instead of the one the
+    /// [`Server::start`], with the guest module in the file `guest` instead of the ones the
     /// example finds (`RWEB_GUEST_MODULE`).
     pub fn start_with(
         binary: &Path,

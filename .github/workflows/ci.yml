@@ -76,8 +76,10 @@ jobs:
         run: |
           cargo tree -p rweb-server --all-features -e normal,build > server-tree.txt
           ! grep -i -E 'wasmtime|cranelift|rweb-guest' server-tree.txt
-      - run: cargo clippy -p rweb-example-orders-guest --target wasm32-unknown-unknown -- -D warnings
+      # The orders example's guest modules, of which it has two.
+      - run: cargo clippy -p rweb-example-orders-guest -p rweb-example-orders-fulfillment-guest --target wasm32-unknown-unknown -- -D warnings
       - run: cargo run -p rweb-guest-build -- rweb-example-orders-guest
+      - run: cargo run -p rweb-guest-build -- rweb-example-orders-fulfillment-guest
       # The browser's test pages, as the guest module its tests build.
       - run: cargo clippy -p rweb-fixture-guest --target wasm32-unknown-unknown -- -D warnings
       - run: cargo run -p rweb-guest-build -- rweb-fixture-guest

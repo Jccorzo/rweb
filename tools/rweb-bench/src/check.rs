@@ -1,5 +1,5 @@
 //! `--shell-check`: the wasm shell in a real browser. Starts the example server with the
-//! shell (and the example's guest module), loads the interactive page in headless Chrome with
+//! shell (and the example's guest modules), loads the interactive page in headless Chrome with
 //! a fresh profile, and checks what the shell's native tests cannot: the browser's parser,
 //! WebAssembly, the worker, the DOM and the requests a cold load makes (Chrome's network log,
 //! `Network.requestWillBeSent`); then the page of text, links and a picture, its links
@@ -1124,9 +1124,9 @@ fn zig(c: &mut Chrome, base: &str, guard: Duration) -> Vec<Outcome> {
     out
 }
 
-/// The build identity the example's guest module carries (the one beside the server's
-/// binary, where the server finds it): the example's server offers only a module that carries
-/// it.
+/// The build identity the example's guest modules carry (read from one of those beside the
+/// server's binary, where the server finds them): the example's server offers only a module that
+/// carries it.
 fn example_build(server: &Path) -> Result<Option<Vec<u8>>> {
     let module = server
         .parent()
@@ -1146,7 +1146,7 @@ fn example_build(server: &Path) -> Result<Option<Vec<u8>>> {
     Ok(description.build)
 }
 
-/// The module of a guest serving the example's interactive pages that draws a button saying
+/// The module of a guest serving all of the example's interactive pages that draws a button saying
 /// "Loop" and, on any input after its start, loops forever, belonging to the app build `build`.
 /// Written out here as WebAssembly's binary format, so the check needs no compiler for it.
 pub fn looping_guest(build: Option<Vec<u8>>) -> Vec<u8> {

@@ -48,7 +48,7 @@ pub struct Outcome {
 /// The servers under test.
 #[derive(Clone, Copy, Debug)]
 pub struct Servers {
-    /// The example, its interactive pages run as its guest module.
+    /// The example, its interactive pages run as guests, by its modules.
     pub main: SocketAddr,
     /// The same example driving its interactive pages itself, for the clicked pages (`None`:
     /// those rows are left out).

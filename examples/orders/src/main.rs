@@ -2,11 +2,13 @@
 //! With `RWEB_SHELL_DIR` set to a directory holding a built wasm shell (`boot.js` and the
 //! files it loads; see `docs/WEB.md`), pages load it. Ctrl-C stops it gracefully.
 //!
-//! The guest module (`docs/GUEST.md`): the file in `RWEB_GUEST_MODULE` (empty: none), or else
-//! the one `cargo run -p rweb-guest-build -- rweb-example-orders-guest` wrote into the same
-//! target directory as this binary, when it is there. The app's interactive pages run as
-//! guests, so without a module the server does not start: it says so, and names the command
-//! that builds one. A module the server refuses stops it with the reason too.
+//! The guest modules (`docs/GUEST.md`), of which the app has two: the files `RWEB_GUEST_MODULE`
+//! lists, separated as in `PATH` (empty: none), or else those that
+//! `cargo run -p rweb-guest-build -- rweb-example-orders-guest` and
+//! `cargo run -p rweb-guest-build -- rweb-example-orders-fulfillment-guest` wrote into the same
+//! target directory as this binary, as far as they are there. The app's interactive pages run as
+//! guests, so without the module of each the server does not start: it says so, and names the
+//! command that builds what is missing. A module the server refuses stops it with the reason too.
 //!
 //! With `RWEB_SERVER_DRIVEN=1` the interactive pages (an order's actions, its delivery form and
 //! the page about it) are driven by the server instead: from the same source, their logic runs
@@ -19,19 +21,30 @@
 //! parcel moves on: every 4 seconds while somebody looks, or as many milliseconds as
 //! `RWEB_PARCELS_MS` says (0: only when a button on the page is pressed).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// Where the guest module comes from, if anywhere.
-fn guest_module_path() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("RWEB_GUEST_MODULE") {
-        return (!path.is_empty()).then(|| PathBuf::from(path));
+use rweb_example_orders::GUESTS;
+
+/// The files the guest modules are in: those `RWEB_GUEST_MODULE` lists, or else those built
+/// beside this binary.
+fn guest_module_paths() -> Vec<PathBuf> {
+    if let Some(paths) = std::env::var_os("RWEB_GUEST_MODULE") {
+        return std::env::split_paths(&paths)
+            .filter(|path| !path.as_os_str().is_empty())
+            .collect();
     }
     // `<target>/<profile>/rweb-example-orders` → `<target>/wasm32-unknown-unknown/guest/..`.
-    let exe = std::env::current_exe().ok()?;
-    let target = exe.parent()?.parent()?;
-    let built = target.join("wasm32-unknown-unknown/guest/rweb_example_orders_guest.wasm");
-    built.is_file().then_some(built)
+    let exe = std::env::current_exe().unwrap_or_default();
+    let Some(target) = exe.parent().and_then(Path::parent) else {
+        return Vec::new();
+    };
+    let built = target.join("wasm32-unknown-unknown/guest");
+    GUESTS
+        .iter()
+        .map(|guest| built.join(guest.file_name()))
+        .filter(|path| path.is_file())
+        .collect()
 }
 
 /// How often the parcels somebody looks at move on; `None` when they do not by themselves.
@@ -74,11 +87,11 @@ async fn main() {
         }
     }
     if std::env::var_os("RWEB_SERVER_DRIVEN").is_some_and(|v| v == "1") {
-        let routes = rweb_example_orders::INTERACTIVE.join(", ");
-        println!("driving {routes} from the server");
+        let routes: Vec<&str> = GUESTS.iter().flat_map(|g| g.routes).copied().collect();
+        println!("driving {} from the server", routes.join(", "));
         config = rweb_example_orders::driven_by_server(config);
     }
-    if let Some(path) = guest_module_path() {
+    for path in guest_module_paths() {
         match rweb_server::guest::GuestModule::from_path(&path, &bundle) {
             Ok(module) => {
                 println!(
@@ -91,7 +104,10 @@ async fn main() {
                 config = config.with_guest(module);
             }
             Err(e) => {
-                eprintln!("{e}");
+                eprintln!("{}: {e}", path.display());
+                if let Some(guest) = GUESTS.iter().find(|g| path.ends_with(g.file_name())) {
+                    eprintln!("it is built with `{}`", guest.build_command());
+                }
                 std::process::exit(1);
             }
         }
@@ -100,9 +116,13 @@ async fn main() {
         Ok(server) => server,
         Err(e) => {
             eprintln!("{e}");
-            eprintln!(
-                "the example's guest module is built with `cargo run -p rweb-guest-build -- rweb-example-orders-guest`"
-            );
+            for guest in rweb_example_orders::guests_of(&e) {
+                eprintln!(
+                    "the module of {} is built with `{}`",
+                    guest.routes.join(", "),
+                    guest.build_command()
+                );
+            }
             std::process::exit(1);
         }
     };

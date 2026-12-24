@@ -7159,6 +7159,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rweb-example-orders-fulfillment-guest"
+version = "0.1.0"
+dependencies = [
+ "rweb-example-orders",
+ "rweb-sdk",
+]
+
+[[package]]
 name = "rweb-example-orders-guest"
 version = "0.1.0"
 dependencies = [

@@ -120,18 +120,19 @@ cargo run -p rweb-browser --features gpui -- --smoke-links --no-fetch-ahead \
   --smoke http://127.0.0.1:3000/orders/1 --smoke http://127.0.0.1:3000/orders
 ```
 
-To run the orders example's interactive page as its guest:
+To run the orders example's interactive pages as its guests:
 
 ```sh
 cargo run -p rweb-guest-build -- rweb-example-orders-guest
+cargo run -p rweb-guest-build -- rweb-example-orders-fulfillment-guest
 RWEB_ADDR=127.0.0.1:3000 cargo run -p rweb-example-orders
 cargo run -p rweb-browser --features gpui -- --smoke http://127.0.0.1:3000/orders/1/actions
 ```
 
-The example's server offers the module the build tool wrote (`target/wasm32-unknown-unknown/
-guest/`, or the path in `RWEB_GUEST_MODULE`), says so when it starts, and does not start
-without it. The smoke run's milliseconds also cover fetching, verifying, compiling and starting
-the module; its first-frame time is when the server's first frame was drawn.
+The example's server offers the two modules the build tool wrote (`target/wasm32-unknown-unknown/
+guest/`, or the paths in `RWEB_GUEST_MODULE`), says so when it starts, and does not start
+without both. The smoke run's milliseconds also cover fetching, verifying, compiling and starting
+the page's module; its first-frame time is when the server's first frame was drawn.
 
 ## Pages drawn from data
 

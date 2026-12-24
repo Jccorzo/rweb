@@ -1,7 +1,7 @@
 //! The shell, natively: the example's server writes the page (its HTML, its boot data), a
 //! recording stands in for the DOM (built from that HTML as a browser's parser builds it, so
-//! node identity can be watched), and the guest runs on the native engine, the real example
-//! guest built once per test process or a hostile one written as WebAssembly text. Only the
+//! node identity can be watched), and the guest runs on the native engine, one of the example's real
+//! guests built once per test process or a hostile one written as WebAssembly text. Only the
 //! browser glue (`src/web.rs`, the worker) is not run here; `tools/rweb-bench --shell-check`
 //! runs it in Chrome.
 //!
@@ -23,6 +23,7 @@ use http_body_util::BodyExt;
 use rweb::guest::{PageArgs, PageError};
 use rweb::meta::{PageMeta, Runs};
 use rweb::prelude::*;
+use rweb_example_orders::GUESTS;
 use rweb_example_orders::archive::{ARCHIVED, Archived, FIRST_ROWS, ROW_HEIGHT};
 use rweb_guest::WasmtimeEngine;
 use rweb_host::LocalFuture;
@@ -66,16 +67,18 @@ const ACTIONS: &str = "/orders/{id}/actions";
 
 // ---- the guests -----------------------------------------------------------------------------
 
-/// The example's guest module, built once per test process by the build tool (the command
-/// `cargo run -p rweb-guest-build -- rweb-example-orders-guest` runs).
-fn example_guest() -> Vec<u8> {
-    static MODULE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-    MODULE
+/// The example's guest modules, in the order of its [`GUESTS`], built once per test process by the
+/// build tool (what [`rweb_example_orders::GuestCrate::build_command`] runs).
+fn example_modules() -> [Vec<u8>; 2] {
+    static MODULES: std::sync::OnceLock<[Vec<u8>; 2]> = std::sync::OnceLock::new();
+    MODULES
         .get_or_init(|| {
             let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-            rweb_guest_build::build("rweb-example-orders-guest", &workspace)
-                .unwrap_or_else(|e| panic!("{e}"))
-                .bytes
+            GUESTS.map(|guest| {
+                rweb_guest_build::build(guest.package, &workspace)
+                    .unwrap_or_else(|e| panic!("{e}"))
+                    .bytes
+            })
         })
         .clone()
 }
@@ -205,12 +208,13 @@ fn shell_files() -> ShellAssets {
     .unwrap()
 }
 
-/// The example's server, with the shell and `module` as its guest.
-fn server(module: Vec<u8>) -> Server {
+/// The example's server, with the shell and `modules` as its guests.
+fn server<const N: usize>(modules: [Vec<u8>; N]) -> Server {
     let bundle = rweb_example_orders::bundle().unwrap();
+    let modules = modules.map(|module| GuestModule::from_bytes(module, &bundle).unwrap());
     let config = ServerConfig::default()
         .with_shell(shell_files())
-        .with_guest(GuestModule::from_bytes(module, &bundle).unwrap());
+        .with_guests(modules);
     Server::new(bundle, config).unwrap()
 }
 
@@ -1320,7 +1324,7 @@ fn run<F: Future>(f: F) -> F::Output {
         .block_on(tokio::task::LocalSet::new().run_until(f))
 }
 
-/// A page served by a server with `module`, read into a recording, and a shell on it.
+/// A page served by a server, read into a recording, and a shell on it.
 struct Setup {
     page: Page,
     doc: Rc<RefCell<Doc>>,
@@ -1328,8 +1332,18 @@ struct Setup {
     shell: Shell,
 }
 
+/// The example's page at `path`, whose guest is `module` in place of its own.
 async fn setup(module: Vec<u8>, path: &str) -> Setup {
-    let router = server(module).router();
+    setup_from(server([module]), path).await
+}
+
+/// The example's page at `path`, with its own guest.
+async fn example(path: &str) -> Setup {
+    setup_from(server(example_modules()), path).await
+}
+
+async fn setup_from(server: Server, path: &str) -> Setup {
+    let router = server.router();
     let page = page(&router, path).await;
     let doc = Rc::new(RefCell::new(Doc::parse(&page.main)));
     let platform = TestPlatform::new(router);
@@ -1358,7 +1372,7 @@ fn stopped(s: &Setup) -> Stopped {
 #[test]
 fn the_first_frame_is_taken_over_as_it_is_and_a_click_changes_it_in_place() {
     run(async {
-        let s = setup(example_guest(), PATH).await;
+        let s = example(PATH).await;
         let attached = s.doc.borrow().attached();
         let work = s.shell.boot(s.page.boot.as_deref(), PATH).expect("a guest");
         assert!(
@@ -1417,7 +1431,7 @@ fn the_first_frame_is_taken_over_as_it_is_and_a_click_changes_it_in_place() {
 #[test]
 fn clicks_before_the_guest_is_ready_wait_and_are_delivered_once() {
     run(async {
-        let s = setup(example_guest(), PATH).await;
+        let s = example(PATH).await;
         let work = s.shell.boot(s.page.boot.as_deref(), PATH).unwrap();
         let refresh = {
             let d = s.doc.borrow();
@@ -1484,7 +1498,7 @@ fn a_guest_frame_that_differs_replaces_the_page_and_the_waiting_clicks_are_dropp
 #[test]
 fn a_dom_that_is_not_the_frame_is_built_again_from_it() {
     run(async {
-        let s = setup(example_guest(), PATH).await;
+        let s = example(PATH).await;
         // A script added a node to the frame before the shell started.
         {
             let mut d = s.doc.borrow_mut();
@@ -1564,7 +1578,7 @@ fn texts_the_parser_merges_or_changes_are_not_adopted() {
 #[test]
 fn without_valid_boot_data_the_page_stays_as_it_is_and_nothing_is_fetched() {
     run(async {
-        let s = setup(example_guest(), PATH).await;
+        let s = example(PATH).await;
         let boot = s.page.boot.clone().unwrap();
         type Case<'a> = (Option<String>, &'a str, fn(&Kept) -> bool);
         let cases: Vec<Case> = vec![
@@ -1638,7 +1652,7 @@ async fn boot_to_stop(s: &Setup) -> Stopped {
 #[test]
 fn a_module_that_is_not_served_leaves_the_server_s_page_with_a_notice() {
     run(async {
-        let with = server(example_guest()).router();
+        let with = server(example_modules()).router();
         let page = page(&with, PATH).await;
         let doc = Rc::new(RefCell::new(Doc::parse(&page.main)));
         // The module's address on a server without it answers 404.
@@ -1676,14 +1690,10 @@ fn a_module_that_does_not_compile_or_keep_the_interface_leaves_the_server_s_page
         ),
     ] {
         run(async {
-            let s = setup(example_guest(), PATH).await;
-            let module = {
-                let v: serde_json::Value =
-                    serde_json::from_str(s.page.boot.as_ref().unwrap()).unwrap();
-                format!("/_rweb/guest/{}", v["guest"]["module"].as_str().unwrap())
-            };
+            let s = example(PATH).await;
+            let module = s.module();
             // Served in place of the module, at its size.
-            let size = example_guest().len();
+            let size = example_modules()[0].len();
             let mut served = bytes.clone();
             served.resize(size, 0);
             if expect == "MissingExport" {
@@ -1711,11 +1721,8 @@ fn a_module_that_does_not_compile_or_keep_the_interface_leaves_the_server_s_page
 #[test]
 fn a_module_of_another_size_than_its_boot_data_says_is_refused() {
     run(async {
-        let s = setup(example_guest(), PATH).await;
-        let module = {
-            let v: serde_json::Value = serde_json::from_str(s.page.boot.as_ref().unwrap()).unwrap();
-            format!("/_rweb/guest/{}", v["guest"]["module"].as_str().unwrap())
-        };
+        let s = example(PATH).await;
+        let module = s.module();
         s.platform.modules.borrow_mut().insert(module, ok_guest());
         let st = boot_to_stop(&s).await;
         assert!(
@@ -1820,7 +1827,7 @@ fn boot_with(s: &Setup, capabilities: &[Capability], module: &[u8]) -> String {
 #[test]
 fn a_request_the_web_cannot_carry_out_is_answered_unsupported_and_the_guest_goes_on() {
     run(async {
-        let s = setup(example_guest(), PATH).await;
+        let s = example(PATH).await;
         for (cap, command) in [
             (
                 Capability::CrossOriginHttp,
@@ -1862,7 +1869,7 @@ fn a_request_the_web_cannot_carry_out_is_answered_unsupported_and_the_guest_goes
 #[test]
 fn a_navigation_is_a_full_page_load_once_the_call_returns() {
     run(async {
-        let s = setup(example_guest(), PATH).await;
+        let s = example(PATH).await;
         let module = hostile(
             "",
             &with_request(
@@ -1923,7 +1930,7 @@ fn with_other_schemas(page: &Page) -> String {
 #[test]
 fn a_stale_answer_loads_the_page_again_once() {
     run(async {
-        let s = setup(example_guest(), PATH).await;
+        let s = example(PATH).await;
         let boot = with_other_schemas(&s.page);
         for (round, reloads) in [(0, 1), (1, 1)] {
             let doc = Rc::new(RefCell::new(Doc::parse(&s.page.main)));
@@ -2492,7 +2499,7 @@ fn a_stream_asked_for_ahead_is_given_up_by_a_page_with_no_use_for_it() {
             assert!(given_up.get(), "{boot:?}");
         }
         // A guest runs it.
-        let s = setup(example_guest(), PATH).await;
+        let s = example(PATH).await;
         let (stream, given_up) = ahead();
         let boot = s.page.boot.as_deref();
         let work = s.shell.boot_with_stream(boot, PATH, Some(stream)).unwrap();
@@ -3099,6 +3106,13 @@ const FORM: &str = "/orders/1/delivery";
 const SAVE: &str = "/_rweb/rpc/orders/save_delivery";
 
 impl Setup {
+    /// The address of the module the page's boot data names.
+    fn module(&self) -> String {
+        let boot: serde_json::Value =
+            serde_json::from_str(self.page.boot.as_ref().unwrap()).unwrap();
+        format!("/_rweb/guest/{}", boot["guest"]["module"].as_str().unwrap())
+    }
+
     fn id(&self, key: &str) -> NodeId {
         let d = self.doc.borrow();
         d.node_id(d.element(key))
@@ -3250,7 +3264,7 @@ async fn scroll_the_archive(s: &Setup) {
 #[test]
 fn a_long_list_draws_the_rows_the_user_scrolls_to_in_a_guest() {
     run(async {
-        let s = setup(example_guest(), ARCHIVE).await;
+        let s = example(ARCHIVE).await;
         s.boot().await;
         assert_eq!(s.doc.borrow().changes(), [], "nothing was built or changed");
         scroll_the_archive(&s).await;
@@ -3345,7 +3359,7 @@ const ABOUT: &str = "/orders/1/about";
 #[test]
 fn a_page_of_text_links_and_an_image_is_the_same_elements_in_the_html_the_dom_and_the_tree() {
     run(async {
-        let s = setup(example_guest(), ABOUT).await;
+        let s = example(ABOUT).await;
         for part in [
             "<h1 ",
             "<p ",
@@ -3645,7 +3659,7 @@ async fn work(w: Option<LocalFuture<()>>) {
 #[test]
 fn a_form_page_is_the_platform_s_form_in_the_html_the_dom_and_the_tree() {
     run(async {
-        let s = setup(example_guest(), FORM).await;
+        let s = example(FORM).await;
         for part in [
             "<form ",
             "method=\"dialog\"",
@@ -3719,7 +3733,7 @@ fn a_form_page_is_the_platform_s_form_in_the_html_the_dom_and_the_tree() {
 #[test]
 fn what_the_user_did_before_the_guest_ran_is_kept_and_reported_once() {
     run(async {
-        let s = setup(example_guest(), FORM).await;
+        let s = example(FORM).await;
         // Before the shell starts, the elements hold it.
         let recipient = s.doc.borrow_mut().type_into("recipient", "Ada");
         s.doc.borrow_mut().type_into("note", "ring twice");
@@ -3764,7 +3778,7 @@ fn what_the_user_did_before_the_guest_ran_is_kept_and_reported_once() {
 #[test]
 fn a_submit_before_the_guest_runs_waits_and_carries_what_is_typed_by_then() {
     run(async {
-        let s = setup(example_guest(), FORM).await;
+        let s = example(FORM).await;
         let boot = s.shell.boot(s.page.boot.as_deref(), FORM).unwrap();
         s.types("recipient", "Ada");
         // Enter is a click on the form's button.
@@ -3783,7 +3797,7 @@ fn a_submit_before_the_guest_runs_waits_and_carries_what_is_typed_by_then() {
 #[test]
 fn typing_while_the_server_s_answer_is_held_loses_nothing_and_the_button_is_busy() {
     run(async {
-        let s = setup(example_guest(), FORM).await;
+        let s = example(FORM).await;
         s.shell.boot(s.page.boot.as_deref(), FORM).unwrap().await;
         let (recipient, save) = (s.id("recipient"), s.id("save"));
         work(s.act(Action::Focus(recipient))).await;
@@ -4288,7 +4302,7 @@ fn a_page_that_cannot_keep_what_was_entered_stays_with_it_and_says_so() {
 #[test]
 fn a_guest_s_page_loaded_again_for_a_stale_answer_keeps_what_was_entered() {
     run(async {
-        let s = setup(example_guest(), FORM).await;
+        let s = example(FORM).await;
         let boot = with_other_schemas(&s.page);
         let load = || {
             let doc = Rc::new(RefCell::new(Doc::parse(&s.page.main)));
@@ -4556,7 +4570,7 @@ fn a_form_too_large_to_submit_is_said_in_the_page_until_it_takes_something() {
         assert!(said(&s), "{:?}", s.notice());
 
         // A text over what its input takes goes back, and is said too.
-        let s = setup(example_guest(), FORM).await;
+        let s = example(FORM).await;
         s.boot().await;
         work(s.types("recipient", &"x".repeat(81))).await;
         assert_eq!(s.value("recipient"), "");
@@ -4789,7 +4803,7 @@ fn a_composition_is_not_reported_and_what_the_rules_refuse_goes_back() {
         assert_eq!(s.value("name"), "か");
 
         // Longer than the page allows (the browser's own `maxlength` does not bind a script).
-        let s = setup(example_guest(), FORM).await;
+        let s = example(FORM).await;
         s.shell.boot(s.page.boot.as_deref(), FORM).unwrap().await;
         work(s.types("recipient", "Ada")).await;
         work(s.types("recipient", &"x".repeat(81))).await;
@@ -4800,7 +4814,7 @@ fn a_composition_is_not_reported_and_what_the_rules_refuse_goes_back() {
 #[test]
 fn a_change_the_guest_s_full_queue_cannot_take_goes_back() {
     run(async {
-        let s = setup(example_guest(), FORM).await;
+        let s = example(FORM).await;
         s.shell.boot(s.page.boot.as_deref(), FORM).unwrap().await;
         let gift = s.id("gift");
         let checked = || Recorded(s.doc.clone()).value(gift, rweb_view::ControlKind::Checkbox);
@@ -4871,7 +4885,7 @@ fn another_first_frame_keeps_what_was_typed_in_a_control_it_keeps() {
 #[test]
 fn a_form_filled_in_is_saved_by_its_button() {
     run(async {
-        let s = setup(example_guest(), FORM).await;
+        let s = example(FORM).await;
         s.shell.boot(s.page.boot.as_deref(), FORM).unwrap().await;
         work(s.act(Action::Focus(s.id("recipient")))).await;
         work(s.types("recipient", "Ada")).await;

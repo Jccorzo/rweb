@@ -8,9 +8,9 @@
 //! module), a guest that stops after it ran, its log lines in the console, and the server's
 //! first frame: shown before the module arrives, taken over by the guest, its clicks delivered
 //! once or dropped, and gone with a navigation or a close; and the same frame fetched ahead,
-//! shown at the click before any answer; and an origin with two modules: each page run by its
-//! own, tabs that need one module at once sharing its fetch and its compile, a failure they
-//! shared tried again, and a deployment that changes one module leaving the other's pages alone.
+//! shown at the click before any answer; and the two modules of the example: each page run by its
+//! own, tabs that need one module at once sharing its fetch and its compile, a failure they shared
+//! tried again, and a deployment that changes one module leaving the other's pages alone.
 
 #[allow(dead_code)]
 #[path = "../../../examples/orders/tests/support/mod.rs"]
@@ -45,6 +45,7 @@ use rweb_server::http::{Server, ServerConfig};
 use rweb_view::behaviour::Keystroke;
 use rweb_view::guest::section::Description;
 use rweb_view::{Action, NodeId};
+use support::{built_again, example_modules, fulfillment_module, orders_module};
 use tower::ServiceExt;
 
 const ACTIONS: &str = "/orders/1/actions";
@@ -577,45 +578,36 @@ fn hold_rest(
     axum::body::Body::from_stream(Rest(rx))
 }
 
-/// The orders example's guest module, built once per test process by the build tool.
-fn orders_module() -> Vec<u8> {
-    static MODULE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-    MODULE
-        .get_or_init(|| {
-            let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-            rweb_guest_build::build("rweb-example-orders-guest", &workspace)
-                .unwrap_or_else(|e| panic!("{e}"))
-                .bytes
-        })
-        .clone()
-}
-
-/// `server` (its app as it is) offering `module` at its address only: the bytes never come
-/// in a page's stream (a bound of 0), so these tests see the module fetched.
-fn offering(server: &Server, module: Vec<u8>) -> Server {
+/// `server` (its app as it is) offering `modules` at their addresses only: the bytes never come
+/// in a page's stream (a bound of 0), so these tests see each module fetched.
+fn offering<const N: usize>(server: &Server, modules: [Vec<u8>; N]) -> Server {
     offering_with(
         server,
-        module,
+        modules,
         ServerConfig::default().with_module_in_stream_limit(0),
     )
 }
 
-/// `server` (its app as it is) offering `module` with `config`.
-fn offering_with(server: &Server, module: Vec<u8>, config: ServerConfig) -> Server {
+/// `server` (its app as it is) offering `modules` with `config`.
+fn offering_with<const N: usize>(
+    server: &Server,
+    modules: [Vec<u8>; N],
+    config: ServerConfig,
+) -> Server {
     let bundle = server.bundle().clone();
-    let module = GuestModule::from_bytes(module, &bundle).unwrap();
-    Server::new(bundle, config.with_guest(module)).unwrap()
+    let config = support::offering(config, &bundle, modules);
+    Server::new(bundle, config).unwrap()
 }
 
-/// The example's server offering its guest module at its address only.
+/// The example's server offering its guest modules at their addresses only.
 fn orders_server() -> Server {
-    offering(&support::server(), orders_module())
+    offering(&support::server(), example_modules())
 }
 
-/// The example's server offering its guest module as a server does by default: its bytes in
-/// the page's stream for a client that lacks them.
+/// The example's server offering its guest modules as a server does by default: the bytes of a
+/// page's in the page's stream for a client that lacks them.
 fn streaming_server() -> Server {
-    offering_with(&support::server(), orders_module(), ServerConfig::default())
+    support::server()
 }
 
 /// The build identity the example's pages carry: a module its server offers must carry it.
@@ -1025,7 +1017,7 @@ fn a_module_that_does_not_compile_leaves_the_first_frame_not_interactive() {
     // A type section after the code section: the module's sections are out of order.
     let mut module = hand_module("(call $snapshot) (i32.const 0)", "(i32.const 0)");
     module.extend_from_slice(&[0x01, 0x01, 0x00]);
-    let served = Served::start(offering(&support::server(), module));
+    let served = Served::start(offering(&support::server(), [module]));
     let mut t = fails(&served, GuestStep::Compile);
     reload_runs(&served, &mut t);
 }
@@ -1033,7 +1025,7 @@ fn a_module_that_does_not_compile_leaves_the_first_frame_not_interactive() {
 #[test]
 fn a_module_whose_start_traps_leaves_the_first_frame_not_interactive() {
     let module = hand_module("(unreachable)", "(i32.const 0)");
-    let served = Served::start(offering(&support::server(), module));
+    let served = Served::start(offering(&support::server(), [module]));
     let mut t = fails(&served, GuestStep::Start);
     reload_runs(&served, &mut t);
 }
@@ -1041,7 +1033,7 @@ fn a_module_whose_start_traps_leaves_the_first_frame_not_interactive() {
 #[test]
 fn a_module_whose_start_gives_up_leaves_the_first_frame_not_interactive() {
     let module = hand_module("(i32.const 5)", "(i32.const 0)");
-    let served = Served::start(offering(&support::server(), module));
+    let served = Served::start(offering(&support::server(), [module]));
     let mut t = fails(&served, GuestStep::Start);
     assert!(t.notice().unwrap().contains("code 5"), "{:?}", t.notice());
     reload_runs(&served, &mut t);
@@ -1051,7 +1043,7 @@ fn a_module_whose_start_gives_up_leaves_the_first_frame_not_interactive() {
 fn a_guest_that_stops_before_its_first_frame_leaves_the_server_s_not_interactive() {
     // Its start hands the host four bytes that are no record: it stops before it drew.
     let module = hand_module("(call $garbage) (i32.const 0)", "(i32.const 0)");
-    let served = Served::start(offering(&support::server(), module));
+    let served = Served::start(offering(&support::server(), [module]));
     let mut t = fails(&served, GuestStep::Start);
     assert!(
         t.notice().unwrap().contains("malformed"),
@@ -1070,7 +1062,7 @@ fn a_guest_that_stops_keeps_its_last_frame_and_says_why_and_its_logs_reach_the_c
         "(call $snapshot) (i32.const 0)",
         "(call $logs) (unreachable)",
     );
-    let served = Served::start(offering(&support::server(), module));
+    let served = Served::start(offering(&support::server(), [module]));
     let mut t = tab();
     open(&mut t, &served, ACTIONS);
     assert_eq!(t.guest_phase(), Some(GuestPhase::Running));
@@ -1133,7 +1125,7 @@ fn a_disclosure_needs_nothing_of_the_page_s_code_and_works_after_it_stopped() {
         "(call $page) (i32.const 0)",
         "(call $logs) (unreachable)",
     );
-    let served = Served::start(offering(&support::server(), module));
+    let served = Served::start(offering(&support::server(), [module]));
     let mut t = tab();
     open(&mut t, &served, ACTIONS);
     assert_eq!(t.guest_phase(), Some(GuestPhase::Running));
@@ -1176,7 +1168,7 @@ fn a_text_input_s_quiet_time_is_counted_by_the_runtime_s_clock() {
         "(call $page) (i32.const 0)",
         "(call $logs) (i32.const 0)",
     );
-    let served = Served::start(offering(&support::server(), module));
+    let served = Served::start(offering(&support::server(), [module]));
     let now = Rc::new(Cell::new(Duration::ZERO));
     let clock = now.clone();
     let runtime = runtime()
@@ -1227,7 +1219,7 @@ fn a_dialog_needs_nothing_of_the_page_s_code_and_works_after_it_stopped() {
         "(call $page) (i32.const 0)",
         "(call $logs) (unreachable)",
     );
-    let served = Served::start(offering(&support::server(), module));
+    let served = Served::start(offering(&support::server(), [module]));
     let mut t = tab();
     open(&mut t, &served, ACTIONS);
     let open_now = |t: &mut BrowserTab| {
@@ -1280,7 +1272,7 @@ fn a_page_s_timers_wait_while_its_tab_is_hidden() {
         "(call $page) (i32.const 0)",
         "(call $logs) (i32.const 0)",
     );
-    let served = Served::start(offering(&support::server(), module));
+    let served = Served::start(offering(&support::server(), [module]));
     let now = Rc::new(Cell::new(Duration::ZERO));
     let clock = now.clone();
     let runtime = runtime()
@@ -1323,7 +1315,7 @@ fn a_key_names_a_node_of_the_page_shown_and_of_nothing_else() {
     leb(&mut record, batch.len());
     record.extend_from_slice(&batch);
     let module = hand_module_showing(&record, "(call $page) (i32.const 0)", "(unreachable)");
-    let served = Served::start(offering(&support::server(), module));
+    let served = Served::start(offering(&support::server(), [module]));
     let mut t = tab();
     let g = Keystroke {
         key: "g",
@@ -1618,12 +1610,12 @@ fn a_stream_of_another_major_leaves_no_guest_on_its_way() {
 
 // ---- stale --------------------------------------------------------------------------------
 
-/// The example's next version: its `Order` gained a field, and it offers its module built
+/// The example's next version: its `Order` gained a field, and it offers its modules built
 /// again, so every server function's schema moved on.
 fn next_server() -> Server {
     offering(
         &support::v2_server(support::load_order_v2),
-        support::orders_module_v2(),
+        support::next_modules(),
     )
 }
 
@@ -2074,7 +2066,7 @@ fn the_server_s_first_frame_shows_before_the_module_and_a_click_on_it_reaches_th
 fn a_guest_whose_first_frame_differs_replaces_the_server_s_and_its_clicks_are_dropped() {
     // Its start draws "ok", not the actions page; its input does nothing.
     let module = hand_module("(call $snapshot) (i32.const 0)", "(i32.const 0)");
-    let served = Served::start(offering(&support::server(), module));
+    let served = Served::start(offering(&support::server(), [module]));
     let (mut t, nav) = framed(&served);
     click_framed(&mut t, "refresh");
     served.module_gate.open();
@@ -2105,7 +2097,7 @@ fn a_guest_whose_first_frame_differs_replaces_the_server_s_and_its_clicks_are_dr
 #[test]
 fn a_guest_that_cannot_start_after_the_frame_showed_leaves_it_and_drops_its_clicks() {
     let module = hand_module("(unreachable)", "(i32.const 0)");
-    let served = Served::start(offering(&support::server(), module));
+    let served = Served::start(offering(&support::server(), [module]));
     let (mut t, nav) = framed(&served);
     click_framed(&mut t, "refresh");
     served.module_gate.open();
@@ -2483,7 +2475,7 @@ fn a_module_over_the_server_s_bound_is_announced_and_fetched() {
     use rweb_runtime::guest::ModuleFrom;
     let served = Served::start(offering_with(
         &support::server(),
-        orders_module(),
+        example_modules(),
         ServerConfig::default().with_module_in_stream_limit(1024),
     ));
     let mut t = tab();
@@ -2502,97 +2494,6 @@ fn a_module_over_the_server_s_bound_is_announced_and_fetched() {
 // ---- several modules on one origin --------------------------------------------------------------
 
 const DELIVERY: &str = "/orders/1/delivery";
-
-/// The example's guest module describing itself as serving `routes` alone, and as version
-/// `version` of that (another version has other bytes, so another hash). Its code still runs
-/// every page of the example.
-fn serving(routes: &[&str], version: u8) -> Vec<u8> {
-    let whole = orders_module();
-    let mut description = Description::decode(
-        rweb_view::guest::section::find(&whole)
-            .unwrap()
-            .expect("a self-description"),
-    )
-    .unwrap();
-    assert!(
-        routes
-            .iter()
-            .all(|r| description.routes.iter().any(|d| d == r))
-    );
-    description.routes = routes.iter().map(|r| (*r).to_owned()).collect();
-    // The module without the section, then the section as it says now.
-    let mut out = whole[..8].to_vec();
-    let mut at = 8;
-    while at < whole.len() {
-        let start = at;
-        let id = whole[at];
-        at += 1;
-        let size = read_leb(&whole, &mut at);
-        let end = at + size;
-        let name = (id == 0).then(|| {
-            let len = read_leb(&whole, &mut at);
-            &whole[at..at + len]
-        });
-        if name != Some(rweb_view::guest::section::NAME.as_bytes()) {
-            out.extend_from_slice(&whole[start..end]);
-        }
-        at = end;
-    }
-    push_section(
-        &mut out,
-        rweb_view::guest::section::NAME,
-        &description.encode(),
-    );
-    push_section(&mut out, "version", &[version]);
-    out
-}
-
-fn read_leb(bytes: &[u8], at: &mut usize) -> usize {
-    let (mut n, mut shift) = (0, 0);
-    loop {
-        let b = bytes[*at];
-        *at += 1;
-        n |= usize::from(b & 0x7f) << shift;
-        shift += 7;
-        if b & 0x80 == 0 {
-            return n;
-        }
-    }
-}
-
-/// The module of the actions page alone.
-fn actions_module(version: u8) -> Vec<u8> {
-    serving(&["/orders/{id}/actions"], version)
-}
-
-/// The module of the example's other interactive pages.
-fn others_module(version: u8) -> Vec<u8> {
-    serving(
-        &[
-            "/orders/{id}/delivery",
-            "/orders/{id}/about",
-            "/orders/{id}/items",
-            "/orders/{id}/shipping",
-            "/archive",
-        ],
-        version,
-    )
-}
-
-/// The example's server offering `modules` with `config`.
-fn offering_several<const N: usize>(modules: [Vec<u8>; N], config: ServerConfig) -> Server {
-    let bundle = support::server().bundle().clone();
-    let modules = modules.map(|m| GuestModule::from_bytes(m, &bundle).unwrap());
-    Server::new(bundle, config.with_guests(modules)).unwrap()
-}
-
-/// The same, each module at its address only.
-fn split_server(actions: Vec<u8>, others: Vec<u8>) -> Server {
-    offering_several(
-        [actions, others],
-        ServerConfig::default().with_module_in_stream_limit(0),
-    )
-}
 
 fn module_path(module: &[u8]) -> String {
     rweb_protocol::http::guest_path(&rweb_runtime::guest::ModuleHash::of(module).0)
@@ -2652,7 +2553,7 @@ fn both_fetching(tabs: &mut [BrowserTab; 2], served: &Served, path: &str) -> [Na
 #[test]
 fn a_page_of_each_of_two_modules_runs_from_its_own_which_is_had_once() {
     use rweb_runtime::guest::{ModuleFrom, ModuleHash};
-    let modules = [actions_module(1), others_module(1)];
+    let modules = example_modules();
     let hashes = modules.each_ref().map(|m| ModuleHash::of(m));
     let addresses = modules.each_ref().map(|m| module_path(m));
     let in_stream = ServerConfig::default();
@@ -2661,7 +2562,7 @@ fn a_page_of_each_of_two_modules_runs_from_its_own_which_is_had_once() {
         (in_stream, ModuleFrom::Stream),
         (at_address, ModuleFrom::Fetched),
     ] {
-        let served = Served::start(offering_several(modules.clone(), config));
+        let served = Served::start(offering_with(&support::server(), modules.clone(), config));
         let (mut t, engine) = tab_and_engine();
         for (i, page) in [ACTIONS, DELIVERY].into_iter().enumerate() {
             open(&mut t, &served, page);
@@ -2707,10 +2608,10 @@ fn a_page_of_each_of_two_modules_runs_from_its_own_which_is_had_once() {
 #[test]
 fn two_tabs_that_need_one_module_at_once_share_its_fetch_and_its_compile() {
     use rweb_runtime::guest::ModuleFrom;
-    let served = Served::start(split_server(actions_module(1), others_module(1)));
+    let served = Served::start(orders_server());
     let (mut tabs, compiles) = two_tabs();
     let navs = both_fetching(&mut tabs, &served, ACTIONS);
-    let hash = rweb_runtime::guest::ModuleHash::of(&actions_module(1));
+    let hash = rweb_runtime::guest::ModuleHash::of(&orders_module());
     for t in &tabs {
         assert_eq!(
             Snapshot::of(t).module_lines(),
@@ -2733,10 +2634,7 @@ fn two_tabs_that_need_one_module_at_once_share_its_fetch_and_its_compile() {
 #[test]
 fn the_first_stream_that_brings_a_module_serves_the_tabs_that_wait_for_their_own() {
     use rweb_runtime::guest::ModuleFrom;
-    let served = Served::start(offering_several(
-        [actions_module(1), others_module(1)],
-        ServerConfig::default(),
-    ));
+    let served = Served::start(streaming_server());
     // Both pages came, each with the module's bytes to follow.
     served.bytes_gate.close();
     let (mut tabs, compiles) = two_tabs();
@@ -2779,10 +2677,7 @@ fn drive_both(tabs: &mut [BrowserTab; 2], navs: [Nav; 2]) {
 #[test]
 fn two_tabs_whose_streams_break_off_ask_the_module_s_address_once_for_both() {
     use rweb_runtime::guest::ModuleFrom;
-    let served = Served::start(offering_several(
-        [actions_module(1), others_module(1)],
-        ServerConfig::default(),
-    ));
+    let served = Served::start(streaming_server());
     served.stream_bytes(StreamBytes::Cut);
     let both = |answer, asked| {
         served.answer(answer);
@@ -2826,10 +2721,7 @@ fn two_tabs_whose_streams_break_off_ask_the_module_s_address_once_for_both() {
 #[test]
 fn a_tab_whose_stream_breaks_off_after_the_address_gave_nothing_says_so() {
     use rweb_runtime::transport::TransferKind;
-    let served = Served::start(offering_several(
-        [actions_module(1), others_module(1)],
-        ServerConfig::default(),
-    ));
+    let served = Served::start(streaming_server());
     served.stream_bytes(StreamBytes::Cut);
     served.answer(ModuleAnswer::NotFound);
     served.module_gate.close();
@@ -2874,7 +2766,7 @@ fn a_tab_whose_stream_breaks_off_after_the_address_gave_nothing_says_so() {
 
 #[test]
 fn a_tab_closed_while_two_share_a_fetch_leaves_the_other_its_module() {
-    let served = Served::start(split_server(actions_module(1), others_module(1)));
+    let served = Served::start(orders_server());
     let (mut tabs, compiles) = two_tabs();
     let [first, second] = both_fetching(&mut tabs, &served, ACTIONS);
     // The tab that asked for it goes. The request stays: the other waits for it.
@@ -2890,7 +2782,7 @@ fn a_tab_closed_while_two_share_a_fetch_leaves_the_other_its_module() {
 
 #[test]
 fn a_failure_two_tabs_shared_is_tried_again_by_the_next_load_alone() {
-    let served = Served::start(split_server(actions_module(1), others_module(1)));
+    let served = Served::start(orders_server());
     served.answer(ModuleAnswer::NotFound);
     let (mut tabs, compiles) = two_tabs();
     let navs = both_fetching(&mut tabs, &served, ACTIONS);
@@ -2930,20 +2822,27 @@ fn a_failure_two_tabs_shared_is_tried_again_by_the_next_load_alone() {
 
 #[test]
 fn deployments_that_change_one_module_leave_the_pages_of_the_other_as_they_are() {
-    let served = Served::start(split_server(actions_module(1), others_module(1)));
+    let built = |orders, fulfillment| {
+        let modules = [
+            built_again(orders_module(), orders),
+            built_again(fulfillment_module(), fulfillment),
+        ];
+        offering(&support::server(), modules)
+    };
+    let served = Served::start(built(1, 1));
     let mut t = tab();
     open(&mut t, &served, ACTIONS);
     assert_eq!(t.guest_phase(), Some(GuestPhase::Running));
     let loads = || served.paths().iter().filter(|p| *p == ACTIONS).count();
     // The other module is built again, twice: the page's calls still match the server's.
     for version in [2, 3] {
-        served.swap(split_server(actions_module(1), others_module(version)));
+        served.swap(built(1, version));
         interactive(&mut t);
         assert_eq!(t.notice(), None);
         assert_eq!(loads(), 1, "never loaded again");
     }
     // Its own is: the page loads again, once, and works.
-    served.swap(split_server(actions_module(2), others_module(3)));
+    served.swap(built(2, 3));
     let reload = refresh(&mut t).expect("a stale answer reloads the page");
     drive(&mut t, Some(reload));
     assert_eq!(t.guest_phase(), Some(GuestPhase::Running));

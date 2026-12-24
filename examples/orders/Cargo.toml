@@ -62,6 +62,10 @@ name = "guest"
 required-features = ["ssr"]
 
 [[test]]
+name = "serve"
+required-features = ["ssr"]
+
+[[test]]
 name = "server_driven"
 required-features = ["ssr"]
 

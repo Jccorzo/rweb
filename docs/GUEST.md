@@ -441,7 +441,8 @@ unchanged. The declaration sits in a small crate of its own that depends on the 
 `ssr` (`examples/orders-guest`): the app's library is the same in every build, and this crate
 is what the guest build compiles (natively, in a workspace build where the app has `ssr`, it
 is empty). An app can have several such crates, each naming some of its pages; each is a module
-of its own (`docs/SERVER.md`, section 5, "Several guest modules"). `cargo run -p rweb-guest-build --
+of its own (`docs/SERVER.md`, section 5, "Several guest modules"), as `examples/orders-guest` and
+`examples/orders-fulfillment-guest` are for one app. `cargo run -p rweb-guest-build --
 <crate>` builds it with the `guest` profile (size-optimized, LTO, `panic = "abort"`) and prints
 its hash, its build identity and its size.
 

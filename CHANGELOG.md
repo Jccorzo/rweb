@@ -818,7 +818,10 @@ Nothing is on crates.io; every crate has `publish = false`.
     fetching, compiling, ready, failed), and `Runtime::compiled_module`, which has one ready to run:
     pages that need it at the same time share one request and one compile, and a failure is not
     handed to the page that asks next. `Runtime::module_state` and `module_states` tell of it, and
-    the browser's devtools list the modules of the page's origin.
+    the browser's devtools list the modules of the page's origin;
+  - `examples/orders` has two: `examples/orders-guest` and `examples/orders-fulfillment-guest`.
+    `RWEB_GUEST_MODULE` lists files, separated as in `PATH`, and a server that lacks a module, or
+    has one of other source, names the command that builds it.
 
 ### Changed
 

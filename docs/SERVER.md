@@ -1,7 +1,7 @@
 # The rweb server
 
 `crates/rweb-server` serves an app: every page in three representations, the app's guest
-module, and its server functions. This document gives its rules in prose;
+modules, and its server functions. This document gives its rules in prose;
 [`PROTOCOL.md`](PROTOCOL.md) gives the bytes and headers, and [`GUEST.md`](GUEST.md) the guest
 contract.
 
@@ -73,19 +73,24 @@ server.serve(tokio::net::TcpListener::bind(addr).await?, shutdown).await?;
 An app with many interactive pages can split them over several guest crates and give the server
 the module of each (`with_guest` for each, or `with_guests`): section 5, "Several guest modules".
 
-`examples/orders` is a complete app and `examples/orders-guest` its guest crate:
+`examples/orders` is a complete app, and `examples/orders-guest` and
+`examples/orders-fulfillment-guest` are its guest crates:
 
 ```text
 cargo run -p rweb-guest-build -- rweb-example-orders-guest
+cargo run -p rweb-guest-build -- rweb-example-orders-fulfillment-guest
 cargo run -p rweb-example-orders
 ```
 
-The example server listens on `127.0.0.1:3000` (or `RWEB_ADDR`). It offers the module the build
+The example server listens on `127.0.0.1:3000` (or `RWEB_ADDR`). It offers the modules the build
 tool wrote into its target directory
-(`wasm32-unknown-unknown/guest/rweb_example_orders_guest.wasm`), or the file `RWEB_GUEST_MODULE`
-names (empty: none), and loads the wasm shell from `RWEB_SHELL_DIR` when it is set
-([`WEB.md`](WEB.md)). Its interactive pages run as guests, so without a module it does not
-start: it says so, and names the command that builds one. With `RWEB_SERVER_DRIVEN=1` its
+(`wasm32-unknown-unknown/guest/rweb_example_orders_guest.wasm` and
+`rweb_example_orders_fulfillment_guest.wasm`), or the files `RWEB_GUEST_MODULE` lists, separated as
+in `PATH` (empty: none), and loads the wasm shell from `RWEB_SHELL_DIR` when it is set
+([`WEB.md`](WEB.md)). Its interactive pages run as guests, so without the module of each it does not
+start: it says which pages have none, and names the command that builds each module it needs (the
+server library knows no crate's name, so the library's own message is general, and the example adds
+its own from the routes in the error). With `RWEB_SERVER_DRIVEN=1` its
 interactive pages (an order's actions, its delivery form and the page about it) run on the server
 instead (section 5): clients are sent no module, and the server needs none. The page of an order's
 parcel always runs on the server; the parcels somebody looks at move on every 4 seconds, or every
@@ -227,12 +232,12 @@ Tests check the result; they are scans for listed text, not a proof:
   that does not exist.
 - `crates/rweb-server/tests/e2e_fullstack_negotiation.rs`, `no_server_only_token_reaches_a_client`,
   checks the frame streams of every page of the example, the `409` answers of both server
-  functions and the module's bytes at its address against the example's server-only tokens
+  functions and the modules' bytes at their addresses against the example's server-only tokens
   (the store's module and tables, the server crates, the secrets and their names, the
   server-only helpers, and the distinctive lines of both server function bodies), after
   checking that each token is in the example's server code.
 - `examples/orders/tests/e2e.rs`, `canary_over_real_responses`, checks the HTML, Markdown and
-  frame answers of the example's pages (error pages included), their headers, the guest module
+  frame answers of the example's pages (error pages included), their headers, the guest modules
   and the `409` answers against the example's secrets.
 
 ## 4. Schema hashes
@@ -639,6 +644,10 @@ let modules = [shop, back_office]
 let config = ServerConfig::default().with_guests(modules);
 ```
 
+The orders example is split so: `examples/orders-guest` has an order's actions, the page about it
+and its items, and `examples/orders-fulfillment-guest` its delivery form, its shipping and the
+archive. It is there to show the way; an app of its size is better off with one module, as follows.
+
 Each interactive page that runs as a guest is in exactly one of them (section 2 has the errors).
 Everything the server does with a module it does for each: a page's stream announces its own
 module and carries that one's bytes, its HTML preloads and starts that one, each has an address, a
@@ -698,9 +707,9 @@ speaks HTTP/3.
 ## 6. The end-to-end gate
 
 `crates/rweb-server/tests/e2e_fullstack_negotiation.rs` runs the example app's real server, with
-its guest module, on a loopback port, and the real client runtime as the browser makes it as its
+its guest modules, on a loopback port, and the real client runtime as the browser makes it as its
 client (`NativeFetcher`; document pages drawn from their data, the interactive page run only as
-its guest module on the Wasmtime engine). It checks:
+its guest on the Wasmtime engine). It checks:
 
 - **Frame streams.** `/orders/42`'s stream is its route header and its document, and a runtime
   tab's first rendered tree is the order's page, from one request; `/orders/42/actions`'s stream,
@@ -720,7 +729,7 @@ its guest module on the Wasmtime engine). It checks:
 
 It prints the time to the first rendered tree and asserts none. The example's crate is a
 dev-dependency of the server crate, so `cargo test -p rweb-server` runs it. The tests that need
-the example's guest module build it once per test process with the build tool, so the
+the example's guest modules build them once per test process with the build tool, so the
 `wasm32-unknown-unknown` target must be installed.
 
 The other suites:
@@ -742,5 +751,8 @@ The other suites:
   navigation dropped, the guest calling both server functions, a server built from changed types
   answering `stale` and never running a call twice, the showroom's scene and models), `guest.rs`
   (every interactive page's first frame as the server renders it is, byte for byte, the guest's
-  first snapshot), `html_frame.rs`, `page_data.rs` and `shell.rs`.
+  first snapshot, and the example's list of its modules is what each of them says of itself),
+  `serve.rs` (the example's binary: the modules it finds beside itself or is given, and the commands
+  it names when one is missing, unreadable or built from other source), `html_frame.rs`,
+  `page_data.rs` and `shell.rs`.
 - `tools/rweb-guest-build/tests/server_only.rs` (section 3).

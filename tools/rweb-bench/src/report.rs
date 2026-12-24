@@ -135,7 +135,7 @@ impl Case {
                  (rweb: `--smoke-click KEY`; Chrome, on a page the wasm shell runs: the mouse, \
                  once the page is interactive). The click's clock runs to the frame drawn once \
                  the page has nothing left to do (rweb), or to the last change of the page's \
-                 DOM (Chrome). The page runs as its guest module, or is driven by its server \
+                 DOM (Chrome). The page runs as its guest, or is driven by its server \
                  where the row says so."
             }
             Self::NewConnection => {

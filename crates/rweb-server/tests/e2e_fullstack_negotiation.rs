@@ -1,4 +1,4 @@
-//! The end-to-end gate: the example app's real server (with its guest module) on a loopback
+//! The end-to-end gate: the example app's real server (with its guest modules) on a loopback
 //! port, and the real client runtime as the browser makes it (`NativeFetcher`, plain HTTP to
 //! loopback; pages with data drawn from their data, the interactive page run only as its guest
 //! module on the Wasmtime engine) as the client.
@@ -12,7 +12,7 @@
 //! 3. HTML: semantic HTML that varies on `Accept`, written from the same document as the frame
 //!    stream carries, and which loads no script for a document page.
 //! 4. No server-only token in anything a client receives: no page's stream, no answer of a
-//!    server function, and not the guest module's bytes.
+//!    server function, and not the guest modules' bytes.
 //! 5. Schema skew: a server updated under a running guest page answers its next call with a
 //!    short `409` and no code; the call ends `stale` and is never sent again; following the
 //!    host core's rule, the page is loaded once again, and when it is stale again for the same
@@ -58,8 +58,8 @@ use rweb_runtime::transport::{FetchError, Fetcher, LocalFuture, Request, Respons
 use rweb_server::http::{Server, ServerConfig};
 use rweb_server::shell::ShellAssets;
 use support::{
-    Running, guest_click, guest_text, keyed, load_order_v2, orders_module, runtime, server,
-    v2_server, with_module,
+    Running, fulfillment_module, guest_click, guest_text, keyed, load_order_v2, orders_module,
+    runtime, server, v2_server, with_modules,
 };
 
 /// The document page under test.
@@ -67,6 +67,9 @@ const PATH: &str = "/orders/42";
 
 /// The interactive page under test.
 const ACTIONS: &str = "/orders/42/actions";
+
+/// An interactive page of the example's other guest module.
+const DELIVERY: &str = "/orders/42/delivery";
 
 /// How long a step may take before the test calls it hung. A deadlock guard, not a timing
 /// assertion: every step finishes in milliseconds.
@@ -461,7 +464,7 @@ fn between<'a>(text: &'a str, open: &str, close: &str) -> &'a str {
 async fn html_is_semantic_varies_on_accept_and_loads_no_script() {
     let shell = shell();
     let bundle = rweb_example_orders::bundle().unwrap();
-    let config = with_module(ServerConfig::default().with_shell(shell.clone()), &bundle);
+    let config = with_modules(ServerConfig::default().with_shell(shell.clone()), &bundle);
     let with_shell = Running::start(Server::new(bundle, config).unwrap()).await;
     let without_shell = Running::start(server()).await;
     let shell_script = format!(
@@ -560,7 +563,7 @@ async fn no_server_only_token_reaches_a_client() {
     let running = Running::start(server()).await;
     let orders_rs = include_str!("../../../examples/orders/src/orders.rs");
     let mut tokens: Vec<String> = SERVER_ONLY.iter().map(|s| (*s).to_owned()).collect();
-    for function in ["load_order", "cancel_order"] {
+    for function in ["load_order", "cancel_order", "save_delivery"] {
         let lines = body_lines(orders_rs, function);
         assert!(!lines.is_empty(), "{function} has distinctive lines");
         tokens.extend(lines);
@@ -575,9 +578,9 @@ async fn no_server_only_token_reaches_a_client() {
     }
 
     // Everything a client receives: every page's stream, a stale call's `409`, and the guest
-    // module's bytes.
+    // modules' bytes.
     let mut received: Vec<(String, String)> = Vec::new();
-    for path in [PATH, ACTIONS, "/orders", "/handbook", "/showroom"] {
+    for path in [PATH, ACTIONS, DELIVERY, "/orders", "/handbook", "/showroom"] {
         let reply = guard("a page's frame stream", get(&running, path, MEDIA_FRAME)).await;
         assert_eq!(reply.status, StatusCode::OK, "{path}");
         received.push((
@@ -585,30 +588,37 @@ async fn no_server_only_token_reaches_a_client() {
             String::from_utf8_lossy(&reply.body()).into_owned(),
         ));
     }
-    for name in ["orders::load_order", "orders::cancel_order"] {
+    for name in [
+        "orders::load_order",
+        "orders::cancel_order",
+        "orders::save_delivery",
+    ] {
         let stale = rpc_post(&running, name, "0x0000000000000001").await;
         assert_eq!(stale.status, StatusCode::CONFLICT, "{name}");
         received.push((format!("409 {name}"), stale.text()));
     }
-    // The guest module, as the actions page's stream announces it and its address serves it.
-    let reply = guard(
-        "the actions page's stream",
-        get(&running, ACTIONS, MEDIA_FRAME),
-    )
-    .await;
-    let announced = decode(&reply.chunks)
-        .guest
-        .expect("the actions page has a module");
-    let path = guest_path(&announced.module);
-    let module = guard("the guest module", get(&running, &path, "*/*")).await;
-    assert_eq!(module.status, StatusCode::OK, "{path}");
-    assert_eq!(module.body(), orders_module());
-    let module_text = String::from_utf8_lossy(&module.body()).into_owned();
-    // The check reads the right bytes: the module calls the server functions by name.
-    for name in ["load_order", "cancel_order"] {
-        assert!(module_text.contains(name), "the module names `{name}`");
+    // Each guest module, as the stream of a page of it announces it and its address serves it,
+    // and the server functions its pages call by name.
+    let modules: [(&str, Vec<u8>, &[&str]); 2] = [
+        (ACTIONS, orders_module(), &["load_order", "cancel_order"]),
+        (DELIVERY, fulfillment_module(), &["save_delivery"]),
+    ];
+    for (page, built, called) in modules {
+        let reply = guard("the page's stream", get(&running, page, MEDIA_FRAME)).await;
+        let announced = decode(&reply.chunks)
+            .guest
+            .unwrap_or_else(|| panic!("{page} has a module"));
+        let path = guest_path(&announced.module);
+        let module = guard("the guest module", get(&running, &path, "*/*")).await;
+        assert_eq!(module.status, StatusCode::OK, "{path}");
+        assert!(module.body() == built, "{path} is not the module of {page}");
+        let module_text = String::from_utf8_lossy(&module.body()).into_owned();
+        // The check reads the right bytes: the module calls the server functions by name.
+        for name in called {
+            assert!(module_text.contains(name), "the module names `{name}`");
+        }
+        received.push((format!("guest module {path}"), module_text));
     }
-    received.push((format!("guest module {path}"), module_text));
 
     for (what, text) in &received {
         for token in &tokens {

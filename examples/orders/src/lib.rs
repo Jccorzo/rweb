@@ -3,9 +3,9 @@
 //!
 //! Its document and scene pages reach clients as data, rendered on the server; its interactive
 //! pages (an order's actions, the form with its delivery details, the page about it, its items to
-//! find and pack, its shipping, and the archive) reach them as its guest module (the crate
-//! `rweb-example-orders-guest`, compiled to WebAssembly) and call its server functions by name; its
-//! loader, its receipt signing and
+//! find and pack, its shipping, and the archive) reach them as its two guest modules (the crates
+//! `rweb-example-orders-guest` and `rweb-example-orders-fulfillment-guest`, compiled to WebAssembly)
+//! and call its server functions by name; its loader, its receipt signing and
 //! its database stay on the server. So does the logic of the page of an order's parcel, which shows
 //! what changes there as it changes.
 
@@ -50,17 +50,62 @@ pub fn router(server: &rweb_server::http::Server) -> axum::Router {
     assets::with_files(server.router())
 }
 
-/// The routes of the app's interactive pages that clients run, unless the server is told to
-/// ([`driven_by_server`]). The page of an order's parcel always runs on the server.
+/// One of the app's guest crates: some of its interactive pages, compiled into one guest module.
 #[cfg(feature = "ssr")]
-pub const INTERACTIVE: [&str; 6] = [
-    "/orders/{id}/actions",
-    "/orders/{id}/delivery",
-    "/orders/{id}/about",
-    "/orders/{id}/items",
-    "/orders/{id}/shipping",
-    "/archive",
+#[derive(Clone, Copy, Debug)]
+pub struct GuestCrate {
+    /// Its package.
+    pub package: &'static str,
+    /// The routes of the pages it declares.
+    pub routes: &'static [&'static str],
+}
+
+#[cfg(feature = "ssr")]
+impl GuestCrate {
+    /// The command that builds its module.
+    pub fn build_command(&self) -> String {
+        format!("cargo run -p rweb-guest-build -- {}", self.package)
+    }
+
+    /// The name of the file that command writes.
+    pub fn file_name(&self) -> String {
+        format!("{}.wasm", self.package.replace('-', "_"))
+    }
+}
+
+/// The app's guest crates. Their pages are the ones clients run, unless the server is told to
+/// ([`driven_by_server`]); the page of an order's parcel always runs on the server.
+#[cfg(feature = "ssr")]
+pub const GUESTS: [GuestCrate; 2] = [
+    GuestCrate {
+        package: "rweb-example-orders-guest",
+        routes: &[
+            "/orders/{id}/actions",
+            "/orders/{id}/about",
+            "/orders/{id}/items",
+        ],
+    },
+    GuestCrate {
+        package: "rweb-example-orders-fulfillment-guest",
+        routes: &["/orders/{id}/delivery", "/orders/{id}/shipping", "/archive"],
+    },
 ];
+
+/// The guest crates of the pages that `error` names: the ones to build, when the server does not
+/// start for want of a module it can offer.
+#[cfg(feature = "ssr")]
+pub fn guests_of(error: &rweb_server::http::StartError) -> Vec<GuestCrate> {
+    use rweb_server::http::StartError;
+    let named: Vec<&str> = match error {
+        StartError::UnservedPages { routes, .. } | StartError::OtherSource { routes, .. } => {
+            routes.iter().map(String::as_str).collect()
+        }
+        StartError::DuplicatePages { pages } => pages.iter().map(|(r, _)| r.as_str()).collect(),
+        _ => Vec::new(),
+    };
+    let names_one_of = |g: &GuestCrate| g.routes.iter().any(|r| named.contains(r));
+    GUESTS.into_iter().filter(names_one_of).collect()
+}
 
 /// `config` with the app's interactive pages driven by the server: from the same source, their
 /// logic runs there, and clients are sent no module for them.
@@ -68,7 +113,8 @@ pub const INTERACTIVE: [&str; 6] = [
 pub fn driven_by_server(
     config: rweb_server::http::ServerConfig,
 ) -> rweb_server::http::ServerConfig {
-    INTERACTIVE.iter().fold(config, |config, route| {
+    let routes = GUESTS.iter().flat_map(|g| g.routes);
+    routes.fold(config, |config, route| {
         config.with_page_runs(*route, rweb::meta::Runs::Server)
     })
 }

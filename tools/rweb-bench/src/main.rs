@@ -37,11 +37,12 @@ round-trip time, in the rweb browser and, for reference, in Chrome (the server's
 It prints Markdown tables on stdout and writes every run as JSON to the --json file. It
 asserts nothing, and writes nothing into the repository.
 
-Build first (release), and the example's guest module (its server does not start without
-it: its interactive pages run as its guest):
+Build first (release), and the example's two guest modules (its server does not start
+without them: its interactive pages run as their guests):
   cargo build --release -p rweb-example-orders
   cargo build --release -p rweb-browser --features gpui
   cargo run -p rweb-guest-build -- rweb-example-orders-guest
+  cargo run -p rweb-guest-build -- rweb-example-orders-fulfillment-guest
 then, from the repository's top directory:
   cargo run --release -p rweb-bench -- --json /tmp/runs.json
 
@@ -71,7 +72,7 @@ Options:
   --no-chrome           leave Chrome out
   --guard SECONDS       the longest one browser process may take (default 120)
   --shell-check         instead of timing: check the wasm shell in Chrome (needs
-                        --shell-dir and the example's guest module; see below)
+                        --shell-dir and the example's guest modules; see below)
   --zig-server FILE     for --shell-check: the Zig guest example's server binary
                         (default target/release/rweb-example-zig-guest)
   --node-server FILE    for --shell-check: the TypeScript example's server script, run by

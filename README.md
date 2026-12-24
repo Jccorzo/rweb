@@ -69,12 +69,13 @@ timers, where its parcel is (`/orders/{id}/parcel`), a page that runs on the ser
 while you look, an archive (`/archive`) of 12,000 orders as one long list that holds the rows in view, a 25,000-word handbook
 (`/handbook`) for the document view, a 3D showroom (`/showroom`) whose models the server
 generates at start, three server functions (one idempotent), shared types, a
-server-only store and secrets that never reach clients. Its interactive pages run as its guest
-module (or on the server, with `RWEB_SERVER_DRIVEN=1`), so build that first; then run it with
-`cargo run -p rweb-example-orders` and ask for one URL three ways:
+server-only store and secrets that never reach clients. Its interactive pages run as guests, by
+its two guest modules (or on the server, with `RWEB_SERVER_DRIVEN=1`), so build those first; then
+run it with `cargo run -p rweb-example-orders` and ask for one URL three ways:
 
 ```sh
 cargo run -p rweb-guest-build -- rweb-example-orders-guest
+cargo run -p rweb-guest-build -- rweb-example-orders-fulfillment-guest
 cargo run -p rweb-example-orders
 curl -H 'Accept: text/html' http://127.0.0.1:3000/orders/1
 curl -H 'Accept: text/markdown' http://127.0.0.1:3000/orders
@@ -82,7 +83,7 @@ curl -H 'Accept: application/x-rweb-frame' http://127.0.0.1:3000/orders/1 | xxd 
 ```
 
 Open it in the desktop browser, or in any web browser with the wasm shell (both run the
-interactive pages' guest module, or have the server run the pages). The first build takes
+interactive pages' guest modules, or have the server run the pages). The first build takes
 a while: debug builds optimize the dependencies and the two drawing crates, because an
 unoptimized browser redraws 3D pages and scrolls long documents with visible lag.
 
@@ -90,6 +91,7 @@ unoptimized browser redraws 3D pages and scrolls long documents with visible lag
 cargo run -p rweb-browser --features gpui -- localhost:3000/orders
 
 cargo run -p rweb-guest-build -- rweb-example-orders-guest
+cargo run -p rweb-guest-build -- rweb-example-orders-fulfillment-guest
 cargo build -p rweb-wasm-shell --target wasm32-unknown-unknown --profile shell
 cargo run -p rweb-shell-build -- \
     target/wasm32-unknown-unknown/shell/rweb_wasm_shell.wasm target/rweb-shell
@@ -102,18 +104,24 @@ Its end-to-end tests run a real server on a loopback port. `tests/e2e.rs` checks
 the protocol crate's decoder; `tests/client.rs` runs the client runtime as the browser makes it
 against it: pages come as the server's data, the actions page runs as its guest and calls
 server functions, the delivery form is typed in, submitted and saved, as a guest and driven by
-its server, a server with a new guest module answers the guest `stale` and nothing runs
+its server, a server with new guest modules answers the guest `stale` and nothing runs
 twice, a late response is dropped, the guest gives the same trees as the page compiled
-natively, and the showroom's scene and models load.
+natively, and the showroom's scene and models load. `tests/serve.rs` starts the example's own
+binary with and without its modules.
 
-`examples/orders-guest` declares the interactive pages as guest pages; `tests/guest.rs` checks
-that the server's first frame of each is the guest's first snapshot. The example's server needs
-the module the build tool wrote (it does not start without it, nor with one built from other
-source, and names the command), and the desktop browser runs them as a guest:
+`examples/orders-guest` and `examples/orders-fulfillment-guest` declare the interactive pages as
+guest pages: an order's actions, the page about it and its items in the one, its delivery form, its
+shipping and the archive in the other. An app of this size needs one module; the example has two to
+show how it is done, and [`docs/SERVER.md`](docs/SERVER.md) (section 5, "Several guest modules")
+says when it pays. `tests/guest.rs` checks that the server's first frame of each page is the guest's
+first snapshot. The example's server needs the modules the build tool wrote (it does not start
+without both, nor with one built from other source, and names the command for each it needs), and
+the desktop browser runs the pages as guests:
 
 ```sh
 cargo run -p rweb-guest-build -- rweb-example-orders-guest   # prints the hash, build, size and path
-RWEB_ADDR=127.0.0.1:3000 cargo run -p rweb-example-orders    # says which module it offers
+cargo run -p rweb-guest-build -- rweb-example-orders-fulfillment-guest
+RWEB_ADDR=127.0.0.1:3000 cargo run -p rweb-example-orders    # says which modules it offers
 cargo run -p rweb-browser --features gpui -- localhost:3000/orders/1/actions
 ```
 
@@ -164,9 +172,9 @@ as a server build and as a client build, and test the macros' output in both.
   `rweb::manifest! { pages: [..], server_fns: [..] }`: nothing registers itself, and there is no
   code that runs before `main`. Without `ssr`, `#[server]` bodies are calls through the RPC
   transport.
-- **Two artifacts, no source on the wire.** The server binary is the app built with `ssr`. The
-  guest module is a separate guest crate (`examples/orders-guest`) that depends on the app
-  without `ssr` and lists its interactive pages; `rweb-guest-build` compiles it for
+- **Two kinds of artifact, no source on the wire.** The server binary is the app built with `ssr`.
+  A guest module is a separate guest crate (`examples/orders-guest`) that depends on the app
+  without `ssr` and lists interactive pages of it; `rweb-guest-build` compiles it for
   `wasm32-unknown-unknown`. Both builds record the same identity of the app crate's source,
   which the module carries, so the server does not start with a module built from other source.
   Tests check that no server-only text of the example reaches any
@@ -216,7 +224,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace --all-features
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace                 # without GPUI
 cargo check -p rweb-protocol -p rweb-sdk -p rweb-runtime -p rweb-flow -p rweb-3d -p rweb-view -p rweb-host --target wasm32-unknown-unknown
 cargo clippy -p rweb-wasm-shell --target wasm32-unknown-unknown -- -D warnings
-cargo clippy -p rweb-example-orders-guest -p rweb-fixture-guest --target wasm32-unknown-unknown -- -D warnings
+cargo clippy -p rweb-example-orders-guest -p rweb-example-orders-fulfillment-guest -p rweb-fixture-guest --target wasm32-unknown-unknown -- -D warnings
 cargo build -p rweb-wasm-shell --target wasm32-unknown-unknown --release
 cargo build -p rweb-wasm-shell --target wasm32-unknown-unknown --profile shell     # as it is served
 cargo clippy -p rweb-example-orders --no-default-features --all-targets -- -D warnings
@@ -257,7 +265,7 @@ zig fmt --check sdk/zig examples/zig-guest
 ```
 
 The wasm shell's browser glue is checked in headless Chrome, locally (CI has no browser), after
-building the example server, its guest module, the Zig guest example's server, the TypeScript
+building the example server, its guest modules, the Zig guest example's server, the TypeScript
 example and the shell's files as `docs/WEB.md` says:
 
 ```sh
@@ -316,6 +324,7 @@ writes nothing into the repository:
 cargo build --release -p rweb-example-orders
 cargo build --release -p rweb-browser --features gpui
 cargo run -p rweb-guest-build -- rweb-example-orders-guest
+cargo run -p rweb-guest-build -- rweb-example-orders-fulfillment-guest
 cargo run --release -p rweb-bench -- --json /tmp/runs.json      # --help: options and clocks
 ```
 
@@ -323,7 +332,7 @@ The end-to-end gate (`crates/rweb-server/tests/e2e_fullstack_negotiation.rs`) ru
 example's real server and the native client runtime over loopback: the page's first frame
 before the module's input and bytes, and the first rendered tree; one URL as a frame stream,
 Markdown and semantic HTML that loads the wasm shell only when the server has one; no
-server-only token in any response nor in the guest module; and a new guest module deployed
+server-only token in any response nor in a guest module; and a new guest module deployed
 while a guest page is open, whose call is answered `stale`, reloads the page once, then says it
 is out of date. `tools/rweb-guest-build/tests/server_only.rs` builds every guest module of the
 workspace and checks that none holds its app's server-only text. The browser's headless window

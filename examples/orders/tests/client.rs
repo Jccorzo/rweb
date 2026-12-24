@@ -28,7 +28,7 @@ use rweb_server::http::{Server, ServerConfig};
 use rweb_view::{Action, BatchKind, ControlValue, Limits};
 use support::{
     On, Running, actions_guest, guest_click, guest_text, keyed, load_order_v2, page_on, runtime,
-    server, server_with, v2_server, with_module,
+    server, server_with, v2_server, with_modules,
 };
 
 /// The example's order store is one per process, and these tests run at once: a test that
@@ -117,7 +117,7 @@ async fn a_late_response_of_an_older_navigation_is_dropped() {
         ..detail_page()
     };
     let bundle = rweb_example_orders::bundle().unwrap().with_page(held);
-    let config = with_module(ServerConfig::default(), &bundle);
+    let config = with_modules(ServerConfig::default(), &bundle);
     let running = Running::start(Server::new(bundle, config).unwrap()).await;
     let rt = runtime(Rc::new(NativeFetcher::default()));
     let t = rt.open_tab(&running.origin()).unwrap();

@@ -520,7 +520,7 @@ function bodies are replaced by calls and items behind `#[cfg(feature = "ssr")]`
 compiled; the module is compiled from a separate guest crate that depends on the app without
 `ssr`; and what the pages' code does not reach is dropped as dead code. Tests scan what clients
 receive from the example (its page streams, HTML and Markdown answers and error pages, the guest
-module, the `409` answers) and every guest module of the workspace for the server-only text
+modules, the `409` answers) and every guest module of the workspace for the server-only text
 listed for it. Server
 function arguments are decoded under depth and size limits, and the schema is checked before
 the body is read.

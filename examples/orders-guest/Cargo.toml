@@ -1,6 +1,6 @@
 [package]
 name = "rweb-example-orders-guest"
-description = "The orders example's interactive page as a guest page: the example's client build, compiled to WebAssembly by tools/rweb-guest-build."
+description = "The orders example's pages for working on an order as guest pages: the example's client build, compiled to WebAssembly by tools/rweb-guest-build."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

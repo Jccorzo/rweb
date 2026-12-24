@@ -11,6 +11,7 @@ off, the HTML is the page.
 
 ```text
 cargo run -p rweb-guest-build -- rweb-example-orders-guest
+cargo run -p rweb-guest-build -- rweb-example-orders-fulfillment-guest
 cargo build -p rweb-wasm-shell --target wasm32-unknown-unknown --profile shell
 cargo run -p rweb-shell-build -- \
     target/wasm32-unknown-unknown/shell/rweb_wasm_shell.wasm target/rweb-shell
@@ -22,8 +23,8 @@ RWEB_SHELL_DIR=target/rweb-shell cargo run -p rweb-example-orders
 ```
 
 In a server of your own: `ServerConfig::default().with_shell(ShellAssets::from_dir(dir)?)` and
-`.with_guest(GuestModule::from_path(file, &bundle)?)` (`docs/SERVER.md`). In one written in
-TypeScript, whose pages with logic run on the server: `new Site(pages, { shell:
+`.with_guest(GuestModule::from_path(file, &bundle)?)`, once for each module (`docs/SERVER.md`). In
+one written in TypeScript, whose pages with logic run on the server: `new Site(pages, { shell:
 ShellAssets.fromDir(dir) })` ([`sdk/typescript`](../sdk/typescript/README.md)).
 
 ## Which pages load it
@@ -620,7 +621,7 @@ Everything but the browser glue (`src/web.rs`, `js/boot.js`, `js/worker.js`) is 
 tested natively (`cargo test -p rweb-wasm-shell`). `tests/shell.rs` gets each page from the example's
 server, builds the DOM a browser's parser builds from its HTML in a recording mount (so node
 identity can be watched), and runs the guest on the native engine (Wasmtime, a dev-dependency
-only): the example's real guest, built once per test process, and hostile guests written as
+only): the example's real guests, built once per test process, and hostile ones written as
 WebAssembly text. It checks the takeover (the server's nodes kept, a click's answer changing
 one text node in place; clicks that waited delivered once; a different frame replacing the
 page with the clicks dropped and counted; a changed DOM built again), hostile boot data (every
@@ -688,7 +689,7 @@ and `examples/orders/tests/shell.rs`; the TypeScript server's in `sdk/typescript
 and both write the pages of `crates/rweb-server/vectors/shell.json`.
 
 The browser glue is checked in headless Chrome: `cargo run --release -p rweb-bench --
---shell-check --shell-dir target/rweb-shell` (after building the example server, the guest and
+--shell-check --shell-dir target/rweb-shell` (after building the example server, the guests and
 the shell as above) loads the interactive page cold, checks the first frame is there before the
 guest runs; that the load's requests, in Chrome's network log, are exactly the page, the guest
 module and the shell's files its head names, each once, every one started before the loader ran

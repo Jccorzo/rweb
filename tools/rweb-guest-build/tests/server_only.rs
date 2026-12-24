@@ -5,21 +5,21 @@
 
 use std::path::{Path, PathBuf};
 
+/// The text only the orders example's server build has: the receipt key, the database's address
+/// and password, and the server-only functions that use them.
+const ORDERS: &[&str] = &[
+    "rk_live_7Hq2M9vXc4",
+    "pw_9f3Kq1z",
+    "db.internal",
+    "receipt_signature",
+    "record_receipt",
+];
+
 /// Each guest crate, and the text only its server build has (constants and server-only
 /// functions reached from server function bodies).
 const COVERED: &[(&str, &[&str])] = &[
-    (
-        "rweb-example-orders-guest",
-        &[
-            // The receipt key, the database's address and password, and the server-only
-            // functions that use them.
-            "rk_live_7Hq2M9vXc4",
-            "pw_9f3Kq1z",
-            "db.internal",
-            "receipt_signature",
-            "record_receipt",
-        ],
-    ),
+    ("rweb-example-orders-guest", ORDERS),
+    ("rweb-example-orders-fulfillment-guest", ORDERS),
     ("rweb-fixture-guest", &["fixture-server-only-W4n8"]),
 ];
 

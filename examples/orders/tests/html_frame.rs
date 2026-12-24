@@ -16,7 +16,7 @@ use rweb::meta::PageMeta;
 use rweb::ui::{App, Div, Window};
 use rweb_runtime::native::NativeFetcher;
 use rweb_server::http::{Server, ServerConfig};
-use support::{Running, order_guest, runtime, server, with_module};
+use support::{Running, order_guest, runtime, server, with_modules};
 use tower::ServiceExt;
 
 const BROWSER: &str = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
@@ -286,7 +286,7 @@ async fn a_page_whose_first_render_fails_is_the_html_it_was() {
         ..actions_page()
     };
     let bundle = rweb_example_orders::bundle().unwrap().with_page(without);
-    let config = with_module(ServerConfig::default(), &bundle);
+    let config = with_modules(ServerConfig::default(), &bundle);
     let without = Server::new(bundle, config).unwrap();
     let before = html(&without, "/orders/1/actions").await;
     assert!(before.contains("<main>\n<article>\n"), "{before}");
@@ -296,7 +296,7 @@ async fn a_page_whose_first_render_fails_is_the_html_it_was() {
             ..actions_page()
         };
         let bundle = rweb_example_orders::bundle().unwrap().with_page(page);
-        let config = with_module(ServerConfig::default(), &bundle);
+        let config = with_modules(ServerConfig::default(), &bundle);
         let server = Server::new(bundle, config).unwrap();
         for _ in 0..2 {
             assert_eq!(html(&server, "/orders/1/actions").await, before);

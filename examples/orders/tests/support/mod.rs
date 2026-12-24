@@ -1,8 +1,8 @@
-//! What the client tests share: the example's guest module (built once per test process by the
-//! build tool), the example's server offering it on a loopback port with an app that can be
+//! What the client tests share: the example's two guest modules (built once per test process by the
+//! build tool), the example's server offering them on a loopback port with an app that can be
 //! swapped while it runs, a runtime over a fetcher, and the next version of the app, whose
-//! `Order` gained a field and whose module was built again (so every server function's schema
-//! hash moved on, and the new version's server answers a call of the old module `stale`); and
+//! `Order` gained a field and whose modules were built again (so every server function's schema
+//! hash moved on, and the new version's server answers a call of an old module `stale`); and
 //! where an interactive page's logic runs, so one test body runs it as a guest and driven by
 //! its server.
 //!
@@ -20,7 +20,7 @@ use rweb::doc::content::{Content, ContentReader};
 use rweb::meta::{AppManifest, BoxFuture, HandlerError, RpcHandlerFn, ServerFnMeta};
 use rweb::rpc::DecodeLimits;
 use rweb_example_orders::models::{Order, OrderLine, OrderStatus};
-use rweb_example_orders::orders;
+use rweb_example_orders::{GUESTS, orders};
 use rweb_runtime::guest::{
     GuestEngine, GuestModule, GuestPage, GuestPageInfo, GuestState, ModuleHash, StopReason,
     VerifiedModule,
@@ -30,6 +30,7 @@ use rweb_runtime::tab::{HeldRuns, TabState};
 use rweb_runtime::transport::{Fetcher, LocalFuture, TransferEvent};
 use rweb_runtime::{DefaultEmbedder, Runtime, RuntimeLimits};
 use rweb_server::AppBundle;
+use rweb_server::guest::GuestModule as ModuleFile;
 use rweb_server::http::{Server, ServerConfig};
 use serde::{Deserialize, Serialize};
 use tower::ServiceExt;
@@ -83,58 +84,93 @@ impl Running {
     }
 }
 
-/// The example's guest module (`examples/orders-guest`), built once per test process by the
+/// The example's guest modules, in the order of [`GUESTS`]: built once per test process by the
 /// build tool, never by several tests at once.
-pub fn orders_module() -> Vec<u8> {
-    static MODULE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-    MODULE
+pub fn example_modules() -> [Vec<u8>; 2] {
+    static MODULES: std::sync::OnceLock<[Vec<u8>; 2]> = std::sync::OnceLock::new();
+    MODULES
         .get_or_init(|| {
             let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-            rweb_guest_build::build("rweb-example-orders-guest", &workspace)
-                .unwrap_or_else(|e| panic!("{e}"))
-                .bytes
+            GUESTS.map(|guest| {
+                rweb_guest_build::build(guest.package, &workspace)
+                    .unwrap_or_else(|e| panic!("{e}"))
+                    .bytes
+            })
         })
         .clone()
 }
 
-/// The next version's guest module: the example's module built again. Its pages are the same;
-/// its bytes, and so its hash, differ (a custom section the engine ignores says which version
-/// it is).
-pub fn orders_module_v2() -> Vec<u8> {
-    let mut bytes = orders_module();
+/// The guest module of the example's pages for working on an order (`examples/orders-guest`): its
+/// actions, the page about it and its items.
+pub fn orders_module() -> Vec<u8> {
+    let [orders, _] = example_modules();
+    orders
+}
+
+/// The guest module of its pages about getting orders delivered
+/// (`examples/orders-fulfillment-guest`): the delivery form, the shipping and the archive.
+pub fn fulfillment_module() -> Vec<u8> {
+    let [_, fulfillment] = example_modules();
+    fulfillment
+}
+
+/// The guest module that runs the interactive page `route`.
+pub fn module_of(route: &str) -> Vec<u8> {
+    let at = GUESTS.iter().position(|g| g.routes.contains(&route));
+    let at = at.unwrap_or_else(|| panic!("no guest module of the example runs `{route}`"));
+    example_modules()[at].clone()
+}
+
+/// Version `version` of `module`, as if it had been built again. Its pages are the same; its
+/// bytes, and so its hash, differ (a custom section the engine ignores says which version it is).
+pub fn built_again(mut module: Vec<u8>, version: u8) -> Vec<u8> {
     let name = b"rweb.example.version";
-    let payload = b"2";
+    let payload = [b'0' + version];
     let size = 1 + name.len() + payload.len();
-    bytes.push(0);
-    bytes.push(u8::try_from(size).unwrap());
-    bytes.push(u8::try_from(name.len()).unwrap());
-    bytes.extend_from_slice(name);
-    bytes.extend_from_slice(payload);
-    bytes
+    module.push(0);
+    module.push(u8::try_from(size).unwrap());
+    module.push(u8::try_from(name.len()).unwrap());
+    module.extend_from_slice(name);
+    module.extend_from_slice(&payload);
+    module
 }
 
-/// `config` offering the example's guest module for `bundle`'s app.
-pub fn with_module(config: ServerConfig, bundle: &AppBundle) -> ServerConfig {
-    let module = rweb_server::guest::GuestModule::from_bytes(orders_module(), bundle).unwrap();
-    config.with_guest(module)
+/// The next version's guest modules: the example's, both built again, since both are compiled
+/// from the crate that changed.
+pub fn next_modules() -> [Vec<u8>; 2] {
+    example_modules().map(|module| built_again(module, 2))
 }
 
-/// The example's server, as its binary builds it: with its guest module.
+/// `config` offering `modules` for `bundle`'s app.
+pub fn offering<const N: usize>(
+    config: ServerConfig,
+    bundle: &AppBundle,
+    modules: [Vec<u8>; N],
+) -> ServerConfig {
+    config.with_guests(modules.map(|m| ModuleFile::from_bytes(m, bundle).unwrap()))
+}
+
+/// `config` offering the example's guest modules for `bundle`'s app.
+pub fn with_modules(config: ServerConfig, bundle: &AppBundle) -> ServerConfig {
+    offering(config, bundle, example_modules())
+}
+
+/// The example's server, as its binary builds it: with its guest modules.
 pub fn server() -> Server {
     server_with(ServerConfig::default())
 }
 
-/// The example's server with `config` and its guest module.
+/// The example's server with `config` and its guest modules.
 pub fn server_with(config: ServerConfig) -> Server {
     let bundle = rweb_example_orders::bundle().unwrap();
-    let config = with_module(config, &bundle);
+    let config = with_modules(config, &bundle);
     Server::new(bundle, config).unwrap()
 }
 
 /// Where the logic of the example's interactive pages runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum On {
-    /// In the client, as its guest module.
+    /// In the client, as a guest: its module's code.
     Guest,
     /// On its server, its events sent up.
     Server,
@@ -159,9 +195,9 @@ pub fn runtime(fetcher: Rc<dyn Fetcher>) -> Runtime {
     Runtime::new(fetcher, Rc::new(DefaultEmbedder), RuntimeLimits::DEFAULT)
 }
 
-/// An interactive page's input as the first version's server gives it: no props, and the
-/// schema of each server function.
-pub fn page_input() -> Vec<u8> {
+/// The interactive page `route`'s input as the first version's server gives it: no props, and the
+/// schema of each server function, as pages of its module call it.
+pub fn page_input(route: &str) -> Vec<u8> {
     let server = server();
     let schemas = [
         "orders::load_order",
@@ -171,7 +207,7 @@ pub fn page_input() -> Vec<u8> {
     .into_iter()
     .map(|n| {
         let schema = server
-            .schema(&rweb_protocol::RpcName::parse(n).unwrap())
+            .page_schema(route, &rweb_protocol::RpcName::parse(n).unwrap())
             .unwrap();
         (n.to_owned(), schema.as_u64())
     })
@@ -189,9 +225,9 @@ pub async fn actions_guest(rt: &Runtime, origin: &str, id: u64) -> GuestPage {
 }
 
 /// The interactive page `route` of order `id` as a guest page of `rt` for `origin`: the
-/// example's module on the Wasmtime engine, started and settled.
+/// page's module on the Wasmtime engine, started and settled.
 pub async fn order_guest(rt: &Runtime, origin: &str, route: &str, id: u64) -> GuestPage {
-    let bytes = orders_module();
+    let bytes = module_of(route);
     // The archive is of no order.
     let params = match route.contains("{id}") {
         true => vec![("id".into(), id.to_string())],
@@ -208,7 +244,7 @@ pub async fn order_guest(rt: &Runtime, origin: &str, route: &str, id: u64) -> Gu
                 path: route.replace("{id}", &id.to_string()),
                 params,
                 capabilities: Vec::new(),
-                input: page_input(),
+                input: page_input(route),
             },
         )
         .unwrap();
@@ -356,7 +392,7 @@ pub fn load_order_v2(
 }
 
 /// The next version of the app: its `Order` gained `note`, `load_order` is served by
-/// `load_order` (such as [`load_order_v2`]), and it offers [`orders_module_v2`].
+/// `load_order` (such as [`load_order_v2`]), and it offers [`next_modules`].
 pub fn v2_server(load_order: RpcHandlerFn) -> Server {
     let v1 = rweb_example_orders::manifest();
     let mut manifest = AppManifest::new();
@@ -374,8 +410,8 @@ pub fn v2_server(load_order: RpcHandlerFn) -> Server {
         });
     }
     let bundle = AppBundle::new(manifest).unwrap();
-    let module = rweb_server::guest::GuestModule::from_bytes(orders_module_v2(), &bundle).unwrap();
-    Server::new(bundle, ServerConfig::default().with_guest(module)).unwrap()
+    let config = offering(ServerConfig::default(), &bundle, next_modules());
+    Server::new(bundle, config).unwrap()
 }
 
 /// `doc` as a client has it from the server's content: the same texts and styles, with runs of

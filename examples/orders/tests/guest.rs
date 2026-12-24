@@ -1,7 +1,8 @@
 //! The interactive pages (`/orders/{id}/actions` and the others) as guest pages (the
 //! example's client build compiled to WebAssembly, on the Wasmtime engine) against the
 //! example's server over loopback: every interactive page's first frame as the server renders it (a frame-only
-//! request) is, byte for byte, the guest's first snapshot.
+//! request) is, byte for byte, the guest's first snapshot. And what the two modules they are in say
+//! of themselves.
 
 // Only the server and the runtime are used here; the rest serves the other client tests.
 #[allow(dead_code)]
@@ -10,11 +11,14 @@ mod support;
 use std::rc::Rc;
 
 use rweb::meta::Runs;
+use rweb_example_orders::GUESTS;
 use rweb_runtime::native::NativeFetcher;
+use rweb_server::http::{Server, ServerConfig};
+use rweb_view::guest::section::{Description, find};
 use support::{Running, order_guest, runtime, server};
 
 /// The server's first frame of `path`, asked for alone (`X-Rweb-Mode: frame`), decompressed.
-async fn server_frame(server: &rweb_server::http::Server, path: &str) -> Option<Vec<u8>> {
+async fn server_frame(server: &Server, path: &str) -> Option<Vec<u8>> {
     use http_body_util::BodyExt;
     use rweb_protocol::frame::{Frame, FrameDecoder, FrameLimits};
     use tower::ServiceExt;
@@ -95,28 +99,50 @@ async fn every_interactive_page_s_server_frame_is_its_guest_s_first_snapshot() {
     assert_eq!(server_frame(&server, "/orders/1").await, None);
 }
 
-/// The server build (this test's, with `ssr`) and the guest build (the module, compiled for
-/// `wasm32-unknown-unknown` without `ssr`) of the example are compiled from one source, so the
+/// The server build (this test's, with `ssr`) and the guest builds (the modules, compiled for
+/// `wasm32-unknown-unknown` without `ssr`) of the example are compiled from one source, so each
 /// module carries the identity of the build the server's pages carry.
 #[test]
-fn the_guest_module_carries_the_build_identity_of_the_server_s_pages() {
-    use rweb_view::guest::section::{Description, find};
-    let module = support::orders_module();
-    let description = Description::decode(find(&module).unwrap().unwrap()).unwrap();
+fn each_guest_module_carries_the_build_identity_of_the_server_s_pages() {
     let manifest = rweb_example_orders::manifest();
     let builds: Vec<_> = manifest.pages().iter().map(|p| p.build).collect();
     let build = builds[0].expect("the example's pages carry a build identity");
     // One crate, one identity: every page carries it, interactive or not.
     assert!(builds.iter().all(|b| *b == Some(build)), "{builds:?}");
-    assert_eq!(description.build.as_deref(), Some(&build.as_bytes()[..]));
-    // And so the server starts with it.
+    for (guest, description) in GUESTS.iter().zip(descriptions()) {
+        assert_eq!(
+            description.build.as_deref(),
+            Some(&build.as_bytes()[..]),
+            "{}",
+            guest.package
+        );
+    }
+    // And so the server starts with them.
     let bundle = rweb_example_orders::bundle().unwrap();
-    let module = rweb_server::guest::GuestModule::from_bytes(module, &bundle).unwrap();
-    assert!(
-        rweb_server::http::Server::new(
-            bundle,
-            rweb_server::http::ServerConfig::default().with_guest(module)
-        )
-        .is_ok()
-    );
+    let config = support::with_modules(ServerConfig::default(), &bundle);
+    assert!(Server::new(bundle, config).is_ok());
+}
+
+/// What each module says of itself, in the order of [`GUESTS`].
+fn descriptions() -> [Description; 2] {
+    support::example_modules()
+        .map(|module| Description::decode(find(&module).unwrap().unwrap()).unwrap())
+}
+
+/// The pages a module holds are what its guest crate declares; the list the example's server
+/// names a missing module by must say the same.
+#[test]
+fn the_example_knows_which_of_its_modules_runs_each_page() {
+    for (guest, description) in GUESTS.iter().zip(descriptions()) {
+        assert_eq!(description.routes, guest.routes, "{}", guest.package);
+    }
+    let manifest = rweb_example_orders::manifest();
+    let interactive = manifest
+        .pages()
+        .iter()
+        .filter(|p| p.first_frame.is_some() && p.runs != Runs::Server);
+    for page in interactive {
+        let with_it = GUESTS.iter().filter(|g| g.routes.contains(&page.route));
+        assert_eq!(with_it.count(), 1, "{} is in one module", page.route);
+    }
 }

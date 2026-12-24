@@ -441,7 +441,7 @@ async fn browse_find_and_devtools_against_the_example(cx: &mut TestAppContext) {
     assert!(text.contains("for $"), "{text}");
 }
 
-/// The example's server (which offers its guest module), on a loopback port.
+/// The example's server (which offers its guest modules), on a loopback port.
 fn serve_guest_example() -> (tokio::runtime::Runtime, String) {
     serve_example()
 }
@@ -1149,7 +1149,7 @@ async fn a_field_typed_in_before_its_page_runs_keeps_the_keyboard_on_a_tab_s_sec
     h.frame(cx, |w, _| assert_eq!(field_text(w, "recipient"), "Ada"));
 }
 
-/// The example's server, its module's address answering `404` and its bytes never in a
+/// The example's server, its modules' addresses answering `404` and their bytes never in a
 /// page's stream, on a loopback port.
 fn serve_without_module_bytes() -> (tokio::runtime::Runtime, String) {
     use hyper_util::rt::TokioIo;
