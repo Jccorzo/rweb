@@ -225,7 +225,7 @@ test("a page its server runs is asked for once, before the shell's module is in"
   assert.equal(p.requests.length, 1);
   const [asked] = p.asked();
   assert.deepEqual(asked.headers, {
-    accept: "application/x-rweb-frame;frames=plain",
+    accept: "application/x-rweb-frame;frames=plain;level=7",
     "x-rweb-mode": "full",
   });
   assert.deepEqual([asked.cache, asked.redirect, asked.mode], ["no-store", "error", "same-origin"]);

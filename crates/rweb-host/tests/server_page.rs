@@ -23,7 +23,7 @@ use rweb_host::server_page::{
 use rweb_host::{LocalFuture, PageId};
 use rweb_protocol::caps::CapabilityMask;
 use rweb_protocol::frame::{Compressed, Frame, FrameEncoder, StreamFlags};
-use rweb_protocol::http::{ACCEPT_PLAIN_FRAMES, HEADER_GUESTS, HEADER_MODE, MEDIA_FRAME};
+use rweb_protocol::http::{HEADER_GUESTS, HEADER_MODE, MEDIA_FRAME, Payloads, asked_level};
 use rweb_protocol::payload::{
     GuestBytes, GuestModule as Announced, RouteHeader, ServerError, ServerPage,
 };
@@ -445,7 +445,14 @@ fn opened_with(link: &Link, answer: Result<ServerAnswer, String>) -> Result<Open
 fn a_page_opens_from_its_stream_as_the_bytes_come() {
     let headers = stream_headers();
     let named = |n: &str| headers.iter().find(|(k, _)| k == n).map(|(_, v)| v.clone());
-    assert_eq!(named("accept").as_deref(), Some(ACCEPT_PLAIN_FRAMES));
+    let accept = named("accept");
+    assert_eq!(
+        accept.as_deref(),
+        Some("application/x-rweb-frame;frames=plain;level=7")
+    );
+    assert_eq!(Payloads::asked(accept.as_deref()), Payloads::Plain);
+    let level = Some(rweb_view::vocab::LEVEL);
+    assert_eq!(asked_level(accept.as_deref()), level, "what it reads");
     assert_eq!(named(HEADER_MODE).as_deref(), Some("full"));
     assert_eq!(named(HEADER_GUESTS), None, "it runs no module");
     for busy in [false, true] {

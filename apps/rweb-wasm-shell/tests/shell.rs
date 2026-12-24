@@ -51,7 +51,8 @@ use rweb_view::overlay::{OverlayKind, Rect};
 use rweb_view::vocab::Report;
 use rweb_view::{
     Action, BatchKind, ControlKind, ControlValue, Controls, Desc, DescContent, Element, Event,
-    Limits, NodeId, NodeKind, Producer, Prop, Props, Tree, Value, decode_events, html,
+    Limits, NodeId, NodeKind, Producer, Prop, Props, Tree, Value, decode_events, html, template,
+    vocab,
 };
 use rweb_wasm_shell::dom::{DomItem, DomRead, adoption, fill};
 use rweb_wasm_shell::platform::{StreamAnswer, check_module};
@@ -2054,6 +2055,10 @@ struct TestLink {
     /// The server is one from before clients could ask for plain frames: it takes no notice of
     /// that.
     knows_no_plain_frames: Cell<bool>,
+    /// The level of the view vocabulary the shell says it reads.
+    level: Cell<u32>,
+    /// How many bytes the answers brought.
+    brought: Rc<Cell<usize>>,
 }
 
 impl TestLink {
@@ -2066,6 +2071,8 @@ impl TestLink {
             timers: RefCell::default(),
             leaving: RefCell::default(),
             knows_no_plain_frames: Cell::default(),
+            level: Cell::new(vocab::LEVEL),
+            brought: Rc::default(),
         })
     }
 
@@ -2141,6 +2148,8 @@ impl TestLink {
         let fate = self.fates.borrow_mut().pop_front();
         let router = self.router.borrow().clone();
         let unheard = self.knows_no_plain_frames.get();
+        let level = format!(";level={}", self.level.get());
+        let brought = self.brought.clone();
         let numbered = request.header(HEADER_SEQ).is_some();
         let answered = numbered.then(|| self.answered.clone());
         Box::pin(async move {
@@ -2171,8 +2180,11 @@ impl TestLink {
                 req = req.header("origin", "http://app.test");
             }
             for (k, v) in &request.headers {
-                let known = v.strip_suffix(";frames=plain").filter(|_| unheard);
-                req = req.header(k, known.unwrap_or(v));
+                let mut said = v.replace(&format!(";level={}", vocab::LEVEL), &level);
+                if unheard {
+                    said = said.replace(";frames=plain", "");
+                }
+                req = req.header(k, said);
             }
             let Ok(res) = router
                 .oneshot(req.body(Body::from(request.body)).unwrap())
@@ -2198,7 +2210,11 @@ impl TestLink {
             Ok(ServerAnswer {
                 status,
                 content_type,
-                body: Box::new(Streamed { body, answered }),
+                body: Box::new(Streamed {
+                    body,
+                    answered,
+                    brought,
+                }),
             })
         })
     }
@@ -2225,6 +2241,8 @@ struct Streamed {
     body: Body,
     /// Counted when the shell lets go of it ([`TestLink::answered`]).
     answered: Option<Rc<Cell<usize>>>,
+    /// Where its bytes are counted ([`TestLink::brought`]).
+    brought: Rc<Cell<usize>>,
 }
 
 impl Drop for Streamed {
@@ -2240,7 +2258,11 @@ impl AnswerBody for Streamed {
         let mut next = std::pin::pin!(self.body.frame());
         next.as_mut().poll(cx).map(|frame| {
             frame.map(|f| match f {
-                Ok(f) => Ok(f.into_data().unwrap_or_default().to_vec()),
+                Ok(f) => {
+                    let bytes = f.into_data().unwrap_or_default().to_vec();
+                    self.brought.set(self.brought.get() + bytes.len());
+                    Ok(bytes)
+                }
                 Err(e) => Err(e.to_string()),
             })
         })
@@ -3295,6 +3317,28 @@ fn a_long_list_draws_the_rows_the_user_scrolls_to_from_its_server() {
         assert_eq!(s.row_at(row), -above);
         assert_eq!(s.row_at(row + 15), s.row_at(row) + s.heights(row..row + 15));
         s.agrees();
+    });
+}
+
+#[test]
+fn the_dom_of_a_long_list_is_made_alike_whether_its_rows_come_as_templates_or_not() {
+    run(async {
+        let made = async |level| {
+            let tab = Tab::at(ARCHIVE, counting_page);
+            tab.link().level.set(level);
+            let s = tab.live().await;
+            scroll_the_archive(&s).await;
+            (s.doc.borrow().calls.clone(), tab.link().brought.get())
+        };
+        let (plain, bytes) = made(template::LEVEL - 1).await;
+        let (calls, fewer) = made(template::LEVEL).await;
+        assert!(
+            fewer < bytes,
+            "the same rows came as {fewer} and {bytes} bytes"
+        );
+        let nodes = calls.iter().filter(|c| matches!(c, Call::Create(_)));
+        assert!(nodes.count() > 240, "sixty rows and more were made");
+        assert!(calls == plain, "by the same calls, one for one");
     });
 }
 

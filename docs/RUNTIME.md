@@ -29,8 +29,9 @@ one feature is `native` (the native fetcher and the cookie jar, not for wasm32).
 
 ## Loading a page
 
-`TabHandle::navigate(path)` sends `GET path` with `Accept: application/x-rweb-frame` and
-`X-Rweb-Mode: full`. A runtime with a guest engine also lists, in `X-Rweb-Guests`
+`TabHandle::navigate(path)` sends `GET path` with `Accept: application/x-rweb-frame`, naming the level
+of the view vocabulary it reads (`docs/PROTOCOL.md`, section 1), and `X-Rweb-Mode: full`. A runtime
+with a guest engine also lists, in `X-Rweb-Guests`
 (`docs/PROTOCOL.md`, section 2), the guest modules of the tab's origin it holds
 (`cache::kept`, below). The tab decodes the stream as it arrives, frame by frame, in the order
 `docs/PROTOCOL.md` section 4.3 fixes; the decoder refuses any other order.

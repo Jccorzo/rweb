@@ -332,7 +332,10 @@ gives every interactive page with a Rust body (`PageMeta::first_frame`), the sam
 guest build uses:
 the page is called natively, through `NativeView`, with the route values as the client's page
 gets them (not percent-decoded) and the props. Only the first render counts: no task runs, no
-capability is granted and the page sees no origin (`rweb::guest::first_frame`). A render that
+capability is granted and the page sees no origin (`rweb::guest::first_frame_for_level`). A client
+that says in `Accept` that it reads level 7 of the view vocabulary or later gets the rows of the
+page's lists as uses of templates (`docs/VIEW.md`, section 20); any other, and the page's HTML, gets
+them node by node. A render that
 fails or panics sends no frame and the load goes on; the failure is logged once per route. A
 page declared without a body (`#[page("/counter")] pub fn counter(_store: OriginKvStore) {}`)
 names a route and its capabilities for a guest written in another language
@@ -343,7 +346,8 @@ frame's size, raw and compressed, is logged at debug level against a 14 KiB firs
 enforced.
 
 **Plain frames** (`docs/PROTOCOL.md`, section 4.11). A request whose `Accept` asks for them
-(`application/x-rweb-frame;frames=plain`: the wasm shell's, for a page the server drives) gets
+(`application/x-rweb-frame;frames=plain`: the wasm shell's, for a page the server drives, which
+also names the level it reads) gets
 the first frame or the page's data in the kinds that are not compressed, and never a module's
 bytes. When its `Accept-Encoding` takes `zstd`, the response has that content coding: each part
 of the stream (the start, then what follows the loader) is one or more whole zstd frames at
@@ -410,6 +414,9 @@ nothing; `runs = server` on such a page does not compile.
 
 A full load of such a page runs its loader, then starts an instance of the page: the SDK's
 guest side (`rweb::guest::GuestRuntime`), compiled natively, with the start record a guest gets.
+The level of the view vocabulary in it is the one the client named in the `Accept` of this load, 0
+for none, not the server's own: it is the instance's as long as it lives, so an answer, a held one
+and a snapshot for a retry too, never holds a template for a client that did not say that it reads them.
 The stream is the route header, the instance's first frame and its token; no module is
 announced. The page's events come up to `POST /_rweb/page`, and what it draws goes down as the
 answer. A frame-only request makes no instance, and neither does the page's HTML, which names
@@ -675,8 +682,10 @@ The other suites:
   shell and what it says runs the page), `module_in_stream.rs`, `first_frame.rs`, `page_data.rs`,
   `content.rs` (a document page in parts for a client that reads them, its value for one that does
   not say so, the first part written before the rest is made, in frames and in HTML),
-  `fetch_ahead.rs` and `plain_frames.rs` (the same pages for a client that asked for plain
-  frames, coded and not, each part readable before the next is sent).
+  `fetch_ahead.rs`, `plain_frames.rs` (the same pages for a client that asked for plain
+  frames, coded and not, each part readable before the next is sent) and `levels.rs` (rows as uses of
+  templates only to a client that says it reads them: in the first frame of every stream, never in the
+  HTML, and in all that a page the server drives sends as long as it is open).
 - `examples/orders/tests`: `e2e.rs` (HTTP/1.1 and HTTP/2 over a socket, the start of a stream on
   the wire before the loader finishes, graceful shutdown, the checks on page and server function
   requests, the retired mode and path, the short `409`, the canary of section 3), `client.rs`
@@ -684,5 +693,7 @@ The other suites:
   navigation dropped, the guest calling both server functions, a server built from changed types
   answering `stale` and never running a call twice, the showroom's scene and models), `guest.rs`
   (every interactive page's first frame as the server renders it is, byte for byte, the guest's
-  first snapshot), `html_frame.rs`, `page_data.rs` and `shell.rs`.
+  first snapshot), `rows.rs` (the archive scrolled by a client that reads templates and by one that does
+  not, as a guest and driven by its server, is the same page at every step), `html_frame.rs`,
+  `page_data.rs` and `shell.rs`.
 - `tools/rweb-guest-build/tests/server_only.rs` (section 3).

@@ -23,6 +23,7 @@
     {"accept": "application/x-rweb-frame;frames=plain;q=0", "gets": null, "frames": "plain"},
     {"accept": "application/x-rweb-frame;level=6", "gets": "frame", "frames": "zstd", "level": 6},
     {"accept": "application/x-rweb-frame; Level = 12 ;frames=plain", "gets": "frame", "frames": "plain", "level": 12},
+    {"accept": "application/x-rweb-frame;frames=plain;level=7", "gets": "frame", "frames": "plain", "level": 7},
     {"accept": "application/x-rweb-frame;level=5;level=6", "gets": "frame", "frames": "zstd", "level": 6},
     {"accept": "application/x-rweb-frame;level=6;level=six", "gets": "frame", "frames": "zstd"},
     {"accept": "application/x-rweb-frame;level=", "gets": "frame", "frames": "zstd"},

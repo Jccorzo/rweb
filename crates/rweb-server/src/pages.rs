@@ -4,8 +4,9 @@
 //! A page that runs on the server ([`rweb::meta::Runs::Server`], or the server's
 //! configuration for its route) gets an instance when its frame stream is loaded: the SDK's
 //! guest side ([`rweb::guest::GuestRuntime`]) running the page natively, started with the
-//! same start record a guest gets. Its first output is the page's first frame; a
-//! `SERVER_PAGE` frame then names the instance by its token. Events come up in a `POST` to
+//! same start record a guest gets. The level of the view vocabulary in it is the one the page's client
+//! said it reads, so all that the instance ever sends is for that. Its first output is the page's
+//! first frame; a `SERVER_PAGE` frame then names the instance by its token. Events come up in a `POST` to
 //! [`rweb_protocol::server_page::PAGE_PATH`] and the instance's output goes down as the answer, as it happens.
 //!
 //! A page may also draw by itself, when something it watches ([`rweb::watch()`]) changes. Its

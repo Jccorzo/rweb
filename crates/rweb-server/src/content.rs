@@ -15,7 +15,7 @@
 
 use rweb::doc::content::Content;
 use rweb_protocol::frame::Frame;
-use rweb_protocol::http::{Payloads, asked_level};
+use rweb_protocol::http::Payloads;
 use rweb_view::Element;
 
 use crate::first_frame::{FIRST_FLIGHT_BUDGET, bounded, compress};
@@ -41,11 +41,13 @@ pub(crate) enum Takes {
 }
 
 impl Takes {
-    /// What a request whose `Accept` value is `accept` said.
-    pub(crate) fn asked(accept: Option<&str>) -> Self {
-        match asked_level(accept) {
-            Some(level) if level >= Element::Article.level() => Self::View,
-            _ => Self::Value,
+    /// What a client that reads the view vocabulary up to `level` does (0 for one that did not
+    /// say).
+    pub(crate) fn at(level: u32) -> Self {
+        if level >= Element::Article.level() {
+            Self::View
+        } else {
+            Self::Value
         }
     }
 }
@@ -165,7 +167,7 @@ fn first_part(
 mod tests {
     use super::*;
     use rweb::doc::{DocBlock, Document};
-    use rweb_protocol::http::{MEDIA_FRAME, accept_level};
+    use rweb_protocol::http::{MEDIA_FRAME, accept_level, asked_level};
 
     /// A text that does not compress to much less: `n` paragraphs of digits.
     fn digits(n: usize, each: usize) -> Document {
@@ -200,7 +202,8 @@ mod tests {
             (Some(accept_level(60)), Takes::View),
             (Some("*/*;level=6".to_owned()), Takes::Value),
         ] {
-            assert_eq!(Takes::asked(accept.as_deref()), takes, "{accept:?}");
+            let level = asked_level(accept.as_deref()).unwrap_or(0);
+            assert_eq!(Takes::at(level), takes, "{accept:?}");
         }
     }
 

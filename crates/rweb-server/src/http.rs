@@ -69,7 +69,8 @@ use rweb_protocol::http::{
     CACHE_IMMUTABLE, GUEST_PATH_PREFIX, HEADER_GUESTS, HEADER_IDEMPOTENT, HEADER_MODE,
     HEADER_PURPOSE, HEADER_SCHEMA, HeldGuests, MEDIA_FRAME, MEDIA_RPC, MEDIA_WASM, PATH_PREFIX,
     PURPOSE_AHEAD, Payloads, RPC_PATH_PREFIX, Representation, RequestMode, RpcName,
-    SHELL_PATH_PREFIX, STATUS_AHEAD_DECLINED, VARY_PAGE, parse_guest_path, parse_schema_header,
+    SHELL_PATH_PREFIX, STATUS_AHEAD_DECLINED, VARY_PAGE, asked_level, parse_guest_path,
+    parse_schema_header,
 };
 use rweb_protocol::payload::{
     GuestBytes, GuestInput, GuestModule as GuestModuleFrame, RouteHeader, ServerError,
@@ -1028,8 +1029,8 @@ async fn page(app: &Arc<App>, req: &Parts, path: &str) -> Response {
     match repr {
         Representation::Frame => {
             let carried = Carried::asked(req, accept.as_deref());
-            let takes = Takes::asked(accept.as_deref());
-            frame_page(app, req, path, index, (params, raw), carried, takes, head)
+            let level = asked_level(accept.as_deref()).unwrap_or(0);
+            frame_page(app, req, path, index, (params, raw), carried, level, head)
         }
         Representation::Html | Representation::Markdown => {
             document_page(app, repr, path, route, (params, raw), &request_context(req)).await
@@ -1193,7 +1194,8 @@ fn page_runner(app: &App, route: &BoundRoute, props: &[u8]) -> Option<PageRunner
 
 /// The first frame of the interactive page at `route`, rendered with `render` from its route
 /// values as the path has them and its loader's `props`: its snapshot bytes and the view tree
-/// they build, which `<main>` is written from and the shell adopts. `None` when it cannot be
+/// they build, which `<main>` is written from and the shell adopts. Who asks for HTML names no
+/// level of the view vocabulary, so the bytes are what any reader takes. `None` when it cannot be
 /// rendered (recorded, and logged once per route) or read back.
 fn first_frame(
     app: &App,
@@ -1202,7 +1204,7 @@ fn first_frame(
     raw: Vec<(String, String)>,
     props: &[u8],
 ) -> Option<(Vec<u8>, rweb_view::Tree)> {
-    let bytes = app.frames.render(route, render, raw, props.to_vec())?;
+    let bytes = app.frames.render(route, render, raw, props.to_vec(), 0)?;
     let mut tree = rweb_view::Tree::new();
     match tree.apply_snapshot(&bytes, &rweb_view::Limits::DEFAULT) {
         Ok(_) => Some((bytes, tree)),
@@ -1351,7 +1353,8 @@ impl Carried {
 }
 
 /// A page's frame stream. `params` are its route values decoded (the loader's) and as the
-/// path has them (the first frame's).
+/// path has them (the first frame's), and `level` the level of the view vocabulary its client
+/// said it reads, 0 for none: what is sent to it is of no later one.
 #[allow(clippy::too_many_arguments)]
 fn frame_page(
     app: &Arc<App>,
@@ -1360,7 +1363,7 @@ fn frame_page(
     route_index: usize,
     params: (RouteParams, Vec<(String, String)>),
     carried: Carried,
-    takes: Takes,
+    level: u32,
     head: bool,
 ) -> Response {
     let (params, raw) = params;
@@ -1447,7 +1450,7 @@ fn frame_page(
                     app: app.clone(),
                     kind,
                     route_index,
-                    takes,
+                    takes: Takes::at(level),
                 }),
             })
         }
@@ -1460,7 +1463,7 @@ fn frame_page(
             };
             // Start the loader first, so it runs while the start of the stream is sent.
             let loading = Some(spawn_load(route, params, wants, &ctx));
-            let start = stream_start(app, route, shape, raw, req, &ctx, path, takes);
+            let start = stream_start(app, route, shape, raw, req, &ctx, path, level);
             match (start.next, loading) {
                 (Some(next), Some(task)) => BodyState::Ready {
                     bytes: start.bytes,
@@ -1484,13 +1487,12 @@ fn frame_page(
         }
     };
     let (parts, _) = res.into_parts();
-    let level = app.config.zstd_level;
     Response::from_parts(
         parts,
         Body::new(FrameBody {
             state,
             carried,
-            level,
+            level: app.config.zstd_level,
         }),
     )
 }
@@ -1504,7 +1506,7 @@ struct StreamStart {
 }
 
 /// The start of a `shape` stream of `route`, for request `req` (of `path`, in context `ctx`),
-/// whose client takes a document as `takes` says.
+/// whose client reads the view vocabulary up to `level`.
 #[allow(clippy::too_many_arguments)]
 fn stream_start(
     app: &Arc<App>,
@@ -1514,7 +1516,7 @@ fn stream_start(
     req: &Parts,
     ctx: &Arc<RequestContext>,
     path: &str,
-    takes: Takes,
+    level: u32,
 ) -> StreamStart {
     let frame_only = shape == StreamShape::FrameOnly;
     let part = match shape {
@@ -1541,6 +1543,7 @@ fn stream_start(
         app: app.clone(),
         render,
         params: raw,
+        level,
     });
     let pushed = guest
         .as_ref()
@@ -1571,6 +1574,7 @@ fn stream_start(
                     .position(|r| r.pattern.as_str() == pattern)
                     .unwrap_or_default(),
                 params: job.params,
+                level: job.level,
                 path: path.to_owned(),
                 site,
                 ctx: ctx.clone(),
@@ -1592,7 +1596,7 @@ fn stream_start(
             encoder,
             frame: match (first_frame, route.meta.data) {
                 (Some(job), _) => FrameJob::First(job),
-                (None, Some(_)) => FrameJob::Data(app.clone(), takes),
+                (None, Some(_)) => FrameJob::Data(app.clone(), Takes::at(level)),
                 (None, None) => FrameJob::Nothing,
             },
         }),
@@ -1653,6 +1657,8 @@ struct ServerJob {
     route_index: usize,
     /// Its route values as the path has them.
     params: Vec<(String, String)>,
+    /// The level of the view vocabulary its client reads: the instance's, as long as it lives.
+    level: u32,
     path: String,
     /// The `Host` it was loaded from.
     site: String,
@@ -1688,6 +1694,7 @@ async fn server_rest(
         app,
         route_index,
         params,
+        level,
         path,
         site,
         ctx,
@@ -1718,7 +1725,8 @@ async fn server_rest(
     let start = rweb_view::guest::encode_input(&[rweb_view::guest::Input::Start(
         rweb_view::guest::Start {
             contract: rweb_view::guest::CONTRACT,
-            level: Some(rweb_view::vocab::LEVEL),
+            // Not what this server writes, but what the page's reader reads.
+            level: Some(level),
             origin: Some(
                 app.config
                     .public_origin
@@ -1748,10 +1756,10 @@ async fn server_rest(
     };
     match pages.create(def, start, site, ctx).await {
         Ok(created) => {
-            let level = app.config.zstd_level;
+            let zstd_level = app.config.zstd_level;
             let frame = app
                 .frames
-                .first_frame(pattern, created.frame, payloads, level);
+                .first_frame(pattern, created.frame, payloads, zstd_level);
             let Some(frame) = frame else {
                 return fail(encoder, 500, "the server could not send this page".into());
             };
@@ -1805,6 +1813,8 @@ struct FirstFrameJob {
     render: rweb::guest::RenderFn,
     /// Its route values as the path has them.
     params: Vec<(String, String)>,
+    /// The level of the view vocabulary its client reads.
+    level: u32,
 }
 
 /// What a page-data stream needs once its loader has finished.
@@ -2034,7 +2044,13 @@ fn after_load(
                 let sent = job
                     .app
                     .frames
-                    .render(route, job.render, job.params, loaded.props.clone())
+                    .render(
+                        route,
+                        job.render,
+                        job.params,
+                        loaded.props.clone(),
+                        job.level,
+                    )
                     .and_then(|raw| {
                         let level = job.app.config.zstd_level;
                         job.app.frames.first_frame(route, raw, payloads, level)
@@ -2097,7 +2113,7 @@ fn after_load(
                 FrameJob::First(job) => job
                     .app
                     .frames
-                    .render(route, job.render, job.params, loaded.props)
+                    .render(route, job.render, job.params, loaded.props, job.level)
                     .and_then(|raw| {
                         let level = job.app.config.zstd_level;
                         job.app.frames.first_frame(route, raw, payloads, level)

@@ -72,7 +72,8 @@ section says so.
      function and the clicks it kept; every later click goes to the shell.
 
    On a page its server drives there is no worker and nothing to compile: it asks for the page's
-   stream instead, and hands that to `boot`.
+   stream instead, its frames plain and of the level of the view vocabulary the shell reads, and hands
+   that to `boot`.
 3. The shell reads `<script id="rweb-boot">` and checks it as hostile input (`boot::BootData`):
    at most 8 MiB, exactly the expected fields, a route that parses and matches the location's
    path, only known capability bits, canonical unpadded base64url for the frame and the input,
@@ -653,7 +654,8 @@ DOM (taken over, and built from nothing) and in the tree, and that a change to o
 same nodes, a heading's level included. For long lists, with a guest and driven by the example's
 server by one test body: that the page of the archive is taken over as it is, with room for the
 rows that are not there; that scrolling asks for the rows of the place once, keeps those that stay
-as the same nodes, and keeps the row at the top where it is; and that of the places passed while
+as the same nodes, and keeps the row at the top where it is; that the DOM is made by the same calls
+whether the rows come as uses of templates or node by node; that of the places passed while
 an answer is held only the last is asked for; and that a list a disclosure hides is asked no rows
 for until it is opened, also in a page that is loaded again. For a page
 driven by its server, against the example's server in the same process with every answer in the

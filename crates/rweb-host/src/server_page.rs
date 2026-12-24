@@ -20,7 +20,8 @@
 //! the page's HTML said so (the wasm shell), asks for the same stream with its frames plain
 //! ([`stream_headers`]: what compresses them is HTTP's content coding, which the browser undoes,
 //! so such a client has no decompressor) and reads it with [`open`], which takes nothing but
-//! such a page.
+//! such a page. Either says with that request which level of the view vocabulary it reads, and the
+//! instance sends nothing of a later one for as long as it lives.
 //!
 //! # The exchange, on this side
 //!
@@ -86,7 +87,7 @@ use std::time::Duration;
 use rweb_protocol::FrameLimits;
 use rweb_protocol::caps::CapabilityMask;
 use rweb_protocol::frame::{Frame, FrameDecoder};
-use rweb_protocol::http::{ACCEPT_PLAIN_FRAMES, HEADER_MODE, MEDIA_FRAME, RequestMode};
+use rweb_protocol::http::{HEADER_MODE, MEDIA_FRAME, RequestMode, accept_plain_level};
 use rweb_protocol::server_page::{
     HEADER_LEAVE, HEADER_PAGE, HEADER_SEQ, HEADER_TAKEN, HEADER_WAIT, MAX_REQUEST_EVENTS, MAX_SEQ,
     MEDIA_INPUT, MEDIA_OUTPUT, PAGE_PATH, PageToken, STATUS_REFUSED, STATUS_UNKNOWN_PAGE,
@@ -275,11 +276,14 @@ impl RemotePage {
 
 /// The headers of the request (`GET`, with the page's cookies) for the stream of a page driven
 /// by its server, from a client that runs no guest module: the whole stream, not its frame
-/// alone, and no frame of it compressed. Its answer must come from the server itself: each names
-/// an instance of its own.
+/// alone, and no frame of it compressed. It says which level of the view vocabulary this crate
+/// reads, and the page's instance sends no batch of a later one for as long as it lives: no other
+/// request of the page says it again. Its answer must come from the server itself: each names an
+/// instance of its own.
 pub fn stream_headers() -> Vec<(String, String)> {
+    let accept = accept_plain_level(rweb_view::vocab::LEVEL);
     vec![
-        ("accept".into(), ACCEPT_PLAIN_FRAMES.into()),
+        ("accept".into(), accept),
         (HEADER_MODE.into(), RequestMode::Full.as_str().into()),
     ]
 }

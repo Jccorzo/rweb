@@ -587,8 +587,9 @@ vocabulary level it appeared in, and a description. Tags are only ever added:
 - New entries carry the next level, and a new element declares its `fallback`: an element of an
   earlier level, with none of its own, that holds the same content. A new property whose absence a reader may ignore gets an
   odd tag; one a reader must understand gets an even tag. A guest page is told the level its
-  reader understands in its start record (`docs/GUEST.md`); otherwise nothing negotiates the
-  level between a reader and a producer yet: today both are built together.
+  reader understands in its start record (`docs/GUEST.md`), and a server the level a client
+  understands in the `Accept` of a page's `GET` (`docs/PROTOCOL.md`, section 1). What has a fallback
+  is sent to every reader; what has none, only to one that is known to read its level.
 
 <!-- vocabulary: generated from crates/rweb-view/vocabulary.json -->
 

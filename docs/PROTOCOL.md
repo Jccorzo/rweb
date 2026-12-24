@@ -50,12 +50,19 @@ gave the frame stream its quality, when that range names the type in full (never
 counts, and any other value is as none. Section 4.11 says what the stream is then.
 
 A client says which level of the view vocabulary it reads (`docs/VIEW.md`, section 12) the same
-way: `Accept: application/x-rweb-frame;level=6`, one to nine decimal digits, read where `frames` is
-read; of several the last counts, and any other value is as none. A server sends a document page as
-content (section 4.12) only to a client whose level is 6 or more. To any other it sends what it
-always did (section 4.9). Nothing else of a stream depends on it: a page's view frames are the same
-at every level, and an older reader draws the fallback of what it does not know. A server that does
-not know the parameter ignores it.
+way: `Accept: application/x-rweb-frame;level=7`, one to nine decimal digits, read where `frames` is
+read; of several the last counts, and any other value is as none. A server that does not know the
+parameter ignores it. Two things depend on it:
+
+- A server sends a document page as content (section 4.12) only to a client whose level is 6 or
+  more. To any other it sends what it always did (section 4.9).
+- It may send the rows of a page's lists as uses of templates (`docs/VIEW.md`, section 20) only to a
+  client whose level is 7 or more. To any other, and to one that names no level, they go node by node:
+  in the page's first frame (section 4.8), and, when the server drives the page, in all that it sends
+  as long as the page is open (section 11.1). The page is the same either way.
+
+Everything else of a page's view frames is the same at every level, and an older reader draws the
+fallback of what it does not know.
 
 Every page response carries `Vary: Accept, X-Rweb-Mode, X-Rweb-Purpose, X-Rweb-Guests`: the
 body depends on all four (the last three only for frame streams, which a server may decline
@@ -184,7 +191,8 @@ boot data:
 - `capabilities`: the page's capability mask (section 9), what the shell grants the guest;
 - `frame` (absent when the page has no first frame: its render failed, or it has no Rust body): the page's first frame, the one in `<main>`, as
   the view format's snapshot bytes (the payload of the `FIRST_FRAME_ZSTD` frame, section 4.8,
-  uncompressed), so the shell can take the DOM over without rendering it;
+  uncompressed), so the shell can take the DOM over without rendering it. A request for HTML names no
+  level of the view vocabulary, so this frame is one that a reader of any level takes;
 - `guest`: the module (its BLAKE3 hash as 64 lowercase hex digits, its size in bytes, its
   contract and vocabulary levels, as in the `GUEST_MODULE` frame, section 4.7) and `input`, the
   page's guest input (the `GUEST_INPUT` frame's payload, section 4.7);
@@ -483,7 +491,8 @@ starts once both the compiled module and the input are there.
 
 `FIRST_FRAME_ZSTD` carries an interactive page's first frame as the server renders it: after
 decompression, the bytes of a view snapshot batch (`docs/VIEW.md`), exactly what the page's
-guest produces on its first render from the same route values and props. A client may draw it
+guest produces on its first render from the same route values and props under a host of the level the
+client named (section 1). A client may draw it
 at once, before it has fetched or compiled anything, and keep it until the guest takes over
 (`docs/BROWSER.md`). The guest is complete without it: a reader may ignore it.
 
@@ -821,7 +830,8 @@ sections 1 to 4, `docs/GUEST.md` and `docs/VIEW.md`.
 
 The server runs the page's loader, makes an instance of the page and starts it, as a host starts
 a guest: with a start record holding the route pattern, the path, the route values, the origin,
-the capabilities the page asks for and the loader's result. The start's output must hold a
+the capabilities the page asks for, the loader's result, and the level of the view vocabulary that the
+client named in the `Accept` of this `GET` (section 1; 0 when it named none). The start's output must hold a
 snapshot. That snapshot is the page's first frame; the stream carries it and the instance's token
 (section 4.10). If the start also made requests, they are kept for the first answer and the token
 is sent with `busy`.
@@ -834,6 +844,10 @@ last bytes were lost after it wrote them, expires like any page nobody asks for.
 
 The capabilities in the start record are those the page asks for. The server cannot know what the
 client grants: the client keeps its own grants, and carries out only what it granted.
+
+The level is the instance's as long as it lives: everything it sends is for a reader of that level,
+the first frame, the answers of sections 11.2 and 11.9 and every snapshot among them. No later request
+says it again, and what one says in `Accept` changes nothing.
 
 ### 11.2 An events request
 
@@ -1020,6 +1034,8 @@ another is malformed (`400`).
 ### 11.7 What a server implements
 
 - the frame of section 4.10 after a first frame that is the instance's own first output;
+- if it sends templates at all, templates only from an instance whose client named a level of 7 or
+  more (section 11.1);
 - a table of instances with a bound, an idle expiry, and tokens that cannot be guessed;
 - the checks of section 11.2 in their order, and the four meanings of a number;
 - the answer's three records, an answer that ends in bounded time, and a snapshot with every

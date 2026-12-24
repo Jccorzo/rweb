@@ -374,7 +374,8 @@ impl Payloads {
 /// The level of the view vocabulary (`docs/VIEW.md`, section 12) a request that gets a frame stream
 /// says its client reads, if it says one: the number `6` of `application/x-rweb-frame;level=6`, read
 /// where [`Payloads::asked`] reads `frames`. A client that says none reads no
-/// [`FrameKind::Content`](crate::frame::FrameKind::Content).
+/// [`FrameKind::Content`](crate::frame::FrameKind::Content), and no batch that only a reader of a
+/// later level takes: an interactive page is sent to it as to a client of any level.
 pub fn asked_level(accept: Option<&str>) -> Option<u32> {
     match MediaRange::deciding(accept?, Representation::Frame) {
         Some((2, range)) => range.level,
@@ -386,6 +387,11 @@ pub fn asked_level(accept: Option<&str>) -> Option<u32> {
 /// `level`: what [`asked_level`] reads back.
 pub fn accept_level(level: u32) -> String {
     format!("{MEDIA_FRAME};level={level}")
+}
+
+/// [`accept_level`] of a client that takes the frames plain ([`ACCEPT_PLAIN_FRAMES`]).
+pub fn accept_plain_level(level: u32) -> String {
+    format!("{ACCEPT_PLAIN_FRAMES};level={level}")
 }
 
 /// One `type/subtype;params` element of an `Accept` header, quality in thousandths.

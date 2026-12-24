@@ -755,7 +755,14 @@ Nothing is on crates.io; every crate has `publish = false`.
   - `rweb-sdk`: every page of `rweb::ui` sends its lists that way under a host that says it reads
     them, with nothing for its author to do: a guest is told the level in its start record;
     `NativeView::for_level` and `guest::first_frame_for_level`, `first_frame` being the one for a
-    reader of any level.
+    reader of any level;
+  - `rweb-server`: the rows of a page's lists go that way to a client whose `Accept` names level 7 or
+    later, in the page's first frame and, when the server drives it, in everything it sends as long as
+    it is open. Any other client gets what it did, and so does who asks for the HTML
+    (`docs/PROTOCOL.md`, sections 1 and 11.1);
+  - `rweb-protocol`: `http::accept_plain_level`, for a client that takes its frames plain and says
+    which level it reads; `rweb-host`'s `stream_headers` and the wasm shell's loader say theirs, as
+    the rweb browser does already.
 - Texts to read (articles, documentation, descriptions) as view trees, which any language can write,
   and sent a screen at a time (`docs/VIEW.md`, section 19; `docs/PROTOCOL.md`, section 4.12):
   - `rweb-view`, vocabulary level 6: the elements `article`, `item_list`, `item`, `quote`,

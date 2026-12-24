@@ -2,10 +2,12 @@
 //! (`docs/SERVER.md`): an interactive page's first frame, or a document or scene page's data.
 //!
 //! When its loader has finished, an interactive page is rendered once, natively, through the
-//! same adapter and the same view producer a guest uses ([`rweb::guest::first_frame`]): from
-//! its route values (as the browser's page gets them) and its loader's props, with no task
+//! same adapter and the same view producer a guest uses ([`rweb::guest::first_frame_for_level`]):
+//! from its route values (as the browser's page gets them) and its loader's props, with no task
 //! run, no capability granted and no origin. The snapshot batch it gives goes into the page's
-//! stream as a `FIRST_FRAME_ZSTD` frame, and into its HTML as the page's body.
+//! stream as a `FIRST_FRAME_ZSTD` frame, in the form the client reads (the level of the view
+//! vocabulary its `Accept` names), and into its HTML as the page's body, in the form any reader
+//! does.
 //!
 //! A document or scene page is rendered by its load itself ([`rweb::meta::Wants`]); its value
 //! goes into a `DOCUMENT_ZSTD` or `SCENE_ZSTD` frame (`FirstFrames::data`) for a client that
@@ -86,17 +88,19 @@ pub(crate) struct FirstFrames {
 
 impl FirstFrames {
     /// Renders the first frame of the page at `route` with `render`, from its route values
-    /// `params` and its loader's `props`: the snapshot batch's bytes. `None` when it cannot be
-    /// rendered (recorded, and logged once per route).
+    /// `params` and its loader's `props`: the snapshot batch's bytes, for a client that reads the
+    /// view vocabulary up to `level` (0 when it did not say). `None` when it cannot be rendered
+    /// (recorded, and logged once per route).
     pub(crate) fn render(
         &self,
         route: &str,
         render: RenderFn,
         params: Vec<(String, String)>,
         props: Vec<u8>,
+        level: u32,
     ) -> Option<Vec<u8>> {
         let rendered = catch_unwind(AssertUnwindSafe(|| {
-            rweb::guest::first_frame(render, params, props)
+            rweb::guest::first_frame_for_level(render, params, props, level)
         }));
         let result = match rendered {
             Ok(Ok(raw)) => Ok(raw),
