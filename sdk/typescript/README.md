@@ -64,8 +64,10 @@ handler's to check.
 says there are more. Its `viewport` handler gets `first` and `last`, the rows the browser needs
 now ([`docs/VIEW.md`](../../docs/VIEW.md), section 16): keep them in the state and draw those. The
 list as it was drawn last has all of them, at most 1,000: a range it does not have, because it got
-shorter meanwhile, is dropped, and the browser asks again. A `scroll` box needs no handler: the
-browser scrolls it.
+shorter meanwhile, is dropped, and the browser asks again. A browser that says it reads templates gets
+rows that are alike as one **template** and what is each row's own
+([`docs/VIEW.md`](../../docs/VIEW.md), section 20), and any other gets them node by node: the page is
+the same, and has nothing to do for it. A `scroll` box needs no handler: the browser scrolls it.
 
 **Asking the browser.** `ctx.store.get`, `set` and `remove` use the origin's store in the browser
 (capability `OriginKvStore`), `ctx.navigate` sends it elsewhere (`Navigator`), and `ctx.log`
@@ -225,6 +227,12 @@ files: with `listener`, the server around it answers for those, as `examples/nod
 - **Encoding.** `snapshot(desc)` is the canonical first frame. A `Producer` keeps the tree a
   reader holds: `render(desc)` gives a snapshot the first time and a patch after that, the
   same patch the Rust producer writes, which a Rust reader applies.
+- **Templates.** `new Producer(limits, level)` is for a reader of that vocabulary level: from 7 on, the
+  rows it creates in lists go as uses of templates where that takes fewer bytes, again as the Rust
+  producer writes them. The site gives each page the level its browser named, for as long as the page
+  is open; without one, and in HTML, there are none. `Template.of(descs)` finds the template that
+  several described nodes are uses of and `values(desc)` what fills its holes, for a batch written by
+  hand (`encodeOps`).
 - **Pages that are read**, as above: `contentPage`, and under it `Article`, `articleParts` (its content
   frames), `articleHtml` and `articleMarkdown`.
 - **3D scenes**, as above: `scenePage`, and under it `encodeScene` and `decodeScene`.
@@ -241,7 +249,8 @@ files: with `listener`, the server around it answers for those, as `examples/nod
   shows beside what the user presses; `side`, `side_align` and
   `anchor` say where a popover or menu goes.
 - **Reading.** `Tree` applies snapshots and patches whole or not at all, with the reader's
-  errors and byte offsets. `dump`, `parseOps` and `formatOp` are the text forms.
+  errors and byte offsets, and writes out the uses of templates in them within the reader's bounds.
+  `dump`, `parseOps` and `formatOp` are the text forms.
 - **HTML.** `treeHtml(tree)` is the tree's HTML (section 13 of the view format). `pageHtml`
   and `documentMarkdown` are a page's whole HTML and Markdown, as the Rust server writes them.
 - **Frame streams.** `FrameWriter`, `pageStream` and `errorStream` write streams at protocol
@@ -298,8 +307,8 @@ What the tables cannot say is written by hand, and the compiler names what is mi
 - **A new property** needs nothing more, unless it changes the HTML: then `src/html.ts` changes
   too, and only the comparison with the Rust side notices when it does not.
 - **A new type of value**, or a new rule on where nodes may be, is code in `src/values.ts`,
-  `src/text.ts` and `src/tree.ts`. The schemes and characters a URL may have are
-  in the tables; `src/url.ts` is the rule that reads them.
+  `src/text.ts` and `src/tree.ts`; a value that may fill a hole of a template is in `src/ops.ts`
+  too. The schemes and characters a URL may have are in the tables; `src/url.ts` is the rule that reads them.
 
 ## Checks
 
@@ -314,7 +323,7 @@ The tests read the shared conformance vectors (`crates/rweb-view/vectors/`,
 the package with the Rust side. They are ignored by default and run after `npm test`:
 
 ```sh
-cargo test -p rweb-view --test typescript -- --ignored      # producer, patches, HTML
+cargo test -p rweb-view --test typescript -- --ignored      # producer, patches, templates, HTML
 cargo test -p rweb-browser --test node_pages -- --ignored   # a page without logic, an article and a scene, in the client runtime
 cargo test -p rweb-browser --test node_driven -- --ignored  # a page Node drives, next to one Rust drives
 # and in the browser's window, drawn without a screen:

@@ -49,6 +49,16 @@ export interface Limits {
   readonly maxTableRows: number;
   /** Cells of a table's row. */
   readonly maxTableColumns: number;
+  /** Templates of the tree. */
+  readonly maxTemplates: number;
+  /** Bytes of the payload of the record that declares a template. */
+  readonly maxTemplateBytes: number;
+  /** Nodes of one template. */
+  readonly maxTemplateNodes: number;
+  /** Holes of one template, and values of one use. */
+  readonly maxTemplateHoles: number;
+  /** Bytes of one string or URL that fills a hole. */
+  readonly maxHoleBytes: number;
   /** Bytes of all text and string values in the tree. */
   readonly maxTreeBytes: number;
   /** Records in one batch. */
@@ -84,14 +94,19 @@ export const DEFAULT_LIMITS: Limits = Object.freeze({
   maxBlockDepth: 32,
   maxTableRows: 4096,
   maxTableColumns: 128,
+  maxTemplates: 64,
+  maxTemplateBytes: 64 << 10,
+  maxTemplateNodes: 64,
+  maxTemplateHoles: 64,
+  maxHoleBytes: 64 << 10,
   maxTreeBytes: 16 << 20,
   maxOps: 131_072,
   maxBatchBytes: 16 << 20,
   maxSubmitBytes: 1 << 20,
 });
 
-/** The bounds on a content page (`docs/VIEW.md`, section 19): the defaults, but for its nodes. A reader lays out only what is near the window, so a long text costs it the text, not the layout. */
-export const CONTENT_LIMITS: Limits = Object.freeze({ ...DEFAULT_LIMITS, maxNodes: 100_000 });
+/** The bounds on a content page (`docs/VIEW.md`, section 19): the defaults, but for its nodes, and for templates, of which it has none. A reader lays out only what is near the window, so a long text costs it the text, not the layout. A frame of such a page may hold any number of trees, each bounded by itself: with templates a few bytes of it would stand for as much as a tree may hold. */
+export const CONTENT_LIMITS: Limits = Object.freeze({ ...DEFAULT_LIMITS, maxNodes: 100_000, maxTemplates: 0 });
 
 /** The bounds of the pages whose logic a site runs (`docs/PROTOCOL.md`, section 11). Times are in milliseconds. */
 export interface PageLimits {

@@ -739,6 +739,44 @@ Nothing is on crates.io; every crate has `publish = false`.
     once, as `/basket` in `examples/node-pages` does;
   - `examples/orders`: a page that finds the items of an order (`/orders/{id}/items`), with all four;
     `rweb-bench --shell-check` uses it in Chrome, run by its guest and driven by its server.
+- Templates in the view format: a subtree is sent once, with holes for what differs, and each row that
+  is like it as what fills them (`docs/VIEW.md`, section 20):
+  - `rweb-view`, vocabulary level 7: the operations `template` and `use_template` (`Op::Template`,
+    `Op::UseTemplate`), which a reader writes out as the plain operations they stand for before it
+    checks them, so the tree, the controls and `Applied::ops` know nothing of them;
+    `Tree::templates`, what the next patch may use; `Template::of` and `Template::values`, for a
+    producer that is written by hand; `Attach`, `HoleValue`, `TemplateId` and
+    `TemplateUse`; the limits `max_templates`, `max_template_bytes`, `max_template_nodes`,
+    `max_template_holes` and `max_hole_bytes`, with typed errors, and no template in a content page
+    (`Limits::CONTENT`); `vectors/17-templates.json`;
+  - `rweb-view`: `Producer::for_level`, for a reader whose vocabulary level is known: from
+    `template::LEVEL` on, rows of a list that have the same elements and properties in the same
+    places go as uses of templates wherever that takes fewer bytes, and what a reader writes out is
+    the batch of `Producer::new`, operation for operation; `vectors/18-rows.json`, what that makes of
+    a few pages, for a producer in any language (steps with `produced`);
+  - `rweb-sdk`: every page of `rweb::ui` sends its lists that way under a host that says it reads
+    them, with nothing for its author to do: a guest is told the level in its start record;
+    `NativeView::for_level` and `guest::first_frame_for_level`, `first_frame` being the one for a
+    reader of any level; a module says it needs level 6 (`vocab::NEEDED_LEVEL`), so it runs in a host
+    that knows no templates;
+  - `rweb-server`: the rows of a page's lists go that way to a client whose `Accept` names level 7 or
+    later, in the page's first frame and, when the server drives it, in everything it sends as long as
+    it is open. Any other client gets what it did, and so does who asks for the HTML
+    (`docs/PROTOCOL.md`, sections 1 and 11.1);
+  - `rweb-protocol`: `http::accept_plain_level`, for a client that takes its frames plain and says
+    which level it reads; `rweb-host`'s `stream_headers` and the wasm shell's loader say theirs, as
+    the rweb browser does already;
+  - `sdk/typescript`: the same for a page served from Node, by the same rule and with the same bytes, in
+    its first frame and in every answer: `new Producer(limits, level)`, the option `level` of a `PageRun`,
+    `Produced.plainLength`; `Template`, with `Template.of` and `values`; `Tree` reads both operations
+    with the reader's limits and errors, and `CONTENT_LIMITS` allows no template;
+  - `sdk/zig`: `Tree.template` and `Tree.use`, with which a page makes its rows by a template it
+    declares. The host is sent uses of it when its start record names level 7 or later, else the plain
+    nodes; `Batch.template` and `Batch.useTemplate` write the records. `examples/zig-guest` makes its
+    rows that way;
+  - `rweb-host`, `rweb-browser`: an answer of a page's server that holds many batches, or batches that
+    stand for much more than their bytes, no longer keeps the window from drawing and from hearing the
+    user until all of it is shown (`guest::TURN_BYTES`).
 - Texts to read (articles, documentation, descriptions) as view trees, which any language can write,
   and sent a screen at a time (`docs/VIEW.md`, section 19; `docs/PROTOCOL.md`, section 4.12):
   - `rweb-view`, vocabulary level 6: the elements `article`, `item_list`, `item`, `quote`,
@@ -1168,5 +1206,7 @@ Nothing is on crates.io; every crate has `publish = false`.
 - `rweb-runtime`: a request sent as soon as a page had its answer could open a second HTTP/1.1
   connection, as the first went back to the pool only when the body was asked for more than its last
   byte. It goes back with that byte, where the answer said how long it is.
+- `sdk/typescript`: a change of a page that watches could go down only when its held request had waited
+  as long as it may, where it came just as the page had rested from the draw before.
 - `rweb-runtime`: a tab kept the bytes of a guest module its stream brought after whoever waited for
   them had gone, until the next navigation. They are not kept.

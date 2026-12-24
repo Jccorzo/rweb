@@ -1,6 +1,7 @@
 //! The retained tree a reader keeps, and how a batch changes it: decoded and validated whole,
 //! then applied, or refused with the tree exactly as it was.
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{BuildHasher, Hasher, RandomState};
 
@@ -11,6 +12,7 @@ use crate::limits::Limits;
 use crate::op::{NodeId, Op, PropEntry, decode_located, element_text, write_entry};
 use crate::overlay::{Overlay, OverlayKind};
 use crate::produce::BatchKind;
+use crate::template::{Plain, Template, TemplateId, Templates};
 use crate::value::{Content, Props, write_quoted};
 use crate::vocab::{Element, Prop};
 use crate::wire::skippable;
@@ -150,7 +152,10 @@ impl Node {
 ///
 /// It changes only by whole batches ([`Tree::apply_snapshot`], [`Tree::apply_patch`]); a
 /// refused batch leaves it exactly as it was.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+///
+/// Two trees are equal when they have the same nodes, whatever templates ([`Tree::templates`]) the
+/// batches they came from declared.
+#[derive(Clone, Debug, Default)]
 pub struct Tree {
     nodes: HashMap<NodeId, Node, Ids>,
     root: Option<NodeId>,
@@ -163,7 +168,31 @@ pub struct Tree {
     /// The node each disclosure toggles, and what each overlay is: settled by the last batch that
     /// could change it.
     named: Named,
+    /// What the batches since the last snapshot, and that one, declared.
+    templates: Templates,
 }
+
+impl PartialEq for Tree {
+    fn eq(&self, other: &Self) -> bool {
+        let Self {
+            nodes,
+            root,
+            bytes,
+            images,
+            declared,
+            named,
+            templates: _,
+        } = self;
+        *nodes == other.nodes
+            && *root == other.root
+            && *bytes == other.bytes
+            && *images == other.images
+            && *declared == other.declared
+            && *named == other.named
+    }
+}
+
+impl Eq for Tree {}
 
 /// How a tree finds its nodes: the hash of an id is its product with a random odd number, which each
 /// tree has its own of. The page chooses the ids and cannot know the number, so no choice of them
@@ -263,6 +292,7 @@ impl Tree {
             images: 0,
             declared: Declared::default(),
             named: Named::default(),
+            templates: Templates::new(),
         }
     }
 
@@ -294,6 +324,12 @@ impl Tree {
     /// Every dialog, popover and menu, by node.
     pub fn overlays(&self) -> impl Iterator<Item = (NodeId, Overlay)> + '_ {
         self.named.overlays.iter().map(|(id, o)| (*id, *o))
+    }
+
+    /// The templates a batch may use ([`crate::Op::UseTemplate`]), by id: what the last snapshot
+    /// and the patches since declared.
+    pub fn templates(&self) -> impl ExactSizeIterator<Item = (TemplateId, &Template)> + '_ {
+        self.templates.iter().map(|(id, t)| (*id, t))
     }
 
     /// How many keys it binds.
@@ -334,98 +370,54 @@ impl Tree {
     /// unchanged. Returns what it applied (the previous tree is gone whole, so
     /// [`Applied::removed`] is empty).
     pub fn apply_snapshot(&mut self, bytes: &[u8], limits: &Limits) -> Result<Applied, Error> {
-        let (offsets, ops): (Vec<usize>, Vec<Op>) =
-            decode_located(bytes, limits)?.into_iter().unzip();
-        let mut fresh = Self::new();
-        let removed = fresh.apply(true, &ops, Some(&offsets), bytes.len(), limits)?;
-        *self = fresh;
-        Ok(Applied {
-            ops,
-            removed,
-            writes: Vec::new(),
-        })
+        let plain = self.read(BatchKind::Snapshot, bytes, limits)?;
+        self.apply_plain(BatchKind::Snapshot, plain, limits)
     }
 
     /// Applies patch `bytes`. On error the tree is unchanged. Returns what it applied.
     pub fn apply_patch(&mut self, bytes: &[u8], limits: &Limits) -> Result<Applied, Error> {
-        let (offsets, ops): (Vec<usize>, Vec<Op>) =
-            decode_located(bytes, limits)?.into_iter().unzip();
-        let removed = self.apply(false, &ops, Some(&offsets), bytes.len(), limits)?;
-        Ok(Applied {
-            ops,
-            removed,
-            writes: Vec::new(),
-        })
-    }
-
-    /// Applies decoded operations `ops` (at `offsets` of a batch of `total` bytes) as a batch
-    /// of `kind`; a snapshot replaces the tree. On error the tree is unchanged.
-    pub(crate) fn apply_decoded(
-        &mut self,
-        kind: BatchKind,
-        ops: Vec<Op>,
-        offsets: &[usize],
-        total: usize,
-        limits: &Limits,
-    ) -> Result<Applied, Error> {
-        let removed = match kind {
-            BatchKind::Snapshot => {
-                let mut fresh = Self::new();
-                let removed = fresh.apply(true, &ops, Some(offsets), total, limits)?;
-                *self = fresh;
-                removed
-            }
-            BatchKind::Patch => self.apply(false, &ops, Some(offsets), total, limits)?,
-        };
-        Ok(Applied {
-            ops,
-            removed,
-            writes: Vec::new(),
-        })
-    }
-
-    /// [`Tree::apply_decoded`] for operations in memory, checked as their bytes would be.
-    pub(crate) fn apply_ops_located(
-        &mut self,
-        kind: BatchKind,
-        ops: &[Op],
-        limits: &Limits,
-    ) -> Result<Applied, Error> {
-        let removed = match kind {
-            BatchKind::Snapshot => {
-                let mut fresh = Self::new();
-                let removed = fresh.apply_in_memory(true, ops, limits)?;
-                *self = fresh;
-                removed
-            }
-            BatchKind::Patch => self.apply_in_memory(false, ops, limits)?,
-        };
-        Ok(Applied {
-            ops: ops.to_vec(),
-            removed,
-            writes: Vec::new(),
-        })
+        let plain = self.read(BatchKind::Patch, bytes, limits)?;
+        self.apply_plain(BatchKind::Patch, plain, limits)
     }
 
     /// [`Tree::apply_snapshot`] for operations in memory, checked as their bytes would be.
     pub fn apply_snapshot_ops(&mut self, ops: &[Op], limits: &Limits) -> Result<(), Error> {
-        let mut fresh = Self::new();
-        fresh.apply_in_memory(true, ops, limits)?;
-        *self = fresh;
-        Ok(())
+        let plain = self.read_ops(BatchKind::Snapshot, ops, limits)?;
+        self.commit(BatchKind::Snapshot, plain, limits).map(|_| ())
     }
 
     /// [`Tree::apply_patch`] for operations in memory, checked as their bytes would be.
     pub fn apply_patch_ops(&mut self, ops: &[Op], limits: &Limits) -> Result<(), Error> {
-        self.apply_in_memory(false, ops, limits).map(|_| ())
+        let plain = self.read_ops(BatchKind::Patch, ops, limits)?;
+        self.commit(BatchKind::Patch, plain, limits).map(|_| ())
     }
 
-    fn apply_in_memory(
-        &mut self,
-        fresh: bool,
-        ops: &[Op],
+    /// The templates a batch of `kind` may use besides those it declares.
+    fn known(&self, kind: BatchKind) -> &Templates {
+        match kind {
+            BatchKind::Snapshot => &crate::template::NONE,
+            BatchKind::Patch => &self.templates,
+        }
+    }
+
+    /// The operations of the batch `bytes` of `kind`, every use of a template written out.
+    pub(crate) fn read(
+        &self,
+        kind: BatchKind,
+        bytes: &[u8],
         limits: &Limits,
-    ) -> Result<Vec<NodeId>, Error> {
+    ) -> Result<Plain<'static>, Error> {
+        let located = decode_located(bytes, limits)?;
+        Plain::read(self.known(kind), located, bytes.len(), limits)
+    }
+
+    /// [`Tree::read`] for operations in memory, checked as their bytes would be.
+    pub(crate) fn read_ops<'a>(
+        &self,
+        kind: BatchKind,
+        ops: &'a [Op],
+        limits: &Limits,
+    ) -> Result<Plain<'a>, Error> {
         let total: usize = ops.iter().map(Op::encoded_len).sum();
         if total > limits.max_batch_bytes {
             return Err(Error {
@@ -445,17 +437,52 @@ impl Tree {
                 },
             });
         }
-        self.apply(fresh, ops, None, total, limits)
+        Plain::of_ops(self.known(kind), ops, total, limits)
+    }
+
+    /// Applies `plain`, a batch of `kind` read for this tree ([`Tree::read`]). On error the tree is
+    /// unchanged. Returns what it applied.
+    pub(crate) fn apply_plain(
+        &mut self,
+        kind: BatchKind,
+        plain: Plain<'_>,
+        limits: &Limits,
+    ) -> Result<Applied, Error> {
+        let (ops, removed) = self.commit(kind, plain, limits)?;
+        Ok(Applied {
+            ops: ops.into_owned(),
+            removed,
+            writes: Vec::new(),
+        })
+    }
+
+    /// [`Tree::apply_plain`], giving the operations as they were and what they removed.
+    fn commit<'a>(
+        &mut self,
+        kind: BatchKind,
+        plain: Plain<'a>,
+        limits: &Limits,
+    ) -> Result<(Cow<'a, [Op]>, Vec<NodeId>), Error> {
+        let removed = match kind {
+            BatchKind::Snapshot => {
+                let mut fresh = Self::new();
+                let removed = fresh.apply(true, &plain, limits)?;
+                *self = fresh;
+                removed
+            }
+            BatchKind::Patch => self.apply(false, &plain, limits)?,
+        };
+        self.templates.extend(plain.declared);
+        Ok((plain.ops, removed))
     }
 
     fn apply(
         &mut self,
         fresh: bool,
-        ops: &[Op],
-        offsets: Option<&[usize]>,
-        total: usize,
+        plain: &Plain<'_>,
         limits: &Limits,
     ) -> Result<Vec<NodeId>, Error> {
+        let ops = &*plain.ops;
         if fresh {
             let nodes = ops.iter().filter(|op| matches!(op, Op::Create { .. }));
             self.nodes.reserve(nodes.count().min(limits.max_nodes));
@@ -482,17 +509,16 @@ impl Tree {
         for (i, op) in ops.iter().enumerate() {
             if let Err(kind) = batch.op(op) {
                 batch.rollback();
-                let offset = match offsets {
-                    Some(o) => o[i],
-                    None => ops[..i].iter().map(Op::encoded_len).sum(),
-                };
-                return Err(Error { offset, kind });
+                return Err(Error {
+                    offset: plain.offset(i),
+                    kind,
+                });
             }
         }
         if let Err(kind) = batch.finish().and_then(|()| batch.settle_named()) {
             batch.rollback();
             return Err(Error {
-                offset: total,
+                offset: plain.total,
                 kind,
             });
         }
@@ -600,7 +626,8 @@ pub(crate) fn push_node_ops(
 /// What an accepted batch did: what a reader that mirrors the tree elsewhere (a DOM) replays.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Applied {
-    /// The operations, in order.
+    /// The operations, in order, each use of a template as the operations it stands for: there is
+    /// no [`Op::Template`] and no [`Op::UseTemplate`] among them.
     pub ops: Vec<Op>,
     /// Every node the batch's `remove` operations took out of the tree, each removed node with
     /// the subtree it had when it went, in the order taken. Empty for a snapshot.
@@ -918,6 +945,10 @@ impl Batch<'_> {
                     self.detached.remove(id);
                     self.placed.push(*id);
                 }
+            }
+            // Not reached: a batch is applied with every use written out.
+            Op::Template { .. } | Op::UseTemplate(_) => {
+                return Err(ErrorKind::UnknownRecord { tag: op.tag() });
             }
             Op::Unknown { tag, .. } => {
                 if !skippable(*tag) {

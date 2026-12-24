@@ -606,6 +606,7 @@ pub fn Driver(comptime App: type) type {
             const copy = try d.page.gpa.dupe(u8, payload);
             d.page.start_bytes = copy;
             d.page.start = readStart(copy) catch unreachable;
+            d.page.tree.level = d.page.start.level;
         }
 
         fn begin(d: *Self) void {
@@ -624,13 +625,13 @@ pub fn Driver(comptime App: type) type {
             // A patch longer than a reader takes goes as the whole tree instead.
             if (whole or !tree.patch.within(tree.limits)) {
                 d.snap.clear();
-                tree.snapshot(&d.snap) catch return d.giveUp("out of memory");
+                tree.takeSnapshot(&d.snap) catch return d.giveUp("out of memory");
                 if (!d.snap.within(tree.limits)) return d.giveUp("the page's tree is larger than a batch");
                 d.out.record(output_tags.snapshot, d.snap.bytes()) catch return d.giveUp("out of memory");
             } else if (tree.pendingPatch().len > 0) {
                 d.out.record(output_tags.patch, tree.pendingPatch()) catch return d.giveUp("out of memory");
+                tree.takePatch();
             }
-            tree.takePatch();
             d.out.raw(d.page.requests.bytes.items) catch return d.giveUp("out of memory");
             return .ok;
         }

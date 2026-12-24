@@ -187,3 +187,5 @@ property as_written 211 bool
 property italic 213 bool
 property monospace 215 bool
 property strikethrough 217 bool
+operation template 16 id,holes,nodes
+operation use_template 18 template,first,attach,values

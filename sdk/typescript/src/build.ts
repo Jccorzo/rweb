@@ -3,7 +3,8 @@
 // the vocabulary into `elements.ts`; they all come here.
 
 import { ViewError } from "./errors.js";
-import { ELEMENTS, type ElementName, type PropName, type PropValues } from "./vocab.js";
+import { toValue, type Value } from "./values.js";
+import { ELEMENTS, PROPERTIES, type ElementName, type PropName, type PropValues } from "./vocab.js";
 
 /** A node's properties, by name: each takes the value its vocabulary type says. An absent (or `undefined`) property is not set. */
 export type Props = { readonly [P in PropName]?: PropValues[P] | undefined };
@@ -29,4 +30,16 @@ export function element(name: ElementName, props: Props, content: readonly Desc[
     throw new ViewError("content_mismatch", `element \`${name}\` holds ${holds}`);
   }
   return Object.freeze({ element: name, props, content });
+}
+
+/** The values `props` sets, by their properties' tags and in the form a tree holds them, but for the count a control's writes are based on, which is its producer's to keep. Refused when one is no value of its property. */
+export function valuesOf(props: Props): Map<number, Value> {
+  const out = new Map<number, Value>();
+  for (const [name, given] of Object.entries(props)) {
+    if (given === undefined) continue;
+    if (!Object.hasOwn(PROPERTIES, name)) throw new ViewError("unknown_name", `the vocabulary has no property \`${name}\``);
+    out.set(PROPERTIES[name as PropName].tag, toValue(name as PropName, given));
+  }
+  out.delete(PROPERTIES.edits.tag);
+  return out;
 }

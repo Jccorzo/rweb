@@ -19,6 +19,7 @@
 
 use super::{GuestError, GuestErrorKind, put_record, utf8};
 use crate::error::ErrorKind;
+use crate::vocab::NEEDED_LEVEL;
 use crate::wire::{Reader, put_uleb, skippable, uleb_len};
 
 /// The custom section's name.
@@ -169,7 +170,7 @@ impl Description {
 
 /// The length of the payload [`encode_const`] writes for `routes` and `build`.
 pub const fn encoded_len(routes: &[&str], build: Option<&[u8]>) -> usize {
-    let level_len = uleb_len(crate::vocab::LEVEL);
+    let level_len = uleb_len(NEEDED_LEVEL);
     let mut n =
         uleb_len(super::CONTRACT) + uleb_len(field::LEVEL) + uleb_len(level_len as u32) + level_len;
     let mut i = 0;
@@ -184,16 +185,16 @@ pub const fn encoded_len(routes: &[&str], build: Option<&[u8]>) -> usize {
     n
 }
 
-/// The payload for `routes` and `build` at this crate's contract level ([`super::CONTRACT`])
-/// and vocabulary level ([`crate::vocab::LEVEL`]), at compile time. `N` must be
+/// The payload for `routes` and `build` at this crate's contract level ([`super::CONTRACT`]) and
+/// the vocabulary level a page needs ([`NEEDED_LEVEL`]), at compile time. `N` must be
 /// [`encoded_len`]`(routes, build)`, and `build` 1 to [`MAX_BUILD_BYTES`] long; anything else
 /// fails the constant's evaluation.
 pub const fn encode_const<const N: usize>(routes: &[&str], build: Option<&[u8]>) -> [u8; N] {
     let mut out = [0u8; N];
     let mut at = put_uleb_const(&mut out, 0, super::CONTRACT);
     at = put_uleb_const(&mut out, at, field::LEVEL);
-    at = put_uleb_const(&mut out, at, uleb_len(crate::vocab::LEVEL) as u32);
-    at = put_uleb_const(&mut out, at, crate::vocab::LEVEL);
+    at = put_uleb_const(&mut out, at, uleb_len(NEEDED_LEVEL) as u32);
+    at = put_uleb_const(&mut out, at, NEEDED_LEVEL);
     let mut i = 0;
     while i < routes.len() {
         let bytes = routes[i].as_bytes();
@@ -352,7 +353,7 @@ mod tests {
     fn the_constant_encoder_writes_what_the_encoder_writes() {
         let mut d = Description {
             contract: super::super::CONTRACT,
-            level: Some(crate::vocab::LEVEL),
+            level: Some(NEEDED_LEVEL),
             routes: ROUTES.iter().map(|r| (*r).to_owned()).collect(),
             build: None,
         };

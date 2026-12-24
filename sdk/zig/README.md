@@ -46,7 +46,8 @@ reader would refuse is an error in the page, never a batch the host refuses. Wha
 checks of the whole tree (every node attached, its depth, its strings' bytes) is checked once
 the page's function returns, and a page past it gives up; a patch longer than a batch may be
 goes as the whole tree instead. At the start and
-after a `resync` the SDK sends the tree whole, as the canonical snapshot. Properties are typed
+after a `resync` the SDK sends the tree whole, as the canonical snapshot (but for uses of templates,
+below). Properties are typed
 (`.{ .key = "count" }`, `.{ .gap = .{ .unit = .px, .value = 8 } }`); an unchanged value or text
 makes no operation. A URL (`.{ .href = .{ .text = "/orders/1" } }`) is given exactly as it is
 written, with what a URL cannot hold percent-encoded: anything else, or a scheme no page may use,
@@ -63,6 +64,31 @@ with its `.row_index`), in order, and a `.list_rest` after them while it does no
 `rows.last`: the page removes the others and inserts the new ones at their places. The list in the
 page's tree has them all: a range it does not have, because it got shorter meanwhile, is dropped,
 and the browser asks again. A `.scroll` box needs nothing of the page.
+
+Rows made alike can come from a **template** (`docs/VIEW.md`, section 20): the page says their nodes
+once, with numbered holes for what differs, and then only what fills them.
+
+```zig
+const order = try page.tree.template(&.{
+    .{ .depth = 0, .element = .row, .holes = &.{.{ .row_index, 1 }} },
+    .{ .depth = 1, .element = .link_box, .props = &.{.{ .bold = true }}, .holes = &.{.{ .href, 2 }} },
+    .{ .depth = 2, .element = .text, .text = .{ .hole = 3 } },
+});
+const first = try page.tree.use(order, .{ .under = .{ .parent = list, .index = 0 } }, &.{
+    .{ .count = 7 },
+    .{ .url = "/orders/7" },
+    .{ .string = "Order 7" },
+});
+```
+
+`use` makes the nodes, checked like any others, and returns the id of the first; the others have the
+ids after it, in the template's order, and the page changes, moves and removes them as if it had made
+them one by one. How they go to the host is not the page's business: the start record says what the
+host reads, and a host that reads templates is sent the template once and each use as one short
+record, any other the same nodes as plain operations. That holds for the whole tree too, at the start
+and after a `resync`, for each use that is still what its template says. A template is kept as long
+as the page runs, and is for what a page makes many times over: used once, it only adds its bytes.
+The module's `.level` need not be the one templates came with, since a page works without them.
 
 Requests (`page.request(.{ .store_get = "count" })`) return their number; their answers come
 to `answer` once each, with the command they answer. A request needing a capability the page
@@ -133,6 +159,19 @@ for an identity, `.app_build` writes the bytes that server compares with, in hex
 when the committed module is not what the source builds), for a guest whose module is
 committed so that tools without Zig can use it.
 
+**Validate what you build.** The linker of Zig 0.17.1 can write a module that is not valid
+WebAssembly, and say nothing of it: when the page calls through a function pointer of a type that no
+function in the module has, such as an optional hook that nothing sets. The build goes through, and
+`zig build check` only compares bytes; a server reads the module's description and not its code, so
+the first to refuse it would be a browser. Any engine finds it at once. With Node:
+
+```sh
+node -e 'assert(WebAssembly.validate(fs.readFileSync("counter.wasm")))'
+```
+
+It fails for a module that is not valid. A function of that type that the page uses mends it, and so
+does a call that goes through no pointer.
+
 ## The vocabulary
 
 `src/vocab.zig` is generated from `crates/rweb-view/vocabulary.json` by `tools/vocab.zig`:
@@ -143,6 +182,8 @@ know is written as raw bytes (`values.Raw`), and a rule about where an element m
 by hand, in `Tree.check`.
 
 ## What it does not do
+
+It looks for no rows that are alike: only what the page makes with a template goes as uses of one.
 
 It reads no event of a control. A page can draw forms and controls (`.form`, `.text_input`,
 `.checkbox`, ...), placed and named as a reader requires, but a control's value, its changes and

@@ -48,9 +48,10 @@ use crate::behaviour::{Keystroke, Shortcut};
 use crate::error::{Error, ErrorKind};
 use crate::event::Event;
 use crate::limits::Limits;
-use crate::op::{NodeId, Op, PropEntry, decode_located};
+use crate::op::{NodeId, Op, PropEntry};
 use crate::overlay::{Overlay, OverlayKind, chain, menu_around, overlay_around};
 use crate::produce::BatchKind;
+use crate::template::Plain;
 use crate::tree::{Applied, Node, NodeKind, Tree};
 use crate::vocab::{Element, Prop, Report, Value};
 use crate::wire::{Reader, len_u32, put_uleb};
@@ -1004,12 +1005,8 @@ impl Controls {
         bytes: &[u8],
         limits: &Limits,
     ) -> Result<Applied, Error> {
-        let (offsets, ops): (Vec<usize>, Vec<Op>) =
-            decode_located(bytes, limits)?.into_iter().unzip();
-        self.check_counts(tree, kind, &ops, |i| offsets[i])?;
-        let mut applied = tree.apply_decoded(kind, ops, &offsets, bytes.len(), limits)?;
-        applied.writes = self.sync(tree, kind, &applied);
-        Ok(applied)
+        let plain = tree.read(kind, bytes, limits)?;
+        self.apply_plain(tree, kind, plain, limits)
     }
 
     /// [`Controls::apply`] for operations in memory, checked as their bytes would be.
@@ -1020,34 +1017,37 @@ impl Controls {
         ops: &[Op],
         limits: &Limits,
     ) -> Result<Applied, Error> {
-        self.check_counts(tree, kind, ops, |i| {
-            ops[..i].iter().map(Op::encoded_len).sum()
-        })?;
-        let mut applied = tree.apply_ops_located(kind, ops, limits)?;
+        let plain = tree.read_ops(kind, ops, limits)?;
+        self.apply_plain(tree, kind, plain, limits)
+    }
+
+    fn apply_plain(
+        &mut self,
+        tree: &mut Tree,
+        kind: BatchKind,
+        plain: Plain<'_>,
+        limits: &Limits,
+    ) -> Result<Applied, Error> {
+        self.check_counts(tree, kind, &plain)?;
+        let mut applied = tree.apply_plain(kind, plain, limits)?;
         applied.writes = self.sync(tree, kind, &applied);
         Ok(applied)
     }
 
     /// Refuses a batch whose writes to controls carry a count the producer cannot have:
     /// lower than one it wrote before (in this batch too), or higher than the user's.
-    fn check_counts(
-        &self,
-        tree: &Tree,
-        kind: BatchKind,
-        ops: &[Op],
-        offset: impl Fn(usize) -> usize,
-    ) -> Result<(), Error> {
+    fn check_counts(&self, tree: &Tree, kind: BatchKind, plain: &Plain<'_>) -> Result<(), Error> {
         // The controls the batch creates, with the operation that does.
         let mut created: BTreeMap<NodeId, (ControlKind, usize)> = BTreeMap::new();
         // The last count the batch wrote for each control.
         let mut counted: BTreeMap<NodeId, u32> = BTreeMap::new();
         let refuse = |i: usize, kind: ErrorKind| {
             Err(Error {
-                offset: offset(i),
+                offset: plain.offset(i),
                 kind,
             })
         };
-        for (i, op) in ops.iter().enumerate() {
+        for (i, op) in plain.ops.iter().enumerate() {
             let (id, count) = match op {
                 Op::Create {
                     id,

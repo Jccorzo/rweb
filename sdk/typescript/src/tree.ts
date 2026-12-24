@@ -4,44 +4,18 @@
 // it exactly as it was. Nothing here recurses on the tree's depth.
 
 import { ViewError, type ViewErrorCode } from "./errors.js";
+import { writeOut, type Plain, type PlainOp } from "./expand.js";
 import { DEFAULT_LIMITS, type Limits } from "./limits.js";
 import { opLength, opTag, payloadLength, skippable, type Op, type PropEntry } from "./ops.js";
-import { decodeValue, fitsProperty, valueLength, type Value } from "./values.js";
+import { elementOfTag, kindOf, propOfTag, type NodeKind } from "./tags.js";
+import type { Template } from "./template.js";
+import { readEntry, valueLength, type Value } from "./values.js";
 import { ELEMENTS, MAX_QUIET_TIME, PROPERTIES, STATES, STATE_STYLES, type ElementName, type PropName } from "./vocab.js";
 import { shortcutProblem } from "./shortcut.js";
 import { urlProblem } from "./url.js";
 import { ulebLength, utf8Length } from "./wire.js";
 
-const ELEMENT_BY_TAG = new Map<number, ElementName>(
-  (Object.keys(ELEMENTS) as ElementName[]).map((name) => [ELEMENTS[name].tag, name]),
-);
-const PROP_BY_TAG = new Map<number, PropName>(
-  (Object.keys(PROPERTIES) as PropName[]).map((name) => [PROPERTIES[name].tag, name]),
-);
-
-/** The element of tag `tag`, if this vocabulary has it. */
-export function elementOfTag(tag: number): ElementName | undefined {
-  return ELEMENT_BY_TAG.get(tag);
-}
-
-/** The property of tag `tag`, if this vocabulary has it. */
-export function propOfTag(tag: number): PropName | undefined {
-  return PROP_BY_TAG.get(tag);
-}
-
-/** What a node is: its element tag, and the element a reader that does not know it draws instead (0 for none): the vocabulary's for a known element, what its producer declared for one this vocabulary does not have. */
-export interface NodeKind {
-  readonly element: number;
-  readonly fallback: number;
-}
-
-/** The kind of a node created with these tags: a known element's fallback is the vocabulary's, whatever the create says. */
-export function kindOf(element: number, fallback: number): NodeKind {
-  const known = elementOfTag(element);
-  if (known === undefined) return { element, fallback };
-  const e: { readonly tag: number; readonly fallback?: ElementName } = ELEMENTS[known];
-  return { element, fallback: e.fallback === undefined ? 0 : ELEMENTS[e.fallback].tag };
-}
+export { elementOfTag, kindOf, propOfTag, type NodeKind };
 
 const TEXT_INPUTS: readonly number[] = [ELEMENTS.text_input.tag, ELEMENTS.text_area.tag];
 const LISTS: readonly number[] = [ELEMENTS.radio_group.tag, ELEMENTS.select.tag];
@@ -257,6 +231,7 @@ export class Tree {
   private bytes = 0;
   private images = 0;
   private declared = NOTHING_DECLARED;
+  private known: ReadonlyMap<number, Template> = new Map();
 
   /** The root's id; 0 for an empty tree. */
   get root(): number {
@@ -278,6 +253,11 @@ export class Tree {
     return this.nodes.get(id);
   }
 
+  /** The templates a batch may use, by id: what the last snapshot declared, and the patches since (`docs/VIEW.md`, section 20). They are no part of what the tree is. */
+  get templates(): ReadonlyMap<number, Template> {
+    return this.known;
+  }
+
   /** A copy. */
   clone(): Tree {
     const t = new Tree();
@@ -286,6 +266,7 @@ export class Tree {
     t.bytes = this.bytes;
     t.images = this.images;
     t.declared = this.declared;
+    t.known = this.known;
     return t;
   }
 
@@ -311,6 +292,7 @@ export class Tree {
     this.bytes = fresh.bytes;
     this.images = fresh.images;
     this.declared = fresh.declared;
+    this.known = fresh.known;
   }
 
   /** Applies the patch `ops`, checked as a reader checks it; on a refusal the tree is unchanged and the error says why. */
@@ -328,22 +310,24 @@ export class Tree {
       const offset = lengths.slice(0, limits.maxOps).reduce((a, b) => a + b, 0);
       throw new ViewError("too_many_ops", `the batch has more than ${limits.maxOps} records`, { offset });
     }
+    this.change(fresh, writeOut(ops, lengths, this.known, limits), total, limits);
+  }
+
+  /** Applies a batch of `total` bytes, written out, or nothing of it. */
+  private change(fresh: boolean, { ops, offsets, sent, declared }: Plain, total: number, limits: Limits): void {
     const batch = new Batch(this, fresh, limits);
-    let offset = 0;
+    const refuse = (r: Refusal, offset: number): never => {
+      batch.rollback();
+      throw new ViewError(r.code, r.text, r.node === undefined ? { offset } : { offset, node: r.node });
+    };
     for (let i = 0; i < ops.length; i++) {
       const r = batch.op(ops[i]!);
-      if (r !== undefined) {
-        batch.rollback();
-        const at = offset + r.at;
-        throw new ViewError(r.code, r.text, r.node === undefined ? { offset: at } : { offset: at, node: r.node });
-      }
-      offset += lengths[i]!;
+      // What a use stands for has no bytes of its own in the batch: the use is what is wrong.
+      if (r !== undefined) refuse(r, offsets[i]! + (sent(i) ? r.at : 0));
     }
     const r = batch.finish();
-    if (r !== undefined) {
-      batch.rollback();
-      throw new ViewError(r.code, r.text, r.node === undefined ? { offset: total } : { offset: total, node: r.node });
-    }
+    if (r !== undefined) refuse(r, total);
+    if (declared.size > 0) this.known = new Map([...this.known, ...declared]);
   }
 
   /** The operations of this tree's snapshot, its one encoding (`docs/VIEW.md`, section 7): for each node in document order, `create`, `set` with its properties (if any), `text` (if not empty), then `root` or `insert` at its index under its parent. */
@@ -478,7 +462,7 @@ class Batch {
     this.tree._setDeclared(this.declaredBefore);
   }
 
-  op(op: Op): Refusal | undefined {
+  op(op: PlainOp): Refusal | undefined {
     switch (op.op) {
       case "create": {
         if (op.element === 0) return new Refusal("zero_element", "an element tag is never 0", op.id);
@@ -571,21 +555,9 @@ class Batch {
       const prop = propOfTag(p.tag);
       if (prop === undefined) {
         if (!skippable(p.tag)) return new Refusal("unknown_property", `property tag ${p.tag} may not be skipped`, id, at);
-      } else if ("value" in p) {
-        if (!fitsProperty(prop, p.value)) return new Refusal("bad_value", `property \`${prop}\` does not take that value`, id, valueAt);
-        if (p.value.type === "string" && !p.value.value.isWellFormed()) return new Refusal("invalid_utf8", `property \`${prop}\` holds a lone surrogate`, id, valueAt);
-        if (p.value.type === "string" && len > this.limits.maxValueBytes) {
-          return new Refusal("value_too_long", `property \`${prop}\` is ${len} bytes, over the limit of ${this.limits.maxValueBytes}`, id, valueAt);
-        }
-        if (p.value.type === "url") {
-          if (len > this.limits.maxUrlBytes) return new Refusal("url_too_long", `property \`${prop}\` is ${len} bytes, over the limit of ${this.limits.maxUrlBytes}`, id, valueAt);
-          const why = urlProblem(p.value.value);
-          if (why !== undefined) return new Refusal("bad_url", `property \`${prop}\` is not a URL it may be: ${why}`, id, valueAt);
-        }
-        changes.push([p.tag, p.value]);
       } else {
-        const d = decodeValue(prop, p.raw, this.limits);
-        if ("code" in d) return new Refusal(d.code, `property \`${prop}\`: ${d.text}`, id, valueAt + d.at);
+        const d = readEntry(prop, p, this.limits);
+        if ("code" in d) return new Refusal(d.code, d.text, id, valueAt + d.at);
         // A value this reader cannot represent (a later vocabulary's) clears the property.
         changes.push([p.tag, d.value]);
       }

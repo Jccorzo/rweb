@@ -23,6 +23,11 @@ browser through one page written for both, and sends both the requests no browse
    plain for a client that asks for that in its `Accept` (section 4.11): the wasm shell, which
    ordinary browsers run the page with, reads no other. What compresses a plain stream is a
    `Content-Encoding`, if any; what is ready of the stream must not wait in the compressor.
+   The same `Accept` may name the level of the view vocabulary the client reads (section 1 there).
+   From 7 on it takes the rows of a list as uses of templates (`VIEW.md`, section 20), here and in
+   every answer. They are shorter and never needed: a server that sends none reads no level, and one
+   that does keeps the level with the page, as no later request says it. Both servers here send them,
+   by the same rule.
 3. **A table of the pages that are open**, by token.
 4. **The events path**, `POST /_rweb/page`: the checks, then the page, then the answer.
 5. If any page changes with no event of its user: **held requests** on the same path (section 8).

@@ -9,7 +9,12 @@ use crate::url::Url;
 use crate::value::{Color, Content, Length, Props};
 
 /// The vocabulary level this crate reads and writes.
-pub const LEVEL: u32 = 6;
+pub const LEVEL: u32 = 7;
+
+/// The highest level that has something a page is sent, or sends, without a look at the level
+/// the other side says it reads: the level a guest module says it needs (`docs/GUEST.md`,
+/// section 10). What is of a later level goes only to a reader that says it reads it.
+pub const NEEDED_LEVEL: u32 = 6;
 
 /// The schemes an absolute URL in a page or document may have: the one list of them
 /// ([`crate::url`]).
@@ -41,6 +46,16 @@ pub mod op {
 
     /// `root`: Makes a node without a parent the root.
     pub const ROOT: u32 = 14;
+
+    /// `template`: Declares a template, a subtree with numbered holes for what differs from use
+    /// to use: its id, how many holes it has, then its nodes in document order (docs/VIEW.md,
+    /// section 20). It draws nothing by itself.
+    pub const TEMPLATE: u32 = 16;
+
+    /// `use_template`: Creates the nodes of a template, with ids counted up from the first, and
+    /// attaches them: the template's id, the first node's id, where it goes, then a value for
+    /// each hole.
+    pub const USE_TEMPLATE: u32 = 18;
 }
 
 /// The record tags of commands: the requests a guest page makes (`docs/GUEST.md`). They

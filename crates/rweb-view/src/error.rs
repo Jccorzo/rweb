@@ -5,6 +5,7 @@ use std::fmt;
 use crate::behaviour::{ShortcutError, ToggleError};
 use crate::op::NodeId;
 use crate::overlay::OverlayError;
+use crate::template::{HoleType, TemplateError, TemplateId};
 use crate::url::UrlError;
 use crate::vocab::Prop;
 
@@ -13,6 +14,7 @@ use crate::vocab::Prop;
 /// `offset` is a byte offset into the batch: of the malformed byte for a decoding error, of
 /// the operation's record for an operation the tree refuses, and the batch's length for a
 /// check made once the whole batch is applied (an unattached node, a bound on the whole tree).
+/// For an operation a use of a template stands for it is the offset of the use's record.
 /// For operations applied without bytes ([`crate::Tree::apply_patch_ops`]) it is the offset
 /// the operation would have in their encoding.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,14 +91,16 @@ pub enum ErrorKind {
     ZeroElement,
 
     // ---- limits
-    /// The batch has more bytes than the limit.
+    /// The batch has more bytes than the limit, or would have with its uses of templates written
+    /// out.
     BatchTooLarge {
         /// Its size.
         bytes: usize,
         /// The limit.
         limit: usize,
     },
-    /// The batch has more records than the limit.
+    /// The batch has more records than the limit, or would have with its uses of templates written
+    /// out.
     TooManyOps {
         /// The limit.
         limit: usize,
@@ -383,6 +387,75 @@ pub enum ErrorKind {
         /// The limit.
         limit: usize,
     },
+
+    // ---- templates (docs/VIEW.md section 20)
+    /// Nodes that are no template.
+    BadTemplate {
+        /// What is wrong with them.
+        why: TemplateError,
+    },
+    /// A template that names a hole past the number of them it says it has.
+    HoleOutOfRange {
+        /// The hole.
+        hole: u32,
+        /// How many holes it says it has.
+        holes: u32,
+    },
+    /// A template declared with an id a template of the tree has.
+    TemplateExists(TemplateId),
+    /// A use of a template the tree does not have.
+    NoSuchTemplate(TemplateId),
+    /// A use with more or fewer values than its template has holes.
+    HoleCount {
+        /// How many values it has.
+        values: usize,
+        /// How many holes the template has.
+        holes: usize,
+    },
+    /// A value of another type than its hole takes.
+    HoleMistyped {
+        /// The hole.
+        hole: u32,
+        /// The type it takes.
+        ty: HoleType,
+        /// The type of the value.
+        given: HoleType,
+    },
+    /// A value in a use of a template that is not of the type it says, or says none there is.
+    BadHoleValue {
+        /// The type it says.
+        ty: Option<HoleType>,
+    },
+    /// The tree would have more templates than [`crate::Limits::max_templates`].
+    TooManyTemplates {
+        /// The limit.
+        limit: usize,
+    },
+    /// A template whose record has more bytes than [`crate::Limits::max_template_bytes`].
+    TemplateTooLarge {
+        /// Its payload's size.
+        bytes: usize,
+        /// The limit.
+        limit: usize,
+    },
+    /// A template of more nodes than [`crate::Limits::max_template_nodes`].
+    TooManyTemplateNodes {
+        /// The limit.
+        limit: usize,
+    },
+    /// A template with more holes than [`crate::Limits::max_template_holes`], or a use with more
+    /// values.
+    TooManyHoles {
+        /// The limit.
+        limit: usize,
+    },
+    /// A value in a use of a template that is longer than [`crate::Limits::max_hole_bytes`].
+    HoleTooLong {
+        /// Its size.
+        bytes: usize,
+        /// The limit.
+        limit: usize,
+    },
 }
 
 impl ErrorKind {
@@ -449,6 +522,18 @@ impl ErrorKind {
             Self::BlocksTooDeep { .. } => "blocks_too_deep",
             Self::TooManyTableRows { .. } => "too_many_table_rows",
             Self::TooManyColumns { .. } => "too_many_columns",
+            Self::BadTemplate { .. } => "bad_template",
+            Self::HoleOutOfRange { .. } => "hole_out_of_range",
+            Self::TemplateExists(_) => "template_exists",
+            Self::NoSuchTemplate(_) => "no_such_template",
+            Self::HoleCount { .. } => "hole_count",
+            Self::HoleMistyped { .. } => "hole_mistyped",
+            Self::BadHoleValue { .. } => "bad_hole_value",
+            Self::TooManyTemplates { .. } => "too_many_templates",
+            Self::TemplateTooLarge { .. } => "template_too_large",
+            Self::TooManyTemplateNodes { .. } => "too_many_template_nodes",
+            Self::TooManyHoles { .. } => "too_many_holes",
+            Self::HoleTooLong { .. } => "hole_too_long",
         }
     }
 }
@@ -656,6 +741,46 @@ impl fmt::Display for ErrorKind {
             }
             Self::TooManyColumns { node, limit } => {
                 write!(f, "table row {node} would hold more than {limit} cells")
+            }
+            Self::BadTemplate { why } => write!(f, "a template that is none: {why}"),
+            Self::HoleOutOfRange { hole, holes } => {
+                write!(f, "a template of {holes} holes, from 1, has no hole {hole}")
+            }
+            Self::TemplateExists(id) => write!(f, "template {id} already exists"),
+            Self::NoSuchTemplate(id) => write!(f, "template {id} does not exist"),
+            Self::HoleCount { values, holes } => {
+                write!(f, "{values} values for a template of {holes} holes")
+            }
+            Self::HoleMistyped { hole, ty, given } => write!(
+                f,
+                "hole {hole} takes a {}, not a {}",
+                ty.name(),
+                given.name()
+            ),
+            Self::BadHoleValue { ty: Some(ty) } => {
+                write!(f, "a value for a hole is not the {} it says", ty.name())
+            }
+            Self::BadHoleValue { ty: None } => f.write_str("a value for a hole is of no type"),
+            Self::TooManyTemplates { limit } => {
+                write!(f, "the tree would have more than {limit} templates")
+            }
+            Self::TemplateTooLarge { bytes, limit } => {
+                write!(f, "a template of {bytes} bytes is larger than {limit}")
+            }
+            Self::TooManyTemplateNodes { limit } => {
+                write!(f, "a template has more than {limit} nodes")
+            }
+            Self::TooManyHoles { limit } => {
+                write!(
+                    f,
+                    "a template, or a use of one, has more than {limit} holes"
+                )
+            }
+            Self::HoleTooLong { bytes, limit } => {
+                write!(
+                    f,
+                    "a value of {bytes} bytes for a hole is longer than {limit}"
+                )
             }
         }
     }

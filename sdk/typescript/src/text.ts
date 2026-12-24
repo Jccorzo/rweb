@@ -4,11 +4,12 @@
 
 import { ViewError } from "./errors.js";
 import type { Op, PropEntry } from "./ops.js";
+import { Template, type Hole, type PropSlot, type TemplateNode } from "./template.js";
 import { elementOfTag, propOfTag, propsInOrder, type Tree } from "./tree.js";
 import { urlProblem } from "./url.js";
-import { enumName, formatF32, length, type Value } from "./values.js";
+import { enumName, formatF32, length, writeValue, type HoleValue, type Value } from "./values.js";
 import { ELEMENTS, ENUMS, OPERATIONS, PROPERTIES, type EnumName, type PropName } from "./vocab.js";
-import { fromHex, toHex } from "./wire.js";
+import { ByteWriter, fromHex, toHex } from "./wire.js";
 
 const OP_TAGS = new Set<number>(Object.values(OPERATIONS).map((o) => o.tag));
 
@@ -69,11 +70,39 @@ function formatEntry(p: PropEntry): string {
   return `${propText(p.tag)}=${"raw" in p ? `x"${toHex(p.raw)}"` : formatValue(p.value)}`;
 }
 
+function formatKind(element: number, fallback: number): string {
+  return `${elementText(element)}${fallback !== 0 ? ` fallback=${elementText(fallback)}` : ""}`;
+}
+
+/** What a use fills a hole with: as its type is written, after the type's name where another type is written the same. */
+function formatHole(v: HoleValue): string {
+  switch (v.type) {
+    case "enum":
+      return `enum:${v.value}`;
+    case "url":
+      return `url:${quoted(v.value)}`;
+    case "length": {
+      if (enumName("unit", v.unit) !== undefined) return formatValue(v);
+      const w = new ByteWriter();
+      writeValue(w, v);
+      return `length:x"${toHex(w.finish())}"`;
+    }
+    default:
+      return formatValue(v);
+  }
+}
+
+function formatNode({ depth, element, fallback, text, props }: TemplateNode): string {
+  const slots = props.map((p) => ("hole" in p ? `${propText(p.tag)}=$${p.hole}` : formatEntry(p)));
+  if (text !== undefined) slots.unshift(typeof text === "string" ? quoted(text) : `$${text.hole}`);
+  return [`${depth}:${formatKind(element, fallback)}`, ...slots].join(" ");
+}
+
 /** An operation as one line. */
 export function formatOp(op: Op): string {
   switch (op.op) {
     case "create":
-      return `create ${op.id} ${elementText(op.element)}${op.fallback !== 0 ? ` fallback=${elementText(op.fallback)}` : ""}`;
+      return `create ${op.id} ${formatKind(op.element, op.fallback)}`;
     case "set":
       return [`set ${op.id}`, ...op.props.map(formatEntry)].join(" ");
     case "clear":
@@ -86,6 +115,12 @@ export function formatOp(op: Op): string {
       return `remove ${op.id}`;
     case "root":
       return `root ${op.id}`;
+    case "template":
+      return [`template ${op.id} ${op.template.holes.length}`, ...op.template.nodes.map(formatNode)].join(" ");
+    case "use_template": {
+      const at = op.attach === "root" ? "root" : `${op.attach.parent} ${op.attach.index}`;
+      return [`use_template ${op.template} ${op.first} ${at}`, ...op.values.map(formatHole)].join(" ");
+    }
     case "unknown":
       return `?${op.tag} x"${toHex(op.payload)}"`;
   }
@@ -95,8 +130,7 @@ export function formatOp(op: Op): string {
 export function dump(tree: Tree): string {
   let out = "";
   for (const [id, node, depth] of tree.walk()) {
-    out += "  ".repeat(depth - 1) + `${id} ${elementText(node.kind.element)}`;
-    if (node.kind.fallback !== 0) out += ` fallback=${elementText(node.kind.fallback)}`;
+    out += "  ".repeat(depth - 1) + `${id} ${formatKind(node.kind.element, node.kind.fallback)}`;
     for (const [tag, value] of propsInOrder(node.props)) out += ` ${formatEntry({ tag, value })}`;
     if (node.text !== undefined) out += ` ${quoted(node.text)}`;
     out += "\n";
@@ -270,6 +304,64 @@ function entry(token: string): PropEntry | undefined {
   return v === undefined ? undefined : { tag: t, value: v };
 }
 
+/** The hole written `$1`. */
+function hole(token: string): Hole | undefined {
+  const n = token.startsWith("$") ? decimal(token.slice(1)) : undefined;
+  return n === undefined ? undefined : { hole: n };
+}
+
+/** What a use fills a hole with, as `formatHole` writes it. */
+function holeValue(token: string): HoleValue | undefined {
+  if (token.startsWith("enum:")) {
+    const n = decimal(token.slice("enum:".length));
+    return n === undefined ? undefined : { type: "enum", value: n };
+  }
+  if (token.startsWith("length:")) {
+    const raw = hexToken(token.slice("length:".length));
+    if (raw?.length !== 5) return undefined;
+    return { type: "length", unit: raw[0]!, value: new DataView(raw.buffer, raw.byteOffset).getFloat32(1, true) };
+  }
+  // Each of the others is written as no other type is, so the property only names the type.
+  if (token.startsWith("url:")) return readValue("href", token.slice("url:".length));
+  if (token.startsWith('"')) return readValue("key", token);
+  if (token.startsWith("#")) return readValue("background", token);
+  return readValue("bold", token) ?? readValue("row_index", token) ?? readValue("gap", token);
+}
+
+/** The nodes of a template, as `formatNode` writes them. */
+function templateNodes(toks: readonly string[]): TemplateNode[] | undefined {
+  const nodes: { depth: number; element: number; fallback: number; text?: string | Hole; props: PropSlot[] }[] = [];
+  for (const token of toks) {
+    const colon = token.indexOf(":");
+    // A node starts with its depth, which nothing else does.
+    if (colon >= 0 && /^[0-9]*$/.test(token.slice(0, colon))) {
+      const [depth, element] = [decimal(token.slice(0, colon)), elementTag(token.slice(colon + 1))];
+      if (depth === undefined || element === undefined) return undefined;
+      nodes.push({ depth, element, fallback: 0, props: [] });
+      continue;
+    }
+    const node = nodes.at(-1);
+    if (node === undefined) return undefined;
+    const noSlots = node.text === undefined && node.props.length === 0;
+    if (token.startsWith("fallback=")) {
+      const fallback = elementTag(token.slice("fallback=".length));
+      if (fallback === undefined || node.fallback !== 0 || !noSlots) return undefined;
+      node.fallback = fallback;
+    } else if (token.startsWith('"') || token.startsWith("$")) {
+      const text = hole(token) ?? unquote(token);
+      if (text === undefined || !noSlots) return undefined;
+      node.text = text;
+    } else {
+      const eq = token.indexOf("=");
+      const [t, given] = [propTag(token.slice(0, Math.max(eq, 0))), hole(token.slice(eq + 1))];
+      const p = t !== undefined && given !== undefined ? { tag: t, ...given } : entry(token);
+      if (p === undefined) return undefined;
+      node.props.push(p);
+    }
+  }
+  return nodes;
+}
+
 /** The operation written as `line`. */
 export function parseOp(line: string): Op {
   const toks = tokens(line);
@@ -315,6 +407,16 @@ export function parseOp(line: string): Op {
     case "root":
       args(1);
       return { op: "root", id: id(0) };
+    case "template": {
+      const template = new Template(must(templateNodes(rest.slice(2))));
+      if (template.holes.length !== decimal(rest[1] ?? "")) throw bad(line);
+      return { op: "template", id: id(0), template };
+    }
+    case "use_template": {
+      const root = rest[2] === "root";
+      const attach = root ? "root" : { parent: id(2), index: must(decimal(rest[3] ?? "")) };
+      return { op: "use_template", template: id(0), first: id(1), attach, values: rest.slice(root ? 3 : 4).map((t) => must(holeValue(t))) };
+    }
     default: {
       args(1);
       const t = first.startsWith("?") ? decimal(first.slice(1)) : undefined;

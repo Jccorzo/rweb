@@ -62,6 +62,16 @@ pub struct Limits {
     pub max_table_rows: usize,
     /// The most cells a row of a table may hold.
     pub max_table_columns: usize,
+    /// The most templates a tree may have.
+    pub max_templates: usize,
+    /// The most bytes the record that declares a template may have.
+    pub max_template_bytes: usize,
+    /// The most nodes a template may have.
+    pub max_template_nodes: usize,
+    /// The most holes a template may have.
+    pub max_template_holes: usize,
+    /// The longest value a use of a template may fill a hole with, in bytes.
+    pub max_hole_bytes: usize,
 }
 
 impl Limits {
@@ -75,7 +85,10 @@ impl Limits {
     /// held at once out of at most 1,000,000, 8,192 pixels in a row and 8,388,608 in a list (up
     /// to there a position is exact to half a pixel in a 32-bit float), a list in a row of
     /// another and no deeper; and bounds on text to read: 32 quotes, item lists, tables and
-    /// figures inside one another, and 4,096 rows of 128 cells in a table.
+    /// figures inside one another, and 4,096 rows of 128 cells in a table; and bounds on templates:
+    /// 64 of them, each of 64 nodes, 64 holes and 64 KiB, and 64 KiB in a value. What the uses of
+    /// them write out has the bounds of what is sent: [`Limits::max_ops`] and
+    /// [`Limits::max_batch_bytes`].
     pub const DEFAULT: Self = Self {
         max_depth: 128,
         max_nodes: 20_000,
@@ -104,14 +117,22 @@ impl Limits {
         max_block_depth: 32,
         max_table_rows: 4096,
         max_table_columns: 128,
+        max_templates: 64,
+        max_template_bytes: 64 * 1024,
+        max_template_nodes: 64,
+        max_template_holes: 64,
+        max_hole_bytes: 64 * 1024,
     };
 
     /// The bounds on a content page (`docs/VIEW.md`, section 19): the defaults, but for its
-    /// nodes, 100,000 of them, in place of the 20,000 a page that is laid out whole may have. A
-    /// document view lays out only what is near the window, so a long text costs its reader the
-    /// text, not the layout.
+    /// nodes, 100,000 of them, in place of the 20,000 a page that is laid out whole may have, and
+    /// for templates, of which it has none. A document view lays out only what is near the window,
+    /// so a long text costs its reader the text, not the layout. And a frame of such a page may
+    /// hold any number of trees, each bounded by itself, so what each says has to be there: with
+    /// templates a few bytes would stand for as much as a tree may hold.
     pub const CONTENT: Self = Self {
         max_nodes: 100_000,
+        max_templates: 0,
         ..Self::DEFAULT
     };
 

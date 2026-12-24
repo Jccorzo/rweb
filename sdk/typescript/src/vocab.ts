@@ -4,7 +4,7 @@
 import type { Color, Length } from "./values.js";
 
 /** The vocabulary level of this table: what a page built with it needs at most. */
-export const LEVEL = 6;
+export const LEVEL = 7;
 
 /** The schemes a URL that is not relative may have, in lower case. */
 export const URL_SCHEMES: readonly string[] = ["http", "https", "mailto"];
@@ -27,6 +27,10 @@ export const OPERATIONS = {
   remove: { tag: 12, level: 1, payload: "id" },
   /** Makes a node without a parent the root. */
   root: { tag: 14, level: 1, payload: "id" },
+  /** Declares a template, a subtree with numbered holes for what differs from use to use: its id, how many holes it has, then its nodes in document order (docs/VIEW.md, section 20). It draws nothing by itself. */
+  template: { tag: 16, level: 7, payload: "id holes nodes" },
+  /** Creates the nodes of a template, with ids counted up from the first, and attaches them: the template's id, the first node's id, where it goes, then a value for each hole. */
+  use_template: { tag: 18, level: 7, payload: "template first attach values" },
 } as const;
 
 /** The name of an operation. */

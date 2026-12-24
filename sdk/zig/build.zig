@@ -158,6 +158,8 @@ pub fn build(b: *std.Build) void {
     }) });
     const run_vectors = b.addRunArtifact(vectors);
     run_vectors.setCwd(b.path("../../crates/rweb-view/vectors"));
+    // The build does not see which files they read, so it runs them each time.
+    run_vectors.has_side_effects = true;
     const test_step = b.step("test", "Run the SDK's tests and the conformance vectors");
     test_step.dependOn(&b.addRunArtifact(unit).step);
     test_step.dependOn(&run_vectors.step);

@@ -56,9 +56,14 @@ fn page_input() -> Vec<u8> {
 }
 
 fn start_record(grants: &[Capability]) -> Vec<u8> {
+    start_record_at(rweb_view::vocab::LEVEL, grants)
+}
+
+/// The start of a page whose host reads the vocabulary up to `level`.
+fn start_record_at(level: u32, grants: &[Capability]) -> Vec<u8> {
     encode_input(&[Input::Start(Start {
         contract: rweb_view::guest::CONTRACT,
-        level: Some(rweb_view::vocab::LEVEL),
+        level: Some(level),
         origin: Some(ORIGIN.into()),
         route: Some(rweb_example_zig_guest::ROUTE.into()),
         path: Some(rweb_example_zig_guest::ROUTE.into()),
@@ -110,8 +115,11 @@ impl Host {
                 let ops = rweb_view::decode(&bytes, &Limits::DEFAULT).unwrap();
                 let mut fresh = Tree::new();
                 fresh.apply_snapshot(&bytes, &Limits::DEFAULT).unwrap();
-                // A snapshot is canonical: exactly the bytes of the tree it builds.
-                assert_eq!(fresh.snapshot(), bytes);
+                // A snapshot is canonical: exactly the bytes of the tree it builds, but for uses
+                // of templates.
+                if !ops.iter().any(|op| matches!(op, Op::UseTemplate(_))) {
+                    assert_eq!(fresh.snapshot(), bytes);
+                }
                 self.tree = fresh;
                 ops
             }
@@ -208,11 +216,24 @@ fn store_set(value: &str) -> Command {
 
 #[tokio::test]
 async fn the_page_call_by_call_with_the_store_the_list_and_a_resync() {
+    call_by_call(rweb_view::vocab::LEVEL).await;
+}
+
+#[tokio::test]
+async fn a_host_that_reads_no_templates_gets_the_same_page() {
+    call_by_call(rweb_view::template::LEVEL - 1).await;
+}
+
+/// The page on a host that reads the vocabulary up to `level`: which decides how the rows go to it,
+/// and nothing else.
+async fn call_by_call(level: u32) {
     let mut host = Host::new().await;
+    let templates = level >= rweb_view::template::LEVEL;
 
     // The start: a snapshot, and the stored count asked for.
+    let grants = [Capability::OriginKvStore];
     let (_, requests) = host
-        .handled(Export::Start, start_record(&[Capability::OriginKvStore]))
+        .handled(Export::Start, start_record_at(level, &grants))
         .await;
     assert_eq!(
         requests,
@@ -283,9 +304,16 @@ async fn the_page_call_by_call_with_the_store_the_list_and_a_resync() {
     );
 
     // The list: three rows, the third moved up, the first removed.
-    for _ in 0..3 {
+    for i in 0..3 {
         let (ops, _) = host.click("add").await;
-        assert!(matches!(ops.last(), Some(Op::Insert { .. })), "{ops:?}");
+        if templates {
+            // The first says what all rows share, and then it is one use for each.
+            assert_eq!(uses(&ops), (usize::from(i == 0), 1), "{ops:?}");
+            assert_eq!(ops.len(), 1 + usize::from(i == 0), "{ops:?}");
+        } else {
+            assert_eq!(uses(&ops), (0, 0), "{ops:?}");
+            assert!(matches!(ops.last(), Some(Op::Insert { .. })), "{ops:?}");
+        }
     }
     let row3 = keyed(&host.tree, "row-3");
     let (ops, _) = host.click("up-3").await;
@@ -329,7 +357,21 @@ async fn the_page_call_by_call_with_the_store_the_list_and_a_resync() {
     let before = host.tree.snapshot();
     let (ops, _) = host.input(&[Input::Resync]).await;
     assert!(!ops.is_empty());
+    assert_eq!(uses(&ops), if templates { (1, 2) } else { (0, 0) });
     assert_eq!(host.tree.snapshot(), before);
+    // The page goes on from there.
+    let (ops, _) = host.click("add").await;
+    assert_eq!(uses(&ops), if templates { (0, 1) } else { (0, 0) });
+    assert!(host.outline().ends_with("remove-4\n        \"Remove\"\n"));
+}
+
+/// How many templates `ops` declare, and how many uses they have.
+fn uses(ops: &[Op]) -> (usize, usize) {
+    let count = |kind: fn(&Op) -> bool| ops.iter().filter(|op| kind(op)).count();
+    (
+        count(|op| matches!(op, Op::Template { .. })),
+        count(|op| matches!(op, Op::UseTemplate(_))),
+    )
 }
 
 #[tokio::test]

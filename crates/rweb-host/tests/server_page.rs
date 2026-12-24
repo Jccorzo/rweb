@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use rweb_host::guest::{
     Begun, GuestDriver, GuestHost, GuestLimits, GuestModule, GuestPageInfo, GuestSetup, GuestState,
-    StopReason,
+    StopReason, TURN_BYTES,
 };
 use rweb_host::server_page::{
     ANSWER_TIME, AnswerBody, LONGEST_PAUSE, Opened, RemotePage, ServerAnswer, ServerLink,
@@ -23,7 +23,7 @@ use rweb_host::server_page::{
 use rweb_host::{LocalFuture, PageId};
 use rweb_protocol::caps::CapabilityMask;
 use rweb_protocol::frame::{Compressed, Frame, FrameEncoder, StreamFlags};
-use rweb_protocol::http::{ACCEPT_PLAIN_FRAMES, HEADER_GUESTS, HEADER_MODE, MEDIA_FRAME};
+use rweb_protocol::http::{HEADER_GUESTS, HEADER_MODE, MEDIA_FRAME, Payloads, asked_level};
 use rweb_protocol::payload::{
     GuestBytes, GuestModule as Announced, RouteHeader, ServerError, ServerPage,
 };
@@ -445,7 +445,14 @@ fn opened_with(link: &Link, answer: Result<ServerAnswer, String>) -> Result<Open
 fn a_page_opens_from_its_stream_as_the_bytes_come() {
     let headers = stream_headers();
     let named = |n: &str| headers.iter().find(|(k, _)| k == n).map(|(_, v)| v.clone());
-    assert_eq!(named("accept").as_deref(), Some(ACCEPT_PLAIN_FRAMES));
+    let accept = named("accept");
+    assert_eq!(
+        accept.as_deref(),
+        Some("application/x-rweb-frame;frames=plain;level=7")
+    );
+    assert_eq!(Payloads::asked(accept.as_deref()), Payloads::Plain);
+    let level = Some(rweb_view::vocab::LEVEL);
+    assert_eq!(asked_level(accept.as_deref()), level, "what it reads");
     assert_eq!(named(HEADER_MODE).as_deref(), Some("full"));
     assert_eq!(named(HEADER_GUESTS), None, "it runs no module");
     for busy in [false, true] {
@@ -632,6 +639,92 @@ fn a_stream_that_never_names_its_page_is_given_up_on_at_its_time_bound() {
 }
 
 // ---- the exchange ---------------------------------------------------------------------------
+
+/// An output that shows `n`, small as it is sent: the uses of its template, each taken away
+/// again, stand for a little more than half of what is shown in one turn.
+fn heavy(n: u32, declares: bool) -> AnswerRecord {
+    const LABEL: usize = 8 * 1024;
+    let mut text = String::new();
+    if declares {
+        text += &format!("template 1 0 0:box label=\"{}\"\n", "x".repeat(LABEL));
+    }
+    for i in 0..TURN_BYTES / LABEL / 2 + 1 {
+        let id = 100 + i;
+        text += &format!("use_template 1 {id} 1 2\nremove {id}\n");
+    }
+    text += &format!("text 5 \"{n}\"");
+    output((BatchKind::Patch, ops(&text)), Vec::new())
+}
+
+/// What the page shows each time its work lets the thread go, until it is done.
+fn turns(live: &Live) -> Vec<String> {
+    let mut work = live.settle();
+    let mut shown = Vec::new();
+    loop {
+        let done = poll_once(&mut work).is_some();
+        shown.push(live.shown());
+        if done {
+            return shown;
+        }
+        assert!(shown.len() < 100, "it waits for something");
+    }
+}
+
+#[test]
+fn a_long_answer_lets_the_thread_go_by_what_its_batches_stand_for() {
+    let live = Live::open();
+    // The first declares the template, and is long as it is sent, too.
+    live.answer_with(&[heavy(1, true), QUIET]);
+    live.click_and_settle();
+    // Two make a turn, however few bytes they are.
+    let long: Vec<_> = (2..9).map(|n| heavy(n, false)).chain([QUIET]).collect();
+    assert!(bytes_of(&long).len() < TURN_BYTES / 16);
+    live.answer_with(&long);
+    live.click();
+    assert_eq!(turns(&live), ["3", "5", "7", "8"]);
+    // Nothing follows the last, so there is nothing to let the thread go for.
+    live.answer_with(&[heavy(9, false), heavy(10, false), QUIET]);
+    live.click();
+    assert_eq!(turns(&live), ["10"]);
+    // What stands for little is shown in one turn, however many parts it comes in.
+    let short: Vec<_> = (11..70).map(patch).chain([QUIET]).collect();
+    live.answer_with(&short);
+    live.click();
+    assert_eq!(turns(&live), ["69"]);
+}
+
+#[test]
+fn a_part_of_an_answer_that_was_waited_for_begins_a_new_turn() {
+    let live = Live::open();
+    live.answer_with(&[heavy(1, true), QUIET]);
+    live.click_and_settle();
+    let pipe = live.answer();
+    pipe.push(&bytes_of(&[heavy(2, false)]));
+    live.click();
+    let mut work = live.settle();
+    assert!(poll_once(&mut work).is_none());
+    assert_eq!(live.shown(), "2");
+    // With the one before they would be two turns.
+    pipe.push(&bytes_of(&[heavy(3, false), heavy(4, false), QUIET]));
+    pipe.close();
+    assert!(poll_once(&mut work).is_some());
+    assert_eq!(live.shown(), "4");
+}
+
+#[test]
+fn a_page_left_while_its_long_answer_lets_the_thread_go_shows_no_more_of_it() {
+    let live = Live::open();
+    live.answer_with(&[heavy(1, true), QUIET]);
+    live.click_and_settle();
+    live.answer_with(&[heavy(2, false), heavy(3, false), heavy(4, false), QUIET]);
+    live.click();
+    let mut work = live.settle();
+    assert!(poll_once(&mut work).is_none());
+    let shown = live.shown();
+    live.driver.stop(StopReason::Ended);
+    assert!(poll_once(&mut work).is_some());
+    assert_eq!(live.shown(), shown);
+}
 
 #[test]
 fn a_request_carries_the_token_its_number_and_the_page_s_input() {

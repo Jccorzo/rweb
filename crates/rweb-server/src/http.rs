@@ -71,7 +71,8 @@ use rweb_protocol::http::{
     CACHE_IMMUTABLE, GUEST_PATH_PREFIX, HEADER_GUESTS, HEADER_IDEMPOTENT, HEADER_MODE,
     HEADER_PURPOSE, HEADER_SCHEMA, HeldGuests, MEDIA_FRAME, MEDIA_RPC, MEDIA_WASM, PATH_PREFIX,
     PURPOSE_AHEAD, Payloads, RPC_PATH_PREFIX, Representation, RequestMode, RpcName,
-    SHELL_PATH_PREFIX, STATUS_AHEAD_DECLINED, VARY_PAGE, parse_guest_path, parse_schema_header,
+    SHELL_PATH_PREFIX, STATUS_AHEAD_DECLINED, VARY_PAGE, asked_level, parse_guest_path,
+    parse_schema_header,
 };
 use rweb_protocol::payload::{
     GuestBytes, GuestInput, GuestModule as GuestModuleFrame, RouteHeader, ServerError,
@@ -1134,8 +1135,8 @@ async fn page(app: &Arc<App>, req: &Parts, path: &str) -> Response {
     match repr {
         Representation::Frame => {
             let carried = Carried::asked(req, accept.as_deref());
-            let forms = Forms::asked(accept.as_deref());
-            frame_page(app, req, path, index, (params, raw), carried, forms, head)
+            let reads = Reads::asked(accept.as_deref());
+            frame_page(app, req, path, index, (params, raw), carried, reads, head)
         }
         Representation::Html | Representation::Markdown => {
             document_page(app, repr, path, route, (params, raw), &request_context(req)).await
@@ -1299,7 +1300,8 @@ fn page_runner(app: &App, route: &BoundRoute, props: &[u8]) -> Option<PageRunner
 
 /// The first frame of the interactive page at `route`, rendered with `render` from its route
 /// values as the path has them and its loader's `props`: its snapshot bytes and the view tree
-/// they build, which `<main>` is written from and the shell adopts. `None` when it cannot be
+/// they build, which `<main>` is written from and the shell adopts. Who asks for HTML names no
+/// level of the view vocabulary, so the bytes are what any reader takes. `None` when it cannot be
 /// rendered (recorded, and logged once per route) or read back.
 fn first_frame(
     app: &App,
@@ -1308,7 +1310,7 @@ fn first_frame(
     raw: Vec<(String, String)>,
     props: &[u8],
 ) -> Option<(Vec<u8>, rweb_view::Tree)> {
-    let bytes = app.frames.render(route, render, raw, props.to_vec())?;
+    let bytes = app.frames.render(route, render, raw, props.to_vec(), 0)?;
     let mut tree = rweb_view::Tree::new();
     match tree.apply_snapshot(&bytes, &rweb_view::Limits::DEFAULT) {
         Ok(_) => Some((bytes, tree)),
@@ -1456,28 +1458,33 @@ impl Carried {
     }
 }
 
-/// The forms a client takes the data of a document or scene page in, as its request said
-/// (`docs/PROTOCOL.md`, section 1).
+/// What the client of a frame stream reads, as its request said (`docs/PROTOCOL.md`, section 1):
+/// nothing that is sent to it is of a later level, or in a form it does not take.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Forms {
-    /// Of a document.
-    document: Takes,
-    /// Of a scene.
+struct Reads {
+    /// The level of the view vocabulary, 0 when it said none.
+    level: u32,
+    /// The form of a scene.
     scene: SceneForm,
 }
 
-impl Forms {
+impl Reads {
     /// What a request whose `Accept` value is `accept` said.
     fn asked(accept: Option<&str>) -> Self {
         Self {
-            document: Takes::asked(accept),
+            level: asked_level(accept).unwrap_or(0),
             scene: SceneForm::asked(accept),
         }
+    }
+
+    /// The form of a document.
+    fn document(self) -> Takes {
+        Takes::at(self.level)
     }
 }
 
 /// A page's frame stream. `params` are its route values decoded (the loader's) and as the
-/// path has them (the first frame's).
+/// path has them (the first frame's), and `reads` what its client said it reads.
 #[allow(clippy::too_many_arguments)]
 fn frame_page(
     app: &Arc<App>,
@@ -1486,7 +1493,7 @@ fn frame_page(
     route_index: usize,
     params: (RouteParams, Vec<(String, String)>),
     carried: Carried,
-    forms: Forms,
+    reads: Reads,
     head: bool,
 ) -> Response {
     let (params, raw) = params;
@@ -1568,7 +1575,7 @@ fn frame_page(
                     app: app.clone(),
                     kind,
                     route_index,
-                    forms,
+                    reads,
                 }),
             })
         }
@@ -1581,7 +1588,7 @@ fn frame_page(
             };
             // Start the loader first, so it runs while the start of the stream is sent.
             let loading = Some(spawn_load(route, params, wants, &ctx));
-            let start = stream_start(app, route, shape, raw, req, &ctx, path, forms);
+            let start = stream_start(app, route, shape, raw, req, &ctx, path, reads);
             match (start.next, loading) {
                 (Some(next), Some(task)) => BodyState::Ready {
                     bytes: start.bytes,
@@ -1605,13 +1612,12 @@ fn frame_page(
         }
     };
     let (parts, _) = res.into_parts();
-    let level = app.config.zstd_level;
     Response::from_parts(
         parts,
         Body::new(FrameBody {
             state,
             carried,
-            level,
+            level: app.config.zstd_level,
         }),
     )
 }
@@ -1625,7 +1631,7 @@ struct StreamStart {
 }
 
 /// The start of a `shape` stream of `route`, for request `req` (of `path`, in context `ctx`),
-/// whose client takes a page's data as `forms` says.
+/// whose client reads what `reads` says.
 #[allow(clippy::too_many_arguments)]
 fn stream_start(
     app: &Arc<App>,
@@ -1635,7 +1641,7 @@ fn stream_start(
     req: &Parts,
     ctx: &Arc<RequestContext>,
     path: &str,
-    forms: Forms,
+    reads: Reads,
 ) -> StreamStart {
     let frame_only = shape == StreamShape::FrameOnly;
     let part = match shape {
@@ -1662,6 +1668,7 @@ fn stream_start(
         app: app.clone(),
         render,
         params: raw,
+        level: reads.level,
     });
     let pushed = guest
         .as_ref()
@@ -1692,6 +1699,7 @@ fn stream_start(
                     .position(|r| r.pattern.as_str() == pattern)
                     .unwrap_or_default(),
                 params: job.params,
+                level: job.level,
                 path: path.to_owned(),
                 site,
                 ctx: ctx.clone(),
@@ -1713,7 +1721,7 @@ fn stream_start(
             encoder,
             frame: match (first_frame, route.meta.data) {
                 (Some(job), _) => FrameJob::First(job),
-                (None, Some(_)) => FrameJob::Data(app.clone(), forms),
+                (None, Some(_)) => FrameJob::Data(app.clone(), reads),
                 (None, None) => FrameJob::Nothing,
             },
         }),
@@ -1774,6 +1782,8 @@ struct ServerJob {
     route_index: usize,
     /// Its route values as the path has them.
     params: Vec<(String, String)>,
+    /// The level of the view vocabulary its client reads: the instance's, as long as it lives.
+    level: u32,
     path: String,
     /// The `Host` it was loaded from.
     site: String,
@@ -1809,6 +1819,7 @@ async fn server_rest(
         app,
         route_index,
         params,
+        level,
         path,
         site,
         ctx,
@@ -1839,7 +1850,8 @@ async fn server_rest(
     let start = rweb_view::guest::encode_input(&[rweb_view::guest::Input::Start(
         rweb_view::guest::Start {
             contract: rweb_view::guest::CONTRACT,
-            level: Some(rweb_view::vocab::LEVEL),
+            // Not what this server writes, but what the page's reader reads.
+            level: Some(level),
             origin: Some(
                 app.config
                     .public_origin
@@ -1869,10 +1881,10 @@ async fn server_rest(
     };
     match pages.create(def, start, site, ctx).await {
         Ok(created) => {
-            let level = app.config.zstd_level;
+            let zstd_level = app.config.zstd_level;
             let frame = app
                 .frames
-                .first_frame(pattern, created.frame, payloads, level);
+                .first_frame(pattern, created.frame, payloads, zstd_level);
             let Some(frame) = frame else {
                 return fail(encoder, 500, "the server could not send this page".into());
             };
@@ -1913,8 +1925,8 @@ async fn server_rest(
 enum FrameJob {
     /// An interactive page's first frame.
     First(FirstFrameJob),
-    /// A document or scene page's data (its load rendered it), in the forms the client takes.
-    Data(Arc<App>, Forms),
+    /// A document or scene page's data (its load rendered it), in the form the client reads.
+    Data(Arc<App>, Reads),
     /// None: the page has neither.
     Nothing,
 }
@@ -1926,6 +1938,8 @@ struct FirstFrameJob {
     render: rweb::guest::RenderFn,
     /// Its route values as the path has them.
     params: Vec<(String, String)>,
+    /// The level of the view vocabulary its client reads.
+    level: u32,
 }
 
 /// What a page-data stream needs once its loader has finished.
@@ -1935,8 +1949,8 @@ struct DataJob {
     kind: DataKind,
     /// The page's route (in `app.bundle.routes`).
     route_index: usize,
-    /// The forms the client takes it in.
-    forms: Forms,
+    /// What the client reads.
+    reads: Reads,
 }
 
 /// The guest module a page's stream announces, and what its input needs besides the loader's
@@ -2159,7 +2173,13 @@ fn after_load(
                 let sent = job
                     .app
                     .frames
-                    .render(route, job.render, job.params, loaded.props.clone())
+                    .render(
+                        route,
+                        job.render,
+                        job.params,
+                        loaded.props.clone(),
+                        job.level,
+                    )
                     .and_then(|raw| {
                         let level = job.app.config.zstd_level;
                         job.app.frames.first_frame(route, raw, payloads, level)
@@ -2222,13 +2242,13 @@ fn after_load(
                 FrameJob::First(job) => job
                     .app
                     .frames
-                    .render(route, job.render, job.params, loaded.props)
+                    .render(route, job.render, job.params, loaded.props, job.level)
                     .and_then(|raw| {
                         let level = job.app.config.zstd_level;
                         job.app.frames.first_frame(route, raw, payloads, level)
                     }),
-                FrameJob::Data(app, forms) => {
-                    page_data(&app, route, loaded.rendered, payloads, forms).map(|sent| {
+                FrameJob::Data(app, reads) => {
+                    page_data(&app, route, loaded.rendered, payloads, reads).map(|sent| {
                         whole = sent.parts.is_some_and(|p| p.at_end());
                         sent.frame
                     })
@@ -2259,7 +2279,7 @@ fn after_load(
                 status: 500,
                 message: "the server could not render this page".into(),
             };
-            let Some(sent) = page_data(&job.app, route, loaded.rendered, payloads, job.forms)
+            let Some(sent) = page_data(&job.app, route, loaded.rendered, payloads, job.reads)
                 .filter(|sent| sent.kind == job.kind)
             else {
                 // The page rendered no data (recorded, and logged once per route).
@@ -2311,7 +2331,7 @@ struct PageDataFrames {
     parts: Option<ContentParts>,
 }
 
-/// The data of a document or scene page whose load rendered `rendered`, in the form `forms` says of
+/// The data of a document or scene page whose load rendered `rendered`, in the form `reads` says of
 /// it, or as its value when it has no such form; `None` when it rendered none, or its frame cannot
 /// be made (recorded, and logged once per route).
 fn page_data(
@@ -2319,7 +2339,7 @@ fn page_data(
     route: &str,
     rendered: Option<Result<Rendered, RenderError>>,
     payloads: Payloads,
-    forms: Forms,
+    reads: Reads,
 ) -> Option<PageDataFrames> {
     let data = match rendered {
         Some(Ok(rendered)) => rendered.into_data(),
@@ -2337,11 +2357,11 @@ fn page_data(
     };
     let level = app.config.zstd_level;
     let asked = match &data {
-        PageData::Document(doc) if forms.document == Takes::View => app
+        PageData::Document(doc) if reads.document() == Takes::View => app
             .frames
             .content(route, doc, payloads, level)
             .map(|(frame, parts)| (frame, Some(parts))),
-        PageData::Scene(scene) if forms.scene == SceneForm::Written => app
+        PageData::Scene(scene) if reads.scene == SceneForm::Written => app
             .frames
             .scene(route, scene, payloads, level)
             .map(|frame| (frame, None)),

@@ -8,7 +8,8 @@ use rweb::doc::{
     Alignment, CodeBlock, DocBlock, Document, ImageBlock, InlineSpan, ListBlock, TableBlock,
 };
 use rweb_view::{
-    Element, Error, ErrorKind, Limits, NodeId, NodeKind, Tree, batches, encode_sized, parse_ops,
+    Element, Error, ErrorKind, Limits, NodeId, NodeKind, TemplateId, Tree, batches, encode,
+    encode_sized, parse_ops,
 };
 
 // ---- documents ------------------------------------------------------------------------------
@@ -535,6 +536,42 @@ fn a_later_frame_is_blocks() {
             kind: ErrorKind::OverlongInteger
         }
     );
+}
+
+#[test]
+fn an_article_has_no_templates() {
+    let (reader, _) = ContentReader::first(&bytes(&[EMPTY])).unwrap();
+    // One short article that stands for many blocks, each of them a use.
+    let with = "create 1 article fallback=box\nroot 1\n\
+                template 1 0 0:rule fallback=box\nuse_template 1 2 1 0\nuse_template 1 3 1 1";
+    let alone = "create 1 article fallback=box\nroot 1\ncreate 2 rule fallback=box\n\
+                 insert 1 0 2\ntemplate 1 0 0:rule fallback=box";
+    let used = "create 1 article fallback=box\nroot 1\nuse_template 1 2 1 0";
+    let at = |ops: &str| encode(&parse_ops(ops).unwrap()).len();
+    let declared = |ops: &str| Error {
+        offset: at(ops.split_once("\ntemplate").unwrap().0),
+        kind: ErrorKind::TooManyTemplates { limit: 0 },
+    };
+    let missing = Error {
+        offset: at(EMPTY),
+        kind: ErrorKind::NoSuchTemplate(TemplateId::new(1).unwrap()),
+    };
+    for (article, refused) in [
+        (with, declared(with)),
+        (alone, declared(alone)),
+        (used, missing),
+    ] {
+        // Behind another article too, where it is that much further on.
+        for before in [&[][..], &[RULE]] {
+            let frame = bytes(&[before, &[article]].concat());
+            let error = Err(ContentError::View(Error {
+                offset: bytes(before).len() + 1 + refused.offset,
+                kind: refused.kind.clone(),
+            }));
+            assert_eq!(ContentReader::first(&frame).map(|_| ()), error, "{article}");
+            assert_eq!(reader.clone().more(&frame).map(|_| ()), error, "{article}");
+        }
+    }
 }
 
 #[test]

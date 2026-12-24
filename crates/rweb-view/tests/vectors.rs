@@ -10,11 +10,14 @@
 //! ```
 
 use std::fmt::Write as _;
+use std::ops::Range;
 use std::path::PathBuf;
 
+use rweb_view::url::Url;
 use rweb_view::{
-    ControlValue, Event, Field, Limits, NodeId, Op, RowRange, Tree, decode, decode_events, encode,
-    encode_events, parse_ops,
+    BatchKind, ControlValue, Desc, DescContent, Element, Event, Field, Limits, NodeId, NodeKind,
+    Op, Producer, Props, RowRange, Tree, decode, decode_events, encode, encode_events, parse_ops,
+    template,
 };
 use serde_json::Value as Json;
 
@@ -25,6 +28,8 @@ enum Input {
     Ops(&'static str),
     /// Raw bytes in hex, for input no operation can express.
     Bytes(&'static str),
+    /// What a producer sends for a page, to a reader that knows templates.
+    Produced(Vec<Op>),
 }
 
 struct Step {
@@ -81,6 +86,44 @@ fn raw(name: &'static str, hex: &'static str) -> Step {
         input: Input::Bytes(hex),
         canonical: false,
     }
+}
+
+/// A patch of these operations that is refused, given as its bytes: too many or too long to be read
+/// as text.
+fn long(name: &'static str, ops: &str) -> Step {
+    let ops = parse_ops(ops).unwrap_or_else(|e| panic!("{name}: {e}"));
+    raw(name, hex(&encode(&ops)).leak())
+}
+
+/// A template of a box with `texts` texts in it, its bounds aside.
+fn of_texts(id: u32, texts: usize) -> String {
+    let text = " 1:text \"a\" bold=true".repeat(texts);
+    format!("template {id} 0 0:box bold=true{text}")
+}
+
+/// A template whose 64 nodes are 255 operations, and so many uses of it, each taken away again
+/// with one more, that the last of them passes the bound on operations.
+fn more_operations_than_a_batch_may_have() -> String {
+    let uses = (0..513).map(|i| {
+        let first = 100 + i * 64;
+        format!("\nuse_template 3 {first} 1 0\nremove {first}")
+    });
+    of_texts(3, 63) + &uses.collect::<String>()
+}
+
+/// A template with one hole in 2,400 properties, which no level has and any reader skips, and a use
+/// that fills it with 7,100 bytes: 17 MB.
+fn more_bytes_than_a_batch_may_have() -> String {
+    let places = (0..2400).map(|i| format!(" ?{}=$1", 1001 + 2 * i));
+    let value = "x".repeat(7100);
+    let places: String = places.collect();
+    format!("template 3 1 0:box{places}\nuse_template 3 100 1 0 \"{value}\"")
+}
+
+/// Templates of one empty box, with the ids from 3 on.
+fn templates(count: u32) -> String {
+    let all = (3..3 + count).map(|id| format!("template {id} 0 0:box\n"));
+    all.collect()
 }
 
 fn sources() -> Vec<Source> {
@@ -561,7 +604,419 @@ insert 1 2 300
                 ),
             ],
         },
+        Source {
+            file: "17-templates.json",
+            about: "Templates (docs/VIEW.md, section 20): a page that declares one and uses it for two rows of a list, which is the page the next step sends row by row; a use in a later patch, with the later changes to its nodes by their ids; a template with a hole of every type, one that is a whole page, and what a reader does not know in one; then what is refused, in a template, in a use and in what the uses write out, and that a refused batch adds no template; then a snapshot, which begins again with none, and one that is refused and leaves those there were. A step's dump shows the nodes only: the steps that use a template say which there are. Then the bounds: on what the uses of a batch write out, on the nodes of a template, on the values of a use and on how many templates there are. Last, the first page as a reader sees it that does not know the level: the same bytes with the two records under tags no level has, which are even, so it refuses them.",
+            steps: vec![
+                Step {
+                    name: "two rows of one template",
+                    snapshot: true,
+                    canonical: false,
+                    input: Input::Ops(TEMPLATES),
+                },
+                Step {
+                    name: "the same rows without it",
+                    snapshot: true,
+                    canonical: true,
+                    input: Input::Ops(TEMPLATES_PLAIN),
+                },
+                Step {
+                    name: "the page again",
+                    snapshot: true,
+                    canonical: false,
+                    input: Input::Ops(TEMPLATES),
+                },
+                patch(
+                    "a row of a template declared before, in the place of another",
+                    "remove 3\nuse_template 1 12 2 1 11 url:\"/orders/11\" \"Order 11\"",
+                ),
+                patch(
+                    "changes to nodes of uses, by their ids",
+                    "text 8 \"Nine\"\nset 14 label=\"last\"\nclear 12 gap",
+                ),
+                patch(
+                    "a hole of every type",
+                    "template 2 8 0:box key=$1 clickable=$2 flow=$3 gap=$4 background=$5 1:heading fallback=box heading_level=$6 2:text $7 1:link_box fallback=box href=$8\nuse_template 2 20 1 1 \"k\" true enum:1 0.5px #01020304 3 \"t\" url:\"/u\"",
+                ),
+                patch(
+                    "holes in two places, one of them properties of two enumerated types, a text that is empty, and no hole at all",
+                    "template 3 2 0:box key=$1 flow=$2 justify=$2 1:text $1 label=$1\ntemplate 4 0 0:text \"the same\"\nuse_template 3 30 1 2 \"\" enum:1\nuse_template 4 32 1 3\nuse_template 4 33 1 4",
+                ),
+                patch(
+                    "a template that a patch declared, in the next one",
+                    "use_template 4 34 1 5",
+                ),
+                patch(
+                    "what the reader does not know: an element, a property and values",
+                    "template 5 3 0:?1040 fallback=box flow=$1 gap=$2 ?1001=x\"00ff\" ?1003=$3 1:text \"in it\"\nuse_template 5 40 1 5 enum:99 length:x\"0900000041\" \"any\"",
+                ),
+                raw("a template with id 0", "1006000003000100"),
+                raw("a template with no node", "10020600"),
+                raw("more holes than a template may have", "1006064103000100"),
+                raw("a node longer than its template", "1006060004000100"),
+                raw("a first node inside another", "1006060003010100"),
+                raw("two first nodes", "100a06000300010003000100"),
+                raw(
+                    "a node two deeper than the one before it",
+                    "100a06000300010003020100",
+                ),
+                raw("an element of 0", "1006060003000000"),
+                raw("a hole past those it says it has", "10080601050002000002"),
+                raw("a hole no node has", "10080602050002000001"),
+                raw(
+                    "one hole for a string and a bool",
+                    "100a06010700010001010701",
+                ),
+                raw(
+                    "a node's properties out of order",
+                    "100a06010700010001010101",
+                ),
+                raw(
+                    "a hole in an unknown property that is not skippable",
+                    "10080601050001000201",
+                ),
+                raw(
+                    "a fixed value that is not of its type",
+                    "100a06000700010007000102",
+                ),
+                raw("a use of template 0", "120400320106"),
+                raw("a use whose first node is 0", "120404000106"),
+                raw("a use with no index", "1203043201"),
+                raw("a value of a type there is not", "1206013202010800"),
+                raw("a bool of 2", "1206013202010102"),
+                raw("a length that is no number", "120a0132020102000000c07f"),
+                raw("a string longer than its use", "120701320201040261"),
+                raw("a string that is not UTF-8", "1207013202010401ff"),
+                raw("a URL no page may lead to", "1209013202010503613a62"),
+                patch("an id another template has", "template 1 0 0:box"),
+                patch(
+                    "two templates of one batch with the same id",
+                    "template 6 0 0:box\ntemplate 6 0 0:text",
+                ),
+                patch("a template there is not", "use_template 6 50 1 0"),
+                patch(
+                    "a template declared after its use",
+                    "use_template 6 50 1 0\ntemplate 6 0 0:box",
+                ),
+                patch(
+                    "fewer values than holes",
+                    "use_template 1 50 2 0 8 url:\"/\"",
+                ),
+                patch(
+                    "more values than holes",
+                    "use_template 1 50 2 0 8 url:\"/\" \"a\" \"b\"",
+                ),
+                patch(
+                    "a value of another type than its hole's",
+                    "use_template 1 50 2 0 8 \"/\" \"a\"",
+                ),
+                patch(
+                    "a node's id that is in the tree",
+                    "use_template 1 11 2 0 8 url:\"/\" \"a\"",
+                ),
+                patch(
+                    "ids past the last there is",
+                    "use_template 1 4294967294 2 0 8 url:\"/\" \"a\"",
+                ),
+                patch(
+                    "a place under a node there is not",
+                    "use_template 1 50 99 0 8 url:\"/\" \"a\"",
+                ),
+                patch(
+                    "a place under itself",
+                    "use_template 1 50 50 0 8 url:\"/\" \"a\"",
+                ),
+                patch(
+                    "a place past the end",
+                    "use_template 1 50 2 9 8 url:\"/\" \"a\"",
+                ),
+                patch(
+                    "a row where no row may be",
+                    "use_template 1 50 1 0 8 url:\"/\" \"a\"",
+                ),
+                patch(
+                    "a row with the index of another",
+                    "use_template 1 50 2 1 9 url:\"/\" \"a\"",
+                ),
+                patch(
+                    "a text for a node that holds none",
+                    "template 6 1 0:box $1\nuse_template 6 50 1 0 \"a\"",
+                ),
+                patch(
+                    "a template and its use, and then an error",
+                    "template 6 0 0:box\nuse_template 6 50 1 0\nremove 99",
+                ),
+                patch("the template of the refused batch", "use_template 6 50 1 0"),
+                patch(
+                    "a template, and then an error that only the end of the batch has",
+                    "template 6 0 0:box\ncreate 60 box",
+                ),
+                patch("the template of that batch", "use_template 6 50 1 0"),
+                Step {
+                    name: "a whole page of one template",
+                    snapshot: true,
+                    canonical: false,
+                    input: Input::Ops(
+                        "template 1 1 0:box 1:text \"Hello\" 1:text $1\nuse_template 1 1 root \"you\"",
+                    ),
+                },
+                patch(
+                    "a template of the page before",
+                    "use_template 2 50 1 0 \"k\" true enum:1 0.5px #01020304 3 \"t\" url:\"/u\"",
+                ),
+                patch(
+                    "its id is free",
+                    "template 2 0 0:box\nuse_template 2 50 1 0",
+                ),
+                Step {
+                    name: "a snapshot that uses one it does not declare",
+                    snapshot: true,
+                    canonical: false,
+                    input: Input::Ops("use_template 1 1 root \"you\""),
+                },
+                patch(
+                    "a template there was before the refused snapshot",
+                    "use_template 2 51 1 1",
+                ),
+                long(
+                    "uses that stand for more operations than a batch may have",
+                    &more_operations_than_a_batch_may_have(),
+                ),
+                long(
+                    "a use that stands for more bytes than a batch may have",
+                    &more_bytes_than_a_batch_may_have(),
+                ),
+                long("a template of 65 nodes", &of_texts(3, 64)),
+                long(
+                    "a use with 65 values",
+                    &format!("use_template 1 100 1 0{}", " \"\"".repeat(65)),
+                ),
+                patch(
+                    "with the two there are, as many templates as a tree may have",
+                    templates(62).leak(),
+                ),
+                patch("one template more", "template 65 0 0:box"),
+                Step {
+                    name: "the first page, to a reader that does not know the level",
+                    snapshot: true,
+                    canonical: false,
+                    input: Input::Ops(TEMPLATES_UNKNOWN),
+                },
+            ],
+        },
+        Source {
+            file: "18-rows.json",
+            about: "The rows of long lists as a producer sends them to a reader that knows templates (docs/VIEW.md, section 20). Each step is what one producer makes of the page the step's dump shows, the steps in order; a snapshot after the first is of one that was told its reader no longer follows. So a producer in any language, given the same pages, writes these bytes. The steps: rows that are alike; the list moved on, by a row that is a use of what was declared before; what was the same in all of them differing in some; rows of a second kind among them; rows that are alike but have too little in common for a template to pay, and one that no other is like; the same page, which sends nothing; two rows whose own lists hold rows, alike and not; and the view whole again, which declares anew what it uses, before one row more of it. Then what a rule only near this one gets wrong: one row that says another word, which gets a template because there is one of its kind; two rows whose template goes on from the last of their kind and not from the first; two new kinds in one batch, their templates in the order of the first row of each, and the same two the other way round; a whole view after a node in two of its rows was replaced, whose ids count up only as far as that node; the rows in rows of two kinds, looked at in the order of the batch and not a kind at a time; and a row of more nodes than a template may have, whose inner row is looked at together with the rows around it.",
+            steps: rows(),
+        },
     ]
+}
+
+/// The pages of `18-rows.json`, and what a producer sends for each.
+fn rows() -> Vec<Step> {
+    let mut producer = Producer::for_level(Limits::DEFAULT, template::LEVEL);
+    let sent = |state| move |index| order(index, state, None);
+    let late = |index| order(index, "late", Some("It is snowing."));
+    // Each of its values is its own.
+    let named = |index: u32| {
+        known(Element::Row, vec![], |p| {
+            p.set_row_index(index);
+            p.set_key(format!("a{index}"));
+            p.set_label(format!("b{index}"));
+            p.set_name(format!("c{index}"));
+            p.set_tooltip(format!("d{index}"));
+            p.set_value(format!("e{index}"));
+        })
+    };
+    let holds = |index, inner| known(Element::Row, vec![inner], |p| p.set_row_index(index));
+    let of_lists = |index, held: Range<u32>| holds(index, list(held.map(sent("sent"))));
+    let parcel = |index| {
+        let words = [format!("Order {index}"), "sent".into()].map(Desc::text);
+        made_of(index, "a parcel", words.into())
+    };
+    // An order that has no word yet.
+    let empty = |index| {
+        let nothing = known(Element::Box, vec![], |_| {});
+        let words = vec![Desc::text(format!("Order {index}")), nothing];
+        made_of(index, "an order", words)
+    };
+    // Thirteen of these rows have 65 strings, one more than a template has holes.
+    let of_named = |index, held: Range<u32>| holds(index, list(held.map(named)));
+    let of_three_kinds = |index| {
+        let rows = [late(0), late(1), named(30), named(31)];
+        let more = [sent("sent")(32), sent("sent")(33)];
+        let inner = list(rows.into_iter().chain(more));
+        let words = Desc::text("Three kinds");
+        known(Element::Row, vec![words, inner], |p| p.set_row_index(index))
+    };
+    // A row of 65 nodes, one more than a template may have: itself, the list and what that holds.
+    let of_boxes = |index| {
+        let boxes = (0..57).map(|_| known(Element::Box, vec![], |_| {}));
+        let held = boxes.chain([list([sent("sent")(0)])]).collect();
+        known(Element::Row, held, |p| p.set_row_index(index))
+    };
+    // A row that holds `first`, and after it a list of one order.
+    let after = |index, first| {
+        let held = vec![first, list([sent("sent")(0)])];
+        known(Element::Row, held, |p| p.set_row_index(index))
+    };
+    let pages = [
+        ("rows that are alike", list((7..10).map(sent("sent")))),
+        (
+            "one row more, and one less",
+            list((8..11).map(sent("sent"))),
+        ),
+        (
+            "a word that is another in some of the new rows",
+            list([
+                sent("sent")(10),
+                sent("packed")(11),
+                sent("packed")(12),
+                sent("sent")(13),
+            ]),
+        ),
+        (
+            "rows of two kinds",
+            list([
+                sent("lost")(13),
+                late(14),
+                late(15),
+                sent("lost")(16),
+                late(17),
+            ]),
+        ),
+        (
+            "rows with too little in common for a template, and one that no other is like",
+            list([named(18), named(19), late(20), of_lists(21, 0..1)]),
+        ),
+        (
+            "the same rows",
+            list([named(18), named(19), late(20), of_lists(21, 0..1)]),
+        ),
+        (
+            "lists in rows that are alike",
+            list([of_lists(30, 0..3), of_lists(31, 3..6)]),
+        ),
+        (
+            "lists in rows that are not alike",
+            list([of_lists(32, 6..9), of_lists(33, 9..10)]),
+        ),
+        ("the view whole again", list((0..4).map(sent("sent")))),
+        ("one row more of it", list((1..5).map(sent("sent")))),
+        (
+            "a row that says another word, alone in its batch",
+            list((1..5).map(sent("sent")).chain([sent("lost")(5)])),
+        ),
+        (
+            "the word of the first rows again, in a box that says another",
+            list([sent("lost")(5), parcel(6), parcel(7)]),
+        ),
+        (
+            "a whole view with rows of two kinds, fewer of the first",
+            list(
+                [10, 11]
+                    .map(sent("sent"))
+                    .into_iter()
+                    .chain((12..15).map(late)),
+            ),
+        ),
+        (
+            "a whole view with more of the first, which is the other kind",
+            list((20..23).map(late).chain([23, 24].map(sent("sent")))),
+        ),
+        (
+            "a whole view with a box in two rows where the others have a text",
+            list([sent("sent")(30), empty(31), empty(32), sent("sent")(33)]),
+        ),
+        ("the text there", list((30..34).map(sent("sent")))),
+        (
+            "a whole view of the same rows, in two of which a node came later",
+            list((30..34).map(sent("sent"))),
+        ),
+        (
+            "a whole view of rows alike that hold many",
+            list([of_named(40, 0..13), of_named(41, 0..13)]),
+        ),
+        (
+            "one row like them, one with too many values of its own, and between them another",
+            list([
+                of_named(42, 0..13),
+                of_three_kinds(43),
+                of_named(44, 13..26),
+            ]),
+        ),
+        (
+            "a whole view with a row of more nodes than a template may have, and in it one like the next",
+            list([of_boxes(50), sent("sent")(51)]),
+        ),
+        (
+            "a row with a box and a list of one row, and one like that beside it",
+            list([
+                after(60, known(Element::Box, vec![], |_| {})),
+                sent("sent")(61),
+            ]),
+        ),
+        (
+            "a text where the box was, which is a later node",
+            list([after(60, Desc::text("Later")), sent("sent")(61)]),
+        ),
+        (
+            "a whole view of it, with one template for the row after that text and the one beside",
+            list([after(60, Desc::text("Later")), sent("sent")(61)]),
+        ),
+    ];
+    let steps = pages.into_iter().map(|(name, page)| {
+        if name.contains("whole") {
+            producer.resync();
+        }
+        let sent = producer.render(&page).expect(name);
+        Step {
+            name,
+            snapshot: sent.kind == BatchKind::Snapshot,
+            input: Input::Produced(sent.ops),
+            canonical: false,
+        }
+    });
+    steps.collect()
+}
+
+fn known(element: Element, children: Vec<Desc>, set: impl Fn(&mut Props)) -> Desc {
+    let mut props = Props::new();
+    set(&mut props);
+    Desc {
+        kind: NodeKind::Known(element),
+        props,
+        content: DescContent::Children(children),
+    }
+}
+
+/// Row `index` of a list of orders: a link to the order, with what it is and, in some, why.
+fn order(index: u32, state: &str, why: Option<&str>) -> Desc {
+    let mut words = vec![Desc::text(format!("Order {index}")), Desc::text(state)];
+    words.extend(why.map(Desc::text));
+    made_of(index, "an order", words)
+}
+
+/// Row `index` of a list of orders: a link to the order with `words`, in a box that says `label`.
+fn made_of(index: u32, label: &str, words: Vec<Desc>) -> Desc {
+    let inside = known(Element::Box, words, |p| p.set_label(label));
+    let link = known(Element::LinkBox, vec![inside], |p| {
+        p.set_href(Url::new(format!("/orders/{index}")).expect("a URL"));
+    });
+    known(Element::Row, vec![link], |p| p.set_row_index(index))
+}
+
+/// A list of 1,000 rows that holds `rows`.
+fn list(rows: impl IntoIterator<Item = Desc>) -> Desc {
+    let rest = known(Element::ListRest, vec![], |_| {});
+    known(
+        Element::List,
+        rows.into_iter().chain([rest]).collect(),
+        |p| {
+            p.set_total_rows(1000);
+            p.set_row_height(20);
+        },
+    )
 }
 
 const ARTICLE_OVER: &str = r#"
@@ -1102,6 +1557,69 @@ text 11 "100 orders in all"
 insert 10 0 11
 "#;
 
+const TEMPLATES: &str = r#"
+create 1 box
+root 1
+create 2 list fallback=box
+set 2 total_rows=100 row_height=20
+insert 1 0 2
+template 1 3 0:row fallback=box gap=4px row_index=$1 1:link_box fallback=box href=$2 2:text $3
+use_template 1 3 2 0 7 url:"/orders/7" "Order 7"
+use_template 1 6 2 1 9 url:"/orders/9" "Order 9"
+create 9 list_rest fallback=box
+insert 2 2 9
+create 10 text
+text 10 "100 orders in all"
+insert 9 0 10
+"#;
+
+const TEMPLATES_PLAIN: &str = r#"
+create 1 box
+root 1
+create 2 list fallback=box
+set 2 total_rows=100 row_height=20
+insert 1 0 2
+create 3 row fallback=box
+set 3 gap=4px row_index=7
+insert 2 0 3
+create 4 link_box fallback=box
+set 4 href="/orders/7"
+insert 3 0 4
+create 5 text
+text 5 "Order 7"
+insert 4 0 5
+create 6 row fallback=box
+set 6 gap=4px row_index=9
+insert 2 1 6
+create 7 link_box fallback=box
+set 7 href="/orders/9"
+insert 6 0 7
+create 8 text
+text 8 "Order 9"
+insert 7 0 8
+create 9 list_rest fallback=box
+insert 2 2 9
+create 10 text
+text 10 "100 orders in all"
+insert 9 0 10
+"#;
+
+const TEMPLATES_UNKNOWN: &str = r#"
+create 1 box
+root 1
+create 2 list fallback=box
+set 2 total_rows=100 row_height=20
+insert 1 0 2
+?1040 x"01030e001a011300050000008040810101050113014702050202000003"
+?1042 x"01030200070705092f6f72646572732f3704074f726465722037"
+?1042 x"01060201070905092f6f72646572732f3904074f726465722039"
+create 9 list_rest fallback=box
+insert 2 2 9
+create 10 text
+text 10 "100 orders in all"
+insert 9 0 10
+"#;
+
 // ---- generating -----------------------------------------------------------------------------
 
 fn hex(bytes: &[u8]) -> String {
@@ -1129,6 +1647,23 @@ fn apply(t: &mut Tree, snapshot: bool, bytes: &[u8]) -> Result<(), rweb_view::Er
     }
 }
 
+/// Writes the records of `ops`, and gives their bytes.
+fn write_records(out: &mut String, ops: &[Op]) -> Vec<u8> {
+    writeln!(out, "      \"records\": [").unwrap();
+    for (j, op) in ops.iter().enumerate() {
+        let comma = if j + 1 < ops.len() { "," } else { "" };
+        writeln!(
+            out,
+            "        [{}, \"{}\"]{comma}",
+            q(&op.to_string()),
+            hex(&encode(std::slice::from_ref(op)))
+        )
+        .unwrap();
+    }
+    writeln!(out, "      ],").unwrap();
+    encode(ops)
+}
+
 fn generate(src: &Source) -> String {
     let mut out = String::new();
     writeln!(out, "{{\n  \"about\": {},\n  \"steps\": [", q(src.about)).unwrap();
@@ -1144,19 +1679,11 @@ fn generate(src: &Source) -> String {
                 if step.canonical {
                     writeln!(out, "      \"canonical\": true,").unwrap();
                 }
-                writeln!(out, "      \"records\": [").unwrap();
-                for (j, op) in ops.iter().enumerate() {
-                    let comma = if j + 1 < ops.len() { "," } else { "" };
-                    writeln!(
-                        out,
-                        "        [{}, \"{}\"]{comma}",
-                        q(&op.to_string()),
-                        hex(&encode(std::slice::from_ref(op)))
-                    )
-                    .unwrap();
-                }
-                writeln!(out, "      ],").unwrap();
-                encode(&ops)
+                write_records(&mut out, &ops)
+            }
+            Input::Produced(ops) => {
+                writeln!(out, "      \"produced\": true,").unwrap();
+                write_records(&mut out, ops)
             }
             Input::Bytes(h) => {
                 writeln!(out, "      \"bytes\": \"{h}\",").unwrap();
@@ -1508,6 +2035,8 @@ fn each_step_decodes_to_its_dump_or_its_error() {
                     );
                     assert_eq!(e.kind.code(), str_of(expected, "code"), "{file}: {name}");
                     assert_eq!(tree, before, "{file}: {name}: the tree is unchanged");
+                    let same = tree.templates().eq(before.templates());
+                    assert!(same, "{file}: {name}: and so are its templates");
                     refusals += 1;
                 }
                 (r, expected) => panic!("{file}: {name}: {r:?}, expected {expected:?}"),
@@ -1529,6 +2058,36 @@ fn each_step_decodes_to_its_dump_or_its_error() {
         }
     }
     assert!(refusals >= 20, "{refusals}");
+}
+
+#[test]
+fn a_producer_given_the_same_pages_writes_the_same_bytes() {
+    let mut steps = 0;
+    for (file, v) in vector_files() {
+        let Some(all) = v["steps"].as_array() else {
+            continue;
+        };
+        let mut producer = Producer::for_level(Limits::DEFAULT, template::LEVEL);
+        let mut tree = Tree::new();
+        for step in all.iter().filter(|step| step["produced"] == true) {
+            let name = str_of(step, "name");
+            let records = step["records"].as_array().unwrap();
+            let bytes: Vec<u8> = records
+                .iter()
+                .flat_map(|r| unhex(r[1].as_str().unwrap()))
+                .collect();
+            let snapshot = str_of(step, "kind") == "snapshot";
+            apply(&mut tree, snapshot, &bytes).unwrap();
+            if snapshot {
+                producer.resync();
+            }
+            let page = Desc::of_tree(&tree).unwrap();
+            let sent = producer.render(&page).unwrap();
+            assert_eq!(sent.encode(), bytes, "{file}: {name}");
+            steps += 1;
+        }
+    }
+    assert!(steps >= 10, "{steps}");
 }
 
 #[test]

@@ -241,6 +241,18 @@ pub async fn actions_guest(rt: &Runtime, origin: &str, id: u64) -> GuestPage {
 /// The interactive page `route` of order `id` as a guest page of `rt` for `origin`: the
 /// page's module on the Wasmtime engine, started and settled.
 pub async fn order_guest(rt: &Runtime, origin: &str, route: &str, id: u64) -> GuestPage {
+    let engine = Rc::new(rweb_guest::WasmtimeEngine::with_time_held().unwrap());
+    order_guest_in(rt, engine, origin, route, id).await
+}
+
+/// [`order_guest`], in `engine`.
+pub async fn order_guest_in(
+    rt: &Runtime,
+    engine: Rc<dyn GuestEngine>,
+    origin: &str,
+    route: &str,
+    id: u64,
+) -> GuestPage {
     let bytes = module_of(route);
     // The archive is of no order.
     let params = match route.contains("{id}") {
@@ -251,7 +263,7 @@ pub async fn order_guest(rt: &Runtime, origin: &str, route: &str, id: u64) -> Gu
     let page = rt
         .open_guest_page(
             origin,
-            Rc::new(rweb_guest::WasmtimeEngine::with_time_held().unwrap()),
+            engine,
             module,
             GuestPageInfo {
                 route: route.into(),

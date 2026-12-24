@@ -325,7 +325,7 @@ const askForStream = () => {
     }
   };
   const request = new Request(location.pathname + location.search, {
-    headers: { accept: "application/x-rweb-frame;frames=plain", "x-rweb-mode": "full" },
+    headers: { accept: "application/x-rweb-frame;frames=plain;level=7", "x-rweb-mode": "full" },
     mode: "same-origin",
     cache: "no-store",
     redirect: "error",

@@ -102,7 +102,10 @@ ordinary browser (below, and [`WEB.md`](WEB.md)).
   were drawn, and the number and its rows' indices are checked where the batch is read. A page
   does not learn where it is scrolled to and cannot scroll itself; one with a long list learns
   which rows of it the browser needs, so about where the user is in it. A refused patch keeps the
-  last good frame and the guest is asked for a snapshot; a refused snapshot stops it.
+  last good frame and the guest is asked for a snapshot; a refused snapshot stops it. The answer of
+  a server that drives its page may hold many batches, and with templates each may stand for far more
+  than its bytes: between them the window gets its turn whenever what they stand for passes a bound
+  (`rweb_host::guest::TURN_BYTES`), so the user can leave such a page while it is shown.
 - **The server's first frame.** A frame the server sends ahead of the guest
   (`FIRST_FRAME_ZSTD`) is applied as a snapshot under the same view format limits before it is
   drawn; one that fails is not drawn. It carries no code and no authority: clicks on it only
@@ -551,11 +554,12 @@ panic is caught and logged once per route, and its detail never reaches the clie
 **A document page in parts** ([`PROTOCOL.md`](PROTOCOL.md), section 4.12) is as hostile in its last
 frame as in its first. A client reads each one with the same bounds and holds the whole page to
 `rweb_view::Limits::CONTENT` (nodes, text, how deep lists and quotes go, the rows and columns of a
-table), not each frame. A frame after the first may only append new blocks to the page: one that
-changes, moves or removes what is there, or adds nothing, ends the page. The stream limit ends a
-stream that never does, and the tab's memory bound is checked after every part. Links and pictures of
-such a page are held to the rules of any document's. On the server a part is made when the connection
-takes it, so a client that reads slowly holds one part, and the document, and no more.
+table; no templates, so a frame stands for no more than its bytes say), not each frame. A frame
+after the first may only append new blocks to the page: one that changes, moves or removes what is
+there, or adds nothing, ends the page. The stream limit ends a stream that never does, and the tab's
+memory bound is checked after every part. Links and pictures of such a page are held to the rules of
+any document's. On the server a part is made when the connection takes it, so a client that reads
+slowly holds one part, and the document, and no more.
 
 **Escaping in the server's HTML** is the serializer's job: every value lands in one of two
 positions, element text or a double-quoted attribute value, each escaped by one function

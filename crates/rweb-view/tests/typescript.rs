@@ -1,7 +1,8 @@
 //! The TypeScript producer (`sdk/typescript`) against this crate, both ways, on generated
 //! trees: its snapshot of a description is the Rust producer's byte for byte; its patches,
 //! applied by this crate's reader, turn each tree into the next; and its dump and HTML of a
-//! tree are this crate's.
+//! tree are this crate's. To a reader that knows templates it writes this crate's batches too, and
+//! its tree makes the same of them.
 //!
 //! It runs the package's built test script with Node, so it is ignored by default. With Node
 //! installed and the package built (`npm ci --ignore-scripts && npm run build` in
@@ -22,8 +23,8 @@ use proptest::prelude::*;
 use rweb_view::url::Url;
 use rweb_view::vocab::{MAX_QUIET_TIME, State};
 use rweb_view::{
-    Color, Desc, DescContent, Element, Length, Limits, NodeId, NodeKind, Op, Prop, PropEntry,
-    Props, Tree, Value, parse_ops,
+    BatchKind, Color, Desc, DescContent, Element, Length, Limits, NodeId, NodeKind, Op, Producer,
+    Prop, PropEntry, Props, Tree, Value, parse_ops, template,
 };
 use serde_json::{Value as Json, json};
 
@@ -47,17 +48,14 @@ fn node() -> String {
     std::env::var("RWEB_NODE").unwrap_or_else(|_| "node".to_owned())
 }
 
-/// Runs the package's cross script on `pairs`.
-fn typescript(pairs: &[(Desc, Desc)]) -> Vec<TsResult> {
+/// Runs the package's cross script on `input`: what it writes.
+fn run(input: &Json) -> Json {
     let script = repo_root().join("sdk/typescript/dist/test/cross.js");
     assert!(
         script.is_file(),
         "this test needs the built TypeScript package: no {}; run `npm ci --ignore-scripts && npm run build` in sdk/typescript",
         script.display()
     );
-    let input = json!({
-        "cases": pairs.iter().map(|(a, b)| json!({ "a": desc_json(a), "b": desc_json(b) })).collect::<Vec<_>>()
-    });
     let mut child = Command::new(node())
         .arg(&script)
         .stdin(Stdio::piped())
@@ -79,7 +77,15 @@ fn typescript(pairs: &[(Desc, Desc)]) -> Vec<TsResult> {
         .expect("node reads its input");
     let out = child.wait_with_output().expect("node runs");
     assert!(out.status.success(), "node failed: {}", out.status);
-    let parsed: Json = serde_json::from_slice(&out.stdout).expect("node writes JSON");
+    serde_json::from_slice(&out.stdout).expect("node writes JSON")
+}
+
+/// What the package makes of `pairs`.
+fn typescript(pairs: &[(Desc, Desc)]) -> Vec<TsResult> {
+    let parsed = run(&json!({
+        "cases": pairs.iter().map(|(a, b)| json!({ "a": desc_json(a), "b": desc_json(b) })).collect::<Vec<_>>(),
+        "runs": [],
+    }));
     assert_eq!(
         parsed["stylesheet"],
         rweb_view::html::stylesheet(),
@@ -103,6 +109,10 @@ fn typescript(pairs: &[(Desc, Desc)]) -> Vec<TsResult> {
             }
         })
         .collect()
+}
+
+fn to_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn from_hex(s: &str) -> Vec<u8> {
@@ -629,6 +639,120 @@ fn pair() -> impl Strategy<Value = (Desc, Desc)> {
     ]
 }
 
+/// Pages of one reader, one after another, each with whether the reader asks for the whole view
+/// first, and the limits it reads them with.
+#[derive(Clone, Debug)]
+struct Pages {
+    limits: Limits,
+    pages: Vec<(Desc, bool)>,
+}
+
+/// A description like `desc`: the same elements with the same properties, some with other values.
+fn like(desc: Desc) -> BoxedStrategy<Desc> {
+    let (kind, text) = (
+        desc.kind,
+        match &desc.content {
+            DescContent::Text(t) => Some(t.clone()),
+            DescContent::Children(_) => None,
+        },
+    );
+    let props = desc.props.iter().map(|(prop, given)| {
+        let (_, ty, names) = vocabulary()
+            .iter()
+            .find(|(p, ..)| *p == prop)
+            .expect("a property of the vocabulary");
+        let given = Just(given.clone());
+        // What says where a row is among others stays.
+        let other = match prop {
+            Prop::RowIndex | Prop::TotalRows | Prop::RowHeight => given.clone().boxed(),
+            _ => value(ty, names, prop),
+        };
+        prop_oneof![4 => given, 1 => other].prop_map(move |v| (prop, v))
+    });
+    let props: Vec<_> = props.collect();
+    let content = match text {
+        Some(t) => prop_oneof![Just(t), words()]
+            .prop_map(DescContent::Text)
+            .boxed(),
+        None => {
+            let children: Vec<_> = desc.children().iter().cloned().map(like).collect();
+            children.prop_map(DescContent::Children).boxed()
+        }
+    };
+    (props, content)
+        .prop_map(move |(given, content)| {
+            let mut props = Props::new();
+            for (prop, v) in given {
+                props.set(prop, v).expect("a value of its type");
+            }
+            Desc {
+                kind,
+                props,
+                content,
+            }
+        })
+        .boxed()
+}
+
+/// Lists whose rows are of a few kinds, one page after another of the same few.
+fn pages_of_rows() -> impl Strategy<Value = Pages> {
+    let plain = || {
+        (props(), words()).prop_map(|(p, t)| {
+            let mut d = Desc::text(t);
+            d.props = p;
+            d
+        })
+    };
+    let inside = prop_oneof![
+        3 => plain(),
+        3 => (props(), prop::collection::vec(plain(), 0..4)).prop_map(|(p, c)| Desc::boxed(p, c)),
+        2 => written(),
+        1 => control(),
+        1 => long(),
+    ];
+    let kind = (props(), prop::collection::vec(inside, 0..3))
+        .prop_map(|(p, c)| made(Element::Row, p, DescContent::Children(c)));
+    let pages = prop::collection::vec(kind, 1..4).prop_flat_map(|kinds| {
+        let row = (0..kinds.len()).prop_flat_map(move |i| like(kinds[i].clone()));
+        let page =
+            (0u32..12, prop::collection::vec((1u32..3, row), 0..9)).prop_map(|(before, rows)| {
+                let mut index = before;
+                let rows = rows.into_iter().map(|(on, mut row)| {
+                    index += on;
+                    row.props.set_row_index(index);
+                    row
+                });
+                let mut held: Vec<Desc> = rows.collect();
+                held.push(made(
+                    Element::ListRest,
+                    Props::new(),
+                    DescContent::Children(vec![]),
+                ));
+                let mut p = Props::new();
+                p.set_total_rows(1000);
+                p.set_row_height(20);
+                made(Element::List, p, DescContent::Children(held))
+            });
+        prop::collection::vec((page, prop::bool::weighted(0.2)), 1..5)
+    });
+    let small = (0usize..4, 1usize..9, 0usize..8, 10usize..120, 0usize..8).prop_map(
+        |(templates, nodes, holes, bytes, hole_bytes)| Limits {
+            max_templates: templates,
+            max_template_nodes: nodes,
+            max_template_holes: holes,
+            max_template_bytes: bytes,
+            max_hole_bytes: hole_bytes,
+            ..Limits::DEFAULT
+        },
+    );
+    let few = (0usize..4).prop_map(|max_templates| Limits {
+        max_templates,
+        ..Limits::DEFAULT
+    });
+    let limits = prop_oneof![3 => Just(Limits::DEFAULT), 1 => few, 1 => small];
+    (limits, pages).prop_map(|(limits, pages)| Pages { limits, pages })
+}
+
 // ---- the test -----------------------------------------------------------------------------
 
 fn apply(tree: &mut Tree, snapshot: bool, bytes: &[u8]) {
@@ -671,6 +795,53 @@ fn check(pairs: &[(Desc, Desc)]) {
     }
 }
 
+/// What this crate sends a reader that knows templates for the pages of each of `all`, the
+/// TypeScript producer sends too, byte for byte; and a TypeScript tree makes the same page of it.
+fn check_templates(all: &[Pages]) {
+    let mut sent = Vec::new();
+    for Pages { limits, pages } in all {
+        let mut rust = Producer::for_level(*limits, template::LEVEL);
+        let steps = pages.iter().map(|(desc, whole)| {
+            if *whole {
+                rust.resync();
+            }
+            let sent = rust.render(desc).expect("it renders");
+            let step = json!({
+                "kind": match sent.kind {
+                    BatchKind::Snapshot => "snapshot",
+                    BatchKind::Patch => "patch",
+                },
+                "bytes": to_hex(&sent.encode()),
+                "dump": rust.tree().dump(),
+            });
+            (step, json!({ "desc": desc_json(desc), "whole": whole }))
+        });
+        sent.push(steps.collect::<Vec<_>>());
+    }
+    let runs = all.iter().zip(&sent).map(|(Pages { limits: l, .. }, steps)| {
+        json!({
+            "limits": {
+                "maxTemplates": l.max_templates,
+                "maxTemplateNodes": l.max_template_nodes,
+                "maxTemplateHoles": l.max_template_holes,
+                "maxTemplateBytes": l.max_template_bytes,
+                "maxHoleBytes": l.max_hole_bytes,
+            },
+            "steps": steps.iter().map(|(sent, page)| json!({ "page": page, "sent": sent })).collect::<Vec<_>>(),
+        })
+    });
+    let parsed = run(&json!({ "cases": [], "runs": runs.collect::<Vec<_>>() }));
+    let results = parsed["runs"].as_array().expect("a list of runs");
+    assert_eq!(results.len(), all.len());
+    for ((pages, sent), ts) in all.iter().zip(&sent).zip(results) {
+        let ts = ts.as_array().expect("a list of steps");
+        assert_eq!(ts.len(), sent.len());
+        for (i, ((rust, _), ts)) in sent.iter().zip(ts).enumerate() {
+            assert_eq!(ts, rust, "page {i} of {pages:?}");
+        }
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 24, ..ProptestConfig::default() })]
 
@@ -678,5 +849,19 @@ proptest! {
     #[ignore = "needs Node and the built TypeScript package; see the module's documentation"]
     fn typescript_matches_rust(pairs in prop::collection::vec(pair(), 1..24)) {
         check(&pairs);
+    }
+
+    #[test]
+    #[ignore = "needs Node and the built TypeScript package; see the module's documentation"]
+    fn typescript_sends_the_same_templates(
+        pages in prop::collection::vec(pages_of_rows(), 1..24),
+        pairs in prop::collection::vec(pair(), 0..6),
+    ) {
+        // Whatever a page holds, and pages that are lists of a few kinds of rows.
+        let pairs = pairs.into_iter().map(|(a, b)| Pages {
+            limits: Limits::DEFAULT,
+            pages: vec![(a.clone(), false), (b, false), (a, true)],
+        });
+        check_templates(&pages.into_iter().chain(pairs).collect::<Vec<_>>());
     }
 }

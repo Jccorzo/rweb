@@ -12,7 +12,8 @@ producer: the client runtime turns each render of an interactive page into a bat
 (`docs/RUNTIME.md`), and `rweb::view` does the same for a page compiled natively, with the same
 mapping (section 9), so both give the same bytes. A second implementation of the producer
 side, in TypeScript (`sdk/typescript`), writes the same snapshots, patches a Rust reader applies,
-and the same HTML (section 13), for pages served from Node. There are two readers: the desktop browser
+the same templates for the rows of lists (section 20), and the same HTML (section 13), for pages
+served from Node. There are two readers: the desktop browser
 draws the tree its batches build (`docs/BROWSER.md`), and the wasm shell replays each batch it
 accepts on the DOM (`docs/WEB.md`). Events go back as bytes too. A page's producer runs in the
 reader's own process (a guest module) or on the page's server, whose batches come down and whose
@@ -36,6 +37,9 @@ travels is a **batch** of operations:
 
 - a **snapshot** is a batch applied to an empty tree: the first frame;
 - a **patch** is a batch applied to the tree the previous batches left.
+
+Rows that are alike need not be sent alike: a batch may declare a **template** and use it for each of
+them (section 20). A use is the operations it stands for, and nothing else here is about templates.
 
 Whether a batch is a snapshot or a patch is said by whatever carries it (two entry points in the
 crate, `Tree::apply_snapshot` and `Tree::apply_patch`), never by a byte in the batch.
@@ -92,6 +96,8 @@ All of today's operations must be understood (even tags). Their payloads:
 | 10 | `insert` | `parent`, `index`, `child` |
 | 12 | `remove` | `id` |
 | 14 | `root` | `id` |
+| 16 | `template` | `id`, `holes`, then its nodes (section 20) |
+| 18 | `use_template` | `template`, `first`, where it goes, then its values (section 20) |
 
 Ids are never 0 (`zero_id`) and an element tag is never 0 (`zero_element`). A payload of fixed
 shape (`create`, `insert`, `remove`, `root`) that has bytes after its last field is
@@ -166,7 +172,8 @@ unknown even tag is `unknown_record`. The batch limits on bytes and records appl
 A batch is applied whole or not at all.
 
 1. The bytes are decoded whole, with the limits on batch bytes, records, text and value sizes
-   (section 4). A decoding error refuses the batch before anything changes.
+   (section 4), and every use of a template is written out as the operations it stands for
+   (section 20). An error in either refuses the batch before anything changes.
 2. The operations are applied in order, each checked against the tree as the earlier operations
    of the same batch left it. A failure undoes the whole batch.
 3. The result is checked. A failure undoes the whole batch.
@@ -175,7 +182,7 @@ A refused patch leaves the tree exactly as it was. A refused snapshot leaves the
 in place (a reader shows its last good frame).
 
 What each operation requires, checked in the order given (the error code, at the offset of the
-operation's record):
+operation's record, or of the use's that stands for it):
 
 - `create`: the id is not in the tree (`id_in_use`) and was not removed earlier in the same
   batch (`id_reused`, which also covers an id created and removed in that batch). The new
@@ -303,15 +310,22 @@ Limits are always on. One `Limits` value is passed to every decode, apply and re
 | `max_block_depth` | 32 | quotes, item lists, tables and figures inside one another |
 | `max_table_rows` | 4,096 | rows of one table, its header counted |
 | `max_table_columns` | 128 | cells of one table's row |
+| `max_templates` | 64 | templates of the tree (section 20) |
+| `max_template_bytes` | 64 KiB | the payload of the record that declares a template |
+| `max_template_nodes` | 64 | nodes of one template |
+| `max_template_holes` | 64 | holes of one template, and values of one use |
+| `max_hole_bytes` | 64 KiB | one string or URL that fills a hole |
 
 The depth and node defaults are the bounds on an interactive page in the browser and the wasm
 shell: a text node counts as a level and as a node, and a failure shown in place is two nodes (a
 box and its text). A bound is exact: a batch that reaches it is accepted, one past it is
 refused. A producer of today's surface checks the depth and node bounds while it converts its
-own tree (`style::Budget`), so a page past them is refused before any batch is made.
+own tree (`style::Budget`), so a page past them is refused before any batch is made. What uses of
+templates write out counts in `max_ops` and `max_batch_bytes` as if it had been sent.
 
-A **content page** (section 19) is read with the same limits but one: `Limits::CONTENT` allows
-100,000 nodes, since a reader lays out only what of a long text is near the window.
+A **content page** (section 19) is read with the same limits but two, `Limits::CONTENT`: it may have
+100,000 nodes, since a reader lays out only what of a long text is near the window, and no template
+(`max_templates` is 0).
 
 ## 5. Errors
 
@@ -323,16 +337,23 @@ Every refusal is an error code and a byte offset into the batch:
 | `overlong_integer`, `integer_too_large`, `zero_id`, `zero_element` | the integer's first byte |
 | `length_past_end` | the record length's first byte |
 | `trailing_bytes` | the first byte left over |
-| `invalid_utf8`, `bad_value`, `bad_url`, `text_too_long`, `value_too_long`, `bad_state` | the first byte of the text, value or state |
+| `invalid_utf8`, `bad_value`, `bad_url`, `text_too_long`, `value_too_long`, `url_too_long`, `bad_state` | the first byte of the text, value or state; for one that is too long and fills a hole, the record of the use |
 | `unknown_record` | the record's tag |
 | `unknown_property`, `properties_out_of_order` | the property's tag |
-| `batch_too_large` | 0 |
-| `too_many_ops` | the first record past the limit |
+| `batch_too_large` | 0; when it is so with its uses of templates written out, the record that passes the limit |
+| `too_many_ops` | the first record past the limit, or the use that passes it |
 | `id_in_use`, `id_reused`, `no_such_node`, `not_text`, `not_container`, `cycle`, `root_as_child`, `has_parent`, `index_out_of_range`, `too_deep` (on insert) | the operation's record |
 | `input_too_long` | the operation's record; in an event, the value's first byte |
-| `url_too_long`, `out_of_range`, `bad_shortcut` | the operation's record |
+| `out_of_range`, `bad_shortcut` | the operation's record |
 | `edits_backwards`, `edits_ahead` | the record of the operation that carries the count |
 | `submit_too_large` | the event's record |
+| `bad_template` | the depth, or the number of the hole, that cannot be there; the payload's end for a template of no nodes or with a hole no node has |
+| `hole_out_of_range` | the number of the hole |
+| `too_many_holes` | how many holes the template says it has; in a use, the first value past the limit |
+| `too_many_template_nodes` | the length of the first node past the limit |
+| `bad_hole_value` | the value's type when there is no such type, else the first byte after it (a URL's own first byte) |
+| `hole_too_long` | the first byte of the string or URL |
+| `template_too_large`, `template_exists`, `too_many_templates`, `no_such_template`, `hole_count`, `hole_mistyped`, and `integer_too_large` for ids past the last | the record of the template or the use |
 | `unattached`, `too_many_nodes`, `tree_too_large`, `too_many_images`, `too_many_state_styles`, `too_many_disclosures`, `too_many_shortcuts`, `misplaced`, `too_many_options`, `duplicate_name`, `too_many_controls`, `missing_property`, `too_many_runs`, `list_too_deep`, `list_too_high`, `too_many_rows`, `row_outside`, `row_order`, `missing_rest`, `blocks_too_deep`, `too_many_table_rows`, `too_many_columns`, `too_deep` (at the end), `bad_toggle`, `bad_overlay`, `too_many_open` | the batch's length (`too_many_controls` in a submit event: its number of fields) |
 
 ## 6. What a reader does with what it does not know
@@ -372,7 +393,8 @@ before its children, children in order):
 3. `text` with its text, if it is a text node and the text is not empty;
 4. `root` for the root, or `insert` under its parent at its index.
 
-Every operation is written in its shortest form; nothing else varies.
+Every operation is written in its shortest form; nothing else varies. The templates a batch declared
+are no part of the tree, and its snapshot has none.
 
 ## 8. Producing batches
 
@@ -411,19 +433,25 @@ batch left (exactly what a reader that applied every batch holds).
   ignored. One the page has no handler for never reaches the producer: the page goes on describing
   the value it had, and a write of that, based on the count just taken, would take back what the
   user did.
+- **Rows of long lists** go shorter to a reader that knows templates: `Producer::for_level` is told
+  the vocabulary level of the reader, and from 7 on sends rows that are alike as uses of templates
+  (section 20). Written out, every batch is the one described here, operation for operation and id
+  for id. `Producer::new` sends no templates, to any reader. The TypeScript producer is told the level
+  the same way (`new Producer(limits, level)`).
 - A render that would break a limit or a rule fails with nothing changed; the ids it would have
   used stay free.
 - **Resync.** A reader that refused a batch no longer follows the producer. `Producer::resync`
   makes the next render a snapshot of the whole tree (`Tree::snapshot_ops` of the tree that
   render leaves). The render is matched as usual first, so a node that stays keeps its id, and a
   reader still showing an older frame can name it in an event.
-- Applying a batch returns what it did (`Applied`): the operations, and every node its `remove`
-  operations took out (each with the subtree it had when it went), for a reader that mirrors
+- Applying a batch returns what it did (`Applied`): the operations, a use of a template as those it
+  stands for, and every node its `remove` operations took out (each with the subtree it had when it went), for a reader that mirrors
   the tree elsewhere, such as a DOM.
 - A `Desc` drops without recursing, however deep it is.
 
 Producers in other languages need not produce the same patches: a reader accepts any valid
-batch. They must produce the same snapshot for the same tree (section 7).
+batch. They must produce the same snapshot for the same tree (section 7), its uses of templates
+written out.
 
 ## 9. Today's elements and styles
 
@@ -496,7 +524,16 @@ insert 1 0 2
 remove 3
 root 1
 ?33 x"0102"
+template 1 2 0:row fallback=box gap=4px row_index=$1 1:text $2 bold=true
+use_template 1 7 3 0 12 "Order 12"
+use_template 1 9 root 12 "Order 12"
 ```
+
+A `template` has its id, how many holes it has, then each node: its depth, `:` and its element, its
+text and its properties; `$1` is hole 1, wherever a value may be. A `use_template` has the template,
+the first node's id, where that goes (its parent and index, or `root`), then the values, each as its
+type is written above, but a URL as `url:"/a"`, an enumerated value by its number, `enum:1`, and a
+length in a unit this crate does not know by its bytes, `length:x"0900000041"`.
 
 A dump has one line per node in document order, indented two spaces per level: the id, the
 element (with ` fallback=` when it has one, declared or sent), the properties as `name=value` in tag order,
@@ -517,9 +554,11 @@ order to one tree that starts empty. A step has:
 - `name`, and `kind`: `snapshot` or `patch`;
 - either `records`, a list of `[text, hex]` pairs (an operation in the text form and its
   record's bytes; the batch is the records' bytes in order), or `bytes`, the whole batch in hex
-  (for input no operation can express);
+  (for refused input that no operation can express, or that would fill pages as text);
 - `canonical: true` when the batch is the tree's one encoding (section 7);
 - `error`, when the batch is refused: `offset` and `code`;
+- `produced: true` when the batch is what the rule of section 20 makes of the page in `dump`, for a
+  reader of level 7;
 - `dump`: the tree's dump after the step, as lines (unchanged by a refused step).
 
 `05-events.json` and `08-control-events.json` list events with their bytes, `07-controls.json`
@@ -530,7 +569,10 @@ scroll containers and a long list whose rows come and go, with what is refused o
 out by itself (section 17), what is refused of it, and the same page as a reader sees it that does
 not know the level. `14-overlays.json` has the same of dialogs, popovers and menus (section 18),
 `15-timer-events.json` the event of a timer, and `16-article.json` the same of an article (section
-19). `06-guest.json` lists each command as a request
+19). `17-templates.json` has pages whose rows are uses of templates, and what is refused of those
+(section 20); a producer that writes none has no use for it. `18-rows.json` has pages of rows that are
+alike and rows that are not, one after the other, as a producer that follows the rule there sends them:
+any that does writes those bytes. `06-guest.json` lists each command as a request
 record, each response record and each input record of the guest contract with its bytes (`docs/GUEST.md`, section 7), and
 `09-answers.json` the answers of a server that drives a page (`docs/PROTOCOL.md`, section 11.3).
 An encoder must turn each record's text into its bytes, and each canonical step's tree into
@@ -552,12 +594,17 @@ vocabulary level it appeared in, and a description. Tags are only ever added:
 - New entries carry the next level, and a new element declares its `fallback`: an element of an
   earlier level, with none of its own, that holds the same content. A new property whose absence a reader may ignore gets an
   odd tag; one a reader must understand gets an even tag. A guest page is told the level its
-  reader understands in its start record (`docs/GUEST.md`); otherwise nothing negotiates the
-  level between a reader and a producer yet: today both are built together.
+  reader understands in its start record (`docs/GUEST.md`), and a server the level a client
+  understands in the `Accept` of a page's `GET` (`docs/PROTOCOL.md`, section 1). What has a fallback
+  is sent to every reader; what has none, only to one that is known to read its level.
+- `needed_level` in the file, `vocab::NEEDED_LEVEL` in the crate, is the highest level of what is sent to
+  every reader: 6, since only templates (section 20) came later. It is what a guest module says it
+  needs (`docs/GUEST.md`, section 10). A test fails when an entry that is sent to every reader is of a
+  later level, and another when a producer sends templates to a reader that did not say it reads them.
 
 <!-- vocabulary: generated from crates/rweb-view/vocabulary.json -->
 
-Vocabulary level 6.
+Vocabulary level 7.
 
 A `url` value holds ASCII letters, ASCII digits and `-._~:/?#[]@!$&'()*+,;=%`, and no other character; one that names a scheme names `http`, `https`, `mailto`.
 
@@ -572,6 +619,8 @@ Operations (record tags of a batch):
 | 10 | `insert` | parent index child | 1 | Inserts a node as a child at an index, moving it if it already has a parent. |
 | 12 | `remove` | id | 1 | Removes a node and its whole subtree. |
 | 14 | `root` | id | 1 | Makes a node without a parent the root. |
+| 16 | `template` | id holes nodes | 7 | Declares a template, a subtree with numbered holes for what differs from use to use: its id, how many holes it has, then its nodes in document order (docs/VIEW.md, section 20). It draws nothing by itself. |
+| 18 | `use_template` | template first attach values | 7 | Creates the nodes of a template, with ids counted up from the first, and attaches them: the template's id, the first node's id, where it goes, then a value for each hole. |
 
 Commands (requests a guest page makes, `docs/GUEST.md`; they share the operations' tag space, and a host that does not know one answers it as unsupported):
 
@@ -1642,7 +1691,8 @@ an article with some of the blocks, and the page is their blocks, one after anot
 the first (`docs/PROTOCOL.md`, section 4.12, has how they travel). Nothing in one refers to a node of
 another, so a later one cannot change, move or remove what is there: what the user reads, has selected
 or has found stays where it is. A reader checks each as any snapshot; one it refuses changes nothing,
-and it keeps what it has.
+and it keeps what it has. There may be any number of them, so none declares a template (section 20;
+`too_many_templates`): each says all that it is with its own bytes.
 
 **Bounds.** What nests, rows and columns are bounded (section 4); a code block is a text and bounded as
 one. Over all the articles of a content page together, its nodes, its bytes and its images are bounded
@@ -1657,3 +1707,146 @@ the platform's own elements.
 
 **Not in the vocabulary:** cells that span rows or columns, footnotes, definition lists, tasks that can
 be ticked, formulas, and notes in the margin.
+
+## 20. Templates
+
+The rows of a long list have the same boxes, styles and links, and differ in a few words. A
+**template** says a subtree once, with numbered **holes** for what differs, and a **use** of it says
+what fills them and where the subtree goes.
+
+**A use is the operations it stands for.** Before anything is checked against the tree, a reader
+writes out every use, in the batch's order: for each node of the template, in order, `create`, `set`
+if it has properties, `text` if its text is not empty, then `insert` under its parent in the template
+at its index there, or for the first node what the use says. These are the operations of a snapshot
+(section 7) and are checked as such: a use may fail as any operation may (section 3), at the use's
+record. The tree, the controls (section 14), whoever mirrors the tree and the page's events see only
+them.
+
+**The nodes' ids** are counted up from the one the use names: the first node has `first`, the next
+`first + 1`, and so on in the order of the template's nodes, which is document order. They are ids like
+any others, which the producer gives out and never gives twice, and a later patch changes a node of a
+use by its id. A use whose last id would be past 32 bits is `integer_too_large`.
+
+**How long a template lasts.** It can be used in the batch that declares it, after the declaration, and
+in every later patch. A snapshot starts again with none: it uses only what it declares itself, and a
+use of a template from before it is `no_such_template`. No record takes a template back or changes it:
+declaring one with the id of another is `template_exists`, also in one batch. A refused batch adds no
+template, and a refused snapshot leaves the templates there were, as it leaves the tree. Two trees with
+the same nodes are the same tree, whatever templates were declared on the way, and the encoding of a tree
+(section 7) says none of them: a reader that goes on taking a producer's patches keeps its templates with
+its tree, and does not build that again from its encoding.
+
+### The bytes of a template
+
+```
+id       integer      the template's own, not 0; it is no node's
+holes    integer      how many holes it has
+nodes    to the end of the payload
+```
+
+Each node is its length, an integer, then as many bytes:
+
+```
+depth     integer     0 for the first node, and for no other
+element   integer     not 0
+fallback  integer     0 for none
+slots     to the end of the node
+```
+
+The nodes are in document order. A node is at most one deeper than the one before it, and its parent is
+the last node before it that is one less deep; its index is the number of that parent's children before
+it. So the nodes make one subtree, whatever the depths are, and none can hold another template.
+
+A **slot** is a property or the text: the property's tag, or 0 for the text; then a hole's number, or 0
+for none; and with 0 for the hole, the value, as its length and its bytes. Tags ascend strictly within
+a node, as in a `set`, so the text comes first and nothing comes twice. A value has the bytes it has in
+a `set`, and what is said there of tags and values a reader does not know holds here.
+
+Holes are numbered from 1. One may be in several places, all of which take values of one type of the
+table below (any two enumerated properties take the same), and each is in at least one; otherwise it is
+`bad_template`. A number past `holes` is `hole_out_of_range`.
+
+### The bytes of a use
+
+```
+template  integer     the template's id
+first     integer     the id of its first node
+parent    integer     the node it goes under, or 0: it is the tree, and its first node the root
+index     integer     its index there; not there when parent is 0
+values    to the end of the payload
+```
+
+There is one value for each hole, in the holes' order (`hole_count`). Each starts with a byte that says
+its type, and ends where the type says:
+
+| Byte | Type | Then |
+|---|---|---|
+| 1 | `bool` | one byte |
+| 2 | `length` | five bytes |
+| 3 | `color` | four bytes |
+| 4 | `string` | a length, then as many bytes; also for a text |
+| 5 | `url` | a length, then as many bytes |
+| 6 | an enumerated value | an integer |
+| 7 | `count` | an integer |
+
+The bytes are those of the type in a `set` (section 2), and a value that is not of the type it says is
+`bad_hole_value`. A value of another type than its hole takes is `hole_mistyped`; a hole that only
+properties unknown to the reader have takes any. An enumerated value or a unit the reader does not know
+clears its property, as in a `set`.
+
+### Bounds
+
+A template's size, nodes and holes, the size of a value and the number of templates are bounded (section
+4). What uses write out is bounded by what a batch may be, as if it had been sent: `max_ops` operations
+and `max_batch_bytes` bytes, counted while they are written, so a short batch that stands for an endless
+one is refused where it passes the bound, and no more than the bound is ever written out. The limits of
+a node's text, of a property's value and of the tree are those of any batch. Nothing is allocated by a
+number that a template or a use says.
+
+### Who writes them
+
+Both records have even tags: a reader of an earlier level refuses the batch, so a producer writes them
+only for a reader that is known to read level 7. They are a shorter way to send what can be sent without
+them, and a producer may always do that.
+
+Any producer may write any template. The crate's does it by itself, for the rows of lists
+(`Producer::for_level`, for a reader of level 7 or later), and so does the one of the TypeScript SDK;
+the author of a page has nothing to do with it. They make their batch as section 8 says, and then have
+rows that the batch creates said shorter, by one rule:
+
+- **Which rows share a template.** Two rows are **alike** when they have the same elements in the same
+  places, and each node of one has the same properties set as that node of the other. The values and
+  the texts may be anything, an empty text included. What is alike is found by comparing just that, so
+  it is never a guess: a row that has one node or one property more is of another kind, and each kind
+  has templates of its own.
+- **A row that a template says**, one the reader has, for a row of its kind, and with nothing else
+  where that is the same in every use, is sent as a use of it: of several, of the first.
+- **The rows of a kind that are left** get one new template together, at the start of the batch. What is
+  the same in all of them, and in the last template of their kind, is fixed. What differs is a hole,
+  each a hole of its own, numbered in document order. So what differed once has a hole from then on.
+  Kinds get theirs in the order of the first row of each in the batch, with the ids 1, 2 and so on.
+- **They get it only** if there are two of them, or a template of their kind before it, and only if it is
+  shorter: if its record and those of its uses take fewer bytes than the operations they stand for,
+  before anything compresses them. Otherwise, and past one of the bounds above, they go as they are; so
+  a batch is never larger than without templates. In the rows that go as they are, the rows of the lists
+  that they hold are then looked at in the same way, those in all of them together and in the order of
+  the batch.
+- **A row with more nodes than a template may have**, or with a text or a value longer than a hole may
+  be, is of no kind: the rows of the lists it holds are looked at together with the rows around it, not
+  after them.
+- **A row is taken only as far as its nodes' ids count up** by one from its first, since a use gives no
+  others. So it is in a snapshot, where a node of a row was replaced since the row was made: the row is
+  of the kind of what it has before that node. What follows is no part of it and goes as it is, but for
+  the rows of the lists in it, which are looked at together with the rows around it.
+- **A snapshot** starts again with no template, the one after `Producer::resync` too, and declares
+  what it uses.
+
+The same descriptions in the same order give the same bytes, from either (`vectors/18-rows.json`).
+Which templates there are is no rule of the format, though: a reader takes any, and another producer
+may choose others. The Zig SDK has no descriptions to compare, since a page changes its tree in place.
+There a page declares a template and makes nodes by it (`Tree.template`, `Tree.use`), and the SDK sends
+them as uses to a host that reads them, and as plain operations to any other.
+
+For a producer written by hand, `Template::of` finds the template that several described nodes are uses
+of, by the same comparison, and `Template::values` is what a use fills it with to be one of them
+(`Template.of` and `values` in TypeScript).

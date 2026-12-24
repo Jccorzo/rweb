@@ -7,7 +7,8 @@ use rweb_protocol::frame::{
     Compressed, Frame, FrameDecoder, FrameEncoder, FrameKind, FrameLimits, StreamFlags,
 };
 use rweb_protocol::http::{
-    ACCEPT_PLAIN_FRAMES, MEDIA_FRAME, Payloads, Representation, asked_level, asked_scene,
+    ACCEPT_PLAIN_FRAMES, MEDIA_FRAME, Payloads, Representation, accept_frames, accept_level,
+    accept_plain_level, asked_level, asked_scene,
 };
 use rweb_protocol::payload::{RouteHeader, ServerError, ServerPage};
 use rweb_protocol::server_page::PageToken;
@@ -101,6 +102,21 @@ fn an_accept_header_picks_the_representation_and_how_its_frames_travel() {
     }
     assert_eq!(Payloads::asked(Some(ACCEPT_PLAIN_FRAMES)), Payloads::Plain);
     assert_eq!(Payloads::asked(Some(MEDIA_FRAME)), Payloads::Zstd);
+    // What a client writes says what it is.
+    for (accept, frames, scene) in [
+        (accept_level(7), Payloads::Zstd, None),
+        (accept_plain_level(7), Payloads::Plain, None),
+        (accept_frames(7, 1), Payloads::Zstd, Some(1)),
+    ] {
+        let accept = Some(accept.as_str());
+        assert_eq!(
+            Representation::negotiate(accept),
+            Some(Representation::Frame)
+        );
+        assert_eq!(Payloads::asked(accept), frames);
+        assert_eq!(asked_level(accept), Some(7));
+        assert_eq!(asked_scene(accept), scene);
+    }
 }
 
 #[test]

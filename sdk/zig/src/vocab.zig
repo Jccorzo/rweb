@@ -6,7 +6,7 @@ const values = @import("values.zig");
 const Capability = @import("caps.zig").Capability;
 
 /// The vocabulary level these tables were generated from.
-pub const level: u32 = 6;
+pub const level: u32 = 7;
 
 /// The schemes a URL that is not relative may have, in lower case.
 pub const url_schemes = [_][]const u8{ "http", "https", "mailto" };
@@ -180,6 +180,13 @@ pub const Operation = enum(u32) {
     remove = 12,
     /// Makes a node without a parent the root.
     root = 14,
+    /// Declares a template, a subtree with numbered holes for what differs from use to use: its
+    /// id, how many holes it has, then its nodes in document order (docs/VIEW.md, section 20).
+    /// It draws nothing by itself.
+    template = 16,
+    /// Creates the nodes of a template, with ids counted up from the first, and attaches them:
+    /// the template's id, the first node's id, where it goes, then a value for each hole.
+    use_template = 18,
 };
 
 /// Commands: the requests a guest page makes (`docs/GUEST.md`, section 4). They share the

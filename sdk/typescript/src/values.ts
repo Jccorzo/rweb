@@ -77,6 +77,12 @@ export type Value =
   | { readonly type: "count"; readonly value: number }
   | { readonly type: "enum"; readonly enum: EnumName; readonly value: number };
 
+/**
+ * What a use of a template fills a hole with (`docs/VIEW.md`, section 20): a value that is not yet
+ * of a property, so an enumerated one is a number, whichever enum the property it goes into takes.
+ */
+export type HoleValue = Exclude<Value, { readonly type: "enum" }> | { readonly type: "enum"; readonly value: number };
+
 /** Whether two values are the same value. */
 export function sameValue(a: Value, b: Value): boolean {
   switch (a.type) {
@@ -225,8 +231,31 @@ export function decodeValue(prop: PropName, raw: Uint8Array, limits: Limits): De
   }
 }
 
+/** What a reader makes of what a property record of `prop` has, a value or its bytes: as `decodeValue` says, the refusal naming the property. */
+export function readEntry(prop: PropName, p: { readonly value: Value } | { readonly raw: Uint8Array }, limits: Limits): Decoded {
+  const refused = (code: ViewErrorCode, text: string): Decoded => ({ code, text: `property \`${prop}\` ${text}`, at: 0 });
+  if ("raw" in p) {
+    const d = decodeValue(prop, p.raw, limits);
+    return "code" in d ? { ...d, text: `property \`${prop}\`: ${d.text}` } : d;
+  }
+  const v = p.value;
+  if (!fitsProperty(prop, v)) return refused("bad_value", "does not take that value");
+  if (v.type === "string") {
+    if (!v.value.isWellFormed()) return refused("invalid_utf8", "holds a lone surrogate");
+    const len = utf8Length(v.value);
+    if (len > limits.maxValueBytes) return refused("value_too_long", `is ${len} bytes, over the limit of ${limits.maxValueBytes}`);
+  }
+  if (v.type === "url") {
+    const len = utf8Length(v.value);
+    if (len > limits.maxUrlBytes) return refused("url_too_long", `is ${len} bytes, over the limit of ${limits.maxUrlBytes}`);
+    const why = urlProblem(v.value);
+    if (why !== undefined) return refused("bad_url", `is not a URL it may be: ${why}`);
+  }
+  return { value: v };
+}
+
 /** Bytes of a value's payload. */
-export function valueLength(v: Value): number {
+export function valueLength(v: HoleValue): number {
   switch (v.type) {
     case "bool":
       return 1;
@@ -251,7 +280,7 @@ export function valueLength(v: Value): number {
 }
 
 /** Writes a value's payload. */
-export function writeValue(w: ByteWriter, v: Value): void {
+export function writeValue(w: ByteWriter, v: HoleValue): void {
   switch (v.type) {
     case "bool":
       w.u8(v.value ? 1 : 0);

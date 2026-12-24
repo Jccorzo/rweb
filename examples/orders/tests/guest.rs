@@ -1,8 +1,8 @@
 //! The interactive pages (`/orders/{id}/actions` and the others) as guest pages (the
 //! example's client build compiled to WebAssembly, on the Wasmtime engine) against the
 //! example's server over loopback: every interactive page's first frame as the server renders it (a frame-only
-//! request) is, byte for byte, the guest's first snapshot. And what the two modules they are in say
-//! of themselves.
+//! request) is, byte for byte, the guest's first snapshot, and the same page in the shorter form a
+//! client that reads templates gets. And what the two modules they are in say of themselves.
 
 // Only the server and the runtime are used here; the rest serves the other client tests.
 #[allow(dead_code)]
@@ -12,18 +12,20 @@ use std::rc::Rc;
 
 use rweb::meta::Runs;
 use rweb_example_orders::GUESTS;
+use rweb_protocol::http::{MEDIA_FRAME, accept_level};
 use rweb_runtime::native::NativeFetcher;
 use rweb_server::http::{Server, ServerConfig};
 use rweb_view::guest::section::{Description, find};
 use support::{Running, order_guest, runtime, server};
 
-/// The server's first frame of `path`, asked for alone (`X-Rweb-Mode: frame`), decompressed.
-async fn server_frame(server: &Server, path: &str) -> Option<Vec<u8>> {
+/// The server's first frame of `path`, asked for alone (`X-Rweb-Mode: frame`) by a client that says
+/// `accept`, decompressed.
+async fn server_frame(server: &Server, path: &str, accept: &str) -> Option<Vec<u8>> {
     use http_body_util::BodyExt;
     use rweb_protocol::frame::{Frame, FrameDecoder, FrameLimits};
     use tower::ServiceExt;
     let req = axum::http::Request::get(path)
-        .header("accept", rweb_protocol::http::MEDIA_FRAME)
+        .header("accept", accept)
         .header("x-rweb-mode", "frame")
         .body(axum::body::Body::empty())
         .unwrap();
@@ -85,7 +87,8 @@ async fn every_interactive_page_s_server_frame_is_its_guest_s_first_snapshot() {
     for (route, paths) in covered {
         for path in paths {
             let id = path.split('/').nth(2).map_or(0, |id| id.parse().unwrap());
-            let frame = server_frame(&server, path).await.expect("a first frame");
+            let frame = server_frame(&server, path, MEDIA_FRAME).await;
+            let frame = frame.expect("a first frame");
             let guest = order_guest(&rt, &origin, route, id).await;
             assert_eq!(
                 frame,
@@ -93,10 +96,22 @@ async fn every_interactive_page_s_server_frame_is_its_guest_s_first_snapshot() {
                 "{path}: the server's frame is not the guest's first snapshot:\nguest\n{}",
                 guest.tree().dump()
             );
+            let newest = accept_level(rweb_view::vocab::LEVEL);
+            let short = server_frame(&server, path, &newest).await.unwrap();
+            let mut tree = rweb_view::Tree::new();
+            tree.apply_snapshot(&short, &rweb_view::Limits::DEFAULT)
+                .unwrap();
+            assert_eq!(tree.snapshot(), frame, "{path}");
+            // Of these pages one has a long list.
+            if route == "/archive" {
+                assert!(short.len() < frame.len(), "{path}");
+            } else {
+                assert_eq!(short, frame, "{path}");
+            }
         }
     }
     // Document pages have no first frame (their frame is the document).
-    assert_eq!(server_frame(&server, "/orders/1").await, None);
+    assert_eq!(server_frame(&server, "/orders/1", MEDIA_FRAME).await, None);
 }
 
 /// The server build (this test's, with `ssr`) and the guest builds (the modules, compiled for

@@ -182,7 +182,8 @@ pub fn replay(
             }
             Op::Remove { id } => mount.remove(*id),
             Op::Root { id } => mount.set_root(*id),
-            Op::Unknown { .. } => {}
+            // A use of a template was written out before the tree took it: it is the operations above.
+            Op::Template { .. } | Op::UseTemplate(_) | Op::Unknown { .. } => {}
         }
     }
     for list in counted.iter().filter(|id| holds_rows(tree, **id)) {

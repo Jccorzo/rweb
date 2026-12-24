@@ -2,7 +2,8 @@
 //! SDK in `sdk/zig`: a counter with a reset, kept in the origin's store, and a list you add
 //! rows to, move up and remove by clicking. The desktop browser's store keeps the count
 //! across a reload; the wasm shell's lasts as long as the page. Rows are keyed nodes, so a
-//! move is one `insert` and a removal one `remove`; the tree is never built again.
+//! move is one `insert` and a removal one `remove`; the tree is never built again. They are all
+//! made by one template, so that a host that reads templates is sent only what a row is alone in.
 
 const std = @import("std");
 const rweb = @import("rweb");
@@ -63,6 +64,13 @@ var reset: rweb.NodeId = 0;
 var add: rweb.NodeId = 0;
 var list: rweb.NodeId = 0;
 
+/// What the rows are made by, set at the start: they differ in the row's key, its text, and the
+/// keys of its two buttons.
+var row_template: rweb.template.Id = undefined;
+/// Which of a row's nodes its buttons are, counted from the row.
+const up_at = 3;
+const remove_at = 5;
+
 // ---- the page -------------------------------------------------------------------------------
 
 pub fn start(page: *rweb.Page) !void {
@@ -99,6 +107,15 @@ pub fn start(page: *rweb.Page) !void {
     list = try t.create(.box);
     try t.set(list, &.{ .{ .key = "rows" }, .{ .flow = .column }, .{ .gap = px(4) } });
     try t.append(root, list);
+    row_template = try t.template(&.{
+        .{ .depth = 0, .element = .box, .props = &.{ .{ .flow = .row }, .{ .gap = px(8) }, .{ .@"align" = .center } }, .holes = &.{.{ .key, 1 }} },
+        .{ .depth = 1, .element = .box, .props = &.{.{ .grow = true }} },
+        .{ .depth = 2, .element = .text, .text = .{ .hole = 2 } },
+        .{ .depth = 1, .element = .box, .props = &buttonLook("Up"), .holes = &.{.{ .key, 3 }} },
+        .{ .depth = 2, .element = .text, .text = .{ .same = "Up" } },
+        .{ .depth = 1, .element = .box, .props = &buttonLook("Remove"), .holes = &.{.{ .key, 4 }} },
+        .{ .depth = 2, .element = .text, .text = .{ .same = "Remove" } },
+    });
 
     if (page.granted(.OriginKvStore)) {
         store = .{ .loading = .{ .request = try page.request(.{ .store_get = key }) } };
@@ -198,24 +215,19 @@ fn show(page: *rweb.Page) !void {
 
 fn addRow(page: *rweb.Page) !void {
     if (row_count == max_rows) return;
-    const t = &page.tree;
     const number = next_row;
     next_row += 1;
-    var buf: [32]u8 = undefined;
-    const row = try t.create(.box);
-    try t.set(row, &.{ .{ .key = try std.fmt.bufPrint(&buf, "row-{d}", .{number}) }, .{ .flow = .row }, .{ .gap = px(8) }, .{ .@"align" = .center } });
-    const label = try t.create(.text);
-    try t.setText(label, try std.fmt.bufPrint(&buf, "Row {d}", .{number}));
-    const label_box = try t.create(.box);
-    try t.set(label_box, &.{.{ .grow = true }});
-    try t.append(label_box, label);
-    try t.append(row, label_box);
-    const up = try button(t, try std.fmt.bufPrint(&buf, "up-{d}", .{number}), "Up");
-    try t.append(row, up);
-    const remove = try button(t, try std.fmt.bufPrint(&buf, "remove-{d}", .{number}), "Remove");
-    try t.append(row, remove);
-    try t.append(list, row);
-    rows[row_count] = .{ .number = number, .row = row, .up = up, .remove = remove };
+    var row_key: [16]u8 = undefined;
+    var label: [16]u8 = undefined;
+    var up_key: [16]u8 = undefined;
+    var remove_key: [16]u8 = undefined;
+    const row = try page.tree.use(row_template, .{ .under = .{ .parent = list, .index = row_count } }, &.{
+        .{ .string = try std.fmt.bufPrint(&row_key, "row-{d}", .{number}) },
+        .{ .string = try std.fmt.bufPrint(&label, "Row {d}", .{number}) },
+        .{ .string = try std.fmt.bufPrint(&up_key, "up-{d}", .{number}) },
+        .{ .string = try std.fmt.bufPrint(&remove_key, "remove-{d}", .{number}) },
+    });
+    rows[row_count] = .{ .number = number, .row = row, .up = row + up_at, .remove = row + remove_at };
     row_count += 1;
 }
 
@@ -253,11 +265,9 @@ fn textBox(t: *rweb.Tree, k: []const u8, s: []const u8, props: []const rweb.Prop
     return b;
 }
 
-/// A button keyed `key` saying `s`: clickable, with the button role and `s` as its label.
-fn button(t: *rweb.Tree, k: []const u8, s: []const u8) !rweb.NodeId {
-    const b = try t.create(.box);
-    try t.set(b, &.{
-        .{ .key = k },
+/// What makes a box a button that says `s`: clickable, with the button role and `s` as its label.
+fn buttonLook(s: []const u8) [12]rweb.Prop {
+    return [_]rweb.Prop{
         .{ .label = s },
         .{ .role = .button },
         .{ .clickable = true },
@@ -266,8 +276,14 @@ fn button(t: *rweb.Tree, k: []const u8, s: []const u8) !rweb.NodeId {
         .{ .cursor = .pointer },
         .{ .background = .rgb(0xf4f4f5) },
         .{ .border_color = .rgb(0xa1a1aa) },
-    });
-    try t.set(b, &padding(4, 8));
+    } ++ padding(4, 8);
+}
+
+/// A button keyed `key` saying `s`.
+fn button(t: *rweb.Tree, k: []const u8, s: []const u8) !rweb.NodeId {
+    const b = try t.create(.box);
+    try t.set(b, &.{.{ .key = k }});
+    try t.set(b, &buttonLook(s));
     const text = try t.create(.text);
     try t.setText(text, s);
     try t.append(b, text);

@@ -100,11 +100,13 @@ export class PageAnswer implements BodyStream {
         return last;
       }
       if (this.#outputs < this.#bounds.maxAnswerOutputs) {
-        if (this.#rouse() && this.#run.handling) continue;
-        const out = this.#mayDraw() ? this.#run.take() : undefined;
+        // Read once: what it is too early for by this is what `#woken` waits for.
+        const now = this.#clock.now();
+        if (this.#rouse(now) && this.#run.handling) continue;
+        const out = this.#mayDraw(now) ? this.#run.take() : undefined;
         if (out !== undefined) return this.#give(out);
         if (this.#goesOn()) {
-          await this.#woken(s);
+          await this.#woken(s, now);
           continue;
         }
       }
@@ -113,18 +115,18 @@ export class PageAnswer implements BodyStream {
   }
 
   /** Whether what the page drew goes down now: to a held request only so often, but for what makes good what its client missed. */
-  #mayDraw(): boolean {
-    return this.#asked === "events" || this.#run.owed || this.#clock.now() >= this.#pace.draws;
+  #mayDraw(now: number): boolean {
+    return this.#asked === "events" || this.#run.owed || now >= this.#pace.draws;
   }
 
   /** Whether the page runs now for what changed: for a held request only so often, and once in the answer to events, which are what that is for: it does not stay open for more. */
-  #mayRun(): boolean {
-    return this.#asked === "events" ? !this.#roused : this.#clock.now() >= Math.max(this.#pace.draws, this.#pace.runs);
+  #mayRun(now: number): boolean {
+    return this.#asked === "events" ? !this.#roused : now >= Math.max(this.#pace.draws, this.#pace.runs);
   }
 
   /** Has the page run for what changed. Says whether it did. */
-  #rouse(): boolean {
-    if (!this.#mayRun() || !this.#run.rouse()) return false;
+  #rouse(now: number): boolean {
+    if (!this.#mayRun(now) || !this.#run.rouse()) return false;
     this.#roused = true;
     this.#pace.runs = this.#clock.now() + this.#bounds.pushInterval;
     return true;
@@ -150,9 +152,8 @@ export class PageAnswer implements BodyStream {
     return this.#asked === "change" && (this.#run.pending || (this.#outputs === 0 && this.#run.watching));
   }
 
-  /** Waits for the page to say something, or to have rested. */
-  async #woken(s: Extract<AnswerState, { is: "open" }>): Promise<void> {
-    const now = this.#clock.now();
+  /** Waits for the page to say something, or to have rested when it had not `now`. */
+  async #woken(s: Extract<AnswerState, { is: "open" }>, now: number): Promise<void> {
     const rest = this.#asked === "events" ? 0 : Math.max(this.#pace.draws, this.#pace.runs) - now;
     let cancel: (() => void) | undefined;
     await new Promise<void>((resolve) => {

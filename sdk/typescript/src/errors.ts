@@ -83,6 +83,25 @@ export type ViewErrorCode =
   | "blocks_too_deep"
   | "too_many_table_rows"
   | "too_many_columns"
+  /** Nodes that make no template: none, one where it cannot be, a hole in places of different types or in none. */
+  | "bad_template"
+  /** A hole's number past those its template has. */
+  | "hole_out_of_range"
+  /** A template with the id of another. */
+  | "template_exists"
+  /** A use of a template that its reader does not have. */
+  | "no_such_template"
+  /** A use with more values than its template has holes, or fewer. */
+  | "hole_count"
+  /** A value of another type than its hole takes. */
+  | "hole_mistyped"
+  /** A value that is none of the type it says. */
+  | "bad_hole_value"
+  | "too_many_templates"
+  | "template_too_large"
+  | "too_many_template_nodes"
+  | "too_many_holes"
+  | "hole_too_long"
   // A producer's own.
   /** A property or element name the vocabulary does not have. */
   | "unknown_name"

@@ -359,10 +359,18 @@ impl fmt::Debug for NativeView {
 }
 
 impl NativeView {
-    /// A view whose first render is a snapshot, produced within `limits`.
+    /// A view whose first render is a snapshot, produced within `limits`, for a reader of any
+    /// vocabulary level.
     pub fn new(limits: Limits) -> Self {
+        Self::for_level(limits, 0)
+    }
+
+    /// [`NativeView::new`] for a reader that knows the vocabulary up to `level`: its batches are
+    /// shorter where that reader takes a shorter form ([`Producer::for_level`]), and the same
+    /// otherwise.
+    pub fn for_level(limits: Limits, level: u32) -> Self {
         Self {
-            producer: Producer::new(limits),
+            producer: Producer::for_level(limits, level),
             handlers: HashMap::new(),
             limits,
         }

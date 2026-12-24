@@ -10,7 +10,7 @@ import { Refusal, RequestError, SiteError } from "./errors.js";
 import type { ControlState, SubmitField, ViewEvent } from "./events.js";
 import { Inbox, type Queued } from "./inbox.js";
 import { DEFAULT_LIMITS, DEFAULT_PAGE_LIMITS, TIMERS, type Limits, type PageLimits } from "./limits.js";
-import { editsOf, Producer } from "./producer.js";
+import { editsOf, Producer, type Produced } from "./producer.js";
 import type { Capability } from "./protocol.js";
 import { batchRecord, ENDED, logRecord, readOutcome, readStored, requestRecord, type Command, type InputItem } from "./records.js";
 import type { PageContext } from "./site.js";
@@ -232,6 +232,8 @@ type Watching =
 /** What a run needs besides its page. */
 export interface RunOptions {
   readonly limits?: Limits;
+  /** The vocabulary level of the browser whose page it is, for as long as it runs: 0, for one that did not say, unless given. */
+  readonly level?: number;
   readonly pageLimits?: PageLimits;
   /** Where failures of the page's code go. */
   readonly log?: (message: string) => void;
@@ -267,7 +269,7 @@ export class PageRun<S> {
   /** The state changed (or the browser reported) since the last render. */
   private dirty = false;
   /** The batches of the renders since the last output, one after another. */
-  private patches: Uint8Array[] = [];
+  private patches: Produced[] = [];
   /** The browser needs the whole view: it lost an output, or refused one. */
   private whole = false;
   private job: Job | undefined;
@@ -300,7 +302,7 @@ export class PageRun<S> {
   ) {
     this.limits = options.limits ?? DEFAULT_LIMITS;
     this.bounds = options.pageLimits ?? DEFAULT_PAGE_LIMITS;
-    this.producer = new Producer(this.limits);
+    this.producer = new Producer(this.limits, options.level);
   }
 
   /** The page's first frame: a snapshot. Throws what the render throws. */
@@ -419,7 +421,7 @@ export class PageRun<S> {
       this.whole = false;
       this.patches = [];
     } else if (this.patches.length > 0) {
-      add(batchRecord("patch", concat(this.patches)));
+      add(batchRecord("patch", concat(this.patches.map((p) => p.bytes))));
       this.patches = [];
     }
     for (const r of this.requests.values()) {
@@ -525,11 +527,13 @@ export class PageRun<S> {
     if (!this.dirty) return true;
     this.dirty = false;
     try {
-      const { bytes } = this.producer.render(this.page.render(this.state));
-      if (bytes.length > 0) this.patches.push(bytes);
-      // Several renders' patches that come to more than the whole view: the view goes instead.
-      const size = this.patches.reduce((n, p) => n + p.length, 0);
-      if (this.patches.length > 1 && size > SMALL_PATCHES && size > this.producer.snapshot().bytes.length) {
+      const patch = this.producer.render(this.page.render(this.state));
+      if (patch.bytes.length > 0) this.patches.push(patch);
+      // Several renders' patches that come to more than the whole view, or than a batch may be: the
+      // view goes instead, and a page whose view is too long as well ends there. Both count as the
+      // browser writes them out, which is what its limit on a batch is for.
+      const size = this.patches.reduce((n, p) => n + p.plainLength, 0);
+      if (this.patches.length > 1 && size > SMALL_PATCHES && size > Math.min(this.producer.snapshotLength, this.limits.maxBatchBytes)) {
         this.whole = true;
         this.patches = [];
       }

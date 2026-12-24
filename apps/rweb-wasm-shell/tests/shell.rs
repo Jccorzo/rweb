@@ -52,7 +52,8 @@ use rweb_view::overlay::{OverlayKind, Rect};
 use rweb_view::vocab::Report;
 use rweb_view::{
     Action, BatchKind, ControlKind, ControlValue, Controls, Desc, DescContent, Element, Event,
-    Limits, NodeId, NodeKind, Producer, Prop, Props, Tree, Value, decode_events, html,
+    Limits, NodeId, NodeKind, Producer, Prop, Props, Tree, Value, decode_events, html, template,
+    vocab,
 };
 use rweb_wasm_shell::dom::{DomItem, DomRead, adoption, fill};
 use rweb_wasm_shell::platform::{StreamAnswer, check_module};
@@ -2061,6 +2062,10 @@ struct TestLink {
     /// The server is one from before clients could ask for plain frames: it takes no notice of
     /// that.
     knows_no_plain_frames: Cell<bool>,
+    /// The level of the view vocabulary the shell says it reads.
+    level: Cell<u32>,
+    /// How many bytes the answers brought.
+    brought: Rc<Cell<usize>>,
 }
 
 impl TestLink {
@@ -2073,6 +2078,8 @@ impl TestLink {
             timers: RefCell::default(),
             leaving: RefCell::default(),
             knows_no_plain_frames: Cell::default(),
+            level: Cell::new(vocab::LEVEL),
+            brought: Rc::default(),
         })
     }
 
@@ -2148,6 +2155,8 @@ impl TestLink {
         let fate = self.fates.borrow_mut().pop_front();
         let router = self.router.borrow().clone();
         let unheard = self.knows_no_plain_frames.get();
+        let level = format!(";level={}", self.level.get());
+        let brought = self.brought.clone();
         let numbered = request.header(HEADER_SEQ).is_some();
         let answered = numbered.then(|| self.answered.clone());
         Box::pin(async move {
@@ -2178,8 +2187,11 @@ impl TestLink {
                 req = req.header("origin", "http://app.test");
             }
             for (k, v) in &request.headers {
-                let known = v.strip_suffix(";frames=plain").filter(|_| unheard);
-                req = req.header(k, known.unwrap_or(v));
+                let mut said = v.replace(&format!(";level={}", vocab::LEVEL), &level);
+                if unheard {
+                    said = said.replace(";frames=plain", "");
+                }
+                req = req.header(k, said);
             }
             let Ok(res) = router
                 .oneshot(req.body(Body::from(request.body)).unwrap())
@@ -2205,7 +2217,11 @@ impl TestLink {
             Ok(ServerAnswer {
                 status,
                 content_type,
-                body: Box::new(Streamed { body, answered }),
+                body: Box::new(Streamed {
+                    body,
+                    answered,
+                    brought,
+                }),
             })
         })
     }
@@ -2232,6 +2248,8 @@ struct Streamed {
     body: Body,
     /// Counted when the shell lets go of it ([`TestLink::answered`]).
     answered: Option<Rc<Cell<usize>>>,
+    /// Where its bytes are counted ([`TestLink::brought`]).
+    brought: Rc<Cell<usize>>,
 }
 
 impl Drop for Streamed {
@@ -2247,7 +2265,11 @@ impl AnswerBody for Streamed {
         let mut next = std::pin::pin!(self.body.frame());
         next.as_mut().poll(cx).map(|frame| {
             frame.map(|f| match f {
-                Ok(f) => Ok(f.into_data().unwrap_or_default().to_vec()),
+                Ok(f) => {
+                    let bytes = f.into_data().unwrap_or_default().to_vec();
+                    self.brought.set(self.brought.get() + bytes.len());
+                    Ok(bytes)
+                }
                 Err(e) => Err(e.to_string()),
             })
         })
@@ -3227,6 +3249,11 @@ fn the_archive_is_live(s: &Setup) {
 /// look at what shows, until it has nothing to do.
 async fn scroll_the_archive(s: &Setup) {
     the_archive_is_live(s);
+    scroll_down(s).await;
+}
+
+/// The same of a page whatever its HTML was.
+async fn scroll_down(s: &Setup) {
     let end = s.doc.borrow().element("end");
     // At the top the first rows are enough for a while.
     s.scrolls_to(300);
@@ -3234,7 +3261,8 @@ async fn scroll_the_archive(s: &Setup) {
     // Far down nothing is there: the page is asked once, and draws the rows of the place.
     // (The first rows are known to be higher than they were thought to be.)
     let higher = (0..FIRST_ROWS).filter(|r| Archived::at(*r).returned);
-    s.scrolls_to(100 + 6_000 * i64::from(ROW_HEIGHT) + 24 * higher.count() as i64);
+    let notice = s.notice().map_or(0, |_| NOTICE / UNITS);
+    s.scrolls_to(notice + 100 + 6_000 * i64::from(ROW_HEIGHT) + 24 * higher.count() as i64);
     assert!(!s.rows().iter().any(|(row, _)| *row > FIRST_ROWS));
     let asked = s.shell.look().expect("the page is asked");
     assert!(s.shell.look().is_none(), "once");
@@ -3309,6 +3337,52 @@ fn a_long_list_draws_the_rows_the_user_scrolls_to_from_its_server() {
         assert_eq!(s.row_at(row), -above);
         assert_eq!(s.row_at(row + 15), s.row_at(row) + s.heights(row..row + 15));
         s.agrees();
+    });
+}
+
+#[test]
+fn the_dom_of_a_long_list_is_made_alike_whether_its_rows_come_as_templates_or_not() {
+    run(async {
+        let made = async |level| {
+            let tab = Tab::at(ARCHIVE, counting_page);
+            tab.link().level.set(level);
+            let s = tab.live().await;
+            scroll_the_archive(&s).await;
+            (s.doc.borrow().calls.clone(), tab.link().brought.get())
+        };
+        let (plain, bytes) = made(template::LEVEL - 1).await;
+        let (calls, fewer) = made(template::LEVEL).await;
+        assert!(
+            fewer < bytes,
+            "the same rows came as {fewer} and {bytes} bytes"
+        );
+        let nodes = calls.iter().filter(|c| matches!(c, Call::Create(_)));
+        assert!(nodes.count() > 240, "sixty rows and more were made");
+        assert!(calls == plain, "by the same calls, one for one");
+    });
+}
+
+#[test]
+fn a_page_that_draws_its_first_frame_for_what_was_entered_before_scrolls_as_any_other() {
+    run(async {
+        let left = || handover(ARCHIVE, &[("name", "Ada")]);
+        let scrolls = async |s: &Setup| {
+            s.boot().await;
+            assert!(matches!(s.shell.state(), ShellState::Running(_)));
+            assert!(s.notice().unwrap().ends_with(": name: “Ada”."));
+            let driver = s.shell.driver().unwrap();
+            assert!(driver.tree().templates().len() > 0, "its rows are plain");
+            let calls = driver.calls();
+            scroll_down(s).await;
+            // Each time new rows came, with nothing drawn again.
+            assert_eq!(driver.calls(), calls + 2);
+            assert_eq!(driver.banner(), None);
+        };
+        scrolls(&unframed(example(ARCHIVE).await, left())).await;
+        let tab = Tab::at(ARCHIVE, counting_page);
+        scrolls(&unframed(tab.load().await, left())).await;
+        let sent = tab.link().exchange();
+        assert_eq!(sent.len(), 2, "{sent:?}");
     });
 }
 
@@ -4401,6 +4475,17 @@ fn left_by(address: &str, ops: &str, actions: impl IntoIterator<Item = Action>) 
     left.write().unwrap()
 }
 
+/// `s` before it starts, its HTML without a frame, loaded again after a page that left `kept`.
+fn unframed(mut s: Setup, kept: String) -> Setup {
+    let mut boot: serde_json::Value = serde_json::from_str(s.page.boot.as_ref().unwrap()).unwrap();
+    boot.as_object_mut().unwrap().remove("frame");
+    s.page.boot = Some(boot.to_string());
+    s.page.main = "<p>The page as text.</p>".to_owned();
+    *s.doc.borrow_mut() = Doc::parse(&s.page.main);
+    *s.platform.kept.borrow_mut() = Some(kept);
+    s
+}
+
 #[test]
 fn a_page_whose_html_has_no_frame_gets_what_was_entered_in_its_guest_s_first_one() {
     run(async {
@@ -4412,16 +4497,9 @@ fn a_page_whose_html_has_no_frame_gets_what_was_entered_in_its_guest_s_first_one
                 DescContent::Text(String::new()),
             )
         };
-        let unframed = |mut s: Setup| {
-            let mut boot: serde_json::Value =
-                serde_json::from_str(s.page.boot.as_ref().unwrap()).unwrap();
-            boot.as_object_mut().unwrap().remove("frame");
-            s.page.boot = Some(boot.to_string());
-            s.page.main = "<p>The page as text.</p>".to_owned();
-            *s.doc.borrow_mut() = Doc::parse(&s.page.main);
+        let unframed = |s| {
             let kept = handover(PATH, &[("name", "Ada"), ("note", "Ring twice")]);
-            *s.platform.kept.borrow_mut() = Some(kept);
-            s
+            unframed(s, kept)
         };
         let lost = |what: &str| {
             format!(

@@ -184,6 +184,7 @@ async fn a_client_that_reads_the_written_form_of_a_scene_gets_it() {
     let expected = wire::encode(&showroom::showroom_page()).unwrap();
     for accept in [
         accept_frames(6, wire::FORMAT_VERSION),
+        accept_frames(rweb_view::vocab::LEVEL, wire::FORMAT_VERSION),
         accept_frames(0, 1),
         // A later client reads this version too.
         accept_frames(60, 60),

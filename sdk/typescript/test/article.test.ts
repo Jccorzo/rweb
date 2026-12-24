@@ -16,7 +16,7 @@ import { CONTENT_LIMITS } from "../src/limits.js";
 import type { Answer } from "../src/request.js";
 import { ShellAssets } from "../src/shell.js";
 import { Site } from "../src/site.js";
-import { dump } from "../src/text.js";
+import { dump, parseOps } from "../src/text.js";
 import { Tree } from "../src/tree.js";
 import { ByteReader, concat, toHex } from "../src/wire.js";
 import { nativeZstdAvailable } from "../src/zstd.js";
@@ -121,6 +121,17 @@ test("a block is the same bytes wherever it is in the article", () => {
   assert.equal(a, b);
   assert.equal(a, '1 article fallback=box\n  2 paragraph fallback=box\n    3 text "With "\n    4 link fallback=text href="/x" "a link"\n');
   assert.match(rest!, /^1 article fallback=box\n {2}2 item_list /);
+});
+
+test("an article has no templates", () => {
+  const start = "create 1 article fallback=box\nroot 1\n";
+  // A few bytes would stand for many blocks, in each of the articles a frame may hold.
+  const cases = [
+    [`${start}template 1 0 0:rule fallback=box\nuse_template 1 2 1 0\nuse_template 1 3 1 1`, "too_many_templates"],
+    [`${start}create 2 rule fallback=box\ninsert 1 0 2\ntemplate 1 0 0:rule fallback=box`, "too_many_templates"],
+    [`${start}use_template 1 2 1 0`, "no_such_template"],
+  ] as const;
+  for (const [ops, code] of cases) assert.throws(() => new Tree().applySnapshot(parseOps(ops), CONTENT_LIMITS), (e: unknown) => e instanceof ViewError && e.code === code, ops);
 });
 
 test("the first part is as much as fits, and at least a block", () => {

@@ -32,8 +32,10 @@ pages are never guests: they come as data.
 
 A guest need not be written in Rust. `examples/zig-guest` is a page written in Zig with the
 SDK in `sdk/zig`, from this document and `docs/VIEW.md` alone; the rweb server serves it and
-both hosts run it unchanged. The app declares the page without a body, to name its route and
-capabilities, so the server has no first frame for it (section 5).
+both hosts run it unchanged. It makes the rows of its list by a template (`docs/VIEW.md`, section
+20), which the SDK sends to a host of level 7 or more and writes out for any other. The app
+declares the page without a body, to name its route and capabilities, so the server has no first
+frame for it (section 5).
 
 Words used below: a **record** is the view format's `tag, length, payload`; an **integer** is
 the view format's unsigned LEB128 (at most five bytes, one accepted encoding;
@@ -161,7 +163,7 @@ this level sends every field below.
 
 | Tag | Field | Payload | Meaning |
 |---|---|---|---|
-| 1 | `level` | an integer | The view vocabulary level the reader understands (`docs/VIEW.md`, section 12). |
+| 1 | `level` | an integer | The view vocabulary level the reader understands (`docs/VIEW.md`, section 12), for as long as the page runs. A guest sends nothing of a later level that has no fallback: rows as uses of templates (section 20 there) only to a level of 7 or more. |
 | 3 | `origin` | UTF-8 | The page's origin (`https://example.com`). |
 | 5 | `route` | UTF-8 | The page's route pattern (`/orders/{id}/actions`). |
 | 7 | `path` | UTF-8 | The path that matched it (`/orders/7/actions`). |
@@ -451,7 +453,8 @@ The SDK's guest needs the start record's `route` and `params` fields and gives u
 them; a missing `origin`, `grants` or `input` reads as empty.
 
 The SDK's guest side runs each page's render through `rweb::view::NativeView`, so its batches
-are the bytes the server's first frame gives, and turns server function calls and capability uses
+are the bytes the server's first frame gives (at the start record's `level`; a record that names none
+gets what a reader of any level takes), and turns server function calls and capability uses
 into requests. A small single-threaded executor runs the page's tasks; each call renders at
 most once per notify, and a second render in one call is folded into a snapshot, so a call
 never gives two batches. Capability values gained asynchronous methods for this
@@ -585,6 +588,12 @@ know:
 | 1 | `level` | the view vocabulary level the module needs (an integer); once, first |
 | 3 | `route` | a route pattern the module serves (UTF-8, not empty); once per page, after `level` |
 | 5 | `build` | the identity of the app build this module belongs to; a server may require it (opaque bytes, 1 to 64); optional, once, after the routes |
+
+The `level` is not the highest the module knows. It is the highest of what it sends without a look at
+the `level` in its start record (section 5): what it sends only to a host that says it reads it, it
+does not need. The Rust SDK writes `vocab::NEEDED_LEVEL` (`docs/VIEW.md`, section 12). That is 6, where
+the vocabulary is at 7, so its modules run in a host of level 6 too, which gets the rows of lists node
+by node. The server announces the level that the module says.
 
 At most 64 KiB and 256 routes; a field repeated or out of order, a `build` that is empty or
 longer than 64 bytes, an unknown field with an even tag, or bytes after the last record refuse

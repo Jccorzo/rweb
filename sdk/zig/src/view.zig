@@ -5,9 +5,11 @@
 //! (section 3), applied, and written as an operation into the pending patch, so the patch says
 //! exactly what changed (a keyed row that moves is one `insert`, one that goes is one `remove`).
 //! The tree also gives its one encoding as a snapshot (section 7), for a page's first frame and
-//! whenever the host asks for a whole frame again (`resync`).
+//! whenever the host asks for a whole frame again (`resync`). Nodes made by a template
+//! (`template.zig`) go as one use of it, to a host that reads templates.
 
 const std = @import("std");
+const templates = @import("template.zig");
 const vocab = @import("vocab.zig");
 const wire = @import("wire.zig");
 
@@ -59,6 +61,16 @@ pub const Limits = struct {
     max_table_rows: u32 = 4096,
     /// The cells of one table row.
     max_table_columns: u32 = 128,
+    /// The templates of the tree.
+    max_templates: u32 = 64,
+    /// The payload of the record that declares one.
+    max_template_bytes: usize = 64 << 10,
+    /// The nodes of one.
+    max_template_nodes: u32 = 64,
+    /// The holes of one.
+    max_template_holes: u32 = 64,
+    /// One string or URL that fills a hole.
+    max_hole_bytes: usize = 64 << 10,
     max_tree_bytes: usize = 16 << 20,
     max_ops: u32 = 131_072,
     max_batch_bytes: usize = 16 << 20,
@@ -67,8 +79,10 @@ pub const Limits = struct {
 /// Writes a batch's operations as records.
 pub const Batch = struct {
     w: wire.Writer,
-    /// The records written.
+    /// The records written, a use of a template of the tree's as those it stands for.
     ops: u32 = 0,
+    /// How many bytes more than its own the uses in it stand for.
+    more: usize = 0,
 
     pub fn init(gpa: std.mem.Allocator) Batch {
         return .{ .w = .init(gpa) };
@@ -85,11 +99,26 @@ pub const Batch = struct {
     pub fn clear(b: *Batch) void {
         b.w.clear();
         b.ops = 0;
+        b.more = 0;
     }
 
-    /// Whether a reader takes a batch of this many records and bytes.
+    /// Whether a reader takes a batch of this many records and bytes, the uses written out.
     pub fn within(b: *const Batch, limits: Limits) bool {
-        return b.ops <= limits.max_ops and b.bytes().len <= limits.max_batch_bytes;
+        return b.ops <= limits.max_ops and b.bytes().len + b.more <= limits.max_batch_bytes;
+    }
+
+    /// How far a batch is written.
+    const Mark = struct { len: usize, ops: u32, more: usize };
+
+    fn mark(b: *const Batch) Mark {
+        return .{ .len = b.bytes().len, .ops = b.ops, .more = b.more };
+    }
+
+    /// Forgets what was written after `m`.
+    fn back(b: *Batch, m: Mark) void {
+        b.w.bytes.shrinkRetainingCapacity(m.len);
+        b.ops = m.ops;
+        b.more = m.more;
     }
 
     fn close(b: *Batch, o: wire.Writer.Open) !void {
@@ -151,6 +180,32 @@ pub const Batch = struct {
     pub fn root(b: *Batch, id: NodeId) !void {
         const o = try b.w.open(@backingInt(vocab.Operation.root));
         try b.w.integer(id);
+        try b.close(o);
+    }
+
+    /// `template id holes nodes...`: `holes` is how many there are in the nodes.
+    pub fn template(b: *Batch, id: u32, holes: u32, nodes: []const templates.WireNode) !void {
+        const o = try b.w.open(@backingInt(vocab.Operation.template));
+        try b.w.integer(id);
+        try b.w.integer(holes);
+        try templates.writeNodes(&b.w, nodes);
+        try b.close(o);
+    }
+
+    /// `use_template template first parent index values...`, or `root` in place of the parent and
+    /// index. Counted as one record: the tree counts what its own uses stand for.
+    pub fn useTemplate(b: *Batch, id: u32, first: NodeId, attach: templates.Attach, values: []const templates.Filling) !void {
+        const o = try b.w.open(@backingInt(vocab.Operation.use_template));
+        try b.w.integer(id);
+        try b.w.integer(first);
+        switch (attach) {
+            .root => try b.w.integer(0),
+            .under => |at| {
+                try b.w.integer(at.parent);
+                try b.w.integer(@intCast(at.index));
+            },
+        }
+        try templates.writeFillings(&b.w, values);
         try b.close(o);
     }
 
@@ -324,6 +379,9 @@ fn isOne(element: u32, comptime of: []const vocab.Element) bool {
     return false;
 }
 
+/// The most properties of one `set`.
+const max_set = 64;
+
 /// The elements that hold a value the user changes.
 const controls = [_]vocab.Element{ .text_input, .text_area, .checkbox, .@"switch", .radio_group, .select };
 /// The controls that hold options.
@@ -436,19 +494,16 @@ fn isString(tag: u32) bool {
     return false;
 }
 
-const Prop = struct {
-    tag: u32,
-    value: []u8,
-};
-
 const Node = struct {
     element: u32,
     content: vocab.Content,
     parent: NodeId = 0,
     /// Ascending by tag.
-    props: std.ArrayList(Prop) = .empty,
+    props: std.ArrayList(Encoded) = .empty,
     children: std.ArrayList(NodeId) = .empty,
     text: std.ArrayList(u8) = .empty,
+    /// The id of the template it is the first node of a use of; 0: none.
+    template: u32 = 0,
 
     fn deinit(n: *Node, gpa: std.mem.Allocator) void {
         for (n.props.items) |p| gpa.free(p.value);
@@ -497,9 +552,17 @@ pub const Tree = struct {
     next_id: NodeId = 1,
     /// The changes since the last batch was taken.
     patch: Batch,
+    /// The vocabulary level the host reads, 0 when it does not say: below `template.level` it is
+    /// sent no template. The guest's start sets it.
+    level: u32 = 0,
+    /// The page's templates, the first with the id 1, and what they hold.
+    templates: std.ArrayList(templates.Kept) = .empty,
+    arena: std.heap.ArenaAllocator,
+    /// Which of them the host has, once it took the pending patch.
+    known: std.ArrayList(bool) = .empty,
 
     pub fn init(gpa: std.mem.Allocator, limits: Limits) Tree {
-        return .{ .gpa = gpa, .limits = limits, .patch = .init(gpa) };
+        return .{ .gpa = gpa, .limits = limits, .patch = .init(gpa), .arena = .init(gpa) };
     }
 
     pub fn deinit(t: *Tree) void {
@@ -507,6 +570,9 @@ pub const Tree = struct {
         while (it.next()) |n| n.deinit(t.gpa);
         t.nodes.deinit(t.gpa);
         t.patch.deinit();
+        t.templates.deinit(t.gpa);
+        t.known.deinit(t.gpa);
+        t.arena.deinit();
     }
 
     /// The number of nodes, attached or not.
@@ -539,34 +605,42 @@ pub const Tree = struct {
     /// already that value are left out of the patch.
     pub fn set(t: *Tree, id: NodeId, props: []const vocab.Prop) TreeError!void {
         const node = t.nodes.getPtr(id) orelse return error.NoSuchNode;
-        var bufs: [64][5]u8 = undefined;
-        var encoded: [64]Encoded = undefined;
+        var bufs: [max_set][5]u8 = undefined;
+        var encoded: [max_set]Encoded = undefined;
         if (props.len > encoded.len) return error.PropertyTwice;
         var n: usize = 0;
         for (props, 0..) |p, i| {
             const tag = @backingInt(std.meta.activeTag(p));
-            if (p == .edits and p.edits != 0) return error.EditsAhead;
-            if (!inRange(p, t.limits)) return error.OutOfRange;
-            if (p == .shortcut and !mayBind(p.shortcut)) return error.BadShortcut;
+            const value = try t.encode(p, &bufs[i]);
             for (props[0..i]) |q| {
                 if (@backingInt(std.meta.activeTag(q)) == tag) return error.PropertyTwice;
             }
-            const value = try encodeValue(p, &bufs[i], t.limits);
             if (node.find(tag)) |at| {
                 if (std.mem.eql(u8, node.props.items[at].value, value)) continue;
             }
-            encoded[n] = .{ .tag = tag, .value = value };
+            // In its place by tag: there are few, and the standard library's sort is long.
+            var at = n;
+            while (at > 0 and encoded[at - 1].tag > tag) : (at -= 1) encoded[at] = encoded[at - 1];
+            encoded[at] = .{ .tag = tag, .value = value };
             n += 1;
         }
+        try t.change(id, node, encoded[0..n]);
+    }
+
+    /// The bytes of a property a page sets, as `encodeValue` gives them, when it may set that.
+    fn encode(t: *const Tree, p: vocab.Prop, buf: *[5]u8) TreeError![]const u8 {
+        if (p == .edits and p.edits != 0) return error.EditsAhead;
+        if (!inRange(p, t.limits)) return error.OutOfRange;
+        if (p == .shortcut and !mayBind(p.shortcut)) return error.BadShortcut;
+        return encodeValue(p, buf, t.limits);
+    }
+
+    /// Sets `changed`, at most `max_set` properties that ascend by tag, on `node`, whose id is `id`.
+    fn change(t: *Tree, id: NodeId, node: *Node, changed: []const Encoded) TreeError!void {
+        const n = changed.len;
         if (n == 0) return;
-        const changed = encoded[0..n];
-        std.mem.sort(Encoded, changed, {}, struct {
-            fn lt(_: void, a: Encoded, b: Encoded) bool {
-                return a.tag < b.tag;
-            }
-        }.lt);
         // Copy the values first, so a failure leaves the node as it was.
-        var copies: [64][]u8 = undefined;
+        var copies: [max_set][]u8 = undefined;
         for (changed, 0..) |e, i| {
             copies[i] = t.gpa.dupe(u8, e.value) catch {
                 for (copies[0..i]) |c| t.gpa.free(c);
@@ -615,14 +689,19 @@ pub const Tree = struct {
     pub fn setText(t: *Tree, id: NodeId, s: []const u8) TreeError!void {
         const node = t.nodes.getPtr(id) orelse return error.NoSuchNode;
         if (node.content != .text) return error.NotText;
-        if (s.len > t.limits.max_text_bytes) return error.TextTooLong;
-        if (isOne(node.element, &.{ .text_input, .text_area }) and s.len > t.limits.max_input_bytes) return error.InputTooLong;
-        if (!std.unicode.utf8ValidateSlice(s)) return error.InvalidUtf8;
+        try t.checkText(node.element, s);
         if (std.mem.eql(u8, node.text.items, s)) return;
         try node.text.ensureTotalCapacity(t.gpa, s.len);
         try t.patch.text(id, s);
         node.text.clearRetainingCapacity();
         node.text.appendSliceAssumeCapacity(s);
+    }
+
+    /// Whether `s` may be the text of a node of `element`, which has one.
+    fn checkText(t: *const Tree, element: u32, s: []const u8) TreeError!void {
+        if (s.len > t.limits.max_text_bytes) return error.TextTooLong;
+        if (isOne(element, &.{ .text_input, .text_area }) and s.len > t.limits.max_input_bytes) return error.InputTooLong;
+        if (!std.unicode.utf8ValidateSlice(s)) return error.InvalidUtf8;
     }
 
     /// Inserts `child` under `parent` before the child at `index` (at the end when `index` is
@@ -698,6 +777,232 @@ pub const Tree = struct {
         if (node.parent != 0) return error.HasParent;
         try t.patch.root(id);
         t.root = id;
+    }
+
+    /// Keeps a copy of `nodes`, in document order, as a template of the page: nodes it makes many
+    /// times over (`use`), the rows of a list say, with what differs in holes. It draws nothing by
+    /// itself, and lasts as long as the tree.
+    pub fn template(t: *Tree, nodes: []const templates.Node) (TreeError || templates.Error)!templates.Id {
+        if (t.templates.items.len >= t.limits.max_templates) return error.TooManyTemplates;
+        if (nodes.len == 0) return error.BadTemplate;
+        if (nodes.len > t.limits.max_template_nodes) return error.TooManyTemplateNodes;
+        const arena = t.arena.allocator();
+        const wired = try arena.alloc(templates.WireNode, nodes.len);
+        const places = try arena.alloc(templates.Kept.Place, nodes.len);
+        var holes: Holes = .{ .arena = arena, .most = t.limits.max_template_holes };
+        for (nodes, places, wired, 0..) |node, *place, *out, i| {
+            if ((node.depth == 0) != (i == 0)) return error.BadTemplate;
+            place.* = .{};
+            if (i > 0) {
+                if (node.depth > nodes[i - 1].depth + 1) return error.BadTemplate;
+                var above = i - 1;
+                while (nodes[above].depth >= node.depth) above -= 1;
+                if (nodes[above].element.content() != .children) return error.NotContainer;
+                place.* = .{ .parent = @intCast(above), .index = places[above].children };
+                places[above].children += 1;
+            }
+            const element = @backingInt(node.element);
+            out.* = .{
+                .depth = node.depth,
+                .element = element,
+                .fallback = fallbackTag(element),
+                .slots = try t.slotsOf(node, @intCast(i), &holes),
+            };
+        }
+        const sources = try arena.alloc(templates.Kept.Source, holes.found.items.len);
+        for (holes.found.items, sources) |found, *source| source.* = found orelse return error.BadTemplate;
+        const id: u32 = @intCast(t.templates.items.len + 1);
+        var record = Batch.init(t.gpa);
+        defer record.deinit();
+        try record.template(id, @intCast(sources.len), wired);
+        var r = wire.Reader.init(record.bytes());
+        if ((r.record() catch unreachable).payload.len > t.limits.max_template_bytes) return error.TemplateTooLarge;
+        try t.known.ensureUnusedCapacity(t.gpa, 1);
+        try t.templates.append(t.gpa, .{ .holes = sources, .nodes = wired, .places = places });
+        t.known.appendAssumeCapacity(false);
+        return @fromBackingInt(id);
+    }
+
+    /// The holes of a template that is being read, each with the first place it was found in.
+    const Holes = struct {
+        arena: std.mem.Allocator,
+        most: u32,
+        found: std.ArrayList(?templates.Kept.Source) = .empty,
+
+        fn add(h: *Holes, number: u32, source: templates.Kept.Source) !void {
+            if (number == 0) return error.BadTemplate;
+            if (number > h.most) return error.TooManyHoles;
+            while (h.found.items.len < number) try h.found.append(h.arena, null);
+            const found = &h.found.items[number - 1];
+            if (found.*) |first| {
+                if (first.type != source.type) return error.BadTemplate;
+            } else found.* = source;
+        }
+    };
+
+    /// The text and the properties of `node`, the template's at `at`, as the bytes have them.
+    fn slotsOf(t: *Tree, node: templates.Node, at: u32, holes: *Holes) (TreeError || templates.Error)![]const templates.Slot {
+        const arena = holes.arena;
+        if (node.props.len + node.holes.len > max_set) return error.PropertyTwice;
+        var slots: std.ArrayList(templates.Slot) = .empty;
+        const says = node.text != .same or node.text.same.len > 0;
+        if (says and node.element.content() != .text) return error.NotText;
+        switch (node.text) {
+            .same => |s| if (says) {
+                try t.checkText(@backingInt(node.element), s);
+                try addSlot(arena, &slots, .{ .tag = 0, .value = s });
+            },
+            .hole => |number| {
+                try holes.add(number, .{ .type = .string, .node = at, .tag = 0 });
+                try addSlot(arena, &slots, .{ .tag = 0, .hole = number });
+            },
+        }
+        for (node.props) |p| {
+            var buf: [5]u8 = undefined;
+            try addSlot(arena, &slots, .{ .tag = @backingInt(std.meta.activeTag(p)), .value = try t.encode(p, &buf) });
+        }
+        for (node.holes) |hole| {
+            const property, const number = hole;
+            const tag = @backingInt(property);
+            try holes.add(number, .{ .type = templates.typeOf(property) orelse return error.BadTemplate, .node = at, .tag = tag });
+            try addSlot(arena, &slots, .{ .tag = tag, .hole = number });
+        }
+        return slots.items;
+    }
+
+    /// Adds a copy of `slot` to those of a node, which ascend by tag.
+    fn addSlot(arena: std.mem.Allocator, slots: *std.ArrayList(templates.Slot), slot: templates.Slot) !void {
+        var at = slots.items.len;
+        while (at > 0 and slots.items[at - 1].tag > slot.tag) at -= 1;
+        if (at > 0 and slots.items[at - 1].tag == slot.tag) return error.PropertyTwice;
+        try slots.insert(arena, at, .{ .tag = slot.tag, .hole = slot.hole, .value = try arena.dupe(u8, slot.value) });
+    }
+
+    /// Makes the nodes of a template, with `values` in its holes in their order, and puts them where
+    /// `attach` says. Returns the id of the first; the others have those after it, in the order of
+    /// the template. Each is a node like any other, to change, move and remove.
+    pub fn use(t: *Tree, id: templates.Id, attach: templates.Attach, values: []const templates.Value) (TreeError || templates.UseError)!NodeId {
+        const kept = t.templates.items[@backingInt(id) - 1];
+        if (values.len != kept.holes.len) return error.HoleCount;
+        for (values, kept.holes) |value, hole| {
+            if (value != hole.type) return error.HoleMistyped;
+        }
+        const first = t.next_id;
+        const root = t.root;
+        const from = t.patch.mark();
+        errdefer {
+            t.unmake(first, root);
+            t.patch.back(from);
+        }
+        for (kept.nodes, kept.places, 0..) |node, place, i| {
+            const made = try t.create(@fromBackingInt(node.element));
+            try t.fill(made, node.slots, values);
+            if (i > 0) {
+                try t.insert(first + place.parent, place.index, made);
+            } else switch (attach) {
+                .root => try t.setRoot(made),
+                .under => |at| try t.insert(at.parent, at.index, made),
+            }
+        }
+        t.nodes.getPtr(first).?.template = @backingInt(id);
+        if (t.level >= templates.level) {
+            if (try t.fillings(first)) |f| {
+                defer t.gpa.free(f);
+                try t.shorten(&t.patch, from, first, attach, f, t.known.items);
+            }
+        }
+        return first;
+    }
+
+    /// Gives the new node `id` what `slots` say, with `values` in the holes.
+    fn fill(t: *Tree, id: NodeId, slots: []const templates.Slot, values: []const templates.Value) TreeError!void {
+        var bufs: [max_set][5]u8 = undefined;
+        var props: [max_set]Encoded = undefined;
+        var n: usize = 0;
+        for (slots) |slot| {
+            if (slot.tag == 0) continue;
+            const value = if (slot.hole == 0) slot.value else filled: {
+                const property: vocab.Property = @fromBackingInt(slot.tag);
+                const p = templates.propOf(property, values[slot.hole - 1]) orelse return error.BadValue;
+                break :filled try t.encode(p, &bufs[n]);
+            };
+            props[n] = .{ .tag = slot.tag, .value = value };
+            n += 1;
+        }
+        try t.change(id, t.nodes.getPtr(id).?, props[0..n]);
+        if (slots.len > 0 and slots[0].tag == 0) {
+            try t.setText(id, if (slots[0].hole == 0) slots[0].value else values[slots[0].hole - 1].string);
+        }
+    }
+
+    /// Takes back every node from `first` on, as if none had been made since the root was `root`.
+    fn unmake(t: *Tree, first: NodeId, root: NodeId) void {
+        if (t.nodes.getPtr(first)) |node| if (t.nodes.getPtr(node.parent)) |parent| {
+            _ = parent.children.orderedRemove(std.mem.indexOfScalar(NodeId, parent.children.items, first).?);
+        };
+        t.root = root;
+        while (t.next_id != first) {
+            t.next_id -%= 1;
+            if (t.nodes.getPtr(t.next_id)) |node| node.deinit(t.gpa);
+            _ = t.nodes.remove(t.next_id);
+        }
+    }
+
+    /// What fills each hole of its template for the nodes from `first` on, the first of a use, to be
+    /// one still; null when they are none, or one is past what a reader takes. The caller frees it.
+    fn fillings(t: *const Tree, first: NodeId) error{OutOfMemory}!?[]templates.Filling {
+        const kept = t.templates.items[t.nodes.getPtr(first).?.template - 1];
+        const found = try t.gpa.alloc(templates.Filling, kept.holes.len);
+        if (t.isUse(kept, first, found)) return found;
+        t.gpa.free(found);
+        return null;
+    }
+
+    fn isUse(t: *const Tree, kept: templates.Kept, first: NodeId, found: []templates.Filling) bool {
+        for (kept.holes, found) |hole, *f| {
+            const node = t.nodes.getPtr(first + hole.node) orelse return false;
+            const value = if (hole.tag == 0) node.text.items else node.props.items[node.find(hole.tag) orelse return false].value;
+            if ((hole.type == .string or hole.type == .url) and value.len > t.limits.max_hole_bytes) return false;
+            f.* = .{ .type = hole.type, .value = value };
+        }
+        for (kept.nodes, kept.places, first..) |is, place, id| {
+            const node = t.nodes.getPtr(@intCast(id)) orelse return false;
+            if (node.children.items.len != place.children) return false;
+            // Its parent came before it, with as many children as it has in the template.
+            if (id != first and t.nodes.getPtr(first + place.parent).?.children.items[place.index] != id) return false;
+            const text: []const templates.Slot = if (is.slots.len > 0 and is.slots[0].tag == 0) is.slots[0..1] else &.{};
+            const same = if (text.len == 0) "" else valueIn(text[0], found);
+            if (!std.mem.eql(u8, node.text.items, same)) return false;
+            const props = is.slots[text.len..];
+            if (node.props.items.len != props.len) return false;
+            for (node.props.items, props) |p, slot| {
+                if (p.tag != slot.tag or !std.mem.eql(u8, p.value, valueIn(slot, found))) return false;
+            }
+        }
+        return true;
+    }
+
+    fn valueIn(slot: templates.Slot, found: []const templates.Filling) []const u8 {
+        return if (slot.hole == 0) slot.value else found[slot.hole - 1].value;
+    }
+
+    /// Has a use of its template make the nodes from `first` on, in place of the operations that do,
+    /// which are all that was written to `out` after `from`. The template goes before it when it is
+    /// not in `known`.
+    fn shorten(t: *const Tree, out: *Batch, from: Batch.Mark, first: NodeId, attach: templates.Attach, values: []const templates.Filling, known: []bool) !void {
+        const id = t.nodes.getPtr(first).?.template;
+        const plain = out.mark();
+        out.back(from);
+        if (!known[id - 1]) {
+            const kept = t.templates.items[id - 1];
+            try out.template(id, @intCast(kept.holes.len), kept.nodes);
+        }
+        const start = out.mark();
+        try out.useTemplate(id, first, attach, values);
+        // A reader counts what it writes out.
+        out.ops = start.ops + (plain.ops - from.ops);
+        out.more += (plain.len - from.len) - (out.bytes().len - start.len);
+        known[id - 1] = true;
     }
 
     /// The children of `id`, in order.
@@ -965,38 +1270,75 @@ pub const Tree = struct {
         return t.patch.bytes();
     }
 
-    /// Forgets the pending patch (after it was handed over, or when a snapshot replaces it).
+    /// Forgets the pending patch (after it was handed over, or when a snapshot replaces it: for a
+    /// host that reads templates, one of `takeSnapshot`, which says anew which it has).
     pub fn takePatch(t: *Tree) void {
         t.patch.clear();
+    }
+
+    /// The whole tree for the page's host, which has nothing yet or no longer follows, appended to
+    /// `out`: its one encoding, but for the nodes of a template that are still a use of it, which
+    /// go as one from `template.level` on. Forgets the pending patch.
+    pub fn takeSnapshot(t: *Tree, out: *Batch) !void {
+        @memset(t.known.items, false);
+        try t.write(out, if (t.level >= templates.level) t.known.items else &.{});
+        t.takePatch();
     }
 
     /// The tree's one encoding (`docs/VIEW.md`, section 7), appended to `out`: for each node in
     /// document order, `create`, `set` with all its properties, `text` when it is a text node
     /// with text, then `root` or `insert` under its parent at its index.
     pub fn snapshot(t: *const Tree, out: *Batch) !void {
+        return t.write(out, &.{});
+    }
+
+    /// The tree as `takeSnapshot` says, or without uses when `known` is empty. Else it says of each
+    /// template whether `out` declares it.
+    fn write(t: *const Tree, out: *Batch, known: []bool) !void {
         if (t.root == 0) return;
-        const Item = struct { id: NodeId, parent: NodeId, index: u32 };
+        const Item = struct { id: NodeId, attach: templates.Attach };
         var stack: std.ArrayList(Item) = .empty;
         defer stack.deinit(t.gpa);
-        try stack.append(t.gpa, .{ .id = t.root, .parent = 0, .index = 0 });
-        var encoded: std.ArrayList(Encoded) = .empty;
-        defer encoded.deinit(t.gpa);
+        try stack.append(t.gpa, .{ .id = t.root, .attach = .root });
         while (stack.pop()) |item| {
             const node = t.nodes.getPtr(item.id).?;
-            try out.create(item.id, node.element, fallbackTag(node.element));
-            if (node.props.items.len > 0) {
-                encoded.clearRetainingCapacity();
-                for (node.props.items) |p| try encoded.append(t.gpa, .{ .tag = p.tag, .value = p.value });
-                try out.set(item.id, encoded.items);
+            if (known.len > 0 and node.template != 0) {
+                if (try t.writeUse(out, item.id, item.attach, known)) continue;
             }
-            if (node.content == .text and node.text.items.len > 0) try out.text(item.id, node.text.items);
-            if (item.parent == 0) try out.root(item.id) else try out.insert(item.parent, item.index, item.id);
+            try t.writeNode(out, item.id, item.attach);
             // Children in reverse, so the first is visited next.
             var i = node.children.items.len;
             while (i > 0) {
                 i -= 1;
-                try stack.append(t.gpa, .{ .id = node.children.items[i], .parent = item.id, .index = @intCast(i) });
+                try stack.append(t.gpa, .{ .id = node.children.items[i], .attach = .{ .under = .{ .parent = item.id, .index = i } } });
             }
+        }
+    }
+
+    /// The nodes from `first` on as a use of their template, for `write`, if they are one still.
+    fn writeUse(t: *const Tree, out: *Batch, first: NodeId, attach: templates.Attach, known: []bool) error{OutOfMemory}!bool {
+        const f = try t.fillings(first) orelse return false;
+        defer t.gpa.free(f);
+        const from = out.mark();
+        for (t.templates.items[t.nodes.getPtr(first).?.template - 1].places, first..) |place, id| {
+            try t.writeNode(out, @intCast(id), if (id == first) attach else .{
+                .under = .{ .parent = first + place.parent, .index = place.index },
+            });
+        }
+        try t.shorten(out, from, first, attach, f, known);
+        return true;
+    }
+
+    /// The operations that make the node `id` as it is, without its children, and put it where
+    /// `attach` says.
+    fn writeNode(t: *const Tree, out: *Batch, id: NodeId, attach: templates.Attach) !void {
+        const node = t.nodes.getPtr(id).?;
+        try out.create(id, node.element, fallbackTag(node.element));
+        if (node.props.items.len > 0) try out.set(id, node.props.items);
+        if (node.content == .text and node.text.items.len > 0) try out.text(id, node.text.items);
+        switch (attach) {
+            .root => try out.root(id),
+            .under => |at| try out.insert(at.parent, @intCast(at.index), id),
         }
     }
 
@@ -1048,7 +1390,7 @@ pub const Tree = struct {
         element: u32,
         parent: NodeId,
         text: []const u8,
-        props: []const Prop,
+        props: []const Encoded,
     };
 };
 
@@ -1100,6 +1442,33 @@ test "unchanged values and text make an empty patch" {
     try t.setText(text, "hi");
     try t.clear(root, &.{.gap});
     try testing.expectEqual(@as(usize, 0), t.pendingPatch().len);
+}
+
+test "a set goes in the order of the properties, whatever order they are given in" {
+    const gpa = testing.allocator;
+    var trees = [_]Tree{ .init(gpa, .{}), .init(gpa, .{}) };
+    defer for (&trees) |*t| t.deinit();
+    const px: vocab.Length = .{ .unit = .px, .value = 1 };
+    const given = [_][]const vocab.Prop{
+        &.{ .{ .key = "k" }, .{ .gap = px }, .{ .bold = true }, .{ .label = "l" } },
+        &.{ .{ .label = "l" }, .{ .bold = true }, .{ .key = "k" }, .{ .gap = px } },
+    };
+    for (&trees, given) |*t, props| {
+        const a = try t.create(.box);
+        try t.set(a, props);
+        try t.setRoot(a);
+    }
+    var r = wire.Reader.init(trees[1].pendingPatch());
+    _ = try r.record();
+    var set = wire.Reader.init((try r.record()).payload);
+    _ = try set.integer();
+    var last: u32 = 0;
+    while (!set.atEnd()) {
+        const tag = (try set.record()).tag;
+        try testing.expect(tag > last);
+        last = tag;
+    }
+    try testing.expectEqualSlices(u8, trees[0].pendingPatch(), trees[1].pendingPatch());
 }
 
 test "removing a subtree frees it and its ids stay used" {

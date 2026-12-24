@@ -1,6 +1,7 @@
 {
-  "about": "The vocabulary of the rweb view format: every record tag, element, property, enumerated value, event and command. docs/VIEW.md describes the format. The Rust tables (src/vocab.rs) and the vocabulary section of docs/VIEW.md are generated from this file; assigned-tags.txt records every tag ever assigned, and a tag is never reused or retyped. A record tag (operation, property, event, command) is skippable when its lowest bit is 1. Commands are the requests a guest page makes (docs/GUEST.md); a host that does not know a command answers it as unsupported, so every command tag is odd. `urls` is the one list of what a `url` value may be: the schemes an absolute one may have, and the characters besides ASCII letters and digits it may hold. `behaviours` holds the lists of what a page declares and the browser carries out by itself (docs/VIEW.md, section 17): `states` are the states a node's look may differ in, in the order they are laid over each other, and `state_styles` the style properties each may set, one property `<state>_<style>` for each pair; `max_quiet_time` is the longest `quiet_time`, in milliseconds. `shortcut_keys` are the keys a `shortcut` may name, and `typed_shortcut_keys` those it names by the character they type, so without `shift`. `reserved_keys` is the one list of the keys a page may not bind, each with who does something with it: `browser` (its own shortcuts, bound from this list), `page` (what the browser does with it in a page) and `web` (what web browsers do with it).",
-  "level": 6,
+  "about": "The vocabulary of the rweb view format: every record tag, element, property, enumerated value, event and command. docs/VIEW.md describes the format. `level` is the highest of any entry, and `needed_level` the highest of those that a page sends or is sent without a look at the level the other side says it reads: what a guest module needs of its host (docs/GUEST.md, section 10). The Rust tables (src/vocab.rs) and the vocabulary section of docs/VIEW.md are generated from this file; assigned-tags.txt records every tag ever assigned, and a tag is never reused or retyped. A record tag (operation, property, event, command) is skippable when its lowest bit is 1. Commands are the requests a guest page makes (docs/GUEST.md); a host that does not know a command answers it as unsupported, so every command tag is odd. `urls` is the one list of what a `url` value may be: the schemes an absolute one may have, and the characters besides ASCII letters and digits it may hold. `behaviours` holds the lists of what a page declares and the browser carries out by itself (docs/VIEW.md, section 17): `states` are the states a node's look may differ in, in the order they are laid over each other, and `state_styles` the style properties each may set, one property `<state>_<style>` for each pair; `max_quiet_time` is the longest `quiet_time`, in milliseconds. `shortcut_keys` are the keys a `shortcut` may name, and `typed_shortcut_keys` those it names by the character they type, so without `shift`. `reserved_keys` is the one list of the keys a page may not bind, each with who does something with it: `browser` (its own shortcuts, bound from this list), `page` (what the browser does with it in a page) and `web` (what web browsers do with it).",
+  "level": 7,
+  "needed_level": 6,
   "urls": {
     "schemes": ["http", "https", "mailto"],
     "characters": "-._~:/?#[]@!$&'()*+,;=%"
@@ -106,7 +107,11 @@
     { "name": "remove", "tag": 12, "level": 1, "payload": "id",
       "doc": "Removes a node and its whole subtree." },
     { "name": "root", "tag": 14, "level": 1, "payload": "id",
-      "doc": "Makes a node without a parent the root." }
+      "doc": "Makes a node without a parent the root." },
+    { "name": "template", "tag": 16, "level": 7, "payload": "id holes nodes",
+      "doc": "Declares a template, a subtree with numbered holes for what differs from use to use: its id, how many holes it has, then its nodes in document order (docs/VIEW.md, section 20). It draws nothing by itself." },
+    { "name": "use_template", "tag": 18, "level": 7, "payload": "template first attach values",
+      "doc": "Creates the nodes of a template, with ids counted up from the first, and attaches them: the template's id, the first node's id, where it goes, then a value for each hole." }
   ],
   "elements": [
     { "name": "box", "tag": 1, "level": 1, "content": "children",
