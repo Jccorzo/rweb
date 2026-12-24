@@ -8,14 +8,15 @@ use std::rc::Rc;
 
 use rweb::data::PageData;
 use rweb::doc::{DocBlock, Document};
-use rweb::scene::{Camera3d, Model3d, Scene3dDesc, wire};
+use rweb::scene::{Camera3d, Color, Light3d, Model3d, Scene3dDesc, wire};
+use rweb_protocol::cookie::SiteContext;
 use rweb_protocol::frame::{Compressed, StreamFlags};
-use rweb_protocol::http;
+use rweb_protocol::http::{self, Representation, RequestMode};
 use rweb_protocol::payload::{RouteHeader, ServerError};
 use rweb_protocol::{CapabilityMask, Frame, FrameEncoder};
 use rweb_runtime::guest::{GuestEngine, StopReason, VerifiedModule};
 use rweb_runtime::tab::{TabError, View};
-use rweb_runtime::transport::LocalFuture;
+use rweb_runtime::transport::{LocalFuture, ahead_request, page_request};
 use rweb_runtime::{DefaultEmbedder, Runtime, RuntimeLimits, TabHandle};
 use support::*;
 
@@ -28,6 +29,7 @@ fn doc(title: &str) -> Document {
 
 fn scene() -> Scene3dDesc {
     Scene3dDesc::new(Camera3d::perspective(45.0).eye([0.0, 2.0, 6.0]))
+        .light(Light3d::ambient(Color::WHITE, 0.3))
 }
 
 /// A page-data stream for `target`: the route header, then (if given) the data frame, split
@@ -170,17 +172,45 @@ fn a_scene_page_comes_as_its_scene() {
         unreachable!()
     };
     assert_eq!(*s, scene());
+    // The server knows no other form: it was told of one, and did not have to understand it.
+    let requests = server.requests.borrow();
+    let accept = requests[0].header("accept");
+    assert_eq!(http::asked_scene(accept), Some(wire::FORMAT_VERSION));
 }
 
-/// A stream whose data is a scene in the form of `docs/SCENE.md`, in the frame `kind` makes of it.
+#[test]
+fn every_request_for_a_page_says_which_form_of_a_scene_the_runtime_reads() {
+    let page = |mode| page_request(ORIGIN, "/showroom", mode, None, SiteContext::SameSite);
+    for request in [
+        page(RequestMode::Full),
+        page(RequestMode::FrameOnly),
+        ahead_request(ORIGIN, "/showroom", SiteContext::SameSite),
+    ] {
+        let accept = request.header("accept");
+        assert_eq!(http::asked_scene(accept), Some(wire::FORMAT_VERSION));
+        assert_eq!(http::asked_level(accept), Some(rweb_view::vocab::LEVEL));
+        assert_eq!(
+            Representation::negotiate(accept),
+            Some(Representation::Frame)
+        );
+        assert_eq!(http::Payloads::asked(accept), http::Payloads::Zstd);
+    }
+}
+
+/// A stream whose data is a scene in the form of `docs/SCENE.md`, in the frame `frame` makes of it.
 fn described(raw: Vec<u8>, frame: fn(Vec<u8>) -> Frame) -> Vec<u8> {
+    streamed(&frame(raw))
+}
+
+/// The showroom's stream, its data in `frame`.
+fn streamed(frame: &Frame) -> Vec<u8> {
     let mut enc = FrameEncoder::new(StreamFlags::PAGE_DATA);
     enc.push(&Frame::RouteHeader(RouteHeader {
         target: "/showroom".into(),
         capabilities: CapabilityMask::EMPTY,
     }))
     .unwrap();
-    enc.push(&frame(raw)).unwrap();
+    enc.push(frame).unwrap();
     enc.finish().unwrap()
 }
 
@@ -234,6 +264,30 @@ fn a_scene_that_breaks_its_form_is_a_frame_error() {
             let said = t.render_view_error().unwrap().to_string();
             assert!(said.contains(message), "{said}");
         }
+    }
+}
+
+#[test]
+fn a_scene_declared_larger_than_any_is_refused_before_it_is_decompressed() {
+    for (len, message) in [
+        (
+            wire::MAX_SCENE_BYTES + 1,
+            "declared length is larger than 1048576 bytes",
+        ),
+        (wire::MAX_SCENE_BYTES, "does not decompress"),
+    ] {
+        let server = Server::default();
+        // What it holds is not a zstd frame, which only shows once it is looked at.
+        let frame = Frame::SceneDesc(Compressed {
+            uncompressed_len: len as u32,
+            bytes: b"not zstd".to_vec(),
+        });
+        server.answer("/showroom", Answer::frames(&streamed(&frame)));
+        let rt = runtime(&server);
+        let t = tab(&rt);
+        run(t.navigate("/showroom"));
+        let said = t.render_view_error().unwrap().to_string();
+        assert!(said.contains(message), "{said}");
     }
 }
 

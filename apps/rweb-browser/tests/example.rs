@@ -13,12 +13,16 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
+use rweb::scene::Scene3dDesc;
 use rweb_browser::embedder::BrowserEmbedder;
+use rweb_browser::guest::{FramePhase, TakenBy, Takeover};
 use rweb_browser::net::ThreadedFetcher;
 use rweb_browser::page::PageFrame;
 use rweb_browser::tab::PageOutput;
 use rweb_browser::tab::{BrowserTab, LoadState, Nav, PageView};
+use rweb_example_orders::showroom::showroom_page;
 use rweb_runtime::RuntimeLimits;
+use rweb_runtime::ahead::AheadPhase;
 use rweb_runtime::cookies::CookieJar;
 use rweb_runtime::native::NativeConfig;
 
@@ -49,6 +53,7 @@ fn block_on<F: Future>(f: F) -> F::Output {
 struct Served {
     _rt: tokio::runtime::Runtime,
     origin: String,
+    running: support::Running,
 }
 
 fn serve() -> Served {
@@ -61,6 +66,7 @@ fn serve() -> Served {
     Served {
         origin: running.origin(),
         _rt: rt,
+        running,
     }
 }
 
@@ -195,6 +201,54 @@ fn browse_the_orders_example() {
         snapshot.producer_line().as_deref(),
         Some("page: drawn from the server's data (no code)")
     );
+}
+
+fn scene(tab: &mut BrowserTab) -> Scene3dDesc {
+    match tab.render() {
+        PageView::Page {
+            output: PageOutput::Scene(s),
+            banner: None,
+            ..
+        } => *s,
+        other => panic!("not a clean scene page: {other:?}"),
+    }
+}
+
+#[test]
+fn the_showroom_is_one_page_whatever_forms_its_scene_comes_in() {
+    let router = rweb_example_orders::router(&support::server());
+    let older = support::without_written_scenes(router.clone());
+    // What answers the fetch ahead and what answers the load: a server of either age, and one that
+    // is replaced between the two.
+    for (ahead, load) in [
+        (&router, &router),
+        (&older, &older),
+        (&older, &router),
+        (&router, &older),
+    ] {
+        let served = serve();
+        let mut tab = tab();
+        let nav = tab.submit(&format!("{}/orders", served.origin));
+        drive(&mut tab, nav);
+        served.running.swap_router(ahead.clone());
+        let held = block_on(tab.fetch_ahead("/showroom").unwrap());
+        assert!(matches!(held, AheadPhase::Held { .. }), "{held:?}");
+        served.running.swap_router(load.clone());
+        // It is drawn before the load is driven at all, and the load changes nothing.
+        let nav = tab.follow_link("/showroom").ok();
+        assert_eq!(scene(&mut tab), showroom_page());
+        assert_eq!(tab.frame_phase(), Some(FramePhase::Ahead { waiting: 0 }));
+        drive(&mut tab, nav);
+        assert_eq!(scene(&mut tab), showroom_page());
+        assert_eq!(
+            tab.frame_phase(),
+            Some(FramePhase::TakenOver(Takeover::Matched {
+                by: TakenBy::Load,
+                delivered: 0
+            }))
+        );
+        assert_eq!(tab.frames_replaced(), 0);
+    }
 }
 
 #[test]

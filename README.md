@@ -181,7 +181,7 @@ as a server build and as a client build, and test the macros' output in both.
   second request. A document or 3D page needs no code at all: the server calls the page natively
   with its loader's result and sends the document or scene, and the browser draws that. A document
   goes as a view tree any language can write, its first screen first: the browser draws that while
-  the rest is on its way. An
+  the rest is on its way. A scene goes in a form of its own that any language can write too. An
   interactive page asked for as HTML shows its first frame, written with the same element
   definition the wasm shell uses.
 - **One schema hash.** `rweb_server::build::schema_hash` is the only definition of a server

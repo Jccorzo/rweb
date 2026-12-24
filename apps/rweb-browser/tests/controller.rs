@@ -14,6 +14,7 @@ use std::rc::Rc;
 
 use rweb::data::PageData;
 use rweb::doc::{DocBlock, Document, InlineSpan};
+use rweb::scene::{Camera3d, Model3d, Scene3dDesc, wire};
 use rweb_browser::address::Address;
 use rweb_browser::embedder::{BrowserEmbedder, ServiceRequest};
 use rweb_browser::tab::PageOutput;
@@ -22,8 +23,11 @@ use rweb_browser::tabs::Tabs;
 use rweb_browser::urlbar::{Progress, TypingEvent, UrlBar};
 use rweb_flow::fenwick::ScrollAnchor;
 use rweb_flow::units::Lu;
-use rweb_protocol::frame::{FRAME_HEADER_LEN, STREAM_HEADER_LEN, VersionSkew};
-use rweb_protocol::{Capability, CapabilityMask};
+use rweb_protocol::frame::{
+    Compressed, FRAME_HEADER_LEN, STREAM_HEADER_LEN, StreamFlags, VersionSkew,
+};
+use rweb_protocol::payload::RouteHeader;
+use rweb_protocol::{Capability, CapabilityMask, Frame, FrameEncoder};
 use rweb_runtime::caps::{Answer as Choice, Ask, GrantScope};
 use rweb_runtime::tab::TabError;
 use rweb_runtime::transport::{FetchError, Fetcher, LocalFuture, Request, Response};
@@ -369,6 +373,78 @@ fn a_failed_load_shows_why_and_retry_recovers() {
     step(&mut s.tab, |t| t.reload().unwrap());
     assert_eq!(title(&mut s.tab), "Back up");
     assert_eq!(s.tab.url_bar(), UrlBar::Idle);
+}
+
+/// The stream of a scene page at `path`, its data in `frame`.
+fn scene_bytes(path: &str, frame: &Frame) -> Vec<u8> {
+    let mut enc = FrameEncoder::new(StreamFlags::PAGE_DATA);
+    enc.push(&Frame::RouteHeader(RouteHeader {
+        target: path.to_owned(),
+        capabilities: CapabilityMask::EMPTY,
+    }))
+    .unwrap();
+    enc.push(frame).unwrap();
+    enc.finish().unwrap()
+}
+
+#[test]
+fn a_scene_that_breaks_its_form_shows_what_is_wrong_with_it_and_retry_recovers() {
+    let scene =
+        Scene3dDesc::new(Camera3d::perspective(45.0)).model(Model3d::new("chair", "/chair.glb"));
+    let written = |raw: &[u8]| {
+        Frame::SceneDesc(Compressed {
+            uncompressed_len: raw.len() as u32,
+            bytes: zstd::encode_all(raw, 3).unwrap(),
+        })
+    };
+    let good = wire::encode(&scene).unwrap();
+    // A model of another host, a scene cut short, one of a later version, and one that says it is
+    // larger than a scene may be.
+    let mut elsewhere = good.clone();
+    let src = good.windows(4).position(|w| w == b"/cha").unwrap();
+    elsewhere[src + 1] = b'/';
+    let mut later = good.clone();
+    later[0] = 2;
+    let huge = Frame::SceneDesc(Compressed {
+        uncompressed_len: wire::MAX_SCENE_BYTES as u32 + 1,
+        bytes: Vec::new(),
+    });
+    for (bad, says) in [
+        (
+            written(&elsewhere),
+            "models[0]: `src` is not a path on the page's origin",
+        ),
+        (
+            written(&good[..good.len() - 1]),
+            "a length of 19 runs past the bytes left",
+        ),
+        (written(&later), "version"),
+        (huge, "larger than 1048576 bytes"),
+    ] {
+        let mut s = setup();
+        s.server
+            .answer("/x", Answer::frames(&scene_bytes("/x", &bad)));
+        step(&mut s.tab, |t| t.open(at(ORIGIN, "/x")));
+        // No part of the scene, and the reason.
+        let PageView::Error(error) = s.tab.render() else {
+            panic!("{says}: {:?}", s.tab.render())
+        };
+        assert!(matches!(error, TabError::Load(_)), "{error:?}");
+        assert!(error.to_string().contains(says), "{says}: {error}");
+        assert!(matches!(s.tab.load_state(), LoadState::Failed { .. }));
+
+        s.server
+            .answer("/x", Answer::frames(&scene_bytes("/x", &written(&good))));
+        step(&mut s.tab, |t| t.reload().unwrap());
+        match s.tab.render() {
+            PageView::Page {
+                output: PageOutput::Scene(shown),
+                banner: None,
+                ..
+            } => assert_eq!(*shown, scene),
+            other => panic!("{says}: {other:?}"),
+        }
+    }
 }
 
 #[test]

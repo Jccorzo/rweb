@@ -484,9 +484,10 @@ pub fn decompress(c: &Compressed, limits: &FrameLimits) -> Result<Vec<u8>, LoadE
 }
 
 /// The `Accept` value of a page request: a frame stream, for a client that reads this level of
-/// the view vocabulary (a server sends a content page as a view only to one that says so).
+/// the view vocabulary and this version of the written form of a scene (a server sends a content
+/// page as a view, and a scene in that form, only to one that says so).
 fn accept_frames() -> String {
-    http::accept_level(rweb_view::vocab::LEVEL)
+    http::accept_frames(rweb_view::vocab::LEVEL, wire::FORMAT_VERSION)
 }
 
 /// The request for a page: `GET` with the frame media type, the mode and, for a client that
@@ -669,19 +670,28 @@ impl PageStream {
             Frame::FirstFrame(c) => StreamItem::FirstFrame(decompress(&c, &self.limits)?),
             Frame::Document(c) => self.data(DataKind::Document, &decompress(&c, &self.limits)?)?,
             Frame::Scene(c) => self.data(DataKind::Scene, &decompress(&c, &self.limits)?)?,
-            // Not asked for (`page_request`), but the same page.
-            Frame::FirstFramePlain(raw) => StreamItem::FirstFrame(raw),
-            Frame::DocumentPlain(raw) => self.data(DataKind::Document, &raw)?,
-            Frame::ScenePlain(raw) => self.data(DataKind::Scene, &raw)?,
-            Frame::SceneDesc(c) => scene(&decompress(&c, &self.limits)?)?,
-            Frame::SceneDescPlain(raw) => scene(&raw)?,
+            Frame::SceneDesc(c) => scene(&decompress(&c, &self.scene_limits())?)?,
             Frame::Content(c) => self.content(&decompress(&c, &self.limits)?)?,
-            Frame::ContentPlain(raw) => self.content(&raw)?,
             Frame::ContentEnd => StreamItem::ContentEnd,
             Frame::GuestBytes(c) => StreamItem::GuestBytes(c),
             Frame::ServerPage(p) => StreamItem::ServerPage(p),
             Frame::ServerError(e) => StreamItem::ServerError(e),
+            // Not asked for (`page_request`), but the same page.
+            Frame::FirstFramePlain(raw) => StreamItem::FirstFrame(raw),
+            Frame::DocumentPlain(raw) => self.data(DataKind::Document, &raw)?,
+            Frame::ScenePlain(raw) => self.data(DataKind::Scene, &raw)?,
+            Frame::SceneDescPlain(raw) => scene(&raw)?,
+            Frame::ContentPlain(raw) => self.content(&raw)?,
         })
+    }
+
+    /// What a scene in its written form may decompress to: no more than one can be.
+    fn scene_limits(&self) -> FrameLimits {
+        let most = self
+            .limits
+            .max_uncompressed_bytes
+            .min(wire::MAX_SCENE_BYTES as u32);
+        self.limits.with_max_uncompressed_bytes(most)
     }
 
     fn data(&self, kind: DataKind, bytes: &[u8]) -> Result<StreamItem, LoadError> {

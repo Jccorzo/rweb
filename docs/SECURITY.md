@@ -333,9 +333,9 @@ scene that comes as data ([`PROTOCOL.md`](PROTOCOL.md), section 4.9) is decoded 
 decoder (`rweb::data`): within the frame limit, at most 192 levels of nesting and as many values
 as the frame has bytes, no trailing bytes; anything else is a load error, never a panic. A scene in
 the form of [`SCENE.md`](SCENE.md) has a bounded decoder of its own (`rweb::scene::wire`): at most
-1 MiB, with limits for its lights, models and texts, every number finite and within its range, and
-every model's address a path on the page's own origin. Its shader is text to that decoder, and passes
-the same gate as any other's.
+1 MiB (a frame that declares more is refused before it is decompressed), with limits for its lights,
+models and texts, every number finite and within its range, and every model's address a path on the
+page's own origin. Its shader is text to that decoder, and passes the same gate as any other's.
 
 The native fetcher speaks TLS (rustls, platform roots) and plain HTTP only to loopback, follows
 redirects only within the origin, and bounds every stage of a request in time and size. With a

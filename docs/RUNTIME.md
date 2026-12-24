@@ -83,13 +83,16 @@ module limit, a payload that decompresses to exactly that size, bytes that hash 
 announced hash; then they are held as a fetched module is (below).
 
 **A document or scene page** comes as a `PAGE_DATA` stream (section 4.9): the route header,
-then `DOCUMENT_ZSTD` or `SCENE_ZSTD`. The route header moves the tab to `AwaitingData`; the
-frame is decompressed and decoded with the SDK's bounded decoder (`rweb::data`; for a
-`SCENE_DESC_ZSTD`, which holds the same scene, `rweb::scene::wire`) into the
+then `DOCUMENT_ZSTD`, or a scene in either of its forms. The runtime asks for every page with the
+version of the written form of a scene it reads (`docs/SCENE.md`), so a server that writes that form
+sends a `SCENE_DESC_ZSTD`, and one that does not know it a `SCENE_ZSTD`: the same page either way. The
+route header moves the tab to `AwaitingData`; the frame is decompressed and decoded with the SDK's
+bounded decoder (`rweb::data`; for a `SCENE_DESC_ZSTD`, `rweb::scene::wire`) into the
 page's `Document` or `Scene3dDesc`, which the tab keeps as the page (`tab::DataPage`: the path,
 the route header, the value and its encoded size) and shows as `View::Page`. Nothing is
 fetched beyond the stream, nothing is compiled or run, and a data page has no guest, input or
-grants. A frame that does not decode and page data outside a page-data stream are load errors.
+grants. A frame that does not decode and page data outside a page-data stream are load errors, which
+the tab shows: of a scene in its written form, what is wrong with which part of it.
 
 **A document page may come in parts** (section 4.12): the runtime asks for pages with the level of the
 view vocabulary it reads, and a server then sends the document as a view tree, `CONTENT_ZSTD` frames

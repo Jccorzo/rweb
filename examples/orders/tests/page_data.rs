@@ -14,13 +14,14 @@ use hyper::body::Incoming;
 use hyper_util::rt::TokioIo;
 use rweb::data::{DataKind, PageData};
 use rweb::scene::wire;
+use rweb_3d::draw::CleanScene;
 use rweb_example_orders::archive::{ArchivePage, Archived, PER_PAGE};
 use rweb_example_orders::models::{OrderList, OrderStatus, OrderSummary};
 use rweb_example_orders::{archive, article, orders, showroom};
 use rweb_protocol::http;
 use rweb_runtime::native::NativeFetcher;
 use rweb_runtime::tab::{NoGuest, TabError, TabState, View};
-use support::{as_content, runtime, server};
+use support::{as_content, runtime, server, without_written_scenes};
 use tower::ServiceExt;
 
 /// One request as the server saw it.
@@ -28,6 +29,7 @@ use tower::ServiceExt;
 struct Seen {
     path: String,
     mode: Option<String>,
+    accept: Option<String>,
 }
 
 /// The page builds its scene as it always did; the bytes are for a client that reads that form.
@@ -46,9 +48,12 @@ struct Logged {
 
 impl Logged {
     async fn start() -> Logged {
+        Self::serving(rweb_example_orders::router(&server())).await
+    }
+
+    async fn serving(router: axum::Router) -> Logged {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let router = rweb_example_orders::router(&server());
         let log = Arc::new(Mutex::new(Vec::new()));
         let shared = log.clone();
         tokio::spawn(async move {
@@ -59,12 +64,14 @@ impl Logged {
                 let router = router.clone();
                 let log = shared.clone();
                 let service = hyper::service::service_fn(move |req: hyper::Request<Incoming>| {
+                    let header = |name| {
+                        let value = req.headers().get(name)?;
+                        Some(value.to_str().unwrap().to_owned())
+                    };
                     log.lock().unwrap().push(Seen {
                         path: req.uri().path().to_owned(),
-                        mode: req
-                            .headers()
-                            .get(http::HEADER_MODE)
-                            .map(|v| v.to_str().unwrap().to_owned()),
+                        mode: header(http::HEADER_MODE),
+                        accept: header("accept"),
                     });
                     let router = router.clone();
                     async move { router.oneshot(req.map(axum::body::Body::new)).await }
@@ -201,6 +208,44 @@ async fn every_document_and_scene_page_shows_from_data_what_it_shows_natively() 
         "{:?}",
         new.borrow().state()
     );
+}
+
+#[tokio::test]
+async fn what_is_drawn_of_the_showroom_is_the_same_in_either_form() {
+    let scene = showroom::showroom_page();
+    let value = PageData::Scene(Box::new(scene.clone())).encode().unwrap();
+    let written = wire::encode(&scene).unwrap();
+    assert_ne!(value.len(), written.len(), "the size tells the forms apart");
+    let router = rweb_example_orders::router(&server());
+    let older = without_written_scenes(router.clone());
+    let mut drawn = Vec::new();
+    for (router, came) in [(router, written.len()), (older, value.len())] {
+        let logged = Logged::serving(router).await;
+        let rt = runtime(Rc::new(NativeFetcher::default()));
+        let t = rt.open_tab(&logged.origin()).unwrap();
+        t.navigate("/showroom").await;
+        // The client says the same to both.
+        let seen = logged.take();
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        let accept = seen[0].accept.as_deref();
+        assert_eq!(http::asked_scene(accept), Some(wire::FORMAT_VERSION));
+        let view = t.view();
+        let View::Page { page, .. } = &view else {
+            panic!("{view:?}")
+        };
+        assert_eq!(t.borrow().data_page(*page).unwrap().bytes, came);
+        let PageData::Scene(shown) = shown(view) else {
+            panic!("not a scene")
+        };
+        assert_eq!(*shown, scene);
+        drawn.push(CleanScene::new(&shown));
+    }
+    // The scene the renderer starts from, with nothing in it mended or left out.
+    assert_eq!(drawn[0], drawn[1]);
+    assert_eq!(drawn[0], CleanScene::new(&scene));
+    assert_eq!(drawn[0].warnings, Vec::<String>::new());
+    assert_eq!(drawn[0].models.len(), 6);
+    assert!(drawn[0].shader.is_some());
 }
 
 #[tokio::test]

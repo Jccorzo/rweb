@@ -817,7 +817,9 @@ Nothing is on crates.io; every crate has `publish = false`.
   - `rweb-server`: a 3D page's scene goes in this form to a client that says it reads it, full,
     frame-only and plain streams alike; to any other client, and when the scene has no such form,
     it goes as before;
-  - `rweb-runtime`: a page whose data comes in either frame shows its scene.
+  - `rweb-runtime`: asks for pages with the version it reads, and shows a scene that comes in either
+    form; one that breaks the form is a load error that says what is wrong. The desktop browser draws
+    the same of both.
 
 ### Changed
 
