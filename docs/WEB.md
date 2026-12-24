@@ -743,7 +743,7 @@ clicks made while the check holds the stream, or an answer, go up in order, once
 the check loses is asked for again, its click not applied twice; a page the server dropped is
 loaded again once;
 malformed, oversized and endless answers put in place of the server's stop the page at its last
-frame (its time bound passes when the check says so); a long answer, whose outputs are all there when
+frame (its time bound passes when the check says so); a long answer, whose parts are all there when
 they are asked for, is drawn before it is over, and a click made then goes up after it, and it goes on
 with no frame and no timer, as in a tab behind another; leaving the page is told to the
 server, and going back to it makes it live; and a link of the page about an order, driven by the
