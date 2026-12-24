@@ -6,13 +6,17 @@
 use std::path::{Path, PathBuf};
 
 /// The text only the orders example's server build has: the receipt key, the database's address
-/// and password, and the server-only functions that use them.
+/// and password, the server-only functions that use them, and what its store refuses a change of
+/// an order with. The receipt is what cancelling an order reaches; the refusal is reached from
+/// there too, and from saving an order's delivery, so each of its two modules calls a function
+/// whose body has text of the list.
 const ORDERS: &[&str] = &[
     "rk_live_7Hq2M9vXc4",
     "pw_9f3Kq1z",
     "db.internal",
     "receipt_signature",
     "record_receipt",
+    " is not open",
 ];
 
 /// Each guest crate, and the text only its server build has (constants and server-only

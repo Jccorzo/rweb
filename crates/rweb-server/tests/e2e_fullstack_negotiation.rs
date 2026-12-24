@@ -47,6 +47,7 @@ use rweb_protocol::http::{
     guest_path,
 };
 use rweb_protocol::payload::RouteHeader;
+use rweb_protocol::route::RoutePattern;
 use rweb_runtime::View;
 use rweb_runtime::guest::{
     GuestPage, GuestPageInfo, GuestState, ModuleHash, OUTDATED, StaleStep, VerifiedModule,
@@ -533,6 +534,7 @@ const SERVER_ONLY: &[&str] = &[
     "receipt_signature",
     "record_receipt",
     "list_orders",
+    " is not open",
 ];
 
 /// The example's server code, as written.
@@ -580,7 +582,28 @@ async fn no_server_only_token_reaches_a_client() {
     // Everything a client receives: every page's stream, a stale call's `409`, and the guest
     // modules' bytes.
     let mut received: Vec<(String, String)> = Vec::new();
-    for path in [PATH, ACTIONS, DELIVERY, "/orders", "/handbook", "/showroom"] {
+    let paths = [
+        "/orders",
+        PATH,
+        ACTIONS,
+        DELIVERY,
+        "/orders/42/about",
+        "/orders/42/items",
+        "/orders/42/shipping",
+        "/orders/42/parcel",
+        "/archive",
+        "/archive/7",
+        "/archive/pages/1",
+        "/handbook",
+        "/showroom",
+    ];
+    // Every page the example has is among them.
+    for page in rweb_example_orders::manifest().pages() {
+        let route = RoutePattern::parse(page.route).unwrap();
+        let asked = paths.iter().any(|path| route.matches(path).is_some());
+        assert!(asked, "no path is of {}", page.route);
+    }
+    for path in paths {
         let reply = guard("a page's frame stream", get(&running, path, MEDIA_FRAME)).await;
         assert_eq!(reply.status, StatusCode::OK, "{path}");
         received.push((

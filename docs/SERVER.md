@@ -231,10 +231,10 @@ Tests check the result; they are scans for listed text, not a proof:
   checks that every listed text is in the source, so the scan cannot pass by looking for text
   that does not exist.
 - `crates/rweb-server/tests/e2e_fullstack_negotiation.rs`, `no_server_only_token_reaches_a_client`,
-  checks the frame streams of every page of the example, the `409` answers of both server
+  checks the frame streams of every page of the example, the `409` answers of its three server
   functions and the modules' bytes at their addresses against the example's server-only tokens
   (the store's module and tables, the server crates, the secrets and their names, the
-  server-only helpers, and the distinctive lines of both server function bodies), after
+  server-only helpers, and the distinctive lines of the three server function bodies), after
   checking that each token is in the example's server code.
 - `examples/orders/tests/e2e.rs`, `canary_over_real_responses`, checks the HTML, Markdown and
   frame answers of the example's pages (error pages included), their headers, the guest modules
