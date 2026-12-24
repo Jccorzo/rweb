@@ -1,14 +1,15 @@
-//! The written form of a scene (`docs/SCENE.md`) and the view that draws it: the form holds at least
-//! what the view takes, and the view has nothing to mend in a scene that came that way.
+//! The written form of a scene (`docs/SCENE.md`) and the view that draws it: the form takes as many
+//! models and as long a shader as the view, and more lights than the eight the view draws besides
+//! ambient ones; and the view draws the scenes of the vectors without a warning.
 
 use rweb::scene::{Scene3dDesc, wire};
 use rweb_3d::draw::{self, CleanScene};
 use rweb_3d::wgsl_guard::ShaderPolicy;
 
 #[test]
-fn the_form_s_limits_are_the_view_s_or_wider() {
+fn the_form_takes_as_many_models_and_as_long_a_shader_as_the_view() {
     assert_eq!(wire::MAX_MODELS, draw::MAX_MODELS);
-    // The view draws every ambient light, and so many of the others.
+    // So many the view draws besides ambient light, of which it adds up all there is.
     const { assert!(wire::MAX_LIGHTS > draw::MAX_LIGHTS) };
     assert_eq!(
         wire::MAX_SHADER_BYTES,
@@ -17,7 +18,7 @@ fn the_form_s_limits_are_the_view_s_or_wider() {
 }
 
 #[test]
-fn a_scene_that_was_read_is_drawn_without_a_warning() {
+fn the_scenes_of_the_vectors_are_drawn_without_a_warning() {
     let file = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../rweb-protocol/vectors/scene.json"

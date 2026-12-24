@@ -134,7 +134,7 @@ every scene the rules of this document allow.
 | 6 | `clip` | two numbers: the distances of the near and the far plane; the near one above 0, the far one above the near one | 0.1, 1000 |
 | 8 | `eye` | three numbers: where the camera is | 0, 0, 5 |
 | 10 | `target` | three numbers: the point it looks at | 0, 0, 0 |
-| 12 | `up` | three numbers, not all zero (`zero_vector`): which way is up, of any length | 0, 1, 0 |
+| 12 | `up` | three numbers, not all zero (`zero_vector`): which way is up, of any length (section 5) | 0, 1, 0 |
 | 14 | `orbit` | 13 bytes: three numbers and a flag (below) | the user does not move the camera |
 
 A camera has either `fov_y` or `height`: without both `fov_y` is a `missing_field`, and with both
@@ -156,7 +156,7 @@ whether the user may also move the target.
 | 4 | `color` | color | 1, 1, 1 (white) |
 | 6 | `intensity` | one number, at least 0: lux for a directional light, candela for a point or a spot light, a factor for ambient light | needed |
 | 8 | `position` | three numbers: where the light is | needed (point, spot) |
-| 10 | `direction` | three numbers, not all zero (`zero_vector`): the way the light travels, of any length | needed (directional, spot) |
+| 10 | `direction` | three numbers, not all zero (`zero_vector`): the way the light travels, of any length (section 5) | needed (directional, spot) |
 | 12 | `range` | one number, at least 0: the distance in meters where the light has faded out, 0 for no such distance | 20 |
 | 14 | `cone` | two numbers: the angles from the axis, in degrees, where the light starts to fall off and where it ends; the first at least 0, the second at least the first and at most 90 | needed (spot) |
 
@@ -179,7 +179,7 @@ The alpha of a light's color is carried and changes nothing that is drawn.
 | 2 | `id` | text: the model's name in the scene, which a pick reports. It may be empty, and two models may have the same. | needed |
 | 4 | `src` | text: the address of its `.glb` (section 4) | needed |
 | 6 | `translation` | three numbers: where it is | 0, 0, 0 |
-| 8 | `rotation` | four numbers, not all zero (`zero_vector`): a quaternion `x, y, z, w`, which the 3D view brings to length 1 | 0, 0, 0, 1 |
+| 8 | `rotation` | four numbers, not all zero (`zero_vector`): a quaternion `x, y, z, w`, which the 3D view brings to length 1 (section 5) | 0, 0, 0, 1 |
 | 10 | `scale` | one number for every axis, or three, one for each; of any sign | 1, 1, 1 |
 | 12 | `pickable` | flag: whether a click on it is reported | no |
 | 14 | `cast_shadows` | flag: whether it casts shadows (the 3D view draws none today) | yes |
@@ -216,9 +216,10 @@ is not decoded or resolved: `..` and `%2e` are sent as they are, to the page's o
 is `rweb_protocol::url::is_origin_path`, and the browser checks an address with it again when it
 fetches the file.
 
-Characters outside ASCII are written percent-encoded (`/caf%C3%A9.glb`). An address that has them as
-they are is no error of the scene, but the browser requests no such address, and says of that model
-that it did not load.
+Characters outside ASCII, and `<`, `>`, `"` and the backtick, are written percent-encoded
+(`/caf%C3%A9.glb`). An address that has them as they are, or that is longer than 8,192 bytes together
+with the origin before it, is no error of the scene, but the browser may request no such address, and
+says of that model that it did not load. A fragment (`#lid`) is not sent.
 
 ## 5. Limits
 
@@ -233,10 +234,13 @@ They are part of the form, the same for every writer and reader:
 | bytes of a model's `src` | 8,192 | `too_long` |
 | bytes of a shader's `source` | 65,536 (64 KiB) | `too_long` |
 
-They are at least what the 3D view draws. It draws every ambient light but only the first eight of
-the others, holds some numbers within bounds of its own (a field of view within 1 to 179 degrees, an
-intensity up to 100,000) and has budgets for the files and the memory of a page: a scene
-within the limits is one that can be read, not one that is drawn whole.
+The 3D view has bounds of its own: it draws every ambient light but only the first eight of the
+others, holds some numbers within a range (a field of view within 1 to 179 degrees, an intensity up to
+100,000) and has budgets for the files and the memory of a page. Nor can it use a direction of an
+extreme length: it does not draw a light whose `direction` is shorter than about 1e-22 or longer than
+about 1e19, takes +Y for such an `up`, and draws a model unturned whose `rotation` is shorter than one
+millionth or longer than about 1e19. A writer does best with length 1. A scene within the limits is
+one that can be read, not one that is drawn whole.
 
 ## 6. Errors
 
