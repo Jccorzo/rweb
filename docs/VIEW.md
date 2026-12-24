@@ -1719,7 +1719,9 @@ use by its id. A use whose last id would be past 32 bits is `integer_too_large`.
 in every later patch. A snapshot starts again with none: it uses only what it declares itself, and a
 use of a template from before it is `no_such_template`. No record takes a template back or changes it:
 declaring one with the id of another is `template_exists`. A refused batch adds no template. Two trees with
-the same nodes are the same tree, whatever templates were declared on the way.
+the same nodes are the same tree, whatever templates were declared on the way, and the encoding of a tree
+(section 7) says none of them: a reader that goes on taking a producer's patches keeps its templates with
+its tree, and does not build that again from its encoding.
 
 ### The bytes of a template
 

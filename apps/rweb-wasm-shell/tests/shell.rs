@@ -3235,6 +3235,11 @@ fn the_archive_is_live(s: &Setup) {
 /// look at what shows, until it has nothing to do.
 async fn scroll_the_archive(s: &Setup) {
     the_archive_is_live(s);
+    scroll_down(s).await;
+}
+
+/// The same of a page whatever its HTML was.
+async fn scroll_down(s: &Setup) {
     let end = s.doc.borrow().element("end");
     // At the top the first rows are enough for a while.
     s.scrolls_to(300);
@@ -3242,7 +3247,8 @@ async fn scroll_the_archive(s: &Setup) {
     // Far down nothing is there: the page is asked once, and draws the rows of the place.
     // (The first rows are known to be higher than they were thought to be.)
     let higher = (0..FIRST_ROWS).filter(|r| Archived::at(*r).returned);
-    s.scrolls_to(100 + 6_000 * i64::from(ROW_HEIGHT) + 24 * higher.count() as i64);
+    let notice = s.notice().map_or(0, |_| NOTICE / UNITS);
+    s.scrolls_to(notice + 100 + 6_000 * i64::from(ROW_HEIGHT) + 24 * higher.count() as i64);
     assert!(!s.rows().iter().any(|(row, _)| *row > FIRST_ROWS));
     let asked = s.shell.look().expect("the page is asked");
     assert!(s.shell.look().is_none(), "once");
@@ -3339,6 +3345,30 @@ fn the_dom_of_a_long_list_is_made_alike_whether_its_rows_come_as_templates_or_no
         let nodes = calls.iter().filter(|c| matches!(c, Call::Create(_)));
         assert!(nodes.count() > 240, "sixty rows and more were made");
         assert!(calls == plain, "by the same calls, one for one");
+    });
+}
+
+#[test]
+fn a_page_that_draws_its_first_frame_for_what_was_entered_before_scrolls_as_any_other() {
+    run(async {
+        let left = || handover(ARCHIVE, &[("name", "Ada")]);
+        let scrolls = async |s: &Setup| {
+            s.boot().await;
+            assert!(matches!(s.shell.state(), ShellState::Running(_)));
+            assert!(s.notice().unwrap().ends_with(": name: “Ada”."));
+            let driver = s.shell.driver().unwrap();
+            assert!(driver.tree().templates().len() > 0, "its rows are plain");
+            let calls = driver.calls();
+            scroll_down(s).await;
+            // Each time new rows came, with nothing drawn again.
+            assert_eq!(driver.calls(), calls + 2);
+            assert_eq!(driver.banner(), None);
+        };
+        scrolls(&unframed(setup(example_guest(), ARCHIVE).await, left())).await;
+        let tab = Tab::at(ARCHIVE, counting_page);
+        scrolls(&unframed(tab.load().await, left())).await;
+        let sent = tab.link().exchange();
+        assert_eq!(sent.len(), 2, "{sent:?}");
     });
 }
 
@@ -4407,6 +4437,17 @@ fn left_by(address: &str, ops: &str, actions: impl IntoIterator<Item = Action>) 
     left.write().unwrap()
 }
 
+/// `s` before it starts, its HTML without a frame, loaded again after a page that left `kept`.
+fn unframed(mut s: Setup, kept: String) -> Setup {
+    let mut boot: serde_json::Value = serde_json::from_str(s.page.boot.as_ref().unwrap()).unwrap();
+    boot.as_object_mut().unwrap().remove("frame");
+    s.page.boot = Some(boot.to_string());
+    s.page.main = "<p>The page as text.</p>".to_owned();
+    *s.doc.borrow_mut() = Doc::parse(&s.page.main);
+    *s.platform.kept.borrow_mut() = Some(kept);
+    s
+}
+
 #[test]
 fn a_page_whose_html_has_no_frame_gets_what_was_entered_in_its_guest_s_first_one() {
     run(async {
@@ -4418,16 +4459,9 @@ fn a_page_whose_html_has_no_frame_gets_what_was_entered_in_its_guest_s_first_one
                 DescContent::Text(String::new()),
             )
         };
-        let unframed = |mut s: Setup| {
-            let mut boot: serde_json::Value =
-                serde_json::from_str(s.page.boot.as_ref().unwrap()).unwrap();
-            boot.as_object_mut().unwrap().remove("frame");
-            s.page.boot = Some(boot.to_string());
-            s.page.main = "<p>The page as text.</p>".to_owned();
-            *s.doc.borrow_mut() = Doc::parse(&s.page.main);
+        let unframed = |s| {
             let kept = handover(PATH, &[("name", "Ada"), ("note", "Ring twice")]);
-            *s.platform.kept.borrow_mut() = Some(kept);
-            s
+            unframed(s, kept)
         };
         let lost = |what: &str| {
             format!(
