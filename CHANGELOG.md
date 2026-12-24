@@ -821,8 +821,8 @@ Nothing is on crates.io; every crate has `publish = false`.
     form; one that breaks the form is a load error that says what is wrong. The desktop browser draws
     the same of both;
   - `sdk/typescript`: `scenePage`, a page that shows a scene and says the same in words, for whoever
-    gets no scene; `encodeScene`, `decodeScene` and `SceneError`; `FrameWriter.scene`, `askedScene`,
-    `isOriginPath`;
+    gets no scene; `encodeScene`, which refuses a member that a scene does not have, `decodeScene` and
+    `SceneError`; `FrameWriter.scene`, `askedScene`, `isOriginPath`;
   - `examples/node-pages`: the showroom of the orders example (`/showroom`), with models it makes when it
     starts; `rweb-bench --shell-check` reads it in Chrome, in words.
 

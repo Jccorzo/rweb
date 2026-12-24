@@ -201,7 +201,10 @@ and a page without it is refused when the site is made, so nobody gets an empty 
 `decodeScene(bytes)` reads them with every value said. The writer reads what it wrote: a scene that a
 browser would refuse (a model that is not on the page's own origin, a number out of its range, more than
 `SCENE_LIMITS` allow) is a `SceneError` with a code, the part it is about (`models[3]`) and a byte
-offset. From a page that is a `500`, and the log has the error.
+offset. So is, without an offset, what the bytes could not show: a member that a scene does not have
+(`castShadows` is `unknown_field`; the compiler does not see it in a function that is written without
+its return type, as above) and a value of another type (`pickable: 0` is `bad_value`). From a page that
+is a `500`, and the log has the error.
 
 A model is a glTF binary (`.glb`) the browser fetches from the page's origin. The site serves pages, not
 files: with `listener`, the server around it answers for those, as `examples/node-pages` does.

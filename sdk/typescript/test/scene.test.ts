@@ -149,6 +149,24 @@ test("a scene that leaves something out says what a scene that says it does", ()
   assert.deepEqual(decodeScene(encodeScene(short)), rounded({ ...long, lights: long.lights!.map((l) => ({ ...l, color: [1, 1, 1, 1] })), camera: { ...long.camera, target: [0, 0, 0] }, shader: { source: "s", params: Array(4).fill([0, 0, 0, 0]) } }));
 });
 
+test("a member that is undefined is one left out", () => {
+  // As in `pan: options.pan`, which compiles for a page without `exactOptionalPropertyTypes`.
+  const none = (...names: string[]) => Object.fromEntries(names.map((name) => [name, undefined]));
+  const light = { kind: "point", position: [0, 1, 0], intensity: 2 } as const;
+  const said: Scene = { camera: { fov_y: 45, orbit: {} }, lights: [light], models: [chair], shader: { source: "s" } };
+  const passedOn = {
+    camera: { ...none("height", "near", "far", "eye", "target", "up"), fov_y: 45, orbit: none("min", "max", "auto_rotate", "pan") },
+    lights: [{ ...none("color", "direction", "range", "inner", "outer"), ...light }],
+    models: [{ ...none("translation", "rotation", "scale", "pickable", "cast_shadows"), ...chair }],
+    background: undefined,
+    shader: { source: "s", params: undefined },
+  };
+  assert.equal(toHex(encodeScene(passedOn as unknown as Scene)), toHex(encodeScene(said)));
+  assert.deepEqual(decodeScene(encodeScene(said)).camera.orbit, { min: 0.5, max: 50, auto_rotate: 0, pan: true });
+  const nothing = { ...none("lights", "models", "background", "shader", "clip"), camera } as unknown as Scene;
+  assert.equal(toHex(encodeScene(nothing)), toHex(encodeScene({ camera })));
+});
+
 test("a scene that was read is its owner's to change", () => {
   const short: Scene = { camera, lights: [{ kind: "ambient", intensity: 1 }], models: [chair], shader: { source: "" } };
   const [hex, before] = [toHex(encodeScene(short)), structuredClone(decodeScene(encodeScene(short)))];
@@ -201,6 +219,94 @@ test("what is wrong with an author's scene is said with its part", () => {
     assert.match(err.message, says);
     assert.ok(err.message.startsWith(`${code}: ${part}: `), err.message);
   }
+});
+
+/** Asserts that a writer refuses each scene with `code`, and names the part and the member. */
+function refused(code: string, cases: readonly (readonly [scene: object | undefined, part: string, says: string])[]) {
+  for (const [scene, part, says] of cases) {
+    const err = refusal(() => encodeScene(scene as Scene));
+    assert.deepEqual([err.code, err.part, err.offset], [code, part, undefined], `${says}: ${err.message}`);
+    assert.ok(err.text.includes(says), `${says}: ${err.message}`);
+  }
+}
+
+test("a member that a scene does not have is refused, not dropped", () => {
+  const spot = { kind: "spot", intensity: 1, position: [0, 1, 0], direction: [0, -1, 0] };
+  refused("unknown_field", [
+    [{ camera, backgroud: [1, 0, 0] }, "the scene", "a scene has no `backgroud`: it has `camera`, `lights`, `models`, `background`, `shader`"],
+    // Two names of fields of the form whose numbers are members of their own.
+    [{ camera: { fov_y: 45, clip: [1, 100] } }, "the camera", "a camera has no `clip`: it has `fov_y`, `height`, `near`, `far`,"],
+    [{ camera, lights: [{ ...spot, cone: [10, 20] }] }, "lights[0]", "a light has no `cone`"],
+    [{ camera: { fov_y: 45, orbit: { autoRotate: 8 } } }, "the camera", "an orbit has no `autoRotate`"],
+    [{ camera, lights: [{ kind: "ambient", intensity: 1 }, { kind: "ambient", intensity: 1, colour: [1, 0, 0] }] }, "lights[1]", "a light has no `colour`"],
+    [{ camera, models: [chair, { ...chair, castShadows: false }] }, "models[1]", "a model has no `castShadows`"],
+    [{ camera, models: [{ ...chair, position: null }] }, "models[0]", "a model has no `position`"],
+    [{ camera, shader: { source: "", param: [[1, 1, 1, 1]] } }, "the shader", "a shader has no `param`: it has `source`, `params`"],
+  ]);
+});
+
+test("a value of another type is refused, not made one of its own", () => {
+  /** A list that has nothing before `entry`, not even `undefined`. */
+  const hole = (entry: unknown) => Object.assign([], { 1: entry });
+  const seen = (c: object) => ({ camera: { fov_y: 45, ...c } });
+  const lit = (l: object) => ({ camera, lights: [{ kind: "point", position: [0, 1, 0], intensity: 1, ...l }] });
+  const shown = (m: object) => ({ camera, models: [{ ...chair, ...m }] });
+  const shaded = (params: unknown) => ({ camera, shader: { source: "", params } });
+  refused("bad_value", [
+    [undefined, "the scene", "a scene is an object, not undefined"],
+    [[camera], "the scene", "a scene is an object, not a list of 1"],
+    [{ camera: null }, "the camera", "a camera is an object, not null"],
+    [seen({ fov_y: "45" }), "the camera", '`fov_y` takes a number, not "45"'],
+    [{ camera: { height: null } }, "the camera", "`height` takes a number, not null"],
+    [seen({ near: null }), "the camera", "`near` takes"],
+    [seen({ far: true }), "the camera", "`far` takes"],
+    [seen({ eye: [null, 1, 5] }), "the camera", "`eye` takes only numbers, not null"],
+    [seen({ eye: "0 1 5" }), "the camera", '`eye` takes a list, not "0 1 5"'],
+    [seen({ target: hole(0) }), "the camera", "`target` takes only numbers, not undefined"],
+    [seen({ up: { x: 0, y: 1, z: 0 } }), "the camera", "`up` takes a list, not an object"],
+    [seen({ orbit: false }), "the camera", "an orbit is an object, not false"],
+    [seen({ orbit: [] }), "the camera", "an orbit is an object, not a list of 0"],
+    [seen({ orbit: { min: "3" } }), "the camera", "`min` takes"],
+    [seen({ orbit: { max: null } }), "the camera", "`max` takes"],
+    [seen({ orbit: { auto_rotate: true } }), "the camera", "`auto_rotate` takes"],
+    [seen({ orbit: { pan: 0 } }), "the camera", "`pan` takes a boolean, not 0"],
+    [{ camera, lights: null }, "the scene", "`lights` takes a list, not null"],
+    [{ camera, lights: [...lit({}).lights, "ambient"] }, "lights[1]", 'a light is an object, not "ambient"'],
+    [{ camera, lights: hole(lit({}).lights[0]) }, "lights[0]", "a light is an object, not undefined"],
+    [lit({ color: "#fff" }), "lights[0]", '`color` takes a list, not "#fff"'],
+    [lit({ color: [1, 1, "1"] }), "lights[0]", '`color` takes only numbers, not "1"'],
+    [lit({ intensity: null }), "lights[0]", "`intensity` takes a number, not null"],
+    [lit({ intensity: [5] }), "lights[0]", "`intensity` takes a number, not a list of 1"],
+    [lit({ position: [0, 1, 1n] }), "lights[0]", "`position` takes only numbers, not 1"],
+    [lit({ range: null }), "lights[0]", "`range` takes a number, not null"],
+    [lit({ kind: "spot", direction: [0, -1, null] }), "lights[0]", "`direction` takes"],
+    [lit({ kind: "spot", direction: [0, -1, 0], inner: null, outer: 20 }), "lights[0]", "`inner` takes"],
+    [lit({ kind: "spot", direction: [0, -1, 0], inner: 10, outer: "20" }), "lights[0]", "`outer` takes"],
+    [{ camera, models: { chair } }, "the scene", "`models` takes a list, not an object"],
+    [{ camera, models: hole(chair) }, "models[0]", "a model is an object, not undefined"],
+    [shown({ id: 7 }), "models[0]", "`id` takes a string, not 7"],
+    [shown({ src: () => "/a.glb" }), "models[0]", "`src` takes a string, not a function"],
+    [shown({ translation: ["1", 0, 0] }), "models[0]", "`translation` takes"],
+    [shown({ rotation: [0, 0, 0, true] }), "models[0]", "`rotation` takes"],
+    [shown({ scale: null }), "models[0]", "`scale` takes a number or a list of 3, not null"],
+    [shown({ scale: [2] }), "models[0]", "`scale` takes a number or a list of 3, not a list of 1"],
+    [shown({ scale: [1, 1, null] }), "models[0]", "`scale` takes only numbers, not null"],
+    [shown({ pickable: 0 }), "models[0]", "`pickable` takes a boolean, not 0"],
+    [shown({ pickable: "false" }), "models[0]", '`pickable` takes a boolean, not "false"'],
+    [shown({ cast_shadows: 1 }), "models[0]", "`cast_shadows` takes"],
+    [shown({ cast_shadows: null }), "models[0]", "`cast_shadows` takes"],
+    [{ camera, background: "#000" }, "the background", '`color` takes a list, not "#000"'],
+    [{ camera, background: [0, 0, null] }, "the background", "`color` takes only numbers, not null"],
+    [{ camera, shader: "@fragment" }, "the shader", 'a shader is an object, not "@fragment"'],
+    [{ camera, shader: { source: null } }, "the shader", "`source` takes a string, not null"],
+    [shaded(null), "the shader", "`params` takes a list, not null"],
+    [shaded([1, 1, 1, 1]), "the shader", "`params` takes lists of 4 numbers, not 1"],
+    [shaded(hole([1, 1, 1, 1])), "the shader", "`params` takes lists of 4 numbers, not undefined"],
+    [shaded([[1, 1, 1, null]]), "the shader", "`params` takes only numbers, not null"],
+  ]);
+  // What there is none of is missing, and a kind that is none is said as it was given.
+  assert.deepEqual([refusal(() => encodeScene({} as Scene)).code, refusal(() => encodeScene(lit({ kind: undefined }) as unknown as Scene)).code], ["missing_camera", "missing_field"]);
+  refused("unknown_light", [[lit({ kind: "Point" }), "lights[0]", '"Point" is no kind of light'], [lit({ kind: 3 }), "lights[0]", "3 is no kind of light"]]);
 });
 
 test("a model's address is a path on its page's origin", () => {

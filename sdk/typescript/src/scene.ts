@@ -1,8 +1,10 @@
 // A 3D scene and its written form (`docs/SCENE.md`), and a page that shows one
 // (`docs/PROTOCOL.md`, section 4.9). A scene is plain data: a camera, lights, models by the
 // address of their glTF file, a background and a shader. `encodeScene` gives its one encoding,
-// the bytes the Rust writer gives, and `decodeScene` reads any. What a scene may be is said
+// the bytes the Rust writer gives, and `decodeScene` reads any. What the bytes may say is said
 // once, by the reader: the writer reads what it wrote, and refuses what a browser would refuse.
+// What the bytes would no longer show it refuses by itself: a member that a scene does not have,
+// and a value of another type.
 
 import type { Desc } from "./build.js";
 import { SceneError, ViewError, type SceneErrorCode } from "./errors.js";
@@ -189,11 +191,29 @@ const same = (a: readonly number[], b: readonly number[]) => a.length === b.leng
 
 // ---- writing ------------------------------------------------------------------------------
 
+/** The members of each object of a scene (`docs/SCENE.md`, section 7). Those of a light are one list: which of them its kind has is the reader's to say. */
+const MEMBERS = {
+  "a scene": ["camera", "lights", "models", "background", "shader"],
+  "a camera": ["fov_y", "height", "near", "far", "eye", "target", "up", "orbit"],
+  "an orbit": ["min", "max", "auto_rotate", "pan"],
+  "a light": ["kind", "color", "intensity", "position", "direction", "range", "inner", "outer"],
+  "a model": ["id", "src", "translation", "rotation", "scale", "pickable", "cast_shadows"],
+  "a shader": ["source", "params"],
+} as const;
+
+/** What an author gave, for a message. */
+function given(v: unknown): string {
+  if (typeof v === "string") return JSON.stringify(v.length > 40 ? `${v.slice(0, 40)}…` : v);
+  if (Array.isArray(v)) return `a list of ${v.length}`;
+  if (typeof v === "object" && v !== null) return "an object";
+  return typeof v === "function" ? "a function" : String(v);
+}
+
 /** A scene's bytes, record by record. What a scene does not say is left out, for its reader to miss. */
 class SceneWriter {
   private readonly out = new ByteWriter(1024).uleb(SCENE_VERSION);
   private fields = new ByteWriter(256);
-  private part = "";
+  private part: string = PART.scene;
 
   /** A record: the fields `write` writes. */
   record(tag: number, part: string, write: () => void): void {
@@ -202,14 +222,72 @@ class SceneWriter {
     write();
     const payload = this.fields.finish();
     this.out.uleb(tag).uleb(payload.length).bytes(payload);
+    this.part = PART.scene;
   }
 
-  /** A field of numbers, unless it says what it says when it is left out. */
-  numbers(tag: number, numbers: readonly number[] | undefined, leftOut?: readonly number[]): void {
-    const said = numbers?.map(f32);
-    if (said === undefined || (leftOut !== undefined && same(said, leftOut))) return;
-    this.fields.uleb(tag).uleb(4 * said.length);
-    for (const n of said) this.fields.f32le(n);
+  refuse(code: SceneErrorCode, text: string): SceneError {
+    return new SceneError(code, this.part, text);
+  }
+
+  /** That the member `name` was given a value of another type. */
+  wrong(name: string, takes: string, value: unknown): SceneError {
+    return this.refuse("bad_value", `\`${name}\` takes ${takes}, not ${given(value)}`);
+  }
+
+  /**
+   * `value`, which must be `what`: an object, with no member that `what` does not have. In a function
+   * without a return type the compiler does not see one, and dropped it would be a scene with other values.
+   */
+  object<T extends object>(what: keyof typeof MEMBERS, value: T): T {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) throw this.refuse("bad_value", `${what} is an object, not ${given(value)}`);
+    const names: readonly string[] = MEMBERS[what];
+    for (const [name, v] of Object.entries(value)) {
+      if (v !== undefined && !names.includes(name)) throw this.refuse("unknown_field", `${what} has no \`${name}\`: it has ${names.map((n) => `\`${n}\``).join(", ")}`);
+    }
+    return value;
+  }
+
+  /** The entries of `list`. A hole is one that is `undefined`: it is refused as such, and never moves those after it. */
+  entries<T>(name: string, list: readonly T[]): readonly T[] {
+    if (!Array.isArray(list)) throw this.wrong(name, "a list", list);
+    return Array.from<T>(list);
+  }
+
+  /** `n` as the form carries it. It must be a number already: rounding makes one of `null` and of `"1"` too. */
+  number(name: string, n: number, takes = "a number"): number {
+    if (typeof n !== "number") throw this.wrong(name, takes, n);
+    return f32(n);
+  }
+
+  list(name: string, list: readonly number[]): readonly number[] {
+    return this.entries(name, list).map((n) => this.number(name, n, "only numbers"));
+  }
+
+  boolean(name: string, flag: boolean): boolean {
+    if (typeof flag !== "boolean") throw this.wrong(name, "a boolean", flag);
+    return flag;
+  }
+
+  /** Numbers as the form carries them, alone: a background is a record without fields. */
+  plain(numbers: readonly number[]): void {
+    for (const n of numbers) this.fields.f32le(n);
+  }
+
+  /** A field of numbers as the form carries them, unless they are what it says when it is left out. */
+  field(tag: number, numbers: readonly number[], leftOut?: readonly number[]): void {
+    if (leftOut !== undefined && same(numbers, leftOut)) return;
+    this.fields.uleb(tag).uleb(4 * numbers.length);
+    this.plain(numbers);
+  }
+
+  /** The member `name` as a field of one number, if it is there. */
+  one(tag: number, name: string, n: number | undefined, leftOut?: number): void {
+    if (n !== undefined) this.field(tag, [this.number(name, n)], leftOut === undefined ? undefined : [leftOut]);
+  }
+
+  /** The member `name` as a field of numbers, if it is there. */
+  numbers(tag: number, name: string, list: readonly number[] | undefined, leftOut?: readonly number[]): void {
+    if (list !== undefined) this.field(tag, this.list(name, list), leftOut);
   }
 
   /** A field of one byte or a few. */
@@ -217,19 +295,15 @@ class SceneWriter {
     this.fields.uleb(tag).uleb(bytes.length).bytes(bytes);
   }
 
-  flag(tag: number, flag: boolean | undefined, leftOut: boolean): void {
-    if ((flag ?? leftOut) !== leftOut) this.bytes(tag, new Uint8Array([leftOut ? 0 : 1]));
+  flag(tag: number, name: string, flag: boolean | undefined, leftOut: boolean): void {
+    if (flag !== undefined && this.boolean(name, flag) !== leftOut) this.bytes(tag, new Uint8Array([flag ? 1 : 0]));
   }
 
-  text(tag: number, field: string, text: string | undefined): void {
+  text(tag: number, name: string, text: string | undefined): void {
     if (text === undefined) return;
-    if (!text.isWellFormed()) throw new SceneError("invalid_utf8", this.part, `\`${field}\` holds a lone surrogate, which UTF-8 cannot carry`);
+    if (typeof text !== "string") throw this.wrong(name, "a string", text);
+    if (!text.isWellFormed()) throw this.refuse("invalid_utf8", `\`${name}\` holds a lone surrogate, which UTF-8 cannot carry`);
     this.bytes(tag, utf8(text));
-  }
-
-  /** The numbers of a background, which are a record without fields. */
-  plain(numbers: readonly number[]): void {
-    for (const n of numbers) this.fields.f32le(f32(n));
   }
 
   finish(): Uint8Array {
@@ -238,52 +312,60 @@ class SceneWriter {
 }
 
 /** The numbers of a color as they are written: its alpha only when it is not opaque. */
-function colorNumbers(color: SceneColor): readonly number[] {
-  return color.length === 4 && f32(color[3]) === 1 ? color.slice(0, 3) : color;
+function colorNumbers(color: readonly number[]): readonly number[] {
+  return color.length === 4 && color[3] === 1 ? color.slice(0, 3) : color;
 }
 
 function writeCamera(w: SceneWriter, camera: SceneCamera): void {
-  const { fov_y, height, near = LEFT_OUT.clip[0], far = LEFT_OUT.clip[1], eye, target, up, orbit } = camera;
-  w.numbers(CAMERA.fov_y, fov_y === undefined ? undefined : [fov_y]);
-  w.numbers(CAMERA.height, height === undefined ? undefined : [height]);
-  w.numbers(CAMERA.clip, [near, far], LEFT_OUT.clip);
-  w.numbers(CAMERA.eye, eye, LEFT_OUT.eye);
-  w.numbers(CAMERA.target, target, LEFT_OUT.target);
-  w.numbers(CAMERA.up, up, LEFT_OUT.up);
+  const { fov_y, height, near = LEFT_OUT.clip[0], far = LEFT_OUT.clip[1], eye, target, up, orbit } = w.object("a camera", camera);
+  w.one(CAMERA.fov_y, "fov_y", fov_y);
+  w.one(CAMERA.height, "height", height);
+  w.field(CAMERA.clip, [w.number("near", near), w.number("far", far)], LEFT_OUT.clip);
+  w.numbers(CAMERA.eye, "eye", eye, LEFT_OUT.eye);
+  w.numbers(CAMERA.target, "target", target, LEFT_OUT.target);
+  w.numbers(CAMERA.up, "up", up, LEFT_OUT.up);
   if (orbit === undefined || orbit === null) return;
-  const { min, max, auto_rotate, pan } = { ...LEFT_OUT.orbit, ...orbit };
-  w.bytes(CAMERA.orbit, new ByteWriter().f32le(f32(min)).f32le(f32(max)).f32le(f32(auto_rotate)).u8(pan ? 1 : 0).finish());
+  const { min = LEFT_OUT.orbit.min, max = LEFT_OUT.orbit.max, auto_rotate = LEFT_OUT.orbit.auto_rotate, pan = LEFT_OUT.orbit.pan } = w.object("an orbit", orbit);
+  w.bytes(CAMERA.orbit, new ByteWriter().f32le(w.number("min", min)).f32le(w.number("max", max)).f32le(w.number("auto_rotate", auto_rotate)).u8(w.boolean("pan", pan) ? 1 : 0).finish());
 }
 
 function writeLight(w: SceneWriter, light: SceneLight): void {
   // Whatever it says, also what its kind does not have: its reader says that it may not.
-  const { kind, color, intensity, position, direction, range, inner, outer } = light as Lit & { kind: SceneLight["kind"]; position?: Vec3; direction?: Vec3; range?: number; inner?: number; outer?: number };
-  w.bytes(LIGHT.kind, new Uint8Array([LIGHT_KINDS.indexOf(kind) + 1]));
-  w.numbers(LIGHT.color, color === undefined ? undefined : colorNumbers(color), LEFT_OUT.color);
-  w.numbers(LIGHT.intensity, intensity === undefined ? undefined : [intensity]);
-  w.numbers(LIGHT.position, position);
-  w.numbers(LIGHT.direction, direction);
-  w.numbers(LIGHT.range, range === undefined ? undefined : [range], LIGHT_HAS[kind]?.range === undefined ? undefined : [LEFT_OUT.range]);
-  w.numbers(LIGHT.cone, inner === undefined && outer === undefined ? undefined : [inner ?? NaN, outer ?? NaN]);
+  const { kind, color, intensity, position, direction, range, inner, outer } = w.object("a light", light) as Lit & { kind: SceneLight["kind"]; position?: Vec3; direction?: Vec3; range?: number; inner?: number; outer?: number };
+  const number = LIGHT_KINDS.indexOf(kind) + 1;
+  if (number > 0) w.bytes(LIGHT.kind, new Uint8Array([number]));
+  else if (kind !== undefined) throw w.refuse("unknown_light", `${given(kind)} is no kind of light`);
+  if (color !== undefined) w.field(LIGHT.color, colorNumbers(w.list("color", color)), LEFT_OUT.color);
+  w.one(LIGHT.intensity, "intensity", intensity);
+  w.numbers(LIGHT.position, "position", position);
+  w.numbers(LIGHT.direction, "direction", direction);
+  w.one(LIGHT.range, "range", range, LIGHT_HAS[kind]?.range === undefined ? undefined : LEFT_OUT.range);
+  const angle = (name: string, n: number | undefined) => (n === undefined ? NaN : w.number(name, n));
+  if (inner !== undefined || outer !== undefined) w.field(LIGHT.cone, [angle("inner", inner), angle("outer", outer)]);
 }
 
 function writeModel(w: SceneWriter, model: SceneModel): void {
-  const { id, src, translation, rotation, scale = 1, pickable, cast_shadows } = model;
+  const { id, src, translation, rotation, scale = 1, pickable, cast_shadows } = w.object("a model", model);
   w.text(MODEL.id, "id", id);
   w.text(MODEL.src, "src", src);
-  w.numbers(MODEL.translation, translation, LEFT_OUT.translation);
-  w.numbers(MODEL.rotation, rotation, LEFT_OUT.rotation);
-  const axes = typeof scale === "number" ? [scale] : scale.map(f32);
-  w.numbers(MODEL.scale, axes.length === 3 && axes.every((n) => n === axes[0]) ? axes.slice(0, 1) : axes, [1]);
-  w.flag(MODEL.pickable, pickable, false);
-  w.flag(MODEL.cast_shadows, cast_shadows, true);
+  w.numbers(MODEL.translation, "translation", translation, LEFT_OUT.translation);
+  w.numbers(MODEL.rotation, "rotation", rotation, LEFT_OUT.rotation);
+  if (typeof scale !== "number" && !(Array.isArray(scale) && scale.length === 3)) throw w.wrong("scale", "a number or a list of 3", scale);
+  const axes = typeof scale === "number" ? [f32(scale)] : w.list("scale", scale);
+  w.field(MODEL.scale, axes.every((n) => n === axes[0]) ? axes.slice(0, 1) : axes, [1]);
+  w.flag(MODEL.pickable, "pickable", pickable, false);
+  w.flag(MODEL.cast_shadows, "cast_shadows", cast_shadows, true);
 }
 
-function writeShader(w: SceneWriter, part: string, { source, params = [] }: SceneShader): void {
-  if (params.some((p) => p.length !== 4)) throw new SceneError("bad_value", part, "each of `params` is four numbers");
+function writeShader(w: SceneWriter, shader: SceneShader): void {
+  const { source, params = [] } = w.object("a shader", shader);
   w.text(SHADER.source, "source", source);
-  const last = params.findLastIndex((p) => p.some((n) => f32(n) !== 0));
-  if (last >= 0) w.numbers(SHADER.params, params.slice(0, last + 1).flat());
+  const vectors = w.entries("params", params).map((p) => {
+    if (!Array.isArray(p) || p.length !== 4) throw w.wrong("params", "lists of 4 numbers", p);
+    return w.list("params", p);
+  });
+  const last = vectors.findLastIndex((p) => p.some((n) => n !== 0));
+  if (last >= 0) w.field(SHADER.params, vectors.slice(0, last + 1).flat());
 }
 
 const PART = {
@@ -298,15 +380,17 @@ const PART = {
 /**
  * The one encoding of `scene`: equal scenes have equal bytes. A scene that a reader would refuse has
  * none, and is refused with the reader's own `SceneError`. Numbers are rounded to binary32 first.
+ * What its bytes could not show is refused too: a value of another type (`bad_value`), and a member
+ * that a scene does not have (`unknown_field`). One that is `undefined` is left out.
  */
 export function encodeScene(scene: Scene): Uint8Array {
-  const { camera, lights = [], models = [], background, shader } = scene;
   const w = new SceneWriter();
-  w.record(RECORD.camera, PART.camera, () => writeCamera(w, camera));
-  lights.forEach((light, i) => w.record(RECORD.light, PART.light(i), () => writeLight(w, light)));
-  models.forEach((model, i) => w.record(RECORD.model, PART.model(i), () => writeModel(w, model)));
-  if (background !== undefined && background !== null) w.record(RECORD.background, PART.background, () => w.plain(colorNumbers(background)));
-  if (shader !== undefined && shader !== null) w.record(RECORD.shader, PART.shader, () => writeShader(w, PART.shader, shader));
+  const { camera, lights = [], models = [], background, shader } = w.object("a scene", scene);
+  if (camera !== undefined) w.record(RECORD.camera, PART.camera, () => writeCamera(w, camera));
+  w.entries("lights", lights).forEach((light, i) => w.record(RECORD.light, PART.light(i), () => writeLight(w, light)));
+  w.entries("models", models).forEach((model, i) => w.record(RECORD.model, PART.model(i), () => writeModel(w, model)));
+  if (background !== undefined && background !== null) w.record(RECORD.background, PART.background, () => w.plain(colorNumbers(w.list("color", background))));
+  if (shader !== undefined && shader !== null) w.record(RECORD.shader, PART.shader, () => writeShader(w, shader));
   const bytes = w.finish();
   decodeScene(bytes);
   return bytes;

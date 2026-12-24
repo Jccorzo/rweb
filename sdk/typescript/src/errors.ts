@@ -171,6 +171,7 @@ export type SceneErrorCode =
   | "too_many_lights"
   | "too_many_models"
   | "missing_camera"
+  /** A field that its record does not have, or a member that an object of a scene does not. */
   | "unknown_field"
   | "fields_out_of_order"
   | "missing_field"
@@ -178,7 +179,7 @@ export type SceneErrorCode =
   | "misplaced_field"
   /** A camera at the point it looks at. */
   | "eye_on_target"
-  /** A value that does not have its field's shape. */
+  /** A value that does not have its field's shape, or is of another type than its member's. */
   | "bad_value"
   | "too_long"
   | "invalid_utf8"
@@ -202,7 +203,7 @@ export class SceneError extends Error {
     readonly part: string,
     /** What went wrong, without the code and the place. */
     readonly text: string,
-    /** The byte offset in the scene, or in what a scene that is not written would have had; `undefined` for a text without UTF-8 bytes. */
+    /** The byte offset in the scene, or in what a scene that is not written would have had; `undefined` for what has no bytes: a text that is not Unicode, a value of another type, a member or a kind of light that there is not. */
     readonly offset?: number,
   ) {
     super(`${code}: ${part}: ${text}${offset === undefined ? "" : ` (byte ${offset})`}`);
