@@ -883,6 +883,18 @@ Nothing is on crates.io; every crate has `publish = false`.
     `SceneError`; `FrameWriter.scene`, `askedScene`, `isOriginPath`;
   - `examples/node-pages`: the showroom of the orders example (`/showroom`), with models it makes when it
     starts; `rweb-bench --shell-check` reads it in Chrome, in words.
+- `apps/rweb-browser`: the model of searches and AI services, without a window yet (`docs/BROWSER.md`,
+  "Search and AI services"; `docs/SECURITY.md`, "AI services"):
+  - `providers`: Kagi, Google, DuckDuckGo and a search of the user's own; Claude, Gemini, ChatGPT and a
+    service on this machine, each with a model the user can choose; `ComposerInput::parse`, which tells
+    an address from a query for one to four of them; keys that are looked up when a request is made and
+    never shown;
+  - `ai`: conversations whose answers stream in, with one state for the answer under way and a
+    generation for each request; requests and answers in the formats of OpenAI, Anthropic and Gemini;
+    a conversation as a document;
+  - `synthesis`: the text of the squares on screen that goes with a question, without the locked ones;
+    a question about a selected passage; and the answers of several services to one question compared,
+    by the browser or by a service.
 
 ### Changed
 

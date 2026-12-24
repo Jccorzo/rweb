@@ -16,6 +16,7 @@ of each mechanism are in the document named with it.
 | The HTML fallback (web views on macOS) | HTML pages, their navigations, a web view's cookie store | Rust-only origins, the Rust engine's cookie jar | the fallback policy, the navigation rule, the cookie bridge rules, the browser's tab router ([`WEBVIEW.md`](WEBVIEW.md)) |
 | Server-driven pages, the browser's side | what a server answers to a page's events | the runtime, the embedder | the checks every guest's output meets ([`RUNTIME.md`](RUNTIME.md#server-driven-pages)) |
 | Server-driven pages, the server's side | every events request | other clients' pages, the server's memory | the token, the origin check, the instance table's bounds ([`PROTOCOL.md`](PROTOCOL.md), section 11) |
+| AI services | what a service answers, and the text of the pages that goes with a question | the user's keys, locked squares, other sites | the key's one address, the lock where the text is read, an answer drawn as text that loads nothing ([below](#ai-services)) |
 | The server's code | every client | an app's server-only code and secrets | the app's two builds and its separate guest crate, checked by scans for listed text ([`SERVER.md`](SERVER.md), section 3) |
 
 ## Guest pages
@@ -454,6 +455,47 @@ A page never sees a cookie: no command or capability reaches the jar, the reques
 reach it without `Cookie` and their responses without `Set-Cookie`, and requests to other
 origins (`CrossOriginHttp`) carry no cookies and store none. Devtools list cookie names and
 attributes, never the value of an `HttpOnly` cookie.
+
+## AI services
+
+The browser asks AI services itself ([`BROWSER.md`](BROWSER.md#search-and-ai-services)): no page,
+guest module or web view takes part.
+
+**Keys.**
+
+- A key is looked up when a request is made (`SecretLookup`; the process's environment by default)
+  and goes in one header of that request, never in a URL or a body. It is not stored anywhere else.
+- It goes to the address of its own service only. An address is `https`, or plain `http` to a loopback
+  host; there is no way to make one that is neither (`Endpoint`), and the native fetcher refuses it
+  again. A redirect is not followed, to another origin or within the same: it is an error.
+- The requests go through a fetcher with no cookie jar, on connections of their own.
+- No `Debug` output, error, document or devtools entry holds a key. An error the service writes is
+  shown without it, on one short line, and what a service says of a key it did not take is not shown
+  at all, as it can repeat a part of it.
+- A guest module cannot read it: it has no access to the host's environment.
+
+**What goes to a service.**
+
+- A locked square is never read. The rule is where the text is taken (`ScreenSquareSource`), before
+  the function that gives the text is called, and holds for what goes with a question, for a passage
+  the user selected and for the comparison of answers. Text that went with a question before the
+  square was locked stays in that conversation, and its service gets it again with each later
+  question: a new conversation has none of it.
+- Of a page's address the query and the fragment stay here: they can hold what signs the user in.
+- The rest of an open square that is not left out goes to the service that is asked, also what only
+  this user may see. The service that compares answers gets those answers. The one asked when the
+  user names none is on this machine.
+
+**What comes back** is as little trusted as a page.
+
+- A page's text can tell a service to do something. It goes between marks that occur nowhere in the
+  text, called data and not the user's words. **This does not stop every service from following it**,
+  so an answer is only ever text: nothing the browser does is started by one.
+- An image in an answer is not loaded, as its URL could tell another site what the service was told: it
+  is a link the user can follow. A link leads only to an absolute address the browser opens. HTML is
+  text. Even the name of a link's host can say something, so nothing may be fetched or connected
+  ahead for a link of an answer, which is for the window to keep.
+- An answer is read within bounds: one event, one answer, how deep its Markdown nests.
 
 ## The HTML fallback
 
