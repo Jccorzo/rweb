@@ -32,8 +32,10 @@ pages are never guests: they come as data.
 
 A guest need not be written in Rust. `examples/zig-guest` is a page written in Zig with the
 SDK in `sdk/zig`, from this document and `docs/VIEW.md` alone; the rweb server serves it and
-both hosts run it unchanged. The app declares the page without a body, to name its route and
-capabilities, so the server has no first frame for it (section 5).
+both hosts run it unchanged. It makes the rows of its list by a template (`docs/VIEW.md`, section
+20), which the SDK sends to a host of level 7 or more and writes out for any other. The app
+declares the page without a body, to name its route and capabilities, so the server has no first
+frame for it (section 5).
 
 Words used below: a **record** is the view format's `tag, length, payload`; an **integer** is
 the view format's unsigned LEB128 (at most five bytes, one accepted encoding;

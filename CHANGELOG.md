@@ -751,7 +751,8 @@ Nothing is on crates.io; every crate has `publish = false`.
   - `rweb-view`: `Producer::for_level`, for a reader whose vocabulary level is known: from
     `template::LEVEL` on, rows of a list that have the same elements and properties in the same
     places go as uses of templates wherever that takes fewer bytes, and what a reader writes out is
-    the batch of `Producer::new`, operation for operation;
+    the batch of `Producer::new`, operation for operation; `vectors/18-rows.json`, what that makes of
+    a few pages, for a producer in any language (steps with `produced`);
   - `rweb-sdk`: every page of `rweb::ui` sends its lists that way under a host that says it reads
     them, with nothing for its author to do: a guest is told the level in its start record;
     `NativeView::for_level` and `guest::first_frame_for_level`, `first_frame` being the one for a
@@ -762,7 +763,15 @@ Nothing is on crates.io; every crate has `publish = false`.
     (`docs/PROTOCOL.md`, sections 1 and 11.1);
   - `rweb-protocol`: `http::accept_plain_level`, for a client that takes its frames plain and says
     which level it reads; `rweb-host`'s `stream_headers` and the wasm shell's loader say theirs, as
-    the rweb browser does already.
+    the rweb browser does already;
+  - `sdk/typescript`: the same for a page served from Node, by the same rule and with the same bytes, in
+    its first frame and in every answer: `new Producer(limits, level)`, the option `level` of a `PageRun`,
+    `Produced.plainLength`; `Template`, with `Template.of` and `values`; `Tree` reads both operations
+    with the reader's limits and errors;
+  - `sdk/zig`: `Tree.template` and `Tree.use`, with which a page makes its rows by a template it
+    declares. The host is sent uses of it when its start record names level 7 or later, else the plain
+    nodes; `Batch.template` and `Batch.useTemplate` write the records. `examples/zig-guest` makes its
+    rows that way.
 - Texts to read (articles, documentation, descriptions) as view trees, which any language can write,
   and sent a screen at a time (`docs/VIEW.md`, section 19; `docs/PROTOCOL.md`, section 4.12):
   - `rweb-view`, vocabulary level 6: the elements `article`, `item_list`, `item`, `quote`,

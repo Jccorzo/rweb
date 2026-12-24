@@ -12,7 +12,8 @@ producer: the client runtime turns each render of an interactive page into a bat
 (`docs/RUNTIME.md`), and `rweb::view` does the same for a page compiled natively, with the same
 mapping (section 9), so both give the same bytes. A second implementation of the producer
 side, in TypeScript (`sdk/typescript`), writes the same snapshots, patches a Rust reader applies,
-and the same HTML (section 13), for pages served from Node. There are two readers: the desktop browser
+the same templates for the rows of lists (section 20), and the same HTML (section 13), for pages
+served from Node. There are two readers: the desktop browser
 draws the tree its batches build (`docs/BROWSER.md`), and the wasm shell replays each batch it
 accepts on the DOM (`docs/WEB.md`). Events go back as bytes too. A page's producer runs in the
 reader's own process (a guest module) or on the page's server, whose batches come down and whose
@@ -434,7 +435,8 @@ batch left (exactly what a reader that applied every batch holds).
 - **Rows of long lists** go shorter to a reader that knows templates: `Producer::for_level` is told
   the vocabulary level of the reader, and from 7 on sends rows that are alike as uses of templates
   (section 20). Written out, every batch is the one described here, operation for operation and id
-  for id. `Producer::new` sends no templates, to any reader.
+  for id. `Producer::new` sends no templates, to any reader. The TypeScript producer is told the level
+  the same way (`new Producer(limits, level)`).
 - A render that would break a limit or a rule fails with nothing changed; the ids it would have
   used stay free.
 - **Resync.** A reader that refused a batch no longer follows the producer. `Producer::resync`
@@ -554,6 +556,8 @@ order to one tree that starts empty. A step has:
   (for input no operation can express);
 - `canonical: true` when the batch is the tree's one encoding (section 7);
 - `error`, when the batch is refused: `offset` and `code`;
+- `produced: true` when the batch is what the rule of section 20 makes of the page in `dump`, for a
+  reader of level 7;
 - `dump`: the tree's dump after the step, as lines (unchanged by a refused step).
 
 `05-events.json` and `08-control-events.json` list events with their bytes, `07-controls.json`
@@ -565,7 +569,9 @@ out by itself (section 17), what is refused of it, and the same page as a reader
 not know the level. `14-overlays.json` has the same of dialogs, popovers and menus (section 18),
 `15-timer-events.json` the event of a timer, and `16-article.json` the same of an article (section
 19). `17-templates.json` has pages whose rows are uses of templates, and what is refused of those
-(section 20); a producer that writes none has no use for it. `06-guest.json` lists each command as a request
+(section 20); a producer that writes none has no use for it. `18-rows.json` has pages of rows that are
+alike and rows that are not, one after the other, as a producer that follows the rule there sends them:
+any that does writes those bytes. `06-guest.json` lists each command as a request
 record, each response record and each input record of the guest contract with its bytes (`docs/GUEST.md`, section 7), and
 `09-answers.json` the answers of a server that drives a page (`docs/PROTOCOL.md`, section 11.3).
 An encoder must turn each record's text into its bytes, and each canonical step's tree into
@@ -1794,8 +1800,9 @@ only for a reader that is known to read level 7. They are a shorter way to send 
 them, and a producer may always do that.
 
 Any producer may write any template. The crate's does it by itself, for the rows of lists
-(`Producer::for_level`, for a reader of level 7 or later), and the author of a page has nothing to do
-with it. It makes its batch as section 8 says, and then has rows that the batch creates said shorter:
+(`Producer::for_level`, for a reader of level 7 or later), and so does the one of the TypeScript SDK;
+the author of a page has nothing to do with it. They make their batch as section 8 says, and then have
+rows that the batch creates said shorter, by one rule:
 
 - **Which rows share a template.** Two rows are **alike** when they have the same elements in the same
   places, and each node of one has the same properties set as that node of the other. The values and
@@ -1807,16 +1814,21 @@ with it. It makes its batch as section 8 says, and then has rows that the batch 
 - **The rows of a kind that are left** get one new template together, at the start of the batch. What is
   the same in all of them, and in the last template of their kind, is fixed. What differs is a hole,
   each a hole of its own, numbered in document order. So what differed once has a hole from then on.
+  Kinds get theirs in the order of the first row of each in the batch, with the ids 1, 2 and so on.
 - **They get it only** if there are two of them, or a template of their kind before it, and only if it is
   shorter: if its record and those of its uses take fewer bytes than the operations they stand for,
   before anything compresses them. Otherwise, and past one of the bounds above, they go as they are; so
-  a batch is never larger than without templates. In a row that goes as it is, the rows of a list that
-  it holds are looked at in the same way.
+  a batch is never larger than without templates. In the rows that go as they are, the rows of the lists
+  that they hold are then looked at in the same way.
 - **A snapshot** starts again with no template, the one after `Producer::resync` too, and declares
   what it uses.
 
-The same descriptions in the same order give the same bytes. Which templates there are is no rule of
-the format, though: a reader takes any, and a producer in another language may choose others.
+The same descriptions in the same order give the same bytes, from either (`vectors/18-rows.json`).
+Which templates there are is no rule of the format, though: a reader takes any, and another producer
+may choose others. The Zig SDK has no descriptions to compare, since a page changes its tree in place.
+There a page declares a template and makes nodes by it (`Tree.template`, `Tree.use`), and the SDK sends
+them as uses to a host that reads them, and as plain operations to any other.
 
 For a producer written by hand, `Template::of` finds the template that several described nodes are uses
-of, by the same comparison, and `Template::values` is what a use fills it with to be one of them.
+of, by the same comparison, and `Template::values` is what a use fills it with to be one of them
+(`Template.of` and `values` in TypeScript).
