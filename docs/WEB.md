@@ -450,7 +450,7 @@ holds, a `<div role="listitem">`. Once the shell has the page (`src/lists.rs`), 
   only then);
 - leaves that room before it measures anything of a page a batch changed, or in which the user
   opened or closed something, what is open over it included: a browser that lays the page out
-  without it takes the user up to where there is content, and a glide ends there.
+  without it takes the user up to where there is content, and a glide ends halfway.
 
 What a closed disclosure hides ("Behaviours in the DOM" below) is `hidden`, so a list there has no
 place in the page: the shell neither measures it nor asks for its rows, and looks at the lists again
