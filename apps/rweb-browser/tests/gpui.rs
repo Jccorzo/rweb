@@ -2756,7 +2756,7 @@ async fn a_link_from_a_page_of_one_module_to_a_page_of_the_other_is_followed(
         w.submit(&format!("{origin}/orders/1/about"), cx)
     });
     h.ready(cx).await;
-    assert_eq!(running(cx), [about.clone()]);
+    assert_eq!(running(cx), std::slice::from_ref(&about));
 
     // A click on the card, whose link the browser follows: the form runs, by its own module.
     h.click(cx, "card");
