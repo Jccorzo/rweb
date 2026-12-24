@@ -880,6 +880,7 @@ mod tests {
     use std::rc::Rc;
 
     use rweb::doc::ImageBlock;
+    use rweb::scene::{Camera3d, Scene3dDesc};
     use rweb_view::{Action, Limits, NodeId, Tree, encode, parse_ops};
 
     use super::*;
@@ -1095,6 +1096,8 @@ mod tests {
         assert_eq!(document_text(&document), text);
         assert_eq!(page_text(&PageOutput::Document(document.clone())), text);
         assert_eq!(page_text(&PageOutput::More(document.blocks)), text);
+        let scene = Scene3dDesc::new(Camera3d::perspective(45.0));
+        assert_eq!(page_text(&PageOutput::Scene(Box::new(scene))), "");
         // No more is made of it than is read.
         let long = Document::new().blocks((0..10_000).map(|_| DocBlock::text("a".repeat(100))));
         assert!(document_text(&long).len() < MAX_SQUARE_BYTES + 200);
@@ -1115,7 +1118,6 @@ mod tests {
         ]);
         assert_eq!(document_text(&document), "a\n\nA hat\n\nb\nc");
 
-        let mut tree = Tree::new();
         let page = "create 1 box\nroot 1\n\
              create 2 paragraph\ninsert 1 0 2\n\
              create 3 text\ntext 3 \"Two \"\ninsert 2 0 3\n\
@@ -1131,9 +1133,7 @@ mod tests {
              create 13 picture\nset 13 src=\"/a.png\"\ntext 13 \"UNSEEN\"\ninsert 1 6 13\n\
              create 14 picture\ntext 14 \"A chair\"\ninsert 1 7 14\n\
              create 15 code_block\ntext 15 \"a  b\"\ninsert 1 8 15";
-        let batch = encode(&parse_ops(page).unwrap());
-        tree.apply_snapshot(&batch, &Limits::DEFAULT).unwrap();
-        let tree = Rc::new(tree);
+        let tree = page_tree(page);
         let frame = PageFrame::new(tree.clone());
         let text = |frame: &PageFrame| page_text(&PageOutput::Element(frame.clone()));
         assert_eq!(text(&frame), "Two words\nMore\nA chair\na  b");
@@ -1143,6 +1143,22 @@ mod tests {
         controls.act(&tree, more, &Limits::DEFAULT).unwrap();
         let frame = PageFrame::with_controls(tree, controls);
         assert_eq!(text(&frame), "Two words\nMore\nhidden\nA chair\na  b");
+        // No more is made of it than is read.
+        let long: String = (0..9)
+            .map(|n| {
+                let (id, text) = (n + 2, "a".repeat(MAX_SQUARE_BYTES / 4));
+                format!("create {id} text\ntext {id} \"{text}\"\ninsert 1 {n} {id}\n")
+            })
+            .collect();
+        let long = page_tree(&format!("create 1 box\nroot 1\n{long}"));
+        assert!(text(&PageFrame::new(long)).len() < MAX_SQUARE_BYTES * 2);
+    }
+
+    fn page_tree(ops: &str) -> Rc<Tree> {
+        let mut tree = Tree::new();
+        let batch = encode(&parse_ops(ops).unwrap());
+        tree.apply_snapshot(&batch, &Limits::DEFAULT).unwrap();
+        Rc::new(tree)
     }
 
     /// A conversation with `id` that was asked `query`, and answered `answer` when it says
@@ -1190,7 +1206,7 @@ mod tests {
             asked(
                 Claude,
                 "When is high tide?",
-                "## Tides\n\nHigh tide is at noon today. It is 4.2 m high, e.g. at the pier.\n\n- Bring a hat.",
+                "## Tides\n\nHigh tide is at noon today. It is 4.2 m high, e.g. at the pier.\n\n- Bring a hat.\n\n```\ntide = 12\n```",
             ),
             asked(Local, "something else", "High tide is at noon today."),
             asked(
@@ -1283,11 +1299,13 @@ mod tests {
                 .map(|n| format!("- {word} {word}s item {n} {}\n", "long ".repeat(200)))
                 .collect()
         };
+        let query = "a ".repeat(MAX_QUOTE_BYTES);
         let all = [
-            asked(Claude, "a", &many("hat")),
-            asked(Gemini, "a", &many("coat")),
-            asked(Local, "a", "Nothing."),
+            asked(Claude, &query, &many("hat")),
+            asked(Gemini, &query, &many("coat")),
+            asked(Local, &query, "Nothing."),
         ];
+        assert_eq!(statements(&many("hat")).len(), MAX_STATEMENTS);
         let summary = compare(&on_screen(&all)).unwrap();
         assert_eq!(summary.shared, [""; 0]);
         assert_eq!(summary.differing.len(), MAX_SUMMARY_ENTRIES);
@@ -1303,6 +1321,7 @@ mod tests {
         let prompt = consensus_prompt(&on_screen(&all)).unwrap();
         assert!(prompt.sources.iter().map(|s| s.text.len()).sum::<usize>() <= MAX_SCREEN_BYTES);
         assert_eq!(prompt.sources[2].title, "Local");
+        assert!(prompt.question.len() < MAX_QUOTE_BYTES + 600);
         // And what a service makes of them.
         let long = format!("## Shared\n{}\n## Different\n{0}", many("hat"));
         let summary = read_comparison(&long, Claude, &[Gemini]).unwrap();
@@ -1399,7 +1418,7 @@ mod tests {
         brings(
             &mut c,
             n,
-            "## Shared\n\n- It is **so**.\n- Yes: it is\n\n## Different\n- Local: or not\n- Neither says why.\n",
+            "## Shared\n\n- It is **so**.\n- Yes: it is\n\n## Different\n- Local: or not\n- Neither says why.\n\n## Sources\n\n- a.test\n",
         );
         assert_eq!(
             shown(&c),

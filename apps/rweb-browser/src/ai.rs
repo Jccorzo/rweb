@@ -1240,6 +1240,11 @@ mod tests {
                     DocBlock::paragraph([InlineSpan::emphasis("With: Hats, Coats")]),
                 ])
         );
+        let mut c = talk(ProviderId::Local);
+        let long = source("Hats", &"é".repeat(MAX_TITLE_BYTES));
+        let _ = c.ask(AiPrompt::new("a").about(long), &NONE).unwrap();
+        let title = c.to_document().title.unwrap();
+        assert!(title.len() < MAX_TITLE_BYTES + 20 && title.ends_with("é…”"));
     }
 
     #[test]

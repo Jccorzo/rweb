@@ -927,6 +927,7 @@ mod tests {
             "mail@shop.test",
             "...",
             "what:is",
+            "what:is/that",
             "16:9",
             "10:30",
             "24:7/365",
@@ -1122,6 +1123,7 @@ mod tests {
         for (var, value) in [
             (vars::SEARCH_URL, "https://s.test/"),
             (vars::CLAUDE_MODEL, "a model"),
+            (vars::CLAUDE_MODEL, &"a".repeat(MAX_MODEL_BYTES + 1)),
             (vars::GEMINI_MODEL, "é"),
             (vars::CHATGPT_MODEL, "a\nb"),
             (vars::LOCAL_MODEL, "a b"),
