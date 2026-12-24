@@ -3,6 +3,7 @@
 //! included (`docs/VIEW.md`, section 20).
 
 use std::cell::{Cell, RefCell};
+use std::pin::pin;
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 
@@ -233,8 +234,8 @@ impl GuestHost for Host {
 
 /// Drives `work`, which has all it waits for, to its end.
 fn run(work: impl Future<Output = ()>) {
-    let mut work = Box::pin(work);
-    let done = work.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+    let work = pin!(work);
+    let done = work.poll(&mut Context::from_waker(Waker::noop()));
     assert!(matches!(done, Poll::Ready(())), "it waits for something");
 }
 
