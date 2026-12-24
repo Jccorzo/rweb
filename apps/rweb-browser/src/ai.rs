@@ -22,7 +22,8 @@
 //! header of that request alone, to the service's own [`crate::providers::Endpoint`]. TLS is the
 //! browser's own (`rweb_runtime::native`: rustls with the operating system's certificate
 //! verifier). A redirect is an answer that failed: nothing is sent where it points. No `Debug`
-//! output, error or document holds a key: an error that a service writes is shown without it.
+//! output, error or document holds a key: an error that a service writes is shown without the words
+//! that have a part of it in them.
 
 mod markdown;
 mod wire;
@@ -814,7 +815,7 @@ impl AnswerStream {
     }
 
     /// The answer failed: what is told of it, where a text from outside is one short line without
-    /// the key.
+    /// any part of the key.
     fn failed(&self, error: AiError) -> Answering {
         let line = |text: String| {
             let text = match &self.key {
@@ -855,6 +856,10 @@ async fn chunk(body: &mut Body) -> Option<Result<Vec<u8>, FetchError>> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
+    use std::pin::{Pin, pin};
+    use std::task::{Context, Poll, Waker};
+
     use super::*;
     use crate::providers::ProviderRegistry;
 
@@ -1205,5 +1210,95 @@ mod tests {
             }
         }
         assert!(!format!("{:?}", ask.send(&Never)).contains("key-1234"));
+    }
+
+    /// A service that is not reached, or answers with a status and what its body brings: an error
+    /// there is a connection that broke.
+    type Says = Result<(u16, Vec<Result<String, FetchError>>), FetchError>;
+
+    struct Service(Says);
+
+    impl Fetcher for Service {
+        fn fetch(&self, request: Request) -> LocalFuture<Result<Response, FetchError>> {
+            let answer = self.0.clone().map(|(status, body)| Response {
+                url: request.url,
+                status,
+                headers: vec![],
+                body: Box::pin(Chunks(body.into())),
+                reused: None,
+            });
+            Box::pin(std::future::ready(answer))
+        }
+    }
+
+    struct Chunks(VecDeque<Result<String, FetchError>>);
+
+    impl futures_core::Stream for Chunks {
+        type Item = Result<Vec<u8>, FetchError>;
+
+        fn poll_next(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            Poll::Ready(self.0.pop_front().map(|c| c.map(String::into_bytes)))
+        }
+    }
+
+    /// Why the answer of service `id`, which says this, failed.
+    fn failure(id: ProviderId, says: Says) -> AiError {
+        const LONG: Keys = Keys("sk-proj-abcdefghijklmnop1234");
+        let ask = talk(id).ask(AiPrompt::new("a"), &LONG).unwrap();
+        let mut stream = ask.send(&Service(says));
+        let mut cx = Context::from_waker(Waker::noop());
+        loop {
+            match pin!(stream.next()).poll(&mut cx) {
+                Poll::Ready(Some(AiEvent::Failed { error, .. })) => return error,
+                Poll::Ready(Some(_)) => {}
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn whatever_an_error_says_no_part_of_the_key_is_shown() {
+        // As services write a key they did not take.
+        let said = "Not a key:\nsk-proj-abcdefghij***1234.";
+        let shown = || "Not a key: …".to_owned();
+        let answers = |status, body: &str| Ok((status, vec![Ok(body.to_owned())]));
+        let error = serde_json::json!({"error": {"message": said}}).to_string();
+        for status in [400, 403, 404, 500] {
+            assert_eq!(
+                failure(ProviderId::ChatGpt, answers(status, &error)),
+                AiError::Status {
+                    status,
+                    message: Some(shown())
+                }
+            );
+        }
+        assert_eq!(
+            failure(ProviderId::ChatGpt, answers(401, &error)),
+            AiError::KeyRefused(Some("OPENAI_API_KEY"))
+        );
+        let event = format!("data: {error}\n\n");
+        assert_eq!(
+            failure(ProviderId::ChatGpt, answers(200, &event)),
+            AiError::Service(Some(shown()))
+        );
+        let event = serde_json::json!({"promptFeedback": {"blockReason": said}});
+        assert_eq!(
+            failure(ProviderId::Gemini, answers(200, &event.to_string())),
+            AiError::Declined(Some(shown()))
+        );
+        // The connection was not made, or broke.
+        let broke = FetchError(said.into());
+        assert_eq!(
+            failure(ProviderId::ChatGpt, Err(broke.clone())),
+            AiError::Network(shown())
+        );
+        let begun = "data: {\"choices\":[{\"delta\":{\"content\":\"At\"}}]}\n\n";
+        assert_eq!(
+            failure(
+                ProviderId::ChatGpt,
+                Ok((200, vec![Ok(begun.into()), Err(broke)]))
+            ),
+            AiError::Network(shown())
+        );
     }
 }

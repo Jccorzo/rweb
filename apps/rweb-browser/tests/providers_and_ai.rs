@@ -424,7 +424,7 @@ fn an_error_says_what_the_service_said_and_never_the_key() {
     assert_eq!(fails(500, "<html>"), "the service answered 500");
     assert_eq!(
         fails(400, &format!("{{\"error\":{{\"message\":\"bad {KEY}\"}}}}")),
-        "the service answered 400: bad (the key)"
+        "the service answered 400: bad …"
     );
     // What it says of a key can hold a part of one.
     assert_eq!(
@@ -439,7 +439,7 @@ fn an_error_says_what_the_service_said_and_never_the_key() {
             200,
             &format!("data: {{\"error\":{{\"message\":\"over {KEY}\"}}}}\n\n")
         ),
-        "the service broke the answer off: over (the key)"
+        "the service broke the answer off: over …"
     );
     assert_eq!(fails(200, &chat("At")), "the answer stopped before its end");
     // No more of an error is read than is needed, and no more shown than a line.

@@ -13,7 +13,7 @@
 //! [`Endpoint`] is HTTPS, or plain HTTP to this machine, so no key leaves in the clear. What sends
 //! it is [`crate::ai`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use rweb_runtime::nav::parse_url;
@@ -39,6 +39,10 @@ const _: () =
 
 /// The longest name of a model, in bytes.
 const MAX_MODEL_BYTES: usize = 200;
+
+/// How many characters of a key, one after the other, are a part of it that is not shown: the
+/// least that services write of one.
+const MIN_KEY_PART: usize = 4;
 
 /// Where the query goes in a [`SearchTemplate`].
 const QUERY_PLACE: &str = "{q}";
@@ -779,12 +783,25 @@ impl Secret {
         (!self.0.is_empty() && self.0.bytes().all(|b| b.is_ascii_graphic())).then_some(&self.0)
     }
 
-    /// `text` with the key, wherever it is in it, taken out.
+    /// `text` with an ellipsis for each word that has a part of the key in it: a service that does
+    /// not take a key may write its start and its end.
     pub(crate) fn taken_out_of(&self, text: &str) -> String {
-        if self.0.is_empty() {
+        let key = self.0.as_bytes();
+        if key.is_empty() {
             return text.to_owned();
         }
-        text.replace(&self.0, "(the key)")
+        let part = key.len().min(MIN_KEY_PART);
+        let parts: BTreeSet<&[u8]> = key.windows(part).collect();
+        text.split_inclusive(char::is_whitespace)
+            .map(|word| {
+                if word.as_bytes().windows(part).any(|w| parts.contains(w)) {
+                    let space = word.trim_end().len();
+                    format!("…{}", &word[space..])
+                } else {
+                    word.to_owned()
+                }
+            })
+            .collect()
     }
 }
 
@@ -1121,7 +1138,16 @@ mod tests {
         let key = Secret::new(" key-1234 \n");
         assert_eq!(key.text(), Some("key-1234"));
         assert_eq!(format!("{key:?}"), "Secret(..)");
-        assert_eq!(key.taken_out_of("no key-1234 here"), "no (the key) here");
+        assert_eq!(key.taken_out_of("no key-1234 here"), "no … here");
+        // Nor a part of it, which a service may write of one it does not take.
+        for (said, shown) in [
+            ("no key-***\n", "no …\n"),
+            ("(***1234), 123", "… 123"),
+            ("a key: 12-34", "a key: 12-34"),
+        ] {
+            assert_eq!(key.taken_out_of(said), shown);
+        }
+        assert_eq!(Secret::new("abc").taken_out_of("abc ab"), "… ab");
         // One a header cannot carry is none.
         for bad in ["", "  ", "a b", "a\nb", "é"] {
             assert_eq!(Secret::new(bad).text(), None, "{bad:?}");
