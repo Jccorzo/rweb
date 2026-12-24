@@ -84,7 +84,8 @@ announced hash; then they are held as a fetched module is (below).
 
 **A document or scene page** comes as a `PAGE_DATA` stream (section 4.9): the route header,
 then `DOCUMENT_ZSTD` or `SCENE_ZSTD`. The route header moves the tab to `AwaitingData`; the
-frame is decompressed and decoded with the SDK's bounded decoder (`rweb::data`) into the
+frame is decompressed and decoded with the SDK's bounded decoder (`rweb::data`; for a
+`SCENE_DESC_ZSTD`, which holds the same scene, `rweb::scene::wire`) into the
 page's `Document` or `Scene3dDesc`, which the tab keeps as the page (`tab::DataPage`: the path,
 the route header, the value and its encoded size) and shows as `View::Page`. Nothing is
 fetched beyond the stream, nothing is compiled or run, and a data page has no guest, input or

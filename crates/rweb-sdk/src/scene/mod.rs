@@ -24,6 +24,8 @@
 //! assert_eq!(scene.models.len(), 1);
 //! ```
 
+pub mod wire;
+
 use serde::{Deserialize, Serialize};
 
 /// A linear RGBA color, components in `0.0..=1.0`.

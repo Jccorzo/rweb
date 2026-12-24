@@ -806,6 +806,15 @@ Nothing is on crates.io; every crate has `publish = false`.
     `on.timer`; `sdk/zig`: the same, with `Page.startTimer`, `Page.stopTimer` and the page's `timer`;
   - `examples/orders`: the page of an order's shipping (`/orders/{id}/shipping`), with all of it;
     `rweb-bench --shell-check` uses it in Chrome, run by its guest and driven by its server.
+- A 3D scene as bytes that any language can write (`docs/SCENE.md`): a camera, lights, models by their
+  address, a background and a shader, with limits, a version and a name for every error:
+  - `rweb-protocol`: the frames `SCENE_DESC_ZSTD` and `SCENE_DESC`, allowed where `SCENE_ZSTD` and
+    `SCENE` are; the `scene` parameter of the frame media type, with which a client says which version
+    it reads (`http::asked_scene`, `accept_frames`); `url::is_origin_path`, the rule for the address
+    of a model or an image; `vectors/scene.json`, for a writer or a reader in any language;
+  - `rweb-sdk`: `rweb::scene::wire`: `encode`, `decode`, the limits and `SceneError`. A page builds its
+    `Scene3dDesc` as before;
+  - `rweb-runtime`: a page whose data comes in either frame shows its scene.
 
 ### Changed
 

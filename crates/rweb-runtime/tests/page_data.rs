@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use rweb::data::PageData;
 use rweb::doc::{DocBlock, Document};
-use rweb::scene::{Camera3d, Scene3dDesc};
+use rweb::scene::{Camera3d, Model3d, Scene3dDesc, wire};
 use rweb_protocol::frame::{Compressed, StreamFlags};
 use rweb_protocol::http;
 use rweb_protocol::payload::{RouteHeader, ServerError};
@@ -170,6 +170,71 @@ fn a_scene_page_comes_as_its_scene() {
         unreachable!()
     };
     assert_eq!(*s, scene());
+}
+
+/// A stream whose data is a scene in the form of `docs/SCENE.md`, in the frame `kind` makes of it.
+fn described(raw: Vec<u8>, frame: fn(Vec<u8>) -> Frame) -> Vec<u8> {
+    let mut enc = FrameEncoder::new(StreamFlags::PAGE_DATA);
+    enc.push(&Frame::RouteHeader(RouteHeader {
+        target: "/showroom".into(),
+        capabilities: CapabilityMask::EMPTY,
+    }))
+    .unwrap();
+    enc.push(&frame(raw)).unwrap();
+    enc.finish().unwrap()
+}
+
+fn compressed(raw: Vec<u8>) -> Frame {
+    Frame::SceneDesc(Compressed {
+        uncompressed_len: raw.len() as u32,
+        bytes: zstd::encode_all(&raw[..], 3).unwrap(),
+    })
+}
+
+#[test]
+fn a_scene_any_language_can_write_is_the_same_page() {
+    let raw = wire::encode(&scene()).unwrap();
+    for frame in [compressed, Frame::SceneDescPlain] {
+        let server = Server::default();
+        server.answer("/showroom", Answer::frames(&described(raw.clone(), frame)));
+        let rt = runtime(&server);
+        let t = tab(&rt);
+        run(t.navigate("/showroom"));
+        assert_eq!(shown(&t), "scene");
+        let View::Page {
+            page,
+            data: PageData::Scene(s),
+            ..
+        } = t.view()
+        else {
+            unreachable!()
+        };
+        assert_eq!(*s, scene());
+        assert_eq!(t.borrow().data_page(page).unwrap().bytes, raw.len());
+    }
+}
+
+#[test]
+fn a_scene_that_breaks_its_form_is_a_frame_error() {
+    // The old encoding in the new frame, and a model of another origin.
+    let old = PageData::Scene(Box::new(scene())).encode().unwrap();
+    let mut elsewhere = wire::encode(&scene().model(Model3d::new("m", "/m.glb"))).unwrap();
+    let at = elsewhere.len() - b"/m.glb".len();
+    elsewhere[at + 1] = b'/';
+    for (raw, message) in [
+        (old, "version"),
+        (elsewhere, "models[0]: `src` is not a path"),
+    ] {
+        for frame in [compressed, Frame::SceneDescPlain] {
+            let server = Server::default();
+            server.answer("/showroom", Answer::frames(&described(raw.clone(), frame)));
+            let rt = runtime(&server);
+            let t = tab(&rt);
+            run(t.navigate("/showroom"));
+            let said = t.render_view_error().unwrap().to_string();
+            assert!(said.contains(message), "{said}");
+        }
+    }
 }
 
 #[test]

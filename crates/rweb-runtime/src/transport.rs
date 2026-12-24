@@ -21,6 +21,7 @@ use rweb::data::PageData;
 use rweb::doc::content::ContentReader;
 use rweb::doc::{DocBlock, Document};
 use rweb::rpc::RpcError;
+use rweb::scene::wire;
 use rweb_protocol::cookie::SiteContext;
 use rweb_protocol::frame::{Compressed, FrameError, StreamFlags, VersionSkew};
 use rweb_protocol::http::{self, DataKind, RequestMode};
@@ -531,8 +532,8 @@ pub enum StreamItem {
     /// they came: still compressed, and not checked against the announcement yet (see
     /// [`crate::Runtime::accept_streamed_module`]).
     GuestBytes(Compressed),
-    /// A document or scene page's data (`DOCUMENT_ZSTD`, `SCENE_ZSTD`), decompressed and
-    /// decoded: the value the page renders.
+    /// A document or scene page's data (`DOCUMENT_ZSTD`, `SCENE_ZSTD`, `SCENE_DESC_ZSTD`),
+    /// decompressed and decoded: the value the page renders.
     Data {
         /// The value.
         data: PageData,
@@ -672,10 +673,8 @@ impl PageStream {
             Frame::FirstFramePlain(raw) => StreamItem::FirstFrame(raw),
             Frame::DocumentPlain(raw) => self.data(DataKind::Document, &raw)?,
             Frame::ScenePlain(raw) => self.data(DataKind::Scene, &raw)?,
-            Frame::SceneDesc(_) | Frame::SceneDescPlain(_) => {
-                let e = "a scene in a form this client did not ask for";
-                return Err(LoadError::Frames(e.into()));
-            }
+            Frame::SceneDesc(c) => scene(&decompress(&c, &self.limits)?)?,
+            Frame::SceneDescPlain(raw) => scene(&raw)?,
             Frame::Content(c) => self.content(&decompress(&c, &self.limits)?)?,
             Frame::ContentPlain(raw) => self.content(&raw)?,
             Frame::ContentEnd => StreamItem::ContentEnd,
@@ -712,6 +711,16 @@ impl PageStream {
             },
         })
     }
+}
+
+/// A scene page's data, in the form any language can write (`docs/SCENE.md`).
+fn scene(bytes: &[u8]) -> Result<StreamItem, LoadError> {
+    let scene = wire::decode(bytes)
+        .map_err(|e| LoadError::Frames(format!("the page's scene does not decode: {e}")))?;
+    Ok(StreamItem::Data {
+        data: PageData::Scene(Box::new(scene)),
+        bytes: bytes.len(),
+    })
 }
 
 /// A decoder's error as a load error: a stream of another major says which side is out of

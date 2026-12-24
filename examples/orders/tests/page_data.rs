@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use hyper::body::Incoming;
 use hyper_util::rt::TokioIo;
 use rweb::data::{DataKind, PageData};
+use rweb::scene::wire;
 use rweb_example_orders::archive::{ArchivePage, Archived, PER_PAGE};
 use rweb_example_orders::models::{OrderList, OrderStatus, OrderSummary};
 use rweb_example_orders::{archive, article, orders, showroom};
@@ -27,6 +28,14 @@ use tower::ServiceExt;
 struct Seen {
     path: String,
     mode: Option<String>,
+}
+
+/// The page builds its scene as it always did; the bytes are for a client that reads that form.
+#[test]
+fn the_showroom_s_scene_has_a_form_that_any_language_can_write() {
+    let scene = showroom::showroom_page();
+    let bytes = wire::encode(&scene).unwrap();
+    assert_eq!(wire::decode(&bytes).unwrap(), scene);
 }
 
 /// The example's server on a loopback port, logging every request it answers.
