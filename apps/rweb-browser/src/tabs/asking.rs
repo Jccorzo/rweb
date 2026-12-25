@@ -134,8 +134,11 @@ pub enum Followed {
 pub enum ChipState {
     /// Its text does.
     Goes,
-    /// Nothing: the user has the conversation leave it out, or a square it was told of.
+    /// Nothing: the user has the conversation leave it out.
     Muted,
+    /// Nothing: it is a conversation that was told of a square the user has this one leave out. It goes
+    /// with a question again once that square does, and nothing else brings it back.
+    HoldsMuted,
     /// Nothing: it is off limits ([`Tabs::is_off_limits`]).
     Locked,
     /// Nothing: what it shows has no text the browser reads.
@@ -329,13 +332,15 @@ impl Tabs {
     /// The other squares on screen, and what of each goes with the next question in the conversation of
     /// tab `reader`. No text is read for this.
     pub fn chips(&self, reader: TabKey) -> Vec<Chip> {
+        let left_out = |square| leaves_out(&self.desks, reader, square);
         let chip = |tab| {
             let page = self.tab(tab)?;
-            let mut held = self.held_by(tab).into_iter();
             let state = if self.is_off_limits(tab) {
                 ChipState::Locked
-            } else if held.any(|square| leaves_out(&self.desks, reader, square)) {
+            } else if left_out(tab) {
                 ChipState::Muted
+            } else if self.held_by(tab).into_iter().any(left_out) {
+                ChipState::HoldsMuted
             } else if page.may_have_text() {
                 ChipState::Goes
             } else {

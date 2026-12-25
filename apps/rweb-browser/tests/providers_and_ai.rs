@@ -1020,11 +1020,20 @@ fn chips_read_no_text() {
     assert_eq!(w.tabs.chips(99), []);
     w.go(StageMove::SwitchDesk(0));
 
-    // One that was told of a square is left out, and locked, with it.
+    // One that was told of a square is left out, and locked, with it. That is not the same as when the
+    // user has it left out itself, which can be taken back there.
     w.follow_up(other, "Which hat?", "The felt one.");
     w.leave_out(talk, page);
-    for tab in [page, other] {
-        assert_eq!(w.state(talk, tab), ChipState::Muted);
+    assert_eq!(w.state(talk, page), ChipState::Muted);
+    for (left_out, state) in [
+        (false, ChipState::HoldsMuted),
+        (true, ChipState::Muted),
+        (true, ChipState::HoldsMuted),
+    ] {
+        if left_out {
+            w.leave_out(talk, other);
+        }
+        assert_eq!(w.state(talk, other), state);
     }
     w.go(StageMove::ToggleLock(page));
     for tab in [page, other] {
@@ -1211,9 +1220,8 @@ fn another_conversation_leaves_out_what_the_one_before_did() {
     let conversation = w.tabs.tab(another).unwrap().conversation().unwrap();
     assert!(conversation.turns().is_empty());
     // Neither the square nor what the one before was told of it.
-    for tab in [bank, talk] {
-        assert_eq!(w.state(another, tab), ChipState::Muted);
-    }
+    assert_eq!(w.state(another, bank), ChipState::Muted);
+    assert_eq!(w.state(another, talk), ChipState::HoldsMuted);
     w.follow_up(another, "What is open?", "Nothing.");
     assert!(!w.sent_since(before).contains("4711"));
     // So does another service that is opened beside it, but not beside another square.
