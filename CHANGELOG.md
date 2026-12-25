@@ -910,9 +910,10 @@ Nothing is on crates.io; every crate has `publish = false`.
     that is only in view, in the active tab alone;
   - `BrowserTab::read_link` and `BrowserTab::open_link`: a link of one tab's page, opened in another
     with the cookies a link carries. The links of an HTML page cannot be read.
-- `apps/rweb-browser`: the window draws every square of a desk's stage, each with its own toolbar,
-  prompts and page (`docs/BROWSER.md`, "The stage in the window"). Nothing in its chrome moves a square
-  yet, so one tab shows as before:
+- `apps/rweb-browser`: the window draws every square of a desk's stage, each with its own header,
+  prompts and page (`docs/BROWSER.md`, "The stage in the window"). The buttons in a header show its square
+  alone, bring the tabs in the bar beside it and put it in the bar, and a click on a tab in the bar brings
+  it on the stage; nothing can be dragged yet:
   - `BrowserWindow::apply_stage` makes a move, and pages, web views, timers and the keyboard focus
     follow. A page stays as it is wherever its square goes, a field with its caret and a menu too;
   - a press makes its square the active one, and Tab goes from one square into the next;
@@ -922,6 +923,21 @@ Nothing is on crates.io; every crate has `publish = false`.
     the active square would not show;
   - a web view that comes on the screen shows when its square was drawn, never over a neighbour
     (`WebSurfaces::place_many`);
+  - a bar in the place of the tab strip, at any edge of the window (`Desks::bar_edge`), beside the stage as a
+    rail, with the desks as dots and the tabs as pills: filled while the tab is on screen, an outline while
+    it is docked. They scroll where there are more than fit. A click on a pill brings its tab in the place
+    of the one square there is or beside several, with command or control held beside in any case. A dot
+    says that the page of a docked tab asks for a permission or loads, a ring that one on that desk asks
+    (`Tabs::meanwhile`, `Tabs::asks_on`). Buttons at its end spread the docked tabs over the stage or
+    show the active square alone, and in a narrow window show two squares or one.
+    `BrowserWindow::stage_layout` and `bar_places` say where the squares, the bar and its pills are;
+  - a header is one row, as high whatever it shows, with as much as its width has room for
+    (`header::HeaderRoom`): the badge, the host and the lock are in every one. How far a load has come
+    is a line along its edge, and what went wrong stands where the path was;
+  - what a page asks for can be read and answered however small its square is: the page area gives way
+    to it, and then it scrolls. "Deny" is the first answer. `BrowserWindow::focus_prompt` brings the
+    keyboard to it;
+  - the text of a document is a column of at most 820 pixels in the browser, 760 before.
   - the engine popover is an overlay of the window's (`layers::Overlay`), below its square's toolbar: it has
     the keyboard while it is open, a click beside it closes it, and then the focus and an address being
     typed are as they were. Escape closes one thing at a time, also with the focus in a document.
