@@ -2494,6 +2494,75 @@ async fn a_dialog_has_the_keys_though_a_button_of_the_browsers_had_them(cx: &mut
     }
 }
 
+#[gpui_kit::test]
+async fn a_press_beside_the_pages_leaves_the_caret(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/tall"]).await;
+    let left = tabs[0];
+    let clipboard = asking(&[Capability::ClipboardRead]);
+    fixture::serve_page(&server, "/draft", "/draft", clipboard);
+    let tab = beside(&h, cx, "/draft").await;
+    let view = h.view.clone();
+    h.frame(cx, |w, cx| {
+        view.update(cx, |b, cx| {
+            b.active_mut().set_notice("The site was updated.".into());
+            b.toggle_devtools(w, cx);
+            b.open_find(w, cx);
+        })
+    });
+    drawn(&h, cx);
+    let place = |h: &Harness, cx: &mut TestAppContext, what: &'static str| {
+        if let "prompt-text" | "notice-text" | "find-count" = what {
+            return at(h, cx, tab, what).unwrap().center();
+        }
+        drawn(h, cx);
+        h.frame(cx, |w, _| {
+            let one = w.find(("square", left)).bounds();
+            let two = w.find(("square", tab)).bounds();
+            match what {
+                "gutter" => point((one.right() + two.left()) / 2., one.center().y),
+                "ground" => point(px(3.), one.center().y),
+                _ => w.find(what).bounds().center(),
+            }
+        })
+    };
+    let into_field = |h: &Harness, cx: &mut TestAppContext| {
+        click(h, cx, tab, "draft");
+        h.press(cx, "home", 1);
+        h.press(cx, "right", 2);
+        field_with_focus(h, cx)
+    };
+    let field = into_field(&h, cx);
+    let caret = in_field(&h, cx, &field);
+    assert_eq!(caret.2, 2..2);
+    for what in [
+        "gutter",
+        "ground",
+        "devtools",
+        "prompt-text",
+        "notice-text",
+        "find-count",
+    ] {
+        let at = place(&h, cx, what);
+        press_at(&h, cx, at);
+        assert!(has_field(&h, cx), "{what}");
+        assert_eq!(field_with_focus(&h, cx), field, "{what}");
+        assert_eq!(in_field(&h, cx, &field), caret, "{what}");
+        // An address being typed is left there.
+        push(&h, cx, tab, "url");
+        assert!(is_typing(&h, cx, tab));
+        press_at(&h, cx, at);
+        assert!(!is_typing(&h, cx, tab), "{what}");
+        assert_eq!(into_field(&h, cx), field);
+    }
+    // One in the page beside what it shows takes it out of the field, and the page has it.
+    let page = at(&h, cx, tab, "page").unwrap();
+    press_at(&h, cx, page.bottom_right() - point(px(20.), px(20.)));
+    assert!(!has_field(&h, cx));
+    let has_it = in_square(&h, cx, tab, |s, _| s.find("page").focused());
+    assert_eq!(has_it, Some(true));
+}
+
 // --- What moves ---------------------------------------------------------------------------------
 
 /// How the corners of a framed square are, and its border, in pixels.

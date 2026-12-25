@@ -987,7 +987,8 @@ Nothing is on crates.io; every crate has `publish = false`.
 - `apps/rweb-browser`: an address half typed is kept when Tab goes on to a button of the browser's.
 - `apps/rweb-browser`: a dialog that opens while a button of the browser's has the keyboard focus gets it,
   and so Escape closes it.
-- `apps/rweb-browser`: a press on the button that closes a tab does not count as one on the tab.
+- `apps/rweb-browser`: a press between the squares or on the devtools drawer leaves the focus where it is,
+  and one on the button that closes a tab does not count as one on the tab.
 - `apps/rweb-browser`: a press on a page's dialog closes a menu that is open in it, as a press on the
   page closes one that is open there.
 - `apps/rweb-browser`: going back to a tab gives the keyboard focus to what had it there, such as a

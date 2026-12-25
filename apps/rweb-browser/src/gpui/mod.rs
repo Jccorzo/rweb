@@ -1223,7 +1223,7 @@ impl BrowserWindow {
             .flex()
             .flex_col()
             .child(stage)
-            .children(self.render_devtools(now, window))
+            .children(self.render_devtools(now, window, cx))
             .into_any_element();
         let parts = match edge {
             DockEdge::Top | DockEdge::Left => [bar, rest],

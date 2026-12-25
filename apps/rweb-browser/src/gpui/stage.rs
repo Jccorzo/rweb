@@ -387,6 +387,12 @@ impl BrowserWindow {
         div()
             .id("stage")
             .test_support()
+            .on_any_mouse_down(cx.listener(|w, _, window, cx| {
+                // Beside the squares, for what is pressed in one has the focus by now, or left it.
+                if !window.default_prevented() {
+                    w.chrome_pressed(window, cx);
+                }
+            }))
             .bg(colors.stage)
             .relative()
             .flex_1()

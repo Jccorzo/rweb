@@ -822,7 +822,8 @@ closed, web views shown and hidden, timers set, a search result loaded.
   same wherever its square goes, in the bar and behind another desk.
 - **A press** with any button of the mouse makes its square the active one, and then does what it does
   there. Whatever it is on, a menu open in another square closes. One on a row or a button of the
-  browser's leaves the focus where it is in the square, and only ends the typing of an address. A button
+  browser's, on the devtools drawer or beside the squares leaves the focus where it is in the square, and
+  only ends the typing of an address. A button
   in a header acts for its own square, also when the keyboard comes to it from another one.
 - **The keyboard** is the active square's. Tab goes from the last control of a square into the next one,
   which is then the active one. When a square becomes active, or the active one is on screen again, the
