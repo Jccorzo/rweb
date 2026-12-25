@@ -106,7 +106,8 @@ impl BrowserWindow {
         for effect in moved.effects {
             match effect {
                 StageEffect::Closed { tab, .. } => {
-                    // What ran for it ends now, not with the next frame.
+                    // Nothing moves for it any more, and what ran for it ends now, not with the next frame.
+                    self.set_down(tab);
                     self.work.remove(&tab);
                     self.send_departures(cx);
                 }
@@ -159,8 +160,8 @@ impl BrowserWindow {
         now.saturating_duration_since(self.began)
     }
 
-    /// Whether anything on the stage, or between it and the bar, is on its way to its place. A frame is
-    /// asked for after each one for as long.
+    /// Whether anything on the stage, or between it and the bar, is on its way to its place, or the ring of a
+    /// pill that caught a card still shows. A frame is asked for after each one for as long.
     pub fn is_moving(&self, cx: &App) -> bool {
         !self.flyers.is_empty() || self.motion.is_moving(self.clock(cx))
     }

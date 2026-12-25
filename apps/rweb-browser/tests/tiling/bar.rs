@@ -2004,6 +2004,19 @@ async fn a_shortcut_works_while_the_active_square_is_in_the_air(cx: &mut TestApp
     assert!(in_field(&h, cx, &typed).0.ends_with("example.com"));
 }
 
+/// Clicks the pill of `tab`, with the key held that has it come beside what is there, or without; and draws
+/// the first frame of what that does.
+fn call(h: &Harness, cx: &mut TestAppContext, tab: TabKey, beside: bool) {
+    h.frame(cx, |w, cx| {
+        let held = match beside {
+            true => Modifiers::secondary_key(cx),
+            false => Modifiers::default(),
+        };
+        w.click_with_modifiers(("pill", tab), held, cx);
+    });
+    h.frame(cx, |_, _| ());
+}
+
 #[gpui_kit::test]
 async fn no_key_does_anything_in_a_page_that_is_in_the_air(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
@@ -2156,6 +2169,80 @@ async fn squares_have_their_places_on_another_stage_at_once(cx: &mut TestAppCont
             assert_ne!(goes_to(&h, cx, tabs[0]), was);
             there(&h, cx, what);
         }
+    }
+}
+
+#[gpui_kit::test]
+async fn a_tab_called_back_before_its_card_landed_is_there_at_once(cx: &mut TestAppContext) {
+    // One page alone comes for another, so nothing flies to the stage: with a click on its pill, and when
+    // the other is closed.
+    let (h, views) = super::web_views::html_squares(cx).await;
+    let [(one, first), (two, second)] = &views;
+    let (one, two) = (*one, *two);
+    let all =
+        |h: &Harness, cx: &mut TestAppContext| h.update(cx, |w, _| w.stage_layout().rects.clone());
+    for closes in [false, true] {
+        begin(&h, cx, StageMove::DockToBar(one));
+        turn(&h, cx, 60);
+        assert!(card(&h, cx, one).is_some());
+        match closes {
+            true => begin(&h, cx, StageMove::Close(two)),
+            false => call(&h, cx, one, false),
+        }
+        for ms in [0, 100, 219, 1, 100] {
+            turn(&h, cx, ms);
+            assert_eq!(card(&h, cx, one), None, "closes: {closes}");
+            let at = square(&h, cx, one).expect("a square");
+            assert!(same(at, all(&h, cx)[&one]), "{at:?}");
+            assert!(first.is_visible() && !second.is_visible());
+            assert!(first.bounds().width > 900.);
+            assert_eq!(caught(&h, cx, one), 0., "nothing came to its pill");
+        }
+        assert!(!is_moving(&h, cx));
+        if !closes {
+            stage(&h, cx, pull(two));
+        }
+    }
+
+    // And it has the focus where it was in it.
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/tall", "/draft"]).await;
+    let [one, two] = tabs[..] else { panic!() };
+    for closes in [false, true] {
+        click(&h, cx, two, "draft");
+        let field = field_with_focus(&h, cx);
+        begin(&h, cx, StageMove::DockToBar(two));
+        turn(&h, cx, 100);
+        match closes {
+            true => begin(&h, cx, StageMove::Close(one)),
+            false => call(&h, cx, two, false),
+        }
+        assert_eq!(field_with_focus(&h, cx), field, "closes: {closes}");
+        rest(&h, cx);
+        assert_eq!(field_with_focus(&h, cx), field, "closes: {closes}");
+        if !closes {
+            stage(&h, cx, pull(one));
+        }
+    }
+}
+
+#[gpui_kit::test]
+async fn nothing_moves_any_more_for_a_tab_that_was_closed(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/tall"]).await;
+    // With its card on the way, and with the ring around the pill it came to.
+    for ms in [370, 400] {
+        let more = open_tabs(&h, cx, 1)[0];
+        stage(&h, cx, StageMove::Spread);
+        begin(&h, cx, StageMove::DockToBar(more));
+        turn(&h, cx, ms);
+        assert!(is_moving(&h, cx), "after {ms}");
+        begin(&h, cx, StageMove::Close(more));
+        assert_eq!(on_screen(&h, cx), tabs);
+        // The square that is left is in its place by then, and a ring would still show.
+        turn(&h, cx, 100);
+        assert!(!is_moving(&h, cx), "after {ms}");
+        assert_eq!(asks_for_a_frame(&h, cx).0, 0, "after {ms}");
     }
 }
 

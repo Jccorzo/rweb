@@ -335,6 +335,9 @@ impl StageMotion {
     /// The stage is `layout` from `now` on, with corners of `radius` pixels: its squares go there,
     /// one that was not on it is there at once (it flies in, or was opened there), and one that is
     /// not on it any more goes. `resizing_live`: a gutter is being dragged ([`RectSpring::aim`]).
+    /// A flight to where its tab is not any more is over: one to the bar when the tab is on the stage
+    /// again without a flight of its own (one page alone took the place of another), and one to the
+    /// stage when it is not. No pill of a tab on the stage stands out.
     ///
     /// `flyers` fly from `now` on, with the bar at `edge`. A card begins where the tab is and looks
     /// as that does: one in the air already turns round there, a square leaves from where it is by
@@ -370,13 +373,13 @@ impl StageMotion {
             if let Some((from, to)) = from.zip(to) {
                 let flight = BezierFlight::new(from, to, edge, flyer.direction, now);
                 self.flights.insert(tab, flight);
-                self.caught.remove(&tab);
             }
         }
-        self.squares.retain(|tab, _| layout.rects.contains_key(tab));
-        self.flights.retain(|tab, flight| {
-            flight.direction == FlightDir::ToBar || layout.rects.contains_key(tab)
-        });
+        let on_stage = |tab: &TabKey| layout.rects.contains_key(tab);
+        self.squares.retain(|tab, _| on_stage(tab));
+        self.flights
+            .retain(|tab, flight| on_stage(tab) == (flight.direction == FlightDir::ToStage));
+        self.caught.retain(|tab, _| !on_stage(tab));
         for (tab, rect) in &layout.rects {
             let look = TileLook {
                 rect: *rect,
@@ -434,9 +437,10 @@ impl StageMotion {
     }
 
     /// Takes `tab` out of the air before its flight is over, if it is there: nothing waits for its card
-    /// any more. Its square is in its place, and no pill stands out for it.
+    /// any more, nor for its pill to be as the others again. Its square is in its place.
     pub fn set_down(&mut self, tab: TabKey) {
         self.flights.remove(&tab);
+        self.caught.remove(&tab);
     }
 
     /// Where square `tab` is at `now`.
@@ -452,7 +456,8 @@ impl StageMotion {
         (gone < 1.0).then_some(1.0 - gone)
     }
 
-    /// Whether anything still moves at `now`, a pill that stands out too: then another frame is due.
+    /// Whether anything still moves at `now`, or the pill that caught a card still stands out: then another
+    /// frame is due.
     pub fn is_moving(&self, now: Duration) -> bool {
         !self.flights.is_empty()
             || self.squares.values().any(|square| !square.is_at_rest(now))
@@ -745,6 +750,37 @@ mod tests {
         motion.set_down(2);
         assert_eq!(motion.land(ms(1380)), []);
         assert_eq!(motion.pulse(2, ms(1380)), None);
+        // Nor does one any more whose tab is closed right after it landed.
+        stage(&mut motion, &[1, 2], &[], ms(2000));
+        stage(&mut motion, &[1], &[(2, FlightDir::ToBar)], ms(3000));
+        assert_eq!(motion.land(ms(3380)), [(2, FlightDir::ToBar)]);
+        assert!(motion.is_moving(ms(3500)));
+        motion.set_down(2);
+        assert_eq!(motion.pulse(2, ms(3400)), None);
+        assert!(
+            !motion.is_moving(ms(3500)),
+            "the squares are in their places"
+        );
+    }
+
+    #[test]
+    fn a_flight_to_where_its_tab_is_not_any_more_is_over() {
+        let mut motion = StageMotion::default();
+        stage(&mut motion, &[1, 2], &[], ms(0));
+        stage(&mut motion, &[2], &[(1, FlightDir::ToBar)], ms(1000));
+        // It takes the place of the other, alone on the stage, for which nothing flies.
+        let all = stage(&mut motion, &[1], &[], ms(1100));
+        assert_eq!(motion.flying().count(), 0);
+        let there = motion.square(1, ms(1100)).unwrap();
+        assert_eq!((there.rect, there.radius), (all[&1], 0.0));
+        assert_eq!(motion.land(ms(1380)), [], "no card comes to its pill");
+        assert!(!motion.is_moving(ms(1380)));
+        // Nor does its pill stand out any more when it is there again right after it landed.
+        stage(&mut motion, &[2], &[(1, FlightDir::ToBar)], ms(2000));
+        assert_eq!(motion.land(ms(2380)), [(1, FlightDir::ToBar)]);
+        assert!(motion.pulse(1, ms(2400)).is_some());
+        stage(&mut motion, &[1], &[], ms(2400));
+        assert_eq!(motion.pulse(1, ms(2400)), None);
     }
 
     #[test]
