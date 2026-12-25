@@ -1,0 +1,114 @@
+//! The tabs of a window that were closed last, to be had again ([`ClosedTabs`]).
+//!
+//! What is kept of one is what the user would miss: where it went, with the place in each page it was
+//! left at, whether it was locked, and where it was. All that ran in it went when it was closed (its
+//! pages and their code, its web view, what it was allowed), so having it again is a new tab that loads
+//! its page as going back to that does ([`crate::tab::BrowserTab::reopen`]).
+//!
+//! It is in memory only and goes with the window. Nothing reads it but what opens such a tab again
+//! ([`crate::tabs::Tabs::to_reopen`]): nothing is loaded for a tab that stays closed, and nothing of a
+//! locked one is handed on.
+
+use std::collections::VecDeque;
+
+use crate::history::History;
+
+/// The most closed tabs a window keeps (the oldest go first).
+pub const MAX_CLOSED: usize = 10;
+
+/// What is kept of a closed tab. Whatever else of one is to be had again has its place here.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClosedTab {
+    /// Where it went, without the pages ([`History::without_pages`]).
+    pub history: History,
+    /// Whether it was locked.
+    pub locked: bool,
+    /// The index of its desk.
+    pub desk: usize,
+    /// Where it was in the bar of that desk.
+    pub index: usize,
+}
+
+/// The closed tabs of a window, at most [`MAX_CLOSED`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ClosedTabs {
+    /// The newest last.
+    tabs: VecDeque<ClosedTab>,
+}
+
+impl ClosedTabs {
+    /// Keeps `tab`, which was closed just now. One that never went anywhere has nothing to come back
+    /// to, and is not kept.
+    pub fn keep(&mut self, tab: ClosedTab) {
+        if tab.history.current().is_none() {
+            return;
+        }
+        if self.tabs.len() == MAX_CLOSED {
+            self.tabs.pop_front();
+        }
+        self.tabs.push_back(tab);
+    }
+
+    /// The one that was closed last.
+    pub fn last(&self) -> Option<&ClosedTab> {
+        self.tabs.back()
+    }
+
+    /// Takes that one out: the one closed before it is the last then.
+    pub fn take(&mut self) -> Option<ClosedTab> {
+        self.tabs.pop_back()
+    }
+
+    /// How many there are.
+    pub fn len(&self) -> usize {
+        self.tabs.len()
+    }
+
+    /// Whether there is none.
+    pub fn is_empty(&self) -> bool {
+        self.tabs.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::address::Address;
+
+    fn closed(n: usize) -> ClosedTab {
+        let mut history = History::new();
+        history.push(Address::parse(&format!("https://a.test/{n}")).unwrap());
+        ClosedTab {
+            history,
+            locked: n.is_multiple_of(2),
+            desk: 0,
+            index: n,
+        }
+    }
+
+    #[test]
+    fn the_last_ten_come_back_the_newest_first() {
+        let mut tabs = ClosedTabs::default();
+        assert!(tabs.is_empty() && tabs.last().is_none() && tabs.take().is_none());
+        for n in 0..MAX_CLOSED + 1 {
+            tabs.keep(closed(n));
+        }
+        assert_eq!(tabs.len(), 10);
+        for n in (1..=MAX_CLOSED).rev() {
+            assert_eq!(tabs.last(), Some(&closed(n)));
+            assert_eq!(tabs.take(), Some(closed(n)));
+        }
+        assert!(tabs.is_empty(), "the first one went for the eleventh");
+    }
+
+    #[test]
+    fn one_that_never_went_anywhere_is_not_kept() {
+        let mut tabs = ClosedTabs::default();
+        tabs.keep(closed(1));
+        tabs.keep(ClosedTab {
+            history: History::new(),
+            ..closed(2)
+        });
+        assert_eq!((tabs.len(), tabs.last()), (1, Some(&closed(1))));
+    }
+}

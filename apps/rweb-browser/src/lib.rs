@@ -22,6 +22,7 @@ pub mod ahead;
 pub mod ai;
 pub mod bsp;
 pub mod cli;
+pub mod closed;
 pub mod commands;
 pub mod desks;
 pub mod devtools;

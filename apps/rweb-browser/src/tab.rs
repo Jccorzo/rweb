@@ -618,6 +618,13 @@ impl BrowserTab {
         }
     }
 
+    /// The same with `history`, that of a tab that was closed. It shows nothing until its page is loaded
+    /// ([`BrowserTab::reopen`]).
+    pub fn with_history(mut self, history: History) -> Self {
+        self.history = history;
+        self
+    }
+
     /// Moves the tab to `web` (another window's surfaces, or a profile set after the window
     /// was made): a web page it shows closes and is loaded again when the entry is.
     pub fn set_web(&mut self, web: Rc<WebSurfaces>) {
@@ -1128,6 +1135,14 @@ impl BrowserTab {
             How::Traverse(delta),
             Start::user(Undo::Step(-delta)),
         ))
+    }
+
+    /// Loads the current entry in a tab made with the history of a closed one
+    /// ([`BrowserTab::with_history`]), as going back to it from another origin does: it is scrolled where
+    /// it was left.
+    pub fn reopen(&mut self) -> Option<Nav> {
+        let address = self.address()?.clone();
+        Some(self.go(address, How::Traverse(0), Start::user(Undo::Stay)))
     }
 
     /// Loads the current entry again (the retry of a failed or crashed load). Which engine

@@ -22,7 +22,9 @@
 //! for either) depends on what is on the stage: [`Desks::to_show`] and those after it say which move
 //! it is.
 //!
-//! No move closes a tab but [`StageMove::Close`]. When a square comes on a full stage, the one that
+//! No move closes a tab but [`StageMove::Close`]. [`StageMove::Reopen`] has one that was closed again,
+//! which is another tab in its place, with a key of its own: what is still held of the closed one, by its
+//! key, is not taken for the new one's. When a square comes on a full stage, the one that
 //! has been on it for longest is docked for it ([`StageEffect::AutoDocked`]): never the active one, nor the
 //! one it is put beside.
 //!
@@ -302,6 +304,16 @@ pub enum StageMove {
     /// was the only square, the tab after it in the bar (else the one before) comes on the stage;
     /// if it was the last tab, an empty one is opened.
     Close(TabKey),
+    /// Opens an empty tab where one was that was closed ([`crate::tabs::Tabs::to_reopen`]), locked from
+    /// the start if that was, and shows it as a click on it in the bar does ([`Desks::to_show`]).
+    Reopen {
+        /// Its desk, which comes to the front.
+        desk: usize,
+        /// Its place in the bar there: the last one when there are not so many tabs any more.
+        index: usize,
+        /// Whether it is locked.
+        locked: bool,
+    },
     /// Makes a square the active one. One that is on screen changes nothing of what is.
     Focus(TabKey),
     /// Puts a tab on the stage: a docked one comes out of the bar, a square goes elsewhere. It
@@ -375,6 +387,14 @@ pub enum StageEffect {
         /// Its index.
         index: usize,
     },
+    /// A tab was opened for one that was closed, at this place in the bar, and is to load the page that
+    /// one showed ([`crate::tab::BrowserTab::reopen`]).
+    Reopened {
+        /// The tab.
+        tab: TabKey,
+        /// Its index.
+        index: usize,
+    },
     /// A tab goes from the bar to its place on the stage.
     FlyToStage(TabKey),
     /// A square goes to its place in the bar.
@@ -418,6 +438,8 @@ pub enum StageRefused {
     NothingToSpread,
     /// The stage has no such split.
     NoSuchGutter,
+    /// No tab was closed, or the one closed last was another one.
+    NothingToReopen,
 }
 
 impl fmt::Display for StageRefused {
@@ -435,6 +457,7 @@ impl fmt::Display for StageRefused {
                 f.write_str("no tab waits in the bar, or the stage has no room for one")
             }
             Self::NoSuchGutter => f.write_str("the stage has no such gutter"),
+            Self::NothingToReopen => f.write_str("no such tab was closed last"),
         }
     }
 }
@@ -618,6 +641,23 @@ impl Desks {
         }
     }
 
+    /// What goes along the bar from the active tab to the one after it, or to the one before (not
+    /// `forward`), and round at its end. A square becomes the active one, and a docked tab takes the place
+    /// of the active square, so the stage stays arranged as it is. With an empty stage it comes alone.
+    pub fn to_step(&self, forward: bool) -> Option<StageMove> {
+        let desk = self.current();
+        let active = desk.active()?;
+        let by = if forward { 1 } else { desk.len() - 1 };
+        let tab = desk
+            .tabs()
+            .nth((desk.index_of(active)? + by) % desk.len())?;
+        if desk.is_on_stage(tab) {
+            return Some(StageMove::Focus(tab));
+        }
+        let place = desk.is_on_stage(active);
+        Some(pull(tab, place.then_some((active, DropAction::Swap))))
+    }
+
     /// What docks the active square, or brings a tab back: with an empty stage the active tab, and
     /// beside a square alone the first one in the bar, for the stage is not emptied while a tab
     /// waits.
@@ -743,7 +783,7 @@ impl Desks {
     /// The transition function. A move that is refused changes nothing.
     pub fn apply(&mut self, mv: StageMove) -> Result<Vec<StageEffect>, StageRefused> {
         use StageEffect::{
-            AutoDocked, Closed, FlyToBar, FlyToStage, LockChanged, Navigate, Opened,
+            AutoDocked, Closed, FlyToBar, FlyToStage, LockChanged, Navigate, Opened, Reopened,
         };
         let desk = &mut self.desks[self.current];
         let mut effects = Vec::new();
@@ -789,6 +829,26 @@ impl Desks {
                     Some(next) if desk.active == Some(tab) => desk.active = Some(next),
                     Some(_) => {}
                 }
+            }
+            StageMove::Reopen {
+                desk,
+                index,
+                locked,
+            } => {
+                if desk >= self.desks.len() {
+                    return Err(StageRefused::NoSuchDesk(desk));
+                }
+                self.bring_to_front(desk, &mut effects);
+                let index = index.min(self.current().len());
+                let meta = TabMeta {
+                    locked,
+                    ..TabMeta::default()
+                };
+                let tab = self.new_tab_at(index, meta);
+                effects.push(Reopened { tab, index });
+                // It is never refused, and what follows from any move follows from that one.
+                effects.extend(self.apply(self.to_show(tab))?);
+                return Ok(effects);
             }
             StageMove::Focus(tab) => desk.active = Some(desk.square(tab)?),
             StageMove::PullToStage { tab, drop, ratio } => {
@@ -948,9 +1008,14 @@ impl Desks {
 
     /// Adds a tab to the desk in front, last in the bar; its key.
     fn new_tab(&mut self) -> TabKey {
+        self.new_tab_at(self.current().len(), TabMeta::default())
+    }
+
+    /// Adds a tab to the desk in front, at place `index` in the bar; its key.
+    fn new_tab_at(&mut self, index: usize, meta: TabMeta) -> TabKey {
         self.last_key += 1;
         let tab = self.last_key;
-        self.current_mut().tabs.push((tab, TabMeta::default()));
+        self.current_mut().tabs.insert(index, (tab, meta));
         tab
     }
 
@@ -993,7 +1058,9 @@ mod tests {
     use super::*;
 
     use crate::address::Address;
-    use StageEffect::{AutoDocked, Closed, FlyToBar, FlyToStage, LockChanged, Navigate, Opened};
+    use StageEffect::{
+        AutoDocked, Closed, FlyToBar, FlyToStage, LockChanged, Navigate, Opened, Reopened,
+    };
     use rweb_protocol::cookie::SiteContext;
 
     const STAGE: TileRect = TileRect::new(0.0, 0.0, 1000.0, 600.0);
@@ -1058,6 +1125,14 @@ mod tests {
             search,
             link: link(path),
             force_split,
+        }
+    }
+
+    fn reopen(desk: usize, index: usize, locked: bool) -> StageMove {
+        StageMove::Reopen {
+            desk,
+            index,
+            locked,
         }
     }
 
@@ -1654,6 +1729,7 @@ mod tests {
             (context(1, 1), OntoItself(1)),
             (context(1, 9), NoSuchTab(9)),
             (context(9, 1), NoSuchTab(9)),
+            (reopen(3, 0, false), StageRefused::NoSuchDesk(3)),
         ] {
             let before = desks.clone();
             assert_eq!(desks.apply(mv.clone()), Err(why), "{mv:?}");
@@ -1691,7 +1767,7 @@ mod tests {
                     SplitSide::Top,
                     SplitSide::Bottom,
                 ][any(4) as usize];
-                let mv = match any(24) {
+                let mv = match any(25) {
                     0 | 1 => StageMove::Open { beside: None },
                     2 => StageMove::Open { beside: Some(one) },
                     3 => StageMove::OpenGroup(any(6) as usize),
@@ -1717,6 +1793,7 @@ mod tests {
                         0 => StageMove::AddDesk,
                         n => StageMove::SwitchDesk(n as usize),
                     },
+                    23 => reopen(any(6) as usize, any(5) as usize, any(2) == 0),
                     _ => match any(3) {
                         0 => StageMove::Resized(700.0 + any(80) as f32),
                         1 => StageMove::SetMobileMode(MobileStageMode::TwoUpSplit),
@@ -1746,6 +1823,10 @@ mod tests {
                 for effect in effects {
                     let told = match effect {
                         Opened(tab) | FlyToStage(tab) => stage.insert(tab),
+                        Reopened { tab, index } => {
+                            let is_new = before.find(tab).is_none();
+                            is_new && desks.current().index_of(tab) == Some(index)
+                        }
                         FlyToBar(tab) | AutoDocked(tab) => stage.remove(&tab),
                         Closed { tab, .. } => {
                             stage.remove(&tab);
@@ -1765,8 +1846,132 @@ mod tests {
             "{made} {full} {refused}"
         );
     }
+
     fn rects(desks: &Desks) -> BTreeMap<TabKey, TileRect> {
         desks.layout(STAGE, false).rects
+    }
+
+    #[test]
+    fn a_tab_reopened_is_another_one_where_the_closed_one_was() {
+        let bar = |desks: &Desks| desks.current().tabs().collect::<Vec<_>>();
+        let mut desks = with_squares(3);
+        go(&mut desks, StageMove::Close(2));
+        // Beside the others, as a docked tab that is clicked comes.
+        let effects = go(&mut desks, reopen(0, 1, false));
+        assert_eq!(effects, [Reopened { tab: 4, index: 1 }, FlyToStage(4)]);
+        assert_eq!((bar(&desks), active(&desks)), (vec![1, 4, 3], 4));
+        assert_eq!(on_stage(&desks), [1, 3, 4]);
+        // One that was locked is from the start, and nobody can read it. The closed one stays locked too.
+        go(&mut desks, StageMove::ToggleLock(4));
+        go(&mut desks, StageMove::Close(4));
+        go(&mut desks, reopen(0, 1, true));
+        assert_eq!(bar(&desks), [1, 5, 3]);
+        assert!(desks.is_locked(4) && desks.is_locked(5));
+        assert_eq!(
+            desks.may_read(Some(1), 5),
+            Err(ContextRefused::SquareLocked)
+        );
+        go(&mut desks, StageMove::ToggleLock(5));
+        assert!(!desks.is_locked(5));
+        // The bar has got shorter: as near as there is.
+        let effects = go(&mut desks, reopen(0, 9, false));
+        assert_eq!(effects[0], Reopened { tab: 6, index: 3 });
+        assert_eq!(bar(&desks), [1, 5, 3, 6]);
+        // On a full stage it takes the room of the square that has been there for longest.
+        let effects = go(&mut desks, reopen(0, 0, false));
+        let came = [Reopened { tab: 7, index: 0 }, AutoDocked(1), FlyToStage(7)];
+        assert_eq!(effects, came);
+
+        // On its own desk, in the place of the one square there.
+        go(&mut desks, StageMove::SwitchDesk(1));
+        assert_eq!((bar(&desks), on_stage(&desks)), (vec![8], vec![8]));
+        go(&mut desks, StageMove::SwitchDesk(2));
+        let effects = go(&mut desks, reopen(1, 0, false));
+        let came = [Reopened { tab: 10, index: 0 }, FlyToBar(8), FlyToStage(10)];
+        assert_eq!(effects, came);
+        assert_eq!((desks.current_index(), bar(&desks)), (1, vec![10, 8]));
+        assert_eq!((on_stage(&desks), active(&desks)), (vec![10], 10));
+
+        // A narrow window shows it.
+        go(&mut desks, StageMove::Resized(NARROW_PX));
+        go(&mut desks, reopen(0, 2, false));
+        assert_eq!(desks.on_screen(), [11]);
+    }
+
+    /// How a stage is split, whatever squares are on it.
+    fn shape(desks: &Desks) -> String {
+        fn say(node: &BspNode) -> String {
+            match node {
+                BspNode::Leaf(_) => "x".into(),
+                BspNode::Split { axis, ratio, a, b } => {
+                    format!("{axis:?} {ratio} ({} {})", say(a), say(b))
+                }
+            }
+        }
+        desks.current().tree().map(say).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_step_along_the_bar_goes_round_and_leaves_the_stage_arranged() {
+        let step = |desks: &mut Desks, forward| {
+            let mv = desks.to_step(forward).expect("a tab to go to");
+            go(desks, mv.clone());
+            mv
+        };
+        // Two squares, and a tab in the bar.
+        let mut desks = with_squares(3);
+        go(&mut desks, StageMove::DockToBar(3));
+        go(&mut desks, StageMove::Focus(1));
+        let swap = |tab, at| drop_on(tab, at, DropAction::Swap);
+        assert_eq!(step(&mut desks, true), StageMove::Focus(2));
+        assert_eq!(step(&mut desks, true), swap(3, 2));
+        assert_eq!(on_stage(&desks), [1, 3]);
+        assert_eq!(step(&mut desks, true), StageMove::Focus(1), "round");
+        assert_eq!(step(&mut desks, true), swap(2, 1));
+        assert_eq!(step(&mut desks, false), swap(1, 2));
+        assert_eq!(step(&mut desks, false), StageMove::Focus(3), "and back");
+
+        // All the way round and back, with one square to four, in a wide window and in a narrow one.
+        for squares in 1..=MAX_STAGE_TILES as TabKey {
+            for width in [1000.0, NARROW_PX] {
+                let mut desks = with_squares(squares);
+                go(&mut desks, StageMove::Resized(width));
+                while desks.current().len() < 6 {
+                    let back = StageMove::Solo(active(&desks));
+                    go(&mut desks, StageMove::OpenGroup(1));
+                    go(&mut desks, back);
+                }
+                while on_stage(&desks).len() < squares as usize {
+                    let docked = desks.current().waiting()[0];
+                    go(&mut desks, pull(docked));
+                }
+                let arranged = shape(&desks);
+                let shown = desks.on_screen().len();
+                for forward in [true, false] {
+                    let from = desks.current().index_of(active(&desks)).unwrap();
+                    for n in 1..=6 {
+                        step(&mut desks, forward);
+                        let at = if forward { from + n } else { from + 6 - n } % 6;
+                        assert_eq!(desks.current().index_of(active(&desks)), Some(at));
+                        assert!(desks.is_on_screen(active(&desks)));
+                        assert_eq!(desks.on_screen().len(), shown);
+                        assert_eq!(shape(&desks), arranged);
+                    }
+                }
+            }
+        }
+
+        // An empty stage: the next one comes alone, and so does the only one there is.
+        let mut desks = with_squares(2);
+        go(&mut desks, StageMove::DockToBar(1));
+        go(&mut desks, StageMove::DockToBar(2));
+        assert_eq!(active(&desks), 1);
+        assert_eq!(step(&mut desks, true), pull(2));
+        assert_eq!(on_stage(&desks), [2]);
+        let mut desks = Desks::new();
+        go(&mut desks, StageMove::DockToBar(1));
+        assert_eq!(step(&mut desks, false), pull(1));
+        assert_eq!(desks.to_step(true), Some(StageMove::Focus(1)));
     }
 
     #[test]

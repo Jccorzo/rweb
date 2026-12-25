@@ -6,7 +6,8 @@
 //! surfaces follow: a page is made for a tab that was opened, closed with one that was closed, and
 //! hidden exactly while its tab is not on screen ([`BrowserTab::set_hidden`]); and the window's
 //! [`WebSurfaces`] are told which tabs are on screen, whose surfaces their pool shows, hiding (or
-//! hibernating) the others. The find through the stage ([`StageFind`]) is asked with what the
+//! hibernating) the others. Of a page that is closed what it takes to have its tab again is kept
+//! ([`crate::closed`]). The find through the stage ([`StageFind`]) is asked with what the
 //! squares on screen show at the time, so it follows by itself.
 //!
 //! What the other methods say of tabs by index is of the desk in front, in its bar's order; a
@@ -22,6 +23,7 @@ use rweb_webview::surface::SurfaceGeneration;
 
 use crate::address::Address;
 use crate::ahead::{Ahead, MayGo, NotAhead};
+use crate::closed::{ClosedTab, ClosedTabs};
 use crate::desks::{ContextRefused, Desks, StageEffect, StageMove, StageRefused};
 use crate::embedder::BrowserEmbedder;
 use crate::find::{StageFind, StageFindEvent, StageSearch};
@@ -66,6 +68,7 @@ pub struct Tabs {
     desks: Desks,
     /// The tabs' pages: of each desk, in its bar's order.
     pages: Vec<Vec<BrowserTab>>,
+    closed: ClosedTabs,
     find: StageFind,
 }
 
@@ -87,6 +90,7 @@ impl Tabs {
         let t = Self {
             pages: pages.collect(),
             desks,
+            closed: ClosedTabs::default(),
             find: StageFind::Closed,
             runtime,
             web,
@@ -143,16 +147,32 @@ impl Tabs {
     fn make(&mut self, mv: StageMove, flying: bool) -> Result<Moved, StageRefused> {
         let before = self.desks.on_screen();
         let dropped = matches!(mv, StageMove::PullToStage { drop: Some(_), .. });
+        // A tab comes back as it was closed, with its lock, or not at all.
+        if matches!(mv, StageMove::Reopen { .. }) && self.to_reopen().as_ref() != Some(&mv) {
+            return Err(StageRefused::NothingToReopen);
+        }
         let effects = self.desks.apply(mv)?;
         self.pages.resize_with(self.desks.all().len(), Vec::new);
-        let pages = &mut self.pages[self.desks.current_index()];
+        let desk = self.desks.current_index();
+        let pages = &mut self.pages[desk];
+        let new = || BrowserTab::with_web(self.runtime.clone(), self.web.clone());
         for effect in &effects {
             match effect {
-                StageEffect::Opened(_) => {
-                    let page = BrowserTab::with_web(self.runtime.clone(), self.web.clone());
-                    pages.push(page);
+                StageEffect::Opened(_) => pages.push(new()),
+                StageEffect::Reopened { index, .. } => {
+                    let history = self.closed.take().map(|tab| tab.history);
+                    pages.insert(*index, new().with_history(history.unwrap_or_default()));
                 }
-                StageEffect::Closed { index, .. } => pages.remove(*index).close(),
+                StageEffect::Closed { tab, index } => {
+                    let mut page = pages.remove(*index);
+                    page.close();
+                    self.closed.keep(ClosedTab {
+                        history: page.history().without_pages(),
+                        locked: self.desks.is_locked(*tab),
+                        desk,
+                        index: *index,
+                    });
+                }
                 _ => {}
             }
         }
@@ -266,13 +286,30 @@ impl Tabs {
         navs
     }
 
-    /// Closes tab `index` (its runtime tab and everything it held go). If it was active, the next
+    /// Closes tab `index` (its runtime tab and everything it held go, but for what it takes to have it
+    /// again, [`Tabs::to_reopen`]). If it was active, the next
     /// square on the stage is, and with no other square there the tab to its right, else the one
     /// before ([`StageMove::Close`]); the last tab closed leaves an empty one. Returns whether
     /// `index` was a tab.
     pub fn close(&mut self, index: usize) -> bool {
         let tab = self.id(index);
         tab.is_some_and(|tab| self.apply(StageMove::Close(tab)).is_ok())
+    }
+
+    /// The tabs that were closed, and can be had again.
+    pub fn closed(&self) -> &ClosedTabs {
+        &self.closed
+    }
+
+    /// The move that opens the tab closed last again where it was, if there is one. Its page is loaded
+    /// then ([`StageEffect::Reopened`]).
+    pub fn to_reopen(&self) -> Option<StageMove> {
+        let tab = self.closed.last()?;
+        Some(StageMove::Reopen {
+            desk: tab.desk,
+            index: tab.index,
+            locked: tab.locked,
+        })
     }
 
     /// Makes tab `index` active, alone on the stage unless it is a square already; whether it
