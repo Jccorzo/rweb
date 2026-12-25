@@ -97,7 +97,8 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable as _,
-    PathPromptOptions, SharedString, Subscription, Task, TestSupportExt as _, Window, div, px,
+    PathPromptOptions, ScrollHandle, SharedString, Subscription, Task, TestSupportExt as _, Window,
+    div, px,
 };
 use rweb_3d::gpui::{FetchFuture, ModelSource, Scene3dOptions, Scene3dView};
 use rweb_flow::fenwick::{ScrollAlign, ScrollAnchor};
@@ -107,6 +108,7 @@ use rweb_flow::gpui::{
     ScrollToBottom, ScrollToTop, TextViews,
 };
 use rweb_flow::units::Lu;
+use rweb_runtime::caps::PromptId;
 use rweb_runtime::cookies::CookieJar;
 use rweb_runtime::transport::LocalFuture;
 use rweb_runtime::{PageId, Runtime, TabContext, TabId};
@@ -289,6 +291,12 @@ struct TabUi {
     had_focus: Option<FocusHandle>,
     /// The field of its address, with the caret and what is half typed.
     url: Entity<InputState>,
+    /// The answers to what its page asks for, "Deny" first.
+    prompt_focus: [FocusHandle; 3],
+    /// How far what it asks for is scrolled, where there is little room for that.
+    prompt_scroll: ScrollHandle,
+    /// What it asked for when it was last drawn, and which of the answers had the focus.
+    prompt_seen: Option<(PromptId, Option<usize>)>,
     document: Entity<DocumentFlow>,
     scene: Option<(TabId, Entity<Scene3dView>)>,
     shown: Option<(TabId, PageId)>,
@@ -797,6 +805,9 @@ impl BrowserWindow {
                     page_focus: cx.focus_handle().tab_stop(false),
                     had_focus: None,
                     url,
+                    prompt_focus: [(); 3].map(|()| cx.focus_handle().tab_index(1).tab_stop(true)),
+                    prompt_scroll: ScrollHandle::new(),
+                    prompt_seen: None,
                     document,
                     scene: None,
                     shown: None,

@@ -7,8 +7,8 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::Input;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, Div, FontWeight, SharedString, TestSupportExt as _, Window, canvas, div,
-    px, relative, rgba,
+    AnyElement, Context, Div, FontWeight, Point, SharedString, TestSupportExt as _, Window, canvas,
+    div, px, relative, rgba,
 };
 use rweb_3d::gpui::{ModelSource, Scene3dView};
 use rweb_runtime::TabId;
@@ -571,96 +571,161 @@ impl BrowserWindow {
         buttons
     }
 
-    /// The permission prompt of tab `id` and the permissions its page has, if there are any.
-    pub(super) fn render_permissions(
-        &self,
+    /// What the page of tab `id` asks for, with the answers. It can be read and answered however little
+    /// room there is: it scrolls in what the page and the other rows leave it, which is all of it once
+    /// they gave way, and an answer the keyboard goes to is scrolled into sight.
+    pub(super) fn render_prompt(
+        &mut self,
         id: TabKey,
+        width: f32,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let colors = self.colors();
-        let tab = self.tabs.tab(id)?;
-        let prompt = tab.prompt();
-        let grants = tab.grants();
-        if prompt.is_none() && grants.is_empty() {
+        let prompt = self.tabs.tab(id)?.prompt();
+        let ui = self.ui.get_mut(&id)?;
+        let Some(prompt) = prompt else {
+            ui.prompt_seen = None;
+            return None;
+        };
+        let mut button = ui.prompt_focus.iter().position(|f| f.is_focused(window));
+        if ui.prompt_seen.is_none_or(|(id, _)| id != prompt.id) {
+            ui.prompt_scroll.set_offset(Point::default());
+            // Nobody has read this one yet: a key meant for the one before allows nothing.
+            if button.is_some() {
+                window.focus(&ui.prompt_focus[0], cx);
+                button = Some(0);
+            }
+        }
+        let seen = Some((prompt.id, button));
+        if ui.prompt_seen != seen {
+            ui.prompt_seen = seen;
+            if let Some(button) = button {
+                // Once, so that who scrolls on after that can. Where the prompt is drawn is known of the
+                // last frame, which may not have had it: so it is done again after this one.
+                ui.prompt_scroll.scroll_to_item(FIRST_ANSWER + button);
+                cx.on_next_frame(window, move |this, _, cx| {
+                    if let Some(ui) = this.ui.get(&id) {
+                        ui.prompt_scroll.scroll_to_item(FIRST_ANSWER + button);
+                        cx.notify();
+                    }
+                });
+            }
+        }
+        let [deny, page, session] = ui.prompt_focus.clone();
+        let answers = [
+            ("prompt-deny", "Deny", Answer::Deny, deny),
+            (
+                "prompt-allow-page",
+                "Allow on this page",
+                Answer::AllowPage,
+                page,
+            ),
+            (
+                "prompt-allow-session",
+                "Allow until quit",
+                Answer::AllowSession,
+                session,
+            ),
+        ];
+        let answers = answers.map(|(button, says, answer, focus)| {
+            chrome_button(button, says, says, colors)
+                .track_focus(&focus)
+                .border_color(colors.line_strong)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    // Who answers with the keyboard goes on where they were in the page.
+                    this.refocus |= focus.is_focused(window);
+                    this.answer_prompt_of(id, answer, cx);
+                }))
+        });
+        let text = SharedString::from(prompt.to_string());
+        // The answers are beside the text where that has room for all of them, and else below it.
+        let beside = width >= ANSWERS_PX + PROMPT_LETTER_PX * text.chars().count() as f32;
+        Some(
+            div()
+                .id("prompt")
+                .test_support()
+                .aria_label(text.clone())
+                .on_any_mouse_down(cx.listener(|w, _, window, cx| w.chrome_pressed(window, cx)))
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&ui.prompt_scroll)
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .content_start()
+                .items_center()
+                .gap(px(6.))
+                .px(px(10.))
+                .py(px(6.))
+                .bg(colors.raised)
+                .border_b_1()
+                .border_color(colors.line_strong)
+                .text_size(px(13.))
+                // [`FIRST_ANSWER`] is behind it.
+                .child(
+                    div()
+                        .id("prompt-text")
+                        .test_support()
+                        .map(|d| match beside {
+                            true => d.mr(px(8.)),
+                            false => d.w_full(),
+                        })
+                        .child(text),
+                )
+                .children(answers)
+                .into_any_element(),
+        )
+    }
+
+    /// Gives the focus to the first answer of what the page of the active square asks for: "Deny". Tab goes
+    /// on to the others. Does nothing while it asks for nothing.
+    pub fn focus_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.front() else { return };
+        let asks = self.tabs.tab(id).and_then(BrowserTab::prompt).is_some();
+        if let Some(ui) = self.ui.get(&id).filter(|_| asks) {
+            let deny = ui.prompt_focus[0].clone();
+            self.release_native_focus();
+            // This is later than what a move of the stage wanted the focus for.
+            self.refocus = false;
+            self.take_focus(&deny, window, cx);
+            cx.notify();
+        }
+    }
+
+    /// The permissions the page of tab `id` has, if there are any: each goes with a click.
+    pub(super) fn render_grants(&self, id: TabKey, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let colors = self.colors();
+        let grants = self.tabs.tab(id)?.grants();
+        if grants.is_empty() {
             return None;
         }
-        let mut col = div()
-            .on_any_mouse_down(cx.listener(|w, _, window, cx| w.chrome_pressed(window, cx)))
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .px(px(8.))
-            .pb(px(6.));
-        if let Some(p) = prompt {
-            let text = p.to_string();
-            col = col.child(
-                div()
-                    .id("prompt")
-                    .test_support()
-                    .aria_label(SharedString::from(text.clone()))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.))
-                    .p(px(8.))
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(colors.line_strong)
-                    .bg(colors.raised)
-                    .child(div().flex_1().child(SharedString::from(text)))
-                    .child(
-                        chrome_button(
-                            "prompt-allow-page",
-                            "Allow on this page",
-                            "Allow on this page",
-                            colors,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.answer_prompt_of(id, Answer::AllowPage, cx)
-                        })),
-                    )
-                    .child(
-                        chrome_button(
-                            "prompt-allow-session",
-                            "Allow until quit",
-                            "Allow until quit",
-                            colors,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.answer_prompt_of(id, Answer::AllowSession, cx)
-                        })),
-                    )
-                    .child(
-                        chrome_button("prompt-deny", "Deny", "Deny", colors).on_click(cx.listener(
-                            move |this, _, _, cx| this.answer_prompt_of(id, Answer::Deny, cx),
-                        )),
-                    ),
-            );
-        }
-        if !grants.is_empty() {
-            let pills: Vec<AnyElement> = grants
-                .iter()
-                .enumerate()
-                .map(|(i, (ask, scope))| {
-                    let label = format!("Can {ask} ({scope:?}) — revoke");
-                    div()
-                        .id(SharedString::from(format!("pill-{i}")))
-                        .test_support()
-                        .aria_label(SharedString::from(label.clone()))
-                        .px(px(8.))
-                        .py(px(2.))
-                        .rounded(px(10.))
-                        .bg(colors.raised)
-                        .text_size(px(11.))
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| this.revoke_pill_of(id, i, cx)))
-                        .child(SharedString::from(label))
-                        .into_any_element()
-                })
-                .collect();
-            col = col.child(div().flex().flex_row().gap(px(6.)).children(pills));
-        }
-        Some(col.into_any_element())
+        let pills = grants.iter().enumerate().map(|(i, (ask, scope))| {
+            let label = format!("Can {ask} ({scope:?}) — revoke");
+            let pill = SharedString::from(format!("pill-{i}"));
+            chrome_button(pill, label.clone(), label, colors)
+                .flex_initial()
+                .max_w_full()
+                .rounded(px(11.))
+                .bg(colors.raised)
+                .border_color(colors.line)
+                .text_size(px(11.))
+                .on_click(cx.listener(move |this, _, _, cx| this.revoke_pill_of(id, i, cx)))
+        });
+        Some(gives_way(
+            div()
+                .on_any_mouse_down(cx.listener(|w, _, window, cx| w.chrome_pressed(window, cx)))
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(6.))
+                .px(px(8.))
+                .py(px(5.))
+                .bg(colors.chrome)
+                .border_b_1()
+                .border_color(colors.line)
+                .children(pills),
+        ))
     }
 
     /// What the browser has to say to the user of tab `id`, if anything.
@@ -704,6 +769,14 @@ const HEADER: &str = "header";
 
 /// What an empty address says.
 pub(super) const ADDRESS_HINT: &str = "Search or type an address";
+
+/// Which child of a prompt its first answer is: the text is before it.
+const FIRST_ANSWER: usize = 1;
+
+/// How wide the answers of a prompt are beside each other, with the room around them, and a letter of its
+/// text, in pixels: about, and no less.
+const ANSWERS_PX: f32 = 360.0;
+const PROMPT_LETTER_PX: f32 = 7.5;
 
 /// A button of a header that shows while the pointer is on the header, or the keyboard has the button:
 /// fainter when it leads nowhere.

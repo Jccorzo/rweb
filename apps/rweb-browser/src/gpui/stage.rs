@@ -212,6 +212,7 @@ impl BrowserWindow {
             Place::Framed(at) => at.w - 2.0 * FRAME_PX,
             Place::Alone { width, .. } => width,
         };
+        let prompt = self.render_prompt(id, width, window, cx);
         let find = active.then(|| self.render_find(cx)).flatten();
         let focus = self.ui.get(&id);
         let focus = focus.map(|ui| (ui.square_focus.clone(), ui.page_focus.clone()));
@@ -239,7 +240,8 @@ impl BrowserWindow {
             .flex()
             .flex_col()
             .children(self.render_header(id, width, cx))
-            .children(self.render_permissions(id, cx))
+            .children(prompt)
+            .children(self.render_grants(id, cx))
             .children(self.render_notice(id, cx))
             .children(find)
             .child(
