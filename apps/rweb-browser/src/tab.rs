@@ -812,6 +812,27 @@ impl BrowserTab {
         self.history.current().map(|e| &e.address)
     }
 
+    /// The address of the page whose content the tab shows ([`BrowserTab::render`]). While another is on
+    /// its way, and once its load was stopped or failed, the page before can still be there: then this is
+    /// where that one is, and not the current entry's address.
+    pub(crate) fn shown_address(&self) -> Option<Address> {
+        let current = self.address()?;
+        let shown = self.runtime_tab().and_then(|tab| {
+            let tab = tab.borrow();
+            let has_it = matches!(tab.state(), TabState::Ready { .. } | TabState::Held { .. });
+            // What was fetched ahead, a first frame and the last one of a page started again are of the
+            // current entry. Of these only the last stays when the runtime tab has a page.
+            let guest = self.guest.borrow();
+            let ahead = guest.data_shown().is_some() || guest.frame_shown().is_some();
+            if guest.frame_inert().is_some() || ahead && !has_it {
+                return None;
+            }
+            let (origin, path) = (tab.context().origin.clone(), tab.shown_path()?.to_owned());
+            Some(Address { origin, path })
+        });
+        Some(shown.unwrap_or_else(|| current.clone()))
+    }
+
     /// The page's title: an HTML page's own title, or the host and path; a conversation's first
     /// question, or the service while there is none. The browser shows it as it is, beside words and
     /// signs of its own, so it is one short line that turns no text round and holds nothing that does

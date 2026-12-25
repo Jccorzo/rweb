@@ -231,7 +231,7 @@ impl Tabs {
             let service = || conversation.provider().name();
             return conversation.query().unwrap_or_else(service).to_owned();
         }
-        page.address().map_or_else(String::new, |address| {
+        page.shown_address().map_or_else(String::new, |address| {
             let path = address.path.split(['?', '#']).next().unwrap_or("");
             format!("{}{path}", address.host())
         })
@@ -248,7 +248,8 @@ impl Tabs {
                 ScreenSquareSource::conversation(tab, title, conversation)
             }
             _ => {
-                let url = page.and_then(BrowserTab::address).map(Address::url);
+                let url = page.and_then(BrowserTab::shown_address);
+                let url = url.map(|address| address.url());
                 let text = read.unwrap_or_default();
                 ScreenSquareSource::new(tab, title, url.unwrap_or_default(), move || text.clone())
             }
