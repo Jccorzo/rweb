@@ -11,7 +11,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui_kit::component::input::InputState;
-use gpui_kit::test::{ScopedWindow, TestInput};
+use gpui_kit::test::{ElementSnapshot, ScopedWindow, TestInput};
 use gpui_kit::{
     App, ElementId, ElementInputHandler, InputEvent as _, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels,
@@ -40,6 +40,11 @@ fn drawn(h: &Harness, cx: &mut TestAppContext) {
 fn active(h: &Harness, cx: &mut TestAppContext) -> TabKey {
     h.update(cx, |w, _| w.tabs().desks().current().active())
         .expect("a tab")
+}
+
+/// The pill of `tab` in the bar.
+fn pill(w: &gpui_kit::Window, tab: TabKey) -> ElementSnapshot {
+    w.find(("pill", tab))
 }
 
 /// Runs `f` on what the square of `tab` shows, as last drawn.
@@ -729,7 +734,7 @@ async fn one_square_is_the_window_below_the_bar(cx: &mut TestAppContext) {
             assert_eq!(page.left(), all.left());
             assert_eq!(page.right(), all.right());
             assert_eq!(page.bottom(), all.bottom());
-            assert!(w.find("tab-0").bounds().bottom() <= all.top());
+            assert!(pill(w, tabs[0]).bounds().bottom() <= all.top());
             assert!((f32::from(all.size.width) - width).abs() < 60., "{all:?}");
             assert!(boxes_at(w, square).is_empty(), "no border");
         });

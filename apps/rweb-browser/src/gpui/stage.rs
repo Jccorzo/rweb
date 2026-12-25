@@ -2,7 +2,8 @@
 //!
 //! Every tab, square and desk moves through [`BrowserWindow::apply_stage`]. It needs no window: what
 //! does is made by the next frame. Where the squares are is worked out from the window's size and
-//! never measured, so the first frame after a move is right.
+//! never measured, so the first frame after a move is right. The bar has its room at its edge first
+//! ([`BrowserWindow::bar_and_room`]), and nothing else takes it from the window.
 
 use gpui_kit::component::window_paddings;
 use gpui_kit::prelude::*;
@@ -12,9 +13,9 @@ use gpui_kit::{
 };
 
 use super::BrowserWindow;
-use super::theme::{BAR_PX, DEVTOOLS_PX, FRAME_PX, INK, PAGE_TEXT_PX, PAPER};
+use super::theme::{BAR_PX, DEVTOOLS_PX, FRAME_PX, INK, PAGE_TEXT_PX, PAPER, RAIL_PX};
 use super::tile::page_area_reporter;
-use crate::bsp::{StageFrameMode, TileRect};
+use crate::bsp::{StageFrameMode, StageLayout, TileRect};
 use crate::desks::{StageEffect, StageMove, StageRefused};
 use crate::web::TabKey;
 
@@ -139,12 +140,20 @@ impl BrowserWindow {
         self.tabs.desks().frame_mode(false) == StageFrameMode::FramedTiles
     }
 
+    /// Where the bar is in the window, at its edge ([`crate::desks::Desks::bar_edge`]), and the room it
+    /// leaves to the stage and to what is below that.
+    pub(super) fn bar_and_room(&self, window: &Window) -> (TileRect, TileRect) {
+        let edge = self.tabs.desks().bar_edge();
+        let bar = if edge.is_side() { RAIL_PX } else { BAR_PX };
+        edge.cut(window_rect(window), bar)
+    }
+
     /// How high the devtools drawer is while the squares are framed: it gives way in a short window,
     /// so that half of what the bar leaves is the squares', whose toolbars and prompts are the user's
     /// to reach.
     pub(super) fn drawer_px(&self, window: &Window) -> f32 {
         if self.devtools.is_open() {
-            DEVTOOLS_PX.min((window_rect(window).h - BAR_PX).max(0.0) / 2.0)
+            DEVTOOLS_PX.min(self.bar_and_room(window).1.h / 2.0)
         } else {
             0.0
         }
@@ -153,9 +162,16 @@ impl BrowserWindow {
     /// Where the stage is in the window while the squares are framed: all of it but the bar and the
     /// devtools drawer.
     fn stage_rect(&self, window: &Window) -> TileRect {
-        let all = window_rect(window);
-        let taken = BAR_PX + self.drawer_px(window);
-        TileRect::new(all.x, all.y + BAR_PX, all.w, (all.h - taken).max(0.0))
+        let (_, room) = self.bar_and_room(window);
+        let h = (room.h - self.drawer_px(window)).max(0.0);
+        TileRect { h, ..room }
+    }
+
+    /// Where the squares on screen are in the window, as last drawn, and the gutters between them: what
+    /// [`crate::desks::Desks::carry`] is asked with. One square alone may be less high than this says, for
+    /// its rows keep their room in a short window.
+    pub fn stage_layout(&self) -> &StageLayout {
+        &self.layout
     }
 
     /// The squares on screen, each in its place.
@@ -166,12 +182,12 @@ impl BrowserWindow {
     ) -> AnyElement {
         let stage = self.stage_rect(window);
         let framed = self.is_framed();
-        let layout = self.tabs.desks().layout(stage, false);
+        self.layout = self.tabs.desks().layout(stage, false);
         // How high the stage can be at all, which the one square on it can not be more than.
-        let most = px((window_rect(window).h - BAR_PX).max(0.0));
+        let most = px(self.bar_and_room(window).1.h);
         let mut squares = Vec::new();
         for id in self.tabs.desks().on_screen() {
-            if let Some(rect) = layout.rects.get(&id) {
+            if let Some(rect) = self.layout.rects.get(&id) {
                 let at = TileRect::new(rect.x - stage.x, rect.y - stage.y, rect.w, rect.h);
                 let place = match framed {
                     true => Place::Framed(at),

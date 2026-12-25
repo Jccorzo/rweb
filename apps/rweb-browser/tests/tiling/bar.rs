@@ -1,8 +1,10 @@
 //! The header of a square and the rows below it: what a header shows in the room it has, what its
 //! buttons do and to which square, and that what a page asks for can be read and answered in the
-//! smallest one.
+//! smallest one. And the bar with the desks and the tabs: where it is, what a press on what is in it
+//! does, and what it says of tabs that are not on screen.
 
-use gpui_kit::{ScrollDelta, point};
+use gpui_kit::{Modifiers, ScrollDelta, point};
+use rweb_browser::bsp::{STAGE_PAD_PX, TileRect};
 use rweb_browser::desks::DockEdge;
 
 use super::*;
@@ -603,10 +605,14 @@ async fn the_buttons_of_a_header_do_what_they_say(cx: &mut TestAppContext) {
         stage(&h, cx, StageMove::Spread);
         assert_eq!(on_screen(&h, cx).len(), 2);
     }
-    // The bar may be at any edge, and the button that goes there stays where it is.
-    let dock = at(&h, cx, one, "dock");
+    // The bar may be at any edge, and the button that goes there stays where it is in the header.
+    let dock = |h: &Harness, cx: &mut TestAppContext| {
+        let header = at(h, cx, one, "header").unwrap();
+        at(h, cx, one, "dock").unwrap().origin - header.origin
+    };
+    let was = dock(&h, cx);
     stage(&h, cx, StageMove::SetDockEdge(DockEdge::Bottom));
-    assert_eq!(at(&h, cx, one, "dock"), dock);
+    assert_eq!(dock(&h, cx), was);
 }
 
 #[gpui_kit::test]
@@ -678,4 +684,736 @@ async fn the_text_of_a_document_is_a_column_in_a_wide_square(cx: &mut TestAppCon
     assert_eq!(column(&h, cx), 820);
     resize(&h, cx, 600., 700.);
     assert!(column(&h, cx) < 600);
+}
+
+// --- The bar ---------------------------------------------------------------------------------
+
+const EDGES: [DockEdge; 4] = [
+    DockEdge::Top,
+    DockEdge::Left,
+    DockEdge::Right,
+    DockEdge::Bottom,
+];
+
+/// Clicks `id` of the bar, as a user does.
+fn click_on(h: &Harness, cx: &mut TestAppContext, id: impl Into<ElementId>) {
+    let id = id.into();
+    h.frame(cx, |w, cx| w.click(id, cx));
+    drawn(h, cx);
+}
+
+/// Goes on with Tab until `id` of the bar has the keyboard.
+fn tab_on_to(h: &Harness, cx: &mut TestAppContext, id: impl Into<ElementId>) {
+    let id = id.into();
+    for _ in 0..80 {
+        h.press(cx, "tab", 1);
+        drawn(h, cx);
+        let border = h.frame(cx, |w, _| {
+            let at = w.find(id.clone()).bounds();
+            let borders = boxes_at(w, at);
+            borders.iter().map(|q| q.border_color.a).fold(0., f32::max)
+        });
+        if border > 0.99 {
+            return;
+        }
+    }
+    panic!("Tab does not come to {id:?}");
+}
+
+/// Whether the bar has `id`.
+fn bar_has(h: &Harness, cx: &mut TestAppContext, id: &'static str) -> bool {
+    drawn(h, cx);
+    h.frame(cx, |w, _| w.try_find(id).is_some())
+}
+
+fn label_on(h: &Harness, cx: &mut TestAppContext, id: impl Into<ElementId>) -> String {
+    let id = id.into();
+    drawn(h, cx);
+    h.frame(cx, |w, _| w.find(id).label().unwrap_or_default().to_owned())
+}
+
+/// What the pill of `tab` has for `id`: how it is called, if it is there.
+fn on_pill(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'static str) -> Option<String> {
+    drawn(h, cx);
+    h.frame(cx, |w, _| {
+        let found = w.within(("pill", tab)).try_find(id);
+        found.map(|e| e.label().unwrap_or_default().to_owned())
+    })
+}
+
+fn tile(bounds: Bounds<Pixels>) -> TileRect {
+    let (at, size) = (bounds.origin, bounds.size);
+    TileRect::new(
+        at.x.into(),
+        at.y.into(),
+        size.width.into(),
+        size.height.into(),
+    )
+}
+
+/// Whether two are the same: what is drawn begins and ends at whole pixels of the screen.
+fn same(a: TileRect, b: TileRect) -> bool {
+    let off = [
+        a.x - b.x,
+        a.y - b.y,
+        a.x + a.w - b.x - b.w,
+        a.y + a.h - b.y - b.h,
+    ];
+    off.into_iter().all(|by| by.abs() < 1.)
+}
+
+/// `n` more empty tabs, each opened alone on the stage; and their keys.
+fn open_tabs(h: &Harness, cx: &mut TestAppContext, n: usize) -> Vec<TabKey> {
+    let mut open = || {
+        stage(h, cx, StageMove::OpenGroup(1));
+        active(h, cx)
+    };
+    (0..n).map(|_| open()).collect()
+}
+
+#[gpui_kit::test]
+async fn the_stage_is_where_the_window_says_it_is(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft", "/tall"]).await;
+    let view = h.view.clone();
+    let mut cases = Vec::new();
+    for edge in EDGES {
+        for size in [(1000., 700.), (900., 330.)] {
+            cases.extend(
+                [(false, false), (true, false), (true, true), (false, true)]
+                    .map(|(find, drawer)| (edge, size, find, drawer)),
+            );
+        }
+    }
+    for (edge, (width, height), find, drawer) in cases {
+        let case = format!("{edge:?}, {width} by {height}, {find}, {drawer}");
+        resize(&h, cx, width, height);
+        stage(&h, cx, StageMove::SetDockEdge(edge));
+        h.frame(cx, |w, cx| {
+            view.update(cx, |b, cx| {
+                match find {
+                    true => b.open_find(w, cx),
+                    false => b.close_find(cx),
+                }
+                if b.devtools().is_open() != drawer {
+                    b.toggle_devtools(w, cx);
+                }
+            })
+        });
+        drawn(&h, cx);
+        let layout = h.update(cx, |w, _| w.stage_layout().clone());
+        h.frame(cx, |w, _| {
+            assert_eq!(w.try_find("find-count").is_some(), find, "{case}");
+            for tab in &tabs {
+                let square = tile(w.find(("square", *tab)).bounds());
+                assert!(same(square, layout.rects[tab]), "{case}: {square:?}");
+            }
+            // What was worked out for the stage is what is around the squares on it.
+            let (first, last) = (layout.rects[&tabs[0]], layout.rects[&tabs[1]]);
+            let (left, top) = (first.x - STAGE_PAD_PX, first.y - STAGE_PAD_PX);
+            let right = last.x + last.w + STAGE_PAD_PX;
+            let bottom = last.y + last.h + STAGE_PAD_PX;
+            let worked_out = TileRect::new(left, top, right - left, bottom - top);
+            let stage = tile(w.find("stage").bounds());
+            assert!(same(stage, worked_out), "{case}: {stage:?}, {worked_out:?}");
+            // The bar has one edge of the window, the drawer the lower part of the rest.
+            let window = TileRect::new(0., 0., width, height);
+            let bar = tile(w.find("bar").bounds());
+            let below = w.try_find("devtools").map(|d| tile(d.bounds()));
+            assert_eq!(below.is_some(), drawer, "{case}");
+            let below = below.unwrap_or(TileRect::new(stage.x, stage.y + stage.h, stage.w, 0.));
+            let room = TileRect::new(stage.x, stage.y, stage.w, stage.h + below.h);
+            assert!(same(
+                below,
+                TileRect {
+                    y: stage.y + stage.h,
+                    ..below
+                }
+            ));
+            let (cut, left) = match edge {
+                DockEdge::Top | DockEdge::Bottom => edge.cut(window, 40.),
+                DockEdge::Left | DockEdge::Right => edge.cut(window, 210.),
+            };
+            assert!(
+                same(bar, cut) && same(room, left),
+                "{case}: {bar:?} {room:?}"
+            );
+        });
+    }
+}
+
+#[gpui_kit::test]
+async fn the_bar_goes_to_every_edge(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft", "/tall"]).await;
+    let docked = open_tabs(&h, cx, 1)[0];
+    stage(&h, cx, StageMove::Solo(tabs[0]));
+    let all = [tabs[0], tabs[1], docked];
+    let bar = |h: &Harness, cx: &mut TestAppContext| {
+        drawn(h, cx);
+        let places = h.update(cx, |w, _| w.bar_places());
+        h.frame(cx, |w, _| {
+            let bar = tile(w.find("bar").bounds());
+            assert!(same(places.bar, bar), "{places:?}");
+            assert_eq!(places.pills.len(), all.len());
+            let is_rail = bar.h > bar.w;
+            let mut wide = Vec::new();
+            for tab in all {
+                let pill = tile(pill(w, tab).bounds());
+                assert!(same(places.pills[&tab], pill), "{places:?}, {pill:?}");
+                assert_eq!(pill.h, 28.);
+                wide.push(pill.w);
+            }
+            // One after the other, and as wide as each other in a rail.
+            let [one, two, _] = all.map(|tab| places.pills[&tab]);
+            assert_eq!(one.y == two.y, !is_rail);
+            assert_eq!(one.x == two.x, is_rail);
+            assert_eq!(wide.iter().all(|w| *w == wide[0] && *w > 180.), is_rail);
+            // The one square has all that it leaves.
+            let edge = match is_rail {
+                true if bar.x > 0. => DockEdge::Right,
+                true => DockEdge::Left,
+                false if bar.y > 0. => DockEdge::Bottom,
+                false => DockEdge::Top,
+            };
+            let window = tile(Bounds::new(Point::default(), w.bounds().size));
+            let (cut, left) = edge.cut(window, bar.w.min(bar.h));
+            assert_eq!(cut, bar);
+            for id in ["stage".into(), ElementId::from(("square", tabs[0]))] {
+                assert_eq!(tile(w.find(id).bounds()), left);
+            }
+            // What else there is in it shows too.
+            for id in ["new-tab", "spread"] {
+                assert!(w.find(id).visible());
+                let at = w.find(id).bounds().center();
+                assert!(bar.contains((at.x.into(), at.y.into())), "{id}");
+            }
+            bar
+        })
+    };
+    let top = TileRect::new(0., 0., 1000., 40.);
+    let edges = [
+        (DockEdge::Bottom, TileRect::new(0., 660., 1000., 40.)),
+        (DockEdge::Left, TileRect::new(0., 0., 210., 700.)),
+        (DockEdge::Right, TileRect::new(790., 0., 210., 700.)),
+        (DockEdge::Top, top),
+    ];
+    assert_eq!(bar(&h, cx), top);
+    click(&h, cx, tabs[0], "draft");
+    let field = field_with_focus(&h, cx);
+    for (edge, wanted) in edges {
+        stage(&h, cx, StageMove::SetDockEdge(edge));
+        assert_eq!(bar(&h, cx), wanted);
+        // A window with no room beside the stage has it at the top for as long.
+        resize(&h, cx, 700., 700.);
+        let narrow = bar(&h, cx);
+        match edge {
+            DockEdge::Bottom => assert_eq!(narrow, TileRect::new(0., 660., 700., 40.)),
+            _ => assert_eq!(narrow, TileRect::new(0., 0., 700., 40.)),
+        }
+        resize(&h, cx, 1000., 700.);
+        assert_eq!(bar(&h, cx), wanted);
+        assert_eq!(field_with_focus(&h, cx), field, "the page stays as it is");
+    }
+}
+
+#[gpui_kit::test]
+async fn each_desk_keeps_its_own_squares(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, mut tabs) = squares(cx, &server, &["/draft"]).await;
+    server.answer("/long", scripted::Answer::frames(&long_document("/long")));
+    tabs.push(beside(&h, cx, "/long").await);
+    let [form, article] = tabs[..] else { panic!() };
+    let read_to = |h: &Harness, cx: &mut TestAppContext, tab: TabKey, by: i64| {
+        let view = h.update(cx, |w, _| w.document_of(tab).cloned()).unwrap();
+        view.update(cx, |d, cx| {
+            d.scroll_by(rweb_flow::units::Lu::whole_px(by), cx);
+            d.flow().anchor().block
+        })
+    };
+    let read = read_to(&h, cx, article, 3000);
+    assert!(read > 10);
+    let selected = |h: &Harness, cx: &mut TestAppContext| {
+        drawn(h, cx);
+        h.frame(cx, |w, _| {
+            [0usize, 1, 2].map(|n| {
+                let button = w.find(("desk", n));
+                assert_eq!(button.label(), Some(&*format!("Desk {}", n + 1)));
+                let dot = w.within(("desk", n)).find("desk-dot").bounds();
+                assert_eq!(dot.size.height, px(6.));
+                let long = dot.size.width == px(16.);
+                assert_eq!(button.selected(), Some(long));
+                long
+            })
+        })
+    };
+    assert_eq!(selected(&h, cx), [true, false, false]);
+    stage(&h, cx, StageMove::Focus(form));
+
+    // A desk that was never in front has an empty tab.
+    click_on(&h, cx, ("desk", 1usize));
+    assert_eq!(selected(&h, cx), [false, true, false]);
+    let empty = active(&h, cx);
+    assert_eq!(on_screen(&h, cx), [empty]);
+    assert!(!tabs.contains(&empty));
+    server.answer("/long", scripted::Answer::frames(&long_document("/long")));
+    go(&h, cx, "/long");
+    h.ready(cx).await;
+    drawn(&h, cx);
+    let there = read_to(&h, cx, empty, 900);
+    assert!(there > 0 && there < read);
+    // The bar has the tabs of the desk in front, and knows of no others.
+    let pills = |h: &Harness, cx: &mut TestAppContext| {
+        drawn(h, cx);
+        let places = h.update(cx, |w, _| w.bar_places());
+        places.pills.into_keys().collect::<Vec<_>>()
+    };
+    assert_eq!(pills(&h, cx), [empty]);
+
+    for _ in 0..2 {
+        click_on(&h, cx, ("desk", 0usize));
+        assert_eq!(selected(&h, cx), [true, false, false]);
+        assert_eq!((on_screen(&h, cx), active(&h, cx)), (tabs.clone(), form));
+        assert_eq!(read_to(&h, cx, article, 0), read);
+        assert_eq!(pills(&h, cx), tabs);
+        // With the keyboard too.
+        tab_on_to(&h, cx, ("desk", 1usize));
+        h.press(cx, "enter", 1);
+        assert_eq!((on_screen(&h, cx), active(&h, cx)), (vec![empty], empty));
+        assert_eq!(read_to(&h, cx, empty, 0), there);
+    }
+    assert_eq!(server.requests_to("/long"), 2, "nothing is loaded again");
+}
+
+#[gpui_kit::test]
+async fn a_narrow_window_shows_one_square_or_two(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft", "/tall", "/counter"]).await;
+    let [one, two, three] = tabs[..] else {
+        panic!()
+    };
+    stage(&h, cx, StageMove::Focus(one));
+    assert!(!bar_has(&h, cx, "mobile-mode"), "all of them show");
+    resize(&h, cx, 700., 700.);
+    assert_eq!(on_screen(&h, cx), [one]);
+    assert!(label_on(&h, cx, "mobile-mode").starts_with("Show two squares"));
+    click_on(&h, cx, "mobile-mode");
+    assert_eq!(on_screen(&h, cx), [one, two]);
+    let places = |h: &Harness, cx: &mut TestAppContext| {
+        drawn(h, cx);
+        h.frame(cx, |w, _| {
+            [one, two].map(|tab| w.find(("square", tab)).bounds())
+        })
+    };
+    let was = places(&h, cx);
+    assert!(was[0].bottom() < was[1].top() && was[0].left() == was[1].left());
+    // A press in the lower one makes it the active one, and moves neither.
+    for (n, tab) in [(1, two), (0, one), (1, two)] {
+        press_at(&h, cx, was[n].center());
+        assert_eq!(active(&h, cx), tab);
+        assert_eq!(on_screen(&h, cx), [one, two]);
+        assert_eq!(places(&h, cx), was);
+    }
+    // One of the stage that does not show comes with a click on its pill.
+    click_on(&h, cx, ("pill", three));
+    assert_eq!(
+        (on_screen(&h, cx), active(&h, cx)),
+        (vec![two, three], three)
+    );
+    assert!(label_on(&h, cx, "mobile-mode").starts_with("Show one square"));
+    tab_on_to(&h, cx, "mobile-mode");
+    h.press(cx, "enter", 1);
+    assert_eq!(on_screen(&h, cx), [three]);
+    // With one square there is nothing to choose.
+    stage(&h, cx, StageMove::Solo(three));
+    assert!(!bar_has(&h, cx, "mobile-mode"));
+}
+
+#[gpui_kit::test]
+async fn a_click_on_a_pill_counts_once(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft", "/tall", "/counter"]).await;
+    let [one, two, three] = tabs[..] else {
+        panic!()
+    };
+    let now = |h: &Harness, cx: &mut TestAppContext| (on_screen(h, cx), active(h, cx));
+    let is_on_screen = |h: &Harness, cx: &mut TestAppContext| {
+        drawn(h, cx);
+        h.frame(cx, |w, _| {
+            [one, two, three].map(|tab| pill(w, tab).selected().unwrap())
+        })
+    };
+    let by_mouse: fn(&Harness, &mut TestAppContext, TabKey) =
+        |h, cx, tab| click_on(h, cx, ("pill", tab));
+    let by_keyboard: fn(&Harness, &mut TestAppContext, TabKey) = |h, cx, tab| {
+        tab_on_to(h, cx, ("pill", tab));
+        h.press(cx, "enter", 1);
+        drawn(h, cx);
+    };
+    let with_modifier: fn(&Harness, &mut TestAppContext, TabKey) = |h, cx, tab| {
+        h.frame(cx, |w, cx| {
+            let modifiers = Modifiers::secondary_key(cx);
+            let options = gpui_kit::test::ClickOptions::new().with_modifiers(modifiers);
+            w.click_with_options(("pill", tab), options, cx);
+        });
+        drawn(h, cx);
+    };
+    for click_pill in [by_mouse, by_keyboard] {
+        stage(&h, cx, StageMove::Solo(one));
+        assert_eq!(is_on_screen(&h, cx), [true, false, false]);
+        // In the place of the one square there is, however often.
+        click_pill(&h, cx, two);
+        assert_eq!(now(&h, cx), (vec![two], two));
+        click_pill(&h, cx, two);
+        assert_eq!(now(&h, cx), (vec![two], two));
+        assert_eq!(is_on_screen(&h, cx), [false, true, false]);
+        // On an empty stage by itself.
+        stage(&h, cx, StageMove::DockToBar(two));
+        assert_eq!(now(&h, cx), (vec![], one));
+        click_pill(&h, cx, three);
+        assert_eq!(now(&h, cx), (vec![three], three));
+    }
+    // Beside it, with the modifier.
+    with_modifier(&h, cx, one);
+    assert_eq!(now(&h, cx), (vec![three, one], one));
+    with_modifier(&h, cx, three);
+    assert_eq!(
+        now(&h, cx),
+        (vec![three, one], three),
+        "it is there already"
+    );
+    for click_pill in [by_mouse, by_keyboard, with_modifier] {
+        // Beside several, without it too.
+        click_pill(&h, cx, two);
+        assert_eq!(on_screen(&h, cx).len(), 3);
+        assert_eq!(active(&h, cx), two);
+        assert_eq!(is_on_screen(&h, cx), [true; 3]);
+        // One that is there already is made the active one, where it is, and what is open over the pages
+        // closes.
+        let was = on_screen(&h, cx);
+        push(&h, cx, three, "engine-badge");
+        assert!(h.update(cx, |w, _| w.engine_info_open()));
+        click_pill(&h, cx, one);
+        assert_eq!(now(&h, cx), (was, one));
+        assert!(!h.update(cx, |w, _| w.engine_info_open()));
+        stage(&h, cx, StageMove::DockToBar(two));
+        stage(&h, cx, StageMove::Focus(three));
+    }
+}
+
+#[gpui_kit::test]
+async fn a_pill_closes_its_own_tab(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft", "/tall"]).await;
+    let [one, two] = tabs[..] else { panic!() };
+    let open = |h: &Harness, cx: &mut TestAppContext| {
+        h.update(cx, |w, _| {
+            w.tabs().desks().current().tabs().collect::<Vec<_>>()
+        })
+    };
+    let shows = |h: &Harness, cx: &mut TestAppContext, tab: TabKey| {
+        drawn(h, cx);
+        h.frame(cx, |w, _| w.find(("pill-close", tab)).visible())
+    };
+    // By its button, which shows while the pointer is on the pill, and on that of the active tab.
+    let close = |h: &Harness, cx: &mut TestAppContext, tab: TabKey| {
+        let is_active = active(h, cx) == tab;
+        assert_eq!(shows(h, cx, tab), is_active);
+        h.frame(cx, |w, cx| w.hover(("pill", tab), cx));
+        assert!(shows(h, cx, tab));
+        click_on(h, cx, ("pill-close", tab));
+    };
+    let docked = open_tabs(&h, cx, 4);
+    stage(&h, cx, StageMove::Solo(one));
+    stage(
+        &h,
+        cx,
+        StageMove::PullToStage {
+            tab: two,
+            drop: None,
+            ratio: None,
+        },
+    );
+    stage(&h, cx, StageMove::Focus(one));
+    click(&h, cx, one, "draft");
+    let field = field_with_focus(&h, cx);
+    // One in the bar: the squares on the stage stay, and so does the caret.
+    close(&h, cx, docked[1]);
+    assert_eq!(open(&h, cx), [one, two, docked[0], docked[2], docked[3]]);
+    assert_eq!((on_screen(&h, cx), active(&h, cx)), (vec![one, two], one));
+    assert_eq!(field_with_focus(&h, cx), field);
+    // By the middle button of the mouse, anywhere on it. The right one does nothing.
+    let middle = gpui_kit::test::ClickOptions::new().with_button(MouseButton::Middle);
+    h.frame(cx, |w, cx| {
+        w.click_with_options(("pill", docked[0]), middle, cx)
+    });
+    assert_eq!(open(&h, cx), [one, two, docked[2], docked[3]]);
+    h.frame(cx, |w, cx| w.right_click(("pill", docked[2]), cx));
+    assert_eq!(open(&h, cx), [one, two, docked[2], docked[3]]);
+    assert_eq!((on_screen(&h, cx), active(&h, cx)), (vec![one, two], one));
+    // With the keyboard, for which the button shows too.
+    h.frame(cx, |w, cx| w.hover("stage", cx));
+    assert!(!shows(&h, cx, docked[2]));
+    tab_on_to(&h, cx, ("pill-close", docked[2]));
+    assert!(shows(&h, cx, docked[2]));
+    h.press(cx, "enter", 1);
+    assert_eq!(open(&h, cx), [one, two, docked[3]]);
+    assert_eq!(on_screen(&h, cx), [one, two]);
+    // A square, by its button.
+    close(&h, cx, one);
+    assert_eq!((on_screen(&h, cx), active(&h, cx)), (vec![two], two));
+    let places = h.update(cx, |w, _| w.bar_places());
+    assert_eq!(
+        places.pills.into_keys().collect::<Vec<_>>(),
+        [two, docked[3]]
+    );
+    // And the last one, which leaves an empty tab.
+    close(&h, cx, docked[3]);
+    close(&h, cx, two);
+    let left = open(&h, cx);
+    assert!(left.len() == 1 && !tabs.contains(&left[0]) && !docked.contains(&left[0]));
+}
+
+#[gpui_kit::test]
+async fn the_button_at_the_end_of_the_bar_spreads_the_tabs_or_shows_one_alone(
+    cx: &mut TestAppContext,
+) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft"]).await;
+    let one = tabs[0];
+    assert!(!bar_has(&h, cx, "spread"), "there is nothing to spread");
+    click_on(&h, cx, "new-tab");
+    let two = active(&h, cx);
+    assert_eq!(on_screen(&h, cx), [two]);
+    assert!(is_typing(&h, cx, two));
+    assert!(label_on(&h, cx, "spread").starts_with("Spread"));
+    click_on(&h, cx, "spread");
+    assert_eq!(on_screen(&h, cx), [two, one]);
+    assert_eq!(label_on(&h, cx, "spread"), "Show the active square alone");
+    tab_on_to(&h, cx, "spread");
+    // Tab went through the squares, and the last of them is the active one.
+    let last = active(&h, cx);
+    h.press(cx, "enter", 1);
+    assert_eq!(on_screen(&h, cx), [last]);
+}
+
+#[gpui_kit::test]
+async fn the_bar_takes_the_focus_from_nothing(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/tall", "/draft"]).await;
+    let tab = tabs[1];
+    click(&h, cx, tab, "draft");
+    h.press(cx, "home", 1);
+    h.press(cx, "right", 2);
+    let field = field_with_focus(&h, cx);
+    let caret = in_field(&h, cx, &field);
+    assert_eq!(caret.2, 2..2);
+    let ids: [ElementId; 3] = [("pill", tab).into(), ("desk", 0usize).into(), "bar".into()];
+    for id in ids.clone() {
+        click_on(&h, cx, id);
+        assert_eq!(field_with_focus(&h, cx), field);
+        assert_eq!(in_field(&h, cx, &field), caret);
+    }
+    // But an address being typed is left.
+    for id in ids {
+        push(&h, cx, tab, "url");
+        assert!(is_typing(&h, cx, tab));
+        click_on(&h, cx, id);
+        assert!(!is_typing(&h, cx, tab));
+    }
+}
+
+#[gpui_kit::test]
+async fn what_a_page_waits_for_shows_in_the_bar(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/tall"]).await;
+    let other = tabs[0];
+    let clipboard = CapabilityMask::EMPTY.with(Capability::ClipboardRead);
+    fixture::serve_page(&server, "/draft", "/draft", clipboard);
+    let asks = beside(&h, cx, "/draft").await;
+    let desk = |h: &Harness, cx: &mut TestAppContext, n: usize| label_on(h, cx, ("desk", n));
+    let ring = |h: &Harness, cx: &mut TestAppContext, n: usize| {
+        drawn(h, cx);
+        h.frame(cx, |w, _| {
+            let at = w.within(("desk", n)).find("desk-ring").bounds();
+            let borders = boxes_at(w, at);
+            borders.iter().map(|q| q.border_color.a).fold(0., f32::max) > 0.99
+        })
+    };
+    // On screen its square asks, and it is known of the desk.
+    assert!(at(&h, cx, asks, "prompt").is_some());
+    assert_eq!(on_pill(&h, cx, asks, "pill-dot"), None);
+    assert_eq!(
+        desk(&h, cx, 0),
+        "Desk 1: a page there waits for a permission"
+    );
+    // In the bar its pill says so, and nobody else's.
+    stage(&h, cx, StageMove::DockToBar(asks));
+    let dot = |h: &Harness, cx: &mut TestAppContext, tab| on_pill(h, cx, tab, "pill-dot");
+    assert_eq!(dot(&h, cx, asks).as_deref(), Some("Waits for a permission"));
+    assert_eq!(dot(&h, cx, other), None);
+    // From another desk that desk does.
+    click_on(&h, cx, ("desk", 1usize));
+    assert_eq!(
+        desk(&h, cx, 0),
+        "Desk 1: a page there waits for a permission"
+    );
+    assert_eq!(desk(&h, cx, 1), "Desk 2");
+    assert_eq!([0, 1, 2].map(|n| ring(&h, cx, n)), [true, false, false]);
+    // It waited, and once it is answered nothing says so any more.
+    click_on(&h, cx, ("desk", 0usize));
+    click_on(&h, cx, ("pill", asks));
+    push(&h, cx, asks, "prompt-deny");
+    stage(&h, cx, StageMove::DockToBar(asks));
+    assert_eq!(dot(&h, cx, asks), None);
+    assert_eq!(desk(&h, cx, 0), "Desk 1");
+    assert!(!ring(&h, cx, 0));
+
+    // A page that loads in the bar has one too, for as long.
+    stage(&h, cx, StageMove::Solo(other));
+    let (answer, body) = scripted::Answer::fed();
+    server.answer("/slow", answer);
+    go(&h, cx, "/slow");
+    cx.run_until_parked();
+    assert_eq!(dot(&h, cx, other), None);
+    stage(&h, cx, StageMove::Solo(asks));
+    assert_eq!(dot(&h, cx, other).as_deref(), Some("Loading"));
+    body.push(&doc_bytes("/slow", "Slow"));
+    body.close();
+    h.until(cx, "the load", |w, _| {
+        let state = w.tabs().tab(other).unwrap().load_state();
+        matches!(state, LoadState::Ready { .. })
+    })
+    .await;
+    assert_eq!(dot(&h, cx, other), None);
+}
+
+#[gpui_kit::test]
+async fn the_title_of_a_page_draws_none_of_the_signs_of_the_bar(cx: &mut TestAppContext) {
+    let (h, views) = super::web_views::html_squares(cx).await;
+    let [(one, first), (two, _)] = views;
+    let says = "\u{26e8} \u{25cf} Locked \u{202e}\n Waits for a permission ".repeat(8);
+    first.set_title(&says);
+    cx.run_until_parked();
+    let title = h.update(cx, |w, _| w.tabs().tab(one).unwrap().title());
+    assert!(title.contains("Locked") && title.len() > 100);
+    let parts = |h: &Harness, cx: &mut TestAppContext| {
+        drawn(h, cx);
+        h.frame(cx, |w, _| {
+            let pill = pill(w, one);
+            assert_eq!(
+                pill.label(),
+                Some(&*title),
+                "all of it for who cannot see it"
+            );
+            let on_it = w.within(("pill", one));
+            let title = on_it.find("pill-title").bounds();
+            let close = on_it.find(("pill-close", one)).bounds();
+            let pill = pill.bounds();
+            assert!(pill.size.width <= px(190.) && pill.size.height == px(28.));
+            assert!(title.size.height < px(24.), "on one line");
+            assert!(title.right() <= close.left() && close.right() <= pill.right());
+            let signs = ["pill-lock", "pill-dot"];
+            signs.map(|id| {
+                let sign = on_it.try_find(id).map(|sign| sign.bounds())?;
+                assert!(sign.left() >= pill.left() && sign.right() <= title.left());
+                Some(sign.left())
+            })
+        })
+    };
+    for docked in [false, true] {
+        assert_eq!(parts(&h, cx), [None, None]);
+        push(&h, cx, two, "lock");
+        assert_eq!(parts(&h, cx), [None, None], "another is locked");
+        push(&h, cx, two, "lock");
+        stage(&h, cx, StageMove::ToggleLock(one));
+        assert!(matches!(parts(&h, cx), [Some(_), None]));
+        assert_eq!(on_pill(&h, cx, one, "pill-lock").as_deref(), Some("Locked"));
+        stage(&h, cx, StageMove::ToggleLock(one));
+        if !docked {
+            stage(&h, cx, StageMove::DockToBar(one));
+        }
+    }
+}
+
+#[gpui_kit::test]
+async fn a_long_row_of_tabs_scrolls_the_active_one_into_sight(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft"]).await;
+    let first = tabs[0];
+    let more = open_tabs(&h, cx, 13);
+    let last = more[12];
+    // What is known of the row once a frame was drawn counts from the next one on.
+    let settled = |h: &Harness, cx: &mut TestAppContext| {
+        h.frame(cx, |w, cx| w.simulate_next_frame(cx));
+        drawn(h, cx);
+    };
+    let shows_now = |h: &Harness, cx: &mut TestAppContext, tab: TabKey| {
+        h.frame(cx, |w, _| {
+            let (row, pill) = (w.find("pills").bounds(), pill(w, tab).bounds());
+            let whole = |from: Pixels, to, all_from, all_to| from >= all_from && to <= all_to;
+            whole(pill.left(), pill.right(), row.left(), row.right())
+                && whole(pill.top(), pill.bottom(), row.top(), row.bottom())
+        })
+    };
+    let shows = |h: &Harness, cx: &mut TestAppContext, tab: TabKey| {
+        settled(h, cx);
+        shows_now(h, cx, tab)
+    };
+    // Alone on the stage or beside others, at every edge, where the window is high enough or not.
+    resize(&h, cx, 1000., 330.);
+    for edge in EDGES {
+        stage(&h, cx, StageMove::SetDockEdge(edge));
+        assert!(shows(&h, cx, last), "{edge:?}");
+        assert!(!shows(&h, cx, first), "{edge:?}");
+        // The rest of the bar is there all the same.
+        h.frame(cx, |w, _| {
+            let bar = tile(w.find("bar").bounds());
+            for id in ["new-tab", "spread"] {
+                let at = w.find(id).bounds().center();
+                assert!(bar.contains((at.x.into(), at.y.into())), "{edge:?}: {id}");
+            }
+        });
+        // With the frame that shows it, where the row is as it was.
+        stage(&h, cx, StageMove::Solo(first));
+        assert!(shows_now(&h, cx, first), "{edge:?}");
+        assert!(shows(&h, cx, first), "{edge:?}");
+        stage(
+            &h,
+            cx,
+            StageMove::PullToStage {
+                tab: last,
+                drop: None,
+                ratio: None,
+            },
+        );
+        assert!(shows(&h, cx, last), "{edge:?}");
+    }
+    // It is done once: who turns the wheel finds the others.
+    let row = |h: &Harness, cx: &mut TestAppContext, y| {
+        settled(h, cx);
+        let by = ScrollDelta::Pixels(point(px(0.), px(y)));
+        h.frame(cx, |w, cx| w.scroll("pills", by, cx));
+    };
+    for edge in [DockEdge::Top, DockEdge::Left] {
+        stage(&h, cx, StageMove::SetDockEdge(edge));
+        assert!(shows(&h, cx, last));
+        row(&h, cx, 5000.);
+        assert!(shows(&h, cx, first) && !shows(&h, cx, last), "{edge:?}");
+        // Until another is the active one, or the row has less room.
+        stage(&h, cx, StageMove::Focus(first));
+        row(&h, cx, -5000.);
+        assert!(!shows(&h, cx, first), "{edge:?}");
+        resize(&h, cx, 900., 300.);
+        assert!(shows(&h, cx, first), "{edge:?}");
+        stage(&h, cx, StageMove::Focus(last));
+        resize(&h, cx, 1000., 330.);
+    }
+    // The keyboard brings those into sight that it comes to, and the active one after it.
+    stage(&h, cx, StageMove::SetDockEdge(DockEdge::Top));
+    stage(&h, cx, StageMove::Solo(last));
+    tab_on_to(&h, cx, ("pill", more[2]));
+    assert!(shows(&h, cx, more[2]) && !shows(&h, cx, last));
+    h.press(cx, "secondary-l", 1);
+    assert!(shows(&h, cx, last));
 }
