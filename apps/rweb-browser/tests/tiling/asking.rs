@@ -1928,7 +1928,7 @@ async fn a_selection_is_asked_about_beside_its_page(cx: &mut TestAppContext) {
     assert_eq!(on_screen(&h, cx), [page, one]);
     first.send(&chat("It is made of wool."));
     shows(&h, cx, one, "It is made of wool.").await;
-    assert!(said(&h, cx, one).starts_with("Explain the passage\nA felt hat\n"));
+    assert!(said(&h, cx, one).starts_with("Explain this passage\nA felt hat\n"));
     let sent = sent_since(&service, 0);
     assert!(
         sent.contains("A felt hat") && sent.contains("/hats"),
@@ -2056,7 +2056,7 @@ async fn no_other_service_is_asked_than_the_button_named(cx: &mut TestAppContext
     });
     assert_eq!(service.asked().len(), asked);
     for tab in [first, second] {
-        assert!(!said(&h, cx, tab).contains("Explain the passage"));
+        assert!(!said(&h, cx, tab).contains("Explain this passage"));
     }
     // Now one does, and that one is asked.
     assert_eq!(offered(&h, cx, page), ["Ask ChatGPT beside", "Search"]);
@@ -2073,12 +2073,6 @@ async fn what_is_no_passage_is_not_offered(cx: &mut TestAppContext) {
     let page = document(&h, cx, &server, "/a", &["Above.", "Oh, a hat.", &long]).await;
     // A letter or two, and a page. The commands do nothing either.
     select(&h, cx, page, "Oh");
-    assert_eq!(
-        (offered(&h, cx, page), commands_offered(&h, cx)),
-        (vec![], [false; 2])
-    );
-    h.press(cx, "secondary-a", 1);
-    assert!(selected(&h, cx, page).len() > 300);
     assert_eq!(
         (offered(&h, cx, page), commands_offered(&h, cx)),
         (vec![], [false; 2])

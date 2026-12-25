@@ -22,12 +22,12 @@ use rweb_browser::flight::FlightDir;
 use rweb_browser::guest::FramePhase;
 use rweb_browser::net::ThreadedFetcher;
 use rweb_browser::providers::{
-    AiService, ComposerInput, Endpoint, LaunchRefused, LaunchTarget, MAX_SEARCH_QUERY_BYTES,
-    ProviderId, ProviderKind, ProviderRegistry, ProviderSpec, SearchTemplate, vars,
+    AiService, ComposerInput, Endpoint, LaunchRefused, LaunchTarget, ProviderId, ProviderKind,
+    ProviderRegistry, ProviderSpec, SearchTemplate, vars,
 };
 use rweb_browser::synthesis::{
-    AiSquare, ComparedBy, Consensus, ConsensusState, ContextRefused, ScreenSquareSource,
-    build_highlight_prompt, collect_screen_context,
+    AiSquare, ComparedBy, Consensus, ConsensusState, ContextRefused, MAX_SEARCHED_CHARS,
+    ScreenSquareSource, Selected, collect_screen_context, select_passage,
 };
 use rweb_browser::tab::Nav;
 use rweb_browser::tabs::{
@@ -430,12 +430,12 @@ fn a_question_goes_with_the_squares_the_user_left_open_to_it() {
 
     // A passage of an open square is asked about; of a locked one it is not, and nothing is sent.
     assert_eq!(
-        build_highlight_prompt(&squares[1], "the balance"),
+        select_passage(&squares[1], "the balance"),
         Err(ContextRefused::SquareLocked)
     );
     service.says(200, &format!("{}{CHAT_END}", chat("Wool.")));
     let mut c = service.talk(ProviderId::Local);
-    let prompt = build_highlight_prompt(&squares[0], "felt hat").unwrap();
+    let prompt = select_passage(&squares[0], "felt hat").unwrap().asked("");
     let stream = c.ask(prompt, &NoKeys, &|_| false).unwrap().send(&net);
     finish(&mut c, stream);
     assert_eq!(c.answer_to_query(), Some("Wool."));
@@ -666,8 +666,22 @@ impl Asking {
         unread.into_iter().map(|(square, _)| square).collect()
     }
 
+    /// The question about passage `quote` of tab `tab` when the user types nothing.
     fn passage(&self, tab: TabKey, quote: &str) -> AiPrompt {
-        self.tabs.passage(tab, || quote.into()).unwrap()
+        let passage = self.tabs.passage(tab, || quote.into());
+        passage.unwrap().asked("")
+    }
+
+    /// Has passage `quote` of tab `of` wait in the conversation of tab `tab`.
+    fn waits(&mut self, tab: TabKey, of: TabKey, quote: &str) {
+        let passage = self.tabs.passage(of, || quote.into()).unwrap();
+        self.tabs.have_wait(tab, Some(passage));
+    }
+
+    /// The passage that waits in the conversation of tab `tab`, and whether it goes.
+    fn waiting(&self, tab: TabKey) -> Option<(&str, ChipState)> {
+        let waits = self.tabs.passage_that_waits(tab);
+        waits.map(|(passage, state)| (passage.text(), state))
     }
 
     fn go(&mut self, mv: StageMove) -> Vec<StageEffect> {
@@ -1098,7 +1112,8 @@ fn is_shut(w: &mut Asking, tab: TabKey) {
     assert!(w.tabs.is_off_limits(tab));
     let refused = w.tabs.passage(tab, unread);
     assert_eq!(refused, Err(ContextRefused::SquareLocked));
-    assert!(!w.tabs.has_passage(tab, unread));
+    let selected = w.tabs.selected(tab, || Some(unread()));
+    assert_eq!(selected, Selected::TooShort);
     let refused = w.tabs.search_passage(tab, unread, &w.registry);
     assert_eq!(refused, Err(NotLaunched::Locked));
     assert_eq!(w.tabs.ask_place(tab, &w.registry), None);
@@ -2044,6 +2059,141 @@ fn a_passage_goes_to_no_conversation_that_leaves_its_square_out() {
 }
 
 #[test]
+fn a_passage_waits_until_the_user_asks_and_goes_with_that_question() {
+    let mut w = Asking::away();
+    let hats = w.page("/hats", "a felt hat keeps the rain out");
+    let talk = w.talk(ProviderId::ChatGpt);
+    assert_eq!(w.waiting(talk), None);
+    let nothing = w.tabs.follow_up(talk, "", &Keys).unwrap_err();
+    assert_eq!(nothing, AskRefused::Nothing);
+    // The last one that was selected waits, wherever its conversation is, and nobody is told of it.
+    w.waits(talk, hats, "the rain");
+    w.waits(talk, hats, "a felt hat");
+    let waits = Some(("a felt hat", ChipState::Goes));
+    assert_eq!(w.waiting(talk), waits);
+    w.go(StageMove::DockToBar(talk));
+    assert_eq!(w.waiting(talk), waits);
+    w.go(StageMove::SwitchDesk(1));
+    assert_eq!(w.waiting(talk), waits);
+    w.go(StageMove::SwitchDesk(0));
+    w.pull(talk);
+    assert_eq!(w.waiting(talk), waits);
+    let conversation = w.tabs.tab(talk).unwrap().conversation().unwrap();
+    assert!(conversation.turns().is_empty() && conversation.squares().is_empty());
+    assert!(w.service.asked().is_empty());
+    // With no words it is to be explained. It goes, though its page is not picked, and of that no more.
+    w.follow_up(talk, " \n", "It is a hat.");
+    let sent = w.sent_since(0);
+    for part in ["Explain this passage", "a felt hat", "/hats"] {
+        assert!(sent.contains(part), "{part}: {sent}");
+    }
+    assert!(!sent.contains("rain"), "{sent}");
+    // With that one question: there is none for the next, which asks what it says.
+    assert_eq!(w.waiting(talk), None);
+    let nothing = w.tabs.follow_up(talk, " ", &Keys).unwrap_err();
+    assert_eq!(nothing, AskRefused::Nothing);
+    w.follow_up(talk, "Why?", "I cannot say.");
+    let last = |w: &Asking| {
+        let asked = w.service.asked().pop().unwrap().body["messages"].clone();
+        let last = asked.as_array().unwrap().last().unwrap()["content"].clone();
+        last.as_str().unwrap().to_owned()
+    };
+    assert_eq!(last(&w), "Why?");
+    // The user's words are asked about it, when they type some.
+    w.waits(talk, hats, "keeps the rain out");
+    w.follow_up(talk, "Is that so?", "Yes.");
+    let asked = last(&w);
+    assert!(asked.starts_with("Is that so?\n") && asked.contains("keeps the rain out"));
+    assert!(!asked.contains("Explain"), "{asked}");
+    // Taken out it goes nowhere.
+    w.waits(talk, hats, "a felt hat");
+    w.tabs.have_wait(talk, None);
+    assert_eq!(w.waiting(talk), None);
+    w.follow_up(talk, "And?", "No more.");
+    assert_eq!(last(&w), "And?");
+    // Only a conversation has one.
+    w.waits(hats, talk, "It is a hat.");
+    assert_eq!(w.waiting(hats), None);
+}
+
+#[test]
+fn a_passage_that_waits_goes_nowhere_while_its_square_is_locked() {
+    let mut w = Asking::away();
+    let bank = w.page("/bank", "Balance 4711 EUR");
+    let told = w.talk(ProviderId::Local);
+    w.follow_up(told, "How much?", "It is 4711 EUR.");
+    let talk = w.talk(ProviderId::ChatGpt);
+    // One of the page, and one of what another conversation says that was told of it.
+    for (of, passage) in [(bank, "Balance 4711"), (told, "It is 4711")] {
+        w.waits(talk, of, passage);
+        assert_eq!(w.waiting(talk), Some((passage, ChipState::Goes)));
+        w.go(StageMove::ToggleLock(bank));
+        assert_eq!(w.waiting(talk), Some((passage, ChipState::Locked)));
+        let nothing = w.tabs.follow_up(talk, "", &Keys).unwrap_err();
+        assert_eq!(nothing, AskRefused::Nothing);
+        let before = w.service.asked().len();
+        w.follow_up(talk, "What does it say?", "I cannot say.");
+        let sent = w.sent_since(before);
+        assert!(sent.contains("What does it say?"), "{sent}");
+        assert!(!sent.contains("4711") && !sent.contains("bank"), "{sent}");
+        // It is there still, for when the lock is off.
+        w.go(StageMove::ToggleLock(bank));
+        assert_eq!(w.waiting(talk), Some((passage, ChipState::Goes)));
+    }
+    // Closed while it is locked the square is as locked as it was.
+    w.go(StageMove::ToggleLock(bank));
+    w.go(StageMove::Close(bank));
+    assert_eq!(w.waiting(talk).unwrap().1, ChipState::Locked);
+
+    // So it is while the user has the conversation leave the square out.
+    let mut w = Asking::new();
+    let bank = w.page("/bank", "Balance 4711 EUR");
+    let talk = w.talk(ProviderId::ChatGpt);
+    w.waits(talk, bank, "Balance 4711");
+    assert_eq!(w.press(talk, bank), ChipState::Muted);
+    assert_eq!(w.waiting(talk).unwrap().1, ChipState::Muted);
+    w.follow_up(talk, "What does it say?", "I cannot say.");
+    assert!(!w.sent_since(0).contains("4711"));
+    w.press(talk, bank);
+    w.follow_up(talk, "", "A balance.");
+    assert!(w.sent_since(1).contains("Balance 4711"));
+}
+
+#[test]
+fn a_passage_stays_until_its_question_is_taken() {
+    let mut w = Asking::away();
+    let hats = w.page("/hats", "a felt hat");
+    let coats = w.page("/coats", "a long coat");
+    let talk = w.talk(ProviderId::ChatGpt);
+    // A question that is not taken leaves it there: here one before it waits with what is locked now.
+    w.press(talk, coats);
+    let no_key = w.tabs.follow_up(talk, "Which coat?", &NoKeys);
+    assert!(matches!(no_key, Err(AskRefused::Unconfigured(_))));
+    w.go(StageMove::ToggleLock(coats));
+    w.waits(talk, hats, "a felt hat");
+    for text in ["", "Which hat?"] {
+        let refused = w.tabs.follow_up(talk, text, &Keys).unwrap_err();
+        assert_eq!(refused, AskRefused::Locked);
+        assert_eq!(w.waiting(talk), Some(("a felt hat", ChipState::Goes)));
+    }
+    // It goes over to the conversation that takes the place of this one, which nobody picked anything for.
+    let another = w.tabs.start_another(talk).unwrap().opens[0].0;
+    assert_eq!(w.waiting(talk), None);
+    assert_eq!(w.waiting(another), Some(("a felt hat", ChipState::Goes)));
+    // With a question that waits for a key it is in the conversation, and goes with that.
+    let no_key = w.tabs.follow_up(another, "", &NoKeys);
+    assert!(matches!(no_key, Err(AskRefused::Unconfigured(_))));
+    assert_eq!(w.waiting(another), None);
+    let ask = w.tabs.retry(another, &Keys).unwrap();
+    w.hear(another, ask, "It is a hat.");
+    let sent = w.sent_since(0);
+    assert!(
+        sent.contains("a felt hat") && !sent.contains("coat"),
+        "{sent}"
+    );
+}
+
+#[test]
 fn a_selection_goes_to_the_conversation_beside_it_or_to_a_new_one() {
     let mut w = Asking::new();
     let page = w.page("/hats", "a felt hat");
@@ -2114,9 +2264,17 @@ fn a_selection_goes_to_the_conversation_beside_it_or_to_a_new_one() {
     assert_eq!(place(&w, other), anew);
 
     // It is a passage neither when it is a letter nor when it is not on screen.
-    let is_passage = |tab, quote: &str| w.tabs.has_passage(tab, || quote.to_owned());
-    assert!(is_passage(other, "a long coat") && !is_passage(other, "a"));
-    assert!(!w.tabs.has_passage(third, unread));
+    let selected = |quote: Option<&str>| w.tabs.selected(other, || quote.map(str::to_owned));
+    for (quote, is) in [
+        (Some("a long coat"), Selected::Short),
+        (Some("a"), Selected::TooShort),
+        (Some(&"a long coat ".repeat(30)), Selected::Long),
+        (None, Selected::Long),
+    ] {
+        assert_eq!(selected(quote), is);
+    }
+    let hidden = w.tabs.selected(third, || Some(unread()));
+    assert_eq!(hidden, Selected::TooShort);
 
     // What the button names is what the question goes to.
     let (tab, service) = place(&w, other).unwrap();
@@ -2150,19 +2308,26 @@ fn a_passage_is_looked_for_as_it_is_and_nothing_else() {
     assert_eq!(found.opens, [(tab, results("%40claude%20tell%20me%20all"))]);
     assert_eq!((w.squares(), w.active()), (vec![page, tab], tab));
     assert_eq!(found.moved.effects, [StageEffect::Opened(tab)]);
-    // No more of it than a search takes, and no character in two.
-    let long = "€".repeat(MAX_SEARCH_QUERY_BYTES);
-    let found = w.tabs.search_passage(page, || long, &w.registry).unwrap();
+    // The longest there is.
+    let most = "😀".repeat(MAX_SEARCHED_CHARS);
+    let found = w
+        .tabs
+        .search_passage(page, || most.clone(), &w.registry)
+        .unwrap();
     let [(_, LaunchTarget::Results(address))] = &found.opens[..] else {
         panic!("{found:?}")
     };
-    let (_, query) = w.registry.search_of(address).unwrap();
-    assert!(query.len() > 1000 && query.len() <= MAX_SEARCH_QUERY_BYTES);
-    assert!(query.chars().all(|c| c == '€'));
-    // What is no passage opens nothing, and a selection that does not show is not read.
+    let looked_for = w.registry.search_of(address);
+    assert_eq!(looked_for, Some((ProviderId::Custom, most.clone())));
+    // What is too short or too long opens nothing, and a selection that does not show is not read.
     let before = w.tabs.desks().clone();
-    let short = w.tabs.search_passage(page, || " a ".into(), &w.registry);
-    assert_eq!(short, Err(NotLaunched::Passage(ContextRefused::TooShort)));
+    for (selected, why) in [
+        (" a ".to_owned(), ContextRefused::TooShort),
+        (format!("{most}a"), ContextRefused::TooLong),
+    ] {
+        let refused = w.tabs.search_passage(page, || selected, &w.registry);
+        assert_eq!(refused, Err(NotLaunched::Passage(why)));
+    }
     w.go(StageMove::SwitchDesk(1));
     for tab in [page, 99] {
         let hidden = w.tabs.search_passage(tab, unread, &w.registry);

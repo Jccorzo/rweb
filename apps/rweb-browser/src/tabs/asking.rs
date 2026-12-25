@@ -30,7 +30,9 @@ use std::fmt;
 
 use super::{Moved, Tabs};
 use crate::address::Address;
-use crate::ai::{AiConversation, AiEvent, AiPrompt, Ask, AskRefused, Piece, one_line, seen};
+use crate::ai::{
+    AiConversation, AiEvent, AiPrompt, Ask, AskRefused, Passage, Piece, one_line, seen,
+};
 use crate::bsp::MAX_STAGE_TILES;
 use crate::desks::{Desk, Desks, StageEffect, StageMove, StageRefused};
 use crate::providers::{
@@ -38,15 +40,15 @@ use crate::providers::{
     ProviderClass, ProviderId, ProviderLaunch, ProviderRegistry, SecretLookup,
 };
 use crate::synthesis::{
-    self, AiSquare, Consensus, ContextRefused, MAX_QUOTE_BYTES, ScreenSquareSource,
-    build_highlight_prompt, collect_screen_context,
+    self, AiSquare, Consensus, ContextRefused, MAX_SEARCHED_CHARS, ScreenSquareSource, Selected,
+    collect_screen_context, select_passage,
 };
 use crate::tab::{BrowserTab, Nav, PageView, Revision};
 use crate::web::TabKey;
 
-// There is a square for each service of a query, and a passage is no longer than a search takes.
+// There is a square for each service of a query, and a search takes every selection that is looked for.
 const _: () = assert!(MAX_LAUNCH_PROVIDERS <= MAX_STAGE_TILES);
-const _: () = assert!(MAX_QUOTE_BYTES <= MAX_SEARCH_QUERY_BYTES);
+const _: () = assert!(MAX_SEARCHED_CHARS * char::MAX_LEN_UTF8 <= MAX_SEARCH_QUERY_BYTES);
 
 /// Where what the user asked for opens. What is for several services takes the stage in every case, and
 /// the squares that were there go to the bar.
@@ -81,7 +83,7 @@ pub enum NotLaunched {
     Stage(StageRefused),
     /// It is about a square that is off limits ([`Tabs::is_off_limits`]).
     Locked,
-    /// There is no passage to look for.
+    /// What is selected cannot be looked for.
     Passage(ContextRefused),
     /// The tab does not show, or not any more, what it was asked about: a conversation, or the results
     /// of a search.
@@ -385,10 +387,12 @@ impl Tabs {
         say(conversation, &|square| is_kept_from(desks, tab, square))
     }
 
-    /// Asks `text` in the conversation of tab `tab`, with the text of the other squares on screen: what
-    /// the window has to send, and the squares that had no text to go along, with what they showed then
-    /// ([`Tabs::chips`]). One that is locked or left out is not read, nor is a conversation that was told
-    /// of such a one.
+    /// Asks `text` in the conversation of tab `tab`, with the text of the other squares on screen that go
+    /// with it, and about the passage that waits there ([`Tabs::have_wait`]), which goes with this one
+    /// question: what the window has to send, and the squares that had no text to go along, with what they
+    /// showed then ([`Tabs::chips`]). No other square is read. A passage that may not go now stays where it
+    /// is, and the question goes without it. With no text it is asked what the passage says
+    /// ([`Passage::asked`]).
     pub fn follow_up(
         &mut self,
         tab: TabKey,
@@ -399,8 +403,11 @@ impl Tabs {
         if page.and_then(BrowserTab::conversation).is_none() {
             return Err(AskRefused::NoConversation);
         }
+        let passage = self.passage_that_waits(tab);
+        let passage = passage.filter(|(_, state)| *state == ChipState::Goes);
+        let passage = passage.map(|(passage, _)| passage.clone());
         // Nothing is read for no question.
-        if seen(text).trim().is_empty() {
+        if passage.is_none() && seen(text).trim().is_empty() {
             return Err(AskRefused::Nothing);
         }
         // A square that has no text goes on the list of those: there is nothing to read of it.
@@ -429,8 +436,18 @@ impl Tabs {
         let unread = context.unread.into_iter();
         let unread = unread.filter_map(|square| Some((square, self.tab(square)?.revision())));
         let unread = unread.collect();
-        let prompt = AiPrompt::new(text).with(context.sources);
-        Ok((self.ask(tab, prompt, secrets)?, unread))
+        let is_about_it = passage.is_some();
+        let prompt = match passage {
+            Some(passage) => passage.asked(text),
+            None => AiPrompt::new(text),
+        };
+        let asked = self.ask(tab, prompt.with(context.sources), secrets);
+        // Without a key the conversation has the question too, and its passage.
+        let is_taken = matches!(asked, Ok(_) | Err(AskRefused::Unconfigured(_)));
+        if is_about_it && is_taken {
+            self.have_wait(tab, None);
+        }
+        Ok((asked?, unread))
     }
 
     /// Stops the answer under way in the conversation of tab `tab`: what had come of it stays.
@@ -504,41 +521,71 @@ impl Tabs {
 
     // --- A passage -----------------------------------------------------------------------------
 
-    /// The question about the passage the user selected in square `tab`, for [`Tabs::ask`]. `quote`
-    /// reads the selection, and is called only when the square is on screen and not off limits.
+    /// The passage the user selected in square `tab`, to be asked about. `quote` reads the selection, and
+    /// is called only when the square is on screen and not off limits.
     pub fn passage(
         &self,
         tab: TabKey,
         quote: impl FnOnce() -> String,
-    ) -> Result<AiPrompt, ContextRefused> {
+    ) -> Result<Passage, ContextRefused> {
+        let quote = self.selection(tab, quote)?;
+        select_passage(&self.source(tab, String::new()), &quote)
+    }
+
+    /// What `quote` reads of what is selected in square `tab`, if anything may be told of that.
+    fn selection<T>(&self, tab: TabKey, quote: impl FnOnce() -> T) -> Result<T, ContextRefused> {
         if self.is_off_limits(tab) {
             return Err(ContextRefused::SquareLocked);
         }
         let may = self.desks.may_read(None, tab);
         may.map_err(|_| ContextRefused::NotOnScreen)?;
-        build_highlight_prompt(&self.source(tab, String::new()), &quote())
+        Ok(quote())
     }
 
-    /// Whether the user selected a passage in square `tab` that can be asked about or looked for
-    /// ([`synthesis::is_passage`]). `quote` reads the selection, and is called as for the passage itself
-    /// ([`Tabs::passage`]): of a square that is off limits nobody is told even how long it is.
-    pub fn has_passage(&self, tab: TabKey, quote: impl FnOnce() -> String) -> bool {
-        !self.is_off_limits(tab)
-            && self.desks.may_read(None, tab).is_ok()
-            && synthesis::is_passage(&quote())
+    /// What can be done with the text the user selected in square `tab`. `quote` reads the selection, or
+    /// gives nothing for one that is longer than anybody would look for, and is called as for the passage
+    /// itself ([`Tabs::passage`]): of a square that is off limits nobody is told even how long it is.
+    pub fn selected(&self, tab: TabKey, quote: impl FnOnce() -> Option<String>) -> Selected {
+        match self.selection(tab, quote) {
+            Ok(Some(quote)) => Selected::of(&quote),
+            Ok(None) => Selected::Long,
+            Err(_) => Selected::TooShort,
+        }
     }
 
-    /// Looks for the passage the user selected in square `tab` with their web search, in a square beside
-    /// it. As for a question about it ([`Tabs::passage`]), nothing of a square off limits is looked for.
+    /// Has `passage` wait in the conversation of tab `tab` for the user's next question there, in the place
+    /// of the one that does, or takes that out. Nothing goes to a service before they ask.
+    pub fn have_wait(&mut self, tab: TabKey, passage: Option<Passage>) {
+        if let Some(conversation) = self.tab_mut(tab).and_then(BrowserTab::conversation_mut) {
+            conversation.have_wait(passage);
+        }
+    }
+
+    /// The passage that waits in the conversation of tab `tab`, and whether it goes with the next question:
+    /// not while a square is locked or left out that it is from, or that the conversation it is from was
+    /// told of.
+    pub fn passage_that_waits(&self, tab: TabKey) -> Option<(&Passage, ChipState)> {
+        let passage = self.tab(tab)?.conversation()?.passage()?;
+        let state = if passage.squares().any(|square| self.desks.is_locked(square)) {
+            ChipState::Locked
+        } else if (passage.squares()).any(|square| leaves_out(&self.desks, tab, square)) {
+            ChipState::Muted
+        } else {
+            ChipState::Goes
+        };
+        Some((passage, state))
+    }
+
+    /// Looks for what the user selected in square `tab` with their web search, in a square beside it. As
+    /// for a question about it ([`Tabs::passage`]), nothing of a square off limits is looked for.
     pub fn search_passage(
         &mut self,
         tab: TabKey,
         quote: impl FnOnce() -> String,
         registry: &ProviderRegistry,
     ) -> Result<Launched, NotLaunched> {
-        let passage = self.passage(tab, quote)?.passage;
         // All of it is what to look for: a prefix in it names no service.
-        let query = one_line(&passage.map(|source| source.text).unwrap_or_default());
+        let query = synthesis::searched(&self.selection(tab, quote)?)?;
         let target = registry.target(registry.search(), &query)?;
         Ok(self.open_beside(tab, target)?)
     }
@@ -641,8 +688,9 @@ impl Tabs {
 
     /// Opens an empty conversation with the service of the one in tab `tab`, in a square beside it, for
     /// when that one takes no more questions. It begins anew: it leaves out what that one leaves out, and
-    /// that one too, until the user has it take that in ([`Tabs::press_chip`]). `tab` may be of a
-    /// conversation that is off limits.
+    /// that one too, until the user has it take that in ([`Tabs::press_chip`]). What the user picked for that
+    /// one is not picked for this. The passage that waits for the next question goes over to it. `tab` may be
+    /// of a conversation that is off limits.
     pub fn start_another(&mut self, tab: TabKey) -> Result<Launched, NotLaunched> {
         let conversation = self.tab(tab).and_then(BrowserTab::conversation);
         let service = conversation.ok_or(NotLaunched::NotThere)?.service().clone();
@@ -653,6 +701,9 @@ impl Tabs {
                 square: tab,
             };
             self.go_on(leave_out, &mut launched.moved)?;
+            let asked_in = self.tab_mut(tab).and_then(BrowserTab::conversation_mut);
+            let waits = asked_in.and_then(|conversation| conversation.have_wait(None));
+            self.have_wait(*reader, waits);
         }
         Ok(launched)
     }
