@@ -69,7 +69,7 @@
 //! It has the keyboard from its first frame until it is closed: Tab stays in it, no page hears a key,
 //! and nothing a page does takes the focus from it. A click beside it closes it and does nothing else.
 //! Then what had the keyboard has it again: something in the page or the web view of the active square, the
-//! field of find, an answer to a prompt, or an address that was being typed.
+//! field of find, an answer to a prompt, a tab in the bar or a button, or an address that was being typed.
 //! A command closes it too, before it does anything.
 //!
 //! A web view is a native view above everything the window draws, so all of them are hidden while
@@ -550,7 +550,7 @@ pub struct BrowserWindow {
     overlay: Option<Overlay>,
     /// What holds all of that overlay. Another one has another.
     overlay_focus: FocusHandle,
-    /// What had the keyboard when it opened, where that is not known of the active square.
+    /// What had the keyboard when it opened.
     held: Option<Held>,
     /// What lay over the squares is gone and they moved: no web view is in its place before the next
     /// frame ([`BrowserWindow::uncover`]).

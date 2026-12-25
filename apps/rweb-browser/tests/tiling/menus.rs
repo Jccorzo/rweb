@@ -16,20 +16,20 @@ use super::*;
 const NOT_NOW: &str = ", not available now";
 
 /// Presses the right button at `at` and lets it go.
-fn right(h: &Harness, cx: &mut TestAppContext, at: Point<Pixels>) {
+pub(super) fn right(h: &Harness, cx: &mut TestAppContext, at: Point<Pixels>) {
     mouse(h, cx, at, MouseButton::Right, true);
     mouse(h, cx, at, MouseButton::Right, false);
     drawn(h, cx);
 }
 
-fn on_pill(h: &Harness, cx: &mut TestAppContext, tab: TabKey) {
+pub(super) fn on_pill(h: &Harness, cx: &mut TestAppContext, tab: TabKey) {
     drawn(h, cx);
     let at = h.frame(cx, |w, _| pill(w, tab).bounds()).center();
     right(h, cx, at);
 }
 
 /// On the ground of the page of `tab`, where nothing of the page is.
-fn on_page(h: &Harness, cx: &mut TestAppContext, tab: TabKey) {
+pub(super) fn on_page(h: &Harness, cx: &mut TestAppContext, tab: TabKey) {
     let page = in_square(h, cx, tab, |s, _| s.find("page").bounds());
     right(h, cx, page.bottom_right() - point(px(30.), px(6.)));
 }
@@ -41,7 +41,7 @@ fn on(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'static str) {
 }
 
 /// Whether such a menu is open. It is the only overlay then, and has the keyboard.
-fn is_open(h: &Harness, cx: &mut TestAppContext) -> bool {
+pub(super) fn is_open(h: &Harness, cx: &mut TestAppContext) -> bool {
     let is_open = is_drawn(h, cx, "about");
     assert_eq!(in_overlay(h, cx), is_open);
     assert_eq!(h.update(cx, |w, _| w.overlays()), usize::from(is_open));
@@ -49,7 +49,7 @@ fn is_open(h: &Harness, cx: &mut TestAppContext) -> bool {
 }
 
 /// Clicks the row called `title`.
-fn choose(h: &Harness, cx: &mut TestAppContext, title: &str) {
+pub(super) fn choose(h: &Harness, cx: &mut TestAppContext, title: &str) {
     assert!(is_open(h, cx));
     let id = format!("about-{}", title.to_lowercase().replace(' ', "-"));
     h.frame(cx, |w, cx| w.click(SharedString::from(id), cx));
@@ -64,7 +64,7 @@ fn url(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> Option<String> {
     h.update(cx, |w, _| w.tabs().tab(tab)?.address().map(|a| a.url()))
 }
 
-fn copied(cx: &mut TestAppContext) -> Option<String> {
+pub(super) fn copied(cx: &mut TestAppContext) -> Option<String> {
     cx.read_from_clipboard().and_then(|c| c.text())
 }
 
@@ -333,7 +333,7 @@ async fn the_address_of_a_link_is_copied_whole(cx: &mut TestAppContext) {
 }
 
 /// A document with a link in its first line.
-fn article(path: &str) -> Vec<u8> {
+pub(super) fn article(path: &str) -> Vec<u8> {
     use rweb::data::PageData;
     use rweb::doc::{DocBlock, Document, InlineSpan};
     let doc = Document::new().title("Article").block(DocBlock::paragraph([
@@ -341,6 +341,18 @@ fn article(path: &str) -> Vec<u8> {
         InlineSpan::text(" comes after this, and nothing after that."),
     ]));
     scripted::data_page(path, &PageData::Document(doc))
+}
+
+/// Where that link is in the square of `page`, which shows an [`article`].
+pub(super) fn link_of_article(h: &Harness, cx: &mut TestAppContext, page: TabKey) -> Point<Pixels> {
+    let body = in_square(h, cx, page, |s, _| s.find("page").bounds());
+    let view = h.update(cx, |w, _| w.document_of(page).cloned());
+    view.expect("a document").update(cx, |d, _| {
+        let words = SelectionRange::new(DocPos::new(0, 0), DocPos::new(0, 3));
+        let line = d.flow_mut().range_rects(words)[0];
+        let x = d.flow().column_x() + line.x;
+        body.origin + point(px(x.to_px()) + px(2.), px(line.bottom().to_px()) - px(4.))
+    })
 }
 
 #[gpui_kit::test]
@@ -353,12 +365,7 @@ async fn a_text_page_has_the_same_menus(cx: &mut TestAppContext) {
         .update(cx, |w, _| w.document_of(page).cloned())
         .expect("a document");
     let body = in_square(&h, cx, page, |s, _| s.find("page").bounds());
-    let link = view.update(cx, |d, _| {
-        let words = SelectionRange::new(DocPos::new(0, 0), DocPos::new(0, 3));
-        let line = d.flow_mut().range_rects(words)[0];
-        let x = d.flow().column_x() + line.x;
-        body.origin + point(px(x.to_px()) + px(2.), px(line.bottom().to_px()) - px(4.))
-    });
+    let link = link_of_article(&h, cx, page);
     right(&h, cx, link);
     assert_eq!(
         all_rows(&h, cx),

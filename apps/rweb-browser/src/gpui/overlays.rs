@@ -19,8 +19,8 @@ use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, AnyElement, App, ClickEvent, Context, Div, FocusHandle, Focusable as _, FontWeight,
-    ScrollHandle, SharedString, TestSupportExt as _, Window, anchored, div, point, px,
+    Anchor, AnyElement, App, ClickEvent, Context, Div, FocusHandle, FontWeight, ScrollHandle,
+    SharedString, TestSupportExt as _, Window, anchored, div, point, px,
 };
 use rweb_runtime::caps::PromptId;
 
@@ -70,12 +70,10 @@ const INSET_PX: f32 = 10.0;
 /// The most columns the sheet has.
 const MOST_COLUMNS: usize = 3;
 
-/// What had the keyboard when the first overlay opened, and has it again once none is open, where that is
-/// nothing a page shows and no address: of those the square knows by itself ([`BrowserWindow::give_focus`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What had the keyboard when the first overlay opened, and has it again once none is open
+/// ([`BrowserWindow::give_focus`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Held {
-    /// The field of find.
-    Find,
     /// One of the answers to what a page asks for.
     Answer {
         /// The tab of the page.
@@ -92,6 +90,8 @@ pub(super) enum Held {
         /// The item of the Edit menu it is sent once it has the keyboard.
         edit: Option<&'static str>,
     },
+    /// Anything else, while it is drawn: in a page or a header, in the row of find, or in the bar.
+    Place(FocusHandle),
 }
 
 /// A line of a menu or of the sheet.
@@ -378,7 +378,7 @@ impl BrowserWindow {
     pub(super) fn set_overlay(&mut self, open: Option<Overlay>, cx: &mut Context<Self>) {
         if self.overlay != open {
             if self.overlay.is_none() {
-                self.held = self.held.or_else(|| self.holds_keyboard(cx));
+                self.held = self.held.take().or_else(|| self.holds_keyboard());
             }
             let opens = open.is_some();
             self.overlay = open;
@@ -399,45 +399,55 @@ impl BrowserWindow {
 
     /// What has the keyboard now of what [`Held`] names. The press on the button that opens an overlay
     /// took it from a web view.
-    fn holds_keyboard(&mut self, cx: &App) -> Option<Held> {
-        let tab = self.front()?;
+    fn holds_keyboard(&mut self) -> Option<Held> {
+        let front = self.front();
         let web = self.pointer.web.take();
-        if self.native_focus().or(web) == Some(tab) {
+        if let Some(tab) = front
+            && self.native_focus().or(web) == front
+        {
             return Some(Held::Web { tab, edit: None });
         }
-        let seen = self.seen.as_ref()?;
-        if *seen == self.find_input.focus_handle(cx) {
-            return Some(Held::Find);
+        let seen = self.seen.clone()?;
+        if let Some(tab) = front
+            && let answers = &self.ui.get(&tab)?.prompt_focus
+            && let Some(button) = answers.iter().position(|f| *f == seen)
+        {
+            let prompt = self.tabs.tab(tab)?.prompt()?.id;
+            return Some(Held::Answer {
+                tab,
+                prompt,
+                button,
+            });
         }
-        let button = self
-            .ui
-            .get(&tab)?
-            .prompt_focus
-            .iter()
-            .position(|f| f == seen)?;
-        let prompt = self.tabs.tab(tab)?.prompt()?.id;
-        Some(Held::Answer {
-            tab,
-            prompt,
-            button,
-        })
+        // Who gets it when nothing had it is the square's to know by then.
+        let is_free = seen == self.focus || self.ui.values().any(|ui| ui.square_focus == seen);
+        (!is_free).then_some(Held::Place(seen))
     }
 
-    /// What gets the focus in the active square `id` for what an overlay took it from, while that is there.
-    pub(super) fn held_in(&self, id: TabKey, cx: &App) -> Option<FocusHandle> {
-        match self.held? {
-            Held::Find if self.find_is_open() => Some(self.find_input.focus_handle(cx)),
+    /// What gets the focus for what an overlay took it from, while that is there. `front` is the active
+    /// square, if one is on the stage.
+    pub(super) fn held_in(&self, front: Option<TabKey>, window: &Window) -> Option<FocusHandle> {
+        match self.held.as_ref()? {
             Held::Answer {
                 tab,
                 prompt,
                 button,
-            } if tab == id => {
-                let asks = self.tabs.tab(id)?.prompt().is_some_and(|p| p.id == prompt);
-                let answers = &self.ui.get(&id)?.prompt_focus;
-                asks.then(|| answers[button].clone())
+            } if Some(*tab) == front => {
+                let asked = self.tabs.tab(*tab)?.prompt();
+                let answers = &self.ui.get(tab)?.prompt_focus;
+                asked
+                    .is_some_and(|p| p.id == *prompt)
+                    .then(|| answers[*button].clone())
             }
             // The window has no part in what that does with it.
-            Held::Web { tab, .. } if tab == id => Some(self.free_focus()),
+            Held::Web { tab, .. } if Some(*tab) == front => Some(self.free_focus()),
+            Held::Place(place) => {
+                // One in another square would have that be the active one.
+                let mut others = self.ui.iter().filter(|(tab, _)| Some(**tab) != front);
+                let is_there = self.focus.contains(place, window)
+                    && !others.any(|(_, ui)| ui.square_focus.contains(place, window));
+                is_there.then(|| place.clone())
+            }
             _ => None,
         }
     }

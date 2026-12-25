@@ -18,12 +18,13 @@ use std::rc::Rc;
 
 use gpui_kit::component::input;
 use gpui_kit::{
-    Action, App, Context, EntityInputHandler as _, FocusHandle, Focusable as _, KeyBinding,
+    Action, App, Context, Entity, EntityInputHandler as _, FocusHandle, Focusable as _, KeyBinding,
     KeyBindingContextPredicate, KeyContext, KeyDownEvent, Keystroke, KeystrokeEvent, Menu,
     MenuItem, OsAction, Window, actions,
 };
 use rweb_flow::gpui::{
-    ScrollLineDown, ScrollLineUp, ScrollPageDown, ScrollPageUp, ScrollToBottom, ScrollToTop,
+    DocumentFlow, ScrollLineDown, ScrollLineUp, ScrollPageDown, ScrollPageUp, ScrollToBottom,
+    ScrollToTop,
 };
 use rweb_view::behaviour;
 use rweb_view::overlay::{OverlayKey, OverlayKind};
@@ -261,12 +262,13 @@ pub const COMMANDS: &[Command] = &{
         on_stage!(Tabs, "Next Tab", &["ctrl-tab", "ctrl-pagedown"], Does::NextTab),
         on_stage!(Tabs, "Previous Tab", &["ctrl-shift-tab", "ctrl-pageup"], Does::PreviousTab),
         command(Address, "Open Address", &["secondary-l"], || Box::new(FocusUrl)),
-        command(Edit, "Cut", &["secondary-x"], || Box::new(Cut)).when(|w, _, cx| w.returns_to_field(cx)),
+        command(Edit, "Cut", &["secondary-x"], || Box::new(Cut)).when(BrowserWindow::returns_to_field),
+        // The document is asked for what is selected in it wherever the focus is.
         command(Edit, "Copy", &["secondary-c"], || Box::new(CopySelection))
-            .when(|w, _, cx| w.returns_to_text(cx)),
-        command(Edit, "Paste", &["secondary-v"], || Box::new(Paste)).when(|w, _, cx| w.returns_to_field(cx)),
+            .when(|w, window, cx| w.returns_to_field(window, cx) || w.document_in_front().is_some()),
+        command(Edit, "Paste", &["secondary-v"], || Box::new(Paste)).when(BrowserWindow::returns_to_field),
         command(Edit, "Select All", &["secondary-a"], || Box::new(SelectAll))
-            .when(|w, _, cx| w.returns_to_text(cx)),
+            .when(BrowserWindow::returns_to_text),
         command(Find, "Find", &["secondary-f"], || Box::new(super::Find)),
         command(Load, "Reload", &["secondary-r", "f5"], || Box::new(Reload))
             .when(|w, _, _| w.active().address().is_some()),
@@ -649,10 +651,7 @@ impl BrowserWindow {
             return self.copy_selection(cx);
         }
         // With the focus nowhere it is for the document that the user sees, as copying is.
-        let ui = self.front().and_then(|id| self.ui.get(&id));
-        let document = ui
-            .filter(|ui| ui.shows_document())
-            .map(|ui| ui.document.clone());
+        let document = self.document_in_front().cloned();
         let document = document
             .filter(|d| self.focus_is_free(window) || d.focus_handle(cx).is_focused(window));
         match document.filter(|_| action.is::<SelectAll>()) {
@@ -676,10 +675,7 @@ impl BrowserWindow {
         self.set_overlay(None, cx);
         match self.front() {
             Some(id) => self.give_focus(id, window, cx),
-            None => {
-                self.refocus = false;
-                self.take_focus(&self.focus.clone(), window, cx);
-            }
+            None => self.give_focus_beside(window, cx),
         }
     }
 
@@ -697,19 +693,26 @@ impl BrowserWindow {
 
     /// Whether what gets the focus in the active square when it comes back is a text field, or an HTML
     /// page: that may have one.
-    fn returns_to_field(&self, cx: &App) -> bool {
-        let to = self.returns_to(cx);
+    fn returns_to_field(&self, window: &Window, cx: &App) -> bool {
+        let to = self.returns_to(window, cx);
         self.returns_to_web() || to.is_some_and(|to| self.is_field(&to, cx))
     }
 
-    /// Whether it is one of these, or a document: something that text can be copied from.
-    fn returns_to_text(&self, cx: &App) -> bool {
-        let document = self.document_view().map(|d| d.focus_handle(cx));
-        self.returns_to_field(cx) || document.is_some() && document == self.returns_to(cx)
+    /// Whether it is one of these, or a document: something with a text that can be selected.
+    fn returns_to_text(&self, window: &Window, cx: &App) -> bool {
+        let document = self.document_in_front().map(|d| d.focus_handle(cx));
+        self.returns_to_field(window, cx)
+            || document.is_some() && document == self.returns_to(window, cx)
     }
 
-    fn returns_to(&self, cx: &App) -> Option<FocusHandle> {
-        self.place_of_focus(self.front()?, cx)
+    /// The document that the active square shows, if it shows one.
+    fn document_in_front(&self) -> Option<&Entity<DocumentFlow>> {
+        let ui = self.front().and_then(|id| self.ui.get(&id));
+        ui.filter(|ui| ui.shows_document()).map(|ui| &ui.document)
+    }
+
+    fn returns_to(&self, window: &Window, cx: &App) -> Option<FocusHandle> {
+        self.place_of_focus(self.front()?, window, cx)
     }
 }
 
@@ -985,8 +988,7 @@ impl BrowserWindow {
             }
         }
         if self.refocus && self.front().is_none() {
-            self.take_focus(&self.focus.clone(), window, cx);
-            self.refocus = false;
+            self.give_focus_beside(window, cx);
         }
         if !self.refocus {
             self.bring_focus_back(window, cx);
@@ -1086,25 +1088,43 @@ impl BrowserWindow {
         }
     }
 
-    /// Gives the focus to square `id`, the active one: to what an overlay took it from beside the page,
-    /// else to the field of its address while the user types in it, else to what had it there last, else
-    /// to its document, else to what stands for the square.
+    /// Gives the focus to square `id`, the active one: to what an overlay took it from, else to the field of
+    /// its address while the user types in it, else to what had it there last, else to its document, else to
+    /// what stands for the square.
     pub(super) fn give_focus(&mut self, id: TabKey, window: &mut Window, cx: &mut Context<Self>) {
         self.refocus = false;
-        let Some(to) = self.place_of_focus(id, cx) else {
+        let Some(to) = self.place_of_focus(id, window, cx) else {
             return;
         };
         self.take_focus(&to, window, cx);
+        self.place_has_it();
         if let Some(ui) = self.ui.get(&id) {
             ui.focus_returned(window, cx);
         }
     }
 
+    /// The same with nothing on the stage: to what an overlay took it from, else to the window.
+    fn give_focus_beside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refocus = false;
+        let held = self.held_in(None, window);
+        let to = held.unwrap_or_else(|| self.focus.clone());
+        self.take_focus(&to, window, cx);
+        self.place_has_it();
+    }
+
+    /// The place that an overlay took the focus from has it again, and once: a command that has another
+    /// square be the active one after that gives it to the page there.
+    fn place_has_it(&mut self) {
+        if matches!(self.held, Some(Held::Place(_))) {
+            self.held = None;
+        }
+    }
+
     /// What gets the focus in square `id` ([`BrowserWindow::give_focus`]).
-    fn place_of_focus(&self, id: TabKey, cx: &App) -> Option<FocusHandle> {
+    fn place_of_focus(&self, id: TabKey, window: &Window, cx: &App) -> Option<FocusHandle> {
         let (tab, ui) = (self.tabs.tab(id)?, self.ui.get(&id)?);
         let had = ui.had_focus.as_ref().filter(|had| ui.holds(had, cx));
-        Some(if let Some(held) = self.held_in(id, cx) {
+        Some(if let Some(held) = self.held_in(Some(id), window) {
             held
         } else if tab.typing().is_text() {
             ui.url.focus_handle(cx)

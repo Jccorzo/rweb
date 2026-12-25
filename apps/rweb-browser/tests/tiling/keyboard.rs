@@ -76,7 +76,7 @@ fn place_of_ring(h: &Harness, cx: &mut TestAppContext) -> Option<Vec<String>> {
 }
 
 /// What has the focus: the id of it, or "document", "url-field", "find-field" or "nothing".
-fn ring(h: &Harness, cx: &mut TestAppContext) -> String {
+pub(super) fn ring(h: &Harness, cx: &mut TestAppContext) -> String {
     let view = h.view.clone();
     let in_document = h.frame(cx, |w, cx| {
         let browser = view.read(cx);
@@ -105,18 +105,22 @@ fn ring(h: &Harness, cx: &mut TestAppContext) -> String {
 }
 
 /// Where the ring is after each of `keys`.
-fn rings<const N: usize>(h: &Harness, cx: &mut TestAppContext, keys: [&str; N]) -> [String; N] {
+pub(super) fn rings<const N: usize>(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    keys: [&str; N],
+) -> [String; N] {
     keys.map(|key| {
         h.press(cx, key, 1);
         ring(h, cx)
     })
 }
 
-fn pill_id(tab: TabKey) -> String {
+pub(super) fn pill_id(tab: TabKey) -> String {
     ElementId::from(("pill", tab)).to_string()
 }
 
-fn desk_id(desk: usize) -> String {
+pub(super) fn desk_id(desk: usize) -> String {
     ElementId::from(("desk", desk)).to_string()
 }
 
@@ -149,12 +153,12 @@ fn along_to(h: &Harness, cx: &mut TestAppContext, id: &str) {
     panic!("the arrow does not come to {id}, it is at {}", ring(h, cx));
 }
 
-fn serve_long(server: &scripted::Server, path: &str) {
+pub(super) fn serve_long(server: &scripted::Server, path: &str) {
     server.answer(path, scripted::Answer::frames(&long_document(path)));
 }
 
 /// How far the document of the active square is scrolled, in pixels.
-fn read_to(h: &Harness, cx: &mut TestAppContext) -> i64 {
+pub(super) fn read_to(h: &Harness, cx: &mut TestAppContext) -> i64 {
     drawn(h, cx);
     h.update(cx, |w, cx| {
         let document = w.document_view().expect("a document").read(cx);
