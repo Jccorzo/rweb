@@ -932,7 +932,7 @@ Nothing is on crates.io; every crate has `publish = false`.
     of the one square there is or beside several, with command or control held beside in any case. A dot
     says that the page of a docked tab asks for a permission or loads, a ring that one on that desk asks
     (`Tabs::meanwhile`, `Tabs::asks_on`). Buttons at its end spread the docked tabs over the stage or
-    show the active square alone, and in a narrow window show two squares or one.
+    show the active square alone, in a narrow window show two squares or one, and open the menu.
     `BrowserWindow::stage_layout` and `bar_places` say where the squares, the bar and its pills are;
   - a header is one row, as high whatever it shows, with as much as its width has room for
     (`header::HeaderRoom`): the badge, the host and the lock are in every one. How far a load has come
@@ -946,8 +946,9 @@ Nothing is on crates.io; every crate has `publish = false`.
     typed are as they were. Escape closes one thing at a time, also with the focus in a document;
   - the browser's commands are one list (`gpui::COMMANDS`; `docs/BROWSER.md`, "Commands"), of which the
     application's menus, a menu and a sheet of shortcuts (`secondary-?`) are made: new are those that dock,
-    spread, move, resize and lock squares, and those of the desks. `secondary-d`, `secondary-1` to `-9` and
-    `secondary-alt` with an arrow are keys of the browser's now.
+    spread, move, resize and lock squares, those of the desks and of the bar's edge, and the one that goes
+    to what a page asks for. `secondary-d`, `secondary-1` to `-9` and `secondary-alt` with an arrow are keys
+    of the browser's now. Find and devtools are in the menu, and have no button in a header any more.
 - `apps/rweb-browser`: the model of searches and AI services, without a window yet (`docs/BROWSER.md`,
   "Search and AI services"; `docs/SECURITY.md`, "AI services"):
   - `providers`: Kagi, Google, DuckDuckGo and a search of the user's own; Claude, Gemini, ChatGPT and a
