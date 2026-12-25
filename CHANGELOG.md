@@ -931,6 +931,11 @@ Nothing is on crates.io; every crate has `publish = false`.
     (`Tabs::meanwhile`, `Tabs::asks_on`). Buttons at its end spread the docked tabs over the stage or
     show the active square alone, and in a narrow window show two squares or one.
     `BrowserWindow::stage_layout` and `bar_places` say where the squares, the bar and its pills are;
+  - what changes its place is seen to go there: squares on a spring, with round corners and a border that
+    says which is active, and tabs as cards between their pills and their squares. A page is laid out once
+    for it, its web view is hidden while its tab flies, and the keyboard is where it was when it landed.
+    Nothing moves where motion is to be reduced, and no frame is drawn for motion while nothing moves
+    (`BrowserWindow::is_moving`);
   - a header is one row, as high whatever it shows, with as much as its width has room for
     (`header::HeaderRoom`): the badge, the host and the lock are in every one. How far a load has come
     is a line along its edge, and what went wrong stands where the path was;
