@@ -171,7 +171,8 @@ window at a time, while the URL bar says `loading the rest of the page`. What th
 holds: the page does not move under a scroll, a selection stays, also while it is dragged, and an
 active find counts the matches of each part as it comes, without jumping to them. Going back to a page
 that comes again goes to the place it was left at once that much of it is here, unless the user
-scrolled before. A page whose rest does not come stays as far as it came, with a banner that says so.
+scrolled or went to a link before. A page whose rest does not come stays as far as it came, with a
+banner that says so.
 
 Page code of a document or 3D page has nothing to do but produce its value: its function is
 synchronous and every capability method is `async`, so in Rust it can only build the value,

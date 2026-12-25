@@ -185,31 +185,33 @@ async fn an_article_whose_rest_does_not_come_stays_and_says_so(cx: &mut TestAppC
 
 #[gpui_kit::test]
 async fn going_back_to_an_article_waits_for_the_place_it_was_left_at(cx: &mut TestAppContext) {
+    use rweb::doc::InlineSpan;
     use rweb_runtime::limits::MemoryLimits;
     let server = scripted::Server::default();
     // No page but the one shown is kept: going back loads it again.
     let limits = RuntimeLimits::DEFAULT.with_memory(MemoryLimits::new(1, 64 << 20));
     let h = open_limited(cx, Rc::new(server.clone()), limits);
-    let parts = scripted::content_parts("/long", &article(), &[40, 700]);
+    let mut doc = article();
+    doc.blocks[0] = DocBlock::paragraph([InlineSpan::link("/b", "The next article")]);
+    let parts = scripted::content_parts("/long", &doc, &[40, 700]);
     server.answer("/long", scripted::Answer::frames(&parts.concat()));
     go(&h, cx, "/long");
     h.ready(cx).await;
-    h.frame(cx, |_, _| ());
-    flow(&h, cx, |d| {
-        d.flow_mut().reveal(
-            300,
-            Lu::ZERO,
-            Lu::ZERO,
-            rweb_flow::fenwick::ScrollAlign::Top,
-        )
-    });
-    h.frame(cx, |_, _| ());
+    let reads_on = |cx: &mut TestAppContext| {
+        h.frame(cx, |_, _| ());
+        let top = rweb_flow::fenwick::ScrollAlign::Top;
+        flow(&h, cx, |d| {
+            d.flow_mut().reveal(300, Lu::ZERO, Lu::ZERO, top)
+        });
+        h.frame(cx, |_, _| ());
+    };
+    reads_on(cx);
     server.answer("/b", scripted::Answer::frames(&doc_bytes("/b", "B")));
     h.update(cx, |w, cx| w.click_link("/b", cx));
     h.ready(cx).await;
     assert_eq!(h.document_title(cx), "B");
 
-    for scrolls in [false, true] {
+    for goes_on in [None, Some("scrolls"), Some("goes to a link")] {
         let (answer, pipe) = scripted::Answer::fed();
         server.answer("/long", answer);
         h.update(cx, |w, cx| w.back(cx));
@@ -217,8 +219,15 @@ async fn going_back_to_an_article_waits_for_the_place_it_was_left_at(cx: &mut Te
         pipe.push(&parts[1]);
         arrived(&h, cx, 40).await;
         assert_eq!(flow(&h, cx, |d| d.flow().anchor().block), 0, "not there");
-        if scrolls {
-            flow(&h, cx, |d| d.flow_mut().scroll_by(Lu::whole_px(300)));
+        match goes_on {
+            Some("scrolls") => flow(&h, cx, |d| d.flow_mut().scroll_by(Lu::whole_px(300))),
+            Some(_) => {
+                // It is in view, so nothing scrolls for it.
+                h.press(cx, "tab", 1);
+                let at = flow(&h, cx, |d| d.keyboard_link_target().map(str::to_owned));
+                assert_eq!(at.as_deref(), Some("/b"));
+            }
+            None => {}
         }
         h.frame(cx, |_, _| ());
         let place = flow(&h, cx, |d| d.flow().anchor().block);
@@ -228,9 +237,14 @@ async fn going_back_to_an_article_waits_for_the_place_it_was_left_at(cx: &mut Te
         h.ready(cx).await;
         h.frame(cx, |_, _| ());
         // Where it was left, unless the user is somewhere by now.
-        let want = if scrolls { place } else { 300 };
-        assert_eq!(flow(&h, cx, |d| d.flow().anchor().block), want, "{scrolls}");
-        if !scrolls {
+        let want = if goes_on.is_some() { place } else { 300 };
+        assert_eq!(
+            flow(&h, cx, |d| d.flow().anchor().block),
+            want,
+            "{goes_on:?}"
+        );
+        if goes_on != Some("goes to a link") {
+            reads_on(cx);
             server.answer("/b", scripted::Answer::frames(&doc_bytes("/b", "B")));
             h.update(cx, |w, cx| w.forward(cx));
             h.until(cx, "the other page", |w, cx| {

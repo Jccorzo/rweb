@@ -321,7 +321,7 @@ struct TabUi {
     /// Where the interactive page shown is scrolled to; `None` while none is shown.
     scrolls: Option<scroll::PageScrolls>,
     /// The place in the document gone back to that has not arrived yet: it is scrolled to once it
-    /// has, unless the user scrolls before. Moved by [`TabUi::show_document`].
+    /// has, unless the user scrolls or goes to a link before. Moved by [`TabUi::show_document`].
     awaited: Option<ScrollAnchor>,
     /// What find found in the interactive page shown, as it marks it there ([`TabUi::mark`]).
     marks: Vec<PageMatch>,
@@ -389,7 +389,7 @@ impl TabUi {
                 // The keyboard begins at the top too, also where the page before had the same links.
                 d.leave_link(cx);
                 d.flow_mut().scroll_to(Lu::ZERO);
-            } else if d.flow().scroll_offset() != Lu::ZERO {
+            } else if d.flow().scroll_offset() != Lu::ZERO || d.keyboard_link_target().is_some() {
                 *awaited = None;
             }
             let here = d.flow().block_count();
