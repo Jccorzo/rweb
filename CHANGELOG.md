@@ -1056,8 +1056,9 @@ Nothing is on crates.io; every crate has `publish = false`.
 - `rweb-flow`: find goes on from the match it is at while that is in view, and else from the first line in
   view: with every letter typed it scrolled back by half a view, and in a long block to its beginning. The
   next match is from there too while none is the current one; it was the first of the document.
-  `Finder::first_from` takes a `DocPos`.
-- `rweb-flow`: at most `find::MAX_MATCHES` matches are kept, and the descriptions of images are not
+  `Finder::first_from` takes a `DocPos`, and answers with none after the last match.
+- `rweb-flow`: at most `find::MAX_MATCHES` matches are kept, and `find::may_be_more` says whether there may
+  be others: then who types past the last one stays where they are. The descriptions of images are not
   searched. A frame marks what is in view, not all that was found or selected in a long block, the current
   match over those that overlap it, and nothing where a cell's text is cut.
 - `rweb-flow`: escape in a document view where nothing is selected goes on to what is around the view. In

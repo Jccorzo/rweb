@@ -259,14 +259,11 @@ impl BrowserWindow {
             }
             summary
         } else if let Some((page, frame)) = ui.scrolls.as_ref().zip(frame) {
-            let from_reader = |forward| ui.find.from_reader(forward, |node| page.ahead(node));
+            let ahead = |node| page.ahead(node);
             let to = match to {
-                To::Typed => {
-                    let place = page.shows_place().then(|| ui.find.first_from_place(&frame));
-                    place.flatten().or_else(|| from_reader(true))
-                }
+                To::Typed => ui.find.typed(&frame, page.shows_place(), ahead),
                 To::Match(n) => Some(n),
-                To::Step { forward } => from_reader(forward),
+                To::Step { forward } => ui.find.step(forward, ahead),
             };
             if to.is_some() {
                 ui.find.go_to(to);

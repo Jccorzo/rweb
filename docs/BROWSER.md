@@ -1006,7 +1006,9 @@ marked.
   is the current one; with several squares it says `3 of 7 hits · 2 squares`, counted through them in
   their order. Each header says it of its own square: `2 of 3` where the current hit is, on a ground of
   its own, and `3 hits` elsewhere. Without a hit (`No hits`) the buttons for the next and the previous
-  one do nothing. Of one page the first 10,000 are kept, and `10000+ hits` says that there may be more.
+  one do nothing. Of one page the first 100,000 are kept. Where there are as many there may be more, and
+  a number that this is about has a `+`: it is that or more (`100000+ hits`; of a hit in a square after such
+  a page, `100002+ of 100007+ hits · 2 squares`).
 - **What was not searched.** Find sees neither into an HTML page nor into a 3D scene. The header of such a
   square says `not searched`, and the row adds how many there are, `2 web pages not searched`, so that
   nobody takes them for pages without a hit. Where nothing else is on screen it says `This page cannot be
@@ -1017,11 +1019,14 @@ marked.
 - **While the user types** the active square goes to its first match from where they are reading: from
   the match they are at while that is in view, so that a word is found where its first letters were, and
   else from the first line in view. It is the first of all when there is none from there on, and one that
-  is in view already scrolls nothing. No other square scrolls. Text that an input method is composing in
-  the field is searched for once it stands, at the latest when the field loses the focus.
+  is in view already scrolls nothing. Where the hits that are kept of a page all come before the reader
+  nothing is gone to, for the next one may be one that is not kept. No other square scrolls. Text that an
+  input method is composing in the field is searched for once it stands, at the latest when the field loses
+  the focus.
 - **Enter and shift-enter** in the field, or the buttons of the row, go to the next and the previous
   match, through the squares in their order and round. The square it is in scrolls to it, the active one
-  stays the active one, and the focus stays in the field. There is one current match on the whole stage: a
+  stays the active one, and the focus stays in the field. In a page they go through the hits that are kept.
+  There is one current match on the whole stage: a
   document's own keys for the next and the previous one (`secondary-g`, `secondary-shift-g`) move the
   same. While there is none, as in a page the user came to since, they go from the first line in view.
 - **It stays open** until the user closes it, with escape or the button of its row. What comes on the

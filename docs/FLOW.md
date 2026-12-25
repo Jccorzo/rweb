@@ -196,7 +196,8 @@ cluster boundary (positions are snapped when made).
   image is drawn over it, so a match there is one that nobody sees. It is not before the image is there
   either, so that nothing changes with that. Its caption is searched.
 - At most `find::MAX_MATCHES` matches are kept, the first there are: one letter can be found more often
-  than there is any use for, and who wrote the document decides how often. `find::search_text` searches
+  than there is any use for, and who wrote the document decides how often. Where as many were found there
+  may be others after the last one (`find::may_be_more`). `find::search_text` searches
   one text by the same rules, for a caller whose texts are no document.
 - State: `Finder` holds `Idle`, `Pending { ticket, shown }` (the previous matches stay
   highlighted), or `Ready { query, options, document, matches, current }`. Each query bumps a
@@ -213,12 +214,16 @@ cluster boundary (positions are snapped when made).
   the last match gone to is in view that is the place it begins at, whatever query it was one of, also
   when the query was cleared since (`Finder::place`): so a word is found where its first letters were, and
   typing never walks back. Else it is the first line that is in view, all of it, also in the middle of a
-  long text: a match above it is one the reader has passed. After the last match comes the first of all.
-  A match in view already scrolls nothing; any other is centered (`Flow::reveal`). `Flow::find` marks and
+  long text: a match above it is one the reader has passed. A line that less than a pixel is missing of is
+  in view, and so is one that is higher than the view and all there is in it. After the last match comes
+  the first of all, but where there may be others after it nothing is gone to: none is the current one, and
+  the reader stays where they are. A match in view already scrolls nothing; any other is centered
+  (`Flow::reveal`). `Flow::find` marks and
   goes to the first from here.
 - `Flow::find_to` goes to a match by its number and centers it. With `None`, or a number there is no match
   for, none is the current one, nothing scrolls, and there is no place to go on from.
-- Next and previous wrap, and center too. While no match is the current one they go from the reader's
+- Next and previous wrap, through the matches that are kept, and center too. While no match is the
+  current one they go from the reader's
   place, the first line in view: to the first match from there, and to the one before that.
 - Matches are highlighted with the theme's `find_match` and `find_current` colors. From back to front a
   block is painted as: its backgrounds, those of inline code, the ring of the
@@ -322,8 +327,9 @@ A paragraph or heading of an interactive page is laid out by the same code, with
 laid out, and the GPUI element `gpui::TextView` draws it with the size, font and colour of the
 text around it (`gpui::HEADING_SCALE` for a heading's level). An embedder lays elements over a
 run, one per line the run is on: the browser's links. There is no selection in it, and it searches
-nothing by itself: `TextView::marks` marks what the embedder found, as byte ranges of the whole text in
-their order and the number of the current one, in the colors of a document's matches. The marks are behind
+nothing by itself: `TextView::marks` marks what the embedder found, as byte ranges of the whole text and
+the number of the current one, in the colors of a document's matches. The ranges begin in the order they
+are in and end in it too, so none lies within another: matches of one query do. The marks are behind
 the text and over the backgrounds of inline code and what was laid over the runs, and change nothing of
 the layout; a range that goes past the end of the text marks nothing. `TextView::on_placed` tells before
 each frame is painted how the text is laid out and where it is in the window, for an embedder that

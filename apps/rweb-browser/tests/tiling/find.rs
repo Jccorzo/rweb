@@ -5,6 +5,7 @@
 use gpui_kit::{Focusable as _, ScrollDelta, point};
 use rweb_browser::ahead::MayGo;
 use rweb_browser::find::StageFind;
+use rweb_flow::find::MAX_MATCHES;
 use rweb_flow::units::Lu;
 
 use super::bar::{asked_in_a_corner, in_sight};
@@ -397,6 +398,64 @@ async fn typing_a_word_goes_on_from_where_its_first_letters_are(cx: &mut TestApp
         let here = scrolled(&h, cx, one);
         h.types(cx, "ro");
         assert_eq!(at(&h, cx, "on").1, here, "{kind:?}");
+    }
+}
+
+/// Who types where as many hits as are kept are all before them stays where they read: there may be others.
+/// The next is the first of those that are kept, and the one before is the last.
+#[gpui_kit::test]
+async fn typing_after_all_hits_that_are_kept_goes_nowhere(cx: &mut TestAppContext) {
+    use rweb::data::PageData;
+    use rweb::doc::DocBlock;
+    let many = "s ".repeat(MAX_MATCHES);
+    for kind in [Document, Interactive] {
+        let page = match kind {
+            Document => {
+                let doc = rweb::doc::Document::new().title("/page");
+                let doc = doc.block(DocBlock::text(many.clone()));
+                let rows = paragraphs("/page", &[150]).map(DocBlock::text);
+                let doc = doc.blocks(rows).block(DocBlock::text("seven swans"));
+                scripted::data_page("/page", &PageData::Document(doc))
+            }
+            Interactive => {
+                let ops = orders_ops("/page", &[150]);
+                let ops = ops.replacen("Row 0 of", &format!("{many} of"), 1);
+                interactive_page(
+                    "/page",
+                    &(ops + "\ncreate 900 text\ntext 900 \"seven swans\"\ninsert 1 200 900"),
+                )
+            }
+        };
+        let server = scripted::Server::default();
+        server.answer("/page", scripted::Answer::frames(&page));
+        let h = open(cx, Rc::new(server));
+        go(&h, cx, "/page");
+        h.ready(cx).await;
+        let tab = active(&h, cx);
+        // Almost at the end, past them all.
+        wheel(&h, cx, tab, px(-10_000_000.));
+        wheel(&h, cx, tab, px(500.));
+        let here = scrolled(&h, cx, tab);
+        h.press(cx, "secondary-f", 1);
+        h.types(cx, "s");
+        assert_eq!(known(&h, cx, tab), Some((MAX_MATCHES, None)), "{kind:?}");
+        assert_eq!(scrolled(&h, cx, tab), here, "{kind:?}");
+        assert_eq!(row(&h, cx), Some(format!("{MAX_MATCHES}+ hits")));
+        // The next letter finds it further down.
+        h.types(cx, "e");
+        assert_eq!(known(&h, cx, tab), Some((1, Some(0))), "{kind:?}");
+        assert!(scrolled(&h, cx, tab) >= here, "{kind:?}");
+        h.press(cx, "backspace", 1);
+        assert_eq!(known(&h, cx, tab), Some((MAX_MATCHES, None)), "{kind:?}");
+        assert!(scrolled(&h, cx, tab) >= here, "{kind:?}");
+        h.update(cx, |w, cx| w.find_step(true, cx));
+        assert_eq!(known(&h, cx, tab).unwrap().1, Some(0), "{kind:?}");
+        h.update(cx, |w, cx| w.find_step(false, cx));
+        assert_eq!(
+            known(&h, cx, tab).unwrap().1,
+            Some(MAX_MATCHES - 1),
+            "{kind:?}"
+        );
     }
 }
 

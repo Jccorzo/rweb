@@ -22,13 +22,14 @@
 //! What the user is told is worked out here too, for the whole stage ([`StageHits`]) and for each
 //! square ([`Searched::label`]), a square that find has to leave out among them: nobody is to take a
 //! page that was not searched for one without a hit. To the user a match is a hit. Where as many were
-//! found as are kept there may be more, and that is said: `10000+ hits`.
+//! found in a page as are kept there may be more, and a number that this is about says so with a `+`: it is
+//! that or more.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Range;
 
-use rweb_flow::find::{CaseMode, FindOptions, MAX_MATCHES, search_text};
+use rweb_flow::find::{CaseMode, FindOptions, MAX_MATCHES, may_be_more, search_text};
 use rweb_flow::flow::FindSummary;
 use rweb_view::NodeId;
 
@@ -100,8 +101,8 @@ impl Searched {
     pub fn label(self) -> Option<String> {
         match self {
             Self::Found(FindSummary { matches, current }) => Some(match current {
-                Some(n) => format!("{} of {}", n + 1, number(matches)),
-                None => hits(matches),
+                Some(n) => format!("{} of {}", n + 1, number(matches, may_be_more(matches))),
+                None => hits(matches, may_be_more(matches)),
             }),
             Self::LeftOut(_) => Some("not searched".into()),
             Self::NoPage => None,
@@ -285,9 +286,12 @@ impl StageFind {
         for searched in &squares {
             match searched {
                 Searched::Found(found) => {
-                    let before = total.hits;
-                    total.current = total.current.or(found.current.map(|n| before + n));
+                    if let Some(n) = found.current {
+                        total.current = Some(total.hits + n);
+                        total.current_or_later = total.or_more;
+                    }
                     total.hits += found.matches;
+                    total.or_more |= may_be_more(found.matches);
                     total.squares += usize::from(found.matches > 0);
                     total.searched += 1;
                 }
@@ -306,10 +310,14 @@ impl StageFind {
 /// hits · 2 squares`, or `3 of 7` where one square is on screen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StageHits {
-    /// How many hits there are.
+    /// How many hits were found.
     pub hits: usize,
     /// Which of them is the current one, counted through the squares in their order.
     pub current: Option<usize>,
+    /// Whether there may be more than those: a page has as many as are kept of one.
+    or_more: bool,
+    /// Whether the current one may come later than that: it is in a square after such a page.
+    current_or_later: bool,
     /// How many squares have any.
     squares: usize,
     /// How many squares could be searched.
@@ -337,11 +345,12 @@ impl StageHits {
                 _ => "These pages cannot be searched.".into(),
             };
         }
-        let hits = match self.current {
+        let place = self.current.map(|n| number(n + 1, self.current_or_later));
+        let hits = match place {
             _ if self.hits == 0 => return "No hits".into(),
-            Some(n) if self.several => format!("{} of {}", n + 1, hits(self.hits)),
-            Some(n) => format!("{} of {}", n + 1, number(self.hits)),
-            None => hits(self.hits),
+            Some(place) if self.several => format!("{place} of {}", hits(self.hits, self.or_more)),
+            Some(place) => format!("{place} of {}", number(self.hits, self.or_more)),
+            None => hits(self.hits, self.or_more),
         };
         match self.several {
             true => format!("{hits} · {} square{}", self.squares, plural(self.squares)),
@@ -367,21 +376,17 @@ impl fmt::Display for StageHits {
     }
 }
 
-/// `3 hits`, `1 hit`, `No hits`.
-fn hits(matches: usize) -> String {
+/// `3 hits`, `1 hit`, `No hits`; `3+ hits` where there may be more.
+fn hits(matches: usize, or_more: bool) -> String {
     match matches {
         0 => "No hits".into(),
-        n => format!("{} hit{}", number(n), plural(n)),
+        n => format!("{} hit{}", number(n, or_more), plural(n)),
     }
 }
 
-/// A number of matches as it is said: `10000+` for as many as are kept of one page, or more, since there
-/// may be others then that were not counted.
-fn number(matches: usize) -> String {
-    match matches {
-        MAX_MATCHES.. => format!("{MAX_MATCHES}+"),
-        n => n.to_string(),
-    }
+/// `3`, or `3+` where it is that `or_more`, since others may be there that were not counted.
+fn number(n: usize, or_more: bool) -> String {
+    format!("{n}{}", if or_more { "+" } else { "" })
 }
 
 fn plural(n: usize) -> &'static str {
@@ -497,24 +502,45 @@ impl PageFind {
         self.at = to.map_or(At::Nowhere, At::Match);
     }
 
-    /// The first match from where the reader is, or the last before that when not `forward`, and round.
-    /// `ahead` says it of each text: the byte the first line begins with that they have not scrolled past
-    /// ([`crate::scroll::Scrolls::ahead`]), or that there is none.
-    pub fn from_reader(
-        &self,
-        forward: bool,
-        ahead: impl Fn(NodeId) -> Option<usize>,
-    ) -> Option<usize> {
+    /// The match a step goes to while none is the current one: the first from where the reader is, or the
+    /// last before that when not `forward`, and round. `ahead` says where they are of each text: the byte the
+    /// first line begins with that they have not scrolled past ([`crate::scroll::Scrolls::ahead`]), or that
+    /// there is none.
+    pub fn step(&self, forward: bool, ahead: impl Fn(NodeId) -> Option<usize>) -> Option<usize> {
         let all = self.matches.len();
-        let is_ahead = |m: &PageMatch| ahead(m.node).is_some_and(|from| m.range.start >= from);
-        let first = self.matches.iter().position(is_ahead).unwrap_or(0);
         let back = if forward { 0 } else { 1 };
-        (all > 0).then(|| (first + all - back) % all)
+        (all > 0).then(|| (self.passed(ahead) + all - back) % all)
     }
 
-    /// The first match that begins at the [`place`](PageFind::place) find is at or after it in `page`,
-    /// the one searched last, or else the first of all. None while it is at no place there.
-    pub fn first_from_place(&self, page: &PageFrame) -> Option<usize> {
+    /// The match typing goes to in `page`, the one searched last: the first that begins at the
+    /// [`place`](PageFind::place) find is at or after it, while the reader sees that (`shows_place`), and
+    /// else the first from where they are, which `ahead` says as for a [`step`](PageFind::step). After the
+    /// last one comes the first of all, but none where there may be others after it that are not kept
+    /// ([`may_be_more`]).
+    pub fn typed(
+        &self,
+        page: &PageFrame,
+        shows_place: bool,
+        ahead: impl Fn(NodeId) -> Option<usize>,
+    ) -> Option<usize> {
+        let before = shows_place.then(|| self.before_place(page)).flatten();
+        let next = before.unwrap_or_else(|| self.passed(ahead));
+        let all = self.matches.len();
+        match next < all {
+            true => Some(next),
+            false => (all > 0 && !may_be_more(all)).then_some(0),
+        }
+    }
+
+    /// How many matches are before the first line that is `ahead` of the reader.
+    fn passed(&self, ahead: impl Fn(NodeId) -> Option<usize>) -> usize {
+        let is_ahead = |m: &PageMatch| ahead(m.node).is_some_and(|from| m.range.start >= from);
+        let first = self.matches.iter().position(is_ahead);
+        first.unwrap_or(self.matches.len())
+    }
+
+    /// How many matches begin before the place find is at in `page`. None while it is at no place there.
+    fn before_place(&self, page: &PageFrame) -> Option<usize> {
         let place = self.place()?;
         let mut from = 0;
         for shown in page.shown_texts() {
@@ -527,7 +553,7 @@ impl PageFind {
                 .take_while(|m| passed(m))
                 .count();
             if here {
-                return (!self.matches.is_empty()).then(|| from % self.matches.len());
+                return Some(from);
             }
         }
         None
@@ -713,17 +739,44 @@ mod tests {
             found.label().unwrap()
         };
         let most = MAX_MATCHES;
-        assert_eq!(of(most - 1, None), "9999 hits");
-        assert_eq!(
-            [of(most, None), of(most, Some(2))],
-            ["10000+ hits", "3 of 10000+"]
+        assert_eq!(of(most - 1, None), format!("{} hits", most - 1));
+        assert_eq!(of(most, None), format!("{most}+ hits"));
+        assert_eq!(of(most, Some(2)), format!("3 of {most}+"));
+    }
+
+    /// No place is said that is beyond the number beside it, and none that is not known.
+    #[test]
+    fn a_number_that_may_be_higher_says_so() {
+        let most = MAX_MATCHES;
+        let says = |squares: [usize; 2], at: Option<(TabKey, usize)>, says: &str| {
+            let (mut f, shown) = searched(&squares.map(Some));
+            if let Some((tab, n)) = at {
+                f.apply(gone_to(tab, 0, squares[tab as usize - 1], n), &shown);
+            }
+            assert_eq!(label(&f, &shown), says);
+        };
+        let all = format!("{}+ hits · 2 squares", most + 7);
+        says([most, 7], None, &all);
+        says(
+            [most - 1, 7],
+            None,
+            &format!("{} hits · 2 squares", most + 6),
         );
-        let (mut f, shown) = searched(&[Some(most), Some(7)]);
-        assert_eq!(label(&f, &shown), "10000+ hits · 2 squares");
-        f.apply(gone_to(2, 0, 7, 1), &shown);
-        assert_eq!(label(&f, &shown), "10002 of 10000+ hits · 2 squares");
-        f.apply(gone_to(1, 0, most, 1), &shown);
-        assert_eq!(label(&f, &shown[..1]), "2 of 10000+");
+        // There may be others before those of the second square.
+        says([most, 7], Some((2, 1)), &format!("{}+ of {all}", most + 2));
+        // Not before those of the first one.
+        says([most, 7], Some((1, 1)), &format!("2 of {all}"));
+        says([7, most], Some((1, 1)), &format!("2 of {all}"));
+        says(
+            [7, most],
+            Some((2, most - 1)),
+            &format!("{} of {all}", most + 7),
+        );
+        // Of one square alone.
+        let (mut f, shown) = searched(&[Some(most)]);
+        assert_eq!(label(&f, &shown), format!("{most}+ hits"));
+        f.apply(gone_to(1, 0, most, most - 1), &shown);
+        assert_eq!(label(&f, &shown), format!("{most} of {most}+"));
     }
 
     /// Who types goes on from the match they are at, in the order of the page, whatever is found there.
@@ -731,19 +784,27 @@ mod tests {
     fn typing_goes_on_in_a_page_from_the_match_gone_to() {
         let page = texts(&["a row", "or two rows, or a row", "none", "row", "no"]);
         let mut find = PageFind::default();
-        assert_eq!(find.first_from_place(&page), None);
+        // The reader is at the last but one, where the place is not in view.
+        let from = |find: &PageFind, shows_place| {
+            find.typed(&page, shows_place, |node| (node.get() >= 5).then_some(0))
+        };
+        assert_eq!(from(&find, true), None);
         let query = |find: &mut PageFind, query: &str| {
             find.leave();
             assert_eq!((find.matches(), find.current()), (&[][..], None));
             find.search(&page, query);
-            find.first_from_place(&page)
+            from(find, true)
         };
         // Nothing was gone to yet.
-        assert_eq!(query(&mut find, "row"), None);
+        assert_eq!(query(&mut find, "none"), Some(0), "round: none is there");
+        assert_eq!(query(&mut find, "row"), Some(3));
         assert_eq!(find.summary().matches, 4);
         // The last in the second text.
         find.go_to(Some(2));
-        assert_eq!(find.first_from_place(&page), Some(2));
+        assert_eq!(
+            [true, false].map(|shows| from(&find, shows)),
+            [Some(2), Some(3)]
+        );
         assert_eq!(query(&mut find, "ro"), Some(2));
         assert_eq!(
             query(&mut find, "o"),
@@ -760,24 +821,67 @@ mod tests {
         );
         assert_eq!(query(&mut find, "no"), Some(0), "in a text after it");
         assert_eq!(query(&mut find, "row"), Some(2));
+        // Nor is one gone to that is before it, though that is ahead of where the page is scrolled to.
+        find.go_to(Some(3));
+        find.leave();
+        find.search(&page, "a");
+        let seen = |node: NodeId| (node.get() >= 3).then_some(0);
+        assert_eq!(
+            [true, false].map(|shows| find.typed(&page, shows, seen)),
+            [Some(0), Some(1)]
+        );
+        find.go_to(None);
+        assert_eq!(query(&mut find, "row"), Some(3));
         // Let go of, it is nowhere, and so it is with one that is not there.
         for none in [None, Some(4)] {
             find.go_to(Some(1));
             find.go_to(none);
             assert_eq!((find.current(), find.place()), (None, None));
-            assert_eq!(query(&mut find, "row"), None);
+            assert_eq!(query(&mut find, "row"), Some(3));
         }
+    }
+
+    /// Who types where as many matches as are kept are all before them stays there, for the next one may be
+    /// one that is not kept. A step goes to one that is.
+    #[test]
+    fn typing_after_all_matches_that_are_kept_goes_nowhere() {
+        let page = |before: usize| texts(&[&"e".repeat(before), "seven swans", "each"]);
+        let ahead = |node: NodeId| (node.get() >= 3).then_some(0);
+        // `s` and all that begins with it is found, and `e` alone is not.
+        let mut find = PageFind::default();
+        let many = page(MAX_MATCHES);
+        find.search(&many, "s");
+        find.go_to(find.typed(&many, false, ahead));
+        assert_eq!(find.place().map(|m| m.range.clone()), Some(0..1));
+        for (query, shows_place, to) in [
+            ("e", true, None),
+            ("e", false, None),
+            ("ev", true, Some(0)),
+            ("ea", false, Some(0)),
+        ] {
+            find.leave();
+            find.search(&many, query);
+            assert_eq!(find.typed(&many, shows_place, ahead), to, "{query}");
+        }
+        find.search(&many, "e");
+        let steps = [true, false].map(|forward| find.step(forward, ahead));
+        assert_eq!(steps, [Some(0), Some(MAX_MATCHES - 1)]);
+        // With one less all of them are known, and the reader is past those before.
+        let fewer = page(MAX_MATCHES - 4);
+        find.search(&fewer, "e");
+        assert_eq!(find.typed(&fewer, false, ahead), Some(MAX_MATCHES - 4));
+        assert_eq!(find.typed(&fewer, false, |_| None), Some(0), "round");
     }
 
     #[test]
     fn a_match_from_where_the_reader_is_is_on_a_line_not_scrolled_past() {
         let mut find = PageFind::default();
-        assert_eq!(find.from_reader(false, |_| Some(0)), None);
+        assert_eq!(find.step(false, |_| Some(0)), None);
         find.search(&texts(&["row, row, row", "row"]), "row");
         // The reader is at a place of the first text, past that, or past everything.
         let at = |first: Option<usize>, second: Option<usize>| {
             let ahead = |node: NodeId| if node.get() == 2 { first } else { second };
-            [true, false].map(|forward| find.from_reader(forward, ahead).unwrap())
+            [true, false].map(|forward| find.step(forward, ahead).unwrap())
         };
         assert_eq!(at(Some(0), Some(0)), [0, 3]);
         assert_eq!(at(Some(5), Some(0)), [1, 0]);
