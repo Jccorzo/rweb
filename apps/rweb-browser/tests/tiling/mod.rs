@@ -1,6 +1,7 @@
 //! Several squares on the stage at once: each page keeps its place, its focus and what runs in it
 //! wherever its square goes, two pages do not mix, and a press or a key goes to one of them.
 
+mod bar;
 mod find;
 mod focus;
 mod rooms;

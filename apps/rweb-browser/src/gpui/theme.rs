@@ -1,12 +1,16 @@
 //! How the browser's own rows look: the two looks and their colours ([`Look`], [`Colors`]), the sizes
-//! of what the window is made of, and the button all of them have ([`chrome_button`]).
+//! of what the window is made of, the buttons all of them have ([`chrome_button`], [`sign_button`]),
+//! and the signs that are drawn ([`Icon`]).
 //!
 //! A page is dark on paper whatever the look is, and so are the browser's text fields: their
 //! component takes its colours from one theme for the whole program, which the fields of pages use
 //! too.
 
 use gpui_kit::prelude::*;
-use gpui_kit::{ElementId, Rgba, SharedString, TestSupportExt as _, div, px, rgba};
+use gpui_kit::{
+    BorderStyle, Bounds, ElementId, Hsla, PathBuilder, Pixels, Rgba, SharedString,
+    TestSupportExt as _, Window, canvas, div, outline, point, px, rgba, size,
+};
 
 /// How high the bar is while it is above or below the stage, in pixels.
 pub(super) const BAR_PX: f32 = 40.0;
@@ -14,8 +18,20 @@ pub(super) const BAR_PX: f32 = 40.0;
 /// How high the find row is, in pixels.
 pub(super) const FIND_PX: f32 = 36.0;
 
+/// How high the header of a square is, in pixels.
+pub(super) const HEADER_PX: f32 = 34.0;
+
+/// How wide the frame of a square is that is one of several, in pixels.
+pub(super) const FRAME_PX: f32 = 1.0;
+
 /// How high the devtools drawer is where there is room for it, in pixels.
 pub(super) const DEVTOOLS_PX: f32 = 300.0;
+
+/// How wide the column of a document's text is at most, in pixels.
+pub(super) const TEXT_COLUMN_PX: i64 = 820;
+
+/// How large the text of a page is that says nothing of it, in pixels.
+pub(super) const PAGE_TEXT_PX: f32 = 14.0;
 
 /// What a page is drawn on, in both looks.
 pub(super) const PAPER: u32 = 0xffff_ffff;
@@ -109,6 +125,25 @@ where
         .cursor_pointer()
 }
 
+/// The colours of what the browser itself says in the place of a page: dark on paper in both looks, as
+/// a page is.
+pub(super) fn on_paper() -> Colors {
+    Look::Light.colors()
+}
+
+/// The button `id` of the browser's, which is `label` to who cannot see it, with nothing on it yet.
+fn button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    colors: Colors,
+) -> impl StatefulInteractiveElement + Styled + ParentElement + IntoElement {
+    let button = div().id(id).test_support().aria_label(label.into());
+    of_chrome(button, colors)
+        .flex_none()
+        .rounded(px(5.))
+        .hover(move |s| s.bg(colors.line))
+}
+
 /// The button `id` of the browser's that shows `text`, and is `label` to who cannot see it.
 pub(super) fn chrome_button(
     id: impl Into<ElementId>,
@@ -116,12 +151,93 @@ pub(super) fn chrome_button(
     label: impl Into<SharedString>,
     colors: Colors,
 ) -> impl StatefulInteractiveElement + Styled + ParentElement + IntoElement {
-    let button = div().id(id).test_support().aria_label(label.into());
-    of_chrome(button, colors)
-        .flex_none()
+    button(id, label, colors)
         .px(px(7.))
         .py(px(1.))
-        .rounded(px(4.))
-        .hover(move |s| s.bg(colors.line))
         .child(text.into())
+}
+
+/// The button `id` of the browser's that shows one sign, a character or an [`icon`], in the middle of a
+/// square, and is `label` to who cannot see it.
+pub(super) fn sign_button(
+    id: impl Into<ElementId>,
+    sign: impl IntoElement,
+    label: impl Into<SharedString>,
+    colors: Colors,
+) -> impl StatefulInteractiveElement + Styled + ParentElement + IntoElement {
+    button(id, label, colors)
+        .size(px(24.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(14.))
+        .child(sign)
+}
+
+/// A sign that few fonts have a character for, so it is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Icon {
+    /// Several squares: two by two.
+    Spread,
+    /// One square alone.
+    Alone,
+    /// A shield: whether what a square shows is kept from the services. It is no padlock, which
+    /// beside an address would say that the connection is protected.
+    Shield {
+        /// It is: the shield is filled.
+        on: bool,
+    },
+}
+
+/// `icon` in the colour of the text around it.
+pub(super) fn icon(icon: Icon) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let color = window.text_style().color;
+            match icon {
+                Icon::Spread => {
+                    for (x, y) in [(1., 1.), (8., 1.), (1., 8.), (8., 8.)] {
+                        paint_square(bounds, (x, y), 5., color, window);
+                    }
+                }
+                Icon::Alone => paint_square(bounds, (1., 1.), 12., color, window),
+                Icon::Shield { on } => paint_shield(bounds, on, color, window),
+            }
+        },
+    )
+    .size(px(14.))
+}
+
+/// The outline of a square with sides of `side` pixels, at `at` in `bounds`.
+fn paint_square(
+    bounds: Bounds<Pixels>,
+    at: (f32, f32),
+    side: f32,
+    color: Hsla,
+    window: &mut Window,
+) {
+    let origin = bounds.origin + point(px(at.0), px(at.1));
+    let square = Bounds::new(origin, size(px(side), px(side)));
+    let line = outline(square, color, BorderStyle::Solid);
+    window.paint_quad(line.corner_radii(px(side / 5.)));
+}
+
+fn paint_shield(bounds: Bounds<Pixels>, filled: bool, color: Hsla, window: &mut Window) {
+    let mut shield = match filled {
+        true => PathBuilder::fill(),
+        false => PathBuilder::stroke(px(1.2)),
+    };
+    let at = |x: f32, y: f32| bounds.origin + point(px(x), px(y));
+    shield.move_to(at(7., 0.8));
+    shield.line_to(at(12.4, 2.8));
+    shield.line_to(at(12.4, 6.8));
+    shield.curve_to(at(7., 13.4), at(12., 11.2));
+    shield.curve_to(at(1.6, 6.8), at(2., 11.2));
+    shield.line_to(at(1.6, 2.8));
+    shield.close();
+    // A path that cannot be made is a sign less, and the button is there all the same.
+    if let Ok(path) = shield.build() {
+        window.paint_path(path, color);
+    }
 }

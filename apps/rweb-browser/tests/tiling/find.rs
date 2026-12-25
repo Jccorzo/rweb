@@ -55,7 +55,7 @@ fn known(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> Option<(usize, Op
 }
 
 /// What is searched for, while find is open.
-fn query(h: &Harness, cx: &mut TestAppContext) -> Option<String> {
+pub(super) fn query(h: &Harness, cx: &mut TestAppContext) -> Option<String> {
     h.update(cx, |w, _| w.tabs().stage_find().query().map(str::to_owned))
 }
 

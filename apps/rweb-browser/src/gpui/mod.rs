@@ -9,12 +9,14 @@
 //!
 //! From the top: the tab strip; the find row, while find is open; the stage; the devtools drawer. On
 //! the stage is one square for each tab on screen ([`crate::desks::Desks::on_screen`]). In a square,
-//! from the top: the toolbar (back, forward, reload or stop, the security state, the URL bar with the
-//! origin in bold, how much find found in it, find and devtools); the permission prompt and the
-//! granted-permission pills; the notice line; the page area. The chrome is drawn by the browser only. The page area
-//! comes after it and clips what the page draws, its open dialogs, popovers and menus too, and a
-//! page's styles have no positioning, so a page cannot draw over the chrome or imitate a prompt
-//! there.
+//! from the top: its header, with as much as its width has room for ([`crate::header`]): back, forward,
+//! reload or stop, the engine's badge, the security state, the address with the host in bold, find and
+//! devtools, how much find found in it, and what is done with the square (the lock, alone or spread, into
+//! the bar); the permission prompt; the granted-permission pills; the notice line; the page area. Where a
+//! square is low the page area gives way to those rows, then the pills and the notice do, and the
+//! prompt scrolls in what is left. The chrome is drawn by the browser only. The page area comes after
+//! it and clips what the page draws, its open dialogs, popovers and menus too, and a page's styles have
+//! no positioning, so a page cannot draw over the chrome or imitate a prompt there.
 //!
 //! # The stage
 //!
@@ -96,7 +98,8 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable as _,
-    PathPromptOptions, SharedString, Subscription, Task, TestSupportExt as _, Window, div, px,
+    PathPromptOptions, ScrollHandle, SharedString, Subscription, Task, TestSupportExt as _, Window,
+    div, px,
 };
 use rweb_3d::gpui::{FetchFuture, ModelSource, Scene3dOptions, Scene3dView};
 use rweb_flow::fenwick::{ScrollAlign, ScrollAnchor};
@@ -105,6 +108,7 @@ use rweb_flow::gpui::{
     ScrollToBottom, ScrollToTop, TextViews,
 };
 use rweb_flow::units::Lu;
+use rweb_runtime::caps::PromptId;
 use rweb_runtime::cookies::CookieJar;
 use rweb_runtime::transport::LocalFuture;
 use rweb_runtime::{PageId, Runtime, TabContext, TabId};
@@ -286,6 +290,12 @@ struct TabUi {
     had_focus: Option<FocusHandle>,
     /// The field of its address, with the caret and what is half typed.
     url: Entity<InputState>,
+    /// The answers to what its page asks for, "Deny" first.
+    prompt_focus: [FocusHandle; 3],
+    /// How far what it asks for is scrolled, where there is little room for that.
+    prompt_scroll: ScrollHandle,
+    /// What it asked for when it was last drawn, and which of the answers had the focus.
+    prompt_seen: Option<(PromptId, Option<usize>)>,
     document: Entity<DocumentFlow>,
     scene: Option<(TabId, Entity<Scene3dView>)>,
     /// What the tab showed when its page was last drawn: what a find in what is drawn is of.
@@ -763,12 +773,17 @@ impl BrowserWindow {
             if self.ui.contains_key(&id) {
                 continue;
             }
-            let url =
-                cx.new(|cx| InputState::new(window, cx).placeholder("Search or type an address"));
+            let url = cx.new(|cx| InputState::new(window, cx).placeholder(tile::ADDRESS_HINT));
             let typed = cx.subscribe_in(&url, window, move |this, url, ev, window, cx| {
                 this.on_url_event(id, url, ev, window, cx)
             });
-            let document = cx.new(|cx| DocumentFlow::new(window, cx));
+            let document = cx.new(|cx| {
+                let theme = rweb_flow::Theme {
+                    max_content_width: Some(Lu::whole_px(theme::TEXT_COLUMN_PX)),
+                    ..Default::default()
+                };
+                DocumentFlow::with_theme(theme, window, cx)
+            });
             let read = cx.subscribe(
                 &document,
                 move |this, _, ev: &DocumentFlowEvent, cx| match ev {
@@ -787,6 +802,9 @@ impl BrowserWindow {
                     page_focus: cx.focus_handle().tab_stop(false),
                     had_focus: None,
                     url,
+                    prompt_focus: [(); 3].map(|()| cx.focus_handle().tab_index(1).tab_stop(true)),
+                    prompt_scroll: ScrollHandle::new(),
+                    prompt_seen: None,
                     document,
                     scene: None,
                     drawn: None,
@@ -998,9 +1016,9 @@ impl BrowserWindow {
             .gap(px(4.))
             .px(px(6.))
             .py(px(4.))
-            .when(self.is_framed(), |d| {
-                d.flex_none().h(px(theme::BAR_PX)).overflow_hidden()
-            })
+            .flex_none()
+            .h(px(theme::BAR_PX))
+            .overflow_hidden()
             .on_any_mouse_down(cx.listener(|w, _, window, cx| w.chrome_pressed(window, cx)))
             .children(tabs)
             .child(

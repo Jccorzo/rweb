@@ -910,9 +910,10 @@ Nothing is on crates.io; every crate has `publish = false`.
     that is only in view, in the active tab alone;
   - `BrowserTab::read_link` and `BrowserTab::open_link`: a link of one tab's page, opened in another
     with the cookies a link carries. The links of an HTML page cannot be read.
-- `apps/rweb-browser`: the window draws every square of a desk's stage, each with its own toolbar,
-  prompts and page (`docs/BROWSER.md`, "The stage in the window"). Nothing in its chrome moves a square
-  yet, so one tab shows as before:
+- `apps/rweb-browser`: the window draws every square of a desk's stage, each with its own header,
+  prompts and page (`docs/BROWSER.md`, "The stage in the window"). The buttons in a header show its square
+  alone, bring the tabs in the bar beside it and put it in the bar; nothing else in the window's chrome
+  moves a square yet:
   - `BrowserWindow::apply_stage` makes a move, and pages, web views, timers and the keyboard focus
     follow. A page stays as it is wherever its square goes, a field with its caret and a menu too;
   - a press makes its square the active one, and Tab goes from one square into the next;
@@ -921,7 +922,14 @@ Nothing is on crates.io; every crate has `publish = false`.
   - a tab is hidden exactly while it is not on screen, and a narrow window moves what it shows only when
     the active square would not show;
   - a web view that comes on the screen shows when its square was drawn, never over a neighbour
-    (`WebSurfaces::place_many`).
+    (`WebSurfaces::place_many`);
+  - a header is one row, as high whatever it shows, with as much as its width has room for
+    (`header::HeaderRoom`): the badge, the host and the lock are in every one. How far a load has come
+    is a line along its edge, and what went wrong stands where the path was;
+  - what a page asks for can be read and answered however small its square is: the page area gives way
+    to it, and then it scrolls. "Deny" is the first answer. `BrowserWindow::focus_prompt` brings the
+    keyboard to it;
+  - the text of a document is a column of at most 820 pixels in the browser, 760 before.
 - `apps/rweb-browser`: the model of searches and AI services, without a window yet (`docs/BROWSER.md`,
   "Search and AI services"; `docs/SECURITY.md`, "AI services"):
   - `providers`: Kagi, Google, DuckDuckGo and a search of the user's own; Claude, Gemini, ChatGPT and a

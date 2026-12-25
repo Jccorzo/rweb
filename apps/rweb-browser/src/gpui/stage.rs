@@ -12,11 +12,26 @@ use gpui_kit::{
 };
 
 use super::BrowserWindow;
-use super::theme::{BAR_PX, DEVTOOLS_PX, FIND_PX, INK, PAPER};
+use super::theme::{BAR_PX, DEVTOOLS_PX, FIND_PX, FRAME_PX, INK, PAGE_TEXT_PX, PAPER};
 use super::tile::page_area_reporter;
 use crate::bsp::{StageFrameMode, TileRect};
 use crate::desks::{StageEffect, StageMove, StageRefused};
 use crate::web::TabKey;
+
+/// Where a square is on the stage.
+#[derive(Clone, Copy)]
+enum Place {
+    /// One of several, with a frame: there. The page gives way to the rows above it, and then they do.
+    Framed(TileRect),
+    /// All of it, without a frame. The page gives way where the window is short, then the devtools
+    /// drawer, and the rows only when they are higher than all the bar leaves of the window.
+    Alone {
+        /// How wide the stage is.
+        width: f32,
+        /// How high it can be.
+        most: Pixels,
+    },
+}
 
 /// The stage before a move, to tell what the move changed.
 struct Before {
@@ -123,8 +138,7 @@ impl BrowserWindow {
         self.tabs.desks().frame_mode(false) == StageFrameMode::FramedTiles
     }
 
-    /// How high what is above the stage is while the squares are framed: the bar, and the find row
-    /// while find is open.
+    /// How high what is above the stage is: the bar, and the find row while find is open.
     fn above_px(&self) -> f32 {
         BAR_PX + if self.find_is_open() { FIND_PX } else { 0.0 }
     }
@@ -158,19 +172,24 @@ impl BrowserWindow {
         let stage = self.stage_rect(window);
         let framed = self.is_framed();
         let layout = self.tabs.desks().layout(stage, false);
+        // How high the stage can be at all, which the one square on it can not be more than.
+        let most = px((window_rect(window).h - self.above_px()).max(0.0));
         let mut pages = Vec::new();
         for id in self.tabs.desks().on_screen() {
             if let Some(rect) = layout.rects.get(&id) {
                 let at = TileRect::new(rect.x - stage.x, rect.y - stage.y, rect.w, rect.h);
-                let at = framed.then_some(at);
-                pages.push((id, at, self.render_page(id, window, cx)));
+                let place = match framed {
+                    true => Place::Framed(at),
+                    false => Place::Alone { width: at.w, most },
+                };
+                pages.push((id, place, self.render_page(id, window, cx)));
             }
         }
         // What the pages show now is searched before the browser's rows say what was found.
         self.search_stage(cx);
         let squares: Vec<AnyElement> = pages
             .into_iter()
-            .map(|(id, at, page)| self.render_square(id, at, page, cx))
+            .map(|(id, place, page)| self.render_square(id, place, page, window, cx))
             .collect();
         div()
             .id("stage")
@@ -180,26 +199,31 @@ impl BrowserWindow {
             .flex_1()
             .map(|d| match framed {
                 true => d.min_h_0().overflow_hidden(),
-                // Never less high than the rows of the one square: the drawer gives way to them.
-                false => d.flex().flex_col(),
+                // Never less high than the rows of the one square, for the drawer gives way to them, but
+                // where the window is.
+                false => d.flex().flex_col().max_h(most),
             })
             .children(squares)
             .into_any_element()
     }
 
-    /// The square of tab `id`: the rows of the browser about it, and its `page`. `at` is where it is on
-    /// the stage, with a frame; `None` is all of the stage, without one, and then the page alone gives
-    /// way where the window is short. Its id never says how the squares lie, so that what GPUI keeps of a
-    /// page by its id stays when the stage changes.
+    /// The square of tab `id`: the rows of the browser about it, and its `page`. Its id never says how the
+    /// squares lie, so that what GPUI keeps of a page by its id stays when the stage changes.
     fn render_square(
         &mut self,
         id: TabKey,
-        at: Option<TileRect>,
+        place: Place,
         page: AnyElement,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let colors = self.colors();
         let active = id == self.active_id();
+        let width = match place {
+            Place::Framed(at) => at.w - 2.0 * FRAME_PX,
+            Place::Alone { width, .. } => width,
+        };
+        let prompt = self.render_prompt(id, width, window, cx);
         let focus = self.ui.get(&id);
         let focus = focus.map(|ui| (ui.square_focus.clone(), ui.page_focus.clone()));
         let (square, area) = focus.unzip();
@@ -211,22 +235,23 @@ impl BrowserWindow {
             .id(("square", id))
             .test_support()
             .when_some(square, |d, focus| d.track_focus(&focus))
-            .map(|d| match at {
-                None => d.relative().flex_1(),
-                Some(at) => d
+            .map(|d| match place {
+                Place::Alone { most, .. } => d.relative().flex_1().max_h(most),
+                Place::Framed(at) => d
                     .absolute()
                     .overflow_hidden()
                     .left(px(at.x))
                     .top(px(at.y))
                     .w(px(at.w))
                     .h(px(at.h))
-                    .border_1()
+                    .border(px(FRAME_PX))
                     .border_color(colors.line),
             })
             .flex()
             .flex_col()
-            .children(self.render_toolbar(id, cx))
-            .children(self.render_permissions(id, cx))
+            .children(self.render_header(id, width, cx))
+            .children(prompt)
+            .children(self.render_grants(id, cx))
             .children(self.render_notice(id, cx))
             .child(
                 div()
@@ -241,6 +266,7 @@ impl BrowserWindow {
                     .overflow_hidden()
                     .bg(rgba(PAPER))
                     .text_color(rgba(INK))
+                    .text_size(px(PAGE_TEXT_PX))
                     .child(page)
                     .children(web)
                     .children(self.render_engine_info(id, cx)),
@@ -254,7 +280,12 @@ impl BrowserWindow {
     /// Any button of the pointer was pressed on the square of tab `id`, before what is under it
     /// hears of it: the square is the active one from now on, with the focus where it was in it, or
     /// where its page wanted it meanwhile, until what was pressed takes it.
-    fn square_pressed(&mut self, id: TabKey, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn square_pressed(
+        &mut self,
+        id: TabKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if id != self.active_id() && self.apply_stage(StageMove::Focus(id), cx).is_ok() {
             self.give_focus(id, window, cx);
             if let Some(frame) = self.interactive_page(id) {
