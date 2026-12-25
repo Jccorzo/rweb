@@ -838,6 +838,16 @@ impl BrowserTab {
     /// signs of its own, so it is one short line that turns no text round and holds nothing that does
     /// not show.
     pub fn title(&self) -> String {
+        self.title_at(self.address())
+    }
+
+    /// The same of what the tab shows, when that is still the page before the current entry's
+    /// ([`BrowserTab::shown_address`]).
+    pub(crate) fn content_title(&self) -> String {
+        self.title_at(self.shown_address().as_ref())
+    }
+
+    fn title_at(&self, address: Option<&Address>) -> String {
         if let Some(conversation) = self.conversation() {
             let query = conversation.query().map(shown_title);
             let query = query.filter(|title| !title.is_empty());
@@ -852,7 +862,7 @@ impl BrowserTab {
                 return title;
             }
         }
-        match self.address() {
+        match address {
             Some(a) => shown_title(&format!("{}{}", a.host(), a.path)),
             None => "New tab".into(),
         }

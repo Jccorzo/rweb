@@ -1,22 +1,26 @@
 //! A stand-in for the AI services and web searches of the browser's tests: a service on a loopback
 //! port that streams what the test lets go, chunk by chunk, and keeps every request it got, headers
-//! and body; the registry that has every provider reached there; and the keys a test has.
+//! and body; the registries that have every provider reached there, as on this computer or as over the
+//! internet; and the keys a test has.
 
 #![allow(dead_code)]
 
 use std::collections::VecDeque;
 use std::pin::Pin;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
 use http_body_util::BodyExt;
 use hyper::body::Incoming;
 use hyper_util::rt::TokioIo;
-use rweb_browser::ai::AiConversation;
+use rweb_browser::ai::{self, AiConversation};
+use rweb_browser::net::ThreadedFetcher;
 use rweb_browser::providers::{
     AiWireFormat, Endpoint, ProviderId, ProviderKind, ProviderRegistry, ProviderSpec, Secret,
     SecretLookup, vars,
 };
+use rweb_runtime::transport::{FetchError, Fetcher, LocalFuture, Request, Response};
 use tokio::sync::mpsc;
 
 /// The key of the services that take one.
@@ -183,6 +187,26 @@ impl Service {
 
     /// The services, each reached here as the real one is.
     pub fn registry(&self) -> ProviderRegistry {
+        self.reached(|_| self.origin.clone())
+    }
+
+    /// The same, where those that are not on this computer are over the internet, for whoever asks where a
+    /// question goes: at `https://claude.test` and the like, names that nobody has. What they are asked
+    /// comes here through [`Service::network`], and goes nowhere without it.
+    pub fn registry_away(&self) -> ProviderRegistry {
+        self.reached(|id| format!("https://{}.{AWAY}", id.name().to_lowercase()))
+    }
+
+    /// The browser's network for AI services, which brings here what is asked of those of
+    /// [`Service::registry_away`]. It lets no request go anywhere else.
+    pub fn network(&self) -> Rc<dyn Fetcher> {
+        Rc::new(Network {
+            net: ai::network().unwrap(),
+            here: self.origin.clone(),
+        })
+    }
+
+    fn reached(&self, origin: impl Fn(ProviderId) -> String) -> ProviderRegistry {
         let mut registry = ProviderRegistry::configured(&|name| match name {
             vars::SEARCH_URL => Some(format!("{}/find?q={{q}}", self.origin)),
             vars::LOCAL_URL => Some(format!("{}/v1/chat/completions", self.origin)),
@@ -210,7 +234,7 @@ impl Service {
             ),
         ] {
             let kind = ProviderKind::CloudAi {
-                endpoint: Endpoint::parse(&format!("{}{path}", self.origin)).unwrap(),
+                endpoint: Endpoint::parse(&format!("{}{path}", origin(id))).unwrap(),
                 wire,
                 model: "a-model".into(),
                 api_key_env,
@@ -223,6 +247,27 @@ impl Service {
     /// An empty conversation with service `id`.
     pub fn talk(&self, id: ProviderId) -> AiConversation {
         AiConversation::new(self.registry().get(id).and_then(|s| s.ai()).unwrap())
+    }
+}
+
+/// The end of the names that [`Service::registry_away`] has.
+const AWAY: &str = "test";
+
+/// See [`Service::network`].
+struct Network {
+    net: ThreadedFetcher,
+    here: String,
+}
+
+impl Fetcher for Network {
+    fn fetch(&self, mut request: Request) -> LocalFuture<Result<Response, FetchError>> {
+        if let Some(asked) = request.url.strip_prefix("https://") {
+            let (host, path) = asked.split_once('/').unwrap();
+            assert!(host.ends_with(&format!(".{AWAY}")), "{host}");
+            request.url = format!("{}/{path}", self.here);
+        }
+        assert!(request.url.starts_with(&self.here), "{}", request.url);
+        self.net.fetch(request)
     }
 }
 
