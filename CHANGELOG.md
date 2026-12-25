@@ -949,6 +949,7 @@ Nothing is on crates.io; every crate has `publish = false`.
     spread, move, resize and lock squares, those of the desks and of the bar's edge, and the one that goes
     to what a page asks for. `secondary-d`, `secondary-1` to `-9` and `secondary-alt` with an arrow are keys
     of the browser's now. Find and devtools are in the menu, and have no button in a header any more.
+- `examples/orders`: an icon of its own at `/favicon.ico`, a parcel, made in code.
 - `apps/rweb-browser`: the model of searches and AI services, without a window yet (`docs/BROWSER.md`,
   "Search and AI services"; `docs/SECURITY.md`, "AI services"):
   - `providers`: Kagi, Google, DuckDuckGo and a search of the user's own; Claude, Gemini, ChatGPT and a
