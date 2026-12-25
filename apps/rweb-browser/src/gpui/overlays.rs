@@ -6,17 +6,17 @@
 
 use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Context, FocusHandle, Window, anchored, div, point, px, rgba};
+use gpui_kit::{AnyElement, App, Context, FocusHandle, Window, anchored, div, point, px};
 
+use super::BrowserWindow;
 use super::stage::window_rect;
-use super::{BrowserWindow, chrome_button};
 use crate::layers::Overlay;
 use crate::web::TabKey;
 
 /// How far below the top of a square what is said of its page is shown, in pixels: below the badge in
 /// its toolbar, also where one square shows and the title of a tab above it takes two lines
-/// ([`super::stage::BAR_PX`]).
-const TOOLBAR_PX: f32 = 64.0;
+/// ([`super::theme::BAR_PX`]).
+const TOOLBAR_PX: f32 = 60.0;
 
 /// How far an overlay is from the left edge of its square, and from an edge of the window that it would
 /// go over, in pixels.
@@ -107,15 +107,4 @@ impl BrowserWindow {
                 .into_any_element(),
         )
     }
-}
-
-/// A button in an overlay: Tab goes to it.
-pub(super) fn overlay_button(
-    id: &str,
-    text: &str,
-    label: &str,
-) -> impl StatefulInteractiveElement + Styled + ParentElement + IntoElement {
-    chrome_button(id, text, label)
-        .tab_index(0)
-        .focus_visible(|s| s.bg(rgba(0xd4d4_d8ff)))
 }
