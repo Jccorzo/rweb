@@ -36,7 +36,9 @@
 //! detached tasks and report to [`BrowserTab::tasks_done`]. The embedder's requests
 //! (clipboard, file picker, an address for the system browser), prompt changes and what web
 //! surfaces sent wake one service task, which answers them with the window's services and
-//! hands the surfaces' events to their tabs ([`Tabs::serve_web`]).
+//! hands the surfaces' events to their tabs ([`Tabs::serve_web`]). While a load has nothing to show,
+//! what the window says of it changes with nothing but the time: each tab on screen that waits so has
+//! one timer for that, set by the frame that was made last.
 //!
 //! # HTML pages
 //!
@@ -48,7 +50,7 @@
 //! window, and clicking the browser's own chrome takes the keyboard focus back from them.
 //! Under a web view the window draws a placeholder naming the page (what shows while an
 //! overlay hides it). Without a backend the page area says the page is HTML and this build
-//! cannot show it. A blocked page says why.
+//! cannot show it. A blocked page says why ([`crate::trouble`] has the words).
 //!
 //! # Overlays
 //!
@@ -83,6 +85,7 @@ mod find;
 mod images;
 mod keys;
 mod marks;
+mod no_page;
 mod overlay;
 pub mod page;
 mod run;
@@ -276,6 +279,9 @@ struct TabWork {
     changes: Option<(TabId, Task<()>)>,
     /// The wait for the pointer to rest on what has a tooltip.
     tip_wait: Option<Task<()>>,
+    /// The wait until its load looks different though nothing more of it came, while it is on screen
+    /// ([`BrowserWindow::await_look`]).
+    look: Option<Task<()>>,
 }
 
 impl TabWork {
@@ -327,6 +333,8 @@ struct TabUi {
     marks: Vec<PageMatch>,
     /// Which of the marks is the current match.
     at_mark: Option<usize>,
+    /// What the browser says where there is no page.
+    said: no_page::Said,
     /// The focus of its elements.
     focus: scroll::PageFocus,
     /// What the last frame drew of its dialogs, popovers and menus.
@@ -844,6 +852,7 @@ impl BrowserWindow {
                     awaited: None,
                     marks: Vec::new(),
                     at_mark: None,
+                    said: no_page::Said::new(cx),
                     focus: scroll::PageFocus::default(),
                     overs: overlay::Overs::default(),
                     tips: overlay::SharedTips::default(),

@@ -4,6 +4,7 @@
 mod bar;
 mod find;
 mod focus;
+mod no_page;
 mod rooms;
 mod web_views;
 

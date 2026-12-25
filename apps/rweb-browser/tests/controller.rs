@@ -11,6 +11,7 @@ mod fixture;
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use rweb::data::PageData;
 use rweb::doc::{DocBlock, Document, InlineSpan};
@@ -18,8 +19,9 @@ use rweb::scene::{Camera3d, Model3d, Scene3dDesc, wire};
 use rweb_browser::address::Address;
 use rweb_browser::embedder::{BrowserEmbedder, ServiceRequest};
 use rweb_browser::tab::PageOutput;
-use rweb_browser::tab::{BrowserTab, LoadState, Nav, PageView, Slot, error_heading};
+use rweb_browser::tab::{BrowserTab, LoadState, Nav, PageView, Slot};
 use rweb_browser::tabs::Tabs;
+use rweb_browser::trouble::{Trouble, Wait};
 use rweb_browser::urlbar::{Progress, TypingEvent, UrlBar};
 use rweb_flow::fenwick::ScrollAnchor;
 use rweb_flow::units::Lu;
@@ -48,6 +50,13 @@ fn doc_bytes(path: &str, title: &str, links: &[&str]) -> Vec<u8> {
         .block(DocBlock::heading(1, title))
         .block(DocBlock::paragraph(spans));
     data_page(path, &PageData::Document(doc))
+}
+
+/// The stream's header and its route header; then the data.
+fn head_and_data(stream: &[u8]) -> (&[u8], &[u8]) {
+    let len = &stream[STREAM_HEADER_LEN + 5..STREAM_HEADER_LEN + 9];
+    let len = u32::from_le_bytes(len.try_into().unwrap()) as usize;
+    stream.split_at(STREAM_HEADER_LEN + FRAME_HEADER_LEN + len)
 }
 
 fn serve_doc(server: &Server, path: &str, title: &str, links: &[&str]) {
@@ -173,15 +182,7 @@ fn the_bar_follows_the_load_through_its_stages() {
     let (answer, pipe) = Answer::fed();
     s.server.answer("/slow", answer);
     let bytes = doc_bytes("/slow", "Slow", &[]);
-    // The stream's header and its route header; then the data.
-    let header_end = STREAM_HEADER_LEN
-        + FRAME_HEADER_LEN
-        + u32::from_le_bytes(
-            bytes[STREAM_HEADER_LEN + 5..STREAM_HEADER_LEN + 9]
-                .try_into()
-                .unwrap(),
-        ) as usize;
-    let (head, data) = bytes.split_at(header_end);
+    let (head, data) = head_and_data(&bytes);
     let nav = s.tab.open(at(ORIGIN, "/slow"));
     let generation = nav.generation;
     let mut changed = Box::pin(nav.changed());
@@ -472,7 +473,8 @@ fn a_stream_of_another_major_shows_only_the_page_saying_which_side_is_out_of_dat
             panic!("major {major}: {:?}", s.tab.render())
         };
         assert_eq!(e, TabError::Version(skew));
-        assert_eq!(error_heading(&e), (heading, retry));
+        let trouble = Trouble::failed(&at(ORIGIN, "/x"), &e);
+        assert_eq!((&*trouble.title, trouble.try_again), (heading, retry));
         assert!(e.to_string().contains("out of date"), "{e}");
         assert!(
             matches!(
@@ -537,7 +539,178 @@ fn a_late_response_of_an_overtaken_navigation_is_dropped() {
     s.tab.stop();
     drop(f);
     assert_eq!(title(&mut s.tab), "O");
+    assert!(matches!(s.tab.load_state(), LoadState::Ready { .. }));
     assert!(!s.tab.finished(nav.generation, Ok(())).taken());
+}
+
+/// Begins to load `address`, whose answer does not come, and stops that.
+fn stop_at(s: &mut Setup, address: &Address) {
+    let (answer, _pipe) = Answer::fed();
+    s.server.answer_url(&address.url(), answer);
+    let nav = s.tab.open(address.clone());
+    let mut f = nav.future;
+    assert!(poll_once(&mut f).is_none());
+    assert!(matches!(s.tab.load_state(), LoadState::Loading { .. }));
+    s.tab.stop();
+    drop(f);
+    assert!(!s.tab.finished(nav.generation, Ok(())).taken());
+}
+
+/// The tab says that the load of `address` was stopped, and nothing of a page.
+fn assert_stopped(tab: &mut BrowserTab, address: &Address) {
+    let stopped = LoadState::Stopped {
+        address: address.clone(),
+    };
+    assert_eq!(tab.load_state(), stopped);
+    let view = tab.render();
+    assert!(
+        matches!(&view, PageView::Stopped { address: at } if at == address),
+        "{view:?}"
+    );
+    // The bar shows the address, and nothing that went wrong.
+    assert_eq!(tab.url_bar(), UrlBar::Idle);
+    assert_eq!(tab.address(), Some(address));
+    assert_eq!(tab.notice(), None);
+}
+
+#[test]
+fn a_load_stopped_with_nothing_to_show_says_so_and_can_go_on() {
+    let mut s = setup();
+    // An empty tab has nothing to stop.
+    s.tab.stop();
+    assert_eq!(s.tab.load_state(), LoadState::Blank);
+    assert!(matches!(s.tab.render(), PageView::Blank));
+
+    // The first page of a tab: there is nowhere to go back to, and reload loads it.
+    let slow = at(ORIGIN, "/slow");
+    stop_at(&mut s, &slow);
+    assert_stopped(&mut s.tab, &slow);
+    assert!(!s.tab.history().can_go_back());
+    assert_eq!(s.tab.wait(), None);
+    // Stopped is stopped, however often.
+    s.tab.stop();
+    assert_stopped(&mut s.tab, &slow);
+    serve_doc(&s.server, "/slow", "Slow", &[]);
+    step(&mut s.tab, |t| t.reload().unwrap());
+    assert_eq!(title(&mut s.tab), "Slow");
+    assert!(matches!(s.tab.load_state(), LoadState::Ready { .. }));
+
+    // On another origin the page before is gone: back goes to it, and the history is as it was.
+    let other = at(OTHER, "/never");
+    stop_at(&mut s, &other);
+    assert_stopped(&mut s.tab, &other);
+    assert!(s.tab.history().can_go_back() && !s.tab.history().can_go_forward());
+    serve_doc(&s.server, "/slow", "Slow", &[]);
+    step(&mut s.tab, |t| t.back().unwrap());
+    assert_eq!(title(&mut s.tab), "Slow");
+    assert!(s.tab.history().can_go_forward());
+
+    // Going elsewhere ends it as well.
+    stop_at(&mut s, &other);
+    assert_stopped(&mut s.tab, &other);
+    let o = Answer::frames(&doc_bytes("/o", "O", &[]));
+    s.server.answer_url("http://localhost:4000/o", o);
+    step(&mut s.tab, |t| t.open(at(OTHER, "/o")));
+    assert_eq!(title(&mut s.tab), "O");
+    // What failed was not stopped, whether or not the user tries to stop it afterwards.
+    s.server
+        .answer("/x", Answer::full(500, "text/plain", b"down"));
+    step(&mut s.tab, |t| t.open(at(ORIGIN, "/x")));
+    s.tab.stop();
+    assert!(matches!(s.tab.load_state(), LoadState::Failed { .. }));
+    assert!(matches!(s.tab.render(), PageView::Error(_)));
+}
+
+#[test]
+fn a_page_stopped_before_its_guest_ran_with_no_first_frame_was_not_loaded() {
+    let mut s = setup();
+    // The page came, and its module does not.
+    fixture::serve_page(&s.server, "/counter", "/counter", CapabilityMask::EMPTY);
+    let module = rweb_runtime::guest::ModuleHash::of(fixture::module());
+    let (answer, _pipe) = Answer::fed();
+    s.server
+        .answer(&rweb_protocol::http::guest_path(&module.0), answer);
+    let address = at(ORIGIN, "/counter");
+    let nav = s.tab.open(address.clone());
+    let mut f = nav.future;
+    let held = |tab: &BrowserTab| tab.runtime_tab().unwrap().state_name() == "held";
+    while !held(&s.tab) {
+        assert!(poll_once(&mut f).is_none());
+    }
+    assert!(matches!(s.tab.render(), PageView::Blank));
+    s.tab.stop();
+    drop(f);
+    assert_stopped(&mut s.tab, &address);
+    fixture::serve(&s.server, "/counter", "/counter", CapabilityMask::EMPTY);
+    step(&mut s.tab, |t| t.reload().unwrap());
+    assert!(matches!(s.tab.load_state(), LoadState::Ready { .. }));
+}
+
+#[test]
+fn how_long_a_load_runs_is_told_by_the_runtime_s_clock() {
+    let server = Server::default();
+    let now = Rc::new(Cell::new(Duration::from_secs(7)));
+    let clock = now.clone();
+    let embedder = Rc::new(BrowserEmbedder::new());
+    let limits = RuntimeLimits::DEFAULT;
+    let made = rweb_browser::runtime(Rc::new(server.clone()), embedder.clone(), limits, None);
+    let clocked = made.with_clock(Rc::new(move || clock.get()));
+    let mut tab = BrowserTab::new(Rc::new(clocked));
+    let wait = |ms, answered| {
+        let since = Duration::from_millis(ms);
+        Some(Wait { since, answered })
+    };
+    let pass = |ms| now.set(now.get() + Duration::from_millis(ms));
+    assert_eq!(tab.wait(), None);
+
+    let bytes = doc_bytes("/slow", "Slow", &[]);
+    let (answer, pipe) = Answer::fed();
+    server.answer("/slow", answer);
+    let nav = tab.open(at(ORIGIN, "/slow"));
+    let mut f = nav.future;
+    assert_eq!(tab.wait(), wait(0, false));
+    pass(1200);
+    assert!(poll_once(&mut f).is_none());
+    assert_eq!(tab.wait(), wait(1200, false));
+    // Something came: the route header is in.
+    let (head, data) = head_and_data(&bytes);
+    pipe.push(head);
+    assert!(poll_once(&mut f).is_none());
+    assert_eq!(tab.wait(), wait(1200, true));
+    pipe.push(data);
+    pipe.close();
+    let result = fixture::block_on(f);
+    assert!(tab.finished(nav.generation, result).taken());
+    pass(500);
+    assert_eq!(tab.wait(), None, "it has loaded");
+
+    // The next one begins anew, also where a redirect to another origin goes on with it: that is an
+    // answer.
+    let moved = Answer::full(302, "text/plain", b"");
+    server.answer(
+        "/moved",
+        moved.header("location", "http://localhost:4000/o"),
+    );
+    let (answer, _pipe) = Answer::fed();
+    server.answer_url("http://localhost:4000/o", answer);
+    let nav = tab.open(at(ORIGIN, "/moved"));
+    pass(800);
+    let result = fixture::block_on(nav.future);
+    let hop = tab.finished(nav.generation, result).next().unwrap();
+    pass(300);
+    assert_eq!(tab.wait(), wait(1100, true));
+    tab.stop();
+    drop(hop);
+    assert_eq!(tab.wait(), None);
+
+    // Without a clock there is no telling.
+    let runtime = Runtime::new(Rc::new(server.clone()), embedder, limits);
+    let mut tab = BrowserTab::new(Rc::new(runtime));
+    let (answer, _pipe) = Answer::fed();
+    server.answer("/slow", answer);
+    let _nav = tab.open(at(ORIGIN, "/slow"));
+    assert!(matches!(tab.load_state(), LoadState::Loading { .. }));
+    assert_eq!(tab.wait(), None);
 }
 
 #[test]

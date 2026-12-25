@@ -150,7 +150,9 @@ impl UrlBar {
                 LoadState::Blocked { reason, .. } => Self::Failed {
                     error: reason.to_string(),
                 },
-                LoadState::Blank | LoadState::Ready { .. } => Self::Idle,
+                LoadState::Blank | LoadState::Stopped { .. } | LoadState::Ready { .. } => {
+                    Self::Idle
+                }
             },
         }
     }

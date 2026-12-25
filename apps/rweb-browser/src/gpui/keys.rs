@@ -276,7 +276,7 @@ impl BrowserWindow {
     }
 
     /// Whether nothing has the focus.
-    fn focus_is_free(&self, window: &Window) -> bool {
+    pub(super) fn focus_is_free(&self, window: &Window) -> bool {
         let square = self.front().and_then(|id| self.ui.get(&id));
         self.focus.is_focused(window) || square.is_some_and(|ui| ui.square_focus.is_focused(window))
     }
@@ -453,6 +453,7 @@ impl BrowserWindow {
         });
         match moved {
             Some(id) => self.page_scrolled(id, cx),
+            None if self.scroll_said(key, space, window, cx) => {}
             None => cx.propagate(),
         }
     }

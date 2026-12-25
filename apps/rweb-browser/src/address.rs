@@ -84,7 +84,7 @@ impl Address {
         let url = parse_url(&full).map_err(|e| Refused(e.to_string()))?;
         if url.scheme == "http" && !url.is_loopback() {
             return Err(Refused(format!(
-                "`{}` is plain HTTP to another computer; only https, or http to this machine \
+                "`{}` is plain HTTP to another computer; only https, or http to this computer \
                  for development, may be opened",
                 shorten(&full)
             )));

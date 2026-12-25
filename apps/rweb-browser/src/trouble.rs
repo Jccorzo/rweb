@@ -1,0 +1,690 @@
+//! What the browser says where a page should be: that it waits for one ([`Wait`]), or why there is
+//! none ([`Trouble`]).
+//!
+//! These words are chosen here and nowhere else, for whoever shows them. They are chosen by the type
+//! of what happened, never by reading the text of an error, and a sentence says no more than that type
+//! does. A host or an address in them is of the address the user went to, as the address bar shows it.
+//! What a server wrote is shown as what the server said: one line of bounded length, nothing in it a
+//! link. The text of the error itself goes with them, for who wants to know more
+//! ([`Trouble::details`]).
+//!
+//! # Whether trying again can help
+//!
+//! It can where what went wrong may pass: a connection, a server in trouble, a site that is being
+//! brought up to date, a page that crashed. It cannot where the same question gets the same answer:
+//! there is no such page, it may not be seen, it is no page or too large, a rule keeps it out, or this
+//! browser is what falls short. [`Trouble::try_again`] says which, and nothing offers it where it
+//! cannot.
+//!
+//! # A load with nothing to show
+//!
+//! ```text
+//!   since the load began    nothing came back           something did
+//!   less than 1 s           (nothing)                   (nothing)
+//!   from 1 s                Connecting to HOST…         Loading…
+//!   from 10 s               HOST has not answered yet.  Loading…
+//!                           and a button that stops it
+//! ```
+//!
+//! All of it is a function of how long the load has run ([`Wait::since`]), and so is the place of the
+//! piece that runs along the line of a header meanwhile ([`Wait::piece_at`]). Each says when it changes
+//! next, so that whoever draws it needs one timer, and none where nothing will change.
+
+use std::time::Duration;
+
+use rweb_protocol::frame::VersionSkew;
+use rweb_runtime::tab::{NoGuest, TabError};
+use rweb_webview::BlockReason;
+
+use crate::address::Address;
+use crate::ai::{MAX_TITLE_BYTES, cut, shortened};
+use crate::tab::{MAX_CROSS_ORIGIN_REDIRECTS, NotShown, shown};
+
+/// The most bytes shown of what a server said of an error.
+pub const MAX_SERVER_SAID_BYTES: usize = 300;
+
+/// The most bytes kept of the text of an error.
+pub const MAX_DETAILS_BYTES: usize = 4000;
+
+/// How long a load with nothing to show runs before the browser says so: what is there sooner is not
+/// announced.
+pub const SPEAKS_AFTER: Duration = Duration::from_secs(1);
+
+/// How long nothing comes back before the browser says that, and offers to stop.
+pub const LATE_AFTER: Duration = Duration::from_secs(10);
+
+/// How much of the line of a header the piece is that runs along it while nothing came back.
+pub const PIECE: f32 = 0.3;
+
+/// How long that piece stands before it is moved on.
+pub const PIECE_STEP: Duration = Duration::from_millis(100);
+
+/// How many steps the piece takes from where it was to there again.
+const PIECE_STEPS: u128 = 20;
+
+/// The title where nothing more is known than that no page came.
+const NOT_LOADED: &str = "This page could not be loaded";
+
+/// Why no page shows, in the browser's words. See the module documentation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Trouble {
+    /// What happened.
+    pub title: String,
+    /// What there is to know about it, or to do.
+    pub sentence: String,
+    /// What the server said of it, if it said anything: its text, not the browser's.
+    pub server_said: Option<String>,
+    /// Whether trying again can help.
+    pub try_again: bool,
+    /// Whether going back is offered as well, where there is somewhere to go back to: the user ended
+    /// this load, and may not want the page at all.
+    pub back: bool,
+    /// The text of the error, as whoever made it wrote it, up to [`MAX_DETAILS_BYTES`].
+    pub details: Option<String>,
+}
+
+impl Trouble {
+    fn new(title: impl Into<String>, sentence: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            sentence: sentence.into(),
+            server_said: None,
+            try_again: true,
+            back: false,
+            details: None,
+        }
+    }
+
+    /// The same question would get the same answer.
+    fn for_good(self) -> Self {
+        Self {
+            try_again: false,
+            ..self
+        }
+    }
+
+    fn with_details(self, text: &str) -> Self {
+        let lines: Vec<String> = text.lines().map(shown).collect();
+        let text = lines.join("\n");
+        let whole = text.trim();
+        let kept = cut(whole, MAX_DETAILS_BYTES);
+        let details = match kept.len() < whole.len() {
+            true => format!("{}…", kept.trim_end()),
+            false => kept.to_owned(),
+        };
+        Self {
+            details: Some(details).filter(|d| !d.is_empty()),
+            ..self
+        }
+    }
+
+    /// The page at `address` did not load, or failed before it showed anything.
+    pub fn failed(address: &Address, error: &TabError) -> Self {
+        let host = address.host();
+        let trouble = match error {
+            // What came is not said, for nothing here knows it: only that it is no page.
+            TabError::Load(_) | TabError::Redirected { .. } => Self::new(
+                NOT_LOADED,
+                format!("{host} did not answer with a page this browser can show."),
+            ),
+            TabError::Server { status, message } => Self::status(address, *status).said_by(message),
+            TabError::NotFrames { .. } => Self::unreadable(address),
+            TabError::Version(VersionSkew::SiteOutOfDate) => Self::new(
+                "This site is out of date",
+                "Its server is too old for this browser.",
+            ),
+            TabError::Version(VersionSkew::ClientOutOfDate) => Self::new(
+                "This browser is out of date",
+                "Update it to open this site.",
+            )
+            .for_good(),
+            TabError::Guest(_) => Self::new(
+                "This page did not start",
+                "It failed before it showed anything.",
+            ),
+            TabError::NoGuest(NoGuest::NotOffered) => Self::new(
+                "This page cannot run here",
+                format!("{host} sent nothing that this browser can run."),
+            ),
+            TabError::NoGuest(NoGuest::NoEngine) => Self::new(
+                "This page cannot run here",
+                "This browser has nothing to run interactive pages with.",
+            )
+            .for_good(),
+            TabError::OutOfMemory { .. } => Self::new(
+                "This page is too large",
+                "It needs more memory than a page may have here.",
+            )
+            .for_good(),
+            TabError::Cut(_) => Self::new(
+                "Only a part of this page arrived",
+                "The rest of it did not come.",
+            ),
+        };
+        trouble.with_details(&error.to_string())
+    }
+
+    /// The server at `address` answered with `status` in the place of a page.
+    fn status(address: &Address, status: u16) -> Self {
+        let host = address.host();
+        match status {
+            404 | 410 => Self::new(
+                "This page does not exist",
+                format!("{host} has nothing at {}", path_of(address)),
+            )
+            .for_good(),
+            401 | 403 => Self::new(
+                "You may not see this page",
+                format!("{host} refused to show it."),
+            )
+            .for_good(),
+            500..=599 => Self::new(
+                "This site has a problem",
+                format!("Something went wrong at {host}."),
+            ),
+            _ => {
+                let trouble = Self::new(NOT_LOADED, format!("{host} answered with an error."));
+                match status {
+                    // It was too early or too much, not wrong.
+                    408 | 425 | 429 => trouble,
+                    400..=499 => trouble.for_good(),
+                    _ => trouble,
+                }
+            }
+        }
+    }
+
+    /// What came from `address` is no page this browser can show.
+    fn unreadable(address: &Address) -> Self {
+        Self::new(
+            "This browser cannot show this page",
+            format!("It cannot read what {} sent.", address.host()),
+        )
+        .for_good()
+    }
+
+    fn said_by(self, server: &str) -> Self {
+        let said = shortened(&shown(server), MAX_SERVER_SAID_BYTES);
+        Self {
+            server_said: Some(said).filter(|s| !s.is_empty()),
+            ..self
+        }
+    }
+
+    /// The page, or what showed it, ended by itself, for `reason`.
+    pub fn crashed(reason: &str) -> Self {
+        Self::new(
+            "This page crashed",
+            "It was closed. Your other pages go on.",
+        )
+        .with_details(reason)
+    }
+
+    /// `url`, the address the user went to or where that led, was not shown for `reason`.
+    pub fn blocked(url: &str, reason: &NotShown) -> Self {
+        const NOT_OPENED: &str = "This page was not opened";
+        let blocked = |sentence: &str| Self::new(NOT_OPENED, sentence).for_good();
+        let trouble = match reason {
+            NotShown::Policy(BlockReason::MalformedUrl) => {
+                blocked("Its address is not one that this browser can read.")
+            }
+            NotShown::Policy(BlockReason::UnsupportedScheme) => {
+                blocked("Its address begins with something other than https.")
+            }
+            NotShown::Policy(BlockReason::InsecureScheme) => blocked(
+                "Its address begins with http and not https, so the connection would not be protected.",
+            ),
+            NotShown::Policy(BlockReason::UnexpectedHtmlDowngrade) => {
+                blocked("Its site answered with another kind of page than it is known to have.")
+            }
+            NotShown::Policy(BlockReason::HostNotAllowed) => {
+                blocked("This browser is set up not to show HTML pages of its site.")
+            }
+            NotShown::NoWebView => Self::new(
+                "This page cannot be shown here",
+                "This browser has nothing to show HTML pages with.",
+            )
+            .for_good(),
+            NotShown::WebViewFailed(_) => Self::new(
+                "This page could not be shown",
+                "What shows HTML pages in this browser did not start.",
+            ),
+            NotShown::TooManyRedirects => blocked(&format!(
+                "The way to it leads from site to site more than {MAX_CROSS_ORIGIN_REDIRECTS} times."
+            )),
+            NotShown::RedirectLoop => blocked("The way to it goes round in a circle."),
+            NotShown::OpenedExternally => Self::new(
+                "This page opens outside this browser",
+                "Pages like it go to the browser of your system.",
+            )
+            .for_good(),
+        };
+        trouble.with_details(&format!("{url}: {reason}"))
+    }
+
+    /// The user stopped the load of `address`, and there is no page to show in its place.
+    pub fn stopped(address: &Address) -> Self {
+        let path = path_of(address);
+        let path = if path == "/" { "" } else { &path };
+        let sentence = format!("{}{path} was not loaded.", address.host());
+        Self {
+            back: true,
+            ..Self::new("You stopped this page", sentence)
+        }
+    }
+
+    /// The title and the sentence, as assistive technology is told of them.
+    pub fn spoken(&self) -> String {
+        format!("{}. {}", self.title, self.sentence)
+    }
+}
+
+/// The path of `address` as a sentence has it: one short line.
+fn path_of(address: &Address) -> String {
+    shortened(&shown(&address.path), MAX_TITLE_BYTES)
+}
+
+/// How a load stands that has nothing to show yet, or shows the page before it meanwhile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Wait {
+    /// How long it has run.
+    pub since: Duration,
+    /// Whether anything came back.
+    pub answered: bool,
+}
+
+/// What stands where the page of a load will be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Waiting {
+    /// Nothing yet: the page may be there in a moment.
+    Quiet,
+    /// The connection is being made, or the answer awaited.
+    Connecting,
+    /// The same, for longer than anyone likes to wait.
+    Late,
+    /// Something came: the page is on its way.
+    Loading,
+}
+
+impl Wait {
+    /// What it says now.
+    pub fn says(self) -> Waiting {
+        match self.answered {
+            _ if self.since < SPEAKS_AFTER => Waiting::Quiet,
+            true => Waiting::Loading,
+            false if self.since < LATE_AFTER => Waiting::Connecting,
+            false => Waiting::Late,
+        }
+    }
+
+    /// How long from now it says something else though nothing more comes; `None` when it does not.
+    pub fn says_more_in(self) -> Option<Duration> {
+        let next = match self.says() {
+            Waiting::Quiet => SPEAKS_AFTER,
+            Waiting::Connecting => LATE_AFTER,
+            Waiting::Late | Waiting::Loading => return None,
+        };
+        next.checked_sub(self.since)
+    }
+
+    /// Where the piece ([`PIECE`]) begins now that runs along the line of a header while nothing came
+    /// back, as a share of that line: from its beginning, where a piece that stands is, to its end, and
+    /// in from before it. It stands for a [`PIECE_STEP`] at a time.
+    pub fn piece_at(self) -> f32 {
+        let step = self.since.as_millis() / PIECE_STEP.as_millis() % PIECE_STEPS;
+        let way = 1.0 + PIECE;
+        let at = way * step as f32 / PIECE_STEPS as f32;
+        if at < 1.0 { at } else { at - way }
+    }
+
+    /// How long from now the piece is moved on.
+    pub fn piece_moves_in(self) -> Duration {
+        // A second is a whole number of steps.
+        let into = self.since.subsec_nanos() % PIECE_STEP.subsec_nanos();
+        PIECE_STEP - Duration::from_nanos(into.into())
+    }
+}
+
+impl Waiting {
+    /// The words, for a load of `address`; `None` while there are none.
+    pub fn words(self, address: &Address) -> Option<String> {
+        let host = address.host();
+        match self {
+            Self::Quiet => None,
+            Self::Connecting => Some(format!("Connecting to {host}…")),
+            Self::Late => Some(format!("{host} has not answered yet.")),
+            Self::Loading => Some("Loading…".to_owned()),
+        }
+    }
+
+    /// Whether a button that stops the load goes with them.
+    pub fn offers_stop(self) -> bool {
+        self == Self::Late
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rweb_runtime::Diagnostic;
+
+    use super::*;
+
+    fn at(url: &str) -> Address {
+        Address::parse(url).unwrap()
+    }
+
+    fn server(status: u16, message: &str) -> TabError {
+        TabError::Server {
+            status,
+            message: message.to_owned(),
+        }
+    }
+
+    /// The words for every kind, and whether trying again is offered. `RAW` is in the text of every error
+    /// that has room for one, and in no word of the browser's.
+    #[test]
+    fn every_kind_of_trouble_has_words_of_its_own() {
+        const RAW: &str = "other.test:81 (os error 111)";
+        let raw = || Diagnostic::general("/slow/a", RAW);
+        let elsewhere = || "https://other.test:81/x".to_owned();
+        let address = at("127.0.0.1:18311/slow/a");
+        let failed = [
+            (
+                TabError::Load(raw()),
+                "This page could not be loaded",
+                "127.0.0.1:18311 did not answer with a page this browser can show.",
+                true,
+            ),
+            (
+                TabError::Redirected {
+                    url: elsewhere(),
+                    status: 302,
+                    location: RAW.into(),
+                },
+                "This page could not be loaded",
+                "127.0.0.1:18311 did not answer with a page this browser can show.",
+                true,
+            ),
+            (
+                TabError::Version(VersionSkew::SiteOutOfDate),
+                "This site is out of date",
+                "Its server is too old for this browser.",
+                true,
+            ),
+            (
+                TabError::Version(VersionSkew::ClientOutOfDate),
+                "This browser is out of date",
+                "Update it to open this site.",
+                false,
+            ),
+            (
+                TabError::Guest(raw()),
+                "This page did not start",
+                "It failed before it showed anything.",
+                true,
+            ),
+            (
+                TabError::OutOfMemory { used: 9, limit: 8 },
+                "This page is too large",
+                "It needs more memory than a page may have here.",
+                false,
+            ),
+            (
+                TabError::NotFrames {
+                    url: elsewhere(),
+                    content_type: RAW.into(),
+                },
+                "This browser cannot show this page",
+                "It cannot read what 127.0.0.1:18311 sent.",
+                false,
+            ),
+            (
+                TabError::NoGuest(NoGuest::NotOffered),
+                "This page cannot run here",
+                "127.0.0.1:18311 sent nothing that this browser can run.",
+                true,
+            ),
+            (
+                TabError::NoGuest(NoGuest::NoEngine),
+                "This page cannot run here",
+                "This browser has nothing to run interactive pages with.",
+                false,
+            ),
+            (
+                TabError::Cut(RAW.into()),
+                "Only a part of this page arrived",
+                "The rest of it did not come.",
+                true,
+            ),
+        ];
+        let failed = failed.map(|(error, title, sentence, again)| {
+            let trouble = Trouble::failed(&address, &error);
+            assert_eq!(trouble.details, Some(error.to_string()));
+            (trouble, title, sentence, again)
+        });
+        const NOT_OPENED: &str = "This page was not opened";
+        let blocked = [
+            (
+                NotShown::Policy(BlockReason::MalformedUrl),
+                NOT_OPENED,
+                "Its address is not one that this browser can read.",
+                false,
+            ),
+            (
+                NotShown::Policy(BlockReason::UnsupportedScheme),
+                NOT_OPENED,
+                "Its address begins with something other than https.",
+                false,
+            ),
+            (
+                NotShown::Policy(BlockReason::InsecureScheme),
+                NOT_OPENED,
+                "Its address begins with http and not https, so the connection would not be protected.",
+                false,
+            ),
+            (
+                NotShown::Policy(BlockReason::UnexpectedHtmlDowngrade),
+                NOT_OPENED,
+                "Its site answered with another kind of page than it is known to have.",
+                false,
+            ),
+            (
+                NotShown::Policy(BlockReason::HostNotAllowed),
+                NOT_OPENED,
+                "This browser is set up not to show HTML pages of its site.",
+                false,
+            ),
+            (
+                NotShown::NoWebView,
+                "This page cannot be shown here",
+                "This browser has nothing to show HTML pages with.",
+                false,
+            ),
+            (
+                NotShown::WebViewFailed(RAW.into()),
+                "This page could not be shown",
+                "What shows HTML pages in this browser did not start.",
+                true,
+            ),
+            (
+                NotShown::TooManyRedirects,
+                NOT_OPENED,
+                "The way to it leads from site to site more than 10 times.",
+                false,
+            ),
+            (
+                NotShown::RedirectLoop,
+                NOT_OPENED,
+                "The way to it goes round in a circle.",
+                false,
+            ),
+            (
+                NotShown::OpenedExternally,
+                "This page opens outside this browser",
+                "Pages like it go to the browser of your system.",
+                false,
+            ),
+        ];
+        let blocked = blocked.map(|(reason, title, sentence, again)| {
+            let trouble = Trouble::blocked(&elsewhere(), &reason);
+            let raw = format!("https://other.test:81/x: {reason}");
+            assert_eq!(trouble.details, Some(raw));
+            (trouble, title, sentence, again)
+        });
+        let crashed = (
+            Trouble::crashed(RAW),
+            "This page crashed",
+            "It was closed. Your other pages go on.",
+            true,
+        );
+        assert_eq!(crashed.0.details.as_deref(), Some(RAW));
+        for (trouble, title, sentence, again) in failed.into_iter().chain(blocked).chain([crashed])
+        {
+            assert_eq!((&*trouble.title, &*trouble.sentence), (title, sentence));
+            assert_eq!(trouble.try_again, again, "{title}: {sentence}");
+            // Nothing of an error's text is in the browser's words, nor is the server's.
+            assert!(!trouble.spoken().contains("other.test"), "{title}");
+            assert!(!trouble.back && trouble.server_said.is_none(), "{title}");
+        }
+    }
+
+    #[test]
+    fn a_status_says_what_the_server_did_with_the_question() {
+        let address = at("127.0.0.1:18311/nothing-here");
+        let not_loaded = (
+            "This page could not be loaded",
+            "127.0.0.1:18311 answered with an error.",
+        );
+        let not_there = (
+            "This page does not exist",
+            "127.0.0.1:18311 has nothing at /nothing-here",
+        );
+        let not_seen = (
+            "You may not see this page",
+            "127.0.0.1:18311 refused to show it.",
+        );
+        let problem = (
+            "This site has a problem",
+            "Something went wrong at 127.0.0.1:18311.",
+        );
+        for (status, words, again) in [
+            (404, not_there, false),
+            (410, not_there, false),
+            (401, not_seen, false),
+            (403, not_seen, false),
+            (400, not_loaded, false),
+            (408, not_loaded, true),
+            (429, not_loaded, true),
+            (302, not_loaded, true),
+            (500, problem, true),
+            (503, problem, true),
+        ] {
+            let trouble = Trouble::failed(&address, &server(status, "no such order"));
+            assert_eq!((&*trouble.title, &*trouble.sentence), words, "{status}");
+            assert_eq!(trouble.try_again, again, "{status}");
+            assert_eq!(trouble.server_said.as_deref(), Some("no such order"));
+        }
+    }
+
+    #[test]
+    fn what_a_server_wrote_is_one_line_of_bounded_length() {
+        let address = at("a.test/x");
+        let said = |message: &str| {
+            let trouble = Trouble::failed(&address, &server(500, message));
+            trouble.server_said
+        };
+        assert_eq!(said(" \n\t"), None);
+        assert_eq!(
+            said("out of\n\n  paper\u{202e}\u{200b}").as_deref(),
+            Some("out of paper")
+        );
+        let long = said(&"no é ".repeat(5000)).unwrap();
+        assert!(long.len() <= MAX_SERVER_SAID_BYTES + "…".len() && long.ends_with('…'));
+
+        // The text of an error keeps its lines, and is as long as anybody reads.
+        let raw = Trouble::crashed("at a\r\nat \u{202e}b\n").details;
+        assert_eq!(raw.as_deref(), Some("at a\nat b"));
+        let raw = Trouble::crashed(&"é ".repeat(5000)).details.unwrap();
+        assert!(raw.len() <= MAX_DETAILS_BYTES + "…".len() && raw.ends_with("é…"));
+        assert_eq!(Trouble::crashed("\n").details, None);
+
+        // So is a path of the address, which a link may have made.
+        let long = at(&format!("a.test/{}", "x".repeat(5000)));
+        for trouble in [
+            Trouble::stopped(&long),
+            Trouble::failed(&long, &server(404, "")),
+        ] {
+            assert!(trouble.sentence.len() < 260, "{}", trouble.sentence);
+        }
+    }
+
+    #[test]
+    fn a_stopped_page_names_its_address_and_offers_both_ways_on() {
+        let trouble = Trouble::stopped(&at("127.0.0.1:18311/slow/a"));
+        assert_eq!(trouble.title, "You stopped this page");
+        assert_eq!(trouble.sentence, "127.0.0.1:18311/slow/a was not loaded.");
+        assert!(trouble.try_again && trouble.back);
+        assert_eq!((trouble.details, trouble.server_said), (None, None));
+        let first = Trouble::stopped(&at("https://a.test"));
+        assert_eq!(first.sentence, "a.test was not loaded.");
+    }
+
+    #[test]
+    fn a_load_with_nothing_to_show_says_so_after_a_while() {
+        let address = at("127.0.0.1:18311/slow/a");
+        let wait = |ms, answered| Wait {
+            since: Duration::from_millis(ms),
+            answered,
+        };
+        let connecting = Some("Connecting to 127.0.0.1:18311…");
+        let late = Some("127.0.0.1:18311 has not answered yet.");
+        let loading = Some("Loading…");
+        for (ms, answered, words, more_in) in [
+            (0, false, None, Some(1000)),
+            (900, false, None, Some(100)),
+            (900, true, None, Some(100)),
+            (1000, false, connecting, Some(9000)),
+            (1000, true, loading, None),
+            (9900, false, connecting, Some(100)),
+            (9900, true, loading, None),
+            (10_000, false, late, None),
+            (10_000, true, loading, None),
+            (3_600_000, false, late, None),
+        ] {
+            let wait = wait(ms, answered);
+            assert_eq!(wait.says().words(&address).as_deref(), words, "{wait:?}");
+            assert_eq!(wait.says().offers_stop(), words == late, "{wait:?}");
+            let more_in = more_in.map(Duration::from_millis);
+            assert_eq!(wait.says_more_in(), more_in, "{wait:?}");
+        }
+    }
+
+    #[test]
+    fn the_piece_runs_along_the_line_and_stands_between_two_steps() {
+        let wait = |ms| Wait {
+            since: Duration::from_millis(ms),
+            answered: false,
+        };
+        assert_eq!(wait(0).piece_at(), 0.0);
+        assert_eq!(wait(99).piece_at(), 0.0);
+        let mut at = 0.0;
+        let mut came_in = 0;
+        for step in 1..=60 {
+            let to = wait(step * 100).piece_at();
+            // A part of it is on the line always.
+            assert!(to > -PIECE && to < 1.0, "{step}: {to}");
+            if to < at {
+                came_in += 1;
+                assert!(to < 0.0 && at > 1.0 - 0.1, "{step}: from {at} to {to}");
+            }
+            assert_eq!(wait(step * 100 + 60).piece_at(), to);
+            at = to;
+        }
+        assert_eq!(came_in, 3);
+        assert_eq!(wait(2000).piece_at(), 0.0, "the same after each round");
+        for (ms, left) in [(0, 100), (1, 99), (99, 1), (100, 100), (12_345, 55)] {
+            let left = Duration::from_millis(left);
+            assert_eq!(wait(ms).piece_moves_in(), left, "{ms}");
+        }
+    }
+}
