@@ -12,15 +12,11 @@ use gpui_kit::{
 };
 
 use super::BrowserWindow;
+use super::theme::{BAR_PX, DEVTOOLS_PX, INK, PAPER};
 use super::tile::page_area_reporter;
-use super::tools::DEVTOOLS_PX;
 use crate::bsp::{StageFrameMode, TileRect};
 use crate::desks::{StageEffect, StageMove, StageRefused};
 use crate::web::TabKey;
-
-/// How high the bar with the tabs is while the squares are framed, in pixels. Else it is as high as
-/// its longest title, which wraps, makes it.
-pub(super) const BAR_PX: f32 = 35.0;
 
 /// The stage before a move, to tell what the move changed.
 struct Before {
@@ -167,6 +163,7 @@ impl BrowserWindow {
         div()
             .id("stage")
             .test_support()
+            .bg(self.colors().stage)
             .relative()
             .flex_1()
             .map(|d| match framed {
@@ -189,6 +186,7 @@ impl BrowserWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let colors = self.colors();
         let active = id == self.active_id();
         let page = self.render_page(id, window, cx);
         let find = active.then(|| self.render_find(cx)).flatten();
@@ -213,7 +211,7 @@ impl BrowserWindow {
                     .w(px(at.w))
                     .h(px(at.h))
                     .border_1()
-                    .border_color(rgba(0xd4d4_d8ff)),
+                    .border_color(colors.line),
             })
             .flex()
             .flex_col()
@@ -232,6 +230,8 @@ impl BrowserWindow {
                     .flex_basis(px(0.))
                     .min_h_0()
                     .overflow_hidden()
+                    .bg(rgba(PAPER))
+                    .text_color(rgba(INK))
                     .child(page)
                     .children(web)
                     .children(self.render_engine_info(id, cx)),

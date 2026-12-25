@@ -25,8 +25,28 @@ use crate::ahead::{Ahead, MayGo, NotAhead};
 use crate::desks::{ContextRefused, Desks, StageEffect, StageMove, StageRefused};
 use crate::embedder::BrowserEmbedder;
 use crate::find::{StageFind, StageFindEvent, StageSearch};
+use crate::flight::{FlightDir, flights};
 use crate::tab::{BrowserTab, Nav, Revision, Slot};
 use crate::web::{TabKey, WebProfile, WebSurfaces};
+
+/// What came of a move ([`Tabs::apply_flying`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Moved {
+    /// What the window has to carry out, in order.
+    pub effects: Vec<StageEffect>,
+    /// The tabs that fly for it, and which way ([`flights`]).
+    pub flights: Vec<(TabKey, FlightDir)>,
+}
+
+impl Moved {
+    /// A move for which nothing flies.
+    pub fn still(effects: Vec<StageEffect>) -> Self {
+        Self {
+            effects,
+            flights: Vec::new(),
+        }
+    }
+}
 
 /// The tabs of a window. The desk in front always has one: closing its last tab leaves one empty
 /// tab.
@@ -91,9 +111,29 @@ impl Tabs {
     }
 
     /// Makes a move of the desks, and has the pages and the web surfaces follow. What is left to the
-    /// window is what it returns, in order: what flies, and what a tab has to load. A move that is
-    /// refused changes nothing.
+    /// window is what it returns, in order: what a tab has to load, for one. A move that is refused
+    /// changes nothing. Every tab is in its new place at once ([`Tabs::apply_flying`]).
     pub fn apply(&mut self, mv: StageMove) -> Result<Vec<StageEffect>, StageRefused> {
+        self.make(mv, false).map(|moved| moved.effects)
+    }
+
+    /// The same for a window that draws the tabs flying between the bar and the stage: which do is
+    /// in what it returns. The web view of one that flies to the stage does not show until the window
+    /// says that it [`landed`](Tabs::landed).
+    pub fn apply_flying(&mut self, mv: StageMove) -> Result<Moved, StageRefused> {
+        self.make(mv, true)
+    }
+
+    /// Tab `tab` is where it flew to ([`Tabs::apply_flying`]), or does not fly after all.
+    pub fn landed(&self, tab: TabKey) {
+        if let Some(page) = self.tab(tab) {
+            self.web.set_in_flight(page.web_key(), false);
+        }
+    }
+
+    fn make(&mut self, mv: StageMove, flying: bool) -> Result<Moved, StageRefused> {
+        let before = self.desks.on_screen();
+        let dropped = matches!(mv, StageMove::PullToStage { drop: Some(_), .. });
         let effects = self.desks.apply(mv)?;
         self.pages.resize_with(self.desks.all().len(), Vec::new);
         let pages = &mut self.pages[self.desks.current_index()];
@@ -107,8 +147,20 @@ impl Tabs {
                 _ => {}
             }
         }
-        self.front();
         let shown = self.desks.on_screen();
+        let mut moved = Moved::still(effects);
+        if flying {
+            moved.flights = flights(&moved.effects, &before, &shown, dropped);
+        }
+        // Before the surfaces are told that these are on screen, or one shows for a moment.
+        for (tab, direction) in &moved.flights {
+            if *direction == FlightDir::ToStage
+                && let Some(page) = self.tab(*tab)
+            {
+                self.web.set_in_flight(page.web_key(), true);
+            }
+        }
+        self.front();
         for (desk, pages) in self.desks.all().iter().zip(&mut self.pages) {
             for (id, tab) in desk.tabs().zip(pages) {
                 let hidden = !shown.contains(&id);
@@ -117,7 +169,7 @@ impl Tabs {
                 }
             }
         }
-        Ok(effects)
+        Ok(moved)
     }
 
     /// The squares on screen, and what each shows: what the find through the stage is asked with.
