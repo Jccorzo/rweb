@@ -838,10 +838,10 @@ impl Consensus {
     /// browser's own comparison is shown and says why. `None` too while there are no two whole
     /// answers.
     ///
-    /// `locked` says of a tab's id, as for [`AiConversation::ask`], whether the user locked it or had
-    /// one of the conversations that are compared leave it out. It is asked of their squares and of
-    /// those they were told of, whose text any answer can hold: of one that is, no service is told.
-    /// The browser's own comparison sends nothing, and needs none of this.
+    /// `locked` says of a tab's id, as for [`AiConversation::ask`], whether nothing of it goes to a
+    /// service. It is asked of the squares that are compared and of those they were told of, whose text
+    /// any answer can hold: of one that is, no service is told. The browser's own comparison sends
+    /// nothing, and needs none of this.
     /// [`Tabs::ask_to_compare`](crate::tabs::Tabs::ask_to_compare) says it of the squares on screen.
     pub fn ask(
         &mut self,
