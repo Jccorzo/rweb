@@ -958,6 +958,15 @@ Nothing is on crates.io; every crate has `publish = false`.
     first question of a conversation, and a conversation beside it ("From a badge" there). A locked square
     offers nothing.
   - Open Location is called Open Address, and the button of the lock as its commands are.
+- `apps/rweb-browser`: what goes with a question to an AI service is the user's to say, and is said before
+  it goes (`docs/BROWSER.md`, "What goes with a question"):
+  - over the internet nothing of an open page goes unless its chip was pressed for that conversation: the
+    page that was there then, and no conversation that was told of another. For a service on this computer the
+    squares go unless they are left out;
+  - "Ask Claude…" at a selected text sends nothing: the passage waits over the field of a conversation, goes
+    with the next question, and can be taken out;
+  - the line below the field is made of the same count as the request, and names the pages a service has from
+    before.
 - `apps/rweb-browser`: the model of searches and AI services, without a window yet (`docs/BROWSER.md`,
   "Search and AI services"; `docs/SECURITY.md`, "AI services"):
   - `providers`: Kagi, Google, DuckDuckGo and a search of the user's own; Claude, Gemini, ChatGPT and a

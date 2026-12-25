@@ -496,9 +496,18 @@ guest module or web view takes part.
   does not draw (what is closed, what stands for an image) is not read. What it draws where the user
   does not look, or in the colour of what is behind it, is.
 - Of a page's address the query and the fragment stay here: they can hold what signs the user in.
-- The rest of an open square that is not left out goes to the service that is asked, also what only
-  this user may see. The service that compares answers gets those answers. The one asked when the
-  user names none is on this computer.
+- Over the internet nothing of an open page goes that the user did not pick for that conversation: whole,
+  with its chip, or a passage of it, which they selected and asked about. The rule is applied when a square
+  is read and again when the request is made (`Tabs::ask`), and goes by the address the request goes to. A
+  pick is of the page that was there, and not of what the square shows later. A conversation that was told
+  of a page that is not picked does not go either. What is picked goes whole, also what only this user may
+  see.
+- To a service on this computer the text of each open square goes that is not left out. The one asked when
+  the user names none is such a service.
+- What a service was told stays in its conversation, and it gets that again with each question. A line below
+  the field says so, with the page, when nothing of that goes along any more.
+- The service that compares answers gets those answers, which can say what a page said, and the passage they
+  are about. The user reads that, and where it goes, before they press.
 - Of a locked square, and of a conversation that was told of one, nothing goes from its badge either: not
   the words of a search to another search, nor a question to another service (`Tabs::go_elsewhere`).
 - What is typed in the composer or in the address field goes to nobody before Enter: no suggestions are

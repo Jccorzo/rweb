@@ -15,6 +15,8 @@
 //! - A service that is reached over the internet gets nothing of a square that the user did not pick for
 //!   that conversation ([`AiConversation::takes_unasked`]). They pick the page that is in it then. To a
 //!   service on this computer a square goes unless they leave it out.
+//! - A passage the user selected is one they picked, by itself and for one question. It waits for that where
+//!   they see it ([`Tabs::have_wait`]), and does not go while its square is locked or left out.
 //! - Whether a square goes with a question is one answer ([`ChipState`]), which [`Tabs::chips`] says before
 //!   and by which [`Tabs::follow_up`] reads. What is sent is looked at once more as it is
 //!   ([`Tabs::ask`]).
