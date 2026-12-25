@@ -51,7 +51,7 @@ async fn squares_fill_the_room_between_the_bar_and_the_drawer(cx: &mut TestAppCo
         h.frame(cx, |w, _| {
             let window = w.bounds().size;
             let stage = w.find("stage").bounds();
-            assert!(w.find("tab-0").bounds().bottom() <= stage.top());
+            assert!(pill(w, tabs[0]).bounds().bottom() <= stage.top());
             let below = w.try_find("devtools").map(|d| d.bounds());
             assert_eq!(below.is_some(), open);
             assert_eq!(stage.bottom(), below.map_or(stage.bottom(), |d| d.top()));
