@@ -23,8 +23,8 @@ pub struct ClosedTab {
     pub history: History,
     /// Whether it was locked.
     pub locked: bool,
-    /// The index of its desk.
-    pub desk: usize,
+    /// The index of its desk, while that is there ([`ClosedTabs::desk_gone`]).
+    pub desk: Option<usize>,
     /// Where it was in the bar of that desk.
     pub index: usize,
 }
@@ -59,6 +59,15 @@ impl ClosedTabs {
         self.tabs.pop_back()
     }
 
+    /// Desk `gone` is not there any more, and those after it are one further to the front. A tab of it
+    /// has no desk to come back to, but comes back all the same.
+    pub fn desk_gone(&mut self, gone: usize) {
+        for tab in &mut self.tabs {
+            tab.desk = tab.desk.filter(|desk| *desk != gone);
+            tab.desk = tab.desk.map(|desk| desk - usize::from(desk > gone));
+        }
+    }
+
     /// How many there are.
     pub fn len(&self) -> usize {
         self.tabs.len()
@@ -81,7 +90,7 @@ mod tests {
         ClosedTab {
             history,
             locked: n.is_multiple_of(2),
-            desk: 0,
+            desk: Some(n),
             index: n,
         }
     }
@@ -99,6 +108,20 @@ mod tests {
             assert_eq!(tabs.take(), Some(closed(n)));
         }
         assert!(tabs.is_empty(), "the first one went for the eleventh");
+    }
+
+    #[test]
+    fn a_closed_tab_follows_its_desk_when_one_before_it_goes() {
+        let mut tabs = ClosedTabs::default();
+        for n in 3..6 {
+            tabs.keep(closed(n));
+        }
+        tabs.desk_gone(4);
+        let desks = |tabs: &ClosedTabs| tabs.tabs.iter().map(|t| t.desk).collect::<Vec<_>>();
+        assert_eq!(desks(&tabs), [Some(3), None, Some(4)]);
+        tabs.desk_gone(0);
+        assert_eq!(desks(&tabs), [Some(2), None, Some(3)]);
+        assert_eq!(tabs.len(), 3, "none is lost with its desk");
     }
 
     #[test]
