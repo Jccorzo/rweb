@@ -407,7 +407,7 @@ impl BrowserWindow {
         {
             return Some(Held::Web { tab, edit: None });
         }
-        let seen = self.seen.clone()?;
+        let seen = self.seen_since.take().or_else(|| self.seen.clone())?;
         if let Some(tab) = front
             && let answers = &self.ui.get(&tab)?.prompt_focus
             && let Some(button) = answers.iter().position(|f| *f == seen)
