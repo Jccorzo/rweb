@@ -805,7 +805,9 @@ closed, web views shown and hidden, timers set, a search result loaded.
   Its pills are as wide as their titles, up to a limit, and as the rail; a title that does not fit is cut.
   Where there are more than fit they scroll, and the rest of the bar stays in sight. The pill of the
   active tab is scrolled into sight when another tab becomes the active one and when the bar changes, and
-  one the keyboard comes to is too.
+  one the keyboard comes to is too. It stays in sight when a title in the row grows, as that of a new tab
+  does once it has an address, or when a button comes behind the row. One that the user scrolled away is
+  left there.
 - **A click on a pill** makes its square the active one. A docked tab comes in the place of the one square
   there is, or beside several (`Desks::to_show`); with command (control on Linux) held it comes beside in
   any case. A click on a dot brings that desk to the front, with its squares and what was active on it.

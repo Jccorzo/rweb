@@ -979,6 +979,8 @@ Nothing is on crates.io; every crate has `publish = false`.
 - `apps/rweb-browser`: the second click of a double click on reload does not stop the load any more.
 - `apps/rweb-browser`: the row of tabs is one stop of Tab. The arrows, Home and End go from tab to tab in it,
   and Delete closes the one the keyboard is on (`desks::RowKey`, `Desk::after_key`).
+- `apps/rweb-browser`: the pill of the active tab stays in sight when its title grows or a button comes
+  behind the row of tabs.
 - `apps/rweb-browser`: a press on a page's dialog closes a menu that is open in it, as a press on the
   page closes one that is open there.
 - `apps/rweb-browser`: going back to a tab gives the keyboard focus to what had it there, such as a

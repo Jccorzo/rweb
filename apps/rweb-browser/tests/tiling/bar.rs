@@ -2017,6 +2017,74 @@ async fn a_long_row_of_tabs_scrolls_the_active_one_into_sight(cx: &mut TestAppCo
     assert!(shows(&h, cx, last));
 }
 
+/// Has tab `tab` go to a page whose title is as long as a pill has room for, with `active` the active one
+/// again before a frame was drawn.
+fn grow(h: &Harness, cx: &mut TestAppContext, tab: TabKey, active: TabKey) {
+    h.update(cx, |w, cx| {
+        w.apply_stage(StageMove::Solo(tab), cx).unwrap();
+        w.open_address(ORIGIN, "/the/long/path/of/a/page/that/never/comes", cx);
+        w.apply_stage(StageMove::Solo(active), cx).unwrap();
+    });
+}
+
+#[gpui_kit::test]
+async fn a_pill_in_sight_stays_so_whatever_grows_in_the_row(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    let first = active(&h, cx);
+    let more = open_tabs(&h, cx, 13);
+    let last = more[12];
+    let shows = |h: &Harness, cx: &mut TestAppContext, tab: TabKey| {
+        drawn(h, cx);
+        h.frame(cx, |w, cx| w.simulate_next_frame(cx));
+        drawn(h, cx);
+        h.frame(cx, |w, _| {
+            let row = w.find("pills").bounds().dilate(px(1.));
+            let pill = w.try_find(("pill", tab));
+            pill.is_some_and(|pill| pill.bounds().is_contained_within(&row))
+        })
+    };
+    let wide = |h: &Harness, cx: &mut TestAppContext, tab: TabKey| {
+        drawn(h, cx);
+        h.frame(cx, |w, _| pill(w, tab).bounds().size.width)
+    };
+    assert!(shows(&h, cx, last) && !shows(&h, cx, first));
+    // The page of the active tab comes, and that of one before it.
+    for tab in [last, more[3]] {
+        assert!(wide(&h, cx, tab) < px(120.));
+        grow(&h, cx, tab, last);
+        assert_eq!(wide(&h, cx, tab), px(190.));
+        assert!(shows(&h, cx, last), "{tab}");
+    }
+    // Another button comes behind the row, and goes.
+    resize(&h, cx, 700., 700.);
+    assert!(shows(&h, cx, last) && !bar_has(&h, cx, "mobile-mode"));
+    for mv in [StageMove::Spread, StageMove::Solo(last)] {
+        let has_button = matches!(mv, StageMove::Spread);
+        stage(&h, cx, mv);
+        assert_eq!(active(&h, cx), last);
+        assert_eq!(bar_has(&h, cx, "mobile-mode"), has_button);
+        assert!(shows(&h, cx, last), "{has_button}");
+    }
+    // So does the one the keyboard is on, while another is active.
+    go_to_pill(&h, cx, more[8]);
+    assert!(shows(&h, cx, more[8]) && !shows(&h, cx, last));
+    stage(&h, cx, StageMove::Spread);
+    assert!(bar_has(&h, cx, "mobile-mode") && on_the_pill(&h, cx, more[8]));
+    assert_eq!(active(&h, cx), last);
+    assert!(shows(&h, cx, more[8]));
+    h.press(cx, "tab", 1);
+    assert!(shows(&h, cx, last));
+    // What the user scrolled away is left there.
+    let by = ScrollDelta::Pixels(point(px(0.), px(5000.)));
+    h.frame(cx, |w, cx| w.scroll("pills", by, cx));
+    assert!(shows(&h, cx, first) && !shows(&h, cx, last));
+    stage(&h, cx, StageMove::Solo(last));
+    grow(&h, cx, more[6], last);
+    assert_eq!(wide(&h, cx, more[6]), px(190.));
+    assert!(shows(&h, cx, first) && !shows(&h, cx, last));
+}
+
 #[gpui_kit::test]
 async fn the_row_of_tabs_is_one_stop_of_tab(cx: &mut TestAppContext) {
     let server = scripted::Server::default();

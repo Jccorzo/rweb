@@ -50,14 +50,17 @@ pub struct BarPlaces {
     pub pills: BTreeMap<TabKey, TileRect>,
 }
 
-/// What the row of pills was last scrolled for. It is again when one of these changes, and else the user
-/// scrolls it as they like.
+/// The pill that was last to be in sight in the row of them, and what that hangs on
+/// ([`BrowserWindow::keep_in_sight`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct InSight {
-    /// The tab whose pill is to be seen.
     tab: TabKey,
+    /// Where in the row it is.
+    at: usize,
     /// Where the bar is, so where the row is and how long.
     bar: TileRect,
+    /// What the buttons behind the row show that are not always there, or not always as wide.
+    behind: [Option<&'static str>; 2],
 }
 
 /// How a pill looks.
@@ -94,7 +97,7 @@ impl BrowserWindow {
             .pills
             .retain(|tab, _| tabs.contains(tab));
         let stop = self.stop_of_row(&tabs, window);
-        self.bring_pill_into_sight(stop, &tabs, window, cx);
+        self.keep_in_sight(stop, &tabs, window, cx);
         let pills: Vec<AnyElement> = tabs
             .iter()
             .filter_map(|tab| self.render_pill(*tab, *tab == stop, edge.is_side(), now, cx))
@@ -175,22 +178,42 @@ impl BrowserWindow {
         held.unwrap_or(self.active_id())
     }
 
-    /// Scrolls the row of the pills of `tabs` to that of `tab` when that is another one than before or the
-    /// bar changed: once, so that who scrolls on after that can.
-    fn bring_pill_into_sight(
+    /// Scrolls the row of the pills of `tabs` to that of `tab` when it was another one before or the bar
+    /// changed. As long as it is in sight it stays so, whatever grows in the row or comes behind it. One
+    /// that the user scrolled away is left there.
+    fn keep_in_sight(
         &mut self,
         tab: TabKey,
         tabs: &[TabKey],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let bar = self.bar_and_room(window).0;
-        let now = Some(InSight { tab, bar });
-        if std::mem::replace(&mut self.in_sight, now) == now {
+        let Some(at) = tabs.iter().position(|t| *t == tab) else {
+            return;
+        };
+        let now = InSight {
+            tab,
+            at,
+            bar: self.bar_and_room(window).0,
+            behind: [
+                self.one_or_two().map(|(_, text, _)| text),
+                self.tabs.desks().spread_or_solo().map(|_| "a sign"),
+            ],
+        };
+        let before = self.in_sight.replace(now);
+        let as_before = before.filter(|before| (before.tab, before.bar) == (tab, now.bar));
+        if as_before.is_some_and(|before| !is_in_sight(&self.bar_scroll, before.at)) {
             return;
         }
-        if let Some(at) = tabs.iter().position(|t| *t == tab) {
-            into_sight(&self.bar_scroll, at, window, cx);
+        // How wide the pills are is known of this frame, and how long the row is only of the last one: so
+        // where that may change it is done again after this one.
+        self.bar_scroll.scroll_to_item(at);
+        if before != Some(now) {
+            let scroll = self.bar_scroll.clone();
+            cx.on_next_frame(window, move |_, _, cx| {
+                scroll.scroll_to_item(at);
+                cx.notify();
+            });
         }
     }
 
@@ -414,9 +437,9 @@ impl BrowserWindow {
         let _ = self.apply_stage(mv, cx);
     }
 
-    /// In a narrow window, what shows two squares of several instead of one, or one instead of two. It
-    /// says which.
-    fn one_or_two_button(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    /// In a narrow window, the move that shows two squares of several instead of one, or one instead of
+    /// two, and what its button shows and says.
+    fn one_or_two(&self) -> Option<(StageMove, &'static str, &'static str)> {
         let mv = self.tabs.desks().one_or_two()?;
         let (text, says) = match mv {
             StageMove::SetMobileMode(MobileStageMode::TwoUpSplit) => {
@@ -424,9 +447,14 @@ impl BrowserWindow {
             }
             _ => ("1-Up", "Show one square"),
         };
+        Some((mv, text, says))
+    }
+
+    fn one_or_two_button(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let (_, text, says) = self.one_or_two()?;
         let button = chrome_button("mobile-mode", text, says, self.colors());
         let button = button.on_click(cx.listener(|this, _, _, cx| {
-            if let Some(mv) = this.tabs.desks().one_or_two() {
+            if let Some((mv, ..)) = this.one_or_two() {
                 let _ = this.apply_stage(mv, cx);
             }
         }));
@@ -529,18 +557,12 @@ where
     .right(px(-border))
 }
 
-/// Scrolls what `scroll` is of as far as its child `item` needs to be seen. How much room there is is known
-/// of the last frame, which this one may not be like: so it is done again after it.
-fn into_sight(
-    scroll: &ScrollHandle,
-    item: usize,
-    window: &mut Window,
-    cx: &mut Context<BrowserWindow>,
-) {
-    scroll.scroll_to_item(item);
-    let scroll = scroll.clone();
-    cx.on_next_frame(window, move |_, _, cx| {
-        scroll.scroll_to_item(item);
-        cx.notify();
-    });
+/// Whether child `item` of what `scroll` is of can be seen whole, as they were in the last frame but where
+/// it is scrolled to now.
+fn is_in_sight(scroll: &ScrollHandle, item: usize) -> bool {
+    let Some(item) = scroll.bounds_for_item(item) else {
+        return false;
+    };
+    // A little off is what adding up leaves. The user may scroll by less than a pixel at a time.
+    (item + scroll.offset()).is_contained_within(&scroll.bounds().dilate(px(0.1)))
 }
