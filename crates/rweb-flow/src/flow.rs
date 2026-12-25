@@ -1,8 +1,8 @@
 //! [`Flow`]: the document view's retained state without a window. It owns the document, its
 //! text index, the virtualizer, the layouts of the blocks near the viewport, the shaping cache,
-//! the selection and the find state, and decides every transition between them. The GPUI
-//! element is a thin layer that turns events into calls on a `Flow` and paints what
-//! [`Flow::paint`] hands its [`Painter`].
+//! the selection, the find state and which link the keyboard is at, and decides every transition
+//! between them. The GPUI element is a thin layer that turns events into calls on a `Flow` and
+//! paints what [`Flow::paint`] hands its [`Painter`].
 //!
 //! # Laziness
 //!
@@ -24,7 +24,8 @@
 //! document with no block in common with the previous one starts at the top. The selection is
 //! kept when it is outside the replaced blocks (cleared otherwise). An active find query is run
 //! again on the new document: the current match stays the one it was when its block did, and there
-//! is none otherwise, so a document that changes never scrolls to a match.
+//! is none otherwise, so a document that changes never scrolls to a match. The link the keyboard is at
+//! stays by the same rule.
 //!
 //! [`Flow::append`] is for a document that arrives in parts: the blocks there are stay as they
 //! are, so nothing the user sees moves, and only the new ones are flattened, estimated and
@@ -39,7 +40,15 @@
 //! Marking and going to a match are two things. [`Flow::mark_find`] marks every match of a query and
 //! leaves the reader where they are; [`Flow::find_from_here`] and [`Flow::find_to`] make one of them
 //! the current match and bring it into view. [`Flow::find`] does both.
+//!
+//! # Links with the keyboard
+//!
+//! [`Flow::step_link`] takes the keyboard from link to link ([`crate::links`]) in the order of the
+//! document, and brings each into view. Which one it is at is one value, that link or none, and has
+//! nothing to do with the selection: neither changes the other. It goes with
+//! [`Flow::leave_link`], when there is no further link that way, and when its block does.
 
+use core::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -53,6 +62,7 @@ use crate::flat::{BlockHash, DocIndex, FlatBlock, SegmentKind, moved_block};
 use crate::layout::{
     BlockLayout, Fonts, ImageSizes, LayoutEnv, PaintRun, ParaBox, estimate_block, layout_block,
 };
+use crate::links::DocLink;
 use crate::paragraph::{Glyph, Line};
 use crate::selection::{
     DocPos, Granularity, Selection, SelectionRange, copy_markdown, copy_text, passage_text,
@@ -155,6 +165,8 @@ pub struct Flow<S: Shaper> {
     images: ImageSizes,
     selection: Selection,
     finder: Finder,
+    /// The link the keyboard is at.
+    link: Option<DocLink>,
     laid_out: u64,
 }
 
@@ -191,6 +203,7 @@ impl<S: Shaper> Flow<S> {
             images: ImageSizes::new(),
             selection: Selection::None,
             finder: Finder::new(),
+            link: None,
             laid_out: 0,
         }
     }
@@ -336,6 +349,10 @@ impl<S: Shaper> Flow<S> {
             self.virt.scroll_to(Lu::ZERO);
         }
         self.selection.remap(old.clone(), new.len());
+        self.link = self.link.take().and_then(|link| {
+            let block = moved_block(link.block, &old, new.len())?;
+            Some(DocLink { block, ..link })
+        });
         self.document = doc;
         self.generation += 1;
         let again = (self.finder).remap(&self.index, old.clone(), new.len(), self.generation);
@@ -351,8 +368,8 @@ impl<S: Shaper> Flow<S> {
     }
 
     /// Shows `blocks` after the ones there are: a document that is still arriving. What the user
-    /// has scrolled to, selected and found stays as it is, and an active query finds what is in
-    /// the new blocks too (see the module documentation). The blocks there are are not looked at
+    /// has scrolled to, selected and found and the link the keyboard is at stay as they are, and an
+    /// active query finds what is in the new blocks too (see the module documentation). The blocks there are are not looked at
     /// again, so a document that comes in many parts costs what it does in one.
     pub fn append(&mut self, blocks: Vec<DocBlock>) {
         if blocks.is_empty() {
@@ -561,8 +578,9 @@ impl<S: Shaper> Flow<S> {
     // --- Painting -----------------------------------------------------------------------
 
     /// Paints the viewport: the retained layouts of the visible blocks (call
-    /// [`Flow::prepare`] first), highlights, text, decorations, images and a scrollbar thumb.
-    pub fn paint(&self, painter: &mut dyn Painter) -> PaintStats {
+    /// [`Flow::prepare`] first), highlights, text, decorations, images and a scrollbar thumb. The
+    /// link the keyboard is at is shown while the view has the keyboard's `focus`.
+    pub fn paint(&self, painter: &mut dyn Painter, focus: bool) -> PaintStats {
         let mut stats = PaintStats::default();
         let vh = self.virt.viewport_height();
         let scroll = self.virt.scroll_offset();
@@ -570,6 +588,7 @@ impl<S: Shaper> Flow<S> {
         let selection = self.selection.non_empty();
         let matches = self.finder.matches();
         let current = self.finder.current();
+        let link = self.link.as_ref().filter(|_| focus);
         for b in self.visible_blocks() {
             let Some(layout) = self.layouts.get(&b) else {
                 continue;
@@ -580,8 +599,17 @@ impl<S: Shaper> Flow<S> {
                 stats.quads += 1;
                 painter.quad(r.offset(cx, top), *c);
             }
-            // Find highlights, then the selection, behind the text.
+            // Behind the text: the link the keyboard is at, find highlights, then the selection.
             let mut marks = Vec::new();
+            if let Some(link) = link.filter(|link| link.block == b) {
+                // Every ring first: what of one is within the link, where its lines touch, is
+                // covered by the ground of the other line.
+                let rects = block_rects(layout, link.range.clone());
+                let colors = &self.theme.colors;
+                let ring = |r: &Rect| (r.grown(LINK_RING), colors.link_ring);
+                marks.extend(rects.iter().map(ring));
+                marks.extend(rects.into_iter().map(|r| (r, colors.link_ground)));
+            }
             let first = matches.partition_point(|m| m.block < b);
             for (i, m) in matches[first..]
                 .iter()
@@ -783,6 +811,120 @@ impl<S: Shaper> Flow<S> {
             .unwrap_or_default()
     }
 
+    // --- Links with the keyboard ----------------------------------------------------------
+
+    /// The link the keyboard is at.
+    pub fn keyboard_link(&self) -> Option<&DocLink> {
+        self.link.as_ref()
+    }
+
+    /// Where the link the keyboard is at leads, as written in the document.
+    pub fn keyboard_link_target(&self) -> Option<&str> {
+        self.index.link_target(self.link.as_ref()?)
+    }
+
+    /// Takes the keyboard to the next link of the document, or to the one before. From no link it
+    /// begins with the first that is in view, at least in part, going back with the last; with none
+    /// in view, with the nearest beyond it that way. The link is scrolled into view, by the least it
+    /// takes. `false` when there is none that way, and then the keyboard is at no link.
+    pub fn step_link(&mut self, forward: bool) -> bool {
+        self.link = match self.link.take() {
+            Some(at) if forward => self.index.link_from(DocPos::new(at.block, at.range.end)),
+            Some(at) => self
+                .index
+                .link_before(DocPos::new(at.block, at.range.start)),
+            None => self.link_from_view(forward),
+        };
+        self.scroll_to_link();
+        self.link.is_some()
+    }
+
+    /// The keyboard is at no link. Whether it was at one.
+    pub fn leave_link(&mut self) -> bool {
+        self.link.take().is_some()
+    }
+
+    /// The links in view, at least in part, in order (call [`Flow::prepare`] first).
+    pub fn links_in_view(&self) -> Vec<DocLink> {
+        let links = self.links_by_view();
+        let in_view = links.filter(|(_, side)| *side == Ordering::Equal);
+        in_view.map(|(link, _)| link).collect()
+    }
+
+    /// The link to begin with: see [`Flow::step_link`].
+    fn link_from_view(&mut self, forward: bool) -> Option<DocLink> {
+        self.prepare();
+        let mut beyond = None;
+        let mut in_view = |(link, side): (DocLink, Ordering)| match (side, forward) {
+            (Ordering::Equal, _) => Some(link),
+            (Ordering::Greater, true) | (Ordering::Less, false) => {
+                beyond.get_or_insert(link);
+                None
+            }
+            _ => None,
+        };
+        let mut links = self.links_by_view();
+        let found = match forward {
+            true => links.find_map(&mut in_view),
+            false => links.rev().find_map(&mut in_view),
+        };
+        let blocks = self.visible_blocks();
+        found.or(beyond).or_else(|| match forward {
+            true => self.index.link_from(DocPos::new(blocks.end, 0)),
+            false => self.index.link_before(DocPos::new(blocks.start, 0)),
+        })
+    }
+
+    /// The links of the blocks in the viewport in order, each with where its lines are: above the
+    /// view (`Less`), in it at least in part, or below it (`Greater`).
+    fn links_by_view(&self) -> impl DoubleEndedIterator<Item = (DocLink, Ordering)> {
+        let (scroll, vh) = (self.scroll_offset(), self.viewport_height());
+        let blocks = self.visible_blocks().filter_map(move |block| {
+            let layout = self.layouts.get(&block)?;
+            Some((block, layout, self.virt.block_top(block) - scroll))
+        });
+        blocks.flat_map(move |(block, layout, block_top)| {
+            layout.paras.iter().flat_map(move |p| {
+                let segment = p
+                    .segment
+                    .map(|s| self.index.blocks[block].links_in(s as usize));
+                segment.unwrap_or_default().into_iter().map(move |range| {
+                    let (top, bottom) = lines_extent(p, &range);
+                    let side = if block_top + bottom <= Lu::ZERO {
+                        Ordering::Less
+                    } else if block_top + top >= vh {
+                        Ordering::Greater
+                    } else {
+                        Ordering::Equal
+                    };
+                    (DocLink { block, range }, side)
+                })
+            })
+        })
+    }
+
+    /// Brings the link the keyboard is at into view by the least it takes, with a little room around
+    /// it as far as the view has that.
+    fn scroll_to_link(&mut self) {
+        let Some(link) = self.link.clone() else {
+            return;
+        };
+        let layout = self.layout(link.block);
+        let holds = |p: &&ParaBox| {
+            let bytes = p.base..p.base + p.shaped.text_len;
+            p.segment.is_some() && bytes.contains(&link.range.start)
+        };
+        let Some(p) = layout.paras.iter().find(holds) else {
+            return;
+        };
+        let (top, bottom) = lines_extent(p, &link.range);
+        let height = bottom - top;
+        let left = (self.viewport_height() - height) / 2;
+        let room = (self.line_step() / 2).min(left).max(Lu::ZERO);
+        let around = height + room * 2;
+        self.reveal(link.block, top - room, around, ScrollAlign::Nearest);
+    }
+
     // --- Find ---------------------------------------------------------------------------
 
     /// The find state.
@@ -972,6 +1114,25 @@ pub(crate) fn block_rects(layout: &BlockLayout, range: core::ops::Range<u32>) ->
         }
     }
     out
+}
+
+/// How far the ring around the link the keyboard is at goes beyond the text's rectangle.
+const LINK_RING: Lu = Lu::whole_px(2);
+
+/// The top of the first line of `p` that has some of bytes `range` of its block's text, and the
+/// bottom of the last (block coordinates).
+fn lines_extent(p: &ParaBox, range: &core::ops::Range<u32>) -> (Lu, Lu) {
+    let lines = &p.lines.lines;
+    let (from, to) = (range.start - p.base, range.end - p.base);
+    // Where a line was wrapped, its end is the start of the next.
+    let first = lines.partition_point(|l| l.bytes.end <= from);
+    let end = lines.partition_point(|l| l.bytes.start < to).max(first + 1);
+    lines
+        .get(first..end)
+        .and_then(|lines| Some((lines.first()?, lines.last()?)))
+        .map_or((p.y, p.y + p.height()), |(first, last)| {
+            (p.y + first.top, p.y + last.top + last.height)
+        })
 }
 
 /// The lines of `p` that are in a viewport `vh` high when its block is at `top`.

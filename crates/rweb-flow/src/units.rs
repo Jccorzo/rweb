@@ -167,6 +167,17 @@ impl Rect {
         }
     }
 
+    /// Larger by `by` at each side.
+    #[must_use]
+    pub fn grown(self, by: Lu) -> Rect {
+        Rect {
+            x: self.x - by,
+            y: self.y - by,
+            w: self.w + by * 2,
+            h: self.h + by * 2,
+        }
+    }
+
     /// Bottom edge.
     pub fn bottom(&self) -> Lu {
         self.y + self.h

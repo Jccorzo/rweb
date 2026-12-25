@@ -166,7 +166,7 @@ fn flow_bench<S: Shaper>(name: &str, make: impl Fn() -> S, doc: &Document) {
         f.scroll_by(Lu::whole_px(8));
         f.prepare();
         let mut c = Counter::default();
-        f.paint(&mut c);
+        f.paint(&mut c, false);
         painted += c.0;
         worst = worst.max(t.elapsed());
         frames += 1;

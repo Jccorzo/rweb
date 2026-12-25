@@ -948,7 +948,8 @@ impl Element for FlowElement {
                 origin,
                 images: &view.images,
             };
-            view.flow.paint(&mut painter);
+            let focus = view.focus.is_focused(painter.window);
+            view.flow.paint(&mut painter, focus);
         });
 
         let view = self.view.clone();

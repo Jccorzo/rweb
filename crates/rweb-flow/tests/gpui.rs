@@ -362,7 +362,7 @@ fn find_jumps_to_a_far_match_and_highlights_it(cx: &mut TestAppContext) {
         let m = f.current_match().unwrap().clone();
         assert!(f.visible_blocks().contains(&m.block));
         let mut r = Recorder::default();
-        f.paint(&mut r);
+        f.paint(&mut r, false);
         let current = Theme::default().colors.find_current;
         let hl: Vec<Rect> =
             r.0.iter()

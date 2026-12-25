@@ -70,6 +70,10 @@ pub struct Colors {
     pub muted: Color,
     /// Links.
     pub link: Color,
+    /// Behind the text of the link the keyboard is at.
+    pub link_ground: Color,
+    /// The ring around that ground.
+    pub link_ring: Color,
     /// Inline code text.
     pub code: Color,
     /// Code block and inline code backgrounds.
@@ -180,6 +184,8 @@ impl Default for Theme {
                 text: Color(0x1F23_28FF),
                 muted: Color(0x6E76_81FF),
                 link: Color(0x0969_DAFF),
+                link_ground: Color(0xDBE9_FFFF),
+                link_ring: Color(0x2F6F_EBFF),
                 code: Color(0x2F36_3DFF),
                 code_background: Color(0xF2F4_F7FF),
                 quote_bar: Color(0xD0D7_DEFF),
