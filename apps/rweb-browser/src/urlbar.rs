@@ -142,13 +142,13 @@ impl UrlBar {
                     progress: *progress,
                 },
                 LoadState::Failed { error, .. } => Self::Failed {
-                    error: error.to_string(),
+                    error: sentence(&error.to_string()),
                 },
                 LoadState::Crashed { reason, .. } => Self::Failed {
-                    error: reason.clone(),
+                    error: sentence(reason),
                 },
                 LoadState::Blocked { reason, .. } => Self::Failed {
-                    error: reason.to_string(),
+                    error: sentence(&reason.to_string()),
                 },
                 LoadState::Blank | LoadState::Ready { .. } => Self::Idle,
             },
@@ -220,9 +220,46 @@ impl Typing {
     }
 }
 
+/// What went wrong, as the browser says it to the user: `why` as a sentence, without the marks around what
+/// is code to who wrote it.
+pub fn sentence(why: &str) -> String {
+    let why = why.trim();
+    let first = why.split(' ').next().unwrap_or_default();
+    let mut said = why.replace('`', "");
+    // An address, or a name, stays as it is written.
+    if first.chars().all(|c| c.is_ascii_lowercase())
+        && let Some(letter) = said.get_mut(..1)
+    {
+        letter.make_ascii_uppercase();
+    }
+    if !said.is_empty() && !said.ends_with(['.', '!', '?', ':']) {
+        said.push('.');
+    }
+    said
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_went_wrong_is_said_in_a_sentence() {
+        for (why, said) in [
+            (
+                "the page did not load: no route",
+                "The page did not load: no route.",
+            ),
+            ("`a b` is no host", "a b is no host."),
+            (
+                "https://a.test/ has a bad port",
+                "https://a.test/ has a bad port.",
+            ),
+            ("It was not shown.", "It was not shown."),
+            ("  ", ""),
+        ] {
+            assert_eq!(sentence(why), said);
+        }
+    }
     use crate::address::Address;
     use rweb_runtime::Diagnostic;
     use rweb_runtime::tab::TabError;

@@ -136,7 +136,7 @@ impl BrowserWindow {
             DockEdge::Left => line.right_0(),
             DockEdge::Right => line.left_0(),
         };
-        let new_tab = sign_button("new-tab", "+", "New tab", colors)
+        let new_tab = sign_button("new-tab", "+", "New Tab", colors)
             .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx)));
         bar.child(self.render_desks(cx))
             .child(row)
@@ -255,7 +255,7 @@ impl BrowserWindow {
         };
         let title = SharedString::from(tab.title());
         let [pill, close] = ui.pill_focus.clone();
-        let close = sign_button(("pill-close", id), "×", "Close tab", written)
+        let close = sign_button(("pill-close", id), "×", "Close Tab", written)
             .track_focus(&close)
             .on_any_mouse_down(cx.listener(move |this, event, _, _| this.close_pressed(id, event)))
             .size(px(18.))
@@ -352,13 +352,11 @@ impl BrowserWindow {
     /// says which.
     fn one_or_two_button(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let mv = self.tabs.desks().one_or_two()?;
-        let (text, says) = match mv {
-            StageMove::SetMobileMode(MobileStageMode::TwoUpSplit) => {
-                ("50/50", "Show two squares, one above the other")
-            }
-            _ => ("1-Up", "Show one square"),
+        let says = match mv {
+            StageMove::SetMobileMode(MobileStageMode::TwoUpSplit) => "2 Squares",
+            _ => "1 Square",
         };
-        let button = chrome_button("mobile-mode", text, says, self.colors());
+        let button = chrome_button("mobile-mode", says, says, self.colors());
         let button = button.on_click(cx.listener(|this, _, _, cx| {
             if let Some(mv) = this.tabs.desks().one_or_two() {
                 let _ = this.apply_stage(mv, cx);

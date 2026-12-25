@@ -6,7 +6,7 @@ use gpui_kit::{
 };
 use rweb_browser::bsp::{BspNode, StageLayout, TileRect};
 use rweb_browser::desks::{Desks, DockEdge, MobileStageMode};
-use rweb_browser::gpui::{COMMANDS, OnStage, ToggleMenu};
+use rweb_browser::gpui::{COMMANDS, OnStage};
 use rweb_flow::gpui::DragState;
 use rweb_webview::scripted::Call;
 
@@ -1378,8 +1378,8 @@ async fn a_web_view_shows_in_its_new_place_after_a_drop(cx: &mut TestAppContext)
     let to = point(px(20.), px(350.));
     slowly(&h, cx, &held(from, to));
     check(cx, "the bar", &[Release(to, 1)], &both);
-    // A row of the menu that moves a square.
-    act(&h, cx, Box::new(ToggleMenu));
+    // A row of the sheet that moves a square.
+    act(&h, cx, (called("Keyboard Shortcuts").action)());
     let row = bounds(&h, cx, "command-move-square-up").center();
     check(cx, "a row", &[Press(row, 1), Release(row, 1)], &both);
     // One from the bar beside the one there is.
@@ -1949,16 +1949,16 @@ async fn everything_the_pointer_does_is_a_command(cx: &mut TestAppContext) {
             let to = spot(square(h, cx, tabs[2]), 0.9, 0.5);
             drops(header(h, cx, tabs[1]), to)
         }),
-        does("Wider", &[on(one)], |h, cx, _, after| {
+        does("Make Square Wider", &[on(one)], |h, cx, _, after| {
             gutter(h, cx, 0, after)
         }),
-        does("Narrower", &[on(one)], |h, cx, _, after| {
+        does("Make Square Narrower", &[on(one)], |h, cx, _, after| {
             gutter(h, cx, 0, after)
         }),
-        does("Taller", &[on(two)], |h, cx, _, after| {
+        does("Make Square Taller", &[on(two)], |h, cx, _, after| {
             gutter(h, cx, 1, after)
         }),
-        does("Shorter", &[on(two)], |h, cx, _, after| {
+        does("Make Square Shorter", &[on(two)], |h, cx, _, after| {
             gutter(h, cx, 1, after)
         }),
         does("Make Squares Equal", &[resized], |h, cx, _, _| {
@@ -1991,6 +1991,11 @@ async fn everything_the_pointer_does_is_a_command(cx: &mut TestAppContext) {
             |h, cx, tabs, _| twice(header(h, cx, tabs[1])),
         ),
         does(
+            "This Square Alone, and Back",
+            &[on(two)],
+            |h, cx, tabs, _| twice(header(h, cx, tabs[1])),
+        ),
+        does(
             "Show Tabs Side by Side",
             &[StageMove::Solo(two)],
             |h, cx, _, _| button(h, cx, "spread"),
@@ -2001,6 +2006,22 @@ async fn everything_the_pointer_does_is_a_command(cx: &mut TestAppContext) {
             |h, cx, _, _| twice(ground(h, cx)),
         ),
         does("Next Square", &[on(one)], |h, cx, tabs, _| {
+            clicks(square(h, cx, tabs[1]).center())
+        }),
+        does(
+            "Go to the Square on the Right",
+            &[on(one)],
+            |h, cx, tabs, _| clicks(square(h, cx, tabs[1]).center()),
+        ),
+        does(
+            "Go to the Square on the Left",
+            &[on(two)],
+            |h, cx, tabs, _| clicks(square(h, cx, tabs[0]).center()),
+        ),
+        does("Go to the Square Below", &[on(two)], |h, cx, tabs, _| {
+            clicks(square(h, cx, tabs[2]).center())
+        }),
+        does("Go to the Square Above", &[on(three)], |h, cx, tabs, _| {
             clicks(square(h, cx, tabs[1]).center())
         }),
         does("Next Square", &[on(three)], |h, cx, tabs, _| {
@@ -2038,8 +2059,8 @@ async fn everything_the_pointer_does_is_a_command(cx: &mut TestAppContext) {
         does("Bar at Top", &bar_at(DockEdge::Bottom), |h, cx, _, _| {
             bar_to(h, cx, 0.5, 0.03)
         }),
-        narrow("One Square", MobileStageMode::TwoUpSplit),
-        narrow("Two Squares", MobileStageMode::OneUp),
+        narrow("1 Square", MobileStageMode::TwoUpSplit),
+        narrow("2 Squares", MobileStageMode::OneUp),
         does("Desk 2", &[], |h, cx, _, _| {
             button(h, cx, ("desk", 1_usize))
         }),

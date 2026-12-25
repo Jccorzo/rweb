@@ -630,10 +630,10 @@ async fn the_buttons_of_a_header_do_what_they_say(cx: &mut TestAppContext) {
     };
     for push in [by_mouse, by_keyboard] {
         stage(&h, cx, StageMove::Focus(two));
-        assert!(label(&h, cx, one, "lock").starts_with("Lock this page"));
+        assert_eq!(label(&h, cx, one, "lock"), "Lock Square");
         push(&h, cx, one, "lock");
         assert!(is_locked(&h, cx, one) && !is_locked(&h, cx, two));
-        assert_eq!(label(&h, cx, one, "lock"), "Unlock this page");
+        assert_eq!(label(&h, cx, one, "lock"), "Unlock Square");
         push(&h, cx, one, "lock");
         assert!(!is_locked(&h, cx, one));
 
@@ -1030,7 +1030,7 @@ async fn a_narrow_window_shows_one_square_or_two(cx: &mut TestAppContext) {
     assert!(!bar_has(&h, cx, "mobile-mode"), "all of them show");
     resize(&h, cx, 700., 700.);
     assert_eq!(on_screen(&h, cx), [one]);
-    assert!(label_on(&h, cx, "mobile-mode").starts_with("Show two squares"));
+    assert_eq!(label_on(&h, cx, "mobile-mode"), "2 Squares");
     click_on(&h, cx, "mobile-mode");
     assert_eq!(on_screen(&h, cx), [one, two]);
     let places = |h: &Harness, cx: &mut TestAppContext| {
@@ -1054,7 +1054,7 @@ async fn a_narrow_window_shows_one_square_or_two(cx: &mut TestAppContext) {
         (on_screen(&h, cx), active(&h, cx)),
         (vec![two, three], three)
     );
-    assert!(label_on(&h, cx, "mobile-mode").starts_with("Show one square"));
+    assert_eq!(label_on(&h, cx, "mobile-mode"), "1 Square");
     tab_on_to(&h, cx, "mobile-mode");
     h.press(cx, "enter", 1);
     assert_eq!(on_screen(&h, cx), [three]);

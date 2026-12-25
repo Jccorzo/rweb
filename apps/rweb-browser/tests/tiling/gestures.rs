@@ -403,15 +403,19 @@ async fn nothing_of_the_pointer_goes_through_an_overlay(cx: &mut TestAppContext)
         s.scroll("page", ScrollDelta::Pixels(point(px(0.), px(-300.))), cx)
     });
     assert_eq!(down(&h, cx), was);
-    // A press on what is in it does nothing, another button no more, and a click beside it closes it.
+    // A press on what is in it does nothing, and a click beside it closes it, with any button.
     let words = h.frame(cx, |w, _| w.find("engine-info").bounds()).origin;
     press_at(&h, cx, words + point(px(4.), px(4.)));
     assert!(popover(&h, cx) && in_overlay(&h, cx));
-    mouse(&h, cx, press, MouseButton::Right, true);
-    mouse(&h, cx, press, MouseButton::Right, false);
-    assert!(popover(&h, cx));
-    press_at(&h, cx, press);
-    assert!(!popover(&h, cx));
+    for button in [MouseButton::Right, MouseButton::Left] {
+        for down in [true, false] {
+            assert!(popover(&h, cx), "{button:?}");
+            mouse(&h, cx, press, button, down);
+        }
+        assert!(!popover(&h, cx) && !in_overlay(&h, cx), "{button:?}");
+        toggle(&h, cx);
+    }
+    toggle(&h, cx);
     assert_eq!(active(&h, cx), one);
     assert_eq!(text(&h, cx, two, "n"), "0");
     assert!(draws(&h, cx, one, "choices"), "it was not pressed beside");

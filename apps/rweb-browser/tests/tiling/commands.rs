@@ -58,20 +58,24 @@ fn row(title: &str) -> SharedString {
     format!("command-{}", title.to_lowercase().replace(' ', "-")).into()
 }
 
-/// A row of a command: what it says, where it is, and whether it has the focus.
-struct Row {
-    says: String,
-    at: Bounds<Pixels>,
-    focused: bool,
+/// What the label of a row ends with that cannot be done now.
+const NOT_NOW: &str = ", not available now";
+
+/// A row of a menu or of the sheet: what it says, where it is, and whether it has the focus.
+pub(super) struct Row {
+    pub(super) says: String,
+    pub(super) at: Bounds<Pixels>,
+    pub(super) focused: bool,
 }
 
-/// The rows of commands that are drawn, from the top of the first column on.
-fn drawn_rows(h: &Harness, cx: &mut TestAppContext) -> Vec<Row> {
+/// The rows of commands that are drawn, whether they can be done now or not, from the top of the first
+/// column on.
+pub(super) fn drawn_rows(h: &Harness, cx: &mut TestAppContext) -> Vec<Row> {
     drawn(h, cx);
     h.frame(cx, |w, _| {
-        let of_command = |id: &ElementId| id.to_string().starts_with("command-");
+        let is_row = |id: &ElementId| id.to_string().starts_with("command-");
         let all = w.elements().into_iter();
-        let rows = all.filter(|e| e.path().last().is_some_and(of_command));
+        let rows = all.filter(|e| e.path().last().is_some_and(is_row));
         let mut rows: Vec<Row> = rows
             .map(|e| Row {
                 says: e.label().unwrap_or_default().to_owned(),
@@ -79,22 +83,35 @@ fn drawn_rows(h: &Harness, cx: &mut TestAppContext) -> Vec<Row> {
                 focused: e.focused() == Some(true),
             })
             .collect();
-        rows.sort_by(|a, b| {
-            let left = f32::from(a.at.left()).total_cmp(&f32::from(b.at.left()));
-            left.then(f32::from(a.at.top()).total_cmp(&f32::from(b.at.top())))
-        });
+        // Several can be beside each other in one line of a column.
+        let whole = rows.iter().filter(|row| row.at.size.width > px(100.));
+        let mut columns: Vec<f32> = whole.map(|row| row.at.left().into()).collect();
+        columns.sort_by(f32::total_cmp);
+        let place = |row: &Row| {
+            let (left, top) = (f32::from(row.at.left()), f32::from(row.at.top()));
+            let column = columns.iter().rev().find(|x| **x <= left);
+            [column.copied().unwrap_or_default(), top, left]
+        };
+        rows.sort_by(|a, b| place(a).partial_cmp(&place(b)).expect("numbers"));
         rows
     })
 }
 
 /// What they say.
-fn rows(h: &Harness, cx: &mut TestAppContext) -> Vec<String> {
+pub(super) fn all_rows(h: &Harness, cx: &mut TestAppContext) -> Vec<String> {
     let rows = drawn_rows(h, cx).into_iter();
     rows.map(|row| row.says).collect()
 }
 
+/// What those say that can be done now.
+pub(super) fn rows(h: &Harness, cx: &mut TestAppContext) -> Vec<String> {
+    let mut rows = all_rows(h, cx);
+    rows.retain(|says| !says.ends_with(NOT_NOW));
+    rows
+}
+
 /// What the row with the focus says.
-fn row_with_focus(h: &Harness, cx: &mut TestAppContext) -> Option<String> {
+pub(super) fn row_with_focus(h: &Harness, cx: &mut TestAppContext) -> Option<String> {
     let mut rows = drawn_rows(h, cx).into_iter();
     rows.find(|row| row.focused).map(|row| row.says)
 }
@@ -209,13 +226,13 @@ fn the_application_s_menus_are_every_command() {
             ("rweb", "Quit rweb"),
             (
                 "File",
-                "New Tab, Close Tab, Reopen Closed Tab, Next Tab, Previous Tab, -, Open Location"
+                "New Tab, Close Tab, Reopen Closed Tab, Next Tab, Previous Tab, -, Open Address"
             ),
             ("Edit", "Cut, Copy, Paste, Select All, -, Find"),
             (
                 "View",
-                "Reload, Stop, -, Go to the Permission Prompt, Page Engine, Developer Tools, -, \
-                 Keyboard Shortcuts, Invert Light and Dark, -, \
+                "Reload, Stop, -, Go to the Permission Prompt, About This Page, Developer Tools, -, \
+                 Keyboard Shortcuts, Light Look, Dark Look, -, \
                  Bar at Top, Bar at Left, Bar at Bottom, Bar at Right"
             ),
             ("History", "Back, Forward"),
@@ -225,47 +242,147 @@ fn the_application_s_menus_are_every_command() {
     assert_eq!(after, ["Squares", "Desks"]);
 }
 
+/// What the row of `command` says, which can be done now or not.
+fn says_now(command: &Command, offered: &[&Command], cx: &mut TestAppContext) -> String {
+    let can = offered.iter().any(|c| c.title == command.title);
+    says(command, cx) + if can { "" } else { NOT_NOW }
+}
+
+/// The menu has the same rows in the same places, whatever can be done now.
 #[gpui_kit::test]
-async fn the_menu_and_the_sheet_show_the_commands_of_the_list(cx: &mut TestAppContext) {
+async fn the_menu_is_a_short_list_with_fixed_places(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft", "/tall"]).await;
+    let has = |h: &Harness, cx: &mut TestAppContext, look: &str, first: &[&str]| {
+        let offered = offered(h, cx);
+        let mut expected = Vec::new();
+        for title in first.iter().chain(&[
+            "Reopen Closed Tab",
+            "Find",
+            "Developer Tools",
+            "Make Squares Equal",
+            "Compare the Answers",
+            look,
+            "Bar at Top",
+            "Bar at Left",
+            "Bar at Bottom",
+            "Bar at Right",
+            "New Desk",
+            "Keyboard Shortcuts",
+            "Quit rweb",
+        ]) {
+            expected.push(match *title {
+                // Nothing does it yet.
+                "Compare the Answers" => format!("{title}{NOT_NOW}"),
+                // Where it is: a button all the same, that is marked.
+                "Bar at Top" if !h.update(cx, |w, _| w.tabs().desks().bar_edge().is_side()) => {
+                    (*title).to_owned()
+                }
+                "Bar at Left" if h.update(cx, |w, _| w.tabs().desks().bar_edge().is_side()) => {
+                    (*title).to_owned()
+                }
+                title => says_now(called(title), &offered, cx),
+            });
+        }
+        assert!(toggle_list(h, cx, LISTS[0]));
+        let rows = drawn_rows(h, cx);
+        let said: Vec<&str> = rows.iter().map(|row| row.says.as_str()).collect();
+        assert_eq!(said, expected);
+        let top = rows[0].at.top();
+        let places: Vec<Pixels> = rows.iter().map(|row| row.at.top() - top).collect();
+        assert!(!toggle_list(h, cx, LISTS[0]));
+        places
+    };
+    let places = has(&h, cx, "Light Look", &[]);
+    // Everything that can change what can be done.
+    act(&h, cx, (called("Make Square Wider").action)());
+    act(&h, cx, (called("Light Look").action)());
+    assert_eq!(has(&h, cx, "Dark Look", &[]), places);
+    act(&h, cx, (called("Bar at Left").action)());
+    stage(&h, cx, StageMove::Close(tabs[1]));
+    assert_eq!(has(&h, cx, "Dark Look", &[]), places);
+    while desks(&h, cx).all().len() < 9 {
+        stage(&h, cx, StageMove::AddDesk);
+    }
+    assert_eq!(has(&h, cx, "Dark Look", &[]), places);
+    let marks = |h: &Harness, cx: &mut TestAppContext| {
+        assert!(toggle_list(h, cx, LISTS[0]));
+        let marked = h.frame(cx, |w, _| {
+            ["top", "left", "bottom", "right"].map(|edge| {
+                let sign = w.find(SharedString::from(format!("command-bar-at-{edge}")));
+                assert_eq!(sign.bounds().size, size(px(24.), px(24.)));
+                sign.selected() == Some(true)
+            })
+        });
+        assert!(!toggle_list(h, cx, LISTS[0]));
+        marked
+    };
+    assert_eq!(marks(&h, cx), [false, true, false, false]);
+    // A narrow window has no room beside the stage, and the bar is above that.
+    resize(&h, cx, 500., 700.);
+    assert_eq!(has(&h, cx, "Dark Look", &[]), places);
+    assert_eq!(marks(&h, cx), [true, false, false, false]);
+    resize(&h, cx, 1000., 700.);
+    // One row stands above them, while the page of the active square asks for something.
+    let clipboard = CapabilityMask::EMPTY.with(Capability::ClipboardRead);
+    fixture::serve_page(&server, "/tall", "/tall", clipboard);
+    stage(&h, cx, StageMove::Open { beside: None });
+    go(&h, cx, "/tall");
+    h.ready(cx).await;
+    let asks = ["Go to the Permission Prompt"];
+    has(&h, cx, "Dark Look", &asks);
+    h.press(cx, "secondary-alt-left", 1);
+    has(&h, cx, "Dark Look", &[]);
+}
+
+/// The sheet has a row for every command, but for the desks there are none of: those are one line.
+#[gpui_kit::test]
+async fn the_sheet_has_every_command_in_its_place(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
     let (h, tabs) = squares(cx, &server, &["/draft", "/tall"]).await;
     click(&h, cx, tabs[0], "draft");
-    // What can be done now and has no button; and what has a key or can be done now.
     let shows = |h: &Harness, cx: &mut TestAppContext| {
-        let offered: Vec<&str> = offered(h, cx).iter().map(|c| c.title).collect();
-        let mut in_menu: Vec<&Command> = COMMANDS.iter().collect();
-        let mut in_sheet = in_menu.clone();
-        in_menu.retain(|c| !c.button && offered.contains(&c.title));
-        in_sheet.retain(|c| !c.keys.is_empty() || offered.contains(&c.title));
-        assert!(in_menu.len() < in_sheet.len() && in_sheet.len() < COMMANDS.len());
-        for (list, shown) in LISTS.into_iter().zip([in_menu, in_sheet]) {
-            assert!(toggle_list(h, cx, list));
-            let shown: Vec<String> = shown.iter().map(|c| says(c, cx)).collect();
-            assert_eq!(rows(h, cx), shown);
-            assert!(!toggle_list(h, cx, list));
-        }
+        let offered = offered(h, cx);
+        let there = desks(h, cx).all().len();
+        let desk = |c: &&Command| c.title.strip_prefix("Desk ")?.parse::<usize>().ok();
+        let shown = COMMANDS
+            .iter()
+            .filter(|c| desk(c).is_none_or(|n| n <= there));
+        let shown: Vec<String> = shown.map(|c| says_now(c, &offered, cx)).collect();
+        assert!(toggle_list(h, cx, LISTS[1]));
+        assert_eq!(all_rows(h, cx), shown);
+        let more = h.frame(cx, |w, _| {
+            let line = w.try_find("more-desks");
+            line.map(|line| line.label().unwrap_or_default().to_owned())
+        });
+        assert!(!toggle_list(h, cx, LISTS[1]));
+        more.map(|more| more.replace("⌘", "Ctrl+"))
     };
-    shows(&h, cx);
+    let some_more = Some("Ctrl+4 to Ctrl+9: more desks".to_owned());
+    assert_eq!(shows(&h, cx), some_more);
     act(&h, cx, (called("Lock Square").action)());
-    act(&h, cx, (called("Wider").action)());
-    shows(&h, cx);
+    act(&h, cx, (called("Make Square Wider").action)());
+    assert_eq!(shows(&h, cx), some_more);
     stage(&h, cx, StageMove::Solo(tabs[1]));
-    shows(&h, cx);
+    assert_eq!(shows(&h, cx), some_more);
     stage(&h, cx, StageMove::DockToBar(tabs[1]));
-    shows(&h, cx);
+    assert_eq!(shows(&h, cx), some_more);
+    for more in ["Ctrl+9: one more desk", ""] {
+        while desks(&h, cx).all().len() < if more.is_empty() { 9 } else { 8 } {
+            stage(&h, cx, StageMove::AddDesk);
+        }
+        assert_eq!(shows(&h, cx).unwrap_or_default(), more);
+    }
+    stage(&h, cx, StageMove::SwitchDesk(0));
+    stage(&h, cx, StageMove::Spread);
     // Every key of a command is there to read, and those that are no commands.
     assert!(toggle_list(&h, cx, LISTS[1]));
     let mac = cfg!(target_os = "macos");
     for (id, title, keys) in [
         (
-            "key-go-to-the-square-on-the-left",
-            "Go to the square on the left",
-            if mac { "⌥⌘←" } else { "Ctrl+Alt+Left" },
-        ),
-        (
-            "key-this-square-alone,-and-back",
-            "This square alone, and back",
-            if mac { "⌥⌘⏎" } else { "Ctrl+Alt+Enter" },
+            "pointer-show-a-tab-beside-the-others",
+            "Show a tab beside the others",
+            if mac { "⌘click it" } else { "Ctrl+click it" },
         ),
         // Two keys that do the same are one line.
         (
@@ -281,6 +398,11 @@ async fn the_menu_and_the_sheet_show_the_commands_of_the_list(cx: &mut TestAppCo
             "command-reload",
             "Reload",
             if mac { "⌘R or F5" } else { "Ctrl+R or F5" },
+        ),
+        (
+            "command-this-square-alone,-and-back",
+            "This Square Alone, and Back",
+            if mac { "⌥⌘⏎" } else { "Ctrl+Alt+Enter" },
         ),
         (
             "command-next-tab",
@@ -358,7 +480,8 @@ async fn a_row_acts_on_the_field_the_caret_was_in(cx: &mut TestAppContext) {
     click(&h, cx, one, "draft");
     let field = field_with_focus(&h, cx);
     let mut text = "first".to_owned();
-    for (n, list) in LISTS.into_iter().enumerate() {
+    let list = LISTS[1];
+    for n in 0..2 {
         // With the pointer, and with the keyboard.
         cx.write_to_clipboard(ClipboardItem::new_string(format!("<{n}>")));
         h.press(cx, "home", 1);
@@ -401,14 +524,14 @@ async fn a_row_acts_on_the_field_the_caret_was_in(cx: &mut TestAppContext) {
     assert_eq!(query(&h, cx).as_deref(), Some("ab"));
     h.press(cx, "escape", 1);
     assert!(toggle_list(&h, cx, sheet));
-    click_row(&h, cx, "Open Location");
+    click_row(&h, cx, "Open Address");
     assert!(typing(&h, cx, one));
     h.types(cx, "c");
     let address = field_with_focus(&h, cx);
     let typed = in_field(&h, cx, &address).0;
     assert_eq!(typed, "http://app.test/draftc");
     // The address being typed is what is edited then.
-    assert!(toggle_list(&h, cx, LISTS[0]));
+    assert!(toggle_list(&h, cx, sheet));
     click_row(&h, cx, "Select All");
     assert_eq!(in_field(&h, cx, &address).2, 0..typed.len());
     assert_eq!(in_field(&h, cx, &field).0, text);
@@ -493,7 +616,7 @@ async fn only_what_can_be_edited_offers_the_edit_commands(cx: &mut TestAppContex
         .unwrap();
     cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
     for title in ["Select All", "Copy"] {
-        assert!(toggle_list(&h, cx, LISTS[0]));
+        assert!(toggle_list(&h, cx, LISTS[1]));
         click_row(&h, cx, title);
     }
     assert!(
@@ -613,9 +736,9 @@ async fn an_item_of_the_menus_is_for_the_web_view_with_the_keyboard(cx: &mut Tes
     let native = native(&h, cx);
     let first = generation(&h, cx, one);
     for title in [
-        "Wider",
+        "Make Square Wider",
         "Developer Tools",
-        "Page Engine",
+        "About This Page",
         "Keyboard Shortcuts",
         "Put Square in Bar",
     ] {
@@ -1039,13 +1162,12 @@ async fn a_step_along_the_bar_closes_an_overlay_as_every_command_does(cx: &mut T
             assert!(!in_overlay(&h, cx), "{keys}");
             assert_eq!(active(&h, cx), to, "{keys}");
         }
-        assert!(toggle_list(&h, cx, list));
-        let row = says(called("Previous Tab"), cx);
-        assert!(rows(&h, cx).contains(&row));
-        click_row(&h, cx, "Previous Tab");
-        assert_eq!(active(&h, cx), tabs[0]);
-        h.press(cx, "ctrl-tab", 1);
     }
+    assert!(toggle_list(&h, cx, LISTS[1]));
+    let row = says(called("Previous Tab"), cx);
+    assert!(rows(&h, cx).contains(&row));
+    click_row(&h, cx, "Previous Tab");
+    assert_eq!(active(&h, cx), tabs[0]);
 }
 
 #[gpui_kit::test]
@@ -1208,7 +1330,7 @@ async fn a_command_for_a_page_brings_the_tab_of_an_empty_stage_on_it_first(
         empties(&h, cx);
     }
     h.press(cx, "secondary-l", 1);
-    shows(&h, cx, "Open Location");
+    shows(&h, cx, "Open Address");
     assert!(typing(&h, cx, one));
     h.types(cx, "x");
     let field = field_with_focus(&h, cx);
@@ -1225,14 +1347,14 @@ async fn a_command_for_a_page_brings_the_tab_of_an_empty_stage_on_it_first(
         "its field has the focus"
     );
     empties(&h, cx);
-    act(&h, cx, (called("Page Engine").action)());
-    shows(&h, cx, "Page Engine");
+    act(&h, cx, (called("About This Page").action)());
+    shows(&h, cx, "About This Page");
     assert!(popover(&h, cx));
     // From the sheet too.
     h.press(cx, "escape", 1);
     empties(&h, cx);
     assert!(toggle_list(&h, cx, LISTS[1]));
-    click_row(&h, cx, "Open Location");
+    click_row(&h, cx, "Open Address");
     shows(&h, cx, "its row");
     assert!(typing(&h, cx, one) && !in_overlay(&h, cx));
 }
@@ -1267,8 +1389,8 @@ async fn nothing_is_closed_or_stopped_that_nobody_sees(cx: &mut TestAppContext) 
     assert!(h.update(cx, |w, _| w.tabs().tab(one).is_none()));
 }
 
-/// Has the window do each command that changes the desks, from its row in the menu if it has one: the
-/// desks change exactly when it was offered. But for the one whose key brings a square back where none is
+/// Has the window do each command that changes the desks, from its row in the sheet while that is in sight:
+/// the desks change exactly when it was offered. But for the one whose key brings a square back where none is
 /// to be put away.
 fn walk(h: &Harness, cx: &mut TestAppContext, from: &str) {
     for command in COMMANDS {
@@ -1279,15 +1401,21 @@ fn walk(h: &Harness, cx: &mut TestAppContext, from: &str) {
         }
         let was = desks(h, cx);
         let is_offered = offered(h, cx).iter().any(|c| c.title == command.title);
-        if is_offered && !command.button {
-            assert!(toggle_list(h, cx, LISTS[0]));
+        assert!(toggle_list(h, cx, LISTS[1]));
+        let in_sight = h.frame(cx, |w, _| {
+            let row = w.try_find(row(command.title));
+            row.is_some_and(|row| row.visible())
+        });
+        if in_sight {
             click_row(h, cx, command.title);
-            assert!(!in_overlay(h, cx));
         } else {
             act(h, cx, action);
         }
+        assert_eq!(in_overlay(h, cx), !is_offered, "{}", command.title);
+        h.press(cx, "escape", 1);
         let done = desks(h, cx) != was;
-        let brings_back = command.title == "Put Square in Bar"
+        let brings_back = !in_sight
+            && command.title == "Put Square in Bar"
             && was.current().squares().len() < 2
             && was.bring_back_last().is_some();
         assert_eq!(
@@ -1452,7 +1580,7 @@ async fn a_command_closes_the_overlay_that_is_open(cx: &mut TestAppContext) {
     open(&h, cx, 0);
     click_row(&h, cx, "Keyboard Shortcuts");
     assert!(is_drawn(&h, cx, "shortcuts") && in_overlay(&h, cx));
-    click_row(&h, cx, "Page Engine");
+    click_row(&h, cx, "About This Page");
     assert!(popover(&h, cx) && in_overlay(&h, cx));
 }
 
@@ -1465,8 +1593,10 @@ fn popover_is(h: &Harness, cx: &mut TestAppContext) -> bool {
 async fn a_command_turns_the_look_round(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
     let (h, _) = squares(cx, &server, &["/draft"]).await;
-    let title = "Invert Light and Dark";
-    for (keyboard, look) in [(false, Look::Light), (true, Look::Dark)] {
+    for (keyboard, title, look) in [
+        (false, "Light Look", Look::Light),
+        (true, "Dark Look", Look::Dark),
+    ] {
         assert!(toggle_list(&h, cx, LISTS[0]));
         if keyboard {
             while row_with_focus(&h, cx).as_deref() != Some(title) {
@@ -1527,25 +1657,31 @@ async fn every_row_can_be_reached_in_a_short_window(cx: &mut TestAppContext) {
             w.scroll(id, delta, cx);
         });
         let now = drawn_rows(&h, cx);
-        assert!(now[0].focused && now[0].at.top() < panel.top());
-        // As the keys do that scroll a page, for there are lines at the end that cannot have the focus.
+        let focused = now.iter().find(|row| row.focused);
+        assert_eq!(focused.map(|row| &row.says), rows.first());
+        assert!(focused.unwrap().at.top() < panel.top());
+        // As the keys do that scroll a page, for there are lines that cannot have the focus.
         let top = |h: &Harness, cx: &mut TestAppContext| drawn_rows(h, cx)[0].at.top();
         let end = top(&h, cx);
-        h.press(cx, "home", 1);
+        h.press(cx, "secondary-up", 1);
         let start = top(&h, cx);
         assert!(start > panel.top() && start > end);
         h.press(cx, "pagedown", 1);
         assert!(top(&h, cx) < start);
         h.press(cx, "pageup", 1);
         assert_eq!(top(&h, cx), start);
-        h.press(cx, "end", 1);
-        assert_eq!(top(&h, cx), end);
-        // The other keys that do so in a page.
-        for (keys, to) in [("secondary-up", start), ("secondary-down", end)] {
+        // These two go to the first and to the last row of a menu, and leave the focus in the sheet.
+        for (keys, to, row) in [
+            ("secondary-down", end, rows.first()),
+            ("secondary-up", start, rows.first()),
+            ("end", end, rows.last()),
+            ("home", start, rows.first()),
+        ] {
             h.press(cx, keys, 1);
             assert_eq!(top(&h, cx), to, "{keys}");
+            let row = if id == "menu" { row } else { rows.first() };
+            assert_eq!(row_with_focus(&h, cx).as_ref(), row, "{keys}");
         }
-        h.press(cx, "home", 1);
         h.press(cx, "pagedown", 1);
         let on = top(&h, cx);
         h.press(cx, "shift-space", 1);
@@ -1567,7 +1703,9 @@ async fn every_row_can_be_reached_in_a_short_window(cx: &mut TestAppContext) {
         }
         h.press(cx, "end", 1);
         if id == "shortcuts" {
-            let last = h.frame(cx, |w, _| w.find("key-scroll-to-the-end").bounds());
+            let last = h.frame(cx, |w, _| {
+                w.find("pointer-show-a-tab-beside-the-others").bounds()
+            });
             assert!(
                 last.top() > panel.top() && last.bottom() < panel.bottom(),
                 "{last:?}"
@@ -1592,23 +1730,55 @@ async fn every_row_can_be_reached_in_a_short_window(cx: &mut TestAppContext) {
     assert!(!desks(&h, cx).is_on_screen(tabs[0]));
 }
 
-/// The sheet has every command with a key, also those that cannot be done now. The line around the row that
-/// the keyboard has tells how faint it is.
+/// What cannot be done now stays where it is, and is no button: it is faint, the keys pass it by, the
+/// pointer changes nothing on it, and a click does nothing, not even close what it is in.
 #[gpui_kit::test]
-async fn a_row_of_what_cannot_be_done_is_faint(cx: &mut TestAppContext) {
+async fn a_row_of_what_cannot_be_done_is_no_button(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
     let (h, _) = squares(cx, &server, &["/draft"]).await;
-    assert!(toggle_list(&h, cx, LISTS[1]));
-    let offered: Vec<String> = offered(&h, cx).iter().map(|c| says(c, cx)).collect();
-    let all = rows(&h, cx);
-    assert!(all.iter().any(|row| !offered.contains(row)));
-    for says in all {
-        h.press(cx, "down", 1);
-        let mut rows = drawn_rows(&h, cx).into_iter();
-        let row = rows.find(|row| row.focused).expect("one has the focus");
-        assert_eq!(row.says, says);
-        let line = h.frame(cx, |w, _| boxes_at(w, row.at)[0].border_color.a);
-        assert_eq!(line > 0.9, offered.contains(&says), "{says}: {line}");
+    for (list, of_none) in LISTS.into_iter().zip([
+        &["Make Squares Equal", "Compare the Answers"][..],
+        &[
+            "Forward",
+            "Go to the Square Above",
+            "Desk 1",
+            "Unlock Square",
+        ],
+    ]) {
+        assert!(toggle_list(&h, cx, list));
+        let (all, can) = (all_rows(&h, cx), rows(&h, cx));
+        for title in of_none {
+            let says = |says: &String| says.starts_with(title) && says.ends_with(NOT_NOW);
+            assert!(all.iter().any(says), "{title}");
+        }
+        // With Tab as with an arrow, once round.
+        for keys in ["down", "tab"] {
+            for says in &can {
+                h.press(cx, keys, 1);
+                assert_eq!(row_with_focus(&h, cx).as_ref(), Some(says), "{keys}");
+            }
+        }
+        // Whether there is a ground under it with the pointer on it.
+        let lights = |h: &Harness, cx: &mut TestAppContext, title: &str| {
+            let id = row(title);
+            h.frame(cx, |w, cx| w.hover(id.clone(), cx));
+            drawn(h, cx);
+            h.frame(cx, |w, _| {
+                let at = w.find(id).bounds().scale(w.scale_factor());
+                let quads = w.painted_quads().into_iter().filter(|q| q.bounds == at);
+                let mut grounds = quads.filter_map(|q| q.background.as_solid());
+                grounds.any(|ground| ground.a > 0.)
+            })
+        };
+        assert!(lights(&h, cx, "Keyboard Shortcuts"));
+        let was = desks(&h, cx);
+        for title in of_none {
+            assert!(!lights(&h, cx, title), "{title}");
+            click_row(&h, cx, title);
+            assert!(is_drawn(&h, cx, list.1) && in_overlay(&h, cx), "{title}");
+        }
+        assert_eq!(desks(&h, cx), was);
+        h.press(cx, "escape", 1);
     }
 }
 
@@ -1698,89 +1868,6 @@ async fn the_sheet_is_in_the_middle_with_the_columns_there_is_room_for(cx: &mut 
         );
         assert_eq!(columns(&h, cx), count, "{width}");
     }
-}
-
-/// Every command that a button on screen does too, with the id of one.
-const BUTTONS: [(&str, &str); 24] = [
-    ("New Tab", "new-tab"),
-    ("Close Tab", "pill-close"),
-    ("Open Location", "url"),
-    ("Reload", "reload"),
-    ("Stop", "stop"),
-    ("Page Engine", "engine-badge"),
-    ("Back", "back"),
-    ("Forward", "forward"),
-    ("Put Square in Bar", "dock"),
-    ("Show Only This Square", "solo"),
-    ("Show Tabs Side by Side", "spread"),
-    ("Lock Square", "lock"),
-    ("Unlock Square", "lock"),
-    ("One Square", "mobile-mode"),
-    ("Two Squares", "mobile-mode"),
-    ("Desk 1", "desk"),
-    ("Desk 2", "desk"),
-    ("Desk 3", "desk"),
-    ("Desk 4", "desk"),
-    ("Desk 5", "desk"),
-    ("Desk 6", "desk"),
-    ("Desk 7", "desk"),
-    ("Desk 8", "desk"),
-    ("Desk 9", "desk"),
-];
-
-/// The menu is for what has no button, and every other command has one.
-#[gpui_kit::test]
-async fn the_menu_shows_no_command_that_has_a_button(cx: &mut TestAppContext) {
-    for command in COMMANDS {
-        let has_one = BUTTONS.iter().any(|(title, _)| *title == command.title);
-        assert_eq!(command.button, has_one, "{}", command.title);
-    }
-    let server = scripted::Server::default();
-    let (h, tabs) = squares(cx, &server, &["/draft", "/tall", "/counter"]).await;
-    let buttons = |h: &Harness, cx: &mut TestAppContext| {
-        // What can be done now is, with one of them.
-        for command in offered(h, cx) {
-            let button = BUTTONS.iter().find(|(title, _)| *title == command.title);
-            let Some((title, id)) = button else { continue };
-            drawn(h, cx);
-            h.frame(cx, |w, _| {
-                let is_it = |of: &ElementId| match of {
-                    ElementId::NamedInteger(name, n) if *id == "desk" => {
-                        name == "desk" && title.ends_with(&format!(" {}", n + 1))
-                    }
-                    ElementId::NamedInteger(name, _) => name == *id,
-                    _ => *of == ElementId::from(*id),
-                };
-                let mut all = w.elements().into_iter();
-                assert!(all.any(|e| e.path().last().is_some_and(is_it)), "{title}");
-            });
-        }
-        assert!(toggle_list(h, cx, LISTS[0]));
-        for says in rows(h, cx) {
-            let of = |(title, _): &(&str, &str)| says == says_of(title, cx);
-            assert!(!BUTTONS.iter().any(of), "{says}");
-        }
-        assert!(!toggle_list(h, cx, LISTS[0]));
-        // These have none any more.
-        for id in ["find", "devtools-toggle"] {
-            assert!(!is_drawn(h, cx, id));
-        }
-    };
-    buttons(&h, cx);
-    stage(&h, cx, StageMove::DockToBar(tabs[2]));
-    stage(&h, cx, StageMove::ToggleLock(tabs[1]));
-    stage(&h, cx, StageMove::Focus(tabs[1]));
-    buttons(&h, cx);
-    for mode in [MobileStageMode::OneUp, MobileStageMode::TwoUpSplit] {
-        stage(&h, cx, StageMove::SetMobileMode(mode));
-        resize(&h, cx, 700., 700.);
-        buttons(&h, cx);
-    }
-}
-
-/// What the row of the command says that is called `title`.
-fn says_of(title: &str, cx: &mut TestAppContext) -> String {
-    says(called(title), cx)
 }
 
 /// Two commands can come before there is a frame, as from a program that sends keys: the second is

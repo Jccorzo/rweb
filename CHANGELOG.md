@@ -955,13 +955,14 @@ Nothing is on crates.io; every crate has `publish = false`.
     time, also with the focus in a document;
   - an address is typed until Enter, Escape or a press beside it, whatever a key or a command did meanwhile;
   - the browser's commands are one list (`gpui::COMMANDS`; `docs/BROWSER.md`, "Commands"), of which the
-    application's menus, a menu and a sheet of shortcuts (`secondary-?`) are made: new are those that dock,
-    spread, move, resize and lock squares, those of the desks and of the bar's edge, and the one that goes
-    to what a page asks for. `secondary-d` puts the active square in the bar and, beside one alone, brings
-    the last one back, which `secondary-shift-d` does at any time. These, `secondary-1` to `-9` and
-    `secondary-alt` with an arrow are keys of the browser's now. Find and devtools are in the menu, and
-    have no button in a header any more. Cut, copy, paste and select all of the application's menus work in
-    the browser's text fields too;
+    application's menus and a sheet of shortcuts (`secondary-?`) are made, which says what the pointer does
+    too, and a short menu with fixed places: new are those that dock, spread, move, resize and lock squares,
+    those of the desks and of the bar's edge, and the one that goes to what a page asks for. A row that
+    cannot be done now stays where it is, and is no button. `secondary-d` puts the active square in the bar
+    and, beside one alone, brings the last one back, which `secondary-shift-d` does at any time. These,
+    `secondary-1` to `-9` and `secondary-alt` with an arrow are keys of the browser's now. Find and devtools
+    are in the menu, and have no button in a header any more. Cut, copy, paste and select all of the
+    application's menus work in the browser's text fields too;
   - the keys other browsers have. `ctrl-tab` and `ctrl-shift-tab`, or `ctrl-pagedown` and `ctrl-pageup`, go
     along the bar and round at its end, and a docked tab takes the place of the active square
     (`Desks::to_step`). `f5` reloads and `f12` is for devtools, beside the keys they had.
@@ -1022,6 +1023,9 @@ Nothing is on crates.io; every crate has `publish = false`.
   is still there too if the tab was left with a key; a press elsewhere ends the typing, as before.
 - `apps/rweb-browser`: the menu of a text field in a page, or of the find field, keeps its keys on Linux:
   the arrows and escape did nothing in it.
+- `apps/rweb-browser`: what a button does has the same name everywhere: "Try again" after a failure, which was
+  "Retry" in the header, "Developer Tools", "Open Address", "About This Page". What went wrong is said in a
+  sentence (`urlbar::sentence`).
 - `apps/rweb-browser`: find finds letters whatever their case, and stays open when a page, a tab or a desk
   gives way to another, until the user closes it. Opened again, it searches for what its field holds.
   `BrowserWindow::find_bar`, `find::FindBar` and `find::FindEvent` are gone: `Tabs::stage_find` says what

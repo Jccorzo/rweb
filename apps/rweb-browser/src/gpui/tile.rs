@@ -26,7 +26,7 @@ use crate::desks::{DockEdge, StageMove};
 use crate::header::{HANDLE_PX, HeaderPart, HeaderRoom};
 use crate::scroll::{AreaId, Axis};
 use crate::tab::{BrowserTab, LoadState, PageOutput, PageView};
-use crate::urlbar::{Progress, UrlBar};
+use crate::urlbar::{Progress, UrlBar, sentence};
 use crate::web::{TabKey, WebSurfaces};
 
 impl BrowserWindow {
@@ -81,16 +81,18 @@ impl BrowserWindow {
                 ui.no_page();
                 let (title, retry) = crate::tab::error_heading(&e);
                 let retry = retry.then_some(id);
-                return error_page(title, &e.to_string(), retry, cx).into_any_element();
+                return error_page(title, &sentence(&e.to_string()), retry, cx).into_any_element();
             }
             PageView::Crashed(reason) => {
                 ui.no_page();
-                return error_page("The page crashed", &reason, Some(id), cx).into_any_element();
+                return error_page("The page crashed", &sentence(&reason), Some(id), cx)
+                    .into_any_element();
             }
             PageView::Blocked { url, reason } => {
                 ui.no_page();
                 let title = format!("{url} was not shown");
-                return error_page(&title, &reason.to_string(), None, cx).into_any_element();
+                return error_page(&title, &sentence(&reason.to_string()), None, cx)
+                    .into_any_element();
             }
             PageView::Web {
                 url,
@@ -260,15 +262,18 @@ impl BrowserWindow {
                 div()
                     .id("page-banner")
                     .test_support()
-                    .aria_label(SharedString::from(b.to_string()))
+                    .aria_label(sentence(&b.to_string()))
                     .px(px(8.))
                     .py(px(4.))
                     .bg(rgba(0xfff3_cdff))
                     .text_size(px(12.))
                     .child(match &b {
                         // It is this page, as far as it came.
-                        TabError::Cut(_) => format!("{b}."),
-                        _ => format!("Showing the last good version. {b}"),
+                        TabError::Cut(_) => sentence(&b.to_string()),
+                        _ => {
+                            let why = sentence(&b.to_string());
+                            format!("Showing the last good version. {why}")
+                        }
                     })
             }))
             .child(div().flex_1().min_h_0().child(body))
@@ -388,8 +393,9 @@ impl BrowserWindow {
     ) -> Option<AnyElement> {
         let colors = self.colors();
         let badge = tab.engine_badge()?;
+        let about = format!("About This Page: {}", badge.description());
         Some(
-            chrome_button("engine-badge", badge.label(), badge.description(), colors)
+            chrome_button("engine-badge", badge.label(), about, colors)
                 .px(px(5.))
                 .py_0()
                 .text_size(px(11.))
@@ -505,7 +511,7 @@ impl BrowserWindow {
         let retry = bar.offers_retry(tab.typing()) && room.has(HeaderPart::Tools);
         let retry =
             retry.then(|| {
-                chrome_button("retry", "Retry", "Retry", colors)
+                chrome_button("retry", "Try again", "Try again", colors)
                     .border_color(colors.line_strong)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.navigate_with(id, cx, BrowserTab::reload)
@@ -524,8 +530,8 @@ impl BrowserWindow {
         buttons.extend(self.render_hits(id).filter(|_| room.has(HeaderPart::Path)));
         let locked = desks.is_locked(id);
         let says = match locked {
-            true => "Unlock this page",
-            false => "Lock this page: nothing of it goes to a service",
+            true => "Unlock Square",
+            false => "Lock Square",
         };
         let lock = sign_button("lock", icon(Icon::Shield { on: locked }), says, colors)
             // That it is locked is to be seen in every square.
