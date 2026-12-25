@@ -778,9 +778,10 @@ impl Tabs {
     }
 
     /// Asks `service` to compare the answers on screen: what the window has to send
-    /// ([`Consensus::ask`]). The service gets all of these answers, so when one of the conversations
-    /// leaves out a square that any of them was told of, or another of them, it is not asked, and the
-    /// browser's own comparison says so.
+    /// ([`Consensus::ask`]). The user has just these answers go to it, so it does not matter that one of
+    /// the conversations leaves out another of them. What does is a square that any of them was told of
+    /// and that is locked, or left out by any of them, for an answer can say what it held: then the
+    /// service is not asked, and the browser's own comparison says so.
     pub fn ask_to_compare(
         &self,
         consensus: &mut Consensus,
@@ -789,9 +790,12 @@ impl Tabs {
     ) -> Option<Ask> {
         let squares = self.ai_squares();
         let compared = synthesis::compared(&squares);
-        let kept = |square| {
+        let left_out = |square| {
             let mut compared = compared.iter();
-            compared.any(|tab| is_kept_from(&self.desks, *tab, square))
+            compared.any(|tab| leaves_out(&self.desks, *tab, square))
+        };
+        let kept = |square| {
+            self.desks.is_locked(square) || (!compared.contains(&square) && left_out(square))
         };
         consensus.ask(&squares, service, secrets, &kept)
     }

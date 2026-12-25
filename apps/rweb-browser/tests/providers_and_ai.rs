@@ -1882,14 +1882,11 @@ fn a_service_is_asked_to_compare_only_what_no_conversation_leaves_out() {
         sent.contains("made of felt") && !sent.contains("At noon"),
         "{sent}"
     );
-    // Either of the two leaves out the square both were told of, or the other's answer.
-    for (reader, square) in [
-        (first, hats),
-        (second, hats),
-        (first, second),
-        (second, first),
-    ] {
-        w.leave_out(reader, square);
+    // Either of the two leaves out the square both were told of, or one that only the other was told of
+    // since, a conversation that nothing is asked about here.
+    w.follow_up(second, "And when?", "At noon.");
+    let before = w.service.asked().len();
+    let refused = |w: &Asking| {
         let mut consensus = Consensus::default();
         let ask = w
             .tabs
@@ -1903,9 +1900,63 @@ fn a_service_is_asked_to_compare_only_what_no_conversation_leaves_out() {
         assert!(why.contains("locked or left out"), "{why}");
         // The browser's own needs nobody.
         assert!(consensus.open(&w.tabs.ai_squares()));
+    };
+    for (reader, square) in [
+        (first, hats),
+        (second, hats),
+        (first, other),
+        (second, other),
+    ] {
+        w.leave_out(reader, square);
+        refused(&w);
         w.leave_out(reader, square);
     }
-    assert_eq!(w.service.asked().len(), before + 1);
+    // When it is locked there is nothing to compare what the other said with.
+    w.go(StageMove::ToggleLock(other));
+    let mut consensus = Consensus::default();
+    let ask = w.tabs.ask_to_compare(&mut consensus, service, &Keys);
+    assert!(ask.is_none() && consensus.state() == &ConsensusState::Hidden);
+    assert_eq!(w.service.asked().len(), before);
+}
+
+#[test]
+fn answers_are_compared_though_one_conversation_leaves_out_another() {
+    let mut w = Asking::new();
+    let hats = w.page("/hats", "a felt hat");
+    let prompt = w.passage(hats, "a felt hat");
+    let first = w.talk(ProviderId::Local);
+    w.ask(first, prompt.clone(), "It is made of felt.");
+    // One that takes the place of another is told nothing of it.
+    let second = w.tabs.start_another(first).unwrap().opens[0].0;
+    w.ask(second, prompt, "It is a hat.");
+    assert_eq!(w.state(second, first), ChipState::Muted);
+    w.leave_out(first, second);
+    let compares = |w: &Asking| {
+        let (service, mut consensus) = (w.ai(ProviderId::ChatGpt), Consensus::default());
+        w.tabs.ask_to_compare(&mut consensus, service, &Keys)
+    };
+    let before = w.service.asked().len();
+    let ask = compares(&w).expect("the user has these two answers go");
+    w.service
+        .says(200, &format!("{}{CHAT_END}", chat("## Shared\n- Felt.\n")));
+    let mut stream = ask.send(&w.net);
+    while block_on(stream.next()).is_some() {}
+    let sent = w.sent_since(before);
+    assert!(
+        sent.contains("It is made of felt.") && sent.contains("It is a hat."),
+        "{sent}"
+    );
+    // A question in either of them is still told nothing of the other.
+    assert_eq!(w.state(first, second), ChipState::Muted);
+    let sent = {
+        let before = w.service.asked().len();
+        w.follow_up(second, "And coats?", "Nothing of these.");
+        w.sent_since(before)
+    };
+    assert!(!sent.contains("It is made of felt."), "{sent}");
+    // A lock on one of them holds: there are no two answers then.
+    w.go(StageMove::ToggleLock(first));
+    assert!(compares(&w).is_none());
 }
 
 #[test]
