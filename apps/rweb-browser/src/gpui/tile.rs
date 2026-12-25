@@ -46,6 +46,8 @@ impl BrowserWindow {
             return div().into_any_element();
         };
         let view = tab.render_after(drawn);
+        // Drawing may have changed it.
+        let revision = tab.revision();
         // The page's context: a running guest's, or the runtime tab's.
         let runtime_ctx = tab.page_context();
         if tab.has_tasks() {
@@ -59,6 +61,7 @@ impl BrowserWindow {
         let (Some(tab), Some(ui)) = (self.tabs.tab(id), self.ui.get_mut(&id)) else {
             return div().into_any_element();
         };
+        ui.drawn = Some(revision);
         let (page, output, banner) = match view {
             PageView::Blank => {
                 ui.scene = None;
@@ -300,6 +303,7 @@ impl BrowserWindow {
         };
         let row = row
             .child(self.render_url_bar(id, tab, &bar, cx))
+            .children(self.render_hits(id))
             .child(
                 chrome_button("find", "Find", "Find in page", colors)
                     .on_click(cx.listener(|this, _, window, cx| this.open_find(window, cx))),

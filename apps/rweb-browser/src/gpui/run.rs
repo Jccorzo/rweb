@@ -212,9 +212,6 @@ impl BrowserWindow {
         if let Some(tab) = self.tabs.tab_mut(id) {
             tab.note_scroll(page, anchor);
         }
-        if id == self.active_id() {
-            self.close_find(cx);
-        }
     }
 
     /// Tells the servers of pages they drove that those pages went (best effort: nothing

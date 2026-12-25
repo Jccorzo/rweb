@@ -7,11 +7,11 @@
 //!
 //! # Layout
 //!
-//! From the top: the tab strip; the stage; the devtools drawer. On the stage is one square for each
-//! tab on screen ([`crate::desks::Desks::on_screen`]). In a square, from the top: the toolbar (back,
-//! forward, reload or stop, the security state, the URL bar with the origin in bold, find and
-//! devtools); the permission prompt and the granted-permission pills; the notice line; the find
-//! bar, in the active one; the page area. The chrome is drawn by the browser only. The page area
+//! From the top: the tab strip; the find row, while find is open; the stage; the devtools drawer. On
+//! the stage is one square for each tab on screen ([`crate::desks::Desks::on_screen`]). In a square,
+//! from the top: the toolbar (back, forward, reload or stop, the security state, the URL bar with the
+//! origin in bold, how much find found in it, find and devtools); the permission prompt and the
+//! granted-permission pills; the notice line; the page area. The chrome is drawn by the browser only. The page area
 //! comes after it and clips what the page draws, its open dialogs, popovers and menus too, and a
 //! page's styles have no positioning, so a page cannot draw over the chrome or imitate a prompt
 //! there.
@@ -75,6 +75,7 @@
 //! [`rweb_view::Controls::overlay_key`]'s to say. The window's own shortcuts all hold command or
 //! control, and none of those keys does, so the way out of a page is always there.
 
+mod find;
 mod images;
 mod keys;
 mod overlay;
@@ -91,7 +92,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::tab::PageOutput;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable as _,
@@ -99,7 +100,6 @@ use gpui_kit::{
 };
 use rweb_3d::gpui::{FetchFuture, ModelSource, Scene3dOptions, Scene3dView};
 use rweb_flow::fenwick::{ScrollAlign, ScrollAnchor};
-use rweb_flow::flow::FindSummary;
 use rweb_flow::gpui::{
     DocumentFlow, DocumentFlowEvent, ScrollLineDown, ScrollLineUp, ScrollPageDown, ScrollPageUp,
     ScrollToBottom, ScrollToTop, TextViews,
@@ -114,9 +114,8 @@ use crate::ahead::MayGo;
 use crate::desks::StageMove;
 use crate::devtools::{Devtools, DevtoolsEvent, bytes_text};
 use crate::embedder::BrowserEmbedder;
-use crate::find::{FindBar, FindEvent};
 use crate::scroll::Key;
-use crate::tab::{BrowserTab, Slot};
+use crate::tab::{BrowserTab, Revision, Slot};
 use crate::tabs::Tabs;
 use crate::urlbar::{Typing, TypingEvent};
 use crate::web::{TabKey, WebSurfaces};
@@ -289,6 +288,8 @@ struct TabUi {
     url: Entity<InputState>,
     document: Entity<DocumentFlow>,
     scene: Option<(TabId, Entity<Scene3dView>)>,
+    /// What the tab showed when its page was last drawn: what a find in what is drawn is of.
+    drawn: Option<Revision>,
     shown: Option<(TabId, PageId)>,
     /// The text fields of the interactive page shown.
     inputs: page::PageInputs,
@@ -440,7 +441,6 @@ pub struct BrowserWindow {
     embedder: Rc<BrowserEmbedder>,
     picker: Rc<dyn FilePicker>,
     find_input: Entity<InputState>,
-    find: FindBar,
     devtools: Devtools,
     look: Look,
     /// The window's root.
@@ -516,7 +516,6 @@ impl BrowserWindow {
             embedder,
             picker,
             find_input,
-            find: FindBar::Closed,
             devtools: Devtools::Closed,
             look: Look::default(),
             focus: cx.focus_handle(),
@@ -700,11 +699,6 @@ impl BrowserWindow {
         cx.notify();
     }
 
-    /// The find bar.
-    pub fn find_bar(&self) -> &FindBar {
-        &self.find
-    }
-
     /// The devtools drawer.
     pub fn devtools(&self) -> &Devtools {
         &self.devtools
@@ -782,11 +776,8 @@ impl BrowserWindow {
                     DocumentFlowEvent::LinkHovered { href } => {
                         this.link_hovered(id, href.clone(), cx)
                     }
-                    DocumentFlowEvent::FindUpdated(s) if id == this.active_id() => {
-                        this.find.apply(FindEvent::Summary(*s));
-                        cx.notify();
-                    }
-                    DocumentFlowEvent::FindUpdated(_) | DocumentFlowEvent::SelectionChanged => {}
+                    DocumentFlowEvent::FindUpdated(_) => this.document_searched(id, cx),
+                    DocumentFlowEvent::SelectionChanged => {}
                 },
             );
             self.ui.insert(
@@ -798,6 +789,7 @@ impl BrowserWindow {
                     url,
                     document,
                     scene: None,
+                    drawn: None,
                     shown: None,
                     inputs: page::PageInputs::default(),
                     images: images::PageImages::default(),
@@ -836,16 +828,13 @@ impl BrowserWindow {
             let _ = self.apply_stage(StageMove::Close(tab), cx);
         }
         self.ensure_ui(window, cx);
-        self.close_find(cx);
     }
 
     /// Makes tab `index` active, alone on the stage unless it is a square there already.
     pub fn select_tab(&mut self, index: usize, cx: &mut Context<Self>) {
         self.set_engine_info(None, cx);
-        if let Some(mv) = self.tabs.to_select(index)
-            && self.apply_stage(mv, cx).is_ok()
-        {
-            self.close_find(cx);
+        if let Some(mv) = self.tabs.to_select(index) {
+            let _ = self.apply_stage(mv, cx);
         }
         cx.notify();
     }
@@ -928,79 +917,6 @@ impl BrowserWindow {
             InputEvent::Focus => {}
         }
         cx.notify();
-    }
-
-    // --- Find -----------------------------------------------------------------------------
-
-    /// Opens find in page (documents only).
-    pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.release_native_focus();
-        self.find.apply(FindEvent::Open);
-        self.end_composition(window, cx);
-        self.find_input.update(cx, |s, cx| s.focus(window, cx));
-        cx.notify();
-    }
-
-    /// Searches the active document for `query`.
-    pub fn find_text(&mut self, query: &str, cx: &mut Context<Self>) {
-        self.find.apply(FindEvent::Open);
-        self.find.apply(FindEvent::Query(query.to_owned()));
-        if let Some(doc) = self.document_view().cloned() {
-            let summary = doc.update(cx, |d, cx| {
-                if query.is_empty() {
-                    d.clear_find(cx);
-                    FindSummary::default()
-                } else {
-                    d.find(query, Default::default(), cx)
-                }
-            });
-            self.find.apply(FindEvent::Summary(summary));
-        }
-        cx.notify();
-    }
-
-    /// Goes to the next (`forward`) or previous match.
-    pub fn find_step(&mut self, forward: bool, cx: &mut Context<Self>) {
-        if let Some(doc) = self.document_view().cloned() {
-            let s = doc.update(cx, |d, cx| {
-                if forward {
-                    d.find_next(cx)
-                } else {
-                    d.find_previous(cx)
-                }
-            });
-            self.find.apply(FindEvent::Summary(s));
-        }
-        cx.notify();
-    }
-
-    /// Closes find, and what it marked goes with its bar: this is the one way find closes. The document
-    /// that was searched may not be the active tab's any more, and still show beside it.
-    pub fn close_find(&mut self, cx: &mut Context<Self>) {
-        self.find.apply(FindEvent::Close);
-        for ui in self.ui.values() {
-            if ui.document.read(cx).flow().finder().query().is_some() {
-                ui.document.update(cx, |d, cx| d.clear_find(cx));
-            }
-        }
-        cx.notify();
-    }
-
-    fn on_find_event(
-        &mut self,
-        state: &Entity<InputState>,
-        ev: &InputEvent,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match ev {
-            InputEvent::Change => {
-                let q = state.read(cx).value().to_string();
-                self.find_text(&q, cx);
-            }
-            InputEvent::PressEnter { shift, .. } => self.find_step(!shift, cx),
-            _ => {}
-        }
     }
 
     /// Copies the page's selection to the clipboard (documents; an HTML page's goes through
@@ -1092,52 +1008,6 @@ impl BrowserWindow {
                     .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx))),
             )
     }
-
-    fn render_find(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !matches!(self.find, FindBar::Open { .. }) {
-            return None;
-        }
-        let colors = self.colors();
-        Some(
-            div()
-                .id("find-bar")
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.))
-                .px(px(8.))
-                .py(px(4.))
-                .bg(colors.raised)
-                .on_any_mouse_down(cx.listener(|w, _, window, cx| w.chrome_pressed(window, cx)))
-                .child(
-                    div()
-                        .w(px(240.))
-                        .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-                        .child(Input::new(&self.find_input)),
-                )
-                .child(
-                    div()
-                        .id("find-count")
-                        .test_support()
-                        .aria_label(SharedString::from(self.find.label()))
-                        .text_size(px(12.))
-                        .child(self.find.label()),
-                )
-                .child(
-                    chrome_button("find-previous", "↑", "Previous match", colors)
-                        .on_click(cx.listener(|this, _, _, cx| this.find_step(false, cx))),
-                )
-                .child(
-                    chrome_button("find-next", "↓", "Next match", colors)
-                        .on_click(cx.listener(|this, _, _, cx| this.find_step(true, cx))),
-                )
-                .child(
-                    chrome_button("find-close", "×", "Close find", colors)
-                        .on_click(cx.listener(|this, _, _, cx| this.close_find(cx))),
-                )
-                .into_any_element(),
-        )
-    }
 }
 
 /// Whether the focus is in the text field `field`.
@@ -1221,7 +1091,8 @@ impl Render for BrowserWindow {
                     this.set_engine_info(None, cx);
                     return;
                 }
-                if this.front().is_some() && this.tabs.active().typing().is_text() {
+                let finding = has_focus(&this.find_input, window, cx);
+                if !finding && this.front().is_some() && this.tabs.active().typing().is_text() {
                     this.tabs.active_mut().type_event(TypingEvent::Escape);
                     this.take_focus(&this.focus.clone(), window, cx);
                 } else {
@@ -1231,6 +1102,7 @@ impl Render for BrowserWindow {
             }))
             .on_mouse_move(cx.listener(|this, _, _, cx| this.adopt_native_focus(cx)))
             .child(self.render_tab_strip(cx))
+            .children(self.render_find(cx))
             .child(stage)
             .children(self.render_devtools(window))
             // The last child, so that it hears a press whatever it is on.

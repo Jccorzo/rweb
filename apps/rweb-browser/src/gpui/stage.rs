@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 
 use super::BrowserWindow;
-use super::theme::{BAR_PX, DEVTOOLS_PX, INK, PAPER};
+use super::theme::{BAR_PX, DEVTOOLS_PX, FIND_PX, INK, PAPER};
 use super::tile::page_area_reporter;
 use crate::bsp::{StageFrameMode, TileRect};
 use crate::desks::{StageEffect, StageMove, StageRefused};
@@ -70,7 +70,6 @@ impl BrowserWindow {
         }
         let front = self.front();
         if front != before.front {
-            self.close_find(cx);
             self.refocus = true;
             if front.is_none() || self.native_focus() != front {
                 self.release_native_focus();
@@ -124,23 +123,30 @@ impl BrowserWindow {
         self.tabs.desks().frame_mode(false) == StageFrameMode::FramedTiles
     }
 
+    /// How high what is above the stage is while the squares are framed: the bar, and the find row
+    /// while find is open.
+    fn above_px(&self) -> f32 {
+        BAR_PX + if self.find_is_open() { FIND_PX } else { 0.0 }
+    }
+
     /// How high the devtools drawer is while the squares are framed: it gives way in a short window,
-    /// so that half of what the bar leaves is the squares', whose toolbars and prompts are the user's
-    /// to reach.
+    /// so that half of what the rows above leave is the squares', whose toolbars and prompts are the
+    /// user's to reach.
     pub(super) fn drawer_px(&self, window: &Window) -> f32 {
         if self.devtools.is_open() {
-            DEVTOOLS_PX.min((window_rect(window).h - BAR_PX).max(0.0) / 2.0)
+            DEVTOOLS_PX.min((window_rect(window).h - self.above_px()).max(0.0) / 2.0)
         } else {
             0.0
         }
     }
 
-    /// Where the stage is in the window while the squares are framed: all of it but the bar and the
-    /// devtools drawer.
+    /// Where the stage is in the window while the squares are framed: all of it but the bar, the find
+    /// row and the devtools drawer.
     fn stage_rect(&self, window: &Window) -> TileRect {
         let all = window_rect(window);
-        let taken = BAR_PX + self.drawer_px(window);
-        TileRect::new(all.x, all.y + BAR_PX, all.w, (all.h - taken).max(0.0))
+        let above = self.above_px();
+        let taken = above + self.drawer_px(window);
+        TileRect::new(all.x, all.y + above, all.w, (all.h - taken).max(0.0))
     }
 
     /// The squares on screen, each in its place.
@@ -152,14 +158,20 @@ impl BrowserWindow {
         let stage = self.stage_rect(window);
         let framed = self.is_framed();
         let layout = self.tabs.desks().layout(stage, false);
-        let mut squares = Vec::new();
+        let mut pages = Vec::new();
         for id in self.tabs.desks().on_screen() {
             if let Some(rect) = layout.rects.get(&id) {
                 let at = TileRect::new(rect.x - stage.x, rect.y - stage.y, rect.w, rect.h);
                 let at = framed.then_some(at);
-                squares.push(self.render_square(id, at, window, cx));
+                pages.push((id, at, self.render_page(id, window, cx)));
             }
         }
+        // What the pages show now is searched before the browser's rows say what was found.
+        self.search_stage(cx);
+        let squares: Vec<AnyElement> = pages
+            .into_iter()
+            .map(|(id, at, page)| self.render_square(id, at, page, cx))
+            .collect();
         div()
             .id("stage")
             .test_support()
@@ -175,7 +187,7 @@ impl BrowserWindow {
             .into_any_element()
     }
 
-    /// The square of tab `id`: the rows of the browser about it, and its page. `at` is where it is on
+    /// The square of tab `id`: the rows of the browser about it, and its `page`. `at` is where it is on
     /// the stage, with a frame; `None` is all of the stage, without one, and then the page alone gives
     /// way where the window is short. Its id never says how the squares lie, so that what GPUI keeps of a
     /// page by its id stays when the stage changes.
@@ -183,13 +195,11 @@ impl BrowserWindow {
         &mut self,
         id: TabKey,
         at: Option<TileRect>,
-        window: &mut Window,
+        page: AnyElement,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let colors = self.colors();
         let active = id == self.active_id();
-        let page = self.render_page(id, window, cx);
-        let find = active.then(|| self.render_find(cx)).flatten();
         let focus = self.ui.get(&id);
         let focus = focus.map(|ui| (ui.square_focus.clone(), ui.page_focus.clone()));
         let (square, area) = focus.unzip();
@@ -218,7 +228,6 @@ impl BrowserWindow {
             .children(self.render_toolbar(id, cx))
             .children(self.render_permissions(id, cx))
             .children(self.render_notice(id, cx))
-            .children(find)
             .child(
                 div()
                     .id("page")

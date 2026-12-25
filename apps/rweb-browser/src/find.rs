@@ -16,8 +16,6 @@
 //!
 //! Of all matches one at most is the current one: the last that was gone to. To the next goes
 //! [`StageFind::step`], through the squares in their order and round.
-//!
-//! The window's find bar is of the active tab's document alone ([`FindBar`]).
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -37,75 +35,6 @@ use crate::web::TabKey;
 pub const STAGE_FIND: FindOptions = FindOptions {
     case: CaseMode::UnicodeInsensitive,
 };
-
-/// The find bar.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum FindBar {
-    /// Not shown.
-    #[default]
-    Closed,
-    /// Shown.
-    Open {
-        /// The query.
-        query: String,
-        /// What the document view last reported.
-        summary: FindSummary,
-    },
-}
-
-/// What moves the find bar.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum FindEvent {
-    /// Show it (keeping the query if it is shown).
-    Open,
-    /// The query changed.
-    Query(String),
-    /// The document view reported matches.
-    Summary(FindSummary),
-    /// Close it.
-    Close,
-}
-
-impl FindBar {
-    /// The transition function.
-    pub fn apply(&mut self, event: FindEvent) {
-        let next = match (std::mem::take(self), event) {
-            (s @ Self::Open { .. }, FindEvent::Open) => s,
-            (Self::Closed, FindEvent::Open) => Self::Open {
-                query: String::new(),
-                summary: FindSummary::default(),
-            },
-            (Self::Open { summary, .. }, FindEvent::Query(query)) => Self::Open { query, summary },
-            (Self::Open { query, .. }, FindEvent::Summary(summary)) => {
-                Self::Open { query, summary }
-            }
-            (_, FindEvent::Close) => Self::Closed,
-            (s, _) => s,
-        };
-        *self = next;
-    }
-
-    /// `3 of 12`, `no matches`, or nothing for an empty query.
-    pub fn label(&self) -> String {
-        match self {
-            Self::Open { query, .. } if query.is_empty() => String::new(),
-            Self::Open { summary, .. } => match (summary.matches, summary.current) {
-                (0, _) => "no matches".into(),
-                (n, Some(c)) => format!("{} of {n}", c + 1),
-                (n, None) => format!("{n} matches"),
-            },
-            Self::Closed => String::new(),
-        }
-    }
-
-    /// The query, while open.
-    pub fn query(&self) -> Option<&str> {
-        match self {
-            Self::Open { query, .. } => Some(query),
-            Self::Closed => None,
-        }
-    }
-}
 
 /// A find through the squares on screen. What it is asked takes these squares, each with what it
 /// shows now ([`crate::tab::BrowserTab::revision`]).
@@ -622,31 +551,5 @@ mod tests {
         f.apply(StageFindEvent::Query(String::new()), &shown);
         assert_eq!(f.label(&shown[..1]), "");
         assert_eq!([0, 1, 3].map(hits), ["0 hits", "1 hit", "3 hits"]);
-    }
-
-    #[test]
-    fn open_query_summary_close() {
-        let mut f = FindBar::default();
-        f.apply(FindEvent::Query("x".into()));
-        assert_eq!(f, FindBar::Closed, "no query while closed");
-        f.apply(FindEvent::Open);
-        assert_eq!(f.label(), "");
-        f.apply(FindEvent::Query("order".into()));
-        f.apply(FindEvent::Summary(FindSummary {
-            matches: 0,
-            current: None,
-        }));
-        assert_eq!(f.label(), "no matches");
-        f.apply(FindEvent::Summary(FindSummary {
-            matches: 12,
-            current: Some(2),
-        }));
-        f.apply(FindEvent::Open);
-        assert_eq!(f.label(), "3 of 12");
-        assert_eq!(f.query(), Some("order"));
-        f.apply(FindEvent::Close);
-        assert_eq!(f.query(), None);
-        f.apply(FindEvent::Summary(FindSummary::default()));
-        assert_eq!(f, FindBar::Closed);
     }
 }

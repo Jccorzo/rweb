@@ -42,7 +42,7 @@ use gpui_kit::{
 };
 use rweb_3d::gpui::Scene3dOptions;
 use rweb_browser::embedder::BrowserEmbedder;
-use rweb_browser::find::FindBar;
+use rweb_browser::find::StageFind;
 use rweb_browser::gpui::{BrowserWindow, FilePicker, NativeWebViews};
 use rweb_browser::net::ThreadedFetcher;
 use rweb_browser::tab::PageOutput;
@@ -272,6 +272,15 @@ impl Harness {
         assert!(matches!(state, LoadState::Ready { .. }), "{state:?}");
     }
 
+    /// What find found in the page of the active tab: how many matches, and which is the current one.
+    fn found(&self, cx: &mut TestAppContext) -> (usize, Option<usize>) {
+        self.update(cx, |w, _| {
+            let tab = w.tabs().desks().current().active().expect("a tab");
+            let found = w.tabs().found_in(tab).expect("a page that was searched");
+            (found.matches, found.current)
+        })
+    }
+
     fn document_title(&self, cx: &mut TestAppContext) -> String {
         self.update(cx, |w, cx| {
             w.document_view()
@@ -390,14 +399,11 @@ async fn browse_find_and_devtools_against_the_example(cx: &mut TestAppContext) {
     // Find in the handbook: a count, then the next match.
     h.update(cx, |w, cx| w.find_text("order", cx));
     // The first match is the one at the reader's place (the restored scroll), not the top.
-    let (matches, current) = h.update(cx, |w, _| match w.find_bar() {
-        FindBar::Open { summary, .. } => (summary.matches, summary.current),
-        FindBar::Closed => panic!("find is open"),
-    });
+    let (matches, current) = h.found(cx);
     let current = current.expect("a current match");
     assert!(matches > 1, "{matches}");
     h.frame(cx, |w, cx| w.click("find-next", cx));
-    let label = h.update(cx, |w, _| w.find_bar().label());
+    let label = h.update(cx, |w, _| w.tabs().find_label());
     assert_eq!(
         label,
         format!("{} of {matches}", (current + 1) % matches + 1)
@@ -406,7 +412,8 @@ async fn browse_find_and_devtools_against_the_example(cx: &mut TestAppContext) {
         assert_eq!(w.find("find-count").label(), Some(&*label));
         w.click("find-close", cx);
     });
-    assert_eq!(h.update(cx, |w, _| w.find_bar().clone()), FindBar::Closed);
+    let find = h.update(cx, |w, _| w.tabs().stage_find().clone());
+    assert_eq!(find, StageFind::Closed);
 
     // Devtools on a document page: it came as its content, drawn from its data.
     h.update(cx, |w, cx| w.submit(&format!("{origin}/orders/3"), cx));
@@ -1599,10 +1606,8 @@ async fn shortcuts_drive_the_chrome(cx: &mut TestAppContext) {
     assert!(!h.update(cx, |w, _| w.devtools().is_open()));
 
     h.frame(cx, |w, cx| w.press("secondary-f", cx));
-    assert!(matches!(
-        h.update(cx, |w, _| w.find_bar().clone()),
-        FindBar::Open { .. }
-    ));
+    let query = h.update(cx, |w, _| w.tabs().stage_find().query().map(str::to_owned));
+    assert_eq!(query.as_deref(), Some(""), "find is open");
 }
 
 /// Native web views that stand for a backend's: whether one has the keyboard focus is set by

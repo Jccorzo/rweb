@@ -11,6 +11,9 @@ use gpui_kit::{ElementId, Rgba, SharedString, TestSupportExt as _, div, px, rgba
 /// How high the bar is while it is above or below the stage, in pixels.
 pub(super) const BAR_PX: f32 = 40.0;
 
+/// How high the find row is, in pixels.
+pub(super) const FIND_PX: f32 = 36.0;
+
 /// How high the devtools drawer is where there is room for it, in pixels.
 pub(super) const DEVTOOLS_PX: f32 = 300.0;
 
