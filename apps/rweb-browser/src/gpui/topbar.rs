@@ -390,6 +390,7 @@ impl BrowserWindow {
     /// ([`BrowserWindow::menu_place`]).
     fn menu_button(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         sign_button("menu-button", "···", "Menu", self.colors())
+            .on_any_mouse_down(cx.listener(|this, _, _, _| this.opener_pressed()))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_overlay(Overlay::Menu, cx)))
     }
 }

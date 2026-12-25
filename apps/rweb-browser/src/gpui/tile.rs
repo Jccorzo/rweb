@@ -386,6 +386,7 @@ impl BrowserWindow {
                 .py_0()
                 .text_size(px(11.))
                 .border_color(colors.line_strong)
+                .on_any_mouse_down(cx.listener(|this, _, _, _| this.opener_pressed()))
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_engine_info_of(id, cx)))
                 .into_any_element(),
         )
@@ -413,7 +414,10 @@ impl BrowserWindow {
                 .max_w(px(640.))
                 .ml(px(4.))
                 .text_color(on_paper().text)
-                .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                .on_any_mouse_down(cx.listener(move |this, _, _, cx| {
+                    this.address_pressed(id);
+                    cx.stop_propagation();
+                }))
                 .children(self.ui.get(&id).map(|ui| Input::new(&ui.url).small()));
             return vec![field.into_any_element()];
         }
@@ -669,8 +673,7 @@ impl BrowserWindow {
         if let Some(ui) = self.ui.get(&id).filter(|_| asks) {
             let deny = ui.prompt_focus[0].clone();
             self.release_native_focus();
-            // This is later than what a move of the stage wanted the focus for.
-            self.refocus = false;
+            self.focus_is_placed();
             self.take_focus(&deny, window, cx);
             cx.notify();
         }
