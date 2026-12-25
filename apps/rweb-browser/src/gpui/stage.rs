@@ -68,6 +68,10 @@ impl BrowserWindow {
         for tab in changed {
             // The timers of a page wait while its tab is not on screen, and go on once it is.
             self.await_due(tab, cx);
+            // A document hears a button let go only while it is drawn.
+            if let Some(ui) = self.ui.get(&tab) {
+                ui.document.update(cx, |d, cx| d.end_drag(cx));
+            }
         }
         let front = self.front();
         if front != before.front {
