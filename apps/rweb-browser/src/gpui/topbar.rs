@@ -1,5 +1,5 @@
-//! The bar: the desks, the tabs of the one in front, and what brings them on the stage. It is above or
-//! below the stage, or beside it as a rail ([`crate::desks::Desks::bar_edge`]).
+//! The bar: the desks, the tabs of the one in front, what brings them on the stage, and the menu. It is
+//! above or below the stage, or beside it as a rail ([`crate::desks::Desks::bar_edge`]).
 //!
 //! What a page chose of all that is here is its title, and that is an element of its own: the shield
 //! of a locked tab, the dot of one that waits and the button that closes it are others beside it, so no
@@ -20,6 +20,7 @@ use super::gestures::{Handle, grabs};
 use super::theme::{BAR_PX, Colors, Icon, RAIL_PX, chrome_button, icon, of_chrome, sign_button};
 use crate::bsp::TileRect;
 use crate::desks::{DockEdge, MobileStageMode, StageMove};
+use crate::layers::Overlay;
 use crate::tabs::Meanwhile;
 use crate::web::TabKey;
 
@@ -143,6 +144,7 @@ impl BrowserWindow {
             .child(div().flex_1())
             .children(self.one_or_two_button(cx))
             .children(self.spread_button(cx))
+            .child(self.menu_button(cx))
             .child(line)
             .child(noted(&self.places, 0., |places, bar| places.bar = bar))
             .into_any_element()
@@ -379,6 +381,13 @@ impl BrowserWindow {
             }
         }));
         Some(button.into_any_element())
+    }
+
+    /// Opens the menu, and closes it. It is the last one at every edge, where the menu stands beside it
+    /// ([`BrowserWindow::menu_place`]).
+    fn menu_button(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        sign_button("menu-button", "···", "Menu", self.colors())
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_overlay(Overlay::Menu, cx)))
     }
 }
 

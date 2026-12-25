@@ -275,26 +275,33 @@ impl BrowserWindow {
             }
             lines.extend(group.iter().map(|c| Line::Command(c)));
         }
-        let (corner, at) = self.menu_corner(window);
+        let (corner, at, high) = self.menu_place(window);
         anchored()
             .position(point(px(at.0), px(at.1)))
             .anchor(corner)
             .snap_to_window_with_margin(px(MARGIN_PX))
-            .child(self.render_lines("menu", "Menu", &[lines], window, cx))
+            .child(self.render_lines("menu", "Menu", &[lines], high, window, cx))
             .into_any_element()
     }
 
-    /// Which corner of the browser's menu is where in the window: at the end of the tab bar, and beside
-    /// the last button there.
-    fn menu_corner(&self, window: &Window) -> (Anchor, (f32, f32)) {
+    /// Which corner of the browser's menu is where in the window, and how high it can be there: right below
+    /// or above the last button of the bar, which opens it and stays in sight.
+    fn menu_place(&self, window: &Window) -> (Anchor, (f32, f32), f32) {
         let all = window_rect(window);
-        let (left, right) = (all.x + MARGIN_PX, all.x + all.w - MARGIN_PX);
-        let above_last = all.y + all.h - BAR_PX;
-        match self.tabs.desks().bar_edge() {
-            DockEdge::Top => (Anchor::TopRight, (right, all.y + BAR_PX)),
-            DockEdge::Bottom | DockEdge::Right => (Anchor::BottomRight, (right, above_last)),
-            DockEdge::Left => (Anchor::BottomLeft, (left, above_last)),
-        }
+        let (bar, _) = self.bar_and_room(window);
+        let (left, right) = (bar.x + MARGIN_PX, bar.x + bar.w - MARGIN_PX);
+        // In a rail the button has as much of its end as of the end of a bar.
+        let above = bar.y + bar.h - BAR_PX;
+        let (corner, at) = match self.tabs.desks().bar_edge() {
+            DockEdge::Top => (Anchor::TopRight, (right, bar.y + bar.h)),
+            DockEdge::Bottom | DockEdge::Right => (Anchor::BottomRight, (right, above)),
+            DockEdge::Left => (Anchor::BottomLeft, (left, above)),
+        };
+        let room = match corner {
+            Anchor::TopRight => all.y + all.h - at.1,
+            _ => at.1 - all.y,
+        };
+        (corner, at, (room - MARGIN_PX).max(0.0))
     }
 
     /// The sheet of shortcuts, in the middle of the window: the commands that have a key or can be done
@@ -314,29 +321,37 @@ impl BrowserWindow {
         let room = lines_room(window) + GAP_PX;
         let most = (room / (COLUMN_PX + GAP_PX)) as usize;
         let columns = columns(sections, most.clamp(1, MOST_COLUMNS));
+        let high = (window_rect(window).h - 2.0 * MARGIN_PX).max(0.0);
         div()
             .size_full()
             .flex()
             .items_center()
             .justify_center()
-            .child(self.render_lines("shortcuts", "Keyboard shortcuts", &columns, window, cx))
+            .child(self.render_lines(
+                "shortcuts",
+                "Keyboard shortcuts",
+                &columns,
+                high,
+                window,
+                cx,
+            ))
             .into_any_element()
     }
 
-    /// The panel `id`, called `label`, with `columns` of lines. It scrolls when the window is not high
-    /// enough for it.
+    /// The panel `id`, called `label`, with `columns` of lines. It is at most `high` and scrolls where it
+    /// would be more.
     fn render_lines(
         &mut self,
         id: &'static str,
         label: &'static str,
         columns: &[Vec<Line>],
+        high: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         self.rows.follow_focus(columns, window);
         let colors = self.colors();
         let wide = COLUMN_PX.min(lines_room(window));
-        let high = (window_rect(window).h - 2.0 * MARGIN_PX).max(0.0);
         let mut drawn = Vec::new();
         for lines in columns {
             let lines: Vec<AnyElement> = lines.iter().map(|l| self.render_line(*l, cx)).collect();

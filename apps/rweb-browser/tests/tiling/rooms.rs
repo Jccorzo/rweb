@@ -80,8 +80,7 @@ async fn squares_fill_the_room_between_the_bar_and_the_drawer(cx: &mut TestAppCo
     assert!(heights[2].2 < Some(px(150.)));
 }
 
-/// The rows above a page keep their height, and the drawer gives way: what is asked can be answered,
-/// and the drawer closed again.
+/// The rows above a page keep their height, and the drawer gives way: what is asked can be answered.
 #[gpui_kit::test]
 async fn the_drawer_leaves_the_toolbar_and_the_prompt_of_a_page_in_sight(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
@@ -94,7 +93,7 @@ async fn the_drawer_leaves_the_toolbar_and_the_prompt_of_a_page_in_sight(cx: &mu
     for height in [700., 600., 420., 380., 360., 340.] {
         resize(&h, cx, 1000., height);
         h.frame(cx, |w, _| {
-            for id in ["url", "devtools-toggle", "prompt", "prompt-allow-page"] {
+            for id in ["url", "lock", "prompt", "prompt-allow-page"] {
                 let found = w.find(id);
                 assert!(found.visible(), "{id} in a window {height} high");
                 let drawer = w.find("devtools").bounds();

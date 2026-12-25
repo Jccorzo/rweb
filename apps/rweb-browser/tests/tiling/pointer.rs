@@ -6,6 +6,7 @@ use rweb_browser::bsp::BspNode;
 use rweb_browser::desks::{Desks, DockEdge};
 use rweb_flow::gpui::DragState;
 
+use super::bar::tab_on_to;
 use super::web_views::html_squares;
 use super::*;
 
@@ -131,9 +132,14 @@ fn header(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> Point<Pixels> {
     in_square(h, cx, tab, |s, _| s.find("handle").bounds()).center()
 }
 
-/// The pill of `tab` in the bar.
+/// The pill of `tab` in the bar, in the middle of what is seen of it.
 fn pill(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> Point<Pixels> {
-    bounds(h, cx, ("pill", tab)).center()
+    let seen = bounds(h, cx, ("pill", tab)).intersect(&bounds(h, cx, "pills"));
+    assert!(
+        seen.size.width > px(8.) && seen.size.height > px(8.),
+        "{seen:?}"
+    );
+    seen.center()
 }
 
 /// The bar, where nothing else is on it.
@@ -200,14 +206,35 @@ async fn a_pill_pulled_to_an_edge_splits_and_to_the_middle_swaps(cx: &mut TestAp
     let [one, two, three] = tabs[..] else {
         panic!()
     };
-    assert_eq!(on_stage(&h, cx), [one, two]);
-    let from = pill(&h, cx, three);
-    let left = square(&h, cx, two);
-    drag(&h, cx, from, spot(left, 0.1, 0.5));
-    assert_eq!(on_stage(&h, cx), [one, three, two]);
-    assert_eq!(active(&h, cx), three);
-    let (three_at, two_at) = (square(&h, cx, three), square(&h, cx, two));
-    assert!(three_at.right() < two_at.left() && three_at.left() >= left.left());
+    // Out of a rail and of a bar below as well.
+    for edge in [
+        DockEdge::Bottom,
+        DockEdge::Left,
+        DockEdge::Right,
+        DockEdge::Top,
+    ] {
+        if on_stage(&h, cx).contains(&three) {
+            stage(&h, cx, StageMove::DockToBar(three));
+        }
+        stage(&h, cx, StageMove::SetDockEdge(edge));
+        assert_eq!(on_stage(&h, cx), [one, two]);
+        let from = pill(&h, cx, three);
+        let left = square(&h, cx, two);
+        drag(&h, cx, from, spot(left, 0.1, 0.5));
+        assert_eq!(on_stage(&h, cx), [one, three, two], "{edge:?}");
+        assert_eq!(active(&h, cx), three);
+        let (three_at, two_at) = (square(&h, cx, three), square(&h, cx, two));
+        assert!(three_at.right() < two_at.left() && three_at.left() >= left.left());
+        // Over the bar nothing comes of it, nor when it goes along that.
+        let was = desks(&h, cx);
+        for to in [bar(&h, cx), pill(&h, cx, one)] {
+            let from = pill(&h, cx, three);
+            slowly(&h, cx, &held(from, to));
+            assert!(drags(&h, cx) && try_bounds(&h, cx, "drop-preview").is_none());
+            slowly(&h, cx, &[Release(to, 1)]);
+            assert_eq!(desks(&h, cx), was, "{edge:?}");
+        }
+    }
 
     // It is a square now, whose pill takes it along.
     let (from, to) = (pill(&h, cx, three), square(&h, cx, one).center());
@@ -236,12 +263,6 @@ async fn a_pill_pulled_to_an_edge_splits_and_to_the_middle_swaps(cx: &mut TestAp
     slowly(&h, cx, &[Release(to, 1)]);
     assert_eq!(border(&h, cx), clear);
 
-    // Over the bar nothing comes of it.
-    let was = desks(&h, cx);
-    let (from, to) = (pill(&h, cx, three), bar(&h, cx));
-    drag(&h, cx, from, to);
-    assert_eq!(desks(&h, cx), was);
-
     // The one square there is gets a frame meanwhile, to show where the tab can go.
     stage(&h, cx, StageMove::Solo(one));
     let all = bounds(&h, cx, "stage");
@@ -264,10 +285,24 @@ async fn a_square_dropped_on_the_bar_is_docked(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
     let (h, tabs) = squares(cx, &server, &["/draft", "/tall"]).await;
     let [one, two] = tabs[..] else { panic!() };
-    let from = header(&h, cx, one);
+    // Wherever that is, and whatever is there on it.
+    for edge in [
+        DockEdge::Bottom,
+        DockEdge::Left,
+        DockEdge::Right,
+        DockEdge::Top,
+    ] {
+        stage(&h, cx, StageMove::SetDockEdge(edge));
+        for to in [bar(&h, cx), pill(&h, cx, two)] {
+            if on_stage(&h, cx).len() < 2 {
+                stage(&h, cx, StageMove::Spread);
+            }
+            let from = header(&h, cx, one);
+            drag(&h, cx, from, to);
+            assert_eq!(on_stage(&h, cx), [two], "{edge:?}");
+        }
+    }
     let to = bar(&h, cx);
-    drag(&h, cx, from, to);
-    assert_eq!(on_stage(&h, cx), [two]);
     // The only one too, and then the stage is empty.
     let from = header(&h, cx, two);
     drag(&h, cx, from, to);
@@ -566,34 +601,36 @@ async fn a_click_on_a_pill_counts_once(cx: &mut TestAppContext) {
         drop: None,
         ratio: None,
     };
-    // What is on the stage, the pill, whether the secondary key is held, and what that does.
+    // What is on the stage, the pill, and what a click on it does.
     let cases = [
         (
             "in place of the only square",
             solo(one),
             two,
-            false,
             StageMove::Solo(two),
         ),
-        ("beside the only square", solo(one), two, true, beside(two)),
-        ("beside several", docked(three), three, false, beside(three)),
-        ("a square", docked(three), one, false, StageMove::Focus(one)),
+        ("beside it, with the key held", solo(one), two, beside(two)),
+        ("beside several", docked(three), three, beside(three)),
+        ("a square", docked(three), one, StageMove::Focus(one)),
     ];
-    for (what, before, tab, secondary, does) in cases {
-        for by_key in [false, true] {
-            if by_key && secondary {
+    let bars = [DockEdge::Top, DockEdge::Left];
+    let ways = [(false, false), (true, false), (false, true)];
+    for (edge, (by_key, secondary)) in bars.into_iter().flat_map(|b| ways.map(|way| (b, way))) {
+        for (what, before, tab, does) in cases.clone() {
+            if secondary != what.contains("held") {
                 continue;
             }
+            stage(&h, cx, StageMove::SetDockEdge(edge));
             stage(&h, cx, StageMove::Solo(one));
             stage(&h, cx, StageMove::Spread);
             stage(&h, cx, StageMove::Focus(two));
-            for mv in before.clone() {
+            for mv in before {
                 stage(&h, cx, mv);
             }
             let mut after = desks(&h, cx);
             let at = pill(&h, cx, tab);
             if by_key {
-                focus_pill(&h, cx, tab);
+                tab_on_to(&h, cx, ("pill", tab));
                 h.press(cx, "enter", 1);
             } else {
                 for hand in [Press(at, 1), Release(at, 1)] {
@@ -607,29 +644,10 @@ async fn a_click_on_a_pill_counts_once(cx: &mut TestAppContext) {
                     drawn(&h, cx);
                 }
             }
-            after.apply(does.clone()).unwrap();
-            assert_eq!(desks(&h, cx), after, "{what}, by key: {by_key}");
+            after.apply(does).unwrap();
+            assert_eq!(desks(&h, cx), after, "{what}, {edge:?}, by key: {by_key}");
         }
     }
-}
-
-/// Goes on with Tab until the pill of `tab` has the focus.
-fn focus_pill(h: &Harness, cx: &mut TestAppContext, tab: TabKey) {
-    let at = pill(h, cx, tab);
-    for _ in 0..80 {
-        h.press(cx, "tab", 1);
-        let shows = h.frame(cx, |w, _| {
-            let scale = w.scale_factor();
-            let at = at.scale(scale);
-            let quads = w.painted_quads().into_iter();
-            let mut rings = quads.filter(|q| q.border_widths.top.0 > 0. && q.border_color.a > 0.99);
-            rings.any(|q| q.bounds.contains(&at) && q.bounds.size.height.0 < 40. * scale)
-        });
-        if shows {
-            return;
-        }
-    }
-    panic!("Tab does not come to the pill of {tab}");
 }
 
 #[gpui_kit::test]
@@ -758,6 +776,7 @@ async fn the_bar_goes_to_the_edge_it_is_dragged_to(cx: &mut TestAppContext) {
         }
         slowly(&h, cx, &[Release(spot(window, x, y), 1)]);
         assert_eq!(edge(&h, cx), to_edge);
+        assert_eq!(bounds(&h, cx, "bar"), guide, "it is where that was");
     }
     // Nowhere near one, and nothing happens.
     let from = bar(&h, cx);
@@ -765,6 +784,83 @@ async fn the_bar_goes_to_the_edge_it_is_dragged_to(cx: &mut TestAppContext) {
     assert!(drags(&h, cx) && try_bounds(&h, cx, "edge-guide").is_none());
     slowly(&h, cx, &[Release(window.center(), 1)]);
     assert_eq!(edge(&h, cx), DockEdge::Top);
+
+    // A narrow window has no room for it at a side.
+    cx.simulate_window_resize(h.window, size(px(700.), px(700.)));
+    drawn(&h, cx);
+    let window = Bounds {
+        size: size(px(700.), px(700.)),
+        ..window
+    };
+    let at_a_side = [(DockEdge::Bottom, 0.02), (DockEdge::Top, 0.98)];
+    for (to_edge, x) in at_a_side {
+        let was = edge(&h, cx);
+        let from = bar(&h, cx);
+        let to = spot(window, x, 0.5);
+        slowly(&h, cx, &held(from, to));
+        assert!(drags(&h, cx) && try_bounds(&h, cx, "edge-guide").is_none());
+        slowly(&h, cx, &[Release(to, 1)]);
+        assert_eq!(edge(&h, cx), was);
+        // In the corner it goes above or below.
+        let to = spot(
+            window,
+            x,
+            if to_edge == DockEdge::Top { 0.03 } else { 0.97 },
+        );
+        slowly(&h, cx, &held(from, to));
+        let guide = bounds(&h, cx, "edge-guide");
+        slowly(&h, cx, &[Release(to, 1)]);
+        assert_eq!(edge(&h, cx), to_edge);
+        assert_eq!(bounds(&h, cx, "bar"), guide);
+    }
+}
+
+#[gpui_kit::test]
+async fn a_press_on_a_pill_is_one_on_what_is_seen_of_it(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft"]).await;
+    let first = tabs[0];
+    // More than the bar has room for.
+    for _ in 0..12 {
+        stage(&h, cx, StageMove::OpenGroup(1));
+    }
+    let last = active(&h, cx);
+    cx.simulate_window_resize(h.window, size(px(1000.), px(400.)));
+    let to = point(px(500.), px(300.));
+    for edge in [DockEdge::Top, DockEdge::Left] {
+        stage(&h, cx, StageMove::SetDockEdge(edge));
+        stage(&h, cx, StageMove::Solo(last));
+        let back = point(px(2000.), px(2000.));
+        let on = match edge.is_side() {
+            true => point(px(0.), px(-14.)),
+            false => point(px(-40.), px(0.)),
+        };
+        for by in [back, on] {
+            h.frame(cx, |w, cx| w.scroll("pills", ScrollDelta::Pixels(by), cx));
+        }
+        let pill = bounds(&h, cx, ("pill", first));
+        let seen = pill.intersect(&bounds(&h, cx, "pills"));
+        assert!(seen.left() > pill.left() || seen.top() > pill.top());
+        // What is hidden of it is not pressed where it would be, beside the row.
+        let hidden = match edge.is_side() {
+            true => point(pill.center().x, (pill.top() + seen.top()) / 2.),
+            false => point((pill.left() + seen.left()) / 2., pill.center().y),
+        };
+        slowly(&h, cx, &held(hidden, to));
+        assert!(try_bounds(&h, cx, "drag-card").is_none(), "{edge:?}");
+        h.press(cx, "escape", 1);
+        slowly(&h, cx, &[Release(to, 1)]);
+        assert_eq!(on_stage(&h, cx), [last]);
+        // At the end of it is the button that closes it.
+        let at = point(seen.left() + px(4.), seen.bottom() - px(4.));
+        slowly(&h, cx, &held(at, to));
+        assert!(try_bounds(&h, cx, "drag-card").is_some(), "{edge:?}");
+        h.press(cx, "escape", 1);
+        slowly(&h, cx, &[Release(to, 1)]);
+        assert_eq!(on_stage(&h, cx), [last]);
+        slowly(&h, cx, &[Press(at, 1), Release(at, 1)]);
+        assert_eq!(on_stage(&h, cx), [first], "{edge:?}");
+    }
 }
 
 #[gpui_kit::test]
@@ -837,8 +933,15 @@ async fn a_button_is_no_handle(cx: &mut TestAppContext) {
     let (h, tabs) = squares(cx, &server, &["/draft", "/tall"]).await;
     let to = square(&h, cx, tabs[1]).center();
     let lock = in_square(&h, cx, tabs[0], |s, _| s.find("lock").bounds());
-    let closes = ("pill-close", tabs[0]);
-    let buttons = [lock, bounds(&h, cx, "new-tab"), bounds(&h, cx, closes)];
+    let in_the_bar: [ElementId; 5] = [
+        ("desk", 1_usize).into(),
+        ("pill-close", tabs[0]).into(),
+        "new-tab".into(),
+        "spread".into(),
+        "menu-button".into(),
+    ];
+    let mut buttons = vec![lock];
+    buttons.extend(in_the_bar.map(|id| bounds(&h, cx, id)));
     for button in buttons {
         slowly(&h, cx, &held(button.center(), to));
         assert!(!drags(&h, cx));

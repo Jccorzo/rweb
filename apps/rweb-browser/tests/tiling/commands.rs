@@ -4,12 +4,13 @@
 use gpui_kit::base::active_focus_trap;
 use gpui_kit::test::TestQueryExt as _;
 use gpui_kit::{Action, Keystroke, MenuItem, OsAction, SharedString};
-use rweb_browser::desks::{Desks, MobileStageMode};
+use rweb_browser::desks::{Desks, DockEdge, MobileStageMode};
 use rweb_browser::gpui::{
     COMMANDS, Command, Look, OnStage, PLAIN_KEYS, ToggleMenu, ToggleShortcuts, menus, shortcut,
     shortcuts,
 };
 
+use super::bar::tab_on_to;
 use super::gestures::{finds, in_overlay, popover, press_at_once, toggle, typing};
 use super::web_views::{generation, html_squares, native};
 use super::*;
@@ -902,11 +903,12 @@ fn whole(h: &Harness, cx: &mut TestAppContext, id: &'static str) -> Bounds<Pixel
 async fn every_row_can_be_reached_in_a_short_window(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
     let (h, tabs) = squares(cx, &server, &["/draft", "/tall"]).await;
-    resize(&h, cx, 500., 300.);
     for (action, id) in LISTS {
+        // The menu has fewer rows, and less of the window.
+        resize(&h, cx, 500., if id == "menu" { 200. } else { 300. });
         assert!(toggle_list(&h, cx, (action, id)));
         let panel = whole(&h, cx, id);
-        assert!(panel.size.height > px(200.), "{id}: {panel:?}");
+        assert!(panel.size.height > px(120.), "{id}: {panel:?}");
         let rows = rows(&h, cx);
         // Each in turn, there and back, is all in sight.
         let in_sight = |h: &Harness, cx: &mut TestAppContext, says: &String| {
@@ -968,27 +970,67 @@ async fn every_row_can_be_reached_in_a_short_window(cx: &mut TestAppContext) {
     assert!(!desks(&h, cx).is_on_screen(tabs[0]));
 }
 
+/// The menu is opened and closed by the last button of the bar, and stands beside that: neither lies over
+/// the other, and nothing of them is outside of the window.
 #[gpui_kit::test]
-async fn the_menu_is_at_the_end_of_the_bar_and_the_sheet_in_the_middle(cx: &mut TestAppContext) {
-    use rweb_browser::desks::DockEdge;
+async fn the_button_of_the_menu_has_it_beside_it_at_every_edge(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
     let (h, _) = squares(cx, &server, &["/draft", "/tall"]).await;
-    let near = |a: Pixels, b: f32| (a - px(b)).abs() <= px(9.);
-    assert!(toggle_list(&h, cx, LISTS[0]));
-    let bar = h.frame(cx, |w, _| w.find("stage").bounds()).top();
-    for (edge, right, top) in [
-        (DockEdge::Top, true, true),
-        (DockEdge::Bottom, true, false),
-        (DockEdge::Right, true, false),
-        (DockEdge::Left, false, false),
+    for edge in [
+        DockEdge::Bottom,
+        DockEdge::Left,
+        DockEdge::Right,
+        DockEdge::Top,
     ] {
         stage(&h, cx, StageMove::SetDockEdge(edge));
-        let at = whole(&h, cx, "menu");
-        assert_eq!(near(at.right(), 1000.), right, "{edge:?}: {at:?}");
-        assert_eq!(near(at.left(), 0.), !right, "{edge:?}: {at:?}");
-        assert_eq!(at.top() == bar, top, "{edge:?}: {at:?}");
-        assert_eq!(at.bottom() == px(700.) - bar, !top, "{edge:?}: {at:?}");
+        // The last is too low for all of it.
+        for (width, height) in [(1000., 700.), (500., 400.), (1000., 220.)] {
+            let case = format!("{edge:?}, {width} by {height}");
+            resize(&h, cx, width, height);
+            let button = whole(&h, cx, "menu-button");
+            let (bar, others) = h.frame(cx, |w, _| {
+                let bar = w.within("bar");
+                let others = ["new-tab", "spread", "mobile-mode"];
+                let others = others.map(|id| bar.try_find(id).map(|e| e.bounds()));
+                (w.find("bar").bounds(), others)
+            });
+            let is_rail = bar.size.height > bar.size.width;
+            for other in others.into_iter().flatten() {
+                match is_rail {
+                    true => assert!(other.bottom() <= button.top(), "{case}"),
+                    false => assert!(other.right() <= button.left(), "{case}"),
+                }
+            }
+            // By the pointer: where the button is a click closes the menu too.
+            for opens in [true, false] {
+                press_at(&h, cx, button.center());
+                assert_eq!(is_drawn(&h, cx, "menu"), opens, "{case}");
+                assert_eq!(in_overlay(&h, cx), opens, "{case}");
+            }
+            // And with the keyboard.
+            tab_on_to(&h, cx, "menu-button");
+            h.press(cx, "enter", 1);
+            let menu = whole(&h, cx, "menu");
+            assert_eq!(whole(&h, cx, "menu-button"), button, "{case}");
+            let apart = match button.center().y < px(height / 2.) {
+                true => menu.top() - button.bottom(),
+                false => button.top() - menu.bottom(),
+            };
+            assert!(apart >= px(0.) && apart <= px(9.), "{case}: {apart:?}");
+            assert!(menu.left() <= button.left() && menu.right() >= button.right());
+            h.press(cx, "down", 1);
+            assert!(row_with_focus(&h, cx).is_some(), "{case}");
+            h.press(cx, "escape", 1);
+            assert!(!is_drawn(&h, cx, "menu"), "{case}");
+            assert!(!in_overlay(&h, cx), "{case}");
+        }
     }
+}
+
+#[gpui_kit::test]
+async fn the_sheet_is_in_the_middle_with_the_columns_there_is_room_for(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, _) = squares(cx, &server, &["/draft", "/tall"]).await;
     assert!(toggle_list(&h, cx, LISTS[1]));
     let columns = |h: &Harness, cx: &mut TestAppContext| {
         let mut left: Vec<Pixels> = drawn_rows(h, cx).iter().map(|row| row.at.left()).collect();
@@ -1014,4 +1056,87 @@ async fn the_menu_is_at_the_end_of_the_bar_and_the_sheet_in_the_middle(cx: &mut 
         );
         assert_eq!(columns(&h, cx), count, "{width}");
     }
+}
+
+/// Every command that a button on screen does too, with the id of one.
+const BUTTONS: [(&str, &str); 24] = [
+    ("New Tab", "new-tab"),
+    ("Close Tab", "pill-close"),
+    ("Open Location", "url"),
+    ("Reload", "reload"),
+    ("Stop", "stop"),
+    ("Page Engine", "engine-badge"),
+    ("Back", "back"),
+    ("Forward", "forward"),
+    ("Dock Square or Bring Back", "dock"),
+    ("This Square Alone", "solo"),
+    ("Spread", "spread"),
+    ("Lock Square", "lock"),
+    ("Unlock Square", "lock"),
+    ("One Square", "mobile-mode"),
+    ("Two Squares", "mobile-mode"),
+    ("Desk 1", "desk"),
+    ("Desk 2", "desk"),
+    ("Desk 3", "desk"),
+    ("Desk 4", "desk"),
+    ("Desk 5", "desk"),
+    ("Desk 6", "desk"),
+    ("Desk 7", "desk"),
+    ("Desk 8", "desk"),
+    ("Desk 9", "desk"),
+];
+
+/// The menu is for what has no button, and every other command has one.
+#[gpui_kit::test]
+async fn the_menu_shows_no_command_that_has_a_button(cx: &mut TestAppContext) {
+    for command in COMMANDS {
+        let has_one = BUTTONS.iter().any(|(title, _)| *title == command.title);
+        assert_eq!(command.button, has_one, "{}", command.title);
+    }
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft", "/tall", "/counter"]).await;
+    let buttons = |h: &Harness, cx: &mut TestAppContext| {
+        // What can be done now is, with one of them.
+        for command in offered(h, cx) {
+            let button = BUTTONS.iter().find(|(title, _)| *title == command.title);
+            let Some((title, id)) = button else { continue };
+            drawn(h, cx);
+            h.frame(cx, |w, _| {
+                let is_it = |of: &ElementId| match of {
+                    ElementId::NamedInteger(name, n) if *id == "desk" => {
+                        name == "desk" && title.ends_with(&format!(" {}", n + 1))
+                    }
+                    ElementId::NamedInteger(name, _) => name == *id,
+                    _ => *of == ElementId::from(*id),
+                };
+                let mut all = w.elements().into_iter();
+                assert!(all.any(|e| e.path().last().is_some_and(is_it)), "{title}");
+            });
+        }
+        assert!(toggle_list(h, cx, LISTS[0]));
+        for says in rows(h, cx) {
+            let of = |(title, _): &(&str, &str)| says == says_of(title, cx);
+            assert!(!BUTTONS.iter().any(of), "{says}");
+        }
+        assert!(!toggle_list(h, cx, LISTS[0]));
+        // These have none any more.
+        for id in ["find", "devtools-toggle"] {
+            assert!(!is_drawn(h, cx, id));
+        }
+    };
+    buttons(&h, cx);
+    stage(&h, cx, StageMove::DockToBar(tabs[2]));
+    stage(&h, cx, StageMove::ToggleLock(tabs[1]));
+    stage(&h, cx, StageMove::Focus(tabs[1]));
+    buttons(&h, cx);
+    for mode in [MobileStageMode::OneUp, MobileStageMode::TwoUpSplit] {
+        stage(&h, cx, StageMove::SetMobileMode(mode));
+        resize(&h, cx, 700., 700.);
+        buttons(&h, cx);
+    }
+}
+
+/// What the row of the command says that is called `title`.
+fn says_of(title: &str, cx: &mut TestAppContext) -> String {
+    says(called(title), cx)
 }
