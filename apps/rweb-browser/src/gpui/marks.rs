@@ -353,7 +353,8 @@ impl<'a> Line<'a> {
         &self.of.runs()[at.run_ix].glyphs[at.glyph_ix]
     }
 
-    /// Its glyphs, from the left.
+    /// Its glyphs, in the toolkit's order: from the left, or all from the right, as some systems have a
+    /// text that is read from right to left.
     fn glyphs(&self) -> impl DoubleEndedIterator<Item = &'a ShapedGlyph> + use<'a> {
         let (first, next) = (self.first(), self.next());
         let all = self.of.runs();
@@ -368,9 +369,9 @@ impl<'a> Line<'a> {
     }
 
     /// From where to where in the window it has glyphs that `wanted` says it of, which is asked with the
-    /// bytes of the text a glyph covers. Those next to each other are one.
+    /// bytes of the text a glyph covers; from the left, and those next to each other as one.
     fn covered(&self, lines: &Lines, wanted: impl Fn(Range<usize>) -> bool) -> Vec<Range<Pixels>> {
-        let glyphs: Vec<&ShapedGlyph> = self.glyphs().collect();
+        let mut glyphs: Vec<&ShapedGlyph> = self.glyphs().collect();
         // What a glyph covers can end with one on the line before or after.
         let before = self.part.checked_sub(1).and_then(|part| {
             let line = Line { part, ..*self };
@@ -381,11 +382,18 @@ impl<'a> Line<'a> {
             .map(|g| g.index)
             .collect();
         starts.sort_unstable();
-        let x = |at: Option<WrapBoundary>| at.map(|at| self.glyph(at).position.x);
-        let (left, right) = (
-            x(self.first()).unwrap_or_default(),
-            x(self.next()).unwrap_or(self.of.unwrapped_layout.width),
-        );
+        // Without the breaks, for a line can have one glyph.
+        let mut all = self.of.runs().iter().flat_map(|run| &run.glyphs);
+        let ends = all.next().zip(all.next_back());
+        let turned = ends.is_some_and(|(first, last)| last.position.x < first.position.x);
+        if turned {
+            glyphs.reverse();
+        }
+        let whole = self.of.unwrapped_layout.width;
+        let x = |g: Option<&ShapedGlyph>| g.map(|g| g.position.x);
+        let edge = x(if turned { before } else { after }).unwrap_or(whole);
+        let first = self.first().map(|at| self.glyph(at));
+        let (left, right) = (x(first).unwrap_or_default(), x(after).unwrap_or(whole));
         let free = lines.bounds.size.width - (right - left);
         let left = lines.bounds.left() - left
             + match lines.align {
@@ -401,7 +409,7 @@ impl<'a> Line<'a> {
                 continue;
             }
             let from = left + glyph.position.x;
-            let to = left + glyphs.get(n + 1).map_or(right, |next| next.position.x);
+            let to = left + x(glyphs.get(n + 1).copied()).unwrap_or(edge);
             match out.last_mut() {
                 Some(last) if from <= last.end => last.end = to.max(last.end),
                 _ => out.push(from..to),
@@ -550,6 +558,27 @@ mod tests {
         let turned = lines(vec![line(8, &[6, 4, 2, 0], &[2])], TextAlign::Left);
         let expected = [vec![(100., 110., 1.)], vec![(110., 120., 0.)]];
         assert_eq!(marks(&turned, ALL, &[2..4, 4..6], Some(1)), expected);
+        // Or has its glyphs from the right, the third of them an accent on the second.
+        let from_right = |breaks: &[usize]| {
+            let mut line = line(8, &[0, 2, 4, 6], breaks);
+            let of = Arc::get_mut(&mut line).unwrap();
+            let of = Arc::get_mut(&mut of.unwrapped_layout).unwrap();
+            let glyphs = of.runs.iter_mut().flat_map(|run| &mut run.glyphs);
+            for (glyph, x) in glyphs.zip([30., 20., 20., 0.]) {
+                glyph.position.x = px(x);
+            }
+            lines(vec![line], TextAlign::Left)
+        };
+        let expected = [vec![(130., 140., 0.)], vec![(120., 130., 0.)]];
+        assert_eq!(
+            marks(&from_right(&[]), ALL, &[0..2, 2..6], Some(1)),
+            expected
+        );
+        let expected = [vec![(130., 140., 0.)], vec![(100., 120., 1.)]];
+        assert_eq!(
+            marks(&from_right(&[3]), ALL, &[0..2, 6..8], Some(1)),
+            expected
+        );
         // Each line is where the text is aligned to.
         let center = lines(laid(), TextAlign::Center);
         assert_eq!(

@@ -2034,7 +2034,8 @@ async fn find_says_what_it_is_to_who_cannot_see_it(cx: &mut TestAppContext) {
 // --- The marks of a text by itself, which the toolkit draws ------------------------------------
 
 /// Lays text out as a system does that shapes it: Hebrew from right to left, and `fi` as one glyph. The
-/// glyphs are in the order they are seen in, from the left, and each has the number of its letter.
+/// glyphs are in the order they are seen in, from the left, but from the right in a text that begins with
+/// Hebrew; and each has the number of its letter.
 struct Scripts(gpui_kit::NoopTextSystem, std::sync::Mutex<Vec<u32>>);
 
 impl Scripts {
@@ -2121,6 +2122,9 @@ impl gpui_kit::PlatformTextSystem for Scripts {
                 g.id.0 = text[g.index..].chars().next().map_or(0, u32::from);
             }
             line.width = size * 0.6 * run.glyphs.len() as f32;
+            if run.glyphs.last().is_some_and(|g| g.index == 0 && hebrew(g)) {
+                run.glyphs.reverse();
+            }
         }
         line
     }
@@ -2140,17 +2144,19 @@ async fn a_match_is_marked_where_its_letters_are(cx: &mut TestAppContext) {
     let scripts = Scripts::new();
     let mut app = TestAppContext::build_with_text_system(cx.dispatcher.clone(), None, scripts);
     let cx = &mut app;
-    let ops = "create 1 box\nroot 1\n\
-         create 9 image fallback=text\nset 9 src=\"/none.png\" image_width=60 image_height=3000\n\
-         insert 1 0 9\n\
-         create 2 box\nset 2 key=\"alone\"\ninsert 1 1 2\n\
-         create 3 text\ntext 3 \"ab \u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{5e2}\u{5d5} cd, a file\"\n\
-         insert 2 0 3";
-    let (h, tab) = page_of(cx, &scripted::Server::default(), ops).await;
     let one = px(14. * 0.6);
+    let page = |text: &str| {
+        format!(
+            "create 1 box\nroot 1\n\
+             create 9 image fallback=text\nset 9 src=\"/none.png\" image_width=60 image_height=3000\n\
+             insert 1 0 9\n\
+             create 2 box\nset 2 key=\"alone\"\ninsert 1 1 2\n\
+             create 3 text\ntext 3 \"{text}\"\ninsert 2 0 3"
+        )
+    };
     // The words are `ab `, seven letters of which the first is at the right, ` cd, a `, and `file` in
     // three glyphs.
-    for (query, at) in [
+    let mixed = [
         ("\u{5e9}\u{5dc}", 8..10),
         ("\u{5e2}", 4..5),
         ("b", 1..2),
@@ -2160,22 +2166,36 @@ async fn a_match_is_marked_where_its_letters_are(cx: &mut TestAppContext) {
         ("fi", 17..18),
         ("il", 17..19),
         ("e", 19..20),
+    ];
+    let turned = [
+        ("\u{5e9}\u{5dc}", 5..7),
+        ("\u{5dd} \u{5e2}", 1..4),
+        ("\u{5d5}", 4..5),
+        ("\u{5e2}\u{5d3}", 0..2),
+    ];
+    let words = "\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{5e2}";
+    for (text, finds) in [
+        (format!("ab {words}\u{5d5} cd, a file"), &mixed[..]),
+        (format!("{words}\u{5d3}"), &turned[..]),
     ] {
-        h.update(cx, |w, cx| w.close_find(cx));
-        wheel(&h, cx, tab, px(10_000.));
-        h.update(cx, |w, cx| w.find_text(query, cx));
-        assert_eq!(known(&h, cx, tab), Some((1, Some(0))), "{query}");
-        assert!(scrolled(&h, cx, tab) > Lu::whole_px(1_000), "{query}");
-        let (current, others) = marks_seen(&h, cx, tab);
-        assert_eq!((current.len(), others.len()), (1, 0), "{query}");
-        let text = place(&h, cx, tab, "alone");
-        let marked = [current[0].left(), current[0].right()].map(|x| (x - text.left()) / one);
-        let expected = [at.start as f32, at.end as f32];
-        let near = |(a, b): (f32, f32)| (a - b).abs() < 0.1;
-        assert!(
-            marked.into_iter().zip(expected).all(near),
-            "{query}: {marked:?}"
-        );
+        let (h, tab) = page_of(cx, &scripted::Server::default(), &page(&text)).await;
+        for (query, at) in finds {
+            h.update(cx, |w, cx| w.close_find(cx));
+            wheel(&h, cx, tab, px(10_000.));
+            h.update(cx, |w, cx| w.find_text(query, cx));
+            assert_eq!(known(&h, cx, tab), Some((1, Some(0))), "{query}");
+            assert!(scrolled(&h, cx, tab) > Lu::whole_px(1_000), "{query}");
+            let (current, others) = marks_seen(&h, cx, tab);
+            assert_eq!((current.len(), others.len()), (1, 0), "{query}");
+            let text = place(&h, cx, tab, "alone");
+            let marked = [current[0].left(), current[0].right()].map(|x| (x - text.left()) / one);
+            let expected = [at.start as f32, at.end as f32];
+            let near = |(a, b): (f32, f32)| (a - b).abs() < 0.1;
+            assert!(
+                marked.into_iter().zip(expected).all(near),
+                "{query}: {marked:?}"
+            );
+        }
     }
     cx.quit();
 }
