@@ -6,9 +6,10 @@
 //! indent and a bar per level); code blocks (a padded background, soft-wrapped or clipped per
 //! [`CodeWrap`]); tables (column widths from each column's narrowest and widest content: the
 //! widest when they fit, else the narrowest plus the remaining space shared in proportion to
-//! how much each column can grow; a column narrower than its longest word overflows and is
-//! clipped); images (a placeholder of the theme's height until [`ImageSizes`] knows the size,
-//! then that size scaled down to the column); rules.
+//! how much each column can grow; where the longest words do not fit beside each other, those that
+//! need the most room are broken, and only a table with too many columns for a few letters in each
+//! is wider than the block, and clipped); images (a placeholder of the theme's height until
+//! [`ImageSizes`] knows the size, then that size scaled down to the column); rules.
 //!
 //! Paragraphs go through the two-tier [`ShapeCache`]: tier 1 by text and styles, tier 2 by
 //! width.
@@ -530,6 +531,22 @@ pub fn layout_block<S: Shaper + ?Sized>(
     out
 }
 
+/// The widths of columns that need `needed` where all of them have only `space`: those that need no more
+/// than an even share have what they need, and the others share what is left. None is made narrower than
+/// `least` for that, so a great many of them are wider than the space.
+fn shared_widths(needed: &[Lu], space: Lu, least: Lu) -> Vec<Lu> {
+    let mut by_need: Vec<usize> = (0..needed.len()).collect();
+    by_need.sort_by_key(|&column| needed[column]);
+    let mut widths = needed.to_vec();
+    let mut left = space;
+    for (n, column) in by_need.into_iter().enumerate() {
+        let share = left / (needed.len() - n) as i64;
+        widths[column] = needed[column].min(share.max(least));
+        left -= widths[column];
+    }
+    widths
+}
+
 #[allow(clippy::too_many_arguments)]
 fn layout_table<S: Shaper + ?Sized>(
     env: &mut LayoutEnv<'_, S>,
@@ -582,7 +599,9 @@ fn layout_table<S: Shaper + ?Sized>(
     let widths: Vec<Lu> = if sum_max <= space {
         col_max.clone()
     } else if sum_min >= space {
-        col_min.clone()
+        // Room for a few letters.
+        let least = pad * 2 + theme.line_height(theme.body_size);
+        shared_widths(&col_min, space, least)
     } else {
         let extra = space - sum_min;
         let grow = (sum_max - sum_min).max(Lu(1));

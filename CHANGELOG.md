@@ -987,7 +987,9 @@ Nothing is on crates.io; every crate has `publish = false`.
     square, or that it was not searched, as an HTML page or a 3D scene. The row says which hit of how many
     is the current one, and how many pages were left out. Enter goes from match to match through all of
     them. While the user types only the active
-    square scrolls. `BrowserWindow::find_text`, `find_step` and `close_find` do the same for a program;
+    square scrolls, and a word is found where its first letters were. `BrowserWindow::find_text`,
+    `find_step` and `close_find` do the same for a program.
+    The row is left out where a prompt could not be answered beside it (`Tabs::find_gives_way`);
   - what is found in an interactive page is marked in its texts and moves nothing there. A match gone to
     comes into view through every container it is in, and stays the current one while the page changes
     around it.
@@ -995,16 +997,28 @@ Nothing is on crates.io; every crate has `publish = false`.
   - `Flow` and `DocumentFlow`: `mark_find` marks what is found and scrolls nothing, `find_from_here` goes to
     the first match from where the reader is, and `find_to` to one by its number. The view sends no event
     for them;
+  - `find::search_text` searches one text as a document is searched;
   - `gpui::TextView::marks` marks parts of a text outside a document as matches, and
-    `TextView::on_current` tells where the current one is;
+    `TextView::on_placed` tells how the text is laid out and where it is in the window;
   - `DocumentFlow::end_drag` ends a drag whose release the view does not hear, since it is not drawn any
     more: the selection stays, and no link is followed;
   - `DocumentFlowEvent::LinkClicked` has `split`: the link was clicked with the middle button, which did
     nothing before, or with command held (control elsewhere). The browser follows both in the same tab;
   - `DocumentFlowEvent::MenuAsked`: the user pressed the right button, or shift-F10 with the focus in the
-    view. It says where a menu is to open and which link it is about; the view draws none;
+    view. It says where a menu is to open and which link it is about, the one under the pointer or the one
+    with the keyboard's ring; the view draws none;
   - `selected_passage` of `Flow` and `DocumentFlow`: the words that are selected, without the descriptions
     of images that are copied with them.
+- `rweb-flow` and `apps/rweb-browser`: the links of a document with the keyboard, which none could be
+  reached with (`docs/FLOW.md`, "Links with the keyboard"):
+  - Tab and shift-Tab go to the next and the previous link, beginning with those in view, and scroll it
+    into sight; after the last and before the first they go on to the browser's buttons and to the next
+    square. Enter follows the link with the ring, once however long it is held, and with command (control
+    elsewhere) asks for it beside the page, which the browser opens in the same tab so far;
+  - a screen reader is told of each link in view, with its text and its target, which of them the
+    keyboard is at, and can click it. The view itself is told as what has the focus: the whole window was;
+  - `Flow` and `DocumentFlow`: `step_link`, `leave_link` and `keyboard_link_target`; `Flow::come_back`,
+    `come_to_link`, `keyboard_link` and `links_in_view`; the module `links`; `Colors::link_ring` and `link_ground`.
 - `apps/rweb-browser`: the model of searches and AI services, without a window yet (`docs/BROWSER.md`,
   "Search and AI services"; `docs/SECURITY.md`, "AI services"):
   - `providers`: Kagi, Google, DuckDuckGo and a search of the user's own; Claude, Gemini, ChatGPT and a
@@ -1043,7 +1057,23 @@ Nothing is on crates.io; every crate has `publish = false`.
   is searched for, and `Tabs::found_in` and `Tabs::find_label` what was found.
 - `rweb-flow`: a new document while a find is active keeps the current match, when its block stayed, and
   the place: `set_document` scrolled to a match. `Finder::apply` takes no block to start from and leaves
-  no match current, and `TextLayout::paint` takes the marks to paint behind the text.
+  no match current, and `TextLayout::paint` takes the matches to mark behind the text, and what of its
+  height to paint.
+- `rweb-flow`: find goes on from the match it is at while that is in view, and else from the first line in
+  view: with every letter typed it scrolled back by half a view, and in a long block to its beginning. The
+  next match is from there too while none is the current one; it was the first of the document.
+  `Finder::first_from` takes a `DocPos`.
+- `rweb-flow`: at most `find::MAX_MATCHES` matches are kept, and the descriptions of images are not
+  searched. A frame marks what is in view, not all that was found or selected in a long block, the current
+  match over those that overlap it, and nothing where a cell's text is cut.
+- `rweb-flow`: escape in a document view where nothing is selected goes on to what is around the view. In
+  the browser it closes find there.
+- `rweb-flow`: a table whose longest words do not fit beside each other breaks those that need the most
+  room, and all of it is in the column: its last columns were cut off. Only one with too many columns for a
+  few letters in each still is, and there the marks of find and of the selection are cut off with the text.
+- `rweb-flow`: `DocumentFlow` is a stop of Tab, and its keys for the next and the previous match go on to
+  what is around the view while nothing is searched for: they did nothing. `gpui::init` binds each key
+  once, however often it is called. `Flow::paint` is told whether the view has the keyboard's focus.
 - `apps/rweb-browser`: a document's images are fetched and drawn; they were boxes with their
   description. `rweb-runtime`: `transport::asset_url` takes paths as long as a navigation's.
 - `rweb-view`: `html::attrs` takes the tree and a node id; a producer sends the fallback a

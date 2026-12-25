@@ -17,7 +17,7 @@ use super::BrowserWindow;
 use super::about::asks;
 use super::gestures::{DRAGGED_OPACITY, GOING_OPACITY};
 use super::theme::{
-    BAR_PX, DEVTOOLS_PX, FIND_PX, FRAME_PX, HEADER_PX, INK, PAGE_TEXT_PX, PAPER, RAIL_PX,
+    ASKING_PX, BAR_PX, DEVTOOLS_PX, FIND_PX, FRAME_PX, HEADER_PX, INK, PAGE_TEXT_PX, PAPER, RAIL_PX,
 };
 use super::tile::page_area_reporter;
 use crate::bsp::{StageFrameMode, StageLayout, TileRect};
@@ -164,24 +164,47 @@ impl BrowserWindow {
     }
 
     /// Where the bar is in the window, at its edge ([`crate::desks::Desks::bar_edge`]), and the room that
-    /// it, and the find row while find is open, leave to the stage and to what is below that.
+    /// it, and the row of find while that has one, leave to the stage and to what is below that.
     pub(super) fn bar_and_room(&self, window: &Window) -> (TileRect, TileRect) {
-        let (bar, rest) = bar_at(window_rect(window), self.tabs.desks().bar_edge());
-        let row = if self.find_is_open() {
-            FIND_PX.min(rest.h)
-        } else {
-            0.0
+        let (bar, rest) = self.bar_and_rest(window);
+        let room = match self.find_has_row(window) {
+            true => below_find(rest),
+            false => rest,
         };
-        let room = TileRect::new(rest.x, rest.y + row, rest.w, rest.h - row);
         (bar, room)
+    }
+
+    /// Where the bar is in the window, and all of the rest.
+    fn bar_and_rest(&self, window: &Window) -> (TileRect, TileRect) {
+        bar_at(window_rect(window), self.tabs.desks().bar_edge())
+    }
+
+    /// Whether find has its row: while it is open, but where that takes from a page that asks for
+    /// something the room to be answered in ([`crate::tabs::Tabs::find_gives_way`]).
+    pub(super) fn find_has_row(&self, window: &Window) -> bool {
+        if !self.find_is_open() {
+            return false;
+        }
+        let (_, rest) = self.bar_and_rest(window);
+        // The drawer gives way to the prompt of one square alone.
+        let stage = |room: TileRect| match self.is_framed() {
+            true => self.above_drawer(room),
+            false => room,
+        };
+        let (with, without) = (stage(below_find(rest)), stage(rest));
+        !self.tabs.find_gives_way(with, without, ASKING_PX)
     }
 
     /// How high the devtools drawer is while the squares are framed: it gives way in a short window,
     /// so that half of what the rows above leave is the squares', whose toolbars and prompts are the
     /// user's to reach.
     pub(super) fn drawer_px(&self, window: &Window) -> f32 {
+        self.drawer_in(self.bar_and_room(window).1)
+    }
+
+    fn drawer_in(&self, room: TileRect) -> f32 {
         if self.devtools.is_open() {
-            DEVTOOLS_PX.min(self.bar_and_room(window).1.h / 2.0)
+            DEVTOOLS_PX.min(room.h / 2.0)
         } else {
             0.0
         }
@@ -190,8 +213,11 @@ impl BrowserWindow {
     /// Where the stage is in the window while the squares are framed: all of it but the bar, the find
     /// row and the devtools drawer.
     pub(super) fn stage_rect(&self, window: &Window) -> TileRect {
-        let (_, room) = self.bar_and_room(window);
-        let h = (room.h - self.drawer_px(window)).max(0.0);
+        self.above_drawer(self.bar_and_room(window).1)
+    }
+
+    fn above_drawer(&self, room: TileRect) -> TileRect {
+        let h = (room.h - self.drawer_in(room)).max(0.0);
         TileRect { h, ..room }
     }
 
@@ -248,6 +274,7 @@ impl BrowserWindow {
         }
         // What the pages show now is searched before the browser's rows say what was found.
         self.search_stage(cx);
+        self.go_after_frame(window, cx);
         let squares: Vec<AnyElement> = pages
             .into_iter()
             .map(|(id, place, page)| self.render_square(id, place, page, window, cx))
@@ -420,6 +447,12 @@ where
 /// Where the bar is in the window `all` at `edge`, a row or a rail at a side, and the room it leaves.
 pub(super) fn bar_at(all: TileRect, edge: DockEdge) -> (TileRect, TileRect) {
     edge.cut(all, if edge.is_side() { RAIL_PX } else { BAR_PX })
+}
+
+/// What the find row, at the top of `rest`, leaves of it.
+fn below_find(rest: TileRect) -> TileRect {
+    let row = FIND_PX.min(rest.h);
+    TileRect::new(rest.x, rest.y + row, rest.w, rest.h - row)
 }
 
 /// Where in the window its content is: all of it, or what is inside the shadow and the frame where

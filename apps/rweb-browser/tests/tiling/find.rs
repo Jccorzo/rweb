@@ -2,11 +2,12 @@
 //! through whatever comes on the stage, and all it marked goes when the user closes it. In a document
 //! and in an interactive page alike.
 
-use gpui_kit::{ScrollDelta, point};
+use gpui_kit::{Focusable as _, ScrollDelta, point};
 use rweb_browser::ahead::MayGo;
 use rweb_browser::find::StageFind;
 use rweb_flow::units::Lu;
 
+use super::bar::{asked_in_a_corner, in_sight};
 use super::*;
 
 /// What a page is.
@@ -338,6 +339,445 @@ async fn find_steps_through(cx: &mut TestAppContext, kinds: [Kind; 2]) {
     check(&h, cx, (two, 4));
 }
 
+/// What square `tab` shows at its top: how far its page is scrolled.
+fn scrolled(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> Lu {
+    drawn(h, cx);
+    let interactive = is_interactive(h, cx, tab);
+    h.update(cx, |w, cx| match interactive {
+        true => w.page_scroll_of(tab).unwrap().offset,
+        false => w.document_of(tab).unwrap().read(cx).flow().scroll_offset(),
+    })
+}
+
+/// Who types a word stays where its first letters were found, with every letter more or less, and when
+/// find is opened again.
+#[gpui_kit::test]
+async fn typing_a_word_goes_on_from_where_its_first_letters_are(cx: &mut TestAppContext) {
+    for kind in [Document, Interactive] {
+        let server = scripted::Server::default();
+        let (h, [one, _]) = pages(cx, &server, [kind, Document]).await;
+        read_at(&h, cx, one, 100);
+        let here = scrolled(&h, cx, one);
+        h.press(cx, "secondary-f", 1);
+        let at = |h: &Harness, cx: &mut TestAppContext, case: &str| {
+            let (current, _) = marks_seen(h, cx, one);
+            assert_eq!(current.len(), 1, "{case}, {kind:?}");
+            // Each paragraph is a line of its own.
+            let mark = current[0].center();
+            let line = in_square(h, cx, one, |s, _| mark.y - s.find("page").bounds().top());
+            (line, scrolled(h, cx, one))
+        };
+        h.types(cx, "r");
+        let first = at(&h, cx, "r");
+        assert_eq!(first.1, here, "{kind:?}: it is in view");
+        for letter in ["o", "w", " "] {
+            h.types(cx, letter);
+            assert_eq!(at(&h, cx, letter), first, "{kind:?}");
+        }
+        for _ in 0..3 {
+            h.press(cx, "backspace", 1);
+            assert_eq!(at(&h, cx, "backspace"), first, "{kind:?}");
+        }
+        h.press(cx, "escape", 1);
+        h.press(cx, "secondary-f", 1);
+        assert_eq!(at(&h, cx, "again"), first, "{kind:?}");
+        // One that was stepped to is where typing goes on from as well.
+        for _ in 0..3 {
+            h.update(cx, |w, cx| w.find_step(true, cx));
+        }
+        let there = at(&h, cx, "step");
+        assert_ne!(there.0, first.0);
+        h.types(cx, "ro");
+        assert_eq!(at(&h, cx, "ro"), there, "{kind:?}");
+        h.press(cx, "escape", 1);
+        h.press(cx, "secondary-f", 1);
+        assert_eq!(at(&h, cx, "again"), there, "{kind:?}");
+        // The reader has gone on since.
+        read_at(&h, cx, one, 50);
+        let here = scrolled(&h, cx, one);
+        h.types(cx, "ro");
+        assert_eq!(at(&h, cx, "on").1, here, "{kind:?}");
+    }
+}
+
+/// Where typing would go on from in a page is nothing any more once the user went to a match in another.
+#[gpui_kit::test]
+async fn typing_goes_on_in_a_page_only_from_the_last_match_there_was(cx: &mut TestAppContext) {
+    for kind in [Document, Interactive] {
+        let server = scripted::Server::default();
+        let (h, [one, two]) = pages(cx, &server, [Document, kind]).await;
+        read_at(&h, cx, one, 160);
+        h.update(cx, |w, cx| w.find_text("order 1", cx));
+        // From the last in the first page into the second one.
+        h.update(cx, |w, cx| w.find_step(true, cx));
+        h.update(cx, |w, cx| w.find_step(true, cx));
+        assert!(known(&h, cx, two).unwrap().1.is_some(), "{kind:?}");
+        assert!(scrolled(&h, cx, two) > Lu::ZERO);
+        h.update(cx, |w, cx| w.find_text("row", cx));
+        assert!(known(&h, cx, one).unwrap().1.is_some());
+        stage(&h, cx, StageMove::Focus(two));
+        h.update(cx, |w, cx| w.find_text("ro", cx));
+        let (current, others) = marks_seen(&h, cx, two);
+        assert_eq!(current.len(), 1, "{kind:?}");
+        let above = others.iter().filter(|m| m.top() < current[0].top());
+        // But for one on a line that is cut at the top.
+        assert!(above.count() <= 1, "{kind:?}");
+    }
+}
+
+/// The operations of an interactive page with one text of a `kind`: a paragraph or a box around it, or
+/// code.
+fn one_text(kind: &str, text: &str) -> String {
+    let text = text.replace('\n', "\\n");
+    let words = match kind {
+        "code_block" => format!("text 2 \"{text}\""),
+        _ => format!("create 3 text\ntext 3 \"{text}\"\ninsert 2 0 3"),
+    };
+    format!("create 1 box\nroot 1\ncreate 2 {kind}\nset 2 key=\"t\"\ninsert 1 0 2\n{words}")
+}
+
+/// Who reads the middle of a long text goes to a match there, not back to where the text begins.
+#[gpui_kit::test]
+async fn the_first_match_in_a_long_text_is_from_the_line_the_reader_is_at(cx: &mut TestAppContext) {
+    use rweb::data::PageData;
+    use rweb::doc::{CodeBlock, DocBlock};
+    let lines: String = (0..1000)
+        .map(|n| format!("line {n} of a long text\n"))
+        .collect();
+    let code = DocBlock::Code(CodeBlock::new(lines.clone()));
+    let doc = rweb::doc::Document::new().title("/page").block(code);
+    let mut all = vec![scripted::data_page("/page", &PageData::Document(doc))];
+    for kind in ["code_block", "paragraph", "box"] {
+        all.push(interactive_page("/page", &one_text(kind, &lines)));
+    }
+    for (n, page) in all.iter().enumerate() {
+        let server = scripted::Server::default();
+        server.answer("/page", scripted::Answer::frames(page));
+        let h = open(cx, Rc::new(server));
+        go(&h, cx, "/page");
+        h.ready(cx).await;
+        let tab = active(&h, cx);
+        wheel(&h, cx, tab, px(-3_000.));
+        let before = scrolled(&h, cx, tab);
+        assert_eq!(before, Lu::whole_px(3_000), "{n}");
+        // It is on every line, so also on those in view.
+        h.update(cx, |w, cx| w.find_text("line", cx));
+        let first = known(&h, cx, tab).unwrap().1.unwrap();
+        assert!(first > 100, "{n}: {first}");
+        assert_eq!(scrolled(&h, cx, tab), before, "{n}");
+        let (current, _) = marks_seen(&h, cx, tab);
+        assert_eq!(current.len(), 1, "{n}");
+        // The one before it is on the line above, which is not in view.
+        h.update(cx, |w, cx| w.find_step(false, cx));
+        assert_eq!(known(&h, cx, tab).unwrap().1, Some(first - 1), "{n}");
+        assert!(scrolled(&h, cx, tab) < before, "{n}");
+    }
+}
+
+/// While no match is the current one, as in a page gone back to, the next one and the one before are so
+/// from where the reader is.
+#[gpui_kit::test]
+async fn a_step_without_a_current_match_is_from_where_the_reader_is(cx: &mut TestAppContext) {
+    for (kind, forward) in [
+        (Document, true),
+        (Document, false),
+        (Interactive, true),
+        (Interactive, false),
+    ] {
+        let server = scripted::Server::default();
+        let (h, [one, _]) = pages(cx, &server, [kind, Document]).await;
+        h.press(cx, "secondary-f", 1);
+        h.types(cx, "order");
+        read_at(&h, cx, one, 120);
+        let next = scripted::Answer::frames(&orders("/next", &[3]));
+        server.answer("/next", next);
+        let again = scripted::Answer::frames(&orders_in(kind, "/one", &ONE));
+        server.answer("/one", again);
+        h.update(cx, |w, cx| w.click_link("/next", cx));
+        h.ready(cx).await;
+        h.update(cx, |w, cx| w.back(cx));
+        h.ready(cx).await;
+        assert_eq!(in_view(&h, cx, one)[0], 120, "where it was left");
+        assert_eq!(known(&h, cx, one), Some((3, None)));
+        h.update(cx, |w, cx| w.find_step(forward, cx));
+        // Paragraph 150, or 90.
+        let expected = if forward { 2 } else { 1 };
+        assert_eq!(known(&h, cx, one), Some((3, Some(expected))), "{kind:?}");
+        assert_eq!(marks_seen(&h, cx, one).0.len(), 1, "{kind:?}");
+    }
+}
+
+/// The row with the current match goes as the reader scrolls on in a long list. The next one is where
+/// they are, not at the top of the page.
+#[gpui_kit::test]
+async fn the_next_match_in_a_long_list_is_where_the_reader_is(cx: &mut TestAppContext) {
+    let (h, tabs, _server) = example_squares(cx, &["/archive"]).await;
+    let tab = tabs[0];
+    h.update(cx, |w, cx| w.find_text("order", cx));
+    for _ in 0..5 {
+        h.update(cx, |w, cx| w.find_step(true, cx));
+    }
+    assert_eq!(known(&h, cx, tab).unwrap().1, Some(5));
+    wheel(&h, cx, tab, px(-100_000.));
+    h.until(cx, "the rows there", |w, _| {
+        let found = w.tabs().found_in(tab);
+        found.is_some_and(|f| f.current.is_none() && f.matches > 10)
+    })
+    .await;
+    drawn(&h, cx);
+    let at = |h: &Harness, cx: &mut TestAppContext| {
+        drawn(h, cx);
+        let at = h.update(cx, |w, _| w.page_scroll()).unwrap();
+        (at.block, at.offset)
+    };
+    let was = at(&h, cx);
+    h.update(cx, |w, cx| w.find_step(true, cx));
+    assert!(at(&h, cx) >= was, "{:?}", row(&h, cx));
+    assert_eq!(marks_seen(&h, cx, tab).0.len(), 1);
+}
+
+/// The button for the next match is let go of while a page changed and is not drawn yet, as with every
+/// part of one that comes in parts: it goes to the match after the current one all the same.
+#[gpui_kit::test]
+async fn a_step_while_a_page_changed_goes_to_the_next_match(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tab) = page_of(cx, &server, TEXTS).await;
+    resize(&h, cx, 1000., 1600.);
+    server.answer("/two", scripted::Answer::frames(&orders("/two", &TWO)));
+    for several in [false, true] {
+        if several {
+            beside(&h, cx, "/two").await;
+            stage(&h, cx, StageMove::Focus(tab));
+        }
+        h.update(cx, |w, cx| w.find_text("nothing", cx));
+        h.update(cx, |w, cx| w.find_text("order", cx));
+        h.update(cx, |w, cx| w.find_step(true, cx));
+        let current = known(&h, cx, tab).unwrap().1.unwrap();
+        let opens = h.update(cx, |w, _| w.tabs().tab(tab).unwrap().page_node("opens"));
+        let next = h.frame(cx, |w, _| w.find("find-next").bounds()).center();
+        mouse(&h, cx, next, MouseButton::Left, true);
+        let view = h.view.clone();
+        let both = cx.update_window(h.window, |_, w, cx| {
+            // A part of the page opens (or closes), after everything that is found before it.
+            view.update(cx, |b, cx| b.click_page(tab, opens.unwrap(), cx));
+            let released = MouseUpEvent {
+                button: MouseButton::Left,
+                position: next,
+                click_count: 1,
+                ..Default::default()
+            };
+            w.dispatch_event(released.to_platform_input(), cx);
+        });
+        both.expect("the window is open");
+        let found = known(&h, cx, tab).unwrap();
+        assert_eq!(found.1, Some(current + 1), "{several}: {:?}", row(&h, cx));
+    }
+}
+
+/// What find waits for a frame with goes with its query, and with the square it is about.
+#[gpui_kit::test]
+async fn what_find_waits_for_goes_with_its_query(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, [one, two]) = pages(cx, &server, [Interactive, Document]).await;
+    let here = scrolled(&h, cx, one);
+    // The query is cleared before that frame, or find is closed; with a step to go too, or not. The second
+    // time find knows already where the texts are, and has gone there but for the scrolling.
+    for (close, step) in [(false, false), (false, true), (true, false), (true, true)] {
+        h.update(cx, |w, cx| {
+            w.find_text("order 150", cx);
+            if step {
+                w.find_step(true, cx);
+            }
+            match close {
+                true => w.close_find(cx),
+                false => w.find_text("", cx),
+            }
+        });
+        assert_eq!((said(&h, cx, one), known(&h, cx, one)), (None, None));
+        assert_eq!(scrolled(&h, cx, one), here, "{close}, {step}");
+    }
+    // Nor does who types two queries at once go on from where the first was found, which nobody saw.
+    h.update(cx, |w, cx| w.find_text("row", cx));
+    assert_eq!(known(&h, cx, one), Some((197, Some(0))));
+    h.update(cx, |w, cx| {
+        w.find_text("order 150", cx);
+        w.find_text("row", cx);
+    });
+    assert_eq!(known(&h, cx, one), Some((197, Some(0))));
+    assert_eq!(scrolled(&h, cx, one), here);
+    h.update(cx, |w, cx| w.close_find(cx));
+    drawn(&h, cx);
+    // A step that was for the query before is not made for the next one: no square scrolls for it.
+    let beside = scrolled(&h, cx, two);
+    h.update(cx, |w, cx| {
+        w.find_text("row", cx);
+        w.find_step(false, cx);
+        w.find_step(false, cx);
+        w.find_text("order", cx);
+    });
+    assert_eq!(known(&h, cx, one), Some((3, Some(0))));
+    assert_eq!(scrolled(&h, cx, two), beside);
+    h.update(cx, |w, cx| w.close_find(cx));
+    drawn(&h, cx);
+    // The square goes to the bar: when it is back nothing was gone to in it.
+    let dock = |h: &Harness, cx: &mut TestAppContext| {
+        h.update(cx, |w, cx| {
+            w.find_text("order", cx);
+            w.apply_stage(StageMove::DockToBar(one), cx).unwrap();
+        });
+        drawn(h, cx);
+    };
+    dock(&h, cx);
+    pull(&h, cx, one);
+    assert_eq!(known(&h, cx, one), Some((3, None)));
+    let (current, others) = marks_seen(&h, cx, one);
+    assert_eq!((current.len(), others.len()), (0, 1));
+    // Nor does it take the current match from where the user went to one since.
+    h.update(cx, |w, cx| w.close_find(cx));
+    stage(&h, cx, StageMove::Focus(one));
+    dock(&h, cx);
+    h.update(cx, |w, cx| w.find_step(true, cx));
+    assert_eq!(known(&h, cx, two), Some((5, Some(0))));
+    pull(&h, cx, one);
+    let current = [one, two].map(|tab| known(&h, cx, tab).unwrap().1);
+    assert_eq!(current, [None, Some(0)]);
+}
+
+/// A step into a square whose page was not drawn since find opened brings the match there into view too.
+#[gpui_kit::test]
+async fn a_step_goes_into_a_page_not_drawn_since_find_opened(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, [one, two]) = pages(cx, &server, [Document, Interactive]).await;
+    h.update(cx, |w, cx| {
+        w.find_text("order", cx);
+        w.find_step(false, cx);
+    });
+    let current = [one, two].map(|tab| known(&h, cx, tab).unwrap().1);
+    assert_eq!(current, [None, Some(4)]);
+    assert_eq!(marks_seen(&h, cx, two).0.len(), 1);
+}
+
+/// Of a match gone to that is not in the page any more once a frame is drawn nothing is brought into view:
+/// not where it was before.
+#[gpui_kit::test]
+async fn a_match_that_went_before_its_frame_scrolls_nothing(cx: &mut TestAppContext) {
+    let ops = "create 1 box\nroot 1\n\
+         create 2 disclosure fallback=box\nset 2 key=\"opens\" checked=true toggles=\"more\"\ninsert 1 0 2\n\
+         create 3 text\ntext 3 \"More\"\ninsert 2 0 3\n\
+         create 4 image fallback=text\nset 4 src=\"/none.png\" image_width=60 image_height=3000\n\
+         insert 1 1 4\n\
+         create 5 box\nset 5 key=\"more\"\ninsert 1 2 5\n\
+         create 6 text\ntext 6 \"An order\"\ninsert 5 0 6\n\
+         create 7 image fallback=text\nset 7 src=\"/none.png\" image_width=60 image_height=3000\n\
+         insert 1 3 7";
+    let (h, tab) = page_of(cx, &scripted::Server::default(), ops).await;
+    h.update(cx, |w, cx| w.find_text("order", cx));
+    assert!(scrolled(&h, cx, tab) > Lu::whole_px(1_000));
+    wheel(&h, cx, tab, px(10_000.));
+    h.update(cx, |w, cx| {
+        w.find_step(true, cx);
+        let opens = w.active().page_node("opens").unwrap();
+        w.click_page(tab, opens, cx);
+    });
+    assert_eq!(known(&h, cx, tab), Some((0, None)));
+    assert_eq!(scrolled(&h, cx, tab), Lu::ZERO);
+}
+
+/// Where the same frame has a match that was gone to and something new with the focus, it is the match that
+/// comes into view: that is what was asked for last.
+#[gpui_kit::test]
+async fn a_match_gone_to_comes_into_view_before_what_got_the_focus(cx: &mut TestAppContext) {
+    let ops = "create 1 box\nroot 1\n\
+         create 2 text\ntext 2 \"An order\"\ninsert 1 0 2\n\
+         create 3 image fallback=text\nset 3 src=\"/none.png\" image_width=60 image_height=3000\n\
+         insert 1 1 3\n\
+         create 4 button fallback=box\nset 4 key=\"low\"\ninsert 1 2 4\n\
+         create 5 text\ntext 5 \"Go\"\ninsert 4 0 5";
+    let (h, tab) = page_of(cx, &scripted::Server::default(), ops).await;
+    h.update(cx, |w, cx| w.find_text("order", cx));
+    drawn(&h, cx);
+    let there = place(&h, cx, tab, "low");
+    assert!(there.top() > px(2_000.));
+    let page = in_square(&h, cx, tab, |s, _| s.find("page").bounds());
+    press_at(&h, cx, page.center());
+    // The keyboard is what the user uses.
+    h.press(cx, "x", 1);
+    let view = h.view.clone();
+    let both = cx.update_window(h.window, |_, w, cx| {
+        w.focus_next(cx);
+        view.update(cx, |b, cx| b.find_step(true, cx));
+    });
+    both.expect("the window is open");
+    assert!(focused(&h, cx, tab, "low"));
+    assert_eq!(scrolled(&h, cx, tab), Lu::ZERO);
+    assert_eq!(marks_seen(&h, cx, tab).0.len(), 1);
+}
+
+/// A document's own key goes to a match while its square changed and is not drawn yet, or as it leaves the
+/// stage: the current match of the page beside it is none any more, and is not one again.
+#[gpui_kit::test]
+async fn a_match_gone_to_in_a_page_that_changed_is_the_only_one(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    for leaves in [false, true] {
+        let (h, [one, two]) = pages(cx, &server, [Interactive, Document]).await;
+        h.update(cx, |w, cx| w.find_text("order", cx));
+        assert_eq!(known(&h, cx, one), Some((3, Some(0))));
+        let (answer, _body) = scripted::Answer::fed();
+        server.answer("/next", answer);
+        h.update(cx, |w, cx| {
+            let document = w.document_of(two).cloned().unwrap();
+            document.update(cx, |d, cx| d.find_next(cx));
+            if leaves {
+                w.apply_stage(StageMove::DockToBar(two), cx).unwrap();
+            } else {
+                w.apply_stage(StageMove::Focus(two), cx).unwrap();
+                w.click_link("/next", cx);
+            }
+        });
+        assert_eq!(marks(&h, cx, two), (5, Some(0)));
+        assert_eq!(known(&h, cx, one), Some((3, None)), "{leaves}");
+        assert_eq!(marks_seen(&h, cx, one).0, [], "{leaves}");
+    }
+}
+
+/// A match of a page that is left is none of the next one, also where both end with the same words.
+#[gpui_kit::test]
+async fn a_page_gone_to_has_no_current_match(cx: &mut TestAppContext) {
+    use rweb::data::PageData;
+    use rweb::doc::{DocBlock, Document as Doc};
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    let page = |path: &str| {
+        let texts = (0..50).map(|n| DocBlock::text(format!("An order, number {n} of {path}")));
+        let doc = Doc::new().title(path).blocks(texts);
+        let doc = doc.block(DocBlock::text("Order at the foot of every page"));
+        scripted::Answer::frames(&scripted::data_page(path, &PageData::Document(doc)))
+    };
+    for path in ["/one", "/next", "/beside"] {
+        server.answer(path, page(path));
+    }
+    go(&h, cx, "/one");
+    h.ready(cx).await;
+    let one = active(&h, cx);
+    let two = beside(&h, cx, "/beside").await;
+    stage(&h, cx, StageMove::Focus(one));
+    h.press(cx, "secondary-f", 1);
+    h.types(cx, "order");
+    // To the last match of the page, at its foot.
+    h.press(cx, "enter", 50);
+    assert_eq!(known(&h, cx, one), Some((51, Some(50))));
+    h.update(cx, |w, cx| w.click_link("/next", cx));
+    h.ready(cx).await;
+    assert_eq!(h.document_title(cx), "/next");
+    // It is read from its top, and its first match is the next.
+    assert_eq!(in_view(&h, cx, one)[0], 0);
+    assert_eq!(known(&h, cx, one), Some((51, None)));
+    assert_eq!(row(&h, cx).as_deref(), Some("102 hits · 2 squares"));
+    h.press(cx, "enter", 1);
+    assert_eq!(known(&h, cx, one), Some((51, Some(0))));
+    assert_eq!(known(&h, cx, two), Some((51, None)));
+}
+
 /// The document a match was gone to in is not the only one that can have the current match: there are its
 /// keys, and squares that come and go.
 #[gpui_kit::test]
@@ -371,8 +811,8 @@ async fn one_match_is_the_current_one_whoever_goes_to_it(cx: &mut TestAppContext
     assert_eq!(row(&h, cx).as_deref(), Some("1 of 3"));
     stage(&h, cx, StageMove::Solo(two));
     assert_eq!(row(&h, cx).as_deref(), Some("5 hits"));
-    // Nor one on another desk.
-    assert_eq!(next(&h, cx), [None, Some(0)]);
+    // Nor one on another desk. The reader is there still where that one is.
+    assert_eq!(next(&h, cx), [None, Some(2)]);
     stage(&h, cx, StageMove::AddDesk);
     server.answer("/three", scripted::Answer::frames(&orders("/three", &[9])));
     go(&h, cx, "/three");
@@ -953,10 +1393,15 @@ async fn a_match_is_marked_on_every_line_it_is_on(cx: &mut TestAppContext) {
     for (n, top) in lines.iter().enumerate() {
         assert!((*top - lines[0] - line * n as f32).abs() < px(1.));
     }
-    // One of two words has a part on each of two lines where the second begins a line.
+    // One of two words has a part on each of two lines where the second begins a line. They overlap, so
+    // every word is in one of them.
     let pairs = count(&h, cx, "tea tea");
     assert_eq!(known(&h, cx, tab).unwrap().0, 199);
-    assert_eq!(pairs.len(), 199 + lines.len() - 1);
+    assert_eq!(starts(&pairs), lines);
+    assert!(words.iter().all(|word| {
+        let mut on_line = pairs.iter().filter(|m| m.top() == word.top());
+        on_line.any(|m| m.left() <= word.left() && word.right() <= m.right())
+    }));
     // After a break of the text's own.
     let last = count(&h, cx, "last");
     assert_eq!(last.len(), 1);
@@ -1103,6 +1548,41 @@ async fn a_page_that_changes_keeps_its_current_match(cx: &mut TestAppContext) {
     read_at(&h, cx, tab, ONE[1]);
     let (current, others) = marks_seen(&h, cx, tab);
     assert_eq!((current.len(), others.len()), (0, 1));
+}
+
+/// Every node of a page that its server started again is another one: the current match does not go to
+/// whatever has its number by then.
+#[gpui_kit::test]
+async fn a_page_started_again_does_not_move_its_current_match(cx: &mut TestAppContext) {
+    let (_rt, server, _clock) = serve_driving();
+    let h = open_delivery(cx, &server.origin(), 1).await;
+    resize(&h, cx, 1000., 1000.);
+    let tab = active(&h, cx);
+    // The `e` of the button that says "Save".
+    h.update(cx, |w, cx| w.find_text("e", cx));
+    let in_save = |h: &Harness, cx: &mut TestAppContext| {
+        let (current, _) = marks_seen(h, cx, tab);
+        let save = place(h, cx, tab, "save");
+        current.first().map(|mark| save.contains(&mark.center()))
+    };
+    for _ in 0..known(&h, cx, tab).unwrap().0 {
+        if in_save(&h, cx) == Some(true) {
+            break;
+        }
+        h.update(cx, |w, cx| w.find_step(true, cx));
+    }
+    assert_eq!(in_save(&h, cx), Some(true));
+    server.swap(next_version());
+    h.update(cx, |w, cx| {
+        let gift = w.active().page_node("gift").unwrap();
+        w.click_page(tab, gift, cx);
+    });
+    h.until(cx, "the page started again", |w, _| {
+        w.active().notice() == Some(rweb_runtime::guest::STARTED_AGAIN)
+            && matches!(w.active().load_state(), LoadState::Ready { .. })
+    })
+    .await;
+    assert_eq!(in_save(&h, cx), None, "{:?}", row(&h, cx));
 }
 
 /// The first frame that shows what came has its marks.
@@ -1362,4 +1842,404 @@ async fn find_shows_where_the_user_is_and_what_can_be_done(cx: &mut TestAppConte
     assert_eq!(row(&h, cx).as_deref(), Some("No hits"));
     assert_eq!(on(&h, cx), [false, false]);
     assert_eq!(stops(&h, cx), ["find-close"]);
+}
+
+/// Find's row takes from the squares the height it has. Where that is what a prompt can be answered with,
+/// the row goes, and is there again once it was answered: find stays open all the while.
+#[gpui_kit::test]
+async fn the_find_row_gives_way_to_a_prompt(cx: &mut TestAppContext) {
+    let (h, tabs) = asked_in_a_corner(cx, &[Capability::ClipboardRead]).await;
+    let corner = tabs[0];
+    stage(&h, cx, StageMove::Focus(corner));
+    let has_row = |h: &Harness, cx: &mut TestAppContext| {
+        assert_eq!(query(h, cx).as_deref(), Some("e"));
+        h.frame(cx, |w, _| w.try_find("find-bar").is_some())
+    };
+    h.update(cx, |w, cx| w.find_text("e", cx));
+    resize(&h, cx, 1000., 700.);
+    assert!(has_row(&h, cx));
+    resize(&h, cx, 1000., 420.);
+    assert!(!has_row(&h, cx));
+    // The question is read a line at a time to its end, and "Deny" comes into sight whole.
+    let step = ScrollDelta::Pixels(point(px(0.), px(-2.)));
+    let mut read = px(0.);
+    let mut turns = 0;
+    while !in_sight(&h, cx, corner, "prompt-deny") {
+        let (prompt, text) = in_square(&h, cx, corner, |s, _| {
+            let text = s.find("prompt-text").bounds();
+            (s.find("prompt").bounds(), text)
+        });
+        let line = text.size.height / 3.;
+        if prompt.top() - text.top() <= read && prompt.size.height >= line {
+            read = text.size.height.min(prompt.bottom() - text.top());
+        }
+        in_square(&h, cx, corner, |s, cx| s.scroll("prompt", step, cx));
+        drawn(&h, cx);
+        turns += 1;
+        assert!(turns < 100, "\"Deny\" does not come into sight");
+    }
+    let text = in_square(&h, cx, corner, |s, _| s.find("prompt-text").bounds());
+    assert_eq!(read, text.size.height);
+    // What is typed for find goes into no page now, nor does that of who asks for find only now.
+    let view = h.view.clone();
+    let types_in = |h: &Harness, cx: &mut TestAppContext| {
+        h.press(cx, "x", 1);
+        h.frame(cx, |w, cx| {
+            let view = view.read(cx);
+            let of_find = view.find_field().focus_handle(cx).is_focused(w);
+            (view.field_with_focus(w, cx).is_some(), of_find)
+        })
+    };
+    assert_eq!(types_in(&h, cx), (true, false), "in the field of its page");
+    h.press(cx, "secondary-f", 1);
+    assert_eq!(types_in(&h, cx), (false, false));
+    resize(&h, cx, 1000., 700.);
+    h.press(cx, "secondary-f", 1);
+    drawn(&h, cx);
+    assert_eq!(types_in(&h, cx), (false, true));
+    h.update(cx, |w, cx| w.find_text("e", cx));
+    resize(&h, cx, 1000., 420.);
+    assert_eq!(types_in(&h, cx), (false, false));
+    assert!(!has_row(&h, cx));
+    h.update(cx, |w, cx| {
+        w.answer_prompt(rweb_runtime::caps::Answer::Deny, cx);
+    });
+    drawn(&h, cx);
+    assert!(has_row(&h, cx));
+}
+
+#[gpui_kit::test]
+async fn escape_closes_find_while_its_row_gives_way(cx: &mut TestAppContext) {
+    let (h, tabs) = asked_in_a_corner(cx, &[Capability::ClipboardRead]).await;
+    stage(&h, cx, StageMove::Focus(tabs[0]));
+    resize(&h, cx, 1000., 420.);
+    h.press(cx, "secondary-f", 1);
+    drawn(&h, cx);
+    assert!(query(&h, cx).is_some());
+    assert!(h.frame(cx, |w, _| w.try_find("find-bar").is_none()));
+    h.press(cx, "escape", 1);
+    assert_eq!(query(&h, cx), None);
+}
+
+/// Has an input method compose `text` in the find field.
+fn compose(h: &Harness, cx: &mut TestAppContext, text: &str) {
+    let field = h.update(cx, |w, _| w.find_field().clone());
+    h.frame(cx, |w, cx| {
+        TestInput::new(handler(&field), w).compose_text(None, text, None, cx);
+    });
+}
+
+/// Who closes find while they compose text in its field has closed it.
+#[gpui_kit::test]
+async fn find_closed_while_text_is_composed_stays_closed(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, [one, two]) = articles(cx, &server).await;
+    for close in ["escape", "find-close"] {
+        h.press(cx, "secondary-f", 1);
+        h.types(cx, "or");
+        compose(&h, cx, "der");
+        match close {
+            "escape" => h.press(cx, close, 1),
+            _ => h.frame(cx, |w, cx| w.click(close, cx)),
+        }
+        assert_eq!((query(&h, cx), row(&h, cx)), (None, None), "{close}");
+        assert_eq!([one, two].map(|t| marks(&h, cx, t).0), [0, 0], "{close}");
+    }
+}
+
+/// What was being composed stands as it is when the field loses the focus, however it does, and is
+/// searched for.
+#[gpui_kit::test]
+async fn what_was_composed_for_find_stands_and_is_searched(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, [one, two]) = articles(cx, &server).await;
+    let field = h.update(cx, |w, _| w.find_field().clone());
+    // In the page of the active square, in the other one, and with the keyboard.
+    for leave in [Some(one), Some(two), None] {
+        h.press(cx, "secondary-f", 1);
+        h.types(cx, "or");
+        compose(&h, cx, "der");
+        match leave {
+            Some(tab) => {
+                let there = in_square(&h, cx, tab, |s, _| s.find("page").bounds()).center();
+                press_at(&h, cx, there);
+            }
+            None => h.press(cx, "tab", 1),
+        }
+        let composed = in_field(&h, cx, &field);
+        assert_eq!((&*composed.0, composed.1), ("order", None), "{leave:?}");
+        assert_eq!(query(&h, cx).as_deref(), Some("order"), "{leave:?}");
+        assert_eq!(known(&h, cx, two).unwrap().0, 5, "{leave:?}");
+    }
+}
+
+/// Escape is for what is over the page first, then for a selection in it, then for find.
+#[gpui_kit::test]
+async fn escape_closes_find_from_wherever_the_user_is(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, [one, _]) = articles(cx, &server).await;
+    let shows_engine = |h: &Harness, cx: &mut TestAppContext| {
+        drawn(h, cx);
+        h.frame(cx, |w, _| w.try_find("engine-info").is_some())
+    };
+    h.update(cx, |w, cx| w.toggle_engine_info(cx));
+    assert!(shows_engine(&h, cx));
+    h.press(cx, "secondary-f", 1);
+    h.types(cx, "order");
+    h.press(cx, "escape", 1);
+    assert_eq!(
+        (shows_engine(&h, cx), query(&h, cx).is_some()),
+        (false, true)
+    );
+    // Reading on where the match is.
+    let there = in_square(&h, cx, one, |s, _| s.find("page").bounds()).center();
+    press_at(&h, cx, there);
+    let selected = |h: &Harness, cx: &mut TestAppContext| {
+        h.update(cx, |w, cx| {
+            w.document_of(one).unwrap().read(cx).selected_text()
+        })
+    };
+    h.press(cx, "secondary-a", 1);
+    assert_ne!(selected(&h, cx), "");
+    h.press(cx, "escape", 1);
+    assert_eq!(
+        (selected(&h, cx), query(&h, cx).is_some()),
+        (String::new(), true)
+    );
+    h.press(cx, "escape", 1);
+    assert_eq!(query(&h, cx), None);
+}
+
+/// Who cannot see the row is told what was found as it changes, and what its buttons are.
+#[gpui_kit::test]
+async fn find_says_what_it_is_to_who_cannot_see_it(cx: &mut TestAppContext) {
+    use gpui_kit::accesskit::Role;
+    let server = scripted::Server::default();
+    let (h, [one, _]) = articles(cx, &server).await;
+    h.press(cx, "secondary-f", 1);
+    for query in ["order", "no such word"] {
+        h.update(cx, |w, cx| w.find_text(query, cx));
+        drawn(&h, cx);
+        let roles = h.frame(cx, |w, _| {
+            let hits = w.within(("square", one)).find("hits").role();
+            let ids = ["find-count", "find-previous", "find-next", "find-close"];
+            (hits, ids.map(|id| w.find(id).role()))
+        });
+        let button = Some(Role::Button);
+        let expected = [Some(Role::Status), button, button, button];
+        assert_eq!(roles, (Some(Role::Label), expected), "{query}");
+    }
+}
+
+// --- The marks of a text by itself, which the toolkit draws ------------------------------------
+
+/// Lays text out as a system does that shapes it: Hebrew from right to left, and `fi` as one glyph. The
+/// glyphs are in the order they are seen in, from the left, but from the right in a text that begins with
+/// Hebrew; and each has the number of its letter.
+struct Scripts(gpui_kit::NoopTextSystem, std::sync::Mutex<Vec<u32>>);
+
+impl Scripts {
+    fn new() -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self(gpui_kit::NoopTextSystem, Default::default()))
+    }
+
+    /// Whether a frame painted `letter` since this was asked last.
+    fn painted(&self, letter: char) -> bool {
+        std::mem::take(&mut *self.1.lock().unwrap()).contains(&u32::from(letter))
+    }
+}
+
+impl gpui_kit::PlatformTextSystem for Scripts {
+    fn add_fonts(&self, fonts: Vec<std::borrow::Cow<'static, [u8]>>) -> gpui_kit::Result<()> {
+        self.0.add_fonts(fonts)
+    }
+    fn all_font_names(&self) -> Vec<String> {
+        self.0.all_font_names()
+    }
+    fn font_id(&self, font: &gpui_kit::Font) -> gpui_kit::Result<gpui_kit::FontId> {
+        self.0.font_id(font)
+    }
+    fn font_metrics(&self, id: gpui_kit::FontId) -> gpui_kit::FontMetrics {
+        self.0.font_metrics(id)
+    }
+    fn typographic_bounds(
+        &self,
+        id: gpui_kit::FontId,
+        glyph: gpui_kit::GlyphId,
+    ) -> gpui_kit::Result<Bounds<f32>> {
+        self.0.typographic_bounds(id, glyph)
+    }
+    fn advance(
+        &self,
+        id: gpui_kit::FontId,
+        glyph: gpui_kit::GlyphId,
+    ) -> gpui_kit::Result<gpui_kit::Size<f32>> {
+        self.0.advance(id, glyph)
+    }
+    fn glyph_for_char(&self, id: gpui_kit::FontId, ch: char) -> Option<gpui_kit::GlyphId> {
+        self.0.glyph_for_char(id, ch)
+    }
+    fn glyph_raster_bounds(
+        &self,
+        params: &gpui_kit::RenderGlyphParams,
+    ) -> gpui_kit::Result<Bounds<gpui_kit::DevicePixels>> {
+        self.1.lock().unwrap().push(params.glyph_id.0);
+        self.0.glyph_raster_bounds(params)
+    }
+    fn rasterize_glyph(
+        &self,
+        params: &gpui_kit::RenderGlyphParams,
+        bounds: Bounds<gpui_kit::DevicePixels>,
+    ) -> gpui_kit::Result<(gpui_kit::Size<gpui_kit::DevicePixels>, Vec<u8>)> {
+        self.0.rasterize_glyph(params, bounds)
+    }
+    fn layout_line(
+        &self,
+        text: &str,
+        size: Pixels,
+        runs: &[gpui_kit::FontRun],
+    ) -> gpui_kit::LineLayout {
+        let mut line = self.0.layout_line(text, size, runs);
+        for run in &mut line.runs {
+            // Every letter is as wide as any other one, and so is a ligature.
+            let second = |at: usize| text[..at].ends_with('f') && text[at..].starts_with('i');
+            run.glyphs.retain(|g| !second(g.index));
+            let hebrew = |g: &gpui_kit::ShapedGlyph| {
+                text[g.index..].starts_with(|c| ('\u{590}'..='\u{5ff}').contains(&c))
+            };
+            let from = run.glyphs.iter().position(hebrew);
+            let to = run.glyphs.iter().rposition(hebrew);
+            if let Some((from, to)) = from.zip(to) {
+                let turned = &mut run.glyphs[from..=to];
+                let mut at: Vec<_> = turned.iter().map(|g| g.index).collect();
+                at.reverse();
+                for (g, index) in turned.iter_mut().zip(at) {
+                    g.index = index;
+                }
+            }
+            for (n, g) in run.glyphs.iter_mut().enumerate() {
+                g.position.x = size * 0.6 * n as f32;
+                g.id.0 = text[g.index..].chars().next().map_or(0, u32::from);
+            }
+            line.width = size * 0.6 * run.glyphs.len() as f32;
+            if run.glyphs.last().is_some_and(|g| g.index == 0 && hebrew(g)) {
+                run.glyphs.reverse();
+            }
+        }
+        line
+    }
+    fn recommended_rendering_mode(
+        &self,
+        id: gpui_kit::FontId,
+        size: Pixels,
+    ) -> gpui_kit::TextRenderingMode {
+        self.0.recommended_rendering_mode(id, size)
+    }
+}
+
+/// Marks are where the letters are, and a match is gone to, in a text by itself as in a paragraph: also
+/// where it is read from right to left, and where one glyph is two letters.
+#[gpui_kit::test]
+async fn a_match_is_marked_where_its_letters_are(cx: &mut TestAppContext) {
+    let scripts = Scripts::new();
+    let mut app = TestAppContext::build_with_text_system(cx.dispatcher.clone(), None, scripts);
+    let cx = &mut app;
+    let one = px(14. * 0.6);
+    let page = |text: &str| {
+        format!(
+            "create 1 box\nroot 1\n\
+             create 9 image fallback=text\nset 9 src=\"/none.png\" image_width=60 image_height=3000\n\
+             insert 1 0 9\n\
+             create 2 box\nset 2 key=\"alone\"\ninsert 1 1 2\n\
+             create 3 text\ntext 3 \"{text}\"\ninsert 2 0 3"
+        )
+    };
+    // The words are `ab `, seven letters of which the first is at the right, ` cd, a `, and `file` in
+    // three glyphs.
+    let mixed = [
+        ("\u{5e9}\u{5dc}", 8..10),
+        ("\u{5e2}", 4..5),
+        ("b", 1..2),
+        ("cd", 11..13),
+        ("i", 17..18),
+        ("f", 17..18),
+        ("fi", 17..18),
+        ("il", 17..19),
+        ("e", 19..20),
+    ];
+    let turned = [
+        ("\u{5e9}\u{5dc}", 5..7),
+        ("\u{5dd} \u{5e2}", 1..4),
+        ("\u{5d5}", 4..5),
+        ("\u{5e2}\u{5d3}", 0..2),
+    ];
+    let words = "\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{5e2}";
+    for (text, finds) in [
+        (format!("ab {words}\u{5d5} cd, a file"), &mixed[..]),
+        (format!("{words}\u{5d3}"), &turned[..]),
+    ] {
+        let (h, tab) = page_of(cx, &scripted::Server::default(), &page(&text)).await;
+        for (query, at) in finds {
+            h.update(cx, |w, cx| w.close_find(cx));
+            wheel(&h, cx, tab, px(10_000.));
+            h.update(cx, |w, cx| w.find_text(query, cx));
+            assert_eq!(known(&h, cx, tab), Some((1, Some(0))), "{query}");
+            assert!(scrolled(&h, cx, tab) > Lu::whole_px(1_000), "{query}");
+            let (current, others) = marks_seen(&h, cx, tab);
+            assert_eq!((current.len(), others.len()), (1, 0), "{query}");
+            let text = place(&h, cx, tab, "alone");
+            let marked = [current[0].left(), current[0].right()].map(|x| (x - text.left()) / one);
+            let expected = [at.start as f32, at.end as f32];
+            let near = |(a, b): (f32, f32)| (a - b).abs() < 0.1;
+            assert!(
+                marked.into_iter().zip(expected).all(near),
+                "{query}: {marked:?}"
+            );
+        }
+    }
+    cx.quit();
+}
+
+/// Of a long paragraph and of code no more is painted than is in view, marks or not.
+#[gpui_kit::test]
+async fn what_is_out_of_view_of_a_long_text_is_not_painted(cx: &mut TestAppContext) {
+    let scripts = Scripts::new();
+    let mut app =
+        TestAppContext::build_with_text_system(cx.dispatcher.clone(), None, scripts.clone());
+    let cx = &mut app;
+    for kind in ["paragraph", "code_block"] {
+        let text = format!("A row{}\nZ", "\ntea and tea and more tea".repeat(1_000));
+        let page = one_text(kind, &text);
+        let (h, tab) = page_of(cx, &scripted::Server::default(), &page).await;
+        h.update(cx, |w, cx| w.find_text("e", cx));
+        drawn(&h, cx);
+        scripts.painted('Z');
+        h.update(cx, |_, cx| cx.notify());
+        drawn(&h, cx);
+        assert!(!scripts.painted('Z'), "{kind}");
+        wheel(&h, cx, tab, px(-1_000_000.));
+        assert!(scripts.painted('Z'), "{kind}");
+    }
+    cx.quit();
+}
+
+/// The current match is seen whole, also where the next one begins inside of it.
+#[gpui_kit::test]
+async fn the_current_match_is_seen_whole(cx: &mut TestAppContext) {
+    for kind in ["box", "paragraph", "code_block"] {
+        let page = one_text(kind, "total 1000000");
+        let (h, tab) = page_of(cx, &scripted::Server::default(), &page).await;
+        h.update(cx, |w, cx| w.find_text("000", cx));
+        assert_eq!(known(&h, cx, tab), Some((4, Some(0))));
+        drawn(&h, cx);
+        let quads = h.frame(cx, |w, _| w.painted_quads());
+        let colors = rweb_flow::Theme::default().colors;
+        let color = gpui_kit::Hsla::from(gpui_kit::rgba(colors.find_current.0));
+        let current = quads.iter().position(|q| q.background == color.into());
+        let current = current.unwrap();
+        // Nothing that is painted after it lies over it.
+        let over = quads[current + 1..].iter();
+        let mut over = over.filter(|q| !q.bounds.intersect(&quads[current].bounds).is_empty());
+        assert!(over.next().is_none(), "{kind}");
+    }
 }

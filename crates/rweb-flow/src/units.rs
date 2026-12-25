@@ -167,6 +167,29 @@ impl Rect {
         }
     }
 
+    /// Larger by `by` at each side.
+    #[must_use]
+    pub fn grown(self, by: Lu) -> Rect {
+        Rect {
+            x: self.x - by,
+            y: self.y - by,
+            w: self.w + by * 2,
+            h: self.h + by * 2,
+        }
+    }
+
+    /// What of it is in `other`: nothing high or nothing wide where that is none of it.
+    #[must_use]
+    pub fn within(self, other: Rect) -> Rect {
+        let (x, y) = (self.x.max(other.x), self.y.max(other.y));
+        Rect {
+            x,
+            y,
+            w: (self.right().min(other.right()) - x).max(Lu::ZERO),
+            h: (self.bottom().min(other.bottom()) - y).max(Lu::ZERO),
+        }
+    }
+
     /// Bottom edge.
     pub fn bottom(&self) -> Lu {
         self.y + self.h
