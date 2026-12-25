@@ -953,21 +953,26 @@ struct OverText {
 }
 
 impl OverText {
-    /// Where the first and the last line of the selection are, in the window, when the document is at
+    /// Where the highest and the lowest line of the selection are, in the window, when the document is at
     /// `at`. Of a long one only the blocks at its ends are laid out for it.
     fn selected(&self, at: gpui_kit::Point<Pixels>, cx: &mut App) -> Option<(TileRect, TileRect)> {
         let [first, last] = self.document.update(cx, |d, _| {
             let flow = d.flow_mut();
             let range = flow.selection().non_empty()?;
             let (start, end) = (range.start(), range.end());
-            let ends = [
-                SelectionRange::new(start, end.min(DocPos::new(start.block, u32::MAX))),
-                SelectionRange::new(start.max(DocPos::new(end.block, 0)), end),
-            ];
-            let [first, last] = ends.map(|part| flow.range_rects(part));
-            // One of the ends can be behind the last letter of a block, or before the first of one.
-            let first = first.first().or(last.first()).copied()?;
-            let last = last.last().copied().unwrap_or(first);
+            let mut lines = |block| {
+                let from = start.max(DocPos::new(block, 0));
+                let to = end.min(DocPos::new(block, u32::MAX));
+                flow.range_rects(SelectionRange::new(from, to))
+            };
+            // It can begin behind the last letter of a block, and end before the first of one. The lines of a
+            // block are not all below each other: a table has several beside each other.
+            let mut blocks = start.block..=end.block;
+            let highest = |lines: Vec<Rect>| lines.into_iter().min_by_key(|line| line.y);
+            let first = blocks.find_map(|block| highest(lines(block)))?;
+            let mut blocks = (start.block..=end.block).rev();
+            let lowest = |lines: Vec<Rect>| lines.into_iter().max_by_key(|line| line.bottom());
+            let last = blocks.find_map(|block| lowest(lines(block)))?;
             let column = (flow.column_x(), -flow.scroll_offset());
             Some([first, last].map(|line| line.offset(column.0, column.1)))
         })?;

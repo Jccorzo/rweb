@@ -2224,6 +2224,90 @@ async fn the_buttons_are_never_where_the_pointer_was_let_go(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
+async fn the_buttons_lie_over_nothing_that_is_selected(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
+    let says = [
+        "The first line.",
+        "The second line.",
+        "The third line.",
+        "The fourth line.",
+    ];
+    let page = document(&h, cx, &server, "/a", &says).await;
+    let lines = says.map(|line| words(&h, cx, page, line));
+    // Pressed behind the last letter of a line, and let go before the first of another: neither of the two
+    // is selected.
+    for (from, to, selects) in [(0, 2, 1..3), (0, 3, 1..4), (1, 3, 2..4)] {
+        for before_the_last in [false, true] {
+            let start = point(lines[from].right() + px(30.), lines[from].center().y);
+            let end = match before_the_last {
+                true => point(lines[to].left(), lines[to].center().y),
+                false => point(lines[to].right(), lines[to].center().y),
+            };
+            let selects = match before_the_last {
+                true => selects.start..selects.end - 1,
+                false => selects.clone(),
+            };
+            // The buttons of the one before are gone.
+            h.press(cx, "escape", 1);
+            mouse(&h, cx, start, MouseButton::Left, true);
+            drag_to(&h, cx, end);
+            mouse(&h, cx, end, MouseButton::Left, false);
+            drawn(&h, cx);
+            let all = selected(&h, cx, page);
+            assert_eq!(all.trim(), says[selects.clone()].join("\n\n"));
+            let row = in_square(&h, cx, page, |s, _| s.find("offer").bounds());
+            for line in &lines[selects] {
+                assert!(!row.intersects(line), "{row:?} {line:?}");
+            }
+        }
+    }
+
+    // So it is below the text, where the first line has no room above it.
+    h.press(cx, "escape", 1);
+    let start = point(lines[0].left(), lines[0].center().y);
+    let end = point(lines[2].left(), lines[2].center().y);
+    mouse(&h, cx, start, MouseButton::Left, true);
+    drag_to(&h, cx, end);
+    mouse(&h, cx, end, MouseButton::Left, false);
+    drawn(&h, cx);
+    assert_eq!(selected(&h, cx, page).trim(), says[..2].join("\n\n"));
+    // That is where the pointer was let go, until it is somewhere else.
+    assert_eq!(offered(&h, cx, page), [""; 0]);
+    let header = in_square(&h, cx, page, |s, _| s.find("handle").bounds().center());
+    press_at(&h, cx, header);
+    let row = in_square(&h, cx, page, |s, _| s.find("offer").bounds());
+    assert!(row.top() > lines[1].bottom(), "{row:?} {lines:?}");
+
+    // Nor over a cell of a table that has more lines than the last one, where there is no room above.
+    let long = "that goes on for more than a line of it ".repeat(6);
+    let table = rweb::doc::TableBlock::new(["One", "Two"]).row([&*long, "So"]);
+    let below = (0..60).map(|n| DocBlock::text(format!("Paragraph {n}")));
+    let table = Document::new().block(DocBlock::Table(table)).blocks(below);
+    let table = scripted::data_page("/table", &rweb::data::PageData::Document(table));
+    server.answer("/table", scripted::Answer::frames(&table));
+    go(&h, cx, "/table");
+    h.ready(cx).await;
+    drawn(&h, cx);
+    let [from, to] = ["that goes", "So"].map(|text| words(&h, cx, page, text));
+    let start = point(from.left() + px(1.), from.center().y);
+    let end = point(to.right() - px(1.), to.center().y);
+    mouse(&h, cx, start, MouseButton::Left, true);
+    drag_to(&h, cx, end);
+    mouse(&h, cx, end, MouseButton::Left, false);
+    drawn(&h, cx);
+    let all = selected(&h, cx, page);
+    assert!(all.ends_with("So"), "{all:?} {from:?} {to:?}");
+    // Scrolled until there is no room above.
+    let top = in_square(&h, cx, page, |s, _| s.find("page").bounds().top());
+    let by = f32::from(from.top() - top) - 10.;
+    wheel(&h, cx, page, by);
+    let row = in_square(&h, cx, page, |s, _| s.find("offer").bounds());
+    let second_line = from.bottom() - px(by) + px(1.);
+    assert!(row.top() > second_line, "{row:?} {from:?} {by}");
+}
+
+#[gpui_kit::test]
 async fn the_buttons_have_room_in_a_narrow_square(cx: &mut TestAppContext) {
     let (service, server) = (Service::start(), scripted::Server::default());
     let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
