@@ -1,0 +1,190 @@
+//! What goes to the service of a conversation with the next question, said before the user asks it.
+//!
+//! It is counted once ([`Tabs::goes`]), from the questions and answers there are, the squares beside the
+//! conversation as their chips say it ([`Tabs::chips`]) and the passage that waits, which is all that
+//! [`Tabs::follow_up`] makes the request of. The words are made of that count and nothing else, so that they
+//! cannot say less than what goes.
+
+use std::collections::BTreeSet;
+
+use super::typed::quoted;
+use super::{Chip, ChipState, Tabs};
+use crate::ai::{AskRefused, EXPLAIN, Passage, Piece, PromptSource};
+use crate::providers::AiService;
+use crate::tab::{BrowserTab, shown_title};
+use crate::web::TabKey;
+
+/// How many of the pages that a service has from before are named.
+const MAX_NAMED: usize = 3;
+
+/// What goes to a service with the next question.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Goes {
+    /// Everything that was asked and answered before goes again: it is not the first question.
+    pub conversation: bool,
+    /// The passage that waits does.
+    pub passage: Option<Extent>,
+    /// The text of how many squares it gets that it did not get before: of those beside the conversation
+    /// that go with this question, and of those that went with one before that it is not known to have.
+    pub squares: usize,
+    /// What it has from before and gets again with the conversation, though none of it goes with a
+    /// question now: the oldest first.
+    pub had: Vec<Had>,
+    /// It needs a key that is not there. The question waits for that, and nothing goes.
+    pub lacks_key: bool,
+}
+
+/// How much of a passage there is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Extent {
+    /// All that the user selected.
+    Whole,
+    /// Its start ([`Passage::is_cut`]).
+    Start,
+}
+
+/// Something a service was told of before, which the user may think it does not get any more.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Had {
+    /// The text of the page at this host and path. Its square is locked or left out now, is not beside the
+    /// conversation, or shows another page.
+    Page(String),
+    /// What was said in the conversation with this first question. So it is with its square.
+    Conversation(String),
+    /// A passage of the page at this host and path, or of what was said in a conversation. Its square is
+    /// locked or left out now. (While it is not the passage is no more than what the conversation shows.)
+    Passage(String),
+}
+
+impl Had {
+    /// What it is, in the words of a line about it.
+    fn says(&self) -> String {
+        match self {
+            Self::Page(at) => format!("the text of {}", shown_title(at)),
+            Self::Conversation(question) => format!("the conversation {}", quoted(question)),
+            Self::Passage(of) => format!("a passage of {}", shown_title(of)),
+        }
+    }
+}
+
+impl Goes {
+    /// What the user reads before they ask `service`: who gets what, and where that is.
+    pub fn says(&self, service: &AiService) -> String {
+        if self.lacks_key {
+            return "Nothing is sent while the key is missing.".to_owned();
+        }
+        let mut all = vec!["your question".to_owned()];
+        all.extend(self.conversation.then(|| "this conversation".to_owned()));
+        all.extend(self.passage.map(|extent| match extent {
+            Extent::Whole => "the passage you selected".to_owned(),
+            Extent::Start => "the start of the passage you selected".to_owned(),
+        }));
+        match self.squares {
+            0 => {}
+            1 => all.push("the text of 1 square".to_owned()),
+            n => all.push(format!("the text of {n} squares")),
+        }
+        let (name, way) = (service.id().name(), service.way());
+        format!("Goes to {name}, {way}: {}.", listed(all))
+    }
+
+    /// What `service` has from before, if there is something to say of that.
+    pub fn says_had(&self, service: &AiService) -> Option<String> {
+        let more = self.had.len().saturating_sub(MAX_NAMED);
+        let mut all: Vec<_> = self.had.iter().take(MAX_NAMED).map(Had::says).collect();
+        if self.lacks_key || all.is_empty() {
+            return None;
+        }
+        if more > 0 {
+            all.push(format!("{more} more"));
+        }
+        let it = if all.len() > 1 { "them" } else { "it" };
+        let (name, all) = (service.id().name(), listed(all));
+        Some(format!(
+            "{name} has {all} from before, and gets {it} again."
+        ))
+    }
+}
+
+/// `all` as they stand in a sentence.
+fn listed(mut all: Vec<String>) -> String {
+    let last = all.pop().unwrap_or_default();
+    match all.is_empty() {
+        true => last,
+        false => format!("{} and {last}", all.join(", ")),
+    }
+}
+
+impl Tabs {
+    /// What goes to the service of the conversation in tab `reader` with its next question, when `chips`
+    /// are the squares beside it ([`Tabs::chips`]). `lacks_key`: it cannot be asked for want of a key
+    /// ([`AiService::lacks`]). When it takes no question now nothing goes, and it is said why: the user has
+    /// to start another ([`Tabs::start_another`]), or, for a square that was locked or taken out since, take
+    /// that back.
+    pub fn goes(
+        &self,
+        reader: TabKey,
+        chips: &[Chip],
+        lacks_key: bool,
+    ) -> Result<Goes, AskRefused> {
+        // What of the squares beside it does not go keeps no question back.
+        let conversation = self.takes(reader, std::iter::empty())?;
+        let go = chips.iter().filter(|chip| chip.state == ChipState::Goes);
+        let now: BTreeSet<Piece> = go.map(|chip| self.shows(chip.tab)).collect();
+        let waiting = conversation.waiting().flat_map(|prompt| &prompt.sources);
+        let waiting = waiting.filter_map(|source| source.of.as_ref());
+        let squares: BTreeSet<&Piece> = now.iter().chain(waiting).collect();
+
+        let mut had = Vec::new();
+        for prompt in conversation.had() {
+            let is_away = |source: &&PromptSource| !source.of.iter().all(|of| squares.contains(of));
+            let name = |source: &PromptSource| match source.url.is_empty() {
+                true => Had::Conversation(source.title.clone()),
+                false => Had::Page(source.title.clone()),
+            };
+            had.extend(prompt.sources.iter().filter(is_away).map(name));
+            let passage = prompt.passage.iter();
+            let passage = passage.filter(|passage| self.is_kept_back(reader, &passage.squares));
+            had.extend(passage.map(|passage| Had::Passage(passage.title.clone())));
+        }
+        let mut seen = Vec::new();
+        had.retain(|had| {
+            let is_new = !seen.contains(had);
+            seen.extend(is_new.then(|| had.clone()));
+            is_new
+        });
+        let passage = self.passage_that_waits(reader);
+        let passage = passage.filter(|(_, state)| *state == ChipState::Goes);
+        Ok(Goes {
+            conversation: !conversation.turns().is_empty(),
+            passage: passage.map(|(passage, _)| extent(passage)),
+            squares: squares.len(),
+            had,
+            lacks_key,
+        })
+    }
+
+    /// What the field for the next question of the conversation in tab `reader` says while it is empty:
+    /// what Enter asks then, or whom and about how much.
+    pub fn hint(&self, reader: TabKey, chips: &[Chip]) -> String {
+        let passage = self.passage_that_waits(reader);
+        if passage.is_some_and(|(_, state)| state == ChipState::Goes) {
+            return EXPLAIN.to_owned();
+        }
+        let conversation = self.tab(reader).and_then(BrowserTab::conversation);
+        let name = conversation.map_or("", |conversation| conversation.provider().name());
+        let go = chips.iter().filter(|chip| chip.state == ChipState::Goes);
+        match go.count() {
+            0 => format!("Ask {name}"),
+            1 => format!("Ask {name} about 1 square"),
+            n => format!("Ask {name} about {n} squares"),
+        }
+    }
+}
+
+fn extent(passage: &Passage) -> Extent {
+    match passage.is_cut() {
+        true => Extent::Start,
+        false => Extent::Whole,
+    }
+}

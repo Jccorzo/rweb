@@ -21,6 +21,7 @@
 
 mod asking;
 mod elsewhere;
+mod goes;
 mod typed;
 
 use std::rc::Rc;
@@ -38,8 +39,9 @@ use crate::providers::{ComposerInput, ComposerRefused};
 use crate::tab::{BrowserTab, Nav, Revision, Slot};
 use crate::web::{TabKey, WebProfile, WebSurfaces};
 
-pub use asking::{Chip, ChipState, Followed, Goes, Launched, NotLaunched, Place, ToCompare};
+pub use asking::{Chip, ChipState, Followed, Launched, NotLaunched, Place, ToCompare};
 pub use elsewhere::{Elsewhere, Offer};
+pub use goes::{Extent, Goes, Had};
 pub use typed::{Opens, says_instead};
 
 /// What came of a move ([`Tabs::apply_flying`]).
