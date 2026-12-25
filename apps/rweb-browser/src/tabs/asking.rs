@@ -390,7 +390,8 @@ impl Tabs {
 
     /// Where a question about a passage of square `source` is asked, and with which service: in the first
     /// other conversation on screen that takes it, else in a new one (`None`) with the service the user
-    /// has for that. `None` when nothing of the square goes to a service. A button that offers it and
+    /// has for that. One that is answering is passed over, for another question would stop the answer the
+    /// user waits for. `None` when nothing of the square goes to a service. A button that offers it and
     /// what the button does ask the same.
     pub fn ask_place(
         &self,
@@ -405,7 +406,9 @@ impl Tabs {
             let conversation = self.tab(tab)?.conversation()?;
             let kept = |square| is_kept_from(&self.desks, tab, square);
             let takes = conversation.takes(held.iter().copied(), &kept).is_ok();
-            (takes && !self.is_off_limits(tab)).then_some((Some(tab), conversation.provider()))
+            let is_free = conversation.exchange().streaming().is_none();
+            let takes = takes && is_free && !self.is_off_limits(tab);
+            takes.then_some((Some(tab), conversation.provider()))
         };
         let there = self.beside(source).into_iter().find_map(takes);
         there.or_else(|| {

@@ -1372,6 +1372,18 @@ fn a_selection_goes_to_the_conversation_beside_it_or_to_a_new_one() {
     let to_first = Some((Some(first), ProviderId::ChatGpt));
     let to_second = Some((Some(second), ProviderId::Claude));
     assert_eq!(place(&w, page), to_first);
+    // One that is answering goes on: the next one is asked, and a new one when all of them answer.
+    let answers = |w: &mut Asking, tab| {
+        let _ = w.tabs.ask(tab, AiPrompt::new("When?"), &Keys).unwrap();
+    };
+    answers(&mut w, first);
+    assert_eq!(place(&w, page), to_second);
+    answers(&mut w, second);
+    assert_eq!(place(&w, page), anew);
+    for tab in [first, second] {
+        w.tabs.stop_answer(tab);
+    }
+    assert_eq!(place(&w, page), to_first);
     // Of a conversation, another one.
     assert_eq!(place(&w, first), to_second);
     // Not one that leaves the square out, that is locked, that waits with something it may not send
