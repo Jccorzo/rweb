@@ -347,7 +347,7 @@ fn flow(doc: Document, w: i64, h: i64) -> Flow<rweb_flow::shaper::HarfRustShaper
 fn every_block_kind_lays_out_and_paints() {
     let f = flow(every_kind(), 800, 2000);
     let mut r = Recorder::default();
-    let stats = f.paint(&mut r);
+    let stats = f.paint(&mut r, false);
     assert_eq!(stats.blocks, 9);
     assert!(r.glyphs > 80);
     assert_eq!(r.images, ["https://example.com/i.png"]);
@@ -399,6 +399,46 @@ fn a_table_that_fits_keeps_every_cell_on_one_line() {
         );
         assert!(p.width >= p.shaped.max_width);
     }
+}
+
+#[test]
+fn a_table_breaks_the_words_there_is_no_room_for() {
+    let hash = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+    let mut table = TableBlock::new(["File", "Sum", "Get it"]);
+    table.rows = vec![vec![
+        vec![InlineSpan::text("a.tar.gz")],
+        vec![InlineSpan::code(hash)],
+        vec![InlineSpan::link("/a.tar.gz", "Download")],
+    ]];
+    // The cells of `table` in a view `width` wide: how many lines each has, and whether it is all in
+    // the column.
+    let cells = |table: &TableBlock, width: i64| -> Vec<(usize, bool)> {
+        let mut f = flow(Document::new().block(table.clone().into()), width, 400);
+        let column = f.column_width();
+        let layout = f.layout(0);
+        let cells = layout.paras.iter().map(|p| {
+            let widest = p.lines.lines.iter().map(|l| l.width).max();
+            assert!(widest <= Some(p.width), "a cell {:?} wide", p.width);
+            let is_in = p.x >= Lu::ZERO && p.x + p.width <= column;
+            (p.lines.lines.len(), is_in)
+        });
+        cells.collect()
+    };
+    // Only the word that needs more than its share gives way, and it has all that the others leave.
+    let one = (1, true);
+    assert_eq!(cells(&table, 900), [one; 6]);
+    assert_eq!(cells(&table, 550), [one, one, one, one, (2, true), one]);
+    // With one more like it they share alike.
+    table.rows[0][0] = vec![InlineSpan::code(hash)];
+    let shared = cells(&table, 550);
+    assert_eq!((shared[3], shared[5]), (shared[4], one));
+    assert!(shared[3].0 > 2, "{shared:?}");
+    // However narrow it is, a column has room for a few letters. Those there is no room for are cut off.
+    let word = |n: usize| format!("Column{n}");
+    let wide = TableBlock::new((0..40).map(word).collect::<Vec<_>>());
+    let cut = cells(&wide, 550);
+    assert!(cut[0].1 && !cut[39].1, "{cut:?}");
+    assert!(cut.iter().all(|(lines, _)| *lines < 8), "{cut:?}");
 }
 
 #[test]
@@ -901,7 +941,7 @@ fn find_jumps_to_far_matches_and_wraps() {
     f.prepare();
     let theme = Theme::default();
     let mut r = Recorder::default();
-    f.paint(&mut r);
+    f.paint(&mut r, false);
     assert!(r.quads.iter().any(|(_, c)| *c == theme.colors.find_current));
     assert_eq!(f.find_next().current, Some(0));
 
@@ -940,7 +980,7 @@ fn marking_matches_leaves_the_reader_where_they_are() {
     assert_eq!((f.finder().matches(), place(&f)), (&whole[..], here));
     let colors = Theme::default().colors;
     let mut r = Recorder::default();
-    f.paint(&mut r);
+    f.paint(&mut r, false);
     assert!(r.quads.iter().any(|(_, c)| *c == colors.find_match));
     assert!(r.quads.iter().all(|(_, c)| *c != colors.find_current));
     // The first from here is gone to only when that is asked for.
@@ -1264,7 +1304,7 @@ fn marks_are_painted_behind_the_text() {
     assert_eq!(f.find("order", FindOptions::default()).matches, 2);
     f.select_all();
     let mut painted = Layers::default();
-    f.paint(&mut painted);
+    f.paint(&mut painted, false);
     let marks = [c.code_background, c.find_match, c.find_current, c.selection];
     assert_eq!(painted.behind(), [&marks[..], &[c.link]].concat());
     // In a text outside a document the marks are the caller's, in bytes of the whole text.
@@ -1321,7 +1361,7 @@ fn only_what_is_in_view_is_marked() {
             f.scroll_to(Lu::whole_px(y));
             f.prepare();
             let mut r = Recorder::default();
-            f.paint(&mut r);
+            f.paint(&mut r, false);
             let marks = r.quads.iter().filter(|(_, c)| mark_colors().contains(c));
             let marks: Vec<Rect> = marks.map(|(r, _)| *r).collect();
             assert!(!marks.is_empty());
@@ -1362,18 +1402,19 @@ fn a_text_paints_what_is_in_view() {
 /// A mark is where letters are: also in a table wider than the column, whose text is cut there.
 #[test]
 fn nothing_is_marked_where_the_text_is_cut() {
+    // Too many columns for a few letters in each.
     let cells = |s: &str| {
-        (0..8)
+        (0..20)
             .map(|n| format!("{s}orderorder{n}"))
             .collect::<Vec<_>>()
     };
     let table = TableBlock::new(cells("H")).row(cells("c"));
     let mut f = flow(Document::new().block(table.into()), 400, 400);
     let s = f.find("order", FindOptions::default());
-    assert_eq!(s.matches, 32);
+    assert_eq!(s.matches, 80);
     f.select_all();
     let mut r = Recorder::default();
-    f.paint(&mut r);
+    f.paint(&mut r, false);
     let right = f.column_x() + f.column_width();
     for color in mark_colors() {
         let marks: Vec<_> = r.quads.iter().filter(|(_, c)| *c == color).collect();
@@ -1402,7 +1443,7 @@ fn the_current_match_is_painted_over_the_others() {
     assert_eq!(f.mark_find("000", FindOptions::default()).matches, 4);
     f.find_to(Some(1));
     let mut r = Recorder::default();
-    f.paint(&mut r);
+    f.paint(&mut r, false);
     let whole = marked(r.quads);
     // In a text outside a document as well.
     let text = StyledText::new(None, [("total 1000000", 0)]);
@@ -1436,6 +1477,588 @@ fn the_visible_links_are_listed_once_in_order_without_images_or_far_blocks() {
     assert_eq!(f.visible_links(8), ["/b", "/a", "/c"]);
     assert_eq!(f.visible_links(2), ["/b", "/a"]);
     assert!(f.visible_links(0).is_empty());
+}
+
+// --- Links with the keyboard -------------------------------------------------------------------
+
+type HeadlessFlow = Flow<rweb_flow::shaper::HarfRustShaper>;
+
+/// The text of the link the keyboard is at.
+fn at_link(f: &HeadlessFlow) -> Option<&str> {
+    let link = f.keyboard_link()?;
+    assert!(f.keyboard_link_target().is_some());
+    Some(f.index().link_text(link))
+}
+
+/// Goes from link to link until there is none that way: the text of each.
+fn all_links(f: &mut HeadlessFlow, forward: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    while f.step_link(forward) {
+        out.push(at_link(f).expect("a link").to_owned());
+        assert!(out.len() < 100, "it ends: {out:?}");
+    }
+    assert_eq!(at_link(f), None);
+    out
+}
+
+/// A paragraph that is a link to `/{text}`.
+fn link_line(text: &str) -> DocBlock {
+    DocBlock::paragraph([InlineSpan::link(format!("/{text}"), text)])
+}
+
+#[test]
+fn the_keyboard_goes_through_every_link_in_the_order_of_the_text() {
+    let link = |text: &str| InlineSpan::link(format!("/{text}"), text);
+    let spans = |href: &str, spans: Vec<InlineSpan>| InlineSpan::Link {
+        href: href.into(),
+        spans,
+    };
+    // With other styles in it, a link is one still.
+    let styled = spans(
+        "/styled",
+        vec![
+            InlineSpan::text("a "),
+            InlineSpan::strong("bold"),
+            InlineSpan::code(" word"),
+        ],
+    );
+    // Nothing is to be seen of these.
+    let (empty, blank) = (spans("/empty", vec![]), link("  "));
+    let line = |cells: [InlineSpan; 2]| cells.map(|cell| vec![cell]).to_vec();
+    let mut table = TableBlock::new(["", ""]);
+    table.header = line([link("header"), InlineSpan::text("plain")]);
+    table.rows = vec![
+        line([link("cell 1"), link("cell 2")]),
+        line([InlineSpan::text("plain"), link("cell 3")]),
+    ];
+    let nested = ListBlock::bulleted(["plain"]).item([link_line("nested")]);
+    let list = ListBlock::numbered(["plain"]).item([link_line("item"), nested.into()]);
+    let doc = Document::new()
+        .block(DocBlock::Heading {
+            level: 1,
+            spans: vec![InlineSpan::text("In a "), link("heading")],
+        })
+        .block(DocBlock::text("No link."))
+        .block(DocBlock::paragraph([
+            InlineSpan::text("See "),
+            styled,
+            empty,
+            blank,
+            // Two links to one place are two, also with nothing between them.
+            InlineSpan::link("/same", "one"),
+            InlineSpan::link("/same", "two"),
+        ]))
+        .block(DocBlock::Image(
+            ImageBlock::new("/i.png", "a picture").caption("its caption"),
+        ))
+        .block(list.into())
+        .block(DocBlock::quote([link_line("quoted")]))
+        .block(table.into());
+    let mut f = flow(doc, 800, 3000);
+    let mut order = [
+        "heading",
+        "a bold word",
+        "one",
+        "two",
+        "item",
+        "nested",
+        "quoted",
+        "header",
+        "cell 1",
+        "cell 2",
+        "cell 3",
+    ];
+    // Past the last, and before the first, it is at none, and the next key begins again.
+    for _ in 0..2 {
+        assert_eq!(all_links(&mut f, true), order);
+    }
+    assert!(f.step_link(true) && f.step_link(true));
+    assert_eq!(at_link(&f), Some("a bold word"));
+    assert_eq!(f.keyboard_link_target(), Some("/styled"));
+    assert!(f.step_link(false));
+    assert_eq!(at_link(&f), Some("heading"));
+    assert!(!f.step_link(false));
+    order.reverse();
+    assert_eq!(all_links(&mut f, false), order);
+    // Nowhere to go.
+    for doc in [
+        Document::new(),
+        Document::new().block(DocBlock::text("plain")),
+    ] {
+        let mut f = flow(doc, 800, 600);
+        assert!(!f.step_link(true) && !f.step_link(false));
+        assert_eq!(f.keyboard_link_target(), None);
+    }
+}
+
+#[test]
+fn the_keyboard_begins_with_the_links_in_view() {
+    // Each block is a line of 24 px and 14 below it.
+    let step = 38;
+    let line = |i: usize| match i {
+        20 | 21 | 25 | 60 => link_line(&format!("link {i}")),
+        _ => DocBlock::text(format!("line {i}")),
+    };
+    let mut f = flow(Document::new().blocks((0..100).map(line)), 600, 400);
+    // What a view that begins `y` pixels down begins with, on and back.
+    let mut begins = |y: i64| {
+        [true, false].map(|forward| {
+            f.leave_link();
+            f.scroll_to(Lu::whole_px(y));
+            f.step_link(forward)
+                .then(|| at_link(&f).unwrap().to_owned())
+        })
+    };
+    let links =
+        |on: Option<usize>, back: Option<usize>| [on, back].map(|n| n.map(|n| format!("link {n}")));
+    // In view are 20 to 25; 21 to 25, the first of them in part, and as little of it as there is; and
+    // then no more of it.
+    assert_eq!(begins(20 * step - 100), links(Some(20), Some(25)));
+    assert_eq!(begins(21 * step + 23), links(Some(21), Some(25)));
+    assert_eq!(begins(21 * step + 24), links(Some(25), Some(25)));
+    // And 25 the last, while some of it is.
+    assert_eq!(begins(25 * step - 399), links(Some(20), Some(25)));
+    assert_eq!(begins(25 * step - 400), links(Some(20), Some(21)));
+    // None is in view: the nearest that way.
+    assert_eq!(begins(40 * step), links(Some(60), Some(25)));
+    assert_eq!(begins(0), links(Some(20), None));
+    assert_eq!(begins(80 * step), links(None, Some(60)));
+}
+
+#[test]
+fn the_keyboard_comes_back_to_its_link_while_that_is_in_view() {
+    let step = 38;
+    let line = |i: usize| match i {
+        2 | 4 | 50 | 52 => link_line(&format!("link {i}")),
+        _ => DocBlock::text(format!("line {i}")),
+    };
+    let mut f = flow(Document::new().blocks((0..100).map(line)), 600, 400);
+    // It was at the second of the links, and something else had it while the reader went on to where the
+    // view begins `y` pixels down: where it is when it comes from before the view, and from after it.
+    let mut comes = |y: i64| {
+        [true, false].map(|forward| {
+            f.scroll_to(Lu::ZERO);
+            f.leave_link();
+            assert!(f.step_link(true) && f.step_link(true));
+            // No frame was drawn since.
+            f.scroll_to(Lu::whole_px(y));
+            let is_at = f.come_to_link(forward);
+            assert_eq!(is_at, f.keyboard_link().is_some());
+            (
+                at_link(&f).unwrap_or_default().to_owned(),
+                f.scroll_offset(),
+            )
+        })
+    };
+    let at = |link: usize, y: i64| (format!("link {link}"), Lu::whole_px(y));
+    // In view, and then only the end of it, which brings all of it into view.
+    assert_eq!(comes(20), [at(4, 20), at(4, 20)]);
+    let whole = 4 * step - 12;
+    assert_eq!(comes(4 * step + 23), [at(4, whole), at(4, whole)]);
+    // Out of view it is as if it had been at none: the first in view, or the last.
+    let there = 45 * step;
+    assert_eq!(comes(there), [at(50, there), at(52, there)]);
+    // The nearest that way, where there is one.
+    assert_eq!(comes(4 * step + 24)[1], at(4, whole));
+    assert_eq!(
+        comes(80 * step)[0],
+        (String::new(), Lu::whole_px(80 * step))
+    );
+    // One that comes back without going through goes on to none, and scrolls nothing.
+    for (y, is_at) in [(20, "link 4"), (4 * step + 23, "link 4"), (there, "")] {
+        f.scroll_to(Lu::ZERO);
+        f.leave_link();
+        assert!(f.step_link(true) && f.step_link(true));
+        f.scroll_to(Lu::whole_px(y));
+        f.come_back();
+        assert_eq!(at_link(&f).unwrap_or_default(), is_at);
+        assert_eq!(f.scroll_offset(), Lu::whole_px(y));
+    }
+    // By what is in view now, not by what was when the last frame was drawn.
+    for (forward, link) in [(true, "link 52"), (false, "link 50")] {
+        f.leave_link();
+        f.scroll_to(Lu::whole_px(there));
+        assert!(f.step_link(!forward));
+        assert_eq!(at_link(&f), Some(link));
+        f.scroll_to(Lu::ZERO);
+        f.prepare();
+        f.scroll_to(Lu::whole_px(there));
+        assert!(f.come_to_link(forward));
+        assert_eq!(at_link(&f), Some(link));
+    }
+}
+
+#[test]
+fn a_link_gone_to_is_in_view_however_small_the_view_is() {
+    let link = |text: &str| InlineSpan::link(format!("/{text}"), text);
+    let long = "a link that goes on over many lines ".repeat(8);
+    let mut table = TableBlock::new(["one", "two"]);
+    table.rows = vec![vec![vec![link("cell 1")], vec![link("cell 2")]]; 3];
+    let line = |n: usize| match n {
+        0 | 40 => DocBlock::paragraph([link("a"), InlineSpan::text(" and "), link("b")]),
+        3 | 20 => DocBlock::paragraph([InlineSpan::text("At "), link(long.trim())]),
+        5 => ListBlock::bulleted(["plain"])
+            .item([link_line("item")])
+            .into(),
+        12 => table.clone().into(),
+        _ => DocBlock::text(format!("line {n}")),
+    };
+    let doc = Document::new().blocks((0..=40).map(line));
+    for (width, height) in [
+        (600, 400),
+        (600, 30),
+        (60, 30),
+        (200, 5),
+        (200, 1),
+        (200, 0),
+    ] {
+        let mut f = flow(doc.clone(), width, height);
+        for forward in [true, false] {
+            f.scroll_to(if forward { Lu::ZERO } else { Lu::MAX / 2 });
+            f.leave_link();
+            let mut gone_to = 0;
+            while f.step_link(forward) {
+                let link = f.keyboard_link().cloned();
+                // So a key that went to it and one that came to it leave it there.
+                let place = f.anchor();
+                assert!(f.come_to_link(forward), "{width}x{height}: {link:?}");
+                assert_eq!((f.keyboard_link(), f.anchor()), (link.as_ref(), place));
+                gone_to += 1;
+            }
+            assert_eq!(gone_to, 13, "{width}x{height}");
+        }
+    }
+}
+
+#[test]
+fn a_link_is_in_view_by_its_own_lines_not_by_its_block() {
+    // One paragraph many views long, with a link at its start, one in the middle, over the end of a
+    // line, and one at its end.
+    let filler = "words that fill the lines ".repeat(400);
+    let doc = Document::new()
+        .block(link_line("before"))
+        .block(DocBlock::paragraph([
+            InlineSpan::link("/first", "the first"),
+            InlineSpan::text(format!(" {filler}")),
+            InlineSpan::link("/middle", "in the middle of it ".repeat(6).trim_end()),
+            InlineSpan::text(format!(" {filler}")),
+            InlineSpan::link("/last", "the last"),
+        ]))
+        .block(link_line("after"));
+    let mut f = flow(doc, 600, 200);
+    let height = f.content_height();
+    let target = |f: &mut HeadlessFlow, y: Lu, forward: bool| {
+        f.leave_link();
+        f.scroll_to(y);
+        assert!(f.step_link(forward));
+        f.keyboard_link_target().unwrap().to_owned()
+    };
+    let quarter = height / 4;
+    assert_eq!(target(&mut f, quarter, true), "/middle");
+    assert_eq!(target(&mut f, quarter, false), "/first");
+    assert_eq!(target(&mut f, quarter * 3, true), "/last");
+    assert_eq!(target(&mut f, quarter * 3, false), "/middle");
+    // The one that is on several lines is in view while the last of them is.
+    let link = f.keyboard_link().cloned().unwrap();
+    let ends = [link.range.start, link.range.end].map(|b| DocPos::new(link.block, b));
+    let lines = f.range_rects(SelectionRange::new(ends[0], ends[1]));
+    assert!(lines.len() > 1, "{lines:?}");
+    let last = lines.last().unwrap();
+    assert_eq!(target(&mut f, last.bottom() - Lu(1), true), "/middle");
+    assert_eq!(target(&mut f, last.bottom(), true), "/last");
+    let above = lines[0].y - Lu::whole_px(200);
+    assert_eq!(target(&mut f, above + Lu(1), false), "/middle");
+    assert_eq!(target(&mut f, above, false), "/first");
+}
+
+#[test]
+fn a_link_gone_to_comes_into_view_by_the_least_it_takes() {
+    let line = |i: usize| match i {
+        10 | 12 | 50 => link_line(&format!("link {i}")),
+        _ => DocBlock::text(format!("line {i}")),
+    };
+    let mut f = flow(Document::new().blocks((0..100).map(line)), 600, 400);
+    let (top, half) = (|block: i64| Lu::whole_px(38 * block), Lu::whole_px(12));
+    // Half a line of room below it. The next one, which is in view already, moves nothing.
+    assert!(f.step_link(true));
+    let seen = f.scroll_offset() + f.viewport_height();
+    assert_eq!(seen, top(10) + Lu::whole_px(24) + half);
+    f.scroll_to(top(9));
+    assert!(f.step_link(true));
+    assert_eq!((at_link(&f), f.scroll_offset()), (Some("link 12"), top(9)));
+    assert!(f.step_link(true));
+    let seen = f.scroll_offset() + f.viewport_height();
+    assert_eq!(seen, top(50) + Lu::whole_px(24) + half);
+    // And above it, going back.
+    assert!(f.step_link(false));
+    assert_eq!(at_link(&f), Some("link 12"));
+    assert_eq!(f.scroll_offset(), top(12) - half);
+    // One that is there only in part.
+    f.leave_link();
+    f.scroll_to(top(12) + half);
+    assert!(f.step_link(true));
+    assert_eq!(at_link(&f), Some("link 12"));
+    assert_eq!(f.scroll_offset(), top(12) - half);
+    // A view hardly higher than the link shows all of it, and a lower one its first line.
+    for (height, offset) in [(26, top(12) - Lu::whole_px(1)), (10, top(12))] {
+        f.set_viewport(Lu::whole_px(600), Lu::whole_px(height));
+        f.leave_link();
+        f.scroll_to(top(11));
+        assert!(f.step_link(true));
+        assert_eq!((at_link(&f), f.scroll_offset()), (Some("link 12"), offset));
+    }
+}
+
+#[test]
+fn going_to_a_far_link_lays_out_what_is_there_and_no_more() {
+    let mut doc = article(25_000);
+    let links = |doc: &mut Document, from: usize| {
+        for block in &mut doc.blocks[from..] {
+            *block = DocBlock::text("No link. ".repeat(9));
+        }
+    };
+    links(&mut doc, 1);
+    let far = doc.blocks.len() - 40;
+    doc.blocks[far] = link_line("far");
+    let mut f = flow(doc, 800, 600);
+    let before = f.stats().blocks_laid_out;
+    assert!(f.step_link(true));
+    assert_eq!(at_link(&f), Some("far"));
+    assert!(f.visible_blocks().contains(&far));
+    let laid_out = f.stats().blocks_laid_out - before;
+    assert!(laid_out < 20, "{laid_out} blocks laid out");
+    // It is shown where it is said to be, though most heights above it are still estimates.
+    f.prepare();
+    let of_far = SelectionRange::new(DocPos::new(far, 0), DocPos::new(far, 3));
+    let bottom = f.range_rects(of_far)[0].bottom() - f.scroll_offset();
+    assert_eq!(bottom, Lu::whole_px(600 - 12));
+}
+
+#[test]
+fn a_ring_is_around_each_line_of_the_link_behind_all_text() {
+    let theme = Theme::default();
+    let c = &theme.colors;
+    let link = InlineSpan::Link {
+        href: "/orders".into(),
+        spans: vec![
+            InlineSpan::text("every order that is "),
+            InlineSpan::strong("still"),
+            InlineSpan::code(" open"),
+        ],
+    };
+    // Not on the first line of the document, above which there is no room.
+    let before = InlineSpan::text("Look\nThis is ");
+    let doc = Document::new().block(DocBlock::paragraph([before, link]));
+    // Wide enough for about half of it.
+    let mut f = flow(doc, 260, 600);
+    f.mark_find("order", FindOptions::default());
+    f.select_all();
+    assert!(f.step_link(true));
+    let painted = |f: &HeadlessFlow, focus: bool| {
+        let (mut quads, mut layers) = (Recorder::default(), Layers::default());
+        f.paint(&mut quads, focus);
+        f.paint(&mut layers, focus);
+        (quads.quads, layers.behind())
+    };
+    let (quads, behind) = painted(&f, true);
+    let of = |color: Color| -> Vec<Rect> {
+        let mut of_it = quads.clone();
+        of_it.retain(|(_, c)| *c == color);
+        of_it.into_iter().map(|(r, _)| r).collect()
+    };
+    let (rings, grounds) = (of(c.link_ring), of(c.link_ground));
+    let lines = f.range_rects(SelectionRange::new(DocPos::new(0, 13), DocPos::new(0, 43)));
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    let shown: Vec<Rect> = (lines.iter().map(|r| r.offset(f.column_x(), Lu::ZERO))).collect();
+    assert_eq!(grounds, shown);
+    let two = Lu::whole_px(2);
+    let around = |r: &Rect| Rect::new(r.x - two, r.y - two, r.w + two * 2, r.h + two * 2);
+    assert_eq!(rings, shown.iter().map(around).collect::<Vec<_>>());
+    // The two lines touch, and the ring of one is not over the ground of the other.
+    assert_eq!(shown[0].bottom(), shown[1].y);
+    let selected = of(c.selection).len();
+    let mut expected = vec![c.code_background; of(c.code_background).len()];
+    expected.extend([c.link_ring, c.link_ring, c.link_ground, c.link_ground]);
+    expected.push(c.find_match);
+    expected.extend(vec![c.selection; selected]);
+    assert!(expected[0] == c.code_background && selected == 3);
+    assert_eq!(behind[..expected.len()], expected);
+    assert!(behind[expected.len()..].iter().all(|q| *q == c.link));
+    // Not while something else has the keyboard's focus.
+    let (_, behind) = painted(&f, false);
+    expected.retain(|q| ![c.link_ring, c.link_ground].contains(q));
+    assert_eq!(behind[..expected.len()], expected);
+    assert_eq!(at_link(&f), Some("every order that is still open"));
+}
+
+/// The rings and the grounds that `f` paints.
+fn ring_painted(f: &HeadlessFlow) -> [Vec<Rect>; 2] {
+    let mut r = Recorder::default();
+    f.paint(&mut r, true);
+    let colors = Theme::default().colors;
+    [colors.link_ring, colors.link_ground].map(|color| {
+        let of_it = r.quads.iter().filter(|(_, c)| *c == color);
+        of_it.map(|(r, _)| *r).collect()
+    })
+}
+
+#[test]
+fn the_ring_of_a_link_on_the_first_line_is_whole() {
+    let doc = Document::new().blocks([link_line("Up"), link_line("On")]);
+    let mut f = flow(doc, 600, 400);
+    assert!(f.step_link(true));
+    let letters = SelectionRange::new(DocPos::new(0, 0), DocPos::new(0, 2));
+    let line = f.range_rects(letters)[0].offset(f.column_x(), Lu::ZERO);
+    assert_eq!(line.y, Lu::ZERO);
+    // Above the line there is nothing to scroll to: there the ring is on the line, and else around it.
+    let two = Lu::whole_px(2);
+    let [rings, grounds] = ring_painted(&f);
+    assert_eq!(
+        rings,
+        [Rect::new(
+            line.x - two,
+            Lu::ZERO,
+            line.w + two * 2,
+            line.h + two
+        )]
+    );
+    assert_eq!(grounds, [Rect::new(line.x, two, line.w, line.h - two)]);
+    assert!(f.step_link(true));
+    let [rings, grounds] = ring_painted(&f);
+    assert_eq!(rings, [grounds[0].grown(two)]);
+    assert_eq!(grounds[0].h, line.h);
+}
+
+#[test]
+fn a_ring_is_where_the_text_is_not_cut() {
+    // More columns than there is room for, however narrow each is.
+    let link = |n: usize| vec![InlineSpan::link(format!("/{n}"), "linked")];
+    let mut table = TableBlock::new([""; 40]);
+    table.header = (0..40).map(link).collect();
+    let mut f = flow(Document::new().block(table.into()), 550, 400);
+    let right = f.column_x() + f.column_width();
+    let mut shown = 0;
+    for _ in 0..40 {
+        assert!(f.step_link(true));
+        let [rings, grounds] = ring_painted(&f);
+        assert_eq!(rings.len(), grounds.len());
+        for (ring, ground) in rings.iter().zip(&grounds) {
+            assert!(ground.w > Lu::ZERO && ground.right() <= right, "{ground:?}");
+            assert_eq!(ring.right(), ground.right() + Lu::whole_px(2));
+        }
+        shown += usize::from(!rings.is_empty());
+    }
+    assert!(
+        (8..30).contains(&shown),
+        "{shown} of 40 links are to be seen"
+    );
+}
+
+#[test]
+fn a_link_is_where_its_letters_are() {
+    // The space the link begins with is the end of the first line, and the one it ends with is before
+    // the word after it.
+    let spans = |before: &str| {
+        let before = InlineSpan::text(before);
+        let link = InlineSpan::link("/there", "\u{20}over there\u{20}");
+        Document::new().block(DocBlock::paragraph([
+            before,
+            link,
+            InlineSpan::text("it is"),
+        ]))
+    };
+    let before = "to be found";
+    let whole = flow(Document::new().block(DocBlock::text(before)), 600, 400).layout(0);
+    let width = whole.paras[0].shaped.max_width.ceil_px() + Lu::whole_px(2 * 24 + 4);
+    let mut f = flow(spans(before), width.floor_px(), 400);
+    assert!(f.step_link(true));
+    assert_eq!(at_link(&f), Some("over there"));
+    let link = f.keyboard_link().cloned().unwrap();
+    assert_eq!(link.range, 12..22);
+    let [_, grounds] = ring_painted(&f);
+    assert_eq!(grounds.len(), 1, "{grounds:?}");
+    assert!(grounds[0].y > Lu::ZERO);
+    // It is one place still, both ways.
+    assert_eq!(all_links(&mut f, true), Vec::<String>::new());
+    assert_eq!(all_links(&mut f, false), ["over there"]);
+}
+
+#[test]
+fn a_link_ends_with_its_last_line() {
+    // It fills the first line to its end: the next one begins right after its last letter.
+    let link = InlineSpan::link("/there", "well-");
+    let doc = Document::new()
+        .block(DocBlock::paragraph([link, InlineSpan::text("known")]))
+        .blocks((0..20).map(|n| DocBlock::text(format!("line {n}"))));
+    let mut f = flow(doc, 48 + 60, 100);
+    let layout = f.layout(0);
+    let lines = &layout.paras[0].lines.lines;
+    let bytes: Vec<_> = lines.iter().map(|l| l.bytes.clone()).collect();
+    assert_eq!(bytes, [0..5, 5..10]);
+    assert_eq!(f.links_in_view().len(), 1);
+    f.scroll_to(lines[1].top - Lu(1));
+    assert_eq!(f.links_in_view().len(), 1);
+    f.scroll_to(lines[1].top);
+    assert_eq!(f.links_in_view(), []);
+}
+
+#[test]
+fn the_keyboard_stays_at_its_link_while_the_document_changes() {
+    let line = |i: usize| link_line(&format!("link {i}"));
+    let doc = Document::new().blocks((0..10).map(line));
+    let mut f = flow(doc.clone(), 600, 400);
+    for _ in 0..5 {
+        assert!(f.step_link(true));
+    }
+    assert_eq!(at_link(&f), Some("link 4"));
+    // Blocks come after it, and before it, and one goes: it is the same link where its block is now.
+    f.append(vec![line(10), line(11)]);
+    assert_eq!(
+        (f.keyboard_link().unwrap().block, at_link(&f)),
+        (4, Some("link 4"))
+    );
+    let mut longer = f.document().clone();
+    longer.blocks.splice(1..2, [line(20), line(21), line(22)]);
+    f.set_document(longer.clone());
+    assert_eq!(
+        (f.keyboard_link().unwrap().block, at_link(&f)),
+        (6, Some("link 4"))
+    );
+    assert!(f.step_link(true));
+    assert_eq!(at_link(&f), Some("link 5"));
+    // Its block becomes another: it is at none, though the link is there still.
+    longer.blocks[7] = DocBlock::paragraph([
+        InlineSpan::link("/link 5", "link 5"),
+        InlineSpan::text(" and more"),
+    ]);
+    f.set_document(longer);
+    assert_eq!(f.keyboard_link(), None);
+    // And another document has another first link.
+    assert!(f.step_link(true));
+    f.set_document(Document::new().blocks((30..40).map(line)));
+    assert_eq!(f.keyboard_link(), None);
+    assert!(f.step_link(true));
+    assert_eq!(at_link(&f), Some("link 30"));
+}
+
+#[test]
+fn the_link_and_the_selection_leave_each_other_alone() {
+    let mut f = flow(
+        Document::new().blocks([link_line("one"), link_line("two")]),
+        600,
+        400,
+    );
+    f.begin_selection(DocPos::new(0, 0), Granularity::Word);
+    let selected = f.selection().clone();
+    assert!(f.step_link(true) && f.step_link(true));
+    assert_eq!(f.selection(), &selected);
+    f.select_all();
+    f.clear_selection();
+    f.mark_find("one", FindOptions::default());
+    assert_eq!(at_link(&f), Some("two"));
+    assert!(f.leave_link());
+    assert_eq!(f.keyboard_link(), None);
+    assert!(!f.leave_link());
 }
 
 // ---- a text outside a document ---------------------------------------------------------------

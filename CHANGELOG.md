@@ -965,6 +965,16 @@ Nothing is on crates.io; every crate has `publish = false`.
     view. It says where a menu is to open and which link it is about; the view draws none;
   - `selected_passage` of `Flow` and `DocumentFlow`: the words that are selected, without the descriptions
     of images that are copied with them.
+- `rweb-flow` and `apps/rweb-browser`: the links of a document with the keyboard, which none could be
+  reached with (`docs/FLOW.md`, "Links with the keyboard"):
+  - Tab and shift-Tab go to the next and the previous link, beginning with those in view, and scroll it
+    into sight; after the last and before the first they go on to the browser's buttons and to the next
+    square. Enter follows the link with the ring, once however long it is held, and with command (control
+    elsewhere) asks for it beside the page, which the browser opens in the same tab so far;
+  - a screen reader is told of each link in view, with its text and its target, which of them the
+    keyboard is at, and can click it. The view itself is told as what has the focus: the whole window was;
+  - `Flow` and `DocumentFlow`: `step_link`, `leave_link` and `keyboard_link_target`; `Flow::come_back`,
+    `come_to_link`, `keyboard_link` and `links_in_view`; the module `links`; `Colors::link_ring` and `link_ground`.
 - `apps/rweb-browser`: the model of searches and AI services, without a window yet (`docs/BROWSER.md`,
   "Search and AI services"; `docs/SECURITY.md`, "AI services"):
   - `providers`: Kagi, Google, DuckDuckGo and a search of the user's own; Claude, Gemini, ChatGPT and a
@@ -1011,6 +1021,12 @@ Nothing is on crates.io; every crate has `publish = false`.
   match over those that overlap it, and nothing where a cell's text is cut.
 - `rweb-flow`: escape in a document view where nothing is selected goes on to what is around the view. In
   the browser it closes find there.
+- `rweb-flow`: a table whose longest words do not fit beside each other breaks those that need the most
+  room, and all of it is in the column: its last columns were cut off. Only one with too many columns for a
+  few letters in each still is, and there the marks of find and of the selection are cut off with the text.
+- `rweb-flow`: `DocumentFlow` is a stop of Tab, and its keys for the next and the previous match go on to
+  what is around the view while nothing is searched for: they did nothing. `gpui::init` binds each key
+  once, however often it is called. `Flow::paint` is told whether the view has the keyboard's focus.
 - `apps/rweb-browser`: a document's images are fetched and drawn; they were boxes with their
   description. `rweb-runtime`: `transport::asset_url` takes paths as long as a navigation's.
 - `rweb-view`: `html::attrs` takes the tree and a node id; a producer sends the fallback a

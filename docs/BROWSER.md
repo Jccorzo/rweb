@@ -147,6 +147,14 @@ these pages, on a first load or a repeat (a repeat asks the server again); the U
 progress says `loading the page` until the data is in. A page whose render failed on the
 server comes as the server's error alone (`500`), which the error page shows.
 
+Tab and shift-Tab go through the links of a document in the order of its text, beginning with the first
+one in view, and going back with the last (`FLOW.md`, "Links with the keyboard"). Each is scrolled into
+sight and has the ring that what has the focus in an interactive page has, and Enter follows it as a
+click does, once however long it is held. After the last link, and before the first, Tab goes on to the
+browser's buttons or into the next square. When the focus comes back to the document, the link that had the
+ring has it still while it is in view. Else Tab goes to one near what is: what find found, or where the
+user scrolled to. Another page begins without a ring.
+
 A scene comes in the form any language can write ([`SCENE.md`](SCENE.md)) from a server that writes
 it, in Rust or in TypeScript, and as the encoding of the Rust SDK's type from any other; a scene that
 has no such form comes in the SDK's encoding from every server that can write one (`PROTOCOL.md`
@@ -163,7 +171,7 @@ window at a time, while the URL bar says `loading the rest of the page`. What th
 holds: the page does not move under a scroll, a selection stays, also while it is dragged, and an
 active find counts the matches of each part as it comes, without jumping to them. Going back to a page
 that comes again goes to the place it was left at once that much of it is here, unless the user
-scrolled before, or went to a match. A page whose rest does not come stays as far as it came, with a
+scrolled or went to a link or a match before. A page whose rest does not come stays as far as it came, with a
 banner that says so.
 
 Page code of a document or 3D page has nothing to do but produce its value: its function is
@@ -805,8 +813,9 @@ closed, web views shown and hidden, timers set, a search result loaded.
   there. Whatever it is on, a menu open in another square closes. One on a row or a button of the
   browser's leaves the focus where it is in the square, and only ends the typing of an address. A button
   in a header acts for its own square, also when the keyboard comes to it from another one.
-- **The keyboard** is the active square's. Tab goes from the last control of a square into the next one,
-  which is then the active one. When a square becomes active, or the active one is on screen again, the
+- **The keyboard** is the active square's. Tab goes from the last control of a square, or the last link of
+  a document, into the next one, which is then the active one. When a square becomes active, or the active
+  one is on screen again, the
   focus goes to where it was in it: a control, a field with its caret, the document. The page does not
   scroll for that, and stays where it was read. An address half typed is there again when the square was
   left with a key or a move of the stage; a press elsewhere ends the typing. A dialog that opened in a
@@ -1033,6 +1042,9 @@ does in the active tab.
 | `secondary-l` | Focus the URL bar |
 | `secondary-f` | Find in every page on the stage |
 | `enter`, `shift-enter` | While typing in the find row: the next match, the previous one |
+| `tab`, `shift-tab` | In a document: the next link, the previous one; after the last and before the first, what comes next in the window |
+| `enter` | In a document: open the link with the ring; without one, while find is open, the next match |
+| `secondary-enter` | In a document: open the link with the ring beside the page, which is in the same tab so far, as for the middle button |
 | `secondary-alt-i` | Devtools |
 | `secondary-c` | Copy |
 | `secondary-x`, `secondary-v`, `secondary-a` | Cut, paste, select all, in a web page (macOS) |

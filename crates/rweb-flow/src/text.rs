@@ -198,6 +198,7 @@ impl TextLayout {
             current,
             selected: None,
             colors,
+            behind: Vec::new(),
         };
         paint_paras(
             &self.block.paras,

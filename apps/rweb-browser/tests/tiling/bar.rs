@@ -1103,13 +1103,16 @@ async fn each_desk_keeps_its_own_squares(cx: &mut TestAppContext) {
     };
     assert_eq!(pills(&h, cx), [empty]);
 
-    for _ in 0..2 {
+    for was_active in [form, article] {
         click_on(&h, cx, ("desk", 0usize));
         assert_eq!(selected(&h, cx), [true, false, false]);
-        assert_eq!((on_screen(&h, cx), active(&h, cx)), (tabs.clone(), form));
+        assert_eq!(
+            (on_screen(&h, cx), active(&h, cx)),
+            (tabs.clone(), was_active)
+        );
         assert_eq!(read_to(&h, cx, article, 0), read);
         assert_eq!(pills(&h, cx), tabs);
-        // With the keyboard too.
+        // With the keyboard too, which comes through the article on its way to the bar.
         tab_on_to(&h, cx, ("desk", 1usize));
         h.press(cx, "enter", 1);
         assert_eq!((on_screen(&h, cx), active(&h, cx)), (vec![empty], empty));
