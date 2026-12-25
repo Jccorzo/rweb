@@ -3,8 +3,8 @@
 //! interactive page of the active tab. Which square has the keyboard focus, and what in it.
 //!
 //! What a command is called, its key and what it does are said once, in that list. The application's
-//! menus, the browser's own menu, the sheet of shortcuts and [`shortcut`] are made from it, and one
-//! that is new is an entry in it, with a listener for its action in the window's `render`. However a
+//! menus, the sheet of shortcuts and [`shortcut`] are made from it, the browser's own menu shows some of it,
+//! and one that is new is an entry in it, with a listener for its action in the window's `render`. However a
 //! command comes, one that cannot be done now does nothing, and one that can closes the overlay that is
 //! open and gives the active square the focus before it does anything ([`BrowserWindow::command`]).
 //!
@@ -29,7 +29,7 @@ use rweb_view::behaviour;
 use rweb_view::overlay::{OverlayKey, OverlayKind};
 
 use super::overlays::Held;
-use super::{BrowserWindow, Follow, TabUi, has_focus, page};
+use super::{BrowserWindow, Follow, Look, TabUi, has_focus, page};
 use crate::bsp::SplitSide;
 use crate::commands::StageCommand;
 use crate::desks::{DockEdge, StageMove};
@@ -81,8 +81,6 @@ actions!(
         ToggleMenu,
         /// Shows or hides the sheet of the browser's keyboard shortcuts.
         ToggleShortcuts,
-        /// Has the browser's own rows light on black, or black on light.
-        InvertLook,
         /// Quits the browser.
         Quit,
         /// Scrolls an interactive page down by what is in view.
@@ -96,6 +94,11 @@ actions!(
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Action)]
 #[action(namespace = rweb_browser, no_json)]
 pub struct OnStage(pub StageCommand);
+
+/// Has the browser's own rows look like this.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Action)]
+#[action(namespace = rweb_browser, no_json)]
+pub struct SetLook(pub Look);
 
 /// What a command is about. Those of one group stand together, wherever commands are shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,8 +161,6 @@ pub struct Command {
     pub title: &'static str,
     /// Its keys, the one to show first. Few have several, and many have none.
     pub keys: &'static [&'static str],
-    /// Whether a button on screen does it too. The browser's menu leaves it out then.
-    pub button: bool,
     /// What does it.
     pub action: fn() -> Box<dyn Action>,
     /// Whether it would do now what it is called. It does nothing while nothing would come of it.
@@ -170,6 +171,19 @@ impl Command {
     /// The command that `action` does.
     pub fn of(action: &dyn Action) -> Option<&'static Self> {
         COMMANDS.iter().find(|c| (c.action)().partial_eq(action))
+    }
+
+    /// The command of this title.
+    pub fn called(title: &str) -> Option<&'static Self> {
+        COMMANDS.iter().find(|c| c.title == title)
+    }
+
+    /// Which desk it brings to the front, if it is one of those: `0`, `1`, ...
+    pub(super) fn desk(&self) -> Option<usize> {
+        match (self.action)().as_any().downcast_ref() {
+            Some(OnStage(StageCommand::ShowDesk(desk))) => Some(*desk),
+            _ => None,
+        }
     }
 
     /// Its item in the application's menus. An edit item is the platform's own: on macOS AppKit sends
@@ -193,7 +207,7 @@ impl Command {
     }
 }
 
-/// A command that is always offered, and that no button on screen does.
+/// A command that is always offered.
 const fn command(
     group: Group,
     title: &'static str,
@@ -204,19 +218,12 @@ const fn command(
         group,
         title,
         keys,
-        button: false,
         action,
         offered: |_, _, _| true,
     }
 }
 
 impl Command {
-    /// The same, with a button on screen.
-    const fn with_button(mut self) -> Self {
-        self.button = true;
-        self
-    }
-
     /// The same, offered only while `offered` says so.
     const fn when(mut self, offered: fn(&BrowserWindow, &Window, &App) -> bool) -> Self {
         self.offered = offered;
@@ -238,16 +245,16 @@ pub const COMMANDS: &[Command] = &{
     use Group::*;
     use StageCommand as Does;
     [
-        command(Tabs, "New Tab", &["secondary-t"], || Box::new(NewTab)).with_button(),
+        command(Tabs, "New Tab", &["secondary-t"], || Box::new(NewTab)),
         // The user closes what they see. A tab in the bar has a button of its own for it.
-        command(Tabs, "Close Tab", &["secondary-w"], || Box::new(CloseTab)).with_button()
+        command(Tabs, "Close Tab", &["secondary-w"], || Box::new(CloseTab))
             .when(|w, _, _| w.front().is_some()),
         command(Tabs, "Reopen Closed Tab", &["secondary-shift-t"], || Box::new(ReopenTab))
             .when(|w, _, _| !w.tabs.closed().is_empty()),
         // Control on every platform, where web browsers have these.
         on_stage!(Tabs, "Next Tab", &["ctrl-tab", "ctrl-pagedown"], Does::NextTab),
         on_stage!(Tabs, "Previous Tab", &["ctrl-shift-tab", "ctrl-pageup"], Does::PreviousTab),
-        command(Address, "Open Location", &["secondary-l"], || Box::new(FocusUrl)).with_button(),
+        command(Address, "Open Address", &["secondary-l"], || Box::new(FocusUrl)),
         command(Edit, "Cut", &["secondary-x"], || Box::new(Cut)).when(|w, _, cx| w.returns_to_field(cx)),
         command(Edit, "Copy", &["secondary-c"], || Box::new(CopySelection))
             .when(|w, _, cx| w.returns_to_text(cx)),
@@ -255,53 +262,60 @@ pub const COMMANDS: &[Command] = &{
         command(Edit, "Select All", &["secondary-a"], || Box::new(SelectAll))
             .when(|w, _, cx| w.returns_to_text(cx)),
         command(Find, "Find", &["secondary-f"], || Box::new(super::Find)),
-        command(Load, "Reload", &["secondary-r", "f5"], || Box::new(Reload)).with_button()
+        command(Load, "Reload", &["secondary-r", "f5"], || Box::new(Reload))
             .when(|w, _, _| w.active().address().is_some()),
-        command(Load, "Stop", &["secondary-."], || Box::new(Stop)).with_button()
+        command(Load, "Stop", &["secondary-."], || Box::new(Stop))
             .when(|w, _, _| w.is_loading()),
         command(About, "Go to the Permission Prompt", &[], || Box::new(GoToPrompt))
             .when(|w, _, _| w.asks()),
-        command(About, "Page Engine", &[], || Box::new(ToggleEngineInfo)).with_button(),
+        command(About, "About This Page", &[], || Box::new(ToggleEngineInfo)),
         command(About, "Developer Tools", &["secondary-alt-i", "f12"], || Box::new(ToggleDevtools)),
         command(Browser, "Keyboard Shortcuts", &["secondary-?"], || Box::new(ToggleShortcuts)),
-        command(Browser, "Invert Light and Dark", &[], || Box::new(InvertLook)),
+        command(Browser, "Light Look", &[], || Box::new(SetLook(Look::Light))).when(|w, _, _| w.look != Look::Light),
+        command(Browser, "Dark Look", &[], || Box::new(SetLook(Look::Dark))).when(|w, _, _| w.look != Look::Dark),
         on_stage!(Bar, "Bar at Top", &[], Does::BarAt(DockEdge::Top)),
         on_stage!(Bar, "Bar at Left", &[], Does::BarAt(DockEdge::Left)),
         on_stage!(Bar, "Bar at Bottom", &[], Does::BarAt(DockEdge::Bottom)),
         on_stage!(Bar, "Bar at Right", &[], Does::BarAt(DockEdge::Right)),
-        command(History, "Back", &["secondary-[", "alt-left"], || Box::new(Back)).with_button()
+        command(History, "Back", &["secondary-[", "alt-left"], || Box::new(Back))
             .when(|w, _, _| w.active().history().can_go_back()),
-        command(History, "Forward", &["secondary-]", "alt-right"], || Box::new(Forward)).with_button()
+        command(History, "Forward", &["secondary-]", "alt-right"], || Box::new(Forward))
             .when(|w, _, _| w.active().history().can_go_forward()),
         on_stage!(Squares, "Next Square", &[], Does::NextSquare),
+        on_stage!(Squares, "Go to the Square on the Left", &["secondary-alt-left"], Does::GoTo(SplitSide::Left)),
+        on_stage!(Squares, "Go to the Square on the Right", &["secondary-alt-right"], Does::GoTo(SplitSide::Right)),
+        on_stage!(Squares, "Go to the Square Above", &["secondary-alt-up"], Does::GoTo(SplitSide::Top)),
+        on_stage!(Squares, "Go to the Square Below", &["secondary-alt-down"], Does::GoTo(SplitSide::Bottom)),
         // Beside a square alone its key brings another back. A row does what it is called.
-        on_stage!(Squares, "Put Square in Bar", &["secondary-d"], Does::DockOrPull).with_button()
+        on_stage!(Squares, "Put Square in Bar", &["secondary-d"], Does::DockOrPull)
             .when(|w, window, _| matches!(w.stage_move(Does::DockOrPull, window), Some(StageMove::DockToBar(_)))),
         on_stage!(Squares, "Bring Back Last Square", &["secondary-shift-d"], Does::BringBackLast),
-        on_stage!(Squares, "Show Only This Square", &[], Does::Alone).with_button(),
-        on_stage!(Squares, "Show Tabs Side by Side", &[], Does::Spread).with_button(),
+        on_stage!(Squares, "Show Only This Square", &[], Does::Alone),
+        on_stage!(Squares, "Show Tabs Side by Side", &[], Does::Spread),
+        // A double click on a header.
+        on_stage!(Squares, "This Square Alone, and Back", &["secondary-alt-enter"], Does::AloneOrSpread),
         on_stage!(Squares, "Make Squares Equal", &[], Does::Balance),
         on_stage!(Place, "Move Square Left", &[], Does::Carry(SplitSide::Left)),
         on_stage!(Place, "Move Square Right", &[], Does::Carry(SplitSide::Right)),
         on_stage!(Place, "Move Square Up", &[], Does::Carry(SplitSide::Top)),
         on_stage!(Place, "Move Square Down", &[], Does::Carry(SplitSide::Bottom)),
-        on_stage!(Size, "Wider", &[], Does::Wider),
-        on_stage!(Size, "Narrower", &[], Does::Narrower),
-        on_stage!(Size, "Taller", &[], Does::Taller),
-        on_stage!(Size, "Shorter", &[], Does::Shorter),
-        on_stage!(Lock, "Lock Square", &[], Does::Lock).with_button(),
-        on_stage!(Lock, "Unlock Square", &[], Does::Unlock).with_button(),
-        on_stage!(Narrow, "One Square", &[], Does::OneSquare).with_button(),
-        on_stage!(Narrow, "Two Squares", &[], Does::TwoSquares).with_button(),
-        on_stage!(Desks, "Desk 1", &["secondary-1"], Does::ShowDesk(0)).with_button(),
-        on_stage!(Desks, "Desk 2", &["secondary-2"], Does::ShowDesk(1)).with_button(),
-        on_stage!(Desks, "Desk 3", &["secondary-3"], Does::ShowDesk(2)).with_button(),
-        on_stage!(Desks, "Desk 4", &["secondary-4"], Does::ShowDesk(3)).with_button(),
-        on_stage!(Desks, "Desk 5", &["secondary-5"], Does::ShowDesk(4)).with_button(),
-        on_stage!(Desks, "Desk 6", &["secondary-6"], Does::ShowDesk(5)).with_button(),
-        on_stage!(Desks, "Desk 7", &["secondary-7"], Does::ShowDesk(6)).with_button(),
-        on_stage!(Desks, "Desk 8", &["secondary-8"], Does::ShowDesk(7)).with_button(),
-        on_stage!(Desks, "Desk 9", &["secondary-9"], Does::ShowDesk(8)).with_button(),
+        on_stage!(Size, "Make Square Wider", &[], Does::Wider),
+        on_stage!(Size, "Make Square Narrower", &[], Does::Narrower),
+        on_stage!(Size, "Make Square Taller", &[], Does::Taller),
+        on_stage!(Size, "Make Square Shorter", &[], Does::Shorter),
+        on_stage!(Lock, "Lock Square", &[], Does::Lock),
+        on_stage!(Lock, "Unlock Square", &[], Does::Unlock),
+        on_stage!(Narrow, "1 Square", &[], Does::OneSquare),
+        on_stage!(Narrow, "2 Squares", &[], Does::TwoSquares),
+        on_stage!(Desks, "Desk 1", &["secondary-1"], Does::ShowDesk(0)),
+        on_stage!(Desks, "Desk 2", &["secondary-2"], Does::ShowDesk(1)),
+        on_stage!(Desks, "Desk 3", &["secondary-3"], Does::ShowDesk(2)),
+        on_stage!(Desks, "Desk 4", &["secondary-4"], Does::ShowDesk(3)),
+        on_stage!(Desks, "Desk 5", &["secondary-5"], Does::ShowDesk(4)),
+        on_stage!(Desks, "Desk 6", &["secondary-6"], Does::ShowDesk(5)),
+        on_stage!(Desks, "Desk 7", &["secondary-7"], Does::ShowDesk(6)),
+        on_stage!(Desks, "Desk 8", &["secondary-8"], Does::ShowDesk(7)),
+        on_stage!(Desks, "Desk 9", &["secondary-9"], Does::ShowDesk(8)),
         // The desks have a dot each, and there is none for one more.
         on_stage!(Desks, "New Desk", &[], Does::AddDesk),
         // Not the first row that a key goes to.
@@ -328,19 +342,9 @@ const fn plain(
     PlainKey { keys, does, action }
 }
 
-fn go_to(side: SplitSide) -> Box<dyn Action> {
-    Box::new(OnStage(StageCommand::GoTo(side)))
-}
-
 /// The keys that are no commands, in the order they are shown.
 #[rustfmt::skip] // One line for each.
 pub const PLAIN_KEYS: &[PlainKey] = &[
-    plain("secondary-alt-left", "Go to the square on the left", || go_to(SplitSide::Left)),
-    plain("secondary-alt-right", "Go to the square on the right", || go_to(SplitSide::Right)),
-    plain("secondary-alt-up", "Go to the square above", || go_to(SplitSide::Top)),
-    plain("secondary-alt-down", "Go to the square below", || go_to(SplitSide::Bottom)),
-    // A double click on a header.
-    plain("secondary-alt-enter", "This square alone, and back", || Box::new(OnStage(StageCommand::AloneOrSpread))),
     plain("escape", "Close what is open", || Box::new(Dismiss)),
     // An interactive page's: a document has its own, bound to the same keys.
     plain("up", "Scroll up by a line", || Box::new(ScrollLineUp)),
@@ -807,31 +811,38 @@ impl BrowserWindow {
         }
     }
 
-    /// Key `k` was pressed while an overlay may be open: whether it scrolled the lines of a menu or of the
-    /// sheet, or moved the focus in the overlay, as Up and Down do from one of its stops of Tab to
-    /// another. Tab itself is left to the root of the window, which keeps it in the overlay
-    /// ([`BrowserWindow::render_overlay`]).
+    /// Key `k` was pressed while an overlay may be open: whether it moved the focus in the overlay, as Up and
+    /// Down do from one of its stops of Tab to another, and Home and End in the menu to the first and the last;
+    /// or scrolled the lines of a menu or of the sheet. Tab itself is left to the root of the window, which
+    /// keeps it in the overlay ([`BrowserWindow::render_overlay`]).
     fn key_in_overlay(&self, k: &Keystroke, window: &mut Window, cx: &mut App) -> bool {
-        let has_lines = matches!(self.overlay, Some(Overlay::Menu | Overlay::Shortcuts));
+        let Some(overlay) = self.overlay else {
+            return false;
+        };
+        let is_menu = overlay == Overlay::Menu;
         // Space presses the row that has the focus.
         let presses = k.key == "space" && !k.modifiers.modified() && self.rows.have_focus(window);
-        if has_lines
-            && !presses
-            && let Some(key) = scrolls_lines(k, cx)
-        {
-            self.rows.scroll(key);
-            window.refresh();
-            return true;
-        }
-        let step: fn(&mut Window, &mut App) = match k.key.as_str() {
-            "up" => Window::focus_prev,
-            "down" => Window::focus_next,
-            _ => return false,
+        // The keys of the composer are its field's.
+        let has_stops = overlay != Overlay::Composer && !k.modifiers.modified();
+        let (step, from): (fn(&mut Window, &mut App), Option<Key>) = match k.key.as_str() {
+            "up" if has_stops => (Window::focus_prev, None),
+            "down" if has_stops => (Window::focus_next, None),
+            "home" if has_stops && is_menu => (Window::focus_next, Some(Key::Start)),
+            "end" if has_stops && is_menu => (Window::focus_prev, Some(Key::End)),
+            _ => {
+                let has_lines = is_menu || overlay == Overlay::Shortcuts;
+                let scrolls = scrolls_lines(k, cx).filter(|_| has_lines && !presses);
+                if let Some(key) = scrolls {
+                    self.rows.scroll(key);
+                    window.refresh();
+                }
+                return scrolls.is_some();
+            }
         };
-        // The composer's are its field's.
-        let has_stops = self.overlay.is_some_and(|o| o != Overlay::Composer);
-        if !has_stops || k.modifiers.modified() {
-            return false;
+        if let Some(end) = from {
+            // Round from what holds them all. What cannot have the focus there is seen too.
+            window.focus(&self.overlay_focus, cx);
+            self.rows.scroll(end);
         }
         let mut passed = Vec::new();
         loop {

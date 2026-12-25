@@ -210,15 +210,15 @@ impl std::fmt::Display for NotShown {
         match self {
             Self::Policy(reason) => f.write_str(reason.explain()),
             Self::NoWebView => f.write_str(
-                "the page is HTML, and this build of the browser has no web view to show it",
+                "The page is HTML, and this build of the browser has no web view to show it.",
             ),
-            Self::WebViewFailed(e) => write!(f, "the web view could not be opened: {e}"),
+            Self::WebViewFailed(e) => write!(f, "The web view could not be opened: {e}."),
             Self::TooManyRedirects => write!(
                 f,
-                "the page redirects to other sites more than {MAX_CROSS_ORIGIN_REDIRECTS} times"
+                "The page redirects to other sites more than {MAX_CROSS_ORIGIN_REDIRECTS} times."
             ),
-            Self::RedirectLoop => f.write_str("the page's redirects go round in a loop"),
-            Self::OpenedExternally => f.write_str("the page opened in the system browser"),
+            Self::RedirectLoop => f.write_str("The page's redirects go round in a loop."),
+            Self::OpenedExternally => f.write_str("The page opened in the system browser."),
         }
     }
 }
@@ -1106,8 +1106,8 @@ impl BrowserTab {
     /// Queues `url` for the system browser; the notice line says so (and it is returned).
     fn send_out(&mut self, url: &str) -> String {
         let note = match self.web.open_externally(url) {
-            Ok(()) => format!("{url} opened in the system browser"),
-            Err(e) => format!("{url} could not be opened in the system browser: {e}"),
+            Ok(()) => format!("{url} opened in the system browser."),
+            Err(e) => format!("{url} could not be opened in the system browser: {e}."),
         };
         self.notice = Some(note.clone());
         note
@@ -1700,12 +1700,12 @@ impl BrowserTab {
     /// the surface closes, and the Rust engine opens `url` in cookie context `site`.
     fn hand_back(&mut self, surface: SurfaceId, url: &str, site: SiteContext) -> Option<Nav> {
         let Ok(address) = Address::parse(url) else {
-            self.notice = Some(format!("{url} cannot be opened here"));
+            self.notice = Some(format!("{url} cannot be opened here."));
             return None;
         };
         let from = self.current_url();
         if let Err(e) = self.web.bring_cookies_back(surface, url) {
-            self.notice = Some(format!("The web page's cookies did not come back: {e}"));
+            self.notice = Some(format!("The web page's cookies did not come back: {e}."));
         }
         let start = Start {
             from,
@@ -1765,7 +1765,7 @@ impl BrowserTab {
                 match verdict {
                     NavigationVerdict::Proceed => {
                         if let Err(e) = self.web.navigate(surface, &url) {
-                            self.notice = Some(format!("{url} was not opened: {e}"));
+                            self.notice = Some(format!("{url} was not opened: {e}."));
                         }
                         None
                     }

@@ -585,7 +585,7 @@ the devtools drawer are the window's.
      loading and starting the page's module (or loading the HTML page in a web surface), with
      a line along the header's lower edge that says how far it has come.
    - `Failed { error }`: why the load failed or the page was blocked, on one line in the place of the
-     path, with Retry where there is room.
+     path, with "Try again" where there is room.
 5. **Permission prompt and pills** (see below).
 6. **Notice line.** Says that the site was updated and the page loaded again, or that the page
    is out of date (see [Guest pages](#guest-pages), Stale); why a page's module did not run;
@@ -744,10 +744,13 @@ What the browser itself draws over the squares is an overlay, and one is open at
 popover of the badge, the sheet of shortcuts (`secondary-?`), or the browser's menu. It is drawn over all
 of the window and has the keyboard from the moment it opens:
 
-- Tab and Shift-Tab, and Up and Down, go through its buttons and to nothing else. No page hears a key,
-  and none takes the focus, whether it loads, opens a dialog or goes.
-- Escape closes it, and so does a click beside it, which does nothing else: no page hears of it, and
-  no other square becomes the active one. A tooltip goes when it opens.
+- Tab and Shift-Tab, and Up and Down, go through its buttons and to nothing else, and in a menu Home and End
+  go to the first and to the last. No page hears a key, and none takes the focus, whether it loads, opens a
+  dialog or goes.
+- Escape closes it, and so does a click beside it, with any button, which does nothing else: no page hears
+  of it, and no other square becomes the active one. A tooltip goes when it opens.
+- What it is about takes it along: the popover goes with its square, the menu of a tab with the tab, that of
+  a page or a link with the square, or when another page takes the place of that one.
 - Then the keyboard is where it was: in the page, or the web view, of the active square, in the field of
   find, on an answer to what the page asks for, or in an address, which is typed on.
 - A [command](#commands) closes it and gives the focus back before it does anything, whether it comes by
@@ -759,8 +762,11 @@ The engine popover is below the header of its square, and inside the window howe
 menu is beside its button, which is the last one of the bar at whatever edge that is, and leaves the
 button in sight. The sheet is in the middle of the window, in up to three columns. Where the window is too
 small for all their lines they scroll: with the wheel, by themselves to the row that a key goes to, and with
-the keys that scroll a page, but for Up and Down, which go from row to row, and Space while a row has the
-focus, which it presses.
+the keys that scroll a page, but for those that go from row to row, and Space while a row has the focus,
+which it presses.
+
+A row keeps its place whether it can be done now or not, so that a hand finds it where it was. One that
+cannot is no button then: it is faint, no key stops at it, and its label ends with "not available now".
 
 ## Desks and the stage
 
@@ -1131,13 +1137,16 @@ from it, so a title and a key are said once:
 
 - **the application's menus** (rweb, File, Edit, View, History, Squares, Desks), which macOS draws. They
   have every command, with the first of its keys, and one that cannot be done now does nothing;
-- **the sheet of shortcuts** (`secondary-?`): every command that has a key or can be done now, with its
-  keys as the platform writes them ("Ctrl+R or F5"), and the keys that are no command: the pointer does
-  the same by a press, as a double click on a header does what `secondary-alt-enter` does. The row of a
-  command is a button, faint while it cannot be done. The sheet opens wherever the focus is, also in a
+- **the sheet of shortcuts** (`secondary-?`): every command, with its keys as the platform writes them
+  ("Ctrl+R or F5"), a row for each desk there is and one line for the others, the keys that are no command,
+  and in a section of its own what the pointer does: what is dragged, double clicked and clicked with
+  command or control held. The row of a command is a button. The sheet opens wherever the focus is, also in a
   dialog that keeps Tab, so every command is there for who uses the keyboard alone;
-- **the browser's menu**, which the last button of the bar opens: the commands that can be done now and have
-  no button in the window. Find and devtools are there.
+- **the browser's menu**, which the last button of the bar opens: a few of the commands, always the same, in
+  the same places. It has "Reopen Closed Tab", "Find" and "Developer Tools"; "Make Squares Equal" and
+  "Compare the Answers", the one of them that cannot be done yet; the look that is not there now, a sign for
+  each edge the bar can be at, and "New Desk"; and "Keyboard Shortcuts" and "Quit rweb". "Go to the Permission
+  Prompt" stands above them while the page of the active square asks for something.
 
 What a command for the stage does is a `StageCommand` (module `commands`), which says what move of the
 [stage](#desks-and-the-stage) it is now, or that nothing would come of it. A menu asks the same, so it
@@ -1153,14 +1162,14 @@ square it does what "Bring Back Last Square" does. These have no key of their ow
 | Show Tabs Side by Side | Puts the stage back as it was before one square had it alone, or brings tabs from the bar while there is room and spreads the squares evenly |
 | Make Squares Equal | Spreads the squares evenly |
 | Move Square Left, Right, Up, Down | The active square changes places with the one there, or goes to that side of the nearest |
-| Wider, Narrower, Taller, Shorter | The nearest gutter that way moves by a twentieth of its split |
+| Make Square Wider, Narrower, Taller, Shorter | The nearest gutter that way moves by a twentieth of its split |
 | Lock Square, Unlock Square | [The lock](#desks-and-the-stage) of the active square |
-| One Square, Two Squares | What a narrow window shows |
+| 1 Square, 2 Squares | What a narrow window shows |
 | New Desk | Adds a desk and goes to it |
 | Bar at Top, Left, Bottom, Right | The bar goes to that edge. A narrow window has it at the top or the bottom |
 | Go to the Permission Prompt | The focus goes to "Deny" of what the page of the active square asks for, and Tab goes on to the other answers. From the sheet too while a dialog of the page keeps Tab |
-| Page Engine | The engine popover of the active square |
-| Invert Light and Dark | The browser's own rows are light on black, or black on light. Pages stay as they are |
+| About This Page | The engine popover of the active square |
+| Light Look, Dark Look | The browser's own rows are black on light, or light on black. Pages stay as they are |
 
 Cut, copy, paste and select all are for the text field that the caret is in, or was in when an overlay
 opened, and for the selection of a document. By their keys, from the application's Edit menu and from a row
@@ -1179,11 +1188,11 @@ to a page, or to its URL bar, it does in the active tab.
 | `secondary-shift-t` | Open the tab [closed last](#closed-tabs) again |
 | `ctrl-tab`, `ctrl-pagedown` | The next tab in the bar, after the last one the first |
 | `ctrl-shift-tab`, `ctrl-pageup` | The tab before it |
-| `secondary-r`, `f5` | Reload (retry after a failure) |
+| `secondary-r`, `f5` | Reload, or try again after a failure |
 | `secondary-.` | Stop |
 | `secondary-[`, `alt-left` | Back |
 | `secondary-]`, `alt-right` | Forward |
-| `secondary-l` | Focus the URL bar |
+| `secondary-l` | Type an address: the focus goes to the URL bar |
 | `secondary-f` | Find in every page on the stage |
 | `enter`, `shift-enter` | While typing in the find row: the next match, the previous one |
 | `secondary-alt-i`, `f12` | Devtools |
@@ -1206,8 +1215,8 @@ and `space` presses a focused button, disclosure, checkbox or link, and a box th
 
 On a keyboard where a digit needs Shift, the key of a desk needs it too. A key that a second press undoes
 (`secondary-d`, `secondary-?`, `secondary-alt-i`, `f12`, `secondary-alt-enter`) is one press however long it
-is held down; the others go on, as `ctrl-tab` along the bar. While something is dragged, `escape`, the keys
-of commands and those that go to another square do what they do, and no other key does anything.
+is held down; the others go on, as `ctrl-tab` along the bar. While something is dragged, `escape` and the keys
+of commands do what they do, and no other key does anything.
 
 They are bound from the vocabulary's list of keys no page may bind (`docs/VIEW.md`, section 12), so a
 page that names one of them for itself is refused when it is read. Some are not in it, for a page can

@@ -46,8 +46,8 @@ async fn find_has_the_keyboard_again_after_an_overlay(cx: &mut TestAppContext) {
     }
     // One in the place of another, too; and what is chosen there is done in that field.
     cx.write_to_clipboard(ClipboardItem::new_string("d".into()));
-    act(&h, cx, Box::new(ToggleShortcuts));
     act(&h, cx, Box::new(ToggleMenu));
+    act(&h, cx, Box::new(ToggleShortcuts));
     click_row(&h, cx, "Paste");
     assert_eq!(query(&h, cx), "abd");
     act(&h, cx, Box::new(ToggleShortcuts));
@@ -140,7 +140,7 @@ async fn a_web_view_has_the_keyboard_again_after_an_overlay(cx: &mut TestAppCont
     };
     let opens = [
         ("its key", key("secondary-?")),
-        ("the badge's command", does("Page Engine")),
+        ("the badge's command", does("About This Page")),
         ("the button", pressed(button)),
     ];
     let closes = [
@@ -195,7 +195,7 @@ async fn a_row_edits_in_the_web_view_that_had_the_keyboard(cx: &mut TestAppConte
         .enumerate()
     {
         native.generation.set(of_second);
-        act(&h, cx, Box::new(ToggleMenu));
+        act(&h, cx, Box::new(ToggleShortcuts));
         second.take_calls();
         // By its row, or its key.
         match n % 2 {
@@ -246,9 +246,9 @@ async fn an_address_is_typed_on_wherever_a_key_or_a_command_went_meanwhile(
             |h, cx| act(h, cx, (called("Next Square").action)()),
         ),
         (
-            "a row of the menu",
+            "a row of the sheet",
             |h, cx| {
-                act(h, cx, Box::new(ToggleMenu));
+                act(h, cx, Box::new(ToggleShortcuts));
                 click_row(h, cx, "Next Square");
             },
             |h, cx| h.press(cx, "ctrl-tab", 1),
@@ -328,6 +328,7 @@ async fn a_button_that_opens_an_overlay_leaves_what_is_typed(cx: &mut TestAppCon
                 assert_eq!(edits(&h, cx), [true; 4], "{case}");
             }
             if of.is_none() {
+                click_row(&h, cx, "Keyboard Shortcuts");
                 click_row(&h, cx, "Paste");
                 assert!(
                     in_field(&h, cx, &field).0.ends_with("example.com"),

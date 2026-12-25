@@ -254,7 +254,7 @@ async fn a_tab_closed_on_another_desk_comes_back_there(cx: &mut TestAppContext) 
     h.press(cx, "secondary-1", 1);
     assert_eq!(desks(&h, cx).current_index(), 0);
     serve_doc(&server, "/2");
-    // From a row of the menu, which has it only while there is one.
+    // From a row of the menu, which can be pressed only while there is one.
     act(&h, cx, Box::new(ToggleMenu));
     let row = SharedString::from("command-reopen-closed-tab");
     drawn(&h, cx);
@@ -268,7 +268,8 @@ async fn a_tab_closed_on_another_desk_comes_back_there(cx: &mut TestAppContext) 
     act(&h, cx, Box::new(ToggleMenu));
     drawn(&h, cx);
     assert!(h.frame(cx, |w, _| w.try_find("menu").is_some()));
-    assert!(h.frame(cx, |w, _| w.try_find(row).is_none()));
+    let says = h.frame(cx, |w, _| w.find(row).label().map(str::to_owned));
+    assert!(says.unwrap().ends_with("not available now"));
 }
 
 /// An interactive page is where it was left as well, though its view is a new one and its code starts anew.

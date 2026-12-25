@@ -82,10 +82,10 @@
 //! # Keys
 //!
 //! What the user can have the browser do is one list, [`COMMANDS`]: the browser's shortcuts, which are
-//! bound in the window's key context, the application's menus on macOS, the browser's own menu and the
-//! sheet of shortcuts are made from it. A command that cannot be done now does nothing, wherever it
-//! came from. What one does to a page it does to that of the active tab, and brings that on the stage
-//! first if the stage is empty.
+//! bound in the window's key context, the application's menus on macOS and the sheet of shortcuts are made
+//! from it, and the browser's own menu shows a few of it. A command that cannot be done now does nothing,
+//! wherever it came from. What one does to a page it does to that of the active tab, and brings that on the
+//! stage first if the stage is empty.
 //!
 //! GPUI's view sees every key with the command key before the web view does, so the shortcuts work while a
 //! web view has the keyboard focus, whose tab is made the active one first. Cut, copy,
@@ -169,8 +169,8 @@ use crate::web::{TabKey, WebSurfaces};
 
 pub use keys::{
     Back, COMMANDS, CloseTab, Command, CopySelection, Cut, Dismiss, Find, FocusUrl, Forward,
-    GoToPrompt, Group, InvertLook, KEY_CONTEXT, NewTab, OnStage, PLAIN_KEYS, Paste, PlainKey, Quit,
-    Reload, ReopenTab, ScrollBack, ScrollOn, SelectAll, Stop, ToggleDevtools, ToggleEngineInfo,
+    GoToPrompt, Group, KEY_CONTEXT, NewTab, OnStage, PLAIN_KEYS, Paste, PlainKey, Quit, Reload,
+    ReopenTab, ScrollBack, ScrollOn, SelectAll, SetLook, Stop, ToggleDevtools, ToggleEngineInfo,
     ToggleMenu, ToggleShortcuts, init, menus, shortcut, shortcuts,
 };
 use overlays::{Held, Rows};
@@ -756,7 +756,7 @@ impl BrowserWindow {
             if let Some(Err(e)) = result
                 && let Some(tab) = self.tabs.tab_mut(id)
             {
-                tab.set_notice(format!("the web inspector did not open: {e}"));
+                tab.set_notice(format!("The web inspector did not open: {e}."));
             }
         }
         self.set_overlay(None, cx);
@@ -1142,10 +1142,8 @@ impl Render for BrowserWindow {
             .on_action(cx.listener(|this, a: &GoToPrompt, window, cx| {
                 this.command(a, window, cx, Self::focus_prompt)
             }))
-            .on_action(cx.listener(|this, a: &InvertLook, window, cx| {
-                this.command(a, window, cx, |this, _, cx| {
-                    this.set_look(this.look.inverted(), cx)
-                })
+            .on_action(cx.listener(|this, a: &SetLook, window, cx| {
+                this.command(a, window, cx, |this, _, cx| this.set_look(a.0, cx))
             }))
             .on_action(cx.listener(|this, a: &OnStage, window, cx| this.on_stage(a.0, window, cx)))
             .on_action(cx.listener(|this, a: &CopySelection, window, cx| this.edit(a, window, cx)))

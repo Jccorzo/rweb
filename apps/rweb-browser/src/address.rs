@@ -11,6 +11,8 @@ use std::fmt;
 
 use rweb_runtime::nav::{NavTarget, parse_url};
 
+use crate::urlbar::sentence;
+
 /// A place the browser may open: an origin and a path (with query) on it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Address {
@@ -56,7 +58,7 @@ impl Address {
     pub fn parse(text: &str) -> Result<Self, Refused> {
         let text = text.trim();
         if text.is_empty() {
-            return Err(Refused("type an address to open".into()));
+            return Err(Refused("Type an address to open.".into()));
         }
         // `scheme:...` (but not `host:port`): parsed as written, so any scheme but http(s) is
         // refused by the parser.
@@ -81,11 +83,11 @@ impl Address {
             };
             format!("{scheme}://{text}")
         };
-        let url = parse_url(&full).map_err(|e| Refused(e.to_string()))?;
+        let url = parse_url(&full).map_err(|e| Refused(sentence(&e.to_string())))?;
         if url.scheme == "http" && !url.is_loopback() {
             return Err(Refused(format!(
-                "`{}` is plain HTTP to another computer; only https, or http to this machine \
-                 for development, may be opened",
+                "{} is plain HTTP to another computer. Only https, or http to this computer for \
+                 development, may be opened.",
                 shorten(&full)
             )));
         }
