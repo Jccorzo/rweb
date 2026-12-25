@@ -1,9 +1,11 @@
 //! The menus and the keyboard together: which menu the key opens on what is the browser's, whose the keys are
 //! while one is open, and who has the keyboard after one and after what is done from it.
 
-use rweb_browser::gpui::{ToggleEngineInfo, ToggleMenu, ToggleShortcuts};
+use gpui_kit::Action;
+use rweb_browser::gpui::{NextPart, ToggleEngineInfo, ToggleMenu, ToggleShortcuts};
 use rweb_webview::scripted::Call;
 
+use super::bar::ANSWERS;
 use super::commands::{act, all_rows, called, click_row, is_drawn, offered, row_with_focus};
 use super::gestures::{in_overlay, popover, press_at_once};
 use super::keyboard::{
@@ -245,6 +247,64 @@ async fn a_button_has_the_keyboard_again_after_an_overlay(cx: &mut TestAppContex
         h.press(cx, close, 1);
         assert_eq!(ring(&h, cx), pill_id(three), "{key}, {close}");
     }
+}
+
+/// Two keys can come before a frame is drawn. An overlay that opens with the second one gives the keyboard back
+/// to what had it after the first, which closed the overlay before it or moved the keyboard.
+#[gpui_kit::test]
+async fn an_overlay_right_after_a_command_gives_the_keyboard_back(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    let clipboard = CapabilityMask::EMPTY.with(Capability::ClipboardRead);
+    fixture::serve(&server, "/draft", "/draft", clipboard);
+    go(&h, cx, "/draft");
+    h.ready(cx).await;
+    let page = active(&h, cx);
+    let opens = |h: &Harness, cx: &mut TestAppContext, first: Box<dyn Action>| {
+        let done = cx.update_window(h.window, |_, w, cx| {
+            w.dispatch_action(first, cx);
+            w.dispatch_action(Box::new(ToggleShortcuts), cx);
+        });
+        done.expect("the window is open");
+        assert!(in_overlay(h, cx));
+        assert!(!is_drawn(h, cx, "menu"));
+    };
+    type Goes = fn(&Harness, &mut TestAppContext, TabKey);
+    let places: [(&str, Goes); 4] = [
+        ("the field of find", |h, cx, _| {
+            h.press(cx, "secondary-f", 1);
+        }),
+        ("a button of find", |h, cx, _| {
+            h.press(cx, "secondary-f", 1);
+            tab_to(h, cx, "find-close");
+        }),
+        ("a pill", ring_on_pill),
+        ("an answer", |h, cx, _| {
+            act(h, cx, (called("Go to the Permission Prompt").action)());
+            h.press(cx, "tab", 1);
+        }),
+    ];
+    for (what, goes) in places {
+        goes(&h, cx, page);
+        let was = ring(&h, cx);
+        act(&h, cx, Box::new(ToggleMenu));
+        opens(&h, cx, (called("Developer Tools").action)());
+        h.press(cx, "escape", 1);
+        assert_eq!(ring_now(&h, cx), was, "{what}");
+    }
+    // The first one moves the keyboard.
+    ring_on_pill(&h, cx, page);
+    opens(&h, cx, (called("Go to the Permission Prompt").action)());
+    h.press(cx, "escape", 1);
+    assert_eq!(ring_now(&h, cx), ANSWERS[0]);
+    opens(&h, cx, Box::new(NextPart));
+    h.press(cx, "escape", 1);
+    assert_eq!(ring_now(&h, cx), "url");
+    opens(&h, cx, (called("Find").action)());
+    h.press(cx, "escape", 1);
+    h.types(cx, "a");
+    let query = super::find::query(&h, cx);
+    assert!(query.is_some_and(|query| query.ends_with('a')));
 }
 
 /// A document that loads under an overlay has the keyboard with the frame that closes that: nothing had it
