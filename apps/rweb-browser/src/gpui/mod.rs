@@ -27,6 +27,12 @@
 //! does (its navigation, its timers) goes on whether or not it was ever drawn. What draws a page is
 //! kept by tab, and found by tab: a method of the window that takes no tab is about the active one.
 //!
+//! What the pointer drags (a tab, a square, the bar, a gutter) is a state without a window
+//! ([`crate::drag`]), as are the moves of the stage that come of it. The window's last child hears where
+//! the pointer goes and the release, wherever that is and before anything else, so a drag goes on when
+//! what was pressed is not under the pointer any more, or not there. While something is dragged no page
+//! hears of the pointer.
+//!
 //! # Runs and redraws
 //!
 //! A navigation runs as one task per tab; starting another drops (cancels) it. While it runs
@@ -60,8 +66,9 @@
 //! A command closes it too, before it does anything.
 //!
 //! A web view is a native view above everything the window draws, so all of them are hidden while
-//! the window draws anything over the squares: [`BrowserWindow::overlays`] counts that for
-//! [`WebSurfaces::set_overlays`]. The permission prompt, the notice line, the find bar and the
+//! the window draws anything over the squares, which what is dragged is too:
+//! [`BrowserWindow::overlays`] counts that for [`WebSurfaces::set_overlays`]. A gutter is dragged
+//! between the squares and hides none. The permission prompt, the notice line, the find bar and the
 //! devtools drawer are rows beside the page area (they make it smaller, the web view follows),
 //! and the context menus of the text fields and the file dialog are native windows, which
 //! AppKit puts above the web view itself.
@@ -88,14 +95,16 @@
 //! While something is dragged, Escape gives that up, the commands work, and no other key does anything.
 //!
 //! Escape closes one thing at a time, before anything that has the focus hears of it
-//! ([`crate::layers::Open::first`] says which): what the page with the focus has open, the overlay,
-//! find, an address being typed. With nothing open it goes on to what has the focus.
+//! ([`crate::layers::Open::first`] says which): what is dragged is given up, the overlay closes, what the
+//! page with the focus has open, find, an address being typed. With nothing open it goes on to what has
+//! the focus.
 //!
 //! While a dialog, popover or menu of the page is open and the page has the focus, the keys that do
 //! something in one (section 18) do that first, before any shortcut: what they do is
 //! [`rweb_view::Controls::overlay_key`]'s to say. The window's own shortcuts all hold command or
 //! control, and none of those keys does, so the way out of a page is always there.
 
+mod gestures;
 mod images;
 mod keys;
 mod overlay;
@@ -498,6 +507,8 @@ pub struct BrowserWindow {
     stage: TileRect,
     /// What the user drags over the stage.
     drag: StageDrag,
+    /// What else is known of the pointer.
+    pointer: gestures::Pointer,
     /// The browser's overlay that is open ([`BrowserWindow::set_overlay`]).
     overlay: Option<Overlay>,
     /// What holds all of that overlay. Another one has another.
@@ -584,6 +595,7 @@ impl BrowserWindow {
             width: None,
             stage: TileRect::default(),
             drag: StageDrag::default(),
+            pointer: gestures::Pointer::default(),
             overlay: None,
             overlay_focus: cx.focus_handle(),
             rows: Rows::default(),
@@ -1172,6 +1184,7 @@ impl Render for BrowserWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_ui(window, cx);
         self.fit(window, cx);
+        self.over_ground(window, |drag, ground| drag.look_again(ground));
         self.settle_focus(window, cx);
         let colors = self.colors();
         let edge = self.tabs.desks().bar_edge();
@@ -1296,7 +1309,8 @@ impl Render for BrowserWindow {
             .on_mouse_move(cx.listener(|this, _, _, cx| this.adopt_native_focus(cx)))
             .children(parts)
             .children(overlay)
-            // The last child, so that it hears a press whatever it is on.
-            .child(stage::presses(cx, Self::pressed))
+            .children(self.render_drag(window))
+            // The last child, so that it hears of the pointer whatever that is on.
+            .child(gestures::ears(cx))
     }
 }
