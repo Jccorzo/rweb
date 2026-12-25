@@ -2,11 +2,13 @@
 //! clicks on them, and what the pages and the web views do meanwhile.
 
 use gpui_kit::{Keystroke, Modifiers, PlatformInput, ScrollDelta, ScrollEvent, point};
-use rweb_browser::bsp::BspNode;
-use rweb_browser::desks::{Desks, DockEdge};
+use rweb_browser::bsp::{BspNode, StageLayout, TileRect};
+use rweb_browser::desks::{Desks, DockEdge, MobileStageMode};
+use rweb_browser::gpui::{COMMANDS, OnStage};
 use rweb_flow::gpui::DragState;
 
 use super::bar::tab_on_to;
+use super::commands::{act, called};
 use super::web_views::html_squares;
 use super::*;
 
@@ -1215,4 +1217,253 @@ async fn a_tab_that_is_closed_while_its_pill_is_dragged_ends_the_drag(cx: &mut T
     slowly(&h, cx, &[To(to), Release(to, 1)]);
     let (one_at, two_at) = (square(&h, cx, one), square(&h, cx, two));
     assert!(two_at.bottom() < one_at.top() && two_at.left() == one_at.left());
+}
+
+/// What the user sees of the desks: the edge the bar is at, which desk is in front, its active tab, its
+/// squares and which of them are locked.
+type Seen = (DockEdge, usize, Option<TabKey>, Vec<TabKey>, Vec<bool>);
+
+fn seen(h: &Harness, cx: &mut TestAppContext) -> (Seen, StageLayout) {
+    drawn(h, cx);
+    let layout = h.update(cx, |w, _| w.stage_layout().clone());
+    let desks = desks(h, cx);
+    let squares = desks.on_screen();
+    let locked = squares.iter().map(|tab| desks.is_locked(*tab)).collect();
+    let active = desks.current().active();
+    let seen = (
+        desks.bar_edge(),
+        desks.current_index(),
+        active,
+        squares,
+        locked,
+    );
+    (seen, layout)
+}
+
+/// The middle of `rect`, as a point of the window.
+fn middle(rect: TileRect) -> Point<Pixels> {
+    let (x, y) = rect.center();
+    point(px(x), px(y))
+}
+
+/// Something the pointer does, and the command that does it too.
+struct Does {
+    command: &'static str,
+    /// What is done to one square on the left of two, one above the other, with a fourth tab in the bar.
+    first: Vec<StageMove>,
+    /// How wide the window is.
+    width: f32,
+    /// What the hand does then. It is told where everything is after the command.
+    hand: fn(&Harness, &mut TestAppContext, &[TabKey], &StageLayout) -> Vec<Hand>,
+}
+
+#[gpui_kit::test]
+async fn everything_the_pointer_does_is_a_command(cx: &mut TestAppContext) {
+    fn drops(from: Point<Pixels>, to: Point<Pixels>) -> Vec<Hand> {
+        [&held(from, to)[..], &[Release(to, 1)]].concat()
+    }
+    fn clicks(at: Point<Pixels>) -> Vec<Hand> {
+        vec![Press(at, 1), Release(at, 1)]
+    }
+    fn twice(at: Point<Pixels>) -> Vec<Hand> {
+        vec![Press(at, 1), Release(at, 1), Press(at, 2), Release(at, 2)]
+    }
+    /// Beside the squares.
+    fn ground(h: &Harness, cx: &mut TestAppContext) -> Point<Pixels> {
+        bounds(h, cx, "stage").origin + point(px(4.), px(4.))
+    }
+    /// Gutter `n` to where it is after the command.
+    fn gutter(h: &Harness, cx: &mut TestAppContext, n: usize, after: &StageLayout) -> Vec<Hand> {
+        let from = bounds(h, cx, ("gutter", n)).center();
+        drops(from, middle(after.gutters[n].rect))
+    }
+    fn swaps(h: &Harness, cx: &mut TestAppContext, tab: TabKey, with: TabKey) -> Vec<Hand> {
+        let from = header(h, cx, tab);
+        drops(from, square(h, cx, with).center())
+    }
+    /// The bar to this place in the window.
+    fn bar_to(h: &Harness, cx: &mut TestAppContext, x: f32, y: f32) -> Vec<Hand> {
+        let from = bar(h, cx);
+        drops(from, point(px(1000. * x), px(700. * y)))
+    }
+    fn lock(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> Vec<Hand> {
+        clicks(in_square(h, cx, tab, |s, _| s.find("lock").bounds()).center())
+    }
+    fn button(h: &Harness, cx: &mut TestAppContext, id: impl Into<ElementId>) -> Vec<Hand> {
+        clicks(bounds(h, cx, id).center())
+    }
+
+    let server = scripted::Server::default();
+    let routes = ["/draft", "/tall", "/counter", "/layers"];
+    let (h, tabs) = squares(cx, &server, &routes).await;
+    let [one, two, three, four] = tabs[..] else {
+        panic!()
+    };
+    let does = |command, first: &[StageMove], hand| Does {
+        command,
+        first: first.to_vec(),
+        width: 1000.,
+        hand,
+    };
+    let on = StageMove::Focus;
+    let resized = StageMove::Resize {
+        path: Vec::new(),
+        ratio: 0.3,
+    };
+    let docked = |tabs: &[TabKey]| -> Vec<StageMove> {
+        tabs.iter().map(|tab| StageMove::DockToBar(*tab)).collect()
+    };
+    let bar_at = |edge| [StageMove::SetDockEdge(edge)];
+    let narrow = |command, mode| Does {
+        width: 700.,
+        ..does(command, &[StageMove::SetMobileMode(mode)], |h, cx, _, _| {
+            button(h, cx, "mobile-mode")
+        })
+    };
+    let all = [
+        // A square to the middle of its neighbour, or to an edge where it has none.
+        does("Move Square Left", &[on(two)], |h, cx, tabs, _| {
+            swaps(h, cx, tabs[1], tabs[0])
+        }),
+        does("Move Square Right", &[on(one)], |h, cx, tabs, _| {
+            swaps(h, cx, tabs[0], tabs[1])
+        }),
+        does("Move Square Up", &[on(three)], |h, cx, tabs, _| {
+            swaps(h, cx, tabs[2], tabs[1])
+        }),
+        does("Move Square Down", &[on(two)], |h, cx, tabs, _| {
+            swaps(h, cx, tabs[1], tabs[2])
+        }),
+        does("Move Square Right", &[on(two)], |h, cx, tabs, _| {
+            let to = spot(square(h, cx, tabs[2]), 0.9, 0.5);
+            drops(header(h, cx, tabs[1]), to)
+        }),
+        does("Wider", &[on(one)], |h, cx, _, after| {
+            gutter(h, cx, 0, after)
+        }),
+        does("Narrower", &[on(one)], |h, cx, _, after| {
+            gutter(h, cx, 0, after)
+        }),
+        does("Taller", &[on(two)], |h, cx, _, after| {
+            gutter(h, cx, 1, after)
+        }),
+        does("Shorter", &[on(two)], |h, cx, _, after| {
+            gutter(h, cx, 1, after)
+        }),
+        does("Balanced Grid", &[resized], |h, cx, _, _| {
+            twice(ground(h, cx))
+        }),
+        // By its header onto the bar, and by the button on that.
+        does("Dock Square or Bring Back", &[on(two)], |h, cx, tabs, _| {
+            let from = header(h, cx, tabs[1]);
+            drops(from, bar(h, cx))
+        }),
+        does("Dock Square or Bring Back", &[on(two)], |h, cx, tabs, _| {
+            let dock = in_square(h, cx, tabs[1], |s, _| s.find("dock").bounds());
+            clicks(dock.center())
+        }),
+        does("This Square Alone", &[on(two)], |h, cx, tabs, _| {
+            twice(header(h, cx, tabs[1]))
+        }),
+        does("Spread", &[StageMove::Solo(two)], |h, cx, tabs, _| {
+            twice(header(h, cx, tabs[1]))
+        }),
+        does("Spread", &[StageMove::Solo(two)], |h, cx, _, _| {
+            button(h, cx, "spread")
+        }),
+        does("Spread", &docked(&[one, two, three]), |h, cx, _, _| {
+            twice(ground(h, cx))
+        }),
+        does("Next Square", &[on(one)], |h, cx, tabs, _| {
+            clicks(square(h, cx, tabs[1]).center())
+        }),
+        does("Next Square", &[on(three)], |h, cx, tabs, _| {
+            clicks(pill(h, cx, tabs[0]))
+        }),
+        does("Lock Square", &[on(two)], |h, cx, tabs, _| {
+            lock(h, cx, tabs[1])
+        }),
+        does(
+            "Unlock Square",
+            &[on(two), StageMove::ToggleLock(two)],
+            |h, cx, tabs, _| lock(h, cx, tabs[1]),
+        ),
+        does("Bar at Left", &[], |h, cx, _, _| bar_to(h, cx, 0.02, 0.5)),
+        does("Bar at Bottom", &[], |h, cx, _, _| bar_to(h, cx, 0.5, 0.97)),
+        does("Bar at Right", &bar_at(DockEdge::Left), |h, cx, _, _| {
+            bar_to(h, cx, 0.98, 0.5)
+        }),
+        does("Bar at Top", &bar_at(DockEdge::Bottom), |h, cx, _, _| {
+            bar_to(h, cx, 0.5, 0.03)
+        }),
+        narrow("One Square", MobileStageMode::TwoUpSplit),
+        narrow("Two Squares", MobileStageMode::OneUp),
+        does("Desk 2", &[], |h, cx, _, _| {
+            button(h, cx, ("desk", 1_usize))
+        }),
+        does("Desk 1", &[StageMove::SwitchDesk(2)], |h, cx, _, _| {
+            button(h, cx, ("desk", 0_usize))
+        }),
+    ];
+    // As it is before each: one beside two of half the height, and four in the bar.
+    let begin = |h: &Harness, cx: &mut TestAppContext, does: &Does| {
+        let under = |tab, at, side| StageMove::PullToStage {
+            tab,
+            drop: Some((at, DropAction::Split(side))),
+            ratio: None,
+        };
+        cx.simulate_window_resize(h.window, size(px(does.width), px(700.)));
+        let desks = desks(h, cx);
+        stage(h, cx, StageMove::SwitchDesk(0));
+        for tab in desks
+            .on_screen()
+            .into_iter()
+            .filter(|t| desks.is_locked(*t))
+        {
+            stage(h, cx, StageMove::ToggleLock(tab));
+        }
+        let first = [
+            StageMove::SetDockEdge(DockEdge::Top),
+            StageMove::Solo(one),
+            under(two, one, SplitSide::Right),
+            under(three, two, SplitSide::Bottom),
+        ];
+        for mv in first.into_iter().chain(does.first.clone()) {
+            stage(h, cx, mv);
+        }
+        assert!(!self::desks(h, cx).is_on_screen(four));
+    };
+    for does in &all {
+        let what = does.command;
+        begin(&h, cx, does);
+        let before = seen(&h, cx);
+        act(&h, cx, (called(what).action)());
+        let (after, places) = seen(&h, cx);
+        assert_ne!((&after, &places), (&before.0, &before.1), "{what}");
+        begin(&h, cx, does);
+        assert_eq!(seen(&h, cx), before, "{what}: as it was");
+        let hands = (does.hand)(&h, cx, &tabs, &places);
+        slowly(&h, cx, &hands);
+        let (by_hand, at) = seen(&h, cx);
+        assert_eq!(by_hand, after, "{what}");
+        for (tab, place) in &places.rects {
+            let at = at.rects[tab];
+            let off = [
+                at.x - place.x,
+                at.y - place.y,
+                at.w - place.w,
+                at.h - place.h,
+            ];
+            // A pointer is on whole pixels.
+            assert!(off.iter().all(|by| by.abs() <= 1.), "{what}: {off:?}");
+        }
+    }
+    // Every command for the stage is one of these, but for a desk more, which no gesture makes.
+    let of_desks = |title: &str| title.starts_with("Desk ");
+    for command in COMMANDS {
+        let of_stage = (command.action)().as_any().is::<OnStage>();
+        let by_hand = all.iter().any(|does| does.command == command.title);
+        let is_one = by_hand || of_desks(command.title) || command.title == "New Desk";
+        assert_eq!(is_one, of_stage, "{}", command.title);
+    }
 }

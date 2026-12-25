@@ -146,7 +146,7 @@ use rweb_runtime::{PageId, Runtime, TabContext, TabId};
 use rweb_webview::surface::SurfaceGeneration;
 
 use crate::ahead::MayGo;
-use crate::bsp::{StageLayout, TileRect};
+use crate::bsp::StageLayout;
 use crate::desks::{DockEdge, StageMove};
 use crate::devtools::{Devtools, DevtoolsEvent, bytes_text};
 use crate::drag::StageDrag;
@@ -160,9 +160,9 @@ use crate::urlbar::{Typing, TypingEvent};
 use crate::web::{TabKey, WebSurfaces};
 
 pub use keys::{
-    Back, COMMANDS, CloseTab, Command, CopySelection, Cut, Dismiss, Find, FocusUrl, Forward, Group,
-    InvertLook, KEY_CONTEXT, NewTab, OnStage, PLAIN_KEYS, Paste, PlainKey, Quit, Reload,
-    ScrollBack, ScrollOn, SelectAll, Stop, ToggleDevtools, ToggleEngineInfo, ToggleMenu,
+    Back, COMMANDS, CloseTab, Command, CopySelection, Cut, Dismiss, Find, FocusUrl, Forward,
+    GoToPrompt, Group, InvertLook, KEY_CONTEXT, NewTab, OnStage, PLAIN_KEYS, Paste, PlainKey, Quit,
+    Reload, ScrollBack, ScrollOn, SelectAll, Stop, ToggleDevtools, ToggleEngineInfo, ToggleMenu,
     ToggleShortcuts, init, menus, shortcut, shortcuts,
 };
 use overlays::Rows;
@@ -503,8 +503,6 @@ pub struct BrowserWindow {
     native: Option<Rc<dyn NativeWebViews>>,
     /// How wide the window was when the stage was last told ([`BrowserWindow::fit`]).
     width: Option<f32>,
-    /// Where the stage was in the last frame.
-    stage: TileRect,
     /// What the user drags over the stage.
     drag: StageDrag,
     /// What else is known of the pointer.
@@ -593,7 +591,6 @@ impl BrowserWindow {
             cookies: None,
             native: None,
             width: None,
-            stage: TileRect::default(),
             drag: StageDrag::default(),
             pointer: gestures::Pointer::default(),
             overlay: None,
@@ -1251,6 +1248,9 @@ impl Render for BrowserWindow {
             }))
             .on_action(cx.listener(|this, a: &ToggleDevtools, window, cx| {
                 this.command(a, window, cx, Self::toggle_devtools)
+            }))
+            .on_action(cx.listener(|this, a: &GoToPrompt, window, cx| {
+                this.command(a, window, cx, Self::focus_prompt)
             }))
             .on_action(cx.listener(|this, a: &InvertLook, window, cx| {
                 this.command(a, window, cx, |this, _, cx| {

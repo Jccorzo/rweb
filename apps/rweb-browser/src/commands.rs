@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 
 use crate::bsp::{SplitAxis, SplitSide, TileRect, spatial_neighbor};
-use crate::desks::{Desks, MobileStageMode, StageMove};
+use crate::desks::{Desks, DockEdge, MobileStageMode, StageMove};
 use crate::web::TabKey;
 
 /// How much more of its split a square gets at a time, or how much less.
@@ -51,6 +51,8 @@ pub enum StageCommand {
     OneSquare,
     /// Has a narrow window show two squares, one above the other.
     TwoSquares,
+    /// Puts the bar at this edge of the window.
+    BarAt(DockEdge),
 }
 
 impl StageCommand {
@@ -97,6 +99,11 @@ impl StageCommand {
             Self::AddDesk => Some(StageMove::AddDesk),
             Self::OneSquare => narrow(MobileStageMode::OneUp),
             Self::TwoSquares => narrow(MobileStageMode::TwoUpSplit),
+            // What the user sees counts: a narrow window has no bar at a side.
+            Self::BarAt(edge) => {
+                let is_seen = edge != desks.bar_edge() && !(desks.is_narrow() && edge.is_side());
+                is_seen.then_some(StageMove::SetDockEdge(edge))
+            }
         }
     }
 }
@@ -106,8 +113,8 @@ mod tests {
     use super::*;
 
     use StageCommand::{
-        AddDesk, Alone, Balance, Carry, DockOrPull, GoTo, Lock, Narrower, NextSquare, OneSquare,
-        Shorter, ShowDesk, Spread, Taller, TwoSquares, Unlock, Wider,
+        AddDesk, Alone, Balance, BarAt, Carry, DockOrPull, GoTo, Lock, Narrower, NextSquare,
+        OneSquare, Shorter, ShowDesk, Spread, Taller, TwoSquares, Unlock, Wider,
     };
 
     const SIDES: [SplitSide; 4] = [
@@ -115,6 +122,13 @@ mod tests {
         SplitSide::Right,
         SplitSide::Top,
         SplitSide::Bottom,
+    ];
+
+    const EDGES: [DockEdge; 4] = [
+        DockEdge::Top,
+        DockEdge::Left,
+        DockEdge::Bottom,
+        DockEdge::Right,
     ];
 
     /// Every command, those of the desks for the first four of them.
@@ -126,6 +140,7 @@ mod tests {
         all.extend([Wider, Narrower, Taller, Shorter, Lock, Unlock]);
         all.extend((0..4).map(ShowDesk));
         all.extend([AddDesk, OneSquare, TwoSquares]);
+        all.extend(EDGES.map(BarAt));
         all
     }
 
@@ -163,7 +178,9 @@ mod tests {
     #[test]
     fn only_what_does_something_is_offered() {
         let elsewhere = [ShowDesk(1), ShowDesk(2), AddDesk];
-        let with = |own: &[StageCommand]| [own, &elsewhere].concat();
+        // The bar is at the top.
+        let bar = [DockEdge::Left, DockEdge::Bottom, DockEdge::Right].map(BarAt);
+        let with = |own: &[StageCommand]| [own, &elsewhere, &bar].concat();
 
         // One square, and nothing in the bar.
         let mut desks = squares(1);
@@ -203,13 +220,14 @@ mod tests {
         // Another desk is in front, and then there are as many as can be.
         go(&mut desks, ShowDesk(2));
         let own = [DockOrPull, Lock, ShowDesk(0), ShowDesk(1), AddDesk];
-        assert_eq!(offered(&desks), own);
+        assert_eq!(offered(&desks), [&own[..], &bar].concat());
         while to_move(&desks, AddDesk).is_some() {
             go(&mut desks, AddDesk);
         }
         assert_eq!(desks.current_index(), 8);
         let mut own = vec![DockOrPull, Lock];
         own.extend((0..4).map(ShowDesk));
+        own.extend(bar);
         assert_eq!(offered(&desks), own);
         assert_eq!(to_move(&desks, ShowDesk(8)), None, "it is in front");
         assert_eq!(to_move(&desks, ShowDesk(9)), None, "there is none");
@@ -226,7 +244,7 @@ mod tests {
         let elsewhere = [ShowDesk(1), ShowDesk(2), AddDesk];
         assert_eq!(
             offered(&desks),
-            [&own[..], &elsewhere, &[TwoSquares]].concat()
+            [&own[..], &elsewhere, &[TwoSquares, BarAt(DockEdge::Bottom)]].concat()
         );
         go(&mut desks, TwoSquares);
         let first = active(&desks);
@@ -237,6 +255,32 @@ mod tests {
         assert_eq!(active(&desks), first);
         go(&mut desks, OneSquare);
         assert_eq!(desks.on_screen(), [first]);
+    }
+
+    #[test]
+    fn the_bar_goes_where_it_is_not_and_would_be_seen() {
+        let mut desks = squares(2);
+        let at = |desks: &Desks| {
+            let mut edges = EDGES.to_vec();
+            edges.retain(|edge| to_move(desks, BarAt(*edge)).is_some());
+            edges
+        };
+        for edge in [DockEdge::Bottom, DockEdge::Right, DockEdge::Top] {
+            go(&mut desks, BarAt(edge));
+            assert_eq!(desks.bar_edge(), edge);
+            assert_eq!(
+                at(&desks),
+                EDGES.into_iter().filter(|e| *e != edge).collect::<Vec<_>>()
+            );
+        }
+        // A narrow window has no room for a rail: that of a wide one is at the top there.
+        go(&mut desks, BarAt(DockEdge::Left));
+        desks.apply(StageMove::Resized(500.0)).unwrap();
+        assert_eq!(at(&desks), [DockEdge::Bottom]);
+        go(&mut desks, BarAt(DockEdge::Bottom));
+        assert_eq!(at(&desks), [DockEdge::Top]);
+        desks.apply(StageMove::Resized(1000.0)).unwrap();
+        assert_eq!(desks.bar_edge(), DockEdge::Bottom);
     }
 
     #[test]

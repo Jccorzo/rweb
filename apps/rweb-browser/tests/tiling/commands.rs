@@ -10,7 +10,7 @@ use rweb_browser::gpui::{
     shortcuts,
 };
 
-use super::bar::tab_on_to;
+use super::bar::{ANSWERS, tab_on_to};
 use super::gestures::{finds, in_overlay, popover, press_at_once, toggle, typing};
 use super::web_views::{generation, html_squares, native};
 use super::*;
@@ -24,14 +24,14 @@ const LISTS: [List; 2] = [
 ];
 
 /// Has the window do `action`, as an item of the application's menus does.
-fn act(h: &Harness, cx: &mut TestAppContext, action: Box<dyn Action>) {
+pub(super) fn act(h: &Harness, cx: &mut TestAppContext, action: Box<dyn Action>) {
     let done = cx.update_window(h.window, |_, w, cx| w.dispatch_action(action, cx));
     done.expect("the window is open");
     drawn(h, cx);
 }
 
 /// The command that is called `title`.
-fn called(title: &str) -> &'static Command {
+pub(super) fn called(title: &str) -> &'static Command {
     let mut all = COMMANDS.iter();
     all.find(|c| c.title == title)
         .unwrap_or_else(|| panic!("no command {title}"))
@@ -117,7 +117,10 @@ fn says(command: &Command, cx: &mut TestAppContext) -> String {
 /// The commands that are offered now.
 fn offered(h: &Harness, cx: &mut TestAppContext) -> Vec<&'static Command> {
     let mut all: Vec<&Command> = COMMANDS.iter().collect();
-    h.update(cx, |w, cx| all.retain(|c| (c.offered)(w, cx)));
+    let view = h.view.clone();
+    h.frame(cx, |w, cx| {
+        all.retain(|c| (c.offered)(view.read(cx), w, cx))
+    });
     all
 }
 
@@ -204,7 +207,9 @@ fn the_application_s_menus_are_every_command() {
             ("Edit", "Cut, Copy, Paste, Select All, -, Find"),
             (
                 "View",
-                "Reload, Stop, -, Page Engine, Developer Tools, -, Keyboard Shortcuts, Invert Light and Dark"
+                "Reload, Stop, -, Go to the Permission Prompt, Page Engine, Developer Tools, -, \
+                 Keyboard Shortcuts, Invert Light and Dark, -, \
+                 Bar at Top, Bar at Left, Bar at Bottom, Bar at Right"
             ),
             ("History", "Back, Forward"),
         ]
@@ -1139,4 +1144,92 @@ async fn the_menu_shows_no_command_that_has_a_button(cx: &mut TestAppContext) {
 /// What the row of the command says that is called `title`.
 fn says_of(title: &str, cx: &mut TestAppContext) -> String {
     says(called(title), cx)
+}
+
+/// Two commands can come before there is a frame, as from a program that sends keys: the second is
+/// about where the first one put the squares.
+#[gpui_kit::test]
+async fn a_command_knows_what_the_one_before_it_did(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft", "/tall"]).await;
+    let [one, two] = tabs[..] else { panic!() };
+    assert_eq!(desks(&h, cx).on_screen(), [one, two]);
+    let left = called("Move Square Left").action;
+    let done = cx.update_window(h.window, |_, w, cx| {
+        for _ in 0..2 {
+            w.dispatch_action(left(), cx);
+        }
+    });
+    done.expect("the window is open");
+    drawn(&h, cx);
+    // There it stays: it has nothing on its left any more.
+    assert_eq!(desks(&h, cx).on_screen(), [two, one]);
+}
+
+/// A dialog keeps Tab to itself, and what its page asks for is beside the page: a command goes there.
+#[gpui_kit::test]
+async fn the_prompt_is_reached_while_a_page_keeps_tab(cx: &mut TestAppContext) {
+    let title = "Go to the Permission Prompt";
+    let is_offered = |h: &Harness, cx: &mut TestAppContext| {
+        let offered = offered(h, cx);
+        offered.iter().any(|c| c.title == title)
+    };
+    for (answers, granted) in [(0, None), (1, Some("Page")), (2, Some("Session"))] {
+        let server = scripted::Server::default();
+        let h = open(cx, Rc::new(server.clone()));
+        let clipboard = CapabilityMask::EMPTY.with(Capability::ClipboardRead);
+        fixture::serve(&server, "/layers", "/layers", clipboard);
+        go(&h, cx, "/layers");
+        h.ready(cx).await;
+        let page = active(&h, cx);
+        click(&h, cx, page, "ask");
+        assert!(focused(&h, cx, page, "name"));
+        for _ in 0..12 {
+            h.press(cx, "tab", 1);
+            assert!(focused(&h, cx, page, "sheet"), "Tab stays in the dialog");
+        }
+        assert!(is_offered(&h, cx));
+        h.press(cx, "secondary-?", 1);
+        while row_with_focus(&h, cx).as_deref() != Some(title) {
+            h.press(cx, "down", 1);
+        }
+        h.press(cx, "enter", 1);
+        assert!(!in_overlay(&h, cx));
+        let answer_with_focus = |h: &Harness, cx: &mut TestAppContext| {
+            in_square(h, cx, page, |s, _| {
+                ANSWERS.map(|id| s.find(id).focused() == Some(true))
+            })
+        };
+        for i in 0..=answers {
+            if i > 0 {
+                h.press(cx, "tab", 1);
+            }
+            let mut only = [false; 3];
+            only[i] = true;
+            assert_eq!(answer_with_focus(&h, cx), only);
+        }
+        h.press(cx, "enter", 1);
+        assert!(!is_drawn(&h, cx, "prompt") && !is_offered(&h, cx));
+        let pill = in_square(&h, cx, page, |s, _| {
+            let pill = s.try_find("pill-0");
+            pill.map(|p| p.label().unwrap_or_default().to_owned())
+        });
+        assert_eq!(pill.is_some(), granted.is_some());
+        assert!(pill.is_none_or(|pill| pill.contains(granted.unwrap())));
+        assert!(focused(&h, cx, page, "sheet"), "the dialog has it again");
+    }
+    // Nobody sees what a tab in the bar asks for.
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft"]).await;
+    let clipboard = CapabilityMask::EMPTY.with(Capability::ClipboardRead);
+    fixture::serve_page(&server, "/tall", "/tall", clipboard);
+    let asks = beside(&h, cx, "/tall").await;
+    assert!(is_offered(&h, cx));
+    stage(&h, cx, StageMove::Focus(tabs[0]));
+    assert!(!is_offered(&h, cx), "another square does");
+    stage(&h, cx, StageMove::Close(tabs[0]));
+    stage(&h, cx, StageMove::DockToBar(asks));
+    assert!(desks(&h, cx).on_screen().is_empty());
+    assert_eq!(active(&h, cx), asks);
+    assert!(!is_offered(&h, cx));
 }
