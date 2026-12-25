@@ -22,9 +22,6 @@ pub const TO_STAGE: Duration = Duration::from_millis(420);
 /// How long the pill of a tab that landed in the bar stands out.
 pub const PULSE: Duration = Duration::from_millis(240);
 
-/// The most a flying card leans, in degrees.
-pub const MAX_TILT_DEGREES: f32 = 2.0;
-
 /// How much of a flying card shows at the bar's end of its way.
 const BAR_OPACITY: f32 = 0.35;
 
@@ -84,8 +81,6 @@ pub struct FlightPose {
     pub rect: TileRect,
     /// Its corner radius, in pixels: its square's at the stage, a pill's at the bar.
     pub radius: f32,
-    /// How it leans, in degrees clockwise: to the way it goes, and upright at both ends.
-    pub tilt: f32,
     /// How much of it shows, up to 1.
     pub opacity: f32,
 }
@@ -96,7 +91,6 @@ impl FlightPose {
         Self {
             rect: look.rect,
             radius: look.radius,
-            tilt: 0.0,
             opacity: 1.0,
         }
     }
@@ -106,7 +100,6 @@ impl FlightPose {
         Self {
             rect: pill,
             radius: pill.w.min(pill.h) / 2.0,
-            tilt: 0.0,
             opacity: BAR_OPACITY,
         }
     }
@@ -196,13 +189,9 @@ impl BezierFlight {
             between(from.rect.w, to.rect.w),
             between(from.rect.h, to.rect.h),
         );
-        let lean = if x1 >= x0 { 1.0 } else { -1.0 };
-        let lean = lean * MAX_TILT_DEGREES * (std::f32::consts::PI * t).sin();
         FlightPose {
             rect: TileRect::new(x - w / 2.0, y - h / 2.0, w, h),
             radius: between(from.radius, to.radius),
-            // One that turned round in the air leans already.
-            tilt: (between(from.tilt, to.tilt) + lean).clamp(-MAX_TILT_DEGREES, MAX_TILT_DEGREES),
             opacity: between(from.opacity, to.opacity),
         }
     }
@@ -524,7 +513,7 @@ mod tests {
     fn same(a: FlightPose, b: FlightPose) -> bool {
         near(a.rect.center(), b.rect.center())
             && near((a.rect.w, a.rect.h), (b.rect.w, b.rect.h))
-            && near((a.radius, a.tilt), (b.radius, b.tilt))
+            && (a.radius - b.radius).abs() < 0.01
             && (a.opacity - b.opacity).abs() < 0.001
     }
 
@@ -578,32 +567,15 @@ mod tests {
                     let ((x0, y0), (x, y)) = (last.rect.center(), pose.rect.center());
                     let step = (x - x0).hypot(y - y0);
                     assert!(step < 12.0, "{edge:?} {direction:?} at {t}: {step}");
-                    assert!(pose.tilt.abs() <= MAX_TILT_DEGREES);
                     assert!((BAR_OPACITY - 1e-6..=1.0).contains(&pose.opacity));
                     assert!((12.99..=14.01).contains(&pose.radius));
                     last = pose;
                 }
-                // It leans the way it goes, and is most of the way there when half its time is over.
+                // It is most of the way there when half its time is over.
                 let half = flight.at(began + ms(takes / 2));
-                let way = to.rect.center().0 - from.rect.center().0;
-                assert!(flight.at(began + ms(80)).tilt * way.signum() > 1.0);
                 assert!((half.rect.w - from.rect.w) / (to.rect.w - from.rect.w) > 0.8);
             }
         }
-    }
-
-    #[test]
-    fn a_card_that_leans_already_leans_no_more_than_one_may() {
-        let edge = DockEdge::Left;
-        let (from, to) = ends(edge, FlightDir::ToStage);
-        let from = FlightPose {
-            tilt: MAX_TILT_DEGREES,
-            ..from
-        };
-        let flight = BezierFlight::new(from, to, edge, FlightDir::ToStage, ms(0));
-        let most = (0..420).map(|t| flight.at(ms(t)).tilt).fold(0.0, f32::max);
-        assert_eq!(most, MAX_TILT_DEGREES);
-        assert_eq!(flight.at(ms(420)).tilt, 0.0);
     }
 
     fn look(x: f32, w: f32, radius: f32) -> TileLook {
@@ -790,7 +762,7 @@ mod tests {
             stage(&mut motion, squares(back), &[], ms(0));
             stage(&mut motion, squares(there), &[(2, there)], ms(0));
             let before = drawn(&motion, 2, ms(80));
-            assert!(before.tilt.abs() > 1.0 && before.opacity < 0.9);
+            assert!(before.opacity < 0.9);
             stage(&mut motion, squares(back), &[(2, back)], ms(80));
             assert!(same(drawn(&motion, 2, ms(80)), before), "{back:?}");
             // One flight, whose end is its own.
