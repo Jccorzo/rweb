@@ -1391,6 +1391,25 @@ async fn the_stage_is_where_the_window_says_it_is(cx: &mut TestAppContext) {
             );
         }
     }
+    // One square alone, and how high the rows of the browser's leave it.
+    stage(&h, cx, StageMove::Solo(tabs[1]));
+    for height in [900., 700., 500., 300.] {
+        resize(&h, cx, 1000., height);
+        for drawer in [true, false] {
+            h.frame(cx, |w, cx| {
+                view.update(cx, |b, cx| b.toggle_devtools(w, cx))
+            });
+            drawn(&h, cx);
+            let worked_out = h.update(cx, |w, _| w.stage_layout().rects[&tabs[1]]);
+            let room = height - 40.;
+            let below = if drawer { (room / 2.).min(300.) } else { 0. };
+            assert_eq!(worked_out.h, room - below, "{height}, {drawer}");
+            let at = tile(h.frame(cx, |w, _| w.find(("square", tabs[1])).bounds()));
+            assert!(same(at, worked_out), "{height}, {drawer}: {at:?}");
+        }
+    }
+    stage(&h, cx, StageMove::Spread);
+    let tabs = on_screen(&h, cx);
     for (edge, (width, height), find, drawer) in cases {
         let case = format!("{edge:?}, {width} by {height}, {find}, {drawer}");
         resize(&h, cx, width, height);

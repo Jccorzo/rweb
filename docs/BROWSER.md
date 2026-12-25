@@ -616,7 +616,8 @@ find bar, and the bar and the devtools drawer are the window's.
    An HTML page shows in a web view placed exactly over the area (on macOS; elsewhere a page
    saying this build cannot show it); under the web view, and while it is hidden, the area
    names the page's title and address. A page that was not shown names the address and why.
-8. **Devtools drawer**, while open. In a short window it gives way to the rows above the page.
+8. **Devtools drawer**, while open. It takes at most half of what the bar leaves of the window, and less
+   where the rows above the page of a square that is alone need more.
 
 Plain HTTP is refused off loopback, in the URL bar and in links and `Navigator.go`.
 
@@ -790,7 +791,8 @@ closed, web views shown and hidden, timers set, a search result loaded.
   size and not measured, so the first frame after a move is right. Their corners are round and their
   borders thin, that of the active one stronger; the stage behind them has dots where no square is near.
   The devtools drawer is below the stage and takes at most half of what the bar leaves, so that in a
-  short window too the headers and prompts are there.
+  short window too the headers and prompts are there. `stage_layout` reckons with that for one square too,
+  which is higher than it says only where the drawer gives way to the rows above its page.
 - **What moves.** A square whose place changes goes there in a fraction of a second, and what is in it
   is laid out once, as large as it will be there: a page keeps its place and is cut where its square ends
   meanwhile. Nothing of it closes for that, a menu whose anchor is cut off neither. A tab that comes on

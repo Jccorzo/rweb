@@ -8,7 +8,7 @@ use gpui_kit::{
 };
 
 use super::BrowserWindow;
-use super::theme::{DEVTOOLS_PX, chrome_button};
+use super::theme::chrome_button;
 use crate::devtools::{Snapshot, bytes_text};
 use crate::urlbar::EngineBadge;
 use crate::web::TabKey;
@@ -143,11 +143,9 @@ impl BrowserWindow {
                 .id("devtools")
                 .test_support()
                 .on_any_mouse_down(cx.listener(|w, _, window, cx| w.chrome_pressed(window, cx)))
-                .map(|d| match self.is_framed(now) {
-                    true => d.flex_none().h(px(self.drawer_px(window))),
-                    // It gives way to the rows of the one square.
-                    false => d.h(px(DEVTOOLS_PX)),
-                })
+                .h(px(self.drawer_px(window)))
+                // It gives way to the rows of a square that is alone.
+                .when(self.is_framed(now), |d| d.flex_none())
                 .flex()
                 .flex_row()
                 .gap(px(8.))

@@ -989,6 +989,8 @@ Nothing is on crates.io; every crate has `publish = false`.
   and so Escape closes it.
 - `apps/rweb-browser`: a press between the squares or on the devtools drawer leaves the focus where it is,
   and one on the button that closes a tab does not count as one on the tab.
+- `apps/rweb-browser`: `BrowserWindow::stage_layout` says the right height of one square alone in a short
+  window with the devtools drawer open: the drawer takes no more than half of the room there either.
 - `apps/rweb-browser`: a press on a page's dialog closes a menu that is open in it, as a press on the
   page closes one that is open there.
 - `apps/rweb-browser`: going back to a tab gives the keyboard focus to what had it there, such as a
