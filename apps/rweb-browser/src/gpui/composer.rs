@@ -5,49 +5,75 @@
 //! where is [`crate::tabs::Tabs`]'; the window shows the one before anything is sent, loads the results
 //! and sends the questions.
 //!
-//! Nothing goes anywhere until the user presses Enter in it. What is typed is asked of nobody meanwhile,
-//! no connection is made ahead for it, and it goes with the composer when that is closed.
+//! Nothing goes anywhere until the user presses Enter in it, or one of its buttons that say so. What is
+//! typed is asked of nobody meanwhile, and no connection is made ahead for it.
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::Sizable as _;
+use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, EntityInputHandler as _, FocusHandle, FontWeight, Rgba,
-    ScrollHandle, SharedString, Subscription, TestSupportExt as _, Window, div, px,
+    AnyElement, App, ClickEvent, Context, Entity, EntityInputHandler as _, FocusHandle, FontWeight,
+    Rgba, SharedString, Subscription, TestSupportExt as _, Window, div, px,
 };
 use rweb_runtime::transport::Fetcher;
 
-use super::BrowserWindow;
 use super::overlays::MARGIN_PX;
 use super::stage::{Before, window_rect};
-use super::theme::{Colors, Look, of_chrome, on_paper};
+use super::stops::{Parts, Stops};
+use super::theme::{Colors, of_chrome, on_paper};
 use super::topbar::ring;
+use super::{BrowserWindow, has_focus, is_composing};
 use crate::address::Address;
 use crate::ai::{self, AiPrompt};
 use crate::flight::FlightDir;
 use crate::layers::Overlay;
 use crate::providers::{
-    ComposerInput, ComposerRefused, LaunchRefused, LaunchTarget, ProviderId, ProviderLaunch,
-    ProviderRegistry, ProviderSpec, Secret, SecretLookup,
+    ComposerInput, ComposerRefused, LaunchRefused, LaunchTarget, ProviderClass, ProviderId,
+    ProviderLaunch, ProviderRegistry, Secret, SecretLookup,
 };
-use crate::tabs::{Launched, NotLaunched, Place};
+use crate::tabs::{Launched, NotLaunched, Place, says_instead};
 use crate::web::TabKey;
 
 /// How wide the composer is where there is room for it, in pixels.
 const WIDE_PX: f32 = 640.0;
 
-/// How much of the window is above it, and how much in pixels at most.
-const ABOVE: f32 = 0.15;
-const MOST_ABOVE_PX: f32 = 120.0;
+/// How far from the top of the window it is, in pixels, and how much of a low window that is at most.
+const ABOVE_PX: f32 = 96.0;
+const MOST_ABOVE: f32 = 0.2;
+
+/// How high its field is with one line, in pixels, how high a line is and how large its text, and how many
+/// lines it shows where the window is high enough.
+const FIELD_PX: f32 = 40.0;
+const FIELD_LINE_PX: f32 = 18.0;
+const FIELD_TEXT_PX: f32 = 15.0;
+const FIELD_LINES: usize = 6;
+
+/// How much room the field and what is around it need at least beside a button, in pixels. Where there is
+/// less there is no button, and Enter does the same.
+const LEAST_FIELD_PX: f32 = 140.0;
+
+/// How high the button beside the field is, in pixels, and how wide at least.
+const GO_PX: f32 = 32.0;
+const LEAST_GO_PX: f32 = 84.0;
+
+/// How far what is in it is from its edge, in pixels.
+const PADDING_PX: f32 = 12.0;
+
+/// How high the button of a service is, in pixels.
+const PILL_PX: f32 = 26.0;
+
+/// How far what is below the field is from each other, in pixels.
+const GAP_PX: f32 = 6.0;
 
 /// How wide what it says beside a button is at least, in pixels.
 const SAYS_PX: f32 = 220.0;
 
-/// How much of an address's path it shows, in characters.
-const PATH_CHARS: usize = 240;
+/// What its field says while nothing is typed.
+const HINT: &str = "Search, ask, or type an address";
 
 /// Knows no key.
 struct NoSecrets;
@@ -61,10 +87,13 @@ impl SecretLookup for NoSecrets {
 /// The services the user can ask, and what it takes to ask one. It holds no key, only where they are
 /// looked up, and has no `Debug`, for that may know them.
 pub(super) struct Services {
-    registry: ProviderRegistry,
+    pub(super) registry: ProviderRegistry,
     secrets: Rc<dyn SecretLookup>,
     /// The network of the AI services, once one was asked.
     net: OnceCell<Rc<dyn Fetcher>>,
+    /// What each AI service lacks that the user was told of ([`crate::providers::AiService::lacks`]),
+    /// looked up once: a lookup hands out the key itself, and there is a frame for each letter typed.
+    lacks: RefCell<BTreeMap<ProviderId, Option<String>>>,
 }
 
 impl Default for Services {
@@ -79,12 +108,29 @@ impl Services {
             registry,
             secrets,
             net: OnceCell::new(),
+            lacks: RefCell::default(),
         }
     }
 
     /// Where keys are looked up.
     pub(super) fn secrets(&self) -> Rc<dyn SecretLookup> {
         self.secrets.clone()
+    }
+
+    /// What the user has to do before service `id` can be asked, to be read after its name: nothing for a
+    /// search. It is what was found at first, until it is [looked up again](Self::look_up_again).
+    pub(super) fn lacks(&self, id: ProviderId) -> Option<String> {
+        let service = self.registry.get(id)?.ai()?;
+        let mut lacks = self.lacks.borrow_mut();
+        let found = lacks
+            .entry(id)
+            .or_insert_with(|| service.lacks(&*self.secrets));
+        found.clone()
+    }
+
+    /// The user comes to something that says what a service lacks: that may have changed since.
+    pub(super) fn look_up_again(&self) {
+        self.lacks.borrow_mut().clear();
     }
 
     /// The network of the AI services: a thread of its own, started for the first question and by
@@ -98,28 +144,23 @@ impl Services {
     }
 }
 
-/// What is in the composer. It is made for the composer that opens and goes with it, so the next one is
-/// empty again, with the user's own search chosen and nothing else.
+/// What is in the composer. It is made for the composer that opens, with the user's own search chosen and
+/// nothing else, and goes with it, unless the user only left it: then it is as it was when it opens again.
 pub(super) struct Composer {
-    field: Entity<InputState>,
-    /// The services the user chose ([`ComposerInput::choose`]). Who gets the query is not always these
-    /// ([`ComposerInput::chosen`]).
+    field: Entity<TextareaState>,
+    /// How many lines that shows at most.
+    lines: usize,
+    /// The services the user chose ([`ComposerInput::choose`]), one at least. Who gets the query is not
+    /// always these ([`ComposerInput::chosen`]).
     selected: Vec<ProviderId>,
     /// What is asked opens on a desk of its own.
     on_fresh_desk: bool,
     /// Why nothing came of what the user did last, until they do something else.
     refused: Option<String>,
-    /// What each service that was shown lacks ([`crate::providers::AiService::lacks`]). It is looked up
-    /// once: a lookup hands out the key itself, and there is a frame for each letter typed.
-    lacks: BTreeMap<ProviderId, Option<String>>,
-    /// The services offered, each with what has the focus while its button does.
-    offered: Vec<(ProviderId, FocusHandle)>,
-    /// The same for the button of the fresh desk.
-    fresh_desk: FocusHandle,
-    /// How far what is below the field is scrolled, where there is little room for that.
-    scroll: ScrollHandle,
-    /// Which of the buttons there had the focus in the last frame.
-    at: Option<usize>,
+    /// What the keyboard goes through below the field.
+    stops: Stops,
+    /// The same for the button beside it.
+    go: FocusHandle,
     _events: Subscription,
 }
 
@@ -134,24 +175,26 @@ impl Composer {
         ComposerInput::parse(&self.text(cx), &self.selected)
     }
 
+    /// Where it opens.
+    fn place(&self) -> Place {
+        match self.on_fresh_desk {
+            true => Place::FreshDesk,
+            false => Place::Beside,
+        }
+    }
+
     /// Its text field.
-    pub(super) fn field(&self) -> &Entity<InputState> {
+    pub(super) fn field(&self) -> &Entity<TextareaState> {
         &self.field
     }
 
-    /// Scrolls the button that the focus came to since the last frame into sight. Those of the services
-    /// are the first of what is below the field, and that of the fresh desk is the one at `last`.
-    fn follow_focus(&mut self, last: usize, window: &Window) {
-        let mut services = self.offered.iter().map(|(_, focus)| focus);
-        let service = services.position(|focus| focus.is_focused(window));
-        let fresh_desk = self.fresh_desk.is_focused(window);
-        let at = service.or(fresh_desk.then_some(last));
-        if at != self.at {
-            self.at = at;
-            if let Some(at) = at {
-                self.scroll.scroll_to_item(at);
-            }
-        }
+    /// Whether the caret is on the first line that the field shows, and whether it is on the last.
+    fn caret_at(&self, cx: &App) -> (bool, bool) {
+        let field = self.field.read(cx);
+        let line = |at: usize| Some(field.range_to_bounds(&(at..at))?.top());
+        let at = line(field.cursor());
+        let is = |end: usize| at.is_none() || at == line(end);
+        (is(0), is(field.text().len()))
     }
 }
 
@@ -163,8 +206,9 @@ impl BrowserWindow {
         self.open_composer(cx);
     }
 
-    /// Opens the composer, empty: the one way it opens. Find and the comparison close, so that Escape
-    /// closes the composer and nothing before it. One that is open stays as it is.
+    /// Opens the composer: the one way it opens. It is empty, or has what was typed when the user left it,
+    /// all of it selected. Find and the comparison close, so that Escape closes the composer and nothing
+    /// before it. One that is open stays as it is.
     pub fn open_composer(&mut self, cx: &mut Context<Self>) {
         if self.composer_open() {
             return;
@@ -172,6 +216,13 @@ impl BrowserWindow {
         self.close_find(cx);
         self.close_comparison(cx);
         self.set_overlay(Some(Overlay::Composer), cx);
+        if let Some(composer) = &mut self.composer {
+            composer.refused = None;
+            composer.stops = Stops::default();
+            composer.field.update(cx, |s, cx| {
+                s.set_selected_range(0..s.text().len(), cx);
+            });
+        }
     }
 
     /// Whether the composer is open.
@@ -179,38 +230,59 @@ impl BrowserWindow {
         self.overlay == Some(Overlay::Composer)
     }
 
+    /// The text field of the composer, while that is open and was drawn.
+    #[cfg(feature = "gpui-test")]
+    pub fn composer_field(&self) -> Option<Entity<TextareaState>> {
+        let composer = self.composer.as_ref().filter(|_| self.composer_open());
+        composer.map(|composer| composer.field.clone())
+    }
+
+    /// Closes the composer, and what is in it goes.
+    pub(super) fn drop_composer(&mut self, cx: &mut Context<Self>) {
+        if self.composer_open() {
+            self.composer = None;
+            self.set_overlay(None, cx);
+        }
+    }
+
+    /// The composer closes, whatever has it: what was typed in it stays, for when it opens again.
+    pub(super) fn leave_composer(&mut self, cx: &App) {
+        let is_empty = |composer: &mut Composer| composer.text(cx).is_empty();
+        self.composer.take_if(is_empty);
+    }
+
     /// Closes the comparison of the answers on the stage, with the request of one that is being made.
     /// The window shows none yet.
     fn close_comparison(&mut self, _: &mut Context<Self>) {}
 
-    /// Makes what is in the composer in the first frame that shows it. It goes as soon as the overlay
-    /// does ([`BrowserWindow::set_overlay`]).
+    /// Makes what is in the composer in the first frame that shows it.
     pub(super) fn ensure_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.composer_open() || self.composer.is_some() {
             return;
         }
-        let hint = "Search, ask, or type an address";
-        let field = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
+        let field = cx.new(|cx| {
+            // A question can have several lines: Shift and Enter make one, and what is pasted keeps its own.
+            TextareaState::new(window, cx)
+                .placeholder(HINT)
+                .auto_grow(1, FIELD_LINES)
+                .submit_on_enter(true)
+        });
         let events = cx.subscribe_in(&field, window, Self::on_composer_event);
-        let button = || cx.focus_handle().tab_index(1).tab_stop(true);
-        let registry = &self.services.registry;
         self.composer = Some(Composer {
             field,
-            selected: vec![registry.search()],
+            lines: FIELD_LINES,
+            selected: vec![self.services.registry.search()],
             on_fresh_desk: false,
             refused: None,
-            lacks: BTreeMap::new(),
-            offered: registry.specs().map(|s| (s.id(), button())).collect(),
-            fresh_desk: button(),
-            scroll: ScrollHandle::new(),
-            at: None,
+            stops: Stops::default(),
+            go: cx.focus_handle().tab_index(1).tab_stop(true),
             _events: events,
         });
     }
 
     fn on_composer_event(
         &mut self,
-        field: &Entity<InputState>,
+        field: &Entity<TextareaState>,
         ev: &InputEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -221,14 +293,13 @@ impl BrowserWindow {
                     composer.refused = None;
                 }
             }
-            InputEvent::PressEnter { .. } => {
-                let composing = field.update(cx, |s, cx| s.marked_text_range(window, cx).is_some());
-                match composing {
-                    // It says that what an input method composes is as it is to be.
-                    true => self.end_composition(window, cx),
-                    false => self.launch_typed(cx),
-                }
-            }
+            // It made a line.
+            InputEvent::PressEnter { shift: true, .. } => {}
+            InputEvent::PressEnter { .. } => match is_composing(field, window, cx) {
+                // It says that what an input method composes is as it is to be.
+                true => self.end_composition(window, cx),
+                false => self.launch_typed(cx),
+            },
             // It would go on composing once the focus is back, and what is typed then would take the
             // place of what was.
             InputEvent::Blur => field.update(cx, |s, cx| s.unmark_text(window, cx)),
@@ -237,37 +308,63 @@ impl BrowserWindow {
         cx.notify();
     }
 
-    /// Enter was pressed in the composer: opens the address typed, or asks the services shown. When that
-    /// is refused the composer says why, and all that is in it stays.
+    /// Does what the composer says Enter does: opens the address typed, or asks the services shown.
     fn launch_typed(&mut self, cx: &mut Context<Self>) {
         let Some(composer) = &self.composer else {
             return;
         };
-        let place = match composer.on_fresh_desk {
-            true => Place::FreshDesk,
-            false => Place::Beside,
+        let (typed, place) = (composer.typed(cx), composer.place());
+        let can = |typed: &ComposerInput| {
+            let registry = &self.services.registry;
+            self.tabs.says(typed, place, registry).is_ok()
         };
-        let opened = match composer.typed(cx) {
-            Ok(ComposerInput::Open(address)) => self.open_at(address, place, cx),
-            Ok(ComposerInput::Launch(launch))
-                if self.services.registry.refusal(&launch).is_none() =>
-            {
-                self.launch(&launch, place, cx)
-            }
-            // The composer says why already.
-            _ => return,
-        };
-        match (opened, &mut self.composer) {
-            (Err(why), Some(composer)) => composer.refused = Some(why),
-            _ => self.set_overlay(None, cx),
+        // Else the composer says why already.
+        if let Some(typed) = typed.ok().filter(can) {
+            self.open_from_composer(&typed, cx);
         }
     }
 
-    /// The user pressed the button of service `id` in the composer.
-    fn choose_service(&mut self, id: ProviderId, cx: &mut Context<Self>) {
+    /// Asks the service that is chosen what is typed, though it reads as an address.
+    fn launch_instead(&mut self, cx: &mut Context<Self>) {
+        let composer = self.composer.as_ref();
+        let launch = composer.and_then(|c| ComposerInput::instead(&c.text(cx), &c.selected));
+        if let Some(launch) = launch {
+            self.open_from_composer(&ComposerInput::Launch(launch), cx);
+        }
+    }
+
+    /// Opens `typed` and closes the composer. When that is refused the composer says why, and all that is
+    /// in it stays.
+    fn open_from_composer(&mut self, typed: &ComposerInput, cx: &mut Context<Self>) {
+        let Some(place) = self.composer.as_ref().map(Composer::place) else {
+            return;
+        };
+        match (self.open_typed(typed, place, cx), &mut self.composer) {
+            (Err(why), Some(composer)) => composer.refused = Some(why),
+            _ => self.drop_composer(cx),
+        }
+        cx.notify();
+    }
+
+    /// Opens what the user typed, at `place`. Why not, when it is refused: then nothing opened.
+    pub(super) fn open_typed(
+        &mut self,
+        typed: &ComposerInput,
+        place: Place,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        match typed {
+            ComposerInput::Open(address) => self.open_at(address.clone(), place, cx),
+            ComposerInput::Launch(launch) => self.launch(launch, place, cx),
+        }
+    }
+
+    /// The user pressed the button of service `id` in the composer: that one alone is chosen, or with
+    /// `add` it is one of several, or not any more.
+    fn choose_service(&mut self, id: ProviderId, add: bool, cx: &mut Context<Self>) {
         if let Some(composer) = &mut self.composer {
             composer.refused = None;
-            match ComposerInput::choose(&composer.text(cx), &composer.selected, id) {
+            match ComposerInput::choose(&composer.text(cx), &composer.selected, id, add) {
                 Ok(selected) => composer.selected = selected,
                 Err(why) => composer.refused = Some(why.to_string()),
             }
@@ -284,76 +381,197 @@ impl BrowserWindow {
         cx.notify();
     }
 
-    /// The composer: its field, the services offered, and what Enter does now, with who gets what. It is
-    /// as wide as fits and near the top of the window. Where that is low, what is below the field scrolls
-    /// and the field stays.
+    /// Up or Down was pressed in the composer: whether it went to what takes the place of an address there,
+    /// or from that back to the field, or is the field's own, which has the caret on another line for it.
+    pub(super) fn key_in_composer(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<bool> {
+        let composer = self
+            .composer
+            .as_mut()
+            .filter(|_| self.overlay == Some(Overlay::Composer))?;
+        let instead = composer.stops.focus(&INSTEAD.into(), cx);
+        if has_focus(&composer.field, window, cx) {
+            let (on_first, on_last) = composer.caret_at(cx);
+            let offers = ComposerInput::instead(&composer.text(cx), &composer.selected).is_some();
+            return match key {
+                "up" if !on_first => Some(false),
+                "down" if !on_last => Some(false),
+                "down" if offers => {
+                    self.take_focus(&instead, window, cx);
+                    Some(true)
+                }
+                "left" | "right" => Some(false),
+                _ => None,
+            };
+        }
+        if key == "up" && instead.is_focused(window) {
+            let field = self.overlay_field(cx)?;
+            self.take_focus(&field, window, cx);
+            return Some(true);
+        }
+        None
+    }
+
+    /// The composer: its field with a button that says what Enter does, the services offered, who gets
+    /// what is typed or what opens, and what can be done in its place. It is as wide as fits and near the
+    /// top of the window. Where that is low, what is below the field scrolls and the field stays.
     pub(super) fn render_composer(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let (look, colors) = (self.look, self.colors());
-        let composer = self.composer.as_mut()?;
-        let typed = composer.typed(cx);
-        let chosen = ComposerInput::chosen(&typed, &composer.selected);
-        // Each a child of what scrolls, for that is what it scrolls to.
-        let mut below = Vec::new();
-        for (id, focus) in &composer.offered {
-            let (id, on) = (*id, chosen.contains(id));
-            let button = choice(service_id("composer", id), id.name(), on, focus, look)
-                .on_click(cx.listener(move |this, _, _, cx| this.choose_service(id, cx)));
-            below.push(button.into_any_element());
-        }
-        below.push(div().w_full().h(px(1.)).bg(colors.line).into_any_element());
-        if let Some(why) = &composer.refused {
-            let refused = line("composer-refused", why.clone(), colors.error);
-            below.push(refused.w_full().into_any_element());
-        }
-        // What Enter does. What is refused goes to nobody.
+        let colors = self.colors();
+        let composer = self.composer.as_ref()?;
+        let (text, place) = (composer.text(cx), composer.place());
+        let (typed, selected) = (composer.typed(cx), &composer.selected);
+        let chosen = ComposerInput::chosen(&text, selected);
+        let verb = ComposerInput::verb(&text, selected);
+        let instead = ComposerInput::instead(&text, selected);
         let registry = &self.services.registry;
-        let only = "Only what you type is sent.";
+        // What is refused goes to nobody.
         let says = match &typed {
-            Ok(ComposerInput::Open(address)) => {
-                Ok((format!("Opens {}", address.cut_to(PATH_CHARS)), colors.text))
-            }
-            Ok(ComposerInput::Launch(launch)) => match registry.refusal(launch) {
-                None => Ok((only.into(), colors.faint)),
-                Some(why) => Err(why.to_string()),
-            },
+            Ok(typed) => self
+                .tabs
+                .says(typed, place, registry)
+                .map(|says| match typed {
+                    ComposerInput::Open(_) => (format!("{says}."), colors.text),
+                    ComposerInput::Launch(_) => (format!("{says}. {ONLY}"), colors.text),
+                })
+                .map_err(|why| why.to_string()),
             Err(ComposerRefused::Empty) => {
                 let empty = "Type an address, or what to look for.";
                 Ok((empty.into(), colors.faint))
             }
             Err(why) => Err(why.to_string()),
         };
-        for id in chosen.iter().filter(|_| says.is_ok()) {
-            if let Some(spec) = registry.get(*id) {
-                let secrets = &*self.services.secrets;
-                let lacks = composer.lacks.entry(*id);
-                let lacks = lacks.or_insert_with(|| spec.ai()?.lacks(secrets));
-                below.push(who_gets_it(spec, lacks.as_deref(), colors));
+        let does = says.is_ok() && typed.is_ok();
+        let lacks: Vec<(ProviderId, String)> = (registry.specs())
+            .filter_map(|spec| Some((spec.id(), self.services.lacks(spec.id())?)))
+            .collect();
+        let services: Vec<ProviderId> = registry.specs().map(|spec| spec.id()).collect();
+
+        let composer = self.composer.as_mut()?;
+        let stops = &mut composer.stops;
+        let mut below = Parts::default();
+        for (row, is_search) in [("Search", true), ("Ask", false)] {
+            let label = div().w(px(46.)).text_color(colors.faint).child(row);
+            below.push(label.mb(px(GAP_PX)), &[]);
+            let is_of_row = |id: &&ProviderId| (id.class() == ProviderClass::Web) == is_search;
+            for id in services.iter().filter(is_of_row) {
+                let lacks = lacks.iter().any(|(lacking, _)| lacking == id);
+                let (pill, stops) = service_pill(*id, lacks, &chosen, stops, colors, cx);
+                below.push(pill.mr(px(4.)).mb(px(GAP_PX)), &stops);
             }
+            // The next one begins a row.
+            below.push(div().w_full(), &[]);
         }
         let (says, color) = says.unwrap_or_else(|why| (why, colors.error));
-        let (on, focus) = (composer.on_fresh_desk, &composer.fresh_desk);
-        let fresh_desk = choice(
-            "composer-fresh-desk".into(),
-            "On a fresh desk",
-            on,
-            focus,
-            look,
-        )
-        .on_click(cx.listener(|this, _, _, cx| this.choose_fresh_desk(cx)));
         // In one row with the button where both have room.
         let says = line("composer-says", says, color).flex_grow(1.);
-        let says = says.flex_basis(px(SAYS_PX)).min_w_0();
-        below.extend([says.into_any_element(), fresh_desk.into_any_element()]);
-        composer.follow_focus(below.len() - 1, window);
+        let says = says.flex_basis(px(SAYS_PX)).min_w_0().mr(px(GAP_PX));
+        below.push(says.my(px(GAP_PX)), &[]);
+        let (fresh, on) = (
+            SharedString::from("composer-fresh-desk"),
+            composer.on_fresh_desk,
+        );
+        let on_fresh_desk = pill_part(fresh.clone(), "On a fresh desk".into(), on, colors)
+            .track_focus(&stops.focus(&fresh, cx))
+            .aria_selected(on)
+            .px(px(10.))
+            .child("On a fresh desk")
+            .on_click(cx.listener(|this, _, _, cx| this.choose_fresh_desk(cx)));
+        let on_fresh_desk = pill(on, colors).child(on_fresh_desk);
+        below.push(on_fresh_desk.my(px(GAP_PX)), &[fresh]);
+        for (id, lacks) in lacks.iter().filter(|(id, _)| does && chosen.contains(id)) {
+            let says = format!("{} {lacks}. Nothing is sent to it until then.", id.name());
+            let says = line(service_id("lacks", *id), says, colors.error);
+            below.push(says.w_full().mb(px(GAP_PX)), &[]);
+        }
+        if let Some(why) = &composer.refused {
+            let refused = line("composer-refused", why.clone(), colors.error);
+            below.push(refused.w_full().mb(px(GAP_PX)), &[]);
+        }
+        if let Some(launch) = &instead {
+            let id = SharedString::from(INSTEAD);
+            let says = SharedString::from(says_instead(launch));
+            let button = div().id(id.clone()).test_support().aria_label(says.clone());
+            let button = of_chrome(button, colors)
+                .track_focus(&stops.focus(&id, cx))
+                .w_full()
+                .min_w_0()
+                .px(px(8.))
+                .py(px(5.))
+                .rounded(px(6.))
+                .border_color(colors.line)
+                .hover(move |s| s.bg(colors.line))
+                .child(says)
+                .on_click(cx.listener(|this, _, _, cx| this.launch_instead(cx)));
+            below.push(button, &[id]);
+        }
+        let below = stops.of(below, window);
 
         let all = window_rect(window);
-        let above = (all.h * ABOVE).min(MOST_ABOVE_PX);
-        let room = |all: f32| (all - 2.0 * MARGIN_PX).max(0.0);
-        let below_field = div()
+        let above = ABOVE_PX.min(all.h * MOST_ABOVE);
+        let wide = WIDE_PX.min((all.w - 2.0 * MARGIN_PX).max(0.0));
+        let high = (all.h - above - MARGIN_PX).max(0.0);
+        // Of what is below the field a row is to be seen, however much is typed.
+        let room = high - 2.0 * (PADDING_PX + 1.0) - FIELD_PX - PILL_PX - 2.0 * GAP_PX;
+        let lines = 1 + (room / FIELD_LINE_PX) as usize;
+        let lines = lines.min(FIELD_LINES);
+        if composer.lines != lines {
+            composer.lines = lines;
+            (composer.field).update(cx, |s, cx| s.set_auto_grow(1, lines, cx));
+        }
+
+        let go = div()
+            .id("composer-go")
+            .test_support()
+            .aria_label(verb.clone());
+        let go = of_chrome(go, colors)
+            .track_focus(&composer.go)
+            .focus_visible(move |s| s.shadow(ring(colors)))
+            .flex_none()
+            .h(px(GO_PX))
+            .min_w(px(LEAST_GO_PX))
+            .mb(px((FIELD_PX - GO_PX) / 2.0))
+            .px(px(12.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.))
+            .bg(colors.text)
+            .text_color(colors.chrome)
+            .text_size(px(13.))
+            .font_weight(FontWeight::MEDIUM)
+            .when(!does, |d| d.opacity(0.4))
+            .child(verb)
+            .on_click(cx.listener(|this, _, _, cx| this.launch_typed(cx)));
+        let field = Textarea::new(&composer.field)
+            .large()
+            .text_size(px(FIELD_TEXT_PX))
+            .line_height(px(FIELD_LINE_PX));
+        let field = div()
+            .flex_none()
+            .flex()
+            .flex_row()
+            .items_end()
+            .gap(px(8.))
+            .child(
+                div()
+                    .id("composer-field")
+                    .test_support()
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(on_paper().text)
+                    .child(field),
+            )
+            .children((wide >= LEAST_FIELD_PX + LEAST_GO_PX).then_some(go));
+
+        let below = div()
             .id("composer-below")
             .test_support()
             .min_h_0()
@@ -361,10 +579,11 @@ impl BrowserWindow {
             .flex_row()
             .flex_wrap()
             .items_center()
-            .gap(px(6.))
+            // For the line around what the keyboard has at its edge.
             .p(px(2.))
+            .mx(px(-2.))
             .overflow_y_scroll()
-            .track_scroll(&composer.scroll)
+            .track_scroll(&composer.stops.scroll)
             .children(below);
         let panel = div()
             .id("composer")
@@ -373,29 +592,22 @@ impl BrowserWindow {
             // Nothing behind it takes the focus by a press on it.
             .occlude()
             .flex_none()
-            .w(px(WIDE_PX.min(room(all.w))))
-            .max_h(px((room(all.h) - above).max(0.0)))
+            .w(px(wide))
+            .max_h(px(high))
             .flex()
             .flex_col()
             .gap(px(8.))
-            .p(px(10.))
+            .p(px(PADDING_PX))
             .rounded(px(8.))
             .border_1()
             .border_color(colors.line_strong)
             .bg(colors.raised)
             .text_color(colors.text)
             .text_size(px(12.))
-            .child(
-                div()
-                    .id("composer-field")
-                    .test_support()
-                    .flex_none()
-                    .text_color(on_paper().text)
-                    .child(Input::new(&composer.field)),
-            )
-            .child(below_field);
+            .child(field)
+            .child(below);
         let place = div().size_full().flex().flex_col().items_center();
-        let place = place.pt(px(MARGIN_PX + above)).child(panel);
+        let place = place.pt(px(all.y + above)).child(panel);
         Some(place.into_any_element())
     }
 
@@ -465,7 +677,7 @@ impl BrowserWindow {
     /// Has the window follow what a query, an address or a conversation opened, from what was `before`,
     /// and gives the active square the focus. What has an address loads; the tabs of the conversations,
     /// which are empty, are what it returns.
-    fn opened(
+    pub(super) fn opened(
         &mut self,
         launched: Result<Launched, NotLaunched>,
         before: Before,
@@ -494,64 +706,99 @@ impl BrowserWindow {
     }
 }
 
-/// The id of what the composer shows of service `id`: `composer-claude`, and `goes-claude` for what goes
-/// to it.
-fn service_id(kind: &str, id: ProviderId) -> SharedString {
+/// The id of the button for what the composer can do in place of opening an address.
+const INSTEAD: &str = "composer-instead";
+
+/// What it says of a query, always: no page that is open goes with it.
+const ONLY: &str = "Only what you type is sent.";
+
+/// The id of what the window shows of service `id`: `composer-claude` for its button in the composer.
+pub(super) fn service_id(kind: &str, id: ProviderId) -> SharedString {
     format!("{kind}-{}", id.name().to_lowercase()).into()
 }
 
-/// Button `id` of the composer, which says `says` and is `on` or off. `focus` is what has the focus while
-/// it does.
-fn choice(
-    id: SharedString,
-    says: &'static str,
-    on: bool,
-    focus: &FocusHandle,
-    look: Look,
-) -> impl StatefulInteractiveElement + Styled + IntoElement {
-    let (colors, inverted) = (look.colors(), look.inverted().colors());
-    let button = div().id(id).test_support().aria_label(says);
-    let button = of_chrome(button.aria_selected(on), colors)
-        .track_focus(focus)
-        .focus_visible(move |s| s.border_color(colors.text).shadow(ring(colors)))
-        .flex_none()
-        .px(px(10.))
-        .py(px(3.))
-        .rounded_full()
-        .child(says);
+/// The button of service `id`, of those `chosen`, which `lacks` a key, and the stops of Tab in it. A press
+/// chooses the service alone. The sign on it has it be one more, or one less while there are several, and a
+/// press with the secondary key does the same.
+fn service_pill(
+    id: ProviderId,
+    lacks: bool,
+    chosen: &[ProviderId],
+    stops: &mut Stops,
+    colors: Colors,
+    cx: &mut Context<BrowserWindow>,
+) -> (gpui_kit::Div, Vec<SharedString>) {
+    let (on, name) = (chosen.contains(&id), id.name());
+    let is_alone = on && chosen.len() == 1;
+    let says = match lacks {
+        true => format!("{name}, needs a key"),
+        false => name.to_owned(),
+    };
+    let pick = service_id("composer", id);
+    let button = pill_part(pick.clone(), says.clone(), on, colors)
+        .track_focus(&stops.focus(&pick, cx))
+        .aria_selected(on)
+        .pl(px(8.))
+        .pr(px(if is_alone { 8. } else { 1. }))
+        .child(says)
+        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+            this.choose_service(id, event.modifiers().secondary(cx), cx)
+        }));
+    let pill = pill(on, colors).child(button);
+    if is_alone {
+        return (pill, vec![pick]);
+    }
+    let (sign, says) = match on {
+        true => ("−", format!("Take {name} out")),
+        false => ("+", format!("Add {name}")),
+    };
+    let add = service_id("composer-add", id);
+    let button = pill_part(add.clone(), says, on, colors)
+        .track_focus(&stops.focus(&add, cx))
+        .pl(px(2.))
+        .pr(px(7.))
+        .child(sign)
+        .on_click(cx.listener(move |this, _, _, cx| this.choose_service(id, true, cx)));
+    (pill.child(button), vec![pick, add])
+}
+
+/// What is `on` or off, with one button in it or two ([`pill_part`]).
+fn pill(on: bool, colors: Colors) -> gpui_kit::Div {
+    let pill = div().flex_none().flex().flex_row().items_center();
+    let pill = pill.h(px(PILL_PX)).rounded_full().border_1();
     match on {
-        true => button.bg(colors.text).text_color(inverted.text),
-        false => button
-            .border_color(colors.line_strong)
-            .hover(move |s| s.bg(colors.line)),
+        true => pill
+            .bg(colors.text)
+            .text_color(colors.chrome)
+            .border_color(colors.text),
+        false => pill.border_color(colors.line_strong),
     }
 }
 
-/// What the composer says in words.
-fn line(id: &'static str, says: String, color: Rgba) -> impl Styled + IntoElement {
-    let says = SharedString::from(says);
-    let line = div().id(id).test_support().aria_label(says.clone());
-    line.text_color(color).child(says)
+/// Button `id` of a [`pill`], which is `says` to who cannot see it.
+fn pill_part(
+    id: SharedString,
+    says: String,
+    on: bool,
+    colors: Colors,
+) -> impl StatefulInteractiveElement + Styled + ParentElement + IntoElement {
+    let button = div().id(id).test_support().aria_label(says);
+    of_chrome(button, colors)
+        .focus_visible(move |s| s.shadow(ring(colors)))
+        .h_full()
+        .flex()
+        .items_center()
+        .rounded_full()
+        .when(!on, |d| d.hover(move |s| s.bg(colors.line)))
 }
 
-/// The line of a service that gets the query: which one, where that goes, and what the service `lacks`.
-fn who_gets_it(spec: &ProviderSpec, lacks: Option<&str>, colors: Colors) -> AnyElement {
-    let (name, way) = (spec.id().name(), spec.way());
-    let label = match lacks {
-        None => format!("{name}, {way}"),
-        Some(lacks) => format!("{name}, {way}, {lacks}"),
-    };
-    div()
-        .id(service_id("goes", spec.id()))
-        .test_support()
-        .aria_label(SharedString::from(label))
-        .w_full()
-        .flex()
-        .flex_row()
-        .flex_wrap()
-        .gap_x(px(8.))
-        .child(div().font_weight(FontWeight::BOLD).child(name))
-        .child(div().text_color(colors.faint).child(way))
-        .children(lacks.map(|lacks| div().text_color(colors.error).child(lacks.to_owned())))
-        .into_any_element()
+/// What the browser says in words.
+pub(super) fn line(
+    id: impl Into<gpui_kit::ElementId>,
+    says: impl Into<SharedString>,
+    color: Rgba,
+) -> impl Styled + IntoElement {
+    let says = says.into();
+    let line = div().id(id).test_support().aria_label(says.clone());
+    line.text_color(color).child(says)
 }

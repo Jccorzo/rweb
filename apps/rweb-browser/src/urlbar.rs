@@ -5,12 +5,14 @@
 //!
 //! ```text
 //!   Typing:  Off ── focus ──▶ Text{text} ── edit ──▶ Text{text}
-//!             ▲                 │  │
-//!             │◀─ escape/blur ──┘  └─ submit ─▶ Off (accepted) or Refused{error}
-//!             │◀──────── focus/navigation ─────────────────────────┘
+//!             ▲                 │     │ ▲
+//!             │◀─ escape/blur ──┤     │ └───────── edit ──────────┐
+//!             │◀─ navigation ───┘     └── enter, refused ─▶ Refused{text, error}
+//!             │◀──────────── escape/blur/navigation ──────────────┘
 //!
-//!   UrlBar = Editing{text}  while typing (a load in the background does not replace it)
-//!          | Failed{error}  for a refused address, or a load that failed or crashed
+//!   UrlBar = Editing{text}  while typing (a load in the background does not replace it), also
+//!                           when what was typed was refused: it is all still there
+//!          | Failed{error}  for a load that failed or crashed
 //!          | Loading{progress} while the page loads (fetching → code → props, or an HTML
 //!                           page loading in a web surface)
 //!          | Idle           otherwise: the page's address, origin first (a conversation has none)
@@ -152,7 +154,7 @@ pub enum UrlBar {
         /// How far it has come.
         progress: Progress,
     },
-    /// The typed address was refused, or the load failed: why, with a retry.
+    /// The load failed: why, with a retry.
     Failed {
         /// Why.
         error: String,
@@ -163,10 +165,9 @@ impl UrlBar {
     /// What the bar shows, given what the user is doing and how the load stands.
     pub fn of(typing: &Typing, load: &LoadState) -> Self {
         match typing {
-            Typing::Text { text } => Self::Editing { text: text.clone() },
-            Typing::Refused { error } => Self::Failed {
-                error: error.clone(),
-            },
+            Typing::Text { text } | Typing::Refused { text, .. } => {
+                Self::Editing { text: text.clone() }
+            }
             Typing::Off => match load {
                 LoadState::Loading { progress, .. } => Self::Loading {
                     progress: *progress,
@@ -185,9 +186,9 @@ impl UrlBar {
         }
     }
 
-    /// Whether the bar offers a retry (a load failed or crashed; not a refused address).
-    pub fn offers_retry(&self, typing: &Typing) -> bool {
-        matches!(self, Self::Failed { .. }) && matches!(typing, Typing::Off)
+    /// Whether the bar offers a retry: a load failed or crashed.
+    pub fn offers_retry(&self) -> bool {
+        matches!(self, Self::Failed { .. })
     }
 }
 
@@ -202,8 +203,11 @@ pub enum Typing {
         /// What they typed so far.
         text: String,
     },
-    /// They submitted an address the browser refuses; shown until they type or navigate.
+    /// They pressed Enter and nothing came of it: they go on from what they typed. Why is shown until
+    /// they do.
     Refused {
+        /// What they typed.
+        text: String,
         /// Why.
         error: String,
     },
@@ -224,26 +228,38 @@ pub enum TypingEvent {
     /// The user submitted and the address was accepted, or the tab navigated by other means
     /// (a link, back, a page's `Navigator`).
     Navigated,
-    /// The user submitted an address the browser refuses.
-    Refused(String),
+    /// The user submitted something that nothing came of.
+    Refused {
+        /// What they typed.
+        text: String,
+        /// Why.
+        error: String,
+    },
 }
 
 impl Typing {
+    /// What the user typed so far, while they are typing.
+    pub fn text(&self) -> Option<&str> {
+        match self {
+            Self::Off => None,
+            Self::Text { text } | Self::Refused { text, .. } => Some(text),
+        }
+    }
+
     /// Whether the user is typing.
     pub fn is_text(&self) -> bool {
-        matches!(self, Self::Text { .. })
+        self.text().is_some()
     }
 
     /// The transition function: the only place the bar's own state changes.
     pub fn apply(&mut self, event: TypingEvent) {
         use TypingEvent as E;
         let next = match (std::mem::take(self), event) {
-            (Self::Text { text }, E::Focus { .. }) => Self::Text { text },
-            (_, E::Focus { current }) => Self::Text { text: current },
-            (Self::Text { .. }, E::Edit(text)) => Self::Text { text },
+            (Self::Off, E::Focus { current }) => Self::Text { text: current },
+            (Self::Text { .. } | Self::Refused { .. }, E::Edit(text)) => Self::Text { text },
             (Self::Text { .. } | Self::Refused { .. }, E::Escape) => Self::Off,
             (_, E::Navigated) => Self::Off,
-            (_, E::Refused(error)) => Self::Refused { error },
+            (_, E::Refused { text, error }) => Self::Refused { text, error },
             (s, _) => s,
         };
         *self = next;
@@ -282,7 +298,7 @@ mod tests {
         );
         let bar = UrlBar::of(&t, &failed);
         assert!(matches!(&bar, UrlBar::Failed { error } if error.contains("no route")));
-        assert!(bar.offers_retry(&t));
+        assert!(bar.offers_retry());
 
         // Typing wins over the load; focusing again keeps what was typed.
         t.apply(TypingEvent::Focus {
@@ -298,17 +314,35 @@ mod tests {
                 text: "b.test".into()
             }
         );
-        t.apply(TypingEvent::Refused("plain HTTP".into()));
-        let bar = UrlBar::of(&t, &LoadState::Blank);
-        assert_eq!(
-            bar,
-            UrlBar::Failed {
-                error: "plain HTTP".into()
-            }
-        );
-        assert!(!bar.offers_retry(&t), "a refused address is not retried");
-        t.apply(TypingEvent::Escape);
-        assert_eq!(t, Typing::Off);
+        // What is refused stays, also when the field is focused again, until the user goes on.
+        let refused = Typing::Refused {
+            text: "file://b".into(),
+            error: "no file".into(),
+        };
+        for next in [
+            TypingEvent::Edit("b.test".into()),
+            TypingEvent::Escape,
+            TypingEvent::Navigated,
+        ] {
+            t.apply(TypingEvent::Refused {
+                text: "file://b".into(),
+                error: "no file".into(),
+            });
+            t.apply(TypingEvent::Focus {
+                current: "https://a.test/x".into(),
+            });
+            assert_eq!(t, refused);
+            assert!(t.is_text());
+            assert_eq!(
+                UrlBar::of(&t, &failed),
+                UrlBar::Editing {
+                    text: "file://b".into()
+                }
+            );
+            let edited = matches!(next, TypingEvent::Edit(_)).then_some("b.test");
+            t.apply(next);
+            assert_eq!(t.text(), edited);
+        }
 
         t.apply(TypingEvent::Focus {
             current: "u".into(),

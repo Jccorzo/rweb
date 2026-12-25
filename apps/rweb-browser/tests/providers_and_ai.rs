@@ -26,7 +26,9 @@ use rweb_browser::synthesis::{
     AiSquare, ComparedBy, Consensus, ConsensusState, ContextRefused, ScreenSquareSource,
     build_highlight_prompt, collect_screen_context,
 };
-use rweb_browser::tabs::{Chip, ChipState, Followed, Launched, Moved, NotLaunched, Place, Tabs};
+use rweb_browser::tabs::{
+    Chip, ChipState, Followed, Launched, Moved, NotLaunched, Opens, Place, Tabs, says_instead,
+};
 use rweb_browser::web::TabKey;
 use rweb_protocol::frame::StreamFlags;
 use rweb_protocol::payload::RouteHeader;
@@ -896,6 +898,131 @@ fn what_is_typed_in_a_square_opens_there_or_beside_it() {
         assert_eq!((opened.opens[0].0, w.active()), (blank, blank), "{text}");
         w.go(StageMove::Close(blank));
     }
+}
+
+#[test]
+fn what_enter_does_is_said_as_it_is_done() {
+    let mut w = Asking::new();
+    let page = w.page("/a", "a");
+    let talk = w.talk(ProviderId::Local);
+    w.go(StageMove::Open { beside: None });
+    let blank = w.active();
+    let search = "Searches with your own search, on this computer";
+    let local = "Asks Local, on this computer";
+    let both = format!("{search}, and asks Local, on this computer");
+    let (new, each) = (", in a new square", ", each in a new square");
+    let (here, beside) = (Opens::Here, Opens::Beside);
+    for (text, place, opens, says) in [
+        (
+            "a.test/b",
+            Place::Here(page),
+            here,
+            "Opens https://a.test/b".to_owned(),
+        ),
+        (
+            "a.test/b",
+            Place::Here(talk),
+            beside,
+            format!("Opens https://a.test/b{new}"),
+        ),
+        (
+            "a.test/b",
+            Place::Here(blank),
+            here,
+            "Opens https://a.test/b".to_owned(),
+        ),
+        ("tide", Place::Here(page), here, search.to_owned()),
+        ("tide", Place::Here(talk), beside, format!("{search}{new}")),
+        ("tide", Place::Here(blank), here, search.to_owned()),
+        (
+            "@local tide",
+            Place::Here(page),
+            beside,
+            format!("{local}{new}"),
+        ),
+        (
+            "@local tide",
+            Place::Here(talk),
+            beside,
+            format!("{local}{new}"),
+        ),
+        ("@local tide", Place::Here(blank), here, local.to_owned()),
+        (
+            "!search @local tide",
+            Place::Here(page),
+            Opens::Each,
+            format!("{both}{each}"),
+        ),
+    ] {
+        let typed = ComposerInput::parse(text, &[w.registry.search()]).unwrap();
+        assert_eq!(w.tabs.says(&typed, place, &w.registry), Ok(says), "{text}");
+        assert_eq!(w.tabs.opens(&typed, place), opens, "{text}");
+        // So it is.
+        let mut w = Asking::new();
+        let tabs = [w.page("/a", "a"), w.talk(ProviderId::Local)];
+        w.go(StageMove::Open { beside: None });
+        let tabs = [tabs[0], tabs[1], w.active()];
+        let Place::Here(tab) = place else { panic!() };
+        let at = [page, talk, blank]
+            .iter()
+            .position(|one| *one == tab)
+            .unwrap();
+        let opened = w.type_in(text, Place::Here(tabs[at])).unwrap().opens;
+        let new = opened.iter().filter(|(tab, _)| !tabs.contains(tab)).count();
+        let expected = match opens {
+            Opens::Here => (1, 0),
+            Opens::Beside => (1, 1),
+            Opens::Each => (2, 2),
+        };
+        assert_eq!((opened.len(), new), expected, "{text}");
+    }
+    // In the composer an address says where it opens, and a query who gets it.
+    let says = |w: &Asking, text: &str, place| {
+        let typed = ComposerInput::parse(text, &[w.registry.search()]).unwrap();
+        w.tabs.says(&typed, place, &w.registry)
+    };
+    for (text, place, then) in [
+        (
+            "a.test",
+            Place::Beside,
+            "Opens https://a.test/, in the empty tab",
+        ),
+        (
+            "a.test",
+            Place::FreshDesk,
+            "Opens https://a.test/, on a fresh desk",
+        ),
+        ("@local tide", Place::Beside, local),
+        (
+            "@local tide",
+            Place::FreshDesk,
+            "Asks Local, on this computer, on a fresh desk",
+        ),
+    ] {
+        assert_eq!(says(&w, text, place).as_deref(), Ok(then), "{text}");
+    }
+    w.go(StageMove::Focus(page));
+    let beside = "Opens https://a.test/, beside the active square";
+    assert_eq!(says(&w, "a.test", Place::Beside).as_deref(), Ok(beside));
+    for (id, then) in [
+        (ProviderId::Kagi, "Search Kagi for “main.rs” instead"),
+        (
+            ProviderId::Custom,
+            "Search with your own search for “main.rs” instead",
+        ),
+        (ProviderId::Local, "Ask Local “main.rs” instead"),
+    ] {
+        let instead = ComposerInput::instead("main.rs", &[id]).unwrap();
+        assert_eq!(says_instead(&instead), then);
+    }
+    // What is looked for is one line, however it was typed.
+    let opened = w.type_in("high\n  tide", Place::Beside).unwrap();
+    let results = Address::parse(&w.site.url("/find?q=high%20tide")).unwrap();
+    assert_eq!(opened.opens[0].1, LaunchTarget::Results(results));
+    // What cannot be asked is not said to be.
+    w.registry = ProviderRegistry::default();
+    let none = LaunchRefused::NotOffered(ProviderId::Custom);
+    assert_eq!(says(&w, "!search tide", Place::Beside), Err(none));
 }
 
 /// Asserts that nothing of square `tab` goes to a service by a way that begins in it, and that

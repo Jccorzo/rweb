@@ -417,7 +417,7 @@ impl Tabs {
     /// Opens a square for each service of `launch`, at `place`: a search's results, or an empty
     /// conversation that the query is to be asked in. A blank tab that is there is used, or closed when
     /// another took its place; no other tab is closed. When one of the services cannot be asked, or
-    /// there can be no more desks, nothing changes.
+    /// there can be no more desks, nothing changes. A search looks for a query of several lines on one.
     pub fn launch(
         &mut self,
         launch: &ProviderLaunch,
@@ -425,7 +425,10 @@ impl Tabs {
         registry: &ProviderRegistry,
     ) -> Result<Launched, NotLaunched> {
         let targets = launch.providers().iter();
-        let targets = targets.map(|id| registry.target(*id, launch.query()));
+        let targets = targets.map(|id| match id.class() {
+            ProviderClass::Web => registry.target(*id, &one_line(launch.query())),
+            ProviderClass::CloudAi | ProviderClass::LocalAi => registry.target(*id, launch.query()),
+        });
         Ok(self.open_all(targets.collect::<Result<_, _>>()?, place)?)
     }
 
@@ -555,6 +558,19 @@ impl Tabs {
         Launched { moved, opens }
     }
 
+    /// The tab that one target opens in at `place`, when what it shows gives way to it: see [`Place`].
+    /// `is_page`: it is one, and no conversation. Else it opens in a new square.
+    pub(super) fn gives_way(&self, place: Place, is_page: bool) -> Option<TabKey> {
+        let here = match place {
+            Place::Here(tab) => Some(tab),
+            Place::Beside | Place::FreshDesk => None,
+        };
+        let there = here.or(self.desks.current().active())?;
+        let shows = self.tab(there)?;
+        let of_page = here.is_some() && shows.conversation().is_none();
+        (shows.is_blank() || of_page && is_page).then_some(there)
+    }
+
     /// The square one target opens in: see [`Place`].
     fn square_for(
         &mut self,
@@ -566,13 +582,8 @@ impl Tabs {
             Place::Here(tab) => Some(tab),
             Place::Beside | Place::FreshDesk => None,
         };
-        let there = here.or(self.desks.current().active());
-        let page = there.and_then(|tab| self.tab(tab));
-        let gives_way = page.is_some_and(|page| {
-            let is_page = here.is_some() && page.conversation().is_none();
-            page.is_blank() || is_page && matches!(target, LaunchTarget::Results(_))
-        });
-        let Some(tab) = there.filter(|_| gives_way) else {
+        let is_page = matches!(target, LaunchTarget::Results(_));
+        let Some(tab) = self.gives_way(place, is_page) else {
             return self.square_beside(here, moved);
         };
         // The active tab is in the bar while the stage is empty; what was typed was typed in a square.
@@ -614,7 +625,7 @@ impl Tabs {
     }
 
     /// Whether `desk` has nothing but a blank tab, if that.
-    fn is_fresh(&self, desk: &Desk) -> bool {
+    pub(super) fn is_fresh(&self, desk: &Desk) -> bool {
         let blank = |tab| self.tab(tab).is_some_and(BrowserTab::is_blank);
         desk.len() <= 1 && desk.tabs().all(blank)
     }

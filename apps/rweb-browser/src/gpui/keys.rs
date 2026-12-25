@@ -666,6 +666,7 @@ impl BrowserWindow {
                     let _ = self.apply_stage(back, cx);
                 }
             }
+            Some(Layer::Overlay(Overlay::Composer)) => self.drop_composer(cx),
             Some(Layer::Overlay(_)) => self.set_overlay(None, cx),
             Some(Layer::Find) => self.close_find(cx),
             Some(Layer::Address) => {
@@ -679,12 +680,15 @@ impl BrowserWindow {
 
     /// Key `k` was pressed while an overlay may be open: whether it scrolled the lines of a menu or of the
     /// sheet, or moved the focus in the overlay, as Up and Down do from one of its stops of Tab to
-    /// another. Left and Right do that between the buttons of the composer, which are beside each other,
-    /// and not in its field. Tab itself is left to the root of the window, which keeps it in the overlay
-    /// ([`BrowserWindow::render_overlay`]).
-    fn key_in_overlay(&self, k: &Keystroke, window: &mut Window, cx: &mut App) -> bool {
-        let field = self.overlay_field(cx);
-        let on_buttons = self.composer_open() && !field.is_some_and(|f| f.is_focused(window));
+    /// another. Left and Right do that between the buttons of the composer, which are beside each other.
+    /// What they do in its field is its own ([`BrowserWindow::key_in_composer`]). Tab itself is left to the
+    /// root of the window, which keeps it in the overlay ([`BrowserWindow::render_overlay`]).
+    fn key_in_overlay(
+        &mut self,
+        k: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let has_lines = matches!(self.overlay, Some(Overlay::Menu | Overlay::Shortcuts));
         if has_lines && !k.modifiers.modified() && self.rows.scroll(&k.key) {
             window.refresh();
@@ -693,12 +697,15 @@ impl BrowserWindow {
         let step: fn(&mut Window, &mut App) = match k.key.as_str() {
             "up" => Window::focus_prev,
             "down" => Window::focus_next,
-            "left" if on_buttons => Window::focus_prev,
-            "right" if on_buttons => Window::focus_next,
+            "left" if self.composer_open() => Window::focus_prev,
+            "right" if self.composer_open() => Window::focus_next,
             _ => return false,
         };
         if self.overlay.is_none() || k.modifiers.modified() {
             return false;
+        }
+        if let Some(taken) = self.key_in_composer(&k.key, window, cx) {
+            return taken;
         }
         let mut passed = Vec::new();
         loop {
@@ -908,10 +915,12 @@ impl BrowserWindow {
     }
 
     /// Gives the focus to square `id`, the active one: to the field of its address while the user
-    /// types in it, else to what had it there last, else to the field of the next question of a
+    /// types in it, and in an empty tab, else to what had it there last, else to the field of the next question of a
     /// conversation, else to its document, else to what stands for the square.
     pub(super) fn give_focus(&mut self, id: TabKey, window: &mut Window, cx: &mut Context<Self>) {
         self.refocus = false;
+        self.open_empty_address(id);
+        self.fill_address(id, window, cx);
         let Some(to) = self.place_of_focus(id, cx) else {
             return;
         };
@@ -926,7 +935,7 @@ impl BrowserWindow {
         let (tab, ui) = (self.tabs.tab(id)?, self.ui.get(&id)?);
         let question = ui.question.as_ref().map(|q| q.field.focus_handle(cx));
         let had = ui.had_focus.as_ref().filter(|had| ui.holds(had, cx));
-        Some(if tab.typing().is_text() {
+        Some(if tab.typing().is_text() || tab.is_blank() {
             ui.url.focus_handle(cx)
         } else if let Some(had) = had {
             had.clone()
@@ -954,9 +963,14 @@ impl BrowserWindow {
         let mut fields: Vec<_> = self.ui.values().map(|ui| ui.url.clone()).collect();
         let questions = self.ui.values().filter_map(|ui| ui.question.as_ref());
         fields.extend(questions.map(|q| q.field.clone()));
-        fields.extend(self.composer.iter().map(|c| c.field().clone()));
         fields.push(self.find_input.clone());
         if let Some(field) = fields.iter().find(|f| has_focus(f, window, cx)) {
+            field.update(cx, |s, cx| s.unmark_text(window, cx));
+        }
+        if let Some(composer) = &self.composer
+            && has_focus(composer.field(), window, cx)
+        {
+            let field = composer.field().clone();
             field.update(cx, |s, cx| s.unmark_text(window, cx));
         }
         for ui in self.ui.values() {

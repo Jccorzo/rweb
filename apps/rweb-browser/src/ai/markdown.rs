@@ -288,7 +288,7 @@ pub(crate) fn address_of_link(href: &str) -> Result<Address, String> {
             "`{href}` is not a whole address, and an answer has none that would complete it"
         ));
     }
-    Address::parse(href).map_err(|refused| refused.0)
+    Address::parse(href).map_err(|refused| refused.to_string())
 }
 
 #[cfg(test)]

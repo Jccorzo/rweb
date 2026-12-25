@@ -1707,9 +1707,10 @@ async fn shortcuts_reach_the_browser_while_a_web_view_has_the_keyboard_focus(
     h.frame(cx, |_, _| {});
     assert!(h.update(cx, |w, _| w.composer_open()));
     assert!(!native.focused.get(), "it takes the focus back too");
-    let view = h.view.clone();
-    let field = h.frame(cx, |w, cx| view.read(cx).field_with_focus(w, cx));
-    assert!(field.is_some(), "what is typed next is typed in it");
+    let field = h.update(cx, |w, _| w.composer_field()).expect("it is open");
+    let focus = cx.update(|cx| gpui_kit::Focusable::focus_handle(&field, cx));
+    let has_it = h.frame(cx, |w, _| focus.is_focused(w));
+    assert!(has_it, "what is typed next is typed in it");
     h.frame(cx, |w, cx| w.press("escape", cx));
     assert!(!h.update(cx, |w, _| w.composer_open()));
 
@@ -3256,7 +3257,7 @@ async fn a_key_of_the_page_clicks_its_node_while_the_page_has_the_focus(cx: &mut
     h.types(cx, "bx");
     let bar = h.update(cx, |w, _| w.active().url_bar());
     assert!(
-        matches!(&bar, rweb_browser::urlbar::UrlBar::Editing { text } if text.ends_with("/keysbx")),
+        matches!(&bar, rweb_browser::urlbar::UrlBar::Editing { text } if text == "bx"),
         "{bar:?}"
     );
     h.press(cx, "escape", 1);

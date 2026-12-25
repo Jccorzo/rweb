@@ -1,15 +1,18 @@
-//! The composer: how it opens and closes, what it says of who gets what is typed in it, and that nothing
-//! goes anywhere until the user has it.
+//! Where the user searches and asks: the composer, how it opens and closes and what it says of who gets
+//! what is typed in it; and the address field, which does the same. Nothing goes anywhere until the user has
+//! it.
 
-use gpui_kit::test::TestQueryExt as _;
-use gpui_kit::{Keystroke, point};
+use gpui_kit::component::input::TextareaState;
+use gpui_kit::test::{TestEventExt as _, TestQueryExt as _};
+use gpui_kit::{Keystroke, Modifiers, point};
 use rweb_browser::gpui::ToggleMenu;
 use rweb_browser::providers::{ProviderId, ProviderRegistry, Secret, SecretLookup};
-use rweb_browser::urlbar::UrlBar;
+use rweb_browser::urlbar::Typing;
 
 use crate::service::{KEY, Keys, NoKeys, Service, chat};
 
 use super::asking::{conversation, said, shows, talk, window_with};
+use super::bar::tab_to;
 use super::gestures::{finds, in_overlay, press_at_once, typing};
 use super::web_views::html_squares;
 use super::*;
@@ -38,16 +41,14 @@ fn says(h: &Harness, cx: &mut TestAppContext, id: &'static str) -> Option<String
     })
 }
 
-/// What it says of each service that gets what is typed, in the order they are asked.
-fn who(h: &Harness, cx: &mut TestAppContext) -> Vec<String> {
-    drawn(h, cx);
-    h.frame(cx, |w, _| {
-        let elements = w.within("composer").elements().into_iter();
-        let is_one = |id: &ElementId| id.to_string().starts_with("goes-");
-        let ones = elements.filter(|e| e.path().last().is_some_and(is_one));
-        ones.map(|e| e.label().unwrap_or_default().to_owned())
-            .collect()
-    })
+/// What it says that Enter does.
+fn does(h: &Harness, cx: &mut TestAppContext) -> String {
+    says(h, cx, "composer-says").expect("a line")
+}
+
+/// What its button says that Enter does, in two words.
+fn verb(h: &Harness, cx: &mut TestAppContext) -> String {
+    says(h, cx, "composer-go").expect("a button")
 }
 
 /// Its buttons, each with whether it is on.
@@ -74,9 +75,32 @@ fn choose(h: &Harness, cx: &mut TestAppContext, ids: &[&'static str]) {
     }
 }
 
+/// Its field, which has the focus.
+fn its_field(h: &Harness, cx: &mut TestAppContext) -> Entity<TextareaState> {
+    drawn(h, cx);
+    let field = h.update(cx, |w, _| w.composer_field());
+    let field = field.expect("it is open");
+    let has_focus = h.frame(cx, |w, cx| {
+        gpui_kit::Focusable::focus_handle(&field, cx).is_focused(w)
+    });
+    assert!(has_focus);
+    field
+}
+
+/// The label of what of it has the focus.
+fn at_stop(h: &Harness, cx: &mut TestAppContext) -> Option<String> {
+    drawn(h, cx);
+    h.frame(cx, |w, _| {
+        let mut elements = w.within("composer").elements().into_iter();
+        let focused = elements.find(|e| e.focused() == Some(true));
+        let focused = focused.expect("something of it has the focus");
+        focused.label().map(str::to_owned)
+    })
+}
+
 /// What is typed in it.
-fn typed(h: &Harness, cx: &mut TestAppContext) -> String {
-    let field = field_with_focus(h, cx);
+pub(super) fn typed(h: &Harness, cx: &mut TestAppContext) -> String {
+    let field = its_field(h, cx);
     in_field(h, cx, &field).0
 }
 
@@ -106,6 +130,7 @@ async fn the_composer_says_who_gets_what(cx: &mut TestAppContext) {
     let keys = Rc::new(OneKey::default());
     let h = window_with(cx, &server, ProviderRegistry::default(), keys.clone());
     compose(&h, cx);
+    // Which have no key is said before one is chosen.
     let offered: Vec<String> = buttons(&h, cx).into_iter().map(|(name, _)| name).collect();
     assert_eq!(
         offered,
@@ -114,8 +139,8 @@ async fn the_composer_says_who_gets_what(cx: &mut TestAppContext) {
             "Google",
             "DuckDuckGo",
             "Claude",
-            "Gemini",
-            "ChatGPT",
+            "Gemini, needs a key",
+            "ChatGPT, needs a key",
             "Local",
             "On a fresh desk"
         ]
@@ -123,111 +148,193 @@ async fn the_composer_says_who_gets_what(cx: &mut TestAppContext) {
     // The user's own search is chosen, and nothing else.
     assert_eq!(chosen(&h, cx), ["DuckDuckGo"]);
     let empty = "Type an address, or what to look for.";
-    assert_eq!(says(&h, cx, "composer-says").as_deref(), Some(empty));
-
-    // Each that gets it is named with where that goes, in the order they were chosen.
-    choose(
-        &h,
-        cx,
-        &["composer-local", "composer-chatgpt", "composer-claude"],
+    assert_eq!(
+        (does(&h, cx).as_str(), verb(&h, cx).as_str()),
+        (empty, "Search")
     );
+
+    // A press chooses one alone, and it says who gets what is typed, where that goes and that nothing else
+    // does.
     h.types(cx, "When?");
-    let search = "DuckDuckGo, over the internet";
-    let all = [
-        search,
-        "Local, on this machine",
-        "ChatGPT, over the internet, needs a key: set OPENAI_API_KEY",
-        "Claude, over the internet",
-    ];
-    assert_eq!(who(&h, cx), all);
-    assert_eq!(says(&h, cx, "composer-says").as_deref(), Some(SENT));
+    assert_eq!(does(&h, cx), format!("Searches DuckDuckGo. {SENT}"));
+    choose(&h, cx, &["composer-claude"]);
+    assert_eq!(chosen(&h, cx), ["Claude"]);
+    let claude = format!("Asks Claude, over the internet. {SENT}");
+    assert_eq!((does(&h, cx), verb(&h, cx)), (claude, "Ask Claude".into()));
+    // The other button of one adds it, and so does a press with the secondary key.
+    choose(&h, cx, &["composer-add-local"]);
+    let secondary = |id: &'static str, h: &Harness, cx: &mut TestAppContext| {
+        h.frame(cx, |w, cx| {
+            w.change_modifiers(Modifiers::secondary_key(cx), cx);
+            w.click(id, cx);
+            w.change_modifiers(Modifiers::none(), cx);
+        });
+        drawn(h, cx);
+    };
+    secondary("composer-chatgpt", &h, cx);
+    assert_eq!(chosen(&h, cx), ["Claude", "ChatGPT, needs a key", "Local"]);
+    let three = "Asks Claude and ChatGPT, over the internet, and Local, on this computer, each in a new square.";
+    assert_eq!(
+        (does(&h, cx), verb(&h, cx)),
+        (format!("{three} {SENT}"), "Ask 3".into())
+    );
+    let lacks = "ChatGPT needs a key: set OPENAI_API_KEY. Nothing is sent to it until then.";
+    assert_eq!(says(&h, cx, "lacks-chatgpt").as_deref(), Some(lacks));
+    assert_eq!(says(&h, cx, "lacks-gemini"), None);
     // A fifth is refused, until one goes. The focus stays in the field.
-    choose(&h, cx, &["composer-gemini"]);
+    choose(&h, cx, &["composer-add-google"]);
+    let four = does(&h, cx);
+    assert!(
+        four.starts_with("Searches Google and asks Claude and ChatGPT, over"),
+        "{four}"
+    );
+    choose(&h, cx, &["composer-add-gemini"]);
     let fifth = "a query goes to at most 4 services, not 5";
     assert_eq!(says(&h, cx, "composer-refused").as_deref(), Some(fifth));
-    assert_eq!(who(&h, cx), all);
-    choose(&h, cx, &["composer-chatgpt"]);
+    assert_eq!(does(&h, cx), four);
+    choose(&h, cx, &["composer-add-google"]);
     assert_eq!(says(&h, cx, "composer-refused"), None);
-    assert_eq!(who(&h, cx), [all[0], all[1], all[3]]);
-    // Which keys are there was asked once, of those that were shown alone.
+    assert_eq!(does(&h, cx), format!("{three} {SENT}"));
+    // Which keys are there was asked once.
     let mut looked_up = keys.0.borrow().clone();
     looked_up.sort();
-    assert_eq!(looked_up, ["ANTHROPIC_API_KEY", "OPENAI_API_KEY"]);
+    assert_eq!(
+        looked_up,
+        ["ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY"]
+    );
 
     // What is typed says who gets it: that goes before what was chosen, which is there again after.
     h.press(cx, "home", 1);
     h.types(cx, "@local ");
     assert_eq!(typed(&h, cx), "@local When?");
     assert_eq!(chosen(&h, cx), ["Local"]);
-    assert_eq!(who(&h, cx), [all[1]]);
-    choose(&h, cx, &["composer-claude"]);
+    let local = format!("Asks Local, on this computer. {SENT}");
+    assert_eq!(does(&h, cx), local);
+    choose(&h, cx, &["composer-kagi"]);
     let named = "what it begins with says who gets it: take that out to choose here";
     assert_eq!(says(&h, cx, "composer-refused").as_deref(), Some(named));
-    assert_eq!(who(&h, cx), [all[1]]);
+    assert_eq!(does(&h, cx), local);
     h.press(cx, "backspace", 7);
     assert_eq!(says(&h, cx, "composer-refused"), None);
-    assert_eq!(who(&h, cx), [all[0], all[1], all[3]]);
+    assert_eq!(does(&h, cx), format!("{three} {SENT}"));
 
-    // An address goes to none of them.
-    choose(&h, cx, &["composer-local", "composer-claude"]);
-    type_anew(&h, cx, "shop.test/a?b=c");
-    assert_eq!(chosen(&h, cx), [""; 0]);
-    assert_eq!(who(&h, cx), [""; 0]);
-    let opens = "Opens https://shop.test/a?b=c";
-    assert_eq!(says(&h, cx, "composer-says").as_deref(), Some(opens));
-    choose(&h, cx, &["composer-duckduckgo"]);
-    let refused = says(&h, cx, "composer-refused").expect("it opens all the same");
-    assert!(refused.contains("write !ddg before it"), "{refused}");
-    // Of a long one the site is all there.
-    let host = format!("shop.test.{}.elsewhere.test", "a".repeat(200));
-    let field = field_with_focus(&h, cx);
-    let long = format!("https://{host}/{}", "b".repeat(3000));
-    h.frame(cx, |w, cx| {
-        field.update(cx, |s, cx| s.set_value(long, w, cx));
-    });
-    let opens = says(&h, cx, "composer-says").expect("it opens");
-    assert!(
-        opens.starts_with(&format!("Opens https://{host}/bb")),
-        "{opens}"
-    );
-    assert!(opens.ends_with("b…") && opens.len() < 600, "{opens}");
-
+    // The next one opened looks again, for the user may have set a key.
+    h.press(cx, "escape", 1);
+    compose(&h, cx);
+    assert_eq!(keys.0.borrow().len(), 6);
     // What cannot be done says why, before Enter and after it, and stays as it is.
-    for (text, id, why) in [
+    for (text, why) in [
         (
             "http://shop.test",
-            "composer-says",
-            "plain HTTP to another computer",
+            "rweb opens http only from this computer. Try https://shop.test/ instead.",
         ),
         (
             "!search tides",
-            "composer-says",
             "there is no search of your own: set RWEB_SEARCH_URL",
         ),
-        ("", "composer-says", empty),
+        ("", empty),
     ] {
         type_anew(&h, cx, text);
         for _ in 0..2 {
-            let line = says(&h, cx, id).expect(why);
-            assert!(line.contains(why), "{line}");
-            assert_eq!(who(&h, cx).len(), usize::from(text.is_empty()));
+            assert_eq!(does(&h, cx), why);
             h.press(cx, "enter", 1);
+            choose(&h, cx, &["composer-go"]);
             assert!(is_open(&h, cx), "{text}");
             assert_eq!(typed(&h, cx), text);
             assert_eq!(says(&h, cx, "composer-refused"), None);
         }
     }
-    choose(&h, cx, &["composer-duckduckgo"]);
-    h.types(cx, "tides");
-    let none = "choose a search or an AI service";
-    assert_eq!(says(&h, cx, "composer-says").as_deref(), Some(none));
-    h.press(cx, "enter", 1);
-    assert!(is_open(&h, cx));
     assert_eq!(
         h.update(cx, |w, _| (w.tabs().len(), w.has_asked())),
         (1, false)
     );
     assert!(server.requests.borrow().is_empty());
+}
+
+#[gpui_kit::test]
+async fn an_address_opens_from_the_composer_and_can_be_asked_instead(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
+    let instead = |h: &Harness, cx: &mut TestAppContext| says(h, cx, "composer-instead");
+    compose(&h, cx);
+    h.types(cx, "shop.test/a?b=c");
+    // Whichever one is chosen, and it says where: this tab is empty.
+    let opens = "Opens https://shop.test/a?b=c, in the empty tab.";
+    let search = "Search with your own search for “shop.test/a?b=c” instead";
+    for (id, says) in [
+        ("composer-search", search),
+        ("composer-kagi", "Search Kagi for “shop.test/a?b=c” instead"),
+        ("composer-local", "Ask Local “shop.test/a?b=c” instead"),
+    ] {
+        choose(&h, cx, &[id]);
+        assert_eq!(
+            (does(&h, cx).as_str(), verb(&h, cx).as_str()),
+            (opens, "Open")
+        );
+        assert_eq!(chosen(&h, cx).len(), 1);
+        assert_eq!(instead(&h, cx).as_deref(), Some(says));
+    }
+    choose(&h, cx, &["composer-fresh-desk"]);
+    let fresh = "Opens https://shop.test/a?b=c, on a fresh desk.";
+    assert_eq!(does(&h, cx), fresh);
+    choose(&h, cx, &["composer-fresh-desk"]);
+    // With more words after it, it is a question; and for several services.
+    h.types(cx, " is what?");
+    let asks = format!("Asks Local, on this computer. {SENT}");
+    assert_eq!((does(&h, cx), instead(&h, cx)), (asks, None));
+    type_anew(&h, cx, "shop.test");
+    choose(&h, cx, &["composer-add-kagi"]);
+    assert_eq!((verb(&h, cx), instead(&h, cx)), ("Ask 2".into(), None));
+    choose(&h, cx, &["composer-search"]);
+    // Of a long one the site is all there.
+    let host = format!("shop.test.{}.elsewhere.test", "a".repeat(200));
+    let long = format!("https://{host}/{}", "b".repeat(3000));
+    let field = its_field(&h, cx);
+    h.frame(cx, |w, cx| {
+        field.update(cx, |s, cx| s.set_value(long, w, cx));
+    });
+    let opens = does(&h, cx);
+    let site = format!("Opens https://{host}/bb");
+    assert!(opens.starts_with(&site), "{opens}");
+    assert!(
+        opens.ends_with("b…, in the empty tab.") && opens.len() < 600,
+        "{opens}"
+    );
+    assert_eq!(instead(&h, cx), None, "it is longer than a search takes");
+    choose(&h, cx, &["composer-local"]);
+    assert!(instead(&h, cx).is_some_and(|says| says.len() < 600));
+    choose(&h, cx, &["composer-search"]);
+
+    // Down goes to the row, and Up back. It is taken by a press and by Enter there.
+    type_anew(&h, cx, "main.rs");
+    let row = "Search with your own search for “main.rs” instead";
+    let on_row = |h: &Harness, cx: &mut TestAppContext| at_stop(h, cx).as_deref() == Some(row);
+    h.press(cx, "down", 1);
+    assert!(on_row(&h, cx));
+    h.press(cx, "up", 1);
+    assert_eq!(typed(&h, cx), "main.rs");
+    h.press(cx, "down", 1);
+    let results = format!("{}/find?q=main.rs", service.origin);
+    let page = scripted::Answer::frames(&doc_bytes("/find", "Found"));
+    server.answer_url(&results, page);
+    h.press(cx, "enter", 1);
+    assert!(!is_open(&h, cx));
+    h.ready(cx).await;
+    assert_eq!(h.document_title(cx), "Found");
+    // Beside a page, and to the AI service that is chosen.
+    compose(&h, cx);
+    h.types(cx, "main.rs");
+    let beside = "Opens https://main.rs/, beside the active square.";
+    assert_eq!(does(&h, cx), beside);
+    let part = service.answers(200);
+    choose(&h, cx, &["composer-local", "composer-instead"]);
+    assert!(!is_open(&h, cx));
+    part.send(&chat("A file."));
+    let tab = active(&h, cx);
+    shows(&h, cx, tab, "A file.").await;
+    assert!(said(&h, cx, tab).starts_with("main.rs"));
+    let of_pages = server.requests.borrow().len();
+    assert_eq!((of_pages, service.asked().len()), (1, 1));
 }
 
 #[gpui_kit::test]
@@ -256,24 +363,22 @@ async fn nothing_goes_to_a_service_until_the_user_asks(cx: &mut TestAppContext) 
     };
     compose(&h, cx);
     nothing(&h, cx, "it is open");
-    let all = ["composer-claude", "composer-gemini", "composer-local"];
+    let all = [
+        "composer-claude",
+        "composer-add-gemini",
+        "composer-add-local",
+    ];
     choose(&h, cx, &all);
     for text in ["tides", "@claude tides", "!search tides", &at] {
         type_anew(&h, cx, text);
         nothing(&h, cx, text);
     }
     // An address alone is no reason to connect either.
-    choose(&h, cx, &all);
-    assert!(says(&h, cx, "composer-says").is_some_and(|says| says.contains(&at)));
+    choose(&h, cx, &["composer-search"]);
+    assert!(does(&h, cx).contains(&at));
     nothing(&h, cx, "an address");
     h.press(cx, "escape", 1);
     nothing(&h, cx, "it was closed");
-    h.press(cx, "secondary-l", 1);
-    for text in ["tides", "@claude tides", "!search tides"] {
-        type_anew(&h, cx, text);
-        nothing(&h, cx, text);
-    }
-    h.press(cx, "escape", 1);
     let tab = talk(&h, cx, ProviderId::Claude);
     h.types(cx, "And");
     nothing(&h, cx, "an empty conversation");
@@ -284,7 +389,7 @@ async fn nothing_goes_to_a_service_until_the_user_asks(cx: &mut TestAppContext) 
     // Then it does, and says nothing but what was typed.
     let part = service.answers(200);
     compose(&h, cx);
-    choose(&h, cx, &["composer-search", "composer-local"]);
+    choose(&h, cx, &["composer-local"]);
     h.types(cx, "When?");
     h.press(cx, "enter", 1);
     part.send(&chat("At noon."));
@@ -317,10 +422,9 @@ async fn a_question_goes_from_the_composer_to_three_squares(cx: &mut TestAppCont
         &h,
         cx,
         &[
-            "composer-search",
             "composer-claude",
-            "composer-chatgpt",
-            "composer-local",
+            "composer-add-chatgpt",
+            "composer-add-local",
         ],
     );
     h.types(cx, "When is high tide?");
@@ -347,16 +451,13 @@ async fn a_question_goes_from_the_composer_to_three_squares(cx: &mut TestAppCont
     // The focus is in the first of them, whose next question is typed right away.
     assert_eq!(active(&h, cx), squares[0]);
     h.types(cx, "And low tide?");
-    assert_eq!(typed(&h, cx), "And low tide?");
+    let question = field_with_focus(&h, cx);
+    assert_eq!(in_field(&h, cx, &question).0, "And low tide?");
 
     // On a desk that is empty the tabs of this one stay as they are.
     compose(&h, cx);
     assert_eq!(typed(&h, cx), "", "it is empty again");
-    choose(
-        &h,
-        cx,
-        &["composer-search", "composer-local", "composer-fresh-desk"],
-    );
+    choose(&h, cx, &["composer-local", "composer-fresh-desk"]);
     h.types(cx, "Where?");
     let part = service.answers(200);
     h.press(cx, "enter", 1);
@@ -542,28 +643,37 @@ async fn an_empty_desk_shows_the_composer_and_a_url_or_a_smoke_run_never_does(
     assert!(is_open(&h, cx));
     assert_eq!(desks(&h, cx), (0, 1));
     assert!(h.update(cx, |w, _| w.active().address().is_none()));
-    // It is not in the way: once it is closed the tab is one like any other.
-    h.press(cx, "escape", 1);
-    assert!(!is_open(&h, cx));
-    assert!(matches!(
-        h.update(cx, |w, _| w.active().url_bar()),
-        UrlBar::Idle
-    ));
-    h.press(cx, "secondary-l", 1);
+    // It is not in the way: once it is closed the tab is one like any other, which asks for an address.
     let empty = active(&h, cx);
-    assert!(typing(&h, cx, empty));
+    assert!(!typing(&h, cx, empty), "not behind it");
     h.press(cx, "escape", 1);
-    // A desk that has no tab yet, and a new one. Back on one that has an empty tab there is nothing.
-    h.press(cx, "secondary-2", 1);
-    assert_eq!((is_open(&h, cx), desks(&h, cx).0), (true, 1));
-    h.press(cx, "secondary-1", 1);
-    assert_eq!((is_open(&h, cx), desks(&h, cx).0), (false, 0));
-    h.press(cx, "secondary-2", 1);
-    assert_eq!((is_open(&h, cx), desks(&h, cx).0), (false, 1));
+    assert!(!is_open(&h, cx) && typing(&h, cx, empty));
+    server.answer_url("http://localhost:4000/a", page("/a"));
+    h.types(cx, "localhost:4000/a");
+    h.press(cx, "enter", 1);
+    h.ready(cx).await;
+    // A desk that has no tab yet, a new one, and one the user comes back to that has an empty tab alone.
+    let to = |h: &Harness, cx: &mut TestAppContext, key: &str| {
+        h.press(cx, key, 1);
+        (is_open(h, cx), desks(h, cx).0)
+    };
+    assert_eq!(to(&h, cx, "secondary-2"), (true, 1));
+    assert_eq!(to(&h, cx, "secondary-1"), (false, 0));
+    assert_eq!(to(&h, cx, "secondary-2"), (true, 1));
+    // There it is no news: a move on the desk itself opens nothing.
+    h.press(cx, "escape", 1);
+    let here = active(&h, cx);
+    stage(&h, cx, StageMove::Focus(here));
+    assert!(!is_open(&h, cx));
     h.update(cx, |w, cx| w.apply_stage(StageMove::AddDesk, cx))
         .expect("one more");
     assert_eq!((is_open(&h, cx), desks(&h, cx).0), (true, 3));
+    // One that has an empty tab beside another is left as it was.
     h.press(cx, "escape", 1);
+    h.new_tab(cx);
+    assert_eq!(to(&h, cx, "secondary-1"), (false, 0));
+    assert_eq!(to(&h, cx, "secondary-4"), (false, 3));
+    h.press(cx, "secondary-w", 1);
     // One tab of several leaves another, and an empty tab that was asked for is there without it: a new
     // one has its address field.
     h.new_tab(cx);
@@ -610,7 +720,7 @@ async fn escape_closes_the_composer_and_nothing_else(cx: &mut TestAppContext) {
     compose(&h, cx);
     assert!(!finds(&h, cx));
     h.types(cx, "tides");
-    choose(&h, cx, &["composer-local", "composer-fresh-desk"]);
+    choose(&h, cx, &["composer-add-local", "composer-fresh-desk"]);
     let now = |h: &Harness, cx: &mut TestAppContext| (is_open(h, cx), draws(h, cx, one, "sheet"));
     assert_eq!(now(&h, cx), (true, true));
     h.press(cx, "escape", 1);
@@ -637,10 +747,26 @@ async fn escape_closes_the_composer_and_nothing_else(cx: &mut TestAppContext) {
     assert!(is_open(&h, cx));
     assert_eq!(typed(&h, cx), "tides");
     // A click beside it closes it too, and does nothing else.
+    choose(&h, cx, &["composer-local"]);
     press_at(&h, cx, point(px(20.), px(690.)));
     assert_eq!(now(&h, cx), (false, false));
     assert!(typing(&h, cx, two) && field_with_focus(&h, cx) == address);
     assert_eq!(in_field(&h, cx, &address).0, half);
+    // The user only left it: what they typed and chose is there, to go on with or to type over.
+    compose(&h, cx);
+    let field = its_field(&h, cx);
+    assert_eq!(in_field(&h, cx, &field), ("tides".to_owned(), None, 0..5));
+    assert_eq!(chosen(&h, cx), ["Local"]);
+    h.types(cx, "b");
+    assert_eq!(typed(&h, cx), "b");
+    // With another overlay in its place too. Nothing typed is nothing to keep.
+    h.press(cx, "secondary-?", 2);
+    compose(&h, cx);
+    assert_eq!(typed(&h, cx), "b");
+    h.press(cx, "backspace", 1);
+    press_at(&h, cx, point(px(20.), px(690.)));
+    compose(&h, cx);
+    assert_eq!(chosen(&h, cx), ["DuckDuckGo"]);
 }
 
 #[gpui_kit::test]
@@ -652,7 +778,7 @@ async fn no_page_and_no_move_of_the_stage_reaches_the_composer(cx: &mut TestAppC
     };
     stage(&h, cx, StageMove::Focus(one));
     compose(&h, cx);
-    choose(&h, cx, &["composer-local"]);
+    choose(&h, cx, &["composer-add-local"]);
     let mut text = String::new();
     let mut goes_on = |h: &Harness, cx: &mut TestAppContext, what: &str| {
         assert!(is_open(h, cx), "{what}");
@@ -734,55 +860,58 @@ async fn the_keys_go_through_the_composer(cx: &mut TestAppContext) {
     let (h, tabs) = squares(cx, &server, &["/draft"]).await;
     click(&h, cx, tabs[0], "draft");
     cx.write_to_clipboard(ClipboardItem::new_string("copied".into()));
-    let at = |h: &Harness, cx: &mut TestAppContext| {
-        drawn(h, cx);
-        h.frame(cx, |w, _| {
-            let mut elements = w.within("composer").elements().into_iter();
-            let focused = elements.find(|e| e.focused() == Some(true));
-            let focused = focused.expect("something of it has the focus");
-            focused.label().map(str::to_owned)
-        })
-    };
     let on = |name: &str| Some(name.to_owned());
     compose(&h, cx);
     h.types(cx, "ab");
-    let field = field_with_focus(&h, cx);
+    let field = its_field(&h, cx);
     // In the field Left and Right are the caret's.
     h.press(cx, "left", 1);
     h.types(cx, "-");
     assert_eq!(in_field(&h, cx, &field).0, "a-b");
     for (key, to) in [
+        ("tab", "Search"),
         ("tab", "Kagi"),
+        ("right", "Add Kagi"),
         ("right", "Google"),
-        ("down", "DuckDuckGo"),
-        ("right", "Claude"),
+        ("down", "Add Google"),
+        // The one that is chosen alone can be neither added nor taken out.
+        ("right", "DuckDuckGo"),
+        ("right", "Claude, needs a key"),
         ("left", "DuckDuckGo"),
-        ("up", "Google"),
-        ("shift-tab", "Kagi"),
+        ("up", "Add Google"),
+        ("shift-tab", "Google"),
+        ("left", "Add Kagi"),
     ] {
         h.press(cx, key, 1);
-        assert_eq!(at(&h, cx), on(to), "{key}");
+        assert_eq!(at_stop(&h, cx), on(to), "{key}");
     }
     // Each is pressed as a button is. Nothing that is pressed there is for the page behind it.
-    for key in ["space", "enter", "space"] {
+    for (key, both) in [("space", true), ("enter", false), ("space", true)] {
         h.press(cx, key, 1);
+        assert_eq!(chosen(&h, cx).len(), 1 + usize::from(both), "{key}");
+        assert_eq!(
+            at_stop(&h, cx),
+            on(["Add Kagi", "Take Kagi out"][usize::from(both)])
+        );
     }
-    assert_eq!(chosen(&h, cx), ["Kagi", "DuckDuckGo"]);
     for key in ["secondary-v", "secondary-a", "secondary-x", "x"] {
         h.press(cx, key, 1);
-        assert_eq!(at(&h, cx), on("Kagi"), "{key}");
+        assert_eq!(at_stop(&h, cx), on("Take Kagi out"), "{key}");
     }
-    // Round, by the button of the desk and the field. A click goes to the field too.
-    h.press(cx, "up", 1);
-    assert_eq!(field_with_focus(&h, cx), field);
+    h.press(cx, "left", 1);
+    h.press(cx, "enter", 1);
+    assert_eq!(chosen(&h, cx), ["Kagi"]);
+    // Round, by the button beside the field. A click goes to the field too.
+    h.press(cx, "up", 2);
+    assert_eq!(its_field(&h, cx), field);
     h.press(cx, "down", 1);
     let line = h.frame(cx, |w, _| w.find("composer-field").bounds());
     press_at(&h, cx, line.center());
-    assert_eq!(field_with_focus(&h, cx), field);
+    assert_eq!(its_field(&h, cx), field);
     h.press(cx, "up", 1);
-    assert_eq!(at(&h, cx), on("On a fresh desk"));
+    assert_eq!(at_stop(&h, cx), on("On a fresh desk"));
     h.press(cx, "right", 1);
-    assert_eq!(field_with_focus(&h, cx), field);
+    assert_eq!(its_field(&h, cx), field);
     // Its own edits stay in it: a copy of nothing is no copy of something in the page.
     h.press(cx, "end", 1);
     h.press(cx, "secondary-c", 1);
@@ -795,12 +924,57 @@ async fn the_keys_go_through_the_composer(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn a_question_can_have_several_lines(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
+    compose(&h, cx);
+    choose(&h, cx, &["composer-local"]);
+    let field = its_field(&h, cx);
+    let high = |h: &Harness, cx: &mut TestAppContext| {
+        drawn(h, cx);
+        h.frame(cx, |w, _| w.find("composer-field").bounds().size.height)
+    };
+    assert_eq!(high(&h, cx), px(40.));
+    h.types(cx, "one");
+    h.press(cx, "shift-enter", 1);
+    assert!(is_open(&h, cx) && !h.update(cx, |w, _| w.has_asked()));
+    // What is pasted keeps its lines too.
+    cx.write_to_clipboard(ClipboardItem::new_string("two\nthree".into()));
+    h.press(cx, "secondary-v", 1);
+    assert_eq!(typed(&h, cx), "one\ntwo\nthree");
+    assert_eq!(high(&h, cx), px(40. + 2. * 18.));
+    // Up and Down are the caret's, as long as there is a line for it.
+    let caret = |h: &Harness, cx: &mut TestAppContext| in_field(h, cx, &field).2.start;
+    let mut at = vec![caret(&h, cx)];
+    for key in ["up", "up", "down", "down"] {
+        h.press(cx, key, 1);
+        at.push(caret(&h, cx));
+        assert_eq!(its_field(&h, cx), field, "{key}");
+    }
+    assert_eq!((at[0], at[2], at[4]), (13, 3, 13), "{at:?}");
+    h.press(cx, "down", 1);
+    assert_eq!(at_stop(&h, cx).as_deref(), Some("Ask Local"));
+    h.press(cx, "up", 1);
+    assert_eq!(its_field(&h, cx), field);
+    let part = service.answers(200);
+    h.press(cx, "enter", 1);
+    assert!(!is_open(&h, cx));
+    part.send(&chat("At noon."));
+    let tab = active(&h, cx);
+    shows(&h, cx, tab, "At noon.").await;
+    assert_eq!(
+        service.asked()[0].body["messages"][0]["content"],
+        "one\ntwo\nthree"
+    );
+}
+
+#[gpui_kit::test]
 async fn an_input_method_ends_what_it_composes_and_asks_nothing(cx: &mut TestAppContext) {
     let (service, server) = (Service::start(), scripted::Server::default());
     let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
     compose(&h, cx);
-    choose(&h, cx, &["composer-search", "composer-local"]);
-    let field = field_with_focus(&h, cx);
+    choose(&h, cx, &["composer-local"]);
+    let field = its_field(&h, cx);
     let composes = |h: &Harness, cx: &mut TestAppContext, text: &str| {
         h.frame(cx, |w, cx| {
             TestInput::new(handler(&field), w).compose_text(None, text, None, cx);
@@ -840,7 +1014,11 @@ async fn the_composer_keeps_its_field_however_small_the_window_is(cx: &mut TestA
     choose(
         &h,
         cx,
-        &["composer-claude", "composer-chatgpt", "composer-gemini"],
+        &[
+            "composer-add-claude",
+            "composer-add-chatgpt",
+            "composer-add-gemini",
+        ],
     );
     h.types(cx, "When is high tide?");
     let in_window = |h: &Harness, cx: &mut TestAppContext, id: &'static str| {
@@ -853,8 +1031,7 @@ async fn the_composer_keeps_its_field_however_small_the_window_is(cx: &mut TestA
     };
     let everything = [
         "composer-kagi",
-        "composer-local",
-        "goes-gemini",
+        "composer-add-local",
         "composer-says",
         "composer-fresh-desk",
     ];
@@ -864,25 +1041,36 @@ async fn the_composer_keeps_its_field_however_small_the_window_is(cx: &mut TestA
         assert!(is_open(&h, cx));
         let what = format!("{width} by {height}");
         assert!(in_window(&h, cx, "composer-field"), "{what}");
+        // The button that does what Enter does is there while the field has room beside it.
+        let go = says(&h, cx, "composer-go").is_some();
+        assert_eq!(
+            go && in_window(&h, cx, "composer-go"),
+            width > 200.,
+            "{what}"
+        );
+        let field = h.frame(cx, |w, _| w.find("composer-field").bounds());
+        assert!(field.size.width > px(70.), "{what}");
         if width >= 500. {
             for id in everything {
                 assert!(in_window(&h, cx, id), "{id} at {what}");
             }
+            // What a service lacks is below that, and there without scrolling where the window is higher.
+            assert!(height < 700. || in_window(&h, cx, "lacks-gemini"), "{what}");
         }
         if height < 200. {
             continue;
         }
         // What the keyboard goes to comes into sight, there and back.
-        for (key, id) in [("up", "composer-fresh-desk"), ("down", "composer-kagi")] {
-            h.press(cx, key, 1);
-            if key == "down" {
-                h.press(cx, key, 1);
-            }
+        for (key, times, id) in [
+            ("shift-tab", 1, "composer-fresh-desk"),
+            ("down", 3, "composer-kagi"),
+        ] {
+            h.press(cx, key, times);
             let seen = |w: &mut gpui_kit::Window| w.within("composer").find(id).visible();
             drawn(&h, cx);
             assert!(h.frame(cx, |w, _| seen(w)), "{id} at {what}");
         }
-        h.press(cx, "up", 1);
+        h.press(cx, "up", 2);
         assert!(in_window(&h, cx, "composer-field"), "{what}");
         assert_eq!(typed(&h, cx), "When is high tide?");
     }
@@ -914,6 +1102,12 @@ async fn every_way_to_the_composer_opens_it(cx: &mut TestAppContext) {
     assert_eq!(["command-new-tab", row].map(has), [true, false]);
     h.press(cx, "escape", 1);
     assert_eq!(active(&h, cx), tabs[1]);
+    // An empty tab has a button for it in the place of a page, which says its key too.
+    h.new_tab(cx);
+    let says = h.frame(cx, |w, _| w.find("blank-compose").bounds().size.height);
+    assert_eq!(says, px(36.));
+    h.frame(cx, |w, cx| w.click("blank-compose", cx));
+    assert!(is_open(&h, cx));
 }
 
 #[gpui_kit::test]
@@ -921,9 +1115,8 @@ async fn no_key_is_in_what_the_composer_holds(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
     let h = window_with(cx, &server, ProviderRegistry::default(), Rc::new(Keys));
     compose(&h, cx);
-    choose(&h, cx, &["composer-claude", "composer-gemini"]);
+    choose(&h, cx, &["composer-claude", "composer-add-gemini"]);
     h.types(cx, "When?");
-    assert_eq!(who(&h, cx).len(), 3, "their keys were looked up");
     let labels = h.frame(cx, |w, _| {
         let says = |e: ElementSnapshot| {
             let texts = [e.label(), e.value()].into_iter().flatten();
@@ -932,6 +1125,453 @@ async fn no_key_is_in_what_the_composer_holds(cx: &mut TestAppContext) {
         w.elements().into_iter().flat_map(says).collect::<Vec<_>>()
     });
     let models = h.update(cx, |w, _| format!("{:?} {:?}", w.tabs(), w.active()));
-    assert!(labels.iter().any(|label| label == SENT));
+    assert!(labels.iter().any(|label| label.ends_with(SENT)));
     assert!(!labels.join("\n").contains(KEY) && !models.contains(KEY));
+}
+
+/// What the line below the header of `tab` says that Enter does, if there is one.
+fn line(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> Option<String> {
+    in_square(h, cx, tab, |s, _| {
+        let found = s.try_find("url-says")?;
+        Some(found.label().unwrap_or_default().to_owned())
+    })
+}
+
+/// Clicks element `id` of the browser's in the square of `tab`.
+fn click_row(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'static str) {
+    in_square(h, cx, tab, |s, cx| s.click(id, cx));
+    drawn(h, cx);
+}
+
+/// Opens the address field of the active square, and types `text` in the place of what is there.
+fn address(h: &Harness, cx: &mut TestAppContext, text: &str) {
+    h.press(cx, "secondary-l", 1);
+    h.types(cx, text);
+}
+
+/// The address each tab of the desk in front shows, or the service of its conversation.
+fn what_shows(h: &Harness, cx: &mut TestAppContext) -> Vec<String> {
+    h.update(cx, |w, _| {
+        let shows = |tab: &rweb_browser::tab::BrowserTab| match tab.conversation() {
+            Some(conversation) => conversation.provider().name().to_owned(),
+            None => tab.address().map(|a| a.url()).unwrap_or_default(),
+        };
+        w.tabs().all().iter().map(shows).collect()
+    })
+}
+
+#[gpui_kit::test]
+async fn the_address_is_selected_as_its_field_opens(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/tall"]).await;
+    let field = |h: &Harness, cx: &mut TestAppContext| {
+        let field = field_with_focus(h, cx);
+        in_field(h, cx, &field)
+    };
+    // With its key, with a click and with Enter on the address: what is typed is all there is then.
+    for how in 0..3 {
+        match how {
+            0 => h.press(cx, "secondary-l", 1),
+            1 => click_row(&h, cx, tabs[0], "url"),
+            _ => {
+                tab_to(&h, cx, tabs[0], "url");
+                h.press(cx, "enter", 1);
+            }
+        }
+        let url = format!("{ORIGIN}/tall");
+        assert_eq!(field(&h, cx), (url.clone(), None, 0..url.len()), "{how}");
+        h.types(cx, "x");
+        assert_eq!(field(&h, cx), ("x".to_owned(), None, 1..1), "{how}");
+        // The key again selects what is typed. A click in the field only moves the caret there.
+        h.types(cx, "yz");
+        h.press(cx, "secondary-l", 1);
+        assert_eq!(field(&h, cx), ("xyz".to_owned(), None, 0..3), "{how}");
+        let at = in_square(&h, cx, tabs[0], |s, _| s.find("url-editing").bounds());
+        press_at(&h, cx, at.center());
+        assert_eq!(field(&h, cx), ("xyz".to_owned(), None, 3..3), "{how}");
+        h.press(cx, "escape", 1);
+        assert!(!typing(&h, cx, tabs[0]));
+    }
+}
+
+#[gpui_kit::test]
+async fn an_empty_tab_asks_for_an_address_as_the_user_comes_to_it(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    // Not at the start of a window that is given an address.
+    let h = open(cx, Rc::new(server.clone()));
+    let first = active(&h, cx);
+    drawn(&h, cx);
+    assert!(!typing(&h, cx, first));
+    fixture::serve_module(&server);
+    fixture::serve_page(&server, "/draft", "/draft", CapabilityMask::EMPTY);
+    go(&h, cx, "/draft");
+    h.ready(cx).await;
+    // Its whole row is its address, to be pressed anywhere.
+    stage(&h, cx, StageMove::Open { beside: None });
+    let empty = active(&h, cx);
+    assert!(typing(&h, cx, empty));
+    h.types(cx, "ab");
+    let open_at = in_square(&h, cx, empty, |s, _| s.find("url-editing").bounds());
+    h.press(cx, "escape", 1);
+    assert!(!typing(&h, cx, empty));
+    let closed_at = in_square(&h, cx, empty, |s, _| s.find("url").bounds());
+    assert!(closed_at.size.width > px(200.));
+    assert!(
+        (closed_at.right() - open_at.right()).abs() < px(1.),
+        "{closed_at:?} {open_at:?}"
+    );
+    press_at(
+        &h,
+        cx,
+        point(closed_at.right() - px(4.), closed_at.center().y),
+    );
+    let field = field_with_focus(&h, cx);
+    assert!(typing(&h, cx, empty));
+    assert_eq!(
+        in_field(&h, cx, &field).0,
+        "",
+        "and nothing of what was typed before"
+    );
+    // A press in the empty page is none beside the field.
+    let page = in_square(&h, cx, empty, |s, _| s.find("page").bounds());
+    press_at(&h, cx, page.origin + point(px(9.), px(60.)));
+    assert!(typing(&h, cx, empty) && field_with_focus(&h, cx) == field);
+    h.press(cx, "escape", 1);
+
+    // From another square, by a press and by a move of the stage, and from another desk.
+    click(&h, cx, first, "draft");
+    press_at(&h, cx, page.origin + point(px(9.), px(60.)));
+    assert!(active(&h, cx) == empty && typing(&h, cx, empty));
+    assert!(field_with_focus(&h, cx) == field);
+    h.press(cx, "escape", 1);
+    for mv in [StageMove::Focus(first), StageMove::Focus(empty)] {
+        stage(&h, cx, mv);
+    }
+    assert!(typing(&h, cx, empty) && field_with_focus(&h, cx) == field);
+    h.press(cx, "escape", 1);
+    stage(&h, cx, StageMove::AddDesk);
+    stage(&h, cx, StageMove::SwitchDesk(0));
+    assert!(typing(&h, cx, empty) && field_with_focus(&h, cx) == field);
+    assert!(!typing(&h, cx, first));
+}
+
+#[gpui_kit::test]
+async fn the_address_field_says_what_enter_does_and_does_it(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    // The services here, but for one that is where it really is, and has no key.
+    let mut registry = service.registry();
+    let default = ProviderRegistry::default();
+    registry.set(
+        default
+            .get(ProviderId::Gemini)
+            .expect("it is there")
+            .clone(),
+    );
+    let h = window_with(cx, &server, registry, Rc::new(NoKeys));
+    let page = |path: &str| scripted::Answer::frames(&doc_bytes(path, path));
+    let results = |words: &str| format!("{}/find?q={words}", service.origin);
+    let url = |path: &str| format!("http://localhost:4000{path}");
+    let serve = || {
+        for path in ["/a", "/b", "/c"] {
+            server.answer_url(&url(path), page(path));
+        }
+        for words in ["tides", "tide%20table"] {
+            server.answer_url(&results(words), page("/find"));
+        }
+    };
+    let own = "Searches with your own search, on this computer";
+    let gemini = "Asks Gemini, over the internet";
+    let no_key = ". Gemini needs a key: set GEMINI_API_KEY";
+    let two = "Asks Gemini, over the internet, and Local, on this computer, each in a new square";
+
+    // In an empty tab all of it opens there. On a page an AI service is asked beside it, and in a
+    // conversation all of it opens beside, for what the user was told stays.
+    enum In {
+        Empty,
+        Page,
+        Talk,
+    }
+    let cases: Vec<(In, &str, String, Vec<String>)> = vec![
+        (
+            In::Empty,
+            "localhost:4000/a",
+            format!("Opens {}", url("/a")),
+            vec![url("/a")],
+        ),
+        (In::Empty, "tides", own.into(), vec![results("tides")]),
+        (
+            In::Empty,
+            "@gemini tides",
+            format!("{gemini}{no_key}"),
+            vec!["Gemini".into()],
+        ),
+        (
+            In::Page,
+            "localhost:4000/a",
+            format!("Opens {}", url("/a")),
+            vec![url("/a")],
+        ),
+        (
+            In::Page,
+            "tide table",
+            own.into(),
+            vec![results("tide%20table")],
+        ),
+        (
+            In::Page,
+            "!search tides",
+            own.into(),
+            vec![results("tides")],
+        ),
+        (
+            In::Page,
+            "@gemini tides",
+            format!("{gemini}, in a new square{no_key}"),
+            vec![url("/c"), "Gemini".into()],
+        ),
+        (
+            In::Page,
+            "@gemini @local tides",
+            format!("{two}{no_key}"),
+            vec![url("/c"), "Gemini".into(), "Local".into()],
+        ),
+        (
+            In::Talk,
+            "localhost:4000/b",
+            format!("Opens {}, in a new square", url("/b")),
+            vec!["Claude".into(), url("/b")],
+        ),
+        (
+            In::Talk,
+            "tides",
+            format!("{own}, in a new square"),
+            vec!["Claude".into(), results("tides")],
+        ),
+        (
+            In::Talk,
+            "@gemini tides",
+            format!("{gemini}, in a new square{no_key}"),
+            vec!["Claude".into(), "Gemini".into()],
+        ),
+    ];
+    for (place, text, says, then) in cases {
+        let what = format!("{text}: {says}");
+        serve();
+        // One tab alone, on a desk of its own.
+        h.new_tab(cx);
+        while h.update(cx, |w, _| w.tabs().len()) > 1 {
+            h.frame(cx, |w, cx| h.view.update(cx, |b, cx| b.close_tab(0, w, cx)));
+        }
+        if matches!(place, In::Page) {
+            h.update(cx, |w, cx| w.submit("localhost:4000/c", cx));
+            h.ready(cx).await;
+        }
+        if matches!(place, In::Talk) {
+            talk(&h, cx, ProviderId::Claude);
+        }
+        let tab = active(&h, cx);
+        // The answer of the one that is asked here.
+        let part = text.contains("@local").then(|| service.answers(200));
+        let asked = service.asked().len();
+        address(&h, cx, text);
+        assert_eq!(line(&h, cx, tab), Some(says), "{what}");
+        h.press(cx, "enter", 1);
+        assert!(!typing(&h, cx, tab), "{what}");
+        let says = h.frame(cx, |w, _| w.try_find("url-says").is_some());
+        assert!(!says, "{what}");
+        assert_eq!(what_shows(&h, cx), then, "{what}");
+        let shown = active(&h, cx);
+        let talks = h.update(cx, |w, _| w.active().conversation().is_some());
+        assert_eq!(shown == tab, then.len() == 1, "{what}");
+        if talks {
+            // The next question is typed right away.
+            let field = field_with_focus(&h, cx);
+            h.types(cx, "And");
+            assert_eq!(in_field(&h, cx, &field).0, "And", "{what}");
+        } else {
+            h.ready(cx).await;
+        }
+        if let Some(part) = part {
+            part.send(&chat("At noon."));
+            let local = h.update(cx, |w, _| w.tabs().id(2)).expect("a third tab");
+            shows(&h, cx, local, "At noon.").await;
+            assert_eq!(service.asked().len(), asked + 1);
+        } else {
+            assert_eq!(service.asked().len(), asked, "{what}");
+        }
+    }
+}
+
+#[gpui_kit::test]
+async fn what_the_address_field_does_not_open_stays_in_it(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/tall"]).await;
+    let tab = tabs[0];
+    let requests = server.requests.borrow().len();
+    let only = "rweb opens http only from this computer. Try https://example.com/news instead.";
+    let color = |h: &Harness, cx: &mut TestAppContext| {
+        let height = in_square(h, cx, tab, |s, _| s.find("url-says").bounds().size.height);
+        let button = in_square(h, cx, tab, |s, _| s.try_find("url-https").is_some());
+        (height, button)
+    };
+    for (text, why) in [
+        ("http://example.com/news", only),
+        (
+            "file:///etc/passwd",
+            "rweb opens web addresses only, not file: addresses.",
+        ),
+        (
+            "https://a.test/b c?token=s",
+            "That is not an address rweb can open.",
+        ),
+        (
+            "!search tides",
+            "there is no search of your own: set RWEB_SEARCH_URL",
+        ),
+        (
+            "@claude @gemini @gpt @local !g tides",
+            "a query goes to at most 4 services, not 5",
+        ),
+    ] {
+        address(&h, cx, text);
+        // It says so before, and Enter does nothing else.
+        assert_eq!(line(&h, cx, tab).as_deref(), Some(why));
+        assert!(!color(&h, cx).1, "{text}");
+        h.press(cx, "home", 1);
+        h.press(cx, "enter", 1);
+        assert_eq!(line(&h, cx, tab).as_deref(), Some(why));
+        assert_eq!(color(&h, cx).1, text.starts_with("http://"), "{text}");
+        assert_eq!(color(&h, cx).0, px(20.));
+        // The caret is behind it, to go on.
+        let field = field_with_focus(&h, cx);
+        let all = text.len();
+        assert_eq!(in_field(&h, cx, &field), (text.to_owned(), None, all..all));
+        let refused = |h: &Harness, cx: &mut TestAppContext| {
+            h.update(cx, |w, _| {
+                matches!(w.active().typing(), Typing::Refused { .. })
+            })
+        };
+        assert!(refused(&h, cx));
+        // An edit takes the reason away, and so does Escape, with the field.
+        h.press(cx, "backspace", 1);
+        assert!(!refused(&h, cx) && typing(&h, cx, tab));
+        assert_eq!(in_field(&h, cx, &field).0, text[..all - 1]);
+        h.press(cx, "enter", 1);
+        h.press(cx, "escape", 1);
+        assert!(!typing(&h, cx, tab));
+        assert_eq!(line(&h, cx, tab), None);
+    }
+    assert_eq!(server.requests.borrow().len(), requests);
+    assert_eq!(
+        h.update(cx, |w, _| (w.tabs().len(), w.has_asked())),
+        (1, false)
+    );
+
+    // In a small square all of the reason is there, on as many lines as it takes.
+    stage(&h, cx, StageMove::Open { beside: None });
+    let narrow = active(&h, cx);
+    cx.simulate_window_resize(h.window, size(px(760.), px(500.)));
+    cx.run_until_parked();
+    address(&h, cx, "http://example.com/news");
+    h.press(cx, "enter", 1);
+    let (row, says) = in_square(&h, cx, narrow, |s, _| {
+        (s.find("header").bounds(), s.find("url-says").bounds())
+    });
+    assert!(says.size.height > px(30.), "{says:?}");
+    assert!(says.top() >= row.bottom() && says.right() <= row.right());
+    // The button opens what it says, in this square.
+    server.answer_url(
+        "https://example.com/news",
+        scripted::Answer::frames(&doc_bytes("/news", "News")),
+    );
+    click_row(&h, cx, narrow, "url-https");
+    h.ready(cx).await;
+    assert_eq!(h.document_title(cx), "News");
+    assert!(!typing(&h, cx, narrow) && active(&h, cx) == narrow);
+
+    // Enter with nothing in the field closes it, and one that ends what an input method composes only does
+    // that.
+    address(&h, cx, "tides");
+    let field = field_with_focus(&h, cx);
+    h.frame(cx, |w, cx| {
+        TestInput::new(handler(&field), w).compose_text(None, " now", None, cx);
+    });
+    h.press(cx, "enter", 1);
+    assert!(typing(&h, cx, narrow));
+    assert_eq!(
+        in_field(&h, cx, &field),
+        ("tides now".to_owned(), None, 9..9)
+    );
+    h.press(cx, "secondary-a", 1);
+    h.press(cx, "backspace", 1);
+    assert_eq!(line(&h, cx, narrow), None);
+    h.press(cx, "enter", 1);
+    assert!(!typing(&h, cx, narrow));
+    assert_eq!(h.document_title(cx), "News");
+
+    // One that a program was started with is there to be put right.
+    let h = open(cx, Rc::new(server.clone()));
+    h.update(cx, |w, cx| w.submit("http://example.com/news", cx));
+    let tab = active(&h, cx);
+    assert_eq!(line(&h, cx, tab).as_deref(), Some(only));
+    let field = field_with_focus(&h, cx);
+    h.press(cx, "backspace", 1);
+    assert_eq!(in_field(&h, cx, &field).0, "http://example.com/new");
+}
+
+#[gpui_kit::test]
+async fn what_is_typed_in_an_address_field_tells_nobody(cx: &mut TestAppContext) {
+    let service = Service::start();
+    let net = Connects::default();
+    let registry = service.registry();
+    let with = move |w: BrowserWindow, _| w.with_services(registry, Rc::new(Keys));
+    let h = open_made(
+        cx,
+        Rc::new(net.clone()),
+        RuntimeLimits::DEFAULT,
+        |rt| rt,
+        with,
+    );
+    // The user was at a page of where the search is, and at one whose name is a word.
+    let search = format!("{}/a", service.origin);
+    for at in [&search, "https://tides/a"] {
+        let page = scripted::Answer::frames(&doc_bytes("/a", "A"));
+        net.server.answer_url(at, page);
+        h.update(cx, |w, cx| w.submit(at, cx));
+        h.ready(cx).await;
+    }
+    let tab = active(&h, cx);
+    net.ahead.take();
+    for (text, says) in [
+        ("tides", "Searches with your own search, on this computer"),
+        (
+            "tides today",
+            "Searches with your own search, on this computer",
+        ),
+        (
+            "!search tides",
+            "Searches with your own search, on this computer",
+        ),
+        (
+            "@claude tides",
+            "Asks Claude, on this computer, in a new square",
+        ),
+        (
+            "http://tides/a",
+            "rweb opens http only from this computer. Try https://tides/a instead.",
+        ),
+    ] {
+        address(&h, cx, text);
+        cx.executor().advance_clock(Duration::from_secs(5));
+        cx.run_until_parked();
+        // The line is there, and nothing went out.
+        assert_eq!(line(&h, cx, tab).as_deref(), Some(says));
+        assert_eq!(net.ahead.take(), [""; 0], "{text}");
+        assert_eq!(net.server.requests.borrow().len(), 2, "{text}");
+        assert_eq!(service.asked().len(), 0, "{text}");
+        assert!(!h.update(cx, |w, _| w.has_asked()), "{text}");
+    }
+    // An address the user was at is connected to ahead, as before.
+    address(&h, cx, &search);
+    assert!(!net.ahead.take().is_empty());
 }

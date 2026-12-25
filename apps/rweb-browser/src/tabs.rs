@@ -16,9 +16,10 @@
 //!
 //! What asks a search or an AI service something, and what opens a tab for an answer, a result or a
 //! link, is in a part of its own (`asking`), with the one rule on what no service is told
-//! ([`Tabs::is_off_limits`]).
+//! ([`Tabs::is_off_limits`]). What Enter does where the user types is in another (`typed`).
 
 mod asking;
+mod typed;
 
 use std::rc::Rc;
 
@@ -26,16 +27,17 @@ use rweb_flow::flow::FindSummary;
 use rweb_runtime::Runtime;
 use rweb_webview::surface::SurfaceGeneration;
 
-use crate::address::Address;
 use crate::ahead::{Ahead, MayGo, NotAhead};
 use crate::desks::{ContextRefused, Desks, StageEffect, StageMove, StageRefused};
 use crate::embedder::BrowserEmbedder;
 use crate::find::{StageFind, StageFindEvent, StageSearch};
 use crate::flight::{FlightDir, flights};
+use crate::providers::{ComposerInput, ComposerRefused};
 use crate::tab::{BrowserTab, Nav, Revision, Slot};
 use crate::web::{TabKey, WebProfile, WebSurfaces};
 
 pub use asking::{Chip, ChipState, Followed, Launched, NotLaunched, Place};
+pub use typed::{Opens, says_instead};
 
 /// What came of a move ([`Tabs::apply_flying`]).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -383,7 +385,14 @@ impl Tabs {
     pub fn may_go(&self, to: MayGo<'_>) -> Result<Ahead, NotAhead> {
         match to {
             MayGo::Typed(text) => {
-                let address = Address::parse(text).map_err(|e| NotAhead::NoAddress(e.0))?;
+                let address = match ComposerInput::parse(text, &[]) {
+                    Ok(ComposerInput::Open(address)) => address,
+                    // Nobody is told of a query before it is asked.
+                    Ok(ComposerInput::Launch(_)) | Err(ComposerRefused::NoProvider) => {
+                        return Err(NotAhead::NoAddress("it is a query".to_owned()));
+                    }
+                    Err(why) => return Err(NotAhead::NoAddress(why.to_string())),
+                };
                 let shown = |tab: &BrowserTab| tab.history().has_shown(&address.origin);
                 if !self.pages.iter().flatten().any(shown) {
                     return Err(NotAhead::NeverShown);
