@@ -206,7 +206,7 @@ impl Endpoint {
         if parsed.scheme == "http" && !loopback {
             return Err(ConfigError(format!(
                 "`{parsed}` is plain HTTP to another computer; an AI service is asked over https, \
-                 or http on this machine"
+                 or http on this computer"
             )));
         }
         Ok(Self {
@@ -328,7 +328,7 @@ impl ProviderSpec {
                 check_model(model)?;
                 if !endpoint.is_loopback() {
                     return Err(ConfigError(format!(
-                        "`{}` is not on this machine",
+                        "`{}` is not on this computer",
                         endpoint.url()
                     )));
                 }
