@@ -1649,7 +1649,7 @@ fn a_passage_that_a_service_has_is_named_once_its_square_is_locked() {
     w.go(StageMove::ToggleLock(hats));
     let host = w.site.origin.strip_prefix("http://").unwrap().to_owned();
     let of_page = Had::Passage(format!("{host}/hats"));
-    assert_eq!(had(&w), [of_page.clone()], "once");
+    assert_eq!(had(&w), std::slice::from_ref(&of_page), "once");
     w.go(StageMove::ToggleLock(told));
     assert_eq!(had(&w), [of_page, Had::Passage("When?".into())]);
 }
