@@ -166,6 +166,8 @@ pub enum ChipState {
 pub struct Chip {
     /// Its tab.
     pub tab: TabKey,
+    /// What it shows: what the user picks when they press this.
+    pub of: Piece,
     /// The title of what it shows ([`BrowserTab::title`]), for the user alone. While another page is on
     /// its way it names the one that is there.
     pub title: String,
@@ -304,34 +306,36 @@ impl Tabs {
         }
     }
 
-    /// The user pressed the chip of `square` below the conversation of tab `reader` ([`Tabs::chips`]): it
-    /// goes with the questions there from now on, or does not any more. What they pick is the page it shows
-    /// now. Taking that back takes back every page of the square, also for a question that waits with the
-    /// text of one. Nothing comes of it where there is no such chip, nor when that says why nothing of its
-    /// square can go.
-    pub fn press_chip(&mut self, reader: TabKey, square: TabKey) {
-        let shows = self.shows(square);
+    /// The user pressed `chip` below the conversation of tab `reader`, one of [`Tabs::chips`] as they saw it:
+    /// what it said goes with the questions there does not any more, and what it said does not goes from now
+    /// on. What they pick is the page it named, and not one that the square shows meanwhile. Taking a square
+    /// out takes out every page of it, also for a question that waits with the text of one. Nothing comes of
+    /// a chip that says why nothing of its square can go.
+    pub fn press_chip(&mut self, reader: TabKey, chip: &Chip) {
+        let square = chip.tab;
         let asks = self.tab(reader).and_then(BrowserTab::conversation);
         let Some(asks) = asks.filter(|_| self.beside(reader).contains(&square)) else {
             return;
         };
-        let has_to_be_picked = !asks.takes_unasked();
-        let (is_left_out, picks) = match self.stands(reader, square) {
-            ChipState::Goes => (false, false),
-            ChipState::Unpicked => (false, true),
-            ChipState::Muted => (true, true),
+        let picks = match chip.state {
+            ChipState::Goes => false,
+            ChipState::Unpicked | ChipState::Muted => true,
             ChipState::Locked
             | ChipState::HoldsMuted
             | ChipState::HoldsUnpicked
             | ChipState::NoText => return,
         };
-        if is_left_out || !has_to_be_picked {
+        // One that does not go unless it is picked need not be left out as well.
+        let has_to_be_picked = !asks.takes_unasked();
+        let is_left_out = leaves_out(&self.desks, reader, square);
+        let is_to_be = !picks && (is_left_out || !has_to_be_picked);
+        if is_left_out != is_to_be {
             // Both are on the desk in front.
             let _ = self.apply(StageMove::ToggleContext { reader, square });
         }
         let asks = self.tab_mut(reader).and_then(BrowserTab::conversation_mut);
         match asks.filter(|_| has_to_be_picked) {
-            Some(asks) if picks => asks.pick(shows),
+            Some(asks) if picks => asks.pick(chip.of.clone()),
             Some(asks) => asks.unpick(square),
             None => {}
         }
@@ -482,12 +486,14 @@ impl Tabs {
                 let behind = title.strip_prefix(host);
                 !behind.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
             });
+            let of = self.shows(tab);
             Some(Chip {
                 tab,
                 host: host.map(str::to_owned),
                 title,
                 state,
-                had: had.contains(&&self.shows(tab)),
+                had: had.contains(&&of),
+                of,
             })
         };
         self.beside(reader).into_iter().filter_map(chip).collect()

@@ -1143,6 +1143,7 @@ fn render_chip(
         ChipState::Locked => ("Locked".to_owned(), Some("locked".to_owned())),
         ChipState::NoText => ("No text to go along".to_owned(), Some("no text".to_owned())),
     };
+    let pressed = chip.clone();
     let square = chip.tab;
     let of = chip.host.as_ref().map(|host| format!(", {host}"));
     let label = format!("{says}: {}{}", chip.title, of.unwrap_or_default());
@@ -1167,7 +1168,7 @@ fn render_chip(
         .focus_visible(move |s| s.border_color(colors.text).shadow(ring(colors)))
         .when(is_off, |chip| chip.hover(move |s| s.bg(colors.line)))
         .on_click(cx.listener(move |this, _, _, cx| {
-            this.tabs.press_chip(reader, square);
+            this.tabs.press_chip(reader, &pressed);
             cx.notify();
         }))
         .into_any_element()
