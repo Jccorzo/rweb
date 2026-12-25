@@ -1265,6 +1265,7 @@ mod tests {
     #[test]
     fn a_passage_is_asked_about_with_where_it_is_from() {
         let source = square(1, "Hats", "never read for this");
+        let of_it = || Piece::page(1, "https://a.test/x?token=1#y").passage("a felt\n hat");
         let prompt = explains(&source, "  a\u{7} felt\n hat\u{0} ").unwrap();
         // The question is the browser's words, with nothing of the page's.
         assert_eq!(prompt.question, "Explain this passage");
@@ -1277,8 +1278,8 @@ mod tests {
                 text: "a felt\n hat".into(),
                 squares: BTreeSet::from([1]),
                 // Of the passage alone, and not of all of the page.
-                told: BTreeSet::from([Piece::conversation(1).passage("a felt\n hat")]),
-                of: Some(Piece::conversation(1).passage("a felt\n hat")),
+                told: BTreeSet::from([of_it()]),
+                of: Some(of_it()),
             })
         );
         for short in ["", "abc", " a\0b\0c ", "\n\n\n\n\n"] {
