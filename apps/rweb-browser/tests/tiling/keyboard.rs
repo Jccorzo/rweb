@@ -361,9 +361,11 @@ async fn tab_goes_from_a_document_to_what_comes_after_it(cx: &mut TestAppContext
     fixture::serve_page(&server, "/draft", "/draft", CapabilityMask::EMPTY);
     let form = beside(&h, cx, "/draft").await;
     stage(&h, cx, StageMove::Focus(article));
-    // Into the next square, and back over it: there is nothing in a document that Tab stops at.
+    // Into the next square, and back to it: it is a stop of Tab, for its links are.
     assert_eq!(rings(&h, cx, ["tab"]), ["draft"]);
     assert_eq!(active(&h, cx), form);
+    assert_eq!(rings(&h, cx, ["shift-tab"]), ["document"]);
+    assert_eq!(active(&h, cx), article);
     h.press(cx, "shift-tab", 1);
     assert_eq!(active(&h, cx), one);
     // Alone, to what is the browser's.
