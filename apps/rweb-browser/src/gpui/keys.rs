@@ -86,6 +86,10 @@ actions!(
         InvertLook,
         /// Quits the browser.
         Quit,
+        /// Gives the keyboard to the next part of the window.
+        NextPart,
+        /// Gives the keyboard to the part of the window before this one.
+        PreviousPart,
         /// Scrolls an interactive page down by what is in view.
         ScrollOn,
         /// Scrolls an interactive page up by what is in view.
@@ -342,6 +346,8 @@ pub const PLAIN_KEYS: &[PlainKey] = &[
     plain("secondary-alt-down", "Go to the square below", || go_to(SplitSide::Bottom)),
     // A double click on a header.
     plain("secondary-alt-enter", "This square alone, and back", || Box::new(OnStage(StageCommand::AloneOrSpread))),
+    plain("f6", "Go to the next part of the window", || Box::new(NextPart)),
+    plain("shift-f6", "Go to the part before it", || Box::new(PreviousPart)),
     plain("escape", "Close what is open", || Box::new(Dismiss)),
     // An interactive page's: a document has its own, bound to the same keys.
     plain("up", "Scroll up by a line", || Box::new(ScrollLineUp)),
@@ -657,7 +663,7 @@ impl BrowserWindow {
 
     /// Closes the overlay that is open and gives the focus back there and then, for what comes next to
     /// find it where it is without one.
-    fn leave_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn leave_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.overlay.is_none() {
             return;
         }
@@ -678,7 +684,7 @@ impl BrowserWindow {
     }
 
     /// Whether that page asks the user for something.
-    fn asks(&self) -> bool {
+    pub(super) fn asks(&self) -> bool {
         let tab = self.front().and_then(|id| self.tabs.tab(id));
         tab.is_some_and(|tab| tab.prompt().is_some())
     }
@@ -722,9 +728,10 @@ impl BrowserWindow {
             || self.key_taken(k, window, cx)
             // While something is dragged there are its own way out and the commands, and nothing is typed.
             || (self.drag.is_moving() && !escapes && !is_of_command(k, cx))
-            || (escapes && self.close_first(window, cx))
+            || (escapes && (self.close_first(window, cx) || self.leave_chrome(window, cx)))
             || self.key_in_overlay(k, window, cx)
             || self.overlay_key(k, window, cx)
+            || self.tab_to_prompt(k, window, cx)
     }
 
     /// Key `k` was pressed: whether it is one of [`THERE_AND_BACK`]. What it does waits for the event, which
@@ -910,7 +917,7 @@ impl BrowserWindow {
     }
 
     /// Whether nothing has the focus.
-    fn focus_is_free(&self, window: &Window) -> bool {
+    pub(super) fn focus_is_free(&self, window: &Window) -> bool {
         let square = self.front().and_then(|id| self.ui.get(&id));
         self.focus.is_focused(window) || square.is_some_and(|ui| ui.square_focus.is_focused(window))
     }
@@ -1015,12 +1022,15 @@ impl BrowserWindow {
         self.seen.is_some() && menu_has_focus(&window.context_stack())
     }
 
-    /// The square on screen with the focus in its page area or its address field.
+    /// The square on screen with the focus: in its page area, in its address field, or on anything of the
+    /// browser's that is drawn in it.
     fn square_with_focus(&self, window: &Window, cx: &App) -> Option<TabKey> {
         let mut on_screen = self.tabs.desks().on_screen().into_iter();
         on_screen.find(|id| {
             self.ui.get(id).is_some_and(|ui| {
-                ui.focused(window, cx).is_some() || has_focus(&ui.url, window, cx)
+                ui.focused(window, cx).is_some()
+                    || has_focus(&ui.url, window, cx)
+                    || ui.square_focus.contains_focused(window, cx)
             })
         })
     }
@@ -1522,6 +1532,7 @@ mod tests {
             "secondary-backspace",
             "secondary-z",
             "secondary-enter",
+            "f6",
         ] {
             press(cx, keys);
             assert!(drags(cx), "{keys}");
