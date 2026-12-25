@@ -21,12 +21,18 @@ pub enum StageCommand {
     NextSquare,
     /// Makes the square on this side of the active one the active one.
     GoTo(SplitSide),
+    /// Goes to the tab after the active one in the bar, and after the last one to the first.
+    NextTab,
+    /// Goes to the tab before it, and before the first one to the last.
+    PreviousTab,
     /// Docks the active square, or brings a tab back from the bar.
     DockOrPull,
     /// Docks all other squares.
     Alone,
     /// Brings tabs from the bar while there is room for them.
     Spread,
+    /// Docks all other squares, or, when there is none, brings tabs from the bar.
+    AloneOrSpread,
     /// Spreads the squares evenly.
     Balance,
     /// Moves the active square to this side.
@@ -78,9 +84,12 @@ impl StageCommand {
                 Some(StageMove::Focus(on_screen[(at + 1) % on_screen.len()]))
             }
             Self::GoTo(toward) => spatial_neighbor(square?, toward, rects).map(StageMove::Focus),
+            Self::NextTab => desks.to_step(true),
+            Self::PreviousTab => desks.to_step(false),
             Self::DockOrPull => desks.dock_or_pull(),
             Self::Alone => square.map(StageMove::Solo),
             Self::Spread => Some(StageMove::Spread),
+            Self::AloneOrSpread => desks.solo_or_spread(square?),
             Self::Balance => Some(StageMove::ResetBalancedGrid),
             Self::Carry(toward) => desks.carry(toward, rects),
             Self::Wider => desks.grow(SplitAxis::Row, GROWS_BY),
@@ -113,8 +122,9 @@ mod tests {
     use super::*;
 
     use StageCommand::{
-        AddDesk, Alone, Balance, BarAt, Carry, DockOrPull, GoTo, Lock, Narrower, NextSquare,
-        OneSquare, Shorter, ShowDesk, Spread, Taller, TwoSquares, Unlock, Wider,
+        AddDesk, Alone, AloneOrSpread, Balance, BarAt, Carry, DockOrPull, GoTo, Lock, Narrower,
+        NextSquare, NextTab, OneSquare, PreviousTab, Shorter, ShowDesk, Spread, Taller, TwoSquares,
+        Unlock, Wider,
     };
 
     const SIDES: [SplitSide; 4] = [
@@ -135,7 +145,8 @@ mod tests {
     fn all() -> Vec<StageCommand> {
         let mut all = vec![NextSquare];
         all.extend(SIDES.map(GoTo));
-        all.extend([DockOrPull, Alone, Spread, Balance]);
+        all.extend([NextTab, PreviousTab]);
+        all.extend([DockOrPull, Alone, Spread, AloneOrSpread, Balance]);
         all.extend(SIDES.map(Carry));
         all.extend([Wider, Narrower, Taller, Shorter, Lock, Unlock]);
         all.extend((0..4).map(ShowDesk));
@@ -188,7 +199,9 @@ mod tests {
         // It is in the bar.
         go(&mut desks, DockOrPull);
         assert!(desks.on_screen().is_empty());
-        assert_eq!(offered(&desks), with(&[DockOrPull, Spread]));
+        let along = [NextTab, PreviousTab];
+        let own = [&along[..], &[DockOrPull, Spread]].concat();
+        assert_eq!(offered(&desks), with(&own));
         go(&mut desks, DockOrPull);
         assert_eq!(desks.on_screen(), [active(&desks)]);
         go(&mut desks, Lock);
@@ -201,7 +214,8 @@ mod tests {
         let down_right = [SplitSide::Right, SplitSide::Bottom];
         let mut own = vec![NextSquare];
         own.extend(down_right.map(GoTo));
-        own.extend([DockOrPull, Alone]);
+        own.extend(along);
+        own.extend([DockOrPull, Alone, AloneOrSpread]);
         own.extend(SIDES.map(Carry));
         own.extend([Wider, Narrower, Taller, Shorter, Lock]);
         assert_eq!(offered(&desks), with(&own));
@@ -213,7 +227,8 @@ mod tests {
         go(&mut desks, Balance);
         assert_eq!(offered(&desks), with(&own));
         go(&mut desks, Alone);
-        assert_eq!(offered(&desks), with(&[DockOrPull, Spread, Lock]));
+        let own = [&along[..], &[DockOrPull, Spread, AloneOrSpread, Lock]].concat();
+        assert_eq!(offered(&desks), with(&own));
         go(&mut desks, Spread);
         assert_eq!(desks.on_screen().len(), 4);
 
@@ -240,7 +255,7 @@ mod tests {
         assert_eq!(to_move(&desks, TwoSquares), None);
         desks.apply(StageMove::Resized(500.0)).unwrap();
         // The one that shows has no neighbour and no gutter there.
-        let own = [DockOrPull, Alone, Lock];
+        let own = [NextTab, PreviousTab, DockOrPull, Alone, AloneOrSpread, Lock];
         let elsewhere = [ShowDesk(1), ShowDesk(2), AddDesk];
         assert_eq!(
             offered(&desks),
@@ -296,6 +311,29 @@ mod tests {
             assert_eq!(came, order);
             assert_eq!(active(&desks), order[0]);
         }
+    }
+
+    #[test]
+    fn a_square_is_alone_and_side_by_side_with_the_others_again() {
+        let mut desks = squares(3);
+        let all = desks.on_screen();
+        desks.apply(StageMove::Focus(all[1])).unwrap();
+        go(&mut desks, AloneOrSpread);
+        assert_eq!(desks.on_screen(), [all[1]]);
+        go(&mut desks, AloneOrSpread);
+        assert_eq!(desks.on_screen().len(), 3);
+        assert_eq!(active(&desks), all[1]);
+        go(&mut desks, DockOrPull);
+        assert_eq!(
+            to_move(&desks, AloneOrSpread),
+            Some(StageMove::Solo(active(&desks)))
+        );
+        // It is for a square: none of an empty stage.
+        while !desks.on_screen().is_empty() {
+            let mv = StageMove::DockToBar(active(&desks));
+            desks.apply(mv).unwrap();
+        }
+        assert_eq!(to_move(&desks, AloneOrSpread), None);
     }
 
     #[test]

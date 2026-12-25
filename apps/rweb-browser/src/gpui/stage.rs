@@ -20,6 +20,7 @@ use super::tile::page_area_reporter;
 use crate::bsp::{StageFrameMode, StageLayout, TileRect};
 use crate::desks::{DockEdge, StageEffect, StageMove, StageRefused};
 use crate::layers::Overlay;
+use crate::tab::BrowserTab;
 use crate::web::TabKey;
 
 /// Where a square is on the stage.
@@ -51,6 +52,10 @@ impl BrowserWindow {
         mv: StageMove,
         cx: &mut Context<Self>,
     ) -> Result<(), StageRefused> {
+        if let StageMove::Close(tab) = &mv {
+            // Its history is kept, to have the tab again.
+            self.note_place(*tab, cx);
+        }
         let before = Before {
             on_screen: self.tabs.desks().on_screen(),
             front: self.front(),
@@ -71,6 +76,9 @@ impl BrowserWindow {
                 }
                 StageEffect::Navigate { tab, link } => {
                     self.navigate_with(tab, cx, |t| Some(t.open_link(link)));
+                }
+                StageEffect::Reopened { tab, .. } => {
+                    self.navigate_with(tab, cx, BrowserTab::reopen);
                 }
                 StageEffect::Opened(_)
                 | StageEffect::FlyToStage(_)

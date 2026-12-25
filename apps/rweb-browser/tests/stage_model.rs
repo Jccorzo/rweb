@@ -16,6 +16,7 @@ use rweb::doc::{DocBlock, Document, InlineSpan};
 use rweb_browser::address::Address;
 use rweb_browser::ahead::{Ahead, MayGo, NotAhead};
 use rweb_browser::bsp::{DropAction, MAX_STAGE_TILES, SplitSide};
+use rweb_browser::closed::MAX_CLOSED;
 use rweb_browser::desks::{
     ContextRefused, MobileStageMode, NARROW_PX, StageEffect, StageMove, StageRefused,
 };
@@ -25,15 +26,18 @@ use rweb_browser::flight::FlightDir;
 use rweb_browser::tab::{BrowserTab, PageOutput, PageView, Slot};
 use rweb_browser::tabs::{Meanwhile, Tabs};
 use rweb_browser::web::TabKey;
+use rweb_flow::fenwick::ScrollAnchor;
 use rweb_flow::find::{FindTicket, search as search_in};
 use rweb_flow::flat::DocIndex;
 use rweb_flow::flow::FindSummary;
+use rweb_flow::units::Lu;
 use rweb_protocol::{Capability, CapabilityMask};
+use rweb_runtime::PageId;
 use rweb_runtime::ahead::NotFetched;
 use rweb_runtime::caps::Answer as Choice;
 use rweb_view::{Limits, Tree, encode, parse_ops};
 use rweb_webview::scripted::{Call, ScriptedFactory, ScriptedSurface};
-use rweb_webview::surface::SurfaceGeneration;
+use rweb_webview::surface::{Scroll, SurfaceGeneration};
 use sites::frames::{self as support, Answer, ORIGIN, Server};
 use sites::{Browser, Reply, Site, settle, visit};
 
@@ -454,12 +458,152 @@ fn a_desk_that_is_added_has_a_page_of_its_own() {
     );
 }
 
+/// The page tab `id` shows.
+fn page_of(tabs: &mut Tabs, id: TabKey) -> PageId {
+    match tabs.tab_mut(id).expect("the tab").render() {
+        PageView::Page { page, .. } => page,
+        other => panic!("no page: {other:?}"),
+    }
+}
+
+#[test]
+fn a_closed_tab_is_had_again_with_its_history_its_places_and_its_lock() {
+    let site = site("127.0.0.1", &["/1", "/2", "/3", "/beside"]);
+    let b = Browser::scripted(&ScriptedFactory::new());
+    let mut tabs = stage_of(&b, &site, &["/1", "/beside"]);
+    let left_at = |block| ScrollAnchor {
+        block,
+        offset: Lu::whole_px(30),
+    };
+    for (n, next) in ["/2", "/3"].into_iter().enumerate() {
+        let page = page_of(&mut tabs, 1);
+        let tab = tabs.tab_mut(1).unwrap();
+        tab.note_scroll(page, left_at(n));
+        visit(tab, |t| t.submit(&site.url(next)));
+    }
+    visit(tabs.tab_mut(1).unwrap(), BrowserTab::back);
+    let ran = tabs.tab(1).unwrap().runtime_tab().unwrap().context().tab;
+    go(&mut tabs, StageMove::ToggleLock(1));
+    assert!(tabs.closed().is_empty() && tabs.to_reopen().is_none());
+    let seen = site.seen().len();
+
+    go(&mut tabs, StageMove::Close(1));
+    assert_eq!(tabs.closed().len(), 1);
+    // Nothing of what ran is kept: only where it went.
+    let kept = tabs.closed().last().unwrap();
+    assert!(kept.history.entries().iter().all(|e| e.page().is_none()));
+    let mv = tabs.to_reopen().expect("it can be had again");
+    let effects = tabs.apply(mv.clone()).unwrap();
+    let came = [
+        StageEffect::Reopened { tab: 3, index: 0 },
+        StageEffect::FlyToBar(2),
+        StageEffect::FlyToStage(3),
+    ];
+    assert_eq!(effects, came);
+    // It is locked before anything is asked for.
+    assert!(tabs.desks().is_locked(3));
+    let read = tabs.read_square(Some(2), 3).map(|_| ());
+    assert_eq!(read, Err(ContextRefused::SquareLocked));
+    assert_eq!(site.seen().len(), seen);
+    assert_eq!(path(tabs.active()), "/2");
+    let paths = |tabs: &Tabs| {
+        let entries = tabs.tab(3).unwrap().history().entries().to_vec();
+        entries.into_iter().map(|e| e.address.path)
+    };
+    assert!(paths(&tabs).eq(["/1", "/2", "/3"]));
+
+    // The page is loaded, and is where it was left.
+    let tab = tabs.tab_mut(3).unwrap();
+    visit(tab, BrowserTab::reopen);
+    assert_eq!(title(tab), "/2");
+    assert_ne!(tab.runtime_tab().unwrap().context().tab, ran);
+    assert_eq!(site.seen().len(), seen + 1);
+    let page = page_of(&mut tabs, 3);
+    let tab = tabs.tab_mut(3).unwrap();
+    assert_eq!(tab.take_scroll_restore(page), Some(left_at(1)));
+    visit(tab, BrowserTab::back);
+    assert_eq!(title(tab), "/1");
+    let page = page_of(&mut tabs, 3);
+    let tab = tabs.tab_mut(3).unwrap();
+    assert_eq!(tab.take_scroll_restore(page), Some(left_at(0)));
+    assert!(!tab.history().can_go_back());
+    visit(tab, BrowserTab::forward);
+    visit(tab, BrowserTab::forward);
+    assert_eq!(title(tab), "/3");
+
+    // It is had again once. Another tab than the one closed last never comes in its place.
+    assert!(tabs.closed().is_empty());
+    let before = tabs.desks().clone();
+    assert_eq!(tabs.apply(mv.clone()), Err(StageRefused::NothingToReopen));
+    go(&mut tabs, StageMove::Close(2));
+    assert_eq!(tabs.apply(mv), Err(StageRefused::NothingToReopen));
+    assert_eq!(tabs.closed().len(), 1);
+    assert_ne!(*tabs.desks(), before);
+}
+
+#[test]
+fn the_tabs_closed_last_come_back_one_by_one_each_on_its_desk() {
+    let paths = ["/1", "/2", "/3"];
+    let site = site("127.0.0.1", &paths);
+    let b = Browser::scripted(&ScriptedFactory::new());
+    let mut tabs = stage_of(&b, &site, &paths);
+    go(&mut tabs, StageMove::Close(2));
+    go(&mut tabs, StageMove::SwitchDesk(1));
+    visit(tabs.active_mut(), |t| t.submit(&site.url("/2")));
+    go(&mut tabs, StageMove::Close(4));
+    // The empty tab in its place shows nothing, and is not kept when it is closed.
+    go(&mut tabs, StageMove::Close(5));
+    go(&mut tabs, StageMove::SwitchDesk(2));
+    assert_eq!(tabs.closed().len(), 2);
+    let seen = site.seen().len();
+    let back = |tabs: &mut Tabs| {
+        let mv = tabs.to_reopen().unwrap();
+        tabs.apply(mv).unwrap();
+        visit(tabs.active_mut(), BrowserTab::reopen);
+        let desk = tabs.desks().current_index();
+        (desk, tabs.active_index(), title(tabs.active_mut()))
+    };
+    assert_eq!(back(&mut tabs), (1, 0, "/2".into()));
+    assert_eq!(back(&mut tabs), (0, 1, "/2".into()));
+    assert!(tabs.to_reopen().is_none());
+    // Only what came back was asked for.
+    assert_eq!(site.seen().len(), seen + 2);
+    let there: Vec<&str> = tabs.all().iter().map(path).collect();
+    assert_eq!(there, paths);
+}
+
+#[test]
+fn an_html_page_is_had_again_in_another_web_view_where_it_was_left() {
+    let site = Site::start("127.0.0.1");
+    site.answer("/html", Reply::html("<p>long</p>"));
+    let factory = ScriptedFactory::new();
+    let b = Browser::scripted(&factory);
+    let mut tabs = stage_of(&b, &site, &["/html"]);
+    let view = factory.last().unwrap();
+    view.run_pending();
+    assert!(tabs.serve_web().is_empty());
+    let offset = Scroll { x: 0.0, y: 300.0 };
+    view.scroll_to(offset);
+    view.run_pending();
+    assert!(tabs.serve_web().is_empty());
+    let made = factory.surfaces().len();
+    go(&mut tabs, StageMove::Close(1));
+    assert!(view.is_closed() && b.web.live() == 0, "its web view went");
+    assert_eq!(factory.surfaces().len(), made);
+    let mv = tabs.to_reopen().unwrap();
+    tabs.apply(mv).unwrap();
+    visit(tabs.active_mut(), BrowserTab::reopen);
+    assert_eq!(factory.surfaces().len(), made + 1);
+    assert_eq!(factory.last().unwrap().scroll(), offset);
+}
+
 /// The pages follow the desks whatever is done: each tab keeps the page it was opened with, on its
 /// desk and in its place, until it is closed.
 #[test]
 fn every_tab_keeps_its_page_whatever_moves_are_made() {
     let mut tabs = Browser::scripted(&ScriptedFactory::new()).tabs();
     let mut pages: BTreeMap<TabKey, TabKey> = BTreeMap::new();
+    let mut most_closed = 0;
     let mut state = 7u64;
     let mut any = |n: u64| {
         state = state
@@ -473,7 +617,11 @@ fn every_tab_keeps_its_page_whatever_moves_are_made() {
         let mv = match any(12) {
             0 | 1 => StageMove::Open { beside: None },
             2 => StageMove::OpenGroup(1 + any(4) as usize),
-            3..=5 => StageMove::Close(tab),
+            3 | 4 => StageMove::Close(tab),
+            5 => match tabs.to_reopen() {
+                Some(mv) => mv,
+                None => StageMove::Close(tab),
+            },
             6 => StageMove::PullToStage {
                 tab,
                 drop: Some((other, DropAction::Swap)),
@@ -486,6 +634,14 @@ fn every_tab_keeps_its_page_whatever_moves_are_made() {
             _ => StageMove::Focus(tab),
         };
         let _ = tabs.apply(mv);
+        if any(4) == 0 {
+            // It goes somewhere, so it is kept when it is closed.
+            let _ = tabs.active_mut().open(Address {
+                origin: ORIGIN.into(),
+                path: "/".into(),
+            });
+        }
+        most_closed = most_closed.max(tabs.closed().len());
         let desks = tabs.desks();
         assert_eq!(tabs.len(), desks.current().len());
         assert_eq!(tabs.id(tabs.active_index()), desks.current().active());
@@ -499,6 +655,7 @@ fn every_tab_keeps_its_page_whatever_moves_are_made() {
         let shown: Vec<TabKey> = desks.on_screen().iter().map(|id| pages[id]).collect();
         assert!(shown.iter().all(|key| tabs.web_on_screen().contains(key)));
     }
+    assert_eq!(most_closed, MAX_CLOSED);
 }
 
 /// Searches a square, as the window does: a document through its find, a view tree here, and
