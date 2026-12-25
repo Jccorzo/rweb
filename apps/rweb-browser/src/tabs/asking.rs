@@ -152,7 +152,8 @@ pub struct Chip {
     pub tab: TabKey,
     /// Its title ([`BrowserTab::title`]), for the user alone.
     pub title: String,
-    /// The host of the page it shows: the title of an HTML page is whatever the page says.
+    /// The host of the page it shows, unless the title begins with it as an address does: that of an HTML
+    /// page is whatever the page says.
     pub host: Option<String>,
     /// What of it goes with a question.
     pub state: ChipState,
@@ -360,10 +361,16 @@ impl Tabs {
             } else {
                 ChipState::NoText
             };
+            let title = page.title();
+            let host = page.address().map(Address::host);
+            let host = host.filter(|host| {
+                let behind = title.strip_prefix(host);
+                !behind.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            });
             Some(Chip {
                 tab,
-                title: page.title(),
-                host: page.address().map(|address| address.host().to_owned()),
+                host: host.map(str::to_owned),
+                title,
                 state,
             })
         };
@@ -371,16 +378,24 @@ impl Tabs {
     }
 
     /// What goes to the service of the conversation in tab `reader` with its next question, when `chips`
-    /// are the squares beside it ([`Tabs::chips`]).
-    pub fn goes(&self, reader: TabKey, chips: &[Chip]) -> Goes {
+    /// are the squares beside it ([`Tabs::chips`]). When it takes no question now nothing goes, and it is
+    /// said why: the user has to start another ([`Tabs::start_another`]), or, for a square that was locked
+    /// or left out since, take that back.
+    pub fn goes(&self, reader: TabKey, chips: &[Chip]) -> Result<Goes, AskRefused> {
         let conversation = self.tab(reader).and_then(BrowserTab::conversation);
-        let (waits, told) = conversation.map_or_else(Default::default, AiConversation::waits);
+        let conversation = conversation.ok_or(AskRefused::NoConversation)?;
+        // The squares beside it that are locked or left out go with none.
+        let nothing_new = std::iter::empty();
+        conversation.takes(nothing_new, &|square| {
+            is_kept_from(&self.desks, reader, square)
+        })?;
+        let (waits, told) = conversation.waits();
         let along = chips.iter().filter(|chip| chip.state == ChipState::Goes);
         let squares: BTreeSet<TabKey> = along.map(|chip| chip.tab).chain(told).collect();
-        Goes {
+        Ok(Goes {
             questions: waits + 1,
             squares: squares.len(),
-        }
+        })
     }
 
     // --- A passage -----------------------------------------------------------------------------
@@ -398,6 +413,15 @@ impl Tabs {
         let may = self.desks.may_read(None, tab);
         may.map_err(|_| ContextRefused::NotOnScreen)?;
         build_highlight_prompt(&self.source(tab, Some(String::new())), &quote())
+    }
+
+    /// Whether the user selected a passage in square `tab` that can be asked about or looked for
+    /// ([`synthesis::is_passage`]). `quote` reads the selection, and is called as for the passage itself
+    /// ([`Tabs::passage`]): of a square that is off limits nobody is told even how long it is.
+    pub fn has_passage(&self, tab: TabKey, quote: impl FnOnce() -> String) -> bool {
+        !self.is_off_limits(tab)
+            && self.desks.may_read(None, tab).is_ok()
+            && synthesis::is_passage(&quote())
     }
 
     /// Looks for the passage the user selected in square `tab` with their web search, in a square beside
