@@ -4,7 +4,7 @@
 //! does, and what it says of tabs that are not on screen. And what moves: the squares on the stage and
 //! the tabs between it and the bar, on a clock that the tests turn.
 
-use gpui_kit::{Modifiers, ScrollDelta, point};
+use gpui_kit::{Modifiers, ModifiersChangedEvent, ScrollDelta, point};
 use rweb_browser::bsp::{STAGE_PAD_PX, TileRect};
 use rweb_browser::desks::DockEdge;
 
@@ -2018,40 +2018,107 @@ fn call(h: &Harness, cx: &mut TestAppContext, tab: TabKey, beside: bool) {
 }
 
 #[gpui_kit::test]
-async fn no_key_does_anything_in_a_page_that_is_in_the_air(cx: &mut TestAppContext) {
+async fn what_is_typed_right_after_a_click_on_a_pill_reaches_the_page_that_was_called(
+    cx: &mut TestAppContext,
+) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/tall", "/draft"]).await;
+    let [one, two] = tabs[..] else { panic!() };
+    click(&h, cx, one, "field");
+    let other = field_with_focus(&h, cx);
+    click(&h, cx, two, "draft");
+    h.press(cx, "end", 1);
+    let field = field_with_focus(&h, cx);
+    for alone in [false, true] {
+        if alone {
+            stage(&h, cx, StageMove::DockToBar(one));
+        }
+        for ms in [0, 100, 400] {
+            let case = format!("alone: {alone}, after {ms}");
+            stage(&h, cx, StageMove::DockToBar(two));
+            call(&h, cx, two, !alone);
+            turn(&h, cx, ms);
+            // The key it was called with is let go: that is nothing for the page.
+            h.frame(cx, |w, cx| {
+                for modifiers in [Modifiers::secondary_key(cx), Modifiers::default()] {
+                    let held = ModifiersChangedEvent {
+                        modifiers,
+                        ..Default::default()
+                    };
+                    w.dispatch_event(held.to_platform_input(), cx);
+                }
+            });
+            assert!(card(&h, cx, two).is_some(), "{case}");
+            h.types(cx, "xy");
+            assert_eq!(card(&h, cx, two), None, "{case}: it is there at once");
+            assert!(square(&h, cx, two).is_some());
+            assert_eq!(in_field(&h, cx, &field), ("firstxy".into(), None, 7..7));
+            h.press(cx, "backspace", 2);
+            rest(&h, cx);
+            assert_eq!(field_with_focus(&h, cx), field, "{case}");
+
+            // Tab goes on from what had the focus there.
+            stage(&h, cx, StageMove::DockToBar(two));
+            call(&h, cx, two, !alone);
+            turn(&h, cx, ms);
+            h.press(cx, "tab", 1);
+            assert!(focused(&h, cx, two, "upper"), "{case}");
+            assert_eq!(active(&h, cx), two, "{case}");
+            h.press(cx, "shift-tab", 1);
+            assert_eq!(field_with_focus(&h, cx), field, "{case}");
+            h.press(cx, "end", 1);
+        }
+    }
+    assert_eq!(
+        in_field(&h, cx, &other).0,
+        "",
+        "nothing went to the other page"
+    );
+}
+
+#[gpui_kit::test]
+async fn a_key_does_in_a_page_what_it_does_once_that_is_there(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
     let (h, tabs) = squares(cx, &server, &["/keys", "/tall"]).await;
     let [keys, tall] = tabs[..] else { panic!() };
-    let state = |h: &Harness, cx: &mut TestAppContext| {
-        let down = h.update(cx, |w, _| w.page_scroll_of(tall).unwrap());
-        (text(h, cx, keys, "told"), down.offset.floor_px())
+    let state = |w: &mut BrowserWindow| {
+        let down = w.page_scroll_of(tall).unwrap().offset.floor_px();
+        (text_in(w, keys, "told"), down)
     };
     for alone in [false, true] {
         if alone {
             stage(&h, cx, StageMove::DockToBar(keys));
             stage(&h, cx, StageMove::DockToBar(tall));
         }
-        // One that the page has for itself, and one that scrolls it.
-        for (tab, key) in [(keys, "b"), (tall, "pagedown")] {
-            let is_on_stage = on_screen(&h, cx).contains(&tab);
-            if is_on_stage {
+        // One that the page has for itself, and one that scrolls it: with the key held that a shortcut has,
+        // and without. The first kind leaves the tab in the air, where there is nothing of a page.
+        for (tab, key, back) in [
+            (keys, "secondary-enter", None),
+            (keys, "b", None),
+            (tall, "secondary-down", Some("home")),
+            (tall, "pagedown", Some("home")),
+        ] {
+            let case = format!("{key}, alone: {alone}");
+            if on_screen(&h, cx).contains(&tab) {
                 stage(&h, cx, StageMove::DockToBar(tab));
             }
-            let was = state(&h, cx);
+            let was = h.update(cx, |w, _| state(w));
             begin(&h, cx, pull(tab));
-            for _ in 0..3 {
-                turn(&h, cx, 100);
+            turn(&h, cx, 100);
+            if key.starts_with("secondary") {
                 h.press(cx, key, 1);
                 cx.run_until_parked();
-                assert_eq!(state(&h, cx), was, "{key}, alone: {alone}");
+                assert!(card(&h, cx, tab).is_some(), "{case}");
+                rest(&h, cx);
+                assert_eq!(h.update(cx, |w, _| state(w)), was, "{case}");
+            }
+            h.press(cx, key, 1);
+            assert_eq!(card(&h, cx, tab), None, "{case}");
+            h.until(cx, &case, |w, _| state(w) != was).await;
+            if let Some(back) = back {
+                h.press(cx, back, 1);
             }
             rest(&h, cx);
-            h.press(cx, key, 1);
-            h.until(cx, "what the key does", |w, _| {
-                let down = w.page_scroll_of(tall).unwrap().offset.floor_px();
-                (text_in(w, keys, "told"), down) != was
-            })
-            .await;
             if alone {
                 stage(&h, cx, StageMove::DockToBar(tab));
             }

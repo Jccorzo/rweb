@@ -18,8 +18,8 @@ use gpui_kit::component::window_paddings;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, BorderStyle, Bounds, Context, Decorations, DispatchPhase, HitboxBehavior,
-    MouseDownEvent, Pixels, Rgba, TestSupportExt as _, Window, canvas, div, fill, point, px, quad,
-    rgba, size, transparent_black,
+    Keystroke, MouseDownEvent, Pixels, Rgba, TestSupportExt as _, Window, canvas, div, fill, point,
+    px, quad, rgba, size, transparent_black,
 };
 
 use super::BrowserWindow;
@@ -188,6 +188,30 @@ impl BrowserWindow {
         if self.in_the_air(id) && self.tabs.desks().is_on_screen(id) {
             self.set_down(id);
         }
+    }
+
+    /// Key `k` was pressed. While the active square is on its way to the stage it is there at once, with what
+    /// had the focus in it, and the key goes there: the user types to what they called, and Tab goes on from
+    /// it. Whether that was so. A shortcut leaves it in the air, for it is not for what is in a page.
+    pub(super) fn key_calls_down(
+        &mut self,
+        k: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let front = self.front().filter(|id| self.in_the_air(*id));
+        let Some(id) = front.filter(|_| !k.modifiers.secondary(cx) && !k.is_modifier_key()) else {
+            return false;
+        };
+        self.set_down(id);
+        self.landed(id, window);
+        cx.notify();
+        // What is to get it is drawn before it is dispatched again.
+        let k = k.clone();
+        window.defer(cx, move |window, cx| {
+            window.dispatch_keystroke(k, cx);
+        });
+        true
     }
 
     /// Ends the flight of `tab`: it is where it flew to.
