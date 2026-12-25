@@ -529,12 +529,13 @@ impl Statement {
         })
     }
 
-    /// Whether the two say the same, by their words: three of five that either has are in both,
-    /// and the numbers and negations are the same.
+    /// Whether the two say the same, by their words: four of five that either has are in both, and
+    /// the numbers and negations are the same. With fewer, two short sentences that differ in what
+    /// matters (`It is at noon`, `It is at one`) would be the same.
     fn says_the_same(&self, other: &Self) -> bool {
         let both = self.words.intersection(&other.words).count();
         let either = self.words.len() + other.words.len() - both;
-        both * 5 >= either * 3 && self.numbers == other.numbers && self.negations == other.negations
+        both * 5 >= either * 4 && self.numbers == other.numbers && self.negations == other.negations
     }
 }
 
@@ -584,7 +585,7 @@ fn sentences(line: &str) -> Vec<String> {
 /// Compares the answers to the question the squares `visible` share by their words, with no
 /// request to anyone. `None` while fewer than two have come whole.
 ///
-/// A statement is shared when every other answer has one with most of the same words, the same
+/// A statement is shared when every other answer has one with nearly all of the same words, the same
 /// numbers and as many negations (the English ones). The same answers always compare the same.
 pub fn compare(visible: &[AiSquare<'_>]) -> Option<ConsensusSummary> {
     let said: Vec<(ProviderId, Vec<Statement>)> = answers(visible)
@@ -1440,6 +1441,24 @@ mod tests {
         assert_eq!(summary.compared, [Claude, Local]);
         assert_eq!(summary.shared, ["It is so."]);
         assert_eq!(consensus_prompt(&on_screen(&all)).unwrap().sources.len(), 2);
+        // One word more or less is no difference, but one that stands for another is.
+        for (one, other, same) in [
+            (
+                "The next high tide is at noon.",
+                "The next high tide is at about noon.",
+                true,
+            ),
+            ("It is at noon.", "It is at one.", false),
+            (
+                "The next one is on Monday.",
+                "The next one is on Friday.",
+                false,
+            ),
+        ] {
+            let all = [asked(Claude, "a", one), asked(Local, "a", other)];
+            let shared = compare(&on_screen(&all)).unwrap().shared;
+            assert_eq!(shared.len(), usize::from(same), "{one} {other}");
+        }
         // Nothing shows that nobody sees, whoever compared them.
         let hidden = "It\u{202e} is\u{200b} so.\u{7}";
         let all = [asked(Claude, "a", hidden), asked(Local, "a", "It is so.")];
