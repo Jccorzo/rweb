@@ -8,9 +8,9 @@ document in well under a millisecond.
 It has two layers:
 
 - **The core** (`Flow<S: Shaper>`), with no window and no clock. It owns the document, its text
-  index, the virtualizer, the retained layouts, the shaping cache, the selection and the find
-  state, and decides every transition between them. It paints through a `Painter` trait. It
-  builds for `wasm32-unknown-unknown`.
+  index, the virtualizer, the retained layouts, the shaping cache, the selection, the find
+  state and which link the keyboard is at, and decides every transition between them. It paints
+  through a `Painter` trait. It builds for `wasm32-unknown-unknown`.
 - **The GPUI element** (feature `gpui`): the `DocumentFlow` entity, which
   turns input into calls on a `Flow<GpuiShaper>` and paints with GPUI. The runtime's
   `rweb_runtime::gpui::TabView` uses it for every document page.
@@ -68,13 +68,15 @@ cached by paragraph content, a re-laid-out block reuses the shaping of its uncha
 paragraphs. The selection survives when it is outside the replaced blocks and is cleared
 otherwise. An active find query runs again on the new document: the current match stays the match it
 was when its block is one that stayed, and there is none otherwise, so a document that changes never
-scrolls to a match. Setting the same document again does nothing.
+scrolls to a match. By the same rule the keyboard stays at its link, or is at none. Setting the same
+document again does nothing.
 
 `Flow::append` is for a document that is still arriving. It touches nothing of the blocks that are
 there: they are not hashed, flattened or laid out again, so a document that comes in many parts costs
 what it does in one, plus the rebuild of the height tree once per part. The new blocks get their text
 index and estimates. The scroll position is an anchor in a block that stays, so it does not move; a
-selection stays, and one being dragged can go on into the new blocks. An active find query runs again
+selection stays, and one being dragged can go on into the new blocks. The keyboard stays at its link. An
+active find query runs again
 over the whole index: the current match stays the match it was, and a query that had found nothing has
 no current match until the user steps to one, so text that arrives never scrolls the page.
 
@@ -204,8 +206,29 @@ cluster boundary (positions are snapped when made).
   is no match for, none is the current one and nothing scrolls. `Flow::find` marks and goes to the first
   from here. Next and previous wrap. Going to a match centers it (`Flow::reveal`).
 - Matches are highlighted with the theme's `find_match` and `find_current` colors. From back to front a
-  block is painted as: its backgrounds, those of inline code, the matches, the selection, the text with
-  its underlines.
+  block is painted as: its backgrounds, those of inline code, the ring of the
+  [link the keyboard is at](#links-with-the-keyboard) and its ground, the matches, the selection, the text
+  with its underlines.
+
+## Links with the keyboard
+
+- A link is where its text is (`links::DocLink`): a block and a byte range of its flat text. All that
+  is of one link and stands together in a segment is one, whatever its styles, so a link with a bold
+  word in it is one place to go to. A link whose text is nothing but white space is none.
+- `Flow::step_link(forward)` takes the keyboard to the next link, or to the one before, in document
+  order. From no link it begins with the first that is in view, at least in part, going back with the
+  last; with none in view, with the nearest beyond it that way. In view is what the link's own lines
+  are, not its block. When there is none that way it returns `false`, and the keyboard is at no link.
+- The next link is looked for in the text index, block by block up to the first one found. Nothing is
+  laid out for that but what a frame shows, and what is around the link that comes into view.
+- The link comes into view by the least it takes, with half a line of room around it as far as the view
+  has that. One that is in view with its room moves nothing.
+- State: the link, or none. It has nothing to do with the selection, and neither changes the other.
+  `Flow::leave_link` ends it, `Flow::keyboard_link_target` says where it leads.
+- `Flow::paint` shows it while the view has the keyboard's focus, which its caller says: a ring 2 px
+  wide around each of its lines (`Colors::link_ring`) and a ground in that (`Colors::link_ground`), all
+  rings before all grounds. So where two lines of a link touch there is no ring between them, and the
+  text is over all of it.
 
 ## The GPUI element
 
@@ -213,8 +236,21 @@ cluster boundary (positions are snapped when made).
   space and shift-space, home/end (and `secondary-up`/`secondary-down`) to scroll;
   `secondary-c` to copy text, `secondary-shift-c` to copy Markdown, `secondary-a` to select
   all, `escape` to clear the selection; `secondary-g`/`enter` and
-  `secondary-shift-g`/`shift-enter` for the next and previous match. `secondary` is the command
-  key on macOS.
+  `secondary-shift-g`/`shift-enter` for the next and previous match; `tab` and `shift-tab` for the
+  next and previous link, `enter` to follow it and `secondary-enter` to follow it beside the page.
+  `secondary` is the command key on macOS.
+- A key that does nothing in the view goes on, to whatever else is bound to it or listens. So Tab
+  after the last link, and shift-Tab before the first, goes on to the next thing in the window that
+  takes the focus. `enter` is for the link the keyboard is at, else for the next match, and without a
+  query for what is around the view, as are the other keys for matches; `secondary-enter` is only for a
+  link.
+- The view is a stop of Tab. A Tab that brings it the focus goes on to the first link in view, and with
+  shift to the last, so the keyboard is never in the view without a sign of it where there are links. A
+  view that got the focus in another way begins with the next key. The link keeps its ring when it is
+  followed, for the page may stay, and is remembered while something else has the focus. A press of the
+  pointer in the view and `escape` end it, and so does an embedder that shows another page in the view
+  (`DocumentFlow::leave_link`). `DocumentFlow::keyboard_link_target` is for one that shows where it
+  leads.
 - Mouse: click, double click (word), triple click (paragraph), shift-click extends; the wheel
   scrolls; the cursor is an I-beam over text and a hand over links.
 - Pointer state is one enum, `DragState`: `Idle`, `PressedLink { href, origin }` (a release is
@@ -223,9 +259,10 @@ cluster boundary (positions are snapped when made).
   element captures the pointer while the left button is held. A release is heard only while the
   element is drawn: an embedder that stops drawing it calls `DocumentFlow::end_drag`, which leaves the
   selection as it is, follows no link and ends the autoscroll.
-- A link click emits `DocumentFlowEvent::LinkClicked { href, split }`. The view never navigates:
-  the embedder decides. `split` says that the user wants the link beside the page: it was clicked with
-  the middle button or with the secondary key held.
+- A link click emits `DocumentFlowEvent::LinkClicked { href, split }`, and so does a link followed with
+  the keyboard. The view never navigates: the embedder decides. `split` says that the user wants the
+  link beside the page: it was clicked with the middle button or with the secondary key held, or `enter`
+  was pressed with that.
 - Find: `DocumentFlow::find`, `find_next`, `find_previous`, `clear_find` and the matching
   actions; each emits `DocumentFlowEvent::FindUpdated(FindSummary { matches, current })` for a
   find bar. An embedder whose find goes through more than one document drives it with `mark_find`,
@@ -239,7 +276,10 @@ cluster boundary (positions are snapped when made).
 - Theming: `Theme` is a plain input struct (fonts, sizes, spacing, widths, wrap mode for code,
   and every color); `DocumentFlow::with_theme` and `set_theme`.
 - Accessibility: the element has the `Document` role, with one synthetic `Paragraph` node per
-  visible block carrying its text.
+  visible block carrying its text, and after that one `Link` node per link of the block that is in
+  view, with its text, its target and a click, which follows it as the pointer's does. The link the
+  keyboard is at is the document's active descendant: while the view has the focus, a screen reader
+  takes that link for what has it.
 
 ### One text outside a document
 
@@ -270,8 +310,8 @@ to it.
   font's missing glyph.
 - Estimates are only estimates: the scrollbar thumb and the content height settle as blocks
   are laid out (the anchor keeps the view still while they do).
-- The accessibility tree exposes the visible blocks' text, not links or headings as their own
-  roles.
+- The accessibility tree exposes the visible blocks' text and links, not headings, lists or tables as
+  their own roles, and does not say where on the screen they are.
 
 ## Measurements
 

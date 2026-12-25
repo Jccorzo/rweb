@@ -4,10 +4,11 @@
 
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Bounds, Context, Entity, Focusable as _, InputEvent as _,
-    IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement as _, Pixels, Point, Render, ScrollDelta, ScrollEvent, Styled as _,
-    TestAppContext, TouchPhase, Window, WindowHandle, div, point, px, size,
+    AnyWindowHandle, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable as _,
+    InputEvent as _, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, Modifiers,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point,
+    Render, ScrollDelta, ScrollEvent, Styled as _, TestAppContext, TouchPhase, Window,
+    WindowBounds, WindowHandle, WindowOptions, div, point, px, size,
 };
 use rweb::doc::{DocBlock, Document, InlineSpan};
 use rweb_flow::find::FindOptions;
@@ -711,6 +712,406 @@ fn keys_scroll_select_and_copy_markdown(cx: &mut TestAppContext) {
     assert!(view.read_with(cx, |v, _| v.flow().selection().range().is_none()));
 }
 
+// --- Links with the keyboard -----------------------------------------------------------------
+
+gpui_kit::actions!(
+    around_the_view,
+    [
+        /// Gives the view the focus.
+        ShowView,
+    ]
+);
+
+/// The view with something before and after it that takes the focus, in a window of the toolkit, which
+/// has a Tab of its own; and the keys that went on from all of that.
+struct Between {
+    view: Entity<DocumentFlow>,
+    stops: [FocusHandle; 2],
+    events: Vec<DocumentFlowEvent>,
+    went_on: Vec<String>,
+}
+
+impl Render for Between {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let stop = |n: usize| {
+            let stop = div().id(("stop", n)).track_focus(&self.stops[n]);
+            stop.size(px(10.))
+        };
+        div()
+            .size_full()
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                let with = &ev.keystroke.modifiers;
+                let secondary = if with.secondary(cx) { "secondary-" } else { "" };
+                let shift = if with.shift { "shift-" } else { "" };
+                let key = &ev.keystroke.key;
+                this.went_on.push(format!("{secondary}{shift}{key}"));
+            }))
+            .on_action(cx.listener(|this, _: &ShowView, window, cx| {
+                window.focus(&this.view.read(cx).focus_handle(cx), cx);
+            }))
+            .child(stop(0))
+            .child(div().h(px(400.)).child(self.view.clone()))
+            .child(stop(1))
+    }
+}
+
+struct Keys {
+    window: AnyWindowHandle,
+    between: Entity<Between>,
+    view: Entity<DocumentFlow>,
+}
+
+/// What has the focus.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Has {
+    Before,
+    View,
+    After,
+}
+
+impl Keys {
+    /// A window with `doc`, the focus on what is before it.
+    fn open(cx: &mut TestAppContext, doc: Document) -> Self {
+        let (window, between) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            rweb_flow::gpui::init(cx);
+            cx.bind_keys([KeyBinding::new("ctrl-tab", ShowView, None)]);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: Point::default(),
+                    size: size(px(W), px(H)),
+                })),
+                ..Default::default()
+            };
+            let opened = gpui_kit::open_window(options, cx, |window, cx| {
+                let view = cx.new(|cx| DocumentFlow::new(window, cx));
+                view.update(cx, |v, cx| v.set_document(doc, cx));
+                cx.new(|cx| {
+                    let events =
+                        |b: &mut Between, _, ev: &DocumentFlowEvent, _: &mut Context<_>| {
+                            b.events.push(ev.clone());
+                        };
+                    cx.subscribe(&view, events).detach();
+                    Between {
+                        view,
+                        stops: [(); 2].map(|()| cx.focus_handle().tab_stop(true)),
+                        events: Vec::new(),
+                        went_on: Vec::new(),
+                    }
+                })
+            });
+            opened.expect("the window opens")
+        });
+        let view = between.read_with(cx, |b, _| b.view.clone());
+        let keys = Self {
+            window,
+            between,
+            view,
+        };
+        keys.frame(cx, |w, _| w.activate_window());
+        keys.focus(cx, Has::Before);
+        keys
+    }
+
+    /// Draws a frame, runs `f` on the window, and draws what came of it.
+    fn frame<R>(
+        &self,
+        cx: &mut TestAppContext,
+        f: impl FnOnce(&mut Window, &mut gpui_kit::App) -> R,
+    ) -> R {
+        let done = cx.update_window(self.window, |_, w, cx| {
+            w.render_frame(cx);
+            let done = f(w, cx);
+            w.render_frame(cx);
+            done
+        });
+        done.expect("the window is open")
+    }
+
+    fn focus(&self, cx: &mut TestAppContext, on: Has) {
+        let to = self.between.read_with(cx, |b, cx| match on {
+            Has::Before => b.stops[0].clone(),
+            Has::View => b.view.read(cx).focus_handle(cx),
+            Has::After => b.stops[1].clone(),
+        });
+        self.frame(cx, |w, cx| w.focus(&to, cx));
+    }
+
+    /// What has the focus once `key` was pressed, and where the link the keyboard is at leads.
+    fn press(&self, cx: &mut TestAppContext, key: &str) -> (Has, Option<String>) {
+        let (between, view) = (self.between.clone(), self.view.clone());
+        self.frame(cx, |w, cx| {
+            w.press(key, cx);
+            let stops = &between.read(cx).stops;
+            let has = match () {
+                () if stops[0].is_focused(w) => Has::Before,
+                () if stops[1].is_focused(w) => Has::After,
+                () => Has::View,
+            };
+            let view = view.read(cx);
+            assert_eq!(view.focus_handle(cx).is_focused(w), has == Has::View);
+            (has, view.keyboard_link_target().map(str::to_owned))
+        })
+    }
+
+    /// What the view told since this was asked last, and the keys that went on from it.
+    fn told(&self, cx: &mut TestAppContext) -> (Vec<DocumentFlowEvent>, Vec<String>) {
+        self.between.update(cx, |b, _| {
+            (
+                std::mem::take(&mut b.events),
+                std::mem::take(&mut b.went_on),
+            )
+        })
+    }
+
+    /// The rings and the grounds a frame shows.
+    fn rings(&self, cx: &mut TestAppContext) -> [usize; 2] {
+        let colors = Theme::default().colors;
+        self.frame(cx, |w, cx| {
+            w.render_frame(cx);
+            let quads = w.painted_quads();
+            [colors.link_ring, colors.link_ground].map(|c| {
+                let c = gpui_kit::Hsla::from(gpui_kit::rgba(c.0));
+                let of_it = quads.iter().filter(|q| q.background.as_solid() == Some(c));
+                of_it.count()
+            })
+        })
+    }
+}
+
+fn link_line(href: &str) -> DocBlock {
+    let spans = [InlineSpan::text("Go to "), InlineSpan::link(href, "this")];
+    DocBlock::paragraph(spans)
+}
+
+/// Three links at the top, one far below, and one at the end.
+fn with_links() -> Document {
+    let lines = (0..60).map(|n| match n {
+        1..4 | 40 | 59 => link_line(&format!("/{n}")),
+        _ => DocBlock::text(format!("Line {n}")),
+    });
+    Document::new().blocks(lines)
+}
+
+fn clicked(href: &str, split: bool) -> DocumentFlowEvent {
+    let href = href.to_owned();
+    DocumentFlowEvent::LinkClicked { href, split }
+}
+
+#[gpui_kit::test]
+fn tab_goes_from_link_to_link_and_then_on(cx: &mut TestAppContext) {
+    let keys = Keys::open(cx, with_links());
+    let at = |has: Has, link: &str| (has, Some(link.to_owned()));
+    let scrolled = |cx: &mut TestAppContext| {
+        (keys.view).read_with(cx, |v, _| v.flow().scroll_offset() > Lu::ZERO)
+    };
+    // It comes to the view with the first link in view, and goes on to what is after the view.
+    for link in ["/1", "/2", "/3"] {
+        assert_eq!(keys.press(cx, "tab"), at(Has::View, link));
+        assert!(!scrolled(cx));
+    }
+    assert_eq!(keys.press(cx, "tab"), at(Has::View, "/40"));
+    assert!(scrolled(cx));
+    assert_eq!(keys.press(cx, "tab"), at(Has::View, "/59"));
+    assert_eq!(keys.press(cx, "tab"), (Has::After, None));
+    // And back again, from the last one in view.
+    for link in ["/59", "/40", "/3", "/2", "/1"] {
+        assert_eq!(keys.press(cx, "shift-tab"), at(Has::View, link));
+    }
+    assert_eq!(keys.press(cx, "shift-tab"), (Has::Before, None));
+    // In view is what the reader scrolled to: here nothing with a link.
+    let lines =
+        |v: &mut DocumentFlow, cx: &mut Context<_>, n: i64| v.scroll_by(Lu::whole_px(38 * n), cx);
+    keys.view.update(cx, |v, cx| lines(v, cx, 10));
+    assert_eq!(keys.press(cx, "tab"), at(Has::View, "/40"));
+    // A view that got the focus in another way begins with the next key.
+    for (key, link) in [("tab", "/1"), ("shift-tab", "/3")] {
+        keys.view.update(cx, |v, cx| {
+            v.leave_link(cx);
+            lines(v, cx, -60);
+        });
+        keys.focus(cx, Has::Before);
+        keys.focus(cx, Has::View);
+        assert_eq!(
+            keys.view
+                .read_with(cx, |v, _| v.flow().keyboard_link().cloned()),
+            None
+        );
+        assert_eq!(keys.press(cx, key), at(Has::View, link));
+    }
+    keys.view.update(cx, |v, cx| v.leave_link(cx));
+    keys.focus(cx, Has::Before);
+    assert_eq!(keys.press(cx, "ctrl-tab"), (Has::View, None));
+    // And one that shift-tab comes to with the last in view, wherever its first is.
+    keys.view.update(cx, |v, cx| v.leave_link(cx));
+    keys.focus(cx, Has::After);
+    assert_eq!(keys.press(cx, "shift-tab"), at(Has::View, "/3"));
+    // None of this is anybody's business but the view's, and it took every key it did something for.
+    assert_eq!(keys.told(cx), (vec![], vec![]));
+    // A document without links is a stop like any other, for its other keys.
+    keys.view.update(cx, |v, cx| {
+        v.set_document(Document::new().block(DocBlock::text("No link.")), cx)
+    });
+    keys.focus(cx, Has::Before);
+    for key in ["tab", "shift-tab"] {
+        assert_eq!(
+            keys.press(cx, key).0,
+            if key == "tab" { Has::View } else { Has::Before }
+        );
+    }
+    keys.focus(cx, Has::View);
+    assert_eq!(keys.press(cx, "tab"), (Has::After, None));
+}
+
+#[gpui_kit::test]
+fn a_tab_that_nothing_takes_leaves_the_view_without_a_ring(cx: &mut TestAppContext) {
+    // A window with nothing but the view, and no Tab of its own.
+    let (handle, view) = open(
+        cx,
+        Document::new().blocks([link_line("/one"), link_line("/two")]),
+    );
+    let mut press = |key: &str| {
+        cx.update_window(any(handle), |_, w, cx| w.press(key, cx))
+            .unwrap();
+        view.read_with(cx, |v, _| v.keyboard_link_target().map(str::to_owned))
+    };
+    for _ in 0..2 {
+        assert_eq!(press("tab").as_deref(), Some("/one"));
+        assert_eq!(press("tab").as_deref(), Some("/two"));
+        assert_eq!(press("tab"), None);
+    }
+    assert_eq!(press("shift-tab").as_deref(), Some("/two"));
+}
+
+#[gpui_kit::test]
+fn the_ring_shows_while_the_view_has_the_focus(cx: &mut TestAppContext) {
+    let keys = Keys::open(cx, with_links());
+    assert_eq!(keys.rings(cx), [0, 0]);
+    keys.press(cx, "tab");
+    assert_eq!(keys.press(cx, "tab").1.as_deref(), Some("/2"));
+    assert_eq!(keys.rings(cx), [1, 1]);
+    // It is what has the focus that assistive technology is told is the document.
+    let document = keys.frame(cx, |w, _| w.find("document-flow"));
+    assert_eq!(document.role(), Some(gpui_kit::Role::Document));
+    assert_eq!(document.focused(), Some(true));
+    // Something else takes the focus: the keyboard is at that link still, when it is back.
+    keys.focus(cx, Has::After);
+    assert_eq!(keys.rings(cx), [0, 0]);
+    let link = |cx: &mut TestAppContext| {
+        (keys.view).read_with(cx, |v, _| v.keyboard_link_target().map(str::to_owned))
+    };
+    assert_eq!(link(cx).as_deref(), Some("/2"));
+    keys.focus(cx, Has::View);
+    assert_eq!(keys.rings(cx), [1, 1]);
+    // Also with Tab.
+    keys.focus(cx, Has::Before);
+    assert_eq!(keys.press(cx, "tab"), (Has::View, Some("/2".into())));
+    assert_eq!(keys.press(cx, "tab"), (Has::View, Some("/3".into())));
+}
+
+#[gpui_kit::test]
+fn enter_follows_the_link_with_the_ring_else_goes_to_the_next_match(cx: &mut TestAppContext) {
+    let keys = Keys::open(cx, with_links());
+    // Nothing to do for the view: each of the keys goes on.
+    keys.focus(cx, Has::View);
+    let idle = [
+        "enter",
+        "shift-enter",
+        "secondary-enter",
+        "secondary-g",
+        "secondary-shift-g",
+    ];
+    for key in idle {
+        assert_eq!(keys.press(cx, key), (Has::View, None));
+        assert_eq!(keys.told(cx), (vec![], vec![key.to_owned()]));
+    }
+    // A link has the ring: it is followed, and keeps it.
+    let two = || (Has::View, Some("/2".to_owned()));
+    keys.press(cx, "tab");
+    assert_eq!(keys.press(cx, "tab"), two());
+    assert_eq!(keys.press(cx, "enter"), two());
+    assert_eq!(keys.told(cx), (vec![clicked("/2", false)], vec![]));
+    assert_eq!(keys.press(cx, "secondary-enter"), two());
+    assert_eq!(keys.told(cx), (vec![clicked("/2", true)], vec![]));
+    // The same while something is searched for.
+    let find = FindOptions::default();
+    keys.view.update(cx, |v, cx| v.mark_find("Line", find, cx));
+    let current = |cx: &mut TestAppContext| {
+        keys.view
+            .read_with(cx, |v, _| v.flow().find_summary().current)
+    };
+    assert_eq!(keys.press(cx, "enter"), two());
+    assert_eq!(keys.told(cx), (vec![clicked("/2", false)], vec![]));
+    assert_eq!(current(cx), None);
+    // And without a ring Enter is for the matches.
+    keys.view.update(cx, |v, cx| v.leave_link(cx));
+    for (key, match_) in [
+        ("enter", 0),
+        ("enter", 1),
+        ("shift-enter", 0),
+        ("secondary-g", 1),
+    ] {
+        assert_eq!(keys.press(cx, key), (Has::View, None));
+        assert_eq!(current(cx), Some(match_), "{key}");
+        let (events, went_on) = keys.told(cx);
+        assert!(
+            matches!(events[..], [DocumentFlowEvent::FindUpdated(_)]),
+            "{events:?}"
+        );
+        assert!(went_on.is_empty(), "{went_on:?}");
+    }
+    keys.press(cx, "secondary-enter");
+    assert_eq!(keys.told(cx), (vec![], vec!["secondary-enter".to_owned()]));
+}
+
+#[gpui_kit::test]
+fn a_press_and_escape_take_the_ring_away_and_nothing_else_does(cx: &mut TestAppContext) {
+    let keys = Keys::open(cx, with_links());
+    // On the text of line 6, which is no link, 10 px below the top of the window.
+    let plain = point(px(W / 2.), px(10. + 38. * 6. + 12.));
+    keys.view.update(cx, |v, cx| v.select_all(cx));
+    keys.told(cx);
+    let press = |cx: &mut TestAppContext, button| {
+        keys.frame(cx, |w, cx| {
+            let down = MouseDownEvent {
+                button,
+                position: plain,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            };
+            w.dispatch_event(down.to_platform_input(), cx);
+            let up = MouseUpEvent {
+                button,
+                position: plain,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+            };
+            w.dispatch_event(up.to_platform_input(), cx);
+        });
+        keys.view
+            .read_with(cx, |v, _| v.flow().keyboard_link().is_some())
+    };
+    for button in [MouseButton::Right, MouseButton::Middle, MouseButton::Left] {
+        // Going to a link says nothing of the selection, and is not told.
+        let selected = keys.view.read_with(cx, |v, _| v.selected_text());
+        assert!(selected.ends_with("Go to this"));
+        keys.focus(cx, Has::View);
+        assert_eq!(keys.press(cx, "tab").1.as_deref(), Some("/1"));
+        assert_eq!(keys.told(cx), (vec![], vec![]));
+        assert_eq!(keys.view.read_with(cx, |v, _| v.selected_text()), selected);
+        assert!(!press(cx, button), "{button:?}");
+    }
+    assert_eq!(keys.press(cx, "tab").1.as_deref(), Some("/1"));
+    // Keys that scroll and select leave it where it is.
+    for key in ["down", "pagedown", "home", "secondary-a", "secondary-c"] {
+        assert_eq!(keys.press(cx, key).1.as_deref(), Some("/1"), "{key}");
+    }
+    assert_eq!(keys.press(cx, "escape"), (Has::View, None));
+    assert_eq!(keys.rings(cx), [0, 0]);
+    assert_eq!(keys.view.read_with(cx, |v, _| v.selected_text()), "");
+}
+
 // --- A text outside a document ---------------------------------------------------------------
 
 /// A paragraph `width` wide in a column, its link covered by a box that counts its clicks.
@@ -722,9 +1123,7 @@ struct Texts {
 
 impl Render for Texts {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        use gpui_kit::{
-            InteractiveElement as _, StatefulInteractiveElement as _, TestSupportExt as _,
-        };
+        use gpui_kit::{StatefulInteractiveElement as _, TestSupportExt as _};
         use rweb_flow::flat::style::{LINK, STRONG};
         let clicks = self.clicks.clone();
         let boxed = |id: &'static str, t: TextView| div().id(id).test_support().child(t);
@@ -842,7 +1241,7 @@ const RED: u32 = 0xff0000ff;
 
 impl Render for Marked {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        use gpui_kit::{InteractiveElement as _, TestSupportExt as _};
+        use gpui_kit::TestSupportExt as _;
         use rweb_flow::flat::style::{CODE, LINK};
         let told = self.told.clone();
         let runs = [("One ", 0), ("code", CODE), ("\n", 0), ("link", LINK)];

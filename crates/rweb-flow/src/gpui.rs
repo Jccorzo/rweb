@@ -2,24 +2,42 @@
 //! [`Document`] with a [`Flow`] over GPUI's text system.
 //!
 //! All retained state is in the entity: the flow (document, layouts, scroll anchor, selection,
-//! find), the pointer's drag state ([`DragState`]) and the images the embedder supplied. The
-//! element it renders is stateless: each frame it sizes the flow to its bounds, lays out what is
-//! visible, paints, and registers the input handlers that call back into the entity.
+//! find, the link the keyboard is at), the pointer's drag state ([`DragState`]) and the images the
+//! embedder supplied. The element it renders is stateless: each frame it sizes the flow to its
+//! bounds, lays out what is visible, paints, and registers the input handlers that call back into
+//! the entity.
 //!
 //! Embedders:
 //!
-//! - call [`init`] once to bind the keys (scrolling, copy, select all, find next/previous);
+//! - call [`init`] once to bind the keys (scrolling, copy, select all, find next/previous, links);
 //! - give it documents with [`DocumentFlow::set_document`] (unchanged blocks keep their
 //!   layout), and with [`DocumentFlow::append`] the blocks of one that is still arriving;
 //! - drive find with [`DocumentFlow::find`] and the `FindNext` / `FindPrevious` / `ClearFind`
 //!   actions, and read [`DocumentFlowEvent::FindUpdated`]; or, for a find that goes through more
 //!   than this document, with [`DocumentFlow::mark_find`], [`DocumentFlow::find_from_here`] and
 //!   [`DocumentFlow::find_to`], which answer their caller and send no event;
-//! - handle [`DocumentFlowEvent::LinkClicked`]: the view never navigates by itself;
+//! - handle [`DocumentFlowEvent::LinkClicked`]: the view never navigates by itself, and when what it
+//!   shows next is another page, call [`DocumentFlow::leave_link`];
 //! - read [`DocumentFlowEvent::LinkHovered`] and [`DocumentFlow::visible_links`] to learn
 //!   which links the reader may follow next;
 //! - fetch the images of [`DocumentFlow::image_sources`] themselves and hand the pixels over
 //!   with [`DocumentFlow::set_images`] (or one at a time, [`DocumentFlow::set_image`]).
+//!
+//! # Links with the keyboard
+//!
+//! The view is a stop of Tab. A Tab that comes to it goes on to the first link in view, and with
+//! shift to the last; the next ones go from link to link ([`Flow::step_link`]), and Enter follows the
+//! one with the ring. A key that does nothing here goes on to whatever else it means: Tab after the
+//! last link, and before the first with shift, to the next thing in the window that takes the focus;
+//! Enter without a ring to the next find match, and without a query past the view.
+//!
+//! # Assistive technology
+//!
+//! The view is a [`Document`](accesskit::Role::Document) with the text of each block in view and,
+//! after that, the block's links in view. The one with the ring is its active descendant, and a click
+//! on one by assistive technology follows it.
+//!
+//! # Selecting past the edges
 //!
 //! Dragging a selection past the top or bottom edge scrolls by
 //! [`autoscroll_delta`] once per frame while the pointer
@@ -31,6 +49,7 @@ mod text;
 
 pub use text::{HEADING_SCALE, TextView, TextViews};
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -41,15 +60,17 @@ use gpui_kit::{
     DispatchPhase, Element, ElementId, EventEmitter, FocusHandle, Focusable, Font, FontId,
     FontStyle, FontWeight, GlobalElementId, GlyphId, Hitbox, HitboxBehavior, Hsla,
     InspectorElementId, InteractiveElement as _, IntoElement, KeyBinding,
-    KeyBindingContextPredicate, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement as _, Pixels, Point, Render, RenderImage, Rgba, ScrollEvent, Style,
-    Styled as _, TextRun, Window, WindowTextSystem, actions, div, fill, point, px, size,
+    KeyBindingContextPredicate, KeystrokeEvent, LayoutId, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render, RenderImage, Rgba,
+    ScrollEvent, StatefulInteractiveElement as _, Style, Styled as _, Subscription,
+    TestSupportExt as _, TextRun, Window, WindowTextSystem, actions, div, fill, point, px, size,
 };
 use rweb::doc::{DocBlock, Document};
 
 use crate::fenwick::ScrollAlign;
 use crate::find::FindOptions;
 use crate::flow::{DocumentUpdate, FindSummary, Flow, Painter};
+use crate::links::DocLink;
 use crate::paragraph::Glyph;
 use crate::selection::{AutoscrollParams, Granularity, autoscroll_delta};
 use crate::shaper::{Direction, FontKey, FontMetrics, ShapedGlyph, Shaper, TextStyle};
@@ -227,12 +248,20 @@ actions!(
         SelectAll,
         /// Clears the selection.
         ClearSelection,
-        /// Goes to the next find match.
+        /// Goes to the next find match. Without a query the key goes on.
         FindNext,
-        /// Goes to the previous find match.
+        /// Goes to the previous find match. Without a query the key goes on.
         FindPrevious,
         /// Clears the find query.
         ClearFind,
+        /// Goes to the next link. After the last one the key goes on.
+        NextLink,
+        /// Goes to the previous link. Before the first one the key goes on.
+        PreviousLink,
+        /// Follows the link the keyboard is at. Without one the key goes on.
+        OpenLink,
+        /// Follows it beside the page. Without one the key goes on.
+        OpenLinkBeside,
     ]
 );
 
@@ -242,7 +271,7 @@ pub const KEY_CONTEXT: &str = "DocumentFlow";
 /// Binds the view's keys in its key context. `secondary` is the command key on macOS and
 /// control elsewhere.
 pub fn init(cx: &mut App) {
-    let bindings: [(&str, Box<dyn Action>); 18] = [
+    let bindings: [(&str, Box<dyn Action>); 22] = [
         ("up", Box::new(ScrollLineUp)),
         ("down", Box::new(ScrollLineDown)),
         ("pageup", Box::new(ScrollPageUp)),
@@ -261,6 +290,11 @@ pub fn init(cx: &mut App) {
         ("enter", Box::new(FindNext)),
         ("secondary-shift-g", Box::new(FindPrevious)),
         ("shift-enter", Box::new(FindPrevious)),
+        ("tab", Box::new(NextLink)),
+        ("shift-tab", Box::new(PreviousLink)),
+        // Of two for one key the later comes first, and the other when that lets the key go on.
+        ("enter", Box::new(OpenLink)),
+        ("secondary-enter", Box::new(OpenLinkBeside)),
     ];
     let context = KeyBindingContextPredicate::parse(KEY_CONTEXT)
         .ok()
@@ -278,13 +312,14 @@ pub fn init(cx: &mut App) {
 /// What the view tells its embedder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DocumentFlowEvent {
-    /// A link was clicked (pressed and released without dragging). The view does not
-    /// navigate.
+    /// A link was clicked (pressed and released without dragging), or followed with the keyboard or by
+    /// assistive technology. The view does not navigate.
     LinkClicked {
         /// The link's target, as written in the document.
         href: String,
         /// The user wants it beside this page and not in its place: it was clicked with the middle
-        /// button, or with the secondary key held (command on macOS, control elsewhere).
+        /// button, or with the secondary key held (command on macOS, control elsewhere), or Enter was
+        /// pressed with that.
         split: bool,
     },
     /// The pointer came to rest on a link (`Some`), or left the links (`None`): sent when it
@@ -337,6 +372,7 @@ pub struct DocumentFlow {
     /// The sources of the document's images, each once, in its order.
     sources: Vec<String>,
     autoscroll: AutoscrollParams,
+    _tabs: Subscription,
 }
 
 impl EventEmitter<DocumentFlowEvent> for DocumentFlow {}
@@ -360,12 +396,13 @@ impl DocumentFlow {
     pub fn with_theme(theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
             flow: Flow::new(GpuiShaper::new(window), theme),
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
             drag: DragState::Idle,
             hovered: None,
             images: HashMap::new(),
             sources: Vec::new(),
             autoscroll: AutoscrollParams::default(),
+            _tabs: cx.observe_keystrokes(Self::tabbed),
         }
     }
 
@@ -554,6 +591,62 @@ impl DocumentFlow {
         cx.notify();
     }
 
+    /// Where the link the keyboard is at leads, as written in the document, for an embedder that shows
+    /// it. The view notifies when it goes to another.
+    pub fn keyboard_link_target(&self) -> Option<&str> {
+        self.flow.keyboard_link_target()
+    }
+
+    /// Takes the keyboard to the next link, or to the one before ([`Flow::step_link`]). `false` when
+    /// there is none that way, and then it is at none.
+    pub fn step_link(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
+        let was = self.flow.keyboard_link().is_some();
+        let found = self.flow.step_link(forward);
+        if was || found {
+            cx.notify();
+        }
+        found
+    }
+
+    /// The keyboard is at no link any more.
+    pub fn leave_link(&mut self, cx: &mut Context<Self>) {
+        if self.flow.leave_link() {
+            cx.notify();
+        }
+    }
+
+    /// Follows the link the keyboard is at, beside the page if `split`. It stays at that link, for the
+    /// page may stay. The key goes on when there is none.
+    fn open_link(&mut self, split: bool, cx: &mut Context<Self>) {
+        match self.flow.keyboard_link_target() {
+            Some(href) => {
+                let href = href.to_owned();
+                cx.emit(DocumentFlowEvent::LinkClicked { href, split });
+            }
+            None => cx.propagate(),
+        }
+    }
+
+    /// A key was pressed in a window, and what it does is done. If it was Tab, and it brought the
+    /// focus here, it goes on to the first link in view, or with shift to the last. One that went from
+    /// link to link is at one.
+    fn tabbed(&mut self, event: &KeystrokeEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = &event.keystroke;
+        let back = key.modifiers.shift;
+        let only_shift = Modifiers {
+            shift: back,
+            ..Default::default()
+        };
+        if key.key == "tab"
+            && key.modifiers == only_shift
+            && event.action.is_some()
+            && self.focus.is_focused(window)
+            && self.flow.keyboard_link().is_none()
+        {
+            self.step_link(!back, cx);
+        }
+    }
+
     /// The selection as plain text.
     pub fn selected_text(&self) -> String {
         self.flow.selected_text()
@@ -729,7 +822,15 @@ impl DocumentFlow {
 
 impl Render for DocumentFlow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let told = Rc::<RefCell<Told>>::default();
+        let of_frame = told.clone();
         div()
+            // Its id and role make what has the focus a node for assistive technology, which it must be
+            // to have an active descendant.
+            .id("document-flow")
+            .test_support()
+            .role(accesskit::Role::Document)
+            .a11y_synthetic_children(move |builder| of_frame.borrow_mut().push(builder))
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
             .size_full()
@@ -767,18 +868,120 @@ impl Render for DocumentFlow {
             .on_action(cx.listener(|this, _: &CopyMarkdown, _, cx| this.copy_markdown(cx)))
             .on_action(cx.listener(|this, _: &SelectAll, _, cx| this.select_all(cx)))
             .on_action(cx.listener(|this, _: &ClearSelection, _, cx| {
+                this.flow.leave_link();
                 this.flow.clear_selection();
                 cx.emit(DocumentFlowEvent::SelectionChanged);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &FindNext, _, cx| {
+                if this.flow.finder().query().is_none() {
+                    return cx.propagate();
+                }
                 this.find_next(cx);
             }))
             .on_action(cx.listener(|this, _: &FindPrevious, _, cx| {
+                if this.flow.finder().query().is_none() {
+                    return cx.propagate();
+                }
                 this.find_previous(cx);
             }))
             .on_action(cx.listener(|this, _: &ClearFind, _, cx| this.clear_find(cx)))
-            .child(FlowElement { view: cx.entity() })
+            .on_action(cx.listener(|this, _: &NextLink, _, cx| {
+                if !this.step_link(true, cx) {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &PreviousLink, _, cx| {
+                if !this.step_link(false, cx) {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &OpenLink, _, cx| this.open_link(false, cx)))
+            .on_action(cx.listener(|this, _: &OpenLinkBeside, _, cx| this.open_link(true, cx)))
+            .child(FlowElement {
+                view: cx.entity(),
+                told,
+            })
+    }
+}
+
+// --- Assistive technology ------------------------------------------------------------------------
+
+/// A node of what assistive technology is told of a document.
+struct ToldNode {
+    /// Its block, and the byte its text begins at if it is a link.
+    key: (usize, Option<u32>),
+    node: accesskit::Node,
+    /// Where it leads, if it is a link.
+    href: Option<String>,
+    /// The keyboard is at it.
+    current: bool,
+}
+
+/// What assistive technology is told of `flow`: the text of each block in view, one node each, so
+/// screen readers can read what is on screen, and after it the block's links in view.
+fn nodes<S: Shaper>(flow: &Flow<S>) -> Vec<ToldNode> {
+    let mut links = flow.links_in_view().into_iter().peekable();
+    let mut out = Vec::new();
+    for (block, text) in flow.visible_text() {
+        if !text.is_empty() {
+            let mut node = accesskit::Node::new(accesskit::Role::Paragraph);
+            node.set_label(text);
+            out.push(ToldNode {
+                key: (block, None),
+                node,
+                href: None,
+                current: false,
+            });
+        }
+        while let Some(link) = links.next_if(|link| link.block == block) {
+            out.push(link_node(flow, &link));
+        }
+    }
+    out
+}
+
+fn link_node<S: Shaper>(flow: &Flow<S>, link: &DocLink) -> ToldNode {
+    let href = flow.index().link_target(link).unwrap_or_default();
+    let mut node = accesskit::Node::new(accesskit::Role::Link);
+    node.set_label(flow.index().link_text(link));
+    node.set_url(href);
+    node.add_action(accesskit::Action::Click);
+    ToldNode {
+        key: (link.block, Some(link.range.start)),
+        node,
+        href: Some(href.to_owned()),
+        current: flow.keyboard_link() == Some(link),
+    }
+}
+
+/// What assistive technology is told of the document in one frame. Nothing while there is none.
+#[derive(Default)]
+struct Told {
+    /// Of what is in view, once that is laid out.
+    nodes: Vec<ToldNode>,
+    /// The links told, by the ids their nodes were given, and where each leads.
+    links: Vec<(accesskit::NodeId, String)>,
+}
+
+impl Told {
+    /// Puts the nodes in the tree of the frame, below that of the view.
+    fn push(&mut self, builder: &mut A11ySubtreeBuilder) {
+        for ToldNode {
+            key,
+            node,
+            href,
+            current,
+        } in self.nodes.drain(..)
+        {
+            let id = builder.synthetic_node_id(key);
+            builder.push_child(id, node);
+            if current {
+                // It counts while the view has the focus.
+                builder.parent_node().set_active_descendant(id);
+            }
+            self.links.extend(href.map(|href| (id, href)));
+        }
     }
 }
 
@@ -786,6 +989,8 @@ impl Render for DocumentFlow {
 
 struct FlowElement {
     view: gpui_kit::Entity<DocumentFlow>,
+    /// What the element around it tells assistive technology.
+    told: Rc<RefCell<Told>>,
 }
 
 impl IntoElement for FlowElement {
@@ -794,12 +999,6 @@ impl IntoElement for FlowElement {
     fn into_element(self) -> Self {
         self
     }
-}
-
-/// What prepaint hands paint.
-struct Prepainted {
-    hitbox: Hitbox,
-    a11y: Vec<(usize, String)>,
 }
 
 fn hsla(c: Color) -> Hsla {
@@ -859,10 +1058,10 @@ impl Painter for GpuiPainter<'_> {
 
 impl Element for FlowElement {
     type RequestLayoutState = ();
-    type PrepaintState = Prepainted;
+    type PrepaintState = Hitbox;
 
     fn id(&self) -> Option<ElementId> {
-        Some(ElementId::Name("document-flow".into()))
+        None
     }
 
     fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
@@ -890,7 +1089,7 @@ impl Element for FlowElement {
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
-    ) -> Prepainted {
+    ) -> Hitbox {
         let keep_scrolling = self.view.update(cx, |this, _| {
             this.flow
                 .set_viewport(lu(bounds.size.width), lu(bounds.size.height));
@@ -901,18 +1100,10 @@ impl Element for FlowElement {
         if keep_scrolling {
             window.request_animation_frame();
         }
-        let a11y = self
-            .view
-            .read(cx)
-            .flow
-            .visible_text()
-            .into_iter()
-            .map(|(b, t)| (b, t.to_owned()))
-            .collect();
-        Prepainted {
-            hitbox: window.insert_hitbox(bounds, HitboxBehavior::Normal),
-            a11y,
+        if window.is_a11y_active() {
+            self.told.borrow_mut().nodes = nodes(&self.view.read(cx).flow);
         }
+        window.insert_hitbox(bounds, HitboxBehavior::Normal)
     }
 
     fn paint(
@@ -921,13 +1112,13 @@ impl Element for FlowElement {
         _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         _: &mut (),
-        pre: &mut Prepainted,
+        pre: &mut Hitbox,
         window: &mut Window,
         cx: &mut App,
     ) {
         let origin = bounds.origin;
         // The pointer's cursor: a hand over links, an I-beam over the rest.
-        let hovered_link = pre.hitbox.is_hovered(window).then(|| {
+        let hovered_link = pre.is_hovered(window).then(|| {
             let local = window.mouse_position() - origin;
             self.view.update(cx, |this, _| {
                 this.flow
@@ -936,8 +1127,8 @@ impl Element for FlowElement {
             })
         });
         match hovered_link {
-            Some(true) => window.set_cursor_style(CursorStyle::PointingHand, &pre.hitbox),
-            Some(false) => window.set_cursor_style(CursorStyle::IBeam, &pre.hitbox),
+            Some(true) => window.set_cursor_style(CursorStyle::PointingHand, pre),
+            Some(false) => window.set_cursor_style(CursorStyle::IBeam, pre),
             None => {}
         }
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
@@ -951,13 +1142,23 @@ impl Element for FlowElement {
             let focus = view.focus.is_focused(painter.window);
             view.flow.paint(&mut painter, focus);
         });
+        for (id, href) in self.told.borrow_mut().links.drain(..) {
+            let view = self.view.clone();
+            window.on_a11y_action(id, accesskit::Action::Click, move |_, _, cx| {
+                let (href, split) = (href.clone(), false);
+                view.update(cx, |_, cx| {
+                    cx.emit(DocumentFlowEvent::LinkClicked { href, split });
+                });
+            });
+        }
 
         let view = self.view.clone();
-        let hitbox = pre.hitbox.clone();
+        let hitbox = pre.clone();
         window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble || !hitbox.is_hovered(window) {
                 return;
             }
+            view.update(cx, |this, cx| this.leave_link(cx));
             if ev.button == MouseButton::Middle {
                 view.update(cx, |this, cx| this.middle_down(ev.position - origin, cx));
             }
@@ -971,7 +1172,7 @@ impl Element for FlowElement {
             cx.stop_propagation();
         });
         let view = self.view.clone();
-        let hitbox = pre.hitbox.clone();
+        let hitbox = pre.clone();
         window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble {
                 return;
@@ -991,7 +1192,7 @@ impl Element for FlowElement {
             }
         });
         let view = self.view.clone();
-        let hitbox = pre.hitbox.clone();
+        let hitbox = pre.clone();
         window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble {
                 return;
@@ -1011,7 +1212,7 @@ impl Element for FlowElement {
             }
         });
         let view = self.view.clone();
-        let hitbox = pre.hitbox.clone();
+        let hitbox = pre.clone();
         window.on_mouse_event(move |ev: &ScrollEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble || !hitbox.should_handle_scroll(window) {
                 return;
@@ -1024,22 +1225,90 @@ impl Element for FlowElement {
             cx.stop_propagation();
         });
     }
+}
 
-    fn a11y_role(&self) -> Option<accesskit::Role> {
-        Some(accesskit::Role::Document)
-    }
+#[cfg(all(test, feature = "testing"))]
+mod tests {
+    use rweb::doc::{InlineSpan, ListBlock};
 
-    fn a11y_synthetic_children(&mut self, pre: &mut Prepainted, builder: &mut A11ySubtreeBuilder) {
-        // The visible blocks' text, one node per block, so screen readers can read what is
-        // on screen.
-        for (block, text) in &pre.a11y {
-            if text.is_empty() {
-                continue;
-            }
-            let id = builder.synthetic_node_id(block);
-            let mut node = accesskit::Node::new(accesskit::Role::Paragraph);
-            node.set_label(text.as_str());
-            builder.push_child(id, node);
+    use super::*;
+    use crate::testing::harfrust_shaper;
+
+    #[test]
+    fn assistive_technology_is_told_of_the_links_in_view() {
+        use accesskit::Role;
+        let link = |href: &str, text: &str| InlineSpan::link(href, text);
+        let bold = InlineSpan::Link {
+            href: "/bold".into(),
+            spans: vec![InlineSpan::text("a "), InlineSpan::strong("bold one")],
+        };
+        let item = DocBlock::paragraph([link("/item", "an item")]);
+        let mut doc = Document::new()
+            .block(DocBlock::paragraph([
+                link("/one", "one"),
+                InlineSpan::text(" and "),
+                bold,
+            ]))
+            .block(DocBlock::Rule)
+            .block(ListBlock::bulleted(["plain"]).item([item]).into());
+        for _ in 0..60 {
+            doc = doc.block(DocBlock::text("filler"));
         }
+        doc = doc.block(DocBlock::paragraph([link("/far", "far")]));
+        let mut flow = Flow::new(harfrust_shaper(), Theme::default());
+        flow.set_viewport(Lu::whole_px(600), Lu::whole_px(150));
+        flow.set_document(doc);
+        flow.prepare();
+        // Each text as before, and after it its links: what they say, where they lead, and that they
+        // can be clicked. That of the one the keyboard is at is the one that is current.
+        type Said = (Role, String, Option<String>, bool, bool);
+        let told = |flow: &Flow<_>| -> Vec<Said> {
+            let click = accesskit::Action::Click;
+            let said = nodes(flow).into_iter().map(|n| {
+                assert_eq!(n.node.url(), n.href.as_deref());
+                let label = n.node.label().unwrap_or_default().to_owned();
+                let clicks = n.node.supports_action(click);
+                (n.node.role(), label, n.href, clicks, n.current)
+            });
+            said.collect()
+        };
+        let text = |text: &str| (Role::Paragraph, text.to_owned(), None, false, false);
+        let link = |text: &str, href: &str, current| {
+            (
+                Role::Link,
+                text.to_owned(),
+                Some(href.to_owned()),
+                true,
+                current,
+            )
+        };
+        let expected = |at: usize| {
+            [
+                text("one and a bold one"),
+                link("one", "/one", at == 1),
+                link("a bold one", "/bold", at == 2),
+                text("plain\nan item"),
+                link("an item", "/item", at == 3),
+            ]
+        };
+        assert_eq!(told(&flow)[..5], expected(0));
+        assert!(told(&flow)[5..].iter().all(|said| *said == text("filler")));
+        for at in 1..4 {
+            assert!(flow.step_link(true));
+            assert_eq!(told(&flow)[..5], expected(at));
+        }
+        // No two have the same key, for they would have the same id.
+        let keys = nodes(&flow).into_iter().map(|n| n.key);
+        let keys: std::collections::HashSet<_> = keys.collect();
+        assert_eq!(keys.len(), told(&flow).len());
+        // Of a block that is in view in part, the links that are.
+        flow.scroll_to(Lu::whole_px(24));
+        flow.prepare();
+        assert_eq!(told(&flow)[0], text("one and a bold one"));
+        assert_eq!(told(&flow)[1], text("plain\nan item"));
+        assert!(flow.step_link(true));
+        flow.prepare();
+        let last = told(&flow).pop();
+        assert_eq!(last, Some(link("far", "/far", true)));
     }
 }
