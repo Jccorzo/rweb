@@ -69,9 +69,7 @@ impl StageCommand {
     /// ([`Desks::layout`]). `None` when nothing would come of it.
     pub fn to_move(self, desks: &Desks, rects: &BTreeMap<TabKey, TileRect>) -> Option<StageMove> {
         let mv = self.meant(desks, rects)?;
-        let mut after = desks.clone();
-        after.apply(mv.clone()).ok()?;
-        (after != *desks).then_some(mv)
+        desks.changes(&mv).then_some(mv)
     }
 
     /// The move it stands for, whether or not anything would come of it.

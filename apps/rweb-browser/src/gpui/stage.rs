@@ -83,6 +83,8 @@ impl BrowserWindow {
                     self.navigate_with(tab, cx, BrowserTab::reopen);
                 }
                 StageEffect::Opened(_)
+                | StageEffect::OpenedInBar(_)
+                | StageEffect::MovedToDesk { .. }
                 | StageEffect::FlyToStage(_)
                 | StageEffect::FlyToBar(_)
                 | StageEffect::AutoDocked(_)

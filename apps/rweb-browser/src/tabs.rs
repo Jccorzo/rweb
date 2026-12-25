@@ -154,11 +154,15 @@ impl Tabs {
         let effects = self.desks.apply(mv)?;
         self.pages.resize_with(self.desks.all().len(), Vec::new);
         let desk = self.desks.current_index();
-        let pages = &mut self.pages[desk];
         let new = || BrowserTab::with_web(self.runtime.clone(), self.web.clone());
         for effect in &effects {
+            let pages = &mut self.pages[desk];
             match effect {
-                StageEffect::Opened(_) => pages.push(new()),
+                StageEffect::Opened(_) | StageEffect::OpenedInBar(_) => pages.push(new()),
+                StageEffect::MovedToDesk { index, desk, .. } => {
+                    let page = pages.remove(*index);
+                    self.pages[*desk].push(page);
+                }
                 StageEffect::Reopened { index, .. } => {
                     let history = self.closed.take().map(|tab| tab.history);
                     pages.insert(*index, new().with_history(history.unwrap_or_default()));

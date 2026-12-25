@@ -816,10 +816,16 @@ be done (`StageRefused`), and then nothing changed. The window keeps no second c
   (`BrowserTab::open_link`), so it carries the cookies a link carries: to another site, none that is
   `SameSite=Strict`. This is for a search page the Rust engine shows. The links of an HTML page are
   its web view's: `read_link` refuses, and a result clicked there opens in the search's own square.
-- **The lock.** A locked square is read by nothing but the user: `Tabs::read_square` is what hands one
-  square to another, or to what acts for the user, and it refuses (`ContextRefused::SquareLocked`). It
-  refuses too what is not on screen, what the reading square was told not to read, and anything to a
-  square that was closed meanwhile or whose desk is not in front.
+- **A link in a tab of its own.** `StageMove::OpenLink` opens a link of a square beside that square, where
+  it is the active one, or in the bar, and then the stage stays as it is.
+- **Another desk.** `StageMove::MoveToDesk` takes a tab to the bar of another desk, where it is the last one.
+  It is the same tab: its page goes on, and its lock and what it was told not to read stay. The desk in
+  front stays in front, with what closing the tab would leave there.
+- **The lock.** What a link of a locked square opens is locked too, before it loads. A locked square is read
+  by nothing but the user: `Tabs::read_square` is what hands one square to another, or to what acts for the
+  user, and it refuses (`ContextRefused::SquareLocked`). It refuses too what is not on screen, what the
+  reading square was told not to read, and anything to a square that was closed meanwhile or whose desk is
+  not in front.
 - **A narrow window** (at most 740 pixels) shows the active square, or it and the next one, one above
   the other; a search result that would not show beside its search is active instead of it. The desk's
   splits stay as they were for when the window is wide again. A bar on the left or the right is at the
