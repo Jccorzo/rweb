@@ -22,6 +22,7 @@ use gpui_kit::{
 use super::BrowserWindow;
 use super::stage::{bar_at, window_rect};
 use super::theme::{INK, PAPER, on_paper};
+use crate::about::About;
 use crate::bsp::{Gutter, SplitAxis, TileRect};
 use crate::desks::StageMove;
 use crate::drag::{GOES_TO_BAR, Grab, Ground, Over, Press, Released, StageDrag, out_of_the_way};
@@ -93,6 +94,8 @@ pub(super) struct Pointer {
     pub(super) web: Option<TabKey>,
     /// That press is on a button that opens an overlay, which gives the keyboard back when it closes.
     opens: bool,
+    /// What the right button is being pressed on, where that has a menu ([`super::about`]).
+    pub(super) asks: Option<About>,
 }
 
 impl Pointer {
@@ -197,6 +200,11 @@ impl BrowserWindow {
         // A button heard of the press first, and had it leave the focus.
         let is_on_button = window.default_prevented();
         self.chrome_pressed(window, cx);
+        if let (Handle::Pill(tab), MouseButton::Right) = (handle, event.button) {
+            cx.stop_propagation();
+            self.opener_pressed();
+            return self.show_about(About::Tab(*tab), event.position, cx);
+        }
         if is_on_button {
             return;
         }

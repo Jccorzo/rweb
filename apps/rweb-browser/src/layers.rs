@@ -5,12 +5,14 @@
 //! by [`crate::find`], a page's dialogs by the page). [`Open`] is gathered from there when it is asked
 //! for, and nothing of it is kept a second time.
 
+use crate::about::About;
+use crate::desks::Desks;
 use crate::drag::StageDrag;
 use crate::web::TabKey;
 
 /// An overlay of the browser's: drawn over all of the window, with the keyboard, until it is closed.
 /// There is at most one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Overlay {
     /// What the badge of this tab's page says: the engine that shows it, and under which policy.
     Engine(TabKey),
@@ -18,12 +20,30 @@ pub enum Overlay {
     Menu,
     /// The sheet of the browser's keyboard shortcuts.
     Shortcuts,
+    /// The menu of something the user pressed with the right button, where that was pressed.
+    Context {
+        /// What it is about.
+        about: About,
+        /// Where it stands in the window, in whole pixels.
+        at: (i32, i32),
+    },
     /// The field for a search or a question.
     Composer,
 }
 
+impl Overlay {
+    /// Whether what it is about is still there, with the tabs as `desks` has them. It closes when that goes.
+    pub fn is_there(&self, desks: &Desks) -> bool {
+        match self {
+            Self::Engine(tab) => desks.is_on_screen(*tab),
+            Self::Context { about, .. } => about.is_there(desks),
+            Self::Menu | Self::Shortcuts | Self::Composer => true,
+        }
+    }
+}
+
 /// What is open now.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Open {
     /// Something is dragged over the stage, or a gutter is.
     pub drag: bool,
@@ -40,7 +60,7 @@ pub struct Open {
 }
 
 /// Something that is open, as Escape closes it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Layer {
     /// The drag is given up.
     Drag,
@@ -64,7 +84,7 @@ impl Open {
     pub fn first(&self) -> Option<Layer> {
         let open = |open: bool, layer: Layer| open.then_some(layer);
         open(self.drag, Layer::Drag)
-            .or(self.overlay.map(Layer::Overlay))
+            .or(self.overlay.clone().map(Layer::Overlay))
             .or(open(self.page, Layer::Page))
             .or(open(self.find, Layer::Find))
             .or(open(self.comparison, Layer::Comparison))
@@ -75,7 +95,7 @@ impl Open {
 /// How many things lie over the stage. While there is one, no web view shows: it would be drawn over
 /// them ([`crate::web::WebSurfaces::set_overlays`]). Find, the comparison and the devtools drawer are
 /// beside the squares, and what a page has open is drawn in its own square, so they do not count.
-pub fn covers(overlay: Option<Overlay>, drag: &StageDrag) -> usize {
+pub fn covers(overlay: Option<&Overlay>, drag: &StageDrag) -> usize {
     usize::from(overlay.is_some()) + usize::from(drag.covers())
 }
 
@@ -87,19 +107,23 @@ mod tests {
     use crate::desks::{Desks, StageMove};
     use crate::drag::{Grab, Ground, Press};
 
-    const OVERLAYS: [Overlay; 4] = [
-        Overlay::Engine(1),
-        Overlay::Menu,
-        Overlay::Shortcuts,
-        Overlay::Composer,
-    ];
+    fn overlays() -> [Overlay; 5] {
+        let about = About::Page(1);
+        [
+            Overlay::Engine(1),
+            Overlay::Menu,
+            Overlay::Shortcuts,
+            Overlay::Context { about, at: (0, 0) },
+            Overlay::Composer,
+        ]
+    }
 
     #[test]
     fn escape_closes_the_first_that_is_open() {
-        for overlay in OVERLAYS {
+        for overlay in overlays() {
             let mut open = Open {
                 drag: true,
-                overlay: Some(overlay),
+                overlay: Some(overlay.clone()),
                 page: true,
                 find: true,
                 comparison: true,
@@ -132,11 +156,50 @@ mod tests {
     }
 
     #[test]
+    fn what_an_overlay_is_about_takes_it_along() {
+        // 1 beside 2, and 3 in the bar.
+        let mut desks = Desks::new();
+        desks.apply(StageMove::Open { beside: None }).unwrap();
+        desks.apply(StageMove::Open { beside: None }).unwrap();
+        desks.apply(StageMove::DockToBar(3)).unwrap();
+        let context = |about| Overlay::Context { about, at: (0, 0) };
+        let link = |tab| About::Link {
+            tab,
+            href: "/a".into(),
+        };
+        let there = |desks: &Desks, tab: TabKey| {
+            let of = [
+                Overlay::Engine(tab),
+                context(About::Page(tab)),
+                context(link(tab)),
+                context(About::Tab(tab)),
+            ];
+            of.map(|overlay| overlay.is_there(desks))
+        };
+        assert_eq!(there(&desks, 1), [true; 4]);
+        // One in the bar is seen by its pill alone.
+        assert_eq!(there(&desks, 3), [false, false, false, true]);
+        for (mv, pill) in [
+            (StageMove::DockToBar(1), true),
+            (StageMove::Close(1), false),
+            (StageMove::MoveToDesk { tab: 1, desk: 1 }, false),
+            (StageMove::SwitchDesk(1), false),
+        ] {
+            let mut desks = desks.clone();
+            desks.apply(mv).unwrap();
+            assert_eq!(there(&desks, 1), [false, false, false, pill]);
+            for overlay in [Overlay::Menu, Overlay::Shortcuts, Overlay::Composer] {
+                assert!(overlay.is_there(&desks));
+            }
+        }
+    }
+
+    #[test]
     fn only_what_lies_over_the_stage_covers_it() {
         let nothing = StageDrag::Idle;
         assert_eq!(covers(None, &nothing), 0);
-        for overlay in OVERLAYS {
-            assert_eq!(covers(Some(overlay), &nothing), 1);
+        for overlay in overlays() {
+            assert_eq!(covers(Some(&overlay), &nothing), 1);
         }
         // 1 beside 2.
         let mut desks = Desks::new();
@@ -171,7 +234,7 @@ mod tests {
             drag.moved((600.0, 50.0), &ground);
             assert!(drag.is_moving());
             assert_eq!(covers(None, &drag), over, "{drag:?}");
-            assert_eq!(covers(Some(Overlay::Menu), &drag), 1 + over);
+            assert_eq!(covers(Some(&Overlay::Menu), &drag), 1 + over);
         }
     }
 }

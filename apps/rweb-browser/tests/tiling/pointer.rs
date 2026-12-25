@@ -12,7 +12,7 @@ use rweb_webview::scripted::Call;
 
 use super::bar::tab_on_to;
 use super::commands::{act, called};
-use super::gestures::finds;
+use super::gestures::{finds, in_overlay};
 use super::web_views::html_squares;
 use super::*;
 
@@ -1511,9 +1511,16 @@ async fn what_is_pressed_in_the_chrome_leaves_the_focus_where_it_was(cx: &mut Te
     for button in [MouseButton::Left, MouseButton::Right] {
         for (what, at) in handles {
             mouse(&h, cx, at, button, true);
-            drawn(&h, cx);
-            assert_eq!(field_with_focus(&h, cx), field, "{what}");
+            if button == MouseButton::Left {
+                drawn(&h, cx);
+                assert_eq!(field_with_focus(&h, cx), field, "{what}");
+            }
             mouse(&h, cx, at, button, false);
+            // The right button has a menu there, which gives the keyboard back.
+            if (what, button) == ("its own pill", MouseButton::Right) {
+                assert!(in_overlay(&h, cx));
+                h.press(cx, "escape", 1);
+            }
             assert_eq!(field_with_focus(&h, cx), field, "{what}");
             assert_eq!(in_field(&h, cx, &field), caret, "{what}");
         }

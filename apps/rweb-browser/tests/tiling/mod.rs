@@ -8,6 +8,7 @@ mod find;
 mod focus;
 mod gestures;
 mod given_back;
+mod menus;
 mod pointer;
 mod remembers;
 mod rooms;
@@ -613,6 +614,8 @@ async fn a_press_makes_its_square_the_active_one_and_does_what_it_is_on(cx: &mut
     mouse(&h, cx, ground, MouseButton::Right, true);
     mouse(&h, cx, ground, MouseButton::Right, false);
     assert_eq!(active(&h, cx), two);
+    // The right one has a menu.
+    h.press(cx, "escape", 1);
     // A document stops the press that it selects by.
     server.answer("/long", scripted::Answer::frames(&long_document("/long")));
     let article = beside(&h, cx, "/long").await;

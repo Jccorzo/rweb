@@ -970,7 +970,12 @@ Nothing is on crates.io; every crate has `publish = false`.
     forward do so in the square under the pointer;
   - `secondary-shift-t` opens the tab closed last again (`closed`; `docs/BROWSER.md`, "Closed tabs"): the
     last ten, with their history, the place in each page, the lock, the desk and the place in the bar
-    (`Tabs::to_reopen`, `StageMove::Reopen`, `BrowserTab::reopen`). It is in memory only.
+    (`Tabs::to_reopen`, `StageMove::Reopen`, `BrowserTab::reopen`). It is in memory only;
+  - the right button, or `shift-f10`, opens a menu of what it is pressed on (`about`; `docs/BROWSER.md`,
+    "The menus of the right button"): a tab in the bar, a page, a link in it. New for it are a tab that goes
+    to another desk (`StageMove::MoveToDesk`) and a link that opens in a tab of its own, beside its square
+    or in the bar (`StageMove::OpenLink`), as locked as that square. `BrowserTab::link_address` says where a
+    link leads. An interactive page is told nothing of the right button, and an HTML page keeps its own menu;
   - find goes through every document and every interactive page on the stage (`docs/BROWSER.md`, "Find and
     copy"). Its row is the window's, above the stage; each header says how much was found in its
     square, or that it was not searched, as an HTML page or a 3D scene. The row says which hit of how many

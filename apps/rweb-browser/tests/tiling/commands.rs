@@ -68,12 +68,15 @@ pub(super) struct Row {
     pub(super) focused: bool,
 }
 
-/// The rows of commands that are drawn, whether they can be done now or not, from the top of the first
-/// column on.
+/// The rows of commands that are drawn, or of what was pressed, whether they can be done now or not, from
+/// the top of the first column on.
 pub(super) fn drawn_rows(h: &Harness, cx: &mut TestAppContext) -> Vec<Row> {
     drawn(h, cx);
     h.frame(cx, |w, _| {
-        let is_row = |id: &ElementId| id.to_string().starts_with("command-");
+        let is_row = |id: &ElementId| {
+            let id = id.to_string();
+            id.starts_with("command-") || id.starts_with("about-")
+        };
         let all = w.elements().into_iter();
         let rows = all.filter(|e| e.path().last().is_some_and(is_row));
         let mut rows: Vec<Row> = rows
@@ -379,6 +382,11 @@ async fn the_sheet_has_every_command_in_its_place(cx: &mut TestAppContext) {
     assert!(toggle_list(&h, cx, LISTS[1]));
     let mac = cfg!(target_os = "macos");
     for (id, title, keys) in [
+        (
+            "key-open-a-menu",
+            "Open a menu",
+            if mac { "⇧F10" } else { "Shift+F10" },
+        ),
         (
             "pointer-show-a-tab-beside-the-others",
             "Show a tab beside the others",
@@ -1703,9 +1711,7 @@ async fn every_row_can_be_reached_in_a_short_window(cx: &mut TestAppContext) {
         }
         h.press(cx, "end", 1);
         if id == "shortcuts" {
-            let last = h.frame(cx, |w, _| {
-                w.find("pointer-show-a-tab-beside-the-others").bounds()
-            });
+            let last = h.frame(cx, |w, _| w.find("pointer-open-a-menu").bounds());
             assert!(
                 last.top() > panel.top() && last.bottom() < panel.bottom(),
                 "{last:?}"

@@ -329,6 +329,14 @@ impl PageScrolls {
         }
     }
 
+    /// Where a menu of the element with the focus stands in the window: right below where the last frame
+    /// drew that.
+    pub(super) fn below_focused(&self) -> Option<Point<Pixels>> {
+        let state = self.0.borrow();
+        let at = state.focused.as_ref()?.place.at;
+        Some(point(to_px(at.x), to_px(at.bottom())))
+    }
+
     /// An element, as large as the one it is put in, that notes where node `id`, which has the
     /// focus, is drawn.
     pub(super) fn focused(&self, id: NodeId) -> impl IntoElement + use<> {

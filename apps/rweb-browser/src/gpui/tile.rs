@@ -253,6 +253,7 @@ impl BrowserWindow {
         if new_page {
             // It may have loaded while its tab was not on screen.
             self.await_due(id, cx);
+            self.page_gone(id, window, cx);
         }
         div()
             .size_full()
