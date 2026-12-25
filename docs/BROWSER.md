@@ -616,7 +616,8 @@ find bar, and the bar and the devtools drawer are the window's.
    An HTML page shows in a web view placed exactly over the area (on macOS; elsewhere a page
    saying this build cannot show it); under the web view, and while it is hidden, the area
    names the page's title and address. A page that was not shown names the address and why.
-8. **Devtools drawer**, while open. In a short window it gives way to the rows above the page.
+8. **Devtools drawer**, while open. It takes at most half of what the bar leaves of the window, and less
+   where the rows above the page of a square that is alone need more.
 
 Plain HTTP is refused off loopback, in the URL bar and in links and `Navigator.go`.
 
@@ -790,7 +791,8 @@ closed, web views shown and hidden, timers set, a search result loaded.
   size and not measured, so the first frame after a move is right. Their corners are round and their
   borders thin, that of the active one stronger; the stage behind them has dots where no square is near.
   The devtools drawer is below the stage and takes at most half of what the bar leaves, so that in a
-  short window too the headers and prompts are there.
+  short window too the headers and prompts are there. `stage_layout` reckons with that for one square too,
+  which is higher than it says only where the drawer gives way to the rows above its page.
 - **What moves.** A square whose place changes goes there in a fraction of a second, and what is in it
   is laid out once, as large as it will be there: a page keeps its place and is cut where its square ends
   meanwhile. Nothing of it closes for that, a menu whose anchor is cut off neither. A tab that comes on
@@ -806,10 +808,14 @@ closed, web views shown and hidden, timers set, a search result loaded.
   A long host at the beginning of a title is cut at its start, for its end says whose it is.
   Where there are more than fit they scroll, and the rest of the bar stays in sight. The pill of the
   active tab is scrolled into sight when another tab becomes the active one and when the bar changes, and
-  one the keyboard comes to is too.
+  one the keyboard comes to is too. It stays in sight when a title in the row grows, as that of a new tab
+  does once it has an address, or when a button comes behind the row. One that the user scrolled away is
+  left there.
 - **A click on a pill** makes its square the active one. A docked tab comes in the place of the one square
   there is, or beside several (`Desks::to_show`); with command (control on Linux) held it comes beside in
-  any case. A click on a dot brings that desk to the front, with its squares and what was active on it.
+  any case. A click on a dot brings that desk to the front, with its squares and what was active on it. The
+  button that closes a tab is no part of its pill to the pointer: a press on it that is let go beside it
+  does nothing.
 - **What a tab waits for** shows on its pill while it is not on screen: a bright dot when its page asks for a
   permission, a faint one while it loads (`Tabs::meanwhile`). The request waits, and nothing is granted.
   The dot of a desk has a ring while a page there asks (`Tabs::asks_on`). A locked tab has a shield. These
@@ -819,7 +825,8 @@ closed, web views shown and hidden, timers set, a search result loaded.
   same wherever its square goes, in the bar and behind another desk.
 - **A press** with any button of the mouse makes its square the active one, and then does what it does
   there. Whatever it is on, a menu open in another square closes. One on a row or a button of the
-  browser's leaves the focus where it is in the square, and only ends the typing of an address. A button
+  browser's, on the devtools drawer or beside the squares leaves the focus where it is in the square, and
+  only ends the typing of an address. A button
   in a header acts for its own square, also when the keyboard comes to it from another one.
 - **The keyboard** is the active square's. Tab goes from the last control of a square into the next one,
   which is then the active one. When a square becomes active, or the active one is on screen again, the
@@ -829,12 +836,28 @@ closed, web views shown and hidden, timers set, a search result loaded.
   square that is not active stays in it and gets the focus when the square is made active, unless the
   user goes to something in it themselves. Text that an input method was composing stands as it is when
   the field loses the focus.
+- **Tab and the browser's own.** After the last control of the last page Tab goes on through the browser's
+  buttons in the order they have in the window: the desks, the row of tabs and what is behind it before the
+  headers, or after them where the bar is below or right of the stage; and square by square the header, the
+  answers to what its page asks for and the rows below them. Then it is at the first control of the first
+  page again. Shift+Tab goes the other way. The row of tabs is one stop: the pill of the active tab. From there the
+  arrows go from pill to pill, left and right in a bar and up and down in a rail, and on at the other end
+  after the last one; Home and End go to the first and the last. Enter or Space shows the tab, and Delete
+  (or Backspace, which is the delete key of a Mac) closes it and goes on to the next one, or to the one before
+  (`Desk::after_key`). On a button the keys that scroll a page do nothing. An address half typed stays when
+  Tab goes from its field to a button, for Shift+Tab leads back to it; the typing ends when Tab goes into a
+  page. A dialog that opens in the active square while a button of the browser's has the focus takes it,
+  so that Escape closes it. It takes it neither from an answer to what a page asks for nor from an address
+  being typed, and has it once that is over.
+- **For who cannot see it** every button has its role and its name, the desks and the tabs are two lists of
+  tabs, and what a page asks for is an alert that says it. A pill is called by the title of its tab alone;
+  that the tab is locked, waits for a permission or loads is its description, in the browser's words.
 - **On the way.** A square that is not drawn yet has no focus: the window has it, so every shortcut works,
   and the active square has it again when it lands, unless the user went to something else meanwhile. The
   keys that bring the user into it (its address, find, a prompt) have it land at once. An address half
   typed is there again too.
-- **An empty stage** has no active square: the active tab is one in the bar, and no key scrolls its page
-  or copies from it.
+- **An empty stage** has no active square: the active tab is one in the bar, and no key scrolls its page,
+  copies from it or closes it.
 
 ## Search and AI services
 
@@ -1006,7 +1029,8 @@ line, within the tab's console bound.
 ## Shortcuts
 
 `secondary` is command on macOS and control elsewhere. What a key does to a page, or to its URL bar, it
-does in the active tab.
+does in the active tab. While the stage is empty that is a tab in the bar, where nothing says which one it
+is: `secondary-w`, `secondary-c` and the keys that scroll do nothing then. The others are about that tab.
 
 | Keys | Action |
 |---|---|
@@ -1028,7 +1052,9 @@ does in the active tab.
 | `home`, `end`, `secondary-up`, `secondary-down` | Scroll to the beginning, to the end |
 
 The keys that scroll are a page's after what has the focus: a text field keeps every one of them,
-and `space` presses a focused button, disclosure, checkbox or link, and a box that is clicked.
+and `space` presses a focused button, disclosure, checkbox or link, and a box that is clicked. While a
+button of the browser's has the focus they scroll nothing; the arrows, `home`, `end` and `delete` are keys
+of the row of tabs while it has it ([above](#the-stage-in-the-window)).
 
 They are bound from the vocabulary's list of keys no page may bind (`docs/VIEW.md`, section 12), so
 a page that names one of them for itself is refused when it is read. The keys an interactive page

@@ -3,7 +3,10 @@
 //!
 //! What a page chose of all that is here is its title, and that is an element of its own: the shield
 //! of a locked tab, the dot of one that waits and the button that closes it are others beside it, so no
-//! title can draw one.
+//! title can draw one. To who cannot see it a pill is called by the title alone, and what the signs mean is
+//! its description.
+//!
+//! The row of pills is one stop of Tab, and has keys of its own ([`crate::desks::RowKey`]).
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -12,14 +15,15 @@ use std::time::Duration;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Bounds, BoxShadow, ClickEvent, Context, Hsla, Pixels, Rgba, ScrollHandle,
-    SharedString, TestSupportExt as _, Window, canvas, div, px, rgba,
+    AnyElement, Bounds, BoxShadow, ClickEvent, Context, Hsla, KeyDownEvent, MouseButton,
+    Orientation, Pixels, Rgba, Role, ScrollHandle, SharedString, TestSupportExt as _, Window,
+    canvas, div, px, rgba,
 };
 
 use super::BrowserWindow;
 use super::theme::{BAR_PX, Colors, Icon, RAIL_PX, chrome_button, icon, of_chrome, sign_button};
 use crate::bsp::TileRect;
-use crate::desks::{DockEdge, MobileStageMode, StageMove};
+use crate::desks::{DockEdge, MobileStageMode, RowKey, StageMove};
 use crate::tabs::Meanwhile;
 use crate::web::TabKey;
 
@@ -48,15 +52,17 @@ pub struct BarPlaces {
     pub pills: BTreeMap<TabKey, TileRect>,
 }
 
-/// What the row of pills was last scrolled for. It is again when one of these changes, and else the user
-/// scrolls it as they like.
+/// The pill that was last to be in sight in the row of them, and what that hangs on
+/// ([`BrowserWindow::keep_in_sight`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct InSight {
-    active: TabKey,
-    /// The tab whose pill, or the button on it, the keyboard has.
-    held: Option<TabKey>,
+    tab: TabKey,
+    /// Where in the row it is.
+    at: usize,
     /// Where the bar is, so where the row is and how long.
     bar: TileRect,
+    /// What the buttons behind the row show that are not always there, or not always as wide.
+    behind: [Option<&'static str>; 2],
 }
 
 /// How a pill looks.
@@ -92,14 +98,21 @@ impl BrowserWindow {
             .borrow_mut()
             .pills
             .retain(|tab, _| tabs.contains(tab));
-        self.bring_pill_into_sight(&tabs, window, cx);
+        let stop = self.stop_of_row(&tabs, window);
+        self.keep_in_sight(stop, &tabs, window, cx);
         let pills: Vec<AnyElement> = tabs
             .iter()
-            .filter_map(|tab| self.render_pill(*tab, edge.is_side(), now, cx))
+            .filter_map(|tab| self.render_pill(*tab, *tab == stop, edge.is_side(), now, cx))
             .collect();
         let row = div()
             .id("pills")
             .test_support()
+            .role(Role::TabList)
+            .aria_label("Tabs")
+            .aria_orientation(match edge.is_side() {
+                true => Orientation::Vertical,
+                false => Orientation::Horizontal,
+            })
             .track_scroll(&self.bar_scroll)
             .flex()
             .gap(px(6.))
@@ -162,31 +175,89 @@ impl BrowserWindow {
             .into_any_element()
     }
 
-    /// Scrolls the row of pills to the one the keyboard came to, or to that of the active tab when that is
-    /// another one than before or the bar changed: once, so that who scrolls on after that can.
-    fn bring_pill_into_sight(
+    /// The tab of `tabs` whose pill Tab goes to, the one of the row: the one the keyboard is on, or else
+    /// the active one. The keys of the row go on from there ([`BrowserWindow::pill_key`]).
+    fn stop_of_row(&self, tabs: &[TabKey], window: &Window) -> TabKey {
+        let has_keyboard = |tab: &TabKey| {
+            let ui = self.ui.get(tab);
+            ui.is_some_and(|ui| ui.pill_focus.is_focused(window))
+        };
+        let held = tabs.iter().copied().find(has_keyboard);
+        held.unwrap_or(self.active_id())
+    }
+
+    /// Scrolls the row of the pills of `tabs` to that of `tab` when it was another one before or the bar
+    /// changed. As long as it is in sight it stays so, whatever grows in the row or comes behind it. One
+    /// that the user scrolled away is left there.
+    fn keep_in_sight(
         &mut self,
+        tab: TabKey,
         tabs: &[TabKey],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let held = tabs.iter().copied().find(|tab| {
-            let ui = self.ui.get(tab);
-            ui.is_some_and(|ui| ui.pill_focus.iter().any(|focus| focus.is_focused(window)))
-        });
+        let Some(at) = tabs.iter().position(|t| *t == tab) else {
+            return;
+        };
         let now = InSight {
-            active: self.active_id(),
-            held,
+            tab,
+            at,
             bar: self.bar_and_room(window).0,
+            behind: [
+                self.one_or_two().map(|(_, text, _)| text),
+                self.tabs.desks().spread_or_solo().map(|_| "a sign"),
+            ],
         };
         let before = self.in_sight.replace(now);
-        if before == Some(now) {
+        let as_before = before.filter(|before| (before.tab, before.bar) == (tab, now.bar));
+        if as_before.is_some_and(|before| !is_in_sight(&self.bar_scroll, before.at)) {
             return;
         }
-        let came_to = held.filter(|_| before.is_none_or(|before| before.held != held));
-        let wanted = came_to.unwrap_or(now.active);
-        if let Some(at) = tabs.iter().position(|tab| *tab == wanted) {
-            into_sight(&self.bar_scroll, at, window, cx);
+        // How wide the pills are is known of this frame, and how long the row is only of the last one: so
+        // where that may change it is done again after this one.
+        self.bar_scroll.scroll_to_item(at);
+        if before != Some(now) {
+            let scroll = self.bar_scroll.clone();
+            cx.on_next_frame(window, move |_, _, cx| {
+                // Most often it is in sight by then, and another frame would be for nothing.
+                if !is_in_sight(&scroll, at) {
+                    scroll.scroll_to_item(at);
+                    cx.notify();
+                }
+            });
+        }
+    }
+
+    /// Key `event` was pressed while the pill of tab `id` has the keyboard: what is one of the row's
+    /// ([`RowKey`]) goes on to another pill, or closes the tab.
+    fn pill_key(
+        &mut self,
+        id: TabKey,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let desks = self.tabs.desks();
+        let k = &event.keystroke;
+        let key = RowKey::named(&k.key, desks.bar_edge()).filter(|_| !k.modifiers.modified());
+        let Some(key) = key else { return };
+        cx.stop_propagation();
+        let mut to = desks.current().after_key(key, id);
+        if key == RowKey::Close {
+            if event.is_held {
+                // One tab for one press.
+                return;
+            }
+            self.close_tab_of(id, window, cx);
+            // After the last one there is an empty one.
+            to = to.or(Some(self.active_id()));
+        }
+        let to = to.and_then(|to| self.ui.get(&to));
+        if let Some(pill) = to.map(|ui| ui.pill_focus.clone()) {
+            // This is later than what a move of the stage wanted the focus for.
+            self.refocus = false;
+            self.take_focus(&pill, window, cx);
+            cx.notify();
         }
     }
 
@@ -224,6 +295,7 @@ impl BrowserWindow {
             let button = div()
                 .id(("desk", desk))
                 .test_support()
+                .role(Role::Tab)
                 .aria_label(SharedString::from(label))
                 .aria_selected(desk == front);
             of_chrome(button, colors)
@@ -240,6 +312,10 @@ impl BrowserWindow {
                 .child(ring)
         });
         div()
+            .id("desks")
+            .test_support()
+            .role(Role::TabList)
+            .aria_label("Desks")
             .flex()
             .flex_row()
             .flex_none()
@@ -258,10 +334,11 @@ impl BrowserWindow {
     }
 
     /// The pill of tab `id`: what it shows, whether it is on screen, and at `now` whether it just caught
-    /// its card.
+    /// its card. Tab goes to it if it is the `stop` of the row.
     fn render_pill(
         &self,
         id: TabKey,
+        stop: bool,
         rail: bool,
         now: Duration,
         cx: &Context<Self>,
@@ -283,9 +360,20 @@ impl BrowserWindow {
             PillLook::OnScreen | PillLook::Active => inverted,
         };
         let title = SharedString::from(tab.title());
-        let [pill, close] = ui.pill_focus.clone();
+        let pill = ui.pill_focus.clone().tab_stop(stop);
+        let (is_locked, meanwhile) = (desks.is_locked(id), self.tabs.meanwhile(id));
         let close = sign_button(("pill-close", id), "×", "Close tab", written)
-            .track_focus(&close)
+            .aria_description(title.clone())
+            // The keyboard closes a tab from its pill.
+            .tab_stop(false)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    // It is no press of the pill: that would show the tab if it were let go beside this.
+                    this.chrome_pressed(window, cx);
+                    cx.stop_propagation();
+                }),
+            )
             .size(px(18.))
             .rounded_full()
             .when(!active, |d| {
@@ -293,16 +381,21 @@ impl BrowserWindow {
                     .group_hover(PILL, |s| s.opacity(1.))
                     .focus_visible(move |s| s.opacity(1.).border_color(written.text))
             })
-            .on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.close_tab_of(id, window, cx);
-            }));
+            .on_click(cx.listener(move |this, _, window, cx| this.close_tab_of(id, window, cx)));
+        // What the signs on it say, in the browser's words and apart from the title.
+        let signs = is_locked.then_some("Locked").into_iter();
+        let signs: Vec<&str> = signs.chain(meanwhile.map(says)).collect();
         let element = div()
             .id(("pill", id))
             .test_support()
+            .role(Role::Tab)
             .aria_label(title.clone())
+            .when(!signs.is_empty(), |d| d.aria_description(signs.join(". ")))
             .aria_selected(look != PillLook::Docked)
-            .group(PILL);
+            .group(PILL)
+            .on_key_down(cx.listener(move |this, event, window, cx| {
+                this.pill_key(id, event, window, cx);
+            }));
         let element = of_chrome(element, colors)
             .track_focus(&pill)
             .focus_visible(move |s| s.border_color(colors.text).shadow(ring(colors)))
@@ -340,8 +433,8 @@ impl BrowserWindow {
                     this.close_tab_of(id, window, cx);
                 }
             }))
-            .children(desks.is_locked(id).then(locked_sign))
-            .children(self.tabs.meanwhile(id).map(|what| dot(what, colors)))
+            .children(is_locked.then(locked_sign))
+            .children(meanwhile.map(|what| dot(what, colors)))
             .child(
                 div()
                     .id("pill-title")
@@ -372,9 +465,9 @@ impl BrowserWindow {
         let _ = self.apply_stage(mv, cx);
     }
 
-    /// In a narrow window, what shows two squares of several instead of one, or one instead of two. It
-    /// says which.
-    fn one_or_two_button(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    /// In a narrow window, the move that shows two squares of several instead of one, or one instead of
+    /// two, and what its button shows and says.
+    fn one_or_two(&self) -> Option<(StageMove, &'static str, &'static str)> {
         let mv = self.tabs.desks().one_or_two()?;
         let (text, says) = match mv {
             StageMove::SetMobileMode(MobileStageMode::TwoUpSplit) => {
@@ -382,9 +475,14 @@ impl BrowserWindow {
             }
             _ => ("1-Up", "Show one square"),
         };
+        Some((mv, text, says))
+    }
+
+    fn one_or_two_button(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let (_, text, says) = self.one_or_two()?;
         let button = chrome_button("mobile-mode", text, says, self.colors());
         let button = button.on_click(cx.listener(|this, _, _, cx| {
-            if let Some(mv) = this.tabs.desks().one_or_two() {
+            if let Some((mv, ..)) = this.one_or_two() {
                 let _ = this.apply_stage(mv, cx);
             }
         }));
@@ -411,26 +509,33 @@ impl BrowserWindow {
     }
 }
 
-/// Before the title of a tab nothing of which goes to a service.
+/// Before the title of a tab nothing of which goes to a service. Its pill says so in words.
 fn locked_sign() -> impl IntoElement {
     div()
         .id("pill-lock")
         .test_support()
-        .aria_label("Locked")
         .flex_none()
         .child(icon(Icon::Shield { on: true }))
 }
 
-/// Before the title of a tab that is not on screen, while something goes on there.
+/// What the pill of a tab that is not on screen says of `what` goes on there.
+fn says(what: Meanwhile) -> &'static str {
+    match what {
+        Meanwhile::Asks => "Waits for a permission",
+        Meanwhile::Loads => "Loading",
+    }
+}
+
+/// Before the title of a tab that is not on screen, while something goes on there. Its pill says so in
+/// words.
 fn dot(what: Meanwhile, colors: Colors) -> impl IntoElement {
-    let (says, color) = match what {
-        Meanwhile::Asks => ("Waits for a permission", colors.text),
-        Meanwhile::Loads => ("Loading", colors.line_strong),
+    let color = match what {
+        Meanwhile::Asks => colors.text,
+        Meanwhile::Loads => colors.line_strong,
     };
     div()
         .id("pill-dot")
         .test_support()
-        .aria_label(says)
         .flex_none()
         .size(px(6.))
         .rounded_full()
@@ -487,18 +592,12 @@ where
     .right(px(-border))
 }
 
-/// Scrolls what `scroll` is of as far as its child `item` needs to be seen. How much room there is is known
-/// of the last frame, which this one may not be like: so it is done again after it.
-fn into_sight(
-    scroll: &ScrollHandle,
-    item: usize,
-    window: &mut Window,
-    cx: &mut Context<BrowserWindow>,
-) {
-    scroll.scroll_to_item(item);
-    let scroll = scroll.clone();
-    cx.on_next_frame(window, move |_, _, cx| {
-        scroll.scroll_to_item(item);
-        cx.notify();
-    });
+/// Whether child `item` of what `scroll` is of can be seen whole, as they were in the last frame but where
+/// it is scrolled to now.
+fn is_in_sight(scroll: &ScrollHandle, item: usize) -> bool {
+    let Some(item) = scroll.bounds_for_item(item) else {
+        return false;
+    };
+    // A little off is what adding up leaves. The user may scroll by less than a pixel at a time.
+    (item + scroll.offset()).is_contained_within(&scroll.bounds().dilate(px(0.1)))
 }

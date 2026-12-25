@@ -7,14 +7,15 @@
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
 
-use gpui_kit::test::TestEventExt as _;
+use gpui_kit::test::{TestEventExt as _, TestQueryExt as _};
 use gpui_kit::{
-    DevicePixels, Font, FontId, FontMetrics, FontRun, FontWeight, GlyphId, Hsla, LineLayout,
-    Modifiers, NoopTextSystem, PlatformTextSystem, RenderGlyphParams, ScrollDelta, Size,
-    TextRenderingMode, point,
+    DevicePixels, Font, FontId, FontMetrics, FontRun, FontWeight, GlyphId, Hsla, KeyDownEvent,
+    Keystroke, LineLayout, Modifiers, NoopTextSystem, PlatformTextSystem, RenderGlyphParams, Role,
+    ScrollDelta, Size, TextRenderingMode, point,
 };
 use rweb_browser::bsp::{STAGE_PAD_PX, TileRect};
 use rweb_browser::desks::DockEdge;
+use rweb_browser::gpui::Look;
 use rweb_protocol::frame::StreamFlags;
 use rweb_protocol::http::guest_path;
 use rweb_protocol::payload::{GuestBytes, GuestModule, RouteHeader, ServerError};
@@ -23,10 +24,11 @@ use rweb_runtime::guest::ModuleHash;
 
 use super::*;
 
-/// The fonts of a test window that keep what is written with them: its lines in bold as they were laid
-/// out, each cut where it is cut, and the colours of all of its letters.
+/// The fonts of a test window that keep what is written with them: its lines as they were laid out, each
+/// cut where it is cut, those in bold once more, and the colours of all of its letters.
 #[derive(Clone, Default)]
 struct Written {
+    lines: Arc<Mutex<Vec<String>>>,
     bold: Arc<Mutex<Vec<String>>>,
     colors: Arc<Mutex<Vec<Hsla>>>,
 }
@@ -38,6 +40,11 @@ impl Written {
     fn program(&self, cx: &TestAppContext) -> TestAppContext {
         let fonts = Arc::new(self.clone());
         TestAppContext::build_with_text_system(cx.dispatcher.clone(), None, fonts)
+    }
+
+    /// The lines that are new since this was asked last. One that was there in the frame before is not.
+    fn new_lines(&self) -> Vec<String> {
+        std::mem::take(&mut *self.lines.lock().unwrap())
     }
 
     /// The lines in bold that were cut since this was asked last.
@@ -94,6 +101,7 @@ impl PlatformTextSystem for Written {
         NoopTextSystem.rasterize_glyph(params, bounds)
     }
     fn layout_line(&self, text: &str, size: Pixels, runs: &[FontRun]) -> LineLayout {
+        self.lines.lock().unwrap().push(text.to_owned());
         if runs.iter().any(|run| run.font_id == Self::BOLD) {
             self.bold.lock().unwrap().push(text.to_owned());
         }
@@ -1326,6 +1334,42 @@ fn tab_on_to(h: &Harness, cx: &mut TestAppContext, id: impl Into<ElementId>) {
     panic!("Tab does not come to {id:?}");
 }
 
+/// Whether the pill of `tab` has the keyboard.
+fn on_the_pill(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> bool {
+    drawn(h, cx);
+    h.frame(cx, |w, _| {
+        let pill = w.try_find(("pill", tab));
+        pill.is_some_and(|pill| pill.focused() == Some(true))
+    })
+}
+
+/// Goes to the pill of `tab` with the keyboard: with Tab to the one of the row that it stops at, and on
+/// from there with an arrow.
+fn go_to_pill(h: &Harness, cx: &mut TestAppContext, tab: TabKey) {
+    let (row, is_rail) = h.update(cx, |w, _| {
+        let desks = w.tabs().desks();
+        let row: Vec<TabKey> = desks.current().tabs().collect();
+        (row, desks.bar_edge().is_side())
+    });
+    let mut presses = 0;
+    while !row.iter().any(|tab| on_the_pill(h, cx, *tab)) {
+        h.press(cx, "tab", 1);
+        presses += 1;
+        assert!(presses < 80, "Tab does not come to the row");
+    }
+    let mut presses = 0;
+    while !on_the_pill(h, cx, tab) {
+        h.press(cx, if is_rail { "down" } else { "right" }, 1);
+        presses += 1;
+        assert!(presses < row.len(), "the arrows do not come to {tab}");
+    }
+}
+
+/// The tabs of the desk in front, in the order of the bar.
+fn in_the_bar(h: &Harness, cx: &mut TestAppContext) -> Vec<TabKey> {
+    h.update(cx, |w, _| w.tabs().desks().current().tabs().collect())
+}
+
 /// Whether the bar has `id`.
 fn bar_has(h: &Harness, cx: &mut TestAppContext, id: &'static str) -> bool {
     drawn(h, cx);
@@ -1338,12 +1382,13 @@ fn label_on(h: &Harness, cx: &mut TestAppContext, id: impl Into<ElementId>) -> S
     h.frame(cx, |w, _| w.find(id).label().unwrap_or_default().to_owned())
 }
 
-/// What the pill of `tab` has for `id`: how it is called, if it is there.
+/// What the pill of `tab` says besides its title, if it has the sign `id`.
 fn on_pill(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'static str) -> Option<String> {
     drawn(h, cx);
     h.frame(cx, |w, _| {
-        let found = w.within(("pill", tab)).try_find(id);
-        found.map(|e| e.label().unwrap_or_default().to_owned())
+        let has = w.within(("pill", tab)).try_find(id).is_some();
+        let says = pill(w, tab).description().unwrap_or_default().to_owned();
+        has.then_some(says)
     })
 }
 
@@ -1391,6 +1436,25 @@ async fn the_stage_is_where_the_window_says_it_is(cx: &mut TestAppContext) {
             );
         }
     }
+    // One square alone, and how high the rows of the browser's leave it.
+    stage(&h, cx, StageMove::Solo(tabs[1]));
+    for height in [900., 700., 500., 300.] {
+        resize(&h, cx, 1000., height);
+        for drawer in [true, false] {
+            h.frame(cx, |w, cx| {
+                view.update(cx, |b, cx| b.toggle_devtools(w, cx))
+            });
+            drawn(&h, cx);
+            let worked_out = h.update(cx, |w, _| w.stage_layout().rects[&tabs[1]]);
+            let room = height - 40.;
+            let below = if drawer { (room / 2.).min(300.) } else { 0. };
+            assert_eq!(worked_out.h, room - below, "{height}, {drawer}");
+            let at = tile(h.frame(cx, |w, _| w.find(("square", tabs[1])).bounds()));
+            assert!(same(at, worked_out), "{height}, {drawer}: {at:?}");
+        }
+    }
+    stage(&h, cx, StageMove::Spread);
+    let tabs = on_screen(&h, cx);
     for (edge, (width, height), find, drawer) in cases {
         let case = format!("{edge:?}, {width} by {height}, {find}, {drawer}");
         resize(&h, cx, width, height);
@@ -1652,7 +1716,7 @@ async fn a_click_on_a_pill_counts_once(cx: &mut TestAppContext) {
     let by_mouse: fn(&Harness, &mut TestAppContext, TabKey) =
         |h, cx, tab| click_on(h, cx, ("pill", tab));
     let by_keyboard: fn(&Harness, &mut TestAppContext, TabKey) = |h, cx, tab| {
-        tab_on_to(h, cx, ("pill", tab));
+        go_to_pill(h, cx, tab);
         h.press(cx, "enter", 1);
         drawn(h, cx);
     };
@@ -1712,11 +1776,7 @@ async fn a_pill_closes_its_own_tab(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
     let (h, tabs) = squares(cx, &server, &["/draft", "/tall"]).await;
     let [one, two] = tabs[..] else { panic!() };
-    let open = |h: &Harness, cx: &mut TestAppContext| {
-        h.update(cx, |w, _| {
-            w.tabs().desks().current().tabs().collect::<Vec<_>>()
-        })
-    };
+    let open = in_the_bar;
     let shows = |h: &Harness, cx: &mut TestAppContext, tab: TabKey| {
         drawn(h, cx);
         h.frame(cx, |w, _| w.find(("pill-close", tab)).visible())
@@ -1757,15 +1817,13 @@ async fn a_pill_closes_its_own_tab(cx: &mut TestAppContext) {
     h.frame(cx, |w, cx| w.right_click(("pill", docked[2]), cx));
     assert_eq!(open(&h, cx), [one, two, docked[2], docked[3]]);
     assert_eq!((on_screen(&h, cx), active(&h, cx)), (vec![one, two], one));
-    // With the keyboard, for which the button shows too.
-    h.frame(cx, |w, cx| w.hover("stage", cx));
-    assert!(!shows(&h, cx, docked[2]));
-    tab_on_to(&h, cx, ("pill-close", docked[2]));
-    assert!(shows(&h, cx, docked[2]));
-    h.press(cx, "enter", 1);
+    // With the keyboard.
+    go_to_pill(&h, cx, docked[2]);
+    h.press(cx, "delete", 1);
     assert_eq!(open(&h, cx), [one, two, docked[3]]);
     assert_eq!(on_screen(&h, cx), [one, two]);
     // A square, by its button.
+    h.frame(cx, |w, cx| w.hover("stage", cx));
     close(&h, cx, one);
     assert_eq!((on_screen(&h, cx), active(&h, cx)), (vec![two], two));
     let places = h.update(cx, |w, _| w.bar_places());
@@ -2018,10 +2076,667 @@ async fn a_long_row_of_tabs_scrolls_the_active_one_into_sight(cx: &mut TestAppCo
     // The keyboard brings those into sight that it comes to, and the active one after it.
     stage(&h, cx, StageMove::SetDockEdge(DockEdge::Top));
     stage(&h, cx, StageMove::Solo(last));
-    tab_on_to(&h, cx, ("pill", more[2]));
+    go_to_pill(&h, cx, more[2]);
     assert!(shows(&h, cx, more[2]) && !shows(&h, cx, last));
     h.press(cx, "secondary-l", 1);
     assert!(shows(&h, cx, last));
+}
+
+/// Has tab `tab` go to a page whose title is as long as a pill has room for, with `active` the active one
+/// again before a frame was drawn.
+fn grow(h: &Harness, cx: &mut TestAppContext, tab: TabKey, active: TabKey) {
+    h.update(cx, |w, cx| {
+        w.apply_stage(StageMove::Solo(tab), cx).unwrap();
+        w.open_address(ORIGIN, "/the/long/path/of/a/page/that/never/comes", cx);
+        w.apply_stage(StageMove::Solo(active), cx).unwrap();
+    });
+}
+
+#[gpui_kit::test]
+async fn a_pill_in_sight_stays_so_whatever_grows_in_the_row(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    let first = active(&h, cx);
+    let more = open_tabs(&h, cx, 13);
+    let last = more[12];
+    let shows = |h: &Harness, cx: &mut TestAppContext, tab: TabKey| {
+        drawn(h, cx);
+        h.frame(cx, |w, cx| w.simulate_next_frame(cx));
+        drawn(h, cx);
+        h.frame(cx, |w, _| {
+            let row = w.find("pills").bounds().dilate(px(1.));
+            let pill = w.try_find(("pill", tab));
+            pill.is_some_and(|pill| pill.bounds().is_contained_within(&row))
+        })
+    };
+    let wide = |h: &Harness, cx: &mut TestAppContext, tab: TabKey| {
+        drawn(h, cx);
+        h.frame(cx, |w, _| pill(w, tab).bounds().size.width)
+    };
+    assert!(shows(&h, cx, last) && !shows(&h, cx, first));
+    // The page of the active tab comes, and that of one before it.
+    for tab in [last, more[3]] {
+        assert!(wide(&h, cx, tab) < px(120.));
+        grow(&h, cx, tab, last);
+        assert_eq!(wide(&h, cx, tab), px(190.));
+        assert!(shows(&h, cx, last), "{tab}");
+    }
+    // Another button comes behind the row, and goes.
+    resize(&h, cx, 700., 700.);
+    assert!(shows(&h, cx, last) && !bar_has(&h, cx, "mobile-mode"));
+    for mv in [StageMove::Spread, StageMove::Solo(last)] {
+        let has_button = matches!(mv, StageMove::Spread);
+        stage(&h, cx, mv);
+        assert_eq!(active(&h, cx), last);
+        assert_eq!(bar_has(&h, cx, "mobile-mode"), has_button);
+        assert!(shows(&h, cx, last), "{has_button}");
+    }
+    // So does the one the keyboard is on, while another is active.
+    go_to_pill(&h, cx, more[8]);
+    assert!(shows(&h, cx, more[8]) && !shows(&h, cx, last));
+    stage(&h, cx, StageMove::Spread);
+    assert!(bar_has(&h, cx, "mobile-mode") && on_the_pill(&h, cx, more[8]));
+    assert_eq!(active(&h, cx), last);
+    assert!(shows(&h, cx, more[8]));
+    h.press(cx, "tab", 1);
+    assert!(shows(&h, cx, last));
+    // What the user scrolled away is left there.
+    let by = ScrollDelta::Pixels(point(px(0.), px(5000.)));
+    h.frame(cx, |w, cx| w.scroll("pills", by, cx));
+    assert!(shows(&h, cx, first) && !shows(&h, cx, last));
+    stage(&h, cx, StageMove::Solo(last));
+    grow(&h, cx, more[6], last);
+    assert_eq!(wide(&h, cx, more[6]), px(190.));
+    assert!(shows(&h, cx, first) && !shows(&h, cx, last));
+}
+
+#[gpui_kit::test]
+async fn the_row_of_tabs_is_one_stop_of_tab(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    let first = active(&h, cx);
+    let more = open_tabs(&h, cx, 3);
+    let [two, three, four] = more[..] else {
+        panic!()
+    };
+    stage(&h, cx, StageMove::Solo(three));
+    let has_it = |h: &Harness, cx: &mut TestAppContext| {
+        let mut on = in_the_bar(h, cx);
+        on.retain(|tab| on_the_pill(h, cx, *tab));
+        on
+    };
+    // How strong the border of the button is that is next to the row.
+    let on_new_tab = |h: &Harness, cx: &mut TestAppContext| {
+        drawn(h, cx);
+        h.frame(cx, |w, _| {
+            let at = w.find("new-tab").bounds();
+            boxes_at(w, at).iter().any(|q| q.border_color.a > 0.99)
+        })
+    };
+    for (edge, before, after, across) in [
+        (DockEdge::Top, "left", "right", ["up", "down"]),
+        (DockEdge::Right, "up", "down", ["left", "right"]),
+    ] {
+        stage(&h, cx, StageMove::SetDockEdge(edge));
+        // From the desks to that of the active tab, and from there to the button behind the row.
+        tab_on_to(&h, cx, ("desk", 2usize));
+        h.press(cx, "tab", 1);
+        assert_eq!(has_it(&h, cx), [three], "{edge:?}");
+        h.press(cx, "tab", 1);
+        assert!(has_it(&h, cx).is_empty() && on_new_tab(&h, cx), "{edge:?}");
+        h.press(cx, "shift-tab", 1);
+        // The arrows along the row go on in it, round at its ends, and show no tab.
+        for (key, tab) in [
+            (before, two),
+            (before, first),
+            (before, four),
+            (after, first),
+            (after, two),
+            ("end", four),
+            ("home", first),
+            (across[0], first),
+            (across[1], first),
+            ("shift-end", first),
+            (after, two),
+        ] {
+            h.press(cx, key, 1);
+            assert_eq!(has_it(&h, cx), [tab], "{edge:?}, {key}");
+            assert_eq!((on_screen(&h, cx), active(&h, cx)), (vec![three], three));
+        }
+        // It is the one stop as long as the keyboard is there, and then the active one is again.
+        h.press(cx, "tab", 1);
+        assert!(on_new_tab(&h, cx), "{edge:?}");
+        h.press(cx, "shift-tab", 1);
+        assert_eq!(has_it(&h, cx), [three], "{edge:?}");
+        h.press(cx, "tab", 1);
+    }
+}
+
+#[gpui_kit::test]
+async fn delete_closes_the_tab_the_keyboard_is_on_and_goes_on_to_the_next(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft"]).await;
+    let one = tabs[0];
+    let docked = open_tabs(&h, cx, 4);
+    let [two, three, four, five] = docked[..] else {
+        panic!()
+    };
+    stage(&h, cx, StageMove::Solo(one));
+    go_to_pill(&h, cx, three);
+    // The key held down closes no more than one.
+    let held = |h: &Harness, cx: &mut TestAppContext| {
+        h.frame(cx, |w, cx| {
+            let held = KeyDownEvent {
+                keystroke: Keystroke::parse("delete").unwrap(),
+                is_held: true,
+                prefer_character_input: false,
+            };
+            w.dispatch_event(held.to_platform_input(), cx);
+        });
+    };
+    for (key, left, to) in [
+        ("delete", vec![one, two, four, five], four),
+        ("backspace", vec![one, two, five], five),
+        // The last one leaves it to the one before.
+        ("delete", vec![one, two], two),
+    ] {
+        h.press(cx, key, 1);
+        held(&h, cx);
+        assert_eq!(in_the_bar(&h, cx), left);
+        assert!(on_the_pill(&h, cx, to), "{key}: {to}");
+        assert_eq!((on_screen(&h, cx), active(&h, cx)), (vec![one], one));
+    }
+    // The active one too: what comes in its place on the stage does not take the keyboard along.
+    h.press(cx, "home", 1);
+    h.press(cx, "delete", 1);
+    rest(&h, cx);
+    assert_eq!(in_the_bar(&h, cx), [two]);
+    assert!(on_the_pill(&h, cx, two));
+    // And the only one, which leaves an empty one.
+    h.press(cx, "delete", 1);
+    rest(&h, cx);
+    let left = in_the_bar(&h, cx);
+    assert!(left.len() == 1 && left != [two]);
+    assert!(on_the_pill(&h, cx, left[0]));
+    // A shortcut works from there.
+    h.press(cx, "secondary-l", 1);
+    assert!(is_typing(&h, cx, left[0]));
+}
+
+#[gpui_kit::test]
+async fn a_press_on_the_button_of_a_pill_is_none_on_the_pill(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft"]).await;
+    let one = tabs[0];
+    let docked = open_tabs(&h, cx, 2);
+    stage(&h, cx, StageMove::Solo(one));
+    let places = |h: &Harness, cx: &mut TestAppContext, tab: TabKey| {
+        drawn(h, cx);
+        h.frame(cx, |w, _| {
+            let pill = w.within(("pill", tab));
+            let close = pill.find(("pill-close", tab)).bounds().center();
+            (close, pill.find("pill-title").bounds().center())
+        })
+    };
+    // Let go beside it on the pill it does nothing but end the typing of an address.
+    push(&h, cx, one, "url");
+    let (close, title) = places(&h, cx, docked[0]);
+    mouse(&h, cx, close, MouseButton::Left, true);
+    mouse(&h, cx, title, MouseButton::Left, false);
+    rest(&h, cx);
+    assert_eq!((on_screen(&h, cx), active(&h, cx)), (vec![one], one));
+    assert_eq!(in_the_bar(&h, cx).len(), 3);
+    assert!(!is_typing(&h, cx, one));
+    // Nor does one on the pill close the tab.
+    mouse(&h, cx, title, MouseButton::Left, true);
+    mouse(&h, cx, close, MouseButton::Left, false);
+    rest(&h, cx);
+    assert_eq!(on_screen(&h, cx), [docked[0]]);
+    assert_eq!(in_the_bar(&h, cx).len(), 3);
+    // The middle button closes it there as it does anywhere on the pill.
+    let (close, _) = places(&h, cx, docked[1]);
+    mouse(&h, cx, close, MouseButton::Middle, true);
+    mouse(&h, cx, close, MouseButton::Middle, false);
+    assert_eq!(in_the_bar(&h, cx), [one, docked[0]]);
+}
+
+#[gpui_kit::test]
+async fn no_key_closes_a_tab_that_nobody_sees(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/tall", "/draft", "/counter"]).await;
+    stage(&h, cx, StageMove::Solo(tabs[2]));
+    push(&h, cx, tabs[2], "dock");
+    assert!(on_screen(&h, cx).is_empty());
+    h.press(cx, "secondary-w", 2);
+    assert_eq!(in_the_bar(&h, cx), tabs);
+    // The one the user looks at.
+    click_on(&h, cx, ("pill", tabs[1]));
+    h.press(cx, "secondary-w", 1);
+    assert_eq!(in_the_bar(&h, cx), [tabs[0], tabs[2]]);
+}
+
+// --- Who cannot see it --------------------------------------------------------------------------
+
+/// What the window draws that has a name or a state and no role, or is a label without a value, which is
+/// what one is called by: nobody is told of it who cannot see it.
+fn untold(h: &Harness, cx: &mut TestAppContext) -> Vec<String> {
+    drawn(h, cx);
+    h.frame(cx, |w, _| {
+        let all = w.elements().into_iter();
+        let untold = all.filter(|e| match e.role() {
+            None => e.label().is_some() || e.selected().is_some(),
+            Some(role) => role == Role::Label && e.value().is_none(),
+        });
+        untold.map(|e| format!("{:?}", e.path().last())).collect()
+    })
+}
+
+const NOTHING: [&str; 0] = [];
+
+#[gpui_kit::test]
+async fn all_that_is_the_browsers_is_told_to_who_cannot_see_it(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let asks = [Capability::ClipboardRead, Capability::ClipboardWrite];
+    let (h, one) = one_that_asks(cx, &server, &asks).await;
+    fixture::serve_page(&server, "/tall", "/tall", CapabilityMask::EMPTY);
+    let two = beside(&h, cx, "/tall").await;
+    stage(&h, cx, StageMove::Focus(one));
+    resize(&h, cx, 1400., 900.);
+    push(&h, cx, one, "prompt-allow-session");
+    let view = h.view.clone();
+    h.frame(cx, |w, cx| {
+        view.update(cx, |b, cx| {
+            b.active_mut().set_notice("The site was updated.".into());
+            b.toggle_devtools(w, cx);
+            b.toggle_engine_info(cx);
+            b.open_find(w, cx);
+        })
+    });
+    assert_eq!(untold(&h, cx), NOTHING);
+    let role = |h: &Harness, cx: &mut TestAppContext, id: &'static str| {
+        in_square(h, cx, one, |s, _| s.find(id).role())
+    };
+    for (id, is) in [
+        ("prompt", Role::AlertDialog),
+        ("prompt-deny", Role::Button),
+        ("pill-0", Role::Button),
+        ("notice", Role::Status),
+        ("find-count", Role::Status),
+        ("engine-info", Role::Dialog),
+        ("url", Role::Button),
+        ("security", Role::Label),
+        ("lock", Role::Button),
+    ] {
+        assert_eq!(role(&h, cx, id), Some(is), "{id}");
+    }
+    let asked = label(&h, cx, one, "prompt");
+    assert!(asked.contains("clipboard"), "{asked}");
+    // The desks and the tabs are lists of their own.
+    h.frame(cx, |w, _| {
+        for (list, says, item) in [
+            ("desks", "Desks", ElementId::from(("desk", 0usize))),
+            ("pills", "Tabs", ("pill", two).into()),
+        ] {
+            assert_eq!(w.find(list).role(), Some(Role::TabList));
+            assert_eq!(w.find(list).label(), Some(says));
+            assert_eq!(w.within(list).find(item).role(), Some(Role::Tab));
+        }
+    });
+
+    // What a tab in the bar is about is said apart from its title, and so is which one a button closes.
+    let title = h.update(cx, |w, _| w.tabs().tab(one).unwrap().title());
+    let says = |h: &Harness, cx: &mut TestAppContext| {
+        drawn(h, cx);
+        h.frame(cx, |w, _| {
+            let (pill, close) = (pill(w, one), w.find(("pill-close", one)));
+            assert_eq!(pill.label(), Some(&*title));
+            assert_eq!(
+                (close.label(), close.description()),
+                (Some("Close tab"), Some(&*title))
+            );
+            pill.description().map(str::to_owned)
+        })
+    };
+    assert_eq!(says(&h, cx), None);
+    stage(&h, cx, StageMove::ToggleLock(one));
+    assert_eq!(says(&h, cx).as_deref(), Some("Locked"));
+    stage(&h, cx, StageMove::DockToBar(one));
+    assert_eq!(
+        says(&h, cx).as_deref(),
+        Some("Locked. Waits for a permission")
+    );
+    stage(&h, cx, StageMove::ToggleLock(one));
+    assert_eq!(says(&h, cx).as_deref(), Some("Waits for a permission"));
+
+    // While a page loads, once it failed, and in a narrow window.
+    let (answer, body) = scripted::Answer::fed();
+    server.answer("/slow", answer);
+    go(&h, cx, "/slow");
+    cx.run_until_parked();
+    assert_eq!(untold(&h, cx), NOTHING);
+    let progress = in_square(&h, cx, two, |s, _| s.find("url-progress"));
+    assert_eq!(progress.role(), Some(Role::ProgressIndicator));
+    assert!(progress.label().is_some());
+    body.push(&failing("no"));
+    body.close();
+    until_it_failed(&h, cx).await;
+    assert_eq!(untold(&h, cx), NOTHING);
+    stage(&h, cx, StageMove::Spread);
+    resize(&h, cx, 600., 700.);
+    assert!(bar_has(&h, cx, "mobile-mode"));
+    assert_eq!(untold(&h, cx), NOTHING);
+
+    // What the browser says in the place of a page, or above one that failed since it was drawn.
+    server.answer(
+        "/text",
+        scripted::Answer::frames(&doc_bytes("/text", "Text")),
+    );
+    go(&h, cx, "/text");
+    h.ready(cx).await;
+    h.update(cx, |w, cx| w.reload(cx));
+    until_it_failed(&h, cx).await;
+    let shown = active(&h, cx);
+    assert!(at(&h, cx, shown, "page-banner").is_some());
+    assert_eq!(untold(&h, cx), NOTHING);
+    let (h, [(one, _), _]) = super::web_views::html_squares(cx).await;
+    assert!(at(&h, cx, one, "page-web").is_some());
+    assert_eq!(untold(&h, cx), NOTHING);
+}
+
+// --- The keyboard and the browser's own ---------------------------------------------------------
+
+/// Whether a text field has the focus.
+fn has_field(h: &Harness, cx: &mut TestAppContext) -> bool {
+    drawn(h, cx);
+    let view = h.view.clone();
+    let field = h.frame(cx, |w, cx| view.read(cx).field_with_focus(w, cx));
+    field.is_some()
+}
+
+#[gpui_kit::test]
+async fn an_address_half_typed_stays_while_the_keyboard_is_on_a_button(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft"]).await;
+    let page = tabs[0];
+    let empty = open_tabs(&h, cx, 1)[0];
+    let begin = |h: &Harness, cx: &mut TestAppContext| {
+        h.press(cx, "secondary-l", 1);
+        h.types(cx, "half");
+    };
+    // Tab in a tab without a page, and back: what was typed is there, and goes on.
+    begin(&h, cx);
+    let field = field_with_focus(&h, cx);
+    h.press(cx, "tab", 1);
+    assert!(!has_field(&h, cx) && is_typing(&h, cx, empty));
+    h.press(cx, "shift-tab", 1);
+    assert_eq!(field_with_focus(&h, cx), field);
+    h.press(cx, "end", 1);
+    h.types(cx, " way");
+    assert_eq!(in_field(&h, cx, &field).0, "half way");
+    // Escape ends it from a button too, and a press anywhere else.
+    h.press(cx, "tab", 1);
+    h.press(cx, "escape", 1);
+    assert!(!is_typing(&h, cx, empty));
+    for id in ["bar", "page", "stage"] {
+        begin(&h, cx);
+        h.press(cx, "tab", 1);
+        assert!(!has_field(&h, cx) && is_typing(&h, cx, empty));
+        let at = h.frame(cx, |w, _| w.find(id).bounds().center());
+        press_at(&h, cx, at);
+        assert!(!is_typing(&h, cx, empty), "{id}");
+        // The page has it, where that was pressed.
+        let in_page = in_square(&h, cx, empty, |s, _| s.find("page").focused());
+        assert_eq!(in_page, Some(id != "bar"));
+    }
+    // So does Tab where it goes on into the page: at once, or by way of all the buttons.
+    stage(&h, cx, StageMove::Solo(page));
+    begin(&h, cx);
+    h.press(cx, "tab", 1);
+    assert!(focused(&h, cx, page, "draft") && !is_typing(&h, cx, page));
+    begin(&h, cx);
+    let mut buttons = 0;
+    loop {
+        h.press(cx, "shift-tab", 1);
+        let in_page = in_square(&h, cx, page, |s, _| s.find("page").focused());
+        if in_page == Some(true) {
+            break;
+        }
+        assert!(is_typing(&h, cx, page), "after {buttons}");
+        buttons += 1;
+        assert!(buttons < 80);
+    }
+    assert!(buttons > 5, "{buttons}");
+    assert!(!is_typing(&h, cx, page));
+}
+
+#[gpui_kit::test]
+async fn a_dialog_has_the_keys_though_a_button_of_the_browsers_had_them(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    let asks = asking(&[Capability::ClipboardRead]);
+    fixture::serve(&server, "/layers", "/layers", asks);
+    go(&h, cx, "/layers");
+    h.ready(cx).await;
+    drawn(&h, cx);
+    let tab = active(&h, cx);
+    let view = h.view.clone();
+    let ask = |h: &Harness, cx: &mut TestAppContext| {
+        h.update(cx, |w, cx| w.click_active_page("ask", cx));
+        assert!(draws(h, cx, tab, "sheet"));
+    };
+    let close = |h: &Harness, cx: &mut TestAppContext| {
+        assert!(focused(h, cx, tab, "name"));
+        h.press(cx, "escape", 1);
+        assert!(!draws(h, cx, tab, "sheet"), "escape closes it");
+    };
+    // Not from an answer the user is about to give, but as soon as it is given.
+    h.frame(cx, |w, cx| view.update(cx, |b, cx| b.focus_prompt(w, cx)));
+    ask(&h, cx);
+    let on_deny = in_square(&h, cx, tab, |s, _| s.find("prompt-deny").focused());
+    assert_eq!(on_deny, Some(true));
+    h.press(cx, "enter", 1);
+    assert!(at(&h, cx, tab, "prompt").is_none());
+    close(&h, cx);
+    // From another button at once.
+    for (key, id) in [("shift-tab", "dock"), ("shift-tab", "lock")] {
+        tab_to(&h, cx, tab, id);
+        ask(&h, cx);
+        close(&h, cx);
+        h.press(cx, key, 1);
+    }
+    // Not from an address that is typed, in its field or on the way round, but once it is left.
+    for presses in [0, 1] {
+        h.press(cx, "secondary-l", 1);
+        h.types(cx, "half");
+        h.press(cx, "shift-tab", presses);
+        ask(&h, cx);
+        assert_eq!(has_field(&h, cx), presses == 0);
+        assert!(!focused(&h, cx, tab, "name") && is_typing(&h, cx, tab));
+        h.press(cx, "escape", 1);
+        assert!(!is_typing(&h, cx, tab));
+        close(&h, cx);
+    }
+}
+
+#[gpui_kit::test]
+async fn a_press_beside_the_pages_leaves_the_caret(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/tall"]).await;
+    let left = tabs[0];
+    let clipboard = asking(&[Capability::ClipboardRead]);
+    fixture::serve_page(&server, "/draft", "/draft", clipboard);
+    let tab = beside(&h, cx, "/draft").await;
+    let view = h.view.clone();
+    h.frame(cx, |w, cx| {
+        view.update(cx, |b, cx| {
+            b.active_mut().set_notice("The site was updated.".into());
+            b.toggle_devtools(w, cx);
+            b.open_find(w, cx);
+        })
+    });
+    drawn(&h, cx);
+    let place = |h: &Harness, cx: &mut TestAppContext, what: &'static str| {
+        if let "prompt-text" | "notice-text" | "find-count" = what {
+            return at(h, cx, tab, what).unwrap().center();
+        }
+        drawn(h, cx);
+        h.frame(cx, |w, _| {
+            let one = w.find(("square", left)).bounds();
+            let two = w.find(("square", tab)).bounds();
+            match what {
+                "gutter" => point((one.right() + two.left()) / 2., one.center().y),
+                "ground" => point(px(3.), one.center().y),
+                _ => w.find(what).bounds().center(),
+            }
+        })
+    };
+    let into_field = |h: &Harness, cx: &mut TestAppContext| {
+        click(h, cx, tab, "draft");
+        h.press(cx, "home", 1);
+        h.press(cx, "right", 2);
+        field_with_focus(h, cx)
+    };
+    let field = into_field(&h, cx);
+    let caret = in_field(&h, cx, &field);
+    assert_eq!(caret.2, 2..2);
+    for what in [
+        "gutter",
+        "ground",
+        "devtools",
+        "prompt-text",
+        "notice-text",
+        "find-count",
+    ] {
+        let at = place(&h, cx, what);
+        press_at(&h, cx, at);
+        assert!(has_field(&h, cx), "{what}");
+        assert_eq!(field_with_focus(&h, cx), field, "{what}");
+        assert_eq!(in_field(&h, cx, &field), caret, "{what}");
+        // An address being typed is left there.
+        push(&h, cx, tab, "url");
+        assert!(is_typing(&h, cx, tab));
+        press_at(&h, cx, at);
+        assert!(!is_typing(&h, cx, tab), "{what}");
+        assert_eq!(into_field(&h, cx), field);
+    }
+    // One in the page beside what it shows takes it out of the field, and the page has it.
+    let page = at(&h, cx, tab, "page").unwrap();
+    press_at(&h, cx, page.bottom_right() - point(px(20.), px(20.)));
+    assert!(!has_field(&h, cx));
+    let has_it = in_square(&h, cx, tab, |s, _| s.find("page").focused());
+    assert_eq!(has_it, Some(true));
+}
+
+// --- How it looks -------------------------------------------------------------------------------
+
+/// The grounds painted in exactly the place of an element, from below.
+fn grounds(w: &mut gpui_kit::Window, at: Bounds<Pixels>) -> Vec<Hsla> {
+    let at = at.scale(w.scale_factor());
+    let there = w.painted_quads().into_iter().filter(|q| q.bounds == at);
+    let grounds = there.filter_map(|q| q.background.as_solid());
+    grounds.filter(|color| color.a > 0.).collect()
+}
+
+#[gpui_kit::test]
+async fn the_button_for_the_bar_points_to_it(cx: &mut TestAppContext) {
+    let written = Written::default();
+    let cx = &mut written.program(cx);
+    let server = scripted::Server::default();
+    let (h, _) = squares(cx, &server, &["/draft"]).await;
+    for (edge, points) in [
+        (DockEdge::Left, "←"),
+        (DockEdge::Right, "→"),
+        (DockEdge::Bottom, "↓"),
+        (DockEdge::Top, "↑"),
+    ] {
+        written.new_lines();
+        stage(&h, cx, StageMove::SetDockEdge(edge));
+        let mut arrows = written.new_lines();
+        arrows.retain(|line| ["↑", "←", "→", "↓"].contains(&&**line));
+        assert_eq!(arrows, [points], "{edge:?}");
+    }
+}
+
+#[gpui_kit::test]
+async fn a_pill_is_filled_as_far_as_its_tab_shows(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft", "/tall"]).await;
+    let [one, two] = tabs[..] else { panic!() };
+    let docked = open_tabs(&h, cx, 1)[0];
+    stage(&h, cx, StageMove::DockToBar(docked));
+    stage(&h, cx, StageMove::Spread);
+    stage(&h, cx, StageMove::DockToBar(docked));
+    let filled = |h: &Harness, cx: &mut TestAppContext, tab: TabKey| {
+        drawn(h, cx);
+        h.frame(cx, |w, _| {
+            let at = pill(w, tab).bounds();
+            grounds(w, at).iter().map(|ground| ground.a).sum::<f32>()
+        })
+    };
+    for (active, other) in [(one, two), (two, one)] {
+        stage(&h, cx, StageMove::Focus(active));
+        assert_eq!(on_screen(&h, cx).len(), 2);
+        assert_eq!(filled(&h, cx, active), 1.);
+        let beside = filled(&h, cx, other);
+        assert!((0.4..0.8).contains(&beside), "{beside}");
+        assert_eq!(filled(&h, cx, docked), 0.);
+    }
+}
+
+#[gpui_kit::test]
+async fn the_look_is_that_of_the_browsers_rows_and_of_no_page(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft"]).await;
+    let light = |h: &Harness, cx: &mut TestAppContext, id: &'static str| {
+        drawn(h, cx);
+        h.frame(cx, |w, _| {
+            let at = w.find(id).bounds();
+            grounds(w, at).last().expect("a ground").l
+        })
+    };
+    for look in [Look::Dark, Look::Light, Look::Dark] {
+        h.update(cx, |w, cx| w.set_look(look, cx));
+        assert_eq!(h.update(cx, |w, _| w.look()), look);
+        for id in ["bar", "header"] {
+            let light = light(&h, cx, id);
+            assert_eq!(light > 0.9, look == Look::Light, "{id}: {light}");
+            assert_eq!(light < 0.1, look == Look::Dark, "{id}: {light}");
+        }
+        assert_eq!(light(&h, cx, "page"), 1.);
+        // What is on screen has the pill that stands out from it.
+        let pill = h.frame(cx, |w, _| {
+            let at = pill(w, tabs[0]).bounds();
+            grounds(w, at)[0].l
+        });
+        assert_eq!(pill > 0.9, look == Look::Dark, "{pill}");
+    }
+}
+
+#[gpui_kit::test]
+async fn the_shield_is_filled_while_a_page_is_locked(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft"]).await;
+    let one = tabs[0];
+    let shields = |h: &Harness, cx: &mut TestAppContext| {
+        in_square(h, cx, one, |s, _| {
+            let lock = s.within("lock");
+            ["icon-shield", "icon-shield-on"].map(|id| lock.try_find(id).is_some())
+        })
+    };
+    let on_the_pill = |h: &Harness, cx: &mut TestAppContext| {
+        h.frame(cx, |w, _| {
+            let pill = w.within(("pill", one));
+            pill.try_find("icon-shield-on").is_some()
+        })
+    };
+    for _ in 0..2 {
+        assert_eq!(shields(&h, cx), [true, false]);
+        assert!(!on_the_pill(&h, cx));
+        push(&h, cx, one, "lock");
+        assert_eq!(shields(&h, cx), [false, true]);
+        assert!(on_the_pill(&h, cx));
+        push(&h, cx, one, "lock");
+    }
 }
 
 // --- What moves ---------------------------------------------------------------------------------

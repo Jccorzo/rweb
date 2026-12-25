@@ -4,11 +4,11 @@ use std::time::Duration;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, FontWeight, SharedString, TestSupportExt as _, Window, div, px,
+    AnyElement, Context, FontWeight, Role, SharedString, TestSupportExt as _, Window, div, px,
 };
 
 use super::BrowserWindow;
-use super::theme::{DEVTOOLS_PX, chrome_button};
+use super::theme::chrome_button;
 use crate::devtools::{Snapshot, bytes_text};
 use crate::urlbar::EngineBadge;
 use crate::web::TabKey;
@@ -35,6 +35,7 @@ impl BrowserWindow {
             div()
                 .id("engine-info")
                 .test_support()
+                .role(Role::Dialog)
                 .aria_label(SharedString::from(format!("{what}\n{line}")))
                 .absolute()
                 .top(px(8.))
@@ -82,7 +83,12 @@ impl BrowserWindow {
         )
     }
 
-    pub(super) fn render_devtools(&self, now: Duration, window: &Window) -> Option<AnyElement> {
+    pub(super) fn render_devtools(
+        &self,
+        now: Duration,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
         if !self.devtools.is_open() {
             return None;
         }
@@ -120,6 +126,7 @@ impl BrowserWindow {
             div()
                 .id(id)
                 .test_support()
+                .role(Role::Group)
                 .aria_label(SharedString::from(items.join("\n")))
                 .flex()
                 .flex_col()
@@ -135,11 +142,10 @@ impl BrowserWindow {
             div()
                 .id("devtools")
                 .test_support()
-                .map(|d| match self.is_framed(now) {
-                    true => d.flex_none().h(px(self.drawer_px(window))),
-                    // It gives way to the rows of the one square.
-                    false => d.h(px(DEVTOOLS_PX)),
-                })
+                .on_any_mouse_down(cx.listener(|w, _, window, cx| w.chrome_pressed(window, cx)))
+                .h(px(self.drawer_px(window)))
+                // It gives way to the rows of a square that is alone.
+                .when(self.is_framed(now), |d| d.flex_none())
                 .flex()
                 .flex_row()
                 .gap(px(8.))

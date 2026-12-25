@@ -301,9 +301,9 @@ impl BrowserWindow {
         edge.cut(window_rect(window), bar)
     }
 
-    /// How high the devtools drawer is while the squares are framed: it gives way in a short window,
-    /// so that half of what the bar leaves is the squares', whose toolbars and prompts are the user's
-    /// to reach.
+    /// How high the devtools drawer is: it gives way in a short window, so that half of what the bar
+    /// leaves is the squares', whose headers and prompts are the user's to reach. The rows of a square
+    /// that is alone take more of it still where they are higher than that half.
     pub(super) fn drawer_px(&self, window: &Window) -> f32 {
         if self.devtools.is_open() {
             DEVTOOLS_PX.min(self.bar_and_room(window).1.h / 2.0)
@@ -312,8 +312,8 @@ impl BrowserWindow {
         }
     }
 
-    /// Where the stage is in the window while the squares are framed: all of it but the bar and the
-    /// devtools drawer.
+    /// Where the stage is in the window: all of it but the bar and the devtools drawer
+    /// ([`BrowserWindow::drawer_px`]).
     fn stage_rect(&self, window: &Window) -> TileRect {
         let (_, room) = self.bar_and_room(window);
         let h = (room.h - self.drawer_px(window)).max(0.0);
@@ -321,8 +321,9 @@ impl BrowserWindow {
     }
 
     /// Where the squares on screen are in the window, or are on their way to, as of the last frame, and the
-    /// gutters between them: what [`crate::desks::Desks::carry`] is asked with. One square alone may be less
-    /// high than this says, for its rows keep their room in a short window.
+    /// gutters between them: what [`crate::desks::Desks::carry`] is asked with. One square alone is higher
+    /// than this says where the devtools drawer is open in a window so low that the rows above the page
+    /// need more than half of what the bar leaves: then the drawer gives way to them.
     pub fn stage_layout(&self) -> &StageLayout {
         &self.layout
     }
@@ -382,6 +383,12 @@ impl BrowserWindow {
         div()
             .id("stage")
             .test_support()
+            .on_any_mouse_down(cx.listener(|w, _, window, cx| {
+                // Beside the squares, for what is pressed in one has the focus by now, or left it.
+                if !window.default_prevented() {
+                    w.chrome_pressed(window, cx);
+                }
+            }))
             .bg(colors.stage)
             .relative()
             .flex_1()

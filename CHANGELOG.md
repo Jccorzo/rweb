@@ -916,7 +916,8 @@ Nothing is on crates.io; every crate has `publish = false`.
   it on the stage; nothing can be dragged yet:
   - `BrowserWindow::apply_stage` makes a move, and pages, web views, timers and the keyboard focus
     follow. A page stays as it is wherever its square goes, a field with its caret and a menu too;
-  - a press makes its square the active one, and Tab goes from one square into the next;
+  - a press makes its square the active one, and Tab goes from one square into the next, and then through
+    the browser's own buttons;
   - each web view shows in its own square. `NativeWebViews::focused` says which one has the keyboard, and
     a shortcut goes to its tab (`Tabs::tab_of_surface`);
   - a tab is hidden exactly while it is not on screen, and a narrow window moves what it shows only when
@@ -976,6 +977,20 @@ Nothing is on crates.io; every crate has `publish = false`.
 - `apps/rweb-browser`: `https` has the colour of a connection that is protected only once something came
   back from the site, and until then the badge says that there is no page yet (`EngineBadge::meaning`).
 - `apps/rweb-browser`: the second click of a double click on reload does not stop the load any more.
+- `apps/rweb-browser`: the row of tabs is one stop of Tab. The arrows, Home and End go from tab to tab in it,
+  and Delete closes the one the keyboard is on (`desks::RowKey`, `Desk::after_key`).
+- `apps/rweb-browser`: the browser's own buttons, tabs, prompts and notices have roles, so assistive
+  technology is told of them. It was not told of any.
+- `apps/rweb-browser`: the pill of the active tab stays in sight when its title grows or a button comes
+  behind the row of tabs.
+- `apps/rweb-browser`: close tab does nothing while the stage is empty. It closed a tab in the bar.
+- `apps/rweb-browser`: an address half typed is kept when Tab goes on to a button of the browser's.
+- `apps/rweb-browser`: a dialog that opens while a button of the browser's has the keyboard focus gets it,
+  and so Escape closes it.
+- `apps/rweb-browser`: a press between the squares or on the devtools drawer leaves the focus where it is,
+  and one on the button that closes a tab does not count as one on the tab.
+- `apps/rweb-browser`: `BrowserWindow::stage_layout` says the right height of one square alone in a short
+  window with the devtools drawer open: the drawer takes no more than half of the room there either.
 - `apps/rweb-browser`: a press on a page's dialog closes a menu that is open in it, as a press on the
   page closes one that is open there.
 - `apps/rweb-browser`: going back to a tab gives the keyboard focus to what had it there, such as a

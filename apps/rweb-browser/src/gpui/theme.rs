@@ -8,7 +8,7 @@
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    BorderStyle, Bounds, ClickEvent, Corners, ElementId, Hsla, Pixels, Rgba, SharedString,
+    BorderStyle, Bounds, ClickEvent, Corners, ElementId, Hsla, Pixels, Rgba, Role, SharedString,
     TestSupportExt as _, Window, canvas, div, fill, outline, point, px, rgba, size,
 };
 
@@ -145,8 +145,9 @@ fn button(
     label: impl Into<SharedString>,
     colors: Colors,
 ) -> impl StatefulInteractiveElement + Styled + ParentElement + IntoElement {
-    let button = div().id(id).test_support().aria_label(label.into());
-    of_chrome(button, colors)
+    // Without a role nobody is told of it who cannot see it, whatever its label is.
+    let button = div().id(id).test_support().role(Role::Button);
+    of_chrome(button.aria_label(label.into()), colors)
         .flex_none()
         .rounded(px(5.))
         .hover(move |s| s.bg(colors.line))
@@ -197,9 +198,21 @@ pub(super) enum Icon {
     },
 }
 
+impl Icon {
+    /// The id of what it is drawn on.
+    fn id(self) -> &'static str {
+        match self {
+            Self::Spread => "icon-spread",
+            Self::Alone => "icon-alone",
+            Self::Shield { on: true } => "icon-shield-on",
+            Self::Shield { on: false } => "icon-shield",
+        }
+    }
+}
+
 /// `icon` in the colour of the text around it.
 pub(super) fn icon(icon: Icon) -> impl IntoElement {
-    canvas(
+    let sign = canvas(
         |_, _, _| (),
         move |bounds, (), window, _| {
             let color = window.text_style().color;
@@ -213,8 +226,9 @@ pub(super) fn icon(icon: Icon) -> impl IntoElement {
                 Icon::Shield { on } => paint_shield(bounds, on, color, window),
             }
         },
-    )
-    .size(px(14.))
+    );
+    let drawn_on = div().id(icon.id()).test_support().size(px(14.));
+    drawn_on.child(sign.size_full())
 }
 
 /// The outline of a square with sides of `side` pixels, at `at` in `bounds`.
