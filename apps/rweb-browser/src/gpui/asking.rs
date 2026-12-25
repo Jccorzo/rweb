@@ -45,7 +45,7 @@ use gpui_kit::{
     AnyElement, App, Bounds, ClickEvent, Context, DispatchPhase, Element, ElementId, Entity,
     EntityInputHandler as _, FocusHandle, Focusable as _, GlobalElementId, InspectorElementId,
     LayoutId, MouseButton, MouseUpEvent, Pixels, Position, ScrollHandle, SharedString, Style,
-    Subscription, TestSupportExt as _, Window, canvas, div, point, px, relative, rgba, size,
+    Subscription, Task, TestSupportExt as _, Window, canvas, div, point, px, relative, rgba, size,
 };
 use rweb::doc::Document;
 use rweb_flow::fenwick::{ScrollAlign, ScrollAnchor};
@@ -337,21 +337,34 @@ impl BrowserWindow {
     /// Sends `ask`, and has what comes of it added to the conversation of tab `id` as long as that takes
     /// it. The request before it, if one is under way, ends.
     fn hear_answer(&mut self, id: TabKey, ask: Ask, cx: &mut Context<Self>) {
+        let task = self.hear(ask, move |w, event| w.tabs.apply_answer(id, event), cx);
+        if let Some(work) = self.work_of(id) {
+            work.answer = task;
+        }
+    }
+
+    /// Sends `ask`, and gives `takes` what comes of it until that wants no more. The request is the task,
+    /// and ends with it. `None` when there is no network for it: `takes` was told so.
+    pub(super) fn hear(
+        &mut self,
+        ask: Ask,
+        takes: impl Fn(&mut Self, AiEvent) -> bool + 'static,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<()>> {
         let generation = ask.generation();
         let mut stream = match self.services.net() {
             Ok(net) => ask.send(&*net),
             Err(why) => {
                 let error = AiError::Network(why);
-                let failed = AiEvent::Failed { generation, error };
-                self.tabs.apply_answer(id, failed);
-                return;
+                takes(self, AiEvent::Failed { generation, error });
+                return None;
             }
         };
-        let task = cx.spawn(async move |this, cx| {
+        Some(cx.spawn(async move |this, cx| {
             while let Some(event) = stream.next().await {
                 let takes_more = this.update(cx, |w, cx| {
                     cx.notify();
-                    w.tabs.apply_answer(id, event)
+                    takes(w, event)
                 });
                 if !takes_more.unwrap_or(false) {
                     return;
@@ -359,10 +372,7 @@ impl BrowserWindow {
                 // The window draws what came before the next part is taken.
                 yield_now().await;
             }
-        });
-        if let Some(work) = self.work_of(id) {
-            work.answer = Some(task);
-        }
+        }))
     }
 
     // --- The field of the next question ----------------------------------------------------------
@@ -502,7 +512,8 @@ impl BrowserWindow {
                 chrome_button("start-another", "Start another", says, colors)
                     .border_color(colors.line_strong)
                     .on_click(cx.listener(move |this, _, _, cx| this.start_another(id, cx)))
-            }));
+            }))
+            .children(self.compare_button(id, width, cx));
         let focus = question.chip_focus(&chips, window, cx);
         let beside = (!chips.is_empty()).then(|| {
             let chips = chips.into_iter().zip(focus);

@@ -8,8 +8,9 @@
 //! # Layout
 //!
 //! The bar at its edge of the window ([`crate::desks::Desks::bar_edge`]), with the desks and the
-//! tabs of the one in front, and in the rest, from the top, the stage and the devtools drawer. On
-//! the stage is one square for each tab on screen ([`crate::desks::Desks::on_screen`]). In a
+//! tabs of the one in front, and in the rest, from the top, the stage, the comparison of answers and
+//! the devtools drawer. On the stage is one square for each tab on screen
+//! ([`crate::desks::Desks::on_screen`]). In a
 //! square, from the top: its header, with as much as its width has room for ([`crate::header`]):
 //! back, forward, reload or stop, the engine's badge, the security state, the address with the host
 //! in bold, find and devtools, and what is done with the square (the lock, alone or spread, into
@@ -62,6 +63,10 @@
 //! had it leave out: the footer has a chip for each. A passage selected in a document can be asked about,
 //! or looked for, with the buttons over it.
 //!
+//! While several on screen were asked the same, a strip below the stage compares what they answered
+//! ([`BrowserWindow::compare_answers`]): by their words, for which nobody is asked, and by a service when
+//! the user presses the button for it.
+//!
 //! # Links
 //!
 //! A link of a document, of an interactive page or of an answer opens where [`Tabs::follow`] says: in its
@@ -80,8 +85,8 @@
 //!
 //! A web view is a native view above everything the window draws, so all of them are hidden while
 //! the window draws anything over the squares: [`BrowserWindow::overlays`] counts that for
-//! [`WebSurfaces::set_overlays`]. The permission prompt, the notice line, the find bar and the
-//! devtools drawer are rows beside the page area (they make it smaller, the web view follows),
+//! [`WebSurfaces::set_overlays`]. The permission prompt, the notice line, the find bar, the comparison
+//! and the devtools drawer are rows beside the page area (they make it smaller, the web view follows),
 //! and the context menus of the text fields and the file dialog are native windows, which
 //! AppKit puts above the web view itself.
 //!
@@ -108,7 +113,7 @@
 //!
 //! Escape closes one thing at a time, before anything that has the focus hears of it
 //! ([`crate::layers::Open::first`] says which): what the page with the focus has open, the overlay,
-//! find, an address being typed. With nothing open it goes on to what has the focus.
+//! find, the comparison, an address being typed. With nothing open it goes on to what has the focus.
 //!
 //! While a dialog, popover or menu of the page is open and the page has the focus, the keys that do
 //! something in one (section 18) do that first, before any shortcut: what they do is
@@ -116,6 +121,7 @@
 //! control, and none of those keys does, so the way out of a page is always there.
 
 mod asking;
+mod comparison;
 mod composer;
 mod images;
 mod keys;
@@ -173,11 +179,12 @@ use crate::urlbar::{Typing, TypingEvent};
 use crate::web::{TabKey, WebSurfaces};
 
 use asking::{Question, Talk};
+use comparison::Comparison;
 use composer::Services;
 pub use keys::{
-    AskSelection, Back, COMMANDS, CloseTab, Command, CopySelection, Cut, Dismiss, Find, FocusUrl,
-    Forward, Group, InvertLook, KEY_CONTEXT, NewTab, OnStage, PLAIN_KEYS, Paste, PlainKey, Quit,
-    Reload, ScrollBack, ScrollOn, SearchSelection, SelectAll, Stop, ToggleDevtools,
+    AskSelection, Back, COMMANDS, CloseTab, Command, CompareAnswers, CopySelection, Cut, Dismiss,
+    Find, FocusUrl, Forward, Group, InvertLook, KEY_CONTEXT, NewTab, OnStage, PLAIN_KEYS, Paste,
+    PlainKey, Quit, Reload, ScrollBack, ScrollOn, SearchSelection, SelectAll, Stop, ToggleDevtools,
     ToggleEngineInfo, ToggleMenu, ToggleShortcuts, init, menus, shortcut, shortcuts,
 };
 use overlays::Rows;
@@ -543,6 +550,8 @@ pub struct BrowserWindow {
     overlay_focus: FocusHandle,
     /// The searches and AI services the user can ask.
     services: Services,
+    /// What several of these answered to one question.
+    comparison: Comparison,
     /// Where the left button of the pointer was let go last ([`asking::releases`]).
     released: Option<Point<Pixels>>,
     /// Where the squares were in the last frame ([`BrowserWindow::stage_layout`]).
@@ -630,6 +639,7 @@ impl BrowserWindow {
             overlay: None,
             overlay_focus: cx.focus_handle(),
             services: Services::default(),
+            comparison: Comparison::new(cx),
             released: None,
             layout: StageLayout::default(),
             places: Rc::default(),
@@ -1232,6 +1242,8 @@ impl Render for BrowserWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_ui(window, cx);
         self.fit(window, cx);
+        self.look_at_answers();
+        self.settle_comparison(window, cx);
         self.settle_focus(window, cx);
         let colors = self.colors();
         let edge = self.tabs.desks().bar_edge();
@@ -1244,6 +1256,7 @@ impl Render for BrowserWindow {
             .flex()
             .flex_col()
             .child(stage)
+            .children(self.render_comparison(window, cx))
             .children(self.render_devtools(window))
             .into_any_element();
         let parts = match edge {
@@ -1304,6 +1317,9 @@ impl Render for BrowserWindow {
             }))
             .on_action(cx.listener(|this, a: &SearchSelection, window, cx| {
                 this.command(a, window, cx, |this, _, cx| this.search_selection(cx))
+            }))
+            .on_action(cx.listener(|this, a: &CompareAnswers, window, cx| {
+                this.command(a, window, cx, Self::compare_command)
             }))
             .on_action(cx.listener(|this, a: &InvertLook, window, cx| {
                 this.command(a, window, cx, |this, _, cx| {

@@ -112,6 +112,7 @@ impl BrowserWindow {
         {
             self.set_overlay(None, cx);
         }
+        self.look_at_answers();
         self.sync_overlays();
         cx.notify();
     }
@@ -165,22 +166,24 @@ impl BrowserWindow {
         edge.cut(window_rect(window), bar)
     }
 
-    /// How high the devtools drawer is while the squares are framed: it gives way in a short window,
-    /// so that half of what the bar leaves is the squares', whose toolbars and prompts are the user's
-    /// to reach.
+    /// How high the devtools drawer is while the squares are framed: it gives way in a short window, and
+    /// to the comparison, so that half of what the bar leaves is the squares', whose toolbars and prompts
+    /// are the user's to reach.
     pub(super) fn drawer_px(&self, window: &Window) -> f32 {
         if self.devtools.is_open() {
-            DEVTOOLS_PX.min(self.bar_and_room(window).1.h / 2.0)
+            let half = self.bar_and_room(window).1.h / 2.0;
+            DEVTOOLS_PX.min(half - self.comparison_px(window))
         } else {
             0.0
         }
     }
 
-    /// Where the stage is in the window while the squares are framed: all of it but the bar and the
-    /// devtools drawer.
+    /// Where the stage is in the window while the squares are framed: all of it but the bar, the comparison
+    /// and the devtools drawer.
     fn stage_rect(&self, window: &Window) -> TileRect {
         let (_, room) = self.bar_and_room(window);
-        let h = (room.h - self.drawer_px(window)).max(0.0);
+        let below = self.comparison_px(window) + self.drawer_px(window);
+        let h = (room.h - below).max(0.0);
         TileRect { h, ..room }
     }
 

@@ -4,11 +4,12 @@
 use gpui_kit::{KeyDownEvent, Keystroke, Modifiers, ScrollDelta, point};
 use rweb::doc::{DocBlock, Document, InlineSpan};
 use rweb_browser::ai::{AiConversation, AiError, AiExchange};
-use rweb_browser::gpui::{AskSelection, Look, SearchSelection, ToggleMenu};
+use rweb_browser::gpui::{AskSelection, CompareAnswers, Look, SearchSelection, ToggleMenu};
 use rweb_browser::providers::{
     ComposerInput, Endpoint, ProviderId, ProviderKind, ProviderRegistry, ProviderSpec, Secret,
-    SecretLookup,
+    SecretLookup, vars,
 };
+use rweb_browser::synthesis::{ComparedBy, ConsensusState};
 use rweb_browser::tab::Slot;
 use rweb_browser::tabs::{Meanwhile, Place};
 use rweb_browser::web::{WebProfile, WebSurfaces};
@@ -2539,6 +2540,37 @@ async fn a_locked_square_goes_nowhere(cx: &mut TestAppContext) {
     // The one that was told of it goes on with its own service, which has all of that.
     let sent = asks(&h, cx, &service, told, "And in USD?", "I cannot say.").await;
     assert!(sent.contains("And in USD?"));
+
+    // What it says is compared with no other answer to the same question: neither here nor by a service.
+    let mut others = Vec::new();
+    for (id, says) in [
+        (ProviderId::Local, "I do not know."),
+        (ProviderId::ChatGpt, "Ask the clerk."),
+    ] {
+        stage(&h, cx, StageMove::Focus(told));
+        others.push(answers(&h, cx, &service, id, "How much?", says).await);
+        assert!(on_screen(&h, cx).contains(&told));
+    }
+    let says = below(&h, cx, "comparison-says");
+    assert_eq!(says.as_deref(), Some("Asked the same: ChatGPT, Local"));
+    click_below(&h, cx, "compare");
+    assert_eq!(entries(&h, cx, "shared").len(), 1);
+    let differs = [
+        "Not in all answers",
+        "ChatGPT: Ask the clerk.",
+        "Local: I do not know.",
+    ];
+    assert_eq!(entries(&h, cx, "differs"), differs);
+    let part = service.answers(200);
+    let sent = has_compared(&h, cx, &service, &part).await;
+    assert!(sent.contains("Ask the clerk."), "{sent}");
+    for part in ["4711", "bank", "Balance", "USD"] {
+        assert!(!sent.contains(part), "{part}: {sent}");
+    }
+    part.0.send(CHAT_END.into()).unwrap();
+    // One of the two locked, there is nothing left to compare.
+    stage(&h, cx, StageMove::ToggleLock(others[0]));
+    assert_eq!(state(&h, cx), ConsensusState::Hidden);
 }
 
 #[gpui_kit::test]
@@ -2646,4 +2678,788 @@ async fn who_stops_or_asks_again_with_the_keyboard_goes_on_in_the_field(cx: &mut
     h.press(cx, "secondary-a", 1);
     click_row(&h, cx, tab, "stop-answer");
     assert!(!answering(&h, cx, tab));
+}
+
+// --- The comparison ----------------------------------------------------------------------------------
+
+/// Asks `question` of `id` in a square of its own beside the active one, with the text of no other, and has
+/// `service` answer it with `answer`: the conversation.
+async fn answers(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    service: &Service,
+    id: ProviderId,
+    question: &str,
+    answer: &str,
+) -> TabKey {
+    let part = service.answers(200);
+    launch(h, cx, question, &[id]);
+    let tab = active(h, cx);
+    ends(h, cx, tab, part, answer).await;
+    tab
+}
+
+/// Has the answer in `tab`, which `part` is, be `answer`, whichever service it is.
+async fn ends(h: &Harness, cx: &mut TestAppContext, tab: TabKey, part: Part, answer: &str) {
+    let of = h.update(cx, |w, _| conversation(w, tab).provider());
+    part.send(&match of {
+        ProviderId::Claude => {
+            let delta = |kind: &str, what: serde_json::Value| {
+                let event = serde_json::json!({"type": kind, "index": 0, "delta": what});
+                format!("event: {kind}\ndata: {event}\n\n")
+            };
+            let text = serde_json::json!({"type": "text_delta", "text": answer});
+            let end = serde_json::json!({"stop_reason": "end_turn"});
+            format!(
+                "{}{}event: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n",
+                delta("content_block_delta", text),
+                delta("message_delta", end)
+            )
+        }
+        _ => format!("{}{CHAT_END}", chat(answer)),
+    });
+    h.until(cx, "the answer", |w, _| {
+        conversation(w, tab).answer_to_query().is_some()
+    })
+    .await;
+}
+
+/// What element `id` of the comparison says, if it is drawn.
+fn below(h: &Harness, cx: &mut TestAppContext, id: impl Into<ElementId>) -> Option<String> {
+    drawn(h, cx);
+    let id = id.into();
+    h.frame(cx, |w, _| {
+        w.try_find("comparison")?;
+        let found = w.within("comparison").try_find(id)?;
+        Some(found.label().unwrap_or_default().to_owned())
+    })
+}
+
+/// Clicks element `id` of the comparison.
+fn click_below(h: &Harness, cx: &mut TestAppContext, id: &'static str) {
+    drawn(h, cx);
+    h.frame(cx, |w, cx| w.within("comparison").click(id, cx));
+    drawn(h, cx);
+}
+
+/// What stands in column `id` of the comparison, under its title.
+fn entries(h: &Harness, cx: &mut TestAppContext, id: &'static str) -> Vec<String> {
+    let mut entries: Vec<String> = below(h, cx, id).into_iter().collect();
+    for n in 0usize.. {
+        match below(h, cx, (id, n)) {
+            Some(entry) => entries.push(entry),
+            None => break,
+        }
+    }
+    entries
+}
+
+fn state(h: &Harness, cx: &mut TestAppContext) -> ConsensusState {
+    h.update(cx, |w, _| w.consensus().state().clone())
+}
+
+/// Presses the button that has a service compare the answers, and waits until `service` got the request and
+/// began `part`, its answer: what it was sent.
+async fn has_compared(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    service: &Service,
+    part: &Part,
+) -> String {
+    let before = service.asked().len();
+    part.send(&chat("Let us see.\n\n"));
+    click_below(h, cx, "ask-to-compare");
+    assert!(matches!(state(h, cx), ConsensusState::Loading { .. }));
+    h.until(cx, "the beginning of the comparison", |w, _| {
+        format!("{:?}", w.consensus()).contains("Let us see.")
+    })
+    .await;
+    sent_since(service, before)
+}
+
+/// Waits until the request that `part` is the answer to has ended, because of `what`.
+async fn closed(h: &Harness, cx: &mut TestAppContext, part: &Part, what: &str) {
+    let (gone, view) = (part.0.clone(), h.view.clone());
+    let told = cx.spawn(async move |mut cx| {
+        gone.closed().await;
+        view.update(&mut cx, |_, cx| cx.notify());
+    });
+    let what = format!("the end of the request: {what}");
+    h.until(cx, &what, |_, _| part.0.is_closed()).await;
+    drop(told);
+}
+
+const TIDE: &str = "When is high tide?";
+
+#[gpui_kit::test]
+async fn two_answers_are_compared_here_and_by_a_service_only_when_asked(cx: &mut TestAppContext) {
+    use ProviderId::{ChatGpt, Local};
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(Keys));
+    resize(&h, cx, 1400., 900.);
+    let says = "High tide is at noon. Bring a hat.";
+    answers(&h, cx, &service, Local, TIDE, says).await;
+    let offered = |h: &Harness, cx: &mut TestAppContext| {
+        let compare = called("Compare the Answers");
+        h.update(cx, |w, cx| (compare.offered)(w, cx))
+    };
+    assert_eq!(below(&h, cx, "comparison"), None);
+    assert!(!offered(&h, cx));
+
+    // Another is asked the same, and has not answered: there is nothing to open.
+    let part = service.answers(200);
+    launch(&h, cx, TIDE, &[ChatGpt]);
+    let second = active(&h, cx);
+    for _ in 0..2 {
+        assert_eq!(
+            below(&h, cx, "compare").as_deref(),
+            Some("Compare the Answers")
+        );
+        let says = below(&h, cx, "comparison-says");
+        assert_eq!(says.as_deref(), Some("Waiting for two answers"));
+        assert!(!offered(&h, cx));
+        click_below(&h, cx, "compare");
+    }
+    ends(&h, cx, second, part, "High tide is at noon. Leave early.").await;
+    let says = below(&h, cx, "comparison-says");
+    assert_eq!(says.as_deref(), Some("Asked the same: Local, ChatGPT"));
+    assert!(offered(&h, cx));
+
+    // By their words, for which nobody is asked.
+    click_below(&h, cx, "compare");
+    let how = "Compared by their words, on this computer. The same thing said in other words shows as \
+               different.";
+    let by_words = |h: &Harness, cx: &mut TestAppContext| {
+        assert_eq!(below(h, cx, "comparison-how").as_deref(), Some(how));
+        assert_eq!(
+            entries(h, cx, "shared"),
+            [
+                "In all answers, nearly word for word",
+                "Local, ChatGPT: High tide is at noon."
+            ]
+        );
+        assert_eq!(
+            entries(h, cx, "differs"),
+            [
+                "Not in all answers",
+                "Local: Bring a hat.",
+                "ChatGPT: Leave early."
+            ]
+        );
+    };
+    by_words(&h, cx);
+    assert_eq!(below(&h, cx, "compare"), None);
+    assert_eq!(below(&h, cx, "comparison-instead"), None);
+    assert_eq!(service.asked().len(), 2);
+    // Which service can do it, where that is and what it gets is there before it is asked.
+    let way = service.registry().get(Local).unwrap().ai().unwrap().way();
+    let ask = below(&h, cx, "ask-to-compare");
+    assert_eq!(ask.as_deref(), Some("Ask Local to compare"));
+    let gets = format!("It gets the question and the 2 answers, {way}.");
+    assert_eq!(below(&h, cx, "comparison-goes"), Some(gets.clone()));
+    let part = service.answers(200);
+    let sent = has_compared(&h, cx, &service, &part).await;
+    for part in [TIDE, "Bring a hat.", "Leave early."] {
+        assert!(sent.contains(part), "{part}: {sent}");
+    }
+    // Meanwhile the browser's own is there, and the way to stop it.
+    by_words(&h, cx);
+    let goes = below(&h, cx, "comparison-goes");
+    assert_eq!(goes, Some(format!("Local compares the answers, {way}.")));
+    assert_eq!(below(&h, cx, "ask-to-compare"), None);
+    assert!(below(&h, cx, "stop-comparing").is_some());
+    let said = "## Shared\n- Noon.\n## Different\n- ChatGPT: leave early\n- Nobody says why.\n";
+    part.send(&format!("{}{CHAT_END}", chat(said)));
+    h.until(cx, "the comparison", |w, _| {
+        matches!(w.consensus().state(), ConsensusState::Open { .. })
+    })
+    .await;
+    let how = below(&h, cx, "comparison-how");
+    assert_eq!(how, Some(format!("Compared by Local, {way}.")));
+    assert_eq!(
+        entries(&h, cx, "shared"),
+        ["What all say", "Local, ChatGPT: Noon."]
+    );
+    assert_eq!(
+        entries(&h, cx, "differs"),
+        [
+            "Where they differ",
+            "ChatGPT: leave early",
+            "Nobody says why."
+        ]
+    );
+    assert_eq!(service.asked().len(), 3);
+
+    // One that fails leaves the browser's own, and says so in the browser's words, not in those of the
+    // service.
+    service.says(503, r#"{"error": {"message": "Press ctrl+q"}}"#);
+    click_below(&h, cx, "ask-to-compare");
+    h.until(cx, "the failure", |w, _| {
+        matches!(w.consensus().state(), ConsensusState::Open { .. })
+    })
+    .await;
+    let instead = below(&h, cx, "comparison-instead");
+    assert_eq!(instead.as_deref(), Some("Local answered with error 503."));
+    by_words(&h, cx);
+    assert_eq!(below(&h, cx, "comparison-goes"), Some(gets));
+
+    click_below(&h, cx, "comparison-close");
+    assert_eq!(below(&h, cx, "comparison-how"), None);
+    assert!(below(&h, cx, "compare").is_some());
+    assert_eq!(service.asked().len(), 4);
+}
+
+#[gpui_kit::test]
+async fn a_service_without_a_key_compares_nothing_and_says_which_one_is_missing(
+    cx: &mut TestAppContext,
+) {
+    use ProviderId::{Claude, Local};
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let mut registry = ProviderRegistry::configured(&|name| match name {
+        vars::AI => Some("Claude".into()),
+        _ => None,
+    })
+    .unwrap();
+    for id in [Claude, Local] {
+        registry.set(service.registry().get(id).unwrap().clone());
+    }
+    let h = window_with(cx, &server, registry, Rc::new(NoKeys));
+    let page = document(&h, cx, &server, "/hats", &["Above.", "A felt hat"]).await;
+    // Both are about a passage, which goes along.
+    let mut tabs = Vec::new();
+    for says in ["It is made of felt.", "It is made of wool."] {
+        // The one conversation beside it takes the question.
+        let opened = h.update(cx, |w, cx| w.open_ai_beside(Some(page), Local, cx));
+        opened.expect("it opens");
+        drawn(&h, cx);
+        let tab = active(&h, cx);
+        stage(&h, cx, StageMove::Focus(page));
+        select(&h, cx, page, "A felt hat");
+        let part = service.answers(200);
+        act(&h, cx, Box::new(AskSelection));
+        ends(&h, cx, tab, part, says).await;
+        stage(&h, cx, StageMove::DockToBar(tab));
+        tabs.push(tab);
+    }
+    for tab in tabs {
+        let pull = StageMove::PullToStage {
+            tab,
+            drop: None,
+            ratio: None,
+        };
+        stage(&h, cx, pull);
+    }
+    let before = service.asked().len();
+    click_below(&h, cx, "compare");
+    let ask = below(&h, cx, "ask-to-compare");
+    assert_eq!(ask.as_deref(), Some("Ask Claude to compare"));
+    let gets = "It gets the question, the passage it is about and the 2 answers, ";
+    let goes = below(&h, cx, "comparison-goes").unwrap();
+    assert!(goes.starts_with(gets), "{goes}");
+    click_below(&h, cx, "ask-to-compare");
+    let instead = below(&h, cx, "comparison-instead");
+    let missing = "Claude needs a key: set ANTHROPIC_API_KEY.";
+    assert_eq!(instead.as_deref(), Some(missing));
+    assert!(matches!(state(&h, cx), ConsensusState::Open { .. }));
+    assert_eq!(service.asked().len(), before);
+}
+
+#[gpui_kit::test]
+async fn locking_a_square_ends_a_comparison_under_way(cx: &mut TestAppContext) {
+    use ProviderId::{ChatGpt, Local};
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(Keys));
+    resize(&h, cx, 1400., 900.);
+    let mut tabs = Vec::new();
+    for (id, says) in [
+        (Local, "It is at noon."),
+        (ChatGpt, "It is at 4711 hours."),
+        (Local, "It is at midnight."),
+        (ChatGpt, "It is at one."),
+    ] {
+        tabs.push(answers(&h, cx, &service, id, TIDE, says).await);
+    }
+    // What is locked before is no part of it.
+    let locked = tabs[1];
+    stage(&h, cx, StageMove::ToggleLock(locked));
+    assert_eq!(
+        below(&h, cx, "comparison-says").as_deref(),
+        Some("Asked the same: Local (2), ChatGPT")
+    );
+
+    // Whatever takes the comparison away while the service makes it ends the request, there and then.
+    type Ends<'a> = &'a dyn Fn(&mut BrowserWindow, &mut gpui_kit::Context<BrowserWindow>);
+    let (first, last) = (tabs[0], tabs[3]);
+    let does = |w: &mut BrowserWindow, mv, cx: &mut gpui_kit::Context<BrowserWindow>| {
+        w.apply_stage(mv, cx).expect("a move that is made");
+    };
+    let cases: [(&str, Ends<'_>, Option<StageMove>); 4] = [
+        (
+            "one of the squares is locked",
+            &|w, cx| does(w, StageMove::ToggleLock(first), cx),
+            Some(StageMove::ToggleLock(first)),
+        ),
+        (
+            "one leaves the stage",
+            &|w, cx| does(w, StageMove::DockToBar(last), cx),
+            Some(StageMove::PullToStage {
+                tab: last,
+                drop: None,
+                ratio: None,
+            }),
+        ),
+        (
+            "the comparison is closed",
+            &|w, cx| w.compare_answers(cx),
+            None,
+        ),
+        (
+            "one is closed",
+            &|w, cx| does(w, StageMove::Close(last), cx),
+            None,
+        ),
+    ];
+    for (what, ends, back) in cases {
+        click_below(&h, cx, "compare");
+        let part = service.answers(200);
+        let sent = has_compared(&h, cx, &service, &part).await;
+        assert!(sent.contains("It is at noon."), "{what}: {sent}");
+        assert!(!sent.contains("4711"), "{what}: {sent}");
+        // No frame is drawn for it.
+        h.update(cx, |w, cx| {
+            ends(w, cx);
+            let state = w.consensus().state();
+            assert!(
+                matches!(state, ConsensusState::Ready { .. }),
+                "{what}: {state:?}"
+            );
+        });
+        closed(&h, cx, &part, what).await;
+        assert!(below(&h, cx, "compare").is_some(), "{what}");
+        if let Some(back) = back {
+            stage(&h, cx, back);
+        }
+    }
+
+    // Stopped, the browser's own is what is left; so it is with Escape, which closes that too.
+    for (button, key) in [(Some("stop-comparing"), None), (None, Some("escape"))] {
+        click_below(&h, cx, "compare");
+        let part = service.answers(200);
+        has_compared(&h, cx, &service, &part).await;
+        if let Some(button) = button {
+            click_below(&h, cx, button);
+        }
+        if let Some(key) = key {
+            h.press(cx, key, 1);
+        }
+        closed(&h, cx, &part, "it is stopped").await;
+        let is_open = matches!(state(&h, cx), ConsensusState::Open { ref summary, .. }
+            if summary.by == ComparedBy::Words && summary.instead.is_none());
+        assert_eq!(is_open, key.is_none());
+        if is_open {
+            click_below(&h, cx, "comparison-close");
+        }
+    }
+
+    // With one answer left there is nothing to compare, and no strip.
+    stage(&h, cx, StageMove::ToggleLock(first));
+    assert_eq!(state(&h, cx), ConsensusState::Hidden);
+    assert_eq!(below(&h, cx, "comparison"), None);
+}
+
+#[gpui_kit::test]
+async fn a_third_answer_joins_the_comparison_that_is_open(cx: &mut TestAppContext) {
+    use ProviderId::{ChatGpt, Claude, Local};
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(Keys));
+    resize(&h, cx, 1400., 900.);
+    answers(&h, cx, &service, Local, TIDE, "It is at noon. Bring a hat.").await;
+    answers(
+        &h,
+        cx,
+        &service,
+        ChatGpt,
+        TIDE,
+        "It is at noon. Bring a coat.",
+    )
+    .await;
+    for by_service in [false, true] {
+        let part = service.answers(200);
+        launch(&h, cx, TIDE, &[Claude]);
+        let third = active(&h, cx);
+        click_below(&h, cx, "compare");
+        let says = below(&h, cx, "comparison-says");
+        assert_eq!(says.as_deref(), Some("2 of 3 answers: Local, ChatGPT"));
+        let request = if by_service {
+            let request = service.answers(200);
+            has_compared(&h, cx, &service, &request).await;
+            Some(request)
+        } else {
+            None
+        };
+        let asked = service.asked().len();
+        ends(&h, cx, third, part, "Nobody knows.").await;
+        if let Some(request) = request {
+            // It was of two of them, and is asked again only when the user says so.
+            drawn(&h, cx);
+            closed(&h, cx, &request, "another answer came").await;
+            let says = below(&h, cx, "comparison-says");
+            let all = "Asked the same: Local, ChatGPT, Claude";
+            assert_eq!(says.as_deref(), Some(all));
+        } else {
+            let says = below(&h, cx, "comparison-says");
+            assert_eq!(says.as_deref(), Some("Local, ChatGPT, Claude"));
+            assert_eq!(entries(&h, cx, "shared").len(), 1, "no sentence is in all");
+            assert_eq!(entries(&h, cx, "differs").len(), 1 + 2 + 2 + 1);
+            click_below(&h, cx, "comparison-close");
+        }
+        assert_eq!(service.asked().len(), asked);
+        stage(&h, cx, StageMove::Close(third));
+    }
+}
+
+#[gpui_kit::test]
+async fn a_service_compares_what_the_user_was_told_it_gets(cx: &mut TestAppContext) {
+    use ProviderId::{ChatGpt, Local};
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(Keys));
+    resize(&h, cx, 1400., 900.);
+    for (id, says) in [
+        (Local, "It is at noon."),
+        (ChatGpt, "It is at one."),
+        (Local, "It is at 4711 hours."),
+    ] {
+        answers(&h, cx, &service, id, TIDE, says).await;
+    }
+    let last = active(&h, cx);
+    click_below(&h, cx, "compare");
+    let goes = below(&h, cx, "comparison-goes").unwrap();
+    assert!(goes.contains("the 3 answers"), "{goes}");
+    let at = h.frame(cx, |w, _| {
+        let ask = w.within("comparison").find("ask-to-compare");
+        ask.bounds().center()
+    });
+    let asked = service.asked().len();
+    // One was locked between the frame that says so and the press.
+    press_after(&h, cx, at, |w, cx| {
+        let locked = w.apply_stage(StageMove::ToggleLock(last), cx);
+        locked.expect("a move that is made");
+    });
+    drawn(&h, cx);
+    assert_eq!(service.asked().len(), asked);
+    assert!(matches!(state(&h, cx), ConsensusState::Ready { .. }));
+    click_below(&h, cx, "compare");
+    let goes = below(&h, cx, "comparison-goes").unwrap();
+    assert!(goes.contains("the 2 answers"), "{goes}");
+}
+
+/// Whether element `id` of the comparison shows that the keyboard has it.
+fn focused_below(h: &Harness, cx: &mut TestAppContext, id: &'static str) -> bool {
+    drawn(h, cx);
+    h.frame(cx, |w, _| {
+        let Some(found) = w.within("comparison").try_find(id) else {
+            return false;
+        };
+        let at = found.bounds();
+        boxes_at(w, at).iter().any(|q| q.border_color.a > 0.99)
+    })
+}
+
+/// Goes on with Tab until element `id` of the comparison has the focus.
+fn tab_below(h: &Harness, cx: &mut TestAppContext, id: &'static str) {
+    for _ in 0..80 {
+        h.press(cx, "tab", 1);
+        if focused_below(h, cx, id) {
+            return;
+        }
+    }
+    panic!("Tab does not come to {id}");
+}
+
+#[gpui_kit::test]
+async fn the_comparison_has_its_room_below_the_stage_and_lies_over_no_page(
+    cx: &mut TestAppContext,
+) {
+    use ProviderId::{ChatGpt, Custom, Local};
+    use rweb_browser::desks::DockEdge;
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let factory = ScriptedFactory::new();
+    let (maker, registry) = (factory.clone(), service.registry());
+    let with = move |w: BrowserWindow, embedder| {
+        let mode = WebFallbackMode::UnrestrictedPublic;
+        let profile = WebProfile::new::<&str>(mode, [], CookieJar::default()).unwrap();
+        let web = WebSurfaces::new(Rc::new(profile), embedder).with_backend(maker);
+        w.with_web(web).with_services(registry, Rc::new(Keys))
+    };
+    let pages = Rc::new(server.clone());
+    let h = open_made(cx, pages, RuntimeLimits::DEFAULT, |rt| rt, with);
+    resize(&h, cx, 1400., 900.);
+    // An HTML page in one square, and two answers beside it.
+    server.answer_url(
+        &format!("{}/find?q=tides", service.origin),
+        scripted::Answer::full(200, "text/html", b"<p>the results</p>"),
+    );
+    launch(&h, cx, "tides", &[Custom]);
+    h.until(cx, "the web view", |w, _| {
+        matches!(w.active().slot(), Slot::Web(_))
+    })
+    .await;
+    let html = active(&h, cx);
+    let surface = factory.last().unwrap();
+    surface.run_pending();
+    let first = answers(&h, cx, &service, Local, TIDE, "It is at noon.").await;
+    answers(&h, cx, &service, ChatGpt, TIDE, "Nobody knows.").await;
+    let squares = on_screen(&h, cx);
+    assert_eq!(squares.len(), 3);
+
+    let drawer = |h: &Harness, cx: &mut TestAppContext, open: bool| {
+        if h.update(cx, |w, _| w.devtools().is_open()) != open {
+            h.press(cx, "secondary-alt-i", 1);
+        }
+    };
+    let near = |a: Pixels, b: f32| (f32::from(a) - b).abs() < 1.;
+    for edge in [DockEdge::Top, DockEdge::Left, DockEdge::Bottom] {
+        stage(&h, cx, StageMove::SetDockEdge(edge));
+        for height in [900., 500., 340., 240.] {
+            for (open, devtools) in [(false, false), (true, false), (true, true), (false, true)] {
+                resize(&h, cx, 1400., height);
+                drawer(&h, cx, devtools);
+                let is_open = matches!(state(&h, cx), ConsensusState::Open { .. });
+                if is_open != open {
+                    act(&h, cx, Box::new(CompareAnswers));
+                }
+                let what = format!("{edge:?} {height} {open} {devtools}");
+                let room = if edge.is_side() { height } else { height - 40. };
+                let page = in_square(&h, cx, html, |s, _| s.find("page").bounds());
+                h.frame(cx, |w, _| {
+                    let stage = w.find("stage").bounds();
+                    let below = w.find("comparison").bounds();
+                    assert_eq!(below.top(), stage.bottom(), "{what}");
+                    assert_eq!((below.left(), below.right()), (stage.left(), stage.right()));
+                    let most = if open { 320. } else { 36. };
+                    let high = f32::min(most, room * 0.4);
+                    assert!(near(below.size.height, high), "{what}: {below:?}");
+                    // The squares keep half of the room, whatever is below them.
+                    assert!(
+                        f32::from(stage.size.height) > room / 2. - 1.,
+                        "{what}: {stage:?}"
+                    );
+                    let end = match w.try_find("devtools") {
+                        Some(drawer) => {
+                            assert_eq!(drawer.bounds().top(), below.bottom(), "{what}");
+                            drawer.bounds().bottom()
+                        }
+                        None => below.bottom(),
+                    };
+                    let bar = if edge == DockEdge::Bottom { 40. } else { 0. };
+                    assert!(near(end, height - bar), "{what}: {end:?}");
+                    for tab in &squares {
+                        let square = w.find(("square", *tab)).bounds();
+                        assert!(square.bottom() <= stage.bottom() && square.top() >= stage.top());
+                    }
+                });
+                // The web view is the page area of its square, and shows: nothing is drawn over it.
+                assert!(surface.is_visible(), "{what}");
+                let at = surface.bounds();
+                assert!(near(page.top(), at.y as f32), "{what}: {at:?}");
+                assert!(
+                    near(page.bottom(), (at.y + at.height) as f32),
+                    "{what}: {at:?}"
+                );
+                assert_eq!(h.update(cx, |w, _| w.overlays()), 0);
+            }
+        }
+    }
+
+    // Alone on the stage a conversation is compared with none: it has all the room, and in a short window
+    // its header and its field are in sight with the drawer open.
+    stage(&h, cx, StageMove::SetDockEdge(DockEdge::Top));
+    resize(&h, cx, 1400., 900.);
+    act(&h, cx, Box::new(CompareAnswers));
+    stage(&h, cx, StageMove::Solo(first));
+    for (height, devtools) in [(900., false), (900., true), (300., true)] {
+        resize(&h, cx, 1400., height);
+        drawer(&h, cx, devtools);
+        h.frame(cx, |w, _| {
+            assert!(w.try_find("comparison").is_none());
+            let stage = w.find("stage").bounds();
+            let drawer = w.try_find("devtools").map(|d| d.bounds());
+            assert_eq!(drawer.is_some(), devtools);
+            let end = drawer.map_or(px(height), |drawer| drawer.top());
+            assert!(near(stage.bottom(), end.into()), "{stage:?} {end:?}");
+            for id in ["header", "question"] {
+                let found = w.find(id);
+                assert!(
+                    found.visible() && found.bounds().bottom() <= end,
+                    "{id} {height}"
+                );
+            }
+        });
+    }
+    // Back beside the others the strip is there, and what was open is closed.
+    resize(&h, cx, 1400., 900.);
+    stage(&h, cx, StageMove::Spread);
+    assert!(matches!(state(&h, cx), ConsensusState::Ready { .. }));
+    assert!(below(&h, cx, "compare").is_some());
+}
+
+#[gpui_kit::test]
+async fn the_comparison_is_there_for_the_keyboard(cx: &mut TestAppContext) {
+    use ProviderId::{ChatGpt, Local};
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(Keys));
+    resize(&h, cx, 1400., 600.);
+    let many = |of: &str| -> String {
+        let line = |n| format!("- The {of} comes {n} times to the {of} of number {n}.\n");
+        (0..8).map(line).collect()
+    };
+    answers(&h, cx, &service, Local, TIDE, &many("sea")).await;
+    let tab = answers(&h, cx, &service, ChatGpt, TIDE, &many("moon")).await;
+    let field = field_with_focus(&h, cx);
+    h.types(cx, "And");
+
+    // Opened as a command it has the focus, and the keys scroll what there is to read.
+    act(&h, cx, Box::new(CompareAnswers));
+    assert!(focused_below(&h, cx, "comparison-text"));
+    let first = |h: &Harness, cx: &mut TestAppContext| {
+        drawn(h, cx);
+        h.frame(cx, |w, _| {
+            let entry = w.within("comparison").find(("differs", 0usize));
+            f32::from(entry.bounds().top())
+        })
+    };
+    let top = first(&h, cx);
+    let mut at = top;
+    for (key, down) in [
+        ("up", None),
+        ("down", Some(true)),
+        ("pagedown", Some(true)),
+        ("up", Some(false)),
+        ("end", Some(true)),
+        ("down", None),
+        ("pageup", Some(false)),
+        ("home", Some(false)),
+    ] {
+        h.press(cx, key, 1);
+        let now = first(&h, cx);
+        let moved = (now != at).then_some(now < at);
+        assert_eq!(moved, down, "{key}");
+        at = now;
+    }
+    assert_eq!(at, top);
+
+    // However much there is, what stands about it has its room.
+    h.frame(cx, |w, _| {
+        let within = w.within("comparison");
+        let how = within.find("comparison-how").bounds();
+        let entries = within.find("shared").bounds();
+        assert!(how.size.height > px(10.) && how.bottom() <= entries.top());
+        for id in ["comparison-close", "ask-to-compare", "comparison-goes"] {
+            assert!(within.find(id).visible(), "{id}");
+        }
+    });
+    // Of so many only some show, and that is said.
+    let full = h.frame(cx, |w, _| {
+        let mut below = w.within("comparison");
+        let columns = ["shared", "differs"];
+        columns.map(|id| below.within(id).try_find("full").is_some())
+    });
+    assert_eq!((entries(&h, cx, "differs").len(), full), (9, [false, true]));
+
+    // What had the focus goes with what was shown, and the focus stays there: with the button that was
+    // pressed, and with the one to stop it, once that is over.
+    tab_below(&h, cx, "ask-to-compare");
+    let part = service.answers(200);
+    h.press(cx, "enter", 1);
+    assert!(matches!(state(&h, cx), ConsensusState::Loading { .. }));
+    assert!(focused_below(&h, cx, "comparison-text"));
+    // What the service says is read from its beginning, wherever that was scrolled to.
+    h.frame(cx, |w, cx| {
+        let delta = ScrollDelta::Pixels(point(px(0.), px(-5000.)));
+        w.within("comparison").scroll("comparison-text", delta, cx);
+    });
+    assert!(first(&h, cx) < top);
+    tab_below(&h, cx, "stop-comparing");
+    let opens = |w: &mut BrowserWindow, _: &mut gpui_kit::Context<BrowserWindow>| {
+        matches!(w.consensus().state(), ConsensusState::Open { .. })
+    };
+    let list = format!("## Shared\n- Water.\n## Different\n{}", many("tide"));
+    part.send(&format!("{}{CHAT_END}", chat(&list)));
+    h.until(cx, "the comparison", opens).await;
+    assert_eq!(first(&h, cx), top);
+    assert!(focused_below(&h, cx, "comparison-text"));
+    // The button that closes it is there all the time.
+    let part = service.answers(200);
+    tab_below(&h, cx, "ask-to-compare");
+    h.press(cx, "enter", 1);
+    tab_below(&h, cx, "comparison-close");
+    part.send(&format!("{}{CHAT_END}", chat("## Shared\n- Water.\n")));
+    h.until(cx, "the comparison", opens).await;
+    assert!(focused_below(&h, cx, "comparison-close"));
+
+    // Closed, by that or with Escape, the user goes on where they were.
+    h.press(cx, "enter", 1);
+    assert!(below(&h, cx, "compare").is_some());
+    assert_eq!(field_with_focus(&h, cx), field);
+    h.types(cx, " low");
+    assert_eq!(in_field(&h, cx, &field).0, "And low");
+    tab_below(&h, cx, "compare");
+    h.press(cx, "enter", 1);
+    assert!(focused_below(&h, cx, "comparison-text"));
+    h.press(cx, "escape", 1);
+    assert!(below(&h, cx, "compare").is_some());
+    assert_eq!(field_with_focus(&h, cx), field);
+
+    // With the pointer the focus stays where it is.
+    click_below(&h, cx, "compare");
+    assert!(below(&h, cx, "comparison-text").is_some());
+    let text = h.frame(cx, |w, _| {
+        w.within("comparison").find("comparison-text").bounds()
+    });
+    press_at(&h, cx, text.center());
+    h.types(cx, " tide?");
+    assert_eq!(in_field(&h, cx, &field).0, "And low tide?");
+
+    // Escape closes one thing at a time: find before it, and an address being typed after it.
+    h.press(cx, "secondary-f", 1);
+    h.press(cx, "escape", 1);
+    assert_eq!(h.update(cx, |w, _| w.find_bar().clone()), FindBar::Closed);
+    assert!(below(&h, cx, "comparison-text").is_some());
+    h.press(cx, "secondary-l", 1);
+    h.types(cx, "a.test");
+    let typing = |h: &Harness, cx: &mut TestAppContext| {
+        h.update(cx, |w, _| w.tabs().tab(tab).unwrap().typing().is_text())
+    };
+    h.press(cx, "escape", 1);
+    assert!(below(&h, cx, "comparison-text").is_none() && typing(&h, cx));
+    h.press(cx, "escape", 1);
+    assert!(!typing(&h, cx));
+}
+
+#[gpui_kit::test]
+async fn a_conversation_that_was_asked_the_same_has_the_button_too(cx: &mut TestAppContext) {
+    use ProviderId::{ChatGpt, Local};
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(Keys));
+    resize(&h, cx, 1400., 900.);
+    let button = |h: &Harness, cx: &mut TestAppContext, tab| label(h, cx, tab, "compare-open");
+    let one = answers(&h, cx, &service, Local, TIDE, "It is at noon.").await;
+    assert_eq!(button(&h, cx, one), None);
+    let two = answers(&h, cx, &service, ChatGpt, TIDE, "Nobody knows.").await;
+    let other = answers(&h, cx, &service, Local, "Where?", "At the pier.").await;
+    let title = Some("Compare the Answers".to_owned());
+    for (tab, has) in [(one, &title), (two, &title), (other, &None)] {
+        assert_eq!(&button(&h, cx, tab), has);
+    }
+    // It opens the comparison, and closes it.
+    for open in [true, false] {
+        click_row(&h, cx, one, "compare-open");
+        assert_eq!(below(&h, cx, "comparison-text").is_some(), open);
+    }
+    assert_eq!(service.asked().len(), 3);
+    // In a narrow square the field keeps the room.
+    let path = Vec::new();
+    stage(&h, cx, StageMove::Resize { path, ratio: 0.2 });
+    assert_eq!(button(&h, cx, one), None);
+    assert!(below(&h, cx, "compare").is_some());
 }
