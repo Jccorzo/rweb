@@ -43,15 +43,26 @@ pub fn place(
 pub const MARK_PX: (f32, f32) = (7.0, 16.0);
 const MARK_APART_PX: f32 = 2.0;
 
-/// Where the top left corner of that mark goes: in the middle of the last line, behind the last letter, which
-/// is at `last`. Where that is left of `before`, the letter before it, the line is read to the left, and so is
-/// the mark of it. No line goes on past `edge`, the right one of its column, as far as it can be seen.
-pub fn mark_at(last: TileRect, before: Option<TileRect>, edge: f32) -> (f32, f32) {
+/// Where the top left corner of that mark goes: in the middle of the last line, which is at `line`, behind its
+/// last letter, which is at `last`. A line that is read to the left has that at its left end, and the mark
+/// left of it. When the letter is at no end of the line, a word is last there that is read the other way than
+/// the line: the mark goes where the line goes on, and over no letter. `before` is the letter before the last
+/// one. No line goes on past `edge`, the right one of its column, as far as it can be seen.
+pub fn mark_at(last: TileRect, before: Option<TileRect>, line: TileRect, edge: f32) -> (f32, f32) {
+    const SAME_PX: f32 = 0.5;
     let (w, h) = MARK_PX;
-    let is_to_the_left = before.is_some_and(|before| before.y == last.y && last.x < before.x);
+    let end = line.x + line.w;
+    let word_is_to_the_left = before.is_some_and(|before| last.x < before.x);
+    let is_to_the_left = if last.x + last.w > end - SAME_PX {
+        false
+    } else if last.x < line.x + SAME_PX {
+        true
+    } else {
+        !word_is_to_the_left
+    };
     let x = match is_to_the_left {
-        true => last.x - MARK_APART_PX - w,
-        false => (last.x + last.w).min(edge) + MARK_APART_PX,
+        true => line.x - MARK_APART_PX - w,
+        false => end.min(edge) + MARK_APART_PX,
     };
     (x, last.y + (last.h - h) / 2.0)
 }
@@ -174,24 +185,28 @@ mod tests {
     }
 
     #[test]
-    fn the_mark_is_behind_the_last_letter_of_its_line() {
-        let letter = |x, y| TileRect::new(x, y, 8.0, 20.0);
-        let last = letter(600.0, 200.0);
-        let behind = (610.0, 202.0);
-        // Alone, after another one, and first on its line.
-        for before in [None, Some(letter(592.0, 200.0)), Some(letter(880.0, 180.0))] {
-            assert_eq!(mark_at(last, before, 900.0), behind, "{before:?}");
+    fn the_mark_is_where_its_line_goes_on() {
+        let letter = |x| TileRect::new(x, 200.0, 8.0, 20.0);
+        let line = |from: f32, to: f32| TileRect::new(from, 200.0, to - from, 20.0);
+        let at = |last, before, line| mark_at(letter(last), Some(letter(before)), line, 900.0);
+        let (behind, before) = ((610.0, 202.0), (571.0, 202.0));
+        let to_608 = line(580.0, 608.0);
+        assert_eq!(at(600.0, 592.0, to_608), behind);
+        // Read to the left.
+        assert_eq!(at(580.0, 588.0, to_608), before);
+        // With a word at its end that is read the other way: it goes on behind that word, or before it.
+        assert_eq!(at(590.0, 598.0, to_608), behind);
+        assert_eq!(at(590.0, 582.0, to_608), before);
+        // One letter is all there is of it.
+        let one = mark_at(letter(600.0), None, line(600.0, 608.0), 900.0);
+        assert_eq!(one, behind);
+        // The part of one that is longer than its column is wide is not seen past that.
+        for last in [2000.0, 892.0] {
+            let long = mark_at(letter(last), None, line(580.0, last + 8.0), 900.0);
+            assert_eq!(long.0, 902.0);
         }
-        // Of a line that is read to the left.
-        let before = Some(letter(608.0, 200.0));
-        assert_eq!(mark_at(last, before, 900.0), (591.0, 202.0));
-        // One that is longer than its column is wide is not seen past that.
-        assert_eq!(mark_at(letter(2000.0, 200.0), None, 900.0).0, 902.0);
-        assert_eq!(mark_at(letter(892.0, 200.0), None, 900.0).0, 902.0);
-        // As the line is high.
-        assert_eq!(
-            mark_at(TileRect::new(0.0, 0.0, 8.0, 12.0), None, 900.0).1,
-            -2.0
-        );
+        // As the letters are high.
+        let low = TileRect::new(0.0, 0.0, 8.0, 12.0);
+        assert_eq!(mark_at(low, None, low, 900.0).1, -2.0);
     }
 }

@@ -132,6 +132,10 @@ const BELOW_STRIP_SHRINK: f32 = 300.0;
 /// known, for nobody looks for that much, and it would be read in each frame.
 const MAX_MEASURED_BYTES: usize = 8 * 1024;
 
+/// The most bytes of a text that are looked at to see where its last line begins. One that is longer than that
+/// is not seen as a whole anyway, and a text of many lines would be gone through in each frame.
+const MAX_LINE_BYTES: u32 = 4 * 1024;
+
 /// The conversation in a tab's document view, as it was drawn there last.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Talk {
@@ -1514,31 +1518,41 @@ impl OverText {
     /// Where the mark behind the last letter goes when the document is at `at`. `None` while that letter is
     /// not in view: nothing is laid out to find it.
     fn end(&self, at: gpui_kit::Point<Pixels>, cx: &mut App) -> Option<(f32, f32)> {
-        let (last, before, edge) = self.document.update(cx, |d, _| {
+        let (last, before, line, edge) = self.document.update(cx, |d, _| {
             let flow = d.flow_mut();
             let blocks = &flow.index().blocks;
             // A line across the page, for one, has no letters.
             let block = blocks.iter().rposition(|b| !b.text.trim().is_empty())?;
+            if !flow.visible_blocks().contains(&block) {
+                return None;
+            }
             let flat = blocks.get(block)?;
             let end = flat.text.trim_end().len() as u32;
             // A letter can be made of several characters.
             let last = flat.snap(end - 1);
             let before = last.checked_sub(1).map(|before| flat.snap(before));
-            if !flow.visible_blocks().contains(&block) {
-                return None;
-            }
             let column = (flow.column_x(), -flow.scroll_offset());
-            let mut letter = |from, to| {
+            let start = end.saturating_sub(MAX_LINE_BYTES);
+            let mut parts = |from, to| {
                 let (from, to) = (DocPos::new(block, from), DocPos::new(block, to));
-                let at = flow.range_rects(SelectionRange::new(from, to)).pop()?;
-                Some(at.offset(column.0, column.1))
+                let parts = flow.range_rects(SelectionRange::new(from, to)).into_iter();
+                parts.map(move |at| at.offset(column.0, column.1))
             };
-            let (at, before) = (letter(last, end)?, before.and_then(|b| letter(b, last)));
-            Some((at, before, column.0 + flow.column_width()))
+            let at = parts(last, end).next_back()?;
+            let before = before.and_then(|before| parts(before, last).next_back());
+            // A line has several parts where some of it is read the other way, and one of a table has those of
+            // each cell.
+            let line = parts(start, end).filter(|part| part.y == at.y);
+            let ends = line.fold((at.x, at.right()), |(from, to), part| {
+                (from.min(part.x), to.max(part.right()))
+            });
+            let line = Rect::new(ends.0, at.y, ends.1 - ends.0, at.h);
+            Some((at, before, line, column.0 + flow.column_width()))
         })?;
         let before = before.map(|before| in_window(before, at));
         let edge = f32::from(at.x) + edge.to_px();
-        Some(offer::mark_at(in_window(last, at), before, edge))
+        let (last, line) = (in_window(last, at), in_window(line, at));
+        Some(offer::mark_at(last, before, line, edge))
     }
 }
 

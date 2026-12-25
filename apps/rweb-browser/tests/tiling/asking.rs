@@ -1664,11 +1664,9 @@ async fn a_mark_stands_behind_the_last_word_that_came(cx: &mut TestAppContext) {
         let word = words(&h, cx, tab, last);
         let mark = mark(&h, cx).unwrap_or_else(|| panic!("a mark behind {last}"));
         assert_eq!(mark.size, size(px(7.), px(16.)));
-        // Behind a word that is read to the left it is left of that.
-        let apart = match last {
-            "שלום" => word.left() - mark.right(),
-            _ => mark.left() - word.right(),
-        };
+        // Here every letter is drawn right of the one before it, whatever it is. Where one that is read to
+        // the left has its mark, [`rweb_browser::offer`] tests.
+        let apart = mark.left() - word.right();
         assert!((apart - px(2.)).abs() < px(1.), "{last}: {apart:?}");
         let above = mark.center().y - word.center().y;
         assert!(above.abs() <= px(1.), "{last}: {above:?}");
