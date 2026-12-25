@@ -168,10 +168,11 @@ hibernate, destroy), in the order to carry them out.
   names a closed surface, and nothing changes. Hibernated ones among those to show wake
   together.
 - A shown surface may be in flight (`SurfaceMove::SetInFlight`): its tab moves on or off the
-  screen. A web view is above everything the window draws, so it hides while the window draws
-  the tab moving, and the others stay as they are. The mark goes when the tab lands, when others
-  are shown without it, and when the surface hides or closes. A tab may take off before it is
-  shown, so that its surface is not seen before it lands.
+  screen, or across another one there. A web view is above everything the window draws, so
+  it hides while the window draws the tab moving, and the others stay as they are. The mark
+  goes when the tab lands, when others are shown without it, and when the surface hides or
+  closes. A tab may take off before it is shown, so that its surface is not seen before it
+  lands.
 - A surface is visible when it is live, shown, not in flight, and no overlay is open; this is
   computed, never stored. An overlay hides every surface. A move that changes visibility hides
   before it shows, each in the order the surfaces were opened. A visible one that the move
@@ -315,7 +316,8 @@ one place. A tab's slot holds the `SurfaceId` of its surface, never a web view.
 
 The window tells `WebSurfaces` of tabs, by their key, not of surfaces: which are on the screen
 (`set_shown`, at most 4; `set_active` for one in front), where each is (`place_many`, or `place`
-for one page area that all fill) and which moves on or off the screen (`set_in_flight`). A tab
+for one page area that all fill) and which moves on or off the screen, or lies over another one or
+under it on its way to another place there (`set_in_flight`). A tab
 whose page still loads has no surface yet; the one it opens later is shown, placed and hidden
 as the tab is then. A tab keeps its place while it is on the screen or has a surface, so a web
 view made again starts where its tab was last.

@@ -294,6 +294,33 @@ pub enum PageOutput {
     Element(PageFrame),
 }
 
+impl PageOutput {
+    /// The ground the page lies on, `0xRRGGBBAA`, where it says one of its own: what a scene is cleared
+    /// with, unless its shader paints over that, or the background of an interactive page's root.
+    pub fn ground(&self) -> Option<u32> {
+        match self {
+            Self::Document(_) | Self::More(_) => None,
+            Self::Scene(scene) => {
+                let c = scene.background.filter(|_| scene.shader.is_none())?;
+                // A scene's colours are linear, and a window's are not.
+                let shown = |c: f32| match c {
+                    c if c <= 0.003_130_8 => 12.92 * c,
+                    c => 1.055 * c.powf(1.0 / 2.4) - 0.055,
+                };
+                // One that is no number is nothing.
+                let byte = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as u8;
+                let [r, g, b] = [c.r, c.g, c.b].map(|c| byte(shown(c)));
+                Some(u32::from_be_bytes([r, g, b, byte(c.a)]))
+            }
+            Self::Element(frame) => {
+                let tree = frame.tree();
+                let root = tree.get(tree.root()?)?;
+                root.props().background().map(|c| c.rgba())
+            }
+        }
+    }
+}
+
 impl std::fmt::Debug for PageOutput {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -3165,6 +3192,37 @@ mod tests {
         let shown = shown_host("login.example.com.accounts.evil-host.test:8443");
         assert_eq!(shown, "…ts.evil-host.test:8443");
         assert_eq!(shown.len(), MAX_HOST_IN_TITLE + '…'.len_utf8());
+    }
+
+    #[test]
+    fn the_ground_of_a_page_is_what_the_page_says_it_is() {
+        use rweb::scene::{Camera3d, Color, Scene3dDesc, ShaderCanvas};
+        let element = |ops: &str| {
+            let mut tree = Tree::new();
+            let batch = rweb_view::encode(&rweb_view::parse_ops(ops).unwrap());
+            tree.apply_snapshot(&batch, &rweb_view::Limits::DEFAULT)
+                .unwrap();
+            PageOutput::Element(PageFrame::new(Rc::new(tree))).ground()
+        };
+        let within = "create 2 box\nset 2 background=#00ff00ff\ninsert 1 0 2\n";
+        let own = format!("create 1 box\nroot 1\nset 1 background=#0f233aff\n{within}");
+        assert_eq!(element(&own), Some(0x0f23_3aff));
+        assert_eq!(element(&format!("create 1 box\nroot 1\n{within}")), None);
+        let empty = || Scene3dDesc::new(Camera3d::perspective(45.0));
+        let scene = |color: Option<Color>| {
+            let mut scene = empty();
+            scene.background = color;
+            PageOutput::Scene(Box::new(scene)).ground()
+        };
+        assert_eq!(scene(None), None, "what is behind it shows");
+        assert_eq!(scene(Some(Color::rgb(0.05, 0.1, 0.3))), Some(0x3f59_95ff));
+        let odd = Color::rgba(f32::NAN, 0.001, 7.0, 0.5);
+        assert_eq!(scene(Some(odd)), Some(0x0003_ff80));
+        let sky = empty().background(odd).shader(ShaderCanvas::new("a sky"));
+        assert_eq!(PageOutput::Scene(Box::new(sky)).ground(), None);
+        let words = rweb::doc::Document::new().title("Words");
+        assert_eq!(PageOutput::Document(words).ground(), None);
+        assert_eq!(PageOutput::More(Vec::new()).ground(), None);
     }
 
     #[test]

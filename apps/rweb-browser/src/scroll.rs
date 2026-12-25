@@ -607,6 +607,14 @@ impl Scrolls {
         moved
     }
 
+    /// Where the content of the page is in the window by the last layout, from its top to its bottom, however
+    /// much of that the page area shows.
+    pub fn page_span(&self) -> (Lu, Lu) {
+        let (from, _) = along(self.page.view, Axis::Vertical);
+        let top = from - self.offset(AreaId::Page);
+        (top, top + self.page.content)
+    }
+
     /// The thumb of `area`'s scroll bar: where it begins and how long it is, in the area's view
     /// along its axis. `None` when all of its content shows.
     pub fn thumb(&self, area: AreaId) -> Option<(Lu, Lu)> {
@@ -695,6 +703,17 @@ mod tests {
             s.laid(AreaId::Page, rect(0, 50, 400, 900), px(1000)),
             px(100)
         );
+    }
+
+    #[test]
+    fn the_content_of_a_page_goes_on_beyond_what_shows_of_it() {
+        let mut s = page();
+        assert_eq!(s.page_span(), (px(50), px(1050)));
+        s.key(Key::End, &[AreaId::Page]);
+        assert_eq!(s.page_span(), (px(-650), px(350)));
+        // Or it ends before the page area does.
+        s.laid(AreaId::Page, rect(0, 50, 400, 300), px(20));
+        assert_eq!(s.page_span(), (px(50), px(70)));
     }
 
     #[test]

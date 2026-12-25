@@ -135,8 +135,15 @@ impl Tabs {
 
     /// Tab `tab` is where it flew to ([`Tabs::apply_flying`]), or does not fly after all.
     pub fn landed(&self, tab: TabKey) {
+        self.hold_web_view(tab, false);
+    }
+
+    /// Whether the web view of tab `tab` waits though the tab is on screen: its square is not drawn, or it is
+    /// drawn over another one or under one ([`crate::flight::StageMotion::crossing`]). One that waited shows
+    /// when the window places it next ([`WebSurfaces::set_in_flight`]).
+    pub fn hold_web_view(&self, tab: TabKey, waits: bool) {
         if let Some(page) = self.tab(tab) {
-            self.web.set_in_flight(page.web_key(), false);
+            self.web.set_in_flight(page.web_key(), waits);
         }
     }
 

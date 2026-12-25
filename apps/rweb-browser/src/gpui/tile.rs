@@ -28,6 +28,9 @@ use crate::tab::{BrowserTab, LoadState, PageOutput, PageView, said_in_a_row};
 use crate::urlbar::{Progress, Typing, UrlBar};
 use crate::web::{TabKey, WebSurfaces};
 
+/// How much paper there is around an interactive page, in pixels.
+pub(super) const PAGE_PAD_PX: f32 = 8.0;
+
 impl BrowserWindow {
     /// What the page area of tab `id` shows. The active one takes the focus, if it is to be given.
     pub(super) fn render_page(
@@ -63,6 +66,10 @@ impl BrowserWindow {
         }
         let (Some(tab), Some(ui)) = (self.tabs.tab(id), self.ui.get_mut(&id)) else {
             return div().into_any_element();
+        };
+        ui.ground = match &view {
+            PageView::Page { output, .. } => output.ground(),
+            _ => None,
         };
         let (page, output, banner) = match view {
             PageView::Blank => {
@@ -224,7 +231,7 @@ impl BrowserWindow {
                     tab: id,
                 };
                 let page::Elements { page, layers } = page::element(&frame, drawn, id, cx);
-                let content = div().flex_none().w_full().p(px(8.)).child(page);
+                let content = div().flex_none().w_full().p(px(PAGE_PAD_PX)).child(page);
                 div()
                     .size_full()
                     .relative()

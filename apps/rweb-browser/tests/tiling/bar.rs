@@ -10,17 +10,18 @@ use std::sync::{Arc, Mutex};
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _};
 use gpui_kit::{
     DevicePixels, Font, FontId, FontMetrics, FontRun, FontWeight, GlyphId, Hsla, KeyDownEvent,
-    Keystroke, LineLayout, Modifiers, NoopTextSystem, PlatformTextSystem, RenderGlyphParams, Role,
-    ScrollDelta, Size, TextRenderingMode, point,
+    Keystroke, LineLayout, Modifiers, ModifiersChangedEvent, NoopTextSystem, PlatformTextSystem,
+    Quad, RenderGlyphParams, Role, ScrollDelta, Size, TextRenderingMode, point, rgba,
 };
 use rweb_browser::bsp::{STAGE_PAD_PX, TileRect};
-use rweb_browser::desks::DockEdge;
+use rweb_browser::desks::{DockEdge, MobileStageMode};
 use rweb_browser::gpui::Look;
 use rweb_protocol::frame::StreamFlags;
 use rweb_protocol::http::guest_path;
 use rweb_protocol::payload::{GuestBytes, GuestModule, RouteHeader, ServerError};
 use rweb_protocol::{Frame, FrameEncoder};
 use rweb_runtime::guest::ModuleHash;
+use rweb_webview::scripted::ScriptedSurface;
 
 use super::*;
 
@@ -2014,7 +2015,11 @@ async fn a_long_row_of_tabs_scrolls_the_active_one_into_sight(cx: &mut TestAppCo
     };
     let shows_now = |h: &Harness, cx: &mut TestAppContext, tab: TabKey| {
         h.frame(cx, |w, _| {
-            let (row, pill) = (w.find("pills").bounds(), pill(w, tab).bounds());
+            // One far out of sight is not even made.
+            let Some(pill) = w.try_find(("pill", tab)).map(|pill| pill.bounds()) else {
+                return false;
+            };
+            let row = w.find("pills").bounds();
             let whole = |from: Pixels, to, all_from, all_to| from >= all_from && to <= all_to;
             whole(pill.left(), pill.right(), row.left(), row.right())
                 && whole(pill.top(), pill.bottom(), row.top(), row.bottom())
@@ -3270,20 +3275,20 @@ async fn a_shortcut_works_while_the_active_square_is_in_the_air(cx: &mut TestApp
         if alone {
             stage(&h, cx, StageMove::DockToBar(one));
         }
-        stage(&h, cx, StageMove::DockToBar(two));
-        begin(&h, cx, pull(two));
-        for ms in [0, 100, 100, 100] {
+        for ms in [0, 100, 300] {
+            stage(&h, cx, StageMove::DockToBar(two));
+            begin(&h, cx, pull(two));
             turn(&h, cx, ms);
+            // One that changes nothing on the stage leaves the tab in the air.
+            h.press(cx, "secondary-c", 1);
+            assert!(card(&h, cx, two).is_some());
             let was = drawer(&h, cx);
             h.press(cx, "secondary-alt-i", 1);
             assert_ne!(drawer(&h, cx), was, "alone: {alone}");
-            // What is typed goes to nothing that is not to be seen.
-            h.types(cx, "x");
-            assert!(card(&h, cx, two).is_some());
+            rest(&h, cx);
+            assert_eq!(field_with_focus(&h, cx), field, "alone: {alone}");
+            assert_eq!(in_field(&h, cx, &field).0, "first");
         }
-        rest(&h, cx);
-        assert_eq!(field_with_focus(&h, cx), field, "alone: {alone}");
-        assert_eq!(in_field(&h, cx, &field).0, "first");
     }
     stage(&h, cx, StageMove::Spread);
 
@@ -3301,15 +3306,15 @@ async fn a_shortcut_works_while_the_active_square_is_in_the_air(cx: &mut TestApp
     rest(&h, cx);
     assert_eq!(active(&h, cx), one);
     assert!(focused(&h, cx, one, "field"));
-    // Tab backwards comes to what is last in the window: a button of the browser's.
-    in_the_air(&h, cx);
+    // To a pill, as a screen reader does it: with no key.
     let has_it = |h: &Harness, cx: &mut TestAppContext| h.frame(cx, |w, cx| w.focused(cx));
-    let window = has_it(&h, cx);
-    h.press(cx, "shift-tab", 1);
-    let button = has_it(&h, cx);
-    assert!(button.is_some() && button != window);
+    go_to_pill(&h, cx, one);
+    let button = has_it(&h, cx).expect("the pill");
+    in_the_air(&h, cx);
+    assert_ne!(has_it(&h, cx).as_ref(), Some(&button));
+    h.frame(cx, |w, cx| w.focus(&button, cx));
     rest(&h, cx);
-    assert_eq!((has_it(&h, cx), active(&h, cx)), (button, two));
+    assert_eq!((has_it(&h, cx), active(&h, cx)), (Some(button), two));
     in_the_air(&h, cx);
     h.press(cx, "secondary-f", 1);
     h.types(cx, "ab");
@@ -3333,41 +3338,121 @@ async fn a_shortcut_works_while_the_active_square_is_in_the_air(cx: &mut TestApp
     assert!(in_field(&h, cx, &typed).0.ends_with("example.com"));
 }
 
+/// Clicks the pill of `tab`, with the key held that has it come beside what is there, or without; and draws
+/// the first frame of what that does.
+fn call(h: &Harness, cx: &mut TestAppContext, tab: TabKey, beside: bool) {
+    h.frame(cx, |w, cx| {
+        let held = match beside {
+            true => Modifiers::secondary_key(cx),
+            false => Modifiers::default(),
+        };
+        w.click_with_modifiers(("pill", tab), held, cx);
+    });
+    h.frame(cx, |_, _| ());
+}
+
 #[gpui_kit::test]
-async fn no_key_does_anything_in_a_page_that_is_in_the_air(cx: &mut TestAppContext) {
+async fn what_is_typed_right_after_a_click_on_a_pill_reaches_the_page_that_was_called(
+    cx: &mut TestAppContext,
+) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/tall", "/draft"]).await;
+    let [one, two] = tabs[..] else { panic!() };
+    click(&h, cx, one, "field");
+    let other = field_with_focus(&h, cx);
+    click(&h, cx, two, "draft");
+    h.press(cx, "end", 1);
+    let field = field_with_focus(&h, cx);
+    for alone in [false, true] {
+        if alone {
+            stage(&h, cx, StageMove::DockToBar(one));
+        }
+        for ms in [0, 100, 400] {
+            let case = format!("alone: {alone}, after {ms}");
+            stage(&h, cx, StageMove::DockToBar(two));
+            call(&h, cx, two, !alone);
+            turn(&h, cx, ms);
+            // The key it was called with is let go: that is nothing for the page.
+            h.frame(cx, |w, cx| {
+                for modifiers in [Modifiers::secondary_key(cx), Modifiers::default()] {
+                    let held = ModifiersChangedEvent {
+                        modifiers,
+                        ..Default::default()
+                    };
+                    w.dispatch_event(held.to_platform_input(), cx);
+                }
+            });
+            assert!(card(&h, cx, two).is_some(), "{case}");
+            h.types(cx, "xy");
+            assert_eq!(card(&h, cx, two), None, "{case}: it is there at once");
+            assert!(square(&h, cx, two).is_some());
+            assert_eq!(in_field(&h, cx, &field), ("firstxy".into(), None, 7..7));
+            h.press(cx, "backspace", 2);
+            rest(&h, cx);
+            assert_eq!(field_with_focus(&h, cx), field, "{case}");
+
+            // Tab goes on from what had the focus there.
+            stage(&h, cx, StageMove::DockToBar(two));
+            call(&h, cx, two, !alone);
+            turn(&h, cx, ms);
+            h.press(cx, "tab", 1);
+            assert!(focused(&h, cx, two, "upper"), "{case}");
+            assert_eq!(active(&h, cx), two, "{case}");
+            h.press(cx, "shift-tab", 1);
+            assert_eq!(field_with_focus(&h, cx), field, "{case}");
+            h.press(cx, "end", 1);
+        }
+    }
+    assert_eq!(
+        in_field(&h, cx, &other).0,
+        "",
+        "nothing went to the other page"
+    );
+}
+
+#[gpui_kit::test]
+async fn a_key_does_in_a_page_what_it_does_once_that_is_there(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
     let (h, tabs) = squares(cx, &server, &["/keys", "/tall"]).await;
     let [keys, tall] = tabs[..] else { panic!() };
-    let state = |h: &Harness, cx: &mut TestAppContext| {
-        let down = h.update(cx, |w, _| w.page_scroll_of(tall).unwrap());
-        (text(h, cx, keys, "told"), down.offset.floor_px())
+    let state = |w: &mut BrowserWindow| {
+        let down = w.page_scroll_of(tall).unwrap().offset.floor_px();
+        (text_in(w, keys, "told"), down)
     };
     for alone in [false, true] {
         if alone {
             stage(&h, cx, StageMove::DockToBar(keys));
             stage(&h, cx, StageMove::DockToBar(tall));
         }
-        // One that the page has for itself, and one that scrolls it.
-        for (tab, key) in [(keys, "b"), (tall, "pagedown")] {
-            let is_on_stage = on_screen(&h, cx).contains(&tab);
-            if is_on_stage {
+        // One that the page has for itself, and one that scrolls it: with the key held that a shortcut has,
+        // and without. The first kind leaves the tab in the air, where there is nothing of a page.
+        for (tab, key, back) in [
+            (keys, "secondary-enter", None),
+            (keys, "b", None),
+            (tall, "secondary-down", Some("home")),
+            (tall, "pagedown", Some("home")),
+        ] {
+            let case = format!("{key}, alone: {alone}");
+            if on_screen(&h, cx).contains(&tab) {
                 stage(&h, cx, StageMove::DockToBar(tab));
             }
-            let was = state(&h, cx);
+            let was = h.update(cx, |w, _| state(w));
             begin(&h, cx, pull(tab));
-            for _ in 0..3 {
-                turn(&h, cx, 100);
+            turn(&h, cx, 100);
+            if key.starts_with("secondary") {
                 h.press(cx, key, 1);
                 cx.run_until_parked();
-                assert_eq!(state(&h, cx), was, "{key}, alone: {alone}");
+                assert!(card(&h, cx, tab).is_some(), "{case}");
+                rest(&h, cx);
+                assert_eq!(h.update(cx, |w, _| state(w)), was, "{case}");
+            }
+            h.press(cx, key, 1);
+            assert_eq!(card(&h, cx, tab), None, "{case}");
+            h.until(cx, &case, |w, _| state(w) != was).await;
+            if let Some(back) = back {
+                h.press(cx, back, 1);
             }
             rest(&h, cx);
-            h.press(cx, key, 1);
-            h.until(cx, "what the key does", |w, _| {
-                let down = w.page_scroll_of(tall).unwrap().offset.floor_px();
-                (text_in(w, keys, "told"), down) != was
-            })
-            .await;
             if alone {
                 stage(&h, cx, StageMove::DockToBar(tab));
             }
@@ -3485,6 +3570,957 @@ async fn squares_have_their_places_on_another_stage_at_once(cx: &mut TestAppCont
             assert_ne!(goes_to(&h, cx, tabs[0]), was);
             there(&h, cx, what);
         }
+    }
+}
+
+#[gpui_kit::test]
+async fn a_tab_called_back_before_its_card_landed_is_there_at_once(cx: &mut TestAppContext) {
+    // One page alone comes for another, so nothing flies to the stage: with a click on its pill, and when
+    // the other is closed.
+    let (h, views) = super::web_views::html_squares(cx).await;
+    let [(one, first), (two, second)] = &views;
+    let (one, two) = (*one, *two);
+    let all =
+        |h: &Harness, cx: &mut TestAppContext| h.update(cx, |w, _| w.stage_layout().rects.clone());
+    for closes in [false, true] {
+        begin(&h, cx, StageMove::DockToBar(one));
+        turn(&h, cx, 60);
+        assert!(card(&h, cx, one).is_some());
+        match closes {
+            true => begin(&h, cx, StageMove::Close(two)),
+            false => call(&h, cx, one, false),
+        }
+        for ms in [0, 100, 219, 1, 100] {
+            turn(&h, cx, ms);
+            assert_eq!(card(&h, cx, one), None, "closes: {closes}");
+            let at = square(&h, cx, one).expect("a square");
+            assert!(same(at, all(&h, cx)[&one]), "{at:?}");
+            assert!(first.is_visible() && !second.is_visible());
+            assert!(first.bounds().width > 900.);
+            assert_eq!(caught(&h, cx, one), 0., "nothing came to its pill");
+        }
+        assert!(!is_moving(&h, cx));
+        if !closes {
+            stage(&h, cx, pull(two));
+        }
+    }
+
+    // And it has the focus where it was in it.
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/tall", "/draft"]).await;
+    let [one, two] = tabs[..] else { panic!() };
+    for closes in [false, true] {
+        click(&h, cx, two, "draft");
+        let field = field_with_focus(&h, cx);
+        begin(&h, cx, StageMove::DockToBar(two));
+        turn(&h, cx, 100);
+        match closes {
+            true => begin(&h, cx, StageMove::Close(one)),
+            false => call(&h, cx, two, false),
+        }
+        assert_eq!(field_with_focus(&h, cx), field, "closes: {closes}");
+        rest(&h, cx);
+        assert_eq!(field_with_focus(&h, cx), field, "closes: {closes}");
+        if !closes {
+            stage(&h, cx, pull(one));
+        }
+    }
+}
+
+/// Where element `id` in the square of `tab` is in the frame that was drawn last, while that is drawn.
+fn part(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    tab: TabKey,
+    id: &'static str,
+) -> Option<Point<Pixels>> {
+    h.frame(cx, |w, _| {
+        w.try_find(("square", tab))?;
+        let found = w.within(("square", tab)).try_find(id)?;
+        Some(found.bounds().center())
+    })
+}
+
+fn is_in(at: TileRect, point: Point<Pixels>) -> bool {
+    at.contains((point.x.into(), point.y.into()))
+}
+
+#[gpui_kit::test]
+async fn a_press_on_a_card_is_for_nothing_that_is_under_it(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft", "/counter"]).await;
+    let [two, one] = tabs[..] else { panic!() };
+    click(&h, cx, two, "draft");
+    let field = field_with_focus(&h, cx);
+    let stage_top = h.frame(cx, |w, _| w.find("stage").bounds().top());
+    let state = |h: &Harness, cx: &mut TestAppContext| {
+        let squares = on_screen(h, cx);
+        (text(h, cx, one, "n"), is_locked(h, cx, one), squares)
+    };
+    // One that comes to the stage is there at once, and has the focus.
+    let mut pressed = Vec::new();
+    for ms in [40, 60, 80, 100, 150, 200] {
+        for id in ["inc", "url", "lock", "solo", "dock"] {
+            stage(&h, cx, StageMove::DockToBar(two));
+            begin(&h, cx, pull(two));
+            turn(&h, cx, ms);
+            let (over, under) = (card(&h, cx, two).unwrap(), part(&h, cx, one, id));
+            let at = under.filter(|at| is_in(over, *at) && at.y > stage_top);
+            if let Some(at) = at {
+                let case = format!("{id} after {ms}");
+                let was = state(&h, cx);
+                press_at(&h, cx, at);
+                cx.run_until_parked();
+                assert_eq!(state(&h, cx), was, "{case}");
+                assert!(!is_typing(&h, cx, one), "{case}");
+                assert_eq!(card(&h, cx, two), None, "{case}");
+                assert_eq!(active(&h, cx), two, "{case}");
+                assert_eq!(field_with_focus(&h, cx), field, "{case}");
+                pressed.push(id);
+            }
+            rest(&h, cx);
+        }
+    }
+    eprintln!("DBG {pressed:?}");
+    assert!(pressed.contains(&"inc"), "{pressed:?}");
+    assert!(pressed.iter().any(|id| *id != "inc"), "{pressed:?}");
+
+    // One that goes to the bar goes on, and nothing else happens.
+    let swap = StageMove::PullToStage {
+        tab: two,
+        drop: Some((one, DropAction::Swap)),
+        ratio: None,
+    };
+    let mut pressed = 0;
+    for ms in [20, 40, 60, 80, 100] {
+        begin(&h, cx, StageMove::DockToBar(two));
+        turn(&h, cx, ms);
+        let (over, at) = (
+            card(&h, cx, two).unwrap(),
+            part(&h, cx, one, "inc").unwrap(),
+        );
+        if is_in(over, at) && at.y > stage_top {
+            let was = state(&h, cx);
+            press_at(&h, cx, at);
+            cx.run_until_parked();
+            assert_eq!(state(&h, cx), was, "after {ms}");
+            assert_eq!(card(&h, cx, two), Some(over), "after {ms}");
+            pressed += 1;
+        }
+        stage(&h, cx, pull(two));
+        if ms == 20 {
+            // On the side its card crosses the other from.
+            stage(&h, cx, swap.clone());
+        }
+    }
+    assert!(pressed > 0);
+
+    // Of several that come, the one that is pressed is there and is the active one, and the others go on.
+    let more = open_tabs(&h, cx, 1)[0];
+    stage(&h, cx, StageMove::Solo(one));
+    begin(&h, cx, StageMove::Spread);
+    turn(&h, cx, 200);
+    let at = card(&h, cx, two).unwrap().center();
+    press_at(&h, cx, point(px(at.0), px(at.1)));
+    assert_eq!(card(&h, cx, two), None);
+    assert_eq!(active(&h, cx), two);
+    assert!(card(&h, cx, more).is_some());
+    assert_eq!(field_with_focus(&h, cx), field);
+}
+
+#[gpui_kit::test]
+async fn a_click_where_squares_cross_counts_in_the_upper_one(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/counter", "/counter"]).await;
+    let [one, two] = tabs[..] else { panic!() };
+    let count = |h: &Harness, cx: &mut TestAppContext| {
+        [one, two].map(|tab| text(h, cx, tab, "n").parse::<u32>().unwrap())
+    };
+    let mut clicked = 0;
+    for ms in [40, 60, 76, 80, 100, 120] {
+        let swap = StageMove::PullToStage {
+            tab: two,
+            drop: Some((one, DropAction::Swap)),
+            ratio: None,
+        };
+        begin(&h, cx, swap);
+        turn(&h, cx, ms);
+        // The one drawn after the other is above that.
+        let shown = on_screen(&h, cx);
+        let (lower, upper) = (shown[0], shown[1]);
+        let at = part(&h, cx, upper, "inc").unwrap();
+        if is_in(square(&h, cx, lower).unwrap(), at) {
+            let was = count(&h, cx);
+            press_at(&h, cx, at);
+            cx.run_until_parked();
+            let clicks = [one, two].map(|tab| u32::from(tab == upper));
+            let now = [was[0] + clicks[0], was[1] + clicks[1]];
+            assert_eq!(count(&h, cx), now, "after {ms}");
+            assert_eq!(active(&h, cx), upper);
+            clicked += 1;
+        }
+        rest(&h, cx);
+    }
+    assert!(clicked > 1, "{clicked}");
+
+    // What a page asks for is not granted with a click on the square that lies over it.
+    let clipboard = CapabilityMask::EMPTY.with(Capability::ClipboardRead);
+    fixture::serve_page(&server, "/draft", "/draft", clipboard);
+    let asks = beside(&h, cx, "/draft").await;
+    fixture::serve_page(&server, "/tall", "/tall", CapabilityMask::EMPTY);
+    let last = beside(&h, cx, "/tall").await;
+    resize(&h, cx, 700., 700.);
+    let two_up = StageMove::SetMobileMode(MobileStageMode::TwoUpSplit);
+    stage(&h, cx, two_up);
+    let mut clicked = 0;
+    for ms in [0, 20, 40] {
+        for id in ["prompt-deny", "prompt-allow-page", "prompt-allow-session"] {
+            stage(&h, cx, StageMove::Focus(two));
+            assert_eq!(on_screen(&h, cx), [two, asks]);
+            begin(&h, cx, StageMove::Focus(last));
+            turn(&h, cx, ms);
+            assert_eq!(on_screen(&h, cx), [asks, last]);
+            let at = part(&h, cx, asks, id).unwrap();
+            if is_in(square(&h, cx, last).unwrap(), at) {
+                press_at(&h, cx, at);
+                cx.run_until_parked();
+                let waits = h.update(cx, |w, _| w.tabs().tab(asks).unwrap().prompt().is_some());
+                assert!(waits, "{id} after {ms}");
+                assert_eq!(active(&h, cx), last);
+                clicked += 1;
+            }
+            rest(&h, cx);
+        }
+    }
+    assert!(clicked > 2, "{clicked}");
+}
+
+/// Where web view `view` is, whether it shows or not.
+fn is_at(view: &ScriptedSurface) -> TileRect {
+    let at = view.bounds();
+    let [x, y, w, h] = [at.x, at.y, at.width, at.height].map(|v| v as f32);
+    TileRect::new(x, y, w, h)
+}
+
+/// Whether web view `view` shows just as it should: with square `n` of `squares`, in it, and only while that
+/// is over no other and under none. What the elements say is rounded to pixels. One whose square has only
+/// room for its header is as wide or as high as nothing.
+fn shows_in_its_square(view: &ScriptedSurface, squares: &[Option<TileRect>], n: usize) -> bool {
+    let Some(at) = squares[n] else {
+        return !view.is_visible();
+    };
+    let grown =
+        |at: TileRect, by: f32| TileRect::new(at.x - by, at.y - by, at.w + 2. * by, at.h + 2. * by);
+    let crosses = |by: f32| {
+        let others = squares.iter().enumerate().filter(|(other, _)| *other != n);
+        let mut others = others.filter_map(|(_, there)| *there);
+        others.any(|there| grown(at, by).common(there).is_some())
+    };
+    let page = is_at(view);
+    let is_inside = page.w == 0. || page.h == 0. || page.common(grown(at, 1.)) == Some(page);
+    match view.is_visible() {
+        true => !crosses(-1.) && is_inside,
+        false => crosses(1.),
+    }
+}
+
+#[gpui_kit::test]
+async fn a_web_view_hides_while_its_square_crosses_another(cx: &mut TestAppContext) {
+    let (h, views) = super::web_views::html_tabs::<4>(cx).await;
+    let tabs: Vec<TabKey> = views.iter().map(|(tab, _)| *tab).collect();
+    let swap = StageMove::PullToStage {
+        tab: tabs[3],
+        drop: Some((tabs[0], DropAction::Swap)),
+        ratio: None,
+    };
+    // Makes a move, and says whether any web view hid for it whose square was drawn.
+    let watch = |cx: &mut TestAppContext, mv: StageMove| {
+        begin(&h, cx, mv.clone());
+        let mut hid = false;
+        for ms in [0, 20, 20, 20, 20, 20, 50, 50, 100, 100] {
+            turn(&h, cx, ms);
+            let shown: Vec<_> = tabs.iter().map(|tab| square(&h, cx, *tab)).collect();
+            for (n, (tab, view)) in views.iter().enumerate() {
+                let case = format!("{mv:?}: {tab} of {shown:?}");
+                assert!(shows_in_its_square(view, &shown, n), "{case}");
+                hid |= shown[n].is_some() && !view.is_visible();
+            }
+        }
+        rest(&h, cx);
+        // Once they are apart each is where its page is.
+        for tab in on_screen(&h, cx) {
+            let (_, view) = views.iter().find(|(t, _)| *t == tab).unwrap();
+            let page = in_square(&h, cx, tab, |s, _| tile(s.find("page").bounds()));
+            assert!(view.is_visible(), "{mv:?}: {tab}");
+            assert!(same(is_at(view), page), "{mv:?}: {tab}");
+        }
+        hid
+    };
+    assert!(watch(cx, swap));
+    assert!(
+        !watch(cx, StageMove::DockToBar(tabs[3])),
+        "none is in its way"
+    );
+    assert!(watch(cx, StageMove::Spread));
+    // In a narrow window that shows two of them, one goes up while the next one is there at once.
+    resize(&h, cx, 700., 700.);
+    let two_up = StageMove::SetMobileMode(MobileStageMode::TwoUpSplit);
+    stage(&h, cx, two_up);
+    let focus = tabs.iter().map(|tab| StageMove::Focus(*tab));
+    let hid: Vec<bool> = focus.map(|mv| watch(cx, mv)).collect();
+    assert!(hid.contains(&true), "{hid:?}");
+}
+
+#[gpui_kit::test]
+async fn what_is_in_the_air_is_there_at_once_on_another_stage(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/tall", "/draft"]).await;
+    let [one, two] = tabs[..] else { panic!() };
+    click(&h, cx, two, "draft");
+    let field = field_with_focus(&h, cx);
+    let view = h.view.clone();
+    for what in ["narrow", "low", "left", "bottom", "drawer", "still"] {
+        for comes in [true, false] {
+            let case = format!("{what}, comes: {comes}");
+            resize(&h, cx, 1000., 700.);
+            stage(&h, cx, StageMove::SetDockEdge(DockEdge::Top));
+            if on_screen(&h, cx).contains(&two) == comes {
+                let first = if comes {
+                    StageMove::DockToBar(two)
+                } else {
+                    pull(two)
+                };
+                stage(&h, cx, first);
+            }
+            begin(
+                &h,
+                cx,
+                if comes {
+                    pull(two)
+                } else {
+                    StageMove::DockToBar(two)
+                },
+            );
+            turn(&h, cx, 100);
+            assert!(card(&h, cx, two).is_some(), "{case}");
+            match what {
+                "narrow" => cx.simulate_window_resize(h.window, size(px(600.), px(700.))),
+                "low" => cx.simulate_window_resize(h.window, size(px(1000.), px(400.))),
+                // The same stage, for a user who wants nothing to move from now on.
+                "still" => cx.update(|cx| cx.set_reduce_motion(true)),
+                "drawer" => h.frame(cx, |w, cx| {
+                    view.update(cx, |b, cx| b.toggle_devtools(w, cx))
+                }),
+                edge => {
+                    let edge = match edge {
+                        "left" => DockEdge::Left,
+                        _ => DockEdge::Bottom,
+                    };
+                    h.update(cx, |w, cx| w.apply_stage(StageMove::SetDockEdge(edge), cx))
+                        .unwrap();
+                }
+            }
+            h.frame(cx, |_, _| ());
+            assert_eq!(card(&h, cx, two), None, "{case}");
+            assert!(!is_moving(&h, cx), "{case}");
+            assert_eq!(caught(&h, cx, two), 0., "{case}");
+            for tab in on_screen(&h, cx) {
+                let (is, goes) = (square(&h, cx, tab).unwrap(), goes_to(&h, cx, tab));
+                assert!(same(is, goes), "{case}: {is:?}, {goes:?}");
+            }
+            if comes {
+                assert_eq!(field_with_focus(&h, cx), field, "{case}");
+            } else {
+                assert_eq!(on_screen(&h, cx), [one], "{case}");
+            }
+            cx.update(|cx| cx.set_reduce_motion(false));
+            if what == "drawer" {
+                h.frame(cx, |w, cx| {
+                    view.update(cx, |b, cx| b.toggle_devtools(w, cx))
+                });
+            }
+        }
+    }
+}
+
+#[gpui_kit::test]
+async fn nothing_moves_any_more_for_a_tab_that_was_closed(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/tall"]).await;
+    // With its card on the way, and with the ring around the pill it came to.
+    for ms in [370, 400] {
+        let more = open_tabs(&h, cx, 1)[0];
+        stage(&h, cx, StageMove::Spread);
+        begin(&h, cx, StageMove::DockToBar(more));
+        turn(&h, cx, ms);
+        assert!(is_moving(&h, cx), "after {ms}");
+        begin(&h, cx, StageMove::Close(more));
+        assert_eq!(on_screen(&h, cx), tabs);
+        // The square that is left is in its place by then, and a ring would still show.
+        turn(&h, cx, 100);
+        assert!(!is_moving(&h, cx), "after {ms}");
+        assert_eq!(asks_for_a_frame(&h, cx).0, 0, "after {ms}");
+    }
+}
+
+/// The colours that boxes are painted with at a point of the window, their border or their ground: from the
+/// last one down to the first that lets nothing through.
+fn colors_at(w: &gpui_kit::Window, quads: &[Quad], (x, y): (f32, f32)) -> Vec<Hsla> {
+    let at = point(px(x), px(y)).scale(w.scale_factor());
+    let mut colors = Vec::new();
+    for q in quads.iter().rev() {
+        if !q.bounds.contains(&at) || !q.content_mask.bounds.contains(&at) {
+            continue;
+        }
+        let (from, to) = (at - q.bounds.origin, q.bounds.bottom_right() - at);
+        let within = from.x.min(to.x).min(from.y).min(to.y);
+        let color = match within < q.border_widths.left {
+            true => Some(q.border_color),
+            false => q.background.as_solid(),
+        };
+        colors.extend(color.filter(|color| color.a > 0.));
+        if color.is_some_and(|color| color.a == 1.) {
+            break;
+        }
+    }
+    colors
+}
+
+/// Checks what is painted of the square of `tab` where neither its page nor its header is by now. Right of
+/// the page, and over the paper it has at that side, there is its `ground`: beside its first line, and beside
+/// its middle. Beside the header there is what that stands on. How many places there were: also left of the
+/// header while the border is not there yet.
+fn beside_page(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    tab: TabKey,
+    ground: [Hsla; 2],
+    case: &str,
+) -> usize {
+    let at = square(h, cx, tab).unwrap();
+    h.frame(cx, |w, _| {
+        let quads = w.painted_quads();
+        let border = border_of(w, tab);
+        let (page, header) = {
+            let square = w.within(("square", tab));
+            let bounds = |id: &'static str| tile(square.find(id).bounds());
+            (bounds("page"), bounds("header"))
+        };
+        let color = |x, y| {
+            let colors = colors_at(w, &quads, (x, y));
+            *colors.last().expect("a colour")
+        };
+        let chrome = color(header.x + 2., header.y + header.h - 3.);
+        let (end, last) = (page.x + page.w, at.x + at.w - 12.);
+        let mut places = 0;
+        for x in [end - 1., end + 2., last] {
+            if (end - 1. ..=last).contains(&x) {
+                let beside = [page.y + 14., page.y + page.h / 2.].map(|y| color(x, y));
+                assert_eq!(beside, ground, "{case} at {x}");
+                assert_eq!(color(x, header.y + 10.), chrome, "{case} at {x}");
+                places += 1;
+            }
+        }
+        let left = at.x + border + 0.25;
+        if left < page.x {
+            assert_eq!(color(left, header.y + 10.), chrome, "{case} at {left}");
+            places += 1;
+        }
+        places
+    })
+}
+
+#[gpui_kit::test]
+async fn what_is_beside_a_page_on_its_way_is_as_the_page_is(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/tall"]).await;
+    let tall = tabs[0];
+    // Two whose root has a background: one of more lines than a window shows, and one of a single line.
+    let mut open = Vec::new();
+    for (path, lines) in [("/dark", 80), ("/short", 1)] {
+        let mut ops = "create 1 box\nset 1 background=#336699ff\nroot 1".to_owned();
+        for n in 0..lines {
+            let (line, text) = (2 * n + 2, 2 * n + 3);
+            ops += &format!("\ncreate {line} box\ninsert 1 {n} {line}");
+            ops += &format!("\ncreate {text} text\ntext {text} \"Line\"\ninsert {line} 0 {text}");
+        }
+        let page = crate::blocks::module(path, &ops);
+        let stream = fixture::stream_of(&page, path, CapabilityMask::EMPTY);
+        server.answer(path, scripted::Answer::frames(&stream));
+        fixture::serve_bytes(&server, &page);
+        open.push(beside(&h, cx, path).await);
+    }
+    let (dark, short) = (open[0], open[1]);
+    let (blue, white) = (rgba(0x3366_99ff).into(), rgba(0xffff_ffff).into());
+    for look in [Look::Dark, Look::Light] {
+        h.update(cx, |w, cx| w.set_look(look, cx));
+        for (tab, other, ground) in [
+            (dark, tall, [blue, blue]),
+            (short, tall, [blue, white]),
+            (tall, dark, [white, white]),
+        ] {
+            // It gets smaller.
+            stage(&h, cx, StageMove::Solo(tab));
+            begin(&h, cx, pull(other));
+            let mut places = 0;
+            for ms in [0, 20, 40, 60] {
+                turn(&h, cx, ms);
+                let case = format!("{look:?}, {tab} after {ms}");
+                places += beside_page(&h, cx, tab, ground, &case);
+            }
+            assert!(places > 4, "{places}");
+            // It gets its border again while it still gets larger.
+            rest(&h, cx);
+            split(&h, cx, &[], 0.3);
+            begin(&h, cx, StageMove::Solo(tab));
+            turn(&h, cx, 60);
+            h.update(cx, |w, cx| {
+                let path = Vec::new();
+                w.apply_stage(pull(other), cx).unwrap();
+                w.apply_stage(StageMove::Resize { path, ratio: 0.7 }, cx)
+                    .unwrap();
+            });
+            h.frame(cx, |_, _| ());
+            let (is, goes) = (square(&h, cx, tab).unwrap(), goes_to(&h, cx, tab));
+            assert!(is.w < goes.w, "{is:?}, {goes:?}");
+            let case = format!("{look:?}, {tab} as it turns");
+            assert_eq!(beside_page(&h, cx, tab, ground, &case), 1);
+        }
+    }
+}
+
+/// How wide the border of the square of `tab` is: none while its corners are not round.
+fn border_of(w: &mut gpui_kit::Window, tab: TabKey) -> f32 {
+    let at = w.find(("square", tab)).bounds();
+    let scale = w.scale_factor();
+    let found = boxes_at(w, at).into_iter().next();
+    found.map_or(0., |q| q.border_widths.left.0 / scale)
+}
+
+#[gpui_kit::test]
+async fn a_card_looks_as_its_pill_does_at_that_end(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft", "/tall"]).await;
+    let looks = |h: &Harness, cx: &mut TestAppContext| {
+        h.frame(cx, |w, _| {
+            let (at, scale) = (w.find(("card", tabs[0])).bounds(), w.scale_factor());
+            let mut found = w.painted_quads().into_iter().filter_map(|q| {
+                let color = q.background.as_solid().filter(|color| color.a > 0.)?;
+                let radius = q.corner_radii.top_left.0 / scale;
+                (q.bounds == at.scale(scale)).then_some((color.a, radius))
+            });
+            found.next_back().expect("a card")
+        })
+    };
+    begin(&h, cx, StageMove::DockToBar(tabs[0]));
+    assert_eq!(looks(&h, cx), (1., RADIUS));
+    let mut was = 1.;
+    for ms in [100, 100, 100, 79] {
+        turn(&h, cx, ms);
+        let (opacity, _) = looks(&h, cx);
+        assert!(opacity < was, "{opacity} after {was}");
+        was = opacity;
+    }
+    let (opacity, radius) = looks(&h, cx);
+    // Half as high as a pill.
+    assert!(
+        opacity < 0.36 && (radius - 14.).abs() < 0.1,
+        "{opacity}, {radius}"
+    );
+}
+
+#[gpui_kit::test]
+async fn cards_land_on_their_own_pills_when_the_row_is_scrolled_for_another(
+    cx: &mut TestAppContext,
+) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft"]).await;
+    let more = open_tabs(&h, cx, 13);
+    let next = |h: &Harness, cx: &mut TestAppContext| {
+        h.frame(cx, |w, cx| w.simulate_next_frame(cx));
+        cx.run_until_parked();
+        drawn(h, cx);
+    };
+    for edge in EDGES {
+        stage(&h, cx, StageMove::SetDockEdge(edge));
+        // Low enough for a rail to scroll too.
+        resize(&h, cx, 1000., 330.);
+        stage(&h, cx, StageMove::Solo(more[0]));
+        for tab in &more[1..4] {
+            stage(&h, cx, pull(*tab));
+        }
+        next(&h, cx);
+        // The new tab is the last in the row, which goes there.
+        h.frame(cx, |w, cx| w.click("new-tab", cx));
+        next(&h, cx);
+        turn(&h, cx, 379);
+        let places = h.update(cx, |w, _| w.bar_places().pills);
+        let row = h.frame(cx, |w, _| tile(w.find("pills").bounds()));
+        for tab in &more[..4] {
+            let (card, pill) = (card(&h, cx, *tab).unwrap(), places[tab]);
+            assert!(row.common(pill).is_none(), "{edge:?}: out of sight by now");
+            let end = pill.kept_in(row);
+            assert!(same(card, end), "{edge:?}: {card:?}, {end:?}");
+        }
+        rest(&h, cx);
+        let new = active(&h, cx);
+        stage(&h, cx, StageMove::Close(new));
+        assert_eq!(h.update(cx, |w, _| w.tabs().len()), tabs.len() + more.len());
+    }
+}
+
+#[gpui_kit::test]
+async fn only_the_pills_that_show_soon_are_made(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft"]).await;
+    let first = tabs[0];
+    h.update(cx, |w, cx| {
+        for _ in 0..80 {
+            w.apply_stage(StageMove::OpenGroup(1), cx).unwrap();
+        }
+    });
+    rest(&h, cx);
+    let all: Vec<TabKey> = h.update(cx, |w, _| w.tabs().desks().current().tabs().collect());
+    let last = *all.last().unwrap();
+    let next = |h: &Harness, cx: &mut TestAppContext| {
+        h.frame(cx, |w, cx| w.simulate_next_frame(cx));
+        cx.run_until_parked();
+    };
+    // Which are made; and every one that shows is, with the frame it shows in.
+    let made = |h: &Harness, cx: &mut TestAppContext| -> Vec<TabKey> {
+        let places = h.update(cx, |w, _| w.bar_places().pills);
+        assert_eq!(places.len(), all.len());
+        h.frame(cx, |w, _| {
+            let row = tile(w.find("pills").bounds());
+            let made = all
+                .iter()
+                .filter(|tab| w.try_find(("pill", **tab)).is_some());
+            let made: Vec<TabKey> = made.copied().collect();
+            for (tab, at) in places {
+                assert!(
+                    made.contains(&tab) || row.common(at).is_none(),
+                    "{tab} at {at:?}"
+                );
+            }
+            made
+        })
+    };
+    let scroll = |h: &Harness, cx: &mut TestAppContext, y: f32| {
+        let by = ScrollDelta::Pixels(point(px(0.), px(y)));
+        h.frame(cx, |w, cx| w.scroll("pills", by, cx));
+        h.frame(cx, |_, _| ());
+    };
+    // How often the wheel is turned a little first, and how far it then is at once, in a row and in a rail.
+    for (edge, times, far) in [(DockEdge::Top, 8, 2000.), (DockEdge::Left, 3, 1000.)] {
+        resize(&h, cx, 1000., 500.);
+        stage(&h, cx, StageMove::SetDockEdge(edge));
+        stage(&h, cx, StageMove::Focus(last));
+        next(&h, cx);
+        rest(&h, cx);
+        let few = made(&h, cx);
+        assert!(few.contains(&last) && !few.contains(&first));
+        assert!(few.len() < all.len() / 2, "{edge:?}: {}", few.len());
+        // Each has as much room as when it was made, so they are where they would be.
+        let lengths = |h: &Harness, cx: &mut TestAppContext| -> Vec<(f32, f32)> {
+            let places = h.update(cx, |w, _| w.bar_places().pills);
+            let sizes = all.iter().map(|tab| (places[tab].w, places[tab].h));
+            sizes.collect()
+        };
+        let was = lengths(&h, cx);
+        // Turning the wheel, the ones in sight are always there, and so is the active one.
+        for _ in 0..times {
+            scroll(&h, cx, 350.);
+            assert!(made(&h, cx).contains(&last), "{edge:?}");
+        }
+        // Turned far at once there are some that were not made: the window asks for one more frame.
+        let told = Rc::new(Cell::new(0));
+        let count = told.clone();
+        let watch = cx.update(|cx| cx.observe(&h.view, move |_, _| count.set(count.get() + 1)));
+        scroll(&h, cx, far);
+        told.set(0);
+        cx.update_window(h.window, |_, w, cx| w.simulate_next_frame(cx))
+            .unwrap();
+        assert!(told.get() > 0, "{edge:?}");
+        drop(watch);
+        made(&h, cx);
+        scroll(&h, cx, 50_000.);
+        next(&h, cx);
+        assert!(made(&h, cx).contains(&first), "{edge:?}");
+        assert_eq!(lengths(&h, cx), was, "{edge:?}");
+        // The row goes to the tab that is called, with the pills beside it.
+        stage(&h, cx, StageMove::Solo(first));
+        begin(&h, cx, StageMove::Solo(last));
+        assert!(made(&h, cx).contains(&all[all.len() - 2]), "{edge:?}");
+        next(&h, cx);
+        assert_eq!(made(&h, cx), few, "{edge:?}");
+    }
+    // What the keyboard is on is made, wherever the row was scrolled to since, and what is beside it.
+    resize(&h, cx, 1000., 500.);
+    stage(&h, cx, StageMove::SetDockEdge(DockEdge::Top));
+    stage(&h, cx, StageMove::Solo(last));
+    go_to_pill(&h, cx, all[1]);
+    next(&h, cx);
+    scroll(&h, cx, -50_000.);
+    next(&h, cx);
+    let few = made(&h, cx);
+    assert!(
+        [all[0], all[1], all[2], last]
+            .iter()
+            .all(|tab| few.contains(tab))
+    );
+}
+
+#[gpui_kit::test]
+async fn what_is_beside_something_out_of_sight_closes_once_its_square_rests(
+    cx: &mut TestAppContext,
+) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/middle", "/draft"]).await;
+    let [one, two] = tabs[..] else { panic!() };
+    let shows = |h: &Harness, cx: &mut TestAppContext, id: &'static str| {
+        h.frame(cx, |w, _| {
+            let mut square = w.within(("square", one));
+            let page = square.within("page");
+            page.try_find(id).is_some_and(|e| e.visible())
+        })
+    };
+    split(&h, cx, &[], 0.3);
+    click(&h, cx, one, "more");
+    assert!(shows(&h, cx, "choices"));
+    // In the middle of the page as wide as it will be, it is beyond the square at first.
+    begin(&h, cx, StageMove::Solo(one));
+    let mut without = 0;
+    while !shows(&h, cx, "more") {
+        assert!(!shows(&h, cx, "choices"), "it has no place");
+        without += 1;
+        turn(&h, cx, 10);
+        cx.run_until_parked();
+    }
+    assert!(without > 1, "{without}");
+    rest(&h, cx);
+    assert!(shows(&h, cx, "choices"));
+    // At rest it closes when what it is beside is scrolled out of sight, and stays closed.
+    let wheel = |y| ScrollDelta::Pixels(point(px(0.), px(y)));
+    in_square(&h, cx, one, |s, cx| s.scroll("page", wheel(-900.), cx));
+    drawn(&h, cx);
+    cx.run_until_parked();
+    assert!(!shows(&h, cx, "more"));
+    in_square(&h, cx, one, |s, cx| s.scroll("page", wheel(900.), cx));
+    drawn(&h, cx);
+    assert!(shows(&h, cx, "more") && !shows(&h, cx, "choices"));
+    let _ = two;
+}
+
+/// Numbers that look as if they had been drawn, and are the same in every run.
+struct Dice(u64);
+
+impl Dice {
+    /// One of the first `n` numbers.
+    fn roll(&mut self, n: usize) -> usize {
+        let next = self.0.wrapping_mul(6_364_136_223_846_793_005);
+        self.0 = next.wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) as usize % n
+    }
+
+    fn one_of<T: Copy>(&mut self, all: &[T]) -> T {
+        all[self.roll(all.len())]
+    }
+}
+
+/// One of all moves a user can make of the tabs there are, most often one for which something flies.
+fn any_move(dice: &mut Dice, h: &Harness, cx: &mut TestAppContext) -> StageMove {
+    let tabs: Vec<TabKey> = h.update(cx, |w, _| w.tabs().desks().current().tabs().collect());
+    let (tab, other) = (dice.one_of(&tabs), dice.one_of(&tabs));
+    let dropped = |action| StageMove::PullToStage {
+        tab,
+        drop: Some((other, action)),
+        ratio: None,
+    };
+    let sides = [
+        SplitSide::Left,
+        SplitSide::Right,
+        SplitSide::Top,
+        SplitSide::Bottom,
+    ];
+    match dice.roll(22) {
+        0..=3 => StageMove::DockToBar(tab),
+        4..=6 => pull(tab),
+        7 | 8 => h.update(cx, |w, _| w.tabs().desks().to_show(tab)),
+        9 | 10 => StageMove::Solo(tab),
+        11 | 12 => StageMove::Spread,
+        13 => StageMove::Focus(tab),
+        14 => dropped(DropAction::Split(dice.one_of(&sides))),
+        15 => dropped(DropAction::Swap),
+        16 => StageMove::SwitchDesk(dice.roll(2)),
+        17 => StageMove::SetDockEdge(dice.one_of(&EDGES)),
+        18 => {
+            let modes = [MobileStageMode::OneUp, MobileStageMode::TwoUpSplit];
+            StageMove::SetMobileMode(dice.one_of(&modes))
+        }
+        19 => StageMove::Resize {
+            path: Vec::new(),
+            ratio: dice.one_of(&[0.3, 0.5, 0.7]),
+        },
+        20 => StageMove::ResetBalancedGrid,
+        _ => StageMove::SwitchDesk(0),
+    }
+}
+
+/// A few moves at any time of what those before them have under way, in windows of several sizes, each
+/// followed by `look`; and what was done, for a failure to say.
+fn a_few_moves(
+    dice: &mut Dice,
+    h: &Harness,
+    cx: &mut TestAppContext,
+    mut look: impl FnMut(&mut TestAppContext, &str),
+) -> String {
+    let mut done = Vec::new();
+    for _ in 0..=dice.roll(4) {
+        match dice.roll(24) {
+            0 | 1 => {
+                let (w, h_) = dice.one_of(&[(1000., 700.), (700., 700.), (1300., 500.)]);
+                done.push(format!("a window of {w} by {h_}"));
+                cx.simulate_window_resize(h.window, size(px(w), px(h_)));
+            }
+            2 => {
+                done.push("the drawer".to_owned());
+                let view = h.view.clone();
+                let toggled = cx.update_window(h.window, |_, w, cx| {
+                    view.update(cx, |b, cx| b.toggle_devtools(w, cx))
+                });
+                toggled.unwrap();
+            }
+            _ => {
+                let mv = any_move(dice, h, cx);
+                // The stage may be so already, or have no room.
+                if h.update(cx, |w, cx| w.apply_stage(mv.clone(), cx)).is_ok() {
+                    done.push(format!("{mv:?}"));
+                }
+            }
+        }
+        // Sometimes the next one comes before a frame was drawn.
+        if dice.roll(4) > 0 {
+            let ms = dice.one_of(&[0, 20, 60, 100, 200, 400]);
+            done.push(format!("{ms} ms"));
+            turn(h, cx, ms);
+            look(cx, &done.join(", "));
+        }
+        if dice.roll(3) == 0 {
+            h.frame(cx, |w, cx| w.simulate_next_frame(cx));
+        }
+    }
+    rest(h, cx);
+    done.join(", ")
+}
+
+/// How often the walks below rest, and what their moves are drawn from.
+fn walk() -> (usize, Dice) {
+    let number = |name: &str| std::env::var(name).ok()?.parse().ok();
+    (
+        number("RESTS").unwrap_or(40),
+        Dice(number("SEED").unwrap_or(18) as u64),
+    )
+}
+
+#[gpui_kit::test]
+async fn whatever_is_done_a_web_view_shows_with_its_square_and_no_other_is_there(
+    cx: &mut TestAppContext,
+) {
+    let (h, views) = super::web_views::html_tabs::<4>(cx).await;
+    let (rests, mut dice) = walk();
+    for n in 0..rests {
+        let done = a_few_moves(&mut dice, &h, cx, |cx, done| {
+            let shown = on_screen(&h, cx);
+            let squares: Vec<_> = views.iter().map(|(tab, _)| square(&h, cx, *tab)).collect();
+            for (n, (tab, view)) in views.iter().enumerate() {
+                let card = card(&h, cx, *tab);
+                let case = format!("{tab} of {squares:?}, {card:?} after {done}");
+                assert!(shows_in_its_square(view, &squares, n), "{case}");
+                // What is on screen is there, or on its way.
+                let there = squares[n].is_some() || card.is_some();
+                assert!(there || !shown.contains(tab), "{case}");
+                assert!(squares[n].is_none() || card.is_none(), "{case}");
+            }
+            let context = h.frame(cx, |w, _| w.context_stack().len());
+            assert!(context > 0, "nothing drawn has the focus after {done}");
+        });
+        let shown = on_screen(&h, cx);
+        for (tab, view) in &views {
+            assert_eq!(view.is_visible(), shown.contains(tab), "{tab} after {done}");
+            assert_eq!(card(&h, cx, *tab), None, "{tab} after {done}");
+            if shown.contains(tab) {
+                let page = in_square(&h, cx, *tab, |s, _| tile(s.find("page").bounds()));
+                let at = is_at(view);
+                assert!(same(at, page), "{at:?}, {page:?}: {tab} after {done}");
+            }
+        }
+        // The shortcuts work.
+        let drawer =
+            |h: &Harness, cx: &mut TestAppContext| h.update(cx, |w, _| w.devtools().is_open());
+        let was = drawer(&h, cx);
+        h.press(cx, "secondary-alt-i", 1);
+        assert_ne!(drawer(&h, cx), was, "after {done}");
+        h.press(cx, "secondary-alt-i", 1);
+        rest(&h, cx);
+        if n % 10 == 0 {
+            assert_eq!(asks_for_a_frame(&h, cx).0, 0, "after {done}");
+        }
+    }
+}
+
+#[gpui_kit::test]
+async fn whatever_is_done_a_page_is_as_it_was_and_the_active_one_has_its_focus(
+    cx: &mut TestAppContext,
+) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft", "/tall", "/layers"]).await;
+    let [form, tall, layers] = tabs[..] else {
+        panic!()
+    };
+    server.answer("/long", scripted::Answer::frames(&long_document("/long")));
+    let article = beside(&h, cx, "/long").await;
+    let view = h.update(cx, |w, _| w.document_of(article).cloned());
+    let view = view.expect("a document");
+    view.update(cx, |d, cx| {
+        d.scroll_by(rweb_flow::units::Lu::whole_px(3000), cx);
+        d.select_all(cx);
+    });
+    // Each page has its focus in a field, with the caret in the middle of what was typed. One is in a dialog.
+    click(&h, cx, layers, "ask");
+    let mut fields = Vec::new();
+    for (tab, id) in [(form, "draft"), (tall, "field"), (layers, "name")] {
+        click(&h, cx, tab, id);
+        h.types(cx, "abc");
+        h.press(cx, "left", 1);
+        fields.push((tab, field_with_focus(&h, cx)));
+    }
+    let wheel = ScrollDelta::Pixels(point(px(0.), px(-900.)));
+    in_square(&h, cx, tall, |s, cx| s.scroll("page", wheel, cx));
+    drawn(&h, cx);
+    let state = |h: &Harness, cx: &mut TestAppContext| {
+        let typed: Vec<_> = fields.iter().map(|(_, f)| in_field(h, cx, f)).collect();
+        let read = view.read_with(cx, |d, _| {
+            (d.flow().anchor().block, d.selected_text().len())
+        });
+        let down = h.update(cx, |w, _| w.page_scroll_of(tall));
+        (typed, read, down)
+    };
+    let was = state(&h, cx);
+    assert!(was.1.0 > 10, "{was:?}");
+    let (rests, mut dice) = walk();
+    for _ in 0..rests {
+        let done = a_few_moves(&mut dice, &h, cx, |_, _| ());
+        assert_eq!(state(&h, cx), was, "after {done}");
+        let shown = on_screen(&h, cx);
+        if shown.contains(&layers) {
+            assert!(draws(&h, cx, layers, "sheet"), "after {done}");
+        }
+        let front = Some(active(&h, cx)).filter(|tab| shown.contains(tab));
+        if let Some((_, field)) = fields.iter().find(|(tab, _)| Some(*tab) == front) {
+            assert_eq!(&field_with_focus(&h, cx), field, "after {done}");
+        }
+        let context = h.frame(cx, |w, _| w.context_stack().len());
+        assert!(context > 0, "nothing drawn has the focus after {done}");
     }
 }
 

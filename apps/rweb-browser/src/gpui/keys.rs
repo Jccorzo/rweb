@@ -219,7 +219,8 @@ impl BrowserWindow {
         if menu_has_focus(&event.context_stack) {
             return false;
         }
-        self.key_of_web_view(&event.keystroke, window, cx)
+        self.key_calls_down(&event.keystroke, window, cx)
+            || self.key_of_web_view(&event.keystroke, window, cx)
             || self.overlay_key(&event.keystroke, window, cx)
     }
 
