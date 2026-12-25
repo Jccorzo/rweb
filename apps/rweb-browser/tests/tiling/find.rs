@@ -1973,7 +1973,7 @@ async fn what_was_composed_for_find_stands_and_is_searched(cx: &mut TestAppConte
     }
 }
 
-/// Escape is for what is over the page first, then for a selection in it, then for find.
+/// Escape closes what is open first, find too, and then clears a selection.
 #[gpui_kit::test]
 async fn escape_closes_find_from_wherever_the_user_is(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
@@ -1982,10 +1982,10 @@ async fn escape_closes_find_from_wherever_the_user_is(cx: &mut TestAppContext) {
         drawn(h, cx);
         h.frame(cx, |w, _| w.try_find("engine-info").is_some())
     };
-    h.update(cx, |w, cx| w.toggle_engine_info(cx));
-    assert!(shows_engine(&h, cx));
     h.press(cx, "secondary-f", 1);
     h.types(cx, "order");
+    h.update(cx, |w, cx| w.toggle_engine_info(cx));
+    assert!(shows_engine(&h, cx));
     h.press(cx, "escape", 1);
     assert_eq!(
         (shows_engine(&h, cx), query(&h, cx).is_some()),
@@ -2002,12 +2002,10 @@ async fn escape_closes_find_from_wherever_the_user_is(cx: &mut TestAppContext) {
     h.press(cx, "secondary-a", 1);
     assert_ne!(selected(&h, cx), "");
     h.press(cx, "escape", 1);
-    assert_eq!(
-        (selected(&h, cx), query(&h, cx).is_some()),
-        (String::new(), true)
-    );
-    h.press(cx, "escape", 1);
     assert_eq!(query(&h, cx), None);
+    assert_ne!(selected(&h, cx), "");
+    h.press(cx, "escape", 1);
+    assert_eq!(selected(&h, cx), "");
 }
 
 /// Who cannot see the row is told what was found as it changes, and what its buttons are.
