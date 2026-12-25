@@ -11,7 +11,7 @@ of each mechanism are in the document named with it.
 | The wire | every byte from the network | the decoders | `rweb-protocol`'s frame decoder, the runtime's transport limits ([`PROTOCOL.md`](PROTOCOL.md)) |
 | Capabilities | a page | the user's clipboard, files, other origins | grants minted per page, the grant table, prompts ([`RUNTIME.md`](RUNTIME.md#capabilities), [`BROWSER.md`](BROWSER.md#permissions)) |
 | The GPU | WGSL and glTF files a page's scene names | the driver, other tabs' memory | the shader gate, the glTF loader, per-origin quotas ([`THREE_D.md`](THREE_D.md)) |
-| The disk | kept guest module bytes | other origins' pages | verification on load, partitions per origin |
+| The disk | kept guest module bytes, the file of how the window was left | other origins' pages, the browser's start | verification on load, partitions per origin; the bounds that file is read within |
 | Cookies | `Set-Cookie` headers, a page | other hosts' cookies, `HttpOnly` values | the storage and matching rules, the jar outside the page's reach ([`RUNTIME.md`](RUNTIME.md#cookies)) |
 | The HTML fallback (web views on macOS) | HTML pages, their navigations, a web view's cookie store | Rust-only origins, the Rust engine's cookie jar | the fallback policy, the navigation rule, the cookie bridge rules, the browser's tab router ([`WEBVIEW.md`](WEBVIEW.md)) |
 | Server-driven pages, the browser's side | what a server answers to a page's events | the runtime, the embedder | the checks every guest's output meets ([`RUNTIME.md`](RUNTIME.md#server-driven-pages)) |
@@ -58,6 +58,13 @@ ordinary browser (below, and [`WEB.md`](WEB.md)).
   from source (`v1/<partition>/<hh>/<hash>` and their temporary files), looking at no more than
   4096 entries each time it starts and leaving anything else in the tree alone; nothing reads
   them.
+- **How the window was left.** The browser's data folder has one file of its own (`window.json`,
+  [`BROWSER.md`](BROWSER.md#storage)): light or dark, the edge of the bar, the size of the window and
+  whether it was maximized. It says nothing of what was open, nor does a new one that a browser which was
+  stopped as it wrote left beside it. On Unix only the user can read them, or the folder the browser makes
+  for them. No page can write the file, but other programs of the user's can, so it is read as anything may
+  stand in it: only a regular file, at most 64 KiB, each field one of a few values or a whole number in its
+  range, and nothing in it runs or names another file. At worst the window opens with a wrong look or size.
 - **What a page request says about the modules held.** On each full load of a page, the
   browser tells the page's origin which of that origin's own guest modules it holds
   (`X-Rweb-Guests`: the first 8 bytes of each module's hash, at most 16). Nothing about other
@@ -650,7 +657,8 @@ check that nothing the page wrote becomes markup.
 - **The host**: a compromised machine, driver bugs below the shader gate, or a malicious
   embedder. The embedder is trusted.
 - **Persistence**: grants, cookies and the key-value store are in memory only. The kept guest
-  modules on disk hold public code (what servers sent) and are not encrypted at rest.
+  modules on disk hold public code (what servers sent) and are not encrypted at rest. Nor is the file of
+  how the window was left, which names no page.
 - **Server-only code an interactive page reaches**: nothing analyses the app's code. Anything a
   page's code reaches (a constant, a helper, a table) is compiled into the guest module, and a
   guest crate that turns the app's `ssr` feature on, directly or through another dependency,

@@ -18,6 +18,10 @@
 //! changes nothing and says why ([`StageRefused`]); one that is done says what the window has to
 //! carry out ([`StageEffect`]): what flies, which tabs came and went, what a tab has to load.
 //!
+//! What a short gesture means (a click on a tab in the bar, a double click on a square's header, a key
+//! for either) depends on what is on the stage: [`Desks::to_show`] and those after it say which move
+//! it is.
+//!
 //! No move closes a tab but [`StageMove::Close`]. When a square comes on a full stage, the one that
 //! has been on it for longest is docked for it ([`StageEffect::AutoDocked`]): never the active one, nor the
 //! one it is put beside.
@@ -28,12 +32,12 @@
 //! [`MobileStageMode`] shows. What is drawn, whose web view shows, what is fetched ahead for the pointer, what
 //! find looks through and what may be read across squares all follow it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::bsp::{
     BspNode, DropAction, MAX_STAGE_TILES, SplitAxis, SplitSide, StageFrameMode, StageLayout,
-    TileRect,
+    TileRect, spatial_neighbor, split_ratio,
 };
 use crate::tab::PageLink;
 use crate::web::TabKey;
@@ -62,6 +66,39 @@ pub enum DockEdge {
     Right,
     /// Below it.
     Bottom,
+}
+
+impl DockEdge {
+    /// Whether the bar is a rail there, beside the stage and not above or below it.
+    pub fn is_side(self) -> bool {
+        matches!(self, Self::Left | Self::Right)
+    }
+
+    /// What a bar takes of `all` at this edge, `px` pixels high, or wide as a rail, and what it
+    /// leaves. It takes no more than there is.
+    pub fn cut(self, all: TileRect, px: f32) -> (TileRect, TileRect) {
+        let TileRect { x, y, w, h } = all;
+        let bar = px.clamp(0.0, if self.is_side() { w } else { h }.max(0.0));
+        let (wide, high) = (w - bar, h - bar);
+        match self {
+            Self::Top => (
+                TileRect::new(x, y, w, bar),
+                TileRect::new(x, y + bar, w, high),
+            ),
+            Self::Bottom => (
+                TileRect::new(x, y + high, w, bar),
+                TileRect::new(x, y, w, high),
+            ),
+            Self::Left => (
+                TileRect::new(x, y, bar, h),
+                TileRect::new(x + bar, y, wide, h),
+            ),
+            Self::Right => (
+                TileRect::new(x + wide, y, bar, h),
+                TileRect::new(x, y, wide, h),
+            ),
+        }
+    }
 }
 
 /// Which squares a narrow window shows.
@@ -505,6 +542,11 @@ impl Desks {
         }
     }
 
+    /// The edge the user moved it to, whether or not the window has room for it there now.
+    pub fn chosen_edge(&self) -> DockEdge {
+        self.edge
+    }
+
     /// The squares on screen, from left to right and from top to bottom. See the module
     /// documentation.
     pub fn on_screen(&self) -> Vec<TabKey> {
@@ -557,6 +599,120 @@ impl Desks {
         // They are of this column, not of the desk's tree.
         layout.gutters.clear();
         layout
+    }
+
+    // --- What the short gestures mean ----------------------------------------------------------
+
+    /// What a click on tab `tab` in the bar does: a square becomes the active one, and a docked tab
+    /// comes in the place of the one square there is, or beside several.
+    pub fn to_show(&self, tab: TabKey) -> StageMove {
+        let desk = self.current();
+        if !desk.is_on_stage(tab) && desk.squares().len() <= 1 {
+            return StageMove::Solo(tab);
+        }
+        self.to_show_beside(tab)
+    }
+
+    /// What a click on tab `tab` in the bar does with the secondary modifier held: a docked tab comes
+    /// beside what is on the stage, also when that is one square.
+    pub fn to_show_beside(&self, tab: TabKey) -> StageMove {
+        if self.current().is_on_stage(tab) {
+            StageMove::Focus(tab)
+        } else {
+            pull(tab, None)
+        }
+    }
+
+    /// What docks the active square, or brings a tab back: with an empty stage the active tab, and
+    /// beside a square alone the first one in the bar, for the stage is not emptied while a tab
+    /// waits.
+    pub fn dock_or_pull(&self) -> Option<StageMove> {
+        let desk = self.current();
+        let active = desk.active()?;
+        let mut docked = desk.tabs().filter(|tab| !desk.is_on_stage(*tab));
+        Some(match desk.squares().len() {
+            0 => pull(active, None),
+            1 => docked
+                .next()
+                .map_or(StageMove::DockToBar(active), |tab| pull(tab, None)),
+            _ => StageMove::DockToBar(active),
+        })
+    }
+
+    /// What a double click on the header of square `tab` does: it has the stage alone, or, when it
+    /// has already, those in the bar come beside it.
+    pub fn solo_or_spread(&self, tab: TabKey) -> Option<StageMove> {
+        let desk = self.current();
+        desk.known(tab).ok()?;
+        if desk.squares() != [tab] {
+            return Some(StageMove::Solo(tab));
+        }
+        (!desk.waiting().is_empty()).then_some(StageMove::Spread)
+    }
+
+    /// What the bar's button for the whole stage does: the tabs in the bar come on it while there is
+    /// room for one, else the active square has it alone.
+    pub fn spread_or_solo(&self) -> Option<StageMove> {
+        let desk = self.current();
+        if !desk.waiting().is_empty() {
+            return Some(StageMove::Spread);
+        }
+        let several = desk.squares().len() > 1;
+        desk.active().filter(|_| several).map(StageMove::Solo)
+    }
+
+    /// What the bar's button of a narrow window does: it shows two squares instead of one, or one
+    /// instead of two, where the desk has several.
+    pub fn one_or_two(&self) -> Option<StageMove> {
+        let several = self.current().squares().len() > 1;
+        let other = match self.mobile {
+            MobileStageMode::OneUp => MobileStageMode::TwoUpSplit,
+            MobileStageMode::TwoUpSplit => MobileStageMode::OneUp,
+        };
+        (self.narrow && several).then_some(StageMove::SetMobileMode(other))
+    }
+
+    /// What moves the active square `toward` a side: it changes places with its neighbour there, or,
+    /// with none there, goes to that side of the nearest square there is. `rects` is where the squares
+    /// on screen are ([`Desks::layout`]).
+    pub fn carry(
+        &self,
+        toward: SplitSide,
+        rects: &BTreeMap<TabKey, TileRect>,
+    ) -> Option<StageMove> {
+        let desk = self.current();
+        let tab = desk.active().filter(|tab| desk.is_on_stage(*tab))?;
+        let drop = match spatial_neighbor(tab, toward, rects) {
+            Some(neighbor) => (neighbor, DropAction::Swap),
+            None => {
+                let (x, y) = rects.get(&tab)?.center();
+                let far = |rect: &TileRect| (rect.center().0 - x).hypot(rect.center().1 - y);
+                let others = rects.iter().filter(|(other, _)| **other != tab);
+                let nearest = others.min_by(|(_, a), (_, b)| far(a).total_cmp(&far(b)));
+                (*nearest?.0, DropAction::Split(toward))
+            }
+        };
+        let mv = pull(tab, Some(drop));
+        // Where it is at that side already, there is nothing to do.
+        let mut after = self.clone();
+        after.apply(mv.clone()).ok()?;
+        (after.current().tree() != desk.tree()).then_some(mv)
+    }
+
+    /// What gives the active square `by` more of its room along `axis`, as a share of the split (less,
+    /// when `by` is below nothing): the nearest gutter that way moves. `None` when it has none, can go
+    /// no further, or does not show.
+    pub fn grow(&self, axis: SplitAxis, by: f32) -> Option<StageMove> {
+        let desk = self.current();
+        let tab = desk.active().filter(|_| !self.narrow)?;
+        let split = desk.tree()?.split_of(tab, axis)?;
+        let (path, ratio) = (split.path, split.ratio);
+        let grown = split_ratio(if split.is_first {
+            ratio + by
+        } else {
+            ratio - by
+        });
+        (grown != ratio).then_some(StageMove::Resize { path, ratio: grown })
     }
 
     /// Whether the user locked `tab`, on whatever desk it is, on its stage or not. One that was
@@ -825,6 +981,15 @@ impl Desks {
         if self.current().is_empty() {
             self.open_alone(effects);
         }
+    }
+}
+
+/// Puts `tab` on the stage, as `drop` says.
+fn pull(tab: TabKey, drop: Option<(TabKey, DropAction)>) -> StageMove {
+    StageMove::PullToStage {
+        tab,
+        drop,
+        ratio: None,
     }
 }
 
@@ -1604,5 +1769,212 @@ mod tests {
             made > 10_000 && full > 200 && refused > 1000,
             "{made} {full} {refused}"
         );
+    }
+    fn rects(desks: &Desks) -> BTreeMap<TabKey, TileRect> {
+        desks.layout(STAGE, false).rects
+    }
+
+    #[test]
+    fn the_short_gestures_mean_what_the_stage_allows() {
+        use StageMove::{DockToBar, Focus, Solo, Spread};
+        // One tab: it can be docked, and brought back.
+        let mut desks = Desks::new();
+        assert_eq!(desks.to_show(1), Focus(1));
+        assert_eq!(desks.dock_or_pull(), Some(DockToBar(1)));
+        assert_eq!(desks.solo_or_spread(1), None);
+        assert_eq!(desks.spread_or_solo(), None);
+        go(&mut desks, DockToBar(1));
+        assert_eq!(desks.to_show(1), Solo(1));
+        assert_eq!(desks.to_show_beside(1), pull(1));
+        assert_eq!(desks.dock_or_pull(), Some(pull(1)));
+        assert_eq!(desks.solo_or_spread(1), Some(Solo(1)));
+        assert_eq!(desks.spread_or_solo(), Some(Spread));
+
+        // A square alone and one in the bar: that comes in its place by a click, and beside it by the
+        // others.
+        let mut desks = with_squares(2);
+        go(&mut desks, Solo(2));
+        assert_eq!(desks.to_show(1), Solo(1));
+        assert_eq!(desks.to_show_beside(1), pull(1));
+        assert_eq!(desks.dock_or_pull(), Some(pull(1)));
+        assert_eq!(desks.solo_or_spread(2), Some(Spread));
+        assert_eq!(desks.spread_or_solo(), Some(Spread));
+
+        // Several, and one in the bar.
+        let mut desks = with_squares(3);
+        go(&mut desks, DockToBar(1));
+        assert_eq!(
+            (desks.to_show(2), desks.to_show_beside(2)),
+            (Focus(2), Focus(2))
+        );
+        assert_eq!(
+            (desks.to_show(1), desks.to_show_beside(1)),
+            (pull(1), pull(1))
+        );
+        assert_eq!(desks.dock_or_pull(), Some(DockToBar(3)));
+        assert_eq!(desks.solo_or_spread(2), Some(Solo(2)));
+        assert_eq!(desks.spread_or_solo(), Some(Spread));
+        // No room for more of them, or none there.
+        for desks in [with_squares(4), with_squares(3)] {
+            assert_eq!(desks.spread_or_solo(), Some(Solo(active(&desks))));
+        }
+        let mut desks = with_squares(4);
+        go(&mut desks, StageMove::Open { beside: None });
+        assert_eq!(desks.spread_or_solo(), Some(Solo(5)));
+        // Of a tab this desk does not have, nothing.
+        assert_eq!(desks.solo_or_spread(99), None);
+        // All that is offered can be done.
+        for mv in [desks.dock_or_pull(), desks.spread_or_solo()] {
+            assert!(desks.clone().apply(mv.unwrap()).is_ok());
+        }
+    }
+
+    #[test]
+    fn a_narrow_window_with_several_squares_shows_one_or_two_of_them() {
+        use MobileStageMode::{OneUp, TwoUpSplit};
+        let mut desks = with_squares(2);
+        assert_eq!(desks.one_or_two(), None, "both show");
+        go(&mut desks, StageMove::Resized(NARROW_PX));
+        let two = StageMove::SetMobileMode(TwoUpSplit);
+        assert_eq!(desks.one_or_two(), Some(two.clone()));
+        go(&mut desks, two);
+        assert_eq!(desks.on_screen(), [1, 2]);
+        let one = StageMove::SetMobileMode(OneUp);
+        assert_eq!(desks.one_or_two(), Some(one.clone()));
+        go(&mut desks, one);
+        assert_eq!(desks.on_screen(), [2]);
+        // With one there is nothing to choose, and with none.
+        go(&mut desks, StageMove::Solo(2));
+        assert_eq!(desks.one_or_two(), None);
+        go(&mut desks, StageMove::DockToBar(2));
+        assert_eq!(desks.one_or_two(), None);
+    }
+
+    #[test]
+    fn a_bar_takes_its_room_at_its_edge() {
+        let all = TileRect::new(10.0, 20.0, 1000.0, 600.0);
+        let rect = TileRect::new;
+        let edges = [
+            (
+                DockEdge::Top,
+                rect(10.0, 20.0, 1000.0, 40.0),
+                rect(10.0, 60.0, 1000.0, 560.0),
+            ),
+            (
+                DockEdge::Bottom,
+                rect(10.0, 580.0, 1000.0, 40.0),
+                rect(10.0, 20.0, 1000.0, 560.0),
+            ),
+            (
+                DockEdge::Left,
+                rect(10.0, 20.0, 40.0, 600.0),
+                rect(50.0, 20.0, 960.0, 600.0),
+            ),
+            (
+                DockEdge::Right,
+                rect(970.0, 20.0, 40.0, 600.0),
+                rect(10.0, 20.0, 960.0, 600.0),
+            ),
+        ];
+        for (edge, bar, left) in edges {
+            assert_eq!(edge.cut(all, 40.0), (bar, left), "{edge:?}");
+            assert_eq!(edge.is_side(), bar.h == all.h);
+            // A window with less room than that has nothing but the bar.
+            for px in [5000.0, f32::INFINITY] {
+                let (bar, left) = edge.cut(all, px);
+                assert_eq!(bar, all, "{edge:?}");
+                assert_eq!(left.w * left.h, 0.0, "{edge:?}");
+            }
+            let nothing = rect(0.0, 0.0, 0.0, 0.0);
+            assert_eq!(edge.cut(nothing, 40.0), (nothing, nothing));
+        }
+    }
+
+    #[test]
+    fn every_arrangement_of_three_can_be_reached_by_carrying() {
+        use SplitSide::{Bottom, Left, Right, Top};
+        // Where the squares are, as the user sees it: how the splits are nested is not to be seen
+        // while all are even.
+        let seen = |desks: &Desks| {
+            let places = rects(desks).into_iter();
+            let place = |r: TileRect| [r.x, r.y, r.w, r.h].map(|v| v.round() as i32);
+            places
+                .map(|(tab, rect)| (tab, place(rect)))
+                .collect::<Vec<_>>()
+        };
+        let mut found = vec![with_squares(3)];
+        let mut at = 0;
+        while let Some(from) = found.get(at).cloned() {
+            at += 1;
+            for tab in 1..=3 {
+                for toward in [Left, Right, Top, Bottom] {
+                    let mut desks = from.clone();
+                    go(&mut desks, StageMove::Focus(tab));
+                    let Some(mv) = desks.carry(toward, &rects(&desks)) else {
+                        continue;
+                    };
+                    let before = desks.current().tree().cloned();
+                    go(&mut desks, mv);
+                    assert_ne!(desks.current().tree().cloned(), before, "it does something");
+                    assert_eq!(active(&desks), tab);
+                    if !found.iter().any(|d| seen(d) == seen(&desks)) {
+                        found.push(desks);
+                    }
+                }
+            }
+        }
+        // One split in another: four ways to lay the two out, times which half is split again, times
+        // the orders of three squares.
+        assert_eq!(found.len(), 2 * 2 * 2 * 6);
+
+        // A square alone goes nowhere, nor does one that is in the bar.
+        let mut desks = Desks::new();
+        assert_eq!(desks.carry(Left, &rects(&desks)), None);
+        go(&mut desks, StageMove::DockToBar(1));
+        assert_eq!(desks.carry(Left, &rects(&desks)), None);
+    }
+
+    #[test]
+    fn a_square_grows_by_the_gutter_it_has() {
+        use SplitAxis::{Col, Row};
+        let resize = |path: &[bool], ratio| {
+            Some(StageMove::Resize {
+                path: path.to_vec(),
+                ratio,
+            })
+        };
+        // 1 on the left, 2 above 3 on the right.
+        let mut desks = with_squares(3);
+        go(&mut desks, StageMove::Focus(1));
+        assert_eq!(desks.grow(Row, 0.25), resize(&[], 0.75));
+        assert_eq!(desks.grow(Row, -0.25), resize(&[], 0.25));
+        assert_eq!(desks.grow(Col, 0.25), None, "it is as high as the stage");
+        // The second half grows as the first shrinks.
+        go(&mut desks, StageMove::Focus(3));
+        assert_eq!(desks.grow(Row, 0.25), resize(&[], 0.25));
+        assert_eq!(desks.grow(Col, 0.25), resize(&[true], 0.25));
+        go(&mut desks, StageMove::Focus(2));
+        assert_eq!(desks.grow(Col, 0.25), resize(&[true], 0.75));
+        // Of two gutters that way, the one next to it: 4 beside 3, both right of 1.
+        go(
+            &mut desks,
+            drop_on(2, 3, DropAction::Split(SplitSide::Right)),
+        );
+        assert_eq!(desks.grow(Row, 0.25), resize(&[true], 0.25));
+        // As far as a split goes, and no further.
+        let wider = |desks: &Desks| desks.grow(Row, 0.25);
+        for _ in 0..2 {
+            let mv = wider(&desks).unwrap();
+            go(&mut desks, mv);
+        }
+        assert_eq!(wider(&desks), None);
+        // None of its gutters show in a narrow window, nor any while it is in the bar.
+        assert!(desks.grow(Row, -0.25).is_some());
+        let mut narrow = desks.clone();
+        go(&mut narrow, StageMove::Resized(NARROW_PX));
+        assert_eq!(narrow.grow(Row, -0.25), None);
+        let mut empty = Desks::new();
+        go(&mut empty, StageMove::DockToBar(1));
+        assert_eq!(empty.grow(Row, 0.25), None);
     }
 }

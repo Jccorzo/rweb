@@ -7,14 +7,18 @@
 //!
 //! # Layout
 //!
-//! From the top: the tab strip; the stage; the devtools drawer. On the stage is one square for each
-//! tab on screen ([`crate::desks::Desks::on_screen`]). In a square, from the top: the toolbar (back,
-//! forward, reload or stop, the security state, the URL bar with the origin in bold, find and
-//! devtools); the permission prompt and the granted-permission pills; the notice line; the find
-//! bar, in the active one; the page area. The chrome is drawn by the browser only. The page area
-//! comes after it and clips what the page draws, its open dialogs, popovers and menus too, and a
-//! page's styles have no positioning, so a page cannot draw over the chrome or imitate a prompt
-//! there.
+//! The bar at its edge of the window ([`crate::desks::Desks::bar_edge`]), with the desks, the
+//! tabs of the one in front and the button of the menu, and in the rest, from the top, the stage and
+//! the devtools drawer. On the stage is one square for each tab on screen
+//! ([`crate::desks::Desks::on_screen`]). In a square, from the top: its header, with as much as its
+//! width has room for ([`crate::header`]): back, forward, reload or stop, the engine's badge, the
+//! security state, the address with the host in bold, and what is done with the square (the lock,
+//! alone or spread, into the bar); the permission prompt; the granted-permission pills; the notice
+//! line; the find bar, in the active one; the page area. Where a square is low the page area gives way
+//! to those rows, then the pills and the notice do, and the prompt scrolls in what is left. The chrome
+//! is drawn by the browser only. The page area comes after it and clips what the page draws, its open
+//! dialogs, popovers and menus too, and a page's styles have no positioning, so a page cannot draw over
+//! the chrome or imitate a prompt there.
 //!
 //! # The stage
 //!
@@ -22,6 +26,12 @@
 //! screen, and has all that hangs on it follow. It needs no window and draws nothing, so what a tab
 //! does (its navigation, its timers) goes on whether or not it was ever drawn. What draws a page is
 //! kept by tab, and found by tab: a method of the window that takes no tab is about the active one.
+//!
+//! What the pointer drags (a tab, a square, the bar, a gutter) is a state without a window
+//! ([`crate::drag`]), as are the moves of the stage that come of it. The window's last child hears where
+//! the pointer goes and the release, wherever that is and before anything else, so a drag goes on when
+//! what was pressed is not under the pointer any more, or not there. While something is dragged no page
+//! hears of the pointer.
 //!
 //! # Runs and redraws
 //!
@@ -48,44 +58,71 @@
 //!
 //! # Overlays
 //!
+//! An overlay of the browser's ([`Overlay`]: the engine popover of the URL bar's badge, the menu, the
+//! sheet of shortcuts, the question before it quits) is drawn from the window's root over all the
+//! squares, and there is at most one.
+//! It has the keyboard from its first frame until it is closed: Tab stays in it, no page hears a key,
+//! and nothing a page does takes the focus from it. A click beside it closes it and does nothing else.
+//! Then the active square has the focus where it had it, and an address that was being typed goes on.
+//! A command closes it too, before it does anything.
+//!
 //! A web view is a native view above everything the window draws, so all of them are hidden while
-//! the window draws anything over a page area: the engine popover of the URL bar's badge is the
-//! one such overlay, and [`BrowserWindow::overlays`] counts it for
-//! [`WebSurfaces::set_overlays`]. The permission prompt, the notice line, the find bar and the
+//! the window draws anything over the squares, which what is dragged is too:
+//! [`BrowserWindow::overlays`] counts that for [`WebSurfaces::set_overlays`]. A gutter is dragged
+//! between the squares and hides none. The permission prompt, the notice line, the find bar and the
 //! devtools drawer are rows beside the page area (they make it smaller, the web view follows),
 //! and the context menus of the text fields and the file dialog are native windows, which
 //! AppKit puts above the web view itself.
 //!
 //! # Keys
 //!
-//! The browser's shortcuts are bound in the window's key context, and on macOS the same
-//! actions are in the application menu. What they do to a page they do to that of the active tab.
-//! GPUI's view sees every key with the command key before the web view does, so they work while a
+//! What the user can have the browser do is one list, [`COMMANDS`]: the browser's shortcuts, which are
+//! bound in the window's key context, the application's menus on macOS, the browser's own menu and the
+//! sheet of shortcuts are made from it. A command that cannot be done now does nothing, wherever it
+//! came from. What one does to a page it does to that of the active tab, and brings that on the stage
+//! first if the stage is empty.
+//!
+//! GPUI's view sees every key with the command key before the web view does, so the shortcuts work while a
 //! web view has the keyboard focus, whose tab is made the active one first. Cut, copy,
 //! paste and select all on an HTML page go on to the menu's edit items, which AppKit sends to
 //! the web view. Keys without the command key (typing, arrows, escape) belong to the page.
 //!
 //! The shortcuts are bound from the one list of keys a page may not bind
 //! ([`rweb_view::vocab::RESERVED_KEYS`]), so an interactive page's own keys (`docs/VIEW.md`,
-//! section 17) are never one of them. A page's key counts only while the page has the focus, and
-//! does what a click on its node does.
+//! section 17) are never one of them. Those that go to the square on a side hold `alt`, which no key
+//! of a page does, and are taken before any binding: a text field binds two of them on some platforms.
+//! A page's key counts only while the page has the focus, and does what a click on its node does.
+//!
+//! While something is dragged, Escape gives that up, the commands work, and no other key does anything.
+//!
+//! Escape closes one thing at a time, before anything that has the focus hears of it
+//! ([`crate::layers::Open::first`] says which): what is dragged is given up, the overlay closes, what the
+//! page with the focus has open, find, an address being typed. With nothing open it goes on to what has
+//! the focus.
 //!
 //! While a dialog, popover or menu of the page is open and the page has the focus, the keys that do
 //! something in one (section 18) do that first, before any shortcut: what they do is
 //! [`rweb_view::Controls::overlay_key`]'s to say. The window's own shortcuts all hold command or
 //! control, and none of those keys does, so the way out of a page is always there.
 
+mod gestures;
 mod images;
+mod keeping;
 mod keys;
 mod overlay;
+mod overlays;
 pub mod page;
+mod quitting;
 mod run;
 mod scroll;
 mod smoke;
 mod stage;
+mod theme;
 mod tile;
 mod tools;
+mod topbar;
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -93,9 +130,9 @@ use crate::tab::PageOutput;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable as _,
-    PathPromptOptions, SharedString, Subscription, Task, TestSupportExt as _, Window, div, px,
-    rgba,
+    Action, AnyElement, AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable as _,
+    PathPromptOptions, ScrollHandle, SharedString, Subscription, Task, TestSupportExt as _, Window,
+    div, px,
 };
 use rweb_3d::gpui::{FetchFuture, ModelSource, Scene3dOptions, Scene3dView};
 use rweb_flow::fenwick::{ScrollAlign, ScrollAnchor};
@@ -105,29 +142,39 @@ use rweb_flow::gpui::{
     ScrollToBottom, ScrollToTop, TextViews,
 };
 use rweb_flow::units::Lu;
+use rweb_runtime::caps::PromptId;
 use rweb_runtime::cookies::CookieJar;
 use rweb_runtime::transport::LocalFuture;
 use rweb_runtime::{PageId, Runtime, TabContext, TabId};
 use rweb_webview::surface::SurfaceGeneration;
 
 use crate::ahead::MayGo;
-use crate::desks::StageMove;
+use crate::bsp::StageLayout;
+use crate::desks::{DockEdge, StageMove};
 use crate::devtools::{Devtools, DevtoolsEvent, bytes_text};
+use crate::drag::StageDrag;
 use crate::embedder::BrowserEmbedder;
 use crate::find::{FindBar, FindEvent};
+use crate::layers::{Overlay, covers};
 use crate::scroll::Key;
 use crate::tab::{BrowserTab, Slot};
 use crate::tabs::Tabs;
 use crate::urlbar::{Typing, TypingEvent};
 use crate::web::{TabKey, WebSurfaces};
 
+pub use keeping::window_options;
 pub use keys::{
-    Back, CloseTab, CopySelection, Cut, Dismiss, Find, FocusUrl, Forward, KEY_CONTEXT, NewTab,
-    Paste, Quit, Reload, ScrollBack, ScrollOn, SelectAll, Stop, ToggleDevtools, ToggleEngineInfo,
-    init, menus, shortcut,
+    Back, COMMANDS, CloseTab, Command, CopySelection, Cut, Dismiss, Find, FocusUrl, Forward,
+    GoToPrompt, Group, InvertLook, KEY_CONTEXT, NewTab, OnStage, PLAIN_KEYS, Paste, PlainKey, Quit,
+    Reload, ScrollBack, ScrollOn, SelectAll, Stop, ToggleDevtools, ToggleEngineInfo, ToggleMenu,
+    ToggleShortcuts, init, menus, shortcut, shortcuts,
 };
+use overlays::Rows;
 use smoke::Smoke;
 pub use smoke::SmokeReport;
+pub use theme::Look;
+use theme::{Colors, chrome_button};
+pub use topbar::BarPlaces;
 
 /// A window's native web views, when its web view backend puts them in the window (macOS):
 /// what the window does with them beyond the [`WebSurfaces`] seam.
@@ -285,6 +332,14 @@ struct TabUi {
     had_focus: Option<FocusHandle>,
     /// The field of its address, with the caret and what is half typed.
     url: Entity<InputState>,
+    /// The answers to what its page asks for, "Deny" first.
+    prompt_focus: [FocusHandle; 3],
+    /// How far what it asks for is scrolled, where there is little room for that.
+    prompt_scroll: ScrollHandle,
+    /// What it asked for when it was last drawn, and which of the answers had the focus.
+    prompt_seen: Option<(PromptId, Option<usize>)>,
+    /// Its pill in the bar, and the button on that which closes it.
+    pill_focus: [FocusHandle; 2],
     document: Entity<DocumentFlow>,
     scene: Option<(TabId, Entity<Scene3dView>)>,
     shown: Option<(TabId, PageId)>,
@@ -440,6 +495,7 @@ pub struct BrowserWindow {
     find_input: Entity<InputState>,
     find: FindBar,
     devtools: Devtools,
+    look: Look,
     /// The window's root.
     focus: FocusHandle,
     /// The next frame gives the active square the focus ([`BrowserWindow::settle_focus`]).
@@ -451,8 +507,27 @@ pub struct BrowserWindow {
     native: Option<Rc<dyn NativeWebViews>>,
     /// How wide the window was when the stage was last told ([`BrowserWindow::fit`]).
     width: Option<f32>,
-    /// The tab whose engine popover is open.
-    engine_info: Option<TabKey>,
+    /// What the user drags over the stage.
+    drag: StageDrag,
+    /// What else is known of the pointer.
+    pointer: gestures::Pointer,
+    /// The browser's overlay that is open ([`BrowserWindow::set_overlay`]).
+    overlay: Option<Overlay>,
+    /// What holds all of that overlay. Another one has another.
+    overlay_focus: FocusHandle,
+    /// The rows of the menu or of the sheet of shortcuts, while that is open.
+    rows: Rows,
+    /// Where the squares were in the last frame ([`BrowserWindow::stage_layout`]).
+    layout: StageLayout,
+    /// Where the bar and its pills were ([`BrowserWindow::bar_places`]): written as they are drawn.
+    places: Rc<RefCell<BarPlaces>>,
+    /// How far the row of pills is scrolled.
+    bar_scroll: ScrollHandle,
+    /// What it was last scrolled for.
+    in_sight: Option<topbar::InSight>,
+    /// What it keeps from one run to the next, if anything ([`BrowserWindow::with_file`]).
+    keeping: Option<keeping::Keeping>,
+    quitting: quitting::Quitting,
     smoke: Option<Smoke>,
     handle: AnyWindowHandle,
     _service: Task<()>,
@@ -515,6 +590,7 @@ impl BrowserWindow {
             find_input,
             find: FindBar::Closed,
             devtools: Devtools::Closed,
+            look: Look::default(),
             focus: cx.focus_handle(),
             refocus: false,
             seen: None,
@@ -522,7 +598,17 @@ impl BrowserWindow {
             cookies: None,
             native: None,
             width: None,
-            engine_info: None,
+            drag: StageDrag::default(),
+            pointer: gestures::Pointer::default(),
+            overlay: None,
+            overlay_focus: cx.focus_handle(),
+            rows: Rows::default(),
+            layout: StageLayout::default(),
+            places: Rc::default(),
+            bar_scroll: ScrollHandle::new(),
+            in_sight: None,
+            keeping: None,
+            quitting: quitting::Quitting::new(window, cx),
             smoke: None,
             handle: window.window_handle(),
             _service: service,
@@ -587,11 +673,26 @@ impl BrowserWindow {
         self.native.as_ref()
     }
 
-    /// How many overlays the window draws over the page area now (no web view shows while
-    /// one does): the engine popover. Computed from the window's state, and handed to
-    /// [`WebSurfaces::set_overlays`] whenever it changes.
+    /// How the browser's own rows look.
+    pub fn look(&self) -> Look {
+        self.look
+    }
+
+    /// Has the browser's own rows look as `look`. Pages stay as they are.
+    pub fn set_look(&mut self, look: Look, cx: &mut Context<Self>) {
+        self.look = look;
+        cx.notify();
+    }
+
+    fn colors(&self) -> Colors {
+        self.look.colors()
+    }
+
+    /// How many overlays the window draws over the squares now (no web view shows while one
+    /// does). Computed from the window's state, and handed to [`WebSurfaces::set_overlays`]
+    /// whenever it changes.
     pub fn overlays(&self) -> usize {
-        usize::from(self.engine_info.is_some())
+        covers(self.overlay, &self.drag)
     }
 
     fn sync_overlays(&self) {
@@ -600,27 +701,21 @@ impl BrowserWindow {
 
     /// Whether the engine popover is open.
     pub fn engine_info_open(&self) -> bool {
-        self.engine_info.is_some()
+        matches!(self.overlay, Some(Overlay::Engine(_)))
     }
 
-    /// Opens or closes what the engine badge of the active tab's URL bar says (an overlay over the
-    /// page area).
+    /// Opens or closes what the engine badge of the active tab's URL bar says. A tab that is only in
+    /// the bar comes on the stage for it.
     pub fn toggle_engine_info(&mut self, cx: &mut Context<Self>) {
+        self.adopt_native_focus(cx);
+        self.show_active(cx);
         self.toggle_engine_info_of(self.active_id(), cx);
     }
 
     fn toggle_engine_info_of(&mut self, id: TabKey, cx: &mut Context<Self>) {
-        let open = self.engine_info != Some(id);
-        self.set_engine_info(open.then_some(id), cx);
-    }
-
-    fn set_engine_info(&mut self, open: Option<TabKey>, cx: &mut Context<Self>) {
-        if self.engine_info != open {
-            self.engine_info = open;
-            self.sync_overlays();
-            self.release_native_focus();
+        if self.tabs.desks().is_on_screen(id) {
+            self.toggle_overlay(Overlay::Engine(id), cx);
         }
-        cx.notify();
     }
 
     /// Opens the web inspector of the active tab's HTML page (debug builds allow it).
@@ -638,7 +733,7 @@ impl BrowserWindow {
                 tab.set_notice(format!("the web inspector did not open: {e}"));
             }
         }
-        self.set_engine_info(None, cx);
+        self.set_overlay(None, cx);
     }
 
     fn release_native_focus(&self) {
@@ -750,16 +845,21 @@ impl BrowserWindow {
             if self.ui.contains_key(&id) {
                 continue;
             }
-            let url =
-                cx.new(|cx| InputState::new(window, cx).placeholder("Search or type an address"));
+            let url = cx.new(|cx| InputState::new(window, cx).placeholder(tile::ADDRESS_HINT));
             let typed = cx.subscribe_in(&url, window, move |this, url, ev, window, cx| {
                 this.on_url_event(id, url, ev, window, cx)
             });
-            let document = cx.new(|cx| DocumentFlow::new(window, cx));
+            let document = cx.new(|cx| {
+                let theme = rweb_flow::Theme {
+                    max_content_width: Some(Lu::whole_px(theme::TEXT_COLUMN_PX)),
+                    ..Default::default()
+                };
+                DocumentFlow::with_theme(theme, window, cx)
+            });
             let read = cx.subscribe(
                 &document,
                 move |this, _, ev: &DocumentFlowEvent, cx| match ev {
-                    DocumentFlowEvent::LinkClicked { href } => this.follow_link(id, href, cx),
+                    DocumentFlowEvent::LinkClicked { href, .. } => this.follow_link(id, href, cx),
                     DocumentFlowEvent::LinkHovered { href } => {
                         this.link_hovered(id, href.clone(), cx)
                     }
@@ -777,6 +877,10 @@ impl BrowserWindow {
                     page_focus: cx.focus_handle().tab_stop(false),
                     had_focus: None,
                     url,
+                    prompt_focus: [(); 3].map(|()| cx.focus_handle().tab_index(1).tab_stop(true)),
+                    prompt_scroll: ScrollHandle::new(),
+                    prompt_seen: None,
+                    pill_focus: [(); 2].map(|()| cx.focus_handle().tab_index(1).tab_stop(true)),
                     document,
                     scene: None,
                     shown: None,
@@ -802,7 +906,7 @@ impl BrowserWindow {
 
     /// Opens a new tab, alone on the stage.
     pub fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_engine_info(None, cx);
+        self.set_overlay(None, cx);
         // A group of one is never refused.
         let _ = self.apply_stage(StageMove::OpenGroup(1), cx);
         self.ensure_ui(window, cx);
@@ -812,23 +916,37 @@ impl BrowserWindow {
 
     /// Closes tab `index`: its page, runtime tab, views and tasks go.
     pub fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_engine_info(None, cx);
-        if let Some(tab) = self.tabs.id(index) {
-            let _ = self.apply_stage(StageMove::Close(tab), cx);
+        if let Some(id) = self.tabs.id(index) {
+            self.close_tab_of(id, window, cx);
         }
+    }
+
+    fn close_tab_of(&mut self, id: TabKey, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_overlay(None, cx);
+        // One that is gone already is not closed again.
+        let _ = self.apply_stage(StageMove::Close(id), cx);
         self.ensure_ui(window, cx);
         self.close_find(cx);
     }
 
     /// Makes tab `index` active, alone on the stage unless it is a square there already.
     pub fn select_tab(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.set_engine_info(None, cx);
+        self.set_overlay(None, cx);
         if let Some(mv) = self.tabs.to_select(index)
             && self.apply_stage(mv, cx).is_ok()
         {
             self.close_find(cx);
         }
         cx.notify();
+    }
+
+    /// The pointer was pressed on a row of the browser's, and on nothing in it that takes the focus:
+    /// that stays where it is. An address being typed is left, as by a press anywhere beside it.
+    fn chrome_pressed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.prevent_default();
+        if (self.ui.values()).any(|ui| has_focus(&ui.url, window, cx)) {
+            self.take_focus(&self.focus.clone(), window, cx);
+        }
     }
 
     // --- URL bar --------------------------------------------------------------------------
@@ -840,6 +958,7 @@ impl BrowserWindow {
 
     fn focus_url_of(&mut self, id: TabKey, window: &mut Window, cx: &mut Context<Self>) {
         self.release_native_focus();
+        self.set_overlay(None, cx);
         let (Some(tab), Some(ui)) = (self.tabs.tab_mut(id), self.ui.get(&id)) else {
             return;
         };
@@ -888,8 +1007,10 @@ impl BrowserWindow {
             InputEvent::Blur => {
                 // A blur is reported after the fact: when the bar has the focus again by now
                 // (a new tab focuses it right after a shortcut moved the focus away), it is
-                // not the user leaving the bar. Nor is it when the tab left the screen.
+                // not the user leaving the bar. Nor is it when the tab left the screen, or when
+                // an overlay has the focus: the user goes on typing once that closes.
                 if !has_focus(state, window, cx)
+                    && self.overlay.is_none()
                     && self.tabs.desks().is_on_screen(id)
                     && let Some(tab) = self.tabs.tab_mut(id)
                     && tab.typing().is_text()
@@ -907,9 +1028,12 @@ impl BrowserWindow {
     /// Opens find in page (documents only).
     pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.release_native_focus();
+        self.set_overlay(None, cx);
         self.find.apply(FindEvent::Open);
         self.end_composition(window, cx);
         self.find_input.update(cx, |s, cx| s.focus(window, cx));
+        // Its field has the focus now, and not the square that an overlay left it to.
+        self.refocus = false;
         cx.notify();
     }
 
@@ -947,9 +1071,11 @@ impl BrowserWindow {
     }
 
     /// Closes find, and what it marked goes with its bar: this is the one way find closes. The document
-    /// that was searched may not be the active tab's any more, and still show beside it.
+    /// that was searched may not be the active tab's any more, and still show beside it. The focus goes
+    /// back to the active square, if the field of find had it.
     pub fn close_find(&mut self, cx: &mut Context<Self>) {
         self.find.apply(FindEvent::Close);
+        self.refocus |= self.seen == Some(self.find_input.focus_handle(cx));
         for ui in self.ui.values() {
             if ui.document.read(cx).flow().finder().query().is_some() {
                 ui.document.update(cx, |d, cx| d.clear_find(cx));
@@ -991,8 +1117,10 @@ impl BrowserWindow {
     /// Cut, paste or select all with the window's root focused: on an HTML page whose web view
     /// has the keyboard focus the key goes on (unhandled) to the platform, whose Edit menu
     /// sends it to the web view; a Rust page has nothing to cut or paste into here.
-    fn edit_key(&mut self, cx: &mut Context<Self>) {
-        cx.propagate();
+    fn edit_key(&mut self, action: &dyn Action, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.edit_behind_overlay(action, window, cx) {
+            cx.propagate();
+        }
     }
 
     // --- Devtools -------------------------------------------------------------------------
@@ -1005,69 +1133,11 @@ impl BrowserWindow {
 
     // --- Rendering ------------------------------------------------------------------------
 
-    fn render_tab_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let active = self.tabs.active_index();
-        let tabs: Vec<AnyElement> = self
-            .tabs
-            .all()
-            .iter()
-            .enumerate()
-            .map(|(i, t)| {
-                let title = t.title();
-                div()
-                    .id(SharedString::from(format!("tab-{i}")))
-                    .test_support()
-                    .aria_label(SharedString::from(title.clone()))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.))
-                    .px(px(10.))
-                    .py(px(4.))
-                    .max_w(px(220.))
-                    .rounded(px(6.))
-                    .when(i == active, |d| d.bg(rgba(0xffff_ffff)))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| this.select_tab(i, cx)))
-                    .child(div().overflow_hidden().text_size(px(12.)).child(title))
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("tab-close-{i}")))
-                            .test_support()
-                            .aria_label("Close tab")
-                            .text_size(px(12.))
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.close_tab(i, window, cx)
-                            }))
-                            .child("×"),
-                    )
-                    .into_any_element()
-            })
-            .collect();
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(4.))
-            .px(px(6.))
-            .py(px(4.))
-            .when(self.is_framed(), |d| {
-                d.flex_none().h(px(stage::BAR_PX)).overflow_hidden()
-            })
-            .bg(rgba(0xe4e4_e7ff))
-            .children(tabs)
-            .child(
-                chrome_button("new-tab", "+", "New tab")
-                    .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx))),
-            )
-    }
-
     fn render_find(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !matches!(self.find, FindBar::Open { .. }) {
             return None;
         }
+        let colors = self.colors();
         Some(
             div()
                 .id("find-bar")
@@ -1077,8 +1147,15 @@ impl BrowserWindow {
                 .gap(px(6.))
                 .px(px(8.))
                 .py(px(4.))
-                .bg(rgba(0xf4f4_f5ff))
-                .child(div().w(px(240.)).child(Input::new(&self.find_input)))
+                .bg(colors.raised)
+                .on_any_mouse_down(cx.listener(|w, _, window, cx| w.chrome_pressed(window, cx)))
+                .child(
+                    div()
+                        .w(px(240.))
+                        .text_color(theme::on_paper().text)
+                        .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                        .child(Input::new(&self.find_input)),
+                )
                 .child(
                     div()
                         .id("find-count")
@@ -1088,15 +1165,15 @@ impl BrowserWindow {
                         .child(self.find.label()),
                 )
                 .child(
-                    chrome_button("find-previous", "↑", "Previous match")
+                    chrome_button("find-previous", "↑", "Previous match", colors)
                         .on_click(cx.listener(|this, _, _, cx| this.find_step(false, cx))),
                 )
                 .child(
-                    chrome_button("find-next", "↓", "Next match")
+                    chrome_button("find-next", "↓", "Next match", colors)
                         .on_click(cx.listener(|this, _, _, cx| this.find_step(true, cx))),
                 )
                 .child(
-                    chrome_button("find-close", "×", "Close find")
+                    chrome_button("find-close", "×", "Close find", colors)
                         .on_click(cx.listener(|this, _, _, cx| this.close_find(cx))),
                 )
                 .into_any_element(),
@@ -1109,29 +1186,31 @@ fn has_focus(field: &Entity<InputState>, window: &Window, cx: &App) -> bool {
     field.focus_handle(cx).is_focused(window)
 }
 
-fn chrome_button(
-    id: &str,
-    text: &str,
-    label: &str,
-) -> impl StatefulInteractiveElement + Styled + ParentElement + IntoElement {
-    div()
-        .id(SharedString::from(id.to_owned()))
-        .test_support()
-        .aria_label(SharedString::from(label.to_owned()))
-        .px(px(8.))
-        .py(px(2.))
-        .rounded(px(4.))
-        .cursor_pointer()
-        .hover(|s| s.bg(rgba(0xd4d4_d8ff)))
-        .child(SharedString::from(text.to_owned()))
-}
-
 impl Render for BrowserWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_ui(window, cx);
         self.fit(window, cx);
+        self.watch_window(window, cx);
+        self.over_ground(window, |drag, ground| drag.look_again(ground));
         self.settle_focus(window, cx);
+        let colors = self.colors();
+        let edge = self.tabs.desks().bar_edge();
         let stage = self.render_stage(window, cx);
+        let bar = self.render_bar(window, cx);
+        let rest = div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(stage)
+            .children(self.render_devtools(window))
+            .into_any_element();
+        let parts = match edge {
+            DockEdge::Top | DockEdge::Left => [bar, rest],
+            DockEdge::Bottom | DockEdge::Right => [rest, bar],
+        };
+        let overlay = self.render_overlay(window, cx);
         self.sync_overlays();
         // What this frame leaves out may be what has the focus.
         self.seen = window.focused(cx);
@@ -1144,31 +1223,67 @@ impl Render for BrowserWindow {
             .track_focus(&self.focus)
             .size_full()
             .flex()
-            .flex_col()
-            .bg(rgba(0xffff_ffff))
-            .text_color(rgba(0x1818_1bff))
+            .map(|d| match edge.is_side() {
+                true => d.flex_row(),
+                false => d.flex_col(),
+            })
+            .bg(colors.chrome)
+            .text_color(colors.text)
             .text_size(px(14.))
-            .on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(window, cx)))
-            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
-                let i = this.tabs.active_index();
-                this.close_tab(i, window, cx)
+            .on_action(cx.listener(|this, a: &NewTab, window, cx| {
+                this.command(a, window, cx, Self::new_tab)
             }))
-            .on_action(cx.listener(|this, _: &Reload, _, cx| this.reload(cx)))
-            .on_action(cx.listener(|this, _: &Stop, _, cx| this.stop(cx)))
-            .on_action(cx.listener(|this, _: &Back, _, cx| this.back(cx)))
-            .on_action(cx.listener(|this, _: &Forward, _, cx| this.forward(cx)))
-            .on_action(cx.listener(|this, _: &FocusUrl, window, cx| this.focus_url(window, cx)))
-            .on_action(cx.listener(|this, _: &Find, window, cx| this.open_find(window, cx)))
-            .on_action(
-                cx.listener(|this, _: &ToggleDevtools, window, cx| {
-                    this.toggle_devtools(window, cx)
-                }),
-            )
-            .on_action(cx.listener(|this, _: &CopySelection, _, cx| this.copy_selection(cx)))
-            .on_action(cx.listener(|this, _: &Cut, _, cx| this.edit_key(cx)))
-            .on_action(cx.listener(|this, _: &Paste, _, cx| this.edit_key(cx)))
-            .on_action(cx.listener(|this, _: &SelectAll, _, cx| this.edit_key(cx)))
+            .on_action(cx.listener(|this, a: &CloseTab, window, cx| {
+                this.command(a, window, cx, |this, window, cx| {
+                    this.close_tab_of(this.active_id(), window, cx)
+                })
+            }))
+            .on_action(cx.listener(|this, a: &Reload, window, cx| {
+                this.page_command(a, window, cx, |this, _, cx| this.reload(cx))
+            }))
+            .on_action(cx.listener(|this, a: &Stop, window, cx| {
+                this.command(a, window, cx, |this, _, cx| this.stop(cx))
+            }))
+            .on_action(cx.listener(|this, a: &Back, window, cx| {
+                this.page_command(a, window, cx, |this, _, cx| this.back(cx))
+            }))
+            .on_action(cx.listener(|this, a: &Forward, window, cx| {
+                this.page_command(a, window, cx, |this, _, cx| this.forward(cx))
+            }))
+            .on_action(cx.listener(|this, a: &FocusUrl, window, cx| {
+                this.page_command(a, window, cx, Self::focus_url)
+            }))
+            .on_action(cx.listener(|this, a: &Find, window, cx| {
+                this.page_command(a, window, cx, Self::open_find)
+            }))
+            .on_action(cx.listener(|this, a: &ToggleDevtools, window, cx| {
+                this.command(a, window, cx, Self::toggle_devtools)
+            }))
+            .on_action(cx.listener(|this, a: &GoToPrompt, window, cx| {
+                this.command(a, window, cx, Self::focus_prompt)
+            }))
+            .on_action(cx.listener(|this, a: &InvertLook, window, cx| {
+                this.command(a, window, cx, |this, _, cx| {
+                    this.set_look(this.look.inverted(), cx)
+                })
+            }))
+            .on_action(cx.listener(|this, a: &OnStage, window, cx| this.on_stage(a.0, window, cx)))
+            .on_action(cx.listener(|this, a: &CopySelection, window, cx| {
+                if !this.edit_behind_overlay(a, window, cx) {
+                    this.copy_selection(cx)
+                }
+            }))
+            .on_action(cx.listener(|this, a: &Cut, window, cx| this.edit_key(a, window, cx)))
+            .on_action(cx.listener(|this, a: &Paste, window, cx| this.edit_key(a, window, cx)))
+            .on_action(cx.listener(|this, a: &SelectAll, window, cx| this.edit_key(a, window, cx)))
+            // What opens an overlay takes the place of the one that is open, or closes it.
             .on_action(cx.listener(|this, _: &ToggleEngineInfo, _, cx| this.toggle_engine_info(cx)))
+            .on_action(
+                cx.listener(|this, _: &ToggleMenu, _, cx| this.toggle_overlay(Overlay::Menu, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ToggleShortcuts, _, cx| {
+                this.toggle_overlay(Overlay::Shortcuts, cx)
+            }))
             .on_action(cx.listener(|this, _: &ScrollLineUp, window, cx| {
                 this.scroll_key(Key::LineUp, false, window, cx)
             }))
@@ -1197,23 +1312,15 @@ impl Render for BrowserWindow {
                 this.page_key(event, window, cx);
             }))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
-                if this.engine_info.is_some() {
-                    this.set_engine_info(None, cx);
-                    return;
+                if !this.close_first(window, cx) {
+                    cx.propagate();
                 }
-                if this.front().is_some() && this.tabs.active().typing().is_text() {
-                    this.tabs.active_mut().type_event(TypingEvent::Escape);
-                    this.take_focus(&this.focus.clone(), window, cx);
-                } else {
-                    this.close_find(cx);
-                }
-                cx.notify();
             }))
             .on_mouse_move(cx.listener(|this, _, _, cx| this.adopt_native_focus(cx)))
-            .child(self.render_tab_strip(cx))
-            .child(stage)
-            .children(self.render_devtools(window))
-            // The last child, so that it hears a press whatever it is on.
-            .child(stage::presses(cx, Self::pressed))
+            .children(parts)
+            .children(overlay)
+            .children(self.render_drag(window))
+            // The last child, so that it hears of the pointer whatever that is on.
+            .child(gestures::ears(cx))
     }
 }

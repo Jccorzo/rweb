@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use crate::bsp::{StageLayout, TileRect};
-use crate::desks::DockEdge;
+use crate::desks::{DockEdge, StageEffect};
 use crate::web::TabKey;
 
 /// How long a square flies to the bar.
@@ -18,6 +18,9 @@ pub const TO_BAR: Duration = Duration::from_millis(380);
 
 /// How long a tab flies to the stage.
 pub const TO_STAGE: Duration = Duration::from_millis(420);
+
+/// How long the pill of a tab that landed in the bar stands out.
+pub const PULSE: Duration = Duration::from_millis(240);
 
 /// The most a flying card leans, in degrees.
 pub const MAX_TILT_DEGREES: f32 = 2.0;
@@ -48,6 +51,30 @@ impl FlightDir {
             Self::ToStage => TO_STAGE,
         }
     }
+}
+
+/// Which tabs fly for `effects`, and which way: `before` and `after` are the squares on screen before
+/// the move that had them, and after it. One that is on screen at neither end of its way does not (a
+/// narrow window does not show every square). Nor does any while one page takes the place of
+/// another, alone on the screen before and after: going from tab to tab shows the page at once, unless
+/// the user `dropped` it there, and sees it come from where the pointer is.
+pub fn flights(
+    effects: &[StageEffect],
+    before: &[TabKey],
+    after: &[TabKey],
+    dropped: bool,
+) -> Vec<(TabKey, FlightDir)> {
+    if before.len() == 1 && after.len() == 1 && !dropped {
+        return Vec::new();
+    }
+    let flies = effects.iter().filter_map(|effect| match effect {
+        StageEffect::FlyToStage(tab) if after.contains(tab) => Some((*tab, FlightDir::ToStage)),
+        StageEffect::FlyToBar(tab) | StageEffect::AutoDocked(tab) if before.contains(tab) => {
+            Some((*tab, FlightDir::ToBar))
+        }
+        _ => None,
+    });
+    flies.collect()
 }
 
 /// How a flying card looks at a moment.
@@ -293,7 +320,7 @@ impl RectSpring {
 }
 
 /// A tab that flies between the bar and the stage: one [`StageMotion::settle`] is told of, for
-/// each flight among [`crate::desks::StageEffect`].
+/// each of [`flights`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Flyer {
     /// The tab.
@@ -311,6 +338,8 @@ pub struct Flyer {
 pub struct StageMotion {
     squares: BTreeMap<TabKey, RectSpring>,
     flights: BTreeMap<TabKey, BezierFlight>,
+    /// When each tab landed in the bar whose pill may still stand out.
+    caught: BTreeMap<TabKey, Duration>,
 }
 
 impl StageMotion {
@@ -352,6 +381,7 @@ impl StageMotion {
             if let Some((from, to)) = from.zip(to) {
                 let flight = BezierFlight::new(from, to, edge, flyer.direction, now);
                 self.flights.insert(tab, flight);
+                self.caught.remove(&tab);
             }
         }
         self.squares.retain(|tab, _| layout.rects.contains_key(tab));
@@ -390,8 +420,13 @@ impl StageMotion {
             .filter(|(_, flight)| flight.has_landed(now))
             .map(|(tab, flight)| (*tab, *flight))
             .collect();
+        self.caught.retain(|_, landed| now < *landed + PULSE);
         for (tab, flight) in &landed {
             self.flights.remove(tab);
+            if flight.direction == FlightDir::ToBar {
+                // By the clock, not by when anybody looked: long after it nothing stands out.
+                self.caught.insert(*tab, flight.started_at + TO_BAR);
+            }
             if flight.direction == FlightDir::ToStage
                 && let Some(square) = self.squares.get_mut(tab)
             {
@@ -414,9 +449,22 @@ impl StageMotion {
         self.squares.get(&tab).map(|square| square.at(now))
     }
 
-    /// Whether anything still moves at `now`: then another frame is due.
+    /// How much the pill of `tab` stands out at `now`, because it caught its card: from 1 as that
+    /// landed, to nothing.
+    pub fn pulse(&self, tab: TabKey, now: Duration) -> Option<f32> {
+        let landed = *self.caught.get(&tab)?;
+        let gone = now.saturating_sub(landed).as_secs_f32() / PULSE.as_secs_f32();
+        (gone < 1.0).then_some(1.0 - gone)
+    }
+
+    /// Whether anything still moves at `now`, a pill that stands out too: then another frame is due.
     pub fn is_moving(&self, now: Duration) -> bool {
-        !self.flights.is_empty() || self.squares.values().any(|square| !square.is_at_rest(now))
+        !self.flights.is_empty()
+            || self.squares.values().any(|square| !square.is_at_rest(now))
+            || self
+                .caught
+                .keys()
+                .any(|tab| self.pulse(*tab, now).is_some())
     }
 }
 
@@ -789,5 +837,53 @@ mod tests {
         let hidden = [(3, FlightDir::ToStage), (4, FlightDir::ToBar)];
         stage(&mut motion, &[1], &hidden, ms(1000));
         assert_eq!(motion.flying().count(), 0);
+    }
+    #[test]
+    fn one_page_in_place_of_another_does_not_fly_unless_it_was_dropped() {
+        use FlightDir::{ToBar, ToStage};
+        use StageEffect::{AutoDocked, FlyToBar, FlyToStage, Opened};
+        let swap = [FlyToBar(1), FlyToStage(2)];
+        assert_eq!(flights(&swap, &[1], &[2], false), []);
+        assert_eq!(flights(&swap, &[1], &[2], true), [(1, ToBar), (2, ToStage)]);
+        // With others on the stage, or none, they fly.
+        let several = flights(&swap, &[1, 3], &[2, 3], false);
+        assert_eq!(several, [(1, ToBar), (2, ToStage)]);
+        assert_eq!(flights(&[FlyToBar(1)], &[1], &[], false), [(1, ToBar)]);
+        assert_eq!(flights(&[FlyToStage(1)], &[], &[1], false), [(1, ToStage)]);
+        let full = [AutoDocked(1), Opened(5)];
+        assert_eq!(
+            flights(&full, &[1, 2, 3, 4], &[2, 3, 4, 5], false),
+            [(1, ToBar)],
+            "a tab that was opened comes from nowhere"
+        );
+        // What a narrow window did not show, or does not, has nowhere to fly from or to.
+        let spread = [FlyToStage(3), FlyToStage(4)];
+        assert_eq!(flights(&spread, &[1, 2], &[2, 3], false), [(3, ToStage)]);
+        assert_eq!(flights(&[FlyToBar(3)], &[1, 2], &[1, 2], false), []);
+    }
+
+    #[test]
+    fn a_tab_caught_by_the_bar_pulses_once_and_then_rests() {
+        let mut motion = StageMotion::default();
+        stage(&mut motion, &[1, 2], &[], ms(0));
+        stage(&mut motion, &[2], &[(1, FlightDir::ToBar)], ms(0));
+        assert_eq!(motion.pulse(1, ms(379)), None, "in the air");
+        assert_eq!(motion.land(ms(380)), [(1, FlightDir::ToBar)]);
+        assert_eq!(motion.pulse(1, ms(380)), Some(1.0));
+        let half = motion.pulse(1, ms(500)).unwrap();
+        assert!((half - 0.5).abs() < 0.001, "{half}");
+        // The squares rest by then: it alone has the next frame drawn.
+        assert!(motion.is_moving(ms(619)) && motion.pulse(2, ms(500)).is_none());
+        assert_eq!(motion.pulse(1, ms(620)), None);
+        assert!(!motion.is_moving(ms(620)));
+
+        // One that comes on the stage does not, nor does one that is taken out of the bar again.
+        stage(&mut motion, &[2, 1], &[(1, FlightDir::ToStage)], ms(1000));
+        assert_eq!(motion.land(ms(1420)), [(1, FlightDir::ToStage)]);
+        assert_eq!(motion.pulse(1, ms(1420)), None);
+        stage(&mut motion, &[2], &[(1, FlightDir::ToBar)], ms(3000));
+        assert_eq!(motion.land(ms(3380)), [(1, FlightDir::ToBar)]);
+        stage(&mut motion, &[2, 1], &[(1, FlightDir::ToStage)], ms(3400));
+        assert_eq!(motion.pulse(1, ms(3400)), None);
     }
 }

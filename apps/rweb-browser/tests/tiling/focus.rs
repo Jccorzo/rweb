@@ -378,11 +378,11 @@ async fn where_the_focus_was_in_a_square_is_known_though_the_browser_had_it_sinc
     assert!(!focused(&h, cx, one, "draft"));
     there_and_back(&h, cx);
     assert!(focused(&h, cx, one, "draft"));
-    // The bar was pressed.
+    // The bar was pressed, which takes the focus from nothing.
     let bar = h.frame(cx, |w, _| w.find("new-tab").bounds());
     let bar = bar.center() + point(px(200.), px(0.));
     press_at(&h, cx, bar);
-    assert!(!focused(&h, cx, one, "draft"));
+    assert!(focused(&h, cx, one, "draft"));
     there_and_back(&h, cx);
     assert!(focused(&h, cx, one, "draft"));
     // But a press on the ground of the page leaves the field.
@@ -439,20 +439,24 @@ async fn what_the_user_does_last_has_the_focus_not_what_waited_for_it(cx: &mut T
 }
 
 #[gpui_kit::test]
-async fn the_engine_popover_of_a_square_leaves_the_keys_to_the_other(cx: &mut TestAppContext) {
+async fn the_engine_popover_of_a_square_has_the_keys_of_the_others_too(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
     let (h, tabs) = squares(cx, &server, &["/layers"; 2]).await;
     let [one, two] = tabs[..] else { panic!() };
     stage(&h, cx, StageMove::Focus(one));
     h.update(cx, |w, cx| w.toggle_engine_info(cx));
-    click(&h, cx, two, "ask");
     let popover = |h: &Harness, cx: &mut TestAppContext| h.update(cx, |w, _| w.engine_info_open());
+    // The other square is made the active one, and its page opens a dialog.
+    stage(&h, cx, StageMove::Focus(two));
+    h.update(cx, |w, cx| w.click_active_page("ask", cx));
+    assert!(draws(&h, cx, two, "sheet"));
     assert!(popover(&h, cx), "it is open in its own square");
-    assert!(focused(&h, cx, two, "name"));
+    assert!(!focused(&h, cx, two, "name"));
     h.press(cx, "escape", 1);
-    assert!(!draws(&h, cx, two, "sheet") && popover(&h, cx));
+    assert!(draws(&h, cx, two, "sheet") && !popover(&h, cx));
+    assert!(focused(&h, cx, two, "name"), "the dialog has them next");
     h.press(cx, "escape", 1);
-    assert!(!popover(&h, cx));
+    assert!(!draws(&h, cx, two, "sheet"));
     // It goes when its square leaves the screen.
     h.update(cx, |w, cx| w.toggle_engine_info(cx));
     assert!(popover(&h, cx));

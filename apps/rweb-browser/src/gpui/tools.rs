@@ -2,52 +2,46 @@
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, FontWeight, SharedString, TestSupportExt as _, Window, div, px, rgba,
+    AnyElement, Context, FontWeight, SharedString, TestSupportExt as _, Window, div, px,
 };
 
-use super::{BrowserWindow, chrome_button};
+use super::BrowserWindow;
+use super::theme::{DEVTOOLS_PX, chrome_button};
 use crate::devtools::{Snapshot, bytes_text};
 use crate::urlbar::EngineBadge;
 use crate::web::TabKey;
 
-/// How high the devtools drawer is where there is room for it, in pixels.
-pub(super) const DEVTOOLS_PX: f32 = 300.0;
-
 impl BrowserWindow {
-    /// The engine popover of tab `id`, while it is open: which engine shows the page and under
-    /// which policy. Drawn over the page area (an overlay: see [`BrowserWindow::overlays`]).
+    /// The engine popover of tab `id`: which engine shows the page and under which policy.
     pub(super) fn render_engine_info(
         &self,
         id: TabKey,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if self.engine_info != Some(id) {
-            return None;
-        }
         let tab = self.tabs.tab(id)?;
         let badge = tab.engine_badge();
         let what = badge.map_or("No page", EngineBadge::description);
         let line = Snapshot::of(tab).engine_line();
+        let colors = self.colors();
         let inspector =
             cfg!(debug_assertions) && badge == Some(EngineBadge::Html) && self.native.is_some();
-        Some(
+        let popover =
             div()
                 .id("engine-info")
                 .test_support()
                 .aria_label(SharedString::from(format!("{what}\n{line}")))
-                .absolute()
-                .top(px(8.))
-                .left(px(8.))
-                .max_w(px(520.))
                 .flex()
                 .flex_col()
                 .gap(px(6.))
                 .p(px(10.))
                 .rounded(px(6.))
                 .border_1()
-                .border_color(rgba(0xd4d4_d8ff))
-                .bg(rgba(0xffff_ffff))
+                .border_color(colors.line_strong)
+                .bg(colors.raised)
+                .text_color(colors.text)
                 .text_size(px(12.))
+                .overflow_y_scroll()
                 .occlude()
                 .child(div().font_weight(FontWeight::BOLD).child(what))
                 .child(SharedString::from(line))
@@ -62,6 +56,7 @@ impl BrowserWindow {
                                     "open-web-inspector",
                                     "Open web inspector",
                                     "Open web inspector",
+                                    colors,
                                 )
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| this.open_web_inspector_of(id, cx),
@@ -69,13 +64,11 @@ impl BrowserWindow {
                             )
                         })
                         .child(
-                            chrome_button("engine-info-close", "Close", "Close").on_click(
-                                cx.listener(|this, _, _, cx| this.set_engine_info(None, cx)),
-                            ),
+                            chrome_button("engine-info-close", "Close", "Close", colors)
+                                .on_click(cx.listener(|this, _, _, cx| this.set_overlay(None, cx))),
                         ),
-                )
-                .into_any_element(),
-        )
+                );
+        self.below_header(id, popover, window)
     }
 
     pub(super) fn render_devtools(&self, window: &Window) -> Option<AnyElement> {
@@ -141,7 +134,7 @@ impl BrowserWindow {
                 .gap(px(8.))
                 .p(px(8.))
                 .border_t_1()
-                .border_color(rgba(0xd4d4_d8ff))
+                .border_color(self.colors().line)
                 .child(
                     div()
                         .id("devtools-panels")

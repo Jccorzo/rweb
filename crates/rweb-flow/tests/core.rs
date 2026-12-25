@@ -536,6 +536,46 @@ fn copy_spans_blocks_that_were_never_laid_out() {
 }
 
 #[test]
+fn a_passage_has_no_text_that_is_not_drawn() {
+    let image = |alt: &str, caption: Option<&str>| {
+        DocBlock::Image(ImageBlock {
+            src: "/card.png".into(),
+            alt: alt.into(),
+            caption: caption.map(Into::into),
+        })
+    };
+    let doc = Document::new()
+        .block(DocBlock::text("before"))
+        .block(image("a card", None))
+        .block(DocBlock::Quote(vec![
+            DocBlock::text("one"),
+            image("a parcel", Some("Packed")),
+            DocBlock::text("two"),
+        ]))
+        .block(DocBlock::text("after"));
+    let mut f = flow(doc, 600, 400);
+    assert_eq!(f.selected_passage(), "", "nothing is selected");
+    f.select_all();
+    assert_eq!(
+        f.selected_text(),
+        "before\n\na card\n\none\na parcel\nPacked\ntwo\n\nafter"
+    );
+    assert_eq!(f.selected_passage(), "before\n\none\nPacked\ntwo\n\nafter");
+    // From the middle of a word to the middle of a description, and nothing but a description.
+    f.begin_selection(DocPos::new(0, 2), Granularity::Character);
+    f.extend_selection(DocPos::new(1, 3));
+    assert_eq!(
+        (f.selected_text(), f.selected_passage()),
+        ("fore\n\na c".into(), "fore".into())
+    );
+    f.begin_selection(DocPos::new(1, 0), Granularity::Paragraph);
+    assert_eq!(
+        (f.selected_text(), f.selected_passage()),
+        ("a card".into(), String::new())
+    );
+}
+
+#[test]
 fn copy_clips_the_end_blocks_and_keeps_structure() {
     let doc = every_kind();
     let index = DocIndex::new(&doc.blocks);

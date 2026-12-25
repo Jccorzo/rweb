@@ -42,7 +42,9 @@ use crate::layout::{
     BlockLayout, Fonts, ImageSizes, LayoutEnv, ParaBox, estimate_block, layout_block,
 };
 use crate::paragraph::Glyph;
-use crate::selection::{DocPos, Granularity, Selection, SelectionRange, copy_markdown, copy_text};
+use crate::selection::{
+    DocPos, Granularity, Selection, SelectionRange, copy_markdown, copy_text, passage_text,
+};
 use crate::shaper::{CacheStats, ShapeCache, Shaper};
 use crate::theme::{Color, Theme};
 use crate::units::{Lu, Rect};
@@ -758,6 +760,14 @@ impl<S: Shaper> Flow<S> {
         self.selection
             .non_empty()
             .map(|r| copy_text(&self.index, r))
+            .unwrap_or_default()
+    }
+
+    /// The words selected: the same without the descriptions of images ([`passage_text`]).
+    pub fn selected_passage(&self) -> String {
+        self.selection
+            .non_empty()
+            .map(|r| passage_text(&self.index, r))
             .unwrap_or_default()
     }
 

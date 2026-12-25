@@ -910,9 +910,13 @@ Nothing is on crates.io; every crate has `publish = false`.
     that is only in view, in the active tab alone;
   - `BrowserTab::read_link` and `BrowserTab::open_link`: a link of one tab's page, opened in another
     with the cookies a link carries. The links of an HTML page cannot be read.
-- `apps/rweb-browser`: the window draws every square of a desk's stage, each with its own toolbar,
-  prompts and page (`docs/BROWSER.md`, "The stage in the window"). Nothing in its chrome moves a square
-  yet, so one tab shows as before:
+- `apps/rweb-browser`: the window draws every square of a desk's stage, each with its own header,
+  prompts and page (`docs/BROWSER.md`, "The stage in the window"). The buttons in a header show its square
+  alone, bring the tabs in the bar beside it and put it in the bar, and the pointer does the rest:
+  - `drag`: a tab is dragged by its pill in the bar, or a square by its header, to an edge of a square, to
+    its middle or onto the bar, with a mark where it will be. A gutter follows the pointer, and the bar goes
+    to the edge of the window it is dragged to. Escape gives up what is dragged. A double click on a header
+    is for one square alone and back, and one beside the squares spreads them evenly;
   - `BrowserWindow::apply_stage` makes a move, and pages, web views, timers and the keyboard focus
     follow. A page stays as it is wherever its square goes, a field with its caret and a menu too;
   - a press makes its square the active one, and Tab goes from one square into the next;
@@ -921,7 +925,35 @@ Nothing is on crates.io; every crate has `publish = false`.
   - a tab is hidden exactly while it is not on screen, and a narrow window moves what it shows only when
     the active square would not show;
   - a web view that comes on the screen shows when its square was drawn, never over a neighbour
-    (`WebSurfaces::place_many`).
+    (`WebSurfaces::place_many`);
+  - a bar in the place of the tab strip, at any edge of the window (`Desks::bar_edge`), beside the stage as a
+    rail, with the desks as dots and the tabs as pills: filled while the tab is on screen, an outline while
+    it is docked. They scroll where there are more than fit. A click on a pill brings its tab in the place
+    of the one square there is or beside several, with command or control held beside in any case. A dot
+    says that the page of a docked tab asks for a permission or loads, a ring that one on that desk asks
+    (`Tabs::meanwhile`, `Tabs::asks_on`). Buttons at its end spread the docked tabs over the stage or
+    show the active square alone, in a narrow window show two squares or one, and open the menu.
+    `BrowserWindow::stage_layout` and `bar_places` say where the squares, the bar and its pills are;
+  - a header is one row, as high whatever it shows, with as much as its width has room for
+    (`header::HeaderRoom`): the badge, the host and the lock are in every one. How far a load has come
+    is a line along its edge, and what went wrong stands where the path was;
+  - what a page asks for can be read and answered however small its square is: the page area gives way
+    to it, and then it scrolls. "Deny" is the first answer. `BrowserWindow::focus_prompt` brings the
+    keyboard to it;
+  - the text of a document is a column of at most 820 pixels in the browser, 760 before;
+  - the engine popover is an overlay of the window's (`layers::Overlay`), below its square's header: it has
+    the keyboard while it is open, a click beside it closes it, and then the focus and an address being
+    typed are as they were. Escape closes one thing at a time, also with the focus in a document;
+  - the browser's commands are one list (`gpui::COMMANDS`; `docs/BROWSER.md`, "Commands"), of which the
+    application's menus, a menu and a sheet of shortcuts (`secondary-?`) are made: new are those that dock,
+    spread, move, resize and lock squares, those of the desks and of the bar's edge, and the one that goes
+    to what a page asks for. `secondary-d`, `secondary-1` to `-9` and `secondary-alt` with an arrow are keys
+    of the browser's now. Find and devtools are in the menu, and have no button in a header any more;
+  - the window opens as it was left: light or dark, with the bar at its edge, as large as it was and
+    maximized if it was (`window_file`, `BrowserWindow::with_file`, `gpui::window_options`; `docs/BROWSER.md`,
+    "Storage"). It can be no smaller than 400 by 300 pixels;
+  - it asks before it quits while more than one tab holds something, by its command and by the frame around
+    the window (`docs/BROWSER.md`, "Quitting").
 - `apps/rweb-browser`: the model of searches and AI services, without a window yet (`docs/BROWSER.md`,
   "Search and AI services"; `docs/SECURITY.md`, "AI services"):
   - `providers`: Kagi, Google, DuckDuckGo and a search of the user's own; Claude, Gemini, ChatGPT and a
