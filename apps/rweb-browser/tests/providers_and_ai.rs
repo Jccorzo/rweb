@@ -234,6 +234,41 @@ fn an_error_says_what_the_service_said_and_never_the_key() {
 }
 
 #[test]
+fn a_key_that_a_service_writes_in_its_answer_goes_no_further() {
+    let service = Service::start();
+    let net = ai::network().unwrap();
+    let mut c = service.talk(ProviderId::ChatGpt);
+    let part = service.answers(200);
+    let mut stream = ask(&mut c, "What did I send?", &net);
+    let (a, b) = KEY.split_at(7);
+    part.send(&chat(&format!("It is {a}")));
+    c.apply(block_on(stream.next()).unwrap());
+    assert!(matches!(
+        c.exchange(),
+        AiExchange::Streaming { partial, .. } if partial == "It is "
+    ));
+    part.send(&chat(&format!("{b}.")));
+    part.send(CHAT_END);
+    finish(&mut c, stream);
+    assert_eq!(c.answer_to_query(), Some("It is …."));
+
+    // Not with the next question, and not to another service that is told of this conversation.
+    service.says(200, &format!("{}{CHAT_END}", chat("Yes.")));
+    let stream = ask(&mut c, "And?", &net);
+    finish(&mut c, stream);
+    let context = collect_screen_context(2, &[ScreenSquareSource::conversation(1, "It", &c)]);
+    service.says(200, &format!("{}{CHAT_END}", chat("Yes.")));
+    let mut other = service.talk(ProviderId::Local);
+    let prompt = AiPrompt::new("What is it?").with(context.sources);
+    let stream = other.ask(prompt, &Keys, &|_| false).unwrap().send(&net);
+    finish(&mut other, stream);
+    let bodies: Vec<_> = service.asked().iter().map(|a| a.body.to_string()).collect();
+    assert_eq!(bodies.len(), 3);
+    assert!(bodies[1..].iter().all(|b| b.contains("It is ….")));
+    assert!(!bodies.iter().any(|b| b.contains(KEY)), "{bodies:?}");
+}
+
+#[test]
 fn a_service_that_is_not_there_is_an_error() {
     let origin = Service::start().origin;
     let mut registry = ProviderRegistry::default();
