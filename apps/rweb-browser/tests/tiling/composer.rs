@@ -489,6 +489,23 @@ async fn an_html_page_with_the_keyboard_keeps_secondary_k(cx: &mut TestAppContex
     assert!(is_open(&h, cx) && !native.focused.get());
 }
 
+#[gpui_kit::test]
+async fn its_field_has_the_focus_whatever_the_frame_before_left_to_do(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft"]).await;
+    // The window looks after the focus once more when a frame was drawn with it in a page. That comes
+    // when the composer is open and not drawn yet.
+    click(&h, cx, tabs[0], "draft");
+    let view = h.view.clone();
+    let opened = cx.update_window(h.window, |_, w, cx| {
+        view.update(cx, |b, cx| b.open_composer(cx));
+        w.simulate_next_frame(cx);
+    });
+    opened.expect("the window is open");
+    press_at_once(&h, cx, "a");
+    assert_eq!(typed(&h, cx), "a");
+}
+
 /// Has the window begin with the composer, as one that was started without a URL.
 fn started(cx: &mut TestAppContext, server: &scripted::Server) -> Harness {
     let pages = Rc::new(server.clone());
