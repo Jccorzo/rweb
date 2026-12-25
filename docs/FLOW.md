@@ -159,7 +159,9 @@ cluster boundary (positions are snapped when made).
   whole units and always keeps the first unit selected.
 - Copy walks the model, not the screen, so blocks that were never laid out copy the same:
   - plain text: blocks separated by a blank line, segments by a newline, table cells in a row
-    by a tab, no list markers;
+    by a tab, no list markers. `Flow::selected_passage` is the same without the descriptions of
+    images, which show only in the place of one that is not there: the words a user sees selected, for
+    an embedder that quotes them;
   - Markdown: each block cut to the selected range (containers kept, list numbering continued
     from the first kept item, a table's header kept whole when only body rows are selected, an
     image or rule kept whole) and rendered by the SDK's Markdown renderer, the same code the

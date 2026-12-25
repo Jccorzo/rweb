@@ -515,6 +515,12 @@ impl DocumentFlow {
         self.flow.selected_text()
     }
 
+    /// The words selected: the same without the descriptions of images
+    /// ([`Flow::selected_passage`]).
+    pub fn selected_passage(&self) -> String {
+        self.flow.selected_passage()
+    }
+
     /// Puts the selection on the clipboard as plain text (nothing when nothing is selected).
     pub fn copy(&mut self, cx: &mut Context<Self>) {
         let text = self.flow.selected_text();
