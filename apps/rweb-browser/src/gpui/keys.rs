@@ -348,9 +348,10 @@ impl BrowserWindow {
             return !typing || !self.tabs.desks().is_on_screen(*id);
         }
         if has_focus(&self.find_input, window, cx) {
-            // Drawn while find is open, whatever is on the stage. When that closed, the frame that
-            // leaves it out gives the focus to the active square.
-            return false;
+            // Drawn while find has a row, whatever is on the stage. When find closed, the frame that
+            // leaves it out gives the focus to the active square. What was typed for find goes into no
+            // page when a page takes the row's room.
+            return self.find_is_open() && !self.find_has_row(window);
         }
         // All that is in the window is in its key context, and what the last frame did not draw in
         // none. What was given the focus since is drawn by the next one.

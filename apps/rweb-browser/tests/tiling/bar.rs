@@ -302,7 +302,10 @@ async fn the_history_shows_for_the_pointer_and_for_the_keyboard(cx: &mut TestApp
 
 /// Two rows of two squares, the first of them with the least of the room both ways and its page asking
 /// for `asks`; and their tabs. That page has a field, with the caret in it.
-async fn asked_in_a_corner(cx: &mut TestAppContext, asks: &[Capability]) -> (Harness, Vec<TabKey>) {
+pub(super) async fn asked_in_a_corner(
+    cx: &mut TestAppContext,
+    asks: &[Capability],
+) -> (Harness, Vec<TabKey>) {
     let server = scripted::Server::default();
     let h = open(cx, Rc::new(server.clone()));
     let asks = asks
@@ -325,7 +328,12 @@ async fn asked_in_a_corner(cx: &mut TestAppContext, asks: &[Capability]) -> (Har
 }
 
 /// Whether all of `id` shows in the prompt of square `tab`.
-fn in_sight(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'static str) -> bool {
+pub(super) fn in_sight(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    tab: TabKey,
+    id: &'static str,
+) -> bool {
     in_square(h, cx, tab, |s, _| {
         let square = s.find("header").bounds();
         let (prompt, part) = (s.find("prompt").bounds(), s.find(id).bounds());

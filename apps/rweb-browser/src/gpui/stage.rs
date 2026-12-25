@@ -13,7 +13,9 @@ use gpui_kit::{
 };
 
 use super::BrowserWindow;
-use super::theme::{BAR_PX, DEVTOOLS_PX, FIND_PX, FRAME_PX, INK, PAGE_TEXT_PX, PAPER, RAIL_PX};
+use super::theme::{
+    ASKING_PX, BAR_PX, DEVTOOLS_PX, FIND_PX, FRAME_PX, INK, PAGE_TEXT_PX, PAPER, RAIL_PX,
+};
 use super::tile::page_area_reporter;
 use crate::bsp::{StageFrameMode, StageLayout, TileRect};
 use crate::desks::{StageEffect, StageMove, StageRefused};
@@ -140,26 +142,49 @@ impl BrowserWindow {
     }
 
     /// Where the bar is in the window, at its edge ([`crate::desks::Desks::bar_edge`]), and the room that
-    /// it, and the find row while find is open, leave to the stage and to what is below that.
+    /// it, and the row of find while that has one, leave to the stage and to what is below that.
     pub(super) fn bar_and_room(&self, window: &Window) -> (TileRect, TileRect) {
+        let (bar, rest) = self.bar_and_rest(window);
+        let room = match self.find_has_row(window) {
+            true => below_find(rest),
+            false => rest,
+        };
+        (bar, room)
+    }
+
+    /// Where the bar is in the window, and all of the rest.
+    fn bar_and_rest(&self, window: &Window) -> (TileRect, TileRect) {
         let edge = self.tabs.desks().bar_edge();
         let bar = if edge.is_side() { RAIL_PX } else { BAR_PX };
-        let (bar, rest) = edge.cut(window_rect(window), bar);
-        let row = if self.find_is_open() {
-            FIND_PX.min(rest.h)
-        } else {
-            0.0
+        edge.cut(window_rect(window), bar)
+    }
+
+    /// Whether find has its row: while it is open, but where that takes from a page that asks for
+    /// something the room to be answered in ([`crate::tabs::Tabs::find_gives_way`]).
+    pub(super) fn find_has_row(&self, window: &Window) -> bool {
+        if !self.find_is_open() {
+            return false;
+        }
+        let (_, rest) = self.bar_and_rest(window);
+        // The drawer gives way to the prompt of one square alone.
+        let stage = |room: TileRect| match self.is_framed() {
+            true => self.above_drawer(room),
+            false => room,
         };
-        let room = TileRect::new(rest.x, rest.y + row, rest.w, rest.h - row);
-        (bar, room)
+        let (with, without) = (stage(below_find(rest)), stage(rest));
+        !self.tabs.find_gives_way(with, without, ASKING_PX)
     }
 
     /// How high the devtools drawer is while the squares are framed: it gives way in a short window,
     /// so that half of what the rows above leave is the squares', whose toolbars and prompts are the
     /// user's to reach.
     pub(super) fn drawer_px(&self, window: &Window) -> f32 {
+        self.drawer_in(self.bar_and_room(window).1)
+    }
+
+    fn drawer_in(&self, room: TileRect) -> f32 {
         if self.devtools.is_open() {
-            DEVTOOLS_PX.min(self.bar_and_room(window).1.h / 2.0)
+            DEVTOOLS_PX.min(room.h / 2.0)
         } else {
             0.0
         }
@@ -168,8 +193,11 @@ impl BrowserWindow {
     /// Where the stage is in the window while the squares are framed: all of it but the bar, the find
     /// row and the devtools drawer.
     fn stage_rect(&self, window: &Window) -> TileRect {
-        let (_, room) = self.bar_and_room(window);
-        let h = (room.h - self.drawer_px(window)).max(0.0);
+        self.above_drawer(self.bar_and_room(window).1)
+    }
+
+    fn above_drawer(&self, room: TileRect) -> TileRect {
+        let h = (room.h - self.drawer_in(room)).max(0.0);
         TileRect { h, ..room }
     }
 
@@ -343,6 +371,12 @@ where
     .top_0()
     .left_0()
     .size_full()
+}
+
+/// What the find row, at the top of `rest`, leaves of it.
+fn below_find(rest: TileRect) -> TileRect {
+    let row = FIND_PX.min(rest.h);
+    TileRect::new(rest.x, rest.y + row, rest.w, rest.h - row)
 }
 
 /// Where in the window its content is: all of it, or what is inside the shadow and the frame where

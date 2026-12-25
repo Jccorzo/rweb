@@ -22,6 +22,7 @@ use rweb_webview::surface::SurfaceGeneration;
 
 use crate::address::Address;
 use crate::ahead::{Ahead, MayGo, NotAhead};
+use crate::bsp::TileRect;
 use crate::desks::{ContextRefused, Desks, StageEffect, StageMove, StageRefused};
 use crate::embedder::BrowserEmbedder;
 use crate::find::{Searched, StageFind, StageFindEvent, StageHits, StageSearch};
@@ -226,6 +227,18 @@ impl Tabs {
     /// The same in words; nothing while there is nothing to say.
     pub fn find_label(&self) -> String {
         self.find_total().map(|t| t.to_string()).unwrap_or_default()
+    }
+
+    /// Whether the find row gives its height up to a page that asks for something: where one of the
+    /// squares is `least` high, with which its prompt can be answered, on the stage `without` the row and
+    /// not on the one `with` it. In a square that is too low either way the row would give way for nothing.
+    pub fn find_gives_way(&self, with: TileRect, without: TileRect, least: f32) -> bool {
+        let [with, without] = [with, without].map(|stage| self.desks.layout(stage, false).rects);
+        let mut asks = without.into_iter().filter(|(id, _)| {
+            let tab = self.tab(*id);
+            tab.is_some_and(|tab| tab.prompt().is_some())
+        });
+        asks.any(|(id, rect)| rect.h >= least && with.get(&id).is_none_or(|rect| rect.h < least))
     }
 
     /// The match the find through the stage goes to next, or before that when not `forward`, and

@@ -556,7 +556,8 @@ the devtools drawer are the window's.
    squares on its stage, one that shows two of them or one. The bar is above the stage, and a program can
    put it below, or beside it as a rail.
 2. **Find row**, while find is open, which only the user closes: a field, what was found, previous,
-   next and close. It is above the stage, and beside the bar where that is a rail. See
+   next and close. It is above the stage, and beside the bar where that is a rail. While a page asks for
+   something in a square that would be too low for an answer with the row there, the row is left out. See
    [Find and copy](#find-and-copy).
 3. **Header.** One row, as high whatever it shows. Back, forward and reload, which show while the
    pointer is on the header or the keyboard has them, and stop in the place of reload while something
@@ -940,6 +941,9 @@ marked.
   square says `not searched`, and the row adds how many there are, `2 web pages not searched`, so that
   nobody takes them for pages without a hit. Where nothing else is on screen it says `This page cannot be
   searched.` A tab without a page is none that was left out.
+- **A prompt comes first.** In a short window the row can take the last room a prompt needs. It is left out
+  then until the page has its answer, or the window is higher. Find stays open meanwhile and what it found
+  stays marked; `escape` closes it. What is typed goes into no page.
 - **While the user types** the active square goes to its first match from where they are reading, or to
   the first of all when there is none from there on. No other square scrolls.
 - **Enter and shift-enter** in the field, or the buttons of the row, go to the next and the previous

@@ -27,6 +27,10 @@ pub(super) const HEADER_PX: f32 = 34.0;
 /// How wide the frame of a square is that is one of several, in pixels.
 pub(super) const FRAME_PX: f32 = 1.0;
 
+/// How high a square is at least for what its page asks to be answered there, in pixels: below its header
+/// an answer shows whole.
+pub(super) const ASKING_PX: f32 = HEADER_PX + 2.0 * FRAME_PX + 26.0;
+
 /// How high the devtools drawer is where there is room for it, in pixels.
 pub(super) const DEVTOOLS_PX: f32 = 300.0;
 

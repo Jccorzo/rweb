@@ -4,9 +4,10 @@
 //!
 //! A square is searched once its page is drawn, whenever what it shows may have changed
 //! ([`BrowserWindow::search_stage`]), so whatever comes on the stage is searched while find is open.
-//! Only the user closes it. All that is found is marked, and what scrolls is one square at a time:
-//! the active one to its first match while the user types, and the one a step goes to. In that
-//! square is the current match, the only one there is ([`BrowserWindow::searched`]).
+//! Only the user closes it; its row alone goes while a page needs the room for what it asks
+//! ([`BrowserWindow::find_has_row`]). All that is found is marked, and what scrolls is one square
+//! at a time: the active one to its first match while the user types, and the one a step goes to. In
+//! that square is the current match, the only one there is ([`BrowserWindow::searched`]).
 //!
 //! A document keeps its own matches. Those of an interactive page are the window's (`TabUi::marks`):
 //! they are searched for before the page's elements are made, which show them (`marks.rs`), and where
@@ -286,7 +287,7 @@ impl BrowserWindow {
         }
     }
 
-    /// The find row, while find is open: above the stage, of the same height always. What was found is
+    /// The find row, while find has one: above the stage, of the same height always. What was found is
     /// said before the field, so that this stays where it is while it is typed in; both give way in a
     /// narrow window, and the buttons do not.
     pub(super) fn render_find(
@@ -294,7 +295,7 @@ impl BrowserWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if !self.find_is_open() {
+        if !self.find_has_row(window) {
             return None;
         }
         self.hint_find(window, cx);

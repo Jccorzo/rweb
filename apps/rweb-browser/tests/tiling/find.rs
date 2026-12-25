@@ -2,11 +2,12 @@
 //! through whatever comes on the stage, and all it marked goes when the user closes it. In a document
 //! and in an interactive page alike.
 
-use gpui_kit::{ScrollDelta, point};
+use gpui_kit::{Focusable as _, ScrollDelta, point};
 use rweb_browser::ahead::MayGo;
 use rweb_browser::find::StageFind;
 use rweb_flow::units::Lu;
 
+use super::bar::{asked_in_a_corner, in_sight};
 use super::*;
 
 /// What a page is.
@@ -1362,4 +1363,81 @@ async fn find_shows_where_the_user_is_and_what_can_be_done(cx: &mut TestAppConte
     assert_eq!(row(&h, cx).as_deref(), Some("No hits"));
     assert_eq!(on(&h, cx), [false, false]);
     assert_eq!(stops(&h, cx), ["find-close"]);
+}
+
+/// Find's row takes from the squares the height it has. Where that is what a prompt can be answered with,
+/// the row goes, and is there again once it was answered: find stays open all the while.
+#[gpui_kit::test]
+async fn the_find_row_gives_way_to_a_prompt(cx: &mut TestAppContext) {
+    let (h, tabs) = asked_in_a_corner(cx, &[Capability::ClipboardRead]).await;
+    let corner = tabs[0];
+    stage(&h, cx, StageMove::Focus(corner));
+    let has_row = |h: &Harness, cx: &mut TestAppContext| {
+        assert_eq!(query(h, cx).as_deref(), Some("e"));
+        h.frame(cx, |w, _| w.try_find("find-bar").is_some())
+    };
+    h.update(cx, |w, cx| w.find_text("e", cx));
+    resize(&h, cx, 1000., 700.);
+    assert!(has_row(&h, cx));
+    resize(&h, cx, 1000., 420.);
+    assert!(!has_row(&h, cx));
+    // The question is read a line at a time to its end, and "Deny" comes into sight whole.
+    let step = ScrollDelta::Pixels(point(px(0.), px(-2.)));
+    let mut read = px(0.);
+    let mut turns = 0;
+    while !in_sight(&h, cx, corner, "prompt-deny") {
+        let (prompt, text) = in_square(&h, cx, corner, |s, _| {
+            let text = s.find("prompt-text").bounds();
+            (s.find("prompt").bounds(), text)
+        });
+        let line = text.size.height / 3.;
+        if prompt.top() - text.top() <= read && prompt.size.height >= line {
+            read = text.size.height.min(prompt.bottom() - text.top());
+        }
+        in_square(&h, cx, corner, |s, cx| s.scroll("prompt", step, cx));
+        drawn(&h, cx);
+        turns += 1;
+        assert!(turns < 100, "\"Deny\" does not come into sight");
+    }
+    let text = in_square(&h, cx, corner, |s, _| s.find("prompt-text").bounds());
+    assert_eq!(read, text.size.height);
+    // What is typed for find goes into no page now, nor does that of who asks for find only now.
+    let view = h.view.clone();
+    let types_in = |h: &Harness, cx: &mut TestAppContext| {
+        h.press(cx, "x", 1);
+        h.frame(cx, |w, cx| {
+            let view = view.read(cx);
+            let of_find = view.find_field().focus_handle(cx).is_focused(w);
+            (view.field_with_focus(w, cx).is_some(), of_find)
+        })
+    };
+    assert_eq!(types_in(&h, cx), (true, false), "in the field of its page");
+    h.press(cx, "secondary-f", 1);
+    assert_eq!(types_in(&h, cx), (false, false));
+    resize(&h, cx, 1000., 700.);
+    h.press(cx, "secondary-f", 1);
+    drawn(&h, cx);
+    assert_eq!(types_in(&h, cx), (false, true));
+    h.update(cx, |w, cx| w.find_text("e", cx));
+    resize(&h, cx, 1000., 420.);
+    assert_eq!(types_in(&h, cx), (false, false));
+    assert!(!has_row(&h, cx));
+    h.update(cx, |w, cx| {
+        w.answer_prompt(rweb_runtime::caps::Answer::Deny, cx);
+    });
+    drawn(&h, cx);
+    assert!(has_row(&h, cx));
+}
+
+#[gpui_kit::test]
+async fn escape_closes_find_while_its_row_gives_way(cx: &mut TestAppContext) {
+    let (h, tabs) = asked_in_a_corner(cx, &[Capability::ClipboardRead]).await;
+    stage(&h, cx, StageMove::Focus(tabs[0]));
+    resize(&h, cx, 1000., 420.);
+    h.press(cx, "secondary-f", 1);
+    drawn(&h, cx);
+    assert!(query(&h, cx).is_some());
+    assert!(h.frame(cx, |w, _| w.try_find("find-bar").is_none()));
+    h.press(cx, "escape", 1);
+    assert_eq!(query(&h, cx), None);
 }
