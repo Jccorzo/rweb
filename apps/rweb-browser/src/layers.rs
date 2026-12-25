@@ -27,10 +27,10 @@ pub enum Overlay {
 pub struct Open {
     /// Something is dragged over the stage, or a gutter is.
     pub drag: bool,
-    /// The page that has the keys has a dialog, popover or menu of its own open.
-    pub page: bool,
     /// The browser's overlay.
     pub overlay: Option<Overlay>,
+    /// The page that has the keys has a dialog, popover or menu of its own open.
+    pub page: bool,
     /// The find through the stage.
     pub find: bool,
     /// The comparison of the answers on the stage.
@@ -44,10 +44,10 @@ pub struct Open {
 pub enum Layer {
     /// The drag is given up.
     Drag,
-    /// The page closes what it has open, by its own rules.
-    Page,
     /// The browser's overlay closes.
     Overlay(Overlay),
+    /// The page closes what it has open, by its own rules.
+    Page,
     /// Find closes.
     Find,
     /// The comparison closes.
@@ -58,13 +58,14 @@ pub enum Layer {
 
 impl Open {
     /// What Escape closes: one thing, the first one of these that is open. What is on top of the others
-    /// and has the keyboard goes before what it lies over, and an address being typed goes last.
-    /// `None`: the key is for what has the focus.
+    /// and has the keyboard goes before what it lies over: the browser's overlay lies over all of the
+    /// window, a page's dialog too, and to close something under it would not be seen. An address being
+    /// typed goes last. `None`: the key is for what has the focus.
     pub fn first(&self) -> Option<Layer> {
         let open = |open: bool, layer: Layer| open.then_some(layer);
         open(self.drag, Layer::Drag)
-            .or(open(self.page, Layer::Page))
             .or(self.overlay.map(Layer::Overlay))
+            .or(open(self.page, Layer::Page))
             .or(open(self.find, Layer::Find))
             .or(open(self.comparison, Layer::Comparison))
             .or(open(self.address, Layer::Address))
@@ -82,7 +83,8 @@ pub fn covers(overlay: Option<Overlay>, drag: &StageDrag) -> usize {
 mod tests {
     use super::*;
 
-    use crate::bsp::{Gutter, SplitAxis, StageLayout, TileRect};
+    use crate::bsp::TileRect;
+    use crate::desks::{Desks, StageMove};
     use crate::drag::{Grab, Ground, Press};
 
     const OVERLAYS: [Overlay; 4] = [
@@ -97,8 +99,8 @@ mod tests {
         for overlay in OVERLAYS {
             let mut open = Open {
                 drag: true,
-                page: true,
                 overlay: Some(overlay),
+                page: true,
                 find: true,
                 comparison: true,
                 address: true,
@@ -108,8 +110,8 @@ mod tests {
             while let Some(layer) = open.first() {
                 match layer {
                     Layer::Drag => open.drag = false,
-                    Layer::Page => open.page = false,
                     Layer::Overlay(_) => open.overlay = None,
+                    Layer::Page => open.page = false,
                     Layer::Find => open.find = false,
                     Layer::Comparison => open.comparison = false,
                     Layer::Address => open.address = false,
@@ -118,8 +120,8 @@ mod tests {
             }
             let order = [
                 Layer::Drag,
-                Layer::Page,
                 Layer::Overlay(overlay),
+                Layer::Page,
                 Layer::Find,
                 Layer::Comparison,
                 Layer::Address,
@@ -136,23 +138,18 @@ mod tests {
         for overlay in OVERLAYS {
             assert_eq!(covers(Some(overlay), &nothing), 1);
         }
-        let rect = TileRect::new(100.0, 0.0, 10.0, 200.0);
-        let gutter = Gutter {
-            path: Vec::new(),
-            axis: SplitAxis::Row,
-            rect,
-            area: TileRect::new(0.0, 0.0, 400.0, 200.0),
-        };
-        let layout = StageLayout {
-            gutters: vec![gutter.clone()],
-            ..StageLayout::default()
-        };
-        let window = TileRect::new(0.0, 0.0, 400.0, 300.0);
+        // 1 beside 2.
+        let mut desks = Desks::new();
+        desks.apply(StageMove::Open { beside: None }).unwrap();
         let ground = Ground {
-            window,
-            bar: TileRect::new(0.0, 200.0, 400.0, 100.0),
-            stage: gutter.area,
-            layout: &layout,
+            window: TileRect::new(0.0, 0.0, 1000.0, 640.0),
+            bar: TileRect::new(0.0, 600.0, 1000.0, 40.0),
+            stage: TileRect::new(0.0, 0.0, 1000.0, 600.0),
+            desks: &desks,
+        };
+        let gutter = Grab::Gutter {
+            gutter: desks.layout(ground.stage, false).gutters.remove(0),
+            squares: desks.current().squares(),
         };
         let pill = |docked| Grab::Pill { tab: 1, docked };
         for (grab, over) in [
@@ -161,17 +158,17 @@ mod tests {
             (Grab::Square(1), 1),
             (Grab::Bar, 1),
             // The pointer was pressed on what the window draws, and stays the window's.
-            (Grab::Gutter(gutter), 0),
+            (gutter, 0),
         ] {
             let mut drag = StageDrag::default();
             drag.press(Press {
                 grab,
-                at: (105.0, 50.0),
+                at: (500.0, 50.0),
                 clicks: 1,
                 secondary: false,
             });
             assert_eq!(covers(None, &drag), 0, "only pressed");
-            drag.moved((205.0, 50.0), &ground);
+            drag.moved((600.0, 50.0), &ground);
             assert!(drag.is_moving());
             assert_eq!(covers(None, &drag), over, "{drag:?}");
             assert_eq!(covers(Some(Overlay::Menu), &drag), 1 + over);
