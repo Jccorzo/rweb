@@ -367,15 +367,21 @@ impl BrowserWindow {
         Some(button.into_any_element())
     }
 
-    /// What brings the tabs in the bar on the stage, or gives the active square all of it, where either
-    /// would do something.
+    /// What a button says that has several squares on the stage ([`StageMove::Spread`]): how many it goes
+    /// back to, if the stage before is remembered.
+    pub(super) fn spread_says(&self) -> SharedString {
+        match self.tabs.desks().current().before() {
+            Some(before) => format!("Back to your {} squares", before.leaves().len()).into(),
+            None => "Show Tabs Side by Side".into(),
+        }
+    }
+
+    /// What puts the stage back or brings the tabs in the bar on it, or gives the active square all of it,
+    /// where one of these would do something.
     fn spread_button(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let (sign, says) = match self.tabs.desks().spread_or_solo()? {
-            StageMove::Spread => (
-                Icon::Spread,
-                "Spread: bring the tabs in the bar on the stage",
-            ),
-            _ => (Icon::Alone, "Show the active square alone"),
+            StageMove::Spread => (Icon::Spread, self.spread_says()),
+            _ => (Icon::Alone, "Show Only This Square".into()),
         };
         let button = sign_button("spread", icon(sign), says, self.colors());
         let button = button.on_click(cx.listener(|this, _, _, cx| {

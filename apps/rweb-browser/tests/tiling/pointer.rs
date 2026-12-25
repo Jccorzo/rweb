@@ -635,11 +635,13 @@ async fn a_click_on_a_pill_counts_once(cx: &mut TestAppContext) {
     };
     let solo = |tab| vec![StageMove::Solo(tab)];
     let docked = |tab| vec![StageMove::DockToBar(tab)];
-    let beside = |tab| StageMove::PullToStage {
+    let pull = |tab, drop| StageMove::PullToStage {
         tab,
-        drop: None,
+        drop,
         ratio: None,
     };
+    let beside = |tab| pull(tab, None);
+    let in_place_of = |tab| Some((tab, DropAction::Swap));
     // What is on the stage, the pill, and what a click on it does.
     let cases = [
         (
@@ -649,7 +651,18 @@ async fn a_click_on_a_pill_counts_once(cx: &mut TestAppContext) {
             StageMove::Solo(two),
         ),
         ("beside it, with the key held", solo(one), two, beside(two)),
-        ("beside several", docked(three), three, beside(three)),
+        (
+            "in place of the active one of several",
+            docked(three),
+            three,
+            pull(three, in_place_of(two)),
+        ),
+        (
+            "beside several, with the key held",
+            docked(three),
+            three,
+            beside(three),
+        ),
         ("a square", docked(three), one, StageMove::Focus(one)),
     ];
     let bars = [DockEdge::Top, DockEdge::Left];
@@ -660,9 +673,10 @@ async fn a_click_on_a_pill_counts_once(cx: &mut TestAppContext) {
                 continue;
             }
             stage(&h, cx, StageMove::SetDockEdge(edge));
-            stage(&h, cx, StageMove::Solo(one));
-            stage(&h, cx, StageMove::Spread);
-            stage(&h, cx, StageMove::Focus(two));
+            let all = [StageMove::Solo(one), beside(two), beside(three)];
+            for mv in all.into_iter().chain([StageMove::Focus(two)]) {
+                stage(&h, cx, mv);
+            }
             for mv in before {
                 stage(&h, cx, mv);
             }
@@ -1769,30 +1783,45 @@ async fn everything_the_pointer_does_is_a_command(cx: &mut TestAppContext) {
         does("Shorter", &[on(two)], |h, cx, _, after| {
             gutter(h, cx, 1, after)
         }),
-        does("Balanced Grid", &[resized], |h, cx, _, _| {
+        does("Make Squares Equal", &[resized], |h, cx, _, _| {
             twice(ground(h, cx))
         }),
         // By its header onto the bar, and by the button on that.
-        does("Dock Square or Bring Back", &[on(two)], |h, cx, tabs, _| {
+        does("Put Square in Bar", &[on(two)], |h, cx, tabs, _| {
             let from = header(h, cx, tabs[1]);
             drops(from, bar(h, cx))
         }),
-        does("Dock Square or Bring Back", &[on(two)], |h, cx, tabs, _| {
+        does("Put Square in Bar", &[on(two)], |h, cx, tabs, _| {
             let dock = in_square(h, cx, tabs[1], |s, _| s.find("dock").bounds());
             clicks(dock.center())
         }),
-        does("This Square Alone", &[on(two)], |h, cx, tabs, _| {
+        // Where it was: below the other.
+        does(
+            "Bring Back Last Square",
+            &docked(&[three]),
+            |h, cx, tabs, _| {
+                let to = spot(square(h, cx, tabs[1]), 0.5, 0.9);
+                drops(pill(h, cx, tabs[2]), to)
+            },
+        ),
+        does("Show Only This Square", &[on(two)], |h, cx, tabs, _| {
             twice(header(h, cx, tabs[1]))
         }),
-        does("Spread", &[StageMove::Solo(two)], |h, cx, tabs, _| {
-            twice(header(h, cx, tabs[1]))
-        }),
-        does("Spread", &[StageMove::Solo(two)], |h, cx, _, _| {
-            button(h, cx, "spread")
-        }),
-        does("Spread", &docked(&[one, two, three]), |h, cx, _, _| {
-            twice(ground(h, cx))
-        }),
+        does(
+            "Show Tabs Side by Side",
+            &[StageMove::Solo(two)],
+            |h, cx, tabs, _| twice(header(h, cx, tabs[1])),
+        ),
+        does(
+            "Show Tabs Side by Side",
+            &[StageMove::Solo(two)],
+            |h, cx, _, _| button(h, cx, "spread"),
+        ),
+        does(
+            "Show Tabs Side by Side",
+            &docked(&[one, two, three]),
+            |h, cx, _, _| twice(ground(h, cx)),
+        ),
         does("Next Square", &[on(one)], |h, cx, tabs, _| {
             clicks(square(h, cx, tabs[1]).center())
         }),
@@ -1802,6 +1831,9 @@ async fn everything_the_pointer_does_is_a_command(cx: &mut TestAppContext) {
         // The pill of the next square; and one in the bar, pulled to the middle of the active square.
         does("Next Tab", &[on(one)], |h, cx, tabs, _| {
             clicks(pill(h, cx, tabs[1]))
+        }),
+        does("Next Tab", &[on(three)], |h, cx, tabs, _| {
+            clicks(pill(h, cx, tabs[3]))
         }),
         does("Next Tab", &[on(three)], |h, cx, tabs, _| {
             drops(pill(h, cx, tabs[3]), square(h, cx, tabs[2]).center())

@@ -9,6 +9,7 @@ mod focus;
 mod gestures;
 mod given_back;
 mod pointer;
+mod remembers;
 mod rooms;
 mod web_views;
 
