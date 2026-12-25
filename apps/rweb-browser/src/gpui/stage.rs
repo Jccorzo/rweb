@@ -2,7 +2,8 @@
 //!
 //! Every tab, square and desk moves through [`BrowserWindow::apply_stage`]. It needs no window: what
 //! does is made by the next frame. Where the squares are is worked out from the window's size and
-//! never measured, so the first frame after a move is right.
+//! never measured, so the first frame after a move is right, and what is dragged is told what it is over
+//! before there is one.
 
 use gpui_kit::component::window_paddings;
 use gpui_kit::prelude::*;
@@ -12,12 +13,16 @@ use gpui_kit::{
 };
 
 use super::BrowserWindow;
+use super::gestures::DRAGGED_OPACITY;
 use super::theme::{BAR_PX, DEVTOOLS_PX, FRAME_PX, INK, PAGE_TEXT_PX, PAPER};
 use super::tile::page_area_reporter;
-use crate::bsp::{StageFrameMode, TileRect};
-use crate::desks::{StageEffect, StageMove, StageRefused};
+use crate::bsp::{StageFrameMode, StageLayout, TileRect};
+use crate::desks::{DockEdge, StageEffect, StageMove, StageRefused};
 use crate::layers::Overlay;
 use crate::web::TabKey;
+
+/// How wide the bar is at a side of the stage, in pixels.
+const RAIL_PX: f32 = 210.0;
 
 /// Where a square is on the stage.
 #[derive(Clone, Copy)]
@@ -76,9 +81,14 @@ impl BrowserWindow {
                 | StageEffect::LockChanged { .. } => {}
             }
         }
+        self.drag.desk_changed(self.tabs.desks().current());
         let on_screen = self.tabs.desks().on_screen();
         let came = on_screen.iter().filter(|t| !before.on_screen.contains(t));
         let went = before.on_screen.iter().filter(|t| !on_screen.contains(t));
+        for ui in went.clone().filter_map(|tab| self.ui.get(tab)) {
+            // Its document hears no release while it is not drawn.
+            ui.document.update(cx, |d, cx| d.end_drag(cx));
+        }
         let changed: Vec<TabKey> = came.chain(went).copied().collect();
         for tab in changed {
             // The timers of a page wait while its tab is not on screen, and go on once it is.
@@ -139,7 +149,7 @@ impl BrowserWindow {
 
     /// Whether the squares on screen are framed, or the one there is goes from edge to edge.
     pub(super) fn is_framed(&self) -> bool {
-        self.tabs.desks().frame_mode(false) == StageFrameMode::FramedTiles
+        self.tabs.desks().frame_mode(self.drag.pulls()) == StageFrameMode::FramedTiles
     }
 
     /// How high the devtools drawer is while the squares are framed: it gives way in a short window,
@@ -153,18 +163,28 @@ impl BrowserWindow {
         }
     }
 
+    /// Where the bar is in the window: at the top, whatever edge the desks have it at.
+    pub(super) fn bar_rect(&self, window: &Window) -> TileRect {
+        bar_at(window_rect(window), DockEdge::Top)
+    }
+
     /// Where the stage is in the window while the squares are framed: all of it but the bar and the
     /// devtools drawer.
-    fn stage_rect(&self, window: &Window) -> TileRect {
+    pub(super) fn stage_rect(&self, window: &Window) -> TileRect {
         let all = window_rect(window);
         let taken = BAR_PX + self.drawer_px(window);
         TileRect::new(all.x, all.y + BAR_PX, all.w, (all.h - taken).max(0.0))
     }
 
+    /// Where in the window the squares on screen and the gutters between them are now.
+    pub(super) fn layout_now(&self, window: &Window) -> StageLayout {
+        let stage = self.stage_rect(window);
+        self.tabs.desks().layout(stage, self.drag.pulls())
+    }
+
     /// Where in the window the square of tab `id` is, while it is on screen.
     pub(super) fn square_rect(&self, id: TabKey, window: &Window) -> Option<TileRect> {
-        let layout = self.tabs.desks().layout(self.stage_rect(window), false);
-        layout.rects.get(&id).copied()
+        self.layout_now(window).rects.get(&id).copied()
     }
 
     /// The squares on screen, each in its place.
@@ -175,7 +195,7 @@ impl BrowserWindow {
     ) -> AnyElement {
         let stage = self.stage_rect(window);
         let framed = self.is_framed();
-        let layout = self.tabs.desks().layout(stage, false);
+        let layout = self.layout_now(window);
         // How high the stage can be at all, which the one square on it can not be more than.
         let most = px((window_rect(window).h - BAR_PX).max(0.0));
         let mut squares = Vec::new();
@@ -193,6 +213,7 @@ impl BrowserWindow {
             .id("stage")
             .test_support()
             .bg(self.colors().stage)
+            .on_any_mouse_down(cx.listener(Self::ground_pressed))
             .relative()
             .flex_1()
             .map(|d| match framed {
@@ -202,6 +223,7 @@ impl BrowserWindow {
                 false => d.flex().flex_col().max_h(most),
             })
             .children(squares)
+            .children(self.render_gutters(layout.gutters, stage, cx))
             .into_any_element()
     }
 
@@ -234,6 +256,7 @@ impl BrowserWindow {
             .id(("square", id))
             .test_support()
             .when_some(square, |d, focus| d.track_focus(&focus))
+            .when(self.is_dragged(id), |d| d.opacity(DRAGGED_OPACITY))
             .map(|d| match place {
                 Place::Alone { most, .. } => d.relative().flex_1().max_h(most),
                 Place::Framed(at) => d
@@ -309,7 +332,7 @@ impl BrowserWindow {
 /// Lies over all of the element it is the last child of, takes no room and nothing of the pointer
 /// from what is under it, and has `heard` hear of every press there before that does: also on a
 /// dialog, a menu or a popover of a page, whose element keeps presses from those around it.
-pub(super) fn presses<F>(cx: &mut Context<BrowserWindow>, heard: F) -> impl IntoElement + use<F>
+fn presses<F>(cx: &mut Context<BrowserWindow>, heard: F) -> impl IntoElement + use<F>
 where
     F: Fn(&mut BrowserWindow, &mut Window, &mut Context<BrowserWindow>) + 'static,
 {
@@ -328,6 +351,17 @@ where
     .top_0()
     .left_0()
     .size_full()
+}
+
+/// What the bar takes of the window `all` at `edge`: a row, or a rail at a side.
+pub(super) fn bar_at(all: TileRect, edge: DockEdge) -> TileRect {
+    let TileRect { x, y, w, h } = all;
+    match edge {
+        DockEdge::Top => TileRect::new(x, y, w, BAR_PX),
+        DockEdge::Bottom => TileRect::new(x, y + h - BAR_PX, w, BAR_PX),
+        DockEdge::Left => TileRect::new(x, y, RAIL_PX, h),
+        DockEdge::Right => TileRect::new(x + w - RAIL_PX, y, RAIL_PX, h),
+    }
 }
 
 /// Where in the window its content is: all of it, or what is inside the shadow and the frame where

@@ -16,6 +16,7 @@ use rweb_runtime::caps::Answer;
 use rweb_runtime::tab::TabError;
 use rweb_webview::surface::SurfaceBounds;
 
+use super::gestures::{Handle, grabs};
 use super::theme::{
     Colors, HEADER_PX, Icon, chrome_button, icon, of_chrome, on_paper, sign_button,
 };
@@ -296,11 +297,8 @@ impl BrowserWindow {
             UrlBar::Loading { progress } => Some(progress_line(*progress, colors)),
             _ => None,
         };
-        let header = div()
-            .id("header")
-            .test_support()
-            .group(HEADER)
-            .on_any_mouse_down(cx.listener(|w, _, window, cx| w.chrome_pressed(window, cx)))
+        let header = div().id("header").test_support().group(HEADER);
+        let header = grabs(header, Handle::Header(id), cx)
             .relative()
             .flex_none()
             .w_full()
@@ -473,7 +471,7 @@ impl BrowserWindow {
             .id("url")
             .test_support()
             .aria_label(SharedString::from(full));
-        let chip = of_chrome(chip, colors)
+        let chip = grabs(of_chrome(chip, colors), Handle::Address(id), cx)
             .flex_initial()
             .min_w_0()
             .overflow_hidden()

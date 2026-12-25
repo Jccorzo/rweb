@@ -246,11 +246,7 @@ impl BrowserWindow {
     pub(super) fn close_first(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match self.open_now(window, cx).first() {
             None | Some(Layer::Page | Layer::Comparison) => return false,
-            Some(Layer::Drag) => {
-                if let Some(back) = self.drag.cancel() {
-                    let _ = self.apply_stage(back, cx);
-                }
-            }
+            Some(Layer::Drag) => self.give_up_drag(cx),
             Some(Layer::Overlay(_)) => self.set_overlay(None, cx),
             Some(Layer::Find) => self.close_find(cx),
             Some(Layer::Address) => {
@@ -599,12 +595,13 @@ impl BrowserWindow {
     }
 
     /// Whether the page of tab `id` has the keys: its square is the active one and on screen, the
-    /// focus is in the page, or nowhere, and no overlay of the browser's is open.
+    /// focus is in the page, or nowhere, no overlay of the browser's is open, and nothing is dragged.
     fn has_keys(&self, id: TabKey, window: &Window, cx: &App) -> bool {
         let ui = self.ui.get(&id);
         let on_page = || ui.is_some_and(|ui| ui.focused(window, cx).is_some());
         self.front() == Some(id)
             && self.overlay.is_none()
+            && !self.drag.is_moving()
             && (self.focus_is_free(window) || on_page())
     }
 
@@ -772,9 +769,9 @@ impl BrowserWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if id != self.active_id() || self.overlay.is_some() {
+        if id != self.active_id() || self.overlay.is_some() || self.drag.is_moving() {
             // What its page wants the focus for waits until the square is the active one, and until
-            // the browser's overlay is closed.
+            // the browser's overlay is closed and what is dragged is let go of.
             return;
         }
         if self.follow_focus(id, frame, window, cx) {
