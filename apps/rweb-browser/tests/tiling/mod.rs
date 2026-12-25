@@ -3,6 +3,7 @@
 
 mod asking;
 mod bar;
+mod commands;
 mod find;
 mod focus;
 mod gestures;
