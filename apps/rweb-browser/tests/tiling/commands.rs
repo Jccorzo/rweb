@@ -550,13 +550,13 @@ async fn an_item_of_the_menus_is_for_the_web_view_with_the_keyboard(cx: &mut Tes
         "Wider",
         "Developer Tools",
         "Page Engine",
-        "Dock Square or Bring Back",
+        "Put Square in Bar",
     ] {
         assert_eq!(active(&h, cx), two, "{title}");
         native.generation.set(first);
         act(&h, cx, (called(title).action)());
         match title {
-            "Dock Square or Bring Back" => assert_eq!(desks(&h, cx).on_screen(), [two]),
+            "Put Square in Bar" => assert_eq!(desks(&h, cx).on_screen(), [two]),
             _ => assert_eq!(active(&h, cx), one, "{title}"),
         }
         h.press(cx, "escape", 1);
@@ -963,13 +963,15 @@ async fn control_alt_and_enter_is_for_one_square_alone_and_all_of_them(cx: &mut 
     for place in PLACES {
         let (what, _, _) = place;
         let tab = places.go(cx, place);
+        let was = desks(h, cx).current().tree().cloned();
         assert!(is_taken(h, cx, "secondary-alt-enter"), "{what}");
         drawn(h, cx);
         assert_eq!(desks(h, cx).on_screen(), [tab], "{what}");
         assert!(places.is_there(cx, what), "{what}");
         h.press(cx, "secondary-alt-enter", 1);
-        let shown = desks(h, cx);
-        assert_eq!(shown.on_screen().len(), 4, "{what}");
+        // As they were, and not the one that is in the bar.
+        assert_eq!(desks(h, cx).current().tree(), was.as_ref(), "{what}");
+        assert!(!desks(h, cx).is_on_screen(tabs[3]), "{what}");
         assert_eq!(active(h, cx), tab, "{what}");
         assert!(places.is_there(cx, what), "{what}");
         h.press(
@@ -977,7 +979,6 @@ async fn control_alt_and_enter_is_for_one_square_alone_and_all_of_them(cx: &mut 
             "escape",
             usize::from(what == "an address" || what == "find"),
         );
-        stage(h, cx, StageMove::DockToBar(tabs[3]));
     }
     assert_eq!(
         text(h, cx, tabs[0], "held"),
@@ -1141,7 +1142,8 @@ async fn nothing_is_closed_or_stopped_that_nobody_sees(cx: &mut TestAppContext) 
 }
 
 /// Has the window do each command that changes the desks, from its row in the menu if it has one: the
-/// desks change exactly when it was offered.
+/// desks change exactly when it was offered. But for the one whose key brings a square back where none is
+/// to be put away.
 fn walk(h: &Harness, cx: &mut TestAppContext, from: &str) {
     for command in COMMANDS {
         let action = (command.action)();
@@ -1159,7 +1161,16 @@ fn walk(h: &Harness, cx: &mut TestAppContext, from: &str) {
             act(h, cx, action);
         }
         let done = desks(h, cx) != was;
-        assert_eq!(done, is_offered, "{} from {from}", command.title);
+        let brings_back = command.title == "Put Square in Bar"
+            && was.current().squares().len() < 2
+            && was.bring_back_last().is_some();
+        assert_eq!(
+            done,
+            is_offered || brings_back,
+            "{} from {from}",
+            command.title
+        );
+        assert!(!(is_offered && brings_back));
     }
 }
 
@@ -1481,9 +1492,9 @@ const BUTTONS: [(&str, &str); 24] = [
     ("Page Engine", "engine-badge"),
     ("Back", "back"),
     ("Forward", "forward"),
-    ("Dock Square or Bring Back", "dock"),
-    ("This Square Alone", "solo"),
-    ("Spread", "spread"),
+    ("Put Square in Bar", "dock"),
+    ("Show Only This Square", "solo"),
+    ("Show Tabs Side by Side", "spread"),
     ("Lock Square", "lock"),
     ("Unlock Square", "lock"),
     ("One Square", "mobile-mode"),

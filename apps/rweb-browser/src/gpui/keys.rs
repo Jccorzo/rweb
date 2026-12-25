@@ -161,7 +161,7 @@ pub struct Command {
     pub button: bool,
     /// What does it.
     pub action: fn() -> Box<dyn Action>,
-    /// Whether something would come of it now. It does nothing while nothing would.
+    /// Whether it would do now what it is called. It does nothing while nothing would come of it.
     pub offered: fn(&BrowserWindow, &Window, &App) -> bool,
 }
 
@@ -273,10 +273,13 @@ pub const COMMANDS: &[Command] = &{
         command(History, "Forward", &["secondary-]", "alt-right"], || Box::new(Forward)).with_button()
             .when(|w, _, _| w.active().history().can_go_forward()),
         on_stage!(Squares, "Next Square", &[], Does::NextSquare),
-        on_stage!(Squares, "Dock Square or Bring Back", &["secondary-d"], Does::DockOrPull).with_button(),
-        on_stage!(Squares, "This Square Alone", &[], Does::Alone).with_button(),
-        on_stage!(Squares, "Spread", &[], Does::Spread).with_button(),
-        on_stage!(Squares, "Balanced Grid", &[], Does::Balance),
+        // Beside a square alone its key brings another back. A row does what it is called.
+        on_stage!(Squares, "Put Square in Bar", &["secondary-d"], Does::DockOrPull).with_button()
+            .when(|w, window, _| matches!(w.stage_move(Does::DockOrPull, window), Some(StageMove::DockToBar(_)))),
+        on_stage!(Squares, "Bring Back Last Square", &["secondary-shift-d"], Does::BringBackLast),
+        on_stage!(Squares, "Show Only This Square", &[], Does::Alone).with_button(),
+        on_stage!(Squares, "Show Tabs Side by Side", &[], Does::Spread).with_button(),
+        on_stage!(Squares, "Make Squares Equal", &[], Does::Balance),
         on_stage!(Place, "Move Square Left", &[], Does::Carry(SplitSide::Left)),
         on_stage!(Place, "Move Square Right", &[], Does::Carry(SplitSide::Right)),
         on_stage!(Place, "Move Square Up", &[], Does::Carry(SplitSide::Top)),

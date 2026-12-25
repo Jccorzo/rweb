@@ -3283,7 +3283,7 @@ fn every_key_the_browser_binds_is_one_a_page_may_not() {
         "secondary-down",
     ];
     // What the other web browsers do something with, and this one too.
-    let web = ["secondary-?", "secondary-d", "secondary-shift-t"].map(str::to_owned);
+    let web = ["?", "d", "shift-d", "shift-t"].map(|key| format!("secondary-{key}"));
     let desks = (1..=9).map(|n| format!("secondary-{n}"));
     let web: Vec<String> = web.into_iter().chain(desks).collect();
     // They are bound from this list, so one that is not on it would do nothing.
