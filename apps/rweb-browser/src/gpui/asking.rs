@@ -31,11 +31,13 @@
 //!
 //! # A selected passage
 //!
-//! Over a document, that of a page or a conversation, are two buttons while a passage of it is selected:
-//! one asks an AI service about it, and one looks for it ([`crate::offer`] says where they are). Of a
-//! square that is off limits ([`crate::tabs::Tabs::is_off_limits`]) the selection is not read, not even
-//! to see whether it is a passage: a line in their place says that nothing of it goes anywhere. The
-//! models are asked again when a button is pressed, so what was locked since the last frame stays here.
+//! Over a document, that of a page or a conversation, are two buttons while a passage of it is selected
+//! ([`crate::offer`] says where they are). One looks for it. The other asks nobody anything yet: it has the
+//! passage wait over the field of a conversation ([`crate::tabs::Tabs::have_wait`]), with the caret there,
+//! and it goes with the question that the user asks then. Of a square that is off limits
+//! ([`crate::tabs::Tabs::is_off_limits`]) the selection is not read, not even to see whether it is a
+//! passage: in the place of the buttons it says that it is locked. The models are asked again when a button
+//! is pressed, so what was locked since the last frame stays here.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -43,7 +45,7 @@ use std::collections::HashMap;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Bounds, ClickEvent, Context, DispatchPhase, Element, ElementId, Entity,
+    AnyElement, App, Bounds, ClickEvent, Context, DispatchPhase, Div, Element, ElementId, Entity,
     EntityInputHandler as _, FocusHandle, Focusable as _, GlobalElementId, HighlightStyle,
     InspectorElementId, LayoutId, MouseButton, MouseUpEvent, Pixels, Position, ScrollHandle,
     SharedString, Style, StyledText, Subscription, Task, TestSupportExt as _, Window, canvas, div,
@@ -689,11 +691,23 @@ impl BrowserWindow {
         (ask.is_some() || search.is_some()).then_some(Offer::Passage { ask, search })
     }
 
+    /// The document view of tab `id`, while what it has is what the tab shows. A page that came since the
+    /// last frame is not in it yet, and what is selected there would be told as of that page.
+    fn document_shown(&self, id: TabKey) -> Option<&Entity<DocumentFlow>> {
+        let ui = self.ui.get(&id).filter(|ui| ui.shows_document())?;
+        let tab = self.tabs.tab(id)?;
+        let is_there = match (tab.conversation(), ui.talk, ui.shown) {
+            (Some(_), talk, _) => talk.is_some(),
+            (None, None, Some(drawn)) => tab.still_shows(drawn),
+            (None, ..) => false,
+        };
+        is_there.then_some(&ui.document)
+    }
+
     /// What can be done with what is selected in the document that tab `id` shows. The models have it read
     /// ([`crate::tabs::Tabs::selected`]).
     fn selected(&self, id: TabKey, cx: &App) -> Selected {
-        let ui = self.ui.get(&id).filter(|ui| ui.shows_document());
-        let flow = ui.map(|ui| ui.document.read(cx).flow());
+        let flow = self.document_shown(id).map(|view| view.read(cx).flow());
         let range = flow.and_then(|flow| flow.selection().non_empty());
         let (Some(flow), Some(range)) = (flow, range) else {
             return Selected::TooShort;
@@ -732,8 +746,8 @@ impl BrowserWindow {
         self.front().is_some_and(can)
     }
 
-    /// Asks an AI service about the passage selected in the active square, in the conversation beside it
-    /// that takes it, or in a new one.
+    /// Has the passage selected in the active square wait for a question about it, in the conversation beside
+    /// it that takes it or in a new one, where the user goes on. Nothing is asked before they press Enter.
     pub fn ask_selection(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self.front() {
             self.ask_about(id, None, cx);
@@ -747,22 +761,19 @@ impl BrowserWindow {
         }
     }
 
-    /// Asks about the passage selected in tab `id`. `named` is the service the user was told, if one was:
-    /// no other gets it.
+    /// Has the passage selected in tab `id` wait for a question ([`crate::tabs::Tabs::have_wait`]). `named`
+    /// is the service the user was told, if one was: no other gets it.
     fn ask_about(&mut self, id: TabKey, named: Option<ProviderId>, cx: &mut Context<Self>) {
         cx.notify();
         let place = self.asks_at(id);
         let place = place.filter(|(_, service)| named.is_none_or(|named| named == *service));
-        let Some((there, service)) = place else {
+        let (Some((there, service)), Some(document)) = (place, self.document_shown(id)) else {
             // The next frame says what there is now.
             return;
         };
-        let Some(document) = self.document_of(id) else {
-            return;
-        };
         let quote = || document.read(cx).selected_passage();
-        let prompt = match self.tabs.passage(id, quote) {
-            Ok(passage) => passage.asked(""),
+        let passage = match self.tabs.passage(id, quote) {
+            Ok(passage) => passage,
             // As above.
             Err(ContextRefused::SquareLocked) => return,
             Err(why) => return self.say(id, why.to_string(), cx),
@@ -771,31 +782,33 @@ impl BrowserWindow {
             Some(there) => {
                 // It is on screen.
                 let _ = self.apply_stage(StageMove::Focus(there), cx);
-                Ok(there)
+                there
             }
             None => {
                 let before = self.before();
                 let service = self.services.registry.get(service).and_then(|s| s.ai());
                 let Some(service) = service else { return };
                 let launched = self.tabs.open_ai_beside(Some(id), service);
-                let opened = self.opened(launched, before, cx);
-                opened.map(|opened| opened.first().copied().unwrap_or(id))
+                match self.opened(launched, before, cx) {
+                    Ok(opened) => opened.first().copied().unwrap_or(id),
+                    Err(why) => return self.say(id, why, cx),
+                }
             }
         };
-        match there {
-            Ok(there) => {
-                self.offer_taken(id);
-                self.ask(there, prompt, cx);
-            }
-            Err(why) => self.say(id, why, cx),
+        self.offer_taken(id);
+        self.tabs.have_wait(there, Some(passage));
+        // They go on in its field, whatever they did there last.
+        if let Some(ui) = self.ui.get_mut(&there) {
+            ui.had_focus = None;
         }
+        self.refocus = true;
     }
 
     /// Looks for the passage selected in tab `id`.
     fn search_for(&mut self, id: TabKey, cx: &mut Context<Self>) {
         cx.notify();
         let before = self.before();
-        let Some(document) = self.document_of(id).cloned() else {
+        let Some(document) = self.document_shown(id).cloned() else {
             return;
         };
         let quote = || document.read(cx).selected_passage();
@@ -840,61 +853,81 @@ impl BrowserWindow {
             .into_any_element()
     }
 
-    /// The buttons for the selection in tab `id`, or why there are none.
+    /// The buttons for the selection in tab `id`, or why there are none, on one pill. Where the square is
+    /// narrow one is below the other.
     fn render_offer(&self, id: TabKey, offer: Offer, cx: &mut Context<Self>) -> AnyElement {
         let colors = self.colors();
-        let row = div()
+        let pill = div()
             .id("offer")
             .test_support()
             // A press on it is none on the text, which would end the selection.
             .occlude()
             // As wide as it needs, or as the page is.
             .min_w_0()
+            .overflow_hidden()
             .flex()
             .flex_row()
             .flex_wrap()
             .items_center()
-            .gap(px(2.))
-            .p(px(2.))
-            .rounded(px(6.))
-            .bg(colors.chrome)
+            .rounded(px(OFFER_PX / 2.))
+            .bg(colors.raised)
             .border_1()
             .border_color(colors.line_strong)
             .text_color(colors.text)
             .text_size(px(12.))
             .on_any_mouse_down(cx.listener(|w, _, window, cx| w.chrome_pressed(window, cx)));
-        let row = match offer {
-            Offer::Locked => row
-                .aria_label(OFF_LIMITS)
-                .flex_nowrap()
-                .gap(px(6.))
-                .px(px(8.))
-                .py(px(3.))
-                .child(div().flex_none().child(icon(Icon::Shield { on: true })))
-                .child(div().min_w_0().child(OFF_LIMITS)),
-            Offer::Passage { ask, search } => row
-                .children(ask.map(|service| {
-                    let says = format!("Ask {} beside", service.name());
-                    chrome_button("offer-ask", says.clone(), says, colors).on_click(
+        // The line around it is of its height.
+        let part = |part: Div| {
+            let part = part.h(px(OFFER_PX - 2.)).flex().flex_row().items_center();
+            part.px(px(11.)).flex_grow(1.)
+        };
+        let button = |id: &'static str, says: String| {
+            let says = SharedString::from(says);
+            let button = part(div()).id(id).test_support().aria_label(says.clone());
+            of_chrome(button, colors)
+                .border_color(rgba(0))
+                .rounded(px(OFFER_PX / 2.))
+                .hover(move |s| s.bg(colors.line))
+                .focus_visible(move |s| s.border_color(colors.text))
+                .whitespace_nowrap()
+                .child(says)
+        };
+        let pill = match offer {
+            Offer::Locked => {
+                let shield = div().flex_none().child(icon(Icon::Shield { on: true }));
+                let says = part(div()).gap(px(6.)).child(shield).child(OFF_LIMITS);
+                pill.aria_label(OFF_LIMITS).child(says)
+            }
+            Offer::Passage { ask, search } => {
+                let both = ask.is_some() && search.is_some();
+                let line = || div().w(px(1.)).h(px(14.)).bg(colors.line_strong);
+                pill.children(ask.map(|service| {
+                    let says = format!("Ask {}…", service.name());
+                    button("offer-ask", says).on_click(
                         cx.listener(move |this, _, _, cx| this.ask_about(id, Some(service), cx)),
                     )
                 }))
+                .children(both.then(line))
                 .children(search.map(|search| {
                     let says = match search {
                         // The user's own has no name but that.
                         ProviderId::Custom => search.name().to_owned(),
                         named => format!("Search {}", named.name()),
                     };
-                    chrome_button("offer-search", says.clone(), says, colors)
+                    button("offer-search", says)
                         .on_click(cx.listener(move |this, _, _, cx| this.search_for(id, cx)))
-                })),
+                }))
+            }
         };
-        row.into_any_element()
+        pill.into_any_element()
     }
 }
 
+/// How high the pill of buttons for a selection is, in pixels.
+const OFFER_PX: f32 = 28.0;
+
 /// What a selection in a square that is off limits comes with.
-const OFF_LIMITS: &str = "Locked: nothing of it goes to a service";
+const OFF_LIMITS: &str = "Locked";
 
 /// What is offered for a selection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

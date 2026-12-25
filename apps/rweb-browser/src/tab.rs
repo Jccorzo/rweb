@@ -833,6 +833,17 @@ impl BrowserTab {
         Some(shown.unwrap_or_else(|| current.clone()))
     }
 
+    /// Whether the document or scene that was drawn last, page `drawn` of a runtime tab, is still what the
+    /// tab shows. Once it is not, what is selected in it would be told as of another page.
+    pub fn still_shows(&self, drawn: (TabId, PageId)) -> bool {
+        let ahead = self.guest.borrow().data_shown().map(|(page, _)| page);
+        let ahead = ahead.filter(|_| self.runtime_loading());
+        let of_tab = |tab: &TabHandle| tab.borrow().state().shown();
+        let now = ahead.or_else(|| self.runtime_tab().and_then(of_tab));
+        let is_it = |now| now == drawn.1 || self.page_continues(drawn.1, now);
+        self.loads_in() == Some(drawn.0) && now.is_some_and(is_it)
+    }
+
     /// The page's title: an HTML page's own title, or the host and path; a conversation's first
     /// question, or the service while there is none. The browser shows it as it is, beside words and
     /// signs of its own, so it is one short line that turns no text round and holds nothing that does

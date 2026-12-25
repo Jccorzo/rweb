@@ -202,7 +202,7 @@ fn the_application_s_menus_are_every_command() {
             ("File", "Search or Ask, New Tab, Close Tab, -, Open Address"),
             (
                 "Edit",
-                "Cut, Copy, Paste, Select All, -, Ask About the Selection, Search for the Selection, -, Find"
+                "Cut, Copy, Paste, Select All, -, Ask About the Selection…, Search for the Selection, -, Find"
             ),
             (
                 "View",
