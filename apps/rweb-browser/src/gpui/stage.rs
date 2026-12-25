@@ -92,8 +92,11 @@ impl BrowserWindow {
         let came = on_screen.iter().filter(|t| !before.on_screen.contains(t));
         let went = before.on_screen.iter().filter(|t| !on_screen.contains(t));
         for ui in went.clone().filter_map(|tab| self.ui.get(tab)) {
-            // Its document hears no release while it is not drawn.
+            // Its document, or its scene, hears no release while it is not drawn.
             ui.document.update(cx, |d, cx| d.end_drag(cx));
+            if let Some((_, scene)) = &ui.scene {
+                scene.update(cx, |s, cx| s.end_drag(cx));
+            }
         }
         let changed: Vec<TabKey> = came.chain(went).copied().collect();
         for tab in changed {
@@ -341,6 +344,13 @@ impl BrowserWindow {
         }
     }
 
+    /// Every page area has its place in the frame that is made: the web views show there, if nothing lies
+    /// over the squares.
+    fn pages_are_placed(&mut self) {
+        self.unplaced = false;
+        self.sync_overlays();
+    }
+
     /// Any button of the pointer was pressed on what the window draws, after the square it is on
     /// heard of it. That is outside of every web view (AppKit gives clicks on a web view to the web
     /// view): the keyboard focus comes back.
@@ -352,6 +362,18 @@ impl BrowserWindow {
             self.page_pressed(window, cx);
         }
     }
+}
+
+/// Draws nothing and, behind all the squares, has the window told in each frame when they are placed.
+pub(super) fn when_placed(cx: &mut Context<BrowserWindow>) -> impl IntoElement + use<> {
+    let view = cx.weak_entity();
+    canvas(
+        move |_, _, cx| {
+            let _ = view.update(cx, |w, _| w.pages_are_placed());
+        },
+        |_, (), _, _| (),
+    )
+    .absolute()
 }
 
 /// Lies over all of the element it is the last child of, takes no room and nothing of the pointer

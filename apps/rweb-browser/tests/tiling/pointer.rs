@@ -6,8 +6,9 @@ use gpui_kit::{
 };
 use rweb_browser::bsp::{BspNode, StageLayout, TileRect};
 use rweb_browser::desks::{Desks, DockEdge, MobileStageMode};
-use rweb_browser::gpui::{COMMANDS, OnStage};
+use rweb_browser::gpui::{COMMANDS, OnStage, ToggleMenu};
 use rweb_flow::gpui::DragState;
+use rweb_webview::scripted::Call;
 
 use super::bar::tab_on_to;
 use super::commands::{act, called};
@@ -393,6 +394,11 @@ async fn the_preview_is_where_the_square_is_after_the_drop(cx: &mut TestAppConte
     check(&h, cx, four, two, false);
     stage(&h, cx, StageMove::Solo(three));
     check(&h, cx, four, three, false);
+    // The drawer takes of the stage's room.
+    h.toggle_devtools(cx);
+    check(&h, cx, four, three, false);
+    check(&h, cx, one, three, false);
+    h.toggle_devtools(cx);
     cx.simulate_window_resize(h.window, size(px(700.), px(700.)));
     drawn(&h, cx);
     check(&h, cx, four, three, false);
@@ -692,8 +698,18 @@ async fn a_double_click_on_a_header_is_solo_and_then_spread(cx: &mut TestAppCont
     let at = header(&h, cx, one);
     slowly(&h, cx, &twice(at));
     assert_eq!(on_stage(&h, cx), [one]);
+    // A third click after these is nothing more.
     let at = header(&h, cx, one);
+    slowly(&h, cx, &[Press(at, 3), Release(at, 3)]);
+    assert_eq!(on_stage(&h, cx), [one]);
     slowly(&h, cx, &twice(at));
+    assert_eq!(on_stage(&h, cx).len(), 2);
+    // Another button between two clicks parts them.
+    let at = header(&h, cx, one);
+    slowly(&h, cx, &twice(at)[..2]);
+    mouse(&h, cx, at, MouseButton::Middle, true);
+    mouse(&h, cx, at, MouseButton::Middle, false);
+    slowly(&h, cx, &twice(at)[2..]);
     assert_eq!(on_stage(&h, cx).len(), 2);
     // Two clicks are none.
     let at = header(&h, cx, two);
@@ -758,9 +774,21 @@ async fn a_double_click_on_the_ground_spreads_the_squares(cx: &mut TestAppContex
     slowly(&h, cx, &twice(page));
     slowly(&h, cx, &[&twice(page)[..2], &twice(ground)[2..]].concat());
     slowly(&h, cx, &[Press(ground, 1), Release(ground, 1)]);
-    // Nor is one on a gutter.
+    // Nor is one on a gutter, nor one of another button.
     let gutter = bounds(&h, cx, ("gutter", 0_usize)).center();
     slowly(&h, cx, &twice(gutter));
+    for click_count in [1, 2] {
+        let press = MouseDownEvent {
+            button: MouseButton::Right,
+            position: ground,
+            click_count,
+            ..Default::default()
+        };
+        h.frame(cx, |w, cx| {
+            w.dispatch_event(press.to_platform_input(), cx);
+        });
+        mouse(&h, cx, ground, MouseButton::Right, false);
+    }
     assert!((ratio(&h, cx) - 0.3).abs() < 0.001);
     slowly(&h, cx, &twice(ground));
     assert!((ratio(&h, cx) - 0.5).abs() < 0.001);
@@ -954,10 +982,87 @@ async fn the_right_button_drags_nothing(cx: &mut TestAppContext) {
     let from = pill(&h, cx, three);
     slowly(&h, cx, &held(from, to));
     mouse(&h, cx, to, right, true);
+    // A platform that names the button pressed last says this one, though both are held.
+    let moves = MouseMoveEvent {
+        position: to + point(px(1.), px(0.)),
+        pressed_button: Some(right),
+        ..Default::default()
+    };
+    h.frame(cx, |w, cx| {
+        w.dispatch_event(moves.to_platform_input(), cx);
+    });
+    assert!(drags(&h, cx));
     mouse(&h, cx, to, right, false);
     assert!(drags(&h, cx));
     slowly(&h, cx, &[Release(to, 1)]);
     assert_eq!(on_stage(&h, cx), [three, one, two]);
+}
+
+/// A platform may send the last move again and again while a button is held.
+#[gpui_kit::test]
+async fn a_drag_is_drawn_as_it_goes_and_not_while_it_rests(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/tall", "/draft"]).await;
+    let to = square(&h, cx, tabs[0]).center();
+    let gutter = bounds(&h, cx, ("gutter", 0_usize)).center();
+    let handles = [
+        ("a header", header(&h, cx, tabs[1]), to),
+        ("a pill", pill(&h, cx, tabs[1]), to),
+        ("the bar", bar(&h, cx), to),
+        ("a gutter", gutter, gutter + point(px(30.), px(0.))),
+    ];
+    let told = Rc::new(Cell::new(0));
+    let counted = told.clone();
+    let _told = cx.update(|cx| cx.observe(&h.view, move |_, _| counted.set(counted.get() + 1)));
+    let asks = |cx: &mut TestAppContext, hand: Hand| {
+        cx.run_until_parked();
+        told.set(0);
+        at_once(&h, cx, &[hand]);
+        cx.run_until_parked();
+        told.get()
+    };
+    for (what, from, to) in handles {
+        slowly(&h, cx, &[Press(from, 1)]);
+        assert!(asks(cx, To(to)) > 0, "{what} is dragged");
+        let on = to + point(px(9.), px(9.));
+        assert!(asks(cx, To(on)) > 0, "{what} goes on");
+        for _ in 0..3 {
+            assert_eq!(asks(cx, To(on)), 0, "{what} rests");
+        }
+        assert!(asks(cx, Release(on, 1)) > 0, "{what} is let go of");
+        drawn(&h, cx);
+    }
+}
+
+/// The square the pointer was turning something in goes, and the button is let go of where it is not
+/// drawn.
+#[gpui_kit::test]
+async fn a_scene_turns_no_further_once_its_square_went(cx: &mut TestAppContext) {
+    use rweb::data::PageData;
+    use rweb::scene::{Camera3d, OrbitControls, Scene3dDesc};
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft"]).await;
+    let camera = Camera3d::perspective(45.0).orbit(OrbitControls::default());
+    let page = PageData::Scene(Box::new(Scene3dDesc::new(camera)));
+    let page = scripted::data_page("/scene", &page);
+    server.answer("/scene", scripted::Answer::frames(&page));
+    let scene = beside(&h, cx, "/scene").await;
+    let view = h.update(cx, |w, _| w.scene_view().cloned()).unwrap();
+    let angles =
+        |cx: &mut TestAppContext| view.read_with(cx, |s, _| s.viewport().orbit().unwrap().angles());
+    let at = in_square(&h, cx, scene, |s, _| s.find("page").bounds());
+    let (still, to) = (angles(cx), spot(at, 0.6, 0.6));
+    slowly(&h, cx, &held(spot(at, 0.4, 0.4), to));
+    let turned = angles(cx);
+    assert_ne!(turned, still);
+    h.press(cx, "secondary-d", 1);
+    assert_eq!(on_stage(&h, cx), [tabs[0]]);
+    slowly(&h, cx, &[Release(to, 1)]);
+    stage(&h, cx, StageMove::Spread);
+    // Something else is dragged over, in the page beside it.
+    let other = in_square(&h, cx, tabs[0], |s, _| s.find("page").bounds());
+    slowly(&h, cx, &held(spot(other, 0.5, 0.8), spot(other, 0.8, 0.95)));
+    assert_eq!(angles(cx), turned);
 }
 
 #[gpui_kit::test]
@@ -1030,6 +1135,71 @@ async fn a_drag_hides_every_web_view_and_a_gutter_none(cx: &mut TestAppContext) 
     assert!(first.bounds().width < wide - 90., "and they follow");
     slowly(&h, cx, &[Release(gutter - point(px(100.), px(0.)), 1)]);
     assert_eq!(shown(), all);
+}
+
+/// A web view lies over all the window draws: where its square was before a drop there is something else
+/// now, or will be with the next frame.
+#[gpui_kit::test]
+async fn a_web_view_shows_in_its_new_place_after_a_drop(cx: &mut TestAppContext) {
+    let (h, views) = html_squares(cx).await;
+    let [(one, first), (two, second)] = &views;
+    // What was dragged, or chosen, is done by `last`: none of `views` shows before it is where it goes.
+    let check = |cx: &mut TestAppContext,
+                 what: &str,
+                 last: &[Hand],
+                 views: &[&rweb_webview::scripted::ScriptedSurface]| {
+        let bounds = || views.iter().map(|v| v.bounds()).collect::<Vec<_>>();
+        let hidden = || views.iter().all(|v| !v.is_visible());
+        assert!(hidden(), "{what}");
+        for view in views {
+            view.take_calls();
+        }
+        let was = bounds();
+        assert!(at_once_and(&h, cx, last, |_, _| hidden()), "{what}");
+        drawn(&h, cx);
+        assert_ne!(bounds(), was, "{what}");
+        for view in views {
+            assert!(view.is_visible(), "{what}");
+            let calls = view.take_calls();
+            let shown = calls.iter().position(|c| *c == Call::SetVisible(true));
+            let placed = Call::SetBounds(view.bounds());
+            let placed = calls.iter().position(|c| *c == placed);
+            assert!(shown.is_some() && placed < shown, "{what}: {calls:?}");
+        }
+    };
+    let both = [first, second];
+    // On the other, and below it.
+    for (x, y) in [(0.5, 0.5), (0.5, 0.9)] {
+        let from = header(&h, cx, *one);
+        let to = spot(square(&h, cx, *two), x, y);
+        slowly(&h, cx, &held(from, to));
+        check(cx, "a square", &[Release(to, 1)], &both);
+    }
+    // The bar to a side.
+    let from = bar(&h, cx);
+    let to = point(px(20.), px(350.));
+    slowly(&h, cx, &held(from, to));
+    check(cx, "the bar", &[Release(to, 1)], &both);
+    // A row of the menu that moves a square.
+    act(&h, cx, Box::new(ToggleMenu));
+    let row = bounds(&h, cx, "command-move-square-up").center();
+    check(cx, "a row", &[Press(row, 1), Release(row, 1)], &both);
+    // One from the bar beside the one there is.
+    stage(&h, cx, StageMove::Solo(*one));
+    let from = pill(&h, cx, *two);
+    let to = spot(square(&h, cx, *one), 0.9, 0.5);
+    slowly(&h, cx, &held(from, to));
+    check(cx, "a pill", &[Release(to, 1)], &both);
+    // And a row that leaves all the room to the other.
+    act(&h, cx, (called("Keyboard Shortcuts").action)());
+    let row = bounds(&h, cx, "command-close-tab").center();
+    check(
+        cx,
+        "a tab goes",
+        &[Press(row, 1), Release(row, 1)],
+        &[first],
+    );
+    assert!(second.is_closed());
 }
 
 #[gpui_kit::test]
@@ -1123,12 +1293,14 @@ async fn what_is_pressed_in_the_chrome_leaves_the_focus_where_it_was(cx: &mut Te
     let server = scripted::Server::default();
     let (h, tabs) = squares(cx, &server, &["/tall", "/draft"]).await;
     let form = tabs[1];
+    h.toggle_devtools(cx);
     click(&h, cx, form, "draft");
     h.press(cx, "home", 1);
     h.press(cx, "right", 2);
     let field = field_with_focus(&h, cx);
     let caret = in_field(&h, cx, &field);
     let handles = [
+        ("the drawer", bounds(&h, cx, "devtools").center()),
         ("a header", header(&h, cx, form)),
         ("its own pill", pill(&h, cx, form)),
         ("the bar", bar(&h, cx)),
@@ -1188,6 +1360,77 @@ async fn what_was_dragged_is_not_clicked(cx: &mut TestAppContext) {
     let shaken = from + point(px(3.), px(1.));
     slowly(&h, cx, &[Press(from, 1), To(shaken), Release(shaken, 1)]);
     assert!(is_typing(&h, cx, tab));
+}
+
+/// The menu that the component library draws for a text field, where the platform has none of its own,
+/// lies over all that hears of the pointer for the browser.
+#[cfg(target_os = "linux")]
+#[gpui_kit::test]
+async fn a_drag_whose_release_was_lost_swallows_no_click_on_a_menu(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft", "/tall"]).await;
+    let field = place(&h, cx, tabs[0], "draft").center();
+    let from = header(&h, cx, tabs[1]);
+    let to = square(&h, cx, tabs[0]).center();
+    slowly(&h, cx, &held(from, to));
+    passes(&h, cx, field);
+    assert!(!drags(&h, cx));
+    mouse(&h, cx, field, MouseButton::Right, true);
+    mouse(&h, cx, field, MouseButton::Right, false);
+    let menu = bounds(&h, cx, "popup-menu");
+    // Its last item.
+    let last = point(menu.center().x, menu.bottom() - px(17.));
+    press_at(&h, cx, last);
+    assert!(try_bounds(&h, cx, "popup-menu").is_none());
+    let field = field_with_focus(&h, cx);
+    assert_eq!(in_field(&h, cx, &field).2, 0.."first".len());
+}
+
+/// The first of two quick clicks can bring a button under the pointer: here the one that closes the tab
+/// whose pill it scrolled into sight.
+#[gpui_kit::test]
+async fn a_second_click_closes_no_tab_the_first_one_was_not_on(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft"]).await;
+    // More than the bar has room for.
+    for _ in 0..12 {
+        stage(&h, cx, StageMove::OpenGroup(1));
+    }
+    cx.simulate_window_resize(h.window, size(px(950.), px(700.)));
+    stage(&h, cx, StageMove::Solo(tabs[0]));
+    let row = bounds(&h, cx, "pills");
+    let all: Vec<TabKey> = desks(&h, cx).current().tabs().collect();
+    let is_there = |h: &Harness, cx: &mut TestAppContext, tab| desks(h, cx).find(tab).is_some();
+    // The last pill in sight, of which only a part is.
+    let cut = all.iter().copied().find(|tab| {
+        let pill = bounds(&h, cx, ("pill", *tab));
+        pill.left() < row.right() - px(12.) && pill.right() > row.right()
+    });
+    let cut = cut.expect("the row ends in the middle of one");
+    let at = point(row.right() - px(8.), row.center().y);
+    slowly(&h, cx, &[Press(at, 1), Release(at, 1)]);
+    assert_eq!(active(&h, cx), cut);
+    assert!(bounds(&h, cx, ("pill-close", cut)).contains(&at));
+    slowly(&h, cx, &[Press(at, 2), Release(at, 2)]);
+    assert!(is_there(&h, cx, cut));
+    // Whose first press was on the button closes it, wherever that was let go of.
+    let away = point(px(400.), px(400.));
+    slowly(&h, cx, &[Press(at, 1), Release(away, 1)]);
+    assert!(is_there(&h, cx, cut));
+    slowly(&h, cx, &[Press(at, 2), Release(at, 2)]);
+    assert!(!is_there(&h, cx, cut));
+    // And a single click, and the keyboard after a click that did nothing.
+    let next = active(&h, cx);
+    let close = bounds(&h, cx, ("pill-close", next)).center();
+    slowly(&h, cx, &[Press(close, 2), Release(close, 2)]);
+    assert!(is_there(&h, cx, next));
+    tab_on_to(&h, cx, ("pill-close", next));
+    h.press(cx, "enter", 1);
+    assert!(!is_there(&h, cx, next));
+    let next = active(&h, cx);
+    let close = bounds(&h, cx, ("pill-close", next)).center();
+    slowly(&h, cx, &[Press(close, 1), Release(close, 1)]);
+    assert!(!is_there(&h, cx, next));
 }
 
 #[gpui_kit::test]
