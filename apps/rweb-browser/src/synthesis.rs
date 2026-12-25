@@ -58,12 +58,12 @@ pub struct ScreenSquareSource<'a> {
 }
 
 impl std::fmt::Debug for ScreenSquareSource<'_> {
-    /// Without its text, which is not read for this.
+    /// Without its text, which is not read for this, and with its address as a service is told it.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ScreenSquareSource")
             .field("id", &self.id)
             .field("title", &self.title)
-            .field("url", &self.url)
+            .field("url", &self.told_url())
             .field("locked", &self.locked)
             .field("muted", &self.muted)
             .finish_non_exhaustive()
@@ -1036,7 +1036,9 @@ mod tests {
             .iter()
             .map(|s| (s.title.as_str(), s.url.as_str(), s.text.as_str()))
             .collect();
-        // What signs the user in stays here.
+        // What signs the user in stays here, and in no output either.
+        let shown = format!("{:?}", squares[0]);
+        assert!(shown.contains("https://a.test/x") && !shown.contains("token"));
         assert_eq!(
             read,
             [
