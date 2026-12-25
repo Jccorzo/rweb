@@ -265,7 +265,7 @@ impl BrowserWindow {
         };
         let prompt = self.render_prompt(id, width, window, cx);
         let find = active.then(|| self.render_find(cx)).flatten();
-        let footer = self.render_footer(id, cx);
+        let footer = self.render_footer(id, width, window, cx);
         let focus = self.ui.get(&id);
         let focus = focus.map(|ui| (ui.square_focus.clone(), ui.page_focus.clone()));
         let (square, area) = focus.unzip();

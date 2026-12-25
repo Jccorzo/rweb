@@ -1,10 +1,10 @@
 //! Conversations with AI services in the window, against a service on a loopback port: what opens for a
 //! question, how its answer is drawn, what ends its request, and the field of the next one.
 
-use gpui_kit::{ScrollDelta, point};
+use gpui_kit::{KeyDownEvent, Keystroke, Modifiers, ScrollDelta, point};
 use rweb::doc::{DocBlock, Document, InlineSpan};
 use rweb_browser::ai::{AiConversation, AiError, AiExchange};
-use rweb_browser::gpui::Look;
+use rweb_browser::gpui::{AskSelection, Look, SearchSelection, ToggleMenu};
 use rweb_browser::providers::{
     ComposerInput, Endpoint, ProviderId, ProviderKind, ProviderRegistry, ProviderSpec, Secret,
     SecretLookup,
@@ -12,12 +12,16 @@ use rweb_browser::providers::{
 use rweb_browser::tab::Slot;
 use rweb_browser::tabs::{Meanwhile, Place};
 use rweb_browser::web::{WebProfile, WebSurfaces};
-use rweb_flow::fenwick::ScrollAnchor;
+use rweb_flow::fenwick::{ScrollAlign, ScrollAnchor};
+use rweb_flow::selection::{DocPos, SelectionRange};
 use rweb_flow::units::Lu;
 use rweb_webview::policy::WebFallbackMode;
 use rweb_webview::scripted::ScriptedFactory;
 
 use crate::service::{CHAT_END, KEY, Keys, NoKeys, Part, Service, chat};
+
+use super::bar::tab_to;
+use super::commands::{act, called, resize};
 
 use super::*;
 
@@ -314,7 +318,12 @@ async fn without_a_key_the_square_says_which_one_is_missing(cx: &mut TestAppCont
     assert_eq!(service.asked().len(), 1);
     // Another question waits with it, and is in the conversation and not in the field any more.
     ask(&h, cx, "Where?");
-    assert!(said(&h, cx, cloud).starts_with("When?\nWhere?\nChatGPT needs a key"));
+    let waits = "When?\nWhere?\nWith: When?\nChatGPT needs a key";
+    assert!(
+        said(&h, cx, cloud).starts_with(waits),
+        "{}",
+        said(&h, cx, cloud)
+    );
     let field = field_with_focus(&h, cx);
     assert_eq!(in_field(&h, cx, &field).0, "");
     // Once there is a key both are asked, by either button.
@@ -1001,8 +1010,9 @@ async fn the_header_of_a_conversation_names_its_service_and_its_question(cx: &mu
         // An address opens beside it, so there is a place to type one.
         let hint = label(&h, cx, tab, "url");
         assert_eq!(hint.as_deref(), Some("Search or type an address"));
-        let goes = format!("Goes to {}, {way}: your question", id.name());
-        assert_eq!(label(&h, cx, tab, "question-goes"), Some(goes));
+        let goes = format!("Goes to {} {way}: your question and ", id.name());
+        let says = label(&h, cx, tab, "question-goes").unwrap();
+        assert!(says.starts_with(&goes), "{says}");
     }
     let tab = talk(&h, cx, ProviderId::Claude);
     ask(&h, cx, "https://bank.example/login");
@@ -1086,4 +1096,1554 @@ async fn a_page_and_a_conversation_leave_nothing_to_each_other(cx: &mut TestAppC
     h.press(cx, "pagedown", 1);
     assert_ne!(place_in(&h, cx, tab), ScrollAnchor::default());
     part.0.closed().await;
+}
+
+// --- Links -------------------------------------------------------------------------------------------
+
+/// A document that says each of `lines`, and then has a line for each of `links`, which is that link.
+fn lines(path: &str, lines: &[&str], links: &[&str]) -> scripted::Answer {
+    let texts = lines.iter().map(|line| DocBlock::text(*line));
+    let links = links
+        .iter()
+        .map(|to| DocBlock::paragraph([InlineSpan::link(*to, *to)]));
+    let page = Document::new().blocks(texts.chain(links));
+    scripted::Answer::frames(&scripted::data_page(
+        path,
+        &rweb::data::PageData::Document(page),
+    ))
+}
+
+/// Opens document `path`, which says `says`, in the active tab while that is blank and else beside it.
+async fn document(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    server: &scripted::Server,
+    path: &str,
+    says: &[&str],
+) -> TabKey {
+    server.answer(path, lines(path, says, &[]));
+    if h.update(cx, |w, _| {
+        w.active().address().is_some() || w.active().conversation().is_some()
+    }) {
+        return beside(h, cx, path).await;
+    }
+    go(h, cx, path);
+    h.ready(cx).await;
+    drawn(h, cx);
+    active(h, cx)
+}
+
+/// Where the words `words` are in the document of `tab`, in the window: their first line, which is scrolled
+/// into view.
+fn words(h: &Harness, cx: &mut TestAppContext, tab: TabKey, words: &str) -> Bounds<Pixels> {
+    let page = in_square(h, cx, tab, |s, _| s.find("page").bounds()).origin;
+    let view = h.update(cx, |w, _| w.document_of(tab).cloned()).unwrap();
+    view.update(cx, |d, cx| {
+        let flow = d.flow_mut();
+        let blocks = &flow.index().blocks;
+        let found = blocks.iter().enumerate();
+        let mut found = found.filter_map(|(at, block)| Some((at, block.text.find(words)?)));
+        let (block, from) = found.next().unwrap_or_else(|| panic!("no {words}"));
+        let at = |offset: usize| DocPos::new(block, offset as u32);
+        let range = SelectionRange::new(at(from), at(from + words.len()));
+        let line = flow.range_rects(range)[0];
+        let top = flow.virtualizer().block_top(block);
+        flow.reveal(block, line.y - top, line.h, ScrollAlign::Nearest);
+        cx.notify();
+        let flow = d.flow();
+        let line = line.offset(flow.column_x(), -flow.scroll_offset());
+        Bounds::new(
+            page + point(px(line.x.to_px()), px(line.y.to_px())),
+            size(px(line.w.to_px()), px(line.h.to_px())),
+        )
+    })
+}
+
+/// Presses `button` at `at` and lets it go, with `modifiers` held.
+fn click_with(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    at: Point<Pixels>,
+    button: MouseButton,
+    modifiers: Modifiers,
+) {
+    h.frame(cx, |w, cx| {
+        let down = MouseDownEvent {
+            button,
+            position: at,
+            modifiers,
+            click_count: 1,
+            ..Default::default()
+        };
+        w.dispatch_event(down.to_platform_input(), cx);
+    });
+    h.frame(cx, |w, cx| {
+        let up = MouseUpEvent {
+            button,
+            position: at,
+            modifiers,
+            click_count: 1,
+        };
+        w.dispatch_event(up.to_platform_input(), cx);
+    });
+    drawn(h, cx);
+}
+
+/// Moves the pointer to `at`, with no button held.
+fn rest_on(h: &Harness, cx: &mut TestAppContext, at: Point<Pixels>) {
+    h.frame(cx, |w, cx| {
+        let event = MouseMoveEvent {
+            position: at,
+            ..Default::default()
+        };
+        w.dispatch_event(event.to_platform_input(), cx);
+    });
+    cx.run_until_parked();
+}
+
+fn on_screen(h: &Harness, cx: &mut TestAppContext) -> Vec<TabKey> {
+    h.update(cx, |w, _| w.tabs().desks().on_screen())
+}
+
+fn is_locked(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> bool {
+    h.update(cx, |w, _| w.tabs().desks().is_locked(tab))
+}
+
+/// Where tab `tab` is.
+fn path(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> String {
+    h.update(cx, |w, _| {
+        let address = w.tabs().tab(tab).and_then(|t| t.address());
+        address.map(|a| a.path.clone()).unwrap_or_default()
+    })
+}
+
+#[gpui_kit::test]
+async fn a_result_opens_beside_its_search_and_the_next_one_in_the_same_square(
+    cx: &mut TestAppContext,
+) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
+    let [one, two, three] = ["one", "two", "three"].map(|n| format!("https://found.test/{n}"));
+    let found = |to: &str, says: &str| {
+        let path = to.trim_start_matches("https://found.test");
+        server.answer_url(to, lines(path, &[says], &[]));
+    };
+    let results = |path: &str, says: &str| {
+        let more = format!("{}/find?q=tides&page=2", service.origin);
+        server.answer_url(
+            &format!("{}{path}", service.origin),
+            lines(path, &[says], &[&one, &two, &three, &more]),
+        );
+    };
+    results("/find?q=tides", "Looked for tides");
+    launch(&h, cx, "tides", &[ProviderId::Custom]);
+    let search = active(&h, cx);
+    shows(&h, cx, search, "Looked for tides").await;
+    h.update(cx, |w, cx| w.find_text("tides", cx));
+    let find = |h: &Harness, cx: &mut TestAppContext| h.update(cx, |w, _| w.find_bar().clone());
+
+    // Beside it, larger, and the user goes on in the list: find is still open there, and the keys are
+    // its.
+    found(&one, "The first result");
+    let at = words(&h, cx, search, &one).center();
+    press_at(&h, cx, at);
+    let [first, companion] = on_screen(&h, cx)[..] else {
+        panic!("two squares");
+    };
+    assert_eq!((first, active(&h, cx)), (search, search));
+    shows(&h, cx, companion, "The first result").await;
+    assert_eq!(path(&h, cx, search), "/find?q=tides");
+    assert!(matches!(find(&h, cx), FindBar::Open { .. }));
+    let widths = [search, companion]
+        .map(|tab| in_square(&h, cx, tab, |s, _| s.find("page").bounds().size.width));
+    assert!(widths[0] < widths[1], "{widths:?}");
+    h.press(cx, "secondary-a", 1);
+    let selected = |h: &Harness, cx: &mut TestAppContext, tab: TabKey| {
+        let view = h.update(cx, |w, _| w.document_of(tab).cloned()).unwrap();
+        view.read_with(cx, |d, _| d.selected_text())
+    };
+    assert!(selected(&h, cx, search).contains("Looked for tides"));
+    assert_eq!(selected(&h, cx, companion), "");
+
+    // The next one takes its place there, and Back leads to the one before.
+    found(&two, "The second result");
+    let at = words(&h, cx, search, &two).center();
+    press_at(&h, cx, at);
+    shows(&h, cx, companion, "The second result").await;
+    assert_eq!(on_screen(&h, cx), [search, companion]);
+    assert_eq!(active(&h, cx), search);
+    found(&one, "The first result");
+    // The arrows show while the pointer is on the header.
+    let header = in_square(&h, cx, companion, |s, _| s.find("handle").bounds().center());
+    rest_on(&h, cx, header);
+    click_row(&h, cx, companion, "back");
+    shows(&h, cx, companion, "The first result").await;
+
+    // What a locked search opens is locked, and is so before anything of it is there.
+    stage(&h, cx, StageMove::ToggleLock(search));
+    let (answer, body) = scripted::Answer::fed();
+    server.answer_url(&three, answer);
+    let at = words(&h, cx, search, &three).center();
+    press_at(&h, cx, at);
+    assert!(is_locked(&h, cx, companion));
+    assert_eq!(path(&h, cx, companion), "/three");
+    body.push(&scripted::data_page(
+        "/three",
+        &rweb::data::PageData::Document(Document::new().block(DocBlock::text("The third"))),
+    ));
+    body.close();
+    shows(&h, cx, companion, "The third").await;
+    stage(&h, cx, StageMove::ToggleLock(search));
+
+    // More results are no result: they open here, and that leaves what was searched.
+    stage(&h, cx, StageMove::Focus(search));
+    h.update(cx, |w, cx| w.find_text("tides", cx));
+    results("/find?q=tides&page=2", "More of tides");
+    let more = format!("{}/find?q=tides&page=2", service.origin);
+    let at = words(&h, cx, search, &more).center();
+    press_at(&h, cx, at);
+    shows(&h, cx, search, "More of tides").await;
+    assert_eq!(on_screen(&h, cx), [search, companion]);
+    assert_eq!(find(&h, cx), FindBar::Closed);
+}
+
+#[gpui_kit::test]
+async fn a_link_with_the_modifier_or_the_middle_button_opens_beside(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let h = window_with(cx, &server, ProviderRegistry::default(), Rc::new(NoKeys));
+    fixture::serve(&server, "/links", "/links", CapabilityMask::EMPTY);
+    go(&h, cx, "/links");
+    h.ready(cx).await;
+    drawn(&h, cx);
+    let page = active(&h, cx);
+    let article = beside(&h, cx, {
+        server.answer("/article", lines("/article", &["Read on"], &["/b"]));
+        "/article"
+    })
+    .await;
+    let ways = [
+        (
+            MouseButton::Left,
+            cx.update(|cx| Modifiers::secondary_key(cx)),
+        ),
+        (MouseButton::Middle, Modifiers::none()),
+    ];
+    let clicks = |h: &Harness, cx: &mut TestAppContext| text(h, cx, page, "n");
+    for locked in [false, true] {
+        if locked {
+            stage(&h, cx, StageMove::ToggleLock(page));
+            stage(&h, cx, StageMove::ToggleLock(article));
+        }
+        for (from, link, to) in [
+            (article, "", "/b"),
+            (page, "next", "/b"),
+            // All of a card is one link.
+            (page, "card", "/c"),
+        ] {
+            for (button, modifiers) in ways {
+                // What is there already stays, and nothing of it is told.
+                let (stays, count) = (path(&h, cx, from), clicks(&h, cx));
+                server.answer(to, lines(to, &["What it leads to"], &[]));
+                let at = match link {
+                    "" => words(&h, cx, from, "/b").center(),
+                    link => place(&h, cx, from, link).center(),
+                };
+                click_with(&h, cx, at, button, modifiers);
+                let mut there = on_screen(&h, cx);
+                assert_eq!(there.len(), 3, "{link} {button:?}");
+                there.retain(|tab| ![page, article].contains(tab));
+                let opened = there[0];
+                // The user goes on where they read, with the keys too.
+                assert_eq!(active(&h, cx), from, "{link} {button:?}");
+                assert_eq!(is_locked(&h, cx, opened), locked);
+                shows(&h, cx, opened, "What it leads to").await;
+                assert_eq!(path(&h, cx, opened), to);
+                assert_eq!((path(&h, cx, from), clicks(&h, cx)), (stays, count));
+                stage(&h, cx, StageMove::Close(opened));
+            }
+        }
+    }
+    // Another button does nothing with it.
+    for (from, link) in [(article, ""), (page, "next")] {
+        let at = match link {
+            "" => words(&h, cx, from, "/b").center(),
+            link => place(&h, cx, from, link).center(),
+        };
+        click_with(&h, cx, at, MouseButton::Right, Modifiers::none());
+        assert_eq!(on_screen(&h, cx).len(), 2);
+        assert_ne!(path(&h, cx, from), "/b");
+    }
+    // Without all that it opens where it is.
+    server.answer("/b", lines("/b", &["Here"], &[]));
+    let at = place(&h, cx, page, "next").center();
+    click_with(&h, cx, at, MouseButton::Left, Modifiers::none());
+    shows(&h, cx, page, "Here").await;
+    assert_eq!(on_screen(&h, cx).len(), 2);
+}
+
+#[gpui_kit::test]
+async fn enter_with_the_modifier_opens_a_link_beside_unless_the_page_has_the_key(
+    cx: &mut TestAppContext,
+) {
+    let server = scripted::Server::default();
+    let h = window_with(cx, &server, ProviderRegistry::default(), Rc::new(NoKeys));
+    let first = document(&h, cx, &server, "/first", &["The first"]).await;
+    fixture::serve(&server, "/links", "/links", CapabilityMask::EMPTY);
+    let page = beside(&h, cx, "/links").await;
+    server.answer("/b", lines("/b", &["What it leads to"], &[]));
+    // With nothing of the page in focus there is nothing to open.
+    h.press(cx, "secondary-enter", 1);
+    assert_eq!(on_screen(&h, cx), [first, page]);
+    while !focused(&h, cx, page, "next") {
+        h.press(cx, "tab", 1);
+    }
+    h.press(cx, "secondary-enter", 1);
+    let [_, _, opened] = on_screen(&h, cx)[..] else {
+        panic!("three squares");
+    };
+    shows(&h, cx, opened, "What it leads to").await;
+    assert_eq!(
+        (active(&h, cx), path(&h, cx, page)),
+        (page, "/links".into())
+    );
+    assert!(focused(&h, cx, page, "next"), "and goes on there");
+    // Any other key held with it is another key.
+    for keys in ["secondary-shift-enter", "alt-enter"] {
+        h.press(cx, keys, 1);
+        assert_eq!(on_screen(&h, cx).len(), 3, "{keys}");
+    }
+    // Nor does it open one after the other while it is held down.
+    h.frame(cx, |w, cx| {
+        let os = cx.platform_info().os;
+        let held = KeyDownEvent {
+            keystroke: Keystroke::parse_with_os("secondary-enter", os).unwrap(),
+            is_held: true,
+            prefer_character_input: false,
+        };
+        w.dispatch_event(held.to_platform_input(), cx);
+    });
+    drawn(&h, cx);
+    assert_eq!(on_screen(&h, cx).len(), 3);
+    stage(&h, cx, StageMove::Close(opened));
+
+    // One that the page bound is the page's, on a link too.
+    fixture::serve_page(&server, "/keys", "/keys", CapabilityMask::EMPTY);
+    stage(&h, cx, StageMove::Focus(page));
+    go(&h, cx, "/keys");
+    h.ready(cx).await;
+    while !focused(&h, cx, page, "card") {
+        h.press(cx, "tab", 1);
+    }
+    h.press(cx, "secondary-enter", 1);
+    h.until(cx, "the page's own", |w, _| {
+        text_in(w, page, "told") == "send "
+    })
+    .await;
+    assert_eq!(on_screen(&h, cx), [first, page]);
+}
+
+#[gpui_kit::test]
+async fn a_link_that_leads_nowhere_says_why_in_its_own_square(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let h = window_with(cx, &server, ProviderRegistry::default(), Rc::new(NoKeys));
+    let first = document(&h, cx, &server, "/first", &["The first"]).await;
+    let plain = "http://elsewhere.test/a";
+    server.answer("/article", lines("/article", &["Read on"], &[plain]));
+    let article = beside(&h, cx, "/article").await;
+    let talk = talk(&h, cx, ProviderId::Local);
+    stage(&h, cx, StageMove::Focus(first));
+    h.update(cx, |w, cx| w.find_text("first", cx));
+    let notice = |h: &Harness, cx: &mut TestAppContext, tab| label(h, cx, tab, "notice");
+    for split in [
+        Modifiers::none(),
+        cx.update(|cx| Modifiers::secondary_key(cx)),
+    ] {
+        let at = words(&h, cx, article, plain).center();
+        click_with(&h, cx, at, MouseButton::Left, split);
+        let why = notice(&h, cx, article).expect("a notice");
+        assert!(why.contains(plain), "{why}");
+        assert_eq!(notice(&h, cx, first), None);
+        assert_eq!(on_screen(&h, cx).len(), 3);
+        assert_eq!(path(&h, cx, article), "/article");
+        click_row(&h, cx, article, "notice-dismiss");
+    }
+    // One of a conversation that no answer can have: it names what is no whole address.
+    let view = h.update(cx, |w, _| w.document_of(talk).cloned()).unwrap();
+    view.update(cx, |_, cx| {
+        let href = "/orders".to_owned();
+        cx.emit(DocumentFlowEvent::LinkClicked { href, split: false });
+    });
+    let why = notice(&h, cx, talk).expect("a notice");
+    assert!(why.contains("`/orders` is not a whole address"), "{why}");
+}
+
+#[gpui_kit::test]
+async fn an_answer_s_link_opens_only_by_a_click_and_shows_its_address(cx: &mut TestAppContext) {
+    let (service, net) = (Service::start(), Connects::default());
+    let (server, registry) = (net.server.clone(), service.registry());
+    let pages = Rc::new(net.clone());
+    let with = move |w: BrowserWindow, _| w.with_services(registry, Rc::new(NoKeys));
+    let h = open_made(cx, pages, RuntimeLimits::DEFAULT, |rt| rt, with);
+    let long = format!("https://told.elsewhere.test/{}/end", "a/".repeat(300));
+    let links = format!("See [the pier](https://pier.test/a?b=1) or [our site]({long}).\n\n");
+    let part = service.answers(200);
+    launch(&h, cx, "Where?", &[ProviderId::Local]);
+    let tab = active(&h, cx);
+    part.send(&chat(&links));
+    shows(&h, cx, tab, "See the pier or our site.").await;
+    part.send(CHAT_END);
+    h.until(cx, "its end", |w, _| !w.active().answering()).await;
+
+    let height = |h: &Harness, cx: &mut TestAppContext| {
+        in_square(h, cx, tab, |s, _| s.find("footer").bounds().size.height)
+    };
+    let was = height(&h, cx);
+    for (name, leads) in [("the pier", "https://pier.test/a?b=1"), ("our site", &long)] {
+        let at = words(&h, cx, tab, name).center();
+        drawn(&h, cx);
+        let mut notes = pin!(cx.notifications(&h.view));
+        rest_on(&h, cx, at);
+        let told = std::future::poll_fn(|cx| {
+            let told = notes.as_mut().poll_next(cx).is_ready();
+            Poll::Ready(told)
+        });
+        assert!(told.await, "the window draws what it leads to");
+        cx.executor().advance_clock(Duration::from_secs(10));
+        cx.run_until_parked();
+        // The whole of it, before anything goes there, and nothing moves for it.
+        assert_eq!(label(&h, cx, tab, "link-leads").as_deref(), Some(leads));
+        assert_eq!(height(&h, cx), was);
+        in_square(&h, cx, tab, |s, _| {
+            let [line, site, path] =
+                ["question-goes", "link-site", "link-path"].map(|id| s.find(id).bounds());
+            assert_eq!(site.left(), line.left());
+            assert!(path.left() >= site.right() && path.right() <= line.right() + px(1.));
+            // The site is there in full, however long the rest is.
+            assert!(site.size.width > px(60.), "{site:?}");
+        });
+    }
+    assert!(net.ahead.borrow().is_empty() && server.requests.borrow().is_empty());
+    let away = in_square(&h, cx, tab, |s, _| s.find("header").bounds().center());
+    rest_on(&h, cx, away);
+    assert_eq!(label(&h, cx, tab, "link-leads"), None);
+
+    // A click opens it beside the answer.
+    server.answer_url(
+        "https://pier.test/a?b=1",
+        lines("/a?b=1", &["The pier"], &[]),
+    );
+    let at = words(&h, cx, tab, "the pier").center();
+    press_at(&h, cx, at);
+    let opened = active(&h, cx);
+    assert_eq!(on_screen(&h, cx), [tab, opened]);
+    shows(&h, cx, opened, "The pier").await;
+    assert!(said(&h, cx, tab).contains("See the pier"));
+    assert_eq!(server.requests.borrow().len(), 1);
+}
+
+// --- What goes with a question -----------------------------------------------------------------------
+
+/// What the chip of `square` below the conversation of `reader` says, if it has one.
+fn chip(h: &Harness, cx: &mut TestAppContext, reader: TabKey, square: TabKey) -> Option<String> {
+    in_square(h, cx, reader, |s, _| {
+        let found = s.try_find(("chip", square))?;
+        Some(found.label().unwrap_or_default().to_owned())
+    })
+}
+
+/// Clicks that chip.
+fn click_chip(h: &Harness, cx: &mut TestAppContext, reader: TabKey, square: TabKey) {
+    in_square(h, cx, reader, |s, cx| s.click(("chip", square), cx));
+    drawn(h, cx);
+}
+
+/// What is said to go with the next question in `tab`, behind the name of the service.
+fn goes(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> String {
+    let all = label(h, cx, tab, "question-goes").expect("the line is there");
+    match all.split_once(": ") {
+        Some((_, what)) => what.to_owned(),
+        None => all,
+    }
+}
+
+/// The bodies of the requests that `service` got after the first `before`.
+fn sent_since(service: &Service, before: usize) -> String {
+    let asked = service.asked();
+    asked[before..].iter().map(|a| a.body.to_string()).collect()
+}
+
+/// Asks `question` in the field of `tab`, which `service` answers with `answer`: what it was sent.
+async fn asks(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    service: &Service,
+    tab: TabKey,
+    question: &str,
+    answer: &str,
+) -> String {
+    let before = service.asked().len();
+    service.says(200, &format!("{}{CHAT_END}", chat(answer)));
+    stage(h, cx, StageMove::Focus(tab));
+    click_row(h, cx, tab, "question");
+    ask(h, cx, question);
+    h.until(cx, "the answer", |w, _| {
+        let tab = w.tabs().tab(tab).unwrap();
+        !tab.answering() && tab.conversation().unwrap().turns().len() % 2 == 0
+    })
+    .await;
+    assert_eq!(service.asked().len(), before + 1);
+    sent_since(service, before)
+}
+
+#[gpui_kit::test]
+async fn a_chip_leaves_a_square_out(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let keys = Rc::new(Later::default());
+    let h = window_with(cx, &server, service.registry(), keys.clone());
+    resize(&h, cx, 1400., 900.);
+    let bank = document(&h, cx, &server, "/bank", &["Balance 4711 EUR"]).await;
+    let hats = document(&h, cx, &server, "/hats", &["A felt hat"]).await;
+    let first = talk(&h, cx, ProviderId::ChatGpt);
+    let host = ORIGIN.trim_start_matches("http://");
+    let of = |path: &str| format!("{host}{path}");
+    let says = |h: &Harness, cx: &mut TestAppContext, tab, what: &str| {
+        assert_eq!(goes(h, cx, tab), what);
+    };
+    // Each square beside it has one, which says what goes.
+    let along = |path: &str| Some(format!("Goes along: {}", of(path)));
+    assert_eq!(chip(&h, cx, first, bank), along("/bank"));
+    assert_eq!(chip(&h, cx, first, hats), along("/hats"));
+    assert_eq!(chip(&h, cx, first, first), None);
+    says(&h, cx, first, "your question and the text of 2 squares");
+
+    // A question that waits for a key has it. Left out since, it goes with neither that one nor another.
+    ask(&h, cx, "How much?");
+    says(&h, cx, first, "your 2 questions and the text of 2 squares");
+    click_chip(&h, cx, first, bank);
+    let left_out = Some(format!("Left out: {}", of("/bank")));
+    assert_eq!(chip(&h, cx, first, bank), left_out);
+    says(&h, cx, first, "Nothing goes to ChatGPT now");
+    keys.0.set(true);
+    click_row(&h, cx, first, "ask-again");
+    ask(&h, cx, "And?");
+    let field = field_with_focus(&h, cx);
+    assert_eq!(in_field(&h, cx, &field).0, "And?", "it was not taken");
+    let refused = label(&h, cx, first, "question-refused").unwrap();
+    assert!(refused.ends_with("start another conversation"), "{refused}");
+    assert!(service.asked().is_empty());
+
+    // Another one is told of neither the square nor what waited.
+    click_row(&h, cx, first, "start-another");
+    let second = active(&h, cx);
+    assert!(h.update(cx, |w, _| conversation(w, second).turns().is_empty()));
+    assert_eq!(chip(&h, cx, second, bank), left_out);
+    let of_first = Some("Left out: How much?".to_owned());
+    assert_eq!(chip(&h, cx, second, first), of_first);
+    says(&h, cx, second, "your question and the text of 1 square");
+    let sent = asks(&h, cx, &service, second, "What is open?", "A hat.").await;
+    assert!(
+        sent.contains("A felt hat") && !sent.contains("4711"),
+        "{sent}"
+    );
+    assert!(!sent.contains("How much"), "{sent}");
+
+    // Taken in again it stays out with the square it was told of, and there is nothing to click.
+    click_chip(&h, cx, second, first);
+    let with_it = "Left out, for it was told of a square that is: How much?";
+    for _ in 0..2 {
+        assert_eq!(chip(&h, cx, second, first).as_deref(), Some(with_it));
+        click_chip(&h, cx, second, first);
+    }
+    let sent = asks(&h, cx, &service, second, "And now?", "Still a hat.").await;
+    assert!(
+        !sent.contains("4711") && !sent.contains("How much"),
+        "{sent}"
+    );
+    // So it is once the square is closed.
+    stage(&h, cx, StageMove::Close(bank));
+    assert_eq!(chip(&h, cx, second, first).as_deref(), Some(with_it));
+    says(&h, cx, second, "your question and the text of 1 square");
+    let sent = asks(&h, cx, &service, second, "And then?", "Still.").await;
+    assert!(
+        !sent.contains("4711") && !sent.contains("How much"),
+        "{sent}"
+    );
+}
+
+#[gpui_kit::test]
+async fn a_square_that_is_taken_in_again_goes(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let keys = Rc::new(Later::default());
+    let h = window_with(cx, &server, service.registry(), keys.clone());
+    let bank = document(&h, cx, &server, "/bank", &["Balance 4711 EUR"]).await;
+    let first = talk(&h, cx, ProviderId::ChatGpt);
+    ask(&h, cx, "How much?");
+    click_chip(&h, cx, first, bank);
+    let refused = |h: &Harness, cx: &mut TestAppContext| label(h, cx, first, "question-refused");
+    ask(&h, cx, "And?");
+    assert!(refused(&h, cx).is_some());
+    // By the keyboard, as any button of the browser's.
+    tab_to(&h, cx, first, ("chip", bank));
+    h.press(cx, "enter", 1);
+    assert_eq!(refused(&h, cx), None);
+    assert_eq!(label(&h, cx, first, "start-another"), None);
+    assert_eq!(
+        goes(&h, cx, first),
+        "your 2 questions and the text of 1 square"
+    );
+    keys.0.set(true);
+    let part = service.answers(200);
+    click_row(&h, cx, first, "ask-again");
+    part.send(&chat("4711 EUR."));
+    shows(&h, cx, first, "4711 EUR.").await;
+    assert!(sent_since(&service, 0).contains("Balance 4711 EUR"));
+    part.send(CHAT_END);
+    h.until(cx, "its end", |w, _| !w.active().answering()).await;
+    assert_eq!(
+        goes(&h, cx, first),
+        "your question and the text of 1 square"
+    );
+}
+
+#[gpui_kit::test]
+async fn a_square_with_nothing_to_read_says_so(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
+    let empty = document(&h, cx, &server, "/empty", &[" "]).await;
+    stage(&h, cx, StageMove::Open { beside: None });
+    let blank = active(&h, cx);
+    let tab = talk_in_another(&h, cx, ProviderId::Local);
+    let host = ORIGIN.trim_start_matches("http://");
+    let nothing = |of: &str| Some(format!("No text to go along: {of}"));
+    assert_eq!(chip(&h, cx, tab, blank), nothing("New tab"));
+    // Of this one it is not known until it was read.
+    let of_page = format!("{host}/empty");
+    assert_eq!(
+        chip(&h, cx, tab, empty),
+        Some(format!("Goes along: {of_page}"))
+    );
+    assert_eq!(goes(&h, cx, tab), "your question and the text of 1 square");
+    asks(&h, cx, &service, tab, "What is open?", "Nothing.").await;
+    assert_eq!(chip(&h, cx, tab, empty), nothing(&of_page));
+    assert_eq!(goes(&h, cx, tab), "your question and nothing else");
+    // Until it shows something else, or is asked for again.
+    server.answer("/hats", lines("/hats", &["A felt hat"], &[]));
+    h.update(cx, |w, cx| {
+        let view = w.document_of(empty).cloned().unwrap();
+        view.update(cx, |_, cx| {
+            let href = "/hats".to_owned();
+            cx.emit(DocumentFlowEvent::LinkClicked { href, split: false });
+        });
+    });
+    shows(&h, cx, empty, "A felt hat").await;
+    let of_page = format!("{host}/hats");
+    assert_eq!(
+        chip(&h, cx, tab, empty),
+        Some(format!("Goes along: {of_page}"))
+    );
+    let sent = asks(&h, cx, &service, tab, "And now?", "A hat.").await;
+    assert!(sent.contains("A felt hat"), "{sent}");
+}
+
+/// Opens an empty conversation with `service` in a square of its own, also beside a blank one.
+fn talk_in_another(h: &Harness, cx: &mut TestAppContext, service: ProviderId) -> TabKey {
+    let about = Some(active(h, cx));
+    let opened = h.update(cx, |w, cx| w.open_ai_beside(about, service, cx));
+    opened.expect("it opens");
+    drawn(h, cx);
+    active(h, cx)
+}
+
+#[gpui_kit::test]
+async fn the_field_of_a_question_can_be_reached_in_the_smallest_square(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
+    let long = format!("/{}", "a-long-way-to-go/".repeat(12));
+    let tab = active(&h, cx);
+    launch(&h, cx, &"What is open? ".repeat(20), &[ProviderId::Claude]);
+    let mut pages = Vec::new();
+    for path in [&*long, "/hats", "/coats"] {
+        pages.push(document(&h, cx, &server, path, &["Something"]).await);
+    }
+    // Where there is room the chips are in as many rows as they need, and all of each is in its row.
+    let chips = |h: &Harness, cx: &mut TestAppContext| {
+        in_square(h, cx, tab, |s, _| {
+            let row = s.find("chips").bounds();
+            let chips = pages.iter().map(|page| s.find(("chip", *page)).bounds());
+            (row, chips.collect::<Vec<_>>())
+        })
+    };
+    let (row, all) = chips(&h, cx);
+    assert!(
+        all.iter()
+            .all(|chip| chip.right() <= row.right() && chip.bottom() <= row.bottom())
+    );
+    assert!(
+        all[1].top() < all[2].top() || all[0].top() < all[1].top(),
+        "{all:?}"
+    );
+
+    stage(&h, cx, StageMove::ResetBalancedGrid);
+    for (path, ratio) in [(vec![], 0.18), (vec![false], 0.18)] {
+        stage(&h, cx, StageMove::Resize { path, ratio });
+    }
+    let places = |h: &Harness, cx: &mut TestAppContext| {
+        let square = h.frame(cx, |w, _| w.find(("square", tab)).bounds());
+        let field = in_square(h, cx, tab, |s, _| s.find("question").bounds());
+        (square, field)
+    };
+    for height in [1400., 700., 500.] {
+        resize(&h, cx, 1000., height);
+        let (square, field) = places(&h, cx);
+        assert!(square.size.width < px(200.), "{square:?}");
+        assert!(field.bottom() <= square.bottom() && field.right() <= square.right());
+        assert!(
+            field.size.height >= px(30.) && field.size.width > px(20.),
+            "{field:?}"
+        );
+        // It can be used there.
+        click_row(&h, cx, tab, "question");
+        h.types(cx, "a");
+        let typed = field_with_focus(&h, cx);
+        assert_eq!(in_field(&h, cx, &typed).0, "a");
+        h.press(cx, "backspace", 1);
+    }
+    // The chips that have no room there are reached with the wheel, and with the keyboard.
+    resize(&h, cx, 1000., 700.);
+    let last = pages[2];
+    let in_sight = |h: &Harness, cx: &mut TestAppContext| {
+        let (row, all) = chips(h, cx);
+        let (square, _) = places(h, cx);
+        assert!(row.bottom() <= square.bottom(), "{row:?} {square:?}");
+        all[2].top() >= row.top() && all[2].bottom() <= row.bottom()
+    };
+    assert!(!in_sight(&h, cx));
+    let by = ScrollDelta::Pixels(point(px(0.), px(-900.)));
+    in_square(&h, cx, tab, |s, cx| s.scroll("chips", by, cx));
+    assert!(in_sight(&h, cx));
+    in_square(&h, cx, tab, |s, cx| {
+        s.scroll("chips", ScrollDelta::Pixels(point(px(0.), px(900.))), cx)
+    });
+    assert!(!in_sight(&h, cx));
+    tab_to(&h, cx, tab, ("chip", last));
+    assert!(in_sight(&h, cx));
+}
+
+// --- A selected passage ------------------------------------------------------------------------------
+
+/// Moves the pointer to `to` with the left button held.
+fn drag_to(h: &Harness, cx: &mut TestAppContext, to: Point<Pixels>) {
+    h.frame(cx, |w, cx| {
+        let event = MouseMoveEvent {
+            position: to,
+            pressed_button: Some(MouseButton::Left),
+            ..Default::default()
+        };
+        w.dispatch_event(event.to_platform_input(), cx);
+    });
+    drawn(h, cx);
+}
+
+/// Selects `what` in the document of `tab` with the pointer, from its first letter to its last.
+fn select(h: &Harness, cx: &mut TestAppContext, tab: TabKey, what: &str) {
+    let at = words(h, cx, tab, what);
+    let y = at.center().y;
+    mouse(h, cx, point(at.left() + px(1.), y), MouseButton::Left, true);
+    let end = point(at.right() - px(1.), y);
+    drag_to(h, cx, end);
+    mouse(h, cx, end, MouseButton::Left, false);
+    drawn(h, cx);
+    assert_eq!(selected(h, cx, tab), what, "{at:?}");
+}
+
+fn selected(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> String {
+    let view = h.update(cx, |w, _| w.document_of(tab).cloned()).unwrap();
+    view.read_with(cx, |d, _| d.selected_text())
+}
+
+/// What is offered for the selection in `tab`: what the buttons say, or the line in their place.
+fn offered(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> Vec<String> {
+    in_square(h, cx, tab, |s, _| {
+        let Some(row) = s.try_find("offer").filter(|row| row.visible()) else {
+            return Vec::new();
+        };
+        let buttons = ["offer-ask", "offer-search"].map(|id| s.try_find(id));
+        let all = [Some(row)].into_iter().chain(buttons).flatten();
+        all.filter_map(|e| Some(e.label()?.to_owned())).collect()
+    })
+}
+
+const BOTH: [&str; 2] = ["Ask Local beside", "Search"];
+
+/// The commands about a selection that are offered now.
+fn commands_offered(h: &Harness, cx: &mut TestAppContext) -> [bool; 2] {
+    ["Ask About the Selection", "Search for the Selection"].map(|title| {
+        let offered = called(title).offered;
+        h.update(cx, |w, cx| offered(w, cx))
+    })
+}
+
+#[gpui_kit::test]
+async fn a_selection_is_asked_about_beside_its_page(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
+    let says = [
+        "What is above it.",
+        "A felt hat keeps the rain out, a straw hat the sun.",
+        "What nobody asked about.",
+    ];
+    let page = document(&h, cx, &server, "/hats", &says).await;
+    assert_eq!(offered(&h, cx, page), [""; 0]);
+
+    // Not while the pointer selects, and then beside what is selected and not over it.
+    let hat = words(&h, cx, page, "A felt hat");
+    let [from, to] = [hat.left() + px(1.), hat.right() - px(1.)];
+    mouse(&h, cx, point(from, hat.center().y), MouseButton::Left, true);
+    drag_to(&h, cx, point(to, hat.center().y));
+    assert_eq!(selected(&h, cx, page), "A felt hat");
+    assert_eq!(offered(&h, cx, page), [""; 0]);
+    mouse(&h, cx, point(to, hat.center().y), MouseButton::Left, false);
+    assert_eq!(offered(&h, cx, page), BOTH);
+    let (row, area, ask) = in_square(&h, cx, page, |s, _| {
+        let [row, area, ask] = ["offer", "page", "offer-ask"].map(|id| s.find(id).bounds());
+        (row, area, ask)
+    });
+    assert!(
+        row.bottom() < hat.top() && row.top() > area.top(),
+        "{row:?} {hat:?}"
+    );
+    assert!((row.left() - hat.left()).abs() < px(1.), "{row:?} {hat:?}");
+    // A press on it that is on no button is none on the text.
+    press_at(&h, cx, point(ask.right() + px(1.), row.center().y));
+    assert_eq!(selected(&h, cx, page), "A felt hat");
+    assert_eq!(offered(&h, cx, page), BOTH);
+    assert!(service.asked().is_empty());
+
+    // It is asked in a new conversation, about the passage and nothing else, and what is typed next is
+    // the next question there.
+    let first = service.answers(200);
+    click_row(&h, cx, page, "offer-ask");
+    let one = active(&h, cx);
+    assert_eq!(on_screen(&h, cx), [page, one]);
+    first.send(&chat("It is made of wool."));
+    shows(&h, cx, one, "It is made of wool.").await;
+    assert!(said(&h, cx, one).starts_with("Explain the passage\nA felt hat\n"));
+    let sent = sent_since(&service, 0);
+    assert!(
+        sent.contains("A felt hat") && sent.contains("/hats"),
+        "{sent}"
+    );
+    assert!(
+        !sent.contains("straw") && !sent.contains("nobody asked"),
+        "{sent}"
+    );
+    let field = field_with_focus(&h, cx);
+    h.types(cx, "Why?");
+    assert_eq!(in_field(&h, cx, &field).0, "Why?");
+    // The buttons went with that, and come with the next selection.
+    assert_eq!(selected(&h, cx, page), "A felt hat");
+    assert_eq!(offered(&h, cx, page), [""; 0]);
+
+    // While that one answers, another takes the next. Then it takes it itself, and becomes the active one.
+    select(&h, cx, page, "a straw hat");
+    assert_eq!(offered(&h, cx, page), BOTH);
+    let second = service.answers(200);
+    click_row(&h, cx, page, "offer-ask");
+    let two = active(&h, cx);
+    assert!(![page, one].contains(&two));
+    second.send(&format!("{}{CHAT_END}", chat("It is made of straw.")));
+    shows(&h, cx, two, "It is made of straw.").await;
+    assert!(answering(&h, cx, one));
+    first.send(CHAT_END);
+    h.until(cx, "its end", |w, _| {
+        [one, two]
+            .iter()
+            .all(|tab| !w.tabs().tab(*tab).unwrap().answering())
+    })
+    .await;
+    let first_there = h.update(cx, |w, _| {
+        let registry = service.registry();
+        w.tabs().ask_place(page, &registry).unwrap().0.unwrap()
+    });
+    select(&h, cx, page, "the rain");
+    let before = service.asked().len();
+    service.says(200, &format!("{}{CHAT_END}", chat("Water.")));
+    click_row(&h, cx, page, "offer-ask");
+    shows(&h, cx, first_there, "Water.").await;
+    assert_eq!((on_screen(&h, cx).len(), active(&h, cx)), (3, first_there));
+    assert!(sent_since(&service, before).contains("the rain"));
+
+    // What an answer says is asked of another conversation.
+    let other = if first_there == one { two } else { one };
+    select(&h, cx, first_there, "Water");
+    let before = service.asked().len();
+    service.says(200, &format!("{}{CHAT_END}", chat("H2O.")));
+    click_row(&h, cx, first_there, "offer-ask");
+    shows(&h, cx, other, "H2O.").await;
+    assert!(sent_since(&service, before).contains("Water"));
+
+    // Or it is looked for, in a square of its own.
+    select(&h, cx, page, "the sun");
+    let results = "/find?q=the%20sun";
+    server.answer_url(
+        &format!("{}{results}", service.origin),
+        lines(results, &["Where it rises"], &[]),
+    );
+    click_row(&h, cx, page, "offer-search");
+    let search = active(&h, cx);
+    assert!(![page, one, two].contains(&search));
+    shows(&h, cx, search, "Where it rises").await;
+    assert_eq!(service.asked().len(), before + 1);
+}
+
+/// Presses the left button at `at` and lets it go, on what the last frame drew: without another one since
+/// `meanwhile` was done.
+fn press_after(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    at: Point<Pixels>,
+    meanwhile: impl FnOnce(&mut BrowserWindow, &mut Context<BrowserWindow>),
+) {
+    let view = h.view.clone();
+    // All in one turn: a frame is drawn between two.
+    let pressed = cx.update_window(h.window, |_, w, cx| {
+        view.update(cx, meanwhile);
+        let down = MouseDownEvent {
+            button: MouseButton::Left,
+            position: at,
+            click_count: 1,
+            ..Default::default()
+        };
+        w.dispatch_event(down.to_platform_input(), cx);
+        let up = MouseUpEvent {
+            button: MouseButton::Left,
+            position: at,
+            click_count: 1,
+            ..Default::default()
+        };
+        w.dispatch_event(up.to_platform_input(), cx);
+    });
+    pressed.expect("the window is open");
+    drawn(h, cx);
+}
+
+#[gpui_kit::test]
+async fn no_other_service_is_asked_than_the_button_named(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(Keys));
+    resize(&h, cx, 1400., 900.);
+    let page = document(&h, cx, &server, "/a", &["Above.", "A felt hat"]).await;
+    // The first conversation is answering, so the button names the service of the other one.
+    let first = talk(&h, cx, ProviderId::ChatGpt);
+    let part = service.answers(200);
+    ask(&h, cx, "When?");
+    part.send(&chat("At noon"));
+    shows(&h, cx, first, "At noon").await;
+    let second = talk(&h, cx, ProviderId::Local);
+    select(&h, cx, page, "A felt hat");
+    assert_eq!(offered(&h, cx, page), BOTH);
+    let at = in_square(&h, cx, page, |s, _| s.find("offer-ask").bounds().center());
+    // That answer ends before the press, and no frame says so.
+    let asked = service.asked().len();
+    press_after(&h, cx, at, |w, cx| {
+        for (tab, stop) in [(first, true), (page, false)] {
+            w.apply_stage(StageMove::Focus(tab), cx).expect("a square");
+            if stop {
+                w.stop(cx);
+            }
+        }
+    });
+    assert_eq!(service.asked().len(), asked);
+    for tab in [first, second] {
+        assert!(!said(&h, cx, tab).contains("Explain the passage"));
+    }
+    // Now one does, and that one is asked.
+    assert_eq!(offered(&h, cx, page), ["Ask ChatGPT beside", "Search"]);
+    service.says(200, &format!("{}{CHAT_END}", chat("Of wool.")));
+    click_row(&h, cx, page, "offer-ask");
+    shows(&h, cx, first, "Of wool.").await;
+}
+
+#[gpui_kit::test]
+async fn what_is_no_passage_is_not_offered(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
+    let long = "a word and ".repeat(30);
+    let page = document(&h, cx, &server, "/a", &["Above.", "Oh, a hat.", &long]).await;
+    // A letter or two, and a page. The commands do nothing either.
+    select(&h, cx, page, "Oh");
+    assert_eq!(
+        (offered(&h, cx, page), commands_offered(&h, cx)),
+        (vec![], [false; 2])
+    );
+    h.press(cx, "secondary-a", 1);
+    assert!(selected(&h, cx, page).len() > 300);
+    assert_eq!(
+        (offered(&h, cx, page), commands_offered(&h, cx)),
+        (vec![], [false; 2])
+    );
+    act(&h, cx, Box::new(AskSelection));
+    act(&h, cx, Box::new(SearchSelection));
+    assert_eq!(on_screen(&h, cx), [page]);
+    select(&h, cx, page, "a hat");
+    assert_eq!(offered(&h, cx, page), BOTH);
+    assert_eq!(commands_offered(&h, cx), [true; 2]);
+    // Escape ends the selection, and the buttons go with it.
+    h.press(cx, "escape", 1);
+    assert_eq!(
+        (offered(&h, cx, page), commands_offered(&h, cx)),
+        (vec![], [false; 2])
+    );
+    assert!(!h.update(cx, |w, _| w.has_asked()));
+    assert_eq!(notice_of(&h, cx, page), None);
+}
+
+fn notice_of(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> Option<String> {
+    label(h, cx, tab, "notice")
+}
+
+#[gpui_kit::test]
+async fn a_selection_can_be_asked_about_with_the_keyboard(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
+    let page = document(&h, cx, &server, "/a", &["A felt hat"]).await;
+    let results = "/find?q=A%20felt%20hat";
+    server.answer_url(
+        &format!("{}{results}", service.origin),
+        lines(results, &["Hats"], &[]),
+    );
+    // From the menu, which has a row for each, with the selection made with a key.
+    stage(&h, cx, StageMove::Focus(page));
+    let middle = in_square(&h, cx, page, |s, _| s.find("page").bounds().center());
+    press_at(&h, cx, middle);
+    h.press(cx, "secondary-a", 1);
+    assert_eq!(selected(&h, cx, page), "A felt hat");
+    let part = service.answers(200);
+    for (row, opens) in [
+        ("command-ask-about-the-selection", 2),
+        ("command-search-for-the-selection", 3),
+    ] {
+        act(&h, cx, Box::new(ToggleMenu));
+        h.frame(cx, |w, cx| w.click(row, cx));
+        drawn(&h, cx);
+        assert_eq!(on_screen(&h, cx).len(), opens);
+        if opens == 2 {
+            part.send(&chat("Of wool."));
+            let talk = active(&h, cx);
+            shows(&h, cx, talk, "Of wool.").await;
+            assert!(sent_since(&service, 0).contains("A felt hat"));
+            stage(&h, cx, StageMove::Focus(page));
+        }
+    }
+    let search = active(&h, cx);
+    shows(&h, cx, search, "Hats").await;
+}
+
+const LOCKED: [&str; 1] = ["Locked: nothing of it goes to a service"];
+
+#[gpui_kit::test]
+async fn a_locked_page_offers_no_ask(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(Keys));
+    let page = document(&h, cx, &server, "/bank", &["Above.", "Balance 4711 EUR"]).await;
+    let lock = StageMove::ToggleLock(page);
+    select(&h, cx, page, "4711 EUR");
+    assert_eq!(offered(&h, cx, page), BOTH);
+    // A lock put on while they show takes them away, and taken off it gives them back.
+    stage(&h, cx, lock.clone());
+    assert_eq!(
+        (offered(&h, cx, page), commands_offered(&h, cx)),
+        (LOCKED.map(str::to_owned).to_vec(), [false; 2])
+    );
+    act(&h, cx, Box::new(AskSelection));
+    act(&h, cx, Box::new(SearchSelection));
+    click_row(&h, cx, page, "offer");
+    assert_eq!(on_screen(&h, cx), [page]);
+    assert_eq!(selected(&h, cx, page), "4711 EUR");
+    stage(&h, cx, lock.clone());
+    assert_eq!(
+        (offered(&h, cx, page), commands_offered(&h, cx)),
+        (BOTH.map(str::to_owned).to_vec(), [true; 2])
+    );
+
+    // One put on between the frame that shows them and the press holds: no frame says it, and nothing of
+    // it goes anywhere.
+    for button in ["offer-ask", "offer-search"] {
+        let at = in_square(&h, cx, page, |s, _| s.find(button).bounds().center());
+        press_after(&h, cx, at, |w, cx| {
+            let locked = w.apply_stage(StageMove::ToggleLock(page), cx);
+            locked.expect("a move that is made");
+        });
+        assert_eq!(offered(&h, cx, page), LOCKED, "{button}");
+        assert_eq!(on_screen(&h, cx), [page], "{button}");
+        assert_eq!(notice_of(&h, cx, page), None, "{button}");
+        stage(&h, cx, lock.clone());
+        assert_eq!(offered(&h, cx, page), BOTH);
+    }
+
+    // So it is for what a conversation says that was told of it, and for a letter as for a page.
+    let part = service.answers(200);
+    click_row(&h, cx, page, "offer-ask");
+    let talk = active(&h, cx);
+    part.send(&format!("{}{CHAT_END}", chat("It is 4711 EUR, or so.")));
+    shows(&h, cx, talk, "or so.").await;
+    select(&h, cx, talk, "or so");
+    assert_eq!(offered(&h, cx, talk).len(), 2);
+    stage(&h, cx, lock);
+    assert_eq!(offered(&h, cx, talk), LOCKED);
+    select(&h, cx, page, "4");
+    assert_eq!(offered(&h, cx, page), LOCKED);
+    assert_eq!(service.asked().len(), 1);
+    assert_eq!(server.requests.borrow().len(), 1);
+}
+
+#[gpui_kit::test]
+async fn the_third_press_of_a_triple_click_selects(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
+    let says = ["Wonderful weather today", "And tomorrow it is raining"];
+    let page = document(&h, cx, &server, "/a", &says).await;
+    let presses = |cx: &mut TestAppContext, at: Point<Pixels>, count: usize| {
+        for down in [true, false] {
+            h.frame(cx, |w, cx| {
+                let event = match down {
+                    true => MouseDownEvent {
+                        button: MouseButton::Left,
+                        position: at,
+                        click_count: count,
+                        ..Default::default()
+                    }
+                    .to_platform_input(),
+                    false => MouseUpEvent {
+                        button: MouseButton::Left,
+                        position: at,
+                        click_count: count,
+                        ..Default::default()
+                    }
+                    .to_platform_input(),
+                };
+                w.dispatch_event(event, cx);
+            });
+            drawn(&h, cx);
+        }
+    };
+    // On a word of the first line, wherever on it: at its upper edge, in the middle and at its lower one.
+    // The buttons that came with the word are not in the way of the third press.
+    for (line, word) in [(says[0], "weather"), (says[1], "tomorrow")] {
+        let at = words(&h, cx, page, word);
+        for y in [at.top() + px(1.), at.center().y, at.bottom() - px(1.)] {
+            let at = point(at.center().x, y);
+            presses(cx, at, 1);
+            assert_eq!(offered(&h, cx, page), [""; 0]);
+            presses(cx, at, 2);
+            assert_eq!(selected(&h, cx, page), word);
+            let row = in_square(&h, cx, page, |s, _| s.try_find("offer").map(|e| e.bounds()));
+            assert!(row.is_none_or(|row| !row.contains(&at)), "{row:?} {at:?}");
+            presses(cx, at, 3);
+            assert_eq!(selected(&h, cx, page), line);
+            assert_eq!(offered(&h, cx, page), BOTH);
+            h.press(cx, "escape", 1);
+        }
+    }
+    assert!(!h.update(cx, |w, _| w.has_asked()));
+}
+
+#[gpui_kit::test]
+async fn the_buttons_are_never_where_the_pointer_was_let_go(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
+    let blocks = [
+        DocBlock::text("Wonderful weather today"),
+        DocBlock::heading(1, "And tomorrow"),
+        DocBlock::text("It is raining."),
+    ];
+    let page = rweb::data::PageData::Document(Document::new().blocks(blocks));
+    server.answer(
+        "/a",
+        scripted::Answer::frames(&scripted::data_page("/a", &page)),
+    );
+    go(&h, cx, "/a");
+    h.ready(cx).await;
+    let page = active(&h, cx);
+    // Selected from its end, and let go in the room above the heading, where they would be.
+    let at = words(&h, cx, page, "And tomorrow");
+    let from = point(at.right() - px(1.), at.center().y);
+    mouse(&h, cx, from, MouseButton::Left, true);
+    let end = point(at.left() + px(2.), at.top() - px(10.));
+    drag_to(&h, cx, end);
+    mouse(&h, cx, end, MouseButton::Left, false);
+    drawn(&h, cx);
+    assert_eq!(selected(&h, cx, page), "And tomorrow");
+    let row = in_square(&h, cx, page, |s, _| s.find("offer").bounds());
+    assert!(row.top() > at.bottom(), "{row:?} {at:?}");
+    // Until the button is let go somewhere else. Another button is not what selects.
+    let header = in_square(&h, cx, page, |s, _| s.find("handle").bounds().center());
+    click_with(&h, cx, header, MouseButton::Right, Modifiers::none());
+    let same = in_square(&h, cx, page, |s, _| s.find("offer").bounds());
+    assert_eq!(same, row);
+    press_at(&h, cx, header);
+    let row = in_square(&h, cx, page, |s, _| s.find("offer").bounds());
+    assert!(row.bottom() < at.top(), "{row:?} {at:?}");
+    assert!(!h.update(cx, |w, _| w.has_asked()));
+}
+
+#[gpui_kit::test]
+async fn the_buttons_lie_over_nothing_that_is_selected(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
+    let says = [
+        "The first line.",
+        "The second line.",
+        "The third line.",
+        "The fourth line.",
+    ];
+    let page = document(&h, cx, &server, "/a", &says).await;
+    let lines = says.map(|line| words(&h, cx, page, line));
+    // Pressed behind the last letter of a line, and let go before the first of another: neither of the two
+    // is selected.
+    for (from, to, selects) in [(0, 2, 1..3), (0, 3, 1..4), (1, 3, 2..4)] {
+        for before_the_last in [false, true] {
+            let start = point(lines[from].right() + px(30.), lines[from].center().y);
+            let end = match before_the_last {
+                true => point(lines[to].left(), lines[to].center().y),
+                false => point(lines[to].right(), lines[to].center().y),
+            };
+            let selects = match before_the_last {
+                true => selects.start..selects.end - 1,
+                false => selects.clone(),
+            };
+            // The buttons of the one before are gone.
+            h.press(cx, "escape", 1);
+            mouse(&h, cx, start, MouseButton::Left, true);
+            drag_to(&h, cx, end);
+            mouse(&h, cx, end, MouseButton::Left, false);
+            drawn(&h, cx);
+            let all = selected(&h, cx, page);
+            assert_eq!(all.trim(), says[selects.clone()].join("\n\n"));
+            let row = in_square(&h, cx, page, |s, _| s.find("offer").bounds());
+            for line in &lines[selects] {
+                assert!(!row.intersects(line), "{row:?} {line:?}");
+            }
+        }
+    }
+
+    // So it is below the text, where the first line has no room above it.
+    h.press(cx, "escape", 1);
+    let start = point(lines[0].left(), lines[0].center().y);
+    let end = point(lines[2].left(), lines[2].center().y);
+    mouse(&h, cx, start, MouseButton::Left, true);
+    drag_to(&h, cx, end);
+    mouse(&h, cx, end, MouseButton::Left, false);
+    drawn(&h, cx);
+    assert_eq!(selected(&h, cx, page).trim(), says[..2].join("\n\n"));
+    // That is where the pointer was let go, until it is somewhere else.
+    assert_eq!(offered(&h, cx, page), [""; 0]);
+    let header = in_square(&h, cx, page, |s, _| s.find("handle").bounds().center());
+    press_at(&h, cx, header);
+    let row = in_square(&h, cx, page, |s, _| s.find("offer").bounds());
+    assert!(row.top() > lines[1].bottom(), "{row:?} {lines:?}");
+
+    // Nor over a cell of a table that has more lines than the last one, where there is no room above.
+    let long = "that goes on for more than a line of it ".repeat(6);
+    let table = rweb::doc::TableBlock::new(["One", "Two"]).row([&*long, "So"]);
+    let below = (0..60).map(|n| DocBlock::text(format!("Paragraph {n}")));
+    let table = Document::new().block(DocBlock::Table(table)).blocks(below);
+    let table = scripted::data_page("/table", &rweb::data::PageData::Document(table));
+    server.answer("/table", scripted::Answer::frames(&table));
+    go(&h, cx, "/table");
+    h.ready(cx).await;
+    drawn(&h, cx);
+    let [from, to] = ["that goes", "So"].map(|text| words(&h, cx, page, text));
+    let start = point(from.left() + px(1.), from.center().y);
+    let end = point(to.right() - px(1.), to.center().y);
+    mouse(&h, cx, start, MouseButton::Left, true);
+    drag_to(&h, cx, end);
+    mouse(&h, cx, end, MouseButton::Left, false);
+    drawn(&h, cx);
+    let all = selected(&h, cx, page);
+    assert!(all.ends_with("So"), "{all:?} {from:?} {to:?}");
+    // Scrolled until there is no room above.
+    let top = in_square(&h, cx, page, |s, _| s.find("page").bounds().top());
+    let by = f32::from(from.top() - top) - 10.;
+    wheel(&h, cx, page, by);
+    let row = in_square(&h, cx, page, |s, _| s.find("offer").bounds());
+    let second_line = from.bottom() - px(by) + px(1.);
+    assert!(row.top() > second_line, "{row:?} {from:?} {by}");
+}
+
+#[gpui_kit::test]
+async fn the_buttons_have_room_in_a_narrow_square(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
+    let says = ["Above.", "Still above.", "A felt hat keeps the rain out."];
+    let page = document(&h, cx, &server, "/a", &says).await;
+    document(&h, cx, &server, "/b", &["Another"]).await;
+    let path = Vec::new();
+    stage(&h, cx, StageMove::Resize { path, ratio: 0.18 });
+    for locked in [false, true] {
+        if locked {
+            stage(&h, cx, StageMove::ToggleLock(page));
+        }
+        select(&h, cx, page, "rain");
+        let says = offered(&h, cx, page);
+        assert_eq!(says.len(), if locked { 1 } else { 2 });
+        in_square(&h, cx, page, |s, _| {
+            let (area, row) = (s.find("page").bounds(), s.find("offer").bounds());
+            assert!(area.size.width < px(190.), "{area:?}");
+            assert!(row.left() >= area.left() && row.right() <= area.right());
+            for id in ["offer-ask", "offer-search"]
+                .into_iter()
+                .filter(|_| !locked)
+            {
+                let button = s.find(id);
+                assert!(button.visible() && button.bounds().right() <= row.right());
+            }
+        });
+    }
+}
+
+#[gpui_kit::test]
+async fn a_selection_of_a_page_left_is_not_offered(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
+    let page = document(&h, cx, &server, "/a", &["Above.", "A felt hat"]).await;
+    select(&h, cx, page, "A felt hat");
+    assert_eq!(offered(&h, cx, page), BOTH);
+    // The document view still has it, but nobody sees that.
+    fixture::serve(&server, "/links", "/links", CapabilityMask::EMPTY);
+    h.update(cx, |w, cx| w.click_link("/links", cx));
+    h.ready(cx).await;
+    assert!(draws(&h, cx, page, "next"));
+    assert_eq!(selected(&h, cx, page), "A felt hat");
+    assert_eq!(
+        (offered(&h, cx, page), commands_offered(&h, cx)),
+        (vec![], [false; 2])
+    );
+    act(&h, cx, Box::new(AskSelection));
+    act(&h, cx, Box::new(SearchSelection));
+    assert_eq!(on_screen(&h, cx), [page]);
+    assert!(!h.update(cx, |w, _| w.has_asked()));
+}
+
+// --- What goes nowhere -------------------------------------------------------------------------------
+
+#[gpui_kit::test]
+async fn a_locked_square_goes_nowhere(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let keys = Rc::new(Later::default());
+    let h = window_with(cx, &server, service.registry(), keys.clone());
+    resize(&h, cx, 1400., 900.);
+    let says = ["Above.", "Balance 4711 EUR"];
+    let bank = document(&h, cx, &server, "/bank-4711", &says).await;
+    let hats = document(&h, cx, &server, "/hats", &["Above.", "A felt hat"]).await;
+    // One conversation was told of it before, one waits with it, and one is opened later.
+    let told = talk(&h, cx, ProviderId::Local);
+    let sent = asks(&h, cx, &service, told, "How much?", "It is 4711 EUR.").await;
+    assert!(sent.contains("Balance 4711 EUR") && sent.contains("bank-4711"));
+    let waits = talk(&h, cx, ProviderId::ChatGpt);
+    ask(&h, cx, "How much?");
+    assert!(said(&h, cx, waits).contains("needs a key"));
+    keys.0.set(true);
+    select(&h, cx, bank, "4711 EUR");
+    let before = service.asked().len();
+    let pages = server.requests.borrow().len();
+    stage(&h, cx, StageMove::ToggleLock(bank));
+
+    // Its selection, that of what an answer says of it, and the question that waited.
+    assert_eq!(offered(&h, cx, bank), LOCKED);
+    select(&h, cx, told, "4711 EUR");
+    assert_eq!(offered(&h, cx, told), LOCKED);
+    for tab in [bank, told] {
+        stage(&h, cx, StageMove::Focus(tab));
+        act(&h, cx, Box::new(AskSelection));
+        act(&h, cx, Box::new(SearchSelection));
+    }
+    for button in ["ask-again", "reload"] {
+        click_row(&h, cx, waits, button);
+    }
+    stage(&h, cx, StageMove::Focus(waits));
+    h.press(cx, "secondary-r", 1);
+    click_row(&h, cx, waits, "question");
+    ask(&h, cx, "And now?");
+    let refused = label(&h, cx, waits, "question-refused").unwrap();
+    assert!(refused.contains("locked or left out"), "{refused}");
+    assert_eq!(on_screen(&h, cx).len(), 4);
+    assert_eq!(service.asked().len(), before);
+    assert_eq!(server.requests.borrow().len(), pages);
+
+    // The context of a question somewhere else: the page beside it goes, and nothing of the locked one, of
+    // what was said about it, or of where it is.
+    click_row(&h, cx, waits, "start-another");
+    let another = active(&h, cx);
+    let locked = |of: &str| Some(format!("Locked: {of}"));
+    let mut left = 0;
+    for (square, of) in [
+        (bank, None),
+        (told, Some("How much?")),
+        (waits, Some("How much?")),
+    ] {
+        if !on_screen(&h, cx).contains(&square) {
+            continue;
+        }
+        left += 1;
+        let host = ORIGIN.trim_start_matches("http://");
+        let of = of.map_or(format!("{host}/bank-4711"), str::to_owned);
+        assert_eq!(chip(&h, cx, another, square), locked(&of));
+        // There is nothing to click.
+        click_chip(&h, cx, another, square);
+        assert_eq!(chip(&h, cx, another, square), locked(&of));
+    }
+    assert!(left >= 2, "one made room for this one");
+    if !on_screen(&h, cx).contains(&hats) {
+        let pull = StageMove::PullToStage {
+            tab: hats,
+            drop: Some((waits, DropAction::Swap)),
+            ratio: None,
+        };
+        stage(&h, cx, pull);
+    }
+    assert_eq!(
+        goes(&h, cx, another),
+        "your question and the text of 1 square"
+    );
+    let mut sent = asks(&h, cx, &service, another, "What is open?", "A hat.").await;
+    sent += &asks(&h, cx, &service, another, "And else?", "Nothing.").await;
+    assert!(sent.contains("A felt hat"), "{sent}");
+    for part in ["4711", "bank", "Balance", "How much"] {
+        assert!(!sent.contains(part), "{part}: {sent}");
+    }
+    // Nor what was locked since the frame that said it would go.
+    assert_eq!(
+        goes(&h, cx, another),
+        "your question and the text of 1 square"
+    );
+    click_row(&h, cx, another, "question");
+    h.types(cx, "What is that?");
+    let before = service.asked().len();
+    service.says(200, &format!("{}{CHAT_END}", chat("Nothing.")));
+    let view = h.view.clone();
+    let pressed = cx.update_window(h.window, |_, w, cx| {
+        let lock = StageMove::ToggleLock(hats);
+        let locked = view.update(cx, |w, cx| w.apply_stage(lock, cx));
+        locked.expect("a move that is made");
+        w.press("enter", cx);
+    });
+    pressed.expect("the window is open");
+    h.until(cx, "the request", |_, _| service.asked().len() > before)
+        .await;
+    let body = &service.asked()[before].body;
+    let last = body["messages"].as_array().unwrap().last().unwrap()["content"].clone();
+    assert_eq!(last, "What is that?");
+    shows(&h, cx, another, "What is that?\nNothing.").await;
+
+    // The one that was told of it goes on with its own service, which has all of that.
+    let sent = asks(&h, cx, &service, told, "And in USD?", "I cannot say.").await;
+    assert!(sent.contains("And in USD?"));
+}
+
+#[gpui_kit::test]
+async fn what_an_address_asks_for_goes_to_no_service(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(Keys));
+    let says = ["Above.", "A felt hat costs 12"];
+    let article = document(&h, cx, &server, "/article?token=T0KEN", &says).await;
+    // The chip is the user's own, and says it.
+    let first = talk(&h, cx, ProviderId::Local);
+    assert!(chip(&h, cx, first, article).unwrap().contains("T0KEN"));
+    // In a question with what is on screen, one about a selection of it, one that waited, and a search.
+    asks(
+        &h,
+        cx,
+        &service,
+        first,
+        "What does it cost?",
+        "It costs 12.",
+    )
+    .await;
+    select(&h, cx, article, "A felt hat");
+    service.says(200, &format!("{}{CHAT_END}", chat("Of wool.")));
+    click_row(&h, cx, article, "offer-ask");
+    shows(&h, cx, first, "Of wool.").await;
+    service.says(500, "{}");
+    click_row(&h, cx, first, "question");
+    ask(&h, cx, "And now?");
+    shows(&h, cx, first, "answered 500").await;
+    service.says(200, &format!("{}{CHAT_END}", chat("Still 12.")));
+    click_row(&h, cx, first, "ask-again");
+    shows(&h, cx, first, "Still 12.").await;
+    let asked = service.asked();
+    assert_eq!(asked.len(), 4);
+    for asked in asked {
+        let sent = format!("{asked:?}");
+        assert!(
+            sent.contains("/article") && !sent.contains("T0KEN"),
+            "{sent}"
+        );
+    }
+    select(&h, cx, article, "costs 12");
+    server.answer_url(
+        &format!("{}/find?q=costs%2012", service.origin),
+        lines("/find?q=costs%2012", &["What it costs"], &[]),
+    );
+    click_row(&h, cx, article, "offer-search");
+    let search = active(&h, cx);
+    shows(&h, cx, search, "What it costs").await;
+    let requests = server.requests.borrow();
+    let asked = requests.iter().filter(|r| r.url.contains("/find"));
+    for request in asked {
+        assert!(!request.url.contains("T0KEN"));
+        assert!(
+            !request
+                .headers
+                .iter()
+                .any(|(_, value)| value.contains("T0KEN"))
+        );
+    }
+}
+
+// --- The keyboard ------------------------------------------------------------------------------------
+
+#[gpui_kit::test]
+async fn who_stops_or_asks_again_with_the_keyboard_goes_on_in_the_field(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(Keys));
+    let page = document(&h, cx, &server, "/a", &["A page"]).await;
+    let mut parts = Vec::new();
+    for button in ["stop-answer", "stop", "ask-again", "reload"] {
+        let fails = matches!(button, "ask-again" | "reload");
+        parts.push(service.answers(if fails { 500 } else { 200 }));
+        if fails {
+            parts.pop();
+        }
+        launch(&h, cx, "When?", &[ProviderId::Local]);
+        let tab = active(&h, cx);
+        if fails {
+            shows(&h, cx, tab, "answered 500").await;
+            parts.push(service.answers(200));
+        } else {
+            parts.last().unwrap().send(&chat("At noon"));
+            shows(&h, cx, tab, "At noon").await;
+        }
+        let field = field_with_focus(&h, cx);
+        // Its square need not be the active one.
+        stage(&h, cx, StageMove::Focus(page));
+        tab_to(&h, cx, tab, button);
+        h.press(cx, "enter", 1);
+        assert_eq!(answering(&h, cx, tab), fails, "{button}");
+        assert_eq!(field_with_focus(&h, cx), field, "{button}");
+        assert_eq!(active(&h, cx), tab, "{button}");
+        h.types(cx, "Why?");
+        assert_eq!(in_field(&h, cx, &field).0, "Why?", "{button}");
+        stage(&h, cx, StageMove::Close(tab));
+    }
+    // With the pointer the focus stays where it was.
+    parts.push(service.answers(200));
+    launch(&h, cx, "When?", &[ProviderId::Local]);
+    let tab = active(&h, cx);
+    parts.last().unwrap().send(&chat("At noon"));
+    shows(&h, cx, tab, "At noon").await;
+    stage(&h, cx, StageMove::Focus(page));
+    h.press(cx, "secondary-a", 1);
+    click_row(&h, cx, tab, "stop-answer");
+    assert!(!answering(&h, cx, tab));
 }

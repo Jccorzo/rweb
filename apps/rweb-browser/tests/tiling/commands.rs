@@ -23,14 +23,14 @@ const LISTS: [List; 2] = [
 ];
 
 /// Has the window do `action`, as an item of the application's menus does.
-fn act(h: &Harness, cx: &mut TestAppContext, action: Box<dyn Action>) {
+pub(super) fn act(h: &Harness, cx: &mut TestAppContext, action: Box<dyn Action>) {
     let done = cx.update_window(h.window, |_, w, cx| w.dispatch_action(action, cx));
     done.expect("the window is open");
     drawn(h, cx);
 }
 
 /// The command that is called `title`.
-fn called(title: &str) -> &'static Command {
+pub(super) fn called(title: &str) -> &'static Command {
     let mut all = COMMANDS.iter();
     all.find(|c| c.title == title)
         .unwrap_or_else(|| panic!("no command {title}"))
@@ -125,7 +125,7 @@ fn desks(h: &Harness, cx: &mut TestAppContext) -> Desks {
 }
 
 /// Makes the window `width` by `height`.
-fn resize(h: &Harness, cx: &mut TestAppContext, width: f32, height: f32) {
+pub(super) fn resize(h: &Harness, cx: &mut TestAppContext, width: f32, height: f32) {
     cx.simulate_window_resize(h.window, size(px(width), px(height)));
     cx.run_until_parked();
     drawn(h, cx);
@@ -200,7 +200,10 @@ fn the_application_s_menus_are_every_command() {
         [
             ("rweb", "Quit rweb"),
             ("File", "Search or Ask, New Tab, Close Tab, -, Open Address"),
-            ("Edit", "Cut, Copy, Paste, Select All, -, Find"),
+            (
+                "Edit",
+                "Cut, Copy, Paste, Select All, -, Ask About the Selection, Search for the Selection, -, Find"
+            ),
             (
                 "View",
                 "Reload, Stop, -, Page Engine, Developer Tools, -, Keyboard Shortcuts, Invert Light and Dark"

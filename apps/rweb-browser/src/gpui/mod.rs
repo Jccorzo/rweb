@@ -64,6 +64,17 @@
 //! address and no history. Each question is a request of its own, which goes on in the bar and behind
 //! another desk, and ends with what wanted it. A window that asks nothing has no network for this.
 //!
+//! The text of the squares beside it goes with a question typed there, but for those the user locked or
+//! had it leave out: the footer has a chip for each. A passage selected in a document can be asked about,
+//! or looked for, with the buttons over it.
+//!
+//! # Links
+//!
+//! A link of a document, of an interactive page or of an answer opens where [`Tabs::follow`] says: in its
+//! square, or in another one beside it, as a result of a search and what the user clicks with the middle
+//! button or with the secondary key held, or opens with Enter and that key: then the square they read stays
+//! the active one.
+//!
 //! # Overlays
 //!
 //! An overlay of the browser's ([`Overlay`]: the engine popover of the URL bar's badge, the menu, the
@@ -142,7 +153,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Action, AnyElement, AnyWindowHandle, App, Context, Entity, EntityInputHandler, FocusHandle,
-    Focusable, PathPromptOptions, ScrollHandle, SharedString, Subscription, Task,
+    Focusable, PathPromptOptions, Pixels, Point, ScrollHandle, SharedString, Subscription, Task,
     TestSupportExt as _, Window, div, px,
 };
 use rweb_3d::gpui::{FetchFuture, ModelSource, Scene3dOptions, Scene3dView};
@@ -168,7 +179,7 @@ use crate::embedder::BrowserEmbedder;
 use crate::find::{FindBar, FindEvent};
 use crate::layers::{Overlay, covers};
 use crate::scroll::Key;
-use crate::tab::{BrowserTab, Slot};
+use crate::tab::{BrowserTab, Revision, Slot};
 use crate::tabs::Tabs;
 use crate::urlbar::TypingEvent;
 use crate::web::{TabKey, WebSurfaces};
@@ -176,10 +187,10 @@ use crate::web::{TabKey, WebSurfaces};
 use asking::{Question, Talk};
 use composer::{Composer, Services};
 pub use keys::{
-    Back, COMMANDS, CloseTab, Command, CopySelection, Cut, Dismiss, Find, FocusUrl, Forward, Group,
-    InvertLook, KEY_CONTEXT, NewTab, OnStage, PLAIN_KEYS, Paste, PlainKey, Quit, Reload,
-    ScrollBack, ScrollOn, SearchOrAsk, SelectAll, Stop, ToggleDevtools, ToggleEngineInfo,
-    ToggleMenu, ToggleShortcuts, init, menus, shortcut, shortcuts,
+    AskSelection, Back, COMMANDS, CloseTab, Command, CopySelection, Cut, Dismiss, Find, FocusUrl,
+    Forward, Group, InvertLook, KEY_CONTEXT, NewTab, OnStage, PLAIN_KEYS, Paste, PlainKey, Quit,
+    Reload, ScrollBack, ScrollOn, SearchOrAsk, SearchSelection, SelectAll, Stop, ToggleDevtools,
+    ToggleEngineInfo, ToggleMenu, ToggleShortcuts, init, menus, shortcut, shortcuts,
 };
 use overlays::Rows;
 use smoke::Smoke;
@@ -365,6 +376,11 @@ struct TabUi {
     talk: Option<Talk>,
     /// The field for its next question.
     question: Option<Question>,
+    /// The squares that had no text to go with its last question, with what they showed then
+    /// ([`Tabs::chips`]).
+    unread: Vec<(TabKey, Revision)>,
+    /// The user did something with what is selected in the document view: no buttons for it any more.
+    offer_taken: bool,
     /// The text fields of the interactive page shown.
     inputs: page::PageInputs,
     /// The images of the page shown.
@@ -540,6 +556,8 @@ pub struct BrowserWindow {
     overlay_focus: FocusHandle,
     /// The searches and AI services the user can ask.
     services: Services,
+    /// Where the left button of the pointer was let go last ([`asking::releases`]).
+    released: Option<Point<Pixels>>,
     /// Where the squares were in the last frame ([`BrowserWindow::stage_layout`]).
     layout: StageLayout,
     /// Where the bar and its pills were ([`BrowserWindow::bar_places`]): written as they are drawn.
@@ -630,6 +648,7 @@ impl BrowserWindow {
             overlay: None,
             overlay_focus: cx.focus_handle(),
             services: Services::default(),
+            released: None,
             layout: StageLayout::default(),
             places: Rc::default(),
             bar_scroll: ScrollHandle::new(),
@@ -890,7 +909,9 @@ impl BrowserWindow {
             let read = cx.subscribe(
                 &document,
                 move |this, _, ev: &DocumentFlowEvent, cx| match ev {
-                    DocumentFlowEvent::LinkClicked { href, .. } => this.follow_link(id, href, cx),
+                    DocumentFlowEvent::LinkClicked { href, split } => {
+                        this.follow(id, href, *split, cx)
+                    }
                     DocumentFlowEvent::LinkHovered { href } => {
                         this.link_hovered(id, href.clone(), cx)
                     }
@@ -898,7 +919,13 @@ impl BrowserWindow {
                         this.find.apply(FindEvent::Summary(*s));
                         cx.notify();
                     }
-                    DocumentFlowEvent::FindUpdated(_) | DocumentFlowEvent::SelectionChanged => {}
+                    DocumentFlowEvent::FindUpdated(_) => {}
+                    DocumentFlowEvent::SelectionChanged => {
+                        if let Some(ui) = this.ui.get_mut(&id) {
+                            ui.offer_taken = false;
+                        }
+                        cx.notify();
+                    }
                 },
             );
             self.ui.insert(
@@ -917,6 +944,8 @@ impl BrowserWindow {
                     shown: None,
                     talk: None,
                     question: None,
+                    unread: Vec::new(),
+                    offer_taken: false,
                     inputs: page::PageInputs::default(),
                     images: images::PageImages::default(),
                     texts: TextViews::new(window),
@@ -1302,6 +1331,12 @@ impl Render for BrowserWindow {
             .on_action(cx.listener(|this, a: &ToggleDevtools, window, cx| {
                 this.command(a, window, cx, Self::toggle_devtools)
             }))
+            .on_action(cx.listener(|this, a: &AskSelection, window, cx| {
+                this.command(a, window, cx, |this, _, cx| this.ask_selection(cx))
+            }))
+            .on_action(cx.listener(|this, a: &SearchSelection, window, cx| {
+                this.command(a, window, cx, |this, _, cx| this.search_selection(cx))
+            }))
             .on_action(cx.listener(|this, a: &InvertLook, window, cx| {
                 this.command(a, window, cx, |this, _, cx| {
                     this.set_look(this.look.inverted(), cx)
@@ -1361,6 +1396,7 @@ impl Render for BrowserWindow {
             .on_mouse_move(cx.listener(|this, _, _, cx| this.adopt_native_focus(cx)))
             .children(parts)
             .children(overlay)
+            .child(asking::releases(cx))
             // The last child, so that it hears a press whatever it is on.
             .child(stage::presses(cx, Self::pressed))
     }

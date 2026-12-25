@@ -74,7 +74,7 @@ fn push(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'static str) {
 }
 
 /// How strong the border around button `id` of square `tab` is: 1 while the keyboard has it.
-fn border(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'static str) -> f32 {
+fn border(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: impl Into<ElementId>) -> f32 {
     drawn(h, cx);
     h.frame(cx, |w, _| {
         let at = w.within(("square", tab)).find(id).bounds();
@@ -84,10 +84,11 @@ fn border(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'static str) -
 }
 
 /// Goes on with Tab until button `id` of square `tab` has the keyboard.
-pub(super) fn tab_to(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'static str) {
+pub(super) fn tab_to(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: impl Into<ElementId>) {
+    let id = id.into();
     for _ in 0..80 {
         h.press(cx, "tab", 1);
-        if border(h, cx, tab, id) > 0.99 {
+        if border(h, cx, tab, id.clone()) > 0.99 {
             return;
         }
     }
