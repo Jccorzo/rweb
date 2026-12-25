@@ -208,6 +208,16 @@ impl Scene3dView {
         }
     }
 
+    /// Ends what the pointer is doing, as if its button had been released where no release counts:
+    /// the camera is turned no further, and nothing is picked. For an embedder that stops drawing the
+    /// view while a button is held: the release is heard only while the view is drawn.
+    pub fn end_drag(&mut self, cx: &mut Context<Self>) {
+        let gesture = std::mem::replace(&mut self.gesture, Gesture::Idle);
+        if let Gesture::Pressed { dragged: true, .. } = gesture {
+            self.orbit(OrbitInput::DragEnd, cx);
+        }
+    }
+
     /// Picks at `(x, y)` in logical pixels from the view's top left, and emits the result.
     pub fn pick_at(&mut self, x: f32, y: f32, cx: &mut Context<Self>) -> Option<PickHit> {
         let s = self.viewport.scale();
