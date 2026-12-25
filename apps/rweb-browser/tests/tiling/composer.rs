@@ -1,6 +1,6 @@
 //! Where the user searches and asks: the composer, how it opens and closes and what it says of who gets
-//! what is typed in it; and the address field, which does the same. Nothing goes anywhere until the user has
-//! it.
+//! what is typed in it; the address field, which does the same; and what of a square can go to another
+//! service from its badge. Nothing goes anywhere until the user has it.
 
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _};
@@ -1574,4 +1574,281 @@ async fn what_is_typed_in_an_address_field_tells_nobody(cx: &mut TestAppContext)
     // An address the user was at is connected to ahead, as before.
     address(&h, cx, &search);
     assert!(!net.ahead.take().is_empty());
+}
+
+/// The entries of the popover that is open, each with its label.
+fn offered(h: &Harness, cx: &mut TestAppContext) -> Vec<(String, String)> {
+    drawn(h, cx);
+    h.frame(cx, |w, _| {
+        let elements = w.within("engine-info").elements().into_iter();
+        let entries = elements.filter_map(|e| {
+            let id = e.path().last()?.to_string();
+            let is_one = ["search-", "same-", "beside-", "elsewhere-"];
+            let label = e.label()?.to_owned();
+            is_one
+                .iter()
+                .any(|kind| id.starts_with(kind))
+                .then_some((id, label))
+        });
+        entries.collect()
+    })
+}
+
+/// Opens what the badge of `tab` says.
+fn open_badge(h: &Harness, cx: &mut TestAppContext, tab: TabKey) {
+    click_row(h, cx, tab, "engine-badge");
+    assert!(h.update(cx, |w, _| w.engine_info_open()));
+}
+
+const LOCKED: &str = "Locked: nothing of it goes to a service";
+
+#[gpui_kit::test]
+async fn a_badge_offers_what_goes_to_another_service(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    // Gemini is where it really is, and has no key here: the others are on this computer.
+    let mut registry = service.registry();
+    let default = ProviderRegistry::default();
+    registry.set(
+        default
+            .get(ProviderId::Gemini)
+            .expect("it is there")
+            .clone(),
+    );
+    let h = window_with(cx, &server, registry, Rc::new(NoKeys));
+    let page = |path: &str, title: &str| scripted::Answer::frames(&doc_bytes(path, title));
+    let own = format!("{}/find?q=high%20tide", service.origin);
+    server.answer_url(&own, page("/find", "Found"));
+    server.answer_url(
+        "https://kagi.com/search?q=high%20tide",
+        page("/search", "Kagi has"),
+    );
+    h.update(cx, |w, cx| w.submit(&own, cx));
+    h.ready(cx).await;
+    let results = active(&h, cx);
+
+    // Each other search for the same words, and each AI service beside, with where that is and what it lacks.
+    open_badge(&h, cx, results);
+    let beside = [
+        (
+            "beside-claude",
+            "Open Claude beside, on this computer, needs a key: set ANTHROPIC_API_KEY",
+        ),
+        (
+            "beside-gemini",
+            "Open Gemini beside, over the internet, needs a key: set GEMINI_API_KEY",
+        ),
+        (
+            "beside-chatgpt",
+            "Open ChatGPT beside, on this computer, needs a key: set OPENAI_API_KEY",
+        ),
+        ("beside-local", "Open Local beside, on this computer"),
+    ];
+    let searches = ["Kagi", "Google", "DuckDuckGo"].map(|name| {
+        let says = format!("Search {name}, over the internet, for “high tide”");
+        (format!("search-{}", name.to_lowercase()), says)
+    });
+    let beside = beside.map(|(id, says)| (id.to_owned(), says.to_owned()));
+    let all: Vec<_> = searches.into_iter().chain(beside.clone()).collect();
+    assert_eq!(offered(&h, cx), all);
+    // What it says of the page is still there, before all of them.
+    let first = h.frame(cx, |w, _| {
+        let popover = w.within("engine-info");
+        let close = popover.find("engine-info-close").bounds();
+        close.bottom() < popover.find("search-kagi").bounds().top()
+    });
+    assert!(first);
+    // A search looks for the same in this square.
+    h.frame(cx, |w, cx| w.click("search-kagi", cx));
+    drawn(&h, cx);
+    assert!(!h.update(cx, |w, _| w.engine_info_open()));
+    h.ready(cx).await;
+    assert_eq!(
+        (active(&h, cx), h.document_title(cx)),
+        (results, "Kagi has".into())
+    );
+    assert_eq!(h.update(cx, |w, _| w.tabs().len()), 1);
+
+    // Another page has no words to look for. A conversation opens beside it, and nothing is asked.
+    server.answer_url("http://localhost:4000/a", page("/a", "A"));
+    h.update(cx, |w, cx| w.submit("localhost:4000/a", cx));
+    h.ready(cx).await;
+    open_badge(&h, cx, results);
+    assert_eq!(offered(&h, cx), beside);
+    h.frame(cx, |w, cx| w.click("beside-local", cx));
+    drawn(&h, cx);
+    let talks = active(&h, cx);
+    let on_screen = h.update(cx, |w, _| w.tabs().desks().on_screen());
+    assert_eq!(on_screen, [results, talks]);
+    assert!(!h.update(cx, |w, _| w.has_asked()));
+    open_badge(&h, cx, talks);
+    assert_eq!(
+        offered(&h, cx),
+        beside,
+        "nothing was asked that could be again"
+    );
+    h.press(cx, "escape", 1);
+
+    // What it was asked can be asked of the others. It goes there, with the passage if there is one, and
+    // nothing of what the user has open.
+    let part = service.answers(200);
+    h.types(cx, "When?");
+    h.press(cx, "enter", 1);
+    part.send(&chat("At noon."));
+    shows(&h, cx, talks, "At noon.").await;
+    open_badge(&h, cx, talks);
+    let same = [
+        (
+            "same-claude",
+            "Ask Claude the same, on this computer: “When?”, needs a key: set ANTHROPIC_API_KEY",
+        ),
+        (
+            "same-gemini",
+            "Ask Gemini the same, over the internet: “When?”, needs a key: set GEMINI_API_KEY",
+        ),
+        (
+            "same-chatgpt",
+            "Ask ChatGPT the same, on this computer: “When?”, needs a key: set OPENAI_API_KEY",
+        ),
+    ];
+    let same = same.map(|(id, says)| (id.to_owned(), says.to_owned()));
+    let all: Vec<_> = same.into_iter().chain(beside).collect();
+    assert_eq!(offered(&h, cx), all);
+    h.frame(cx, |w, cx| w.click("same-gemini", cx));
+    drawn(&h, cx);
+    let other = active(&h, cx);
+    let on_screen = h.update(cx, |w, _| w.tabs().desks().on_screen());
+    assert!(on_screen.contains(&talks) && on_screen.contains(&other) && other != talks);
+    let missing = "When?\nGemini needs a key: set GEMINI_API_KEY.";
+    assert_eq!(said(&h, cx, other), missing);
+    // The one it came from is asked in the other's place.
+    let part = service.answers(200);
+    open_badge(&h, cx, other);
+    h.frame(cx, |w, cx| w.click("same-local", cx));
+    part.send(&chat("Once more."));
+    let again = active(&h, cx);
+    shows(&h, cx, again, "Once more.").await;
+    let messages = serde_json::json!([{ "role": "user", "content": "When?" }]);
+    let asked = service.asked();
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[1].body["messages"], messages);
+}
+
+#[gpui_kit::test]
+async fn a_locked_square_offers_nothing_at_its_badge(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(Keys));
+    let own = format!("{}/find?q=tide", service.origin);
+    let page = scripted::Answer::frames(&doc_bytes("/find", "Found"));
+    server.answer_url(&own, page);
+    h.update(cx, |w, cx| w.submit(&own, cx));
+    h.ready(cx).await;
+    let results = active(&h, cx);
+    let part = service.answers(200);
+    let talks = talk(&h, cx, ProviderId::Local);
+    h.types(cx, "When?");
+    h.press(cx, "enter", 1);
+    part.send(&chat("At noon."));
+    shows(&h, cx, talks, "At noon.").await;
+    let locked = vec![("elsewhere-locked".to_owned(), LOCKED.to_owned())];
+    for tab in [results, talks] {
+        // Locked while it is open: what it offered is gone with the next frame.
+        open_badge(&h, cx, tab);
+        assert!(offered(&h, cx).len() >= 7);
+        let lock = StageMove::ToggleLock(tab);
+        h.update(cx, |w, cx| w.apply_stage(lock.clone(), cx))
+            .expect("it is locked");
+        assert_eq!(offered(&h, cx), locked);
+        // It says what it is all the same.
+        let says = h.frame(cx, |w, _| w.find("engine-info").label().map(str::to_owned));
+        assert!(says.is_some_and(|says| !says.is_empty()));
+        h.press(cx, "escape", 1);
+        stage(&h, cx, lock);
+    }
+    // Locked between the frame that drew it and the press.
+    open_badge(&h, cx, results);
+    let (of_pages, tabs) = (
+        server.requests.borrow().len(),
+        h.update(cx, |w, _| w.tabs().len()),
+    );
+    let at = h.frame(cx, |w, _| {
+        w.within("engine-info")
+            .find("search-kagi")
+            .bounds()
+            .center()
+    });
+    let view = h.view.clone();
+    let clicked = cx.update_window(h.window, |_, w, cx| {
+        use gpui_kit::{MouseDownEvent, MouseUpEvent};
+        let lock = StageMove::ToggleLock(results);
+        view.update(cx, |b, cx| b.apply_stage(lock, cx))
+            .expect("it is locked");
+        let down = MouseDownEvent {
+            position: at,
+            click_count: 1,
+            ..Default::default()
+        };
+        let up = MouseUpEvent {
+            position: at,
+            click_count: 1,
+            ..Default::default()
+        };
+        w.dispatch_event(down.to_platform_input(), cx);
+        w.dispatch_event(up.to_platform_input(), cx);
+    });
+    clicked.expect("the window is open");
+    drawn(&h, cx);
+    let notice = h.update(cx, |w, _| {
+        w.tabs().tab(results).unwrap().notice().map(str::to_owned)
+    });
+    assert!(notice.is_some_and(|why| why.contains("nothing of it goes to a service")));
+    assert_eq!(server.requests.borrow().len(), of_pages);
+    assert_eq!(h.update(cx, |w, _| w.tabs().len()), tabs);
+    assert_eq!(service.asked().len(), 1);
+}
+
+#[gpui_kit::test]
+async fn a_badge_is_gone_through_with_the_keyboard_however_small_the_window(
+    cx: &mut TestAppContext,
+) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
+    let own = format!("{}/find?q=tide", service.origin);
+    let page = scripted::Answer::frames(&doc_bytes("/find", "Found"));
+    server.answer_url(&own, page);
+    h.update(cx, |w, cx| w.submit(&own, cx));
+    h.ready(cx).await;
+    let tab = active(&h, cx);
+    for (width, height) in [(1000., 700.), (330., 260.)] {
+        cx.simulate_window_resize(h.window, size(px(width), px(height)));
+        cx.run_until_parked();
+        open_badge(&h, cx, tab);
+        let mut stops = vec!["engine-info-close"];
+        stops.extend(["search-kagi", "search-google", "search-duckduckgo"]);
+        stops.extend([
+            "beside-claude",
+            "beside-gemini",
+            "beside-chatgpt",
+            "beside-local",
+        ]);
+        // Round, by the first again.
+        for id in stops.iter().chain(&stops[..2]) {
+            h.press(cx, "down", 1);
+            drawn(&h, cx);
+            let (focused, seen) = h.frame(cx, |w, _| {
+                let popover = w.find("engine-info").bounds();
+                let entry = w.within("engine-info").find(*id);
+                let at = entry.bounds();
+                let seen = at.top() >= popover.top() && at.bottom() <= popover.bottom();
+                (entry.focused() == Some(true), seen)
+            });
+            assert!(focused && seen, "{id} at {width} by {height}");
+        }
+        h.press(cx, "escape", 1);
+        assert!(!h.update(cx, |w, _| w.engine_info_open()));
+    }
+    open_badge(&h, cx, tab);
+    h.press(cx, "shift-tab", 1);
+    h.press(cx, "enter", 1);
+    drawn(&h, cx);
+    assert_eq!(what_shows(&h, cx), [own, "Local".to_owned()]);
 }
