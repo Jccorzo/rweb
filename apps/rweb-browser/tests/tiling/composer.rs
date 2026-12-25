@@ -437,6 +437,32 @@ async fn secondary_k_is_the_page_s_when_the_page_bound_it(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+async fn a_key_that_leads_to_another_page_is_over_there(cx: &mut TestAppContext) {
+    use rweb_protocol::frame::StreamFlags;
+    use rweb_runtime::ahead::{AheadEntry, AheadPhase};
+    let server = scripted::Server::default();
+    for path in ["/b", "/c"] {
+        let ahead = data_stream(StreamFlags::FRAME_ONLY, path, path, None);
+        server.answer(path, scripted::Answer::frames(&ahead));
+    }
+    let h = open_links(cx, &server).await;
+    cx.executor().advance_clock(Duration::from_millis(500));
+    h.until(cx, "both links to be held", |w, _| {
+        let held = |e: &&AheadEntry| matches!(e.phase, AheadPhase::Held { .. });
+        w.active().ahead().iter().filter(held).count() == 2
+    })
+    .await;
+    // The page it leads to shows at once, and did not bind the key.
+    let (load, _body) = scripted::Answer::fed();
+    server.answer("/c", load);
+    h.press(cx, "secondary-k", 1);
+    assert_eq!(h.document_title(cx), "/c");
+    assert!(!is_open(&h, cx));
+    h.press(cx, "secondary-k", 1);
+    assert!(is_open(&h, cx));
+}
+
+#[gpui_kit::test]
 async fn an_html_page_with_the_keyboard_keeps_secondary_k(cx: &mut TestAppContext) {
     let (h, _views) = html_squares(cx).await;
     let native = Rc::new(FakeWebViews::default());
@@ -521,12 +547,18 @@ async fn an_empty_desk_shows_the_composer_and_a_url_or_a_smoke_run_never_does(
         .expect("one more");
     assert_eq!((is_open(&h, cx), desks(&h, cx).0), (true, 3));
     h.press(cx, "escape", 1);
-    // One tab of several leaves another, and a new tab has its address field.
+    // One tab of several leaves another, and an empty tab that was asked for is there without it: a new
+    // one has its address field.
     h.new_tab(cx);
     let new = active(&h, cx);
     assert!(!is_open(&h, cx) && typing(&h, cx, new));
     h.press(cx, "secondary-w", 1);
     assert!(!is_open(&h, cx));
+    h.update(cx, |w, cx| {
+        let beside = StageMove::Open { beside: None };
+        w.apply_stage(beside, cx).expect("there is room");
+        assert!(!w.composer_open());
+    });
 
     // A window by itself, one with a URL, and a smoke run whatever becomes of its tab.
     let h = open(cx, Rc::new(server.clone()));
@@ -582,6 +614,11 @@ async fn escape_closes_the_composer_and_nothing_else(cx: &mut TestAppContext) {
     let half = in_field(&h, cx, &address).0;
     compose(&h, cx);
     h.types(cx, "tides");
+    // A press on it, beside its field and its buttons, leaves it as it is, with the caret in the field.
+    let words = h.frame(cx, |w, _| w.find("composer-says").bounds());
+    press_at(&h, cx, words.center());
+    assert!(is_open(&h, cx));
+    assert_eq!(typed(&h, cx), "tides");
     // A click beside it closes it too, and does nothing else.
     press_at(&h, cx, point(px(20.), px(690.)));
     assert_eq!(now(&h, cx), (false, false));
@@ -718,8 +755,12 @@ async fn the_keys_go_through_the_composer(cx: &mut TestAppContext) {
         h.press(cx, key, 1);
         assert_eq!(at(&h, cx), on("Kagi"), "{key}");
     }
-    // Round, by the button of the desk and the field.
+    // Round, by the button of the desk and the field. A click goes to the field too.
     h.press(cx, "up", 1);
+    assert_eq!(field_with_focus(&h, cx), field);
+    h.press(cx, "down", 1);
+    let line = h.frame(cx, |w, _| w.find("composer-field").bounds());
+    press_at(&h, cx, line.center());
     assert_eq!(field_with_focus(&h, cx), field);
     h.press(cx, "up", 1);
     assert_eq!(at(&h, cx), on("On a fresh desk"));

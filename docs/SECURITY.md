@@ -468,6 +468,8 @@ guest module or web view takes part.
 
 - A key is looked up when a request is made (`SecretLookup`; the process's environment by default)
   and goes in one header of that request, never in a URL or a body. It is not stored anywhere else.
+  The composer looks it up too, once for each service it shows, to say whether there is one, and keeps
+  nothing of it.
 - It goes to the address of its own service only. An address is `https`, or plain `http` to a loopback
   host; there is no way to make one that is neither (`Endpoint`), and the native fetcher refuses it
   again. A redirect is not followed, to another origin or within the same: it is an error.

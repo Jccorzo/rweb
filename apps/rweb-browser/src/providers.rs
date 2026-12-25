@@ -9,7 +9,8 @@
 //! [`MAX_LAUNCH_PROVIDERS`] services, named by a prefix (`!g`, `@claude`) or selected before.
 //!
 //! A service in the cloud needs a key. The browser looks it up by name when it makes a request
-//! ([`SecretLookup`]) and keeps it nowhere else: [`Secret`] never shows its text, and an
+//! ([`SecretLookup`]), and to say beforehand whether there is one ([`AiService::lacks`]), and keeps it
+//! nowhere else: [`Secret`] never shows its text, and an
 //! [`Endpoint`] is HTTPS, or plain HTTP to this machine, so no key leaves in the clear. What sends
 //! it is [`crate::ai`].
 
@@ -978,7 +979,8 @@ impl fmt::Debug for Secret {
     }
 }
 
-/// Where keys are kept. The browser asks for one when it makes a request that needs it.
+/// Where keys are kept. The browser asks for one when it makes a request that needs it, and to tell the
+/// user that it is missing.
 pub trait SecretLookup {
     /// The key called `name` ([`ProviderKind::CloudAi`]'s), if there is one.
     fn secret(&self, name: &str) -> Option<Secret>;
