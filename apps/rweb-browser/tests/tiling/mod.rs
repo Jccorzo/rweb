@@ -8,6 +8,7 @@ mod find;
 mod focus;
 mod gestures;
 mod given_back;
+mod keyboard;
 mod pointer;
 mod remembers;
 mod rooms;
