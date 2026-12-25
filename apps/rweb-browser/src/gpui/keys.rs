@@ -497,8 +497,10 @@ impl BrowserWindow {
         // An item of the application's menus comes with no key, by which that would be known.
         self.adopt_native_focus(cx);
         if Command::of(action).is_some_and(|c| (c.offered)(self, window, cx)) {
-            self.leave_overlay(window, cx);
-            act(self, window, cx);
+            self.uncover(|w| {
+                w.leave_overlay(window, cx);
+                act(w, window, cx);
+            });
         }
     }
 
@@ -533,8 +535,10 @@ impl BrowserWindow {
     ) {
         self.adopt_native_focus(cx);
         if let Some(mv) = self.stage_move(command, window) {
-            self.leave_overlay(window, cx);
-            let _ = self.apply_stage(mv, cx);
+            self.uncover(|w| {
+                w.leave_overlay(window, cx);
+                let _ = w.apply_stage(mv, cx);
+            });
         }
     }
 

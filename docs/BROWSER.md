@@ -711,9 +711,10 @@ On macOS:
   when the area or the display's scale changed: window resizes, a square's new size, the find bar,
   prompts and the devtools drawer change the area, never cover it. What is clipped of an area does
   not count.
-- Nothing but an [overlay](#overlays) of the browser's is drawn over a page area; while one is
-  open, the web views are hidden and the areas show the page's title and address instead (no image
-  of the page). Text field menus and the file dialog are windows of their own, above the web view.
+- Nothing is drawn over a page area but an [overlay](#overlays) of the browser's, and what the user drags,
+  with the mark of where it goes. Meanwhile the web views are hidden and the areas show the page's title
+  and address instead (no image of the page). They show again once each is in its place. Text field menus
+  and the file dialog are windows of their own, above the web view.
 - A web view is shown exactly while its tab is on screen, from when the window has drawn the tab's
   square and told the web view its place. Where one tab alone takes the place of another, it shows
   there at once. Making another tab the active one moves the
@@ -845,13 +846,16 @@ closed, web views shown and hidden, timers set, a search result loaded.
   a release that the window does not hear, with the next move of the pointer. Meanwhile no page hears of
   the pointer, or of a key it bound, and no web view shows, since it would be drawn over the card. A
   gutter is beside the web views, which stay and follow. When the stage changes meanwhile, by a key or a
-  page, what is dragged is dragged on, unless its tab is gone.
+  page, what is dragged is dragged on, unless its tab is gone. A gutter is let go of where it is, and Escape
+  does not put it back any more, when there are other squares or when they get other room: the window
+  changed its size, or the devtools drawer opened.
 - **Clicks.** A click on a pill makes its square the active one. A docked tab comes in the place of the one
   square there is, or beside several (`Desks::to_show`); with command (control on Linux) held it comes
   beside in any case. A click on a dot brings that desk to the front, with its squares and what was active
   on it. A double click on a header shows its square alone, and the next one brings the tabs in the bar
   beside it. A double click beside the squares spreads them evenly, or brings those in the bar on an empty
-  stage.
+  stage. The button that closes a tab does nothing for the second of two quick clicks when the first was on
+  something else, which may have brought the button under the pointer.
 - **The buttons of the mouse that go back and forward** do that in the square under the pointer, wherever on it
   that is, and make it the active one as any press does. On the bar, on a gutter and beside the squares they
   do nothing, nor under an overlay or while something is dragged. Those pressed on a web view are the

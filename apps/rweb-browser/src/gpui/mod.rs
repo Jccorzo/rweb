@@ -522,6 +522,9 @@ pub struct BrowserWindow {
     overlay: Option<Overlay>,
     /// What holds all of that overlay. Another one has another.
     overlay_focus: FocusHandle,
+    /// What lay over the squares is gone and they moved: no web view is in its place before the next
+    /// frame ([`BrowserWindow::uncover`]).
+    unplaced: bool,
     /// The rows of the menu or of the sheet of shortcuts, while that is open.
     rows: Rows,
     /// Where the squares were in the last frame ([`BrowserWindow::stage_layout`]).
@@ -606,6 +609,7 @@ impl BrowserWindow {
             pointer: gestures::Pointer::default(),
             overlay: None,
             overlay_focus: cx.focus_handle(),
+            unplaced: false,
             rows: Rows::default(),
             layout: StageLayout::default(),
             places: Rc::default(),
@@ -692,9 +696,9 @@ impl BrowserWindow {
 
     /// How many overlays the window draws over the squares now (no web view shows while one
     /// does). Computed from the window's state, and handed to [`WebSurfaces::set_overlays`]
-    /// whenever it changes.
+    /// whenever it changes. When one goes and the squares move, it counts until the next frame.
     pub fn overlays(&self) -> usize {
-        covers(self.overlay, &self.drag)
+        covers(self.overlay, &self.drag) + usize::from(self.unplaced)
     }
 
     fn sync_overlays(&self) {
@@ -1215,14 +1219,13 @@ impl Render for BrowserWindow {
             .flex()
             .flex_col()
             .child(stage)
-            .children(self.render_devtools(window))
+            .children(self.render_devtools(window, cx))
             .into_any_element();
         let parts = match edge {
             DockEdge::Top | DockEdge::Left => [bar, rest],
             DockEdge::Bottom | DockEdge::Right => [rest, bar],
         };
         let overlay = self.render_overlay(window, cx);
-        self.sync_overlays();
         // What this frame leaves out may be what has the focus.
         self.seen = window.focused(cx);
         if !self.focus.is_focused(window) {
@@ -1334,6 +1337,7 @@ impl Render for BrowserWindow {
             .children(parts)
             .children(overlay)
             .children(self.render_drag(window))
+            .child(stage::when_placed(cx))
             // The last child, so that it hears of the pointer whatever that is on.
             .child(gestures::ears(cx))
     }

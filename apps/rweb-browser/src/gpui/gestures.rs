@@ -13,7 +13,7 @@
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, DispatchPhase, HitboxBehavior, MouseButton, MouseDownEvent,
+    AnyElement, ClickEvent, Context, DispatchPhase, HitboxBehavior, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, NavigationDirection, Pixels, Point, Rgba, SharedString,
     TestSupportExt as _, Window, anchored, canvas, div, point, px, rgba,
 };
@@ -55,13 +55,15 @@ pub(super) enum Handle {
     Gutter(Gutter),
 }
 
-/// What a double click does something to.
+/// What it matters for whether two clicks in a row were both on it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Twice {
     /// The header of this square.
     Header(TabKey),
     /// The stage, where no square is.
     Ground,
+    /// The button that closes this tab.
+    Close(TabKey),
 }
 
 /// What is known of the pointer besides what it drags ([`StageDrag`]).
@@ -72,8 +74,10 @@ pub(super) struct Pointer {
     dragged: bool,
     /// How many presses there were, of any button.
     presses: u64,
-    /// What was pressed last of what a double click does something to, and with which press.
+    /// What was pressed last of what [`Twice`] names, and with which press.
     last: Option<(Twice, u64)>,
+    /// The press on the button that closes a tab came right after one on something else.
+    stray: bool,
 }
 
 impl Pointer {
@@ -154,6 +158,18 @@ impl BrowserWindow {
         f(&mut self.drag, &ground)
     }
 
+    /// Does `f`, which uncovers the squares and may move them. When it does, the web views show again with
+    /// the next frame, which places them: until then they would lie where their squares were.
+    pub(super) fn uncover<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let covered = self.overlays() > 0;
+        let before = self.tabs.desks().clone();
+        self.unplaced = covered;
+        let done = f(self);
+        self.unplaced = covered && *self.tabs.desks() != before;
+        self.sync_overlays();
+        done
+    }
+
     /// A button of the pointer was pressed on `handle`, or on a button that is on it. Neither takes the
     /// focus from where it is, and only the left one drags.
     fn grabbed(
@@ -212,7 +228,7 @@ impl BrowserWindow {
     ) {
         let at = at(event.position);
         let squares = self.layout_now(window).rects;
-        if !self.stage_rect(window).contains(at) || squares.values().any(|r| r.contains(at)) {
+        if squares.values().any(|r| r.contains(at)) {
             return;
         }
         self.chrome_pressed(window, cx);
@@ -247,6 +263,18 @@ impl BrowserWindow {
         if let MouseButton::Navigate(direction) = event.button {
             self.history_pressed(direction, at(event.position), window, cx);
         }
+    }
+
+    /// The button that closes tab `id` was pressed.
+    pub(super) fn close_pressed(&mut self, id: TabKey, event: &MouseDownEvent) {
+        let count = event.click_count;
+        self.pointer.stray = self.pointer.clicks(Twice::Close(id), count) < count;
+    }
+
+    /// Whether `click` on that button closes the tab. The second of two clicks does not when the first was
+    /// on something else: that brought the button under the pointer.
+    pub(super) fn closes(&self, click: &ClickEvent) -> bool {
+        click.is_keyboard() || !self.pointer.stray
     }
 
     /// The button of the mouse that goes back or forward was pressed `at` a point: the square there goes,
@@ -288,16 +316,22 @@ impl BrowserWindow {
         if self.drag.held().is_none() {
             return false;
         }
-        if event.pressed_button != Some(MouseButton::Left) {
+        // Of several buttons that are held a platform names one, and not the same one on each.
+        if event.pressed_button.is_none() {
             // It was let go of where the window does not hear it.
+            self.pointer.dragged = false;
             self.give_up_drag(cx);
             return false;
         }
         let to = at(event.position);
+        let before = self.drag.clone();
         let resize = self.over_ground(window, |drag, ground| drag.moved(to, ground));
         let drags = self.drag.is_moving();
         self.pointer.dragged |= drags;
-        self.drag_changed(resize, cx);
+        // Some platforms send the last move again and again while a button is held.
+        if self.drag != before {
+            self.drag_changed(resize, cx);
+        }
         drags
     }
 
@@ -317,16 +351,18 @@ impl BrowserWindow {
             return dragged;
         }
         let to = at(event.position);
-        let mv = match self.over_ground(window, |drag, ground| drag.release(to, ground)) {
-            Released::Click(press) => {
-                self.clicked(&press, cx);
-                return false;
-            }
-            Released::Drop(mv) => Some(mv),
-            Released::Nothing => None,
-        };
-        self.drag_changed(mv, cx);
-        true
+        self.uncover(|w| {
+            let mv = match w.over_ground(window, |drag, ground| drag.release(to, ground)) {
+                Released::Click(press) => {
+                    w.clicked(&press, cx);
+                    return false;
+                }
+                Released::Drop(mv) => Some(mv),
+                Released::Nothing => None,
+            };
+            w.drag_changed(mv, cx);
+            true
+        })
     }
 
     /// Does what a click on what `press` took hold of does. That of an address is its own.
