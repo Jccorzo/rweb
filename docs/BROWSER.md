@@ -975,13 +975,42 @@ while an answer comes stops that answer, keeps what had come, and what still arr
 dropped. No two requests have the same generation, so what arrives for a conversation that another
 took the place of is not taken for the other's. Dropping the stream ends the request.
 
+**Who speaks** is said in the document, and nothing else of the browser's is. A question of one line with at
+most 120 characters is a heading of level 2, and a longer one a paragraph in bold for each of its lines.
+There is a rule before each but the first; `last_question_block` is that rule, where the view goes when a
+question was asked. Below the question is the passage it is about, as a quotation, then in italics who
+answers and with how many squares ("Claude, with 2 squares"), and then the answer, whose headings are two
+levels down. An answer that is not the last one and is not whole says so there: "Claude, stopped by you",
+"Claude, cut at its longest answer", or "Claude, no answer". No title of a page is in the document. While an
+answer grows only the blocks at its end change, so the view keeps the layouts of the others, the place and
+the selection. Another service that is told of a conversation gets what was said without these lines.
+
+**How it stands** is `AiConversation::standing`: one `Standing`, made each time of what the conversation holds.
+`Standing::says` has the words for it, a sentence or two, and `Standing::act` what the user can do: stop,
+try again or start another. The words go by the kind of what happened and have nothing in them that the
+service or the system said, which is in the [developer tools](#devtools) of the tab and nowhere else. The
+window says them in a line below the field of the next question.
+
+| It stands | What is said | What can be done |
+|---|---|---|
+| nothing has come yet | "Waiting for Claude…", after 5 seconds with the seconds | Stop |
+| the answer comes | "Claude is answering…", and with text in the field what Enter does | Stop |
+| the user stopped it | "You stopped this answer." | Try again |
+| the service was not reached | whether to look at the connection or, for a service on this computer, where nothing answers | Try again |
+| the key is missing, or is none | the variable to set, and that nothing was sent | |
+| the service did not take the key, pointed elsewhere, declined, is too busy or had an error | which of these | Try again |
+| the answer broke off, has no text, cannot be read, or is longer than what is given or kept of one | which of these | Try again |
+| the conversation takes no more questions | that it is full | Start another |
+
+"Try again" (`retry`) asks the last question again when it has no whole answer. What there is of one goes
+then, whether the user stopped it, it broke off, or it was cut at the longest the service gives or the browser
+keeps; a whole answer is never dropped. When the question cannot be asked, for its key or for a square that
+was locked or left out since, what there is stays.
+
 - An answer is read as Markdown: headings, lists, tables, code, quotations and links to addresses the
   browser opens. HTML in it is text, and an image is a link, never loaded
   ([`SECURITY.md`](SECURITY.md#ai-services)).
-- Without a key the question waits and the conversation says which variable to set; `retry` asks it
-  once there is one, and again after a failure. A service that declines to answer, an answer cut off
-  and an error of the service each say so, in the service's words where it has some, with an ellipsis
-  for a word that has a part of the key in it.
+- Without a key the question waits, and goes with the next one or with `retry` once there is one.
 - The requests go over a network thread of their own (`rweb_browser::ai::network`): the native
   fetcher and its TLS, as for pages, but with no cookie jar, and it waits up to five minutes for the
   next part of an answer, as a model may have to be read from the disk first.
@@ -1126,7 +1155,10 @@ and grants the page nothing:
   came down (never its token). Pages fetched ahead are not here: the first section lists them.
 - **Cookies.** The cookies that go to the page's host: name, host-only or `Domain`, path,
   `Secure`, `HttpOnly`, `SameSite` and expiry, and the value unless the cookie is `HttpOnly`.
-- **Diagnostics.** The current error and the page's recent diagnostics.
+- **Diagnostics.** The current error and the page's recent diagnostics. Of a conversation, why its last
+  question has no whole answer: the host that was asked, the status and what the service said, or what the
+  system says of the connection (`api.example.com: the service answered 429: Slow down`), on one line of a
+  bounded length, with an ellipsis for a word that has a part of the key in it.
 
 The console of a guest page shows its `log` records: lines of output as `out`, lines of error
 output and panic messages (`panicked: …`) as `err`, at most 64 lines per call and 4096 bytes per
