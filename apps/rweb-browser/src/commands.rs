@@ -79,7 +79,10 @@ impl StageCommand {
         // With an empty stage the active tab is one in the bar, which the user does not see.
         let active = desks.current().active();
         let square = active.filter(|tab| desks.is_on_screen(*tab));
-        let narrow = |mode| desks.is_narrow().then_some(StageMove::SetMobileMode(mode));
+        let narrow = |mode| {
+            let mv = StageMove::SetMobileMode(mode);
+            desks.one_or_two().filter(|other| *other == mv)
+        };
         match self {
             Self::NextSquare => {
                 let on_screen = desks.on_screen();
@@ -94,7 +97,8 @@ impl StageCommand {
             Self::Alone => square.map(StageMove::Solo),
             Self::Spread => Some(StageMove::Spread),
             Self::AloneOrSpread => desks.solo_or_spread(square?),
-            Self::Balance => Some(StageMove::ResetBalancedGrid),
+            // A narrow window shows its squares as large as each other, whatever the splits are.
+            Self::Balance => (!desks.is_narrow()).then_some(StageMove::ResetBalancedGrid),
             Self::Carry(toward) => desks.carry(toward, rects),
             Self::Wider => desks.grow(SplitAxis::Row, GROWS_BY),
             Self::Narrower => desks.grow(SplitAxis::Row, -GROWS_BY),
@@ -277,6 +281,50 @@ mod tests {
         assert_eq!(active(&desks), first);
         go(&mut desks, OneSquare);
         assert_eq!(desks.on_screen(), [first]);
+    }
+
+    #[test]
+    fn what_a_narrow_window_would_not_show_is_not_offered() {
+        // One square: there is no other to show.
+        let mut desks = squares(1);
+        desks.apply(StageMove::Resized(500.0)).unwrap();
+        assert_eq!(to_move(&desks, TwoSquares), None);
+        assert_eq!(to_move(&desks, OneSquare), None);
+        // Which is what the button for it says.
+        let mut desks = squares(4);
+        go(&mut desks, Wider);
+        desks.apply(StageMove::Resized(500.0)).unwrap();
+        assert_eq!(to_move(&desks, TwoSquares), desks.one_or_two());
+        // How the squares lie besides, and how large they are, is not to be seen.
+        for tab in desks.current().squares() {
+            desks.apply(StageMove::Focus(tab)).unwrap();
+            for command in [Balance].into_iter().chain(SIDES.map(Carry)) {
+                assert_eq!(to_move(&desks, command), None, "{command:?}");
+            }
+        }
+        go(&mut desks, TwoSquares);
+        assert_eq!(to_move(&desks, Balance), None);
+        // One above the other: they change places, and no other comes for one of them.
+        let stage = desks.current().squares();
+        for (at, tab) in stage.into_iter().enumerate() {
+            let mut desks = desks.clone();
+            desks.apply(StageMove::Focus(tab)).unwrap();
+            let [above, below] = desks.on_screen()[..] else {
+                panic!()
+            };
+            let (way, other) = match tab == above {
+                true => (SplitSide::Bottom, SplitSide::Top),
+                false => (SplitSide::Top, SplitSide::Bottom),
+            };
+            for side in [SplitSide::Left, SplitSide::Right, other] {
+                assert_eq!(to_move(&desks, Carry(side)), None, "{at} to {side:?}");
+            }
+            go(&mut desks, Carry(way));
+            assert_eq!(desks.on_screen(), [below, above], "{at}");
+            assert_eq!(active(&desks), tab);
+            go(&mut desks, Carry(other));
+            assert_eq!(desks.on_screen(), [above, below], "{at}, and back");
+        }
     }
 
     #[test]

@@ -851,8 +851,9 @@ impl Desks {
     }
 
     /// What moves the active square `toward` a side: it changes places with its neighbour there, or,
-    /// with none there, goes to that side of the nearest square there is. `rects` is where the squares
-    /// on screen are ([`Desks::layout`]).
+    /// with none there, goes to that side of the nearest square there is. A narrow window shows the
+    /// squares one above the other however they lie, so there it only changes places. `rects` is where
+    /// the squares on screen are ([`Desks::layout`]).
     pub fn carry(
         &self,
         toward: SplitSide,
@@ -862,6 +863,7 @@ impl Desks {
         let tab = desk.active().filter(|tab| desk.is_on_stage(*tab))?;
         let drop = match spatial_neighbor(tab, toward, rects) {
             Some(neighbor) => (neighbor, DropAction::Swap),
+            None if self.is_narrow() => return None,
             None => {
                 let (x, y) = rects.get(&tab)?.center();
                 let far = |rect: &TileRect| (rect.center().0 - x).hypot(rect.center().1 - y);
@@ -1019,6 +1021,10 @@ impl Desks {
                 match drop {
                     Some((target, DropAction::Swap)) => {
                         desk.tree = desk.tree.take().map(|t| t.swap(target, tab));
+                        // A narrow window shows the same places as before.
+                        if desk.first == Some(tab) {
+                            desk.first = Some(target);
+                        }
                         effects.extend(docked.then_some(FlyToBar(target)));
                     }
                     Some((target, DropAction::Split(side))) if !docked => {
