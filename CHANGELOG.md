@@ -937,8 +937,9 @@ Nothing is on crates.io; every crate has `publish = false`.
     Nothing moves where motion is to be reduced, and no frame is drawn for motion while nothing moves
     (`BrowserWindow::is_moving`);
   - a header is one row, as high whatever it shows, with as much as its width has room for
-    (`header::HeaderRoom`): the badge, the host and the lock are in every one. How far a load has come
-    is a line along its edge, and what went wrong stands where the path was;
+    (`header::HeaderRoom`): the badge, the host and the lock are in every one, and the buttons that put
+    the square in the bar or show it alone stay longer than back, forward and reload. How far a load has
+    come is a line along its edge, and what went wrong stands where the path was;
   - what a page asks for can be read and answered however small its square is: the page area gives way
     to it, and then it scrolls. "Deny" is the first answer. `BrowserWindow::focus_prompt` brings the
     keyboard to it;

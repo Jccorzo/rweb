@@ -101,16 +101,17 @@ async fn a_header_is_there_however_small_the_square(cx: &mut TestAppContext) {
     let small = tabs[0];
     // How wide the window is, how much of it the square has, and what goes in its header when there is
     // that little room.
-    let sizes: [(f32, f32, &[&str]); 9] = [
+    let sizes: [(f32, f32, &[&str]); 10] = [
         (1400., 0.5, &[]),
         (1000., 0.5, &["find", "devtools-toggle"]),
-        (1000., 0.48, &["dock"]),
-        (1000., 0.45, &["solo"]),
         // The room to take hold of it is not kept any more.
-        (1000., 0.41, &[]),
-        (1000., 0.36, &["url-path"]),
-        (1000., 0.3, &["back", "forward", "reload"]),
-        (1000., 0.18, &["security"]),
+        (1000., 0.48, &[]),
+        (1000., 0.45, &["back", "forward", "reload"]),
+        (1000., 0.32, &["dock"]),
+        (1000., 0.3, &["solo"]),
+        (1000., 0.26, &["url-path"]),
+        (1000., 0.2, &["security"]),
+        (1000., 0.18, &[]),
         (800., 0.18, &[]),
     ];
     let mut gone = Vec::new();
@@ -135,7 +136,7 @@ async fn a_header_is_there_however_small_the_square(cx: &mut TestAppContext) {
                 from = part.right();
             }
             assert!(s.find("url-host").bounds().size.width > px(20.), "{case}");
-            if s.try_find("solo").is_some() {
+            if ratio >= 0.5 {
                 assert!(s.find("handle").bounds().size.width >= px(40.), "{case}");
             }
         });
