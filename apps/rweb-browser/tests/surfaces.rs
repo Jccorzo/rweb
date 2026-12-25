@@ -128,6 +128,19 @@ fn a_title_is_one_line_and_turns_no_text_round() {
     // One of nothing that shows is none.
     let address = format!("localhost:{}/doc", port(&site));
     assert_eq!(shown("\u{202e} \u{200b}\n"), address);
+    let blank = [
+        "\u{200d}\u{200c}",
+        "\u{fe0f}",
+        "\u{3164}",
+        "\u{2800}\u{115f}",
+        "\u{ffa0}\u{34f}",
+        "\u{fff9}\u{fffb}",
+        "\u{1d173}\u{e0041}",
+    ];
+    for title in blank {
+        assert_eq!(shown(title), address, "{title:?}");
+    }
+    assert_eq!(shown("❤\u{fe0f}"), "❤\u{fe0f}");
     let long = shown(&"é ".repeat(400));
     assert!(long.len() <= 200 && long.starts_with("é é") && long.ends_with('é'));
     // An address may be long, too.
