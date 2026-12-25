@@ -88,7 +88,7 @@ impl BrowserWindow {
             return div().into_any_element();
         };
         ui.said.about(tab.generation());
-        let trouble = match (&view, tab.address()) {
+        let trouble = match (&view, tab.asked()) {
             (PageView::Stopped { address }, _) => Trouble::stopped(address),
             (PageView::Error(error), Some(address)) => Trouble::failed(address, error),
             (PageView::Crashed(reason), _) => Trouble::crashed(reason),

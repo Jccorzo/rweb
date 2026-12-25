@@ -956,9 +956,12 @@ Nothing is on crates.io; every crate has `publish = false`.
     comes back, about ten times a second, and stands where the system asks for less motion;
   - a load that was stopped with no page to show is `LoadState::Stopped` and `PageView::Stopped`: the page
     area says so, with Try again and Back. It was an empty tab;
-  - a failure has a title and one sentence; what the server said of it is quoted, and the text of the error
-    opens below a line, `Details`. Try again is there only where it can help;
-  - `BrowserTab::wait` says how long a load has run, by the runtime's clock, and whether anything came back.
+  - a failure has a title and one sentence, chosen by its type: that nothing is running at an address, that
+    there is no site of a name, that an answer took too long, that a connection is not secure, that a page
+    does not exist. What the server said of it is quoted, and the text of the error opens below a line,
+    `Details`. Try again is there only where it can help;
+  - `BrowserTab::wait` says how long a load has run, by the runtime's clock, and whether anything came back,
+    and `BrowserTab::asked` which address was asked last, where a redirect led to another origin.
 - `rweb-flow`, for an embedder that shows several documents, or none:
   - `Flow` and `DocumentFlow`: `mark_find` marks what is found and scrolls nothing, `find_from_here` goes to
     the first match from where the reader is, and `find_to` to one by its number. The view sends no event

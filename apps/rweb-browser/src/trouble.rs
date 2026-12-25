@@ -3,7 +3,8 @@
 //!
 //! These words are chosen here and nowhere else, for whoever shows them. They are chosen by the type
 //! of what happened, never by reading the text of an error, and a sentence says no more than that type
-//! does. A host or an address in them is of the address the user went to, as the address bar shows it.
+//! does. A host or an address in them is of the address the user went to, as the address bar shows it, or
+//! of the one a redirect led to from there ([`BrowserTab::asked`](crate::tab::BrowserTab::asked)).
 //! What a server wrote is shown as what the server said: one line of bounded length, nothing in it a
 //! link. The text of the error itself goes with them, for who wants to know more
 //! ([`Trouble::details`]).
@@ -12,9 +13,9 @@
 //!
 //! It can where what went wrong may pass: a connection, a server in trouble, a site that is being
 //! brought up to date, a page that crashed. It cannot where the same question gets the same answer:
-//! there is no such page, it may not be seen, it is no page or too large, a rule keeps it out, or this
-//! browser is what falls short. [`Trouble::try_again`] says which, and nothing offers it where it
-//! cannot.
+//! there is no such page, it may not be seen, it is no page or too large, a rule keeps it out, whoever
+//! answers does not prove to be the site, or this browser is what falls short. [`Trouble::try_again`]
+//! says which, and nothing offers it where it cannot.
 //!
 //! # A load with nothing to show
 //!
@@ -34,6 +35,7 @@ use std::time::Duration;
 
 use rweb_protocol::frame::VersionSkew;
 use rweb_runtime::tab::{NoGuest, TabError};
+use rweb_runtime::transport::{FetchErrorKind, LoadError};
 use rweb_webview::BlockReason;
 
 use crate::address::Address;
@@ -118,26 +120,16 @@ impl Trouble {
         }
     }
 
-    /// The page at `address` did not load, or failed before it showed anything.
+    /// The page at `address`, the one that was asked for it, did not load, or failed before it showed
+    /// anything.
     pub fn failed(address: &Address, error: &TabError) -> Self {
         let host = address.host();
         let trouble = match error {
-            // What came is not said, for nothing here knows it: only that it is no page.
-            TabError::Load { .. } | TabError::Redirected { .. } => Self::new(
-                NOT_LOADED,
-                format!("{host} did not answer with a page this browser can show."),
-            ),
+            TabError::Load { error, .. } => Self::not_loaded(address, error),
+            TabError::Redirected { .. } => Self::no_page(address),
             TabError::Server { status, message } => Self::status(address, *status).said_by(message),
             TabError::NotFrames { .. } => Self::unreadable(address),
-            TabError::Version(VersionSkew::SiteOutOfDate) => Self::new(
-                "This site is out of date",
-                "Its server is too old for this browser.",
-            ),
-            TabError::Version(VersionSkew::ClientOutOfDate) => Self::new(
-                "This browser is out of date",
-                "Update it to open this site.",
-            )
-            .for_good(),
+            TabError::Version(skew) => Self::out_of_date(*skew),
             TabError::Guest(_) => Self::new(
                 "This page did not start",
                 "It failed before it showed anything.",
@@ -151,17 +143,96 @@ impl Trouble {
                 "This browser has nothing to run interactive pages with.",
             )
             .for_good(),
-            TabError::OutOfMemory { .. } => Self::new(
-                "This page is too large",
-                "It needs more memory than a page may have here.",
-            )
-            .for_good(),
+            TabError::OutOfMemory { .. } => Self::too_large(),
             TabError::Cut(_) => Self::new(
                 "Only a part of this page arrived",
                 "The rest of it did not come.",
             ),
         };
         trouble.with_details(&error.to_string())
+    }
+
+    /// What came of loading `address` is no page.
+    fn not_loaded(address: &Address, error: &LoadError) -> Self {
+        match error {
+            LoadError::Fetch(e) => Self::not_fetched(address, e.kind()),
+            LoadError::Status {
+                status, message, ..
+            } => {
+                let said = message.as_deref().unwrap_or_default();
+                Self::status(address, *status).said_by(said)
+            }
+            LoadError::NotFrames { .. } => Self::unreadable(address),
+            LoadError::Version(skew) => Self::out_of_date(*skew),
+            LoadError::TooLarge { .. } => Self::too_large(),
+            LoadError::Redirect { .. } | LoadError::Frames(_) | LoadError::Decompress(_) => {
+                Self::no_page(address)
+            }
+        }
+    }
+
+    /// The request for `address` did not complete.
+    fn not_fetched(address: &Address, kind: FetchErrorKind) -> Self {
+        let host = address.host();
+        match kind {
+            FetchErrorKind::Refused => Self::new(
+                format!("{host} is not answering"),
+                "Nothing is running at this address. Check the address, or start the server.",
+            ),
+            FetchErrorKind::NameUnknown => Self::new(
+                format!("There is no site called {}", address.name()),
+                "Check the spelling, and that you are online.",
+            ),
+            FetchErrorKind::TimedOut => Self::new(
+                format!("{host} took too long"),
+                "Its answer did not come in time.",
+            ),
+            // Nothing is offered that leads around it.
+            FetchErrorKind::Certificate => Self::new(
+                format!("The connection to {host} is not secure"),
+                format!("The site could not prove that it is {host}. Nothing was sent."),
+            )
+            .for_good(),
+            FetchErrorKind::Unreadable => Self::no_page(address),
+            // `Other`, and any kind that these words do not know.
+            _ => Self::new(
+                NOT_LOADED,
+                format!("The connection to {host} broke, or could not be made."),
+            ),
+        }
+    }
+
+    /// What came from `address` is no page, or is broken: it may be whole the next time.
+    fn no_page(address: &Address) -> Self {
+        let host = address.host();
+        Self::new(
+            NOT_LOADED,
+            format!("{host} did not answer with a page this browser can show."),
+        )
+    }
+
+    /// The page is more than this browser takes in.
+    fn too_large() -> Self {
+        Self::new(
+            "This page is too large",
+            "It needs more memory than a page may have here.",
+        )
+        .for_good()
+    }
+
+    /// The site and this browser speak different majors of the protocol.
+    fn out_of_date(skew: VersionSkew) -> Self {
+        match skew {
+            VersionSkew::SiteOutOfDate => Self::new(
+                "This site is out of date",
+                "Its server is too old for this browser.",
+            ),
+            VersionSkew::ClientOutOfDate => Self::new(
+                "This browser is out of date",
+                "Update it to open this site.",
+            )
+            .for_good(),
+        }
     }
 
     /// The server at `address` answered with `status` in the place of a page.
@@ -279,6 +350,15 @@ impl Trouble {
     }
 }
 
+/// Whether there is no page because whoever answered did not prove to be the site. The header of a page
+/// that failed for this says so, and not only that nothing was loaded.
+pub fn is_not_secure(error: &TabError) -> bool {
+    let TabError::Load { error, .. } = error else {
+        return false;
+    };
+    matches!(error, LoadError::Fetch(e) if e.kind() == FetchErrorKind::Certificate)
+}
+
 /// The path of `address` as a sentence has it: one short line.
 fn path_of(address: &Address) -> String {
     shortened(&shown(&address.path), MAX_TITLE_BYTES)
@@ -366,7 +446,7 @@ impl Waiting {
 #[cfg(test)]
 mod tests {
     use rweb_runtime::Diagnostic;
-    use rweb_runtime::transport::LoadError;
+    use rweb_runtime::transport::FetchError;
 
     use super::*;
 
@@ -381,8 +461,85 @@ mod tests {
         }
     }
 
-    /// The words for every kind, and whether trying again is offered. `RAW` is in the text of every error
-    /// that has room for one, and in no word of the browser's.
+    fn load(error: LoadError) -> TabError {
+        let path = "/slow/a".to_owned();
+        TabError::Load { path, error }
+    }
+
+    /// The words for every kind of request that failed. `RAW` is what each error says itself, which would
+    /// have one think of another kind and of another host.
+    #[test]
+    fn a_request_that_failed_says_what_there_is_to_do() {
+        const RAW: &str = "other.test:81: Connection refused: invalid peer certificate, timed out";
+        let failed = |url: &str, kind| {
+            let error = load(LoadError::Fetch(FetchError::new(kind, RAW)));
+            let trouble = Trouble::failed(&at(url), &error);
+            let raw = format!("the page did not load: /slow/a: the request failed: {RAW}");
+            assert_eq!(trouble.details, Some(raw));
+            assert!(!trouble.back && trouble.server_said.is_none(), "{kind:?}");
+            assert_eq!(is_not_secure(&error), kind == FetchErrorKind::Certificate);
+            trouble
+        };
+        for (url, kind, title, sentence, again) in [
+            (
+                "127.0.0.1:1",
+                FetchErrorKind::Refused,
+                "127.0.0.1:1 is not answering",
+                "Nothing is running at this address. Check the address, or start the server.",
+                true,
+            ),
+            (
+                "rust",
+                FetchErrorKind::NameUnknown,
+                "There is no site called rust",
+                "Check the spelling, and that you are online.",
+                true,
+            ),
+            // A name has no port.
+            (
+                "a.test:8443/x",
+                FetchErrorKind::NameUnknown,
+                "There is no site called a.test",
+                "Check the spelling, and that you are online.",
+                true,
+            ),
+            (
+                "https://localhost:18398/x",
+                FetchErrorKind::Certificate,
+                "The connection to localhost:18398 is not secure",
+                "The site could not prove that it is localhost:18398. Nothing was sent.",
+                false,
+            ),
+            (
+                "127.0.0.1:18311/slow/a",
+                FetchErrorKind::TimedOut,
+                "127.0.0.1:18311 took too long",
+                "Its answer did not come in time.",
+                true,
+            ),
+            (
+                "127.0.0.1:18311/slow/a",
+                FetchErrorKind::Unreadable,
+                "This page could not be loaded",
+                "127.0.0.1:18311 did not answer with a page this browser can show.",
+                true,
+            ),
+            (
+                "127.0.0.1:18311/slow/a",
+                FetchErrorKind::Other,
+                "This page could not be loaded",
+                "The connection to 127.0.0.1:18311 broke, or could not be made.",
+                true,
+            ),
+        ] {
+            let trouble = failed(url, kind);
+            assert_eq!((&*trouble.title, &*trouble.sentence), (title, sentence));
+            assert_eq!(trouble.try_again, again, "{kind:?}");
+        }
+    }
+
+    /// The words for every other kind, and whether trying again is offered. `RAW` is in the text of every
+    /// error that has room for one, and in no word of the browser's.
     #[test]
     fn every_kind_of_trouble_has_words_of_its_own() {
         const RAW: &str = "other.test:81 (os error 111)";
@@ -391,13 +548,25 @@ mod tests {
         let address = at("127.0.0.1:18311/slow/a");
         let failed = [
             (
-                TabError::Load {
-                    path: "/slow/a".into(),
-                    error: LoadError::Frames(RAW.into()),
-                },
+                load(LoadError::Frames(RAW.into())),
                 "This page could not be loaded",
                 "127.0.0.1:18311 did not answer with a page this browser can show.",
                 true,
+            ),
+            (
+                load(LoadError::Decompress(RAW.into())),
+                "This page could not be loaded",
+                "127.0.0.1:18311 did not answer with a page this browser can show.",
+                true,
+            ),
+            (
+                load(LoadError::TooLarge {
+                    what: RAW,
+                    limit: 8,
+                }),
+                "This page is too large",
+                "It needs more memory than a page may have here.",
+                false,
             ),
             (
                 TabError::Redirected {
@@ -463,6 +632,7 @@ mod tests {
         ];
         let failed = failed.map(|(error, title, sentence, again)| {
             let trouble = Trouble::failed(&address, &error);
+            assert!(!is_not_secure(&error), "{error}");
             assert_eq!(trouble.details, Some(error.to_string()));
             (trouble, title, sentence, again)
         });
@@ -583,10 +753,26 @@ mod tests {
             (500, problem, true),
             (503, problem, true),
         ] {
-            let trouble = Trouble::failed(&address, &server(status, "no such order"));
-            assert_eq!((&*trouble.title, &*trouble.sentence), words, "{status}");
-            assert_eq!(trouble.try_again, again, "{status}");
-            assert_eq!(trouble.server_said.as_deref(), Some("no such order"));
+            let answered = |message: Option<&str>| {
+                let (url, message) = ("https://a.test/x".into(), message.map(str::to_owned));
+                load(LoadError::Status {
+                    status,
+                    url,
+                    message,
+                })
+            };
+            // In the page's stream or in its place, with words of the server's or without any.
+            for (error, says) in [
+                (server(status, "no such order"), Some("no such order")),
+                (answered(Some("no such order")), Some("no such order")),
+                (answered(None), None),
+            ] {
+                let trouble = Trouble::failed(&address, &error);
+                assert_eq!((&*trouble.title, &*trouble.sentence), words, "{status}");
+                assert_eq!(trouble.try_again, again, "{status}");
+                assert_eq!(trouble.server_said.as_deref(), says, "{status}");
+                assert_eq!(trouble.details, Some(error.to_string()));
+            }
         }
     }
 

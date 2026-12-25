@@ -614,9 +614,10 @@ Plain HTTP is refused off loopback, in the URL bar and in links and `Navigator.g
 
 A document or a scene stays while the next page of its origin loads, and when that is stopped or fails. Where
 there is no page to show, the page area is the browser's, in words that `rweb_browser::trouble` chooses, and
-nothing else does. It chooses them by the type of what happened and never by an error's text; the host in
-them is the one of the address the user went to, and what a server wrote is quoted as the server's, on one
-line of bounded length.
+nothing else does. It chooses them by the type of what happened (`TabError`, and in it the `FetchErrorKind`
+of a request that failed) and never by an error's text. The host in them is the one of the address the user
+went to, or of where a redirect led from there (`BrowserTab::asked`); what a server wrote is quoted as the
+server's, on one line of bounded length.
 
 - **Waiting.** Nothing for the first second, so that a page that is there soon is not announced. Then
   `Connecting to <host>…` while nothing came back, and `Loading…` once something did. From ten seconds on
@@ -629,15 +630,19 @@ line of bounded length.
   reload loads the address, going anywhere else ends it, and the history is as it was.
 - **Failed.** A title, one sentence, what the server said, if it said anything, and Try again where that
   can help. It cannot help where the same question gets the same answer: a page that does not exist, may
-  not be seen, is too large or is nothing this browser can show, a rule that keeps it out, or a browser that
-  is out of date itself. Some of the titles:
+  not be seen, is too large or is nothing this browser can show, a rule that keeps it out, a server that does
+  not prove to be the site, or a browser that is out of date itself. Some of the titles:
 
   | What happened | Title | Try again |
   |---|---|---|
-  | No page came, and nothing more is known | This page could not be loaded | yes |
-  | The page's stream says 404 or 410 | This page does not exist | no |
-  | It says 401 or 403 | You may not see this page | no |
-  | It says 500 to 599 | This site has a problem | yes |
+  | Nothing listens at the address | `<host>` is not answering | yes |
+  | The name leads to no address | There is no site called `<name>` | yes |
+  | The answer, or the next part of it, did not come in time | `<host>` took too long | yes |
+  | Whoever answered has no certificate that is valid for the host and trusted | The connection to `<host>` is not secure | no |
+  | The connection broke or could not be made, or what came cannot be read | This page could not be loaded | yes |
+  | The server answers 404 or 410, or the page's stream says so | This page does not exist | no |
+  | 401 or 403 | You may not see this page | no |
+  | 500 to 599 | This site has a problem | yes |
   | The site speaks an older protocol major | This site is out of date | yes |
   | It speaks a newer one | This browser is out of date | no |
   | The page's code failed before anything showed | This page did not start | yes |
@@ -648,6 +653,9 @@ line of bounded length.
 
   Below them is a line, `Details`, that opens the text of the error as it was written. It is closed at
   first, and again for every new error.
+
+  Where a connection is not secure nothing of the request was sent on it, and the browser offers no way
+  around that. `rweb_browser::trouble::is_not_secure` tells it from the other failures, for the header.
 
 All of it scrolls where a square is small, with the pointer or with the keys that scroll a page, and a button
 that Tab goes to is scrolled into sight. Assistive technology is told the title and the sentence together,

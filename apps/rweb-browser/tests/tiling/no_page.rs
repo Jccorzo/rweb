@@ -6,7 +6,10 @@ use std::task::{Context as TaskContext, Waker};
 
 use gpui_kit::{Role, ScrollDelta, point};
 use rweb_browser::trouble::{PIECE, Wait};
-use rweb_runtime::transport::{FetchError, Request, Response};
+use rweb_protocol::frame::StreamFlags;
+use rweb_protocol::payload::ServerError;
+use rweb_protocol::{Frame, FrameEncoder};
+use rweb_runtime::transport::{FetchError, FetchErrorKind, Request, Response};
 
 use super::*;
 
@@ -119,6 +122,17 @@ fn tab_to(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'static str) {
 fn refusal(path: &str, status: u16, message: &str) -> scripted::Answer {
     let page = scripted::GuestSpec::page(path).without_module();
     scripted::Answer::frames(&page.error(status, message).encode().all())
+}
+
+/// `status` in the place of a page, with what the server says of it.
+fn no_such_page(status: u16, message: &str) -> scripted::Answer {
+    let mut enc = FrameEncoder::new(StreamFlags::NONE);
+    let message = message.to_owned();
+    enc.push(&Frame::ServerError(ServerError { status, message }))
+        .unwrap();
+    let mut answer = scripted::Answer::frames(&enc.finish().unwrap());
+    answer.status = status;
+    answer
 }
 
 async fn fails(h: &Harness, cx: &mut TestAppContext, what: &str) {
@@ -441,6 +455,7 @@ impl Fetcher for Falls {
 async fn trying_again_is_offered_only_where_it_can_help(cx: &mut TestAppContext) {
     let (server, h, tab) = clocked(cx);
     server.answer("/gone", refusal("/gone", 404, "no such order"));
+    server.answer("/nothing-here", no_such_page(404, "not found"));
     for origin in [ORIGIN, ELSEWHERE] {
         let html = scripted::Answer::full(200, "text/html", b"<p>hello</p>");
         server.answer_url(&format!("{origin}/html"), html);
@@ -452,6 +467,13 @@ async fn trying_again_is_offered_only_where_it_can_help(cx: &mut TestAppContext)
             "/gone",
             "This page does not exist. app.test has nothing at /gone",
             Some("The server says: “no such order”"),
+            false,
+        ),
+        (
+            ORIGIN,
+            "/nothing-here",
+            "This page does not exist. app.test has nothing at /nothing-here",
+            Some("The server says: “not found”"),
             false,
         ),
         (
@@ -472,7 +494,7 @@ async fn trying_again_is_offered_only_where_it_can_help(cx: &mut TestAppContext)
         (
             ORIGIN,
             "/down",
-            "This page could not be loaded. app.test did not answer with a page this browser can show.",
+            "This site has a problem. Something went wrong at app.test.",
             None,
             true,
         ),
@@ -502,6 +524,85 @@ async fn trying_again_is_offered_only_where_it_can_help(cx: &mut TestAppContext)
         Some("This page crashed. It was closed. Your other pages go on.")
     );
     assert_eq!(buttons(&h, cx, tab), ["page-retry", "page-details"]);
+}
+
+/// The scripted server, for all but some requests: those do not get there.
+#[derive(Clone, Default)]
+struct Unreached {
+    server: scripted::Server,
+    why: Rc<RefCell<Vec<(&'static str, FetchErrorKind)>>>,
+}
+
+impl Fetcher for Unreached {
+    fn fetch(&self, request: Request) -> LocalFuture<Result<Response, FetchError>> {
+        let why = self.why.borrow();
+        match why.iter().find(|(url, _)| *url == request.url) {
+            Some((url, kind)) => {
+                let error = FetchError::new(*kind, format!("no answer from {url}"));
+                Box::pin(std::future::ready(Err(error)))
+            }
+            None => self.server.fetch(request),
+        }
+    }
+}
+
+#[gpui_kit::test]
+async fn a_request_that_failed_says_what_there_is_to_do(cx: &mut TestAppContext) {
+    let net = Unreached::default();
+    *net.why.borrow_mut() = vec![
+        ("http://localhost:4000/x", FetchErrorKind::Refused),
+        ("https://shop.test:8443/x", FetchErrorKind::NameUnknown),
+        ("https://bank.test/x", FetchErrorKind::Certificate),
+    ];
+    // What is said is said of the host that was asked, not of the one that sent the user there.
+    let moved =
+        scripted::Answer::full(302, "text/plain", b"").header("location", "https://bank.test/x");
+    net.server.answer("/pay", moved);
+    let h = open_clocked(cx, Rc::new(net.clone()));
+    let tab = active(&h, cx);
+    for (origin, path, says, at, again) in [
+        (
+            ORIGIN,
+            "/pay",
+            "The connection to bank.test is not secure. The site could not prove that it is bank.test. \
+             Nothing was sent.",
+            "https://bank.test/x",
+            false,
+        ),
+        (
+            "https://shop.test:8443",
+            "/x",
+            "There is no site called shop.test. Check the spelling, and that you are online.",
+            "https://shop.test:8443/x",
+            true,
+        ),
+        (
+            ELSEWHERE,
+            "/x",
+            "localhost:4000 is not answering. Nothing is running at this address. Check the address, or \
+             start the server.",
+            "http://localhost:4000/x",
+            true,
+        ),
+    ] {
+        h.update(cx, |w, cx| w.open_address(origin, path, cx));
+        cx.run_until_parked();
+        fails(&h, cx, says).await;
+        assert_eq!(told(&h, cx, tab, "page-error").as_deref(), Some(says));
+        let has = buttons(&h, cx, tab);
+        assert_eq!(has.contains(&"page-retry"), again, "{says}");
+        click(&h, cx, tab, "page-details");
+        let raw = told(&h, cx, tab, "page-details-text").unwrap();
+        assert!(raw.ends_with(&format!("no answer from {at}")), "{raw}");
+    }
+
+    // The server was started.
+    net.why.borrow_mut().clear();
+    let page = scripted::Answer::frames(&doc_bytes("/x", "Here"));
+    net.server.answer_url("http://localhost:4000/x", page);
+    click(&h, cx, tab, "page-retry");
+    h.ready(cx).await;
+    assert_eq!(h.document_title(cx), "Here");
 }
 
 /// Nothing the browser says in the place of a page is out of reach in the smallest square, with the

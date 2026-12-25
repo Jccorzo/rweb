@@ -355,6 +355,36 @@ fn a_redirect_to_another_origin_goes_there_as_a_cross_site_navigation() {
     assert!(other.seen_at("/land")[1].has_cookie("strict"));
 }
 
+/// The entry stays where the user went, for loading it again; what went wrong is about where that led.
+#[test]
+fn what_fails_after_a_redirect_is_said_of_the_address_it_led_to() {
+    let app = Site::start("127.0.0.1");
+    let other = Site::start("localhost");
+    let gone = other.url("/gone");
+    app.answer("/go", Reply::redirect(302, &gone));
+    let factory = ScriptedFactory::new();
+    let b = Browser::scripted(&factory);
+    let mut tab = b.tab();
+    let state = visit(&mut tab, |t| t.submit(&app.url("/go")));
+    assert!(matches!(state, LoadState::Failed { .. }), "{state:?}");
+    assert_eq!(tab.address().unwrap().url(), app.url("/go"));
+    assert_eq!(tab.asked().unwrap().url(), gone);
+    // Loaded again it goes the whole way again. The entry is where that ends, and so is what is asked.
+    other.answer("/gone", Reply::redirect(302, "/found"));
+    other.answer("/found", page("/found", "Found"));
+    visit(&mut tab, BrowserTab::reload);
+    assert_eq!(title(&mut tab), "Found");
+    assert_eq!(app.seen_at("/go").len(), 2);
+    assert_eq!(tab.address().unwrap().url(), other.url("/found"));
+    assert_eq!(tab.asked(), tab.address());
+    // A load that nothing sent elsewhere asks where the user went.
+    app.answer("/go", Reply::redirect(302, &other.url("/nowhere")));
+    visit(&mut tab, |t| t.submit(&app.url("/go")));
+    assert_ne!(tab.asked(), tab.address());
+    visit(&mut tab, |t| t.submit(&app.url("/nowhere")));
+    assert_eq!(tab.asked(), tab.address());
+}
+
 #[test]
 fn redirects_across_origins_are_bounded_and_a_loop_is_refused() {
     let a = Site::start("127.0.0.1");

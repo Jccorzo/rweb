@@ -582,6 +582,9 @@ pub struct BrowserTab {
     history: History,
     generation: u64,
     started: Option<(u64, Start)>,
+    /// Where a redirect to another origin led the load of the current entry. The entry takes that
+    /// address once something lands there, and this is `None` then, as it is for every other load.
+    led_to: Option<Address>,
     typing: Typing,
     scroll_restore: Option<ScrollAnchor>,
     notice: Option<String>,
@@ -630,6 +633,7 @@ impl BrowserTab {
             history: History::new(),
             generation: 0,
             started: None,
+            led_to: None,
             typing: Typing::Off,
             scroll_restore: None,
             notice: None,
@@ -720,6 +724,12 @@ impl BrowserTab {
     /// The current entry's address.
     pub fn address(&self) -> Option<&Address> {
         self.history.current().map(|e| &e.address)
+    }
+
+    /// The address that was asked for the current entry's page: the entry's own, or where a redirect to
+    /// another origin led from there while nothing has landed. What went wrong with a load is about it.
+    pub fn asked(&self) -> Option<&Address> {
+        self.led_to.as_ref().or_else(|| self.address())
     }
 
     /// The page's title: an HTML page's own title, or the host and path. The browser shows it as
@@ -1283,6 +1293,7 @@ impl BrowserTab {
         if how == How::Push {
             self.history.push(address.clone());
         }
+        self.led_to = (how == How::Redirect).then(|| address.clone());
         let entry = self.history.current().cloned();
         self.scroll_restore = match how {
             How::Traverse(_) => entry.as_ref().and_then(|e| e.scroll()),
@@ -1545,6 +1556,7 @@ impl BrowserTab {
     /// fetcher's redirects ended at. Again for the same page, nothing changes.
     fn enter_page(&mut self, ctx: &TabContext, page: PageId, landed: Option<String>) {
         if let Some(path) = landed {
+            self.led_to = None;
             self.history.landed(Address {
                 origin: ctx.origin.clone(),
                 path,
@@ -1579,6 +1591,7 @@ impl BrowserTab {
     /// The current entry is at `url` after all (where the fetcher's redirects ended).
     fn land(&mut self, url: &str) {
         if let Ok(address) = Address::parse(url) {
+            self.led_to = None;
             self.history.landed(address);
         }
     }
