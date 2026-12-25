@@ -835,7 +835,8 @@ closed, web views shown and hidden, timers set, a search result loaded.
   if it is let go of now, with the word `Split` or `Swap`: near an edge of a square it goes on that side of
   it, and in the middle the two change places. On an empty stage it has all of it. While a tab comes from
   the bar, a square alone on the stage has a frame, to show where the tab can go. A square whose header is
-  let go of over the bar is docked. The gutter between two squares gives one of them more room, under the
+  let go of over the bar is docked. Beside the squares and on a gutter the nearest square counts, so a tab
+  thrown to the edge of the window goes there. The gutter between two squares gives one of them more room, under the
   pointer. The bar itself goes to any edge of the window, taken hold of where nothing is on it: a mark as
   large as it will be there shows which. A window with no room for a rail has it at the top or at the
   bottom.

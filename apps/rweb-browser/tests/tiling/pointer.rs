@@ -398,6 +398,35 @@ async fn the_preview_is_where_the_square_is_after_the_drop(cx: &mut TestAppConte
     check(&h, cx, four, three, false);
 }
 
+#[gpui_kit::test]
+async fn a_tab_thrown_to_the_edge_of_the_window_is_dropped_there(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = with_docked(cx, &server, &["/draft", "/tall"], 1).await;
+    let [one, two] = tabs[..] else { panic!() };
+    let from = pill(&h, cx, two);
+    let all = bounds(&h, cx, "stage");
+    let right_end = all.right() - px(1.);
+    let last = all.bottom() - px(1.);
+    let middle = all.center();
+    for (to, on) in [
+        (point(px(0.), middle.y), [two, one]),
+        (point(right_end, middle.y), [one, two]),
+        (point(middle.x, all.top()), [two, one]),
+        (point(middle.x, last), [one, two]),
+    ] {
+        slowly(&h, cx, &held(from, to));
+        let preview = h.frame(cx, |w, _| {
+            let preview = w.find("drop-preview");
+            assert_eq!(preview.label(), Some("Split"), "{to:?}");
+            preview.bounds()
+        });
+        slowly(&h, cx, &[Release(to, 1)]);
+        assert_eq!(on_stage(&h, cx), on, "{to:?}");
+        assert!(same(square(&h, cx, two), preview), "{to:?}");
+        stage(&h, cx, StageMove::DockToBar(two));
+    }
+}
+
 /// Has the stage of `w` hold the squares that `was` had, in as many moves as that takes.
 fn back_to(w: &mut BrowserWindow, was: &Desks, cx: &mut Context<BrowserWindow>) {
     let squares = was.current().squares();
