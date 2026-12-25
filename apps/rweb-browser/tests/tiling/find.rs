@@ -1441,3 +1441,92 @@ async fn escape_closes_find_while_its_row_gives_way(cx: &mut TestAppContext) {
     h.press(cx, "escape", 1);
     assert_eq!(query(&h, cx), None);
 }
+
+/// Has an input method compose `text` in the find field.
+fn compose(h: &Harness, cx: &mut TestAppContext, text: &str) {
+    let field = h.update(cx, |w, _| w.find_field().clone());
+    h.frame(cx, |w, cx| {
+        TestInput::new(handler(&field), w).compose_text(None, text, None, cx);
+    });
+}
+
+/// Who closes find while they compose text in its field has closed it.
+#[gpui_kit::test]
+async fn find_closed_while_text_is_composed_stays_closed(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, [one, two]) = articles(cx, &server).await;
+    for close in ["escape", "find-close"] {
+        h.press(cx, "secondary-f", 1);
+        h.types(cx, "or");
+        compose(&h, cx, "der");
+        match close {
+            "escape" => h.press(cx, close, 1),
+            _ => h.frame(cx, |w, cx| w.click(close, cx)),
+        }
+        assert_eq!((query(&h, cx), row(&h, cx)), (None, None), "{close}");
+        assert_eq!([one, two].map(|t| marks(&h, cx, t).0), [0, 0], "{close}");
+    }
+}
+
+/// What was being composed stands as it is when the field loses the focus, however it does, and is
+/// searched for.
+#[gpui_kit::test]
+async fn what_was_composed_for_find_stands_and_is_searched(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, [one, two]) = articles(cx, &server).await;
+    let field = h.update(cx, |w, _| w.find_field().clone());
+    // In the page of the active square, in the other one, and with the keyboard.
+    for leave in [Some(one), Some(two), None] {
+        h.press(cx, "secondary-f", 1);
+        h.types(cx, "or");
+        compose(&h, cx, "der");
+        match leave {
+            Some(tab) => {
+                let there = in_square(&h, cx, tab, |s, _| s.find("page").bounds()).center();
+                press_at(&h, cx, there);
+            }
+            None => h.press(cx, "tab", 1),
+        }
+        let composed = in_field(&h, cx, &field);
+        assert_eq!((&*composed.0, composed.1), ("order", None), "{leave:?}");
+        assert_eq!(query(&h, cx).as_deref(), Some("order"), "{leave:?}");
+        assert_eq!(known(&h, cx, two).unwrap().0, 5, "{leave:?}");
+    }
+}
+
+/// Escape is for what is over the page first, then for a selection in it, then for find.
+#[gpui_kit::test]
+async fn escape_closes_find_from_wherever_the_user_is(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, [one, _]) = articles(cx, &server).await;
+    let shows_engine = |h: &Harness, cx: &mut TestAppContext| {
+        drawn(h, cx);
+        h.frame(cx, |w, _| w.try_find("engine-info").is_some())
+    };
+    h.update(cx, |w, cx| w.toggle_engine_info(cx));
+    assert!(shows_engine(&h, cx));
+    h.press(cx, "secondary-f", 1);
+    h.types(cx, "order");
+    h.press(cx, "escape", 1);
+    assert_eq!(
+        (shows_engine(&h, cx), query(&h, cx).is_some()),
+        (false, true)
+    );
+    // Reading on where the match is.
+    let there = in_square(&h, cx, one, |s, _| s.find("page").bounds()).center();
+    press_at(&h, cx, there);
+    let selected = |h: &Harness, cx: &mut TestAppContext| {
+        h.update(cx, |w, cx| {
+            w.document_of(one).unwrap().read(cx).selected_text()
+        })
+    };
+    h.press(cx, "secondary-a", 1);
+    assert_ne!(selected(&h, cx), "");
+    h.press(cx, "escape", 1);
+    assert_eq!(
+        (selected(&h, cx), query(&h, cx).is_some()),
+        (String::new(), true)
+    );
+    h.press(cx, "escape", 1);
+    assert_eq!(query(&h, cx), None);
+}

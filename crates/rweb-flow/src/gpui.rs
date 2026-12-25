@@ -226,7 +226,7 @@ actions!(
         CopyMarkdown,
         /// Selects the whole document.
         SelectAll,
-        /// Clears the selection.
+        /// Clears the selection. Without one it goes on to what is around the view.
         ClearSelection,
         /// Goes to the next find match.
         FindNext,
@@ -806,6 +806,11 @@ impl Render for DocumentFlow {
             .on_action(cx.listener(|this, _: &CopyMarkdown, _, cx| this.copy_markdown(cx)))
             .on_action(cx.listener(|this, _: &SelectAll, _, cx| this.select_all(cx)))
             .on_action(cx.listener(|this, _: &ClearSelection, _, cx| {
+                if this.flow.selection().non_empty().is_none() {
+                    // The key is for whoever is around the view.
+                    cx.propagate();
+                    return;
+                }
                 this.flow.clear_selection();
                 cx.emit(DocumentFlowEvent::SelectionChanged);
                 cx.notify();

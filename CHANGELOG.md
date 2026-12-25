@@ -1008,6 +1008,8 @@ Nothing is on crates.io; every crate has `publish = false`.
 - `rweb-flow`: at most `find::MAX_MATCHES` matches are kept, and the descriptions of images are not
   searched. A frame marks what is in view, not all that was found or selected in a long block, the current
   match over those that overlap it, and nothing where a cell's text is cut.
+- `rweb-flow`: escape in a document view where nothing is selected goes on to what is around the view. In
+  the browser it closes find there.
 - `apps/rweb-browser`: a document's images are fetched and drawn; they were boxes with their
   description. `rweb-runtime`: `transport::asset_url` takes paths as long as a navigation's.
 - `rweb-view`: `html::attrs` takes the tree and a node id; a producer sends the fallback a

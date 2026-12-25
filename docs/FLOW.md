@@ -229,7 +229,8 @@ cluster boundary (positions are snapped when made).
 - `rweb_flow::gpui::init(cx)` binds, in the `DocumentFlow` key context: arrows, page up/down,
   space and shift-space, home/end (and `secondary-up`/`secondary-down`) to scroll;
   `secondary-c` to copy text, `secondary-shift-c` to copy Markdown, `secondary-a` to select
-  all, `escape` to clear the selection; `secondary-g`/`enter` and
+  all, `escape` to clear the selection (without one the key goes on to what is around the view, which
+  may have a use for it); `secondary-g`/`enter` and
   `secondary-shift-g`/`shift-enter` for the next and previous match. `secondary` is the command
   key on macOS.
 - Mouse: click, double click (word), triple click (paragraph), shift-click extends; the wheel

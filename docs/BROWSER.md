@@ -1028,7 +1028,7 @@ does in the active tab.
 | `secondary-c` | Copy |
 | `secondary-x`, `secondary-v`, `secondary-a` | Cut, paste, select all, in a web page (macOS) |
 | `secondary-q` | Quit (macOS) |
-| `escape` | Close the engine popover, else leave the URL bar, else close find; while typing in the find row, close find |
+| `escape` | Clear the selection of the document that has the focus, else close the engine popover, else leave the URL bar (not from the find row), else close find |
 | `up`, `down` | Scroll the page by a line |
 | `pageup`, `pagedown`, `shift-space`, `space` | Scroll the page by the height of the view, less two lines |
 | `home`, `end`, `secondary-up`, `secondary-down` | Scroll to the beginning, to the end |

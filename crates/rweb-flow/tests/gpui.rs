@@ -5,8 +5,8 @@
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, Bounds, Context, Entity, Focusable as _, InputEvent as _,
-    IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement as _, Pixels, Point, Render, ScrollDelta, ScrollEvent, Styled as _,
+    InteractiveElement as _, IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement as _, Pixels, Point, Render, ScrollDelta, ScrollEvent, Styled as _,
     TestAppContext, TouchPhase, Window, WindowHandle, div, point, px, size,
 };
 use rweb::doc::{DocBlock, Document, InlineSpan};
@@ -24,11 +24,17 @@ struct Harness {
     events: Vec<DocumentFlowEvent>,
     /// How much of the window is around the view.
     around: Pixels,
+    /// How many keys the view let go on to what is around it.
+    keys: usize,
 }
 
 impl Render for Harness {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().p(self.around).child(self.view.clone())
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .p(self.around)
+            .on_key_down(cx.listener(|h, _, _, _| h.keys += 1))
+            .child(self.view.clone())
     }
 }
 
@@ -52,6 +58,7 @@ fn open(cx: &mut TestAppContext, doc: Document) -> (WindowHandle<Harness>, Entit
             view,
             events: Vec::new(),
             around: px(0.),
+            keys: 0,
         }
     });
     let view = cx.read(|cx| handle.read(cx).unwrap().view.clone());
@@ -832,6 +839,30 @@ fn keys_scroll_select_and_copy_markdown(cx: &mut TestAppContext) {
     assert!(view.read_with(cx, |v, _| v.flow().selection().range().is_none()));
 }
 
+/// Escape takes the selection away, and is for who shows the view where there is none.
+#[gpui_kit::test]
+fn escape_goes_on_where_nothing_is_selected(cx: &mut TestAppContext) {
+    let (handle, view) = open(cx, article(5_000));
+    let mut escape = |selected: Option<(u32, u32)>| {
+        view.update(cx, |v, _| {
+            let flow = v.flow_mut();
+            flow.clear_selection();
+            if let Some((from, to)) = selected {
+                flow.begin_selection(DocPos::new(1, from), Granularity::Character);
+                flow.extend_selection(DocPos::new(1, to));
+            }
+        });
+        let before = handle.read_with(cx, |h, _| h.keys).unwrap();
+        cx.update_window(any(handle), |_, window, cx| window.press("escape", cx))
+            .unwrap();
+        assert_eq!(view.read_with(cx, |v, _| v.flow().selected_text()), "");
+        handle.read_with(cx, |h, _| h.keys).unwrap() - before
+    };
+    // Nor is anything where the user only clicked.
+    let on = [None, Some((3, 9)), Some((3, 3))].map(&mut escape);
+    assert_eq!(on, [1, 0, 1]);
+}
+
 // --- A text outside a document ---------------------------------------------------------------
 
 /// A paragraph `width` wide in a column, its link covered by a box that counts its clicks.
@@ -843,9 +874,7 @@ struct Texts {
 
 impl Render for Texts {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        use gpui_kit::{
-            InteractiveElement as _, StatefulInteractiveElement as _, TestSupportExt as _,
-        };
+        use gpui_kit::{StatefulInteractiveElement as _, TestSupportExt as _};
         use rweb_flow::flat::style::{LINK, STRONG};
         let clicks = self.clicks.clone();
         let boxed = |id: &'static str, t: TextView| div().id(id).test_support().child(t);
@@ -963,7 +992,7 @@ const RED: u32 = 0xff0000ff;
 
 impl Render for Marked {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        use gpui_kit::{InteractiveElement as _, TestSupportExt as _};
+        use gpui_kit::TestSupportExt as _;
         use rweb_flow::flat::style::{CODE, LINK};
         let told = self.told.clone();
         let runs = [("One ", 0), ("code", CODE), ("\n", 0), ("link", LINK)];

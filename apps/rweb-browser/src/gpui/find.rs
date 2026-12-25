@@ -15,7 +15,10 @@
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Context, Entity, SharedString, TestSupportExt as _, Window, div, px};
+use gpui_kit::{
+    AnyElement, Context, Entity, EntityInputHandler as _, SharedString, TestSupportExt as _,
+    Window, div, px,
+};
 use rweb_flow::flow::FindSummary;
 use rweb_flow::gpui::DocumentFlow;
 
@@ -274,15 +277,18 @@ impl BrowserWindow {
         &mut self,
         state: &Entity<InputState>,
         ev: &InputEvent,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match ev {
-            InputEvent::Change => {
+            // Closed, find stays closed: what was being composed stands once its field is left.
+            InputEvent::Change if self.find_is_open() => {
                 let q = state.read(cx).value().to_string();
                 self.find_text(&q, cx);
             }
             InputEvent::PressEnter { shift, .. } => self.find_step(!shift, cx),
+            // A press or Tab takes the focus by itself, and what is composed is searched for then.
+            InputEvent::Blur => state.update(cx, |s, cx| s.unmark_text(window, cx)),
             _ => {}
         }
     }
