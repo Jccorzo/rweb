@@ -83,7 +83,8 @@ pub struct TabMeta {
     pub locked: bool,
     /// The square its search results open in, while that is on the stage.
     pub companion: Option<TabKey>,
-    /// The squares it does not read, though they are not locked.
+    /// The squares it does not read, though they are not locked. One that was closed stays among
+    /// them: what was read of it before can still be held, by a conversation that is on screen.
     pub muted_context: BTreeSet<TabKey>,
     /// When it last came on the stage, by its desk's count.
     arrived: u64,
@@ -589,6 +590,21 @@ impl Desks {
         }
     }
 
+    /// Has tab `to`, which takes the place of `from` as another conversation, leave out every square
+    /// that one leaves out, beside those it leaves out itself. The tabs may be on any desk. Nothing
+    /// of a stage changes; when there is no such tab, nothing at all does.
+    pub fn leave_out_as(&mut self, from: TabKey, to: TabKey) -> Result<(), StageRefused> {
+        let meta = self.desks.iter().find_map(|desk| desk.meta(from));
+        let meta = meta.ok_or(StageRefused::NoSuchTab(from))?;
+        let left_out = meta.muted_context.clone();
+        let meta = self.desks.iter_mut().find_map(|desk| desk.meta_mut(to));
+        let meta = meta.ok_or(StageRefused::NoSuchTab(to))?;
+        // No tab leaves itself out.
+        let others = left_out.into_iter().filter(|square| *square != to);
+        meta.muted_context.extend(others);
+        Ok(())
+    }
+
     /// The transition function. A move that is refused changes nothing.
     pub fn apply(&mut self, mv: StageMove) -> Result<Vec<StageEffect>, StageRefused> {
         use StageEffect::{
@@ -623,7 +639,6 @@ impl Desks {
                 }
                 for (_, meta) in &mut desk.tabs {
                     meta.companion = meta.companion.filter(|c| *c != tab);
-                    meta.muted_context.remove(&tab);
                 }
                 effects.push(Closed { tab, index });
                 // The tab after it, else the one before.
@@ -932,9 +947,9 @@ mod tests {
             }
             for tab in desk.tabs() {
                 let meta = desk.meta(tab).unwrap();
-                for other in meta.companion.iter().chain(&meta.muted_context) {
-                    assert!(*other != tab && desk.index_of(*other).is_some());
-                }
+                let companion = meta.companion;
+                assert!(companion.is_none_or(|c| c != tab && desk.index_of(c).is_some()));
+                assert!(!meta.muted_context.contains(&tab));
             }
         }
         let shown = desks.on_screen();
@@ -1467,6 +1482,67 @@ mod tests {
         go(&mut desks, StageMove::Resized(1200.0));
         assert_eq!(desks.on_screen(), [1, 2, 3, 4]);
         assert_eq!(desks.bar_edge(), DockEdge::Left);
+    }
+
+    /// What `tab` leaves out.
+    fn left_out(desks: &Desks, tab: TabKey) -> Vec<TabKey> {
+        let meta = desks.all().iter().find_map(|desk| desk.meta(tab));
+        meta.unwrap().muted_context.iter().copied().collect()
+    }
+
+    #[test]
+    fn a_square_left_out_stays_left_out_when_it_is_closed() {
+        let mut desks = with_squares(4);
+        let context = |square| StageMove::ToggleContext { reader: 1, square };
+        for square in [2, 3] {
+            go(&mut desks, context(square));
+        }
+        // A conversation that was told of it can still be on screen.
+        go(&mut desks, StageMove::Close(2));
+        assert_eq!(left_out(&desks, 1), [2, 3]);
+        // Another tab is another square, and one that is gone is not given back.
+        go(&mut desks, StageMove::Open { beside: None });
+        assert_eq!(desks.may_read(Some(1), active(&desks)), Ok(()));
+        let gone = desks.apply(context(2));
+        assert_eq!(gone, Err(StageRefused::NoSuchTab(2)));
+        go(&mut desks, context(3));
+        assert_eq!(left_out(&desks, 1), [2]);
+    }
+
+    #[test]
+    fn a_tab_leaves_out_what_the_one_it_takes_the_place_of_did() {
+        let mut desks = with_squares(4);
+        for (reader, square) in [(1, 2), (1, 3), (4, 1), (4, 3)] {
+            go(&mut desks, StageMove::ToggleContext { reader, square });
+        }
+        go(&mut desks, StageMove::Close(2));
+        let before = desks.clone();
+        assert_eq!(desks.leave_out_as(1, 4), Ok(()));
+        // What it left out itself it leaves out still, and the closed one too.
+        assert_eq!(left_out(&desks, 4), [1, 2, 3]);
+        assert_eq!(left_out(&desks, 1), [2, 3]);
+        // It is this alone that changed: with the same said again, everything is as before.
+        let meta = desks.desks[0].meta_mut(4).unwrap();
+        assert!(meta.muted_context.remove(&2));
+        assert_eq!(desks, before);
+        // The other way round it does not leave itself out.
+        assert_eq!(desks.leave_out_as(4, 1), Ok(()));
+        assert_eq!(left_out(&desks, 1), [2, 3]);
+        // Wherever the two are.
+        go(&mut desks, StageMove::SwitchDesk(1));
+        assert_eq!(on_stage(&desks), [5]);
+        assert_eq!(desks.leave_out_as(1, 5), Ok(()));
+        assert_eq!(left_out(&desks, 5), [2, 3]);
+        assert_eq!(desks.leave_out_as(5, 5), Ok(()));
+        holds(&desks);
+        // One that is closed, or never was, neither takes nor gives.
+        for (from, to) in [(1, 2), (1, 9), (2, 1), (9, 1)] {
+            let gone = if from == 1 { to } else { from };
+            let before = desks.clone();
+            let refused = desks.leave_out_as(from, to);
+            assert_eq!(refused, Err(StageRefused::NoSuchTab(gone)));
+            assert_eq!(desks, before);
+        }
     }
 
     #[test]
