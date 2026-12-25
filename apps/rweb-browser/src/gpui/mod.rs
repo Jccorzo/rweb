@@ -112,6 +112,7 @@
 //! [`rweb_view::Controls::overlay_key`]'s to say. The window's own shortcuts all hold command or
 //! control, and none of those keys does, so the way out of a page is always there.
 
+mod around;
 mod gestures;
 mod images;
 mod keys;
@@ -169,9 +170,10 @@ use crate::web::{TabKey, WebSurfaces};
 
 pub use keys::{
     Back, COMMANDS, CloseTab, Command, CopySelection, Cut, Dismiss, Find, FocusUrl, Forward,
-    GoToPrompt, Group, InvertLook, KEY_CONTEXT, NewTab, OnStage, PLAIN_KEYS, Paste, PlainKey, Quit,
-    Reload, ReopenTab, ScrollBack, ScrollOn, SelectAll, Stop, ToggleDevtools, ToggleEngineInfo,
-    ToggleMenu, ToggleShortcuts, init, menus, shortcut, shortcuts,
+    GoToPrompt, Group, InvertLook, KEY_CONTEXT, NewTab, NextPart, OnStage, PLAIN_KEYS, Paste,
+    PlainKey, PreviousPart, Quit, Reload, ReopenTab, ScrollBack, ScrollOn, SelectAll, Stop,
+    ToggleDevtools, ToggleEngineInfo, ToggleMenu, ToggleShortcuts, init, menus, shortcut,
+    shortcuts,
 };
 use overlays::{Held, Rows};
 use smoke::Smoke;
@@ -336,12 +338,16 @@ struct TabUi {
     had_focus: Option<FocusHandle>,
     /// The field of its address, with the caret and what is half typed.
     url: Entity<InputState>,
+    /// Its address while that is not being typed.
+    address_focus: FocusHandle,
     /// The answers to what its page asks for, "Deny" first.
     prompt_focus: [FocusHandle; 3],
     /// How far what it asks for is scrolled, where there is little room for that.
     prompt_scroll: ScrollHandle,
     /// What it asked for when it was last drawn, and which of the answers had the focus.
     prompt_seen: Option<(PromptId, Option<usize>)>,
+    /// The last of what it asked for of which an answer had the focus.
+    prompt_reached: Option<PromptId>,
     /// Its pill in the bar, and the button on that which closes it.
     pill_focus: [FocusHandle; 2],
     document: Entity<DocumentFlow>,
@@ -503,6 +509,8 @@ pub struct BrowserWindow {
     embedder: Rc<BrowserEmbedder>,
     picker: Rc<dyn FilePicker>,
     find_input: Entity<InputState>,
+    /// The row of find, with that field and the buttons beside it.
+    find_focus: FocusHandle,
     find: FindBar,
     devtools: Devtools,
     look: Look,
@@ -512,6 +520,8 @@ pub struct BrowserWindow {
     refocus: bool,
     /// What had the focus when the last frame was made.
     seen: Option<FocusHandle>,
+    /// That was a button beside the field of find.
+    seen_in_find: bool,
     scene_options: Scene3dOptions,
     cookies: Option<CookieJar>,
     native: Option<Rc<dyn NativeWebViews>>,
@@ -607,12 +617,14 @@ impl BrowserWindow {
             embedder,
             picker,
             find_input,
+            find_focus: cx.focus_handle(),
             find: FindBar::Closed,
             devtools: Devtools::Closed,
             look: Look::default(),
             focus: cx.focus_handle(),
             refocus: false,
             seen: None,
+            seen_in_find: false,
             scene_options: Scene3dOptions::default(),
             cookies: None,
             native: None,
@@ -898,9 +910,11 @@ impl BrowserWindow {
                     page_focus: cx.focus_handle().tab_stop(false),
                     had_focus: None,
                     url,
+                    address_focus: cx.focus_handle().tab_index(1).tab_stop(true),
                     prompt_focus: [(); 3].map(|()| cx.focus_handle().tab_index(1).tab_stop(true)),
                     prompt_scroll: ScrollHandle::new(),
                     prompt_seen: None,
+                    prompt_reached: None,
                     pill_focus: [(); 2].map(|()| cx.focus_handle().tab_index(1).tab_stop(true)),
                     document,
                     scene: None,
@@ -1088,10 +1102,10 @@ impl BrowserWindow {
 
     /// Closes find, and what it marked goes with its bar: this is the one way find closes. The document
     /// that was searched may not be the active tab's any more, and still show beside it. The focus goes
-    /// back to the active square, if the field of find had it.
+    /// back to the active square, if the field of find or a button beside it had it.
     pub fn close_find(&mut self, cx: &mut Context<Self>) {
         self.find.apply(FindEvent::Close);
-        self.refocus |= self.seen == Some(self.find_input.focus_handle(cx));
+        self.refocus |= self.seen_in_find || self.seen == Some(self.find_input.focus_handle(cx));
         for ui in self.ui.values() {
             if ui.document.read(cx).flow().finder().query().is_some() {
                 ui.document.update(cx, |d, cx| d.clear_find(cx));
@@ -1148,6 +1162,7 @@ impl BrowserWindow {
         Some(
             div()
                 .id("find-bar")
+                .track_focus(&self.find_focus)
                 .flex()
                 .flex_row()
                 .items_center()
@@ -1172,15 +1187,19 @@ impl BrowserWindow {
                         .child(self.find.label()),
                 )
                 .child(
+                    // The buttons follow the field in the order of Tab.
                     chrome_button("find-previous", "↑", "Previous match", colors)
+                        .tab_index(0)
                         .on_click(cx.listener(|this, _, _, cx| this.find_step(false, cx))),
                 )
                 .child(
                     chrome_button("find-next", "↓", "Next match", colors)
+                        .tab_index(0)
                         .on_click(cx.listener(|this, _, _, cx| this.find_step(true, cx))),
                 )
                 .child(
                     chrome_button("find-close", "×", "Close find", colors)
+                        .tab_index(0)
                         .on_click(cx.listener(|this, _, _, cx| this.close_find(cx))),
                 )
                 .into_any_element(),
@@ -1199,7 +1218,6 @@ impl Render for BrowserWindow {
         self.fit(window, cx);
         self.over_ground(window, |drag, ground| drag.look_again(ground));
         self.settle_focus(window, cx);
-        let colors = self.colors();
         let edge = self.tabs.desks().bar_edge();
         let stage = self.render_stage(window, cx);
         let bar = self.render_bar(window, cx);
@@ -1219,9 +1237,27 @@ impl Render for BrowserWindow {
         let overlay = self.render_overlay(window, cx);
         // What this frame leaves out may be what has the focus.
         self.seen = window.focused(cx);
+        self.seen_in_find = self.find_focus.contains_focused(window, cx);
         if !self.focus.is_focused(window) {
             cx.on_next_frame(window, |this, window, cx| this.bring_focus_back(window, cx));
         }
+        self.render_root(edge, parts, overlay, window, cx)
+    }
+}
+
+impl BrowserWindow {
+    /// All of the window: the bar and the rest as `parts` in their order, what lies over them, and what the
+    /// window hears. It is a function of its own for the stack: a page is made deep inside of
+    /// `render`, and all that is chained here would lie below that.
+    fn render_root(
+        &mut self,
+        edge: DockEdge,
+        parts: [AnyElement; 2],
+        overlay: Option<AnyElement>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let colors = self.colors();
         div()
             .id("browser")
             .key_context(KEY_CONTEXT)
@@ -1290,6 +1326,12 @@ impl Render for BrowserWindow {
                 this.adopt_native_focus(cx);
                 this.toggle_overlay(Overlay::Shortcuts, cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &NextPart, window, cx| this.go_round(true, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &PreviousPart, window, cx| this.go_round(false, window, cx)),
+            )
             .on_action(cx.listener(|this, _: &ScrollLineUp, window, cx| {
                 this.scroll_key(Key::LineUp, false, window, cx)
             }))

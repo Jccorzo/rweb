@@ -1,10 +1,15 @@
-//! What has the keyboard without a press of the pointer: a document as soon as it is there.
+//! The short ways of the keyboard through the window: a document that has it as soon as it is there, the
+//! key that goes from part to part, and the way back to the page.
 
 use gpui_kit::Focusable as _;
 use gpui_kit::test::TestQueryExt as _;
-use rweb_browser::gpui::ToggleMenu;
+use rweb_browser::desks::DockEdge;
+use rweb_browser::gpui::{ToggleMenu, ToggleShortcuts};
+use rweb_webview::scripted::Call;
 
-use super::commands::act;
+use super::bar::ANSWERS;
+use super::commands::{PLACES, Places, act, is_drawn};
+use super::gestures::{finds, in_overlay, press_at_once, typing};
 use super::web_views::{generation, html_squares, native};
 use super::*;
 
@@ -107,6 +112,10 @@ fn rings<const N: usize>(h: &Harness, cx: &mut TestAppContext, keys: [&str; N]) 
     })
 }
 
+fn pill_id(tab: TabKey) -> String {
+    ElementId::from(("pill", tab)).to_string()
+}
+
 fn desk_id(desk: usize) -> String {
     ElementId::from(("desk", desk)).to_string()
 }
@@ -128,6 +137,10 @@ fn read_to(h: &Harness, cx: &mut TestAppContext) -> i64 {
 fn path(h: &Harness, cx: &mut TestAppContext) -> String {
     let path = h.update(cx, |w, _| w.active().address().map(|a| a.path.clone()));
     path.unwrap_or_default()
+}
+
+fn asks() -> CapabilityMask {
+    CapabilityMask::EMPTY.with(Capability::ClipboardRead)
 }
 
 // --- A document ----------------------------------------------------------------------------------
@@ -198,7 +211,7 @@ async fn a_document_that_comes_late_takes_the_focus_from_nothing(cx: &mut TestAp
         fn(&Harness, &mut TestAppContext),
         &'static str,
     );
-    let cases: [Case; 6] = [
+    let cases: [Case; 7] = [
         ("nothing", |_, _| (), "document"),
         (
             "its address",
@@ -210,6 +223,7 @@ async fn a_document_that_comes_late_takes_the_focus_from_nothing(cx: &mut TestAp
             |h, cx| h.press(cx, "secondary-f", 1),
             "find-field",
         ),
+        ("a button", |h, cx| h.press(cx, "f6", 1), "url"),
         (
             "a menu of the browser's",
             |h, cx| {
@@ -340,4 +354,341 @@ async fn a_document_leaves_the_keyboard_to_a_web_view(cx: &mut TestAppContext) {
     assert_eq!(ring(&h, cx), "nothing");
     web.generation.set(None);
     assert_eq!(ring(&h, cx), "document");
+}
+
+// --- Where the ring is ---------------------------------------------------------------------------
+
+#[gpui_kit::test]
+async fn a_command_is_for_the_square_whose_button_has_the_keyboard(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    fixture::serve(&server, "/draft", "/draft", asks());
+    go(&h, cx, "/draft");
+    h.ready(cx).await;
+    let one = active(&h, cx);
+    fixture::serve_page(&server, "/tall", "/tall", asks());
+    let two = beside(&h, cx, "/tall").await;
+    // Whether something of the browser's in the square of `tab` has it.
+    let has = |h: &Harness, cx: &mut TestAppContext, tab: TabKey| {
+        let square = ElementId::from(("square", tab)).to_string();
+        let ids = place_of_ring(h, cx).unwrap_or_default();
+        ids.contains(&square) && !ids.contains(&"page".to_owned())
+    };
+    // Tab goes through what is in the squares: the one it is in is the active one, and it stays on what it
+    // came to.
+    let mut seen = [Vec::new(), Vec::new()];
+    for _ in 0..40 {
+        h.press(cx, "tab", 1);
+        let at = ring(&h, cx);
+        for (n, tab) in [one, two].into_iter().enumerate() {
+            if has(&h, cx, tab) {
+                assert_eq!(active(&h, cx), tab, "{at}");
+                seen[n].push(at.clone());
+            }
+        }
+    }
+    for seen in &seen {
+        for id in ["back", "engine-badge", "url", "lock", "dock"]
+            .into_iter()
+            .chain(ANSWERS)
+        {
+            assert!(seen.iter().any(|at| at == id), "{id} in {seen:?}");
+        }
+    }
+    // So a command is for that square: with nothing between Tab and its key.
+    for (tab, other) in [(one, two), (two, one)] {
+        stage(&h, cx, StageMove::Focus(other));
+        for _ in 0..40 {
+            if has(&h, cx, tab) {
+                break;
+            }
+            h.press(cx, "tab", 1);
+        }
+        press_at_once(&h, cx, "secondary-d");
+        drawn(&h, cx);
+        let on_screen = h.update(cx, |w, _| w.tabs().desks().on_screen());
+        assert_eq!(on_screen, [other]);
+        stage(&h, cx, StageMove::Spread);
+    }
+}
+
+// --- From part to part ---------------------------------------------------------------------------
+
+#[gpui_kit::test]
+async fn a_key_goes_round_the_parts_of_the_window(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/tall"]).await;
+    let form = {
+        fixture::serve_page(&server, "/draft", "/draft", asks());
+        beside(&h, cx, "/draft").await
+    };
+    click(&h, cx, form, "draft");
+    let field = field_with_focus(&h, cx);
+    let pill = pill_id(form);
+    for edge in [DockEdge::Top, DockEdge::Left] {
+        stage(&h, cx, StageMove::SetDockEdge(edge));
+        // There, and back.
+        let round = ["prompt-deny", "url", &pill, "draft", "prompt-deny"];
+        assert_eq!(rings(&h, cx, ["f6"; 5]), round, "{edge:?}");
+        let round = ["draft", pill.as_str(), "url", "prompt-deny", "draft"];
+        assert_eq!(rings(&h, cx, ["shift-f6"; 5]), round, "{edge:?}");
+        assert_eq!(field_with_focus(&h, cx), field);
+        assert_eq!(active(&h, cx), form);
+    }
+    // Find is one more while it is open, right above the page.
+    h.press(cx, "secondary-f", 1);
+    let round = ["prompt-deny", "url", &pill, "draft", "find-field"];
+    assert_eq!(rings(&h, cx, ["f6"; 5]), round);
+    // From what is beside those it goes on as from them.
+    for (keys, on, back) in [
+        (&["tab"][..], "prompt-deny", "draft"),
+        (&["f6", "tab"], "url", "find-field"),
+        (&["f6", "f6", "tab"], &pill, "prompt-deny"),
+        (&["f6", "f6", "f6", "tab", "tab"], "draft", "url"),
+    ] {
+        for (key, to) in [("f6", on), ("shift-f6", back)] {
+            for key in keys {
+                h.press(cx, key, 1);
+            }
+            assert!(!round.contains(&ring(&h, cx).as_str()), "{keys:?}");
+            h.press(cx, key, 1);
+            assert_eq!(ring(&h, cx), to, "{keys:?} {key}");
+            while ring(&h, cx) != "find-field" {
+                h.press(cx, "f6", 1);
+            }
+        }
+    }
+    h.press(cx, "escape", 1);
+    // An address that is typed is where the address is, and is typed no more once the page has the keyboard.
+    h.press(cx, "secondary-l", 1);
+    h.types(cx, "x");
+    assert_eq!(rings(&h, cx, ["f6", "shift-f6"]), [&pill, "url-field"]);
+    assert!(typing(&h, cx, form));
+    assert_eq!(rings(&h, cx, ["f6", "f6"]), [&pill, "draft"]);
+    assert!(!typing(&h, cx, form));
+    // With nothing on the stage there is the bar.
+    stage(&h, cx, StageMove::DockToBar(form));
+    stage(&h, cx, StageMove::DockToBar(tabs[0]));
+    let only = pill_id(active(&h, cx));
+    let only = only.as_str();
+    assert_eq!(rings(&h, cx, ["f6", "f6", "shift-f6"]), [only; 3]);
+}
+
+#[gpui_kit::test]
+async fn that_key_leaves_whatever_has_the_focus(cx: &mut TestAppContext) {
+    let places = Places::new(cx).await;
+    let h = &places.h;
+    for place in PLACES {
+        let (what, _, _) = place;
+        for (key, overlay) in [
+            ("f6", false),
+            ("shift-f6", false),
+            ("f6", true),
+            ("shift-f6", true),
+        ] {
+            let tab = places.go(cx, place);
+            let pill = pill_id(tab);
+            let to = match (what, key) {
+                ("find", "f6") => "url",
+                ("find", _) => "document",
+                ("an address", "f6") => &pill,
+                ("an address", _) => "draft",
+                (_, "f6") if finds(h, cx) => "find-field",
+                (_, "f6") => "url",
+                _ => &pill,
+            };
+            // Under an overlay it closes that, as a command does, and goes on from where the focus was.
+            if overlay {
+                act(h, cx, Box::new(ToggleShortcuts));
+                assert!(in_overlay(h, cx));
+            }
+            h.press(cx, key, 1);
+            assert!(!in_overlay(h, cx), "{what}");
+            assert_eq!(ring(h, cx), to, "{what}: {key}, {overlay}");
+            assert_eq!(active(h, cx), tab, "{what}");
+            // Back to the page, and out of what is open beside it.
+            let open = what == "find" || what == "an address";
+            h.press(cx, "escape", if open { 3 } else { 1 });
+        }
+    }
+    let nothing = text(h, cx, places.tabs[0], "held");
+    assert_eq!(nothing, "first");
+}
+
+// --- The way back --------------------------------------------------------------------------------
+
+#[gpui_kit::test]
+async fn escape_on_a_button_gives_the_page_the_keyboard_back(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, _) = squares(cx, &server, &["/tall"]).await;
+    fixture::serve_page(&server, "/draft", "/draft", asks());
+    let form = beside(&h, cx, "/draft").await;
+    click(&h, cx, form, "draft");
+    let field = field_with_focus(&h, cx);
+    // On the way round, on the button after each stop, and on a desk.
+    for keys in [
+        &["f6"][..],
+        &["f6", "tab"],
+        &["f6", "f6"],
+        &["f6", "f6", "tab"],
+        &["f6", "f6", "f6"],
+        &["f6", "f6", "f6", "tab"],
+        &["f6", "f6", "f6", "shift-tab"],
+    ] {
+        for key in keys {
+            h.press(cx, key, 1);
+        }
+        let from = ring(&h, cx);
+        assert_ne!(from, "draft");
+        h.press(cx, "escape", 1);
+        assert_eq!(field_with_focus(&h, cx), field, "from {from}");
+        assert!(is_drawn(&h, cx, "prompt"), "nothing was answered on {from}");
+        assert_eq!(active(&h, cx), form, "from {from}");
+    }
+    // After what is open.
+    h.press(cx, "secondary-f", 1);
+    h.press(cx, "f6", 2);
+    h.press(cx, "escape", 1);
+    assert_eq!((finds(&h, cx), ring(&h, cx).as_str()), (false, "url"));
+    h.press(cx, "secondary-l", 1);
+    h.press(cx, "tab", 1);
+    let button = ring(&h, cx);
+    h.press(cx, "escape", 1);
+    assert_eq!((typing(&h, cx, form), ring(&h, cx)), (false, button));
+    h.press(cx, "escape", 1);
+    assert_eq!(field_with_focus(&h, cx), field);
+    // A button beside the field of find goes with it.
+    for key in ["escape", "enter"] {
+        h.press(cx, "secondary-f", 1);
+        h.press(cx, "tab", 3);
+        assert_eq!(ring(&h, cx), "find-close");
+        h.press(cx, key, 1);
+        assert!(!finds(&h, cx));
+        assert_eq!(field_with_focus(&h, cx), field, "{key}");
+    }
+    // With nothing on the stage nothing has it.
+    for tab in h.update(cx, |w, _| w.tabs().desks().on_screen()) {
+        stage(&h, cx, StageMove::DockToBar(tab));
+    }
+    h.press(cx, "f6", 1);
+    assert!(ring(&h, cx).starts_with("pill-"));
+    h.press(cx, "escape", 1);
+    assert_eq!(ring(&h, cx), "nothing");
+}
+
+#[gpui_kit::test]
+async fn a_web_view_has_the_keyboard_when_the_page_gets_it(cx: &mut TestAppContext) {
+    let (h, views) = html_squares(cx).await;
+    let native = native(&h, cx);
+    let [(one, first), (two, second)] = &views;
+    let (of_first, of_second) = (generation(&h, cx, *one), generation(&h, cx, *two));
+    for (keys, back) in [
+        ("f6", "escape"),
+        ("f6", "shift-f6"),
+        ("shift-f6", "f6"),
+        ("shift-f6", "escape"),
+    ] {
+        native.generation.set(of_second);
+        h.press(cx, keys, 1);
+        assert_eq!(native.generation.get(), None, "{keys}");
+        assert_ne!(ring(&h, cx), "nothing", "{keys}");
+        second.take_calls();
+        h.press(cx, back, 1);
+        assert!(second.take_calls().contains(&Call::Focus), "{keys}, {back}");
+        assert!(!first.take_calls().contains(&Call::Focus));
+        assert_eq!(active(&h, cx), *two);
+    }
+    // From an overlay it goes on too, and the web view has it no more.
+    native.generation.set(of_second);
+    h.press(cx, "secondary-?", 1);
+    second.take_calls();
+    assert_eq!(rings(&h, cx, ["f6"]), ["url"]);
+    assert!(!in_overlay(&h, cx) && !second.take_calls().contains(&Call::Focus));
+
+    // The user clicked in it, which the window is not told of: it goes on from there, whatever field of the
+    // window's had the focus, and in the square of that web view.
+    h.press(cx, "secondary-l", 1);
+    native.generation.set(of_second);
+    assert_eq!(rings(&h, cx, ["f6"]), ["url-field"]);
+    native.generation.set(of_first);
+    assert_eq!(rings(&h, cx, ["f6"]), ["url"]);
+    assert_eq!(active(&h, cx), *one);
+}
+
+// --- What a page asks for ------------------------------------------------------------------------
+
+#[gpui_kit::test]
+async fn tab_goes_to_a_prompt_only_while_nothing_has_the_focus(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    // Where Tab goes from each of the controls of the page, with a prompt and with none.
+    let mut ways = Vec::new();
+    for mask in [CapabilityMask::EMPTY, asks()] {
+        fixture::serve(&server, "/tall", "/tall", mask);
+        go(&h, cx, "/tall");
+        h.ready(cx).await;
+        let tab = active(&h, cx);
+        assert_eq!(is_drawn(&h, cx, "prompt"), mask == asks());
+        // The last one goes down the page.
+        let steps = [("first", "tab"), ("field", "shift-tab"), ("field", "tab")];
+        let way = steps.map(|(id, key)| {
+            click(&h, cx, tab, id);
+            h.press(cx, key, 1);
+            ring(&h, cx)
+        });
+        ways.push(way);
+    }
+    assert_eq!(ways, [["field", "first", "middle"]; 2]);
+
+    // While nothing has the focus it goes there, once for each question.
+    for _ in 0..2 {
+        fixture::serve_page(&server, "/tall", "/tall", asks());
+        go(&h, cx, "/tall");
+        h.ready(cx).await;
+        assert_eq!(
+            rings(&h, cx, ["tab", "tab", "escape"])[..2],
+            ["prompt-deny", "prompt-allow-page"]
+        );
+        assert_eq!(rings(&h, cx, ["tab"]), ["first"]);
+        assert!(is_drawn(&h, cx, "prompt"));
+    }
+}
+
+// --- Beside a field ------------------------------------------------------------------------------
+
+#[gpui_kit::test]
+async fn tab_goes_from_a_field_of_the_browser_s_to_the_buttons_beside_it(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/tall", "/draft"]).await;
+    let [one, two] = tabs[..] else { panic!() };
+    for (tab, first) in [(one, "first"), (two, "draft")] {
+        stage(&h, cx, StageMove::Focus(tab));
+        h.press(cx, "secondary-l", 1);
+        h.types(cx, "x");
+        let field = field_with_focus(&h, cx);
+        assert_eq!(
+            rings(&h, cx, ["tab", "tab", "tab"]),
+            ["lock", "solo", "dock"]
+        );
+        // It is typed meanwhile, and the user can go back to it.
+        assert!(typing(&h, cx, tab));
+        h.press(cx, "shift-tab", 3);
+        assert_eq!(field_with_focus(&h, cx), field);
+        assert!(in_field(&h, cx, &field).0.ends_with('x'));
+        // Those before it.
+        let before = rings(&h, cx, ["shift-tab"; 4]);
+        assert_eq!(before, ["engine-badge", "reload", "forward", "back"]);
+        h.press(cx, "tab", 4);
+        // After them comes its own page, and it is typed no more.
+        assert_eq!(rings(&h, cx, ["tab"; 4])[3], first);
+        assert!(!typing(&h, cx, tab));
+
+        stage(&h, cx, StageMove::Focus(tab));
+        h.press(cx, "secondary-f", 1);
+        assert_eq!(
+            rings(&h, cx, ["tab"; 4]),
+            ["find-previous", "find-next", "find-close", first]
+        );
+        h.press(cx, "escape", 1);
+    }
 }

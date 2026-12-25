@@ -748,14 +748,14 @@ async fn the_arrows_go_to_the_square_on_that_side(cx: &mut TestAppContext) {
 /// Where the focus can be that has a use for keys: a text field of a page, a dialog that keeps Tab, a
 /// document, the find field and the address. A window with a square for each of the first three, a tab in
 /// the bar after them, and what brings the focus there.
-struct Places {
-    h: Harness,
-    server: scripted::Server,
-    tabs: Vec<TabKey>,
+pub(super) struct Places {
+    pub(super) h: Harness,
+    pub(super) server: scripted::Server,
+    pub(super) tabs: Vec<TabKey>,
 }
 
 /// Each of them, with the path of its page and the square it is in.
-const PLACES: [(&str, &str, usize); 5] = [
+pub(super) const PLACES: [(&str, &str, usize); 5] = [
     ("a field", "/draft", 0),
     ("a dialog", "/layers", 1),
     ("a document", "/long", 2),
@@ -764,7 +764,7 @@ const PLACES: [(&str, &str, usize); 5] = [
 ];
 
 impl Places {
-    async fn new(cx: &mut TestAppContext) -> Self {
+    pub(super) async fn new(cx: &mut TestAppContext) -> Self {
         let server = scripted::Server::default();
         let (h, mut tabs) = squares(cx, &server, &["/draft", "/layers"]).await;
         server.answer("/long", scripted::Answer::frames(&long_document("/long")));
@@ -777,7 +777,7 @@ impl Places {
     }
 
     /// Brings the focus to `place`, which has it in its tab: that.
-    fn go(&self, cx: &mut TestAppContext, (what, _, at): (&str, &str, usize)) -> TabKey {
+    pub(super) fn go(&self, cx: &mut TestAppContext, (what, _, at): (&str, &str, usize)) -> TabKey {
         let (h, tab) = (&self.h, self.tabs[at]);
         stage(h, cx, StageMove::Focus(tab));
         match what {
@@ -1086,7 +1086,7 @@ async fn the_keys_that_have_a_function_work_wherever_the_focus_is(cx: &mut TestA
         }
     }
     // A key that none of them has a use for goes on.
-    assert!(!is_taken(h, cx, "f6") && !is_taken(h, cx, "shift-f5"));
+    assert!(!is_taken(h, cx, "f7") && !is_taken(h, cx, "shift-f5"));
 }
 
 #[gpui_kit::test]
