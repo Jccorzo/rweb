@@ -641,7 +641,12 @@ impl BrowserWindow {
         let said = refused.filter(|why| !matches!(why, AskRefused::Full | AskRefused::Locked));
         let refused = kept.or(said).filter(|why| !stands.says_why(why));
         let refused = refused.map(AskRefused::says);
+        // The link under the pointer, else the one that Enter follows.
         let link = work.and_then(|work| Some(work.hover.as_ref()?.0.as_str()));
+        let document = ui.document.read(cx);
+        let has_keys = document.focus_handle(cx).is_focused(window);
+        let ringed = document.keyboard_link_target().filter(|_| has_keys);
+        let link = link.or(ringed).map(str::to_owned);
         let line = |id: &'static str, text: String| {
             let text = SharedString::from(text);
             // Where it goes stands out from the rest.
@@ -739,7 +744,7 @@ impl BrowserWindow {
             .when(!has_line, |line| line.h(px(0.)))
             .overflow_hidden()
             .child(goes.when(link.is_some(), |line| line.invisible()))
-            .children(link.and_then(|href| link_line(href, colors)));
+            .children(link.and_then(|href| link_line(&href, colors)));
         let had = had.map(|had| {
             div()
                 .mt(px(GAP_PX))

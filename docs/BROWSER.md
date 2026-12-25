@@ -1107,6 +1107,8 @@ nothing while nothing comes, but for the seconds of a long wait.
 - An answer is read as Markdown: headings, lists, tables, code, quotations and links to addresses the
   browser opens. HTML in it is text, and an image is a link, never loaded
   ([`SECURITY.md`](SECURITY.md#ai-services)).
+  Where a link leads stands in the place of the line on who gets what, while the pointer is on it or the
+  keyboard is at it: its address, whatever the answer calls it.
 - Without a key the question waits, and goes with the next one or with `retry` once there is one.
 - The requests go over a network thread of their own (`rweb_browser::ai::network`): the native
   fetcher and its TLS, as for pages, but with no cookie jar, and it waits up to five minutes for the

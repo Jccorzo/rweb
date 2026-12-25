@@ -2205,6 +2205,59 @@ async fn an_answer_s_link_opens_only_by_a_click_and_shows_its_address(cx: &mut T
     assert_eq!(server.requests.borrow().len(), 1);
 }
 
+/// With the keyboard the same holds as with the pointer: who comes to a link reads where it leads before they
+/// press Enter, whatever the service calls it, and nothing is done ahead for it.
+#[gpui_kit::test]
+async fn an_answer_s_link_with_the_ring_shows_its_address_and_opens_beside(
+    cx: &mut TestAppContext,
+) {
+    let (service, net) = (Service::start(), Connects::default());
+    let (server, registry) = (net.server.clone(), service.registry());
+    let pages = Rc::new(net.clone());
+    let with = move |w: BrowserWindow, _| w.with_services(registry, Rc::new(NoKeys));
+    let h = open_made(cx, pages, RuntimeLimits::DEFAULT, |rt| rt, with);
+    let part = service.answers(200);
+    launch(&h, cx, "Where?", &[ProviderId::Local]);
+    let tab = active(&h, cx);
+    let named =
+        "Go to [https://bank.test](https://elsewhere.test/a) or [the pier](https://pier.test/b).";
+    part.send(&format!("{}{CHAT_END}", chat(named)));
+    h.until(cx, "its end", |w, _| !w.active().answering()).await;
+    let leads = |h: &Harness, cx: &mut TestAppContext| {
+        drawn(h, cx);
+        label(h, cx, tab, "link-leads")
+    };
+    // From the field up into the answer: the last link comes first.
+    field_with_focus(&h, cx);
+    assert_eq!(leads(&h, cx), None);
+    for link in ["https://pier.test/b", "https://elsewhere.test/a"] {
+        h.press(cx, "shift-tab", 1);
+        assert_eq!(leads(&h, cx).as_deref(), Some(link));
+    }
+    cx.executor().advance_clock(Duration::from_secs(10));
+    cx.run_until_parked();
+    assert!(net.ahead.borrow().is_empty() && server.requests.borrow().is_empty());
+    // The pointer is on another one: that is what a press would open.
+    let at = words(&h, cx, tab, "the pier").center();
+    rest_on(&h, cx, at);
+    assert_eq!(leads(&h, cx).as_deref(), Some("https://pier.test/b"));
+    let away = in_square(&h, cx, tab, |s, _| s.find("header").bounds().center());
+    rest_on(&h, cx, away);
+    assert_eq!(leads(&h, cx).as_deref(), Some("https://elsewhere.test/a"));
+
+    // What a locked conversation opens is locked too, and the conversation stays where it is.
+    stage(&h, cx, StageMove::ToggleLock(tab));
+    server.answer_url("https://elsewhere.test/a", lines("/a", &["Elsewhere"], &[]));
+    h.press(cx, "enter", 1);
+    let opened = active(&h, cx);
+    assert_eq!(on_screen(&h, cx), [tab, opened]);
+    shows(&h, cx, opened, "Elsewhere").await;
+    assert!(h.update(cx, |w, _| w.tabs().desks().is_locked(opened)));
+    assert_eq!(server.requests.borrow().len(), 1);
+    // The keyboard is in the other square now, and nothing says where Enter would lead here.
+    assert_eq!(leads(&h, cx), None);
+}
+
 // --- What goes with a question -----------------------------------------------------------------------
 
 /// What the chip of `square` below the conversation of `reader` says, if it has one.
