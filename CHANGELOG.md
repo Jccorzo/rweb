@@ -921,7 +921,10 @@ Nothing is on crates.io; every crate has `publish = false`.
   - a tab is hidden exactly while it is not on screen, and a narrow window moves what it shows only when
     the active square would not show;
   - a web view that comes on the screen shows when its square was drawn, never over a neighbour
-    (`WebSurfaces::place_many`).
+    (`WebSurfaces::place_many`);
+  - the engine popover is an overlay of the window's (`layers::Overlay`), below its square's toolbar: it has
+    the keyboard while it is open, a click beside it closes it, and then the focus and an address being
+    typed are as they were. Escape closes one thing at a time, also with the focus in a document.
 - `apps/rweb-browser`: the model of searches and AI services, without a window yet (`docs/BROWSER.md`,
   "Search and AI services"; `docs/SECURITY.md`, "AI services"):
   - `providers`: Kagi, Google, DuckDuckGo and a search of the user's own; Claude, Gemini, ChatGPT and a

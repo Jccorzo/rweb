@@ -554,7 +554,9 @@ find bar, and the tab strip and the devtools drawer are the window's.
    after it. The badge is derived from the tab each time it is drawn. Clicking it opens a
    popover naming the engine (`Rust page, shown by the Rust engine` or `HTML page, shown by the
    system web view`), the fallback policy's mode and the number of known Rust origins; in a debug
-   build, an HTML page's popover offers "Open web inspector". Escape or Close closes it. It is in one of four states, derived each time from what
+   build, an HTML page's popover offers "Open web inspector". Escape, Close or a click beside it
+   closes it, and so does its square's leaving the screen; [Overlays](#overlays) says what it does to
+   the keyboard. The URL bar is in one of four states, derived each time from what
    the user is typing and how the tab's load stands, never stored:
    - `Idle`: the page's address.
    - `Editing { text }`: the user is typing; enter opens it, escape goes back.
@@ -677,9 +679,9 @@ On macOS:
   when the area or the display's scale changed: window resizes, a square's new size, the find bar,
   prompts and the devtools drawer change the area, never cover it. What is clipped of an area does
   not count.
-- The only thing the window draws over a page area is the engine popover; while it is open,
-  the web views are hidden and the areas show the page's title and address instead (no image of
-  the page). Text field menus and the file dialog are windows of their own, above the web view.
+- Nothing but an [overlay](#overlays) of the browser's is drawn over a page area; while one is
+  open, the web views are hidden and the areas show the page's title and address instead (no image
+  of the page). Text field menus and the file dialog are windows of their own, above the web view.
 - A web view is shown exactly while its tab is on screen, from when the window has drawn the tab's
   square and told the web view its place. Where one tab alone takes the place of another, it shows
   there at once. Making another tab the active one moves the
@@ -696,6 +698,23 @@ On macOS:
   shown, and reload tries again.
 - The web page cannot open windows (the tab judges the address instead), ask for permissions
   (refused) or download files (cancelled).
+
+### Overlays
+
+What the browser itself draws over the squares is an overlay, and one is open at most: the engine
+popover of the badge is the only one so far. It is drawn over all of the window and has the
+keyboard from the moment it opens:
+
+- Tab and Shift-Tab, and Up and Down, go through its buttons and to nothing else. No page hears a key,
+  and none takes the focus, whether it loads, opens a dialog or goes.
+- Escape closes it, and so does a click beside it, which does nothing else: no page hears of it, and
+  no other square becomes the active one. A tooltip goes when it opens.
+- Then the focus is where it was in the active square. An address that was being typed is still there
+  and goes on; only a press elsewhere or Escape ends that.
+- The commands that go to a field or change the tabs (`secondary-l`, `-f`, `-t`, `-w`) close it.
+
+The engine popover is below the toolbar of its square, and inside the window however small that is.
+While nothing is on the stage, its command shows the active tab there first.
 
 ## Desks and the stage
 
@@ -956,7 +975,7 @@ does in the active tab.
 | `secondary-c` | Copy |
 | `secondary-x`, `secondary-v`, `secondary-a` | Cut, paste, select all, in a web page (macOS) |
 | `secondary-q` | Quit (macOS) |
-| `escape` | Leave the URL bar, close find, or close the engine popover |
+| `escape` | Close what is open, one thing at a time: a dialog, popover or menu of the page with the focus, the engine popover, find, the address being typed |
 | `up`, `down` | Scroll the page by a line |
 | `pageup`, `pagedown`, `shift-space`, `space` | Scroll the page by the height of the view, less two lines |
 | `home`, `end`, `secondary-up`, `secondary-down` | Scroll to the beginning, to the end |
