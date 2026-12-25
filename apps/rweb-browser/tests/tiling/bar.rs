@@ -152,6 +152,46 @@ async fn a_header_is_there_however_small_the_square(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn the_path_gives_way_to_how_much_was_found(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    let path = "/orders/of/this/week/and/of/all/the/weeks/before/it";
+    server.answer(path, scripted::Answer::frames(&long_document(path)));
+    go(&h, cx, path);
+    h.ready(cx).await;
+    let one = active(&h, cx);
+    fixture::serve(&server, "/tall", "/tall", CapabilityMask::EMPTY);
+    beside(&h, cx, "/tall").await;
+    // Half of the window, the least that has a path, and less than that.
+    for (ratio, has_path) in [(0.5, true), (0.41, true), (0.36, false), (0.18, false)] {
+        split(&h, cx, &[], ratio);
+        let always = |h: &Harness, cx: &mut TestAppContext| {
+            ["engine-badge", "url-host", "lock"].map(|id| at(h, cx, one, id).unwrap())
+        };
+        let before = always(&h, cx);
+        let path = at(&h, cx, one, "url-path");
+        assert_eq!(path.is_some(), has_path, "{ratio}");
+        assert!(at(&h, cx, one, "hits").is_none());
+        h.update(cx, |w, cx| w.find_text("number", cx));
+        // The badge, the host and the lock stay as they are.
+        for (was, is) in before.iter().zip(always(&h, cx)) {
+            assert!((is.left() - was.left()).abs() < px(1.), "{ratio}");
+            assert!((is.size.width - was.size.width).abs() < px(1.), "{ratio}");
+        }
+        let hits = at(&h, cx, one, "hits");
+        assert_eq!(hits.is_some(), has_path, "{ratio}");
+        if let Some((hits, was)) = hits.zip(path) {
+            assert_eq!(label(&h, cx, one, "hits"), "300 hits");
+            let path = at(&h, cx, one, "url-path").unwrap();
+            assert!(path.size.width < was.size.width, "{ratio}");
+            assert!(path.right() <= hits.left(), "{ratio}");
+            assert!(hits.right() <= before[2].left(), "{ratio}");
+        }
+        h.update(cx, |w, cx| w.close_find(cx));
+    }
+}
+
+#[gpui_kit::test]
 async fn a_load_moves_nothing_in_a_header(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
     let (h, tabs) = squares(cx, &server, &["/tall", "/draft"]).await;
@@ -483,11 +523,20 @@ async fn a_prompt_can_be_answered_in_a_window_too_low_for_it(cx: &mut TestAppCon
     h.frame(cx, |w, cx| {
         view.update(cx, |b, cx| b.toggle_devtools(w, cx))
     });
-    resize(&h, cx, 500., 115.);
-    h.frame(cx, |w, _| {
-        assert!(w.find("stage").bounds().bottom() <= px(115.));
-        assert!(w.find("prompt").bounds().bottom() <= px(115.));
-    });
+    // The find row takes its height from what there is for it.
+    for (height, finding) in [(151., true), (115., false)] {
+        resize(&h, cx, 500., height);
+        h.update(cx, |w, cx| match finding {
+            true => w.find_text("", cx),
+            false => w.close_find(cx),
+        });
+        drawn(&h, cx);
+        h.frame(cx, |w, _| {
+            assert_eq!(w.try_find("find-bar").is_some(), finding);
+            assert!(w.find("stage").bounds().bottom() <= px(height));
+            assert!(w.find("prompt").bounds().bottom() <= px(height));
+        });
+    }
     assert!(!in_sight(&h, cx, tab, ANSWERS[2]));
     h.frame(cx, |w, cx| view.update(cx, |b, cx| b.focus_prompt(w, cx)));
     h.press(cx, "tab", 2);
