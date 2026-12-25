@@ -56,7 +56,8 @@ actions!(
         ToggleDevtools,
         /// Copies the page's selection.
         CopySelection,
-        /// Closes one thing that is open: an overlay of the browser's, find, or an address being typed.
+        /// Closes one thing that is open: an overlay of the browser's, find, the comparison, or an address
+        /// being typed.
         Dismiss,
         /// Cuts the selection (an HTML page's, through the menu).
         Cut,
@@ -68,6 +69,8 @@ actions!(
         AskSelection,
         /// Looks for the passage that is selected.
         SearchSelection,
+        /// Compares what several conversations on screen answered, or closes the comparison.
+        CompareAnswers,
         /// Shows or hides what the URL bar's engine badge says.
         ToggleEngineInfo,
         /// Shows or hides the menu of the browser's commands.
@@ -107,6 +110,8 @@ pub enum Group {
     Load,
     /// What the browser shows about a page.
     About,
+    /// What several conversations answered.
+    Answers,
     /// What the browser shows of itself.
     Browser,
     /// The pages before and after a page.
@@ -133,7 +138,7 @@ impl Group {
         match self {
             Self::Tabs | Self::Address => "File",
             Self::Edit | Self::Selection | Self::Find => "Edit",
-            Self::Load | Self::About | Self::Browser => "View",
+            Self::Load | Self::About | Self::Answers | Self::Browser => "View",
             Self::History => "History",
             Self::Squares | Self::Place | Self::Size | Self::Lock | Self::Narrow => "Squares",
             Self::Desks => "Desks",
@@ -254,6 +259,8 @@ pub const COMMANDS: &[Command] = &{
             .when(BrowserWindow::is_loading),
         command(About, "Page Engine", &[], || Box::new(ToggleEngineInfo)).with_button(),
         command(About, "Developer Tools", &["secondary-alt-i"], || Box::new(ToggleDevtools)).with_button(),
+        command(Answers, super::comparison::TITLE, &[], || Box::new(CompareAnswers)).with_button()
+            .when(BrowserWindow::can_compare),
         command(Browser, "Keyboard Shortcuts", &["secondary-?"], || Box::new(ToggleShortcuts)),
         command(Browser, "Invert Light and Dark", &[], || Box::new(InvertLook)),
         command(History, "Back", &["secondary-[", "alt-left"], || Box::new(Back)).with_button()
@@ -641,7 +648,7 @@ impl BrowserWindow {
             page: self.has_keys(id, window, cx) && self.page_with_open(id).is_some(),
             overlay: self.overlay,
             find: matches!(self.find, FindBar::Open { .. }),
-            comparison: false,
+            comparison: self.comparison.is_open(),
             address: self.front().is_some() && self.tabs.active().typing().is_text(),
         }
     }
@@ -650,7 +657,7 @@ impl BrowserWindow {
     /// closes, by its own rules ([`BrowserWindow::overlay_key`]).
     pub(super) fn close_first(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match self.open_now(window, cx).first() {
-            None | Some(Layer::Page | Layer::Comparison) => return false,
+            None | Some(Layer::Page) => return false,
             Some(Layer::Drag) => {
                 if let Some(back) = self.drag.cancel() {
                     let _ = self.apply_stage(back, cx);
@@ -658,6 +665,7 @@ impl BrowserWindow {
             }
             Some(Layer::Overlay(_)) => self.set_overlay(None, cx),
             Some(Layer::Find) => self.close_find(cx),
+            Some(Layer::Comparison) => self.compare_answers(cx),
             Some(Layer::Address) => {
                 self.tabs.active_mut().type_event(TypingEvent::Escape);
                 self.take_focus(&self.focus.clone(), window, cx);

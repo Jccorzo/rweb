@@ -206,7 +206,7 @@ fn the_application_s_menus_are_every_command() {
             ),
             (
                 "View",
-                "Reload, Stop, -, Page Engine, Developer Tools, -, Keyboard Shortcuts, Invert Light and Dark"
+                "Reload, Stop, -, Page Engine, Developer Tools, -, Compare the Answers, -, Keyboard Shortcuts, Invert Light and Dark"
             ),
             ("History", "Back, Forward"),
         ]

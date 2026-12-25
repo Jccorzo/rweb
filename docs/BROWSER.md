@@ -907,8 +907,8 @@ one that was closed while it was locked; a `ScreenSquareSource`, an `AiSquare` a
 **The answers of several services to one question** can be compared (`Consensus`): what all say, and
 what not all say. Conversations about a passage were asked the same only if it is the same passage. An
 answer that was stopped or cut is not compared, and the summary names those that were. The browser
-compares them itself, by their words: statements with most of the same words, the same numbers and as
-many negations are one. It knows what is said alike, not what means the same. Or an AI service
+compares them itself, by their words: statements with nearly all of the same words, the same numbers
+and as many negations are one. It knows what is said alike, not what means the same. Or an AI service
 compares them; when that fails, the browser's own comparison stands in for it and says why.
 
 The tests ask services on a loopback port that speak each format. No request has been made to the

@@ -859,6 +859,11 @@ impl Consensus {
         }
     }
 
+    /// Whether the conversation of tab `id` is one of those that were asked the same.
+    pub fn is_about(&self, id: u64) -> bool {
+        self.squares.iter().any(|(square, _)| *square == id)
+    }
+
     /// The service that compares the answers now, if one does.
     pub fn asks(&self) -> Option<&AiService> {
         self.asked.as_ref().map(|(there, _)| there.service())
