@@ -480,6 +480,8 @@ pub struct BrowserWindow {
     find_input: Entity<InputState>,
     /// Where find goes once the frame is drawn that says where things are ([`BrowserWindow::go`]).
     find_goes: Vec<find::Goes>,
+    /// What assistive technology is told of what find found.
+    find_told: find::Telling,
     devtools: Devtools,
     look: Look,
     /// The window's root.
@@ -564,6 +566,7 @@ impl BrowserWindow {
             picker,
             find_input,
             find_goes: Vec::new(),
+            find_told: find::Telling::default(),
             devtools: Devtools::Closed,
             look: Look::default(),
             focus: cx.focus_handle(),

@@ -942,7 +942,8 @@ Nothing is on crates.io; every crate has `publish = false`.
   - find goes through every document and every interactive page on the stage (`docs/BROWSER.md`, "Find and
     copy"). Its row is the window's, above the stage; each header says how much was found in its
     square, or that it was not searched, as an HTML page or a 3D scene. The row says which hit of how many
-    is the current one, and how many pages were left out. Enter goes from match to match through all of
+    is the current one, and how many pages were left out, and a screen reader is told so once the user has
+    stopped typing. Enter goes from match to match through all of
     them. While the user types only the active
     square scrolls, and a word is found where its first letters were. `BrowserWindow::find_text`,
     `find_step` and `close_find` do the same for a program.

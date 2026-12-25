@@ -23,11 +23,12 @@
 //! square ([`Searched::label`]), a square that find has to leave out among them: nobody is to take a
 //! page that was not searched for one without a hit. To the user a match is a hit. Where as many were
 //! found in a page as are kept there may be more, and a number that this is about says so with a `+`: it is
-//! that or more.
+//! that or more. Who has it read out hears it once they have stopped typing ([`HitsTold`]).
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Range;
+use std::time::{Duration, Instant};
 
 use rweb_flow::find::{CaseMode, FindOptions, MAX_MATCHES, may_be_more, search_text};
 use rweb_flow::flow::FindSummary;
@@ -373,6 +374,36 @@ impl fmt::Display for StageHits {
             Some(left_out) => write!(f, " · {left_out}"),
             None => Ok(()),
         }
+    }
+}
+
+/// How long the user has typed nothing when they are taken to have stopped ([`HitsTold`]).
+pub const TYPING_RESTS: Duration = Duration::from_secs(1);
+
+/// What assistive technology is told of what the find row says ([`StageHits`]). It reads that out whenever it
+/// is something else, and a count for every letter would be read out over what the user types: while they do
+/// it is told nothing new. It knows no clock.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HitsTold {
+    /// What it was told last.
+    told: String,
+    /// When the user typed last.
+    typed: Option<Instant>,
+}
+
+impl HitsTold {
+    /// The user changed the query.
+    pub fn typed(&mut self, now: Instant) {
+        self.typed = Some(now);
+    }
+
+    /// What it is told at `now`, where the row says `label`.
+    pub fn at(&mut self, now: Instant, label: String) -> &str {
+        let typing = |at| now.saturating_duration_since(at) < TYPING_RESTS;
+        if !self.typed.is_some_and(typing) {
+            self.told = label;
+        }
+        &self.told
     }
 }
 
@@ -777,6 +808,31 @@ mod tests {
         assert_eq!(label(&f, &shown), format!("{most}+ hits"));
         f.apply(gone_to(1, 0, most, most - 1), &shown);
         assert_eq!(label(&f, &shown), format!("{most} of {most}+"));
+    }
+
+    #[test]
+    fn what_was_found_is_told_once_the_user_has_stopped_typing() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let rests = TYPING_RESTS.as_millis() as u64;
+        let mut told = HitsTold::default();
+        // Nothing for a letter, nor for the one after it.
+        told.typed(at(0));
+        assert_eq!(told.at(at(0), "19 hits".into()), "");
+        told.typed(at(rests - 1));
+        assert_eq!(told.at(at(rests - 1), "3 hits".into()), "");
+        assert_eq!(
+            told.at(at(rests), "3 hits".into()),
+            "",
+            "the last one counts"
+        );
+        let then = 2 * rests - 1;
+        assert_eq!(told.at(at(then), "3 hits".into()), "3 hits");
+        // At once what comes of anything else, and what was told stays while the user types again.
+        assert_eq!(told.at(at(then), "1 of 3".into()), "1 of 3");
+        told.typed(at(then + 5));
+        assert_eq!(told.at(at(then + 5), "No hits".into()), "1 of 3");
+        assert_eq!(told.at(at(then + 5 + rests), "No hits".into()), "No hits");
     }
 
     /// Who types goes on from the match they are at, in the order of the page, whatever is found there.

@@ -1009,6 +1009,8 @@ marked.
   one do nothing. Of one page the first 100,000 are kept. Where there are as many there may be more, and
   a number that this is about has a `+`: it is that or more (`100000+ hits`; of a hit in a square after such
   a page, `100002+ of 100007+ hits · 2 squares`).
+- **What is read out.** A screen reader is told what the row says once the user has typed nothing for a
+  second (`find::HitsTold`), and else as it changes. What a header says is there to be read and is not told.
 - **What was not searched.** Find sees neither into an HTML page nor into a 3D scene. The header of such a
   square says `not searched`, and the row adds how many there are, `2 web pages not searched`, so that
   nobody takes them for pages without a hit. Where nothing else is on screen it says `This page cannot be
@@ -1022,7 +1024,7 @@ marked.
   is in view already scrolls nothing. Where the hits that are kept of a page all come before the reader
   nothing is gone to, for the next one may be one that is not kept. No other square scrolls. Text that an
   input method is composing in the field is searched for once it stands, at the latest when the field loses
-  the focus.
+  the focus: then nothing scrolls, for a press in a page is about what is under the pointer.
 - **Enter and shift-enter** in the field, or the buttons of the row, go to the next and the previous
   match, through the squares in their order and round. The square it is in scrolls to it, the active one
   stays the active one, and the focus stays in the field. In a page they go through the hits that are kept.
