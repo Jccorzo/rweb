@@ -484,9 +484,8 @@ impl BrowserWindow {
             .border_color(colors.line_strong)
             .on_click(cx.listener(move |this, _, _, cx| this.ask_to_compare(&told, cx)));
         // What the button's service gets stands behind it, and above it where they are not on one line.
-        row.flex_row_reverse()
-            .justify_end()
-            .child(goes(&service, gets))
+        let row = row.flex_row_reverse();
+        row.child(goes(&service, gets))
             .child(ask)
             .into_any_element()
     }
