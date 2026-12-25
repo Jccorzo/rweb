@@ -1081,6 +1081,10 @@ compares them itself, by their words: statements with nearly all of the same wor
 and as many negations are one. It knows what is said alike, not what means the same. Or an AI service
 compares them; when that fails, the browser's own comparison stands in for it and says why.
 
+Two answers of one service are told apart by a number, in the order of their squares: "Local 1" and "Local 2"
+(`Answerer`), in what is shown of them and to the service that compares them. The numbers are of all that were
+asked the same, so they stay when another one answers.
+
 The tests ask services on a loopback port that speak each format. No request has been made to the
 real ones.
 

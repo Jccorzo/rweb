@@ -3448,7 +3448,7 @@ async fn locking_a_square_ends_a_comparison_under_way(cx: &mut TestAppContext) {
     stage(&h, cx, StageMove::ToggleLock(locked));
     assert_eq!(
         below(&h, cx, "comparison-says").as_deref(),
-        Some("Asked the same: Local (2), ChatGPT")
+        Some("Asked the same: Local 1, Local 2, ChatGPT")
     );
 
     // Whatever takes the comparison away while the service makes it ends the request, there and then.
@@ -3624,6 +3624,30 @@ async fn a_service_compares_what_the_user_was_told_it_gets(cx: &mut TestAppConte
     click_below(&h, cx, "compare");
     let goes = below(&h, cx, "comparison-goes").unwrap();
     assert!(goes.contains("the 2 answers"), "{goes}");
+}
+
+#[gpui_kit::test]
+async fn two_answers_of_one_service_are_told_apart(cx: &mut TestAppContext) {
+    use ProviderId::Local;
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(Keys));
+    resize(&h, cx, 1400., 900.);
+    let mut tabs = Vec::new();
+    for says in ["It is at noon. Bring a hat.", "It is at noon. Leave early."] {
+        tabs.push(answers(&h, cx, &service, Local, TIDE, says).await);
+    }
+    // The first is the one whose square comes first.
+    assert_eq!(on_screen(&h, cx), tabs);
+    let says = below(&h, cx, "comparison-says");
+    assert_eq!(says.as_deref(), Some("Asked the same: Local 1, Local 2"));
+    click_below(&h, cx, "compare");
+    let says = below(&h, cx, "comparison-says");
+    assert_eq!(says.as_deref(), Some("Local 1, Local 2"));
+    let shared = entries(&h, cx, "shared").pop();
+    assert_eq!(shared.as_deref(), Some("Local 1, Local 2: It is at noon."));
+    let differs = entries(&h, cx, "differs");
+    let own = ["Local 1: Bring a hat.", "Local 2: Leave early."];
+    assert_eq!(differs[1..], own);
 }
 
 /// Whether element `id` of the comparison shows that the keyboard has it.
