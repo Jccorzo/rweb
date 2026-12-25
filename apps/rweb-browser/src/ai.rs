@@ -669,22 +669,27 @@ impl AiConversation {
         Ok(())
     }
 
-    /// Asks the last question again, when no answer to it came. `locked` as in
-    /// [`AiConversation::ask`]: a square that was left out since counts too.
+    /// Whether the last question can be asked again: it has no answer, and none is on its way. There
+    /// was no key, or the request failed, or was stopped before anything came.
+    pub fn can_retry(&self) -> bool {
+        self.exchange.streaming().is_none()
+            && matches!(self.turns.last(), Some(AiTurn::Question(_)))
+    }
+
+    /// Asks the last question again, when no answer to it came ([`AiConversation::can_retry`]).
+    /// `locked` as in [`AiConversation::ask`]: a square that was left out since counts too.
     pub fn retry(
         &mut self,
         secrets: &dyn SecretLookup,
         locked: &dyn Fn(u64) -> bool,
     ) -> Result<Ask, AskRefused> {
-        match (&self.exchange, self.turns.last()) {
-            (AiExchange::Streaming { .. }, _) | (_, None | Some(AiTurn::Answer { .. })) => {
-                Err(AskRefused::Nothing)
-            }
-            (_, Some(AiTurn::Question(_))) if self.new_to_the_service().any(locked) => {
-                Err(AskRefused::Locked)
-            }
-            (_, Some(AiTurn::Question(_))) => self.send(secrets),
+        if !self.can_retry() {
+            return Err(AskRefused::Nothing);
         }
+        if self.new_to_the_service().any(locked) {
+            return Err(AskRefused::Locked);
+        }
+        self.send(secrets)
     }
 
     /// The tabs whose text went with the questions that the service is not known to have.
@@ -778,15 +783,7 @@ impl AiConversation {
     /// A link in it is the service's: a host's name alone can say what the service was told, so
     /// whoever draws it asks and opens nothing ahead of the user's click.
     pub fn to_document(&self) -> Document {
-        let mut document = Document::new().blocks(self.drawn().0);
-        document.title = self.first().map(|prompt| {
-            let line = prompt.question.trim().lines().next().unwrap_or("");
-            match &prompt.passage {
-                Some(p) => format!("{line} “{}”", shortened(&p.text, MAX_TITLE_BYTES)),
-                None => line.to_owned(),
-            }
-        });
-        document
+        self.drawn().0
     }
 
     /// The block of [`AiConversation::to_document`] that is the heading of the last question, when
@@ -795,8 +792,22 @@ impl AiConversation {
         self.drawn().1
     }
 
+    /// Both at once.
+    pub(crate) fn drawn(&self) -> (Document, Option<usize>) {
+        let (blocks, last) = self.drawn_blocks();
+        let mut document = Document::new().blocks(blocks);
+        document.title = self.first().map(|prompt| {
+            let line = prompt.question.trim().lines().next().unwrap_or("");
+            match &prompt.passage {
+                Some(p) => format!("{line} “{}”", shortened(&p.text, MAX_TITLE_BYTES)),
+                None => line.to_owned(),
+            }
+        });
+        (document, last)
+    }
+
     /// The blocks of the document, and which of them is the heading of the last question.
-    fn drawn(&self) -> (Vec<DocBlock>, Option<usize>) {
+    fn drawn_blocks(&self) -> (Vec<DocBlock>, Option<usize>) {
         let mut out = Vec::new();
         let mut last = None;
         let note = |text: &str| DocBlock::paragraph([InlineSpan::emphasis(text)]);
@@ -1279,6 +1290,41 @@ mod tests {
         assert!(c.retry(&KEY, &|_| false).is_ok());
         assert_eq!(c.turns(), [AiTurn::Question(AiPrompt::new("a"))]);
         assert_eq!(c.retry(&KEY, &|_| false).unwrap_err(), AskRefused::Nothing);
+    }
+
+    #[test]
+    fn only_a_question_without_an_answer_can_be_asked_again() {
+        let ask = |c: &mut AiConversation, question| {
+            let ask = c.ask(AiPrompt::new(question), &NONE, &|_| false);
+            ask.unwrap().generation()
+        };
+        let mut c = talk(ProviderId::Local);
+        assert!(!c.can_retry(), "nothing was asked");
+        let n = ask(&mut c, "a");
+        assert!(!c.can_retry(), "it is on its way");
+        c.stop();
+        assert!(c.can_retry(), "stopped before anything came");
+        assert!(!c.apply(text(n, "late")));
+        let n = c.retry(&NONE, &|_| false).unwrap().generation();
+        assert!(c.apply(text(n, "half")));
+        assert!(!c.can_retry());
+        c.apply(AiEvent::Failed {
+            generation: n,
+            error: AiError::Cut,
+        });
+        assert!(c.can_retry(), "what came of it is no answer");
+        let n = c.retry(&NONE, &|_| false).unwrap().generation();
+        c.apply(text(n, "b"));
+        c.apply(ended(n));
+        assert!(!c.can_retry(), "it is answered");
+        // And what had come of an answer that was stopped is one.
+        let n = ask(&mut c, "c");
+        c.apply(text(n, "d"));
+        c.stop();
+        assert!(!c.can_retry());
+        let mut c = talk(ProviderId::Claude);
+        let _ = c.ask(AiPrompt::new("a"), &NONE, &|_| false).unwrap_err();
+        assert!(c.can_retry(), "once there is a key");
     }
 
     #[test]
