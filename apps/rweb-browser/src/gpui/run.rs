@@ -141,12 +141,18 @@ impl BrowserWindow {
         self.navigate_with(self.active_id(), cx, BrowserTab::forward);
     }
 
-    /// Reloads (or retries) the active tab.
+    /// Reloads (or retries) the active tab. In a conversation the last question is asked again, if it
+    /// has no answer.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
-        self.navigate_with(self.active_id(), cx, BrowserTab::reload);
+        let id = self.active_id();
+        if self.tabs.active().conversation().is_some() {
+            self.ask_again(id, cx);
+        } else {
+            self.navigate_with(id, cx, BrowserTab::reload);
+        }
     }
 
-    /// Stops the active tab's load.
+    /// Stops the active tab's load, or the answer under way in it.
     pub fn stop(&mut self, cx: &mut Context<Self>) {
         self.stop_in(self.active_id(), cx);
     }
@@ -157,6 +163,7 @@ impl BrowserWindow {
         }
         if let Some(work) = self.work.get_mut(&id) {
             work.nav = None;
+            work.answer = None;
         }
         cx.notify();
     }
@@ -204,13 +211,17 @@ impl BrowserWindow {
         cx.notify();
     }
 
-    /// Records where the tab's page is scrolled to before it navigates away.
+    /// Records where the tab's page is scrolled to before it navigates away. Nothing leads back to a
+    /// conversation.
     pub(super) fn before_leaving(&mut self, id: u64, cx: &mut Context<Self>) {
         let Some(ui) = self.ui.get(&id) else { return };
-        let Some((_, page)) = ui.shown else { return };
-        let anchor = ui.anchor(cx);
-        if let Some(tab) = self.tabs.tab_mut(id) {
-            tab.note_scroll(page, anchor);
+        if let Some((_, page)) = ui.shown {
+            let anchor = ui.anchor(cx);
+            if let Some(tab) = self.tabs.tab_mut(id) {
+                tab.note_scroll(page, anchor);
+            }
+        } else if ui.talk.is_none() {
+            return;
         }
         if id == self.active_id() {
             self.close_find(cx);
@@ -263,6 +274,7 @@ impl BrowserWindow {
             work.nav = Some(task);
             work.idle = None;
             work.hover = None;
+            work.answer = None;
         }
     }
 

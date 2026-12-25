@@ -46,6 +46,14 @@
 //! overlay hides it). Without a backend the page area says the page is HTML and this build
 //! cannot show it. A blocked page says why.
 //!
+//! # Conversations
+//!
+//! A tab can show a conversation with an AI service in place of a page ([`BrowserWindow::launch`]). The
+//! tab's `DocumentFlow` draws it as a document, and a footer below that has the field of the next
+//! question and says who gets what. Its header names the service and the first question: it has no
+//! address and no history. Each question is a request of its own, which goes on in the bar and behind
+//! another desk, and ends with what wanted it. A window that asks nothing has no network for this.
+//!
 //! # Overlays
 //!
 //! An overlay of the browser's ([`Overlay`], such as the engine popover of the URL bar's badge) is
@@ -84,6 +92,8 @@
 //! [`rweb_view::Controls::overlay_key`]'s to say. The window's own shortcuts all hold command or
 //! control, and none of those keys does, so the way out of a page is always there.
 
+mod asking;
+mod composer;
 mod images;
 mod keys;
 mod overlay;
@@ -100,6 +110,7 @@ mod tools;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use crate::ai::AskRefused;
 use crate::tab::PageOutput;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
@@ -133,6 +144,8 @@ use crate::tabs::Tabs;
 use crate::urlbar::{Typing, TypingEvent};
 use crate::web::{TabKey, WebSurfaces};
 
+use asking::{Question, Talk};
+use composer::Services;
 pub use keys::{
     Back, CloseTab, CopySelection, Cut, Dismiss, Find, FocusUrl, Forward, KEY_CONTEXT, NewTab,
     Paste, Quit, Reload, ScrollBack, ScrollOn, SelectAll, Stop, ToggleDevtools, ToggleEngineInfo,
@@ -278,6 +291,11 @@ struct TabWork {
     changes: Option<(TabId, Task<()>)>,
     /// The wait for the pointer to rest on what has a tooltip.
     tip_wait: Option<Task<()>>,
+    /// The request for the last question of its conversation, as long as it is wanted (see
+    /// [`asking`]).
+    answer: Option<Task<()>>,
+    /// Why that conversation did not take what was to be asked last.
+    refused: Option<AskRefused>,
 }
 
 impl TabWork {
@@ -302,6 +320,10 @@ struct TabUi {
     document: Entity<DocumentFlow>,
     scene: Option<(TabId, Entity<Scene3dView>)>,
     shown: Option<(TabId, PageId)>,
+    /// The conversation in the document view, while the tab shows one and no page.
+    talk: Option<Talk>,
+    /// The field for its next question.
+    question: Option<Question>,
     /// The text fields of the interactive page shown.
     inputs: page::PageInputs,
     /// The images of the page shown.
@@ -396,9 +418,10 @@ impl TabUi {
         }
     }
 
-    /// Whether the page area shows a document.
+    /// Whether the page area shows a document: that of a page, or a conversation.
     fn shows_document(&self) -> bool {
-        self.shown.is_some() && self.scrolls.is_none() && self.scene.is_none()
+        let of_page = self.shown.is_some() && self.scrolls.is_none() && self.scene.is_none();
+        of_page || self.talk.is_some()
     }
 
     /// Whether `handle` is that of something its page shows.
@@ -472,6 +495,8 @@ pub struct BrowserWindow {
     overlay: Option<Overlay>,
     /// What holds all of that overlay. Another one has another.
     overlay_focus: FocusHandle,
+    /// The searches and AI services the user can ask.
+    services: Services,
     smoke: Option<Smoke>,
     handle: AnyWindowHandle,
     _service: Task<()>,
@@ -545,6 +570,7 @@ impl BrowserWindow {
             drag: StageDrag::default(),
             overlay: None,
             overlay_focus: cx.focus_handle(),
+            services: Services::default(),
             smoke: None,
             handle: window.window_handle(),
             _service: service,
@@ -736,13 +762,15 @@ impl BrowserWindow {
         self.ui.get(&id).map(|u| &u.document)
     }
 
-    /// The one-line text field with the keyboard focus, of a page or of an address: what an input
-    /// method writes in.
+    /// The one-line text field with the keyboard focus, of a page, of an address or of a question: what
+    /// an input method writes in.
     #[cfg(feature = "gpui-test")]
     pub fn field_with_focus(&self, window: &Window, cx: &App) -> Option<Entity<InputState>> {
         let of_page = |ui: &TabUi| ui.inputs.line_with_focus(window, cx);
-        let of_address = |ui: &TabUi| Some(ui.url.clone()).filter(|f| has_focus(f, window, cx));
-        (self.ui.values()).find_map(|ui| of_page(ui).or_else(|| of_address(ui)))
+        let questions = self.ui.values().filter_map(|ui| ui.question.as_ref());
+        let mut fields = (self.ui.values().map(|ui| &ui.url)).chain(questions.map(|q| &q.field));
+        let of_browser = fields.find(|field| has_focus(field, window, cx)).cloned();
+        self.ui.values().find_map(of_page).or(of_browser)
     }
 
     /// The active tab's scene view, while it shows a scene.
@@ -814,6 +842,8 @@ impl BrowserWindow {
                     document,
                     scene: None,
                     shown: None,
+                    talk: None,
+                    question: None,
                     inputs: page::PageInputs::default(),
                     images: images::PageImages::default(),
                     texts: TextViews::new(window),
@@ -830,6 +860,7 @@ impl BrowserWindow {
         }
         let desks = self.tabs.desks();
         self.ui.retain(|id, _| desks.find(*id).is_some());
+        self.ensure_questions(window, cx);
     }
 
     // --- Tabs ---------------------------------------------------------------------------------
