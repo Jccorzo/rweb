@@ -1001,10 +1001,9 @@ impl BrowserWindow {
                 self.submit_in(id, &text, cx);
                 self.take_focus(&self.focus.clone(), window, cx);
             }
-            InputEvent::Blur => match window.last_input_was_keyboard() {
-                true if self.is_on_button(window, cx) => self.half_typed = Some(id),
-                _ => self.address_left(id, window, cx),
-            },
+            // A press on one gives it no focus, so it was the keyboard that went there.
+            InputEvent::Blur if self.is_on_button(window, cx) => self.half_typed = Some(id),
+            InputEvent::Blur => self.address_left(id, window, cx),
             InputEvent::Focus => {}
         }
         cx.notify();
@@ -1026,12 +1025,25 @@ impl BrowserWindow {
     }
 
     /// An address that the keyboard left for a button of the browser's is still being typed, for Tab
-    /// leads back to it. It is left once the focus goes on from there to anything but the field.
+    /// leads back to it. It is left once the focus goes on from there to anything but the field. Only in
+    /// the active square is one typed: one that a tab took along half typed is left where the tab comes back
+    /// beside that.
     fn settle_typing(&mut self, window: &Window, cx: &App) {
+        let is_typed = |id: &TabKey| {
+            let tab = self.tabs.tab(*id).filter(|_| self.is_drawn(*id));
+            tab.is_some_and(|tab| tab.typing().is_text())
+        };
+        // The button may have closed the tab, or gone to another page.
+        self.half_typed = self.half_typed.filter(is_typed);
         if !self.is_on_button(window, cx)
             && let Some(id) = self.half_typed.take()
         {
             self.address_left(id, window, cx);
+        }
+        for id in self.tabs.desks().on_screen() {
+            if id != self.active_id() && self.half_typed != Some(id) {
+                self.address_left(id, window, cx);
+            }
         }
     }
 

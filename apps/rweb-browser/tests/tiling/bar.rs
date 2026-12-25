@@ -2487,6 +2487,19 @@ async fn an_address_half_typed_stays_while_the_keyboard_is_on_a_button(cx: &mut 
     h.press(cx, "end", 1);
     h.types(cx, " way");
     assert_eq!(in_field(&h, cx, &field).0, "half way");
+    // Also where the pointer is moved before the field hears of it.
+    cx.update_window(h.window, |_, w, cx| {
+        w.key_down("tab", false, cx);
+        let moved = MouseMoveEvent {
+            position: point(px(500.), px(400.)),
+            ..Default::default()
+        };
+        w.dispatch_event(moved.to_platform_input(), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(!has_field(&h, cx) && is_typing(&h, cx, empty));
+    h.press(cx, "shift-tab", 1);
     // Escape ends it from a button too, and a press anywhere else.
     h.press(cx, "tab", 1);
     h.press(cx, "escape", 1);
@@ -2521,6 +2534,34 @@ async fn an_address_half_typed_stays_while_the_keyboard_is_on_a_button(cx: &mut 
     }
     assert!(buttons > 5, "{buttons}");
     assert!(!is_typing(&h, cx, page));
+}
+
+#[gpui_kit::test]
+async fn an_address_is_typed_in_the_active_square_alone(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/tall", "/draft"]).await;
+    let [one, two] = tabs[..] else { panic!() };
+    let docked = |h: &Harness, cx: &mut TestAppContext| {
+        stage(h, cx, StageMove::Focus(two));
+        h.press(cx, "secondary-l", 1);
+        h.types(cx, "half");
+        stage(h, cx, StageMove::DockToBar(two));
+        assert!(is_typing(h, cx, two));
+    };
+    // The user goes on typing in a tab they go back to.
+    docked(&h, cx);
+    stage(&h, cx, pull(two));
+    let field = field_with_focus(&h, cx);
+    assert!(in_field(&h, cx, &field).0.ends_with("half"));
+    // One that comes back beside the active one shows where it is.
+    h.press(cx, "escape", 1);
+    docked(&h, cx);
+    click(&h, cx, one, "field");
+    stage(&h, cx, StageMove::Spread);
+    assert_eq!((on_screen(&h, cx).len(), active(&h, cx)), (2, one));
+    assert!(!is_typing(&h, cx, two));
+    assert!(at(&h, cx, two, "url-host").is_some());
+    assert!(focused(&h, cx, one, "field"));
 }
 
 #[gpui_kit::test]
@@ -2570,6 +2611,68 @@ async fn a_dialog_has_the_keys_though_a_button_of_the_browsers_had_them(cx: &mut
         assert!(!is_typing(&h, cx, tab));
         close(&h, cx);
     }
+    // Nor while the browser says over the page what draws it, but once that is closed.
+    tab_to(&h, cx, tab, "engine-badge");
+    h.press(cx, "enter", 1);
+    assert!(at(&h, cx, tab, "engine-info").is_some());
+    tab_to(&h, cx, tab, "lock");
+    ask(&h, cx);
+    assert!(!focused(&h, cx, tab, "name"));
+    h.press(cx, "escape", 1);
+    assert!(at(&h, cx, tab, "engine-info").is_none());
+    close(&h, cx);
+}
+
+#[gpui_kit::test]
+async fn a_dialog_has_the_keys_once_an_address_half_typed_is_gone(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft", "/layers"]).await;
+    let [draft, layers] = tabs[..] else { panic!() };
+    let closes = |h: &Harness, cx: &mut TestAppContext, tab: TabKey| {
+        h.update(cx, |w, cx| w.click_active_page("ask", cx));
+        assert!(draws(h, cx, tab, "sheet"));
+        assert!(focused(h, cx, tab, "name"));
+        h.press(cx, "escape", 1);
+        assert!(!draws(h, cx, tab, "sheet"));
+    };
+    // With its tab, which the keyboard closed from its pill.
+    stage(&h, cx, StageMove::Solo(layers));
+    assert!(!on_screen(&h, cx).contains(&draft));
+    let empty = open_tabs(&h, cx, 1)[0];
+    h.press(cx, "secondary-l", 1);
+    h.types(cx, "half");
+    for _ in 0..80 {
+        if on_the_pill(&h, cx, empty) {
+            break;
+        }
+        h.press(cx, "shift-tab", 1);
+    }
+    assert!(is_typing(&h, cx, empty));
+    h.press(cx, "delete", 1);
+    rest(&h, cx);
+    assert!(on_the_pill(&h, cx, layers) && on_screen(&h, cx) == [layers]);
+    closes(&h, cx, layers);
+    // With the page it was typed over, which the button left for the one before.
+    for path in ["/layers", "/draft"] {
+        fixture::serve_page(&server, path, path, CapabilityMask::EMPTY);
+        go(&h, cx, path);
+        h.ready(cx).await;
+    }
+    h.press(cx, "secondary-l", 1);
+    h.types(cx, "half");
+    for _ in 0..80 {
+        if border(&h, cx, layers, "back") > 0.99 {
+            break;
+        }
+        h.press(cx, "shift-tab", 1);
+    }
+    assert!(is_typing(&h, cx, layers));
+    fixture::serve_page(&server, "/layers", "/layers", CapabilityMask::EMPTY);
+    h.press(cx, "enter", 1);
+    h.ready(cx).await;
+    drawn(&h, cx);
+    assert!(!is_typing(&h, cx, layers));
+    closes(&h, cx, layers);
 }
 
 #[gpui_kit::test]

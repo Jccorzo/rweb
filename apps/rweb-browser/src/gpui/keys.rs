@@ -603,11 +603,12 @@ impl BrowserWindow {
 
     /// Whether a dialog that opens in the page of tab `id` takes the focus from outside of the page: from
     /// a button of the browser's. Not from an answer to what a page asks for, which is the user's to
-    /// give, nor while an address is typed.
+    /// give, nor while an address is typed or what the browser shows lies over the page.
     fn gives_way_to_dialog(&self, id: TabKey, window: &Window, cx: &App) -> bool {
         let mut answers = self.ui.values().flat_map(|ui| &ui.prompt_focus);
         self.front() == Some(id)
             && self.half_typed.is_none()
+            && self.engine_info != Some(id)
             && !answers.any(|answer| answer.is_focused(window))
             && self.is_on_button(window, cx)
     }
