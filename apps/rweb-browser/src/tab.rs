@@ -3319,7 +3319,7 @@ mod tests {
         registry.get(id).and_then(|s| s.ai()).unwrap()
     }
 
-    /// An empty conversation with the service on this machine.
+    /// An empty conversation with the service on this computer.
     fn talking(net: &Net) -> BrowserTab {
         let mut tab = net.tab();
         assert!(tab.begin_conversation(service(ProviderId::Local)));

@@ -981,8 +981,9 @@ Nothing is on crates.io; every crate has `publish = false`.
     generation for each request; requests and answers in the formats of OpenAI, Anthropic and Gemini;
     a conversation as a document that shows who speaks; how it stands (`Standing`), in the browser's own
     words and with what can be done about it; and the last question asked again when it has no whole answer,
-    which a reload does too unless that drops an answer cut at its longest. What a service says of an error
-    is in the developer tools of the tab;
+    which a reload does too unless that drops an answer cut at its longest. The window says how it stands in
+    a strip over the field of the next question, which has several lines. What a service says of an error is
+    in the developer tools of the tab;
   - `synthesis`: the text of the squares on screen that goes with a question, without the locked ones
     and the conversations told of them; a question about a selected passage; and the answers of several
     services to one question compared, by the browser or by a service.

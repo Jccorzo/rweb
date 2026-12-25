@@ -89,7 +89,7 @@ const QUESTION_LEVEL: u8 = 2;
 /// The lowest level of a heading.
 const MAX_LEVEL: u8 = 6;
 
-/// How long a service may take to begin its answer, and to go on with it: a model on this machine
+/// How long a service may take to begin its answer, and to go on with it: a model on this computer
 /// is read from the disk first, and a service may think for minutes before it writes.
 const PATIENCE: Duration = Duration::from_secs(5 * 60);
 

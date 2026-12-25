@@ -11,7 +11,7 @@ use rweb_browser::urlbar::Typing;
 
 use crate::service::{KEY, Keys, NoKeys, Service, chat};
 
-use super::asking::{conversation, said, shows, talk, window_with};
+use super::asking::{conversation, question_with_focus, said, shows, talk, window_with};
 use super::bar::tab_to;
 use super::gestures::{finds, in_overlay, press_at_once, typing};
 use super::talk::{NoKey, Standing, stands};
@@ -451,7 +451,7 @@ async fn a_question_goes_from_the_composer_to_three_squares(cx: &mut TestAppCont
     // The focus is in the first of them, whose next question is typed right away.
     assert_eq!(active(&h, cx), squares[0]);
     h.types(cx, "And low tide?");
-    let question = field_with_focus(&h, cx);
+    let question = question_with_focus(&h, cx).expect("the field of a question");
     assert_eq!(in_field(&h, cx, &question).0, "And low tide?");
 
     // On a desk that is empty the tabs of this one stay as they are.
@@ -1445,7 +1445,7 @@ async fn the_address_field_says_what_enter_does_and_does_it(cx: &mut TestAppCont
         assert_eq!(shown == tab, then.len() == 1, "{what}");
         if talks {
             // The next question is typed right away.
-            let field = field_with_focus(&h, cx);
+            let field = question_with_focus(&h, cx).expect("the field of a question");
             h.types(cx, "And");
             assert_eq!(in_field(&h, cx, &field).0, "And", "{what}");
         } else {
