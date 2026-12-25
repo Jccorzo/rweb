@@ -1,5 +1,5 @@
 //! What the user asks from the window: queries for searches and AI services, questions in a
-//! conversation, a passage of a page; and the squares that open for what comes of it.
+//! conversation, a passage of a page, a link; and the squares that open for what comes of it.
 //!
 //! Nothing here sends anything. What opens has an address or a service, for the window to load or to
 //! ask. Only [`Tabs::ask`], [`Tabs::follow_up`], [`Tabs::retry`] and [`Tabs::ask_to_compare`] give an
@@ -35,7 +35,7 @@ use crate::synthesis::{
     self, AiSquare, Consensus, ContextRefused, MAX_QUOTE_BYTES, ScreenSquareSource,
     build_highlight_prompt, collect_screen_context,
 };
-use crate::tab::{BrowserTab, PageView};
+use crate::tab::{BrowserTab, Nav, PageView};
 use crate::web::TabKey;
 
 // There is a square for each service of a query, and a passage is no longer than a search takes.
@@ -117,6 +117,16 @@ impl From<ContextRefused> for NotLaunched {
             why => Self::Passage(why),
         }
     }
+}
+
+/// Where a link opens.
+#[derive(Debug)]
+pub enum Followed {
+    /// In the square that shows it: the navigation to run there.
+    Here(Nav),
+    /// In another square: what the window has to carry out, the last of it that this one loads the link
+    /// ([`StageEffect::Navigate`]).
+    Moved(Moved),
 }
 
 /// What of a square beside a conversation goes with its next question.
@@ -620,6 +630,69 @@ impl Tabs {
         moved.effects.extend(next.effects);
         moved.flights.extend(next.flights);
         Ok(opened)
+    }
+
+    // --- Links ---------------------------------------------------------------------------------
+
+    /// Follows link `href` of what square `tab` shows. `split`: the user wants it in a square of its own.
+    ///
+    /// | The square shows | The link | It opens |
+    /// |---|---|---|
+    /// | results of a search | more results of that search | in the same square, or with `split` in a new one |
+    /// | results of a search | anything else | beside them, where the last one did, or with `split` in a new one ([`StageMove::OpenSearchResult`]) |
+    /// | a conversation | anything | in a new square beside it, as the link of a site nobody knows ([`BrowserTab::read_link`]) |
+    /// | any other page | anything | in the same square, or with `split` in a new one beside it |
+    ///
+    /// Where it leads can say what the square held. So when the square is off limits, another one that it
+    /// opens in is locked too, before anything loads there.
+    ///
+    /// When the link leads nowhere, or out of the browser, that is what comes back, for the user to read.
+    pub fn follow(
+        &mut self,
+        tab: TabKey,
+        href: &str,
+        split: bool,
+        registry: &ProviderRegistry,
+    ) -> Result<Followed, String> {
+        let off_limits = self.is_off_limits(tab);
+        let page = self.tab_mut(tab).ok_or("the tab is closed")?;
+        let search_at = |address: &Address| registry.search_of(address).map(|(id, _)| id);
+        let search = page.address().and_then(search_at);
+        if search.is_none() && !split && page.conversation().is_none() {
+            return page.follow_link(href).map(Followed::Here);
+        }
+        let link = page.read_link(href)?;
+        if search.is_some() && !split && search_at(&link.address) == search {
+            return page.follow_link(href).map(Followed::Here);
+        }
+        let mv = match search {
+            Some(_) => StageMove::OpenSearchResult {
+                search: tab,
+                link: link.clone(),
+                force_split: split,
+            },
+            None => StageMove::Open { beside: Some(tab) },
+        };
+        let mut moved = Moved::default();
+        let refused = |why: StageRefused| why.to_string();
+        let opened = self.go_on(mv, &mut moved).map_err(refused)?;
+        // The square it opens in, a new one or the one of the last result, loads it at the very end.
+        let mut to = opened.first().copied();
+        moved.effects.retain(|effect| match effect {
+            StageEffect::Navigate { tab, .. } => {
+                to = Some(*tab);
+                false
+            }
+            _ => true,
+        });
+        if let Some(tab) = to {
+            if off_limits && !self.desks.is_locked(tab) {
+                let lock = StageMove::ToggleLock(tab);
+                self.go_on(lock, &mut moved).map_err(refused)?;
+            }
+            moved.effects.push(StageEffect::Navigate { tab, link });
+        }
+        Ok(Followed::Moved(moved))
     }
 
     // --- Several answers -----------------------------------------------------------------------

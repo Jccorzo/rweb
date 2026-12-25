@@ -26,12 +26,13 @@ use rweb_browser::synthesis::{
     AiSquare, ComparedBy, Consensus, ConsensusState, ContextRefused, ScreenSquareSource,
     build_highlight_prompt, collect_screen_context,
 };
-use rweb_browser::tabs::{Chip, ChipState, Launched, Moved, NotLaunched, Place, Tabs};
+use rweb_browser::tabs::{Chip, ChipState, Followed, Launched, Moved, NotLaunched, Place, Tabs};
 use rweb_browser::web::TabKey;
 use rweb_protocol::frame::StreamFlags;
 use rweb_protocol::payload::RouteHeader;
 use rweb_protocol::{CapabilityMask, Frame, FrameEncoder};
 use rweb_webview::scripted::ScriptedFactory;
+use rweb_webview::{UnlistedHtml, WebFallbackMode};
 use service::{CHAT_END, KEY, Keys, NoKeys, Service, chat};
 use sites::{Browser, Reply, Site, block_on, settle};
 
@@ -628,6 +629,29 @@ impl Asking {
 
     fn leave_out(&mut self, reader: TabKey, square: TabKey) {
         self.go(StageMove::ToggleContext { reader, square });
+    }
+
+    /// Follows link `href` of tab `tab`, and loads it: the square it opened in.
+    fn follow(&mut self, tab: TabKey, href: &str, split: bool) -> TabKey {
+        let followed = self.tabs.follow(tab, href, split, &self.registry).unwrap();
+        let (tab, nav) = match followed {
+            Followed::Here(nav) => (tab, nav),
+            Followed::Moved(moved) => {
+                // It loads when all else is done, and once.
+                let (last, before) = moved.effects.split_last().unwrap();
+                let loads = |e: &StageEffect| matches!(e, StageEffect::Navigate { .. });
+                assert!(!before.iter().any(loads), "{moved:?}");
+                let StageEffect::Navigate { tab, link } = last else {
+                    panic!("{moved:?}")
+                };
+                (
+                    *tab,
+                    self.tabs.tab_mut(*tab).unwrap().open_link(link.clone()),
+                )
+            }
+        };
+        settle(self.tabs.tab_mut(tab).unwrap(), nav);
+        tab
     }
 
     /// The bodies of the requests the services got after the first `before`.
@@ -1445,6 +1469,167 @@ fn the_words_of_a_search_go_to_another_in_the_same_square() {
         w.tabs.desks().current().squares(),
         before.current().squares()
     );
+}
+
+#[test]
+fn what_a_locked_square_opens_is_locked() {
+    let is_locked = |w: &Asking, tab| w.tabs.desks().is_locked(tab);
+    let mut w = Asking::new();
+    w.has("/next", "Next", &[]);
+    w.has("/hats", "a felt hat", &["/next"]);
+    let page = w.visit("/hats");
+    let beside = w.follow(page, "/next", true);
+    assert!(!is_locked(&w, beside));
+    w.go(StageMove::ToggleLock(page));
+    // It is before anything loads there.
+    let followed = w.tabs.follow(page, "/next", true, &w.registry).unwrap();
+    let Followed::Moved(moved) = followed else {
+        panic!("{followed:?}")
+    };
+    let [opened, locked, loads] = &moved.effects[..] else {
+        panic!("{moved:?}")
+    };
+    let StageEffect::Opened(beside) = *opened else {
+        panic!("{moved:?}")
+    };
+    let expected = StageEffect::LockChanged {
+        tab: beside,
+        locked: true,
+    };
+    assert_eq!(*locked, expected);
+    assert!(matches!(loads, StageEffect::Navigate { tab, .. } if *tab == beside));
+    assert!(is_locked(&w, beside) && w.path(beside).is_empty());
+    // In its own square it stays as it is.
+    assert_eq!(w.follow(page, "/next", false), page);
+    assert!(is_locked(&w, page));
+
+    // The square of the last result too, when the search was locked since; and it stays locked.
+    let mut w = Asking::new();
+    w.has("/next", "Next", &[]);
+    w.has("/find", "Results", &["/next"]);
+    let search = w.visit("/find?q=tide");
+    let companion = w.follow(search, "/next", false);
+    assert!(!is_locked(&w, companion));
+    w.go(StageMove::ToggleLock(search));
+    for _ in 0..2 {
+        assert_eq!(w.follow(search, "/next", false), companion);
+        assert!(is_locked(&w, companion));
+    }
+    assert!(w.sent_since(0).is_empty());
+
+    // What a conversation says that was told of a locked square.
+    let mut w = Asking::new();
+    let bank = w.page("/bank", "Balance 4711 EUR");
+    let talk = w.talk(ProviderId::Local);
+    w.follow_up(talk, "How much?", "4711 EUR.");
+    let to = w.site.url("/bank?of=4711");
+    let beside = w.follow(talk, &to, false);
+    assert!(!is_locked(&w, beside));
+    w.go(StageMove::ToggleLock(bank));
+    let beside = w.follow(talk, &to, false);
+    assert!(is_locked(&w, beside) && !is_locked(&w, talk));
+}
+
+#[test]
+fn another_page_of_the_results_stays_and_a_result_opens_beside() {
+    let mut w = Asking::new();
+    w.has("/find", "Results", &["/find?q=tide&page=2", "/a", "/b"]);
+    for path in ["/a", "/b", "/find/how"] {
+        w.has(path, path, &[]);
+    }
+    let search = w.visit("/find?q=tide");
+    assert_eq!(w.follow(search, "/find?q=tide&page=2", false), search);
+    assert_eq!(
+        (w.path(search), w.squares()),
+        ("/find?q=tide&page=2", vec![search])
+    );
+    // The results: one after the other in one square, whose history has them. The list stays active.
+    let companion = w.follow(search, "/a", false);
+    assert_eq!((w.squares(), w.active()), (vec![search, companion], search));
+    assert_eq!(w.follow(search, "/b", false), companion);
+    assert_eq!(w.path(companion), "/b");
+    assert!(w.tabs.tab(companion).unwrap().history().can_go_back());
+    // What is on the search's own site and no results is one too.
+    assert_eq!(w.follow(search, "/find/how", false), companion);
+    assert_eq!(w.path(search), "/find?q=tide&page=2");
+    // Where the user wants a square of its own, more results have one as well.
+    let own = w.follow(search, "/a", true);
+    let more = w.follow(search, "/find?q=tide&page=2", true);
+    assert!(![search, companion].contains(&own) && ![search, companion, own].contains(&more));
+    assert_eq!(w.active(), search);
+
+    // On any other page a link stays, or opens beside.
+    let mut w = Asking::new();
+    w.has("/a", "a", &["/b"]);
+    w.has("/b", "b", &["/a"]);
+    let page = w.visit("/a");
+    assert_eq!(w.follow(page, "/b", false), page);
+    let beside = w.follow(page, "/a", true);
+    assert_eq!((w.squares(), w.path(page)), (vec![page, beside], "/b"));
+    assert_eq!((w.path(beside), w.active()), ("/a", beside));
+
+    // One that leads nowhere says so, and nothing moves.
+    let before = w.tabs.desks().clone();
+    for split in [false, true] {
+        for (tab, href, says) in [
+            (page, "http://example.com/", "example.com"),
+            (page, "javascript:alert(1)", "javascript"),
+            (99, "/a", "closed"),
+        ] {
+            let why = w.tabs.follow(tab, href, split, &w.registry).unwrap_err();
+            assert!(why.contains(says), "{href}: {why}");
+        }
+    }
+    assert_eq!(w.tabs.desks(), &before);
+}
+
+#[test]
+fn a_link_of_an_answer_opens_beside_and_takes_no_strict_cookie() {
+    let mut w = Asking::new();
+    let shop = Site::start("localhost");
+    let page = sites::document("/a", "a", &[]);
+    let page = Reply::frames(page).set_cookie("strict=1; SameSite=Strict; Path=/");
+    shop.answer("/a", page.set_cookie("lax=1; SameSite=Lax; Path=/"));
+    // The user is a customer there.
+    let address = Address::parse(&shop.url("/a")).unwrap();
+    let opened = w.tabs.open(address, Place::Beside).unwrap();
+    let customer = w.load(&opened);
+    w.go(StageMove::OpenGroup(1));
+    let talk = w.talk(ProviderId::Local);
+    let link = shop.url("/a");
+    w.ask(talk, AiPrompt::new("Where?"), &format!("[There]({link})"));
+    let beside = w.follow(talk, &link, false);
+    assert_eq!((w.squares(), w.active()), (vec![talk, beside], beside));
+    assert!(w.tabs.tab(talk).unwrap().conversation().is_some());
+    let seen = shop.seen_at("/a");
+    assert!(
+        seen[1].has_cookie("lax") && !seen[1].has_cookie("strict"),
+        "{seen:?}"
+    );
+    // Each has a square of its own, whether the user asks for one or not.
+    let another = w.follow(talk, &link, true);
+    assert_eq!(w.squares().len(), 3);
+    assert_ne!(another, beside);
+    assert!(!shop.seen_at("/a")[2].has_cookie("strict"));
+    assert_eq!(w.tabs.tab(customer).unwrap().history().entries().len(), 1);
+    // Where a page's link would lead on the page's site, an answer's leads nowhere.
+    let why = w.tabs.follow(talk, "/a", false, &w.registry).unwrap_err();
+    assert!(why.contains("not a whole address"), "{why}");
+
+    // One that the policy sends out of the browser goes there, and opens no square.
+    let mode = WebFallbackMode::BrandedAppShell {
+        primary_rust_origin: w.site.origin.clone(),
+        allowed_html_hosts: vec![],
+        unlisted: UnlistedHtml::OpenExternally,
+    };
+    let browser = Browser::new(mode, &[], Some(w.surfaces.clone()), 8, false);
+    w.tabs = browser.tabs();
+    let talk = w.talk(ProviderId::Local);
+    let before = w.tabs.desks().clone();
+    let why = w.tabs.follow(talk, "https://a.test/x", false, &w.registry);
+    assert!(why.unwrap_err().contains("opened in the system browser"));
+    assert_eq!(browser.opened_outside(), ["https://a.test/x"]);
+    assert_eq!(w.tabs.desks(), &before);
 }
 
 #[test]
