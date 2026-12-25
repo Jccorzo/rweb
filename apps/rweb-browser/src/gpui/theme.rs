@@ -21,9 +21,6 @@ pub(super) const RAIL_PX: f32 = 210.0;
 /// How high the header of a square is, in pixels.
 pub(super) const HEADER_PX: f32 = 34.0;
 
-/// How wide the frame of a square is that is one of several, in pixels.
-pub(super) const FRAME_PX: f32 = 1.0;
-
 /// How high the devtools drawer is where there is room for it, in pixels.
 pub(super) const DEVTOOLS_PX: f32 = 300.0;
 
@@ -62,6 +59,7 @@ impl Look {
         match self {
             Self::Dark => Colors {
                 stage: rgba(0x0808_0aff),
+                dots: rgba(0xffff_ff14),
                 chrome: rgba(0x1010_13ff),
                 raised: rgba(0x1919_1eff),
                 line: rgba(0xffff_ff1f),
@@ -73,6 +71,7 @@ impl Look {
             },
             Self::Light => Colors {
                 stage: rgba(0xeaea_efff),
+                dots: rgba(0x0909_0b1f),
                 chrome: rgba(0xffff_ffff),
                 raised: rgba(0xf0f0_f4ff),
                 line: rgba(0x0909_0b21),
@@ -92,6 +91,8 @@ impl Look {
 pub(super) struct Colors {
     /// What the squares lie on.
     pub stage: Rgba,
+    /// The dots on that.
+    pub dots: Rgba,
     /// The ground of the bar and of the browser's rows.
     pub chrome: Rgba,
     /// What stands out from it: a prompt, a popover, what the pointer is on.

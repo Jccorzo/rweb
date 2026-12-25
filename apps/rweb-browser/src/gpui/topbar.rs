@@ -8,6 +8,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -25,6 +26,9 @@ use crate::web::TabKey;
 /// How high a pill is, and how wide at most in a bar, in pixels. In a rail it is as wide as that.
 const PILL_PX: f32 = 28.0;
 const PILL_WIDE_PX: f32 = 190.0;
+
+/// How much room there is around the row of pills for a line around one, in pixels.
+const ROW_PAD_PX: f32 = 2.0;
 
 /// How much of its ground a pill has whose square is on screen and is not the active one, and with the
 /// pointer on it.
@@ -74,7 +78,12 @@ impl BrowserWindow {
 
     /// The bar at its edge, which [`BrowserWindow::bar_and_room`] has the room for. Its length is all that
     /// the pills can take of it: what else there is stays in sight, and they scroll.
-    pub(super) fn render_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_bar(
+        &mut self,
+        now: Duration,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let colors = self.colors();
         let desks = self.tabs.desks();
         let edge = desks.bar_edge();
@@ -86,7 +95,7 @@ impl BrowserWindow {
         self.bring_pill_into_sight(&tabs, window, cx);
         let pills: Vec<AnyElement> = tabs
             .iter()
-            .filter_map(|tab| self.render_pill(*tab, edge.is_side(), cx))
+            .filter_map(|tab| self.render_pill(*tab, edge.is_side(), now, cx))
             .collect();
         let row = div()
             .id("pills")
@@ -117,7 +126,7 @@ impl BrowserWindow {
                     .min_h_0()
                     .flex_col()
                     .overflow_y_scroll()
-                    .p(px(2.)),
+                    .p(px(ROW_PAD_PX)),
                 line.top_0().bottom_0().w(px(1.)),
             ),
             false => (
@@ -126,7 +135,10 @@ impl BrowserWindow {
                     .flex_row()
                     .items_center()
                     .px(px(8.)),
-                row.min_w_0().flex_row().overflow_x_scroll().p(px(2.)),
+                row.min_w_0()
+                    .flex_row()
+                    .overflow_x_scroll()
+                    .p(px(ROW_PAD_PX)),
                 line.left_0().right_0().h(px(1.)),
             ),
         };
@@ -235,8 +247,25 @@ impl BrowserWindow {
             .children(dots.collect::<Vec<_>>())
     }
 
-    /// The pill of tab `id`: what it shows, and whether it is on screen.
-    fn render_pill(&self, id: TabKey, rail: bool, cx: &Context<Self>) -> Option<AnyElement> {
+    /// The bar's end of the way of tab `id` between the bar and the stage: its pill, or, where the row of
+    /// them is scrolled away from it, the end of the row it is beyond. One that was not drawn yet is the
+    /// last.
+    pub(super) fn pill_place(&self, id: TabKey) -> TileRect {
+        let row = tile(self.bar_scroll.bounds());
+        let last = TileRect::new(row.x + row.w, row.y + row.h, PILL_PX, PILL_PX);
+        let pill = self.places.borrow().pills.get(&id).copied();
+        pill.unwrap_or(last).kept_in(row)
+    }
+
+    /// The pill of tab `id`: what it shows, whether it is on screen, and at `now` whether it just caught
+    /// its card.
+    fn render_pill(
+        &self,
+        id: TabKey,
+        rail: bool,
+        now: Duration,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
         let desks = self.tabs.desks();
         let (tab, ui) = (self.tabs.tab(id)?, self.ui.get(&id)?);
         let active = id == self.active_id();
@@ -323,6 +352,7 @@ impl BrowserWindow {
                     .child(title),
             )
             .child(close)
+            .children(self.motion.pulse(id, now).map(|left| caught(left, colors)))
             .child(noted(&self.places, 1., move |places, pill| {
                 places.pills.insert(id, pill);
             }));
@@ -416,6 +446,29 @@ fn ring(colors: Colors) -> Vec<BoxShadow> {
     vec![line(colors.text, 2.), line(colors.chrome, 1.)]
 }
 
+/// The line around a pill that just caught its card, as strong as is `left` of the moment that shows it.
+fn caught(left: f32, colors: Colors) -> impl IntoElement {
+    let color = Rgba {
+        a: colors.text.a * left,
+        ..colors.text
+    };
+    // Around the border too. The row leaves its pills this much room.
+    let out = -(1. + ROW_PAD_PX);
+    let ring = div().absolute().inset(px(out));
+    ring.rounded_full()
+        .border(px(ROW_PAD_PX))
+        .border_color(color)
+}
+
+fn tile(at: Bounds<Pixels>) -> TileRect {
+    TileRect::new(
+        f32::from(at.origin.x),
+        f32::from(at.origin.y),
+        f32::from(at.size.width),
+        f32::from(at.size.height),
+    )
+}
+
 /// Has `note` told on every frame where the element is that this is a child of, whose border is `border`
 /// pixels wide.
 fn noted<F>(places: &Rc<RefCell<BarPlaces>>, border: f32, note: F) -> impl IntoElement + use<F>
@@ -424,15 +477,7 @@ where
 {
     let places = places.clone();
     canvas(
-        move |at: Bounds<Pixels>, _, _| {
-            let at = TileRect::new(
-                f32::from(at.origin.x),
-                f32::from(at.origin.y),
-                f32::from(at.size.width),
-                f32::from(at.size.height),
-            );
-            note(&mut places.borrow_mut(), at);
-        },
+        move |at: Bounds<Pixels>, _, _| note(&mut places.borrow_mut(), tile(at)),
         |_, (), _, _| (),
     )
     .absolute()

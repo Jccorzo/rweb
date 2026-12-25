@@ -444,6 +444,12 @@ impl StageMotion {
             .collect()
     }
 
+    /// Takes `tab` out of the air before its flight is over, if it is there: nothing waits for its card
+    /// any more. Its square is in its place, and no pill stands out for it.
+    pub fn set_down(&mut self, tab: TabKey) {
+        self.flights.remove(&tab);
+    }
+
     /// Where square `tab` is at `now`.
     pub fn square(&self, tab: TabKey, now: Duration) -> Option<TileLook> {
         self.squares.get(&tab).map(|square| square.at(now))
@@ -749,6 +755,24 @@ mod tests {
         );
         assert_eq!(motion.land(ms(9000)), [(1, FlightDir::ToBar)]);
         assert!(!motion.is_moving(ms(9000)));
+    }
+
+    #[test]
+    fn a_tab_that_is_set_down_is_where_it_flew_to() {
+        let mut motion = StageMotion::default();
+        stage(&mut motion, &[1], &[], ms(0));
+        let two = stage(&mut motion, &[1, 2], &[(2, FlightDir::ToStage)], ms(0));
+        assert!(motion.flight(2, ms(100)).is_some());
+        motion.set_down(2);
+        assert_eq!(motion.flight(2, ms(100)), None);
+        assert_eq!(motion.square(2, ms(100)).unwrap().rect, two[&2]);
+        assert_eq!(motion.land(ms(1000)), [], "it landed before");
+        assert!(!motion.is_moving(ms(1000)));
+        // No card came to its pill, so that does not stand out.
+        stage(&mut motion, &[1], &[(2, FlightDir::ToBar)], ms(1000));
+        motion.set_down(2);
+        assert_eq!(motion.land(ms(1380)), []);
+        assert_eq!(motion.pulse(2, ms(1380)), None);
     }
 
     #[test]

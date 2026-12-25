@@ -95,6 +95,7 @@ mod topbar;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use crate::tab::PageOutput;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -119,11 +120,12 @@ use rweb_runtime::{PageId, Runtime, TabContext, TabId};
 use rweb_webview::surface::SurfaceGeneration;
 
 use crate::ahead::MayGo;
-use crate::bsp::StageLayout;
+use crate::bsp::{StageLayout, TileRect};
 use crate::desks::{DockEdge, StageMove};
 use crate::devtools::{Devtools, DevtoolsEvent, bytes_text};
 use crate::embedder::BrowserEmbedder;
 use crate::find::{FindBar, FindEvent};
+use crate::flight::{Flyer, StageMotion};
 use crate::scroll::Key;
 use crate::tab::{BrowserTab, Slot};
 use crate::tabs::Tabs;
@@ -472,8 +474,16 @@ pub struct BrowserWindow {
     native: Option<Rc<dyn NativeWebViews>>,
     /// How wide the window was when the stage was last told ([`BrowserWindow::fit`]).
     width: Option<f32>,
-    /// Where the squares were in the last frame ([`BrowserWindow::stage_layout`]).
+    /// When the window was made: all that moves is by the time since ([`BrowserWindow::clock`]).
+    began: Instant,
+    /// Where the squares go, as of the last frame ([`BrowserWindow::stage_layout`]).
     layout: StageLayout,
+    /// The stage that is on. Of another one, the squares have their places at once.
+    stage_was: Option<TileRect>,
+    /// Everything that moves on it, and between it and the bar.
+    motion: StageMotion,
+    /// The tabs that begin to fly with the next frame.
+    flyers: Vec<Flyer>,
     /// Where the bar and its pills were ([`BrowserWindow::bar_places`]): written as they are drawn.
     places: Rc<RefCell<BarPlaces>>,
     /// How far the row of pills is scrolled.
@@ -552,7 +562,11 @@ impl BrowserWindow {
             cookies: None,
             native: None,
             width: None,
+            began: cx.background_executor().now(),
             layout: StageLayout::default(),
+            stage_was: None,
+            motion: StageMotion::default(),
+            flyers: Vec::new(),
             places: Rc::default(),
             bar_scroll: ScrollHandle::new(),
             in_sight: None,
@@ -912,6 +926,7 @@ impl BrowserWindow {
 
     fn focus_url_of(&mut self, id: TabKey, window: &mut Window, cx: &mut Context<Self>) {
         self.release_native_focus();
+        self.call_down(id);
         let (Some(tab), Some(ui)) = (self.tabs.tab_mut(id), self.ui.get(&id)) else {
             return;
         };
@@ -960,9 +975,10 @@ impl BrowserWindow {
             InputEvent::Blur => {
                 // A blur is reported after the fact: when the bar has the focus again by now
                 // (a new tab focuses it right after a shortcut moved the focus away), it is
-                // not the user leaving the bar. Nor is it when the tab left the screen.
+                // not the user leaving the bar. Nor is it when the tab left the screen, or is on its
+                // way there.
                 if !has_focus(state, window, cx)
-                    && self.tabs.desks().is_on_screen(id)
+                    && self.is_drawn(id)
                     && let Some(tab) = self.tabs.tab_mut(id)
                     && tab.typing().is_text()
                 {
@@ -979,6 +995,7 @@ impl BrowserWindow {
     /// Opens find in page (documents only).
     pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.release_native_focus();
+        self.call_down(self.active_id());
         self.find.apply(FindEvent::Open);
         self.end_composition(window, cx);
         self.find_input.update(cx, |s, cx| s.focus(window, cx));
@@ -1132,13 +1149,32 @@ fn has_focus(field: &Entity<InputState>, window: &Window, cx: &App) -> bool {
 
 impl Render for BrowserWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The one time of this frame.
+        let now = self.clock(cx);
         self.ensure_ui(window, cx);
         self.fit(window, cx);
+        self.settle_stage(now, window, cx);
         self.settle_focus(window, cx);
+        // Before anything around them, for a page is made by a function that calls itself for each level
+        // of it: what is on the stack meanwhile is little.
+        let pages = self.render_pages(now, window, cx);
+        self.render_window(pages, now, window, cx)
+    }
+}
+
+impl BrowserWindow {
+    /// All of the window, with these `pages` in their squares, as it is at `now`.
+    fn render_window(
+        &mut self,
+        pages: Vec<(TabKey, AnyElement)>,
+        now: Duration,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let colors = self.colors();
         let edge = self.tabs.desks().bar_edge();
-        let stage = self.render_stage(window, cx);
-        let bar = self.render_bar(window, cx);
+        let stage = self.render_stage(pages, now, window, cx);
+        let bar = self.render_bar(now, window, cx);
         let rest = div()
             .flex_1()
             .min_w_0()
@@ -1146,12 +1182,16 @@ impl Render for BrowserWindow {
             .flex()
             .flex_col()
             .child(stage)
-            .children(self.render_devtools(window))
+            .children(self.render_devtools(now, window))
             .into_any_element();
         let parts = match edge {
             DockEdge::Top | DockEdge::Left => [bar, rest],
             DockEdge::Bottom | DockEdge::Right => [rest, bar],
         };
+        let cards = self.render_cards(now, window);
+        if self.motion.is_moving(now) {
+            window.request_animation_frame();
+        }
         self.sync_overlays();
         // What this frame leaves out may be what has the focus.
         self.seen = window.focused(cx);
@@ -1233,6 +1273,7 @@ impl Render for BrowserWindow {
             }))
             .on_mouse_move(cx.listener(|this, _, _, cx| this.adopt_native_focus(cx)))
             .children(parts)
+            .children(cards)
             // The last child, so that it hears a press whatever it is on.
             .child(stage::presses(cx, Self::pressed))
     }

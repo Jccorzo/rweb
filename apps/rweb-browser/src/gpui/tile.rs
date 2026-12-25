@@ -685,6 +685,7 @@ impl BrowserWindow {
         let asks = self.tabs.tab(id).and_then(BrowserTab::prompt).is_some();
         if let Some(ui) = self.ui.get(&id).filter(|_| asks) {
             let deny = ui.prompt_focus[0].clone();
+            self.call_down(id);
             self.release_native_focus();
             // This is later than what a move of the stage wanted the focus for.
             self.refocus = false;

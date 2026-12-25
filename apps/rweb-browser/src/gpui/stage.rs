@@ -1,29 +1,54 @@
 //! The stage: the squares of the desk in front, where each is, and what follows from a move of it.
 //!
 //! Every tab, square and desk moves through [`BrowserWindow::apply_stage`]. It needs no window: what
-//! does is made by the next frame. Where the squares are is worked out from the window's size and
+//! does is made by the next frame. Where the squares go is worked out from the window's size and
 //! never measured, so the first frame after a move is right. The bar has its room at its edge first
 //! ([`BrowserWindow::bar_and_room`]), and nothing else takes it from the window.
+//!
+//! What moves is [`StageMotion`]'s, by the one time each frame is drawn for ([`BrowserWindow::clock`]).
+//! A square on its way is drawn where it is by then, and what is in it as large as it will be once it
+//! is there: a page is laid out once for each move of its square, and keeps its place. A tab on its way
+//! between the bar and the stage is a card over everything, and its square is not drawn. So nothing
+//! has the keyboard focus in it meanwhile, and no web view shows. While nothing moves no frame is
+//! asked for.
+
+use std::time::Duration;
 
 use gpui_kit::component::window_paddings;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, Decorations, DispatchPhase, HitboxBehavior, MouseDownEvent, Pixels,
-    TestSupportExt as _, Window, canvas, div, px, rgba,
+    AnyElement, App, BorderStyle, Bounds, Context, Decorations, DispatchPhase, HitboxBehavior,
+    MouseDownEvent, Pixels, Rgba, TestSupportExt as _, Window, canvas, div, fill, point, px, quad,
+    rgba, size, transparent_black,
 };
 
 use super::BrowserWindow;
-use super::theme::{BAR_PX, DEVTOOLS_PX, FRAME_PX, INK, PAGE_TEXT_PX, PAPER, RAIL_PX};
+use super::theme::{
+    BAR_PX, Colors, DEVTOOLS_PX, HEADER_PX, INK, PAGE_TEXT_PX, PAPER, RAIL_PX, on_paper,
+};
 use super::tile::page_area_reporter;
-use crate::bsp::{StageFrameMode, StageLayout, TileRect};
+use crate::bsp::{StageFrameMode, StageLayout, TILE_BORDER_PX, TILE_RADIUS_PX, TileRect};
 use crate::desks::{StageEffect, StageMove, StageRefused};
+use crate::flight::{FlightDir, Flyer, StageMotion, TileLook};
+use crate::tabs::Moved;
 use crate::web::TabKey;
+
+/// How far the dots of the stage are apart, in pixels.
+const DOTS_PX: f32 = 20.0;
+
+/// How far around a square the stage has no dots, in pixels.
+const AROUND_PX: f32 = 6.0;
 
 /// Where a square is on the stage.
 #[derive(Clone, Copy)]
 enum Place {
-    /// One of several, with a frame: there. The page gives way to the rows above it, and then they do.
-    Framed(TileRect),
+    /// There, with a frame. The page gives way to the rows above it, and then they do.
+    Framed {
+        /// Where the square is on the stage, and how round.
+        at: TileLook,
+        /// How it will be there: what is in it is as large as that.
+        to: TileLook,
+    },
     /// All of it, without a frame. The page gives way where the window is short, then the devtools
     /// drawer, and the rows only when they are higher than all the bar leaves of the window.
     Alone {
@@ -36,30 +61,50 @@ enum Place {
 
 /// The stage before a move, to tell what the move changed.
 struct Before {
+    desk: usize,
     on_screen: Vec<TabKey>,
     front: Option<TabKey>,
 }
 
 impl BrowserWindow {
     /// Makes a move of the stage, and has all that hangs on it follow: the pages and web views of the
-    /// tabs, and what runs for them. A move that is refused changes nothing.
+    /// tabs, and what runs for them. A move that is refused changes nothing. What changes its place
+    /// is on its way there from the next frame on ([`BrowserWindow::is_moving`]).
     pub fn apply_stage(
         &mut self,
         mv: StageMove,
         cx: &mut Context<Self>,
     ) -> Result<(), StageRefused> {
         let before = Before {
+            desk: self.tabs.desks().current_index(),
             on_screen: self.tabs.desks().on_screen(),
             front: self.front(),
         };
-        let effects = self.tabs.apply(mv)?;
-        self.carry_out(effects, before, cx);
+        let moved = match cx.reduce_motion() {
+            true => Moved::still(self.tabs.apply(mv)?),
+            false => self.tabs.apply_flying(mv)?,
+        };
+        self.carry_out(moved, before, cx);
         Ok(())
     }
 
     /// What is left to the window of a move that was made.
-    fn carry_out(&mut self, effects: Vec<StageEffect>, before: Before, cx: &mut Context<Self>) {
-        for effect in effects {
+    fn carry_out(&mut self, moved: Moved, before: Before, cx: &mut Context<Self>) {
+        if self.tabs.desks().current_index() != before.desk {
+            // What moved is not on the stage in front, and nothing goes on over that.
+            for tab in self.flying() {
+                self.set_down(tab);
+            }
+            self.motion = StageMotion::default();
+        }
+        for (tab, direction) in moved.flights {
+            self.flyers.push(Flyer {
+                tab,
+                direction,
+                pill: self.pill_place(tab),
+            });
+        }
+        for effect in moved.effects {
             match effect {
                 StageEffect::Closed { tab, .. } => {
                     // What ran for it ends now, not with the next frame.
@@ -107,6 +152,114 @@ impl BrowserWindow {
         active.filter(|tab| desks.is_on_screen(*tab))
     }
 
+    // --- What moves ----------------------------------------------------------------------------
+
+    /// How long the window is there: the one clock of all that moves on its stage.
+    pub(super) fn clock(&self, cx: &App) -> Duration {
+        let now = cx.background_executor().now();
+        now.saturating_duration_since(self.began)
+    }
+
+    /// Whether anything on the stage, or between it and the bar, is on its way to its place. A frame is
+    /// asked for after each one for as long.
+    pub fn is_moving(&self, cx: &App) -> bool {
+        !self.flyers.is_empty() || self.motion.is_moving(self.clock(cx))
+    }
+
+    /// The tabs in the air, and those that will be with the next frame.
+    fn flying(&self) -> Vec<TabKey> {
+        let begin = self.flyers.iter().map(|flyer| flyer.tab);
+        self.motion.flying().chain(begin).collect()
+    }
+
+    /// Whether tab `id` is between the bar and the stage. Its square is not drawn then.
+    pub(super) fn in_the_air(&self, id: TabKey) -> bool {
+        self.flying().contains(&id)
+    }
+
+    /// Whether the square of tab `id` is drawn.
+    pub(super) fn is_drawn(&self, id: TabKey) -> bool {
+        self.tabs.desks().is_on_screen(id) && !self.in_the_air(id)
+    }
+
+    /// The user goes to something in the square of tab `id` with the keyboard. One that is on its way to
+    /// the stage is there at once, or what is typed next would go nowhere.
+    pub(super) fn call_down(&mut self, id: TabKey) {
+        if self.in_the_air(id) && self.tabs.desks().is_on_screen(id) {
+            self.set_down(id);
+        }
+    }
+
+    /// Ends the flight of `tab`: it is where it flew to.
+    fn set_down(&mut self, tab: TabKey) {
+        self.flyers.retain(|flyer| flyer.tab != tab);
+        self.motion.set_down(tab);
+        self.tabs.landed(tab);
+    }
+
+    /// Tab `tab` landed on the stage: its web view shows once its square was drawn, and the active square
+    /// has the focus again, unless the user went to something else meanwhile. The window had it for the
+    /// time there was no square.
+    fn landed(&mut self, tab: TabKey, window: &Window) {
+        self.tabs.landed(tab);
+        if self.front() == Some(tab) && self.focus.is_focused(window) {
+            self.refocus = true;
+        }
+    }
+
+    /// Has everything on the stage go where it belongs by now: once per frame, with all that was sent off
+    /// since the last one, and before anything asks which squares are drawn. What is another stage (the
+    /// window was resized, the drawer opened, the bar is elsewhere) is no move of the squares: they are
+    /// in their places on it at once. So is everything while the user wants nothing to move.
+    pub(super) fn settle_stage(&mut self, now: Duration, window: &Window, cx: &App) {
+        let still = cx.reduce_motion();
+        if still || self.stage_was.is_none() {
+            for tab in self.flying() {
+                self.set_down(tab);
+                self.landed(tab, window);
+            }
+        }
+        // Before the squares go on: one that landed goes on from there. What is in the bar shows nowhere
+        // else, so there is nothing to do for that.
+        for (tab, way) in self.motion.land(now) {
+            if way == FlightDir::ToStage {
+                self.landed(tab, window);
+            }
+        }
+        let stage = self.stage_rect(window);
+        let at_once = self.stage_was.replace(stage) != Some(stage) || still;
+        let desks = self.tabs.desks();
+        self.layout = desks.layout(stage, false);
+        let flyers = std::mem::take(&mut self.flyers);
+        self.motion.settle(
+            &self.layout,
+            desks.frame_mode(false).radius(),
+            at_once,
+            &flyers,
+            desks.bar_edge(),
+            now,
+        );
+        for flyer in flyers {
+            if !self.in_the_air(flyer.tab) {
+                // It does not fly after all, and nothing is hidden for it.
+                self.tabs.landed(flyer.tab);
+            }
+        }
+    }
+
+    /// How square `id` is drawn at `now`, and how it will be when it is in its place; `None` while its tab
+    /// is in the air.
+    fn look_of(&self, id: TabKey, now: Duration) -> Option<(TileLook, TileLook)> {
+        if self.in_the_air(id) {
+            return None;
+        }
+        let to = TileLook {
+            rect: *self.layout.rects.get(&id)?,
+            radius: self.tabs.desks().frame_mode(false).radius(),
+        };
+        Some((self.motion.square(id, now)?, to))
+    }
+
     /// The tab whose web view has the keyboard focus, as far as that is known.
     fn native_focus(&self) -> Option<TabKey> {
         let generation = self.native.as_ref()?.focused()?;
@@ -135,9 +288,14 @@ impl BrowserWindow {
         }
     }
 
-    /// Whether the squares on screen are framed, or the one there is goes from edge to edge.
-    pub(super) fn is_framed(&self) -> bool {
-        self.tabs.desks().frame_mode(false) == StageFrameMode::FramedTiles
+    /// Whether the squares on screen are drawn with frames at `now`, where they are worked out to be. Else
+    /// the one there is goes from edge to edge, and is as high as its rows need. It has a frame too on its
+    /// way there.
+    pub(super) fn is_framed(&self, now: Duration) -> bool {
+        let desks = self.tabs.desks();
+        let there = |id| self.look_of(id, now).is_some_and(|(at, to)| at == to);
+        desks.frame_mode(false) == StageFrameMode::FramedTiles
+            || !desks.on_screen().into_iter().all(there)
     }
 
     /// Where the bar is in the window, at its edge ([`crate::desks::Desks::bar_edge`]), and the room it
@@ -167,43 +325,73 @@ impl BrowserWindow {
         TileRect { h, ..room }
     }
 
-    /// Where the squares on screen are in the window, as last drawn, and the gutters between them: what
-    /// [`crate::desks::Desks::carry`] is asked with. One square alone may be less high than this says, for
-    /// its rows keep their room in a short window.
+    /// Where the squares on screen are in the window, or are on their way to, as of the last frame, and the
+    /// gutters between them: what [`crate::desks::Desks::carry`] is asked with. One square alone may be less
+    /// high than this says, for its rows keep their room in a short window.
     pub fn stage_layout(&self) -> &StageLayout {
         &self.layout
     }
 
-    /// The squares on screen, each in its place.
+    /// The pages of the squares that are drawn at `now`.
+    pub(super) fn render_pages(
+        &mut self,
+        now: Duration,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<(TabKey, AnyElement)> {
+        let mut pages = Vec::new();
+        for id in self.tabs.desks().on_screen() {
+            if let Some((at, to)) = self.look_of(id, now) {
+                if let Some(ui) = self.ui.get(&id) {
+                    ui.overs.moves(at != to);
+                }
+                pages.push((id, self.render_page(id, window, cx)));
+            }
+        }
+        pages
+    }
+
+    /// The squares with these `pages`, each where it is at `now`, on the ground of the stage.
     pub(super) fn render_stage(
         &mut self,
+        pages: Vec<(TabKey, AnyElement)>,
+        now: Duration,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let stage = self.stage_rect(window);
-        let framed = self.is_framed();
-        self.layout = self.tabs.desks().layout(stage, false);
+        let framed = self.is_framed(now);
+        let colors = self.colors();
         // How high the stage can be at all, which the one square on it can not be more than.
         let most = px(self.bar_and_room(window).1.h);
-        let mut squares = Vec::new();
-        for id in self.tabs.desks().on_screen() {
-            if let Some(rect) = self.layout.rects.get(&id) {
-                let at = TileRect::new(rect.x - stage.x, rect.y - stage.y, rect.w, rect.h);
-                let place = match framed {
-                    true => Place::Framed(at),
-                    false => Place::Alone { width: at.w, most },
-                };
-                squares.push(self.render_square(id, place, window, cx));
-            }
+        let (mut squares, mut rects) = (Vec::new(), Vec::new());
+        for (id, page) in pages {
+            let Some((at, to)) = self.look_of(id, now) else {
+                continue;
+            };
+            let rect = at.rect;
+            let rect = TileRect::new(rect.x - stage.x, rect.y - stage.y, rect.w, rect.h);
+            let place = match framed {
+                true => Place::Framed {
+                    at: TileLook { rect, ..at },
+                    to,
+                },
+                false => Place::Alone {
+                    width: rect.w,
+                    most,
+                },
+            };
+            rects.push(rect);
+            squares.push(self.render_square(id, place, page, window, cx));
         }
         div()
             .id("stage")
             .test_support()
-            .bg(self.colors().stage)
+            .bg(colors.stage)
             .relative()
             .flex_1()
             .map(|d| match framed {
-                true => d.min_h_0().overflow_hidden(),
+                true => d.min_h_0().overflow_hidden().child(ground(rects, colors)),
                 // Never less high than the rows of the one square, for the drawer gives way to them, but
                 // where the window is.
                 false => d.flex().flex_col().max_h(most),
@@ -212,20 +400,20 @@ impl BrowserWindow {
             .into_any_element()
     }
 
-    /// The square of tab `id`: the rows of the browser about it, and its page. Its id never says how the
+    /// The square of tab `id`: the rows of the browser about it, and its `page`. Its id never says how the
     /// squares lie, so that what GPUI keeps of a page by its id stays when the stage changes.
     fn render_square(
         &mut self,
         id: TabKey,
         place: Place,
+        page: AnyElement,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let colors = self.colors();
         let active = id == self.active_id();
-        let page = self.render_page(id, window, cx);
         let width = match place {
-            Place::Framed(at) => at.w - 2.0 * FRAME_PX,
+            Place::Framed { to, .. } => to.rect.w - 2.0 * border_px(to.radius),
             Place::Alone { width, .. } => width,
         };
         let prompt = self.render_prompt(id, width, window, cx);
@@ -237,51 +425,134 @@ impl BrowserWindow {
             let web = self.tabs.web().clone();
             page_area_reporter(web, tab.web_key(), active)
         });
-        div()
+        let page = div()
+            .id("page")
+            .test_support()
+            .when_some(area, |d, focus| d.track_focus(&focus))
+            .relative()
+            .flex_1()
+            // Whatever is in it: a long page makes no square higher.
+            .flex_basis(px(0.))
+            .min_h_0()
+            .overflow_hidden()
+            .bg(rgba(PAPER))
+            .text_color(rgba(INK))
+            .text_size(px(PAGE_TEXT_PX))
+            .child(page)
+            .children(web)
+            .children(self.render_engine_info(id, cx));
+        let mut rows = vec![self.render_header(id, width, cx), prompt];
+        rows.extend([self.render_grants(id, cx), self.render_notice(id, cx), find]);
+        rows.push(Some(page.into_any_element()));
+        let rows = rows.into_iter().flatten();
+        let square = div()
             .id(("square", id))
             .test_support()
-            .when_some(square, |d, focus| d.track_focus(&focus))
-            .map(|d| match place {
-                Place::Alone { most, .. } => d.relative().flex_1().max_h(most),
-                Place::Framed(at) => d
+            .when_some(square, |d, focus| d.track_focus(&focus));
+        let square = match place {
+            Place::Alone { most, .. } => square
+                .relative()
+                .flex_1()
+                .max_h(most)
+                .flex()
+                .flex_col()
+                .children(rows),
+            Place::Framed { at, to } => {
+                let inset = px(border_px(at.radius));
+                let column = div()
                     .absolute()
+                    // The column is as the square will be, frame and all, from the corner it has now.
+                    .left(-inset)
+                    .top(-inset)
+                    .w(px(to.rect.w))
+                    .h(px(to.rect.h))
+                    .p(px(border_px(to.radius)))
+                    .flex()
+                    .flex_col()
+                    .children(rows);
+                let rows = div()
+                    .absolute()
+                    .inset(inset)
                     .overflow_hidden()
-                    .left(px(at.x))
-                    .top(px(at.y))
-                    .w(px(at.w))
-                    .h(px(at.h))
-                    .border(px(FRAME_PX))
-                    .border_color(colors.line),
-            })
-            .flex()
-            .flex_col()
-            .children(self.render_header(id, width, cx))
-            .children(prompt)
-            .children(self.render_grants(id, cx))
-            .children(self.render_notice(id, cx))
-            .children(find)
-            .child(
-                div()
-                    .id("page")
-                    .test_support()
-                    .when_some(area, |d, focus| d.track_focus(&focus))
-                    .relative()
-                    .flex_1()
-                    // Whatever is in it: a long page makes no square higher.
-                    .flex_basis(px(0.))
-                    .min_h_0()
-                    .overflow_hidden()
+                    // What the column leaves of a square that is still larger looks as if it went on.
                     .bg(rgba(PAPER))
-                    .text_color(rgba(INK))
-                    .text_size(px(PAGE_TEXT_PX))
-                    .child(page)
-                    .children(web)
-                    .children(self.render_engine_info(id, cx)),
-            )
+                    .child(header_ground(colors))
+                    .child(column);
+                let line = match active {
+                    true => colors.line_strong,
+                    false => colors.line,
+                };
+                square
+                    .absolute()
+                    .left(px(at.rect.x))
+                    .top(px(at.rect.y))
+                    .w(px(at.rect.w))
+                    .h(px(at.rect.h))
+                    .child(rows)
+                    .child(frame(at.radius, colors.stage, line))
+            }
+        };
+        square
             .child(presses(cx, move |w, window, cx| {
                 w.square_pressed(id, window, cx)
             }))
             .into_any_element()
+    }
+
+    /// The cards of the tabs that are between the bar and the stage at `now`: each a sheet of paper that
+    /// says which tab it is. They are over all of the window, and nothing on them can be used.
+    pub(super) fn render_cards(&self, now: Duration, window: &Window) -> Vec<AnyElement> {
+        let window = window_rect(window);
+        let colors = on_paper();
+        let card = |id: TabKey| {
+            let (pose, tab) = (self.motion.flight(id, now)?, self.tabs.tab(id)?);
+            let badge = tab.engine_badge().map(|badge| {
+                div()
+                    .flex_none()
+                    .px(px(5.))
+                    .rounded(px(5.))
+                    .border_1()
+                    .border_color(colors.line_strong)
+                    .text_size(px(11.))
+                    .child(badge.label())
+            });
+            let title = div()
+                .id("card-title")
+                .test_support()
+                .min_w_0()
+                .truncate()
+                .child(tab.title());
+            let line = div()
+                .h(px(pose.rect.h.min(HEADER_PX)))
+                .px(px(11.))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.))
+                .children(badge)
+                .child(title);
+            Some(
+                div()
+                    .id(("card", id))
+                    .test_support()
+                    .absolute()
+                    .left(px(pose.rect.x - window.x))
+                    .top(px(pose.rect.y - window.y))
+                    .w(px(pose.rect.w))
+                    .h(px(pose.rect.h))
+                    .overflow_hidden()
+                    .rounded(px(pose.radius))
+                    .opacity(pose.opacity)
+                    .bg(rgba(PAPER))
+                    .border_1()
+                    .border_color(colors.line)
+                    .text_color(rgba(INK))
+                    .text_size(px(12.))
+                    .child(line)
+                    .into_any_element(),
+            )
+        };
+        self.motion.flying().filter_map(card).collect()
     }
 
     /// Any button of the pointer was pressed on the square of tab `id`, before what is under it
@@ -327,6 +598,99 @@ where
                     let _ = view.update(cx, |w, cx| heard(w, window, cx));
                 }
             });
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
+/// How wide the border of a square is whose corners have this `radius`: it comes and goes with them.
+fn border_px(radius: f32) -> f32 {
+    TILE_BORDER_PX * radius / TILE_RADIUS_PX
+}
+
+/// What makes the element it is in, which is a rectangle to its corners, a square with corners of
+/// `radius` pixels and a border in the colour `line`: it paints the `stage` over what is outside of
+/// them.
+fn frame(radius: f32, stage: Rgba, line: Rgba) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |square, (), window, _| {
+            if radius <= 0.0 {
+                return;
+            }
+            let (radius, border) = (px(radius), px(border_px(radius)));
+            let mut paint = |grown: Pixels, color: Rgba| {
+                window.paint_quad(quad(
+                    square.dilate(grown),
+                    radius + grown,
+                    transparent_black(),
+                    border + grown,
+                    color,
+                    BorderStyle::Solid,
+                ));
+            };
+            // Below the border too, for that lets through what is under it.
+            paint(px(AROUND_PX), stage);
+            paint(px(0.), line);
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
+/// What the header of a square stands on, for as long as that is wider than the header.
+fn header_ground(colors: Colors) -> impl IntoElement {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .w_full()
+        .h(px(HEADER_PX))
+        .bg(colors.chrome)
+        .border_b_1()
+        .border_color(colors.line)
+}
+
+/// The ground of the stage: a dot every [`DOTS_PX`] pixels, but none under one of the `squares` on it or
+/// near one. The dots are what is left of lines across it between bands of its own colour that go down:
+/// that takes a box for each line and band, and not one for each dot.
+fn ground(squares: Vec<TileRect>, colors: Colors) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |stage, (), window, _| {
+            let (w, h) = (f32::from(stage.size.width), f32::from(stage.size.height));
+            let mut paint = |x: f32, y: f32, w: f32, h: f32, color: Rgba| {
+                let at = stage.origin + point(px(x), px(y));
+                window.paint_quad(fill(Bounds::new(at, size(px(w), px(h))), color));
+            };
+            let dots = |length: f32| {
+                let dots = (0u16..).map(|n| DOTS_PX * (f32::from(n) + 0.5));
+                dots.take_while(move |at| at + 1.0 + DOTS_PX / 2.0 <= length)
+            };
+            for y in dots(h) {
+                paint(0.0, y, w, 1.0, colors.dots);
+            }
+            let mut from = 0.0;
+            for x in dots(w) {
+                paint(from, 0.0, x - from, h, colors.stage);
+                from = x + 1.0;
+            }
+            paint(from, 0.0, w - from, h, colors.stage);
+            for TileRect { x, y, w, h } in &squares {
+                let around = 2.0 * AROUND_PX;
+                paint(
+                    x - AROUND_PX,
+                    y - AROUND_PX,
+                    w + around,
+                    h + around,
+                    colors.stage,
+                );
+            }
         },
     )
     .absolute()

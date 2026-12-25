@@ -1,7 +1,8 @@
 //! The header of a square and the rows below it: what a header shows in the room it has, what its
 //! buttons do and to which square, and that what a page asks for can be read and answered in the
-//! smallest one. And the bar with the desks and the tabs: where it is, what a press on what is in it
-//! does, and what it says of tabs that are not on screen.
+//! smallest one. The bar with the desks and the tabs: where it is, what a press on what is in it
+//! does, and what it says of tabs that are not on screen. And what moves: the squares on the stage and
+//! the tabs between it and the bar, on a clock that the tests turn.
 
 use gpui_kit::{Modifiers, ScrollDelta, point};
 use rweb_browser::bsp::{STAGE_PAD_PX, TileRect};
@@ -66,10 +67,10 @@ fn label(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'static str) ->
     })
 }
 
-/// Clicks button `id` of the browser's in square `tab`, as a user does.
+/// Clicks button `id` of the browser's in square `tab`, as a user does, and waits for what comes of it.
 fn push(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'static str) {
     in_square(h, cx, tab, |s, cx| s.click(id, cx));
-    drawn(h, cx);
+    rest(h, cx);
 }
 
 /// How strong the border around button `id` of square `tab` is: 1 while the keyboard has it.
@@ -581,7 +582,7 @@ async fn the_buttons_of_a_header_do_what_they_say(cx: &mut TestAppContext) {
     let by_keyboard = |h: &Harness, cx: &mut TestAppContext, tab, id| {
         tab_to(h, cx, tab, id);
         h.press(cx, "enter", 1);
-        drawn(h, cx);
+        rest(h, cx);
     };
     for push in [by_mouse, by_keyboard] {
         stage(&h, cx, StageMove::Focus(two));
@@ -699,7 +700,7 @@ const EDGES: [DockEdge; 4] = [
 fn click_on(h: &Harness, cx: &mut TestAppContext, id: impl Into<ElementId>) {
     let id = id.into();
     h.frame(cx, |w, cx| w.click(id, cx));
-    drawn(h, cx);
+    rest(h, cx);
 }
 
 /// Goes on with Tab until `id` of the bar has the keyboard.
@@ -1416,4 +1417,829 @@ async fn a_long_row_of_tabs_scrolls_the_active_one_into_sight(cx: &mut TestAppCo
     assert!(shows(&h, cx, more[2]) && !shows(&h, cx, last));
     h.press(cx, "secondary-l", 1);
     assert!(shows(&h, cx, last));
+}
+
+// --- What moves ---------------------------------------------------------------------------------
+
+/// How the corners of a framed square are, and its border, in pixels.
+const RADIUS: f32 = 13.;
+const BORDER: f32 = 1.5;
+
+fn pull(tab: TabKey) -> StageMove {
+    StageMove::PullToStage {
+        tab,
+        drop: None,
+        ratio: None,
+    }
+}
+
+/// Where the card of `tab` is now, while it is in the air.
+fn card(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> Option<TileRect> {
+    h.frame(cx, |w, _| {
+        w.try_find(("card", tab)).map(|card| tile(card.bounds()))
+    })
+}
+
+/// Where the square of `tab` is now, while it is drawn.
+fn square(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> Option<TileRect> {
+    h.frame(cx, |w, _| {
+        w.try_find(("square", tab)).map(|at| tile(at.bounds()))
+    })
+}
+
+/// Where the square of `tab` is or goes.
+fn goes_to(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> TileRect {
+    h.update(cx, |w, _| w.stage_layout().rects[&tab])
+}
+
+/// Draws a frame, and has what waited for the next one run: how often the window was told to draw one
+/// more, and how much ran.
+fn asks_for_a_frame(h: &Harness, cx: &mut TestAppContext) -> (usize, usize) {
+    let told = Rc::new(Cell::new(0));
+    let count = told.clone();
+    let watch = cx.update(|cx| cx.observe(&h.view, move |_, _| count.set(count.get() + 1)));
+    // What waited since before is not this frame's.
+    h.frame(cx, |w, cx| w.simulate_next_frame(cx));
+    cx.run_until_parked();
+    h.frame(cx, |_, _| ());
+    told.set(0);
+    let ran = cx
+        .update_window(h.window, |_, w, cx| w.simulate_next_frame(cx))
+        .expect("the window is open");
+    cx.run_until_parked();
+    drop(watch);
+    (told.get(), ran)
+}
+
+#[gpui_kit::test]
+async fn a_tab_that_flies_is_a_card_until_it_lands(cx: &mut TestAppContext) {
+    let (h, views) = super::web_views::html_squares(cx).await;
+    let [(one, first), (two, second)] = &views;
+    let (one, two) = (*one, *two);
+    let pill_of = |h: &Harness, cx: &mut TestAppContext, tab: TabKey| {
+        h.update(cx, |w, _| w.bar_places().pills[&tab])
+    };
+    for edge in EDGES {
+        stage(&h, cx, StageMove::SetDockEdge(edge));
+        let was = square(&h, cx, one).expect("a square");
+        // Into the bar: from its square to its pill. The other web view stays all the while.
+        begin(&h, cx, StageMove::DockToBar(one));
+        assert!(same(card(&h, cx, one).unwrap(), was), "{edge:?}");
+        for ms in [200, 179] {
+            assert_eq!(square(&h, cx, one), None);
+            assert!(!first.is_visible() && second.is_visible());
+            turn(&h, cx, ms);
+        }
+        let (there, pill) = (card(&h, cx, one).unwrap(), pill_of(&h, cx, one));
+        assert!(same(there, pill), "{edge:?}: {there:?}, {pill:?}");
+        turn(&h, cx, 1);
+        assert_eq!((card(&h, cx, one), square(&h, cx, one)), (None, None));
+        rest(&h, cx);
+
+        // And back. It says which tab it is.
+        begin(&h, cx, pull(one));
+        assert!(same(card(&h, cx, one).unwrap(), pill), "{edge:?}");
+        let goes = goes_to(&h, cx, one);
+        for ms in [200, 219, 1] {
+            let card = card(&h, cx, one).expect("in the air");
+            assert!(card.w >= pill.w.min(goes.w) && card.h <= goes.h);
+            h.frame(cx, |w, _| {
+                let title = w.within(("card", one)).find("card-title").bounds();
+                assert!(title.size.width > px(0.));
+            });
+            assert_eq!(square(&h, cx, one), None);
+            assert!(!first.is_visible() && second.is_visible(), "{edge:?}");
+            turn(&h, cx, ms);
+        }
+        assert_eq!(card(&h, cx, one), None);
+        assert!(same(square(&h, cx, one).unwrap(), goes));
+        assert!(first.is_visible() && second.is_visible());
+        rest(&h, cx);
+    }
+
+    // However the window is, and whatever is done before anything is drawn or lands: a web view shows
+    // when its square does.
+    stage(&h, cx, StageMove::SetDockEdge(DockEdge::Top));
+    let moves = [
+        vec![StageMove::DockToBar(one)],
+        vec![pull(one), StageMove::DockToBar(one), pull(one)],
+        vec![StageMove::Focus(two)],
+        vec![StageMove::DockToBar(two), pull(two)],
+        vec![StageMove::Solo(one)],
+        vec![StageMove::Spread, StageMove::Focus(one)],
+        vec![StageMove::Solo(two), StageMove::Spread],
+    ];
+    for width in [1000., 700.] {
+        resize(&h, cx, width, 700.);
+        for moves in &moves {
+            for lands in [false, true] {
+                for mv in moves {
+                    // The stage may be so already.
+                    let _ = h.update(cx, |w, cx| w.apply_stage(mv.clone(), cx));
+                    if lands {
+                        h.frame(cx, |_, _| ());
+                        turn(&h, cx, 150);
+                    }
+                }
+                rest(&h, cx);
+                let shown = on_screen(&h, cx);
+                assert!(!shown.is_empty());
+                for (tab, view) in &views {
+                    let case = format!("{moves:?} at {width}");
+                    assert_eq!(view.is_visible(), shown.contains(tab), "{case}");
+                }
+            }
+        }
+    }
+}
+
+#[gpui_kit::test]
+async fn no_frame_is_asked_for_while_nothing_moves(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/tall", "/draft"]).await;
+    let [one, two] = tabs[..] else { panic!() };
+    rest(&h, cx);
+    assert_eq!(asks_for_a_frame(&h, cx).0, 0, "two squares at rest");
+    // One for each while something moves: squares, a card, and the pill that caught that.
+    begin(&h, cx, StageMove::DockToBar(one));
+    for ms in [0, 100, 279, 1, 200] {
+        turn(&h, cx, ms);
+        assert!(is_moving(&h, cx));
+        assert_eq!(asks_for_a_frame(&h, cx).0, 1, "after {ms} more");
+    }
+    turn(&h, cx, 40);
+    assert!(!is_moving(&h, cx));
+    // The window has the focus, so there is nothing at all to be done after a frame.
+    h.press(cx, "secondary-l", 1);
+    h.press(cx, "escape", 1);
+    assert_eq!(asks_for_a_frame(&h, cx), (0, 0), "one square alone");
+    stage(&h, cx, StageMove::DockToBar(two));
+    assert_eq!(asks_for_a_frame(&h, cx), (0, 0), "none");
+    begin(&h, cx, StageMove::Spread);
+    assert_eq!(asks_for_a_frame(&h, cx).0, 1);
+    rest(&h, cx);
+    assert_eq!(asks_for_a_frame(&h, cx).0, 0);
+}
+
+#[gpui_kit::test]
+async fn going_from_one_tab_to_another_does_not_fly(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft", "/tall"]).await;
+    let [one, two] = tabs[..] else { panic!() };
+    stage(&h, cx, StageMove::Solo(one));
+    let all = square(&h, cx, one).unwrap();
+    for tab in [two, one] {
+        h.frame(cx, |w, cx| w.click(("pill", tab), cx));
+        for shown in [one, two] {
+            assert_eq!(card(&h, cx, shown), None);
+            assert_eq!(square(&h, cx, shown), (shown == tab).then_some(all));
+        }
+        assert!(!is_moving(&h, cx));
+    }
+    // Nor does the one that comes for a page that was closed.
+    begin(&h, cx, StageMove::Close(one));
+    assert_eq!((card(&h, cx, two), square(&h, cx, two)), (None, Some(all)));
+}
+
+#[gpui_kit::test]
+async fn a_flight_does_not_go_on_over_another_desk(cx: &mut TestAppContext) {
+    let (h, views) = super::web_views::html_squares(cx).await;
+    let [(one, first), (two, _)] = &views;
+    for mv in [StageMove::DockToBar(*one), pull(*one)] {
+        for drawn_before in [true, false] {
+            let there = mv == pull(*one);
+            match drawn_before {
+                true => {
+                    begin(&h, cx, mv.clone());
+                    turn(&h, cx, 100);
+                    assert!(card(&h, cx, *one).is_some());
+                }
+                false => h.update(cx, |w, cx| w.apply_stage(mv.clone(), cx)).unwrap(),
+            }
+            begin(&h, cx, StageMove::SwitchDesk(1));
+            assert_eq!(card(&h, cx, *one), None, "{mv:?}");
+            assert!(!is_moving(&h, cx));
+            // Back there it is where it went to, and its web view is not hidden for a flight.
+            begin(&h, cx, StageMove::SwitchDesk(0));
+            assert_eq!(card(&h, cx, *one), None, "{mv:?}");
+            assert!(!is_moving(&h, cx));
+            assert_eq!(square(&h, cx, *one).is_some(), there);
+            assert_eq!(first.is_visible(), there);
+            // As before.
+            stage(
+                &h,
+                cx,
+                if there {
+                    StageMove::DockToBar(*one)
+                } else {
+                    pull(*one)
+                },
+            );
+        }
+        stage(&h, cx, StageMove::Focus(*two));
+        stage(&h, cx, mv);
+    }
+}
+
+#[gpui_kit::test]
+async fn with_reduced_motion_everything_is_there_at_once(cx: &mut TestAppContext) {
+    let (h, views) = super::web_views::html_squares(cx).await;
+    let [(one, _), (two, _)] = views;
+    rest(&h, cx);
+    let is_there = |h: &Harness, cx: &mut TestAppContext, case: &str| {
+        let shown = on_screen(h, cx);
+        for (tab, view) in &views {
+            assert_eq!(card(h, cx, *tab), None, "{case}");
+            assert_eq!(square(h, cx, *tab).is_some(), shown.contains(tab), "{case}");
+            assert_eq!(view.is_visible(), shown.contains(tab), "{case}");
+        }
+        for tab in shown {
+            let (is, goes) = (square(h, cx, tab).unwrap(), goes_to(h, cx, tab));
+            assert!(same(is, goes), "{case}: {is:?}, {goes:?}");
+        }
+        assert!(!is_moving(h, cx), "{case}");
+        assert_eq!(caught(h, cx, one).max(caught(h, cx, two)), 0., "{case}");
+    };
+    // The user can say so while something is on its way.
+    begin(&h, cx, StageMove::DockToBar(one));
+    turn(&h, cx, 100);
+    begin(&h, cx, pull(one));
+    turn(&h, cx, 100);
+    assert!(card(&h, cx, one).is_some());
+    cx.update(|cx| cx.set_reduce_motion(true));
+    h.frame(cx, |_, _| ());
+    is_there(&h, cx, "at once");
+    let resize = StageMove::Resize {
+        path: Vec::new(),
+        ratio: 0.3,
+    };
+    let moves = [
+        resize,
+        StageMove::DockToBar(one),
+        pull(one),
+        StageMove::Solo(two),
+        StageMove::DockToBar(two),
+        StageMove::Spread,
+    ];
+    for mv in moves {
+        begin(&h, cx, mv.clone());
+        is_there(&h, cx, &format!("{mv:?}"));
+    }
+    assert_eq!(asks_for_a_frame(&h, cx).0, 0);
+}
+
+/// How strong the ring is around the pill of `tab`, which just caught its card: 0 for none.
+fn caught(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> f32 {
+    h.frame(cx, |w, _| {
+        let at = pill(w, tab).bounds().dilate(px(2.));
+        let rings = boxes_at(w, at);
+        rings.iter().map(|q| q.border_color.a).fold(0., f32::max)
+    })
+}
+
+#[gpui_kit::test]
+async fn the_pill_that_caught_its_card_stands_out_for_a_moment(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft", "/tall"]).await;
+    let [one, two] = tabs[..] else { panic!() };
+    rest(&h, cx);
+    begin(&h, cx, StageMove::DockToBar(one));
+    turn(&h, cx, 379);
+    assert_eq!(caught(&h, cx, one), 0., "it is in the air");
+    turn(&h, cx, 1);
+    let mut strong = caught(&h, cx, one);
+    assert!(strong > 0.9, "{strong}");
+    for _ in 0..5 {
+        turn(&h, cx, 40);
+        let now = caught(&h, cx, one);
+        assert!(now > 0. && now < strong, "{now} after {strong}");
+        strong = now;
+        assert_eq!(caught(&h, cx, two), 0.);
+    }
+    turn(&h, cx, 40);
+    assert_eq!(caught(&h, cx, one), 0.);
+    assert!(!is_moving(&h, cx));
+}
+
+#[gpui_kit::test]
+async fn a_card_flies_to_the_end_of_the_row_its_pill_is_beyond(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft"]).await;
+    let more = open_tabs(&h, cx, 13);
+    let (first, last) = (tabs[0], more[12]);
+    // The other is active, and the row is scrolled to it.
+    stage(&h, cx, StageMove::Solo(first));
+    stage(&h, cx, pull(last));
+    h.frame(cx, |w, cx| w.simulate_next_frame(cx));
+    drawn(&h, cx);
+    let row = h.frame(cx, |w, _| tile(w.find("pills").bounds()));
+    let places = h.update(cx, |w, _| w.bar_places().pills);
+    assert!(places[&first].x + places[&first].w < row.x, "out of sight");
+    begin(&h, cx, StageMove::DockToBar(first));
+    turn(&h, cx, 379);
+    let card = card(&h, cx, first).unwrap();
+    assert!((card.x - row.x).abs() < 3. && card.y >= row.y, "{card:?}");
+    assert!(card.y + card.h <= row.y + row.h);
+}
+
+#[gpui_kit::test]
+async fn a_menu_of_a_page_stays_open_while_its_square_grows(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/layers", "/draft"]).await;
+    let one = tabs[0];
+    split(&h, cx, &[], 0.3);
+    click(&h, cx, one, "ask");
+    click(&h, cx, one, "more");
+    assert!(draws(&h, cx, one, "choices"));
+    // The dialog is in the middle of the page as large as that will be, so what the menu is beside is
+    // out of sight at first.
+    begin(&h, cx, StageMove::Solo(one));
+    let shows = |h: &Harness, cx: &mut TestAppContext, id: &'static str| {
+        h.frame(cx, |w, _| {
+            let mut square = w.within(("square", one));
+            let page = square.find("page").bounds();
+            let found = square.within("page").try_find(id);
+            found.is_some_and(|e| page.contains(&e.bounds().center()) && e.visible())
+        })
+    };
+    assert!(!shows(&h, cx, "choices"), "there is no place for it yet");
+    for _ in 0..4 {
+        turn(&h, cx, 10);
+        cx.run_until_parked();
+    }
+    rest(&h, cx);
+    assert!(shows(&h, cx, "sheet") && shows(&h, cx, "choices"));
+    // Once nothing moves one whose anchor is not there closes, as before.
+    h.press(cx, "escape", 1);
+    assert!(!draws(&h, cx, one, "choices") && draws(&h, cx, one, "sheet"));
+}
+
+#[gpui_kit::test]
+async fn a_page_is_laid_out_once_for_a_move_and_as_large_as_it_will_be(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, mut tabs) = squares(cx, &server, &["/tall"]).await;
+    server.answer("/long", scripted::Answer::frames(&long_document("/long")));
+    tabs.push(beside(&h, cx, "/long").await);
+    let [page, article] = tabs[..] else { panic!() };
+    rest(&h, cx);
+    let view = h
+        .update(cx, |w, _| w.document_of(article).cloned())
+        .unwrap();
+    view.update(cx, |d, cx| {
+        d.scroll_by(rweb_flow::units::Lu::whole_px(3000), cx)
+    });
+    drawn(&h, cx);
+    let laid = |h: &Harness, cx: &mut TestAppContext, tab: TabKey| {
+        h.frame(cx, |w, _| {
+            let square = w.within(("square", tab));
+            (
+                square.find("page").bounds().size,
+                square.find("header").bounds().size,
+            )
+        })
+    };
+    let read = |cx: &mut TestAppContext| {
+        view.read_with(cx, |d, _| {
+            (d.flow().anchor().block, d.flow().content_height())
+        })
+    };
+    let block = read(cx).0;
+    assert!(block > 10);
+    let moves = [
+        StageMove::Resize {
+            path: Vec::new(),
+            ratio: 0.3,
+        },
+        StageMove::Resize {
+            path: Vec::new(),
+            ratio: 0.7,
+        },
+        StageMove::Solo(article),
+        StageMove::PullToStage {
+            tab: page,
+            drop: Some((article, DropAction::Split(SplitSide::Left))),
+            ratio: None,
+        },
+        StageMove::PullToStage {
+            tab: page,
+            drop: Some((article, DropAction::Swap)),
+            ratio: None,
+        },
+    ];
+    for mv in moves {
+        let was = square(&h, cx, article).unwrap();
+        begin(&h, cx, mv.clone());
+        // It begins where it was, and what is in it is as it will be.
+        let now = square(&h, cx, article).unwrap();
+        assert!(same(now, was), "{mv:?}: {now:?}, {was:?}");
+        let (size, content) = (laid(&h, cx, article), read(cx));
+        assert_eq!(content.0, block, "{mv:?}");
+        let mut widths = vec![was.w];
+        for _ in 0..12 {
+            turn(&h, cx, 20);
+            let square = square(&h, cx, article).unwrap();
+            assert_eq!(laid(&h, cx, article), size, "{mv:?}");
+            assert_eq!(read(cx), content, "{mv:?}");
+            widths.push(square.w);
+        }
+        rest(&h, cx);
+        assert_eq!((laid(&h, cx, article), read(cx)), (size, content), "{mv:?}");
+        let there = square(&h, cx, article).unwrap();
+        assert!(same(there, goes_to(&h, cx, article)));
+        if !matches!(
+            mv,
+            StageMove::PullToStage {
+                drop: Some((_, DropAction::Swap)),
+                ..
+            }
+        ) {
+            // On its way it was at many places between the two.
+            widths.dedup();
+            assert!(widths.len() > 6, "{mv:?}: {widths:?}");
+            let grows = there.w > was.w;
+            assert!(
+                widths.windows(2).all(|w| (w[1] > w[0]) == grows),
+                "{widths:?}"
+            );
+        }
+        // The page fills its square, up to the border.
+        let inside = there.w - f32::from(size.0.width);
+        assert!((0. ..=2. * BORDER).contains(&inside), "{mv:?}: {inside}");
+    }
+}
+
+#[gpui_kit::test]
+async fn a_web_view_goes_with_its_square_and_lies_over_no_other(cx: &mut TestAppContext) {
+    let (h, views) = super::web_views::html_squares(cx).await;
+    let [(one, first), (two, second)] = &views;
+    rest(&h, cx);
+    let resize = |ratio| StageMove::Resize {
+        path: Vec::new(),
+        ratio,
+    };
+    for mv in [resize(0.3), resize(0.7), StageMove::Solo(*two)] {
+        begin(&h, cx, mv.clone());
+        for _ in 0..10 {
+            for (tab, view) in [(one, first), (two, second)] {
+                let Some(square) = square(&h, cx, *tab) else {
+                    assert!(!view.is_visible());
+                    continue;
+                };
+                assert!(view.is_visible());
+                let at = view.bounds();
+                let right = (square.x + square.w) as f64;
+                let bottom = (square.y + square.h) as f64;
+                assert!(
+                    at.x >= square.x as f64 && at.x + at.width <= right,
+                    "{mv:?}"
+                );
+                assert!(at.y > square.y as f64 && at.y + at.height <= bottom);
+                assert!(at.width > 0.);
+            }
+            turn(&h, cx, 20);
+        }
+        rest(&h, cx);
+    }
+}
+
+#[gpui_kit::test]
+async fn a_shortcut_works_while_the_active_square_is_in_the_air(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/tall", "/draft"]).await;
+    let [one, two] = tabs[..] else { panic!() };
+    click(&h, cx, two, "draft");
+    h.press(cx, "end", 1);
+    let field = field_with_focus(&h, cx);
+    let drawer = |h: &Harness, cx: &mut TestAppContext| h.update(cx, |w, _| w.devtools().is_open());
+    // Beside another square, and alone.
+    for alone in [false, true] {
+        if alone {
+            stage(&h, cx, StageMove::DockToBar(one));
+        }
+        stage(&h, cx, StageMove::DockToBar(two));
+        begin(&h, cx, pull(two));
+        for ms in [0, 100, 100, 100] {
+            turn(&h, cx, ms);
+            let was = drawer(&h, cx);
+            h.press(cx, "secondary-alt-i", 1);
+            assert_ne!(drawer(&h, cx), was, "alone: {alone}");
+            // What is typed goes to nothing that is not to be seen.
+            h.types(cx, "x");
+            assert!(card(&h, cx, two).is_some());
+        }
+        rest(&h, cx);
+        assert_eq!(field_with_focus(&h, cx), field, "alone: {alone}");
+        assert_eq!(in_field(&h, cx, &field).0, "first");
+    }
+    stage(&h, cx, StageMove::Spread);
+
+    // Unless the user went elsewhere meanwhile: into the other square, or with the keyboard.
+    stage(&h, cx, StageMove::Focus(two));
+    let in_the_air = |h: &Harness, cx: &mut TestAppContext| {
+        stage(h, cx, StageMove::DockToBar(two));
+        begin(h, cx, pull(two));
+        turn(h, cx, 100);
+    };
+    in_the_air(&h, cx);
+    h.frame(cx, |w, cx| {
+        w.within(("square", one)).within("page").click("field", cx)
+    });
+    rest(&h, cx);
+    assert_eq!(active(&h, cx), one);
+    assert!(focused(&h, cx, one, "field"));
+    in_the_air(&h, cx);
+    h.press(cx, "secondary-f", 1);
+    h.types(cx, "ab");
+    rest(&h, cx);
+    h.types(cx, "c");
+    assert_eq!(active(&h, cx), two);
+    h.update(cx, |w, _| match w.find_bar() {
+        FindBar::Open { query, .. } => assert_eq!(query, "abc"),
+        FindBar::Closed => panic!("find is open"),
+    });
+    h.press(cx, "escape", 1);
+    // An address is typed in its square, which is there at once.
+    in_the_air(&h, cx);
+    h.press(cx, "secondary-l", 1);
+    assert_eq!(card(&h, cx, two), None);
+    h.types(cx, "example");
+    let typed = field_with_focus(&h, cx);
+    assert!(in_field(&h, cx, &typed).0.ends_with("example"));
+    rest(&h, cx);
+    h.types(cx, ".com");
+    assert!(in_field(&h, cx, &typed).0.ends_with("example.com"));
+}
+
+#[gpui_kit::test]
+async fn a_prompt_can_be_reached_while_its_square_is_in_the_air(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, _) = squares(cx, &server, &["/tall"]).await;
+    let clipboard = CapabilityMask::EMPTY.with(Capability::ClipboardRead);
+    fixture::serve_page(&server, "/draft", "/draft", clipboard);
+    let asks = beside(&h, cx, "/draft").await;
+    stage(&h, cx, StageMove::DockToBar(asks));
+    begin(&h, cx, pull(asks));
+    turn(&h, cx, 100);
+    let view = h.view.clone();
+    h.frame(cx, |w, cx| view.update(cx, |b, cx| b.focus_prompt(w, cx)));
+    assert_eq!(card(&h, cx, asks), None);
+    let on_deny = |h: &Harness, cx: &mut TestAppContext| {
+        in_square(h, cx, asks, |s, _| s.find("prompt-deny").focused())
+    };
+    assert_eq!(on_deny(&h, cx), Some(true));
+    rest(&h, cx);
+    assert_eq!(on_deny(&h, cx), Some(true));
+}
+
+#[gpui_kit::test]
+async fn a_half_typed_address_survives_the_flight_of_its_square(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/tall", "/draft"]).await;
+    let [one, two] = tabs[..] else { panic!() };
+    rest(&h, cx);
+    h.press(cx, "secondary-l", 1);
+    h.types(cx, "example");
+    let field = field_with_focus(&h, cx);
+    let typed = in_field(&h, cx, &field).0;
+    assert!(typed.ends_with("example"), "{typed}");
+    for alone in [false, true] {
+        if alone {
+            stage(&h, cx, StageMove::DockToBar(one));
+        }
+        // To the bar and back, both on its way and after it, with what waits for a frame run.
+        for ms in [100, 500] {
+            for mv in [StageMove::DockToBar(two), pull(two)] {
+                begin(&h, cx, mv.clone());
+                for _ in 0..2 {
+                    turn(&h, cx, ms / 2);
+                    h.frame(cx, |w, cx| w.simulate_next_frame(cx));
+                    cx.run_until_parked();
+                    assert!(is_typing(&h, cx, two), "{mv:?} for {ms}, alone: {alone}");
+                }
+            }
+        }
+        rest(&h, cx);
+        assert_eq!(field_with_focus(&h, cx), field);
+        assert_eq!(in_field(&h, cx, &field).0, typed);
+        h.types(cx, "!");
+        h.press(cx, "backspace", 1);
+        assert_eq!(in_field(&h, cx, &field).0, typed);
+    }
+}
+
+#[gpui_kit::test]
+async fn squares_have_their_places_on_another_stage_at_once(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft", "/tall"]).await;
+    rest(&h, cx);
+    let view = h.view.clone();
+    let there = |h: &Harness, cx: &mut TestAppContext, case: &str| {
+        for tab in &tabs {
+            let (is, goes) = (square(h, cx, *tab).unwrap(), goes_to(h, cx, *tab));
+            assert!(same(is, goes), "{case}: {is:?}, {goes:?}");
+        }
+        assert!(!is_moving(h, cx), "{case}");
+    };
+    // Also while they are on their way on the one before.
+    for under_way in [false, true] {
+        for (what, ratio) in ["window", "drawer", "bar"].into_iter().zip([0.3, 0.6, 0.4]) {
+            if under_way {
+                let path = Vec::new();
+                begin(&h, cx, StageMove::Resize { path, ratio });
+                turn(&h, cx, 50);
+                assert!(is_moving(&h, cx));
+            }
+            let was = goes_to(&h, cx, tabs[0]);
+            match what {
+                "window" => {
+                    let width = if under_way { 1000. } else { 1200. };
+                    cx.simulate_window_resize(h.window, size(px(width), px(650.)));
+                }
+                "drawer" => h.frame(cx, |w, cx| {
+                    view.update(cx, |b, cx| b.toggle_devtools(w, cx))
+                }),
+                _ => {
+                    let edge = if under_way {
+                        DockEdge::Top
+                    } else {
+                        DockEdge::Left
+                    };
+                    h.update(cx, |w, cx| w.apply_stage(StageMove::SetDockEdge(edge), cx))
+                        .unwrap();
+                }
+            }
+            h.frame(cx, |_, _| ());
+            assert_ne!(goes_to(&h, cx, tabs[0]), was);
+            there(&h, cx, what);
+        }
+    }
+}
+
+#[gpui_kit::test]
+async fn a_square_has_round_corners_and_a_border_that_says_which_is_active(
+    cx: &mut TestAppContext,
+) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft", "/tall"]).await;
+    let [one, two] = tabs[..] else { panic!() };
+    // What is painted around a square, by how far out it goes: how round it is there, how wide, and in
+    // what colour.
+    let around = |h: &Harness, cx: &mut TestAppContext, tab: TabKey, by: f32| {
+        h.frame(cx, |w, _| {
+            let at = w.find(("square", tab)).bounds().dilate(px(by));
+            let scale = w.scale_factor();
+            let found = boxes_at(w, at).into_iter().next()?;
+            let (radius, width) = (found.corner_radii.top_left.0, found.border_widths.left.0);
+            Some((radius / scale, width / scale, found.border_color))
+        })
+    };
+    for active in [one, two] {
+        stage(&h, cx, StageMove::Focus(active));
+        for tab in [one, two] {
+            let (radius, width, color) = around(&h, cx, tab, 0.).expect("a border");
+            assert_eq!((radius, width), (RADIUS, BORDER));
+            assert_eq!(color.a > 0.3, tab == active, "{color:?}");
+            // The corners outside of it are the stage's, and so is all that is near.
+            let (radius, width, color) = around(&h, cx, tab, 6.).expect("a ring");
+            assert_eq!((radius, width, color.a), (RADIUS + 6., BORDER + 6., 1.));
+        }
+    }
+    // They come and go with the frame.
+    begin(&h, cx, StageMove::Solo(one));
+    let mut was = RADIUS;
+    for _ in 0..4 {
+        turn(&h, cx, 40);
+        let (radius, ..) = around(&h, cx, one, 0.).expect("a border on its way");
+        assert!(radius > 0. && radius < was, "{radius} after {was}");
+        was = radius;
+    }
+    rest(&h, cx);
+    for by in [0., 6.] {
+        assert!(around(&h, cx, one, by).is_none());
+    }
+}
+
+#[gpui_kit::test]
+async fn the_ground_of_the_stage_has_dots_where_no_square_is(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft", "/tall"]).await;
+    // What is painted there, from below: where, and in what colour.
+    type Quads = Vec<(TileRect, gpui_kit::Hsla)>;
+    let ground = |h: &Harness, cx: &mut TestAppContext| -> (TileRect, Quads) {
+        h.frame(cx, |w, _| {
+            let scale = w.scale_factor();
+            let stage = tile(w.find("stage").bounds());
+            let quads = w.painted_quads().into_iter().filter_map(|q| {
+                let shown = q.bounds.intersect(&q.content_mask.bounds);
+                let at = shown.map(|v| px(v.0 / scale));
+                Some((tile(at), q.background.as_solid()?))
+            });
+            (stage, quads.collect())
+        })
+    };
+    let color_at = |quads: &Quads, x: f32, y: f32| {
+        let mut over = quads.iter().rev();
+        let found = over.find(|(rect, color)| color.a > 0. && rect.contains((x, y)));
+        found.map(|(_, color)| color.a)
+    };
+    resize(&h, cx, 2560., 1440.);
+    for tab in &tabs {
+        stage(&h, cx, StageMove::DockToBar(*tab));
+    }
+    let (stage_at, quads) = ground(&h, cx);
+    assert!(quads.len() < 400, "{}", quads.len());
+    let mut dots = Vec::new();
+    for x in 0..200 {
+        for y in 0..200 {
+            let (x, y) = (x as f32, y as f32);
+            let a = color_at(&quads, stage_at.x + x + 0.5, stage_at.y + y + 0.5).unwrap();
+            if a < 1. {
+                dots.push((x, y));
+            }
+        }
+    }
+    let first = dots[0];
+    assert_eq!(dots.len(), 100, "{dots:?}");
+    let wanted = |n: usize| {
+        (
+            first.0 + 20. * (n / 10) as f32,
+            first.1 + 20. * (n % 10) as f32,
+        )
+    };
+    assert!(
+        dots.iter().enumerate().all(|(n, dot)| *dot == wanted(n)),
+        "{dots:?}"
+    );
+
+    // None under a square on its way or near one, and all the others.
+    let one = tabs[0];
+    stage(&h, cx, StageMove::Spread);
+    begin(&h, cx, StageMove::Solo(one));
+    turn(&h, cx, 60);
+    let (_, quads) = ground(&h, cx);
+    let at = square(&h, cx, one).unwrap();
+    let near = TileRect::new(at.x - 6., at.y - 6., at.w + 12., at.h + 12.);
+    let (mut shown, mut covered) = (0, 0);
+    let mut x = stage_at.x + first.0 + 0.5;
+    while x < stage_at.x + stage_at.w - 11. {
+        let mut y = stage_at.y + first.1 + 0.5;
+        while y < stage_at.y + stage_at.h - 11. {
+            let is_near = near.contains((x, y));
+            let dot = color_at(&quads, x, y).is_some_and(|a| a < 0.2);
+            if is_near {
+                assert!(!dot, "{x}, {y} of {at:?}");
+                covered += 1;
+            } else {
+                shown += usize::from(dot);
+            }
+            y += 20.;
+        }
+        x += 20.;
+    }
+    assert!(shown > 100 && covered > 1000, "{shown}, {covered}");
+    // And none in one that is alone.
+    rest(&h, cx);
+    let (stage_at, quads) = ground(&h, cx);
+    let dots = quads.iter().filter(|(at, color)| {
+        at.h == 1. && at.w == stage_at.w && at.y > stage_at.y + 34. && color.a < 0.2
+    });
+    assert_eq!(dots.count(), 0);
+}
+
+#[gpui_kit::test]
+async fn one_square_alone_has_a_frame_only_on_its_way(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft", "/tall"]).await;
+    let [one, two] = tabs[..] else { panic!() };
+    let clipboard = CapabilityMask::EMPTY.with(Capability::ClipboardRead);
+    let view = h.view.clone();
+    fixture::serve_page(&server, "/draft", "/draft", clipboard);
+    stage(&h, cx, StageMove::Solo(one));
+    go(&h, cx, "/draft");
+    h.ready(cx).await;
+    // A window too low for the drawer and what the square has to show above its page.
+    resize(&h, cx, 1000., 240.);
+    h.frame(cx, |w, cx| {
+        view.update(cx, |b, cx| b.toggle_devtools(w, cx))
+    });
+    let fits = |h: &Harness, cx: &mut TestAppContext| {
+        h.frame(cx, |w, _| {
+            let deny = w.within(("square", one)).find("prompt-deny").bounds();
+            let (stage, drawer) = (w.find("stage").bounds(), w.find("devtools").bounds());
+            assert_eq!(stage.bottom(), drawer.top());
+            (deny.bottom() <= drawer.top(), drawer.size.height)
+        })
+    };
+    let (seen, drawer) = fits(&h, cx);
+    assert!(seen);
+    // Beside another the drawer has half of the room, on the way too, and again what is left once the
+    // square is there.
+    begin(&h, cx, pull(two));
+    assert_eq!(fits(&h, cx).1, px(100.));
+    rest(&h, cx);
+    begin(&h, cx, StageMove::Solo(one));
+    turn(&h, cx, 100);
+    assert_eq!(fits(&h, cx).1, px(100.));
+    rest(&h, cx);
+    assert_eq!(fits(&h, cx), (true, drawer));
 }

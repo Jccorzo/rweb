@@ -695,7 +695,9 @@ On macOS:
   the web views are hidden and the areas show the page's title and address instead (no image of
   the page). Text field menus and the file dialog are windows of their own, above the web view.
 - A web view is shown exactly while its tab is on screen, from when the window has drawn the tab's
-  square and told the web view its place. Where one tab alone takes the place of another, it shows
+  square and told the web view its place. While the tab flies there its card is drawn and no square, so
+  the web view shows once it landed. It is as large as what shows of the page area while its square
+  goes to its place. Where one tab alone takes the place of another, it shows
   there at once. Making another tab the active one moves the
   keyboard focus back to the window; closing the tab, or handing the page back to the Rust
   engine, closes it.
@@ -758,8 +760,8 @@ be done (`StageRefused`), and then nothing changed. The window keeps no second c
   the edge the bar is at, and a square goes to its new place on a spring, at once while a gutter is
   dragged. `StageMotion::settle` is told what the stage is and what flies in one call, and has each
   card begin where its tab is by then and look as that does, so one sent back in the air turns round
-  there. All of it is computed from the times the caller gives; nothing there reads a clock. The
-  window does not use it yet: a square is in its new place with the next frame.
+  there. All of it is computed from the times the caller gives; nothing there reads a clock. What the
+  window draws of it is [below](#the-stage-in-the-window).
 
 What is on screen (`Desks::on_screen`) decides the rest: what is fetched and connected to ahead, what
 may be read across squares, what the stage's find counts, and which web views are to show
@@ -775,9 +777,20 @@ closed, web views shown and hidden, timers set, a search result loaded.
 - **Drawing.** Every tab on screen is one square, with its header, its prompts and its page. One alone
   fills all that the bar leaves of the window, as [Chrome](#chrome) says. Several are framed, where
   `Desks::layout` says (`BrowserWindow::stage_layout` in the window). That is worked out from the window's
-  size and not measured, so the first frame after a move is right. The devtools drawer is below the stage
-  and takes at most half of what the bar leaves, so that in a short window too the headers and prompts
-  are there.
+  size and not measured, so the first frame after a move is right. Their corners are round and their
+  borders thin, that of the active one stronger; the stage behind them has dots where no square is near.
+  The devtools drawer is below the stage and takes at most half of what the bar leaves, so that in a
+  short window too the headers and prompts are there.
+- **What moves.** A square whose place changes goes there in a fraction of a second, and what is in it
+  is laid out once, as large as it will be there: a page keeps its place and is cut where its square ends
+  meanwhile. Nothing of it closes for that, a menu whose anchor is cut off neither. A tab that comes on
+  the stage or leaves it flies between its pill and its place as a card with the engine's badge and the
+  title, over everything; its square is drawn once it landed. A pill that caught a card has a ring for a
+  moment. Nothing flies where one page alone takes the place of another, nor over another desk. When the
+  window is resized, the drawer opens or the bar goes to another edge, the squares are in their places at
+  once. `BrowserWindow::is_moving` says whether anything is on its way: no frame is asked for while nothing
+  is. Where the application is told to reduce motion (`App::set_reduce_motion` of GPUI) everything is in
+  its place with the next frame.
 - **The bar** has a fixed height, or a fixed width as a rail (`Desks::bar_edge` says at which edge it is).
   Its pills are as wide as their titles, up to a limit, and as the rail; a title that does not fit is cut.
   Where there are more than fit they scroll, and the rest of the bar stays in sight. The pill of the
@@ -805,6 +818,10 @@ closed, web views shown and hidden, timers set, a search result loaded.
   square that is not active stays in it and gets the focus when the square is made active, unless the
   user goes to something in it themselves. Text that an input method was composing stands as it is when
   the field loses the focus.
+- **On the way.** A square that is not drawn yet has no focus: the window has it, so every shortcut works,
+  and the active square has it again when it lands, unless the user went to something else meanwhile. The
+  keys that bring the user into it (its address, find, a prompt) have it land at once. An address half
+  typed is there again too.
 - **An empty stage** has no active square: the active tab is one in the bar, and no key scrolls its page
   or copies from it.
 
