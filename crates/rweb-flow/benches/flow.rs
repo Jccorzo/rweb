@@ -166,7 +166,7 @@ fn flow_bench<S: Shaper>(name: &str, make: impl Fn() -> S, doc: &Document) {
         f.scroll_by(Lu::whole_px(8));
         f.prepare();
         let mut c = Counter::default();
-        f.paint(&mut c);
+        f.paint(&mut c, false);
         painted += c.0;
         worst = worst.max(t.elapsed());
         frames += 1;
@@ -230,7 +230,7 @@ fn find_bench(doc: &Document) {
         let ticket = finder.begin(&q, FindOptions::default(), 1).unwrap();
         let (t, r) = time(|| search(&index, &ticket));
         total += t;
-        finder.apply(r, 0).unwrap();
+        finder.apply(r).unwrap();
     }
     println!(
         "  typing \"carrier\" (refining each step): {} per keystroke",

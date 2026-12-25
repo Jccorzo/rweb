@@ -53,6 +53,8 @@ impl BrowserWindow {
             return div().into_any_element();
         };
         let view = tab.render_after(drawn);
+        // Drawing may have changed it.
+        let revision = tab.revision();
         // The page's context: a running guest's, or the runtime tab's.
         let runtime_ctx = tab.page_context();
         if tab.has_tasks() {
@@ -67,11 +69,14 @@ impl BrowserWindow {
             return div().into_any_element();
         };
         if let (PageView::Conversation, Some(conversation)) = (&view, tab.conversation()) {
-            ui.show_conversation(conversation, tab.revision().talk, cx);
+            ui.show_conversation(conversation, revision.talk, cx);
+            // It waits with what came while the user selects in it.
+            ui.drawn = ui.shows_talk(revision.talk).then_some(revision);
             let document = ui.document.clone();
             return self.with_offer(id, document, cx);
         }
         ui.leave_conversation(cx);
+        ui.drawn = Some(revision);
         let (page, output, banner) = match view {
             PageView::Blank | PageView::Conversation => {
                 ui.scene = None;
@@ -121,6 +126,8 @@ impl BrowserWindow {
         let new_page = ui.shown != shown && continued.is_none();
         if let Some(moved) = &continued {
             ui.inputs.follow(moved);
+            // Any of its nodes may be another one now, whatever its number.
+            ui.find.go_to(None);
             if let Some(scrolls) = &ui.scrolls {
                 scrolls.restarted();
             }
@@ -194,6 +201,9 @@ impl BrowserWindow {
                 // goes before what had it.
                 self.focus_asked(id, window, cx);
                 self.sync_focus(id, &frame, window, cx);
+                // What is found in it is marked as its texts are drawn.
+                self.search_page(id, &frame, cx);
+                let finding = self.find_is_open();
                 let (Some(tab), Some(ui)) = (self.tabs.tab(id), self.ui.get_mut(&id)) else {
                     return div().into_any_element();
                 };
@@ -204,6 +214,7 @@ impl BrowserWindow {
                     .scrolls
                     .get_or_insert_with(|| scroll::PageScrolls::new(restore));
                 scrolls.sync(&frame);
+                scrolls.finding(finding);
                 let focused = ui.inputs.focused(window, cx);
                 let focused = focused.or_else(|| ui.focus.node(window, cx));
                 let focus_shows = window.last_input_was_keyboard();
@@ -225,6 +236,7 @@ impl BrowserWindow {
                     overs: &ui.overs,
                     tips: &ui.tips,
                     tip,
+                    found: finding.then_some(&ui.find),
                 };
                 let around = scroll::Around {
                     scrolls: scrolls.clone(),
@@ -306,6 +318,17 @@ impl BrowserWindow {
             UrlBar::Loading { progress } => Some(progress_line(*progress, colors)),
             _ => None,
         };
+        // Nothing is on it: this is where a header is taken hold of.
+        let handle = div()
+            .id("handle")
+            .test_support()
+            .flex_1()
+            .h_full()
+            .when(room.has(HeaderPart::Handle), |d| d.min_w(px(HANDLE_PX)));
+        let address = self.address_parts(id, tab, &bar, room, cx).into_iter();
+        let address = address
+            .chain(stop.filter(|_| room.has(HeaderPart::Stop)))
+            .chain([handle.into_any_element()]);
         let header = div()
             .id("header")
             .test_support()
@@ -332,17 +355,7 @@ impl BrowserWindow {
             .children(self.history_arrows(id, tab, room, cx))
             .children(reload_or_stop)
             .children(self.engine_badge_button(id, tab, cx))
-            .children(self.address_parts(id, tab, &bar, room, cx))
-            .children(room.has(HeaderPart::Stop).then_some(stop).flatten())
-            .child(
-                // Nothing is on it: this is where a header is taken hold of.
-                div()
-                    .id("handle")
-                    .test_support()
-                    .flex_1()
-                    .h_full()
-                    .when(room.has(HeaderPart::Handle), |d| d.min_w(px(HANDLE_PX))),
-            )
+            .child(self.hits_beside(id, tab, &bar, room, address))
             .children(self.square_buttons(id, room, cx))
             .children(progress);
         Some(header.into_any_element())

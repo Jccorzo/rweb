@@ -25,6 +25,7 @@ use super::bar::tab_to;
 use super::commands::{act, called, resize};
 use super::talk::{NoKey, Standing, stands};
 
+use super::find::query;
 use super::*;
 
 /// [`Keys`], once the user has set them.
@@ -948,7 +949,7 @@ async fn the_field_of_a_question_keeps_its_keys(cx: &mut TestAppContext) {
     assert_eq!(field_with_focus(&h, cx), field);
     assert!(!h.update(cx, |w, _| w.active().typing().is_text()));
 
-    // Tab goes on into it from the square before, which it makes the active one, and back.
+    // Tab goes on to it from the square before, which it makes the active one, and back.
     click(&h, cx, page, "draft");
     assert_eq!(active(&h, cx), page);
     let mut presses = 0;
@@ -957,8 +958,19 @@ async fn the_field_of_a_question_keeps_its_keys(cx: &mut TestAppContext) {
         presses += 1;
         assert!(presses < 6, "it never left the page");
     }
-    assert_eq!(active(&h, cx), tab);
+    // The answers come first, which the keyboard reads and goes from link to link in.
+    let reads = |h: &Harness, cx: &mut TestAppContext| {
+        assert_eq!(active(h, cx), tab);
+        let document = h.update(cx, |w, _| w.document_of(tab).unwrap().clone());
+        h.frame(cx, |w, cx| {
+            gpui_kit::Focusable::focus_handle(&document, cx).is_focused(w)
+        })
+    };
+    assert!(reads(&h, cx));
+    h.press(cx, "tab", 1);
     assert_eq!(field_with_focus(&h, cx), field);
+    h.press(cx, "shift-tab", 1);
+    assert!(reads(&h, cx));
     h.press(cx, "shift-tab", 1);
     assert_eq!(active(&h, cx), page);
 }
@@ -1111,7 +1123,11 @@ async fn a_page_and_a_conversation_leave_nothing_to_each_other(cx: &mut TestAppC
     go(&h, cx, "/next");
     drawn(&h, cx);
     assert_eq!(said(&h, cx, tab), "");
-    assert_eq!(h.update(cx, |w, _| w.find_bar().clone()), FindBar::Closed);
+    let found = |h: &Harness, cx: &mut TestAppContext| {
+        h.update(cx, |w, _| w.tabs().found_in(tab).map_or(0, |s| s.matches))
+    };
+    assert_eq!((query(&h, cx).as_deref(), found(&h, cx)), (Some("noon"), 0));
+    h.update(cx, |w, cx| w.close_find(cx));
     assert_eq!(selected(cx), "");
     assert_eq!(label(&h, cx, tab, "footer"), None);
     assert!(label(&h, cx, tab, "back").is_some());
@@ -1275,7 +1291,6 @@ async fn a_result_opens_beside_its_search_and_the_next_one_in_the_same_square(
     let search = active(&h, cx);
     shows(&h, cx, search, "Looked for tides").await;
     h.update(cx, |w, cx| w.find_text("tides", cx));
-    let find = |h: &Harness, cx: &mut TestAppContext| h.update(cx, |w, _| w.find_bar().clone());
 
     // Beside it, larger, and the user goes on in the list: find is still open there, and the keys are
     // its.
@@ -1288,7 +1303,7 @@ async fn a_result_opens_beside_its_search_and_the_next_one_in_the_same_square(
     assert_eq!((first, active(&h, cx)), (search, search));
     shows(&h, cx, companion, "The first result").await;
     assert_eq!(path(&h, cx, search), "/find?q=tides");
-    assert!(matches!(find(&h, cx), FindBar::Open { .. }));
+    assert_eq!(query(&h, cx).as_deref(), Some("tides"));
     let widths = [search, companion]
         .map(|tab| in_square(&h, cx, tab, |s, _| s.find("page").bounds().size.width));
     assert!(widths[0] < widths[1], "{widths:?}");
@@ -1330,7 +1345,7 @@ async fn a_result_opens_beside_its_search_and_the_next_one_in_the_same_square(
     shows(&h, cx, companion, "The third").await;
     stage(&h, cx, StageMove::ToggleLock(search));
 
-    // More results are no result: they open here, and that leaves what was searched.
+    // More results are no result: they open here, and find goes on in them.
     stage(&h, cx, StageMove::Focus(search));
     h.update(cx, |w, cx| w.find_text("tides", cx));
     results("/find?q=tides&page=2", "More of tides");
@@ -1339,7 +1354,8 @@ async fn a_result_opens_beside_its_search_and_the_next_one_in_the_same_square(
     press_at(&h, cx, at);
     shows(&h, cx, search, "More of tides").await;
     assert_eq!(on_screen(&h, cx), [search, companion]);
-    assert_eq!(find(&h, cx), FindBar::Closed);
+    let found = h.update(cx, |w, _| w.tabs().found_in(search).map(|s| s.matches));
+    assert_eq!((query(&h, cx).as_deref(), found), (Some("tides"), Some(2)));
 }
 
 #[gpui_kit::test]
@@ -3800,7 +3816,7 @@ async fn the_comparison_is_there_for_the_keyboard(cx: &mut TestAppContext) {
     // Escape closes one thing at a time: find before it, and an address being typed after it.
     h.press(cx, "secondary-f", 1);
     h.press(cx, "escape", 1);
-    assert_eq!(h.update(cx, |w, _| w.find_bar().clone()), FindBar::Closed);
+    assert_eq!(query(&h, cx), None);
     assert!(below(&h, cx, "comparison-text").is_some());
     h.press(cx, "secondary-l", 1);
     h.types(cx, "a.test");

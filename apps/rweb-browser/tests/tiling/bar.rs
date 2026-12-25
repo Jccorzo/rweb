@@ -7,6 +7,7 @@ use gpui_kit::{Modifiers, ScrollDelta, point};
 use rweb_browser::bsp::{STAGE_PAD_PX, TileRect};
 use rweb_browser::desks::DockEdge;
 
+use super::find::query;
 use super::gestures::popover;
 use super::*;
 
@@ -155,6 +156,123 @@ async fn a_header_is_there_however_small_the_square(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn the_path_gives_way_to_how_much_was_found(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    let path = "/orders/of/this/week/and/of/all/the/weeks/before/it";
+    server.answer(path, scripted::Answer::frames(&long_document(path)));
+    go(&h, cx, path);
+    h.ready(cx).await;
+    let one = active(&h, cx);
+    fixture::serve(&server, "/tall", "/tall", CapabilityMask::EMPTY);
+    beside(&h, cx, "/tall").await;
+    // Half of the window, the least that has a path, whose room is not enough, and less than that.
+    let cases = [
+        (0.5, true, true),
+        (0.41, true, false),
+        (0.36, false, false),
+        (0.18, false, false),
+    ];
+    for (ratio, has_path, has_room) in cases {
+        split(&h, cx, &[], ratio);
+        let always = |h: &Harness, cx: &mut TestAppContext| {
+            ["engine-badge", "url-host", "lock"].map(|id| at(h, cx, one, id).unwrap())
+        };
+        let before = always(&h, cx);
+        let path = at(&h, cx, one, "url-path");
+        assert_eq!(path.is_some(), has_path, "{ratio}");
+        assert!(at(&h, cx, one, "hits").is_none());
+        h.update(cx, |w, cx| w.find_text("number", cx));
+        // The badge, the host and the lock stay as they are.
+        for (was, is) in before.iter().zip(always(&h, cx)) {
+            assert!((is.left() - was.left()).abs() < px(1.), "{ratio}");
+            assert!((is.size.width - was.size.width).abs() < px(1.), "{ratio}");
+        }
+        let hits = at(&h, cx, one, "hits");
+        assert_eq!(hits.is_some(), has_path, "{ratio}");
+        if let Some((hits, was)) = hits.zip(path) {
+            assert_eq!(label(&h, cx, one, "hits"), "300 hits");
+            let path = at(&h, cx, one, "url-path").unwrap();
+            let in_sight = hits.bottom() <= at(&h, cx, one, "header").unwrap().bottom();
+            assert_eq!(in_sight, has_room, "{ratio}");
+            assert_eq!(path.size.width < was.size.width, has_room, "{ratio}");
+            if has_room {
+                assert!(path.right() <= hits.left(), "{ratio}");
+                assert!(hits.right() <= before[2].left(), "{ratio}");
+            }
+        }
+        h.update(cx, |w, cx| w.close_find(cx));
+    }
+}
+
+/// The host says whose page it is, however long it is: how much was found has the room the path had, and
+/// none of the host's.
+#[gpui_kit::test]
+async fn how_much_was_found_takes_nothing_from_a_host(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    let origin = "https://orders.of-this-week.shop.test";
+    let path = "/orders/of/this/week";
+    server.answer_url(
+        &format!("{origin}{path}"),
+        scripted::Answer::frames(&long_document(path)),
+    );
+    h.update(cx, |w, cx| w.open_address(origin, path, cx));
+    h.ready(cx).await;
+    let one = active(&h, cx);
+    fixture::serve(&server, "/tall", "/tall", CapabilityMask::EMPTY);
+    beside(&h, cx, "/tall").await;
+    let mut shown = Vec::new();
+    for width in [
+        900., 950., 1000., 1050., 1100., 1150., 1200., 1300., 1400., 1800.,
+    ] {
+        cx.simulate_window_resize(h.window, size(px(width), px(700.)));
+        drawn(&h, cx);
+        let all = |h: &Harness, cx: &mut TestAppContext| {
+            ["url-host", "handle", "lock"].map(|id| at(h, cx, one, id).unwrap())
+        };
+        let before = all(&h, cx);
+        h.update(cx, |w, cx| w.find_text("number", cx));
+        let after = all(&h, cx);
+        for (was, is) in before.iter().zip(&after).step_by(2) {
+            assert!((is.left() - was.left()).abs() < px(1.), "{width}");
+            assert!(
+                (is.size.width - was.size.width).abs() < px(1.),
+                "{width}: {was:?} {is:?}"
+            );
+        }
+        let taken = after[1].size.width;
+        assert!(
+            taken >= px(rweb_browser::header::HANDLE_PX) - px(1.),
+            "{width}"
+        );
+        // It is there whole and in the room between, or it is out of sight.
+        let header = at(&h, cx, one, "header").unwrap();
+        let hits = at(&h, cx, one, "hits").unwrap();
+        assert_eq!(label(&h, cx, one, "hits"), "300 hits");
+        let in_sight = hits.bottom() <= header.bottom();
+        if in_sight {
+            assert!(after[0].right() <= hits.left() && hits.right() <= after[2].left());
+        }
+        assert!(
+            in_sight || hits.top() >= header.bottom() - px(1.),
+            "{width}"
+        );
+        // The path is there where nothing takes its room.
+        let path = at(&h, cx, one, "url-path").unwrap().size.width;
+        h.update(cx, |w, cx| w.close_find(cx));
+        let whole = at(&h, cx, one, "url-path").unwrap().size.width;
+        assert!(
+            in_sight || (path - whole).abs() < px(1.),
+            "{width}: {path} {whole}"
+        );
+        shown.push(in_sight);
+    }
+    assert_eq!((shown[0], shown.last()), (false, Some(&true)), "{shown:?}");
+    assert!(shown.is_sorted(), "{shown:?}");
+}
+
+#[gpui_kit::test]
 async fn a_load_moves_nothing_in_a_header(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
     let (h, tabs) = squares(cx, &server, &["/tall", "/draft"]).await;
@@ -264,7 +382,10 @@ async fn the_history_shows_for_the_pointer_and_for_the_keyboard(cx: &mut TestApp
 
 /// Two rows of two squares, the first of them with the least of the room both ways and its page asking
 /// for `asks`; and their tabs. That page has a field, with the caret in it.
-async fn asked_in_a_corner(cx: &mut TestAppContext, asks: &[Capability]) -> (Harness, Vec<TabKey>) {
+pub(super) async fn asked_in_a_corner(
+    cx: &mut TestAppContext,
+    asks: &[Capability],
+) -> (Harness, Vec<TabKey>) {
     let server = scripted::Server::default();
     let h = open(cx, Rc::new(server.clone()));
     let asks = asks
@@ -287,7 +408,12 @@ async fn asked_in_a_corner(cx: &mut TestAppContext, asks: &[Capability]) -> (Har
 }
 
 /// Whether all of `id` shows in the prompt of square `tab`.
-fn in_sight(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'static str) -> bool {
+pub(super) fn in_sight(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    tab: TabKey,
+    id: &'static str,
+) -> bool {
     in_square(h, cx, tab, |s, _| {
         let square = s.find("header").bounds();
         let (prompt, part) = (s.find("prompt").bounds(), s.find(id).bounds());
@@ -487,11 +613,20 @@ async fn a_prompt_can_be_answered_in_a_window_too_low_for_it(cx: &mut TestAppCon
     h.frame(cx, |w, cx| {
         view.update(cx, |b, cx| b.toggle_devtools(w, cx))
     });
-    resize(&h, cx, 500., 115.);
-    h.frame(cx, |w, _| {
-        assert!(w.find("stage").bounds().bottom() <= px(115.));
-        assert!(w.find("prompt").bounds().bottom() <= px(115.));
-    });
+    // The find row takes its height from what there is for it.
+    for (height, finding) in [(151., true), (115., false)] {
+        resize(&h, cx, 500., height);
+        h.update(cx, |w, cx| match finding {
+            true => w.find_text("", cx),
+            false => w.close_find(cx),
+        });
+        drawn(&h, cx);
+        h.frame(cx, |w, _| {
+            assert_eq!(w.try_find("find-bar").is_some(), finding);
+            assert!(w.find("stage").bounds().bottom() <= px(height));
+            assert!(w.find("prompt").bounds().bottom() <= px(height));
+        });
+    }
     assert!(!in_sight(&h, cx, tab, ANSWERS[2]));
     h.frame(cx, |w, cx| view.update(cx, |b, cx| b.focus_prompt(w, cx)));
     h.press(cx, "tab", 2);
@@ -535,12 +670,6 @@ async fn a_button_of_the_chrome_leaves_the_focus_where_it_was(cx: &mut TestAppCo
 
     // In the find field too.
     h.press(cx, "secondary-f", 1);
-    let query = |h: &Harness, cx: &mut TestAppContext| {
-        h.update(cx, |w, _| match w.find_bar() {
-            FindBar::Open { query, .. } => Some(query.clone()),
-            FindBar::Closed => None,
-        })
-    };
     h.types(cx, "a");
     for id in buttons {
         push(&h, cx, tab, id);
@@ -653,25 +782,20 @@ async fn a_button_of_a_header_acts_for_its_own_square(cx: &mut TestAppContext) {
     press(&h, cx, "devtools-toggle");
     assert_eq!(active(&h, cx), one);
     assert!(h.update(cx, |w, _| w.devtools().is_open()));
-    let find_is_open = |h: &Harness, cx: &mut TestAppContext| {
-        h.update(cx, |w, _| matches!(w.find_bar(), FindBar::Open { .. }))
-    };
     press(&h, cx, "find");
     assert_eq!(active(&h, cx), one);
-    assert!(find_is_open(&h, cx));
+    assert!(query(&h, cx).is_some());
     // Also when the keyboard comes to it from another square.
+    h.press(cx, "escape", 1);
     stage(&h, cx, StageMove::Focus(two));
-    assert!(!find_is_open(&h, cx));
+    assert_eq!(query(&h, cx), None);
     tab_to(&h, cx, one, "find");
     assert_eq!(active(&h, cx), two);
     h.press(cx, "enter", 1);
     assert_eq!(active(&h, cx), one);
     h.types(cx, "x");
-    let query = h.update(cx, |w, _| match w.find_bar() {
-        FindBar::Open { query, .. } => Some(query.clone()),
-        FindBar::Closed => None,
-    });
-    assert_eq!(query.as_deref(), Some("x"), "and its field has the focus");
+    let typed = query(&h, cx);
+    assert_eq!(typed.as_deref(), Some("x"), "and its field has the focus");
 
     press(&h, cx, "solo");
     assert_eq!(on_screen(&h, cx), [one]);
@@ -830,13 +954,22 @@ async fn the_stage_is_where_the_window_says_it_is(cx: &mut TestAppContext) {
             let worked_out = TileRect::new(left, top, right - left, bottom - top);
             let stage = tile(w.find("stage").bounds());
             assert!(same(stage, worked_out), "{case}: {stage:?}, {worked_out:?}");
-            // The bar has one edge of the window, the drawer the lower part of the rest.
+            // The bar has one edge of the window, the find row the upper part of the rest and the
+            // drawer the lower one.
             let window = TileRect::new(0., 0., width, height);
             let bar = tile(w.find("bar").bounds());
             let below = w.try_find("devtools").map(|d| tile(d.bounds()));
             assert_eq!(below.is_some(), drawer, "{case}");
             let below = below.unwrap_or(TileRect::new(stage.x, stage.y + stage.h, stage.w, 0.));
-            let room = TileRect::new(stage.x, stage.y, stage.w, stage.h + below.h);
+            let row = w.try_find("find-bar").map(|f| tile(f.bounds()));
+            assert_eq!(row.is_some(), find, "{case}");
+            let row = row.unwrap_or(TileRect::new(stage.x, stage.y, stage.w, 0.));
+            assert!(same(
+                row,
+                TileRect::new(stage.x, stage.y - row.h, stage.w, row.h)
+            ));
+            assert_eq!(row.h, if find { 36. } else { 0. }, "{case}");
+            let room = TileRect::new(stage.x, row.y, stage.w, row.h + stage.h + below.h);
             assert!(same(
                 below,
                 TileRect {
@@ -985,13 +1118,16 @@ async fn each_desk_keeps_its_own_squares(cx: &mut TestAppContext) {
     };
     assert_eq!(pills(&h, cx), [empty]);
 
-    for _ in 0..2 {
+    for was_active in [form, article] {
         click_on(&h, cx, ("desk", 0usize));
         assert_eq!(selected(&h, cx), [true, false, false]);
-        assert_eq!((on_screen(&h, cx), active(&h, cx)), (tabs.clone(), form));
+        assert_eq!(
+            (on_screen(&h, cx), active(&h, cx)),
+            (tabs.clone(), was_active)
+        );
         assert_eq!(read_to(&h, cx, article, 0), read);
         assert_eq!(pills(&h, cx), tabs);
-        // With the keyboard too.
+        // With the keyboard too, which comes through the article on its way to the bar.
         tab_on_to(&h, cx, ("desk", 1usize));
         h.press(cx, "enter", 1);
         assert_eq!((on_screen(&h, cx), active(&h, cx)), (vec![empty], empty));

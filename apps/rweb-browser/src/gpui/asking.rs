@@ -214,6 +214,11 @@ impl TabUi {
         });
     }
 
+    /// Whether the view shows a conversation as it was at `at` ([`crate::tab::Revision`]).
+    pub(super) fn shows_talk(&self, at: u64) -> bool {
+        self.talk.is_some_and(|talk| talk.at == at)
+    }
+
     /// The tab shows no conversation any more: what it said does not show for a moment in what comes,
     /// and what was selected in it is not selected there.
     pub(super) fn leave_conversation(&mut self, cx: &mut App) {

@@ -10,6 +10,7 @@ use rweb_browser::gpui::{
     shortcuts,
 };
 
+use super::find::query;
 use super::gestures::{finds, in_overlay, popover, press_at_once, toggle, typing};
 use super::web_views::{generation, html_squares, native};
 use super::*;
@@ -340,11 +341,7 @@ async fn a_row_acts_on_the_field_the_caret_was_in(cx: &mut TestAppContext) {
     click_row(&h, cx, "Find");
     assert!(finds(&h, cx) && !in_overlay(&h, cx));
     h.types(cx, "ab");
-    let query = h.update(cx, |w, _| match w.find_bar() {
-        FindBar::Open { query, .. } => query.clone(),
-        FindBar::Closed => panic!("find is open"),
-    });
-    assert_eq!(query, "ab");
+    assert_eq!(query(&h, cx).as_deref(), Some("ab"));
     h.press(cx, "escape", 1);
     assert!(toggle_list(&h, cx, sheet));
     click_row(&h, cx, "Open Address");
@@ -681,11 +678,8 @@ async fn a_command_for_a_page_brings_the_tab_of_an_empty_stage_on_it_first(
     shows(&h, cx, "Find");
     assert!(finds(&h, cx));
     h.types(cx, "x");
-    let query = h.update(cx, |w, _| match w.find_bar() {
-        FindBar::Open { query, .. } => query.clone(),
-        FindBar::Closed => String::new(),
-    });
-    assert_eq!(query, "x", "its field has the focus");
+    let typed = query(&h, cx);
+    assert_eq!(typed.as_deref(), Some("x"), "its field has the focus");
     empties(&h, cx);
     act(&h, cx, (called("Page Engine").action)());
     shows(&h, cx, "Page Engine");

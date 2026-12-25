@@ -12,7 +12,14 @@ use super::*;
 pub(super) async fn html_squares(
     cx: &mut TestAppContext,
 ) -> (Harness, [(TabKey, ScriptedSurface); 2]) {
-    let server = scripted::Server::default();
+    html_squares_of(cx, &scripted::Server::default()).await
+}
+
+/// [`html_squares`], their pages those of `server`.
+pub(super) async fn html_squares_of(
+    cx: &mut TestAppContext,
+    server: &scripted::Server,
+) -> (Harness, [(TabKey, ScriptedSurface); 2]) {
     let factory = ScriptedFactory::new();
     let maker = factory.clone();
     let h = open_made(
