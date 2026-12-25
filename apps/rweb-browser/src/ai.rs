@@ -1930,6 +1930,7 @@ mod tests {
             url: "https://hats.test/".into(),
             text: "a hat".into(),
             squares: BTreeSet::from([tab]),
+            ..Default::default()
         };
         (1..=n).map(square).collect()
     }
