@@ -386,6 +386,8 @@ impl TabUi {
                 PageOutput::Scene(_) | PageOutput::Element(_) => return,
             }
             if new_page.is_some() {
+                // The keyboard begins at the top too, also where the page before had the same links.
+                d.leave_link(cx);
                 d.flow_mut().scroll_to(Lu::ZERO);
             } else if d.flow().scroll_offset() != Lu::ZERO {
                 *awaited = None;

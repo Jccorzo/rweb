@@ -958,6 +958,16 @@ Nothing is on crates.io; every crate has `publish = false`.
     nothing before, or with command held (control elsewhere). The browser follows both in the same tab;
   - `selected_passage` of `Flow` and `DocumentFlow`: the words that are selected, without the descriptions
     of images that are copied with them.
+- `rweb-flow` and `apps/rweb-browser`: the links of a document with the keyboard, which none could be
+  reached with (`docs/FLOW.md`, "Links with the keyboard"):
+  - Tab and shift-Tab go to the next and the previous link, beginning with those in view, and scroll it
+    into sight; after the last and before the first they go on to the browser's buttons and to the next
+    square. Enter follows the link with the ring, and with command (control elsewhere) asks for it beside
+    the page, which the browser opens in the same tab so far;
+  - a screen reader is told of each link in view, with its text and its target, which of them the
+    keyboard is at, and can click it. The view itself is told as what has the focus: the whole window was;
+  - `Flow` and `DocumentFlow`: `step_link`, `leave_link` and `keyboard_link_target`; `Flow::keyboard_link`
+    and `links_in_view`; the module `links`; `Colors::link_ring` and `link_ground`.
 - `apps/rweb-browser`: the model of searches and AI services, without a window yet (`docs/BROWSER.md`,
   "Search and AI services"; `docs/SECURITY.md`, "AI services"):
   - `providers`: Kagi, Google, DuckDuckGo and a search of the user's own; Claude, Gemini, ChatGPT and a
@@ -994,6 +1004,9 @@ Nothing is on crates.io; every crate has `publish = false`.
 - `rweb-flow`: a new document while a find is active keeps the current match, when its block stayed, and
   the place: `set_document` scrolled to a match. `Finder::apply` takes no block to start from and leaves
   no match current, and `TextLayout::paint` takes the marks to paint behind the text.
+- `rweb-flow`: `DocumentFlow` is a stop of Tab, and its keys for the next and the previous match go on to
+  what is around the view while nothing is searched for: they did nothing. `Flow::paint` is told whether
+  the view has the keyboard's focus.
 - `apps/rweb-browser`: a document's images are fetched and drawn; they were boxes with their
   description. `rweb-runtime`: `transport::asset_url` takes paths as long as a navigation's.
 - `rweb-view`: `html::attrs` takes the tree and a node id; a producer sends the fallback a
