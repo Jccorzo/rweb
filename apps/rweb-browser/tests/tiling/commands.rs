@@ -349,7 +349,7 @@ async fn a_row_acts_on_the_field_the_caret_was_in(cx: &mut TestAppContext) {
     h.types(cx, "c");
     let address = field_with_focus(&h, cx);
     let typed = in_field(&h, cx, &address).0;
-    assert_eq!(typed, "http://app.test/draftc");
+    assert_eq!(typed, "c");
     // The address being typed is what is edited then.
     assert!(toggle_list(&h, cx, LISTS[0]));
     click_row(&h, cx, "Select All");
@@ -444,7 +444,7 @@ async fn the_shortcuts_reach_the_browser_from_a_field_a_dialog_and_a_web_view(
     sheet_and_desk(&h, cx, "an address");
     assert!(typing(&h, cx, field));
     let address = field_with_focus(&h, cx);
-    assert_eq!(in_field(&h, cx, &address).0, "http://app.test/draftx");
+    assert_eq!(in_field(&h, cx, &address).0, "x");
     left_and_back(&h, cx, one, "an address");
 
     h.press(cx, "secondary-f", 1);
@@ -671,7 +671,7 @@ async fn a_command_for_a_page_brings_the_tab_of_an_empty_stage_on_it_first(
     assert!(typing(&h, cx, one));
     h.types(cx, "x");
     let field = field_with_focus(&h, cx);
-    assert_eq!(in_field(&h, cx, &field).0, "http://app.test/tallx");
+    assert_eq!(in_field(&h, cx, &field).0, "x");
     h.press(cx, "escape", 1);
     empties(&h, cx);
     h.press(cx, "secondary-f", 1);
@@ -822,10 +822,8 @@ async fn a_command_closes_the_overlay_that_is_open(cx: &mut TestAppContext) {
         open(&h, cx, n);
         h.press(cx, "secondary-2", 1);
         assert_eq!(desks(&h, cx).current_index(), 1);
-        if n == 0 {
-            // It is empty, and the composer is there in its place.
-            leave_composer(&h, cx);
-        }
+        // It is empty, and the composer is there in its place.
+        leave_composer(&h, cx);
         assert!(!in_overlay(&h, cx));
         open(&h, cx, n);
         h.press(cx, "secondary-1", 1);

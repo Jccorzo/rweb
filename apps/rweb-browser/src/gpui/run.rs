@@ -122,13 +122,12 @@ impl BrowserWindow {
 
     // --- Navigation ------------------------------------------------------------------------
 
-    /// Opens what was typed in the active tab (as the URL bar's enter does).
+    /// Opens the address `text` in the active tab. One that is refused is in the URL bar then, with why,
+    /// for the user to go on from.
     pub fn submit(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.submit_in(self.active_id(), text, cx);
-    }
-
-    pub(super) fn submit_in(&mut self, id: TabKey, text: &str, cx: &mut Context<Self>) {
+        let id = self.active_id();
         self.navigate_with(id, cx, |tab| tab.submit(text));
+        self.refocus |= self.tabs.active().typing().is_text();
     }
 
     /// Goes back in the active tab.

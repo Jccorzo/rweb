@@ -14,11 +14,11 @@ mod web_views;
 use std::ops::Range;
 use std::rc::Rc;
 
-use gpui_kit::component::input::InputState;
+use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::test::{ElementSnapshot, ScopedWindow, TestInput};
 use gpui_kit::{
-    App, ElementId, ElementInputHandler, InputEvent as _, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels,
+    App, ElementId, ElementInputHandler, EntityInputHandler, InputEvent as _, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
 };
 use rweb_browser::bsp::{DropAction, SplitSide};
 use rweb_browser::desks::StageMove;
@@ -245,22 +245,39 @@ fn long_document(path: &str) -> Vec<u8> {
     scripted::data_page(path, &PageData::Document(doc))
 }
 
+/// A text field, of one line or of several.
+trait Field: EntityInputHandler {
+    fn text(&self) -> String;
+}
+
+impl Field for InputState {
+    fn text(&self) -> String {
+        self.value().to_string()
+    }
+}
+
+impl Field for TextareaState {
+    fn text(&self) -> String {
+        self.value().to_string()
+    }
+}
+
 /// What an input method and the caret are at in `field`: its text, the text being composed, and the
 /// selection.
-fn in_field(
+fn in_field<F: Field>(
     h: &Harness,
     cx: &mut TestAppContext,
-    field: &Entity<InputState>,
+    field: &Entity<F>,
 ) -> (String, Option<Range<usize>>, Range<usize>) {
     h.frame(cx, |w, cx| {
-        let text = field.read(cx).value().to_string();
+        let text = Field::text(field.read(cx));
         let mut input = TestInput::new(handler(field), w);
         let selected = input.selected_text_range(cx).expect("a caret").range;
         (text, input.marked_text_range(cx), selected)
     })
 }
 
-fn handler(field: &Entity<InputState>) -> ElementInputHandler<InputState> {
+fn handler<F: Field>(field: &Entity<F>) -> ElementInputHandler<F> {
     ElementInputHandler::new(Bounds::default(), field.clone())
 }
 

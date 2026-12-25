@@ -62,7 +62,7 @@ pub(super) fn talk(h: &Harness, cx: &mut TestAppContext, service: ProviderId) ->
     active(h, cx)
 }
 
-/// Asks `question` of the service on this machine in a square of its own: the conversation, once the
+/// Asks `question` of the service on this computer in a square of its own: the conversation, once the
 /// service said `first`, and the rest of the answer.
 async fn answered(
     h: &Harness,
@@ -657,7 +657,7 @@ async fn an_answer_goes_on_on_another_desk(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn a_service_that_is_offline_says_so_and_is_asked_again(cx: &mut TestAppContext) {
     let (service, server) = (Service::start(), scripted::Server::default());
-    // Nobody is there where the one on this machine is to be.
+    // Nobody is there where the one on this computer is to be.
     let nowhere = Service::start().origin;
     let kind = ProviderKind::LocalAi {
         endpoint: Endpoint::parse(&format!("{nowhere}/v1/chat/completions")).unwrap(),
@@ -992,7 +992,7 @@ async fn the_header_of_a_conversation_names_its_service_and_its_question(cx: &mu
     let of_a_page = ["back", "forward", "reload", "security"];
     for (id, way) in [
         (ProviderId::Claude, "over the internet"),
-        (ProviderId::Local, "on this machine"),
+        (ProviderId::Local, "on this computer"),
     ] {
         let tab = talk(&h, cx, id);
         for id in of_a_page {

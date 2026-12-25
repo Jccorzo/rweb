@@ -168,7 +168,7 @@ fn line_id(kind: &str, title: &str) -> SharedString {
 }
 
 /// How the platform writes `keys`, each of which does.
-fn written<'a>(keys: impl IntoIterator<Item = &'a str>, cx: &App) -> String {
+pub(super) fn written<'a>(keys: impl IntoIterator<Item = &'a str>, cx: &App) -> String {
     let keys = keys.into_iter().filter_map(|keys| keystroke(keys, cx));
     let keys: Vec<String> = keys.map(|key| Kbd::format(&key)).collect();
     keys.join(" or ")
@@ -188,7 +188,8 @@ impl BrowserWindow {
         if self.overlay != open {
             self.overlay = open;
             self.rows = Rows::default();
-            self.composer = None;
+            self.leave_composer(cx);
+            self.services.look_up_again();
             self.sync_overlays();
             if open.is_some() {
                 // What had the focus in the one before is in none any more.

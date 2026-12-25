@@ -84,7 +84,7 @@ fn border(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'static str) -
 }
 
 /// Goes on with Tab until button `id` of square `tab` has the keyboard.
-fn tab_to(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'static str) {
+pub(super) fn tab_to(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'static str) {
     for _ in 0..80 {
         h.press(cx, "tab", 1);
         if border(h, cx, tab, id) > 0.99 {
@@ -200,13 +200,15 @@ async fn what_went_wrong_stands_where_the_path_was(cx: &mut TestAppContext) {
     let tab = tabs[1];
     let host = at(&h, cx, tab, "url-host").unwrap();
     assert!(at(&h, cx, tab, "url-path").is_some());
-    let address = format!("ftp://{}", "never-heard-of".repeat(40));
-    let error = h.update(cx, |w, cx| {
-        w.submit(&address, cx);
-        match w.active().url_bar() {
-            rweb_browser::urlbar::UrlBar::Failed { error } => error,
-            bar => panic!("{bar:?}"),
-        }
+    let nowhere = format!("/{}", "never-heard-of".repeat(40));
+    go(&h, cx, &nowhere);
+    h.until(cx, "the load to fail", |w, _| {
+        matches!(w.active().load_state(), LoadState::Failed { .. })
+    })
+    .await;
+    let error = h.update(cx, |w, _| match w.active().url_bar() {
+        rweb_browser::urlbar::UrlBar::Failed { error } => error,
+        bar => panic!("{bar:?}"),
     });
     // All of it for who cannot see it, and on the line as much as there is room for.
     assert!(error.len() > 100, "{error}");
@@ -217,7 +219,6 @@ async fn what_went_wrong_stands_where_the_path_was(cx: &mut TestAppContext) {
     let lock = at(&h, cx, tab, "lock").unwrap();
     assert!(line.left() >= host.right() && line.right() < lock.left());
     assert!(line.size.width > px(40.) && line.size.height < px(24.));
-    assert!(at(&h, cx, tab, "retry").is_none(), "nothing to try again");
 }
 
 #[gpui_kit::test]

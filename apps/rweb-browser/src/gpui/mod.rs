@@ -13,7 +13,8 @@
 //! square, from the top: its header, with as much as its width has room for ([`crate::header`]):
 //! back, forward, reload or stop, the engine's badge, the security state, the address with the host
 //! in bold, find and devtools, and what is done with the square (the lock, alone or spread, into
-//! the bar); the permission prompt; the granted-permission pills; the notice line; the find bar, in
+//! the bar); while the user types an address, what Enter does with it; the permission prompt; the
+//! granted-permission pills; the notice line; the find bar, in
 //! the active one; the page area. Where a square is low the page area gives way to those rows, then
 //! the pills and the notice do, and the prompt scrolls in what is left. The chrome is drawn by the
 //! browser only. The page area comes after it and clips what the page draws, its open dialogs,
@@ -53,8 +54,8 @@
 //! # Conversations
 //!
 //! The user asks web searches and AI services in the composer ([`BrowserWindow::open_composer`]), an overlay
-//! with one text field, which says who gets what is typed. Nobody is asked anything before the user presses
-//! Enter there.
+//! with a text field, and in the address field of a square. Both say who gets what is typed, by the function
+//! that Enter goes by ([`Tabs::says`]), and nobody is asked anything before that.
 //!
 //! A tab can show a conversation with an AI service in place of a page ([`BrowserWindow::launch`]). The
 //! tab's `DocumentFlow` draws it as a document, and a footer below that has the field of the next
@@ -122,10 +123,12 @@ mod run;
 mod scroll;
 mod smoke;
 mod stage;
+mod stops;
 mod theme;
 mod tile;
 mod tools;
 mod topbar;
+mod typed;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -136,9 +139,9 @@ use crate::tab::PageOutput;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Action, AnyElement, AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable as _,
-    PathPromptOptions, ScrollHandle, SharedString, Subscription, Task, TestSupportExt as _, Window,
-    div, px,
+    Action, AnyElement, AnyWindowHandle, App, Context, Entity, EntityInputHandler, FocusHandle,
+    Focusable, PathPromptOptions, ScrollHandle, SharedString, Subscription, Task,
+    TestSupportExt as _, Window, div, px,
 };
 use rweb_3d::gpui::{FetchFuture, ModelSource, Scene3dOptions, Scene3dView};
 use rweb_flow::fenwick::{ScrollAlign, ScrollAnchor};
@@ -165,7 +168,7 @@ use crate::layers::{Overlay, covers};
 use crate::scroll::Key;
 use crate::tab::{BrowserTab, Slot};
 use crate::tabs::Tabs;
-use crate::urlbar::{Typing, TypingEvent};
+use crate::urlbar::TypingEvent;
 use crate::web::{TabKey, WebSurfaces};
 
 use asking::{Question, Talk};
@@ -544,7 +547,8 @@ pub struct BrowserWindow {
     in_sight: Option<topbar::InSight>,
     /// The rows of the menu or of the sheet of shortcuts, while that is open.
     rows: Rows,
-    /// What is in the composer, while that is open, from its first frame on.
+    /// What is in the composer, from the first frame that shows it, and while something is typed in it
+    /// that the user left.
     composer: Option<Composer>,
     smoke: Option<Smoke>,
     handle: AnyWindowHandle,
@@ -815,16 +819,14 @@ impl BrowserWindow {
         self.ui.get(&id).map(|u| &u.document)
     }
 
-    /// The one-line text field with the keyboard focus, of a page, of an address, of a question or of the
-    /// composer: what an input method writes in.
+    /// The one-line text field with the keyboard focus, of a page, of an address or of a question: what an
+    /// input method writes in.
     #[cfg(feature = "gpui-test")]
     pub fn field_with_focus(&self, window: &Window, cx: &App) -> Option<Entity<InputState>> {
         let of_page = |ui: &TabUi| ui.inputs.line_with_focus(window, cx);
         let questions = self.ui.values().filter_map(|ui| ui.question.as_ref());
-        let composer = self.composer.iter().map(Composer::field);
-        let mut fields = (self.ui.values().map(|ui| &ui.url))
-            .chain(questions.map(|q| &q.field))
-            .chain(composer);
+        let addresses = self.ui.values().map(|ui| &ui.url);
+        let mut fields = addresses.chain(questions.map(|q| &q.field));
         let of_browser = fields.find(|field| has_focus(field, window, cx)).cloned();
         self.ui.values().find_map(of_page).or(of_browser)
     }
@@ -977,7 +979,8 @@ impl BrowserWindow {
 
     // --- URL bar --------------------------------------------------------------------------
 
-    /// Focuses the URL bar, starting from the page's address.
+    /// Focuses the URL bar, starting from the page's address or from what is typed there: all of it is
+    /// selected, so that what is typed next takes its place.
     pub fn focus_url(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_url_of(self.active_id(), window, cx);
     }
@@ -992,15 +995,14 @@ impl BrowserWindow {
         tab.type_event(TypingEvent::Focus {
             current: current.clone(),
         });
-        let text = match tab.typing() {
-            Typing::Text { text } => text.clone(),
-            _ => current,
-        };
+        let text = tab.typing().text().map_or(current, str::to_owned);
         let url = ui.url.clone();
+        self.services.look_up_again();
         self.end_composition(window, cx);
         url.update(cx, |s, cx| {
             s.set_value(text, window, cx);
             s.focus(window, cx);
+            s.select_all(window, cx);
         });
         cx.notify();
     }
@@ -1025,11 +1027,7 @@ impl BrowserWindow {
                     tab.type_event(TypingEvent::Edit(text));
                 }
             }
-            InputEvent::PressEnter { .. } => {
-                let text = state.read(cx).value().to_string();
-                self.submit_in(id, &text, cx);
-                self.take_focus(&self.focus.clone(), window, cx);
-            }
+            InputEvent::PressEnter { .. } => self.enter_address(id, state, window, cx),
             InputEvent::Blur => {
                 // A blur is reported after the fact: when the bar has the focus again by now
                 // (a new tab focuses it right after a shortcut moved the focus away), it is
@@ -1208,8 +1206,19 @@ impl BrowserWindow {
 }
 
 /// Whether the focus is in the text field `field`.
-fn has_focus(field: &Entity<InputState>, window: &Window, cx: &App) -> bool {
+fn has_focus<F: Focusable>(field: &Entity<F>, window: &Window, cx: &App) -> bool {
     field.focus_handle(cx).is_focused(window)
+}
+
+/// Whether an input method is composing in the text field `field`: then Enter is its own.
+fn is_composing<F: EntityInputHandler>(
+    field: &Entity<F>,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    field.update(cx, |field, cx| {
+        field.marked_text_range(window, cx).is_some()
+    })
 }
 
 impl Render for BrowserWindow {

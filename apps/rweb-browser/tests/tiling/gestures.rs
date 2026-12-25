@@ -472,7 +472,7 @@ async fn a_command_that_goes_to_a_field_or_another_tab_closes_the_overlay(cx: &m
         let field = field_with_focus(h, cx);
         in_field(h, cx, &field).0
     };
-    assert_eq!(typed(&h, cx), "http://app.test/drafta");
+    assert_eq!(typed(&h, cx), "a");
     h.new_tab(cx);
     closed_by(&h, cx, "secondary-w");
     assert_eq!(active(&h, cx), tabs[0]);
@@ -482,7 +482,7 @@ async fn a_command_that_goes_to_a_field_or_another_tab_closes_the_overlay(cx: &m
     h.press(cx, "secondary-t", 1);
     h.types(cx, "a");
     assert!(!h.update(cx, |w, _| w.engine_info_open()));
-    assert_eq!(typed(&h, cx), "a");
+    assert_eq!(super::composer::typed(&h, cx), "a");
     leave_composer(&h, cx);
 }
 
