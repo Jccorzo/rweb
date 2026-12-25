@@ -845,6 +845,10 @@ impl BrowserWindow {
     /// something else is that was given the focus since the last frame, the next one tells. Before the
     /// first frame only the window itself was.
     fn focus_overlay(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.composer_open() && self.composer.is_none() {
+            // Its field is made with its first frame. What had the focus as a whole would keep it from that.
+            return;
+        }
         let focused = window.focused(cx);
         let is_other = self.seen.is_some() && focused.is_some() && focused != self.seen;
         let is_new = is_other && window.context_stack().is_empty();
