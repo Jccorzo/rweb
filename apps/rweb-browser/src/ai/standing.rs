@@ -181,7 +181,7 @@ impl AiConversation {
         };
         match ending {
             Ending::Stopped => Standing::Stopped,
-            // The service can not be asked to go on.
+            // Nor can the service be asked to go on.
             Ending::Whole | Ending::Length | Ending::TooLong if self.is_full() => Standing::Full,
             Ending::Length => Standing::AtItsLongest,
             Ending::TooLong => Standing::TooLong,

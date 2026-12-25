@@ -5,9 +5,8 @@
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _};
 use gpui_kit::{Keystroke, Modifiers, point};
-use rweb_browser::ai::Standing;
 use rweb_browser::gpui::ToggleMenu;
-use rweb_browser::providers::{NoKey, ProviderId, ProviderRegistry, Secret, SecretLookup};
+use rweb_browser::providers::{ProviderId, ProviderRegistry, Secret, SecretLookup};
 use rweb_browser::urlbar::Typing;
 
 use crate::service::{KEY, Keys, NoKeys, Service, chat};
@@ -15,7 +14,7 @@ use crate::service::{KEY, Keys, NoKeys, Service, chat};
 use super::asking::{conversation, said, shows, talk, window_with};
 use super::bar::tab_to;
 use super::gestures::{finds, in_overlay, press_at_once, typing};
-use super::talk::stands;
+use super::talk::{NoKey, Standing, stands};
 use super::web_views::html_squares;
 use super::*;
 
