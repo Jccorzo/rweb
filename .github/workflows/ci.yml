@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write
 
 env:
   CARGO_TERM_COLOR: always
@@ -22,28 +23,29 @@ jobs:
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --all --check
+      - uses: hushrun/hushrun/action/setup@v0.28.0
+      - run: hushrun run --scope code fmt -- cargo fmt --all --check
       # Without `--all-features`: that would build the GPUI backend, the browser's window and
       # the 3D view's GPU renderer, which are checked locally. The browser's model and the
       # end-to-end gate run here.
       # The example's tests turn on the runtime's `native` feature.
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
-      - run: cargo doc --no-deps --workspace
+      - run: hushrun run --scope code check-clippy -- cargo clippy --workspace --all-targets -- -D warnings
+      - run: hushrun run --scope code check-test -- cargo test --workspace
+      - run: hushrun run --scope code rustdoc -- env 'RUSTDOCFLAGS=-D warnings' cargo doc --no-deps --workspace
         env:
           RUSTDOCFLAGS: -D warnings
-      - run: cargo check -p rweb-protocol -p rweb-sdk -p rweb-runtime -p rweb-flow -p rweb-3d -p rweb-view -p rweb-host --target wasm32-unknown-unknown
+      - run: hushrun run --scope code check -- cargo check -p rweb-protocol -p rweb-sdk -p rweb-runtime -p rweb-flow -p rweb-3d -p rweb-view -p rweb-host --target wasm32-unknown-unknown
       # The wasm shell: its browser glue builds only for wasm32, so it is linted there too.
-      - run: cargo clippy -p rweb-wasm-shell --target wasm32-unknown-unknown -- -D warnings
+      - run: hushrun run --scope code clippy -- cargo clippy -p rweb-wasm-shell --target wasm32-unknown-unknown -- -D warnings
       - run: cargo build -p rweb-wasm-shell --target wasm32-unknown-unknown --release
       - run: cargo build -p rweb-wasm-shell --target wasm32-unknown-unknown --profile shell
-      - run: cargo clippy -p rweb-example-orders --no-default-features --all-targets -- -D warnings
+      - run: hushrun run --scope code check-clippy-2 -- cargo clippy -p rweb-example-orders --no-default-features --all-targets -- -D warnings
       # The web fallback's scripted surface (feature `test-support`) on its own.
-      - run: cargo clippy -p rweb-webview --features test-support --all-targets -- -D warnings
-      - run: cargo test -p rweb-webview --features test-support
+      - run: hushrun run --scope code check-clippy-3 -- cargo clippy -p rweb-webview --features test-support --all-targets -- -D warnings
+      - run: hushrun run --scope code test -- cargo test -p rweb-webview --features test-support
       # The web view backend (feature `os-webview`) is macOS-only and checked locally; on this
       # runner the feature must build and add no web view crate.
-      - run: cargo clippy -p rweb-webview --features os-webview --all-targets -- -D warnings
+      - run: hushrun run --scope code check-clippy-4 -- cargo clippy -p rweb-webview --features os-webview --all-targets -- -D warnings
       - name: no web view crate behind os-webview off macOS
         run: |
           cargo tree -p rweb-webview --features os-webview -e normal,build > webview-tree.txt
@@ -77,11 +79,11 @@ jobs:
           cargo tree -p rweb-server --all-features -e normal,build > server-tree.txt
           ! grep -i -E 'wasmtime|cranelift|rweb-guest' server-tree.txt
       # The orders example's guest modules, of which it has two.
-      - run: cargo clippy -p rweb-example-orders-guest -p rweb-example-orders-fulfillment-guest --target wasm32-unknown-unknown -- -D warnings
+      - run: hushrun run --scope code check-clippy-5 -- cargo clippy -p rweb-example-orders-guest -p rweb-example-orders-fulfillment-guest --target wasm32-unknown-unknown -- -D warnings
       - run: cargo run -p rweb-guest-build -- rweb-example-orders-guest
       - run: cargo run -p rweb-guest-build -- rweb-example-orders-fulfillment-guest
       # The browser's test pages, as the guest module its tests build.
-      - run: cargo clippy -p rweb-fixture-guest --target wasm32-unknown-unknown -- -D warnings
+      - run: hushrun run --scope code check-clippy-6 -- cargo clippy -p rweb-fixture-guest --target wasm32-unknown-unknown -- -D warnings
       - run: cargo run -p rweb-guest-build -- rweb-fixture-guest
 
   # The Zig SDK and the page written with it. Only this job needs Zig: the page's module is
@@ -118,12 +120,15 @@ jobs:
           # The tests build the workspace's guest modules (WebAssembly).
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      - uses: hushrun/hushrun/action/setup@v0.28.0
+      - run: hushrun run --scope code msrv-clippy -- cargo clippy --workspace --all-targets -- -D warnings
+      - run: hushrun run --scope code msrv-test -- cargo test --workspace
 
   typescript:
     name: TypeScript server SDK (Node ${{ matrix.node }})
     runs-on: ubuntu-latest
+    env:
+      HUSHRUN_VARIANT: ${{ toJSON(matrix) }}
     strategy:
       matrix:
         # The oldest Node the package supports, which has no zstd of its own (first frames are
@@ -141,13 +146,14 @@ jobs:
         working-directory: sdk/typescript
       - run: npm run check-generated
         working-directory: sdk/typescript
-      - run: npm test
+      - uses: hushrun/hushrun/action/setup@v0.28.0
+      - run: hushrun run --scope code test -- npm test
         working-directory: sdk/typescript
       # The wasm shell's loader, with Node's own test runner: it needs nothing from npm.
-      - run: node --test apps/rweb-wasm-shell/js/boot.test.mjs
+      - run: hushrun run --scope code typescript-test -- node --test apps/rweb-wasm-shell/js/boot.test.mjs
       # The Rust side of the comparison: the producer on generated trees; the example's page and
       # its article and scene served by Node in the client runtime next to the same served by the Rust server;
       # and the page Node drives, clicked through next to the one the Rust server drives.
-      - run: cargo test -p rweb-view --test typescript -- --ignored
-      - run: cargo test -p rweb-browser --test node_pages -- --ignored
-      - run: cargo test -p rweb-browser --test node_driven -- --ignored
+      - run: hushrun run --scope code typescript-test-2 -- cargo test -p rweb-view --test typescript -- --ignored
+      - run: hushrun run --scope code typescript-test-3 -- cargo test -p rweb-browser --test node_pages -- --ignored
+      - run: hushrun run --scope code typescript-test-4 -- cargo test -p rweb-browser --test node_driven -- --ignored
