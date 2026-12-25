@@ -808,7 +808,8 @@ closed, web views shown and hidden, timers set, a search result loaded.
   in their places at once, and so is a tab that was on its way. `BrowserWindow::is_moving` says whether
   anything is on its way, or a ring shows: no frame is asked for while neither is. The system's setting
   for less motion is followed on macOS, Windows and Linux desktops, as GPUI Kit reads it: everything is
-  in its place with the next frame then. A program that embeds the window can say so itself
+  in its place with the next frame then. A change of it is noticed at once on Linux, and elsewhere when the
+  window is the one in front again. A program that embeds the window can say so itself
   (`App::set_reduce_motion` of GPUI).
 - **The pointer on the way.** Where squares cross, or a card is over the stage, only the uppermost hears of
   the pointer: a click never counts for a button, or an answer to what a page asks for, that something
@@ -816,14 +817,15 @@ closed, web views shown and hidden, timers set, a search result loaded.
   does nothing else; one on a card that goes to the bar does nothing. Over the bar a card takes no press: a
   second click on a pill counts there.
 - **The bar** has a fixed height, or a fixed width as a rail (`Desks::bar_edge` says at which edge it is).
-  Its pills are as wide as their titles, up to a limit, and as the rail; a title that does not fit is cut.
-  A long host at the beginning of a title is cut at its start, for its end says whose it is.
-  Where there are more than fit they scroll, and the rest of the bar stays in sight. The pill of the
-  active tab is scrolled into sight when another tab becomes the active one and when the bar changes, and
-  one the keyboard comes to is too. It stays in sight when a title in the row grows, as that of a new tab
-  does once it has an address, or when a button comes behind the row. One that the user scrolled away is
-  left there. Pills far out of sight are not made, and their room is kept, so that a frame takes little
-  longer for them.
+  Its pills are as wide as their titles, up to a limit, and as the rail; a title that does not fit is cut. A
+  long host at the beginning of a title is cut at its start, for its end says whose it is. Where there are
+  more than fit they scroll, and the rest of the bar stays in sight. The pill of the active tab is scrolled
+  into sight when another tab becomes the active one and when the bar changes, and one the keyboard comes to
+  is too. It stays in sight when a title in the row grows, as that of a new tab does once it has an address,
+  or when a button comes behind the row. One that the user scrolled away is left there until it is clicked,
+  or a key of the row goes to it. What shows of a bar's row stays where it is when a pill before it comes,
+  goes or has another width. Pills far out of sight are not made, and their room is kept, so that a frame
+  takes little longer for them; assistive technology is told of all.
 - **A click on a pill** makes its square the active one. A docked tab comes in the place of the one square
   there is, or beside several (`Desks::to_show`); with command (control on Linux) held it comes beside in
   any case. A click on a dot brings that desk to the front, with its squares and what was active on it. The
@@ -844,8 +846,9 @@ closed, web views shown and hidden, timers set, a search result loaded.
 - **The keyboard** is the active square's. Tab goes from the last control of a square into the next one,
   which is then the active one. When a square becomes active, or the active one is on screen again, the
   focus goes to where it was in it: a control, a field with its caret, the document. The page does not
-  scroll for that, and stays where it was read. An address half typed is there again when the square was
-  left with a key or a move of the stage; a press elsewhere ends the typing. A dialog that opened in a
+  scroll for that, and stays where it was read. An address half typed is there again when its tab was off the
+  screen meanwhile and is the active square again. Going on to another square ends the typing, and so does a
+  press elsewhere; a tab that comes back beside the active square shows its address. A dialog that opened in a
   square that is not active stays in it and gets the focus when the square is made active, unless the
   user goes to something in it themselves. Text that an input method was composing stands as it is when
   the field loses the focus.
@@ -861,15 +864,18 @@ closed, web views shown and hidden, timers set, a search result loaded.
   Tab goes from its field to a button, for Shift+Tab leads back to it; the typing ends when Tab goes into a
   page. A dialog that opens in the active square while a button of the browser's has the focus takes it,
   so that Escape closes it. It takes it neither from an answer to what a page asks for nor from an address
-  being typed, and has it once that is over.
+  being typed, nor while what the engine's badge says is open over the page, and has it once that is over.
 - **For who cannot see it** every button has its role and its name, the desks and the tabs are two lists of
   tabs, and what a page asks for is an alert that says it. A pill is called by the title of its tab alone;
-  that the tab is locked, waits for a permission or loads is its description, in the browser's words.
+  that the tab is locked, waits for a permission or loads is its description, in the browser's words. The
+  list has every tab of the desk, and one can be shown, or an answer given, from there also while it is
+  scrolled out of sight.
 - **On the way.** A square that is not drawn yet has no focus: the window has it, so every shortcut works,
   and the active square has it again when it lands, unless something else was given it meanwhile. A key
-  pressed without command (control on Linux) has the active square land at once, and then does there what
-  it does: what is typed right after a click on a pill reaches the page that was called, and Tab goes on
-  from what had the focus in it. So do the keys that bring the user into it (its address, find, a prompt).
+  that may be for the page has the active square land at once, and then does there what it does: what is typed
+  or pasted right after a click on a pill reaches the page that was called, and Tab goes on from what had the
+  focus in it. The browser's own shortcuts leave it on its way, but for those that bring the user into it (its
+  address, find, a prompt). A key held down since before the square took off does nothing in it.
   An address half typed is there again too.
 - **An empty stage** has no active square: the active tab is one in the bar, and no key scrolls its page,
   copies from it or closes it.

@@ -935,9 +935,10 @@ Nothing is on crates.io; every crate has `publish = false`.
   - what changes its place is seen to go there: squares on a spring, with round corners and a border that
     says which is active, and tabs as cards between their pills and their squares. A page is laid out once
     for it, its web view is hidden while its tab flies or its square crosses another, and the keyboard is
-    where it was when it landed. A key pressed meanwhile is for the page that was called, and a click for
-    nothing that something lies over. Nothing moves where the system is set to less motion, and no frame is
-    drawn for motion while nothing moves (`BrowserWindow::is_moving`);
+    where it was when it landed. A key pressed meanwhile is for the page that was called, unless it is a
+    shortcut of the browser's, and a click for nothing that something lies over. Nothing moves where the
+    system is set to less motion, and no frame is drawn for motion while nothing moves
+    (`BrowserWindow::is_moving`);
   - a header is one row, as high whatever it shows, with as much as its width has room for
     (`header::HeaderRoom`): the badge, the host and the lock are in every one, and the buttons that put
     the square in the bar or show it alone stay longer than back, forward and reload. How far a load has
@@ -981,7 +982,8 @@ Nothing is on crates.io; every crate has `publish = false`.
 - `apps/rweb-browser`: the row of tabs is one stop of Tab. The arrows, Home and End go from tab to tab in it,
   and Delete closes the one the keyboard is on (`desks::RowKey`, `Desk::after_key`).
 - `apps/rweb-browser`: the browser's own buttons, tabs, prompts and notices have roles, so assistive
-  technology is told of them. It was not told of any.
+  technology is told of them, and presses the right one also where that is scrolled out of sight. It was not
+  told of any.
 - `apps/rweb-browser`: the pill of the active tab stays in sight when its title grows or a button comes
   behind the row of tabs.
 - `apps/rweb-browser`: close tab does nothing while the stage is empty. It closed a tab in the bar.
