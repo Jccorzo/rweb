@@ -476,8 +476,8 @@ guest module or web view takes part.
 - The requests go through a fetcher with no cookie jar, on connections of their own.
 - No `Debug` output, error, document or devtools entry holds a key. A service can repeat a part of a
   key it did not take, with any status and also in the stream of an answer. So what it says with a
-  401 is not shown at all, and of any other error, which is shown on one short line, a word with four
-  characters of the key running is left out.
+  401 is not kept at all, and of any other error a word with four characters of the key running is left
+  out, after the characters that nobody sees.
 - A guest module cannot read it: it has no access to the host's environment.
 
 **What goes to a service.**
@@ -518,6 +518,10 @@ guest module or web view takes part.
   text. Even the name of a link's host can say something, so nothing may be fetched or connected
   ahead for a link of an answer, which is for the window to keep.
 - An answer is read within bounds: one event, one answer, how deep its Markdown nests.
+- What a service says of an error is on one short line in the developer tools of its tab. What the user is
+  told beside a conversation is in the browser's own words, which go by the kind of the error
+  (`Standing::says`), so no service can put a sentence there. In the document the browser says only who
+  answers a question: the headings of an answer are below those of the questions.
 
 ## The HTML fallback
 
