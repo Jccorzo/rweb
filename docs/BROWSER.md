@@ -547,13 +547,14 @@ squares on screen, each has its own header, prompts, notice and page area, the a
 find bar, and the bar and the devtools drawer are the window's.
 
 1. **Bar.** The desks, a dot each, the one in front a longer one; then the tabs of that desk, a pill
-   each, with the host and path (an HTML page's own title) and a button that closes it; and `+`. The
-   pill of a tab on screen is filled, that of the active one most, and that of a docked tab is an
-   outline. A click on it shows the tab ([below](#the-stage-in-the-window)), and one with the middle button closes it.
-   Closing the last tab leaves one empty tab. At the end of the bar is a button that brings the docked
-   tabs on the stage, or gives the active square all of it; before it, in a narrow window with several
-   squares on its stage, one that shows two of them or one. The bar is above the stage, and a program can
-   put it below, or beside it as a rail.
+   each, with the host and path (an HTML page's own title) and a button that closes it; and `+`, which
+   opens [the composer](#the-composer). The pill of a tab on screen is filled, that of the active one
+   most, and that of a docked tab is an outline. A click on it shows the tab
+   ([below](#the-stage-in-the-window)), and one with the middle button closes it. Closing the last tab
+   leaves one empty tab, with the composer open over it. At the end of the bar is a button that brings
+   the docked tabs on the stage, or gives the active square all of it; before it, in a narrow window with
+   several squares on its stage, one that shows two of them or one. The bar is above the stage, and a
+   program can put it below, or beside it as a rail.
 2. **Header.** One row, as high whatever it shows. Back, forward and reload, which show while the
    pointer is on the header or the keyboard has them, and stop in the place of reload while something
    loads; the URL bar; find and devtools; the lock (nothing of a locked page goes to a service); a
@@ -716,8 +717,8 @@ On macOS:
 ### Overlays
 
 What the browser itself draws over the squares is an overlay, and one is open at most: the engine
-popover of the badge, the sheet of shortcuts (`secondary-?`), or the browser's menu, which has no button
-yet. It is drawn over all of the window and has the keyboard from the moment it opens:
+popover of the badge, the sheet of shortcuts (`secondary-?`), [the composer](#the-composer), or the
+browser's menu, which has no button yet. It is drawn over all of the window and has the keyboard from the moment it opens:
 
 - Tab and Shift-Tab, and Up and Down, go through its buttons and to nothing else. No page hears a key,
   and none takes the focus, whether it loads, opens a dialog or goes.
@@ -729,6 +730,10 @@ yet. It is drawn over all of the window and has the keyboard from the moment it 
   its key, by a row of the overlay or from the application's menus. So it does what it does with none
   open. One that cannot be done now does nothing, and the overlay stays. A key that opens an overlay
   puts it in the place of the one that is open.
+
+The composer has a field of its own: cut, copy, paste and select all are that field's while it is open,
+and so are Left and Right while the caret is in it. On its buttons these go to the next one, as Up and
+Down do.
 
 The engine popover is below the toolbar of its square, and inside the window however small that is. The
 menu is at the end of the tab bar, and the sheet in the middle of the window, in up to three columns.
@@ -838,7 +843,8 @@ closed, web views shown and hidden, timers set, a search result loaded.
 ## Search and AI services
 
 The model of a query that goes to web searches and AI services is in `rweb_browser::providers`,
-`rweb_browser::ai` and `rweb_browser::synthesis`. The window does not offer it yet.
+`rweb_browser::ai` and `rweb_browser::synthesis`. In the window the user asks from
+[the composer](#the-composer).
 
 | Service | Prefix | Its key | Its model |
 |---|---|---|---|
@@ -871,6 +877,41 @@ when the user names none: `local`, unless they choose another.
   that starts with a scheme and has a space in it is refused like any URL the browser cannot open: a
   search is not told a URL by mistake;
 - all else is a query for one to four services. A search's results open as any page does.
+
+### The composer
+
+A field for a search, a question or an address, over the squares. `+` opens it, and `secondary-t`, and
+`secondary-k` where the page with the focus did not bind that key for itself. It is there too when the
+browser starts without a URL, and over a desk that is empty: its last tab was closed, or it was never in
+front before. A new tab with its address field is the command New Tab. The composer opens empty each time
+(`BrowserWindow::open_composer`), and find closes for it.
+
+Below the field is a button for each service, four of which can be chosen. At first the user's own search
+is, or DuckDuckGo where there is none. **What is lit is who gets what is typed**, as `ComposerInput::parse`
+has it: with `@claude` before a question that one alone, and nobody for an address. Where a button could
+change nothing of that, or would be a fifth, the composer says so.
+
+Before anything is sent the composer says what Enter does:
+
+- each service that gets it, by name, with whether that is on this machine or over the internet, and the
+  variable to set when a key is missing. Whether a key is there is looked up once for each service that is
+  shown, and nothing of the key is kept;
+- that only what is typed is sent: none of the pages that are open go with it;
+- for an address "Opens" and the URL. A long one is cut in its path and never in what says which site it is;
+- for what cannot be done, why.
+
+Until Enter is pressed nobody is asked anything: there are no suggestions, and no connection is made ahead
+for what is typed. Then an address or one service opens in the active tab if that is empty, else in a
+square beside it. Several services take the stage, a square each, and the squares that were there go to the
+bar. "On a fresh desk" has it open on a desk with nothing on it, a new one if there is none. The focus goes
+to the new square. When it is refused, the composer stays, with the reason and with what was typed. The
+Enter by which an input method ends a composition only does that.
+
+Escape, or a click beside it, closes it and drops what was typed. No page can open it, type in it or press
+in it. It is near the top of the window and as wide as fits; where the window is low, what is below the
+field scrolls and the field stays.
+
+### Conversations and answers
 
 **A conversation** (`AiConversation`) is with one service. `ask` makes a request with everything said
 before and `Ask::send` sends it; the `AnswerStream` that returns brings events for `apply`, the
@@ -1018,6 +1059,7 @@ offers nothing that would be refused. These have no key of their own:
 
 | Command | What it does |
 |---|---|
+| New Tab | Opens an empty tab alone on the stage, with the focus in its URL bar |
 | Next Square | The next square on screen is the active one, after the last one the first |
 | This Square Alone | Docks the others |
 | Spread | Brings tabs from the bar while there is room, and spreads the squares evenly |
@@ -1042,7 +1084,8 @@ does in the active tab.
 
 | Keys | Action |
 |---|---|
-| `secondary-t` | New tab |
+| `secondary-t` | [The composer](#the-composer): search, ask, or open an address |
+| `secondary-k` | The same, where the page with the focus did not bind it |
 | `secondary-w` | Close tab |
 | `secondary-r` | Reload (retry after a failure) |
 | `secondary-.` | Stop |
@@ -1069,7 +1112,11 @@ and `space` presses a focused button, disclosure, checkbox or link, and a box th
 They are bound from the vocabulary's list of keys no page may bind (`docs/VIEW.md`, section 12), so
 a page that names one of them for itself is refused when it is read. Those of the arrows with
 `secondary-alt` are not in it: a page can name no key with `alt`, and the window takes them before a text
-field does. A key of the browser's that does nothing now, as that of a desk that is not there, reaches no
+field does. `secondary-k` is not in it either, and it is the one key that a page may take from the
+browser: many pages have a field of their own to look for something, and this is its key. So it is not
+bound, and the browser takes it only after the page did not. It does nothing while a dialog, popover or
+menu of the page or an overlay of the browser's is open, and a web view with the keyboard keeps it, for
+what an HTML page does with a key is not known. A key of the browser's that does nothing now, as that of a desk that is not there, reaches no
 page either. The keys an interactive page
 may bind (section 17 there) count while the focus is in the page or nowhere in the window, not
 while it is in the URL bar, in find or on a button of the browser's.
@@ -1155,7 +1202,6 @@ through GPUI's key dispatch and the application menu with the web view holding t
 
 ## Not built
 
-Bookmarks and settings are not built. Web views on Windows and Linux are not built. The window does
-not offer the [search and AI services](#search-and-ai-services) yet. Their keys are read from the
-environment only (`EnvSecrets`), not from the operating system's key store: `SecretLookup` is where
+Bookmarks and settings are not built. Web views on Windows and Linux are not built. The keys of the
+[AI services](#search-and-ai-services) are read from the environment only (`EnvSecrets`), not from the operating system's key store: `SecretLookup` is where
 another place would go.

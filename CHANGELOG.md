@@ -945,6 +945,11 @@ Nothing is on crates.io; every crate has `publish = false`.
     application's menus, a menu and a sheet of shortcuts (`secondary-?`) are made: new are those that dock,
     spread, move, resize and lock squares, and those of the desks. `secondary-d`, `secondary-1` to `-9` and
     `secondary-alt` with an arrow are keys of the browser's now.
+  - the composer (`BrowserWindow::open_composer`; `docs/BROWSER.md`, "The composer"): one field for a
+    search, a question to one to four services or an address, which says who gets what before anything is
+    sent and asks nobody anything until Enter. `+`, `secondary-t` and `secondary-k` open it, the last one
+    only where the page did not bind that key; and it is there when the browser starts without a URL
+    (`BrowserWindow::start`) and on a desk that is empty. New Tab is a command without a key now.
 - `apps/rweb-browser`: the model of searches and AI services, without a window yet (`docs/BROWSER.md`,
   "Search and AI services"; `docs/SECURITY.md`, "AI services"):
   - `providers`: Kagi, Google, DuckDuckGo and a search of the user's own; Claude, Gemini, ChatGPT and a
