@@ -125,7 +125,7 @@ fn desks(h: &Harness, cx: &mut TestAppContext) -> Desks {
 }
 
 /// Makes the window `width` by `height`.
-fn resize(h: &Harness, cx: &mut TestAppContext, width: f32, height: f32) {
+pub(super) fn resize(h: &Harness, cx: &mut TestAppContext, width: f32, height: f32) {
     cx.simulate_window_resize(h.window, size(px(width), px(height)));
     cx.run_until_parked();
     drawn(h, cx);

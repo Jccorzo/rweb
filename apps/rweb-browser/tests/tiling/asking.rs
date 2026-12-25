@@ -20,6 +20,9 @@ use rweb_webview::scripted::ScriptedFactory;
 
 use crate::service::{CHAT_END, KEY, Keys, NoKeys, Part, Service, chat};
 
+use super::bar::tab_to;
+use super::commands::resize;
+
 use super::*;
 
 /// [`Keys`], once the user has set them.
@@ -315,7 +318,12 @@ async fn without_a_key_the_square_says_which_one_is_missing(cx: &mut TestAppCont
     assert_eq!(service.asked().len(), 1);
     // Another question waits with it, and is in the conversation and not in the field any more.
     ask(&h, cx, "Where?");
-    assert!(said(&h, cx, cloud).starts_with("When?\nWhere?\nChatGPT needs a key"));
+    let waits = "When?\nWhere?\nWith: When?\nChatGPT needs a key";
+    assert!(
+        said(&h, cx, cloud).starts_with(waits),
+        "{}",
+        said(&h, cx, cloud)
+    );
     let field = field_with_focus(&h, cx);
     assert_eq!(in_field(&h, cx, &field).0, "");
     // Once there is a key both are asked, by either button.
@@ -1002,8 +1010,9 @@ async fn the_header_of_a_conversation_names_its_service_and_its_question(cx: &mu
         // An address opens beside it, so there is a place to type one.
         let hint = label(&h, cx, tab, "url");
         assert_eq!(hint.as_deref(), Some("Search or type an address"));
-        let goes = format!("Goes to {}, {way}: your question", id.name());
-        assert_eq!(label(&h, cx, tab, "question-goes"), Some(goes));
+        let goes = format!("Goes to {} {way}: your question and ", id.name());
+        let says = label(&h, cx, tab, "question-goes").unwrap();
+        assert!(says.starts_with(&goes), "{says}");
     }
     let tab = talk(&h, cx, ProviderId::Claude);
     ask(&h, cx, "https://bank.example/login");
@@ -1400,4 +1409,393 @@ async fn a_link_that_leads_nowhere_says_why_in_its_own_square(cx: &mut TestAppCo
     });
     let why = notice(&h, cx, talk).expect("a notice");
     assert!(why.contains("`/orders` is not a whole address"), "{why}");
+}
+
+#[gpui_kit::test]
+async fn an_answer_s_link_opens_only_by_a_click_and_shows_its_address(cx: &mut TestAppContext) {
+    let (service, net) = (Service::start(), Connects::default());
+    let (server, registry) = (net.server.clone(), service.registry());
+    let pages = Rc::new(net.clone());
+    let with = move |w: BrowserWindow, _| w.with_services(registry, Rc::new(NoKeys));
+    let h = open_made(cx, pages, RuntimeLimits::DEFAULT, |rt| rt, with);
+    let long = format!("https://told.elsewhere.test/{}/end", "a/".repeat(300));
+    let links = format!("See [the pier](https://pier.test/a?b=1) or [our site]({long}).\n\n");
+    let part = service.answers(200);
+    launch(&h, cx, "Where?", &[ProviderId::Local]);
+    let tab = active(&h, cx);
+    part.send(&chat(&links));
+    shows(&h, cx, tab, "See the pier or our site.").await;
+    part.send(CHAT_END);
+    h.until(cx, "its end", |w, _| !w.active().answering()).await;
+
+    let height = |h: &Harness, cx: &mut TestAppContext| {
+        in_square(h, cx, tab, |s, _| s.find("footer").bounds().size.height)
+    };
+    let was = height(&h, cx);
+    for (name, leads) in [("the pier", "https://pier.test/a?b=1"), ("our site", &long)] {
+        let at = words(&h, cx, tab, name).center();
+        rest_on(&h, cx, at);
+        cx.executor().advance_clock(Duration::from_secs(10));
+        cx.run_until_parked();
+        // The whole of it, before anything goes there, and nothing moves for it.
+        assert_eq!(label(&h, cx, tab, "link-leads").as_deref(), Some(leads));
+        assert_eq!(height(&h, cx), was);
+        in_square(&h, cx, tab, |s, _| {
+            let [line, site, path] =
+                ["question-goes", "link-site", "link-path"].map(|id| s.find(id).bounds());
+            assert_eq!(site.left(), line.left());
+            assert!(path.left() >= site.right() && path.right() <= line.right() + px(1.));
+            // The site is there in full, however long the rest is.
+            assert!(site.size.width > px(60.), "{site:?}");
+        });
+    }
+    assert!(net.ahead.borrow().is_empty() && server.requests.borrow().is_empty());
+    let away = in_square(&h, cx, tab, |s, _| s.find("header").bounds().center());
+    rest_on(&h, cx, away);
+    assert_eq!(label(&h, cx, tab, "link-leads"), None);
+
+    // A click opens it beside the answer.
+    server.answer_url(
+        "https://pier.test/a?b=1",
+        lines("/a?b=1", &["The pier"], &[]),
+    );
+    let at = words(&h, cx, tab, "the pier").center();
+    press_at(&h, cx, at);
+    let opened = active(&h, cx);
+    assert_eq!(on_screen(&h, cx), [tab, opened]);
+    shows(&h, cx, opened, "The pier").await;
+    assert!(said(&h, cx, tab).contains("See the pier"));
+    assert_eq!(server.requests.borrow().len(), 1);
+}
+
+// --- What goes with a question -----------------------------------------------------------------------
+
+/// What the chip of `square` below the conversation of `reader` says, if it has one.
+fn chip(h: &Harness, cx: &mut TestAppContext, reader: TabKey, square: TabKey) -> Option<String> {
+    in_square(h, cx, reader, |s, _| {
+        let found = s.try_find(("chip", square))?;
+        Some(found.label().unwrap_or_default().to_owned())
+    })
+}
+
+/// Clicks that chip.
+fn click_chip(h: &Harness, cx: &mut TestAppContext, reader: TabKey, square: TabKey) {
+    in_square(h, cx, reader, |s, cx| s.click(("chip", square), cx));
+    drawn(h, cx);
+}
+
+/// What is said to go with the next question in `tab`, behind the name of the service.
+fn goes(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> String {
+    let all = label(h, cx, tab, "question-goes").expect("the line is there");
+    match all.split_once(": ") {
+        Some((_, what)) => what.to_owned(),
+        None => all,
+    }
+}
+
+/// The bodies of the requests that `service` got after the first `before`.
+fn sent_since(service: &Service, before: usize) -> String {
+    let asked = service.asked();
+    asked[before..].iter().map(|a| a.body.to_string()).collect()
+}
+
+/// Asks `question` in the field of `tab`, which `service` answers with `answer`: what it was sent.
+async fn asks(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    service: &Service,
+    tab: TabKey,
+    question: &str,
+    answer: &str,
+) -> String {
+    let before = service.asked().len();
+    service.says(200, &format!("{}{CHAT_END}", chat(answer)));
+    stage(h, cx, StageMove::Focus(tab));
+    click_row(h, cx, tab, "question");
+    ask(h, cx, question);
+    h.until(cx, "the answer", |w, _| {
+        let tab = w.tabs().tab(tab).unwrap();
+        !tab.answering() && tab.conversation().unwrap().turns().len() % 2 == 0
+    })
+    .await;
+    assert_eq!(service.asked().len(), before + 1);
+    sent_since(service, before)
+}
+
+#[gpui_kit::test]
+async fn a_chip_leaves_a_square_out(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let keys = Rc::new(Later::default());
+    let h = window_with(cx, &server, service.registry(), keys.clone());
+    resize(&h, cx, 1400., 900.);
+    let bank = document(&h, cx, &server, "/bank", &["Balance 4711 EUR"]).await;
+    let hats = document(&h, cx, &server, "/hats", &["A felt hat"]).await;
+    let first = talk(&h, cx, ProviderId::ChatGpt);
+    let host = ORIGIN.trim_start_matches("http://");
+    let of = |path: &str| format!("{host}{path}");
+    let says = |h: &Harness, cx: &mut TestAppContext, tab, what: &str| {
+        assert_eq!(goes(h, cx, tab), what);
+    };
+    // Each square beside it has one, which says what goes.
+    let along = |path: &str| Some(format!("Goes along: {}", of(path)));
+    assert_eq!(chip(&h, cx, first, bank), along("/bank"));
+    assert_eq!(chip(&h, cx, first, hats), along("/hats"));
+    assert_eq!(chip(&h, cx, first, first), None);
+    says(&h, cx, first, "your question and the text of 2 squares");
+
+    // A question that waits for a key has it. Left out since, it goes with neither that one nor another.
+    ask(&h, cx, "How much?");
+    says(&h, cx, first, "your 2 questions and the text of 2 squares");
+    click_chip(&h, cx, first, bank);
+    let left_out = Some(format!("Left out: {}", of("/bank")));
+    assert_eq!(chip(&h, cx, first, bank), left_out);
+    says(&h, cx, first, "Nothing goes to ChatGPT now");
+    keys.0.set(true);
+    click_row(&h, cx, first, "ask-again");
+    ask(&h, cx, "And?");
+    let field = field_with_focus(&h, cx);
+    assert_eq!(in_field(&h, cx, &field).0, "And?", "it was not taken");
+    let refused = label(&h, cx, first, "question-refused").unwrap();
+    assert!(refused.ends_with("start another conversation"), "{refused}");
+    assert!(service.asked().is_empty());
+
+    // Another one is told of neither the square nor what waited.
+    click_row(&h, cx, first, "start-another");
+    let second = active(&h, cx);
+    assert!(h.update(cx, |w, _| conversation(w, second).turns().is_empty()));
+    assert_eq!(chip(&h, cx, second, bank), left_out);
+    let of_first = Some("Left out: How much?".to_owned());
+    assert_eq!(chip(&h, cx, second, first), of_first);
+    says(&h, cx, second, "your question and the text of 1 square");
+    let sent = asks(&h, cx, &service, second, "What is open?", "A hat.").await;
+    assert!(
+        sent.contains("A felt hat") && !sent.contains("4711"),
+        "{sent}"
+    );
+    assert!(!sent.contains("How much"), "{sent}");
+
+    // Taken in again it stays out with the square it was told of, and there is nothing to click.
+    click_chip(&h, cx, second, first);
+    let with_it = "Left out, for it was told of a square that is: How much?";
+    for _ in 0..2 {
+        assert_eq!(chip(&h, cx, second, first).as_deref(), Some(with_it));
+        click_chip(&h, cx, second, first);
+    }
+    let sent = asks(&h, cx, &service, second, "And now?", "Still a hat.").await;
+    assert!(
+        !sent.contains("4711") && !sent.contains("How much"),
+        "{sent}"
+    );
+    // So it is once the square is closed.
+    stage(&h, cx, StageMove::Close(bank));
+    assert_eq!(chip(&h, cx, second, first).as_deref(), Some(with_it));
+    says(&h, cx, second, "your question and the text of 1 square");
+    let sent = asks(&h, cx, &service, second, "And then?", "Still.").await;
+    assert!(
+        !sent.contains("4711") && !sent.contains("How much"),
+        "{sent}"
+    );
+}
+
+#[gpui_kit::test]
+async fn a_square_that_is_taken_in_again_goes(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let keys = Rc::new(Later::default());
+    let h = window_with(cx, &server, service.registry(), keys.clone());
+    let bank = document(&h, cx, &server, "/bank", &["Balance 4711 EUR"]).await;
+    let first = talk(&h, cx, ProviderId::ChatGpt);
+    ask(&h, cx, "How much?");
+    click_chip(&h, cx, first, bank);
+    let refused = |h: &Harness, cx: &mut TestAppContext| label(h, cx, first, "question-refused");
+    assert!(refused(&h, cx).is_some());
+    // By the keyboard, as any button of the browser's.
+    tab_to(&h, cx, first, ("chip", bank));
+    h.press(cx, "enter", 1);
+    assert_eq!(refused(&h, cx), None);
+    assert_eq!(label(&h, cx, first, "start-another"), None);
+    assert_eq!(
+        goes(&h, cx, first),
+        "your 2 questions and the text of 1 square"
+    );
+    keys.0.set(true);
+    let part = service.answers(200);
+    click_row(&h, cx, first, "ask-again");
+    part.send(&chat("4711 EUR."));
+    shows(&h, cx, first, "4711 EUR.").await;
+    assert!(sent_since(&service, 0).contains("Balance 4711 EUR"));
+    part.send(CHAT_END);
+    h.until(cx, "its end", |w, _| !w.active().answering()).await;
+    assert_eq!(
+        goes(&h, cx, first),
+        "your question and the text of 1 square"
+    );
+}
+
+#[gpui_kit::test]
+async fn a_square_with_nothing_to_read_says_so(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
+    let empty = document(&h, cx, &server, "/empty", &[" "]).await;
+    stage(&h, cx, StageMove::Open { beside: None });
+    let blank = active(&h, cx);
+    let tab = talk_in_another(&h, cx, ProviderId::Local);
+    let host = ORIGIN.trim_start_matches("http://");
+    let nothing = |of: &str| Some(format!("No text to go along: {of}"));
+    assert_eq!(chip(&h, cx, tab, blank), nothing("New tab"));
+    // Of this one it is not known until it was read.
+    let of_page = format!("{host}/empty");
+    assert_eq!(
+        chip(&h, cx, tab, empty),
+        Some(format!("Goes along: {of_page}"))
+    );
+    assert_eq!(goes(&h, cx, tab), "your question and the text of 1 square");
+    asks(&h, cx, &service, tab, "What is open?", "Nothing.").await;
+    assert_eq!(chip(&h, cx, tab, empty), nothing(&of_page));
+    assert_eq!(goes(&h, cx, tab), "your question and nothing else");
+    // Until it shows something else, or is asked for again.
+    server.answer("/hats", lines("/hats", &["A felt hat"], &[]));
+    h.update(cx, |w, cx| {
+        let view = w.document_of(empty).cloned().unwrap();
+        view.update(cx, |_, cx| {
+            let href = "/hats".to_owned();
+            cx.emit(DocumentFlowEvent::LinkClicked { href, split: false });
+        });
+    });
+    shows(&h, cx, empty, "A felt hat").await;
+    let of_page = format!("{host}/hats");
+    assert_eq!(
+        chip(&h, cx, tab, empty),
+        Some(format!("Goes along: {of_page}"))
+    );
+    let sent = asks(&h, cx, &service, tab, "And now?", "A hat.").await;
+    assert!(sent.contains("A felt hat"), "{sent}");
+}
+
+/// Opens an empty conversation with `service` in a square of its own, also beside a blank one.
+fn talk_in_another(h: &Harness, cx: &mut TestAppContext, service: ProviderId) -> TabKey {
+    let about = Some(active(h, cx));
+    let opened = h.update(cx, |w, cx| w.open_ai_beside(about, service, cx));
+    opened.expect("it opens");
+    drawn(h, cx);
+    active(h, cx)
+}
+
+#[gpui_kit::test]
+async fn the_field_of_a_question_can_be_reached_in_the_smallest_square(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
+    let long = format!("/{}", "a-long-way-to-go/".repeat(12));
+    let tab = active(&h, cx);
+    launch(&h, cx, &"What is open? ".repeat(20), &[ProviderId::Claude]);
+    let mut pages = Vec::new();
+    for path in [&*long, "/hats", "/coats"] {
+        pages.push(document(&h, cx, &server, path, &["Something"]).await);
+    }
+    // Where there is room the chips are in as many rows as they need, and all of each is in its row.
+    let chips = |h: &Harness, cx: &mut TestAppContext| {
+        in_square(h, cx, tab, |s, _| {
+            let row = s.find("chips").bounds();
+            let chips = pages.iter().map(|page| s.find(("chip", *page)).bounds());
+            (row, chips.collect::<Vec<_>>())
+        })
+    };
+    let (row, all) = chips(&h, cx);
+    assert!(
+        all.iter()
+            .all(|chip| chip.right() <= row.right() && chip.bottom() <= row.bottom())
+    );
+    assert!(
+        all[1].top() < all[2].top() || all[0].top() < all[1].top(),
+        "{all:?}"
+    );
+
+    stage(&h, cx, StageMove::ResetBalancedGrid);
+    for (path, ratio) in [(vec![], 0.18), (vec![false], 0.18)] {
+        stage(&h, cx, StageMove::Resize { path, ratio });
+    }
+    let places = |h: &Harness, cx: &mut TestAppContext| {
+        let square = h.frame(cx, |w, _| w.find(("square", tab)).bounds());
+        let field = in_square(h, cx, tab, |s, _| s.find("question").bounds());
+        (square, field)
+    };
+    for height in [1400., 700., 500.] {
+        resize(&h, cx, 1000., height);
+        let (square, field) = places(&h, cx);
+        assert!(square.size.width < px(200.), "{square:?}");
+        assert!(field.bottom() <= square.bottom() && field.right() <= square.right());
+        assert!(
+            field.size.height >= px(30.) && field.size.width > px(20.),
+            "{field:?}"
+        );
+        // It can be used there.
+        click_row(&h, cx, tab, "question");
+        h.types(cx, "a");
+        let typed = field_with_focus(&h, cx);
+        assert_eq!(in_field(&h, cx, &typed).0, "a");
+        h.press(cx, "backspace", 1);
+    }
+    // The chips that have no room there are reached with the wheel, and with the keyboard.
+    resize(&h, cx, 1000., 700.);
+    let last = pages[2];
+    let in_sight = |h: &Harness, cx: &mut TestAppContext| {
+        let (row, all) = chips(h, cx);
+        all[2].top() >= row.top() && all[2].bottom() <= row.bottom()
+    };
+    assert!(!in_sight(&h, cx));
+    let by = ScrollDelta::Pixels(point(px(0.), px(-900.)));
+    in_square(&h, cx, tab, |s, cx| s.scroll("chips", by, cx));
+    assert!(in_sight(&h, cx));
+    in_square(&h, cx, tab, |s, cx| {
+        s.scroll("chips", ScrollDelta::Pixels(point(px(0.), px(900.))), cx)
+    });
+    assert!(!in_sight(&h, cx));
+    tab_to(&h, cx, tab, ("chip", last));
+    assert!(in_sight(&h, cx));
+}
+
+// --- The keyboard ------------------------------------------------------------------------------------
+
+#[gpui_kit::test]
+async fn who_stops_or_asks_again_with_the_keyboard_goes_on_in_the_field(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(Keys));
+    let page = document(&h, cx, &server, "/a", &["A page"]).await;
+    let mut parts = Vec::new();
+    for button in ["stop-answer", "stop", "ask-again", "reload"] {
+        let fails = matches!(button, "ask-again" | "reload");
+        parts.push(service.answers(if fails { 500 } else { 200 }));
+        if fails {
+            parts.pop();
+        }
+        launch(&h, cx, "When?", &[ProviderId::Local]);
+        let tab = active(&h, cx);
+        if fails {
+            shows(&h, cx, tab, "answered 500").await;
+            parts.push(service.answers(200));
+        } else {
+            parts.last().unwrap().send(&chat("At noon"));
+            shows(&h, cx, tab, "At noon").await;
+        }
+        let field = field_with_focus(&h, cx);
+        // Its square need not be the active one.
+        stage(&h, cx, StageMove::Focus(page));
+        tab_to(&h, cx, tab, button);
+        h.press(cx, "enter", 1);
+        assert_eq!(answering(&h, cx, tab), fails, "{button}");
+        assert_eq!(field_with_focus(&h, cx), field, "{button}");
+        assert_eq!(active(&h, cx), tab, "{button}");
+        h.types(cx, "Why?");
+        assert_eq!(in_field(&h, cx, &field).0, "Why?", "{button}");
+        stage(&h, cx, StageMove::Close(tab));
+    }
+    // With the pointer the focus stays where it was.
+    parts.push(service.answers(200));
+    launch(&h, cx, "When?", &[ProviderId::Local]);
+    let tab = active(&h, cx);
+    parts.last().unwrap().send(&chat("At noon"));
+    shows(&h, cx, tab, "At noon").await;
+    stage(&h, cx, StageMove::Focus(page));
+    h.press(cx, "secondary-a", 1);
+    click_row(&h, cx, tab, "stop-answer");
+    assert!(!answering(&h, cx, tab));
 }

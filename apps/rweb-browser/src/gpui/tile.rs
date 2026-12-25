@@ -287,7 +287,9 @@ impl BrowserWindow {
         let beside_active = id != self.active_id() && self.tabs.desks().on_screen().len() > 1;
         let stop = loading.then(|| {
             sign_button("stop", "✕", "Stop", colors)
-                .on_click(cx.listener(move |this, _, _, cx| this.stop_in(id, cx)))
+                .on_click(cx.listener(move |this, event, window, cx| {
+                    this.stop_pressed(id, event, window, cx)
+                }))
                 .into_any_element()
         });
         // What stops a load stands where a reload does, and in a header without room for that behind
@@ -378,8 +380,9 @@ impl BrowserWindow {
     ) -> Option<AnyElement> {
         let colors = self.colors();
         if let Some(conversation) = tab.conversation() {
-            let again = sign_button("reload", "↻", "Ask again", colors)
-                .on_click(cx.listener(move |this, _, _, cx| this.ask_again(id, cx)));
+            let again = sign_button("reload", "↻", "Ask again", colors).on_click(cx.listener(
+                move |this, event, window, cx| this.again_pressed(id, event, window, cx),
+            ));
             return (conversation.can_retry()).then(|| again.into_any_element());
         }
         let reload = sign_button("reload", "↻", "Reload", colors).on_click(
