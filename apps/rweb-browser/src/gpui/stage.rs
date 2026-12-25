@@ -27,6 +27,7 @@ use gpui_kit::{
 };
 
 use super::BrowserWindow;
+use super::scroll::PageScrolls;
 use super::theme::{
     BAR_PX, Colors, DEVTOOLS_PX, HEADER_PX, INK, PAGE_TEXT_PX, PAPER, RAIL_PX, on_paper,
 };
@@ -449,25 +450,19 @@ impl BrowserWindow {
 
     /// What there is beside the page of tab `id` where its square is larger than that, on its way: the page
     /// as if it went on, without what is on it. That is its ground, and paper around that as far as an
-    /// interactive page has some. `within` the page area it goes on over the paper at that one's right.
-    fn beside_page(&self, id: TabKey, within: bool, cx: &App) -> Option<impl IntoElement + use<>> {
-        let ground = self.ground_of(id, cx)?;
+    /// interactive page has some.
+    fn beside_page(&self, id: TabKey, cx: &App) -> Option<impl IntoElement + use<>> {
         let page = self.ui.get(&id).and_then(|ui| ui.scrolls.clone());
-        let beside = canvas(
-            |_, _, _| (),
-            move |all, (), window, _| {
-                // By what this frame laid out: the page was before this is painted.
-                let part = page.map_or(all, |page| {
-                    let (pad, (top, bottom)) = (px(PAGE_PAD_PX), page.page_span());
-                    let end = if within { px(0.) } else { pad };
-                    let from = point(all.left() + pad, top + pad);
-                    let to = point(all.right() - end, bottom - pad);
-                    Bounds::from_corners(from, to).intersect(&all)
-                });
-                window.paint_quad(fill(part, ground));
-            },
-        );
-        Some(beside.absolute().top_0().left_0().size_full())
+        let beside = page_ground(self.ground_of(id, cx)?, page, PAGE_PAD_PX);
+        Some(beside.left_0().w_full())
+    }
+
+    /// The same within the page area of tab `id`: there the page goes on over the paper at its right. Not
+    /// under the page, whose ground may let through what is under it.
+    fn beside_page_within(&self, id: TabKey, cx: &App) -> Option<impl IntoElement + use<>> {
+        let page = self.ui.get(&id)?.scrolls.clone()?;
+        let beside = page_ground(self.ground_of(id, cx)?, Some(page), 0.);
+        Some(beside.right_0().w(px(PAGE_PAD_PX)))
     }
 
     /// The square of tab `id`: the rows of the browser about it, and its `page`. Its id never says how the
@@ -509,7 +504,7 @@ impl BrowserWindow {
             .bg(rgba(PAPER))
             .text_color(rgba(INK))
             .text_size(px(PAGE_TEXT_PX))
-            .children(wider.then(|| self.beside_page(id, true, cx)).flatten())
+            .children(wider.then(|| self.beside_page_within(id, cx)).flatten())
             .child(page)
             .children(web)
             .children(self.render_engine_info(id, cx));
@@ -548,11 +543,7 @@ impl BrowserWindow {
                     .overflow_hidden()
                     // What the column leaves of a square on its way looks as if it went on.
                     .bg(rgba(PAPER))
-                    .children(
-                        (at != to)
-                            .then(|| self.beside_page(id, false, cx))
-                            .flatten(),
-                    )
+                    .children((at != to).then(|| self.beside_page(id, cx)).flatten())
                     .children((at != to).then(|| header_ground(colors)))
                     .child(column);
                 let line = match active {
@@ -732,6 +723,29 @@ fn frame(radius: f32, stage: Rgba, line: Rgba) -> impl IntoElement {
     .top_0()
     .left_0()
     .size_full()
+}
+
+/// The `ground` of a page as if it went on over all of this but `sides` pixels at either side: as high as
+/// `page`, one that scrolls, or else all of it.
+fn page_ground(
+    ground: Rgba,
+    page: Option<PageScrolls>,
+    sides: f32,
+) -> impl Styled + IntoElement + use<> {
+    let ground = canvas(
+        |_, _, _| (),
+        move |all, (), window, _| {
+            // By what this frame laid out: the page was before this is painted.
+            let part = page.map_or(all, |page| {
+                let (pad, (top, bottom)) = (px(PAGE_PAD_PX), page.page_span());
+                let from = point(all.left() + px(sides), top + pad);
+                let to = point(all.right() - px(sides), bottom - pad);
+                Bounds::from_corners(from, to).intersect(&all)
+            });
+            window.paint_quad(fill(part, ground));
+        },
+    );
+    ground.absolute().top_0().h_full()
 }
 
 /// What the header of a square stands on, for as long as that is wider than the header.

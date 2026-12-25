@@ -4347,6 +4347,53 @@ async fn what_is_beside_a_page_on_its_way_is_as_the_page_is(cx: &mut TestAppCont
     }
 }
 
+#[gpui_kit::test]
+async fn a_ground_that_lets_something_through_is_painted_once(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/tall"]).await;
+    let mut ops = "create 1 box\nset 1 background=#33669980\nroot 1".to_owned();
+    for n in 0..80 {
+        let (line, text) = (2 * n + 2, 2 * n + 3);
+        ops += &format!("\ncreate {line} box\ninsert 1 {n} {line}");
+        ops += &format!("\ncreate {text} text\ntext {text} \"Line\"\ninsert {line} 0 {text}");
+    }
+    let page = crate::blocks::module("/half", &ops);
+    let stream = fixture::stream_of(&page, "/half", CapabilityMask::EMPTY);
+    server.answer("/half", scripted::Answer::frames(&stream));
+    fixture::serve_bytes(&server, &page);
+    let half = beside(&h, cx, "/half").await;
+    stage(&h, cx, StageMove::Solo(half));
+    // The bar that shows how far the page is scrolled is over it.
+    let ground = |colors: Vec<Hsla>| {
+        let from = colors.iter().position(|c| *c == rgba(0x3366_9980).into());
+        colors[from.expect("the ground")..].to_vec()
+    };
+    let once = vec![rgba(0x3366_9980).into(), rgba(0xffff_ffff).into()];
+    // In the middle of the page, and over the paper at its right and beyond it while its square is wider.
+    let mut wider = 0;
+    begin(&h, cx, pull(tabs[0]));
+    for ms in [0, 40, 40, 40, 1000] {
+        turn(&h, cx, ms);
+        let at = square(&h, cx, half).unwrap();
+        h.frame(cx, |w, _| {
+            let quads = w.painted_quads();
+            let page = tile(w.within(("square", half)).find("page").bounds());
+            let (middle, end) = (page.y + page.h / 2., page.x + page.w);
+            let is_wider = at.x + at.w > end + 12.;
+            let beside = [end - 4., end + 6.].into_iter().filter(|_| is_wider);
+            for x in std::iter::once(page.x + page.w / 2.).chain(beside) {
+                assert_eq!(
+                    ground(colors_at(w, &quads, (x, middle))),
+                    once,
+                    "at {x} of {page:?}"
+                );
+            }
+            wider += usize::from(is_wider);
+        });
+    }
+    assert!(wider >= 2, "{wider}");
+}
+
 /// How wide the border of the square of `tab` is: none while its corners are not round.
 fn border_of(w: &mut gpui_kit::Window, tab: TabKey) -> f32 {
     let at = w.find(("square", tab)).bounds();
