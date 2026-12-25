@@ -459,7 +459,9 @@ fn what_two_services_answered_is_compared_by_a_third() {
     let registry = service.registry();
     let preferred = registry.get(registry.ai()).and_then(|s| s.ai()).unwrap();
     let part = service.answers(200);
-    let ask = consensus.ask(&squares, preferred.clone(), &Keys).unwrap();
+    let ask = consensus
+        .ask(&squares, preferred.clone(), &Keys, &|_| false)
+        .unwrap();
     let mut stream = ask.send(&net);
     part.send(&chat("## Shared\n- Noon.\n"));
     assert!(consensus.apply(block_on(stream.next()).unwrap()));
@@ -480,7 +482,9 @@ fn what_two_services_answered_is_compared_by_a_third() {
 
     // One that fails leaves the browser's own, and says why.
     service.says(503, "");
-    let ask = consensus.ask(&squares, preferred, &Keys).unwrap();
+    let ask = consensus
+        .ask(&squares, preferred, &Keys, &|_| false)
+        .unwrap();
     let mut stream = ask.send(&net);
     while let Some(event) = block_on(stream.next()) {
         consensus.apply(event);

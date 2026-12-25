@@ -16,8 +16,8 @@ use rweb::doc::{DocBlock, Document};
 use rweb_flow::flat::{FlatBlock, SegmentKind, plain_text};
 
 use crate::ai::{
-    self, AiConversation, AiEvent, AiExchange, AiPrompt, Ask, MAX_TITLE_BYTES, PromptSource,
-    one_line, seen, shortened,
+    self, AiConversation, AiEvent, AiExchange, AiPrompt, Ask, AskRefused, MAX_TITLE_BYTES,
+    PromptSource, one_line, seen, shortened,
 };
 use crate::page::PageFrame;
 use crate::providers::{AiService, ProviderId, SecretLookup};
@@ -832,17 +832,22 @@ impl Consensus {
     /// [`Consensus::apply`] what the stream brings. When the service cannot be asked, the
     /// browser's own comparison is shown and says why. `None` too while there are no two whole
     /// answers.
+    ///
+    /// `locked` says of a tab's id, as for [`AiConversation::ask`], whether the user locked it or had
+    /// one of the conversations that are compared leave it out. It is asked of their squares and of
+    /// those they were told of, whose text any answer can hold: of one that is, no service is told.
+    /// The browser's own comparison sends nothing, and needs none of this.
     pub fn ask(
         &mut self,
         visible: &[AiSquare<'_>],
         service: AiService,
         secrets: &dyn SecretLookup,
+        locked: &dyn Fn(u64) -> bool,
     ) -> Option<Ask> {
         self.look(visible);
         let (own, prompt) = (compare(visible)?, consensus_prompt(visible)?);
         let mut conversation = AiConversation::new(service);
-        // The answers are of squares that are not locked ([`AiSquare::new`]).
-        match conversation.ask(prompt, secrets, &|_| false) {
+        match conversation.ask(prompt, secrets, locked) {
             Ok(ask) => {
                 self.generation = ask.generation();
                 self.asked = Some((conversation, own));
@@ -853,8 +858,16 @@ impl Consensus {
             }
             Err(refused) => {
                 self.asked = None;
+                let why = match refused {
+                    // To start another conversation, as that says, would not help here.
+                    AskRefused::Locked => {
+                        "an answer, or a square it was told of, is locked or left out now"
+                            .to_owned()
+                    }
+                    other => other.to_string(),
+                };
                 self.state.apply(ConsensusEvent::Compared(ConsensusSummary {
-                    instead: Some(refused.to_string()),
+                    instead: Some(why),
                     ..own
                 }));
                 None
@@ -1497,7 +1510,7 @@ mod tests {
         let squares = on_screen(&all);
         let mut c = Consensus::default();
         let n = c
-            .ask(&squares, service(Claude), &Keys)
+            .ask(&squares, service(Claude), &Keys, &|_| false)
             .unwrap()
             .generation();
         assert!(
@@ -1533,7 +1546,7 @@ mod tests {
         };
         // It does not keep to the form.
         let later = c
-            .ask(&squares, service(Claude), &Keys)
+            .ask(&squares, service(Claude), &Keys, &|_| false)
             .unwrap()
             .generation();
         assert!(later > n);
@@ -1545,7 +1558,7 @@ mod tests {
         assert_eq!(shown(&c), &own("Claude did not answer with a comparison"));
         // It fails.
         let n = c
-            .ask(&squares, service(Claude), &Keys)
+            .ask(&squares, service(Claude), &Keys, &|_| false)
             .unwrap()
             .generation();
         assert!(!c.apply(AiEvent::Failed {
@@ -1554,8 +1567,51 @@ mod tests {
         }));
         assert_eq!(shown(&c), &own("the answer stopped before its end"));
         // It has no key.
-        assert!(c.ask(&squares, service(Gemini), &Keys).is_none());
+        assert!(
+            c.ask(&squares, service(Gemini), &Keys, &|_| false)
+                .is_none()
+        );
         assert_eq!(shown(&c), &own("Gemini needs a key: set GEMINI_API_KEY"));
+    }
+
+    #[test]
+    fn a_service_compares_nothing_of_a_square_that_is_left_out() {
+        // Both were asked about a passage of square 7, and the second was told of square 8 later.
+        let page = square(7, "Hats", "never read for this");
+        let of_page = || build_highlight_prompt(&page, "a felt hat").unwrap();
+        let mut all = [
+            told(Gemini, of_page(), "It is so."),
+            told(Local, of_page(), "It is so."),
+        ];
+        let later = PromptSource {
+            text: "4711 EUR".into(),
+            squares: BTreeSet::from([8]),
+            ..Default::default()
+        };
+        let later = AiPrompt::new("And?").with(vec![later]);
+        let _ = all[1].ask(later, &AnyKey, &|_| false).unwrap();
+        let squares = on_screen(&all);
+        let own = compare(&squares).unwrap();
+        // The passage's square, what one was told of since, and an answer itself.
+        for left_out in [7, 8, 1, 2] {
+            let mut c = Consensus::default();
+            let ask = c.ask(&squares, service(Claude), &Keys, &|tab| tab == left_out);
+            assert!(ask.is_none(), "{left_out}");
+            let why = shown(&c).instead.clone().unwrap();
+            assert!(why.contains("locked or left out"), "{why}");
+            assert!(!why.contains("start another"), "{why}");
+            let instead = ConsensusSummary {
+                instead: Some(why),
+                ..own.clone()
+            };
+            assert_eq!(shown(&c), &instead);
+            // The browser compares them all the same: nothing is sent for it.
+            assert!(c.open(&squares));
+            assert_eq!(shown(&c), &own);
+        }
+        let mut c = Consensus::default();
+        let ask = c.ask(&squares, service(Claude), &Keys, &|tab| tab == 9);
+        assert!(ask.is_some());
     }
 
     #[test]
@@ -1621,15 +1677,19 @@ mod tests {
         };
         // What a service said is of fewer answers, and it is asked again only when the user says so.
         let mut said = Consensus::default();
-        let ask = said.ask(&on_screen(&all), service(Local), &Keys).unwrap();
+        let ask = said
+            .ask(&on_screen(&all), service(Local), &Keys, &|_| false)
+            .unwrap();
         brings(&mut said, ask.generation(), "## Shared\n- It is so.\n");
         assert_eq!(shown(&said).by, ComparedBy::Provider(Local));
         // One that is under way is of fewer too, and is given up.
         let mut asking = Consensus::default();
-        let ask = asking.ask(&on_screen(&all), service(Local), &Keys).unwrap();
+        let ask = asking
+            .ask(&on_screen(&all), service(Local), &Keys, &|_| false)
+            .unwrap();
         // The browser's stands in for one that failed, and says so still.
         let mut instead = Consensus::default();
-        let none = instead.ask(&on_screen(&all), service(Gemini), &Keys);
+        let none = instead.ask(&on_screen(&all), service(Gemini), &Keys, &|_| false);
         assert!(none.is_none());
         let why = shown(&instead).instead.clone();
         assert!(why.is_some());
@@ -1670,13 +1730,16 @@ mod tests {
             ("a square is locked", &|c| c.look(&locked)),
             ("the browser's is opened", &|c| assert!(c.open(&squares))),
             ("another without a key is asked", &|c| {
-                assert!(c.ask(&squares, service(Gemini), &Keys).is_none());
+                assert!(
+                    c.ask(&squares, service(Gemini), &Keys, &|_| false)
+                        .is_none()
+                );
             }),
             ("it is closed", &|c| c.close()),
         ];
         for (what, then) in cases {
             let mut c = Consensus::default();
-            let ask = c.ask(&squares, service(Local), &Keys).unwrap();
+            let ask = c.ask(&squares, service(Local), &Keys, &|_| false).unwrap();
             let more = || AiEvent::Text {
                 generation: ask.generation(),
                 text: "## Shared\n- It is so.\n".into(),
