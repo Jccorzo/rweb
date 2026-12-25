@@ -35,7 +35,7 @@ use crate::synthesis::{
     self, AiSquare, Consensus, ContextRefused, MAX_QUOTE_BYTES, ScreenSquareSource,
     build_highlight_prompt, collect_screen_context,
 };
-use crate::tab::{BrowserTab, Nav, PageView};
+use crate::tab::{BrowserTab, Nav, PageView, Revision};
 use crate::web::TabKey;
 
 // There is a square for each service of a query, and a passage is no longer than a search takes.
@@ -158,6 +158,15 @@ pub struct Chip {
     pub state: ChipState,
 }
 
+/// What goes to the service of a conversation with the next question in it ([`Tabs::goes`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Goes {
+    /// How many questions: that one, and those before it that waited for a key or could not be answered.
+    pub questions: usize,
+    /// How many squares it gets text of with these.
+    pub squares: usize,
+}
+
 /// Whether the user has square `reader` leave out `square`, wherever the two are and also when that one
 /// was closed.
 fn leaves_out(desks: &Desks, reader: TabKey, square: TabKey) -> bool {
@@ -273,14 +282,15 @@ impl Tabs {
     }
 
     /// Asks `text` in the conversation of tab `tab`, with the text of the other squares on screen: what
-    /// the window has to send, and the squares that had no text to go along. One that is locked or left
-    /// out is not read, nor is a conversation that was told of such a one.
+    /// the window has to send, and the squares that had no text to go along, with what they showed then
+    /// ([`Tabs::chips`]). One that is locked or left out is not read, nor is a conversation that was told
+    /// of such a one.
     pub fn follow_up(
         &mut self,
         tab: TabKey,
         text: &str,
         secrets: &dyn SecretLookup,
-    ) -> Result<(Ask, Vec<TabKey>), AskRefused> {
+    ) -> Result<(Ask, Vec<(TabKey, Revision)>), AskRefused> {
         let page = self.tab(tab);
         if page.and_then(BrowserTab::conversation).is_none() {
             return Err(AskRefused::NoConversation);
@@ -310,8 +320,11 @@ impl Tabs {
             .collect();
         let context = collect_screen_context(tab, &sources);
         drop(sources);
+        let unread = context.unread.into_iter();
+        let unread = unread.filter_map(|square| Some((square, self.tab(square)?.revision())));
+        let unread = unread.collect();
         let prompt = AiPrompt::new(text).with(context.sources);
-        Ok((self.ask(tab, prompt, secrets)?, context.unread))
+        Ok((self.ask(tab, prompt, secrets)?, unread))
     }
 
     /// Stops the answer under way in the conversation of tab `tab`: what had come of it stays.
@@ -330,8 +343,9 @@ impl Tabs {
     }
 
     /// The other squares on screen, and what of each goes with the next question in the conversation of
-    /// tab `reader`. No text is read for this.
-    pub fn chips(&self, reader: TabKey) -> Vec<Chip> {
+    /// tab `reader`. No text is read for this. `unread` is what the last [`Tabs::follow_up`] found no text
+    /// in: a square of these has none as long as it shows the same.
+    pub fn chips(&self, reader: TabKey, unread: &[(TabKey, Revision)]) -> Vec<Chip> {
         let left_out = |square| leaves_out(&self.desks, reader, square);
         let chip = |tab| {
             let page = self.tab(tab)?;
@@ -341,7 +355,7 @@ impl Tabs {
                 ChipState::Muted
             } else if self.held_by(tab).into_iter().any(left_out) {
                 ChipState::HoldsMuted
-            } else if page.may_have_text() {
+            } else if page.may_have_text() && !unread.contains(&(tab, page.revision())) {
                 ChipState::Goes
             } else {
                 ChipState::NoText
@@ -354,6 +368,19 @@ impl Tabs {
             })
         };
         self.beside(reader).into_iter().filter_map(chip).collect()
+    }
+
+    /// What goes to the service of the conversation in tab `reader` with its next question, when `chips`
+    /// are the squares beside it ([`Tabs::chips`]).
+    pub fn goes(&self, reader: TabKey, chips: &[Chip]) -> Goes {
+        let conversation = self.tab(reader).and_then(BrowserTab::conversation);
+        let (waits, told) = conversation.map_or_else(Default::default, AiConversation::waits);
+        let along = chips.iter().filter(|chip| chip.state == ChipState::Goes);
+        let squares: BTreeSet<TabKey> = along.map(|chip| chip.tab).chain(told).collect();
+        Goes {
+            questions: waits + 1,
+            squares: squares.len(),
+        }
     }
 
     // --- A passage -----------------------------------------------------------------------------
