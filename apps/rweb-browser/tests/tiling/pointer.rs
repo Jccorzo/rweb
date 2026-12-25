@@ -964,7 +964,7 @@ async fn a_double_click_on_the_ground_spreads_the_squares(cx: &mut TestAppContex
         path: Vec::new(),
         ratio: 0.3,
     };
-    stage(&h, cx, resize);
+    stage(&h, cx, resize.clone());
     let twice = |at| [Press(at, 1), Release(at, 1), Press(at, 2), Release(at, 2)];
     let ground = bounds(&h, cx, "stage").origin + point(px(4.), px(4.));
     // One on a square is not one on the ground, nor one whose first click was on a square.
@@ -990,6 +990,16 @@ async fn a_double_click_on_the_ground_spreads_the_squares(cx: &mut TestAppContex
     assert!((ratio(&h, cx) - 0.3).abs() < 0.001);
     slowly(&h, cx, &twice(ground));
     assert!((ratio(&h, cx) - 0.5).abs() < 0.001);
+    // A narrow window shows its squares as high as each other anyway: the splits it does not show stay.
+    stage(&h, cx, resize);
+    cx.simulate_window_resize(h.window, size(px(500.), px(700.)));
+    for mode in [MobileStageMode::TwoUpSplit, MobileStageMode::OneUp] {
+        stage(&h, cx, StageMove::SetMobileMode(mode));
+        let ground = bounds(&h, cx, "stage").origin + point(px(4.), px(4.));
+        slowly(&h, cx, &twice(ground));
+        assert!((ratio(&h, cx) - 0.3).abs() < 0.001, "{mode:?}");
+    }
+    cx.simulate_window_resize(h.window, size(px(1000.), px(700.)));
     // On an empty stage the tabs in the bar come.
     stage(&h, cx, StageMove::DockToBar(one));
     stage(&h, cx, StageMove::DockToBar(two));

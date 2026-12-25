@@ -24,6 +24,7 @@ use super::stage::{bar_at, window_rect};
 use super::theme::{INK, PAPER, on_paper};
 use crate::about::About;
 use crate::bsp::{Gutter, SplitAxis, TileRect};
+use crate::commands::StageCommand;
 use crate::desks::StageMove;
 use crate::drag::{GOES_TO_BAR, Grab, Ground, Over, Press, Released, StageDrag, out_of_the_way};
 use crate::tab::{BrowserTab, Nav};
@@ -263,12 +264,14 @@ impl BrowserWindow {
         {
             return;
         }
-        let even = match squares.is_empty() {
-            true => StageMove::Spread,
-            false => StageMove::ResetBalancedGrid,
+        let command = match squares.is_empty() {
+            true => StageCommand::Spread,
+            false => StageCommand::Balance,
         };
-        // Nothing may wait in the bar.
-        let _ = self.apply_stage(even, cx);
+        // Nothing may wait in the bar, and a narrow window shows its squares even anyway.
+        if let Some(even) = self.stage_move(command, window) {
+            let _ = self.apply_stage(even, cx);
+        }
     }
 
     /// A button of the pointer was pressed anywhere on what the window draws, before anything else but the
