@@ -936,7 +936,7 @@ impl BrowserWindow {
     pub fn reopen_tab(&mut self, cx: &mut Context<Self>) {
         self.set_overlay(None, cx);
         if let Some(mv) = self.tabs.to_reopen() {
-            // Its desk is there: none ever goes.
+            // It is the move for the tab closed last, which is never refused.
             let _ = self.apply_stage(mv, cx);
         }
     }

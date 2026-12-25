@@ -169,7 +169,7 @@ impl Tabs {
                     self.closed.keep(ClosedTab {
                         history: page.history().without_pages(),
                         locked: self.desks.is_locked(*tab),
-                        desk,
+                        desk: Some(desk),
                         index: *index,
                     });
                 }
@@ -301,12 +301,12 @@ impl Tabs {
         &self.closed
     }
 
-    /// The move that opens the tab closed last again where it was, if there is one. Its page is loaded
-    /// then ([`StageEffect::Reopened`]).
+    /// The move that opens the tab closed last again where it was, if there is one: on the desk in front
+    /// when its own is gone. Its page is loaded then ([`StageEffect::Reopened`]).
     pub fn to_reopen(&self) -> Option<StageMove> {
         let tab = self.closed.last()?;
         Some(StageMove::Reopen {
-            desk: tab.desk,
+            desk: tab.desk.unwrap_or(self.desks.current_index()),
             index: tab.index,
             locked: tab.locked,
         })
@@ -487,14 +487,37 @@ mod tests {
         }
     }
 
-    #[test]
-    fn open_select_and_close() {
-        let rt = Rc::new(Runtime::new(
+    fn tabs() -> Tabs {
+        Tabs::new(Rc::new(Runtime::new(
             Rc::new(NoNet),
             Rc::new(DefaultEmbedder),
             RuntimeLimits::DEFAULT,
-        ));
-        let mut t = Tabs::new(rt);
+        )))
+    }
+
+    #[test]
+    fn a_closed_tab_whose_desk_is_gone_comes_back_on_the_one_in_front() {
+        let mut t = tabs();
+        t.apply(StageMove::SwitchDesk(1)).unwrap();
+        let mut history = crate::history::History::new();
+        history.push(Address::parse("https://a.test/kept").unwrap());
+        t.closed.keep(ClosedTab {
+            history: history.clone(),
+            locked: true,
+            desk: Some(2),
+            index: 4,
+        });
+        t.closed.desk_gone(2);
+        t.apply(t.to_reopen().unwrap()).unwrap();
+        let tab = t.desks().current().active().unwrap();
+        assert_eq!(t.desks().find(tab), Some((1, 1)));
+        assert_eq!(*t.active().history(), history);
+        assert!(t.desks().is_locked(tab) && t.closed().is_empty());
+    }
+
+    #[test]
+    fn open_select_and_close() {
+        let mut t = tabs();
         assert_eq!((t.len(), t.active_index()), (1, 0));
         assert_eq!(t.new_tab(), 1);
         assert_eq!(t.new_tab(), 2);
