@@ -10,7 +10,7 @@ use crate::bsp::TileRect;
 /// How far from the text they are, and from the edges of the page, in pixels. As far they are from where the
 /// button was let go at the least, for no hand is that still: so when that was on the text they are never
 /// too near.
-const APART_PX: f32 = 6.0;
+const APART_PX: f32 = 8.0;
 
 /// Where the top left corner of the buttons goes, which are `size` large in all, in a page that is drawn at
 /// `page`. `selected` are the first line of the selected text and the last one, which can be out of view;
@@ -67,36 +67,36 @@ mod tests {
     #[test]
     fn the_buttons_are_above_the_text_and_below_it_where_that_has_no_room() {
         let word = line(600.0, 200.0);
-        assert_eq!(at(word, word), Some((600.0, 168.0)));
-        assert_eq!(at(word, line(520.0, 260.0)), Some((600.0, 168.0)));
+        assert_eq!(at(word, word), Some((600.0, 166.0)));
+        assert_eq!(at(word, line(520.0, 260.0)), Some((600.0, 166.0)));
         // The first place above that has the room, and the first line that has not.
-        let word = line(600.0, 132.0);
+        let word = line(600.0, 134.0);
         assert_eq!(at(word, word), Some((600.0, 100.0)));
-        let word = line(600.0, 131.0);
-        assert_eq!(at(word, word), Some((600.0, 157.0)));
-        assert_eq!(at(word, line(520.0, 260.0)), Some((520.0, 286.0)));
+        let word = line(600.0, 133.0);
+        assert_eq!(at(word, word), Some((600.0, 161.0)));
+        assert_eq!(at(word, line(520.0, 260.0)), Some((520.0, 288.0)));
         // There is none where neither has: the text is as high as the page.
         assert_eq!(
-            at(line(600.0, 110.0), line(520.0, 348.0)),
+            at(line(600.0, 110.0), line(520.0, 346.0)),
             Some((520.0, 374.0))
         );
-        assert_eq!(at(line(600.0, 110.0), line(520.0, 349.0)), None);
+        assert_eq!(at(line(600.0, 110.0), line(520.0, 347.0)), None);
     }
 
     #[test]
     fn the_buttons_are_inside_the_page() {
         for (x, expected) in [
-            (500.0, 506.0),
-            (506.0, 506.0),
-            (694.0, 694.0),
-            (850.0, 694.0),
+            (500.0, 508.0),
+            (508.0, 508.0),
+            (692.0, 692.0),
+            (850.0, 692.0),
         ] {
             let word = line(x, 200.0);
-            assert_eq!(at(word, word), Some((expected, 168.0)), "{x}");
+            assert_eq!(at(word, word), Some((expected, 166.0)), "{x}");
         }
         // One that is hardly as wide as they are, and one that is less.
         let word = line(500.0, 200.0);
-        for (w, expected) in [(204.0, Some((504.0, 168.0))), (200.0, Some((500.0, 168.0)))] {
+        for (w, expected) in [(204.0, Some((504.0, 166.0))), (200.0, Some((500.0, 166.0)))] {
             let page = TileRect { w, ..PAGE };
             assert_eq!(place(SIZE, (word, word), page, None), expected, "{w}");
         }
@@ -116,11 +116,11 @@ mod tests {
         // Its beginning was, or its end.
         assert_eq!(
             at(line(600.0, 20.0), line(520.0, 150.0)),
-            Some((520.0, 176.0))
+            Some((520.0, 178.0))
         );
         assert_eq!(
             at(line(600.0, 350.0), line(520.0, 420.0)),
-            Some((600.0, 318.0))
+            Some((600.0, 316.0))
         );
         assert_eq!(at(line(600.0, 20.0), line(520.0, 420.0)), None);
     }
@@ -129,7 +129,7 @@ mod tests {
     fn the_buttons_are_not_where_the_pointer_was_let_go() {
         let word = line(600.0, 200.0);
         let with = |released| place(SIZE, (word, word), PAGE, Some(released));
-        let (above, below) = (Some((600.0, 168.0)), Some((600.0, 226.0)));
+        let (above, below) = (Some((600.0, 166.0)), Some((600.0, 228.0)));
         // Elsewhere, and on the word itself, as after a double click: at its upper edge and at its lower one.
         for released in [(10.0, 10.0), (640.0, 200.0), (640.0, 219.9)] {
             assert_eq!(with(released), above, "{released:?}");
@@ -144,13 +144,13 @@ mod tests {
         ] {
             assert_eq!(with(released), below, "{released:?}");
         }
-        for released in [(593.0, 180.0), (807.0, 180.0), (700.0, 161.0)] {
+        for released in [(591.0, 180.0), (809.0, 180.0), (700.0, 157.0)] {
             assert_eq!(with(released), above, "{released:?}");
         }
         // And where there is no other place there are none. One that was let go on the text leaves one.
         let word = line(600.0, 100.0);
         assert_eq!(place(SIZE, (word, word), PAGE, Some((700.0, 140.0))), None);
         let at_its_edge = place(SIZE, (word, word), PAGE, Some((640.0, 119.9)));
-        assert_eq!(at_its_edge, Some((600.0, 126.0)));
+        assert_eq!(at_its_edge, Some((600.0, 128.0)));
     }
 }

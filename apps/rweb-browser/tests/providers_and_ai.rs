@@ -30,7 +30,7 @@ use rweb_browser::synthesis::{
     AiSquare, ComparedBy, Consensus, ConsensusState, ContextRefused, MAX_SEARCHED_CHARS,
     ScreenSquareSource, Selected, collect_screen_context, select_passage,
 };
-use rweb_browser::tab::Nav;
+use rweb_browser::tab::{Nav, PageView};
 use rweb_browser::tabs::{
     Chip, ChipState, Elsewhere, Extent, Followed, Goes, Had, Launched, Moved, NotLaunched, Offer,
     Opens, Place, Tabs, ToCompare, says_instead,
@@ -2161,9 +2161,20 @@ fn a_page_that_is_still_there_is_told_with_its_own_address() {
         let tab = w.tabs.tab_mut(page).unwrap();
         tab.follow_link(to).unwrap()
     };
+    // What was drawn of it is it, as long as it is there.
+    let draws = |w: &mut Asking| {
+        let tab = w.tabs.tab_mut(page).unwrap();
+        let PageView::Page { page, .. } = tab.render() else {
+            panic!("no page")
+        };
+        (tab.loads_in().unwrap(), page)
+    };
+    let is_there = |w: &Asking, drawn| w.tabs.tab(page).unwrap().still_shows(drawn);
+    let hats = draws(&mut w);
     // While the next one is on its way, and when it was stopped before it came.
     let on_its_way = w.on_its_way(page, "/bank", "Balance 4711 EUR");
     says(&mut w, "a felt hat", "/hats", "/bank");
+    assert!(is_there(&w, hats));
     drop(on_its_way);
     w.tabs.tab_mut(page).unwrap().stop();
     assert_eq!(w.path(page), "/bank", "what the user went to");
@@ -2173,6 +2184,7 @@ fn a_page_that_is_still_there_is_told_with_its_own_address() {
         let nav = follow(&mut w, to);
         settle(w.tabs.tab_mut(page).unwrap(), nav);
         assert_eq!(w.path(page), to);
+        assert!(!is_there(&w, hats));
         says(&mut w, "4711", "/bank", not);
     }
     // What was fetched ahead shows at once, and is told as where it is.
@@ -2182,8 +2194,18 @@ fn a_page_that_is_still_there_is_told_with_its_own_address() {
     settle(w.tabs.tab_mut(page).unwrap(), nav);
     let coats = PageData::Document(Document::new().block(DocBlock::text("a long coat")));
     w.fetches_ahead(page, "/c", &coats);
-    let _on_its_way = w.on_its_way(page, "/c", "a long coat");
+    let before = draws(&mut w);
+    let (nav, hold) = w.on_its_way(page, "/c", "a long coat");
+    assert!(!is_there(&w, before));
     says(&mut w, "a long coat", "/c", "a straw hat");
+    // The load that brings the same goes on with what is drawn of it.
+    let ahead = draws(&mut w);
+    assert!(is_there(&w, ahead));
+    drop(hold);
+    settle(w.tabs.tab_mut(page).unwrap(), nav);
+    let loaded = draws(&mut w);
+    assert_ne!(ahead, loaded);
+    assert!(is_there(&w, ahead) && is_there(&w, loaded));
 }
 
 #[test]

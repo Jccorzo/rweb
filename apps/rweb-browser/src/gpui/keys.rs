@@ -67,7 +67,7 @@ actions!(
         Paste,
         /// Selects all (an HTML page's, through the menu).
         SelectAll,
-        /// Asks an AI service about the passage that is selected.
+        /// Has the passage that is selected wait for a question about it to an AI service.
         AskSelection,
         /// Looks for the passage that is selected.
         SearchSelection,
@@ -252,7 +252,7 @@ pub const COMMANDS: &[Command] = &{
         command(Edit, "Select All", &["secondary-a"], || Box::new(SelectAll))
             .when(|w, cx| w.returns_to_text(cx)),
         // The buttons over a selection do these too, where there is a place for them.
-        command(Selection, "Ask About the Selection", &[], || Box::new(AskSelection))
+        command(Selection, "Ask About the Selection…", &[], || Box::new(AskSelection))
             .when(BrowserWindow::can_ask_selection),
         command(Selection, "Search for the Selection", &[], || Box::new(SearchSelection))
             .when(BrowserWindow::can_search_selection),

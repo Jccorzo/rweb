@@ -2018,11 +2018,24 @@ fn offered(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> Vec<String> {
     })
 }
 
-const BOTH: [&str; 2] = ["Ask Local beside", "Search"];
+const BOTH: [&str; 2] = ["Ask Local…", "Search"];
+
+/// The passage that waits over the field of `tab`: what its chip says.
+fn waits(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> Option<String> {
+    label(h, cx, tab, "chip-passage")
+}
+
+/// What the chip of a passage from `path` says that goes along.
+fn passage(path: &str, text: &str) -> Option<String> {
+    let host = ORIGIN.trim_start_matches("http://");
+    Some(format!(
+        "The passage you selected. Press to take it out. From {host}{path}: “{text}”"
+    ))
+}
 
 /// The commands about a selection that are offered now.
 fn commands_offered(h: &Harness, cx: &mut TestAppContext) -> [bool; 2] {
-    ["Ask About the Selection", "Search for the Selection"].map(|title| {
+    ["Ask About the Selection…", "Search for the Selection"].map(|title| {
         let offered = called(title).offered;
         h.update(cx, |w, cx| offered(w, cx))
     })
@@ -2049,9 +2062,9 @@ async fn a_selection_is_asked_about_beside_its_page(cx: &mut TestAppContext) {
     assert_eq!(offered(&h, cx, page), [""; 0]);
     mouse(&h, cx, point(to, hat.center().y), MouseButton::Left, false);
     assert_eq!(offered(&h, cx, page), BOTH);
-    let (row, area, ask) = in_square(&h, cx, page, |s, _| {
-        let [row, area, ask] = ["offer", "page", "offer-ask"].map(|id| s.find(id).bounds());
-        (row, area, ask)
+    let (row, area, button) = in_square(&h, cx, page, |s, _| {
+        let [row, area, button] = ["offer", "page", "offer-ask"].map(|id| s.find(id).bounds());
+        (row, area, button)
     });
     assert!(
         row.bottom() < hat.top() && row.top() > area.top(),
@@ -2059,17 +2072,32 @@ async fn a_selection_is_asked_about_beside_its_page(cx: &mut TestAppContext) {
     );
     assert!((row.left() - hat.left()).abs() < px(1.), "{row:?} {hat:?}");
     // A press on it that is on no button is none on the text.
-    press_at(&h, cx, point(ask.right() + px(1.), row.center().y));
+    let line = point(button.right() + px(0.5), row.center().y);
+    press_at(&h, cx, line);
     assert_eq!(selected(&h, cx, page), "A felt hat");
     assert_eq!(offered(&h, cx, page), BOTH);
     assert!(service.asked().is_empty());
 
-    // It is asked in a new conversation, about the passage and nothing else, and what is typed next is
-    // the next question there.
-    let first = service.answers(200);
+    // It waits in a new conversation, where the user goes on, and nobody is asked anything.
     click_row(&h, cx, page, "offer-ask");
     let one = active(&h, cx);
     assert_eq!(on_screen(&h, cx), [page, one]);
+    assert_eq!(waits(&h, cx, one), passage("/hats", "A felt hat"));
+    let with_it = "your question, the passage you selected and the text of 1 square";
+    assert_eq!(goes(&h, cx, one), with_it);
+    let field = field_with_focus(&h, cx);
+    let hint = h.update(cx, |_, cx| {
+        field.read(cx).presentation().placeholder().to_string()
+    });
+    assert_eq!(hint, "Explain this passage");
+    assert!(!h.update(cx, |w, _| w.has_asked()));
+    assert!(h.update(cx, |w, _| conversation(w, one).turns().is_empty()));
+    // The buttons went with that, and come with the next selection.
+    assert_eq!(selected(&h, cx, page), "A felt hat");
+    assert_eq!(offered(&h, cx, page), [""; 0]);
+    // Enter in the empty field asks what it says.
+    let first = service.answers(200);
+    h.press(cx, "enter", 1);
     first.send(&chat("It is made of wool."));
     shows(&h, cx, one, "It is made of wool.").await;
     assert!(said(&h, cx, one).starts_with("Explain this passage\nA felt hat\n"));
@@ -2078,26 +2106,22 @@ async fn a_selection_is_asked_about_beside_its_page(cx: &mut TestAppContext) {
         sent.contains("A felt hat") && sent.contains("/hats"),
         "{sent}"
     );
-    assert!(
-        !sent.contains("straw") && !sent.contains("nobody asked"),
-        "{sent}"
-    );
-    let field = field_with_focus(&h, cx);
+    assert_eq!(waits(&h, cx, one), None);
     h.types(cx, "Why?");
     assert_eq!(in_field(&h, cx, &field).0, "Why?");
-    // The buttons went with that, and come with the next selection.
-    assert_eq!(selected(&h, cx, page), "A felt hat");
-    assert_eq!(offered(&h, cx, page), [""; 0]);
 
-    // While that one answers, another takes the next. Then it takes it itself, and becomes the active one.
+    // While that one answers, another takes the next, and is asked in the user's words.
     select(&h, cx, page, "a straw hat");
     assert_eq!(offered(&h, cx, page), BOTH);
-    let second = service.answers(200);
     click_row(&h, cx, page, "offer-ask");
     let two = active(&h, cx);
     assert!(![page, one].contains(&two));
+    assert_eq!(waits(&h, cx, two), passage("/hats", "a straw hat"));
+    let second = service.answers(200);
+    ask(&h, cx, "Of what?");
     second.send(&format!("{}{CHAT_END}", chat("It is made of straw.")));
     shows(&h, cx, two, "It is made of straw.").await;
+    assert!(said(&h, cx, two).starts_with("Of what?\na straw hat\n"));
     assert!(answering(&h, cx, one));
     first.send(CHAT_END);
     h.until(cx, "its end", |w, _| {
@@ -2106,26 +2130,44 @@ async fn a_selection_is_asked_about_beside_its_page(cx: &mut TestAppContext) {
             .all(|tab| !w.tabs().tab(*tab).unwrap().answering())
     })
     .await;
+    // Then the first that is there takes it, and becomes the active one, also when the user was somewhere
+    // else in it.
     let first_there = h.update(cx, |w, _| {
         let registry = service.registry();
         w.tabs().ask_place(page, &registry).unwrap().0.unwrap()
     });
+    click_row(&h, cx, first_there, "page");
     select(&h, cx, page, "the rain");
     let before = service.asked().len();
-    service.says(200, &format!("{}{CHAT_END}", chat("Water.")));
     click_row(&h, cx, page, "offer-ask");
-    shows(&h, cx, first_there, "Water.").await;
     assert_eq!((on_screen(&h, cx).len(), active(&h, cx)), (3, first_there));
+    assert_eq!(waits(&h, cx, first_there), passage("/hats", "the rain"));
+    assert_eq!(service.asked().len(), before);
+    service.says(200, &format!("{}{CHAT_END}", chat("Water.")));
+    // What was typed there before is asked about it.
+    h.press(cx, "enter", 1);
+    shows(&h, cx, first_there, "Water.").await;
     assert!(sent_since(&service, before).contains("the rain"));
 
     // What an answer says is asked of another conversation.
     let other = if first_there == one { two } else { one };
     select(&h, cx, first_there, "Water");
-    let before = service.asked().len();
-    service.says(200, &format!("{}{CHAT_END}", chat("H2O.")));
     click_row(&h, cx, first_there, "offer-ask");
-    shows(&h, cx, other, "H2O.").await;
-    assert!(sent_since(&service, before).contains("Water"));
+    assert_eq!(active(&h, cx), other);
+    // Another selection takes its place, and it can be taken out.
+    let chip = waits(&h, cx, other).unwrap();
+    assert!(chip.ends_with(": “Water”"), "{chip}");
+    select(&h, cx, page, "the sun");
+    click_row(&h, cx, page, "offer-ask");
+    let on = [one, two].map(|tab| waits(&h, cx, tab));
+    assert!(on.contains(&passage("/hats", "the sun")), "{on:?}");
+    for tab in [one, two] {
+        if waits(&h, cx, tab).is_some() {
+            click_row(&h, cx, tab, "chip-passage");
+        }
+        assert_eq!(waits(&h, cx, tab), None);
+    }
+    let before = service.asked().len();
 
     // Or it is looked for, in a square of its own.
     select(&h, cx, page, "the sun");
@@ -2138,7 +2180,7 @@ async fn a_selection_is_asked_about_beside_its_page(cx: &mut TestAppContext) {
     let search = active(&h, cx);
     assert!(![page, one, two].contains(&search));
     shows(&h, cx, search, "Where it rises").await;
-    assert_eq!(service.asked().len(), before + 1);
+    assert_eq!(service.asked().len(), before);
 }
 
 /// Presses the left button at `at` and lets it go, on what the last frame drew: without another one since
@@ -2173,6 +2215,113 @@ fn press_after(
 }
 
 #[gpui_kit::test]
+async fn a_passage_waits_until_the_user_asks(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_away(cx, &server, &service);
+    resize(&h, cx, 1400., 900.);
+    let says = ["Above.", "A felt hat keeps the rain out.", "It costs 4711."];
+    let page = document(&h, cx, &server, "/hats", &says).await;
+    let tab = talk(&h, cx, ProviderId::ChatGpt);
+    select(&h, cx, page, "A felt hat");
+    assert_eq!(offered(&h, cx, page), ["Ask ChatGPT…", "Search"]);
+    click_row(&h, cx, page, "offer-ask");
+    // It goes over the internet, and the page of it does not.
+    let that = passage("/hats", "A felt hat");
+    let line = "your question and the passage you selected";
+    let is_there = |h: &Harness, cx: &mut TestAppContext| {
+        assert_eq!(active(h, cx), tab);
+        assert_eq!(waits(h, cx, tab), that);
+        assert_eq!(goes(h, cx, tab), line);
+        assert!(chip(h, cx, tab, page).unwrap().starts_with("Does not go"));
+        assert!(!h.update(cx, |w, _| w.has_asked()));
+    };
+    is_there(&h, cx);
+    // It is there with what is half typed when the square was in the bar, and behind another desk.
+    let field = field_with_focus(&h, cx);
+    h.types(cx, "Is that s");
+    let pull = StageMove::PullToStage {
+        tab,
+        drop: None,
+        ratio: None,
+    };
+    for (away, back) in [
+        (StageMove::DockToBar(tab), pull),
+        (StageMove::SwitchDesk(1), StageMove::SwitchDesk(0)),
+    ] {
+        stage(&h, cx, away);
+        stage(&h, cx, back);
+        is_there(&h, cx);
+        assert_eq!(in_field(&h, cx, &field).0, "Is that s");
+    }
+    click_row(&h, cx, tab, "question");
+    let sent = asks(&h, cx, &service, tab, "o?", "Yes.").await;
+    for part in ["Is that so?", "A felt hat", "/hats"] {
+        assert!(sent.contains(part), "{part}: {sent}");
+    }
+    assert!(!sent.contains("rain") && !sent.contains("4711"), "{sent}");
+    // It went with that one question.
+    assert_eq!(waits(&h, cx, tab), None);
+    assert_eq!(goes(&h, cx, tab), "your question and this conversation");
+    let before = service.asked().len();
+    click_row(&h, cx, tab, "question");
+    h.press(cx, "enter", 1);
+    assert_eq!(service.asked().len(), before, "there is nothing to ask");
+
+    // A lock that is put on before Enter keeps it back, and with it what the empty field asks.
+    select(&h, cx, page, "keeps the rain out");
+    click_row(&h, cx, page, "offer-ask");
+    assert_eq!(hint(&h, cx, tab), "Explain this passage");
+    stage(&h, cx, StageMove::ToggleLock(page));
+    let locked = waits(&h, cx, tab).unwrap();
+    assert!(
+        locked.starts_with("The passage you selected, locked."),
+        "{locked}"
+    );
+    assert_eq!(hint(&h, cx, tab), "Ask ChatGPT");
+    assert_eq!(goes(&h, cx, tab), "your question and this conversation");
+    h.press(cx, "enter", 1);
+    assert_eq!(service.asked().len(), before);
+    let sent = asks(&h, cx, &service, tab, "What does it do?", "I cannot say.").await;
+    assert_eq!(sent.matches("/hats").count(), 2, "what it had: {sent}");
+    assert!(!sent.contains("rain"), "{sent}");
+    // It can be taken out all the same, and goes nowhere then.
+    click_row(&h, cx, tab, "chip-passage");
+    assert_eq!(waits(&h, cx, tab), None);
+    stage(&h, cx, StageMove::ToggleLock(page));
+    let sent = asks(&h, cx, &service, tab, "And now?", "I cannot say.").await;
+    assert!(!sent.contains("rain"), "{sent}");
+}
+
+#[gpui_kit::test]
+async fn a_long_passage_is_cut_and_not_looked_for(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
+    // One that is read to see how long it is, and one of which that is known without.
+    for (path, n) in [("/some", 100), ("/all", 1000)] {
+        let long = "a word and ".repeat(n);
+        let page = document(&h, cx, &server, path, &["Above.", &long]).await;
+        let middle = in_square(&h, cx, page, |s, _| s.find("page").bounds().center());
+        press_at(&h, cx, middle);
+        h.press(cx, "secondary-a", 1);
+        assert_eq!(commands_offered(&h, cx), [true, false], "{path}");
+        act(&h, cx, Box::new(SearchSelection));
+        assert_eq!(active(&h, cx), page);
+        act(&h, cx, Box::new(AskSelection));
+        let tab = active(&h, cx);
+        assert_ne!(tab, page);
+        let says = waits(&h, cx, tab).unwrap();
+        let start = "The start of the passage you selected, cut. Press to take it out.";
+        assert!(says.starts_with(start) && says.ends_with("…”"), "{says}");
+        assert!(goes(&h, cx, tab).contains(", the start of the passage you selected"));
+        let sent = asks(&h, cx, &service, tab, "", "Words.").await;
+        assert!(sent.contains("Explain this passage"), "{sent}");
+        for tab in [tab, page] {
+            stage(&h, cx, StageMove::Close(tab));
+        }
+    }
+}
+
+#[gpui_kit::test]
 async fn no_other_service_is_asked_than_the_button_named(cx: &mut TestAppContext) {
     let (service, server) = (Service::start(), scripted::Server::default());
     let h = window_with(cx, &server, service.registry(), Rc::new(Keys));
@@ -2189,7 +2338,6 @@ async fn no_other_service_is_asked_than_the_button_named(cx: &mut TestAppContext
     assert_eq!(offered(&h, cx, page), BOTH);
     let at = in_square(&h, cx, page, |s, _| s.find("offer-ask").bounds().center());
     // That answer ends before the press, and no frame says so.
-    let asked = service.asked().len();
     press_after(&h, cx, at, |w, cx| {
         for (tab, stop) in [(first, true), (page, false)] {
             w.apply_stage(StageMove::Focus(tab), cx).expect("a square");
@@ -2198,15 +2346,14 @@ async fn no_other_service_is_asked_than_the_button_named(cx: &mut TestAppContext
             }
         }
     });
-    assert_eq!(service.asked().len(), asked);
     for tab in [first, second] {
-        assert!(!said(&h, cx, tab).contains("Explain this passage"));
+        assert_eq!(waits(&h, cx, tab), None);
     }
-    // Now one does, and that one is asked.
-    assert_eq!(offered(&h, cx, page), ["Ask ChatGPT beside", "Search"]);
-    service.says(200, &format!("{}{CHAT_END}", chat("Of wool.")));
+    // Now one does, and that one has it.
+    assert_eq!(offered(&h, cx, page), ["Ask ChatGPT…", "Search"]);
     click_row(&h, cx, page, "offer-ask");
-    shows(&h, cx, first, "Of wool.").await;
+    assert_eq!(waits(&h, cx, first), passage("/a", "A felt hat"));
+    assert_eq!(waits(&h, cx, second), None);
 }
 
 #[gpui_kit::test]
@@ -2241,6 +2388,23 @@ fn notice_of(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> Option<String
     label(h, cx, tab, "notice")
 }
 
+/// Takes the passage that waits in `tab` out with the keyboard.
+fn push_passage(h: &Harness, cx: &mut TestAppContext, tab: TabKey) {
+    let has_focus = |h: &Harness, cx: &mut TestAppContext| {
+        in_square(h, cx, tab, |s, _| {
+            s.find("chip-passage").focused() == Some(true)
+        })
+    };
+    for _ in 0..80 {
+        if has_focus(h, cx) {
+            h.press(cx, "enter", 1);
+            return;
+        }
+        h.press(cx, "tab", 1);
+    }
+    panic!("Tab does not come to the passage");
+}
+
 #[gpui_kit::test]
 async fn a_selection_can_be_asked_about_with_the_keyboard(cx: &mut TestAppContext) {
     let (service, server) = (Service::start(), scripted::Server::default());
@@ -2257,9 +2421,8 @@ async fn a_selection_can_be_asked_about_with_the_keyboard(cx: &mut TestAppContex
     press_at(&h, cx, middle);
     h.press(cx, "secondary-a", 1);
     assert_eq!(selected(&h, cx, page), "A felt hat");
-    let part = service.answers(200);
     for (row, opens) in [
-        ("command-ask-about-the-selection", 2),
+        ("command-ask-about-the-selection…", 2),
         ("command-search-for-the-selection", 3),
     ] {
         act(&h, cx, Box::new(ToggleMenu));
@@ -2267,8 +2430,21 @@ async fn a_selection_can_be_asked_about_with_the_keyboard(cx: &mut TestAppContex
         drawn(&h, cx);
         assert_eq!(on_screen(&h, cx).len(), opens);
         if opens == 2 {
-            part.send(&chat("Of wool."));
+            // As with the button nobody is asked before Enter, and the chip can be reached too.
             let talk = active(&h, cx);
+            for _ in 0..2 {
+                assert_eq!(waits(&h, cx, talk), passage("/a", "A felt hat"));
+                assert!(!h.update(cx, |w, _| w.has_asked()));
+                let field = field_with_focus(&h, cx);
+                push_passage(&h, cx, talk);
+                assert_eq!(waits(&h, cx, talk), None);
+                assert_eq!(field_with_focus(&h, cx), field, "they go on there");
+                stage(&h, cx, StageMove::Focus(page));
+                act(&h, cx, Box::new(AskSelection));
+            }
+            let part = service.answers(200);
+            h.press(cx, "enter", 1);
+            part.send(&chat("Of wool."));
             shows(&h, cx, talk, "Of wool.").await;
             assert!(sent_since(&service, 0).contains("A felt hat"));
             stage(&h, cx, StageMove::Focus(page));
@@ -2278,7 +2454,7 @@ async fn a_selection_can_be_asked_about_with_the_keyboard(cx: &mut TestAppContex
     shows(&h, cx, search, "Hats").await;
 }
 
-const LOCKED: [&str; 1] = ["Locked: nothing of it goes to a service"];
+const LOCKED: [&str; 1] = ["Locked"];
 
 #[gpui_kit::test]
 async fn a_locked_page_offers_no_ask(cx: &mut TestAppContext) {
@@ -2324,6 +2500,7 @@ async fn a_locked_page_offers_no_ask(cx: &mut TestAppContext) {
     let part = service.answers(200);
     click_row(&h, cx, page, "offer-ask");
     let talk = active(&h, cx);
+    h.press(cx, "enter", 1);
     part.send(&format!("{}{CHAT_END}", chat("It is 4711 EUR, or so.")));
     shows(&h, cx, talk, "or so.").await;
     select(&h, cx, talk, "or so");
@@ -2733,6 +2910,7 @@ async fn what_an_address_asks_for_goes_to_no_service(cx: &mut TestAppContext) {
     select(&h, cx, article, "A felt hat");
     service.says(200, &format!("{}{CHAT_END}", chat("Of wool.")));
     click_row(&h, cx, article, "offer-ask");
+    h.press(cx, "enter", 1);
     shows(&h, cx, first, "Of wool.").await;
     service.says(500, "{}");
     click_row(&h, cx, first, "question");
@@ -3075,6 +3253,7 @@ async fn a_service_without_a_key_compares_nothing_and_says_which_one_is_missing(
         select(&h, cx, page, "A felt hat");
         let part = service.answers(200);
         act(&h, cx, Box::new(AskSelection));
+        h.press(cx, "enter", 1);
         ends(&h, cx, tab, part, says).await;
         stage(&h, cx, StageMove::DockToBar(tab));
         tabs.push(tab);
