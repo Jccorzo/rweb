@@ -2383,6 +2383,15 @@ async fn all_that_is_the_browsers_is_told_to_who_cannot_see_it(cx: &mut TestAppC
         }
     });
 
+    // Each square has the same buttons: its header says which one it is of.
+    for tab in [one, two] {
+        let title = h.update(cx, |w, _| w.tabs().tab(tab).unwrap().title());
+        let header = in_square(&h, cx, tab, |s, _| s.find("header"));
+        assert_eq!(header.role(), Some(Role::Toolbar));
+        assert_eq!(header.label(), Some("Header"));
+        assert_eq!(header.description(), Some(&*title));
+    }
+
     // What a tab in the bar is about is said apart from its title, and so is which one a button closes.
     let title = h.update(cx, |w, _| w.tabs().tab(one).unwrap().title());
     let says = |h: &Harness, cx: &mut TestAppContext| {

@@ -305,6 +305,10 @@ impl BrowserWindow {
         let header = div()
             .id("header")
             .test_support()
+            // Each square has these buttons: which one they are of is said with them.
+            .role(Role::Toolbar)
+            .aria_label("Header")
+            .aria_description(tab.title())
             .group(HEADER)
             .on_any_mouse_down(cx.listener(|w, _, window, cx| w.chrome_pressed(window, cx)))
             .relative()
