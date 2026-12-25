@@ -586,6 +586,11 @@ fn a_find_goes_through_every_square_on_screen() {
     assert_eq!(search_all(&mut tabs), tabs.desks().on_screen());
     assert_eq!(tabs.find_label(), "3 hits · 2 squares");
     assert_eq!(tabs.found_in(4).unwrap().matches, 1);
+    // The next match is in the active square, until one was gone to.
+    assert_eq!(tabs.find_step(true), Some((4, 0)));
+    go(&mut tabs, StageMove::Focus(2));
+    assert_eq!(tabs.find_step(true), Some((2, 0)));
+    assert_eq!(tabs.find_step(false), Some((2, 1)));
 
     // One that comes on the screen is searched, one that goes does not count.
     let pull = StageMove::PullToStage {
@@ -604,7 +609,7 @@ fn a_find_goes_through_every_square_on_screen() {
     // A narrow window shows the active one alone.
     go(&mut tabs, StageMove::Focus(4));
     go(&mut tabs, StageMove::Resized(NARROW_PX));
-    assert_eq!(tabs.find_label(), "1 hit · 1 square");
+    assert_eq!(tabs.find_label(), "1 match");
     go(
         &mut tabs,
         StageMove::SetMobileMode(MobileStageMode::TwoUpSplit),
@@ -710,7 +715,7 @@ fn a_page_that_comes_in_parts_is_searched_as_it_comes() {
     let doc = (0..3).fold(doc, |doc, _| doc.block(DocBlock::text("a part")));
     let parts = support::content_parts("/doc", &doc, &[1]);
     let (mut nav, pipe) = open(&mut tabs, "/doc");
-    for (part, found) in [(0, ""), (1, "1 hit · 1 square"), (2, "3 hits · 1 square")] {
+    for (part, found) in [(0, ""), (1, "1 match"), (2, "3 matches")] {
         pipe.push(&parts[part]);
         assert!(support::poll_on(&mut nav.future).is_none());
         assert_eq!(label(&mut tabs), found);
@@ -728,7 +733,7 @@ fn a_page_that_comes_in_parts_is_searched_as_it_comes() {
     label(&mut tabs);
     pipe.push(&page.frame);
     assert!(support::poll_on(&mut nav.future).is_none());
-    assert_eq!(label(&mut tabs), "1 hit · 1 square");
+    assert_eq!(label(&mut tabs), "1 match");
 }
 
 #[test]
@@ -743,18 +748,18 @@ fn an_interactive_page_is_searched_again_when_it_changes() {
     fixture::drive(tabs.active_mut(), nav);
     find(&mut tabs, "box");
     assert_eq!(search_all(&mut tabs), [1]);
-    assert_eq!(tabs.find_label(), "1 hit · 1 square");
+    assert_eq!(tabs.find_label(), "1 match");
     // It draws what it was told.
     assert!(fixture::click(tabs.active_mut(), "box").is_none());
     assert_eq!(search_all(&mut tabs), [1]);
-    assert_eq!(tabs.find_label(), "2 hits · 1 square");
+    assert_eq!(tabs.find_label(), "2 matches");
     // The user opens a part of it, which it is not told.
     find(&mut tabs, "more");
     assert_eq!(search_all(&mut tabs), [1]);
-    assert_eq!(tabs.find_label(), "1 hit · 1 square");
+    assert_eq!(tabs.find_label(), "1 match");
     assert!(fixture::click(tabs.active_mut(), "open").is_none());
     assert_eq!(search_all(&mut tabs), [1]);
-    assert_eq!(tabs.find_label(), "2 hits · 1 square");
+    assert_eq!(tabs.find_label(), "2 matches");
 }
 
 #[test]

@@ -204,9 +204,16 @@ impl Tabs {
         self.find.found_in(tab, &self.shown())
     }
 
-    /// What the find through the stage found in all of it ([`StageFind::total_label`]).
+    /// What the find through the stage found in all of it ([`StageFind::label`]).
     pub fn find_label(&self) -> String {
-        self.find.total_label(&self.shown())
+        self.find.label(&self.shown())
+    }
+
+    /// The match the find through the stage goes to next, or before that when not `forward`, and
+    /// the square it is in ([`StageFind::step`]).
+    pub fn find_step(&self, forward: bool) -> Option<(TabKey, usize)> {
+        let active = self.desks.current().active();
+        self.find.step(forward, active, &self.shown())
     }
 
     /// Opens an empty tab after the others and makes it active, alone on the stage; its index.
