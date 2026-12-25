@@ -569,6 +569,24 @@ impl Asking {
         self.load(&opened)
     }
 
+    /// Has tab `tab` fetch the page at `path`, `data`, ahead of a link to it, and the site answer the same
+    /// when it is gone to.
+    fn fetches_ahead(&mut self, tab: TabKey, path: &str, data: &PageData) {
+        let mut ahead = FrameEncoder::new(StreamFlags::FRAME_ONLY);
+        let header = RouteHeader {
+            target: path.into(),
+            capabilities: CapabilityMask::EMPTY,
+        };
+        ahead.push(&Frame::RouteHeader(header)).unwrap();
+        let bytes = sites::frames::compress(&data.encode().unwrap());
+        ahead.push(&Frame::Document(bytes)).unwrap();
+        self.site
+            .answer(path, Reply::frames(ahead.finish().unwrap()));
+        block_on(self.tabs.tab(tab).unwrap().fetch_ahead(path).unwrap());
+        let whole = sites::frames::data_page(path, data);
+        self.site.answer(path, Reply::frames(whole));
+    }
+
     /// Loads the pages of what was opened: the first of its tabs.
     fn load(&mut self, opened: &Launched) -> TabKey {
         for (tab, target) in &opened.opens {
@@ -1420,6 +1438,55 @@ fn what_an_address_asks_for_goes_to_no_service() {
         (told.title.as_str(), told.url.as_str()),
         ("What is open?", "")
     );
+}
+
+#[test]
+fn a_page_that_is_still_there_is_told_with_its_own_address() {
+    let mut w = Asking::new();
+    let page = w.page("/hats", "a felt hat");
+    w.has("/bank", "Balance 4711 EUR", &[]);
+    let talk = w.talk(ProviderId::Local);
+    let host = w.site.origin.strip_prefix("http://").unwrap().to_owned();
+    // What is told of it, by a passage and in a question with the squares on screen.
+    let says = |w: &mut Asking, says: &str, at: &str, not: &str| {
+        let told = w.passage(page, "that is selected").passage.unwrap();
+        assert_eq!(told.title, format!("{host}{at}"));
+        assert_eq!(told.url, format!("http://{host}{at}"));
+        let before = w.service.asked().len();
+        w.follow_up(talk, "What is open?", "That.");
+        let asked = w.service.asked()[before].body["messages"].clone();
+        let last = asked.as_array().unwrap().last().unwrap()["content"].to_string();
+        assert!(last.contains(says) && last.contains(at), "{last}");
+        assert!(!last.contains(not), "{last}");
+    };
+    says(&mut w, "a felt hat", "/hats", "/bank");
+    let follow = |w: &mut Asking, to: &str| {
+        let tab = w.tabs.tab_mut(page).unwrap();
+        tab.follow_link(to).unwrap()
+    };
+    // While the next one is on its way, and when it was stopped before it came.
+    let nav = follow(&mut w, "/bank");
+    says(&mut w, "a felt hat", "/hats", "/bank");
+    drop(nav);
+    w.tabs.tab_mut(page).unwrap().stop();
+    assert_eq!(w.path(page), "/bank", "what the user went to");
+    says(&mut w, "a felt hat", "/hats", "/bank");
+    // Once it is there it is that one, also below what says that one after it did not come.
+    for (to, not) in [("/bank", "/hats"), ("/nowhere", "/nowhere")] {
+        let nav = follow(&mut w, to);
+        settle(w.tabs.tab_mut(page).unwrap(), nav);
+        assert_eq!(w.path(page), to);
+        says(&mut w, "4711", "/bank", not);
+    }
+    // What was fetched ahead shows at once, and is told as where it is.
+    w.has("/b", "a straw hat", &["/c"]);
+    let nav = w.tabs.tab_mut(page).unwrap();
+    let nav = nav.open(Address::parse(&format!("http://{host}/b")).unwrap());
+    settle(w.tabs.tab_mut(page).unwrap(), nav);
+    let coats = PageData::Document(Document::new().block(DocBlock::text("a long coat")));
+    w.fetches_ahead(page, "/c", &coats);
+    let _nav = follow(&mut w, "/c");
+    says(&mut w, "a long coat", "/c", "a straw hat");
 }
 
 #[test]
@@ -2333,18 +2400,7 @@ fn a_page_that_is_locked_or_left_out_is_not_even_drawn_for_a_question() {
     // It is fetched ahead, so it changes hands when it is drawn for the first time after its load:
     // that shows.
     let bank = PageData::Document(Document::new().block(DocBlock::text("Balance 4711 EUR")));
-    let mut ahead = FrameEncoder::new(StreamFlags::FRAME_ONLY);
-    let header = RouteHeader {
-        target: "/b".into(),
-        capabilities: CapabilityMask::EMPTY,
-    };
-    ahead.push(&Frame::RouteHeader(header)).unwrap();
-    let data = sites::frames::compress(&bank.encode().unwrap());
-    ahead.push(&Frame::Document(data)).unwrap();
-    w.site.answer("/b", Reply::frames(ahead.finish().unwrap()));
-    block_on(w.tabs.tab(page).unwrap().fetch_ahead("/b").unwrap());
-    w.site
-        .answer("/b", Reply::frames(sites::frames::data_page("/b", &bank)));
+    w.fetches_ahead(page, "/b", &bank);
     let tab = w.tabs.tab_mut(page).unwrap();
     let nav = tab.follow_link("/b").unwrap();
     settle(tab, nav);
