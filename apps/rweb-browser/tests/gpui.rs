@@ -1328,7 +1328,7 @@ async fn a_failed_page_shows_why_and_retry_recovers(cx: &mut TestAppContext) {
 async fn a_slow_response_after_another_navigation_is_dropped(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
     let h = open(cx, Rc::new(server.clone()));
-    let (answer, pipe) = scripted::Answer::fed();
+    let (answer, pipe) = scripted::Answer::awaited();
     server.answer("/slow", answer);
     server.answer(
         "/fast",

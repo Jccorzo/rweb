@@ -36,7 +36,9 @@
 //! detached tasks and report to [`BrowserTab::tasks_done`]. The embedder's requests
 //! (clipboard, file picker, an address for the system browser), prompt changes and what web
 //! surfaces sent wake one service task, which answers them with the window's services and
-//! hands the surfaces' events to their tabs ([`Tabs::serve_web`]).
+//! hands the surfaces' events to their tabs ([`Tabs::serve_web`]). While a load has nothing to show,
+//! what the window says of it changes with nothing but the time: each tab on screen that waits so has
+//! one timer for that, set by the frame that was made last.
 //!
 //! # HTML pages
 //!
@@ -48,7 +50,7 @@
 //! window, and clicking the browser's own chrome takes the keyboard focus back from them.
 //! Under a web view the window draws a placeholder naming the page (what shows while an
 //! overlay hides it). Without a backend the page area says the page is HTML and this build
-//! cannot show it. A blocked page says why.
+//! cannot show it. A blocked page says why ([`crate::trouble`] has the words).
 //!
 //! # Overlays
 //!
@@ -83,6 +85,7 @@ mod find;
 mod images;
 mod keys;
 mod marks;
+mod no_page;
 mod overlay;
 pub mod page;
 mod run;
@@ -276,6 +279,9 @@ struct TabWork {
     changes: Option<(TabId, Task<()>)>,
     /// The wait for the pointer to rest on what has a tooltip.
     tip_wait: Option<Task<()>>,
+    /// The wait until its load looks different though nothing more of it came, while it is on screen
+    /// ([`BrowserWindow::await_look`]).
+    look: Option<Task<()>>,
 }
 
 impl TabWork {
@@ -325,6 +331,8 @@ struct TabUi {
     awaited: Option<ScrollAnchor>,
     /// What find found in the interactive page shown, as it is marked there, and where it is in that.
     find: PageFind,
+    /// What the browser says where there is no page.
+    said: no_page::Said,
     /// The focus of its elements.
     focus: scroll::PageFocus,
     /// What the last frame drew of its dialogs, popovers and menus.
@@ -416,9 +424,11 @@ impl TabUi {
         self.shown.is_some() && self.scrolls.is_none() && self.scene.is_none()
     }
 
-    /// Whether `handle` is that of something its page shows.
+    /// Whether `handle` is that of something its page shows, or of what the browser says where there is
+    /// none.
     fn holds(&self, handle: &FocusHandle, cx: &App) -> bool {
         self.focus.has(handle)
+            || self.shown.is_none() && self.said.has(handle)
             || self.inputs.has(handle, cx)
             || self.shows_document() && self.document.focus_handle(cx) == *handle
     }
@@ -437,7 +447,8 @@ impl TabUi {
 
     /// The browser gave the focus back to what had it in the page. That is no step of the user's: the
     /// page does not scroll for it, and no tooltip shows.
-    fn focus_returned(&self, window: &Window, cx: &App) {
+    fn focus_returned(&mut self, window: &Window, cx: &App) {
+        self.said.focus_returned(window);
         let node = self.inputs.focused(window, cx);
         let Some(node) = node.or_else(|| self.focus.node(window, cx)) else {
             return;
@@ -848,6 +859,7 @@ impl BrowserWindow {
                     scrolls: None,
                     awaited: None,
                     find: PageFind::default(),
+                    said: no_page::Said::new(cx),
                     focus: scroll::PageFocus::default(),
                     overs: overlay::Overs::default(),
                     tips: overlay::SharedTips::default(),

@@ -950,6 +950,22 @@ Nothing is on crates.io; every crate has `publish = false`.
   - what is found in an interactive page is marked in its texts and moves nothing there. A match gone to
     comes into view through every container it is in, and stays the current one while the page changes
     around it.
+- `apps/rweb-browser`: where there is no page the browser says why in plain words (`docs/BROWSER.md`, "Where
+  there is no page"), which `rweb_browser::trouble` chooses for every kind of failure:
+  - a load with nothing to show says after a second what it waits for, and after ten without an answer that
+    there is none yet, with a button that stops it. A piece runs along the line of its header until the server
+    answers (`urlbar::Progress::Answered`), about ten times a second, and stands where the system asks for
+    less motion;
+  - a load that was stopped with no page to show is `LoadState::Stopped` and `PageView::Stopped`: the page
+    area says so, with Try again and Back. It was an empty tab;
+  - a failure has a title and one sentence, chosen by its type: that nothing is running at an address, that
+    there is no site of a name, that an answer took too long, that a connection is not secure, that a page
+    does not exist, that a page needs a newer browser. What the server said of it is quoted, and the text of
+    the error opens below a line, `Details`. Try again is there only where it can help;
+  - a load that is redirected to another site, or answered with an HTML page, is never shown as one that
+    failed on the way;
+  - `BrowserTab::wait` says how long a load has run, by the runtime's clock, and whether anything came back,
+    and `BrowserTab::asked` which address was asked last, where a redirect led to another origin.
 - `rweb-flow`, for an embedder that shows several documents, or none:
   - `Flow` and `DocumentFlow`: `mark_find` marks what is found and scrolls nothing, `find_from_here` goes to
     the first match from where the reader is, and `find_to` to one by its number. The view sends no event
@@ -1009,6 +1025,30 @@ Nothing is on crates.io; every crate has `publish = false`.
   gives way to another, until the user closes it. Opened again, it searches for what its field holds.
   `BrowserWindow::find_bar`, `find::FindBar` and `find::FindEvent` are gone: `Tabs::stage_find` says what
   is searched for, and `Tabs::found_in` and `Tabs::find_label` what was found.
+- `apps/rweb-browser`: `rweb_browser::tab::error_heading` is gone: `trouble::Trouble` has the title of an error,
+  the rest of what is said of it, and whether trying again can help. An address or a service that is refused
+  is told apart from "this computer", which was "this machine". A guest that did not run failed at one of two
+  more steps: `GuestStep::Newer` where the page needs a newer browser, as `guest::check_offer` says, and
+  `GuestStep::Request` where the request for its module did not complete.
+- `rweb-runtime`: a request that failed has a kind, so that nobody has to read its text:
+  - `transport::FetchError` is made with `FetchError::new(kind, message)` and has `kind()`; it was a tuple
+    of its text, which `to_string()` still is. `FetchErrorKind` is `Refused`, `NameUnknown`, `TimedOut`,
+    `Certificate`, `Unreadable`, `Redirect` or `Other`; a fetcher that cannot tell says `Other`. What the
+    native fetcher means by each is in `docs/RUNTIME.md`;
+  - `LoadError::Fetch` and `guest::ModuleFetchError::Fetch` hold that error, and not its text.
+    `LoadError::Status` has the message of a server that answers a page that does not exist with a
+    `SERVER_ERROR` frame, which was not read. A tab waits for it a second at most, by the embedder's timer;
+  - `tab::TabError::Load` has the path and the `LoadError`; it was a diagnostic with their text, and reads the
+    same. `TabError::Server` has the path as well;
+  - `tab::NoGuest` has `Newer` and `Refused`, for an embedder that does not run the module a page came with,
+    and is no longer `Copy`;
+  - `TabState::Fetching` says whether the server has answered (`TabEvent::Answered`), before anything of the
+    page is there;
+  - `TabState::Held` has no `last_good`: a data page left for an interactive one does not come back while the
+    page after that loads, nor when that load is stopped or fails;
+  - where a host has several addresses, one that this computer has no way to does not hide that another refused
+    the connection;
+  - what is said of a target that may not be opened names "this computer", which was "this machine".
 - `rweb-flow`: a new document while a find is active keeps the current match, when its block stayed, and
   the place: `set_document` scrolled to a match. `Finder::apply` takes no block to start from and leaves
   no match current, and `TextLayout::paint` takes the matches to mark behind the text, and what of its
@@ -1044,7 +1084,7 @@ Nothing is on crates.io; every crate has `publish = false`.
   `X-Rweb-Data`, `X-Rweb-Mode: code` and `/_rweb/sym/` are retired, never reused; a stream of
   another major is refused at its header, and the browser shows a page saying whether the site
   or the browser is out of date (`VersionSkew`, `TabError::Version`,
-  `rweb_browser::tab::error_heading`). The server is built from the manifest, the native
+  `rweb_browser::trouble`). The server is built from the manifest, the native
   pages and server functions and the guest module (`AppBundle::new(manifest)`; the projector,
   the slicer, the source sets and the build step are gone), a schema hash is the function's
   name and the module's hash (`rweb_server::build::schema_hash`), and a stale call gets a short
