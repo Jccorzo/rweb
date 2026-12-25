@@ -263,6 +263,32 @@ impl SearchTemplate {
     pub fn address(&self, query: &str) -> Result<Address, Refused> {
         Address::parse(&self.0.replace(QUERY_PLACE, &percent_encoded(query)))
     }
+
+    /// The query whose results are at `address`: the other way round of [`SearchTemplate::address`].
+    /// What stands before and after the query is the template's; more parameters may follow, which a
+    /// site adds to the links of its results. `None` for any other address, and for no query.
+    fn query_of(&self, address: &Address) -> Option<String> {
+        let own = Address::parse(&self.0).ok()?;
+        let (before, after) = own.path.split_once(QUERY_PLACE)?;
+        if !own.origin.eq_ignore_ascii_case(&address.origin) {
+            return None;
+        }
+        let rest = address.path.strip_prefix(before)?;
+        // A query ends where its parameter does, or in the path where its segment does: the marks of
+        // that are encoded in it.
+        let in_parameter = before.contains('?');
+        let marks: &[char] = if in_parameter { &['&'] } else { &['/', '?'] };
+        let until = |text: &str| text.find(marks).unwrap_or(text.len());
+        let (value, rest) = rest.split_at(until(rest));
+        let (end, after) = after.split_at(until(after));
+        let more = rest.strip_prefix(after)?;
+        let next = if own.path.contains('?') { '&' } else { '?' };
+        if !more.is_empty() && !more.starts_with(next) {
+            return None;
+        }
+        let query = percent_decoded(value.strip_suffix(end)?, in_parameter)?;
+        (!query.is_empty()).then_some(query)
+    }
 }
 
 /// `text` for any part of a URL: every byte but RFC 3986's unreserved characters as `%XX`.
@@ -276,6 +302,25 @@ pub(crate) fn percent_encoded(text: &str) -> String {
         }
     }
     out
+}
+
+/// What `text`, a part of a URL, stands for: every `%XX` as its byte and, in a parameter
+/// (`in_parameter`), every `+` as the space a form writes so. `None` when a `%` has no two digits
+/// after it, or the bytes are not UTF-8.
+fn percent_decoded(text: &str, in_parameter: bool) -> Option<String> {
+    let mut out = Vec::with_capacity(text.len());
+    let mut bytes = text.bytes();
+    while let Some(b) = bytes.next() {
+        out.push(match b {
+            b'%' => {
+                let mut digit = || char::from(bytes.next()?).to_digit(16);
+                u8::try_from(digit()? * 16 + digit()?).ok()?
+            }
+            b'+' if in_parameter => b' ',
+            b => b,
+        });
+    }
+    String::from_utf8(out).ok()
 }
 
 /// How a service is reached.
@@ -570,6 +615,16 @@ impl ProviderRegistry {
             (_, Some(service)) => Ok(LaunchTarget::Ask(service)),
             (_, None) => Err(LaunchRefused::NotOffered(id)),
         }
+    }
+
+    /// The web search whose results are at `address`, and the query they are for: what
+    /// [`ProviderRegistry::target`] opened, or another page of the same results. Of two searches it
+    /// could be, the one offered first.
+    pub fn search_of(&self, address: &Address) -> Option<(ProviderId, String)> {
+        self.specs().find_map(|spec| match &spec.kind {
+            ProviderKind::WebSearch { template } => Some((spec.id, template.query_of(address)?)),
+            ProviderKind::CloudAi { .. } | ProviderKind::LocalAi { .. } => None,
+        })
     }
 }
 
@@ -1038,6 +1093,189 @@ mod tests {
             own.address("../x@y").unwrap().url(),
             "http://127.0.0.1:4000/search/..%2Fx%40y"
         );
+    }
+
+    /// The search of `registry` whose results are at `url`.
+    fn search_of(registry: &ProviderRegistry, url: &str) -> Option<(ProviderId, String)> {
+        registry.search_of(&Address::parse(url).unwrap())
+    }
+
+    /// The services with a search of the user's own at `url`.
+    fn with_search(url: &str) -> ProviderRegistry {
+        configured(&[(vars::SEARCH_URL, url)]).unwrap()
+    }
+
+    #[test]
+    fn a_results_page_is_known_by_its_address() {
+        let registry = ProviderRegistry::default();
+        let own = with_search("https://S.test/find?lang=en&q={q}&n=10#results");
+        let path = with_search("http://127.0.0.1:4000/find/{q}/all");
+        let last = with_search("https://s.test/find/{q}");
+        let within = with_search("https://s.test/?q={q}+site:docs.test");
+        for (registry, url, id, query) in [
+            (&registry, "https://kagi.com/search?q=tide", Kagi, "tide"),
+            // The browser writes a space as `%20`, and a form as `+`.
+            (
+                &registry,
+                "https://www.google.com/search?q=high%20tide",
+                Google,
+                "high tide",
+            ),
+            (
+                &registry,
+                "https://www.google.com/search?q=1%2B1+%c3%a9",
+                Google,
+                "1+1 é",
+            ),
+            // Another page of the same results, and a part of it.
+            (
+                &registry,
+                "https://www.google.com/search?q=and/or?&start=10&hl=en",
+                Google,
+                "and/or?",
+            ),
+            (
+                &registry,
+                "HTTPS://DuckDuckGo.com:443?q=tide&ia=web#more",
+                DuckDuckGo,
+                "tide",
+            ),
+            // One of the user's own.
+            (
+                &own,
+                "https://s.test/find?lang=en&q=tide&n=10",
+                Custom,
+                "tide",
+            ),
+            (
+                &own,
+                "https://s.test/find?lang=en&q=tide&n=10&page=2",
+                Custom,
+                "tide",
+            ),
+            (&own, "https://duckduckgo.com/?q=tide", DuckDuckGo, "tide"),
+            // In a path a `+` is one.
+            (
+                &path,
+                "http://127.0.0.1:4000/find/1+1%2F2/all",
+                Custom,
+                "1+1/2",
+            ),
+            (
+                &path,
+                "http://127.0.0.1:4000/find/tide/all?page=2",
+                Custom,
+                "tide",
+            ),
+            (&last, "https://s.test/find/tide?page=2", Custom, "tide"),
+            (
+                &within,
+                "https://s.test/?q=high%20tide+site:docs.test&page=2",
+                Custom,
+                "high tide",
+            ),
+        ] {
+            assert_eq!(
+                search_of(registry, url),
+                Some((id, query.to_owned())),
+                "{url}"
+            );
+        }
+        // Whoever made the address, a host has no case.
+        let typed = Address {
+            origin: "https://Kagi.com".into(),
+            path: "/search?q=tide".into(),
+        };
+        assert_eq!(registry.search_of(&typed), Some((Kagi, "tide".to_owned())));
+        for (registry, url) in [
+            // Another place, or another way to it.
+            (&registry, "https://shop.test/search?q=tide"),
+            (&registry, "https://www.kagi.com/search?q=tide"),
+            (&registry, "https://kagi.com:8443/search?q=tide"),
+            (&registry, "http://localhost/search?q=tide"),
+            (&registry, "https://kagi.com/images?q=tide"),
+            (&registry, "https://kagi.com/search"),
+            (&registry, "https://kagi.com/search?query=tide"),
+            (&registry, "https://kagi.com/search?x=1#?q=tide"),
+            (&own, "https://s.test/find?lang=de&q=tide&n=10"),
+            (&own, "https://s.test/find?lang=en&q=tide"),
+            (&own, "https://s.test/find?lang=en&q=tide&n=100"),
+            (&path, "http://127.0.0.1:4000/find/tide/all/2"),
+            (&path, "http://127.0.0.1:4000/find/tide/2/all"),
+            (&path, "http://127.0.0.1:4000/find/tide"),
+            (&last, "https://s.test/find/tide/2"),
+            (&within, "https://s.test/?q=tide"),
+            // No query.
+            (&registry, "https://kagi.com/search?q="),
+            (&registry, "https://kagi.com/search?q=&page=2"),
+            (&last, "https://s.test/find/"),
+            (&within, "https://s.test/?q=+site:docs.test"),
+            // It is no text: not UTF-8, or not encoded as a URL is.
+            (&registry, "https://kagi.com/search?q=%E9"),
+            (&registry, "https://kagi.com/search?q=%C3"),
+            (&registry, "https://kagi.com/search?q=100%"),
+            (&registry, "https://kagi.com/search?q=%4"),
+            (&registry, "https://kagi.com/search?q=%+1"),
+            (&registry, "https://kagi.com/search?q=%zz"),
+        ] {
+            assert_eq!(search_of(registry, url), None, "{url}");
+        }
+        // Two could have made it: the first of those offered.
+        let twice = with_search("https://kagi.com/search?q={q}");
+        assert_eq!(
+            search_of(&twice, "https://kagi.com/search?q=tide"),
+            Some((Kagi, "tide".to_owned()))
+        );
+    }
+
+    #[test]
+    fn every_query_is_read_from_the_address_it_gave() {
+        let queries = [
+            " ",
+            "+",
+            "a b",
+            " a+b ",
+            "100%",
+            "%41",
+            "%",
+            "a&q=b&",
+            "=",
+            "#a?b/c",
+            "../x@y",
+            "//",
+            "{q}",
+            "é€😀\u{10FFFF}",
+            "\0\t\r\n\u{7f}\u{202e}",
+            "&n=10",
+            "site:docs.test",
+            "all",
+            &"é".repeat(MAX_SEARCH_QUERY_BYTES / 2),
+        ];
+        for url in [
+            "https://s.test/find?q={q}",
+            "https://s.test?{q}",
+            "s.test/find?lang=en&q={q}&n=10#top",
+            "https://S.test:8443/find?q=\"{q}\"+site:docs.test",
+            "https://s.test/{q}",
+            "http://127.0.0.1:4000/find/{q}/all?n=10",
+            "https://s.test/find/{q}41.html",
+        ] {
+            let registry = with_search(url);
+            for (id, query) in registry
+                .specs()
+                .filter(|s| s.id.class() == ProviderClass::Web)
+                .flat_map(|s| queries.map(|q| (s.id, q)))
+            {
+                let Ok(LaunchTarget::Results(address)) = registry.target(id, query) else {
+                    panic!("{url}: {query:?}")
+                };
+                assert_eq!(
+                    registry.search_of(&address),
+                    Some((id, query.to_owned())),
+                    "{address}"
+                );
+            }
+        }
     }
 
     #[test]
