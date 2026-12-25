@@ -1188,7 +1188,7 @@ impl BrowserWindow {
             DockEdge::Top | DockEdge::Left => [bar, rest],
             DockEdge::Bottom | DockEdge::Right => [rest, bar],
         };
-        let cards = self.render_cards(now, window);
+        let cards = self.render_cards(now, window, cx);
         if self.motion.is_moving(now) {
             window.request_animation_frame();
         }

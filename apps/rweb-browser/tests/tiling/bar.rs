@@ -6,7 +6,7 @@
 
 use gpui_kit::{Modifiers, ModifiersChangedEvent, ScrollDelta, point};
 use rweb_browser::bsp::{STAGE_PAD_PX, TileRect};
-use rweb_browser::desks::DockEdge;
+use rweb_browser::desks::{DockEdge, MobileStageMode};
 
 use super::*;
 
@@ -2291,6 +2291,174 @@ async fn a_tab_called_back_before_its_card_landed_is_there_at_once(cx: &mut Test
             stage(&h, cx, pull(one));
         }
     }
+}
+
+/// Where element `id` in the square of `tab` is in the frame that was drawn last, while that is drawn.
+fn part(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    tab: TabKey,
+    id: &'static str,
+) -> Option<Point<Pixels>> {
+    h.frame(cx, |w, _| {
+        w.try_find(("square", tab))?;
+        let found = w.within(("square", tab)).try_find(id)?;
+        Some(found.bounds().center())
+    })
+}
+
+fn is_in(at: TileRect, point: Point<Pixels>) -> bool {
+    at.contains((point.x.into(), point.y.into()))
+}
+
+#[gpui_kit::test]
+async fn a_press_on_a_card_is_for_nothing_that_is_under_it(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft", "/counter"]).await;
+    let [two, one] = tabs[..] else { panic!() };
+    click(&h, cx, two, "draft");
+    let field = field_with_focus(&h, cx);
+    let stage_top = h.frame(cx, |w, _| w.find("stage").bounds().top());
+    let state = |h: &Harness, cx: &mut TestAppContext| {
+        let squares = on_screen(h, cx);
+        (text(h, cx, one, "n"), is_locked(h, cx, one), squares)
+    };
+    // One that comes to the stage is there at once, and has the focus.
+    let mut pressed = Vec::new();
+    for ms in [40, 60, 80, 100, 150, 200] {
+        for id in ["inc", "url", "lock", "solo", "dock"] {
+            stage(&h, cx, StageMove::DockToBar(two));
+            begin(&h, cx, pull(two));
+            turn(&h, cx, ms);
+            let (over, under) = (card(&h, cx, two).unwrap(), part(&h, cx, one, id));
+            let at = under.filter(|at| is_in(over, *at) && at.y > stage_top);
+            if let Some(at) = at {
+                let case = format!("{id} after {ms}");
+                let was = state(&h, cx);
+                press_at(&h, cx, at);
+                cx.run_until_parked();
+                assert_eq!(state(&h, cx), was, "{case}");
+                assert!(!is_typing(&h, cx, one), "{case}");
+                assert_eq!(card(&h, cx, two), None, "{case}");
+                assert_eq!(active(&h, cx), two, "{case}");
+                assert_eq!(field_with_focus(&h, cx), field, "{case}");
+                pressed.push(id);
+            }
+            rest(&h, cx);
+        }
+    }
+    eprintln!("DBG {pressed:?}");
+    assert!(pressed.contains(&"inc"), "{pressed:?}");
+    assert!(pressed.iter().any(|id| *id != "inc"), "{pressed:?}");
+
+    // One that goes to the bar goes on, and nothing else happens.
+    let swap = StageMove::PullToStage {
+        tab: two,
+        drop: Some((one, DropAction::Swap)),
+        ratio: None,
+    };
+    let mut pressed = 0;
+    for ms in [20, 40, 60, 80, 100] {
+        begin(&h, cx, StageMove::DockToBar(two));
+        turn(&h, cx, ms);
+        let (over, at) = (
+            card(&h, cx, two).unwrap(),
+            part(&h, cx, one, "inc").unwrap(),
+        );
+        if is_in(over, at) && at.y > stage_top {
+            let was = state(&h, cx);
+            press_at(&h, cx, at);
+            cx.run_until_parked();
+            assert_eq!(state(&h, cx), was, "after {ms}");
+            assert_eq!(card(&h, cx, two), Some(over), "after {ms}");
+            pressed += 1;
+        }
+        stage(&h, cx, pull(two));
+        if ms == 20 {
+            // On the side its card crosses the other from.
+            stage(&h, cx, swap.clone());
+        }
+    }
+    assert!(pressed > 0);
+
+    // Of several that come, the one that is pressed is there and is the active one, and the others go on.
+    let more = open_tabs(&h, cx, 1)[0];
+    stage(&h, cx, StageMove::Solo(one));
+    begin(&h, cx, StageMove::Spread);
+    turn(&h, cx, 200);
+    let at = card(&h, cx, two).unwrap().center();
+    press_at(&h, cx, point(px(at.0), px(at.1)));
+    assert_eq!(card(&h, cx, two), None);
+    assert_eq!(active(&h, cx), two);
+    assert!(card(&h, cx, more).is_some());
+    assert_eq!(field_with_focus(&h, cx), field);
+}
+
+#[gpui_kit::test]
+async fn a_click_where_squares_cross_counts_in_the_upper_one(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/counter", "/counter"]).await;
+    let [one, two] = tabs[..] else { panic!() };
+    let count = |h: &Harness, cx: &mut TestAppContext| {
+        [one, two].map(|tab| text(h, cx, tab, "n").parse::<u32>().unwrap())
+    };
+    let mut clicked = 0;
+    for ms in [40, 60, 76, 80, 100, 120] {
+        let swap = StageMove::PullToStage {
+            tab: two,
+            drop: Some((one, DropAction::Swap)),
+            ratio: None,
+        };
+        begin(&h, cx, swap);
+        turn(&h, cx, ms);
+        // The one drawn after the other is above that.
+        let shown = on_screen(&h, cx);
+        let (lower, upper) = (shown[0], shown[1]);
+        let at = part(&h, cx, upper, "inc").unwrap();
+        if is_in(square(&h, cx, lower).unwrap(), at) {
+            let was = count(&h, cx);
+            press_at(&h, cx, at);
+            cx.run_until_parked();
+            let clicks = [one, two].map(|tab| u32::from(tab == upper));
+            let now = [was[0] + clicks[0], was[1] + clicks[1]];
+            assert_eq!(count(&h, cx), now, "after {ms}");
+            assert_eq!(active(&h, cx), upper);
+            clicked += 1;
+        }
+        rest(&h, cx);
+    }
+    assert!(clicked > 1, "{clicked}");
+
+    // What a page asks for is not granted with a click on the square that lies over it.
+    let clipboard = CapabilityMask::EMPTY.with(Capability::ClipboardRead);
+    fixture::serve_page(&server, "/draft", "/draft", clipboard);
+    let asks = beside(&h, cx, "/draft").await;
+    fixture::serve_page(&server, "/tall", "/tall", CapabilityMask::EMPTY);
+    let last = beside(&h, cx, "/tall").await;
+    resize(&h, cx, 700., 700.);
+    let two_up = StageMove::SetMobileMode(MobileStageMode::TwoUpSplit);
+    stage(&h, cx, two_up);
+    let mut clicked = 0;
+    for ms in [0, 20, 40] {
+        for id in ["prompt-deny", "prompt-allow-page", "prompt-allow-session"] {
+            stage(&h, cx, StageMove::Focus(two));
+            assert_eq!(on_screen(&h, cx), [two, asks]);
+            begin(&h, cx, StageMove::Focus(last));
+            turn(&h, cx, ms);
+            assert_eq!(on_screen(&h, cx), [asks, last]);
+            let at = part(&h, cx, asks, id).unwrap();
+            if is_in(square(&h, cx, last).unwrap(), at) {
+                press_at(&h, cx, at);
+                cx.run_until_parked();
+                let waits = h.update(cx, |w, _| w.tabs().tab(asks).unwrap().prompt().is_some());
+                assert!(waits, "{id} after {ms}");
+                assert_eq!(active(&h, cx), last);
+                clicked += 1;
+            }
+            rest(&h, cx);
+        }
+    }
+    assert!(clicked > 2, "{clicked}");
 }
 
 #[gpui_kit::test]

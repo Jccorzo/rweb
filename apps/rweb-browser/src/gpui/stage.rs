@@ -11,13 +11,17 @@
 //! between the bar and the stage is a card over everything, and its square is not drawn. So nothing
 //! has the keyboard focus in it meanwhile, and no web view shows. While nothing moves no frame is
 //! asked for.
+//!
+//! What lies over something else for a moment is what the user sees there, so nothing that is under it
+//! hears of the pointer: a square on its way keeps presses from the one it crosses, and a card from all
+//! of the stage.
 
 use std::time::Duration;
 
 use gpui_kit::component::window_paddings;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, BorderStyle, Bounds, Context, Decorations, DispatchPhase, HitboxBehavior,
+    AnyElement, App, BorderStyle, Bounds, Context, Decorations, DispatchPhase, Div, HitboxBehavior,
     Keystroke, MouseDownEvent, Pixels, Rgba, TestSupportExt as _, Window, canvas, div, fill, point,
     px, quad, rgba, size, transparent_black,
 };
@@ -48,6 +52,8 @@ enum Place {
         at: TileLook,
         /// How it will be there: what is in it is as large as that.
         to: TileLook,
+        /// Whether any square on the stage is on its way: then this one may lie over another.
+        moving: bool,
     },
     /// All of it, without a frame. The page gives way where the window is short, then the devtools
     /// drawer, and the rows only when they are higher than all the bar leaves of the window.
@@ -212,6 +218,18 @@ impl BrowserWindow {
             window.dispatch_keystroke(k, cx);
         });
         true
+    }
+
+    /// The card of tab `id` was pressed over the stage. One that comes there is there at once, and its square
+    /// the active one; the press does nothing else. One that goes to the bar goes on.
+    fn card_pressed(&mut self, id: TabKey, window: &mut Window, cx: &mut Context<Self>) {
+        window.prevent_default();
+        if self.tabs.desks().is_on_screen(id) {
+            self.set_down(id);
+            self.landed(id, window);
+            // It is a square.
+            let _ = self.apply_stage(StageMove::Focus(id), cx);
+        }
     }
 
     /// Ends the flight of `tab`: it is where it flew to.
@@ -388,17 +406,18 @@ impl BrowserWindow {
         let colors = self.colors();
         // How high the stage can be at all, which the one square on it can not be more than.
         let most = px(self.bar_and_room(window).1.h);
+        let looks = |(id, page): (TabKey, AnyElement)| Some((id, self.look_of(id, now)?, page));
+        let drawn: Vec<_> = pages.into_iter().filter_map(looks).collect();
+        let moving = drawn.iter().any(|(_, (at, to), _)| at != to);
         let (mut squares, mut rects) = (Vec::new(), Vec::new());
-        for (id, page) in pages {
-            let Some((at, to)) = self.look_of(id, now) else {
-                continue;
-            };
+        for (id, (at, to), page) in drawn {
             let rect = at.rect;
             let rect = TileRect::new(rect.x - stage.x, rect.y - stage.y, rect.w, rect.h);
             let place = match framed {
                 true => Place::Framed {
                     at: TileLook { rect, ..at },
                     to,
+                    moving,
                 },
                 false => Place::Alone {
                     width: rect.w,
@@ -481,7 +500,7 @@ impl BrowserWindow {
                 .flex()
                 .flex_col()
                 .children(rows),
-            Place::Framed { at, to } => {
+            Place::Framed { at, to, moving } => {
                 let inset = px(border_px(at.radius));
                 let column = div()
                     .absolute()
@@ -508,6 +527,8 @@ impl BrowserWindow {
                 };
                 square
                     .absolute()
+                    // The pointer is on this one, and on none under it.
+                    .when(moving, |d| d.occlude())
                     .left(px(at.rect.x))
                     .top(px(at.rect.y))
                     .w(px(at.rect.w))
@@ -524,9 +545,21 @@ impl BrowserWindow {
     }
 
     /// The cards of the tabs that are between the bar and the stage at `now`: each a sheet of paper that
-    /// says which tab it is. They are over all of the window, and nothing on them can be used.
-    pub(super) fn render_cards(&self, now: Duration, window: &Window) -> Vec<AnyElement> {
+    /// says which tab it is. They are over all of the window, and nothing on them can be used. Over the
+    /// stage a card keeps the pointer from what is under it ([`BrowserWindow::card_pressed`]); over the
+    /// bar it does not, for it begins and ends on a pill, and a second click there is for that.
+    pub(super) fn render_cards(
+        &self,
+        now: Duration,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let stage = self.stage_rect(window);
         let window = window_rect(window);
+        let place = |d: Div, at: TileRect| {
+            let d = d.absolute().w(px(at.w)).h(px(at.h));
+            d.left(px(at.x - window.x)).top(px(at.y - window.y))
+        };
         let colors = on_paper();
         let card = |id: TabKey| {
             let (pose, tab) = (self.motion.flight(id, now)?, self.tabs.tab(id)?);
@@ -555,28 +588,28 @@ impl BrowserWindow {
                 .gap(px(6.))
                 .children(badge)
                 .child(title);
-            Some(
-                div()
-                    .id(("card", id))
-                    .test_support()
-                    .absolute()
-                    .left(px(pose.rect.x - window.x))
-                    .top(px(pose.rect.y - window.y))
-                    .w(px(pose.rect.w))
-                    .h(px(pose.rect.h))
-                    .overflow_hidden()
-                    .rounded(px(pose.radius))
-                    .opacity(pose.opacity)
-                    .bg(rgba(PAPER))
-                    .border_1()
-                    .border_color(colors.line)
-                    .text_color(rgba(INK))
-                    .text_size(px(12.))
-                    .child(line)
-                    .into_any_element(),
-            )
+            let over = pose.rect.common(stage).map(|part| {
+                let press = cx.listener(move |w, _, window, cx| w.card_pressed(id, window, cx));
+                place(div(), part).occlude().on_any_mouse_down(press)
+            });
+            let card = place(div(), pose.rect)
+                .id(("card", id))
+                .test_support()
+                .overflow_hidden()
+                .rounded(px(pose.radius))
+                .opacity(pose.opacity)
+                .bg(rgba(PAPER))
+                .border_1()
+                .border_color(colors.line)
+                .text_color(rgba(INK))
+                .text_size(px(12.))
+                .child(line)
+                .into_any_element();
+            let over = over.map(IntoElement::into_any_element);
+            Some([Some(card), over])
         };
-        self.motion.flying().filter_map(card).collect()
+        let cards = self.motion.flying().filter_map(card);
+        cards.flatten().flatten().collect()
     }
 
     /// Any button of the pointer was pressed on the square of tab `id`, before what is under it
