@@ -841,6 +841,9 @@ closed, web views shown and hidden, timers set, a search result loaded.
   after the last one; Home and End go to the first and the last. Enter or Space shows the tab, and Delete
   (or Backspace, which is the delete key of a Mac) closes it and goes on to the next one, or to the one before
   (`Desk::after_key`). On a button the keys that scroll a page do nothing.
+- **For who cannot see it** every button has its role and its name, the desks and the tabs are two lists of
+  tabs, and what a page asks for is an alert that says it. A pill is called by the title of its tab alone;
+  that the tab is locked, waits for a permission or loads is its description, in the browser's words.
 - **On the way.** A square that is not drawn yet has no focus: the window has it, so every shortcut works,
   and the active square has it again when it lands, unless the user went to something else meanwhile. The
   keys that bring the user into it (its address, find, a prompt) have it land at once. An address half

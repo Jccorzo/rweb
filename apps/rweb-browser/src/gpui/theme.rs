@@ -8,8 +8,8 @@
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    BorderStyle, Bounds, ClickEvent, ElementId, Hsla, PathBuilder, Pixels, Rgba, SharedString,
-    TestSupportExt as _, Window, canvas, div, outline, point, px, rgba, size,
+    BorderStyle, Bounds, ClickEvent, ElementId, Hsla, PathBuilder, Pixels, Rgba, Role,
+    SharedString, TestSupportExt as _, Window, canvas, div, outline, point, px, rgba, size,
 };
 
 /// How high the bar is while it is above or below the stage, in pixels.
@@ -145,8 +145,9 @@ fn button(
     label: impl Into<SharedString>,
     colors: Colors,
 ) -> impl StatefulInteractiveElement + Styled + ParentElement + IntoElement {
-    let button = div().id(id).test_support().aria_label(label.into());
-    of_chrome(button, colors)
+    // Without a role nobody is told of it who cannot see it, whatever its label is.
+    let button = div().id(id).test_support().role(Role::Button);
+    of_chrome(button.aria_label(label.into()), colors)
         .flex_none()
         .rounded(px(5.))
         .hover(move |s| s.bg(colors.line))

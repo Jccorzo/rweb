@@ -7,10 +7,10 @@
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
 
-use gpui_kit::test::TestEventExt as _;
+use gpui_kit::test::{TestEventExt as _, TestQueryExt as _};
 use gpui_kit::{
     DevicePixels, Font, FontId, FontMetrics, FontRun, FontWeight, GlyphId, Hsla, KeyDownEvent,
-    Keystroke, LineLayout, Modifiers, NoopTextSystem, PlatformTextSystem, RenderGlyphParams,
+    Keystroke, LineLayout, Modifiers, NoopTextSystem, PlatformTextSystem, RenderGlyphParams, Role,
     ScrollDelta, Size, TextRenderingMode, point,
 };
 use rweb_browser::bsp::{STAGE_PAD_PX, TileRect};
@@ -1337,12 +1337,13 @@ fn label_on(h: &Harness, cx: &mut TestAppContext, id: impl Into<ElementId>) -> S
     h.frame(cx, |w, _| w.find(id).label().unwrap_or_default().to_owned())
 }
 
-/// What the pill of `tab` has for `id`: how it is called, if it is there.
+/// What the pill of `tab` says besides its title, if it has the sign `id`.
 fn on_pill(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'static str) -> Option<String> {
     drawn(h, cx);
     h.frame(cx, |w, _| {
-        let found = w.within(("pill", tab)).try_find(id);
-        found.map(|e| e.label().unwrap_or_default().to_owned())
+        let has = w.within(("pill", tab)).try_find(id).is_some();
+        let says = pill(w, tab).description().unwrap_or_default().to_owned();
+        has.then_some(says)
     })
 }
 
@@ -2248,6 +2249,134 @@ async fn no_key_closes_a_tab_that_nobody_sees(cx: &mut TestAppContext) {
     click_on(&h, cx, ("pill", tabs[1]));
     h.press(cx, "secondary-w", 1);
     assert_eq!(in_the_bar(&h, cx), [tabs[0], tabs[2]]);
+}
+
+// --- Who cannot see it --------------------------------------------------------------------------
+
+/// What the window draws that has a name or a state and no role, or is a label without a value, which is
+/// what one is called by: nobody is told of it who cannot see it.
+fn untold(h: &Harness, cx: &mut TestAppContext) -> Vec<String> {
+    drawn(h, cx);
+    h.frame(cx, |w, _| {
+        let all = w.elements().into_iter();
+        let untold = all.filter(|e| match e.role() {
+            None => e.label().is_some() || e.selected().is_some(),
+            Some(role) => role == Role::Label && e.value().is_none(),
+        });
+        untold.map(|e| format!("{:?}", e.path().last())).collect()
+    })
+}
+
+const NOTHING: [&str; 0] = [];
+
+#[gpui_kit::test]
+async fn all_that_is_the_browsers_is_told_to_who_cannot_see_it(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let asks = [Capability::ClipboardRead, Capability::ClipboardWrite];
+    let (h, one) = one_that_asks(cx, &server, &asks).await;
+    fixture::serve_page(&server, "/tall", "/tall", CapabilityMask::EMPTY);
+    let two = beside(&h, cx, "/tall").await;
+    stage(&h, cx, StageMove::Focus(one));
+    resize(&h, cx, 1400., 900.);
+    push(&h, cx, one, "prompt-allow-session");
+    let view = h.view.clone();
+    h.frame(cx, |w, cx| {
+        view.update(cx, |b, cx| {
+            b.active_mut().set_notice("The site was updated.".into());
+            b.toggle_devtools(w, cx);
+            b.toggle_engine_info(cx);
+            b.open_find(w, cx);
+        })
+    });
+    assert_eq!(untold(&h, cx), NOTHING);
+    let role = |h: &Harness, cx: &mut TestAppContext, id: &'static str| {
+        in_square(h, cx, one, |s, _| s.find(id).role())
+    };
+    for (id, is) in [
+        ("prompt", Role::AlertDialog),
+        ("prompt-deny", Role::Button),
+        ("pill-0", Role::Button),
+        ("notice", Role::Status),
+        ("find-count", Role::Status),
+        ("engine-info", Role::Dialog),
+        ("url", Role::Button),
+        ("security", Role::Label),
+        ("lock", Role::Button),
+    ] {
+        assert_eq!(role(&h, cx, id), Some(is), "{id}");
+    }
+    let asked = label(&h, cx, one, "prompt");
+    assert!(asked.contains("clipboard"), "{asked}");
+    // The desks and the tabs are lists of their own.
+    h.frame(cx, |w, _| {
+        for (list, says, item) in [
+            ("desks", "Desks", ElementId::from(("desk", 0usize))),
+            ("pills", "Tabs", ("pill", two).into()),
+        ] {
+            assert_eq!(w.find(list).role(), Some(Role::TabList));
+            assert_eq!(w.find(list).label(), Some(says));
+            assert_eq!(w.within(list).find(item).role(), Some(Role::Tab));
+        }
+    });
+
+    // What a tab in the bar is about is said apart from its title, and so is which one a button closes.
+    let title = h.update(cx, |w, _| w.tabs().tab(one).unwrap().title());
+    let says = |h: &Harness, cx: &mut TestAppContext| {
+        drawn(h, cx);
+        h.frame(cx, |w, _| {
+            let (pill, close) = (pill(w, one), w.find(("pill-close", one)));
+            assert_eq!(pill.label(), Some(&*title));
+            assert_eq!(
+                (close.label(), close.description()),
+                (Some("Close tab"), Some(&*title))
+            );
+            pill.description().map(str::to_owned)
+        })
+    };
+    assert_eq!(says(&h, cx), None);
+    stage(&h, cx, StageMove::ToggleLock(one));
+    assert_eq!(says(&h, cx).as_deref(), Some("Locked"));
+    stage(&h, cx, StageMove::DockToBar(one));
+    assert_eq!(
+        says(&h, cx).as_deref(),
+        Some("Locked. Waits for a permission")
+    );
+    stage(&h, cx, StageMove::ToggleLock(one));
+    assert_eq!(says(&h, cx).as_deref(), Some("Waits for a permission"));
+
+    // While a page loads, once it failed, and in a narrow window.
+    let (answer, body) = scripted::Answer::fed();
+    server.answer("/slow", answer);
+    go(&h, cx, "/slow");
+    cx.run_until_parked();
+    assert_eq!(untold(&h, cx), NOTHING);
+    let progress = in_square(&h, cx, two, |s, _| s.find("url-progress"));
+    assert_eq!(progress.role(), Some(Role::ProgressIndicator));
+    assert!(progress.label().is_some());
+    body.push(&failing("no"));
+    body.close();
+    until_it_failed(&h, cx).await;
+    assert_eq!(untold(&h, cx), NOTHING);
+    stage(&h, cx, StageMove::Spread);
+    resize(&h, cx, 600., 700.);
+    assert!(bar_has(&h, cx, "mobile-mode"));
+    assert_eq!(untold(&h, cx), NOTHING);
+
+    // What the browser says in the place of a page, or above one that failed since it was drawn.
+    server.answer(
+        "/text",
+        scripted::Answer::frames(&doc_bytes("/text", "Text")),
+    );
+    go(&h, cx, "/text");
+    h.ready(cx).await;
+    h.update(cx, |w, cx| w.reload(cx));
+    until_it_failed(&h, cx).await;
+    let shown = active(&h, cx);
+    assert!(at(&h, cx, shown, "page-banner").is_some());
+    assert_eq!(untold(&h, cx), NOTHING);
+    let (h, [(one, _), _]) = super::web_views::html_squares(cx).await;
+    assert!(at(&h, cx, one, "page-web").is_some());
+    assert_eq!(untold(&h, cx), NOTHING);
 }
 
 // --- What moves ---------------------------------------------------------------------------------

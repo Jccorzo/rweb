@@ -7,8 +7,8 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::Input;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, ClickEvent, Context, Div, FontWeight, Point, SharedString, TestSupportExt as _,
-    Window, canvas, div, px, relative, rgba,
+    AnyElement, ClickEvent, Context, Div, FontWeight, Point, Role, SharedString,
+    TestSupportExt as _, Window, canvas, div, px, relative, rgba,
 };
 use rweb_3d::gpui::{ModelSource, Scene3dView};
 use rweb_runtime::TabId;
@@ -250,6 +250,7 @@ impl BrowserWindow {
                 div()
                     .id("page-banner")
                     .test_support()
+                    .role(Role::Status)
                     .aria_label(SharedString::from(b.to_string()))
                     .px(px(8.))
                     .py(px(4.))
@@ -440,6 +441,9 @@ impl BrowserWindow {
             div()
                 .id("security")
                 .test_support()
+                .role(Role::Label)
+                // What a label is called is its value.
+                .aria_value(security.label())
                 .aria_label(security.label())
                 .flex_none()
                 .pl(px(4.))
@@ -482,6 +486,7 @@ impl BrowserWindow {
             div()
                 .id("url-error")
                 .test_support()
+                .role(Role::Status)
                 .aria_label(error.clone())
                 .flex_shrink(1000.)
                 .min_w_0()
@@ -494,6 +499,7 @@ impl BrowserWindow {
         let chip = div()
             .id("url")
             .test_support()
+            .role(Role::Button)
             .aria_label(SharedString::from(full));
         let chip = of_chrome(chip, colors)
             .flex_initial()
@@ -672,6 +678,7 @@ impl BrowserWindow {
         let row = div()
             .id("prompt")
             .test_support()
+            .role(Role::AlertDialog)
             .aria_label(text.clone())
             .on_any_mouse_down(cx.listener(|w, _, window, cx| w.chrome_pressed(window, cx)))
             .min_h_0()
@@ -782,6 +789,7 @@ impl BrowserWindow {
             div()
                 .id("notice")
                 .test_support()
+                .role(Role::Status)
                 .aria_label(notice.clone())
                 .flex()
                 .flex_row()
@@ -853,7 +861,11 @@ fn progress_line(progress: Progress, colors: Colors) -> impl IntoElement {
     div()
         .id("url-progress")
         .test_support()
+        .role(Role::ProgressIndicator)
         .aria_label(progress.label())
+        .aria_min_numeric_value(0.)
+        .aria_max_numeric_value(100.)
+        .aria_numeric_value(progress.percent().into())
         .absolute()
         .left_0()
         .right_0()
@@ -897,6 +909,7 @@ fn web_placeholder(url: &str, title: Option<&str>, loading: bool) -> impl IntoEl
     said_on_paper()
         .id("page-web")
         .test_support()
+        .role(Role::Group)
         .aria_label(SharedString::from(label))
         .child(heading(title))
         .child(
@@ -970,6 +983,7 @@ fn error_page(
     said_on_paper()
         .id("page-error")
         .test_support()
+        .role(Role::Alert)
         .aria_label(SharedString::from(format!("{title}: {detail}")))
         .child(heading(title.to_owned()))
         .child(SharedString::from(detail.to_owned()))

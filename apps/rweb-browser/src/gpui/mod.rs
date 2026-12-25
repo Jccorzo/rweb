@@ -105,8 +105,8 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable as _,
-    PathPromptOptions, ScrollHandle, SharedString, Subscription, Task, TestSupportExt as _, Window,
-    div, px,
+    PathPromptOptions, Role, ScrollHandle, SharedString, Subscription, Task, TestSupportExt as _,
+    Window, div, px,
 };
 use rweb_3d::gpui::{FetchFuture, ModelSource, Scene3dOptions, Scene3dView};
 use rweb_flow::fenwick::{ScrollAlign, ScrollAnchor};
@@ -1124,6 +1124,7 @@ impl BrowserWindow {
                     div()
                         .id("find-count")
                         .test_support()
+                        .role(Role::Status)
                         .aria_label(SharedString::from(self.find.label()))
                         .text_size(px(12.))
                         .child(self.find.label()),

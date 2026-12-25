@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, FontWeight, SharedString, TestSupportExt as _, Window, div, px,
+    AnyElement, Context, FontWeight, Role, SharedString, TestSupportExt as _, Window, div, px,
 };
 
 use super::BrowserWindow;
@@ -35,6 +35,7 @@ impl BrowserWindow {
             div()
                 .id("engine-info")
                 .test_support()
+                .role(Role::Dialog)
                 .aria_label(SharedString::from(format!("{what}\n{line}")))
                 .absolute()
                 .top(px(8.))
@@ -120,6 +121,7 @@ impl BrowserWindow {
             div()
                 .id(id)
                 .test_support()
+                .role(Role::Group)
                 .aria_label(SharedString::from(items.join("\n")))
                 .flex()
                 .flex_col()

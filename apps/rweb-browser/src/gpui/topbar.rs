@@ -3,7 +3,8 @@
 //!
 //! What a page chose of all that is here is its title, and that is an element of its own: the shield
 //! of a locked tab, the dot of one that waits and the button that closes it are others beside it, so no
-//! title can draw one.
+//! title can draw one. To who cannot see it a pill is called by the title alone, and what the signs mean is
+//! its description.
 //!
 //! The row of pills is one stop of Tab, and has keys of its own ([`crate::desks::RowKey`]).
 
@@ -14,8 +15,9 @@ use std::time::Duration;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Bounds, BoxShadow, ClickEvent, Context, Hsla, KeyDownEvent, MouseButton, Pixels,
-    Rgba, ScrollHandle, SharedString, TestSupportExt as _, Window, canvas, div, px, rgba,
+    AnyElement, Bounds, BoxShadow, ClickEvent, Context, Hsla, KeyDownEvent, MouseButton,
+    Orientation, Pixels, Rgba, Role, ScrollHandle, SharedString, TestSupportExt as _, Window,
+    canvas, div, px, rgba,
 };
 
 use super::BrowserWindow;
@@ -105,6 +107,12 @@ impl BrowserWindow {
         let row = div()
             .id("pills")
             .test_support()
+            .role(Role::TabList)
+            .aria_label("Tabs")
+            .aria_orientation(match edge.is_side() {
+                true => Orientation::Vertical,
+                false => Orientation::Horizontal,
+            })
             .track_scroll(&self.bar_scroll)
             .flex()
             .gap(px(6.))
@@ -284,6 +292,7 @@ impl BrowserWindow {
             let button = div()
                 .id(("desk", desk))
                 .test_support()
+                .role(Role::Tab)
                 .aria_label(SharedString::from(label))
                 .aria_selected(desk == front);
             of_chrome(button, colors)
@@ -300,6 +309,10 @@ impl BrowserWindow {
                 .child(ring)
         });
         div()
+            .id("desks")
+            .test_support()
+            .role(Role::TabList)
+            .aria_label("Desks")
             .flex()
             .flex_row()
             .flex_none()
@@ -345,7 +358,9 @@ impl BrowserWindow {
         };
         let title = SharedString::from(tab.title());
         let pill = ui.pill_focus.clone().tab_stop(stop);
+        let (is_locked, meanwhile) = (desks.is_locked(id), self.tabs.meanwhile(id));
         let close = sign_button(("pill-close", id), "×", "Close tab", written)
+            .aria_description(title.clone())
             // The keyboard closes a tab from its pill.
             .tab_stop(false)
             .on_mouse_down(
@@ -364,10 +379,15 @@ impl BrowserWindow {
                     .focus_visible(move |s| s.opacity(1.).border_color(written.text))
             })
             .on_click(cx.listener(move |this, _, window, cx| this.close_tab_of(id, window, cx)));
+        // What the signs on it say, in the browser's words and apart from the title.
+        let signs = is_locked.then_some("Locked").into_iter();
+        let signs: Vec<&str> = signs.chain(meanwhile.map(says)).collect();
         let element = div()
             .id(("pill", id))
             .test_support()
+            .role(Role::Tab)
             .aria_label(title.clone())
+            .when(!signs.is_empty(), |d| d.aria_description(signs.join(". ")))
             .aria_selected(look != PillLook::Docked)
             .group(PILL)
             .on_key_down(cx.listener(move |this, event, window, cx| {
@@ -410,8 +430,8 @@ impl BrowserWindow {
                     this.close_tab_of(id, window, cx);
                 }
             }))
-            .children(desks.is_locked(id).then(locked_sign))
-            .children(self.tabs.meanwhile(id).map(|what| dot(what, colors)))
+            .children(is_locked.then(locked_sign))
+            .children(meanwhile.map(|what| dot(what, colors)))
             .child(
                 div()
                     .id("pill-title")
@@ -486,26 +506,33 @@ impl BrowserWindow {
     }
 }
 
-/// Before the title of a tab nothing of which goes to a service.
+/// Before the title of a tab nothing of which goes to a service. Its pill says so in words.
 fn locked_sign() -> impl IntoElement {
     div()
         .id("pill-lock")
         .test_support()
-        .aria_label("Locked")
         .flex_none()
         .child(icon(Icon::Shield { on: true }))
 }
 
-/// Before the title of a tab that is not on screen, while something goes on there.
+/// What the pill of a tab that is not on screen says of `what` goes on there.
+fn says(what: Meanwhile) -> &'static str {
+    match what {
+        Meanwhile::Asks => "Waits for a permission",
+        Meanwhile::Loads => "Loading",
+    }
+}
+
+/// Before the title of a tab that is not on screen, while something goes on there. Its pill says so in
+/// words.
 fn dot(what: Meanwhile, colors: Colors) -> impl IntoElement {
-    let (says, color) = match what {
-        Meanwhile::Asks => ("Waits for a permission", colors.text),
-        Meanwhile::Loads => ("Loading", colors.line_strong),
+    let color = match what {
+        Meanwhile::Asks => colors.text,
+        Meanwhile::Loads => colors.line_strong,
     };
     div()
         .id("pill-dot")
         .test_support()
-        .aria_label(says)
         .flex_none()
         .size(px(6.))
         .rounded_full()

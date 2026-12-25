@@ -979,6 +979,8 @@ Nothing is on crates.io; every crate has `publish = false`.
 - `apps/rweb-browser`: the second click of a double click on reload does not stop the load any more.
 - `apps/rweb-browser`: the row of tabs is one stop of Tab. The arrows, Home and End go from tab to tab in it,
   and Delete closes the one the keyboard is on (`desks::RowKey`, `Desk::after_key`).
+- `apps/rweb-browser`: the browser's own buttons, tabs, prompts and notices have roles, so assistive
+  technology is told of them. It was not told of any.
 - `apps/rweb-browser`: the pill of the active tab stays in sight when its title grows or a button comes
   behind the row of tabs.
 - `apps/rweb-browser`: close tab does nothing while the stage is empty. It closed a tab in the bar.
