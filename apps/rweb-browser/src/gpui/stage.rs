@@ -91,10 +91,9 @@ impl BrowserWindow {
     /// What is left to the window of a move that was made.
     fn carry_out(&mut self, moved: Moved, before: Before, cx: &mut Context<Self>) {
         if self.tabs.desks().current_index() != before.desk {
-            // What moved is not on the stage in front, and nothing goes on over that.
-            for tab in self.flying() {
-                self.set_down(tab);
-            }
+            // What moved is not on the stage in front, and nothing goes on over that. No web view is hidden
+            // for a flight any more either: those of the tabs on screen are all that can be.
+            self.flyers.clear();
             self.motion = StageMotion::default();
         }
         for (tab, direction) in moved.flights {
@@ -230,6 +229,8 @@ impl BrowserWindow {
         let at_once = self.stage_was.replace(stage) != Some(stage) || still;
         let desks = self.tabs.desks();
         self.layout = desks.layout(stage, false);
+        // One whose square does not show any more by now does not fly, and no web view waits for that:
+        // it is not on screen.
         let flyers = std::mem::take(&mut self.flyers);
         self.motion.settle(
             &self.layout,
@@ -239,12 +240,6 @@ impl BrowserWindow {
             desks.bar_edge(),
             now,
         );
-        for flyer in flyers {
-            if !self.in_the_air(flyer.tab) {
-                // It does not fly after all, and nothing is hidden for it.
-                self.tabs.landed(flyer.tab);
-            }
-        }
     }
 
     /// How square `id` is drawn at `now`, and how it will be when it is in its place; `None` while its tab
@@ -476,7 +471,7 @@ impl BrowserWindow {
                     .overflow_hidden()
                     // What the column leaves of a square that is still larger looks as if it went on.
                     .bg(rgba(PAPER))
-                    .child(header_ground(colors))
+                    .children((at.rect.w > to.rect.w).then(|| header_ground(colors)))
                     .child(column);
                 let line = match active {
                     true => colors.line_strong,
