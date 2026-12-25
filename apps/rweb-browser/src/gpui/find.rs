@@ -70,8 +70,7 @@ impl BrowserWindow {
     }
 
     /// Closes find, and what it marked goes with its row, on every desk: this is the one way find
-    /// closes. If its field had the focus, the active square has it with the next frame
-    /// ([`BrowserWindow::settle_focus`]).
+    /// closes. If its field had the focus, the active square has it with the next frame.
     pub fn close_find(&mut self, cx: &mut Context<Self>) {
         self.tabs.apply_find(StageFindEvent::Close);
         self.unmark(cx);
