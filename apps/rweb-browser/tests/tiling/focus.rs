@@ -378,11 +378,11 @@ async fn where_the_focus_was_in_a_square_is_known_though_the_browser_had_it_sinc
     assert!(!focused(&h, cx, one, "draft"));
     there_and_back(&h, cx);
     assert!(focused(&h, cx, one, "draft"));
-    // The bar was pressed.
+    // The bar was pressed, which takes the focus from nothing.
     let bar = h.frame(cx, |w, _| w.find("new-tab").bounds());
     let bar = bar.center() + point(px(200.), px(0.));
     press_at(&h, cx, bar);
-    assert!(!focused(&h, cx, one, "draft"));
+    assert!(focused(&h, cx, one, "draft"));
     there_and_back(&h, cx);
     assert!(focused(&h, cx, one, "draft"));
     // But a press on the ground of the page leaves the field.

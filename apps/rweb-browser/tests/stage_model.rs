@@ -21,6 +21,7 @@ use rweb_browser::desks::{
 };
 use rweb_browser::embedder::BrowserEmbedder;
 use rweb_browser::find::{STAGE_FIND, StageFind, StageFindEvent, StageSearch, find_in_page};
+use rweb_browser::flight::FlightDir;
 use rweb_browser::tab::{BrowserTab, PageOutput, PageView, Slot};
 use rweb_browser::tabs::Tabs;
 use rweb_browser::web::TabKey;
@@ -30,7 +31,7 @@ use rweb_flow::flow::FindSummary;
 use rweb_protocol::CapabilityMask;
 use rweb_runtime::ahead::NotFetched;
 use rweb_view::{Limits, Tree, encode, parse_ops};
-use rweb_webview::scripted::ScriptedFactory;
+use rweb_webview::scripted::{Call, ScriptedFactory, ScriptedSurface};
 use rweb_webview::surface::SurfaceGeneration;
 use sites::frames::{self as support, Answer, ORIGIN, Server};
 use sites::{Browser, Reply, Site, settle, visit};
@@ -276,6 +277,74 @@ fn the_web_surfaces_follow_what_is_on_screen() {
         tabs.tab(1).unwrap().load_state(),
         rweb_browser::tab::LoadState::Ready { .. }
     ));
+}
+
+#[test]
+fn a_web_view_is_never_visible_before_its_tab_landed() {
+    let html = Site::start("localhost");
+    for path in ["/1", "/2", "/3"] {
+        html.answer(path, Reply::html("<p>a page</p>"));
+    }
+    let factory = ScriptedFactory::new();
+    let b = Browser::scripted(&factory);
+    let mut tabs = b.tabs();
+    for (i, path) in ["/1", "/2", "/3"].iter().enumerate() {
+        if i > 0 {
+            go(&mut tabs, StageMove::Open { beside: None });
+        }
+        visit(tabs.active_mut(), |t| t.submit(&html.url(path)));
+        factory.last().unwrap().run_pending();
+        assert!(tabs.serve_web().is_empty());
+    }
+    let [one, two, three] = factory.surfaces().try_into().expect("three web views");
+    let fly = |tabs: &mut Tabs, mv: StageMove| tabs.apply_flying(mv).expect("it is made").flights;
+    let shows = |of: &ScriptedSurface| {
+        let calls = of.take_calls().into_iter();
+        let told: Vec<_> = calls.filter(|c| matches!(c, Call::SetVisible(_))).collect();
+        (told, of.is_visible())
+    };
+    let nothing = (Vec::new(), true);
+    for surface in [&one, &two, &three] {
+        surface.take_calls();
+    }
+
+    // It goes at once, for its card is drawn from then on; the others stay as they are.
+    let flights = fly(&mut tabs, StageMove::DockToBar(1));
+    assert_eq!(flights, [(1, FlightDir::ToBar)]);
+    assert_eq!(shows(&one), (vec![Call::SetVisible(false)], false));
+    tabs.landed(1);
+    assert_eq!(shows(&one), (vec![], false));
+    // It comes back only once it landed, whatever happens on the stage meanwhile.
+    let pull = StageMove::PullToStage {
+        tab: 1,
+        drop: None,
+        ratio: None,
+    };
+    assert_eq!(fly(&mut tabs, pull.clone()), [(1, FlightDir::ToStage)]);
+    assert_eq!(fly(&mut tabs, StageMove::Focus(2)), []);
+    assert_eq!(fly(&mut tabs, StageMove::ResetBalancedGrid), []);
+    assert_eq!(shows(&one), (vec![], false));
+    tabs.landed(1);
+    assert_eq!(shows(&one), (vec![Call::SetVisible(true)], true));
+    assert_eq!(
+        (shows(&two), shows(&three)),
+        (nothing.clone(), nothing.clone())
+    );
+
+    // One that turns round in the air is not left hidden when it is back.
+    fly(&mut tabs, StageMove::DockToBar(1));
+    fly(&mut tabs, pull.clone());
+    fly(&mut tabs, StageMove::DockToBar(1));
+    fly(&mut tabs, pull);
+    tabs.landed(1);
+    assert!(one.is_visible());
+    // From tab to tab nothing flies, and the page is there at once.
+    fly(&mut tabs, StageMove::Solo(2));
+    assert_eq!(fly(&mut tabs, StageMove::Solo(3)), []);
+    assert!(!two.is_visible() && three.is_visible());
+    // A move that is refused leaves everything as it is.
+    assert!(tabs.apply_flying(StageMove::DockToBar(2)).is_err());
+    assert!(three.is_visible());
 }
 
 #[test]

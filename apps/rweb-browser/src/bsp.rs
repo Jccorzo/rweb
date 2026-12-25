@@ -252,6 +252,17 @@ impl Gutter {
     }
 }
 
+/// A split a square is in one half of ([`BspNode::split_of`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SplitOf {
+    /// Which split of the tree, as [`Gutter::path`] says it.
+    pub path: Vec<bool>,
+    /// How much of the room its first half has.
+    pub ratio: f32,
+    /// Whether the square is in the first half.
+    pub is_first: bool,
+}
+
 /// Where everything on a stage is.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StageLayout {
@@ -386,6 +397,36 @@ impl BspNode {
             (Self::Split { b, .. }, [true, rest @ ..]) => b.set_gutter_ratio(rest, ratio),
             (Self::Leaf(_), _) => false,
         }
+    }
+
+    /// The deepest split laid out along `axis` with square `tab` in one of its halves: the one whose
+    /// gutter is next to it that way.
+    pub fn split_of(&self, tab: TabKey, axis: SplitAxis) -> Option<SplitOf> {
+        let mut node = self;
+        let mut path = Vec::new();
+        let mut found = None;
+        while let Self::Split {
+            axis: laid_out,
+            ratio,
+            a,
+            b,
+        } = node
+        {
+            let is_first = a.contains(tab);
+            if !is_first && !b.contains(tab) {
+                return None;
+            }
+            if *laid_out == axis {
+                found = Some(SplitOf {
+                    path: path.clone(),
+                    ratio: *ratio,
+                    is_first,
+                });
+            }
+            path.push(!is_first);
+            node = if is_first { a } else { b };
+        }
+        found
     }
 
     /// `keys` spread evenly: one alone, two side by side, three as one on the left and two one
