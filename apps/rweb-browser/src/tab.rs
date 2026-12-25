@@ -123,7 +123,7 @@ use rweb_runtime::nav::{NavTarget, parse_url};
 use rweb_runtime::tab::{Growth, HeldRuns, NoGuest, TabError, TabState, View};
 use rweb_runtime::transport::LocalFuture;
 use rweb_runtime::{Diagnostic, PageId, Runtime, TabContext, TabHandle, TabId};
-use rweb_view::behaviour::Keystroke;
+use rweb_view::behaviour::{Keystroke, Shortcut};
 use rweb_view::{Action, ControlValue, NodeId, RowRange, Tree};
 use rweb_webview::surface::{Frame, NavigationRequest, SurfaceEvent};
 use rweb_webview::{
@@ -2248,6 +2248,16 @@ impl BrowserTab {
             } => frame.controls().shortcut(frame.tree(), stroke),
             _ => None,
         }
+    }
+
+    /// Whether the page last drawn bound key `stroke`, whatever of it can be used now.
+    pub fn binds(&self, stroke: &Keystroke<'_>) -> bool {
+        self.drawn_tree().is_some_and(|tree| {
+            let mut keys = tree
+                .walk()
+                .filter_map(|(_, node, _)| node.props().shortcut());
+            keys.any(|keys| Shortcut::parse(keys).is_ok_and(|bound| bound.is(stroke)))
+        })
     }
 
     fn page_element<R>(&self, id: &str, read: impl Fn(NodeId, &rweb_view::Node) -> R) -> Option<R> {

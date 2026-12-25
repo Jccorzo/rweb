@@ -114,6 +114,16 @@ impl Address {
         format!("{}{}", self.origin, self.path)
     }
 
+    /// The URL on one line of its own, for the user to read before it opens: which site it is of in full,
+    /// and of the path as much as `most` characters, with an ellipsis for the rest. What shows nothing or
+    /// turns the direction of the text is left out of the path; there is none in a host.
+    pub fn cut_to(&self, most: usize) -> String {
+        let path = crate::ai::seen(&self.path);
+        let more = path.chars().nth(most).map(|_| "…");
+        let path: String = path.chars().take(most).collect();
+        format!("{}{path}{}", self.origin, more.unwrap_or_default())
+    }
+
     /// The scheme's security state.
     pub fn security(&self) -> Security {
         if self.origin.starts_with("https://") {
@@ -167,6 +177,19 @@ mod tests {
         assert_eq!(ok("https://shop.test:443").origin, "https://shop.test");
         assert_eq!(ok("https://shop.test").path, "/");
         assert_eq!(ok("http://[::1]:8080/x").origin, "http://[::1]:8080");
+    }
+
+    #[test]
+    fn an_address_that_is_cut_says_all_of_its_site() {
+        let a = ok("shop.test/orders/1?x=2");
+        assert_eq!(a.cut_to(13), "https://shop.test/orders/1?x=2");
+        assert_eq!(a.cut_to(12), "https://shop.test/orders/1?x=…");
+        assert_eq!(a.cut_to(0), "https://shop.test…");
+        let host = format!("bank.test.{}.elsewhere.test:8443", "a".repeat(300));
+        let long = ok(&format!("https://{host}/ä/{}", "b".repeat(5000)));
+        assert_eq!(long.cut_to(4), format!("https://{host}/ä/b…"));
+        let turned = ok("https://shop.test/a\u{202e}b\u{200b}c");
+        assert_eq!(turned.cut_to(20), "https://shop.test/abc");
     }
 
     #[test]
