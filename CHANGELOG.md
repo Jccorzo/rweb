@@ -948,7 +948,12 @@ Nothing is on crates.io; every crate has `publish = false`.
     application's menus, a menu and a sheet of shortcuts (`secondary-?`) are made: new are those that dock,
     spread, move, resize and lock squares, those of the desks and of the bar's edge, and the one that goes
     to what a page asks for. `secondary-d`, `secondary-1` to `-9` and `secondary-alt` with an arrow are keys
-    of the browser's now. Find and devtools are in the menu, and have no button in a header any more.
+    of the browser's now. Find and devtools are in the menu, and have no button in a header any more;
+  - the window opens as it was left: light or dark, with the bar at its edge, as large as it was and
+    maximized if it was (`window_file`, `BrowserWindow::with_file`, `gpui::window_options`; `docs/BROWSER.md`,
+    "Storage"). It can be no smaller than 400 by 300 pixels;
+  - it asks before it quits while more than one tab holds something, by its command and by the frame around
+    the window (`docs/BROWSER.md`, "Quitting").
 - `apps/rweb-browser`: the model of searches and AI services, without a window yet (`docs/BROWSER.md`,
   "Search and AI services"; `docs/SECURITY.md`, "AI services"):
   - `providers`: Kagi, Google, DuckDuckGo and a search of the user's own; Claude, Gemini, ChatGPT and a

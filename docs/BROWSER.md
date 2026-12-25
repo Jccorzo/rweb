@@ -717,8 +717,8 @@ On macOS:
 ### Overlays
 
 What the browser itself draws over the squares is an overlay, and one is open at most: the engine
-popover of the badge, the sheet of shortcuts (`secondary-?`), or the browser's menu. It is drawn over all
-of the window and has the keyboard from the moment it opens:
+popover of the badge, the sheet of shortcuts (`secondary-?`), the browser's menu, or the question before
+it [quits](#quitting). It is drawn over all of the window and has the keyboard from the moment it opens:
 
 - Tab and Shift-Tab, and Up and Down, go through its buttons and to nothing else. No page hears a key,
   and none takes the focus, whether it loads, opens a dialog or goes.
@@ -735,7 +735,29 @@ The engine popover is below the header of its square, and inside the window howe
 menu is beside its button, which is the last one of the bar at whatever edge that is, and leaves the
 button in sight. The sheet is in the middle of the window, in up to three columns. Where the window is too
 small for all their lines they scroll: with the wheel, with the keys that scroll a page, and by themselves
-to the row that a key goes to.
+to the row that a key goes to. The question is in the middle too.
+
+### Quitting
+
+"Quit rweb" (`secondary-q`, the menu, the sheet of shortcuts, the application's menus) ends the browser, and
+so does the frame around the window when it closes that. Either closes every tab, and none comes back by
+itself. So while more than one tab holds something, on all desks together, the browser asks first: "Quit and
+close 7 tabs?", with "Cancel" and "Quit". A tab in which nothing was opened yet holds nothing. With one
+tab or none that does, it ends at once.
+
+- "Cancel" has the focus and shows it, so Enter cancels, as Escape and a click beside the question do. The
+  focus is then where it was: in the page, in find, on an answer to a prompt or on a button of the browser's.
+  The second click of a double click is no answer, and the menu of a text field closes as the question
+  comes up.
+- `secondary-q` or the frame's button once more changes nothing while it asks. Another command closes the
+  question, as any [overlay](#overlays), and does what it is for. "Quit" always quits.
+- It is for the tabs there are now, also if one goes while it asks.
+- A smoke run is never asked.
+
+Nothing is asked when the platform ends the program by itself: "Quit" in the Dock's menu on macOS, the end of
+the user's session there and on Windows. GPUI tells of that only once it is decided. What the
+[window keeps](#storage) is written then too. Of a signal that ends the process nothing is told, and what
+changed in the last two seconds before one is not kept.
 
 ## Desks and the stage
 
@@ -1055,7 +1077,7 @@ offers nothing that would be refused. These have no key of their own:
 | Bar at Top, Left, Bottom, Right | The bar goes to that edge. A narrow window has it at the top or the bottom |
 | Go to the Permission Prompt | The focus goes to "Deny" of what the page of the active square asks for, and Tab goes on to the other answers. From the sheet too while a dialog of the page keeps Tab |
 | Page Engine | The engine popover of the active square |
-| Invert Light and Dark | The browser's own rows are light on black, or black on light. Pages stay as they are |
+| Invert Light and Dark | The browser's own rows are light on black, or black on light. Pages stay as they are. The next start has [the same](#storage) |
 
 Cut, copy, paste and select all are for what the caret was in, or the selection of a document. From a row
 of an overlay their key is sent to that, since a text field does these by itself. An HTML page gets them
@@ -1084,7 +1106,7 @@ does in the active tab.
 | `secondary-1` to `secondary-9` | Desk 1 to 9, where there is one |
 | `secondary-c` | Copy |
 | `secondary-x`, `secondary-v`, `secondary-a` | Cut, paste, select all, in a web page (macOS) |
-| `secondary-q` | Quit (macOS) |
+| `secondary-q` | [Quit](#quitting), after a question if several tabs hold something |
 | `escape` | Close what is open, one thing at a time: what is dragged is given up, then an overlay of the browser's closes, a dialog, popover or menu of the page with the focus, find, the address being typed |
 | `up`, `down` | Scroll the page by a line |
 | `pageup`, `pagedown`, `shift-space`, `space` | Scroll the page by the height of the view, less two lines |
@@ -1109,8 +1131,9 @@ own that leaves, closes or reloads the page works whatever the page has open.
 
 ## Storage
 
-The only things written to disk are the bytes of verified guest modules (per origin, under
-`modules/v1/<partition>/`, see [Guest pages](#guest-pages)), in
+Two things are written to disk: the bytes of verified guest modules, and how the window was left.
+
+The modules (per origin, under `modules/v1/<partition>/`, see [Guest pages](#guest-pages)) are in
 
 - macOS: `~/Library/Caches/rweb`
 - Linux and others: `$XDG_CACHE_HOME/rweb`, else `~/.cache/rweb`
@@ -1123,6 +1146,37 @@ the same directory, under `v1/`, are removed when the browser starts
 empty, at most 4096 entries looked at per start, so a large tree goes over several starts.
 Compiled code and pages fetched ahead are never written. Grants, history, cookies, TLS sessions and each origin's key-value
 store live in memory and end with the browser.
+
+**How the window was left** is one small file, `window.json`, in
+
+- macOS: `~/Library/Application Support/rweb`
+- Linux and others: `$XDG_DATA_HOME/rweb`, else `~/.local/share/rweb`
+- Windows: `%APPDATA%\rweb`
+
+It says whether the browser's own rows are light or dark, at which edge the user put the bar, how large the
+window was while it was neither maximized nor full screen, and whether it was maximized. The next start opens
+the window like that from its first frame on, also when it is given an address. On X11 only the window
+manager can maximize it, once it is there: one that does not know of that leaves it as it opened. Where the
+window was is not kept: it opens in the middle of the screen, no larger than that. Nor is full screen, and
+none of the tabs, desks and addresses are.
+
+- **Writing.** The file is written two seconds after the last change and when the browser quits, and only if
+  something was changed. A new file beside it takes its place, so it is whole at any time; only the user may
+  read it, and a folder the browser has to make for it is for the user alone too. If it cannot be written,
+  that is said once on the standard error, and nothing else comes of it. A browser that is stopped as it
+  writes leaves its new file (`window.json.<number>.new`) there, and one that writes a day later or more
+  removes that. Where `window.json` is a link to a file, that file is written and the link stays.
+- **Several browsers.** Each one writes only what was changed in it, and what another one changed stays in the
+  file. Of two that changed the same the last counts. A window that is open does not follow the file.
+- **Reading.** It is read once, before the window opens: a regular file of at most 64 KiB, and nothing else. A
+  field that is missing or makes no sense is as on a first start, and the others stand. A file that cannot be
+  read is as none, with one line on the standard error. The next change writes over it.
+- A smoke run neither reads nor writes it, and a program that shows a `BrowserWindow` has none unless it gives
+  the window one (`BrowserWindow::with_file`, `gpui::window_options`).
+- To start as the first time, remove the file while the browser is not running.
+
+The window can be no smaller than 400 by 300 pixels: the header of one square alone has its address and the
+buttons of its history then.
 
 Web views on macOS keep their own storage, apart from all of that: with `--web-ephemeral` each
 web view has a non-persistent store that ends with it; without it, web views use WebKit's
@@ -1182,7 +1236,8 @@ through GPUI's key dispatch and the application menu with the web view holding t
 
 ## Not built
 
-Bookmarks and settings are not built. Web views on Windows and Linux are not built. The window does
+Bookmarks and settings are not built, and no tab, desk or address is kept from one start to the next: only
+[how the window was left](#storage) is. Web views on Windows and Linux are not built. The window does
 not offer the [search and AI services](#search-and-ai-services) yet. Their keys are read from the
 environment only (`EnvSecrets`), not from the operating system's key store: `SecretLookup` is where
 another place would go.
