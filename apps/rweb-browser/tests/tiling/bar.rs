@@ -7,7 +7,7 @@ use gpui_kit::{Modifiers, ScrollDelta, point};
 use rweb_browser::bsp::{STAGE_PAD_PX, TileRect};
 use rweb_browser::desks::DockEdge;
 
-use super::find::query;
+use super::find::{query, said};
 use super::gestures::popover;
 use super::*;
 
@@ -191,7 +191,7 @@ async fn the_path_gives_way_to_how_much_was_found(cx: &mut TestAppContext) {
         let hits = at(&h, cx, one, "hits");
         assert_eq!(hits.is_some(), has_path, "{ratio}");
         if let Some((hits, was)) = hits.zip(path) {
-            assert_eq!(label(&h, cx, one, "hits"), "300 hits");
+            assert_eq!(said(&h, cx, one).as_deref(), Some("300 hits"));
             let path = at(&h, cx, one, "url-path").unwrap();
             let in_sight = hits.bottom() <= at(&h, cx, one, "header").unwrap().bottom();
             assert_eq!(in_sight, has_room, "{ratio}");
@@ -249,7 +249,7 @@ async fn how_much_was_found_takes_nothing_from_a_host(cx: &mut TestAppContext) {
         // It is there whole and in the room between, or it is out of sight.
         let header = at(&h, cx, one, "header").unwrap();
         let hits = at(&h, cx, one, "hits").unwrap();
-        assert_eq!(label(&h, cx, one, "hits"), "300 hits");
+        assert_eq!(said(&h, cx, one).as_deref(), Some("300 hits"));
         let in_sight = hits.bottom() <= header.bottom();
         if in_sight {
             assert!(after[0].right() <= hits.left() && hits.right() <= after[2].left());
@@ -285,7 +285,7 @@ async fn a_load_moves_nothing_in_a_header(cx: &mut TestAppContext) {
         };
         let (was, reload) = (lefts(&h, cx), at(&h, cx, tab, "reload"));
         assert!(at(&h, cx, tab, "stop").is_none());
-        let (answer, _body) = scripted::Answer::fed();
+        let (answer, _body) = scripted::Answer::awaited();
         server.answer(&slow, answer);
         go(&h, cx, &slow);
         cx.run_until_parked();

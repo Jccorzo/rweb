@@ -501,7 +501,9 @@ mod tests {
         ) -> rweb_runtime::transport::LocalFuture<
             Result<rweb_runtime::transport::Response, rweb_runtime::transport::FetchError>,
         > {
-            Box::pin(async { Err(rweb_runtime::transport::FetchError("offline".into())) })
+            let kind = rweb_runtime::transport::FetchErrorKind::Other;
+            let offline = rweb_runtime::transport::FetchError::new(kind, "offline");
+            Box::pin(async { Err(offline) })
         }
     }
 

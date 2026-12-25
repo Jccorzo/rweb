@@ -18,16 +18,19 @@
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, Entity, EntityInputHandler as _, FontWeight, Role, SharedString,
-    TestSupportExt as _, Window, div, px,
+    AnyElement, Context, Element, Entity, EntityInputHandler as _, FontWeight, Role, SharedString,
+    Task, TestSupportExt as _, Window, div, px,
 };
 use rweb_flow::gpui::DocumentFlow;
 
+use super::overlay::{Said, Told};
 use super::scroll::PageScrolls;
 use super::theme::{FIND_PX, chrome_button, on_paper};
-use super::{BrowserWindow, TabUi};
-use crate::find::{NotSearched, STAGE_FIND, Searched, StageFindEvent, StageSearch, StepTo};
-use crate::header::{HANDLE_PX, HeaderPart, HeaderRoom};
+use super::{BrowserWindow, TabUi, has_focus};
+use crate::find::{
+    HitsTold, NotSearched, STAGE_FIND, Searched, StageFindEvent, StageSearch, StepTo, TYPING_RESTS,
+};
+use crate::header::{ADDRESS_PX, HANDLE_PX, HeaderPart, HeaderRoom};
 use crate::page::PageFrame;
 use crate::tab::{BrowserTab, Slot};
 use crate::urlbar::UrlBar;
@@ -54,6 +57,22 @@ enum To {
     Match(usize),
     /// The next from where the reader is, or the previous one: none is the current one.
     Step { forward: bool },
+}
+
+/// What assistive technology is told of what find found.
+#[derive(Default)]
+pub(super) struct Telling {
+    told: HitsTold,
+    /// Has it told once the user has stopped typing.
+    rest: Option<Task<()>>,
+}
+
+/// `count`, which assistive technology reads out whenever it says something else, wherever the user is.
+fn read_out<E: Element>(count: E) -> Told<E> {
+    Told {
+        element: count,
+        said: Said::Live,
+    }
 }
 
 impl TabUi {
@@ -101,7 +120,21 @@ impl BrowserWindow {
     /// from where the reader is. No other one scrolls. Opens find if it is closed. The field of the row
     /// keeps what it holds.
     pub fn find_text(&mut self, query: &str, cx: &mut Context<Self>) {
+        self.look_for(query, cx);
+        if let Some(id) = self.front().filter(|_| !query.is_empty()) {
+            self.go(Goes::Typed(id), cx);
+        }
+    }
+
+    /// Searches every square on the stage for `query` and marks what is found, with find open from now on.
+    /// None scrolls.
+    fn look_for(&mut self, query: &str, cx: &mut Context<Self>) {
         self.find_goes.clear();
+        self.find_told.told.typed(cx.background_executor().now());
+        self.find_told.rest = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(TYPING_RESTS).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        }));
         if self.tabs.stage_find().query() != Some(query) {
             // Those of another query are no match of this one, also where no square shows them now.
             self.ui.values_mut().for_each(TabUi::leave_query);
@@ -113,9 +146,6 @@ impl BrowserWindow {
             self.unmark(cx);
         } else {
             self.search_stage(cx);
-            if let Some(id) = self.front() {
-                self.go(Goes::Typed(id), cx);
-            }
         }
         cx.notify();
     }
@@ -131,6 +161,7 @@ impl BrowserWindow {
     /// closes. If its field had the focus, the active square has it with the next frame.
     pub fn close_find(&mut self, cx: &mut Context<Self>) {
         self.tabs.apply_find(StageFindEvent::Close);
+        self.find_told = Telling::default();
         self.unmark(cx);
         cx.notify();
     }
@@ -262,14 +293,11 @@ impl BrowserWindow {
             }
             summary
         } else if let Some((page, frame)) = ui.scrolls.as_ref().zip(frame) {
-            let from_reader = |forward| ui.find.from_reader(forward, |node| page.ahead(node));
+            let ahead = |node| page.ahead(node);
             let to = match to {
-                To::Typed => {
-                    let place = page.shows_place().then(|| ui.find.first_from_place(&frame));
-                    place.flatten().or_else(|| from_reader(true))
-                }
+                To::Typed => ui.find.typed(&frame, page.shows_place(), ahead),
                 To::Match(n) => Some(n),
-                To::Step { forward } => from_reader(forward),
+                To::Step { forward } => ui.find.step(forward, ahead),
             };
             if to.is_some() {
                 ui.find.go_to(to);
@@ -318,9 +346,6 @@ impl BrowserWindow {
         if searched.is_current() {
             for (_, ui) in self.ui.iter_mut().filter(|(id, _)| **id != search.tab) {
                 ui.find.go_to(None);
-                if let Some(page) = &ui.scrolls {
-                    page.match_left();
-                }
                 if ui.document.read(cx).flow().finder().place().is_some() {
                     ui.document.update(cx, |d, cx| d.find_to(None, cx));
                 }
@@ -342,7 +367,12 @@ impl BrowserWindow {
             // Closed, find stays closed: what was being composed stands once its field is left.
             InputEvent::Change if self.find_is_open() => {
                 let q = state.read(cx).value().to_string();
-                self.find_text(&q, cx);
+                // What was being composed stands once the field is left, by a press in a page as well: what is
+                // under the pointer then stays there.
+                match has_focus(state, window, cx) {
+                    true => self.find_text(&q, cx),
+                    false => self.look_for(&q, cx),
+                }
             }
             InputEvent::PressEnter { shift, .. } => self.find_step(!shift, cx),
             // A press or Tab takes the focus by itself, and what is composed is searched for then.
@@ -364,6 +394,9 @@ impl BrowserWindow {
         }
         self.hint_find(window, cx);
         let colors = self.colors();
+        let now = cx.background_executor().now();
+        let told = self.find_told.told.at(now, self.tabs.find_label());
+        let told = Some(SharedString::from(told.to_owned())).filter(|told| !told.is_empty());
         let total = self.tabs.find_total();
         let hits = total.is_some_and(|total| total.hits > 0);
         let said = total.map(|total| {
@@ -401,19 +434,19 @@ impl BrowserWindow {
                 .px(px(8.))
                 .bg(colors.raised)
                 .on_any_mouse_down(cx.listener(|w, _, window, cx| w.chrome_pressed(window, cx)))
-                .child(
+                .child(read_out(
                     div()
                         .id("find-count")
                         .test_support()
                         .role(Role::Status)
-                        .aria_label(self.tabs.find_label())
+                        .when_some(told, |d, told| d.aria_label(told.clone()).aria_value(told))
                         .flex_1()
                         .min_w_0()
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_size(px(12.))
                         .children(said),
-                )
+                ))
                 .child(
                     div()
                         .id("find-field")
@@ -450,8 +483,9 @@ impl BrowserWindow {
             div()
                 .id("hits")
                 .test_support()
+                // What one is called is its value.
                 .role(Role::Label)
-                .aria_label(text.clone())
+                .aria_value(text.clone())
                 .flex_none()
                 .text_size(px(12.))
                 .map(|d| match searched.is_current() {
@@ -489,8 +523,7 @@ impl BrowserWindow {
                 .h(px(0.))
                 .whitespace_nowrap()
                 .font_weight(FontWeight::BOLD)
-                .pr(px(28. + HANDLE_PX))
-                .when(!room.has(HeaderPart::History), |d| d.pl(px(28.)))
+                .pr(px(ADDRESS_PX + HANDLE_PX))
                 .child(format!("{security}{}", address.host()))
         });
         let address = div()
@@ -539,5 +572,26 @@ impl BrowserWindow {
                 s.set_placeholder(hint, window, cx);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::accesskit::{Live, Node};
+
+    use super::*;
+
+    /// A status is not read out for being one, but for being live.
+    #[test]
+    fn what_was_found_is_read_out() {
+        let count = read_out(div().id("count").aria_label("1 of 3").aria_value("1 of 3"));
+        assert_eq!(count.a11y_role(), Some(Role::Status));
+        let mut node = Node::new(Role::Status);
+        count.write_a11y_info(&mut node);
+        assert_eq!(node.live(), Some(Live::Polite));
+        assert_eq!(
+            (node.label(), node.value()),
+            (Some("1 of 3"), Some("1 of 3"))
+        );
     }
 }

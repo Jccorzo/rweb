@@ -25,7 +25,9 @@ use rweb_runtime::guest::{
 use rweb_runtime::module_state::{
     Awaiting, MAX_SETTLED_MODULES, ModuleError, ModuleState, ModuleStep, Wanted,
 };
-use rweb_runtime::transport::{LocalFuture, TransferKind, TransferStats};
+use rweb_runtime::transport::{
+    FetchError, FetchErrorKind, LocalFuture, TransferKind, TransferStats,
+};
 use rweb_runtime::{DefaultEmbedder, Runtime, RuntimeLimits};
 use support::*;
 
@@ -730,7 +732,8 @@ fn a_page_that_crashes_as_it_carries_the_request_on_leaves_the_others_their_stre
             turn(&mut [&mut b, &mut c]);
             assert!(Rc::ptr_eq(b.module(), c.module()));
         } else {
-            let lost = ModuleFetchError::Fetch("the request was given up".into());
+            let lost = FetchError::new(FetchErrorKind::Other, "the request was given up");
+            let lost = ModuleFetchError::Fetch(lost);
             let lost = ModuleError::Fetch(lost);
             assert_eq!(b.error(), Some(lost.clone()));
             assert_eq!(c.error(), Some(lost.clone()));

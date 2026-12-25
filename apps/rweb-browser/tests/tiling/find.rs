@@ -4,7 +4,8 @@
 
 use gpui_kit::{Focusable as _, ScrollDelta, point};
 use rweb_browser::ahead::MayGo;
-use rweb_browser::find::StageFind;
+use rweb_browser::find::{StageFind, TYPING_RESTS};
+use rweb_flow::find::MAX_MATCHES;
 use rweb_flow::units::Lu;
 
 use super::bar::{asked_in_a_corner, in_sight};
@@ -109,20 +110,33 @@ pub(super) fn query(h: &Harness, cx: &mut TestAppContext) -> Option<String> {
     h.update(cx, |w, _| w.tabs().stage_find().query().map(str::to_owned))
 }
 
-/// What the find row says was found, if there is a row.
+/// What the find row says was found, if there is a row: what is read out once the user has stopped typing.
 fn row(h: &Harness, cx: &mut TestAppContext) -> Option<String> {
+    cx.executor().advance_clock(TYPING_RESTS);
     drawn(h, cx);
+    let says = told(h, cx)?;
+    let label = h.update(cx, |w, _| w.tabs().find_label());
+    assert_eq!(says, label);
+    Some(says)
+}
+
+/// What assistive technology is told of what was found, if there is a row.
+fn told(h: &Harness, cx: &mut TestAppContext) -> Option<String> {
     h.frame(cx, |w, _| {
         w.try_find("find-bar")?;
-        w.find("find-count").label().map(str::to_owned)
+        let count = w.find("find-count");
+        assert_eq!(count.label(), count.value());
+        Some(count.label().unwrap_or_default().to_owned())
     })
 }
 
-/// What the row of square `tab` says was found in it.
-fn said(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> Option<String> {
+/// What the row of square `tab` says was found in it. For who cannot see it that is a label, which has
+/// its value for a name.
+pub(super) fn said(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> Option<String> {
     in_square(h, cx, tab, |s, _| {
         let hits = s.try_find("hits")?;
-        hits.label().map(str::to_owned)
+        assert_eq!(hits.role(), Some(gpui_kit::accesskit::Role::Label));
+        hits.value().map(str::to_owned)
     })
 }
 
@@ -400,6 +414,64 @@ async fn typing_a_word_goes_on_from_where_its_first_letters_are(cx: &mut TestApp
     }
 }
 
+/// Who types where as many hits as are kept are all before them stays where they read: there may be others.
+/// The next is the first of those that are kept, and the one before is the last.
+#[gpui_kit::test]
+async fn typing_after_all_hits_that_are_kept_goes_nowhere(cx: &mut TestAppContext) {
+    use rweb::data::PageData;
+    use rweb::doc::DocBlock;
+    let many = "s ".repeat(MAX_MATCHES);
+    for kind in [Document, Interactive] {
+        let page = match kind {
+            Document => {
+                let doc = rweb::doc::Document::new().title("/page");
+                let doc = doc.block(DocBlock::text(many.clone()));
+                let rows = paragraphs("/page", &[150]).map(DocBlock::text);
+                let doc = doc.blocks(rows).block(DocBlock::text("seven swans"));
+                scripted::data_page("/page", &PageData::Document(doc))
+            }
+            Interactive => {
+                let ops = orders_ops("/page", &[150]);
+                let ops = ops.replacen("Row 0 of", &format!("{many} of"), 1);
+                interactive_page(
+                    "/page",
+                    &(ops + "\ncreate 900 text\ntext 900 \"seven swans\"\ninsert 1 200 900"),
+                )
+            }
+        };
+        let server = scripted::Server::default();
+        server.answer("/page", scripted::Answer::frames(&page));
+        let h = open(cx, Rc::new(server));
+        go(&h, cx, "/page");
+        h.ready(cx).await;
+        let tab = active(&h, cx);
+        // Almost at the end, past them all.
+        wheel(&h, cx, tab, px(-10_000_000.));
+        wheel(&h, cx, tab, px(500.));
+        let here = scrolled(&h, cx, tab);
+        h.press(cx, "secondary-f", 1);
+        h.types(cx, "s");
+        assert_eq!(known(&h, cx, tab), Some((MAX_MATCHES, None)), "{kind:?}");
+        assert_eq!(scrolled(&h, cx, tab), here, "{kind:?}");
+        assert_eq!(row(&h, cx), Some(format!("{MAX_MATCHES}+ hits")));
+        // The next letter finds it further down.
+        h.types(cx, "e");
+        assert_eq!(known(&h, cx, tab), Some((1, Some(0))), "{kind:?}");
+        assert!(scrolled(&h, cx, tab) >= here, "{kind:?}");
+        h.press(cx, "backspace", 1);
+        assert_eq!(known(&h, cx, tab), Some((MAX_MATCHES, None)), "{kind:?}");
+        assert!(scrolled(&h, cx, tab) >= here, "{kind:?}");
+        h.update(cx, |w, cx| w.find_step(true, cx));
+        assert_eq!(known(&h, cx, tab).unwrap().1, Some(0), "{kind:?}");
+        h.update(cx, |w, cx| w.find_step(false, cx));
+        assert_eq!(
+            known(&h, cx, tab).unwrap().1,
+            Some(MAX_MATCHES - 1),
+            "{kind:?}"
+        );
+    }
+}
+
 /// Where typing would go on from in a page is nothing any more once the user went to a match in another.
 #[gpui_kit::test]
 async fn typing_goes_on_in_a_page_only_from_the_last_match_there_was(cx: &mut TestAppContext) {
@@ -644,6 +716,37 @@ async fn what_find_waits_for_goes_with_its_query(cx: &mut TestAppContext) {
 }
 
 /// A step into a square whose page was not drawn since find opened brings the match there into view too.
+/// What the user does before a frame comes goes to the match it would with a frame after each.
+#[gpui_kit::test]
+async fn a_step_goes_on_from_what_was_typed_before_it(cx: &mut TestAppContext) {
+    for with_frames in [true, false] {
+        let server = scripted::Server::default();
+        let (h, [one, two]) = pages(cx, &server, [Interactive, Document]).await;
+        // Of the first page nothing is known before a frame is drawn with find open.
+        let types = |w: &mut BrowserWindow, cx: &mut Context<BrowserWindow>| {
+            w.find_text("order", cx);
+        };
+        let steps = |w: &mut BrowserWindow, cx: &mut Context<BrowserWindow>| {
+            w.apply_stage(StageMove::Focus(two), cx).unwrap();
+            w.find_step(true, cx);
+        };
+        if with_frames {
+            h.update(cx, types);
+            drawn(&h, cx);
+            h.update(cx, steps);
+        } else {
+            h.update(cx, |w, cx| {
+                types(w, cx);
+                steps(w, cx);
+            });
+        }
+        drawn(&h, cx);
+        let found = [one, two].map(|tab| known(&h, cx, tab));
+        let expected = [Some((3, Some(1))), Some((5, None))];
+        assert_eq!(found, expected, "with frames: {with_frames}");
+    }
+}
+
 #[gpui_kit::test]
 async fn a_step_goes_into_a_page_not_drawn_since_find_opened(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
@@ -953,7 +1056,7 @@ async fn a_page_fetched_ahead_is_searched_again_as_its_load_takes_over(cx: &mut 
         assert!(taken_over);
         assert_eq!(known(&h, cx, one), Some((matches, None)));
         let said = cx.update_window(h.window, |_, w, _| {
-            w.find("hits").label().map(str::to_owned)
+            w.find("hits").value().map(str::to_owned)
         });
         assert_eq!(
             said.unwrap(),
@@ -1973,6 +2076,74 @@ async fn what_was_composed_for_find_stands_and_is_searched(cx: &mut TestAppConte
     }
 }
 
+/// Who clicks a link while they compose text for find follows it: what is composed is searched for then,
+/// and the page does not go from under the pointer.
+#[gpui_kit::test]
+async fn a_click_while_text_is_composed_for_find_is_on_what_was_under_it(cx: &mut TestAppContext) {
+    // In the page the text was typed for, and in the one beside it.
+    for in_other in [false, true] {
+        let server = scripted::Server::default();
+        for path in ["/one", "/two"] {
+            // A link in the first paragraph, and the only `order` far below.
+            let ops = orders_ops(path, &[150])
+                + "\ncreate 900 link\nset 900 key=\"next\" href=\"/next\"\ntext 900 \" On\"\n\
+                   insert 2 1 900";
+            let page = interactive_page(path, &ops);
+            server.answer(path, scripted::Answer::frames(&page));
+        }
+        let next = scripted::Answer::frames(&orders("/next", &[3]));
+        server.answer("/next", next);
+        let h = open(cx, Rc::new(server.clone()));
+        go(&h, cx, "/one");
+        h.ready(cx).await;
+        let one = active(&h, cx);
+        let two = beside(&h, cx, "/two").await;
+        stage(&h, cx, StageMove::Focus(one));
+        let (pressed, other) = if in_other { (two, one) } else { (one, two) };
+        h.press(cx, "secondary-f", 1);
+        compose(&h, cx, "order");
+        // The link is on the first line of the page.
+        let line = place(&h, cx, pressed, "p0").origin;
+        press_at(&h, cx, line + point(px(125.), px(10.)));
+        cx.run_until_parked();
+        let address = h.update(cx, |w, _| {
+            let address = w.tabs().tab(pressed).unwrap().address();
+            address.map(|a| a.path.clone())
+        });
+        assert_eq!(address.as_deref(), Some("/next"), "{in_other}");
+        assert_eq!(query(&h, cx).as_deref(), Some("order"));
+        assert_eq!(known(&h, cx, other), Some((1, None)), "it is marked there");
+        assert_eq!(scrolled(&h, cx, other), Lu::ZERO);
+    }
+}
+
+/// Nor does a page scroll under a press in it.
+#[gpui_kit::test]
+async fn a_press_while_text_is_composed_for_find_scrolls_nothing(cx: &mut TestAppContext) {
+    for (kind, in_other) in [
+        (Document, false),
+        (Document, true),
+        (Interactive, false),
+        (Interactive, true),
+    ] {
+        let server = scripted::Server::default();
+        let (h, tabs) = pages(cx, &server, [kind; 2]).await;
+        let pressed = tabs[usize::from(in_other)];
+        read_at(&h, cx, pressed, 20);
+        let was = tabs.map(|tab| scrolled(&h, cx, tab));
+        h.press(cx, "secondary-f", 1);
+        compose(&h, cx, "order");
+        let there = in_square(&h, cx, pressed, |s, _| s.find("page").bounds()).center();
+        press_at(&h, cx, there);
+        let found = tabs.map(|tab| known(&h, cx, tab));
+        assert_eq!(found, [Some((3, None)), Some((5, None))], "{kind:?}");
+        assert_eq!(tabs.map(|tab| scrolled(&h, cx, tab)), was, "{kind:?}");
+        // The next is one from where the reader is then, in the page that was pressed.
+        h.update(cx, |w, cx| w.find_step(true, cx));
+        assert_eq!(known(&h, cx, pressed).unwrap().1, Some(1), "{kind:?}");
+    }
+}
+
 /// Escape is for what is over the page first, then for find, then for a selection in the page.
 #[gpui_kit::test]
 async fn escape_closes_find_from_wherever_the_user_is(cx: &mut TestAppContext) {
@@ -2027,6 +2198,91 @@ async fn find_says_what_it_is_to_who_cannot_see_it(cx: &mut TestAppContext) {
         let expected = [Some(Role::Status), button, button, button];
         assert_eq!(roles, (Some(Role::Label), expected), "{query}");
     }
+}
+
+/// Who cannot see the row is told what was found once they have stopped typing, and at once by a step.
+#[gpui_kit::test]
+async fn what_was_found_is_told_when_the_typing_rests(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, _) = articles(cx, &server).await;
+    let says = |h: &Harness, cx: &mut TestAppContext| told(h, cx).unwrap();
+    h.press(cx, "secondary-f", 1);
+    for letter in ["o", "r", "d"] {
+        h.types(cx, letter);
+        cx.executor().advance_clock(TYPING_RESTS / 2);
+        drawn(&h, cx);
+        assert_eq!(says(&h, cx), "", "{letter}");
+    }
+    // The window draws that by itself.
+    cx.executor().advance_clock(TYPING_RESTS / 2);
+    cx.run_until_parked();
+    let count = |w: &mut gpui_kit::Window| w.find("find-count").label().map(str::to_owned);
+    let drawn_by_itself = cx.update_window(h.window, |_, w, _| count(w)).unwrap();
+    assert_eq!(drawn_by_itself.as_deref(), Some("1 of 8 hits · 2 squares"));
+    h.press(cx, "enter", 1);
+    assert_eq!(says(&h, cx), "2 of 8 hits · 2 squares");
+    // While they type again it is what it was, and nothing in a row that was closed.
+    h.types(cx, "x");
+    assert_eq!(says(&h, cx), "2 of 8 hits · 2 squares");
+    h.press(cx, "escape", 1);
+    h.press(cx, "secondary-f", 1);
+    assert_eq!(says(&h, cx), "");
+    assert_eq!(row(&h, cx).as_deref(), Some("No hits"));
+}
+
+/// What find went to once a frame said where the reader is shows by itself: no other frame has to come.
+#[gpui_kit::test]
+async fn a_match_gone_to_after_a_frame_is_drawn_by_itself(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, [one, _]) = pages(cx, &server, [Interactive, Document]).await;
+    cx.run_until_parked();
+    h.update(cx, |w, cx| w.find_text("order 90", cx));
+    // Only what the window draws by itself.
+    cx.run_until_parked();
+    let (current, _) = cx
+        .update_window(h.window, |_, w, _| marks_drawn(w, one))
+        .expect("the window is open");
+    assert_eq!(current.len(), 1);
+}
+
+/// A letter too many finds nothing: without it find is where it was, not at the first match in view.
+#[gpui_kit::test]
+async fn a_letter_too_many_leaves_the_place(cx: &mut TestAppContext) {
+    for kind in [Document, Interactive] {
+        let server = scripted::Server::default();
+        let (h, [one, _]) = pages(cx, &server, [kind, Document]).await;
+        read_at(&h, cx, one, 100);
+        h.update(cx, |w, cx| w.find_text("row", cx));
+        for _ in 0..4 {
+            h.update(cx, |w, cx| w.find_step(true, cx));
+        }
+        let was = known(&h, cx, one);
+        h.update(cx, |w, cx| w.find_text("rowx", cx));
+        assert_eq!(known(&h, cx, one), Some((0, None)));
+        h.update(cx, |w, cx| w.find_text("row", cx));
+        assert_eq!(known(&h, cx, one), was, "{kind:?}");
+    }
+}
+
+/// What went wrong with an address has the room of the path, also while find is open.
+#[gpui_kit::test]
+async fn how_much_was_found_takes_nothing_from_what_went_wrong(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, [one, _]) = articles(cx, &server).await;
+    // The page before stays, with what went wrong with the other in its header.
+    go(&h, cx, &format!("/{}", "never-heard-of".repeat(40)));
+    h.until(cx, "the load to fail", |w, _| {
+        matches!(w.active().load_state(), LoadState::Failed { .. })
+    })
+    .await;
+    drawn(&h, cx);
+    let error = |h: &Harness, cx: &mut TestAppContext| {
+        in_square(h, cx, one, |s, _| s.find("url-error").bounds().size.width)
+    };
+    let was = error(&h, cx);
+    h.update(cx, |w, cx| w.find_text("order", cx));
+    assert_eq!(known(&h, cx, one), Some((3, Some(0))));
+    assert_eq!(error(&h, cx), was);
 }
 
 // --- The marks of a text by itself, which the toolkit draws ------------------------------------

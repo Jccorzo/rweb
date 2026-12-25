@@ -89,7 +89,7 @@ const QUESTION_LEVEL: u8 = 2;
 /// The lowest level of a heading.
 const MAX_LEVEL: u8 = 6;
 
-/// How long a service may take to begin its answer, and to go on with it: a model on this machine
+/// How long a service may take to begin its answer, and to go on with it: a model on this computer
 /// is read from the disk first, and a service may think for minutes before it writes.
 const PATIENCE: Duration = Duration::from_secs(5 * 60);
 
@@ -1085,7 +1085,7 @@ impl AnswerStream {
                 Answering::Asked(answer) => {
                     let answer = answer.as_mut().await;
                     self.state = match answer {
-                        Err(e) => self.failed(AiError::Network(e.0)),
+                        Err(e) => self.failed(AiError::Network(e.to_string())),
                         Ok(r) if r.status == 200 => Answering::Reading(r.body),
                         Ok(r) if (300..400).contains(&r.status) => self.failed(AiError::Redirected),
                         // What a service says of a key it did not take can hold a part of it.
@@ -1106,7 +1106,7 @@ impl AnswerStream {
                         Some(Err(e)) => {
                             let mut part = self.decoder.finish();
                             if part.over == Some(Err(AiError::Cut)) {
-                                part.over = Some(Err(AiError::Lost(e.0)));
+                                part.over = Some(Err(AiError::Lost(e.to_string())));
                             }
                             part
                         }
@@ -1217,6 +1217,8 @@ mod tests {
     use std::collections::VecDeque;
     use std::pin::{Pin, pin};
     use std::task::{Context, Poll, Waker};
+
+    use rweb_runtime::transport::FetchErrorKind;
 
     use super::*;
     use crate::desks::{Desks, StageMove};
@@ -2427,7 +2429,7 @@ mod tests {
             AiError::Declined(Some(shown()))
         );
         // The connection was not made, or broke.
-        let broke = FetchError(said.into());
+        let broke = FetchError::new(FetchErrorKind::Other, said);
         assert_eq!(
             failure(ProviderId::ChatGpt, Err(broke.clone())),
             AiError::Network(shown())

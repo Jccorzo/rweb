@@ -102,7 +102,7 @@ pub fn resolve(origin: &str, current: &str, target: &str) -> Result<NavTarget, N
             if url.scheme == "http" && !url.is_loopback() {
                 return Err(err(
                     target,
-                    "is plain HTTP; only https, or http to this machine for development, may be opened",
+                    "is plain HTTP; only https, or http to this computer for development, may be opened",
                 ));
             }
             let other = url.origin();

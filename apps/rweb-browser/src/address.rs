@@ -164,6 +164,16 @@ impl Address {
             .split_once("://")
             .map_or(self.origin.as_str(), |(_, h)| h)
     }
+
+    /// The host alone, without a port: the name a site is looked up by.
+    pub fn name(&self) -> &str {
+        let host = self.host();
+        match host.rsplit_once(':') {
+            // The colons of an IPv6 address are in brackets.
+            Some((name, _)) if !host.ends_with(']') => name,
+            _ => host,
+        }
+    }
 }
 
 impl fmt::Display for Address {
@@ -196,17 +206,20 @@ mod tests {
         assert_eq!(a.origin, "https://shop.test");
         assert_eq!(a.path, "/orders/1?x=2");
         assert_eq!(a.security(), Security::Https);
-        assert_eq!(a.host(), "shop.test");
+        assert_eq!((a.host(), a.name()), ("shop.test", "shop.test"));
 
         let a = ok("http://127.0.0.1:3000/orders");
         assert_eq!(a.origin, "http://127.0.0.1:3000");
         assert_eq!(a.security(), Security::LoopbackHttp);
-        assert_eq!(a.host(), "127.0.0.1:3000");
+        assert_eq!((a.host(), a.name()), ("127.0.0.1:3000", "127.0.0.1"));
         assert_eq!(a.url(), "http://127.0.0.1:3000/orders");
 
         assert_eq!(ok("https://shop.test:443").origin, "https://shop.test");
         assert_eq!(ok("https://shop.test").path, "/");
         assert_eq!(ok("http://[::1]:8080/x").origin, "http://[::1]:8080");
+        for with_or_without_a_port in ["http://[::1]:8080/x", "http://[::1]"] {
+            assert_eq!(ok(with_or_without_a_port).name(), "[::1]");
+        }
     }
 
     #[test]

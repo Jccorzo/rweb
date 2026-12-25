@@ -38,7 +38,9 @@ use rweb_runtime::guest::{
     GuestEngine, GuestModule, NOT_LIVE, STARTED_AGAIN, StopReason, VerifiedModule,
 };
 use rweb_runtime::native::{NativeConfig, NativeFetcher};
-use rweb_runtime::transport::{FetchError, Fetcher, LocalFuture, Method, Request, Response};
+use rweb_runtime::transport::{
+    FetchError, FetchErrorKind, Fetcher, LocalFuture, Method, Request, Response,
+};
 use rweb_runtime::{PageId, Runtime, RuntimeLimits};
 use rweb_server::http::{Server, ServerConfig};
 use rweb_server::pages::{ManualClock, PageLimits};
@@ -128,7 +130,10 @@ impl Fetcher for Gated {
             if load {
                 let _ = loads.wait_for(|l| *l != Loads::Wait).await;
                 if *loads.borrow() == Loads::Fail {
-                    return Err(FetchError("no route to the server".into()));
+                    return Err(FetchError::new(
+                        FetchErrorKind::Other,
+                        "no route to the server",
+                    ));
                 }
             }
             if events {

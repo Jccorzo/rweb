@@ -47,6 +47,10 @@
 //! passed. What is in view already is gone to without scrolling. While no match is the current one, the
 //! next and the previous are so from the reader's place too.
 //!
+//! After the last match comes the first of all. But where as many were found as are kept
+//! ([`may_be_more`]) there may be others after the last one: who is past that one stays where they are when
+//! they type, and only a step goes round.
+//!
 //! # Links with the keyboard
 //!
 //! [`Flow::step_link`] takes the keyboard from link to link ([`crate::links`]) in the order of the
@@ -64,7 +68,7 @@ use rweb::doc::{DocBlock, Document};
 
 use crate::fenwick::{ScrollAlign, ScrollAnchor, Virtualizer};
 use crate::find::{
-    FindMatch, FindOptions, FindResults, FindState, FindTicket, Finder, Stale, search,
+    FindMatch, FindOptions, FindResults, FindState, FindTicket, Finder, Stale, may_be_more, search,
 };
 use crate::flat::{BlockHash, DocIndex, FlatBlock, SegmentKind, moved_block};
 use crate::layout::{
@@ -1024,14 +1028,17 @@ impl<S: Shaper> Flow<S> {
     /// Goes to the first match from where the reader is: it is the current one, and comes into view.
     /// They are at the last match gone to while that is in view, whatever query it was one of, and the
     /// first is the one that begins there or after it. Else they are at the first line that is in view,
-    /// all of it. After the last match comes the first of all. One in view already scrolls nothing.
+    /// all of it. After the last match comes the first of all, but nowhere is gone to where there may be
+    /// others after it that are not kept ([`may_be_more`]). One in view already scrolls nothing.
     pub fn find_from_here(&mut self) -> FindSummary {
         let at = self.finder.place().filter(|at| self.is_in_view(*at));
-        let to = match at {
+        let ahead = match at {
             Some(at) => self.finder.first_from(at),
             None => self.first_ahead(),
         };
-        if let Some(to) = to {
+        let found = self.finder.matches().len();
+        let round = (found > 0 && !may_be_more(found)).then_some(0);
+        if let Some(to) = ahead.or(round) {
             self.finder.go_to(Some(to));
             if !self.finder.place().is_some_and(|at| self.is_in_view(at)) {
                 self.scroll_to_current_match();
@@ -1040,15 +1047,16 @@ impl<S: Shaper> Flow<S> {
         self.find_summary()
     }
 
-    /// The first match on the first line that is in view, all of it, or below; else the first of all.
+    /// The first match on the first line that is in view, all of it ([`CUT`]), or below.
     fn first_ahead(&mut self) -> Option<usize> {
         let ScrollAnchor { block, offset } = self.virt.anchor();
+        let view = offset - CUT;
         let of_block = self.finder.matches_in(block);
         if !of_block.is_empty() {
             let layout = self.layout(block);
             // The cells of a row are beside each other: each text has a first line of its own.
             for p in layout.paras.iter().filter(|p| p.segment.is_some()) {
-                let Some(line) = line_below(p, offset) else {
+                let Some(line) = line_below(p, view) else {
                     continue;
                 };
                 let (from, to) = (p.base + line.bytes.start, p.base + p.shaped.text_len);
@@ -1063,14 +1071,17 @@ impl<S: Shaper> Flow<S> {
         self.finder.first_from(DocPos::new(block + 1, 0))
     }
 
-    /// Whether the line `at` is on is in view, all of it. Nothing is laid out for a place far from it.
+    /// Whether the line `at` is on is in view, all of it ([`CUT`]), or is all there is to see in a view
+    /// that is lower than the line. Nothing is laid out for a place far from it.
     fn is_in_view(&mut self, at: DocPos) -> bool {
         if !self.visible_blocks().contains(&at.block) {
             return false;
         }
         let (y, height) = self.line_at(at);
         let top = self.virt.block_top(at.block) + y - self.virt.scroll_offset();
-        top >= Lu::ZERO && top + height <= self.virt.viewport_height()
+        let (bottom, view) = (top + height, self.virt.viewport_height());
+        let shows_whole = top >= -CUT && bottom <= view + CUT;
+        shows_whole || (top <= Lu::ZERO && bottom >= view)
     }
 
     /// Goes to match `to`: it is the current one, scrolled into view. With `None`, or when there is
@@ -1097,7 +1108,7 @@ impl<S: Shaper> Flow<S> {
             self.finder.step(true);
         } else {
             let first = self.first_ahead();
-            self.finder.go_to(first);
+            self.finder.go_to(first.or(Some(0)));
         }
         self.scroll_to_current_match();
         self.find_summary()
@@ -1108,7 +1119,7 @@ impl<S: Shaper> Flow<S> {
     pub fn find_previous(&mut self) -> FindSummary {
         if self.finder.current().is_none() {
             let first = self.first_ahead();
-            self.finder.go_to(first);
+            self.finder.go_to(first.or(Some(0)));
         }
         self.finder.step(false);
         self.scroll_to_current_match();
@@ -1238,6 +1249,10 @@ fn rect_on(p: &ParaBox, li: usize, (from, to): (Lu, Lu)) -> Option<Rect> {
     }
     (from < to).then(|| Rect::new(from, p.y + l.top, to - from, l.height))
 }
+
+/// How much of a line can be out of view and nobody sees that it is: with that it counts as in view, all of
+/// it. A touchpad scrolls by parts of a pixel.
+const CUT: Lu = Lu::whole_px(1);
 
 /// How far the ring around the link the keyboard is at goes beyond the text's rectangle.
 const LINK_RING: Lu = Lu::whole_px(2);

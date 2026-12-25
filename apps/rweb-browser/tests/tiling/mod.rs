@@ -9,6 +9,7 @@ mod find;
 mod focus;
 mod gestures;
 mod links;
+mod no_page;
 mod rooms;
 mod talk;
 mod web_views;

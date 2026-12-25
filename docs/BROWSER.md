@@ -324,12 +324,15 @@ holds it, and the guest starts once it is compiled and bound. Each move is made 
   are not queued, nothing is retried by itself (beyond the module's address asked once for
   bytes the stream promised and did not bring), and loading the page again starts over. The
   page area shows the server's first frame when one came, marked not interactive, or else the
-  error page; the notice line says why, in plain words. One step each:
+  error page; the notice line says why, in plain words. One that the user stopped before there was a
+  first frame is a stopped page ([Where there is no page](#where-there-is-no-page)). One step each:
 
   | Step | When |
   | --- | --- |
-  | offer | The page came with no module and its server does not drive it, or it came with a module this browser cannot use: another contract, a newer vocabulary level, over the size limit |
-  | fetch | The module's address does not answer it (a status, a network error, more bytes than announced) |
+  | offer | The page came with no module and its server does not drive it, or it came with a module this browser cannot use: an older contract, over the size limit |
+  | newer | It came with a module that is made for a newer browser: a newer contract, a newer vocabulary level |
+  | request | The request for the module did not complete, with the kind of that failure ([RUNTIME.md](RUNTIME.md)) |
+  | fetch | The module's address answers with something else (a status) |
   | verify | Its bytes do not hash to the announced hash |
   | compile | It is not valid WebAssembly, imports what the host does not offer, lacks an export, or does not instantiate |
   | start | Its start call traps, gives up (a code other than 0), runs out of time or memory, or hands over output the view format refuses, before it returned: the guest stopped before its first frame |
@@ -353,7 +356,7 @@ holds it, and the guest starts once it is compiled and bound. Each move is made 
   every step writes with the epoch it began in: a tab closed or navigated while its module is
   fetched or compiled drops what the fetch or compile brings back, and the guest it was
   starting is stopped. A load stopped once the page was held fails as interrupted (above);
-  stopped before, the tab goes back to the page it showed.
+  stopped before, the tab goes back to the page it showed, if it still has that.
 
 **The server's first frame.** The stream of a guest page may carry the page's first frame, as
 the server rendered it (`FIRST_FRAME_ZSTD`, `PROTOCOL.md` section 4.8), after the route header
@@ -594,7 +597,8 @@ the devtools drawer are the window's.
      escape goes back.
    - `Loading { progress }`: connecting, then loading the page, then, for an interactive page,
      loading and starting the page's module (or loading the HTML page in a web surface), with
-     a line along the header's lower edge that says how far it has come.
+     a line along the header's lower edge that says how far it has come. While nothing came back that
+     is not known: a piece of the line runs along it, or stands where the system asks for less motion.
    - `Failed { error }`: why the load failed or the page was blocked, on one line in the place of the
      path, with Retry where there is room.
 5. **Permission prompt and pills** (see below).
@@ -613,21 +617,76 @@ the devtools drawer are the window's.
    never changes what shows: the last good frame stays, with a banner saying why, and the tab
    reads as failed until a render draws again; a page past a limit on its first frame shows
    the error page. While the page has failed since it last showed, the last good version stays with a
-   banner saying what failed. A page with no good version shows an error page with Try again.
-   A stream of another protocol major is refused at its header, before any frame
-   (`PROTOCOL.md` section 6), so nothing of the page shows; the error page's heading says
-   which side is out of date: `This site is out of date` for an older major, with Try again
-   (the site may be updated meanwhile), or `This browser is out of date` for a newer one,
-   without it, above the runtime's message (`VersionSkew::message`). A tab whose last page was
-   good keeps that page, with the message as its banner. The heading and whether Try again is
-   offered are decided in one place, `rweb_browser::tab::error_heading`, which the window uses.
-   A page whose code panicked the browser shows "The page crashed"; other tabs are unaffected.
+   banner saying what failed, also when that is a stream of another protocol major, which is refused at
+   its header (`PROTOCOL.md` section 6). Where there is no page, the browser says why in plain words
+   ([Where there is no page](#where-there-is-no-page)).
    An HTML page shows in a web view placed exactly over the area (on macOS; elsewhere a page
    saying this build cannot show it); under the web view, and while it is hidden, the area
-   names the page's title and address. A page that was not shown names the address and why.
+   names the page's title and address.
 8. **Devtools drawer**, while open. In a short window it gives way to the rows above the page.
 
 Plain HTTP is refused off loopback, in the URL bar and in links and `Navigator.go`.
+
+### Where there is no page
+
+A document or a scene that the user leaves stays while the next page of its origin loads, and when that is
+stopped or fails. An interactive page does not, and neither does the page before it come back. Where
+there is no page to show, the page area is the browser's, in words that `rweb_browser::trouble` chooses, and
+nothing else does. It chooses them by the type of what happened (`TabError`, and in it the `FetchErrorKind`
+of a request that failed) and never by an error's text. The host in them is the one of the address the user
+went to, or of where a redirect led from there (`BrowserTab::asked`), and so is the path of a page that does
+not exist. What a server wrote is quoted as the server's, on one line of bounded length, in quotes that it
+cannot end.
+
+- **Waiting.** Nothing for the first second, so that a page that is there soon is not announced. Then
+  `Connecting to <host>…` while nothing came back, and `Loading…` once the server has answered, if only
+  with its status and headers. From ten seconds on without an answer `<host> has not answered yet.`, with a
+  button that stops the load. The time is that of the runtime's clock since the load began
+  (`BrowserTab::wait`). A redirect to another origin goes on with it, and it is that host which is waited for
+  then. A tab is drawn for this by a timer that is set to when the next change is due, and has none while
+  nothing would change or while it is not on screen.
+- **Stopped.** `You stopped this page` and which address was not loaded, with Try again, and Back where the
+  tab has somewhere to go back to. This is a state of the tab (`LoadState::Stopped`), not an empty tab:
+  reload loads the address, going anywhere else ends it, and the history is as it was. An HTML page in a
+  web view is not among these: whether its load can be stopped is up to the web view (`WEBVIEW.md`), and the
+  tab says what that reports.
+- **Failed.** A title, one sentence, what the server said, if it said anything, and Try again where that
+  can help. It cannot help where the same question gets the same answer: a page that does not exist, may
+  not be seen, is too large or is nothing this browser can show, a rule that keeps it out, a server that does
+  not prove to be the site, or a browser that is out of date itself. What kept an interactive page's module
+  from coming is said as if it had kept the page. Some of the titles:
+
+  | What happened | Title | Try again |
+  |---|---|---|
+  | Nothing listens at the address | `<host>` is not answering | yes |
+  | The name leads to no address | There is no site called `<name>` | yes |
+  | The answer, or the next part of it, did not come in time | `<host>` took too long | yes |
+  | Whoever answered has no certificate that is valid for the host and trusted | The connection to `<host>` is not secure | no |
+  | The connection broke or could not be made, or what came cannot be read | This page could not be loaded | yes |
+  | The server answers with a status that is no error, and with no page | This page could not be loaded | where it says that it is at work on it (202) |
+  | The server answers 404 or 410, or the page's stream says so | This page does not exist | no |
+  | 401 or 403 | You may not see this page | no |
+  | 500 to 599 | This site has a problem | yes |
+  | The site speaks an older protocol major | This site is out of date | yes |
+  | It speaks a newer one | This browser is out of date | no |
+  | The page's code failed before anything showed | This page did not start | yes |
+  | The page is made for a newer browser | This page cannot run here | no |
+  | It came with nothing that this browser can run | This page cannot run here | yes |
+  | The page is over a tab's memory bound | This page is too large | no |
+  | What came is no page of any kind the browser shows | This browser cannot show this page | no |
+  | The page made the browser panic, or a web page's process ended | This page crashed | yes |
+  | The [fallback policy](#html-pages) keeps it out, or redirects lead round in a circle or to where the browser does not go | This page was not opened | no |
+
+  Below them is a line, `Details`, that opens the text of the error as it was written. It is closed at
+  first, and again for every new error.
+
+  Where a connection is not secure nothing of the request was sent on it, and the browser offers no way
+  around that. `rweb_browser::trouble::is_not_secure` tells it from the other failures, for the header.
+
+All of it scrolls where a square is small, with the pointer or with the keys that scroll a page, and a button
+that Tab goes to is scrolled into sight. The focus comes back to such a button as it does to a control of a
+page, when its square is the active one again. Assistive technology is told the title and the sentence
+together, and each button by its name.
 
 ### History
 
@@ -1138,7 +1197,11 @@ marked.
   is the current one; with several squares it says `3 of 7 hits · 2 squares`, counted through them in
   their order. Each header says it of its own square: `2 of 3` where the current hit is, on a ground of
   its own, and `3 hits` elsewhere. Without a hit (`No hits`) the buttons for the next and the previous
-  one do nothing. Of one page the first 10,000 are kept, and `10000+ hits` says that there may be more.
+  one do nothing. Of one page the first 100,000 are kept. Where there are as many there may be more, and
+  a number that this is about has a `+`: it is that or more (`100000+ hits`; of a hit in a square after such
+  a page, `100002+ of 100007+ hits · 2 squares`).
+- **What is read out.** A screen reader is told what the row says once the user has typed nothing for a
+  second (`find::HitsTold`), and else as it changes. What a header says is there to be read and is not told.
 - **What was not searched.** Find sees neither into an HTML page nor into a 3D scene. The header of such a
   square says `not searched`, and the row adds how many there are, `2 web pages not searched`, so that
   nobody takes them for pages without a hit. Where nothing else is on screen it says `This page cannot be
@@ -1149,11 +1212,14 @@ marked.
 - **While the user types** the active square goes to its first match from where they are reading: from
   the match they are at while that is in view, so that a word is found where its first letters were, and
   else from the first line in view. It is the first of all when there is none from there on, and one that
-  is in view already scrolls nothing. No other square scrolls. Text that an input method is composing in
-  the field is searched for once it stands, at the latest when the field loses the focus.
+  is in view already scrolls nothing. Where the hits that are kept of a page all come before the reader
+  nothing is gone to, for the next one may be one that is not kept. No other square scrolls. Text that an
+  input method is composing in the field is searched for once it stands, at the latest when the field loses
+  the focus: then nothing scrolls, for a press in a page is about what is under the pointer.
 - **Enter and shift-enter** in the field, or the buttons of the row, go to the next and the previous
   match, through the squares in their order and round. The square it is in scrolls to it, the active one
-  stays the active one, and the focus stays in the field. There is one current match on the whole stage: a
+  stays the active one, and the focus stays in the field. In a page they go through the hits that are kept.
+  There is one current match on the whole stage: a
   document's own keys for the next and the previous one (`secondary-g`, `secondary-shift-g`) move the
   same. While there is none, as in a page the user came to since, they go from the first line in view.
 - **It stays open** until the user closes it, with escape or the button of its row. What comes on the
@@ -1268,7 +1334,7 @@ does in the active tab.
 | `secondary-t` | [The composer](#the-composer): search, ask, or open an address |
 | `secondary-k` | The same, where the page with the focus did not bind it |
 | `secondary-w` | Close tab |
-| `secondary-r` | Reload (retry after a failure) |
+| `secondary-r` | Reload (try again after a failure or a stop) |
 | `secondary-.` | Stop |
 | `secondary-[`, `alt-left` | Back |
 | `secondary-]`, `alt-right` | Forward |

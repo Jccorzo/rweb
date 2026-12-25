@@ -97,11 +97,11 @@ impl TextView {
         self
     }
 
-    /// Marks `ranges` (bytes of the whole text, its runs joined, in the order they are in) in the
-    /// colours of a document's find matches, the one at `current` as the current match. They are painted
-    /// behind the text,
-    /// over the background of code in it and over what [`TextView::over`] lays, and move nothing.
-    /// A range that goes past the text's end marks nothing.
+    /// Marks `ranges` (bytes of the whole text, its runs joined) in the colours of a document's find
+    /// matches, the one at `current` as the current match. They begin in the order they are in, and end in
+    /// it too: they may overlap, but none lies within another. They are painted behind the text, over the
+    /// background of code in it and over what [`TextView::over`] lays, and move nothing. A range that goes
+    /// past the text's end marks nothing.
     #[must_use]
     pub fn marks(
         mut self,

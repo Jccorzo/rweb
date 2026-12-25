@@ -43,7 +43,7 @@ use gpui_kit::{
 };
 use rweb_3d::gpui::Scene3dOptions;
 use rweb_browser::embedder::BrowserEmbedder;
-use rweb_browser::find::StageFind;
+use rweb_browser::find::{StageFind, TYPING_RESTS};
 use rweb_browser::gpui::{BrowserWindow, FilePicker, NativeWebViews};
 use rweb_browser::net::ThreadedFetcher;
 use rweb_browser::tab::PageOutput;
@@ -431,6 +431,8 @@ async fn browse_find_and_devtools_against_the_example(cx: &mut TestAppContext) {
         label,
         format!("{} of {matches}", (current + 1) % matches + 1)
     );
+    // Who cannot see it is told once nobody types.
+    cx.executor().advance_clock(TYPING_RESTS);
     h.frame(cx, |w, cx| {
         assert_eq!(w.find("find-count").label(), Some(&*label));
         w.click("find-close", cx);
@@ -1351,7 +1353,7 @@ async fn a_failed_page_shows_why_and_retry_recovers(cx: &mut TestAppContext) {
 async fn a_slow_response_after_another_navigation_is_dropped(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
     let h = open(cx, Rc::new(server.clone()));
-    let (answer, pipe) = scripted::Answer::fed();
+    let (answer, pipe) = scripted::Answer::awaited();
     server.answer("/slow", answer);
     server.answer(
         "/fast",

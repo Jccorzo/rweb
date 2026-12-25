@@ -7,8 +7,8 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::Input;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, Div, FontWeight, Point, SharedString, TestSupportExt as _, Window, canvas,
-    div, px, relative, rgba,
+    AnyElement, Context, FontWeight, Point, SharedString, TestSupportExt as _, Window, canvas, div,
+    px, rgba,
 };
 use rweb_3d::gpui::{ModelSource, Scene3dView};
 use rweb_runtime::TabId;
@@ -16,8 +16,7 @@ use rweb_runtime::caps::Answer;
 use rweb_runtime::tab::TabError;
 use rweb_webview::surface::SurfaceBounds;
 
-use super::keys::{Command, SearchOrAsk};
-use super::overlays::written;
+use super::no_page::{heading, said_on_paper};
 use super::theme::{
     Colors, HEADER_PX, Icon, chrome_button, icon, of_chrome, on_paper, sign_button,
 };
@@ -26,8 +25,8 @@ use crate::address::{Address, Security};
 use crate::desks::{DockEdge, StageMove};
 use crate::header::{HANDLE_PX, HeaderPart, HeaderRoom};
 use crate::scroll::{AreaId, Axis};
-use crate::tab::{BrowserTab, LoadState, PageOutput, PageView};
-use crate::urlbar::{Progress, UrlBar};
+use crate::tab::{BrowserTab, PageOutput, PageView};
+use crate::urlbar::UrlBar;
 use crate::web::{TabKey, WebSurfaces};
 
 impl BrowserWindow {
@@ -78,27 +77,14 @@ impl BrowserWindow {
         ui.leave_conversation(cx);
         ui.drawn = Some(revision);
         let (page, output, banner) = match view {
-            PageView::Blank | PageView::Conversation => {
-                ui.scene = None;
-                ui.shown = None;
-                ui.page_left();
-                let loading = matches!(tab.load_state(), LoadState::Loading { .. });
-                return blank_page(loading, cx).into_any_element();
-            }
-            PageView::Error(e) => {
+            PageView::Blank
+            | PageView::Conversation
+            | PageView::Stopped { .. }
+            | PageView::Error(_)
+            | PageView::Crashed(_)
+            | PageView::Blocked { .. } => {
                 ui.no_page();
-                let (title, retry) = crate::tab::error_heading(&e);
-                let retry = retry.then_some(id);
-                return error_page(title, &e.to_string(), retry, cx).into_any_element();
-            }
-            PageView::Crashed(reason) => {
-                ui.no_page();
-                return error_page("The page crashed", &reason, Some(id), cx).into_any_element();
-            }
-            PageView::Blocked { url, reason } => {
-                ui.no_page();
-                let title = format!("{url} was not shown");
-                return error_page(&title, &reason.to_string(), None, cx).into_any_element();
+                return self.no_page(id, view, window, cx);
             }
             PageView::Web {
                 url,
@@ -315,7 +301,7 @@ impl BrowserWindow {
             false => (None, stop),
         };
         let progress = match &bar {
-            UrlBar::Loading { progress } => Some(progress_line(*progress, colors)),
+            UrlBar::Loading { progress } => Some(self.progress_line(id, *progress, cx)),
             _ => None,
         };
         // Nothing is on it: this is where a header is taken hold of.
@@ -844,67 +830,12 @@ fn on_hover<E: InteractiveElement + Styled>(button: E, leads: bool, colors: Colo
         .focus_visible(move |s| s.opacity(shown).border_color(colors.text))
 }
 
-/// How far a load has come, along the lower edge of the header.
-fn progress_line(progress: Progress, colors: Colors) -> impl IntoElement {
-    div()
-        .id("url-progress")
-        .test_support()
-        .aria_label(progress.label())
-        .absolute()
-        .left_0()
-        .right_0()
-        .bottom_0()
-        .h(px(2.))
-        .child(
-            div()
-                .h_full()
-                .w(relative(f32::from(progress.percent()) / 100.))
-                .bg(colors.text),
-        )
-}
-
 /// A row above a page that is cut off, to nothing if need be, before the prompt gives way at all.
 fn gives_way(row: impl Styled + IntoElement) -> AnyElement {
     row.flex_shrink(1000.)
         .min_h_0()
         .overflow_hidden()
         .into_any_element()
-}
-
-/// A tab without a page, which may be `loading` its first: then there is nothing in it, else the button that
-/// opens the composer.
-fn blank_page(loading: bool, cx: &mut Context<BrowserWindow>) -> impl IntoElement {
-    let colors = on_paper();
-    let says = "Search, ask or open an address";
-    let keys = Command::of(&SearchOrAsk).and_then(|command| command.keys.first());
-    let keys = SharedString::from(written(keys.copied(), cx));
-    let button = div().id("blank-compose").test_support().aria_label(says);
-    let button = of_chrome(button, colors)
-        .flex_initial()
-        .min_w_0()
-        .h(px(36.))
-        .px(px(14.))
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(12.))
-        .rounded(px(8.))
-        .border_color(colors.line_strong)
-        .text_color(colors.text)
-        .hover(move |s| s.bg(colors.line))
-        .on_click(cx.listener(|this, _, _, cx| this.open_composer(cx)))
-        .child(div().min_w_0().truncate().child(says))
-        .child(div().flex_none().text_color(colors.faint).child(keys));
-    div()
-        .id("page-blank")
-        .size_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .p(px(24.))
-        // The address being typed goes on.
-        .on_any_mouse_down(|_, window, _| window.prevent_default())
-        .when(!loading, |d| d.child(button))
 }
 
 /// Where a web surface shows an HTML page: the page area names the address while the web
@@ -925,25 +856,6 @@ fn web_placeholder(url: &str, title: Option<&str>, loading: bool) -> impl IntoEl
                     "This page is HTML, shown by the web view: {url}"
                 ))),
         )
-}
-
-/// What the browser itself says in the place of a page, from its top.
-fn said_on_paper() -> Div {
-    div()
-        .size_full()
-        .flex()
-        .flex_col()
-        .items_start()
-        .gap(px(10.))
-        .p(px(24.))
-        .overflow_hidden()
-}
-
-fn heading(text: impl Into<SharedString>) -> impl IntoElement {
-    div()
-        .text_size(px(18.))
-        .font_weight(FontWeight::BOLD)
-        .child(text.into())
 }
 
 /// Reports where the page area of the tab the surfaces know as `key` is to the window's web surfaces
@@ -976,31 +888,6 @@ pub(super) fn page_area_reporter(
     .top_0()
     .left_0()
     .size_full()
-}
-
-/// Why there is no page, with a button that has the tab `retry` try again.
-fn error_page(
-    title: &str,
-    detail: &str,
-    retry: Option<TabKey>,
-    cx: &mut Context<BrowserWindow>,
-) -> impl IntoElement {
-    let colors = on_paper();
-    said_on_paper()
-        .id("page-error")
-        .test_support()
-        .aria_label(SharedString::from(format!("{title}: {detail}")))
-        .child(heading(title.to_owned()))
-        .child(SharedString::from(detail.to_owned()))
-        .when_some(retry, |d, id| {
-            d.child(
-                chrome_button("page-retry", "Try again", "Try again", colors)
-                    .border_color(colors.line_strong)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.navigate_with(id, cx, BrowserTab::reload)
-                    })),
-            )
-        })
 }
 
 #[cfg(all(test, feature = "gpui-test"))]
