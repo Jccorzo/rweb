@@ -553,14 +553,14 @@ find bar, and the bar and the devtools drawer are the window's.
    Closing the last tab leaves one empty tab, and a closed tab [can be had again](#closed-tabs).
    At the end of the bar are, in a narrow window with several
    squares on its stage, a button that shows two of them or one; one that brings the docked tabs on the
-   stage, or gives the active square all of it; and `···`, which opens the [menu](#commands). The bar is
+   stage or puts it back as it was, or gives the active square all of it; and `···`, which opens the [menu](#commands). The bar is
    above the stage at first. The user drags it below that or beside it, as a rail, or has a command put it
    there.
 2. **Header.** One row, as high whatever it shows. Back, forward and reload, which show while the
    pointer is on the header or the keyboard has them, and stop in the place of reload while something
    loads; the URL bar; the lock (nothing of a locked page goes to a service); a
-   button that shows this square alone, or, when it is alone, the tabs in the bar beside it; and one
-   that puts the square in the bar. Of several squares the active one has the header that is easiest to
+   button that shows this square alone, or, when it is alone, puts the stage back as it was before or
+   brings the tabs in the bar beside it; and one that puts the square in the bar. Of several squares the active one has the header that is easiest to
    read. In a narrow one parts are left out, one after the other (`rweb_browser::header::HeaderRoom`):
    the button for the bar, that for the square alone, the path, back, forward and reload, the security
    state. The badge, the host as far as it goes, and the lock are always there.
@@ -634,7 +634,7 @@ with the place in every page it was left at, whether it was locked, its desk and
 tab that never went anywhere is not kept.
 
 It is a new tab: its desk comes to the front, it is at its place in the bar, or as near to that as there
-is, and it shows as a click on a docked tab has it show. It is locked before anything loads, if it was.
+is, and it shows beside the squares on the stage, or in the place of the only one. It is locked before anything loads, if it was.
 Then the page it showed is loaded, as going back to it from another origin does, and is scrolled where it
 was left; back and forward go where they went. Nothing that ran in the closed tab is kept. Its pages,
 their code, its web view and what was allowed for a page alone went when it was closed, so a page asks
@@ -759,7 +759,8 @@ to the row that a key goes to.
 Several pages can show at once, as squares on a stage. What follows is the model of it, without a
 window; what the window makes of it is [further down](#the-stage-in-the-window). In the window the
 pointer drags tabs, squares, gutters and the bar, the buttons in the bar and in the header of a square do
-the rest, and there is a [command](#commands) for each of it. A program does it with
+the rest, and there is a [command](#commands) for each of it but one: a square alone goes to the bar, and
+leaves the stage empty, only by its button or dragged there. A program does it with
 `BrowserWindow::apply_stage`.
 
 A window has desks, three at first and at most nine, one of them in front. A desk has its own tabs,
@@ -778,9 +779,28 @@ be done (`StageRefused`), and then nothing changed. The window keeps no second c
   outer 26 %) it splits it on that side, in the middle the two change places. A tab brought on the
   stage without a drop goes beside the square that was active. `spatial_neighbor` finds the square
   the focus goes to with an arrow.
+- **A wide stage.** Where the stage is at least 2140 pixels wide (the window's width, less a bar at its
+  side), three squares are three columns of a third each. So they are when they are spread evenly or come
+  from the bar together, and a third square that comes without a drop beside two side by side is a new
+  column at the right edge, while the two share the rest as they did.
 - **A full stage.** A fifth square docks the one that has been on the stage for longest, never the
-  active one nor the one it goes beside (`StageEffect::AutoDocked`). No page is closed for it, and it
-  is as it was when it comes back.
+  active one nor the one it goes beside (`StageEffect::AutoDocked`). One that was dropped on a side goes
+  there; any other takes the very place of the one that goes, so the rest stay as they are.
+  `Desks::would_dock` says which square a move would dock. No page is closed for it, and it is as it was
+  when it comes back.
+- **What the stage was before.** When one of several squares gets the stage alone (`StageMove::Solo`), or a
+  new tab does (`StageMove::OpenGroup`), the desk remembers the stage: how it was split, with its sizes, and
+  which square was active (`Desk::before`). `StageMove::Spread` puts exactly that back, and the square that
+  was alone goes to the bar if it was not one of them. Closing the only square puts it back too, so a new
+  tab that is closed again leaves the stage as it was. It is remembered while there is one square,
+  whichever that is, or none, and forgotten once the user has several there again some other way. A tab
+  that is closed is taken out of it, and one square is no stage to go back to. Without it `Spread` brings
+  the first docked tabs, as many as there is room for, and spreads the squares evenly.
+- **What was put away last.** A docked tab remembers the stage it was taken from last. `StageMove::BringBack`
+  puts it where it stood there: on the same side of the same squares, with the share of the room it had. When
+  a square is on the stage that was not there then, which may have its place, it comes as any tab does
+  without a drop. `Desk::put_away_last` says which tab it is; of several that went at once it is the one
+  that was active.
 - **Results of a search.** `StageMove::OpenSearchResult` opens a result beside its search, which
   keeps 44 % of the room and stays active. The next one opens in the same square, whose history goes
   back to the one before. `force_split` opens it in a square of its own. The link is read from the
@@ -845,12 +865,15 @@ closed, web views shown and hidden, timers set, a search result loaded.
   the pointer, or of a key it bound, and no web view shows, since it would be drawn over the card. A
   gutter is beside the web views, which stay and follow. When the stage changes meanwhile, by a key or a
   page, what is dragged is dragged on, unless its tab is gone.
-- **Clicks.** A click on a pill makes its square the active one. A docked tab comes in the place of the one
-  square there is, or beside several (`Desks::to_show`); with command (control on Linux) held it comes
-  beside in any case. A click on a dot brings that desk to the front, with its squares and what was active
-  on it. A double click on a header shows its square alone, and the next one brings the tabs in the bar
-  beside it. A double click beside the squares spreads them evenly, or brings those in the bar on an empty
-  stage.
+- **Clicks.** A click on a pill makes its square the active one. A docked tab takes the place of the active
+  square, which goes to the bar, so the stage stays arranged as it is (`Desks::to_show`); with command
+  (control on Linux) held it comes beside the squares. A click on a dot brings that desk to the front, with
+  its squares and what was active on it. A double click on a header shows its square alone, and the next one
+  puts the stage back as it was. A double click beside the squares spreads them evenly; on an empty stage it
+  puts back what was there before, or brings the tabs in the bar.
+- **The button at the end of the bar** says what it does: "Back to your 3 squares" while the desk remembers a
+  stage of three, "Show Tabs Side by Side" while tabs wait in the bar and there is room, and else "Show Only
+  This Square". The one in the header of a square alone says the same.
 - **The buttons of the mouse that go back and forward** do that in the square under the pointer, wherever on it
   that is, and make it the active one as any press does. On the bar, on a gutter and beside the squares they
   do nothing, nor under an overlay or while something is dragged. Those pressed on a web view are the
@@ -871,11 +894,13 @@ closed, web views shown and hidden, timers set, a search result loaded.
   square that is not active stays in it and gets the focus when the square is made active, unless the
   user goes to something in it themselves. Text that an input method was composing stands as it is when
   the field loses the focus.
-- **From the keyboard.** `secondary-alt` and an arrow go to the square on that side of the active one,
-  `secondary-d` docks it or brings a tab back, and `secondary-alt-enter` shows it alone and then those in
-  the bar beside it, as a double click on its header does. `ctrl-tab` goes along the bar to the next tab and
-  round at its end (`Desks::to_step`): a square becomes the active one, and a docked tab takes the place of
-  the active square, so the stage stays arranged as it is and every tab has its turn. All else that the
+- **From the keyboard.** `secondary-alt` and an arrow go to the square on that side of the active one, and
+  `secondary-alt-enter` shows it alone and then puts the stage back, as a double click on its header does.
+  `secondary-d` docks the active one of several squares; beside one alone, or on an empty stage, it brings
+  back the tab that was put away last, so pressed twice it changes nothing. With nothing in the bar the only
+  page stays. `secondary-shift-d` brings that tab back at any time. `ctrl-tab` goes along the bar to the next
+  tab and round at its end (`Desks::to_step`), and shows each as a click on its pill does, so every tab has
+  its turn. All else that the
   pointer does with squares and with the bar is a [command](#commands): the active square moves to a side,
   or grows and gives way there, has the stage alone, the squares are spread evenly, or the bar goes to an
   edge. Enter on a pill does what a click on it does.
@@ -1064,14 +1089,17 @@ from it, so a title and a key are said once:
 
 What a command for the stage does is a `StageCommand` (module `commands`), which says what move of the
 [stage](#desks-and-the-stage) it is now, or that nothing would come of it. A menu asks the same, so it
-offers nothing that would be refused. These have no key of their own:
+offers nothing that would be refused. Nor does a narrow window offer what it would not show: to make squares equal that
+it shows equal anyway, or to move one to a side where it shows no other.
+"Put Square in Bar" is offered while there are several squares. Its key does more: where it would leave no
+square it does what "Bring Back Last Square" does. These have no key of their own:
 
 | Command | What it does |
 |---|---|
 | Next Square | The next square on screen is the active one, after the last one the first |
-| This Square Alone | Docks the others |
-| Spread | Brings tabs from the bar while there is room, and spreads the squares evenly |
-| Balanced Grid | Spreads the squares evenly |
+| Show Only This Square | Docks the others |
+| Show Tabs Side by Side | Puts the stage back as it was before one square had it alone, or brings tabs from the bar while there is room and spreads the squares evenly |
+| Make Squares Equal | Spreads the squares evenly |
 | Move Square Left, Right, Up, Down | The active square changes places with the one there, or goes to that side of the nearest |
 | Wider, Narrower, Taller, Shorter | The nearest gutter that way moves by a twentieth of its split |
 | Lock Square, Unlock Square | [The lock](#desks-and-the-stage) of the active square |
@@ -1107,9 +1135,10 @@ to a page, or to its URL bar, it does in the active tab.
 | `secondary-f` | Find in page |
 | `secondary-alt-i`, `f12` | Devtools |
 | `secondary-?` | The sheet of shortcuts |
-| `secondary-d` | Dock the active square, or bring a tab back from the bar: with one square on the stage and a tab in the bar, that tab comes beside it |
+| `secondary-d` | Put the active one of several squares in the bar; beside one alone, bring back the tab put away last, to where it stood |
+| `secondary-shift-d` | Bring that tab back, however many squares there are |
 | `secondary-alt-left`, `-right`, `-up`, `-down` | The square on that side is the active one |
-| `secondary-alt-enter` | The active square alone, or, when it is alone, the tabs in the bar beside it |
+| `secondary-alt-enter` | The active square alone, or, when it is alone, the stage as it was before, or the tabs in the bar beside it |
 | `secondary-1` to `secondary-9` | Desk 1 to 9, where there is one |
 | `secondary-c` | Copy |
 | `secondary-x`, `secondary-v`, `secondary-a` | Cut, paste, select all, in a web page (macOS) |
