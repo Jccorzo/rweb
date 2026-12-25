@@ -4,8 +4,8 @@
 //! In a document the matching, highlighting and scrolling are the document view's
 //! (`rweb_flow`'s find). The view tree of an interactive page is searched here ([`find_in_page`]),
 //! by the same rules as a document: a match is within one text the page shows, over the runs of a
-//! paragraph. The window marks what is found in it, and scrolls to it. An HTML page and a scene are not
-//! searched.
+//! paragraph, and no more than [`MAX_MATCHES`] are kept. What was found in it and where find is in that
+//! ([`PageFind`]) the window marks and scrolls to. An HTML page and a scene are not searched.
 //!
 //! What was found in a square is kept with what the square showed then ([`Revision`]). Whether
 //! that still counts is not kept but seen when it is read, by what the squares on screen show at
@@ -16,19 +16,19 @@
 //! [`crate::tabs::Tabs`]'s, which knows what the squares show.
 //!
 //! Of all matches one at most is the current one: the last that was gone to. To the next goes
-//! [`StageFind::step`], through the squares in their order and round.
+//! [`StageFind::step`], through the squares in their order and round. In a square that has none it says
+//! only that ([`StepTo::FromHere`]): where the reader is in a page is its window's to know.
 //!
 //! What the user is told is worked out here too, for the whole stage ([`StageHits`]) and for each
 //! square ([`Searched::label`]), a square that find has to leave out among them: nobody is to take a
-//! page that was not searched for one without a hit. To the user a match is a hit.
+//! page that was not searched for one without a hit. To the user a match is a hit. Where as many were
+//! found as are kept there may be more, and that is said: `10000+ hits`.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Range;
 
-use rweb::doc::{DocBlock, InlineSpan};
-use rweb_flow::find::{CaseMode, FindOptions, FindTicket, search};
-use rweb_flow::flat::DocIndex;
+use rweb_flow::find::{CaseMode, FindOptions, MAX_MATCHES, search_text};
 use rweb_flow::flow::FindSummary;
 use rweb_view::NodeId;
 
@@ -100,7 +100,7 @@ impl Searched {
     pub fn label(self) -> Option<String> {
         match self {
             Self::Found(FindSummary { matches, current }) => Some(match current {
-                Some(n) => format!("{} of {matches}", n + 1),
+                Some(n) => format!("{} of {}", n + 1, number(matches)),
                 None => hits(matches),
             }),
             Self::LeftOut(_) => Some("not searched".into()),
@@ -119,6 +119,15 @@ pub struct StageSearch {
     pub query: String,
     /// What it showed when it was to be searched.
     pub revision: Revision,
+}
+
+/// Which match of a square a step goes to ([`StageFind::step`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepTo {
+    /// This one of its matches.
+    Match(usize),
+    /// The next (or the previous) one from where the reader is: none of its matches is the current one.
+    FromHere,
 }
 
 /// What moves a find through the stage.
@@ -160,18 +169,21 @@ impl StageFind {
                 }
             }
             (Self::Open { query, per_tab, at }, StageFindEvent::Summary { search, searched }) => {
-                let of = (search.tab, search.revision);
-                if search.query == *query && shown.contains(&of) {
-                    if searched.is_current() {
-                        // The match another square had is not the current one any more, also
-                        // where that square is not on screen now and is back later.
-                        for (_, other) in per_tab.values_mut() {
-                            if let Searched::Found(other) = other {
-                                other.current = None;
-                            }
+                if search.query != *query {
+                    return;
+                }
+                if searched.is_current() {
+                    // The match another square had is not the current one any more, also where that
+                    // square is not on screen now and is back later, or where this one is not or
+                    // changed since: what counts for nothing then is how much is in it.
+                    for (_, other) in per_tab.values_mut() {
+                        if let Searched::Found(other) = other {
+                            other.current = None;
                         }
-                        *at = Some(search.tab);
                     }
+                    *at = Some(search.tab);
+                }
+                if shown.contains(&(search.tab, search.revision)) {
                     per_tab.insert(search.tab, (search.revision, searched));
                 }
             }
@@ -221,14 +233,14 @@ impl StageFind {
     /// that square's it is. It goes through the matches of all squares in their order, and round.
     ///
     /// It starts in the square of the last match gone to, else in the `active` one, else in the
-    /// first: from its current match, or with its first (last) one while it has none. `None` when
-    /// nothing was found.
+    /// first: from its current match, or from where the reader is there while it has none. Into another
+    /// square it goes at its first (last) match. `None` when nothing was found.
     pub fn step(
         &self,
         forward: bool,
         active: Option<TabKey>,
         shown: &[(TabKey, Revision)],
-    ) -> Option<(TabKey, usize)> {
+    ) -> Option<(TabKey, StepTo)> {
         let Self::Open { at, .. } = self else {
             return None;
         };
@@ -239,15 +251,14 @@ impl StageFind {
             let found = self.found_in(tab, shown)?;
             (found.matches > 0).then_some((tab, found))
         };
-        let end = |matches: usize| if forward { 0 } else { matches - 1 };
         if let Some((tab, FindSummary { matches, current })) = found(start) {
             let next = match current {
-                None => Some(end(matches)),
+                None => return Some((tab, StepTo::FromHere)),
                 Some(n) if forward => Some(n + 1).filter(|n| *n < matches),
                 Some(n) => n.checked_sub(1),
             };
             if let Some(next) = next {
-                return Some((tab, next));
+                return Some((tab, StepTo::Match(next)));
             }
         }
         // Then the squares after it, and it again as the last of them.
@@ -255,7 +266,10 @@ impl StageFind {
         (1..=count)
             .map(|by| start + if forward { by } else { count - by })
             .find_map(|index| found(index % count))
-            .map(|(tab, found)| (tab, end(found.matches)))
+            .map(|(tab, found)| {
+                let end = if forward { 0 } else { found.matches - 1 };
+                (tab, StepTo::Match(end))
+            })
     }
 
     /// What came of it on the whole stage, for the find row. `None` while find is closed, for an empty
@@ -326,7 +340,7 @@ impl StageHits {
         let hits = match self.current {
             _ if self.hits == 0 => return "No hits".into(),
             Some(n) if self.several => format!("{} of {}", n + 1, hits(self.hits)),
-            Some(n) => format!("{} of {}", n + 1, self.hits),
+            Some(n) => format!("{} of {}", n + 1, number(self.hits)),
             None => hits(self.hits),
         };
         match self.several {
@@ -357,7 +371,16 @@ impl fmt::Display for StageHits {
 fn hits(matches: usize) -> String {
     match matches {
         0 => "No hits".into(),
-        n => format!("{n} hit{}", plural(n)),
+        n => format!("{} hit{}", number(n), plural(n)),
+    }
+}
+
+/// A number of matches as it is said: `10000+` for as many as are kept of one page, or more, since there
+/// may be others then that were not counted.
+fn number(matches: usize) -> String {
+    match matches {
+        MAX_MATCHES.. => format!("{MAX_MATCHES}+"),
+        n => n.to_string(),
     }
 }
 
@@ -375,34 +398,140 @@ pub struct PageMatch {
 }
 
 /// Every occurrence of `query` in the texts `page` shows ([`PageFrame::shown_texts`]), in document
-/// order, by [`STAGE_FIND`]. None of an empty one.
+/// order, by [`STAGE_FIND`]: the first [`MAX_MATCHES`] of them. None of an empty one.
 pub fn find_in_page(page: &PageFrame, query: &str) -> Vec<PageMatch> {
+    let mut found = Vec::new();
     if query.is_empty() {
-        return Vec::new();
+        return found;
     }
-    let (nodes, blocks): (Vec<NodeId>, Vec<DocBlock>) = page
-        .shown_texts()
-        .map(|shown| {
-            let text = InlineSpan::Text(shown.text);
-            (shown.node, DocBlock::Paragraph(vec![text]))
-        })
-        .unzip();
-    let ticket = FindTicket {
-        query: query.to_owned(),
-        options: STAGE_FIND,
-        generation: 0,
-        document: 0,
-        refine: None,
-    };
-    let found = search(&DocIndex::new(&blocks), &ticket).matches.into_iter();
+    for shown in page.shown_texts() {
+        let room = MAX_MATCHES - found.len();
+        if room == 0 {
+            break;
+        }
+        let ranges = search_text(&shown.text, query, STAGE_FIND, room).into_iter();
+        found.extend(ranges.map(|range| PageMatch {
+            node: shown.node,
+            range: range.start as usize..range.end as usize,
+        }));
+    }
     found
-        .filter_map(|m| {
-            Some(PageMatch {
-                node: *nodes.get(m.block)?,
-                range: m.range.start as usize..m.range.end as usize,
-            })
-        })
-        .collect()
+}
+
+/// What was found in an interactive page, and where find is in that. A document's view knows both of
+/// itself.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PageFind {
+    matches: Vec<PageMatch>,
+    at: At,
+}
+
+/// Where find is in a page.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum At {
+    /// Nowhere: no match was gone to, or the last one is not to count any more.
+    #[default]
+    Nowhere,
+    /// At this one of the matches, the current one.
+    Match(usize),
+    /// Where this match was, of a query that is not searched for any more: who types goes on from there.
+    Left(PageMatch),
+}
+
+impl PageFind {
+    /// The matches, in document order.
+    pub fn matches(&self) -> &[PageMatch] {
+        &self.matches
+    }
+
+    /// Which of them is the current one.
+    pub fn current(&self) -> Option<usize> {
+        match self.at {
+            At::Match(n) => Some(n),
+            At::Nowhere | At::Left(_) => None,
+        }
+    }
+
+    /// The last match gone to: the current one, or that of a query before this one while none was gone to
+    /// since.
+    pub fn place(&self) -> Option<&PageMatch> {
+        match &self.at {
+            At::Nowhere => None,
+            At::Match(n) => self.matches.get(*n),
+            At::Left(place) => Some(place),
+        }
+    }
+
+    /// How much was found.
+    pub fn summary(&self) -> FindSummary {
+        FindSummary {
+            matches: self.matches.len(),
+            current: self.current(),
+        }
+    }
+
+    /// Searches `page` as it is now for `query`, the one it was searched for before if it was. The current
+    /// match stays that where it is still found in the same place, and else there is none.
+    pub fn search(&mut self, page: &PageFrame, query: &str) {
+        let current = self.current().and_then(|n| self.matches.get(n)).cloned();
+        self.matches = find_in_page(page, query);
+        if let Some(current) = current {
+            let same = self.matches.iter().position(|m| *m == current);
+            self.at = same.map_or(At::Nowhere, At::Match);
+        }
+    }
+
+    /// Its query is searched for no more: nothing is found, and typing goes on from where the current
+    /// match was.
+    pub fn leave(&mut self) {
+        if let Some(place) = self.place().cloned() {
+            self.at = At::Left(place);
+        }
+        self.matches.clear();
+    }
+
+    /// Match `to` is the current one now. With `None`, or where there is no such match, none is, and find
+    /// is nowhere in the page.
+    pub fn go_to(&mut self, to: Option<usize>) {
+        let to = to.filter(|n| *n < self.matches.len());
+        self.at = to.map_or(At::Nowhere, At::Match);
+    }
+
+    /// The first match from where the reader is, or the last before that when not `forward`, and round.
+    /// `ahead` says it of each text: the byte the first line begins with that they have not scrolled past
+    /// ([`crate::scroll::Scrolls::ahead`]), or that there is none.
+    pub fn from_reader(
+        &self,
+        forward: bool,
+        ahead: impl Fn(NodeId) -> Option<usize>,
+    ) -> Option<usize> {
+        let all = self.matches.len();
+        let is_ahead = |m: &PageMatch| ahead(m.node).is_some_and(|from| m.range.start >= from);
+        let first = self.matches.iter().position(is_ahead).unwrap_or(0);
+        let back = if forward { 0 } else { 1 };
+        (all > 0).then(|| (first + all - back) % all)
+    }
+
+    /// The first match that begins at the [`place`](PageFind::place) find is at or after it in `page`,
+    /// the one searched last, or else the first of all. None while it is at no place there.
+    pub fn first_from_place(&self, page: &PageFrame) -> Option<usize> {
+        let place = self.place()?;
+        let mut from = 0;
+        for shown in page.shown_texts() {
+            let here = shown.node == place.node;
+            let passed = |m: &PageMatch| {
+                m.node == shown.node && (!here || m.range.start < place.range.start)
+            };
+            from += self.matches[from..]
+                .iter()
+                .take_while(|m| passed(m))
+                .count();
+            if here {
+                return (!self.matches.is_empty()).then(|| from % self.matches.len());
+            }
+        }
+        None
+    }
 }
 
 #[cfg(test)]
@@ -551,9 +680,114 @@ mod tests {
         );
     }
 
+    /// The page that `ops` make.
+    fn page(ops: &str) -> PageFrame {
+        let mut t = Tree::new();
+        t.apply_snapshot(&encode(&parse_ops(ops).unwrap()), &Limits::DEFAULT)
+            .unwrap();
+        PageFrame::new(Rc::new(t))
+    }
+
+    /// A page with these texts, each a node of its own from 2 on.
+    fn texts(texts: &[&str]) -> PageFrame {
+        let mut ops = String::from("create 1 box\nroot 1");
+        for (n, text) in texts.iter().enumerate() {
+            let id = n + 2;
+            ops += &format!("\ncreate {id} text\ntext {id} \"{text}\"\ninsert 1 {n} {id}");
+        }
+        page(&ops)
+    }
+
+    #[test]
+    fn no_more_than_so_many_matches_are_kept_of_a_page() {
+        let half = "e".repeat(MAX_MATCHES / 2 + 1);
+        let page = texts(&[&half, &half, &half]);
+        let found = find_in_page(&page, "E");
+        assert_eq!(found.len(), MAX_MATCHES);
+        // They are the first ones.
+        let last = found.last().unwrap();
+        assert_eq!((last.node.get(), last.range.end), (3, half.len() - 2));
+        // Where there may be more, that is said.
+        let of = |matches, current| {
+            let found = Searched::Found(FindSummary { matches, current });
+            found.label().unwrap()
+        };
+        let most = MAX_MATCHES;
+        assert_eq!(of(most - 1, None), "9999 hits");
+        assert_eq!(
+            [of(most, None), of(most, Some(2))],
+            ["10000+ hits", "3 of 10000+"]
+        );
+        let (mut f, shown) = searched(&[Some(most), Some(7)]);
+        assert_eq!(label(&f, &shown), "10000+ hits · 2 squares");
+        f.apply(gone_to(2, 0, 7, 1), &shown);
+        assert_eq!(label(&f, &shown), "10002 of 10000+ hits · 2 squares");
+        f.apply(gone_to(1, 0, most, 1), &shown);
+        assert_eq!(label(&f, &shown[..1]), "2 of 10000+");
+    }
+
+    /// Who types goes on from the match they are at, in the order of the page, whatever is found there.
+    #[test]
+    fn typing_goes_on_in_a_page_from_the_match_gone_to() {
+        let page = texts(&["a row", "or two rows, or a row", "none", "row", "no"]);
+        let mut find = PageFind::default();
+        assert_eq!(find.first_from_place(&page), None);
+        let query = |find: &mut PageFind, query: &str| {
+            find.leave();
+            assert_eq!((find.matches(), find.current()), (&[][..], None));
+            find.search(&page, query);
+            find.first_from_place(&page)
+        };
+        // Nothing was gone to yet.
+        assert_eq!(query(&mut find, "row"), None);
+        assert_eq!(find.summary().matches, 4);
+        // The last in the second text.
+        find.go_to(Some(2));
+        assert_eq!(find.first_from_place(&page), Some(2));
+        assert_eq!(query(&mut find, "ro"), Some(2));
+        assert_eq!(
+            query(&mut find, "o"),
+            Some(5),
+            "after those before it there"
+        );
+        // It is still about the match gone to, though nothing was found for a while.
+        assert_eq!(query(&mut find, "rox"), None);
+        assert_eq!(query(&mut find, ""), None);
+        assert_eq!(
+            query(&mut find, "a"),
+            Some(0),
+            "round: none begins after it"
+        );
+        assert_eq!(query(&mut find, "no"), Some(0), "in a text after it");
+        assert_eq!(query(&mut find, "row"), Some(2));
+        // Let go of, it is nowhere, and so it is with one that is not there.
+        for none in [None, Some(4)] {
+            find.go_to(Some(1));
+            find.go_to(none);
+            assert_eq!((find.current(), find.place()), (None, None));
+            assert_eq!(query(&mut find, "row"), None);
+        }
+    }
+
+    #[test]
+    fn a_match_from_where_the_reader_is_is_on_a_line_not_scrolled_past() {
+        let mut find = PageFind::default();
+        assert_eq!(find.from_reader(false, |_| Some(0)), None);
+        find.search(&texts(&["row, row, row", "row"]), "row");
+        // The reader is at a place of the first text, past that, or past everything.
+        let at = |first: Option<usize>, second: Option<usize>| {
+            let ahead = |node: NodeId| if node.get() == 2 { first } else { second };
+            [true, false].map(|forward| find.from_reader(forward, ahead).unwrap())
+        };
+        assert_eq!(at(Some(0), Some(0)), [0, 3]);
+        assert_eq!(at(Some(5), Some(0)), [1, 0]);
+        assert_eq!(at(Some(6), Some(0)), [2, 1]);
+        assert_eq!(at(None, Some(0)), [3, 2]);
+        assert_eq!(at(None, None), [0, 3]);
+    }
+
     #[test]
     fn a_page_is_searched_as_it_is_shown_whatever_the_case() {
-        let mut t = Tree::new();
         let ops = "create 1 box\nroot 1\n\
              create 2 paragraph\ninsert 1 0 2\n\
              create 3 text\ntext 3 \"An  Or\"\ninsert 2 0 3\n\
@@ -563,9 +797,7 @@ mod tests {
              create 7 text\ntext 7 \"order\"\ninsert 6 0 7\n\
              create 8 disclosure fallback=box\nset 8 checked=false toggles=\"ask\"\ninsert 1 3 8\n\
              create 9 text\ntext 9 \"aaa\"\ninsert 8 0 9";
-        t.apply_snapshot(&encode(&parse_ops(ops).unwrap()), &Limits::DEFAULT)
-            .unwrap();
-        let page = PageFrame::new(Rc::new(t));
+        let page = page(ops);
         let find = |query: &str| {
             let found = find_in_page(&page, query).into_iter();
             found
@@ -589,8 +821,14 @@ mod tests {
             let mut f = f.clone();
             let mut went = Vec::new();
             for _ in 0..steps {
-                let (tab, n) = f.step(forward, active, shown).expect("a next match");
+                let (tab, to) = f.step(forward, active, shown).expect("a next match");
                 let matches = f.found_in(tab, shown).unwrap().matches;
+                let n = match to {
+                    StepTo::Match(n) => n,
+                    // The reader is at the top of each page.
+                    StepTo::FromHere if forward => 0,
+                    StepTo::FromHere => matches - 1,
+                };
                 f.apply(gone_to(tab, 0, matches, n), shown);
                 went.push((tab, n));
             }
@@ -609,19 +847,23 @@ mod tests {
             assert_eq!(walk(&f, &shown, true, of_none, 1), [(5, 0)]);
             assert_eq!(walk(&f, &shown, false, of_none, 1), [(2, 0)]);
         }
+        assert_eq!(f.step(true, Some(5), &shown), Some((5, StepTo::FromHere)));
+        let into = |tab, n| Some((tab, StepTo::Match(n)));
+        assert_eq!(f.step(true, Some(3), &shown), into(5, 0));
+        assert_eq!(f.step(false, Some(3), &shown), into(2, 0));
         assert_eq!(walk(&f, &shown, true, None, 1), [(1, 0)]);
         assert_eq!(walk(&f, &shown, true, Some(9), 1), [(1, 0)]);
         // Once a match was gone to it goes on from there, whichever is active.
         let mut on = f.clone();
         on.apply(gone_to(5, 0, 3, 1), &shown);
-        assert_eq!(on.step(true, Some(1), &shown), Some((5, 2)));
-        assert_eq!(on.step(false, Some(1), &shown), Some((5, 0)));
+        assert_eq!(on.step(true, Some(1), &shown), into(5, 2));
+        assert_eq!(on.step(false, Some(1), &shown), into(5, 0));
         // For another query nothing was gone to yet.
         on.apply(StageFindEvent::Query("y".into()), &shown);
         for tab in [1, 5] {
             on.apply(summary(tab, 0, "y", found(1)), &shown);
         }
-        assert_eq!(on.step(true, Some(1), &shown), Some((1, 0)));
+        assert_eq!(on.step(true, Some(1), &shown), Some((1, StepTo::FromHere)));
 
         // One square goes round in itself.
         let one = &shown[4..];
@@ -645,24 +887,34 @@ mod tests {
         // Its square shows something else, which is searched after a while.
         shown[1].1 = revision(1);
         assert_eq!(current(&f, &shown), [None, None]);
-        assert_eq!(f.step(true, Some(1), &shown), Some((1, 0)));
+        let into = |tab, n| Some((tab, StepTo::Match(n)));
+        assert_eq!(f.step(true, Some(1), &shown), into(1, 0));
         f.apply(summary(2, 1, "x", found(5)), &shown);
-        assert_eq!(f.step(true, Some(1), &shown), Some((2, 0)));
+        assert_eq!(f.step(true, Some(1), &shown), Some((2, StepTo::FromHere)));
         // What says that it is still there, or where it is now, comes with the search.
         f.apply(gone_to(2, 1, 5, 3), &shown);
-        assert_eq!(f.step(true, Some(1), &shown), Some((2, 4)));
+        assert_eq!(f.step(true, Some(1), &shown), into(2, 4));
 
         // It goes off the stage with its square, and is there again with it.
         let without = &shown[..1];
-        assert_eq!(f.step(true, Some(1), without), Some((1, 0)));
-        assert_eq!(f.step(true, Some(1), &shown), Some((2, 4)));
+        assert_eq!(f.step(true, Some(1), without), Some((1, StepTo::FromHere)));
+        assert_eq!(f.step(true, Some(1), &shown), into(2, 4));
         // Unless another was gone to meanwhile: there is one on the whole stage.
         f.apply(gone_to(1, 0, 3, 0), without);
         assert_eq!(current(&f, &shown), [Some(0), None]);
         assert_eq!(label(&f, &shown[1..]), "5 hits");
-        assert_eq!(f.step(true, Some(2), &shown), Some((1, 1)));
+        assert_eq!(f.step(true, Some(2), &shown), into(1, 1));
         f.apply(gone_to(2, 1, 5, 0), &shown);
         assert_eq!(current(&f, &shown), [None, Some(0)]);
+        // Also where its square changed since, or went: how much is in that is not known then, but the
+        // match before is not the current one.
+        f.apply(gone_to(1, 0, 3, 2), &shown);
+        for stale in [&shown[..], without] {
+            f.apply(gone_to(2, 0, 3, 1), stale);
+            assert_eq!(current(&f, &shown), [None, None]);
+            assert_eq!(f.found_in(2, &shown).unwrap().matches, 5);
+            f.apply(gone_to(1, 0, 3, 2), &shown);
+        }
     }
 
     #[test]

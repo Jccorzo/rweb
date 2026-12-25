@@ -120,6 +120,8 @@ impl BrowserWindow {
         let new_page = ui.shown != shown && continued.is_none();
         if let Some(moved) = &continued {
             ui.inputs.follow(moved);
+            // Any of its nodes may be another one now, whatever its number.
+            ui.find.go_to(None);
             if let Some(scrolls) = &ui.scrolls {
                 scrolls.restarted();
             }
@@ -230,7 +232,7 @@ impl BrowserWindow {
                     overs: &ui.overs,
                     tips: &ui.tips,
                     tip,
-                    found: finding.then_some((&ui.marks[..], ui.at_mark)),
+                    found: finding.then_some(&ui.find),
                 };
                 let around = scroll::Around {
                     scrolls: scrolls.clone(),
@@ -315,6 +317,17 @@ impl BrowserWindow {
             UrlBar::Loading { progress } => Some(progress_line(*progress, colors)),
             _ => None,
         };
+        // Nothing is on it: this is where a header is taken hold of.
+        let handle = div()
+            .id("handle")
+            .test_support()
+            .flex_1()
+            .h_full()
+            .when(room.has(HeaderPart::Handle), |d| d.min_w(px(HANDLE_PX)));
+        let address = self.address_parts(id, tab, &bar, room, cx).into_iter();
+        let address = address
+            .chain(stop.filter(|_| room.has(HeaderPart::Stop)))
+            .chain([handle.into_any_element()]);
         let header = div().id("header").test_support().group(HEADER);
         let header = grabs(header, Handle::Header(id), cx)
             .relative()
@@ -338,17 +351,7 @@ impl BrowserWindow {
             .children(self.history_arrows(id, tab, room, cx))
             .children(reload_or_stop)
             .children(self.engine_badge_button(id, tab, cx))
-            .children(self.address_parts(id, tab, &bar, room, cx))
-            .children(room.has(HeaderPart::Stop).then_some(stop).flatten())
-            .child(
-                // Nothing is on it: this is where a header is taken hold of.
-                div()
-                    .id("handle")
-                    .test_support()
-                    .flex_1()
-                    .h_full()
-                    .when(room.has(HeaderPart::Handle), |d| d.min_w(px(HANDLE_PX))),
-            )
+            .child(self.hits_beside(id, tab, &bar, room, address))
             .children(self.square_buttons(id, room, cx))
             .children(progress);
         Some(header.into_any_element())
@@ -542,8 +545,6 @@ impl BrowserWindow {
         let desks = self.tabs.desks();
         let stop = self.stop_in_header(id);
         let mut buttons = Vec::new();
-        // The path gives way to how much find found here.
-        buttons.extend(self.render_hits(id).filter(|_| room.has(HeaderPart::Path)));
         let locked = desks.is_locked(id);
         let says = match locked {
             true => "Unlock Square",
