@@ -60,7 +60,9 @@ async fn squares_fill_the_room_between_the_bar_and_the_drawer(cx: &mut TestAppCo
                 let square = w.find(("square", *tab)).bounds();
                 // As much room below them as above.
                 let room = square.top() - stage.top();
-                assert!(room > px(0.) && square.bottom() == stage.bottom() - room);
+                // What is drawn begins and ends at whole pixels of the screen.
+                let below = stage.bottom() - square.bottom();
+                assert!(room > px(0.) && (below - room).abs() < px(1.));
                 assert!(!boxes_at(w, square).is_empty(), "a thin frame");
                 if height > 300. {
                     let square = w.within(("square", *tab));

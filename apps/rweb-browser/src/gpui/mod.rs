@@ -83,6 +83,7 @@ mod run;
 mod scroll;
 mod smoke;
 mod stage;
+mod theme;
 mod tile;
 mod tools;
 
@@ -95,7 +96,6 @@ use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable as _,
     PathPromptOptions, SharedString, Subscription, Task, TestSupportExt as _, Window, div, px,
-    rgba,
 };
 use rweb_3d::gpui::{FetchFuture, ModelSource, Scene3dOptions, Scene3dView};
 use rweb_flow::fenwick::{ScrollAlign, ScrollAnchor};
@@ -128,6 +128,8 @@ pub use keys::{
 };
 use smoke::Smoke;
 pub use smoke::SmokeReport;
+pub use theme::Look;
+use theme::{Colors, chrome_button};
 
 /// A window's native web views, when its web view backend puts them in the window (macOS):
 /// what the window does with them beyond the [`WebSurfaces`] seam.
@@ -440,6 +442,7 @@ pub struct BrowserWindow {
     find_input: Entity<InputState>,
     find: FindBar,
     devtools: Devtools,
+    look: Look,
     /// The window's root.
     focus: FocusHandle,
     /// The next frame gives the active square the focus ([`BrowserWindow::settle_focus`]).
@@ -515,6 +518,7 @@ impl BrowserWindow {
             find_input,
             find: FindBar::Closed,
             devtools: Devtools::Closed,
+            look: Look::default(),
             focus: cx.focus_handle(),
             refocus: false,
             seen: None,
@@ -585,6 +589,21 @@ impl BrowserWindow {
     /// The window's native web views, if its backend has them.
     pub fn native_web_views(&self) -> Option<&Rc<dyn NativeWebViews>> {
         self.native.as_ref()
+    }
+
+    /// How the browser's own rows look.
+    pub fn look(&self) -> Look {
+        self.look
+    }
+
+    /// Has the browser's own rows look as `look`. Pages stay as they are.
+    pub fn set_look(&mut self, look: Look, cx: &mut Context<Self>) {
+        self.look = look;
+        cx.notify();
+    }
+
+    fn colors(&self) -> Colors {
+        self.look.colors()
     }
 
     /// How many overlays the window draws over the page area now (no web view shows while
@@ -831,6 +850,15 @@ impl BrowserWindow {
         cx.notify();
     }
 
+    /// The pointer was pressed on a row of the browser's, and on nothing in it that takes the focus:
+    /// that stays where it is. An address being typed is left, as by a press anywhere beside it.
+    fn chrome_pressed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.prevent_default();
+        if (self.ui.values()).any(|ui| has_focus(&ui.url, window, cx)) {
+            self.take_focus(&self.focus.clone(), window, cx);
+        }
+    }
+
     // --- URL bar --------------------------------------------------------------------------
 
     /// Focuses the URL bar, starting from the page's address.
@@ -1006,6 +1034,7 @@ impl BrowserWindow {
     // --- Rendering ------------------------------------------------------------------------
 
     fn render_tab_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = self.colors();
         let active = self.tabs.active_index();
         let tabs: Vec<AnyElement> = self
             .tabs
@@ -1026,7 +1055,7 @@ impl BrowserWindow {
                     .py(px(4.))
                     .max_w(px(220.))
                     .rounded(px(6.))
-                    .when(i == active, |d| d.bg(rgba(0xffff_ffff)))
+                    .when(i == active, |d| d.bg(colors.line))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| this.select_tab(i, cx)))
                     .child(div().overflow_hidden().text_size(px(12.)).child(title))
@@ -1054,12 +1083,12 @@ impl BrowserWindow {
             .px(px(6.))
             .py(px(4.))
             .when(self.is_framed(), |d| {
-                d.flex_none().h(px(stage::BAR_PX)).overflow_hidden()
+                d.flex_none().h(px(theme::BAR_PX)).overflow_hidden()
             })
-            .bg(rgba(0xe4e4_e7ff))
+            .on_any_mouse_down(cx.listener(|w, _, window, cx| w.chrome_pressed(window, cx)))
             .children(tabs)
             .child(
-                chrome_button("new-tab", "+", "New tab")
+                chrome_button("new-tab", "+", "New tab", colors)
                     .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx))),
             )
     }
@@ -1068,6 +1097,7 @@ impl BrowserWindow {
         if !matches!(self.find, FindBar::Open { .. }) {
             return None;
         }
+        let colors = self.colors();
         Some(
             div()
                 .id("find-bar")
@@ -1077,8 +1107,14 @@ impl BrowserWindow {
                 .gap(px(6.))
                 .px(px(8.))
                 .py(px(4.))
-                .bg(rgba(0xf4f4_f5ff))
-                .child(div().w(px(240.)).child(Input::new(&self.find_input)))
+                .bg(colors.raised)
+                .on_any_mouse_down(cx.listener(|w, _, window, cx| w.chrome_pressed(window, cx)))
+                .child(
+                    div()
+                        .w(px(240.))
+                        .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                        .child(Input::new(&self.find_input)),
+                )
                 .child(
                     div()
                         .id("find-count")
@@ -1088,15 +1124,15 @@ impl BrowserWindow {
                         .child(self.find.label()),
                 )
                 .child(
-                    chrome_button("find-previous", "↑", "Previous match")
+                    chrome_button("find-previous", "↑", "Previous match", colors)
                         .on_click(cx.listener(|this, _, _, cx| this.find_step(false, cx))),
                 )
                 .child(
-                    chrome_button("find-next", "↓", "Next match")
+                    chrome_button("find-next", "↓", "Next match", colors)
                         .on_click(cx.listener(|this, _, _, cx| this.find_step(true, cx))),
                 )
                 .child(
-                    chrome_button("find-close", "×", "Close find")
+                    chrome_button("find-close", "×", "Close find", colors)
                         .on_click(cx.listener(|this, _, _, cx| this.close_find(cx))),
                 )
                 .into_any_element(),
@@ -1109,28 +1145,12 @@ fn has_focus(field: &Entity<InputState>, window: &Window, cx: &App) -> bool {
     field.focus_handle(cx).is_focused(window)
 }
 
-fn chrome_button(
-    id: &str,
-    text: &str,
-    label: &str,
-) -> impl StatefulInteractiveElement + Styled + ParentElement + IntoElement {
-    div()
-        .id(SharedString::from(id.to_owned()))
-        .test_support()
-        .aria_label(SharedString::from(label.to_owned()))
-        .px(px(8.))
-        .py(px(2.))
-        .rounded(px(4.))
-        .cursor_pointer()
-        .hover(|s| s.bg(rgba(0xd4d4_d8ff)))
-        .child(SharedString::from(text.to_owned()))
-}
-
 impl Render for BrowserWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_ui(window, cx);
         self.fit(window, cx);
         self.settle_focus(window, cx);
+        let colors = self.colors();
         let stage = self.render_stage(window, cx);
         self.sync_overlays();
         // What this frame leaves out may be what has the focus.
@@ -1145,8 +1165,8 @@ impl Render for BrowserWindow {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgba(0xffff_ffff))
-            .text_color(rgba(0x1818_1bff))
+            .bg(colors.chrome)
+            .text_color(colors.text)
             .text_size(px(14.))
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(window, cx)))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
