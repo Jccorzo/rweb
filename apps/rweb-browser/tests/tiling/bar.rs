@@ -1177,13 +1177,14 @@ async fn a_pill_closes_its_own_tab(cx: &mut TestAppContext) {
     assert_eq!(open(&h, cx), [one, two, docked[0], docked[2], docked[3]]);
     assert_eq!((on_screen(&h, cx), active(&h, cx)), (vec![one, two], one));
     assert_eq!(field_with_focus(&h, cx), field);
-    // By the middle button of the mouse, anywhere on it. The right one does nothing.
+    // By the middle button of the mouse, anywhere on it. The right one has a menu.
     let middle = gpui_kit::test::ClickOptions::new().with_button(MouseButton::Middle);
     h.frame(cx, |w, cx| {
         w.click_with_options(("pill", docked[0]), middle, cx)
     });
     assert_eq!(open(&h, cx), [one, two, docked[2], docked[3]]);
     h.frame(cx, |w, cx| w.right_click(("pill", docked[2]), cx));
+    h.press(cx, "escape", 1);
     assert_eq!(open(&h, cx), [one, two, docked[2], docked[3]]);
     assert_eq!((on_screen(&h, cx), active(&h, cx)), (vec![one, two], one));
     // With the keyboard, for which the button shows too.

@@ -1090,11 +1090,16 @@ impl BrowserTab {
     /// refused or went out of the browser. This tab stays where it is. Only a page the Rust engine
     /// shows has links to read: of an HTML page, in a web view, the browser sees none.
     pub fn read_link(&mut self, href: &str) -> Result<PageLink, String> {
-        let origin = self.runtime_tab();
-        let origin = origin.ok_or("no page is open whose links the browser can read")?;
-        let origin = origin.context().origin.clone();
+        let address = self.link_address(href)?;
+        self.leave_by(address)
+    }
+
+    /// Where link `href` of the shown page leads, and why not when it is refused. Nothing goes there.
+    pub fn link_address(&self, href: &str) -> Result<Address, String> {
+        let page = self.runtime_tab();
+        let page = page.ok_or("no page is open whose links the browser can read")?;
         let target = self.resolve(href)?;
-        self.leave_by(Address::of_target(&origin, &target))
+        Ok(Address::of_target(&page.context().origin, &target))
     }
 
     /// Opens a link another tab's page showed ([`BrowserTab::read_link`]), as a new entry. It is a

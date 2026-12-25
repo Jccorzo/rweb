@@ -14,6 +14,7 @@ use gpui_kit::{
 };
 
 use super::BrowserWindow;
+use super::about::asks;
 use super::gestures::{DRAGGED_OPACITY, GOING_OPACITY};
 use super::theme::{
     BAR_PX, DEVTOOLS_PX, FIND_PX, FRAME_PX, HEADER_PX, INK, PAGE_TEXT_PX, PAPER, RAIL_PX,
@@ -21,7 +22,6 @@ use super::theme::{
 use super::tile::page_area_reporter;
 use crate::bsp::{StageFrameMode, StageLayout, TileRect};
 use crate::desks::{DockEdge, StageEffect, StageMove, StageRefused};
-use crate::layers::Overlay;
 use crate::tab::BrowserTab;
 use crate::web::TabKey;
 
@@ -114,9 +114,8 @@ impl BrowserWindow {
                 self.release_native_focus();
             }
         }
-        if let Some(Overlay::Engine(tab)) = self.overlay
-            && !on_screen.contains(&tab)
-        {
+        let desks = self.tabs.desks();
+        if self.overlay.as_ref().is_some_and(|o| !o.is_there(desks)) {
             self.set_overlay(None, cx);
         }
         self.sync_overlays();
@@ -334,7 +333,8 @@ impl BrowserWindow {
                     .text_color(rgba(INK))
                     .text_size(px(PAGE_TEXT_PX))
                     .child(page)
-                    .children(web),
+                    .children(web)
+                    .children(self.asks_for(id).then(|| asks(id, cx))),
             )
             .child(presses(cx, move |w, window, cx| {
                 w.square_pressed(id, window, cx)

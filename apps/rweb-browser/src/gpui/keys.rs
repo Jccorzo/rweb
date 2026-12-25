@@ -81,6 +81,8 @@ actions!(
         ToggleMenu,
         /// Shows or hides the sheet of the browser's keyboard shortcuts.
         ToggleShortcuts,
+        /// Opens the menu of what has the keyboard: a tab in the bar, else the page.
+        AskAbout,
         /// Quits the browser.
         Quit,
         /// Scrolls an interactive page down by what is in view.
@@ -246,7 +248,7 @@ pub const COMMANDS: &[Command] = &{
     use StageCommand as Does;
     [
         command(Tabs, "New Tab", &["secondary-t"], || Box::new(NewTab)),
-        // The user closes what they see. A tab in the bar has a button of its own for it.
+        // The user closes what they see. A tab in the bar has a button and a menu of its own for it.
         command(Tabs, "Close Tab", &["secondary-w"], || Box::new(CloseTab))
             .when(|w, _, _| w.front().is_some()),
         command(Tabs, "Reopen Closed Tab", &["secondary-shift-t"], || Box::new(ReopenTab))
@@ -346,6 +348,7 @@ const fn plain(
 #[rustfmt::skip] // One line for each.
 pub const PLAIN_KEYS: &[PlainKey] = &[
     plain("escape", "Close what is open", || Box::new(Dismiss)),
+    plain("shift-f10", "Open a menu", || Box::new(AskAbout)),
     // An interactive page's: a document has its own, bound to the same keys.
     plain("up", "Scroll up by a line", || Box::new(ScrollLineUp)),
     plain("down", "Scroll down by a line", || Box::new(ScrollLineDown)),
@@ -660,7 +663,7 @@ impl BrowserWindow {
 
     /// Closes the overlay that is open and gives the focus back there and then, for what comes next to
     /// find it where it is without one.
-    fn leave_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn leave_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.overlay.is_none() {
             return;
         }
@@ -768,6 +771,10 @@ impl BrowserWindow {
         let Some(action) = keys.and_then(shortcut) else {
             return false;
         };
+        if action.as_any().is::<AskAbout>() && self.edit_goes_to_web_view() {
+            // An HTML page has menus of its own.
+            return false;
+        }
         match action.as_any().downcast_ref() {
             Some(OnStage(command)) => self.on_stage(*command, window, cx),
             None => window.dispatch_action(action, cx),
@@ -781,7 +788,7 @@ impl BrowserWindow {
         Open {
             drag: self.drag.is_moving(),
             page: self.has_keys(id, window, cx) && self.page_with_open(id).is_some(),
-            overlay: self.overlay,
+            overlay: self.overlay.clone(),
             find: self.find_is_open(),
             comparison: false,
             address: self.front().is_some() && self.tabs.active().typing().is_text(),
@@ -812,25 +819,25 @@ impl BrowserWindow {
     }
 
     /// Key `k` was pressed while an overlay may be open: whether it moved the focus in the overlay, as Up and
-    /// Down do from one of its stops of Tab to another, and Home and End in the menu to the first and the last;
+    /// Down do from one of its stops of Tab to another, and Home and End in a menu to the first and the last;
     /// or scrolled the lines of a menu or of the sheet. Tab itself is left to the root of the window, which
     /// keeps it in the overlay ([`BrowserWindow::render_overlay`]).
     fn key_in_overlay(&self, k: &Keystroke, window: &mut Window, cx: &mut App) -> bool {
-        let Some(overlay) = self.overlay else {
+        let Some(overlay) = &self.overlay else {
             return false;
         };
-        let is_menu = overlay == Overlay::Menu;
+        let is_menu = matches!(overlay, Overlay::Menu | Overlay::Context { .. });
         // Space presses the row that has the focus.
         let presses = k.key == "space" && !k.modifiers.modified() && self.rows.have_focus(window);
         // The keys of the composer are its field's.
-        let has_stops = overlay != Overlay::Composer && !k.modifiers.modified();
+        let has_stops = *overlay != Overlay::Composer && !k.modifiers.modified();
         let (step, from): (fn(&mut Window, &mut App), Option<Key>) = match k.key.as_str() {
             "up" if has_stops => (Window::focus_prev, None),
             "down" if has_stops => (Window::focus_next, None),
             "home" if has_stops && is_menu => (Window::focus_next, Some(Key::Start)),
             "end" if has_stops && is_menu => (Window::focus_prev, Some(Key::End)),
             _ => {
-                let has_lines = is_menu || overlay == Overlay::Shortcuts;
+                let has_lines = is_menu || *overlay == Overlay::Shortcuts;
                 let scrolls = scrolls_lines(k, cx).filter(|_| has_lines && !presses);
                 if let Some(key) = scrolls {
                     self.rows.scroll(key);

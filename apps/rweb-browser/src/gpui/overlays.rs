@@ -7,7 +7,7 @@
 //! The browser's menu and the sheet of its shortcuts are made of the same lines, from the one list of
 //! commands ([`COMMANDS`]). The row of a command is a button that dispatches its action, and all else is
 //! the action's ([`BrowserWindow::command`]). The menu has few rows and always the same ([`MENU`]), and the
-//! sheet has all there is.
+//! sheet has all there is. The menu of something that was pressed is made of such lines too (`about.rs`).
 //!
 //! A row keeps its place whether it can be done now or not. One that cannot is no button: it is faint, and
 //! its label says so.
@@ -28,6 +28,7 @@ use super::BrowserWindow;
 use super::keys::{COMMANDS, Command, OnStage, PLAIN_KEYS, keystroke};
 use super::stage::window_rect;
 use super::theme::{BAR_PX, HEADER_PX, of_chrome};
+use crate::about::Act;
 use crate::commands::StageCommand;
 use crate::desks::DockEdge;
 use crate::layers::Overlay;
@@ -105,6 +106,8 @@ pub(super) enum Line {
     Missing(&'static str),
     /// Where the bar is, and with a press where it goes.
     Edges,
+    /// A row of the menu of something that was pressed.
+    Act(Act),
     /// Nothing to press: what happens, and what the user does for it.
     Says {
         /// It is this one of the lines: `key-close-what-is-open`.
@@ -131,6 +134,7 @@ impl Line {
                 let mut commands = EDGES.iter().filter_map(|(edge, _)| at_edge(*edge));
                 commands.any(|command| command.title == title)
             }
+            Self::Act(act) => act.title() == title,
             Self::Title(_) | Self::Rule | Self::Missing(_) | Self::Says { .. } => false,
         }
     }
@@ -207,7 +211,7 @@ fn at_edge(edge: DockEdge) -> Option<&'static Command> {
     Command::of(&OnStage(StageCommand::BarAt(edge)))
 }
 
-/// What the pointer does, and how. Each has a command that does it too.
+/// What the pointer does, and how. Each has a command, a key or a menu that does it too.
 fn with_the_pointer(cx: &App) -> Vec<Line> {
     // The key of the modifier, as the platform writes it.
     let click = written(["secondary-x"], cx).replace('X', "click");
@@ -219,6 +223,7 @@ fn with_the_pointer(cx: &App) -> Vec<Line> {
         ("Show a square alone", "double click its header"),
         ("Make squares equal", "double click beside them"),
         ("Show a tab beside the others", &format!("{click} it")),
+        ("Open a menu", "right click"),
     ];
     let lines = does.map(|(what, by)| Line::says("pointer", what, by.to_owned()));
     once(Line::Title("With the Pointer")).chain(lines).collect()
@@ -341,7 +346,7 @@ fn written<'a>(keys: impl IntoIterator<Item = &'a str>, cx: &App) -> String {
 impl BrowserWindow {
     /// Opens `overlay` in place of what is open, or closes it if that is what is.
     pub(super) fn toggle_overlay(&mut self, overlay: Overlay, cx: &mut Context<Self>) {
-        let is_open = self.overlay == Some(overlay);
+        let is_open = self.overlay.as_ref() == Some(&overlay);
         self.set_overlay((!is_open).then_some(overlay), cx);
     }
 
@@ -454,8 +459,12 @@ impl BrowserWindow {
 
     /// The field of the open overlay, which has the focus first. One without has it as a whole.
     pub(super) fn overlay_field(&self, _: &App) -> Option<FocusHandle> {
-        match self.overlay? {
-            Overlay::Engine(_) | Overlay::Menu | Overlay::Shortcuts | Overlay::Composer => None,
+        match self.overlay.as_ref()? {
+            Overlay::Engine(_)
+            | Overlay::Menu
+            | Overlay::Shortcuts
+            | Overlay::Context { .. }
+            | Overlay::Composer => None,
         }
     }
 
@@ -466,10 +475,11 @@ impl BrowserWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let panel = match self.overlay? {
+        let panel = match self.overlay.clone()? {
             Overlay::Engine(tab) => self.render_engine_info(tab, window, cx),
             Overlay::Menu => Some(self.render_menu(window, cx)),
             Overlay::Shortcuts => Some(self.render_shortcuts(window, cx)),
+            Overlay::Context { about, at } => Some(self.render_about(&about, at, window, cx)),
             // Nothing opens it.
             Overlay::Composer => None,
         };
@@ -692,6 +702,13 @@ impl BrowserWindow {
             Line::Missing(title) => {
                 let id = line_id("command", title);
                 self.render_row(id, (*title).into(), "".into(), None, cx)
+            }
+            Line::Act(act) => {
+                let (act, title) = (*act, act.title());
+                let press =
+                    cx.listener(move |this, _: &ClickEvent, window, cx| this.act(act, window, cx));
+                let press = self.offers(act).then(|| Box::new(press) as Press);
+                self.render_row(line_id("about", &title), title.into(), "".into(), press, cx)
             }
             Line::Edges => {
                 let signs = EDGES.map(|(edge, sign)| self.render_edge(edge, sign, window, cx));

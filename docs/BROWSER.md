@@ -741,8 +741,9 @@ On macOS:
 ### Overlays
 
 What the browser itself draws over the squares is an overlay, and one is open at most: the engine
-popover of the badge, the sheet of shortcuts (`secondary-?`), or the browser's menu. It is drawn over all
-of the window and has the keyboard from the moment it opens:
+popover of the badge, the sheet of shortcuts (`secondary-?`), the browser's menu, or the menu of
+[what was pressed](#the-menus-of-the-right-button) with the right button. It is drawn over all of the window
+and has the keyboard from the moment it opens:
 
 - Tab and Shift-Tab, and Up and Down, go through its buttons and to nothing else, and in a menu Home and End
   go to the first and to the last. No page hears a key, and none takes the focus, whether it loads, opens a
@@ -774,7 +775,7 @@ Several pages can show at once, as squares on a stage. What follows is the model
 window; what the window makes of it is [further down](#the-stage-in-the-window). In the window the
 pointer drags tabs, squares, gutters and the bar, the buttons in the bar and in the header of a square do
 the rest, and there is a [command](#commands) for each of it but one: a square alone goes to the bar, and
-leaves the stage empty, only by its button or dragged there. A program does it with
+leaves the stage empty, only by its button, by the menu of its pill or dragged there. A program does it with
 `BrowserWindow::apply_stage`.
 
 A window has desks, three at first and at most nine, one of them in front. A desk has its own tabs,
@@ -898,7 +899,8 @@ closed, web views shown and hidden, timers set, a search result loaded.
   puts the stage back as it was. A double click beside the squares spreads them evenly; on an empty stage it
   puts back what was there before, or brings the tabs in the bar. The button that closes a tab does nothing
   for the second of two quick clicks when the first was on something else, which may have brought the
-  button under the pointer.
+  button under the pointer. The right button on a pill or on a page has a
+  [menu](#the-menus-of-the-right-button).
 - **The button at the end of the bar** says what it does: "Back to your 3 squares" while the desk remembers a
   stage of three, "Show Tabs Side by Side" while tabs wait in the bar and there is room, and else "Show Only
   This Square". The one in the header of a square alone says the same.
@@ -1176,6 +1178,29 @@ opened, and for the selection of a document. By their keys, from the application
 they do the same. In an HTML page the platform does them; from a row, once the web view has the keyboard
 again. Nobody can ask such a page whether it has a use for them, so there they are always offered.
 
+### The menus of the right button
+
+The right button opens the menu of what it is pressed on, and `shift-f10` that of what has the keyboard: a tab
+in the bar, else the page of the active square, or the link in it that has the focus. It stands where the
+pointer is, or right below what has the keyboard, and stays inside the window. Which rows it has and what
+each does is the module `about`; each acts on what was pressed, also when another square is the active one by
+then:
+
+| On | Rows |
+|---|---|
+| a tab in the bar | "Show Beside", or "Put in Bar" for a square; "Show Only This"; "Lock" or "Unlock"; "Move to Desk 1" and so on, a row for each desk; "Close" |
+| a page | "Copy" while something is selected in it, else "Back", "Forward", "Reload" and "Copy Address" |
+| a link | "Open Beside", "Open in the Bar" and "Copy Link" |
+
+"Open in the Bar" leaves the stage as it is, and what a locked square opens is
+[locked](#desks-and-the-stage) too. What is copied is the whole address, or where the link leads. A link
+that leads nowhere this browser goes, as one to write a letter, opens nothing and is not copied.
+
+A page has no part in it. An interactive page is not told of the right button, cannot keep the menu from
+opening, not even with a dialog of its own, and nothing it says is in the menu. A text field keeps the menu
+it has, which the platform or the window's own library draws. So does an HTML page: there the button and the
+key are the web view's. In a 3D scene the button moves the scene, and the key opens the menu of the page.
+
 ## Shortcuts
 
 `secondary` is command on macOS and control elsewhere, and `ctrl` is control everywhere. What a key does
@@ -1197,6 +1222,7 @@ to a page, or to its URL bar, it does in the active tab.
 | `enter`, `shift-enter` | While typing in the find row: the next match, the previous one |
 | `secondary-alt-i`, `f12` | Devtools |
 | `secondary-?` | The sheet of shortcuts |
+| `shift-f10` | The [menu](#the-menus-of-the-right-button) of what has the keyboard: a tab in the bar, else the page |
 | `secondary-d` | Put the active one of several squares in the bar; beside one alone, bring back the tab put away last, to where it stood |
 | `secondary-shift-d` | Bring that tab back, however many squares there are |
 | `secondary-alt-left`, `-right`, `-up`, `-down` | The square on that side is the active one |
@@ -1220,7 +1246,7 @@ of commands do what they do, and no other key does anything.
 
 They are bound from the vocabulary's list of keys no page may bind (`docs/VIEW.md`, section 12), so a
 page that names one of them for itself is refused when it is read. Some are not in it, for a page can
-name none of them: those with `alt`, `f5` and `f12`, and `ctrl` with Tab or a key that scrolls. The
+name none of them: those with `alt`, a function key, and `ctrl` with Tab or a key that scrolls. The
 window takes these before anything else hears of a key, so they do the same in a text field, in a dialog
 that keeps Tab and while something is dragged. A key of the browser's that does nothing now, as that of
 a desk that is not there, reaches no page either. The keys an interactive page may bind (section 17

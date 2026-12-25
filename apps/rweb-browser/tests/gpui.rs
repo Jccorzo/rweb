@@ -3330,6 +3330,7 @@ fn every_key_the_browser_binds_is_one_a_page_may_not() {
         "secondary-alt-up",
         "secondary-alt-down",
         "secondary-alt-enter",
+        "shift-f10",
     ];
     let parse = rweb_view::behaviour::Shortcut::parse;
     let mut others = Vec::new();
@@ -3342,7 +3343,7 @@ fn every_key_the_browser_binds_is_one_a_page_may_not() {
         assert!(parse(&as_secondary).is_err(), "{keys}");
     }
     assert_eq!(others, unnamed);
-    // A page can have the last one without `alt`, and that is another key.
+    // A page can have the one with Enter without `alt`, and that is another key.
     let enter = parse("secondary-enter").expect("a key of a page's");
     let pressed = |other| rweb_view::behaviour::Keystroke {
         key: "enter",

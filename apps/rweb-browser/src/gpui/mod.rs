@@ -64,7 +64,8 @@
 //! # Overlays
 //!
 //! An overlay of the browser's ([`Overlay`]: the engine popover of the URL bar's badge, the menu, the
-//! sheet of shortcuts) is drawn from the window's root over all the squares, and there is at most one.
+//! sheet of shortcuts, the menu of what the right button was pressed on) is drawn from the window's root
+//! over all the squares, and there is at most one.
 //! It has the keyboard from its first frame until it is closed: Tab stays in it, no page hears a key,
 //! and nothing a page does takes the focus from it. A click beside it closes it and does nothing else.
 //! Then what had the keyboard has it again: something in the page or the web view of the active square, the
@@ -112,6 +113,7 @@
 //! [`rweb_view::Controls::overlay_key`]'s to say. The window's own shortcuts all hold command or
 //! control, and none of those keys does, so the way out of a page is always there.
 
+mod about;
 mod find;
 mod gestures;
 mod images;
@@ -153,6 +155,7 @@ use rweb_runtime::transport::LocalFuture;
 use rweb_runtime::{PageId, Runtime, TabContext, TabId};
 use rweb_webview::surface::SurfaceGeneration;
 
+use crate::about::About;
 use crate::ahead::MayGo;
 use crate::bsp::StageLayout;
 use crate::desks::{DockEdge, StageMove};
@@ -168,10 +171,10 @@ use crate::urlbar::{Typing, TypingEvent};
 use crate::web::{TabKey, WebSurfaces};
 
 pub use keys::{
-    Back, COMMANDS, CloseTab, Command, CopySelection, Cut, Dismiss, Find, FocusUrl, Forward,
-    GoToPrompt, Group, KEY_CONTEXT, NewTab, OnStage, PLAIN_KEYS, Paste, PlainKey, Quit, Reload,
-    ReopenTab, ScrollBack, ScrollOn, SelectAll, SetLook, Stop, ToggleDevtools, ToggleEngineInfo,
-    ToggleMenu, ToggleShortcuts, init, menus, shortcut, shortcuts,
+    AskAbout, Back, COMMANDS, CloseTab, Command, CopySelection, Cut, Dismiss, Find, FocusUrl,
+    Forward, GoToPrompt, Group, KEY_CONTEXT, NewTab, OnStage, PLAIN_KEYS, Paste, PlainKey, Quit,
+    Reload, ReopenTab, ScrollBack, ScrollOn, SelectAll, SetLook, Stop, ToggleDevtools,
+    ToggleEngineInfo, ToggleMenu, ToggleShortcuts, init, menus, shortcut, shortcuts,
 };
 use overlays::{Held, Rows};
 use smoke::Smoke;
@@ -718,7 +721,7 @@ impl BrowserWindow {
     /// does). Computed from the window's state, and handed to [`WebSurfaces::set_overlays`]
     /// whenever it changes. When one goes and the squares move, it counts until the next frame.
     pub fn overlays(&self) -> usize {
-        covers(self.overlay, &self.drag) + usize::from(self.unplaced)
+        covers(self.overlay.as_ref(), &self.drag) + usize::from(self.unplaced)
     }
 
     fn sync_overlays(&self) {
@@ -885,7 +888,17 @@ impl BrowserWindow {
                         this.link_hovered(id, href.clone(), cx)
                     }
                     DocumentFlowEvent::FindUpdated(_) => this.document_searched(id, cx),
-                    DocumentFlowEvent::MenuAsked { .. } | DocumentFlowEvent::SelectionChanged => {}
+                    DocumentFlowEvent::MenuAsked { position, link } => {
+                        let about = match link {
+                            Some(href) => About::Link {
+                                tab: id,
+                                href: href.clone(),
+                            },
+                            None => About::Page(id),
+                        };
+                        this.show_about(about, *position, cx)
+                    }
+                    DocumentFlowEvent::SelectionChanged => {}
                 },
             );
             self.ui.insert(
@@ -1145,6 +1158,9 @@ impl Render for BrowserWindow {
             .on_action(cx.listener(|this, a: &SetLook, window, cx| {
                 this.command(a, window, cx, |this, _, cx| this.set_look(a.0, cx))
             }))
+            .on_action(
+                cx.listener(|this, _: &AskAbout, window, cx| this.ask_about_focus(window, cx)),
+            )
             .on_action(cx.listener(|this, a: &OnStage, window, cx| this.on_stage(a.0, window, cx)))
             .on_action(cx.listener(|this, a: &CopySelection, window, cx| this.edit(a, window, cx)))
             .on_action(cx.listener(|this, a: &Cut, window, cx| this.edit(a, window, cx)))
