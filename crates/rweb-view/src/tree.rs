@@ -303,9 +303,9 @@ impl Tree {
     }
 
     /// Node `id`.
-    // A tree looks nodes up in so many places that copies of what finds one make a WebAssembly
-    // module larger, and nothing faster: there all of them call this.
-    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    // Every place that looks a node up calls this and not the map, whose own `get` is copied into
+    // each of its callers: there are so many that it makes a WebAssembly module larger, and nothing
+    // faster.
     pub fn get(&self, id: NodeId) -> Option<&Node> {
         self.nodes.get(&id)
     }
