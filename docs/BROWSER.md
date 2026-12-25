@@ -568,12 +568,14 @@ find bar, and the bar and the devtools drawer are the window's.
    after it. The badge is derived from the tab each time it is drawn. Clicking it opens a
    popover naming the engine (`Rust page, shown by the Rust engine` or `HTML page, shown by the
    system web view`), the fallback policy's mode and the number of known Rust origins; in a debug
-   build, an HTML page's popover offers "Open web inspector". Escape, Close or a click beside it
+   build, an HTML page's popover offers "Open web inspector". Below that is
+   [what of the page can go to another service](#from-a-badge). Escape, Close or a click beside it
    closes it, and so does its square's leaving the screen; [Overlays](#overlays) says what it does to
    the keyboard. The URL bar is in one of four states, derived each time from what
    the user is typing and how the tab's load stands, never stored:
    - `Idle`: the page's address.
-   - `Editing { text }`: the user is typing; enter opens it, escape goes back.
+   - `Editing { text }`: the user is typing; [a line below says what enter does](#the-address-field),
+     escape goes back.
    - `Loading { progress }`: connecting, then loading the page, then, for an interactive page,
      loading and starting the page's module (or loading the HTML page in a web surface), with
      a line along the header's lower edge that says how far it has come.
@@ -586,7 +588,7 @@ find bar, and the bar and the devtools drawer are the window's.
    not allowed.
 6. **Find bar**, while open. It closes when the tab goes to another page or another tab becomes the
    active one, and what it marked in the page goes with it.
-7. **Page area.** Documents scroll, their text in a column of at most 820 pixels; interactive pages are laid out in the area's flow, and scroll
+7. **Page area.** An empty tab has a button there that opens [the composer](#the-composer). Documents scroll, their text in a column of at most 820 pixels; interactive pages are laid out in the area's flow, and scroll
    when they are taller ([Scrolling](#scrolling)); scenes fill it. An interactive page's renders arrive as view batches (a snapshot, then patches),
    which the tab applies to its tree (`rweb_runtime::view::ViewReader`) within the format's
    limits; the window draws that tree, each node as one function of its properties says
@@ -732,8 +734,8 @@ browser's menu, which has no button yet. It is drawn over all of the window and 
   puts it in the place of the one that is open.
 
 The composer has a field of its own: cut, copy, paste and select all are that field's while it is open,
-and so are Left and Right while the caret is in it. On its buttons these go to the next one, as Up and
-Down do.
+and so are Left and Right while the caret is in it, and Up and Down while there is a line for it that way.
+On its buttons Left and Right go to the next one, as Up and Down do.
 
 The engine popover is below the toolbar of its square, and inside the window however small that is. The
 menu is at the end of the tab bar, and the sheet in the middle of the window, in up to three columns.
@@ -844,7 +846,8 @@ closed, web views shown and hidden, timers set, a search result loaded.
 
 The model of a query that goes to web searches and AI services is in `rweb_browser::providers`,
 `rweb_browser::ai` and `rweb_browser::synthesis`. In the window the user asks from
-[the composer](#the-composer).
+[the composer](#the-composer), from [the address field](#the-address-field) and
+[from a badge](#from-a-badge).
 
 | Service | Prefix | Its key | Its model |
 |---|---|---|---|
@@ -855,13 +858,13 @@ The model of a query that goes to web searches and AI services is in `rweb_brows
 | Claude | `@claude` | `ANTHROPIC_API_KEY` | `RWEB_CLAUDE_MODEL` |
 | Gemini | `@gemini` | `GEMINI_API_KEY` | `RWEB_GEMINI_MODEL` |
 | ChatGPT | `@gpt` | `OPENAI_API_KEY` | `RWEB_CHATGPT_MODEL` |
-| a service on this machine, `RWEB_LOCAL_URL` | `@local` | | `RWEB_LOCAL_MODEL` |
+| a service on this computer, `RWEB_LOCAL_URL` | `@local` | | `RWEB_LOCAL_MODEL` |
 
 `ProviderRegistry::configured` reads the variables that start with `RWEB_`; one that cannot be used
 is an error that names it. Without them each service has the address and the model of
 `rweb_browser::providers`, where each model's name stands once. A search is a URL with `{q}` in its
-path or query, `https` or on this machine (`http://127.0.0.1:4000/find?q={q}`), so a rweb site can be
-one. The service on this machine speaks OpenAI's chat completions, as most such programs do; its
+path or query, `https` or on this computer (`http://127.0.0.1:4000/find?q={q}`), so a rweb site can be
+one. The service on this computer speaks OpenAI's chat completions, as most such programs do; its
 address is a loopback one (`http://127.0.0.1:11434/v1/chat/completions` unless configured), and it
 gets no key. `RWEB_AI` (`claude`, `gemini`, `chatgpt` or `local`) names the AI service that is asked
 when the user names none: `local`, unless they choose another.
@@ -870,46 +873,97 @@ when the user names none: `local`, unless they choose another.
 
 - prefixes at its start name the services the rest goes to, whatever is selected; a word that only
   looks like one (`@property`) is part of the query;
-- without a prefix, and with at most one web search selected, one word that reads as an address is
-  opened as in the URL bar: a scheme with `//`, a loopback host, an IPv4 address (`0.13.6.1` is a
+- without a prefix, and with one service selected at most, whichever that is, one word that reads as an
+  address is opened: a scheme with `//`, a loopback host, an IPv4 address (`0.13.6.1` is a
   version), a name whose last part is letters (`shop.test/orders`, not `1.100` or `and/or`), or any
   name with a port and a slash after it (`printer:631/`; `john3:16` and `16:9` are looked for). Text
-  that starts with a scheme and has a space in it is refused like any URL the browser cannot open: a
-  search is not told a URL by mistake;
+  that starts with a scheme and has a space in it is refused like any URL the browser cannot open, unless
+  an AI service is selected: a search is not told a URL by mistake;
 - all else is a query for one to four services. A search's results open as any page does.
+
+An address that is refused has a sentence of its own for each reason (`address::Refused`): plain HTTP to
+another computer, with the same address over HTTPS to try; another scheme than those of the web; and what
+is no address at all.
 
 ### The composer
 
-A field for a search, a question or an address, over the squares. `+` opens it, and `secondary-t`, and
-`secondary-k` where the page with the focus did not bind that key for itself. It is there too when the
-browser starts without a URL, and over a desk that is empty: its last tab was closed, or it was never in
-front before. A new tab with its address field is the command New Tab. The composer opens empty each time
-(`BrowserWindow::open_composer`), and find closes for it.
+A field for a search, a question or an address, over the squares. `+` opens it, and `secondary-t`,
+`secondary-k` where the page with the focus did not bind that key for itself, and the button of an empty
+tab. It is there too when the browser starts without a URL, and over a desk that has nothing but an empty
+tab when that comes to the front or its last tab was closed. A new tab with its address field is the
+command New Tab. Find closes for it (`BrowserWindow::open_composer`).
 
-Below the field is a button for each service, four of which can be chosen. At first the user's own search
-is, or DuckDuckGo where there is none. **What is lit is who gets what is typed**, as `ComposerInput::parse`
-has it: with `@claude` before a question that one alone, and nobody for an address. Where a button could
-change nothing of that, or would be a fifth, the composer says so.
+Beside the field is a button that says what Enter does, in two words: "Open", "Search", "Ask Claude",
+"Ask 3". Below it is a row of web searches and one of AI services. A press on one chooses it alone. The
+`+` on it, or a press with command (control on Linux), adds it to the others, four at most, and `−` takes
+it out again; one always is chosen. At first that is the user's own search, or DuckDuckGo where there is
+none. An AI service that needs a key and has none says so there. **What is lit is who gets what is
+typed**, as `ComposerInput::parse` has it: with `@claude` before a question that one alone, whatever was
+chosen.
 
-Before anything is sent the composer says what Enter does:
+Before anything is sent a line says all of what Enter does:
 
-- each service that gets it, by name, with whether that is on this machine or over the internet, and the
-  variable to set when a key is missing. Whether a key is there is looked up once for each service that is
-  shown, and nothing of the key is kept;
-- that only what is typed is sent: none of the pages that are open go with it;
-- for an address "Opens" and the URL. A long one is cut in its path and never in what says which site it is;
+- "Asks Claude, over the internet. Only what you type is sent.": who gets it, where each AI service is, and
+  that none of the pages that are open go with it. What a service needs before it can be asked is below;
+- "Opens https://main.rs/, beside the active square." for an address, whichever service is chosen. A long
+  one is cut in its path and never in what says which site it is. Below that is a row that does the other
+  thing: "Search DuckDuckGo for “main.rs” instead". Down goes to it from the field;
 - for what cannot be done, why.
+
+Whether a key is there is looked up when the composer opens, once for each service, and nothing of the key
+is kept.
 
 Until Enter is pressed nobody is asked anything: there are no suggestions, and no connection is made ahead
 for what is typed. Then an address or one service opens in the active tab if that is empty, else in a
 square beside it. Several services take the stage, a square each, and the squares that were there go to the
 bar. "On a fresh desk" has it open on a desk with nothing on it, a new one if there is none. The focus goes
-to the new square. When it is refused, the composer stays, with the reason and with what was typed. The
-Enter by which an input method ends a composition only does that.
+to the new square. When it is refused, the composer stays, with the reason and with what was typed.
 
-Escape, or a click beside it, closes it and drops what was typed. No page can open it, type in it or press
-in it. It is near the top of the window and as wide as fits; where the window is low, what is below the
-field scrolls and the field stays.
+A question can have several lines: Shift and Enter make one, and what is pasted keeps its own. The field
+grows with them, up to six and as long as the window has room. The Enter by which an input method ends a
+composition only does that.
+
+Escape closes the composer and drops what is in it. A click beside it, or whatever else takes its place,
+only leaves it: what was typed is there when it opens again, all of it selected, and what was chosen. No
+page can open it, type in it or press in it. It is near the top of the window and as wide as fits; where
+the window is low, what is below the field scrolls and the field stays.
+
+### The address field
+
+A click on the address, `secondary-l` and Enter on it open the field with all of the address selected, so
+that what is typed takes its place; `secondary-l` again selects what is typed. An empty tab opens its field
+by itself when it becomes the active one, unless the composer opens over it, and once that is closed.
+
+What is typed there is an address, a search or a question, as `ComposerInput::parse` says with the user's
+own search selected, and `Tabs::says` puts in a line below the header what Enter does with it, by the same
+rule. Nobody is told of it before: a connection is [made ahead](#connecting-ahead) only for an address.
+
+| The square shows | An address, a search | An AI service (`@claude ...`) |
+|---|---|---|
+| nothing yet | opens in it | is asked in it |
+| a page | opens in it | is asked in a new square |
+| a conversation | opens in a new square: what the user was told stays | is asked in a new square |
+
+Several services take a new square each, as from the composer. What Enter can do nothing with stays in the
+field (`Typing::Refused`), with the caret behind it and the reason in the line, until the user edits it or
+leaves the field; for plain HTTP to another computer there is a button that opens the address with HTTPS.
+Enter in an empty field closes it.
+
+### From a badge
+
+The popover of a badge has a button for each thing of its square that can go to another service
+(`Tabs::elsewhere`). Each says who gets what, whether that is over the internet or on this computer, and
+what the service needs first:
+
+- of the results of a web search, the same words with each other search, in the same square. Which search
+  they are of is known by the address (`ProviderRegistry::search_of`);
+- of a conversation, the question it began with, to each other AI service, in a new square: the question
+  and the passage it was about, and nothing else of what the first service was told;
+- of any square, a conversation with each AI service beside it. Nothing is asked.
+
+Nothing goes before one is pressed. Of a locked square, and of a conversation that was told of one, the
+popover says "Locked: nothing of it goes to a service" and offers none of these. That is asked again when a
+button is pressed (`Tabs::go_elsewhere`), and so is whether the square still shows what was offered.
 
 ### Conversations and answers
 
@@ -1091,7 +1145,7 @@ does in the active tab.
 | `secondary-.` | Stop |
 | `secondary-[`, `alt-left` | Back |
 | `secondary-]`, `alt-right` | Forward |
-| `secondary-l` | Focus the URL bar |
+| `secondary-l` | Open the address field, with all of the address selected |
 | `secondary-f` | Find in page |
 | `secondary-alt-i` | Devtools |
 | `secondary-?` | The sheet of shortcuts |
