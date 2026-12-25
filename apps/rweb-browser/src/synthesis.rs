@@ -53,6 +53,8 @@ pub struct ScreenSquareSource<'a> {
     holds: BTreeSet<u64>,
     /// What that text is of, in each of them.
     told: BTreeSet<Piece>,
+    /// What it is itself.
+    of: Piece,
     /// No AI service gets anything of it.
     locked: bool,
     /// It is left out of what the asking square is told.
@@ -83,10 +85,12 @@ impl<'a> ScreenSquareSource<'a> {
         text: impl Fn() -> String + 'a,
     ) -> Self {
         let url = url.into();
+        let of = Piece::page(id, &*url);
         Self {
             id,
             title: title.into(),
-            told: BTreeSet::from([Piece::page(id, &*url)]),
+            told: BTreeSet::from([of.clone()]),
+            of,
             url,
             holds: BTreeSet::from([id]),
             locked: false,
@@ -104,8 +108,9 @@ impl<'a> ScreenSquareSource<'a> {
     ) -> Self {
         let mut source = Self::new(id, title, "", || document_text(&conversation.to_document()));
         source.holds.extend(conversation.squares());
+        source.of = Piece::conversation(id);
         source.told = conversation.told().cloned().collect();
-        source.told.insert(Piece::conversation(id));
+        source.told.insert(source.of.clone());
         source
     }
 
@@ -158,6 +163,7 @@ impl<'a> ScreenSquareSource<'a> {
             text,
             squares: self.holds.clone(),
             told: self.told.clone(),
+            of: Some(self.of.clone()),
         }
     }
 }
@@ -305,11 +311,13 @@ pub fn select_passage(
         let start = ai::cut(&quote, MAX_QUOTE_BYTES - MORE.len());
         quote = format!("{}{MORE}", start.trim_end());
     }
-    let of = source.told.iter().map(|piece| piece.passage(&quote));
     // It is of the passage, and of no more of these.
-    let told = of.collect();
+    let of = Some(source.of.passage(&quote));
+    let told = source.told.iter().map(|piece| piece.passage(&quote));
+    let told = told.collect();
     let passage = PromptSource {
         told,
+        of,
         ..source.source(quote)
     };
     Ok(Passage::new(passage, is_cut))
@@ -715,14 +723,16 @@ pub fn consensus_prompt(visible: &[AiSquare<'_>]) -> Option<AiPrompt> {
         .map(|(s, text)| {
             let mut squares = s.conversation.squares();
             squares.insert(s.id);
+            let of = Piece::conversation(s.id);
             let mut told: BTreeSet<Piece> = s.conversation.told().cloned().collect();
-            told.insert(Piece::conversation(s.id));
+            told.insert(of.clone());
             PromptSource {
                 title: s.conversation.provider().name().to_owned(),
                 url: String::new(),
                 text: ai::cut(&seen(text), room).to_owned(),
                 squares,
                 told,
+                of: Some(of),
             }
         })
         .collect();
@@ -1268,6 +1278,7 @@ mod tests {
                 squares: BTreeSet::from([1]),
                 // Of the passage alone, and not of all of the page.
                 told: BTreeSet::from([Piece::conversation(1).passage("a felt\n hat")]),
+                of: Some(Piece::conversation(1).passage("a felt\n hat")),
             })
         );
         for short in ["", "abc", " a\0b\0c ", "\n\n\n\n\n"] {

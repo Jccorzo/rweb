@@ -101,6 +101,8 @@ pub struct PromptSource {
     pub squares: BTreeSet<u64>,
     /// What it is of, in each of these. Over the internet a service is told only of what the user picked.
     pub told: BTreeSet<Piece>,
+    /// Which of these it is itself: the page, or the conversation that was told of the others.
+    pub of: Option<Piece>,
 }
 
 /// What a service is asked: the question, and what the user has open that goes with it.
@@ -722,7 +724,7 @@ impl AiConversation {
     }
 
     /// The questions that the service is not known to have: they go to it with the next one.
-    fn waiting(&self) -> impl Iterator<Item = &AiPrompt> {
+    pub(crate) fn waiting(&self) -> impl Iterator<Item = &AiPrompt> {
         self.turns
             .iter()
             .skip(self.had)
@@ -734,13 +736,10 @@ impl AiConversation {
         self.waiting().flat_map(told_by)
     }
 
-    /// How many questions wait for the service to get them, and the tabs whose text goes to it with these.
-    /// None does while it is asked: they are on their way.
-    pub(crate) fn waits(&self) -> (usize, BTreeSet<u64>) {
-        if self.exchange.streaming().is_some() {
-            return (0, BTreeSet::new());
-        }
-        (self.waiting().count(), self.new_to_the_service().collect())
+    /// The questions that the service is known to have. It gets them again with the next one.
+    pub(crate) fn had(&self) -> impl Iterator<Item = &AiPrompt> {
+        let had = self.turns.iter().take(self.had);
+        had.filter_map(AiTurn::question)
     }
 
     /// Makes the request for what follows the turns.

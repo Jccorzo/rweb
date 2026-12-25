@@ -6,6 +6,7 @@
 mod service;
 mod sites;
 
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::mpsc::Sender;
 
@@ -31,14 +32,14 @@ use rweb_browser::synthesis::{
 };
 use rweb_browser::tab::Nav;
 use rweb_browser::tabs::{
-    Chip, ChipState, Elsewhere, Followed, Launched, Moved, NotLaunched, Offer, Opens, Place, Tabs,
-    ToCompare, says_instead,
+    Chip, ChipState, Elsewhere, Extent, Followed, Goes, Had, Launched, Moved, NotLaunched, Offer,
+    Opens, Place, Tabs, ToCompare, says_instead,
 };
 use rweb_browser::web::TabKey;
 use rweb_protocol::frame::StreamFlags;
 use rweb_protocol::payload::RouteHeader;
 use rweb_protocol::{CapabilityMask, Frame, FrameEncoder};
-use rweb_runtime::transport::Fetcher;
+use rweb_runtime::transport::{FetchError, Fetcher, LocalFuture, Request, Response};
 use rweb_webview::scripted::ScriptedFactory;
 use rweb_webview::{UnlistedHtml, WebFallbackMode};
 use service::{CHAT_END, KEY, Keys, NoKeys, Service, chat};
@@ -1237,6 +1238,7 @@ fn chips_read_no_text() {
         title,
         host: None,
         state: ChipState::Goes,
+        had: false,
     };
     let of_page = chip(page, format!("{host}/hats?all=1"));
     assert_eq!(chips, [of_page, chip(other, "ChatGPT".into())]);
@@ -1349,7 +1351,7 @@ fn a_square_without_text_is_said_to_have_none_until_it_shows_something_else() {
     let of = |w: &Asking| {
         let chips = w.tabs.chips(talk, &unread);
         let state = chips.iter().find(|c| c.tab == page).unwrap().state;
-        (state, w.tabs.goes(talk, &chips).unwrap().squares)
+        (state, w.tabs.goes(talk, &chips, false).unwrap().squares)
     };
     assert_eq!(of(&w), (ChipState::NoText, 0));
     // Left out and locked it says so.
@@ -1367,61 +1369,271 @@ fn a_square_without_text_is_said_to_have_none_until_it_shows_something_else() {
     assert!(w.sent_since(1).contains("a felt hat"));
 }
 
+/// A network that notes what it is asked for, and answers nothing.
+#[derive(Default)]
+struct Notes(RefCell<Vec<String>>);
+
+impl Fetcher for Notes {
+    fn fetch(&self, request: Request) -> LocalFuture<Result<Response, FetchError>> {
+        let body = String::from_utf8(request.body).unwrap();
+        self.0.borrow_mut().push(body);
+        Box::pin(std::future::pending())
+    }
+}
+
+/// What comes of a question.
+enum Ends {
+    /// An answer, whole.
+    Answered,
+    /// It is stopped with nothing of an answer there, or with some of it.
+    Stopped(&'static str),
+    /// It fails.
+    Failed,
+}
+
+/// The questions of the conversation in tab `tab`, where what is said to go with each is held against the
+/// request it is.
+struct Line {
+    tab: TabKey,
+    notes: Notes,
+    /// What each square says that is beside it at some time, and what a service is told that it is.
+    texts: Vec<(&'static str, Had)>,
+    /// The body of the last request that the service began to answer.
+    answered: String,
+    asked: Vec<&'static str>,
+}
+
+impl Line {
+    fn goes(&self, w: &Asking) -> Goes {
+        let chips = w.tabs.chips(self.tab, &[]);
+        w.tabs.goes(self.tab, &chips, false).unwrap()
+    }
+
+    /// Asks `question`: what was said to go, which is what went.
+    fn asks(&mut self, w: &mut Asking, question: &'static str, ends: Ends) -> Goes {
+        let said = self.goes(w);
+        let passage = w.waiting(self.tab).map(|(text, _)| text.to_owned());
+        let (ask, _) = w.tabs.follow_up(self.tab, question, &Keys).unwrap();
+        let generation = ask.generation();
+        drop(ask.send(&self.notes));
+        let sent = self.notes.0.borrow().last().unwrap().clone();
+
+        assert_eq!(sent.matches(question).count(), 1, "{sent}");
+        let again = self.asked.iter().all(|asked| sent.contains(asked));
+        assert!(again, "all of it goes, each time: {sent}");
+        assert_eq!(said.conversation, !self.asked.is_empty(), "{question}");
+        let has_it = passage.is_some_and(|passage| sent.contains(&passage));
+        assert_eq!(said.passage.is_some(), has_it, "{question}: {sent}");
+        // What there is more of than the service has goes now, and what there is as much of went before.
+        let of = |text: &str| {
+            (
+                sent.matches(text).count(),
+                self.answered.matches(text).count(),
+            )
+        };
+        let is_new = |(text, _): &&(&str, Had)| of(text).0 > of(text).1;
+        let had = |(text, _): &&(&str, Had)| of(text).0 > 0 && of(text).0 == of(text).1;
+        let squares = self.texts.iter().filter(is_new).count();
+        assert_eq!(said.squares, squares, "{question}: {sent}");
+        let had = self.texts.iter().filter(had).map(|(_, had)| had.clone());
+        let mut pages = said.had.clone();
+        pages.retain(|had| !matches!(had, Had::Passage(_)));
+        assert_eq!(pages, had.collect::<Vec<_>>(), "{question}: {sent}");
+
+        self.asked.push(question);
+        let text = |text: &str| AiEvent::Text {
+            generation,
+            text: text.to_owned(),
+        };
+        match ends {
+            Ends::Failed | Ends::Stopped("") => {}
+            Ends::Answered | Ends::Stopped(_) => self.answered = sent,
+        }
+        match ends {
+            Ends::Answered => {
+                assert!(w.tabs.apply_answer(self.tab, text("So it is.")));
+                let ending = Ending::Whole;
+                w.tabs
+                    .apply_answer(self.tab, AiEvent::Ended { generation, ending });
+            }
+            Ends::Stopped(partial) => {
+                if !partial.is_empty() {
+                    w.tabs.apply_answer(self.tab, text(partial));
+                }
+                w.tabs.stop_answer(self.tab);
+            }
+            Ends::Failed => {
+                let error = AiError::Empty;
+                w.tabs
+                    .apply_answer(self.tab, AiEvent::Failed { generation, error });
+            }
+        }
+        said
+    }
+}
+
 #[test]
 fn what_is_said_to_go_with_a_question_is_what_goes() {
-    let mut w = Asking::new();
-    let goes = |w: &Asking, tab| {
-        let goes = w.tabs.goes(tab, &w.tabs.chips(tab, &[]));
-        goes.map(|goes| (goes.questions, goes.squares))
+    use Ends::{Answered, Failed, Stopped};
+    let mut w = Asking::away();
+    let host = w.site.origin.strip_prefix("http://").unwrap().to_owned();
+    let bank = w.page("/bank?id=1", "Balance 4711 EUR");
+    let hats = w.page("/hats", "a felt hat");
+    let tab = w.talk(ProviderId::ChatGpt);
+    let page = |path: &str| Had::Page(format!("{host}{path}"));
+    let mut line = Line {
+        tab,
+        notes: Notes::default(),
+        texts: vec![
+            ("a felt hat", page("/hats")),
+            ("Balance 4711 EUR", page("/bank")),
+            ("At noon, they say", Had::Conversation("When is it?".into())),
+        ],
+        answered: String::new(),
+        asked: Vec::new(),
     };
+    let first = Goes {
+        conversation: false,
+        passage: None,
+        squares: 0,
+        had: Vec::new(),
+        lacks_key: false,
+    };
+    assert_eq!(line.asks(&mut w, "One?", Answered), first);
+    w.press(tab, hats);
+    let said = line.asks(&mut w, "Two?", Answered);
+    assert_eq!((said.conversation, said.squares), (true, 1));
+    // It goes with each question, and again with all that was said.
+    let said = line.asks(&mut w, "Three?", Answered);
+    assert_eq!((said.squares, said.had), (1, vec![]));
+    // Not picked any more its service has it still. That one may never have got what failed.
+    w.press(tab, hats);
+    let said = line.asks(&mut w, "Four?", Failed);
+    assert_eq!((said.squares, said.had), (0, vec![page("/hats")]));
+    // Its chip says so too, as long as it shows that.
+    let chips = w.tabs.chips(tab, &[]);
+    let had: Vec<_> = chips.iter().map(|chip| (chip.tab, chip.had)).collect();
+    assert_eq!(had, [(bank, false), (hats, true)]);
+    // What went with a question that was stopped before anything came may not be there either: it goes with
+    // the next one, though its square is in the bar.
+    w.press(tab, bank);
+    w.waits(tab, hats, "that is a passage");
+    let said = line.asks(&mut w, "Five?", Stopped(""));
+    assert_eq!((said.squares, said.passage), (1, Some(Extent::Whole)));
+    w.go(StageMove::DockToBar(bank));
+    let said = line.asks(&mut w, "Six?", Stopped("So"));
+    assert_eq!((said.squares, said.passage), (1, None));
+    assert_eq!(said.had, [page("/hats")]);
+    // From then on it has that: put away, locked, there again, with another page in it, and closed.
+    let both = [page("/hats"), page("/bank")];
+    assert_eq!(line.asks(&mut w, "Seven?", Answered).had, both);
+    w.pull(bank);
+    let said = line.asks(&mut w, "Eight?", Answered);
+    assert_eq!((said.squares, &said.had[..]), (1, &both[..1]));
+    w.go(StageMove::ToggleLock(bank));
+    let said = line.asks(&mut w, "Nine?", Failed);
+    assert_eq!((said.squares, &said.had[..]), (0, &both[..]));
+    w.go(StageMove::ToggleLock(bank));
+    w.go_to(bank, "/other", "nothing of that");
+    assert_eq!(line.asks(&mut w, "Ten?", Answered).had, both);
+    w.go(StageMove::Close(bank));
+    w.go(StageMove::SwitchDesk(1));
+    assert_eq!(line.goes(&w).had, both);
+    w.go(StageMove::SwitchDesk(0));
+    assert_eq!(line.asks(&mut w, "Eleven?", Answered).had, both);
+
+    // A conversation is one square, whatever it was told.
+    let here = w.talk(ProviderId::Local);
+    w.ask(here, AiPrompt::new("When is it?"), "At noon, they say.");
+    w.press(tab, here);
+    let said = line.asks(&mut w, "Twelve?", Answered);
+    assert_eq!((said.squares, &said.had[..]), (1, &both[..]));
+    w.press(tab, here);
+    assert_eq!(line.asks(&mut w, "Thirteen?", Answered).had.len(), 3);
+
+    // Without a key nothing goes, and with one the question that waited does with the next.
+    w.press(tab, hats);
+    let chips = w.tabs.chips(tab, &[]);
+    let without = w.tabs.goes(tab, &chips, true).unwrap();
+    assert!(without.lacks_key);
+    let before = line.notes.0.borrow().len();
+    let no_key = w.tabs.follow_up(tab, "Fourteen?", &NoKeys);
+    assert!(matches!(no_key, Err(AskRefused::Unconfigured(_))));
+    assert_eq!(line.notes.0.borrow().len(), before);
+    line.asked.push("Fourteen?");
+    w.go(StageMove::DockToBar(hats));
+    let said = line.asks(&mut w, "Fifteen?", Answered);
+    assert_eq!((said.squares, said.had.len()), (1, 2));
+}
+
+#[test]
+fn what_is_said_to_go_to_a_service_on_this_computer_is_what_goes() {
+    use Ends::{Answered, Failed, Stopped};
+    let mut w = Asking::new();
+    let host = w.site.origin.strip_prefix("http://").unwrap().to_owned();
     let hats = w.page("/hats", "a felt hat");
     let coats = w.page("/coats", "a long coat");
-    let talk = w.talk(ProviderId::ChatGpt);
-    assert_eq!(goes(&w, talk), Ok((1, 2)));
-    // How often each is in the last request.
-    let sent = |w: &Asking| {
-        let sent = w.sent_since(w.service.asked().len() - 1);
-        ["a felt hat", "a long coat", "Which?", "And?"].map(|part| sent.matches(part).count())
+    let tab = w.talk(ProviderId::ChatGpt);
+    let [of_hats, of_coats] = ["/hats", "/coats"].map(|path| format!("{host}{path}"));
+    let mut line = Line {
+        tab,
+        notes: Notes::default(),
+        texts: vec![
+            ("a felt hat", Had::Page(of_hats.clone())),
+            ("a long coat", Had::Page(of_coats.clone())),
+        ],
+        answered: String::new(),
+        asked: Vec::new(),
     };
-    w.leave_out(talk, coats);
-    assert_eq!(goes(&w, talk), Ok((1, 1)));
-    // One that waits for a key goes with the next, with what it was asked with; no square counts twice.
+    let long = "of the hat ".repeat(200);
+    w.waits(tab, hats, &long);
+    let said = line.asks(&mut w, "One?", Failed);
+    assert_eq!((said.squares, said.passage), (2, Some(Extent::Start)));
+    // After one that no answer came to, while an answer is on its way, and once a square is left out.
+    let said = line.asks(&mut w, "Two?", Stopped("So"));
+    assert_eq!((said.squares, said.had.len()), (2, 0));
+    // A passage of that one does not go either.
+    w.waits(tab, coats, "of the coat");
+    w.leave_out(tab, coats);
+    let said = line.asks(&mut w, "Three?", Answered);
+    assert_eq!(said.passage, None);
+    let had_coats = Had::Page(of_coats);
+    assert_eq!((said.squares, said.had), (1, vec![had_coats.clone()]));
+    // A passage is what the conversation shows, so nothing is said of it until its square is locked or left
+    // out.
+    let of_passage = Had::Passage(of_hats.clone());
+    w.go(StageMove::DockToBar(hats));
+    let of_page = Had::Page(of_hats);
+    let had = line.asks(&mut w, "Four?", Answered).had;
+    assert_eq!(had, [of_page.clone(), had_coats.clone()]);
+    w.go(StageMove::ToggleLock(hats));
+    let had = line.asks(&mut w, "Five?", Answered).had;
+    assert_eq!(had, [of_page, had_coats, of_passage]);
+}
+
+#[test]
+fn nothing_is_said_to_go_when_no_question_is_taken() {
+    let mut w = Asking::away();
+    let goes = |w: &Asking, tab| {
+        let goes = w.tabs.goes(tab, &w.tabs.chips(tab, &[]), false);
+        goes.map(|goes| goes.squares)
+    };
+    let hats = w.page("/hats", "a felt hat");
+    let talk = w.talk(ProviderId::ChatGpt);
+    w.press(talk, hats);
     let no_key = w.tabs.follow_up(talk, "Which?", &NoKeys);
     assert!(matches!(no_key, Err(AskRefused::Unconfigured(_))));
-    assert_eq!(goes(&w, talk), Ok((2, 1)));
-    w.go(StageMove::DockToBar(hats));
-    assert_eq!(goes(&w, talk), Ok((2, 1)), "it was read then");
-    // While a square of that one is kept from the service nothing goes at all.
-    w.leave_out(talk, hats);
+    assert_eq!(goes(&w, talk), Ok(1));
+    // While a square of that one is kept from the service: not picked any more, or locked.
+    w.press(talk, hats);
     assert_eq!(goes(&w, talk), Err(AskRefused::Locked));
-    w.leave_out(talk, hats);
+    w.press(talk, hats);
+    assert_eq!(goes(&w, talk), Ok(1));
     w.go(StageMove::ToggleLock(hats));
     assert_eq!(goes(&w, talk), Err(AskRefused::Locked));
-    w.go(StageMove::ToggleLock(hats));
-    w.leave_out(talk, coats);
-    assert_eq!(goes(&w, talk), Ok((2, 2)));
-    let (ask, _) = w.tabs.follow_up(talk, "And?", &Keys).unwrap();
-    // While they are on their way there is nothing that waits.
-    assert_eq!(goes(&w, talk), Ok((1, 1)));
-    w.hear(talk, ask, "The hat.");
-    assert_eq!(sent(&w), [1, 1, 1, 1]);
-    assert_eq!(goes(&w, talk), Ok((1, 1)));
-    // One that failed may never have got there.
-    w.leave_out(talk, coats);
-    assert_eq!(goes(&w, talk), Ok((1, 0)));
-    let ask = w.tabs.ask(talk, w.passage(coats, "a long coat"), &Keys);
-    assert_eq!(ask.unwrap_err(), AskRefused::Locked);
-    w.leave_out(talk, coats);
-    let ask = w.tabs.ask(talk, w.passage(coats, "a long coat"), &Keys);
-    let generation = ask.unwrap().generation();
-    w.go(StageMove::DockToBar(coats));
-    assert_eq!(goes(&w, talk), Ok((1, 0)));
-    let error = AiError::Empty;
-    w.tabs
-        .apply_answer(talk, AiEvent::Failed { generation, error });
-    assert_eq!(goes(&w, talk), Ok((2, 1)));
     // Nobody asks in a page, nor in a conversation that is full.
-    assert_eq!(goes(&w, coats), Err(AskRefused::NoConversation));
+    assert_eq!(goes(&w, hats), Err(AskRefused::NoConversation));
+    let talk = w.talk(ProviderId::Local);
     while let Ok(ask) = w.tabs.ask(talk, AiPrompt::new("And?"), &Keys) {
         let (generation, text) = (ask.generation(), "So.".to_owned());
         let event = AiEvent::Text { generation, text };
@@ -1429,6 +1641,109 @@ fn what_is_said_to_go_with_a_question_is_what_goes() {
         w.tabs.stop_answer(talk);
     }
     assert_eq!(goes(&w, talk), Err(AskRefused::Full));
+}
+
+#[test]
+fn what_goes_is_said_in_the_browser_s_words() {
+    let (service, other) = (Service::start(), ProviderId::Local);
+    let of = |id| service.registry_away().get(id).and_then(ProviderSpec::ai);
+    let [claude, local] = [ProviderId::Claude, other].map(|id| of(id).unwrap());
+    let nothing = Goes {
+        conversation: false,
+        passage: None,
+        squares: 0,
+        had: Vec::new(),
+        lacks_key: false,
+    };
+    let of = |conversation, passage, squares| Goes {
+        conversation,
+        passage,
+        squares,
+        ..nothing.clone()
+    };
+    let start = "Goes to Claude, over the internet: ";
+    for (goes, says) in [
+        (of(false, None, 0), "your question."),
+        (of(true, None, 0), "your question and this conversation."),
+        (
+            of(false, None, 1),
+            "your question and the text of 1 square.",
+        ),
+        (
+            of(true, None, 2),
+            "your question, this conversation and the text of 2 squares.",
+        ),
+        (
+            of(false, Some(Extent::Whole), 0),
+            "your question and the passage you selected.",
+        ),
+        (
+            of(true, Some(Extent::Start), 1),
+            "your question, this conversation, the start of the passage you selected and the text of 1 \
+             square.",
+        ),
+    ] {
+        assert_eq!(goes.says(&claude), format!("{start}{says}"));
+        assert_eq!(goes.says_had(&claude), None);
+    }
+    let here = of(false, None, 0).says(&local);
+    assert_eq!(here, "Goes to Local, on this computer: your question.");
+
+    // What it has from before: where that is, and never what a page calls itself.
+    let page = |n: u32| Had::Page(format!("shop.test/{n}"));
+    let said = Had::Conversation("How\n much\u{202e}?".into());
+    let passage = Had::Passage("bank.test/a".into());
+    for (had, says) in [
+        (
+            vec![page(1)],
+            "Claude has the text of shop.test/1 from before, and gets it again.",
+        ),
+        (
+            vec![page(1), said, passage],
+            "Claude has the text of shop.test/1, the conversation “How much?” and a passage of \
+             bank.test/a from before, and gets them again.",
+        ),
+        (
+            (1..6).map(page).collect(),
+            "Claude has the text of shop.test/1, the text of shop.test/2, the text of shop.test/3 and 2 \
+             more from before, and gets them again.",
+        ),
+    ] {
+        let goes = Goes {
+            had,
+            ..nothing.clone()
+        };
+        assert_eq!(goes.says_had(&claude).as_deref(), Some(says));
+        // Nothing goes again when nothing goes.
+        let lacks = Goes {
+            lacks_key: true,
+            ..goes
+        };
+        assert_eq!(lacks.says_had(&claude), None);
+        assert_eq!(
+            lacks.says(&claude),
+            "Nothing is sent while the key is missing."
+        );
+    }
+}
+
+#[test]
+fn the_empty_field_says_what_enter_asks() {
+    let mut w = Asking::away();
+    let hats = w.page("/hats", "a felt hat");
+    let coats = w.page("/coats", "a long coat");
+    let talk = w.talk(ProviderId::ChatGpt);
+    let says = |w: &Asking| w.tabs.hint(talk, &w.tabs.chips(talk, &[]));
+    assert_eq!(says(&w), "Ask ChatGPT");
+    w.press(talk, hats);
+    assert_eq!(says(&w), "Ask ChatGPT about 1 square");
+    w.press(talk, coats);
+    assert_eq!(says(&w), "Ask ChatGPT about 2 squares");
+    w.waits(talk, hats, "a felt hat");
+    assert_eq!(says(&w), "Explain this passage");
+    // While that is locked Enter asks nothing.
+    w.go(StageMove::ToggleLock(hats));
+    assert_eq!(says(&w), "Ask ChatGPT about 1 square");
 }
 
 #[test]

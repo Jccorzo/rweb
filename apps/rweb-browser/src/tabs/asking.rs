@@ -172,15 +172,8 @@ pub struct Chip {
     pub host: Option<String>,
     /// What of it goes with a question.
     pub state: ChipState,
-}
-
-/// What goes to the service of a conversation with the next question in it ([`Tabs::goes`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Goes {
-    /// How many questions: that one, and those before it that waited for a key or could not be answered.
-    pub questions: usize,
-    /// How many squares it gets text of with these.
-    pub squares: usize,
+    /// The service has the text of what it shows from before, and gets that again with every question.
+    pub had: bool,
 }
 
 /// What goes to a service that is asked to compare the answers on screen ([`Tabs::ask_to_compare`]),
@@ -272,7 +265,7 @@ impl Tabs {
     }
 
     /// What square `tab` shows, as the user picks it for a conversation.
-    fn shows(&self, tab: TabKey) -> Piece {
+    pub(super) fn shows(&self, tab: TabKey) -> Piece {
         match self.tab(tab).and_then(BrowserTab::conversation) {
             Some(_) => Piece::conversation(tab),
             None => Piece::page(tab, self.url_of(tab)),
@@ -469,13 +462,12 @@ impl Tabs {
     /// tab `reader`. No text is read for this. `unread` is what the last [`Tabs::follow_up`] found no text
     /// in: a square of these has none as long as it shows the same.
     pub fn chips(&self, reader: TabKey, unread: &[(TabKey, Revision)]) -> Vec<Chip> {
-        if self
-            .tab(reader)
-            .and_then(BrowserTab::conversation)
-            .is_none()
-        {
+        let conversation = self.tab(reader).and_then(BrowserTab::conversation);
+        let Some(conversation) = conversation else {
             return Vec::new();
-        }
+        };
+        let had = conversation.had().flat_map(|prompt| &prompt.sources);
+        let had: Vec<&Piece> = had.filter_map(|source| source.of.as_ref()).collect();
         let chip = |tab| {
             let page = self.tab(tab)?;
             let state = match self.stands(reader, tab) {
@@ -493,30 +485,32 @@ impl Tabs {
                 host: host.map(str::to_owned),
                 title,
                 state,
+                had: had.contains(&&self.shows(tab)),
             })
         };
         self.beside(reader).into_iter().filter_map(chip).collect()
     }
 
-    /// What goes to the service of the conversation in tab `reader` with its next question, when `chips`
-    /// are the squares beside it ([`Tabs::chips`]). When it takes no question now nothing goes, and it is
-    /// said why: the user has to start another ([`Tabs::start_another`]), or, for a square that was locked
-    /// or left out since, take that back.
-    pub fn goes(&self, reader: TabKey, chips: &[Chip]) -> Result<Goes, AskRefused> {
-        let conversation = self.tab(reader).and_then(BrowserTab::conversation);
+    /// The conversation of tab `tab`, when it takes another question now that text of `squares` goes with,
+    /// and why not.
+    pub(super) fn takes(
+        &self,
+        tab: TabKey,
+        squares: impl Iterator<Item = TabKey>,
+    ) -> Result<&AiConversation, AskRefused> {
+        let conversation = self.tab(tab).and_then(BrowserTab::conversation);
         let conversation = conversation.ok_or(AskRefused::NoConversation)?;
-        // The squares beside it that are locked or left out go with none.
-        let nothing_new = std::iter::empty();
-        conversation.takes(nothing_new, &|square| {
-            is_kept_from(&self.desks, reader, square)
-        })?;
-        let (waits, told) = conversation.waits();
-        let along = chips.iter().filter(|chip| chip.state == ChipState::Goes);
-        let squares: BTreeSet<TabKey> = along.map(|chip| chip.tab).chain(told).collect();
-        Ok(Goes {
-            questions: waits + 1,
-            squares: squares.len(),
-        })
+        conversation.takes(squares, &|square| is_kept_from(&self.desks, tab, square))?;
+        match conversation.may_be_asked(tab, None) {
+            true => Ok(conversation),
+            false => Err(AskRefused::Locked),
+        }
+    }
+
+    /// Whether one of `squares` is locked, or left out by the conversation of tab `reader`.
+    pub(super) fn is_kept_back(&self, reader: TabKey, squares: &BTreeSet<TabKey>) -> bool {
+        let mut squares = squares.iter();
+        squares.any(|square| is_kept_from(&self.desks, reader, *square))
     }
 
     // --- A passage -----------------------------------------------------------------------------
@@ -605,11 +599,9 @@ impl Tabs {
         }
         let held = self.held_by(source);
         let takes = |tab: TabKey| {
-            let conversation = self.tab(tab)?.conversation()?;
-            let kept = |square| is_kept_from(&self.desks, tab, square);
-            let takes = conversation.takes(held.iter().copied(), &kept).is_ok();
+            let conversation = self.takes(tab, held.iter().copied()).ok()?;
             let is_free = conversation.exchange().streaming().is_none();
-            let takes = takes && is_free && !self.is_off_limits(tab);
+            let takes = is_free && !self.is_off_limits(tab);
             takes.then_some((Some(tab), conversation.provider()))
         };
         let there = self.beside(source).into_iter().find_map(takes);

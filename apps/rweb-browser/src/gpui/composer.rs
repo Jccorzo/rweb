@@ -91,6 +91,9 @@ pub(super) struct Services {
     secrets: Rc<dyn SecretLookup>,
     /// The network of the AI services, once one was asked.
     net: OnceCell<Rc<dyn Fetcher>>,
+    /// What a test has in its place ([`BrowserWindow::with_ai_network`]).
+    #[cfg(feature = "gpui-test")]
+    scripted: Option<Rc<dyn Fetcher>>,
     /// What each AI service lacks that the user was told of ([`crate::providers::AiService::lacks`]),
     /// looked up once: a lookup hands out the key itself, and there is a frame for each letter typed.
     lacks: RefCell<BTreeMap<ProviderId, Option<String>>>,
@@ -108,6 +111,8 @@ impl Services {
             registry,
             secrets,
             net: OnceCell::new(),
+            #[cfg(feature = "gpui-test")]
+            scripted: None,
             lacks: RefCell::default(),
         }
     }
@@ -138,6 +143,10 @@ impl Services {
     pub(super) fn net(&self) -> Result<Rc<dyn Fetcher>, String> {
         if let Some(net) = self.net.get() {
             return Ok(net.clone());
+        }
+        #[cfg(feature = "gpui-test")]
+        if let Some(net) = &self.scripted {
+            return Ok(self.net.get_or_init(|| net.clone()).clone());
         }
         let net = ai::network().map_err(|e| format!("the network thread did not start: {e}"))?;
         Ok(self.net.get_or_init(|| Rc::new(net)).clone())
@@ -624,6 +633,14 @@ impl BrowserWindow {
         secrets: Rc<dyn SecretLookup>,
     ) -> Self {
         self.services = Services::new(registry, secrets);
+        self
+    }
+
+    /// With `net` for the requests to AI services, for a test of what goes over the internet: that is to
+    /// leave nothing. It is there from the first question on, as the browser's own is.
+    #[cfg(feature = "gpui-test")]
+    pub fn with_ai_network(mut self, net: Rc<dyn Fetcher>) -> Self {
+        self.services.scripted = Some(net);
         self
     }
 
