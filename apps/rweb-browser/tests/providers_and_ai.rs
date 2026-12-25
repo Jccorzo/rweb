@@ -1241,7 +1241,10 @@ fn chips_read_no_text() {
         had: false,
     };
     let of_page = chip(page, format!("{host}/hats?all=1"));
-    assert_eq!(chips, [of_page, chip(other, "ChatGPT".into())]);
+    // A conversation in which nothing was asked has nothing to go along.
+    let mut empty = chip(other, "ChatGPT".into());
+    empty.state = ChipState::NoText;
+    assert_eq!(chips, [of_page, empty]);
     // Whose chip it is is not among them, and one that is not on screen reads nothing.
     assert!(
         w.tabs
@@ -1778,15 +1781,19 @@ fn nothing_of_a_page_goes_over_the_internet_that_was_not_picked() {
     let mut w = Asking::away();
     let bank = w.page("/bank", "Balance 4711 EUR");
     let hats = w.page("/hats", "a felt hat");
-    let [talk, here] = [ProviderId::ChatGpt, ProviderId::Local].map(|id| w.talk(id));
+    let [talk, here] = [ProviderId::ChatGpt, ProviderId::Local].map(|id| {
+        let tab = w.talk(id);
+        w.ask(tab, AiPrompt::new("When?"), "At noon.");
+        tab
+    });
     for square in [bank, hats, here] {
         assert_eq!(w.state(talk, square), ChipState::Unpicked);
     }
     for question in ["What is open?", "And now?"] {
         assert_eq!(w.follow_up(talk, question, "I cannot say."), [0; 0]);
     }
-    assert_eq!(w.service.asked().len(), 2);
-    let sent = w.sent_since(0);
+    assert_eq!(w.service.asked().len(), 4);
+    let sent = w.sent_since(2);
     assert!(sent.contains("What is open?") && sent.contains("And now?"));
     for part in OF_PAGES {
         assert!(!sent.contains(part), "{part}: {sent}");
@@ -1796,7 +1803,7 @@ fn nothing_of_a_page_goes_over_the_internet_that_was_not_picked() {
         assert_eq!(w.state(here, square), ChipState::Goes);
     }
     w.follow_up(here, "What is open?", "A hat.");
-    let sent = w.sent_since(2);
+    let sent = w.sent_since(4);
     assert!(OF_PAGES.iter().all(|part| sent.contains(part)), "{sent}");
     // It is the address that says where a question goes, and not the name of the service.
     let mut w = Asking::new();

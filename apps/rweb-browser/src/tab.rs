@@ -737,8 +737,9 @@ impl BrowserTab {
     }
 
     /// Whether what the tab shows can have text that the browser reads: a document, an interactive page
-    /// and a conversation do, and what is on its way may. An HTML page, a 3D page, an error and an empty
-    /// tab have none. It goes by what kind each is, and reads nothing.
+    /// and a conversation do, and what is on its way may. An HTML page, a 3D page, an error, an empty tab
+    /// and a conversation in which nothing was asked have none. It goes by what kind each is, and reads
+    /// nothing.
     pub(crate) fn may_have_text(&self) -> bool {
         let shows = !matches!(
             self.load_state(),
@@ -761,6 +762,7 @@ impl BrowserTab {
                         !page.is_some_and(|page| is_scene(&page.data))
                     }
                 },
+                Slot::Conversation(conversation) => !conversation.turns().is_empty(),
                 slot => !matches!(slot, Slot::Web(_)),
             }
     }
