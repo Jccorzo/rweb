@@ -721,6 +721,9 @@ impl Tabs {
     /// | a conversation | anything | in a new square beside it, as the link of a site nobody knows ([`BrowserTab::read_link`]) |
     /// | any other page | anything | in the same square, or with `split` in a new one beside it |
     ///
+    /// With `split` the square stays the active one: the user goes on reading in it, and looks at the other
+    /// when they want to.
+    ///
     /// Where it leads can say what the square held. So when the square is off limits, another one that it
     /// opens in is locked too, before anything loads there.
     ///
@@ -763,6 +766,11 @@ impl Tabs {
             }
             _ => true,
         });
+        if split {
+            // It is a square still: what opens beside one docks another, if any.
+            let stays = StageMove::Focus(tab);
+            self.go_on(stays, &mut moved).map_err(refused)?;
+        }
         if let Some(tab) = to {
             if off_limits && !self.desks.is_locked(tab) {
                 let lock = StageMove::ToggleLock(tab);

@@ -66,7 +66,8 @@
 //!
 //! A link of a document, of an interactive page or of an answer opens where [`Tabs::follow`] says: in its
 //! square, or in another one beside it, as a result of a search and what the user clicks with the middle
-//! button or with the secondary key held.
+//! button or with the secondary key held, or opens with Enter and that key: then the square they read stays
+//! the active one.
 //!
 //! # Overlays
 //!

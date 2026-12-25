@@ -1733,7 +1733,12 @@ fn another_page_of_the_results_stays_and_a_result_opens_beside() {
     assert_eq!(w.follow(page, "/b", false), page);
     let beside = w.follow(page, "/a", true);
     assert_eq!((w.squares(), w.path(page)), (vec![page, beside], "/b"));
-    assert_eq!((w.path(beside), w.active()), ("/a", beside));
+    // The user goes on where they read, also where one square alone shows.
+    assert_eq!((w.path(beside), w.active()), ("/a", page));
+    w.go(StageMove::Resized(700.0));
+    let more = w.follow(page, "/a", true);
+    assert_eq!(w.tabs.desks().on_screen(), [page]);
+    assert!(w.squares().contains(&more));
 
     // One that leads nowhere says so, and nothing moves.
     let before = w.tabs.desks().clone();
