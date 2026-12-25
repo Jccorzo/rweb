@@ -811,7 +811,7 @@ closed, web views shown and hidden, timers set, a search result loaded.
 - **What a tab waits for** shows on its pill while it is not on screen: a bright dot when its page asks for a
   permission, a faint one while it loads (`Tabs::meanwhile`). The request waits, and nothing is granted.
   The dot of a desk has a ring while a page there asks (`Tabs::asks_on`). A locked tab has a shield. These
-  are drawn by the browser beside the title, which is the one thing on a pill that a page chooses.
+  are drawn by the browser after the title, which is the one thing on a pill that a page chooses.
 - **Dragging** (module `drag`). A tab is dragged by its pill, and a square by its header too, where there is
   no button on it; by the address as well, which a click opens. A card with the tab's title goes with the
   pointer, the square it is stays where it was, faint, and a mark shows where on the stage the tab will be

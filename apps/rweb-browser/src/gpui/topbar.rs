@@ -2,7 +2,7 @@
 //! above or below the stage, or beside it as a rail ([`crate::desks::Desks::bar_edge`]).
 //!
 //! What a page chose of all that is here is its title, and that is an element of its own: the shield
-//! of a locked tab, the dot of one that waits and the button that closes it are others beside it, so no
+//! of a locked tab, the dot of one that waits and the button that closes it are others after it, so no
 //! title can draw one.
 
 use std::cell::RefCell;
@@ -314,8 +314,6 @@ impl BrowserWindow {
                     this.close_tab_of(id, window, cx);
                 }
             }))
-            .children(desks.is_locked(id).then(locked_sign))
-            .children(self.tabs.meanwhile(id).map(|what| dot(what, colors)))
             .child(
                 div()
                     .id("pill-title")
@@ -325,6 +323,8 @@ impl BrowserWindow {
                     .truncate()
                     .child(title),
             )
+            .children(desks.is_locked(id).then(locked_sign))
+            .children(self.tabs.meanwhile(id).map(|what| dot(what, colors)))
             .child(close)
             .child(noted(&self.places, 1., move |places, pill| {
                 places.pills.insert(id, pill);
@@ -391,7 +391,7 @@ impl BrowserWindow {
     }
 }
 
-/// Before the title of a tab nothing of which goes to a service.
+/// After the title of a tab nothing of which goes to a service.
 fn locked_sign() -> impl IntoElement {
     div()
         .id("pill-lock")
@@ -401,7 +401,7 @@ fn locked_sign() -> impl IntoElement {
         .child(icon(Icon::Shield { on: true }))
 }
 
-/// Before the title of a tab that is not on screen, while something goes on there.
+/// After the title of a tab that is not on screen, while something goes on there.
 fn dot(what: Meanwhile, colors: Colors) -> impl IntoElement {
     let (says, color) = match what {
         Meanwhile::Asks => ("Waits for a permission", colors.text),

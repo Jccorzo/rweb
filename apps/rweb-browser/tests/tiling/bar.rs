@@ -1293,7 +1293,7 @@ async fn the_title_of_a_page_draws_none_of_the_signs_of_the_bar(cx: &mut TestApp
             let signs = ["pill-lock", "pill-dot"];
             signs.map(|id| {
                 let sign = on_it.try_find(id).map(|sign| sign.bounds())?;
-                assert!(sign.left() >= pill.left() && sign.right() <= title.left());
+                assert!(sign.left() >= title.right() && sign.right() <= close.left());
                 Some(sign.left())
             })
         })
