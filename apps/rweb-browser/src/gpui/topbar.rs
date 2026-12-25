@@ -257,6 +257,7 @@ impl BrowserWindow {
         let [pill, close] = ui.pill_focus.clone();
         let close = sign_button(("pill-close", id), "×", "Close tab", written)
             .track_focus(&close)
+            .on_any_mouse_down(cx.listener(move |this, event, _, _| this.close_pressed(id, event)))
             .size(px(18.))
             .rounded_full()
             .when(!active, |d| {
@@ -264,9 +265,11 @@ impl BrowserWindow {
                     .group_hover(PILL, |s| s.opacity(1.))
                     .focus_visible(move |s| s.opacity(1.).border_color(written.text))
             })
-            .on_click(cx.listener(move |this, _, window, cx| {
+            .on_click(cx.listener(move |this, click, window, cx| {
                 cx.stop_propagation();
-                this.close_tab_of(id, window, cx);
+                if this.closes(click) {
+                    this.close_tab_of(id, window, cx);
+                }
             }));
         let element = div()
             .id(("pill", id))
@@ -387,6 +390,7 @@ impl BrowserWindow {
     /// ([`BrowserWindow::menu_place`]).
     fn menu_button(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         sign_button("menu-button", "···", "Menu", self.colors())
+            .on_any_mouse_down(cx.listener(|this, _, _, _| this.opener_pressed()))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_overlay(Overlay::Menu, cx)))
     }
 }

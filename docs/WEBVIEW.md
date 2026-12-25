@@ -367,7 +367,8 @@ gets the place of that one and shows at once.
   one); web views move only when their area or the display's scale changed (`Placement`, one for
   the page area and one for each tab placed on its own). On macOS it builds pending web views on
   its service turn, takes the keyboard focus back from a web view when its own chrome is clicked
-  or focused, and keeps its shortcuts working while a web view has the focus: they go to the tab of
+  or focused, gives it back (`WebSurface::focus`) when an overlay that took it closes, and keeps its
+  shortcuts working while a web view has the focus: they go to the tab of
   that one (`NativeWebViews::focused`, `Tabs::tab_of_surface`). The window draws two things over page
   areas: an overlay of its own (the engine popover of the URL bar's badge, the menu, the sheet of
   shortcuts), and a tab, a square or the bar while the user drags it. Meanwhile `WebSurfaces::set_overlays` hides the web views, and the window's placeholder (title and

@@ -92,8 +92,11 @@ impl BrowserWindow {
         let came = on_screen.iter().filter(|t| !before.on_screen.contains(t));
         let went = before.on_screen.iter().filter(|t| !on_screen.contains(t));
         for ui in went.clone().filter_map(|tab| self.ui.get(tab)) {
-            // Its document hears no release while it is not drawn.
+            // Its document, or its scene, hears no release while it is not drawn.
             ui.document.update(cx, |d, cx| d.end_drag(cx));
+            if let Some((_, scene)) = &ui.scene {
+                scene.update(cx, |s, cx| s.end_drag(cx));
+            }
         }
         let changed: Vec<TabKey> = came.chain(went).copied().collect();
         for tab in changed {
@@ -126,7 +129,7 @@ impl BrowserWindow {
     }
 
     /// The tab whose web view has the keyboard focus, as far as that is known.
-    fn native_focus(&self) -> Option<TabKey> {
+    pub(super) fn native_focus(&self) -> Option<TabKey> {
         let generation = self.native.as_ref()?.focused()?;
         self.tabs.tab_of_surface(generation)
     }
@@ -341,6 +344,14 @@ impl BrowserWindow {
         }
     }
 
+    /// Every page area has its place in the frame that is made: the web views show there, if nothing lies
+    /// over the squares.
+    fn pages_are_placed(&mut self, cx: &mut Context<Self>) {
+        self.unplaced = false;
+        self.sync_overlays();
+        self.web_view_has_it_again(cx);
+    }
+
     /// Any button of the pointer was pressed on what the window draws, after the square it is on
     /// heard of it. That is outside of every web view (AppKit gives clicks on a web view to the web
     /// view): the keyboard focus comes back.
@@ -352,6 +363,19 @@ impl BrowserWindow {
             self.page_pressed(window, cx);
         }
     }
+}
+
+/// Draws nothing. As a child of the window that comes after the squares, it tells the window in each frame
+/// that they are placed.
+pub(super) fn when_placed(cx: &mut Context<BrowserWindow>) -> impl IntoElement + use<> {
+    let view = cx.weak_entity();
+    canvas(
+        move |_, _, cx| {
+            let _ = view.update(cx, |w, cx| w.pages_are_placed(cx));
+        },
+        |_, (), _, _| (),
+    )
+    .absolute()
 }
 
 /// Lies over all of the element it is the last child of, takes no room and nothing of the pointer

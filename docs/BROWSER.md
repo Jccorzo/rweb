@@ -711,9 +711,10 @@ On macOS:
   when the area or the display's scale changed: window resizes, a square's new size, the find bar,
   prompts and the devtools drawer change the area, never cover it. What is clipped of an area does
   not count.
-- Nothing but an [overlay](#overlays) of the browser's is drawn over a page area; while one is
-  open, the web views are hidden and the areas show the page's title and address instead (no image
-  of the page). Text field menus and the file dialog are windows of their own, above the web view.
+- Nothing is drawn over a page area but an [overlay](#overlays) of the browser's, and what the user drags,
+  with the mark of where it goes. Meanwhile the web views are hidden and the areas show the page's title
+  and address instead (no image of the page). They show again once each is in its place. Text field menus
+  and the file dialog are windows of their own, above the web view.
 - A web view is shown exactly while its tab is on screen, from when the window has drawn the tab's
   square and told the web view its place. Where one tab alone takes the place of another, it shows
   there at once. Making another tab the active one moves the
@@ -726,8 +727,8 @@ On macOS:
   browser's own key handling before the page's; the window takes them from the page when its
   own URL bar or find field was focused before the click into the page, and sends the edit keys
   (`secondary-c`, `-x`, `-v`, `-a`) on to the page. The application's menus offer the
-  same commands ([Commands](#commands)). A web view that cannot be made shows the page as not
-  shown, and reload tries again.
+  same commands ([Commands](#commands)). An overlay takes the keyboard from a web view and gives it back
+  when it closes. A web view that cannot be made shows the page as not shown, and reload tries again.
 - The web page cannot open windows (the tab judges the address instead), ask for permissions
   (refused) or download files (cancelled).
 
@@ -741,8 +742,8 @@ of the window and has the keyboard from the moment it opens:
   and none takes the focus, whether it loads, opens a dialog or goes.
 - Escape closes it, and so does a click beside it, which does nothing else: no page hears of it, and
   no other square becomes the active one. A tooltip goes when it opens.
-- Then the focus is where it was in the active square. An address that was being typed is still there
-  and goes on; only a press elsewhere or Escape ends that.
+- Then the keyboard is where it was: in the page, or the web view, of the active square, in the field of
+  find, on an answer to what the page asks for, or in an address, which is typed on.
 - A [command](#commands) closes it and gives the focus back before it does anything, whether it comes by
   its key, by a row of the overlay or from the application's menus. So it does what it does with none
   open. One that cannot be done now does nothing, and the overlay stays. A key that opens an overlay
@@ -751,8 +752,9 @@ of the window and has the keyboard from the moment it opens:
 The engine popover is below the header of its square, and inside the window however small that is. The
 menu is beside its button, which is the last one of the bar at whatever edge that is, and leaves the
 button in sight. The sheet is in the middle of the window, in up to three columns. Where the window is too
-small for all their lines they scroll: with the wheel, with the keys that scroll a page, and by themselves
-to the row that a key goes to.
+small for all their lines they scroll: with the wheel, by themselves to the row that a key goes to, and with
+the keys that scroll a page, but for Up and Down, which go from row to row, and Space while a row has the
+focus, which it presses.
 
 ## Desks and the stage
 
@@ -835,7 +837,8 @@ closed, web views shown and hidden, timers set, a search result loaded.
   if it is let go of now, with the word `Split` or `Swap`: near an edge of a square it goes on that side of
   it, and in the middle the two change places. On an empty stage it has all of it. While a tab comes from
   the bar, a square alone on the stage has a frame, to show where the tab can go. A square whose header is
-  let go of over the bar is docked. The gutter between two squares gives one of them more room, under the
+  let go of over the bar is docked. Beside the squares and on a gutter the nearest square counts, so a tab
+  thrown to the edge of the window goes there. The gutter between two squares gives one of them more room, under the
   pointer. The bar itself goes to any edge of the window, taken hold of where nothing is on it: a mark as
   large as it will be there shows which. A window with no room for a rail has it at the top or at the
   bottom.
@@ -844,13 +847,16 @@ closed, web views shown and hidden, timers set, a search result loaded.
   a release that the window does not hear, with the next move of the pointer. Meanwhile no page hears of
   the pointer, or of a key it bound, and no web view shows, since it would be drawn over the card. A
   gutter is beside the web views, which stay and follow. When the stage changes meanwhile, by a key or a
-  page, what is dragged is dragged on, unless its tab is gone.
+  page, what is dragged is dragged on, unless its tab is gone. A gutter is let go of where it is, and Escape
+  does not put it back any more, when there are other squares or when they get other room: the window
+  changed its size, or the devtools drawer opened.
 - **Clicks.** A click on a pill makes its square the active one. A docked tab comes in the place of the one
   square there is, or beside several (`Desks::to_show`); with command (control on Linux) held it comes
   beside in any case. A click on a dot brings that desk to the front, with its squares and what was active
   on it. A double click on a header shows its square alone, and the next one brings the tabs in the bar
   beside it. A double click beside the squares spreads them evenly, or brings those in the bar on an empty
-  stage.
+  stage. The button that closes a tab does nothing for the second of two quick clicks when the first was on
+  something else, which may have brought the button under the pointer.
 - **The buttons of the mouse that go back and forward** do that in the square under the pointer, wherever on it
   that is, and make it the active one as any press does. On the bar, on a gutter and beside the squares they
   do nothing, nor under an overlay or while something is dragged. Those pressed on a web view are the
@@ -860,14 +866,16 @@ closed, web views shown and hidden, timers set, a search result loaded.
   same wherever its square goes, in the bar and behind another desk.
 - **A press** with any button of the mouse makes its square the active one, and then does what it does
   there. Whatever it is on, a menu open in another square closes. One on a row or a button of the
-  browser's, on a gutter or beside the squares leaves the focus where it is in the square, and only ends
-  the typing of an address. A button
-  in a header acts for its own square, also when the keyboard comes to it from another one.
+  browser's, on the devtools drawer, on a gutter or beside the squares leaves the focus where it is in the
+  square. A button in a header acts for its own square, also when the keyboard comes to it from another one.
+- **An address** is typed until Enter or Escape, until the pointer is pressed beside it, in whatever square on
+  screen or part of the window that is, or until Tab goes on from it into its page. Only the button of the
+  menu and the engine's badge can be pressed meanwhile: what they open can be of use for it. It is there
+  again, half typed, when a key, a command or a move of the stage left its square and the user comes back.
 - **The keyboard** is the active square's. Tab goes from the last control of a square into the next one,
   which is then the active one. When a square becomes active, or the active one is on screen again, the
-  focus goes to where it was in it: a control, a field with its caret, the document. The page does not
-  scroll for that, and stays where it was read. An address half typed is there again when the square was
-  left with a key or a move of the stage; a press elsewhere ends the typing. A dialog that opened in a
+  focus goes to where it was in it: a control, a field with its caret, the document, an address half typed.
+  The page does not scroll for that, and stays where it was read. A dialog that opened in a
   square that is not active stays in it and gets the focus when the square is made active, unless the
   user goes to something in it themselves. Text that an input method was composing stands as it is when
   the field loses the focus.
@@ -1082,10 +1090,10 @@ offers nothing that would be refused. These have no key of their own:
 | Page Engine | The engine popover of the active square |
 | Invert Light and Dark | The browser's own rows are light on black, or black on light. Pages stay as they are |
 
-Cut, copy, paste and select all are for what the caret was in, or the selection of a document. From a row
-of an overlay their key is sent to that, since a text field does these by itself. An HTML page gets them
-from the application's Edit menu and by their keys, not from a row: the web view gave the keyboard up
-when the overlay opened.
+Cut, copy, paste and select all are for the text field that the caret is in, or was in when an overlay
+opened, and for the selection of a document. By their keys, from the application's Edit menu and from a row
+they do the same. In an HTML page the platform does them; from a row, once the web view has the keyboard
+again. Nobody can ask such a page whether it has a use for them, so there they are always offered.
 
 ## Shortcuts
 
@@ -1121,6 +1129,11 @@ to a page, or to its URL bar, it does in the active tab.
 
 The keys that scroll are a page's after what has the focus: a text field keeps every one of them,
 and `space` presses a focused button, disclosure, checkbox or link, and a box that is clicked.
+
+On a keyboard where a digit needs Shift, the key of a desk needs it too. A key that a second press undoes
+(`secondary-d`, `secondary-?`, `secondary-alt-i`, `f12`, `secondary-alt-enter`) is one press however long it
+is held down; the others go on, as `ctrl-tab` along the bar. While something is dragged, `escape`, the keys
+of commands and those that go to another square do what they do, and no other key does anything.
 
 They are bound from the vocabulary's list of keys no page may bind (`docs/VIEW.md`, section 12), so a
 page that names one of them for itself is refused when it is read. Some are not in it, for a page can
