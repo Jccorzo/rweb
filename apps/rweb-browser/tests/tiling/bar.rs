@@ -2379,6 +2379,72 @@ async fn all_that_is_the_browsers_is_told_to_who_cannot_see_it(cx: &mut TestAppC
     assert_eq!(untold(&h, cx), NOTHING);
 }
 
+// --- The keyboard and the browser's own ---------------------------------------------------------
+
+/// Whether a text field has the focus.
+fn has_field(h: &Harness, cx: &mut TestAppContext) -> bool {
+    drawn(h, cx);
+    let view = h.view.clone();
+    let field = h.frame(cx, |w, cx| view.read(cx).field_with_focus(w, cx));
+    field.is_some()
+}
+
+#[gpui_kit::test]
+async fn an_address_half_typed_stays_while_the_keyboard_is_on_a_button(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft"]).await;
+    let page = tabs[0];
+    let empty = open_tabs(&h, cx, 1)[0];
+    let begin = |h: &Harness, cx: &mut TestAppContext| {
+        h.press(cx, "secondary-l", 1);
+        h.types(cx, "half");
+    };
+    // Tab in a tab without a page, and back: what was typed is there, and goes on.
+    begin(&h, cx);
+    let field = field_with_focus(&h, cx);
+    h.press(cx, "tab", 1);
+    assert!(!has_field(&h, cx) && is_typing(&h, cx, empty));
+    h.press(cx, "shift-tab", 1);
+    assert_eq!(field_with_focus(&h, cx), field);
+    h.press(cx, "end", 1);
+    h.types(cx, " way");
+    assert_eq!(in_field(&h, cx, &field).0, "half way");
+    // Escape ends it from a button too, and a press anywhere else.
+    h.press(cx, "tab", 1);
+    h.press(cx, "escape", 1);
+    assert!(!is_typing(&h, cx, empty));
+    for id in ["bar", "page", "stage"] {
+        begin(&h, cx);
+        h.press(cx, "tab", 1);
+        assert!(!has_field(&h, cx) && is_typing(&h, cx, empty));
+        let at = h.frame(cx, |w, _| w.find(id).bounds().center());
+        press_at(&h, cx, at);
+        assert!(!is_typing(&h, cx, empty), "{id}");
+        // The page has it, where that was pressed.
+        let in_page = in_square(&h, cx, empty, |s, _| s.find("page").focused());
+        assert_eq!(in_page, Some(id != "bar"));
+    }
+    // So does Tab where it goes on into the page: at once, or by way of all the buttons.
+    stage(&h, cx, StageMove::Solo(page));
+    begin(&h, cx);
+    h.press(cx, "tab", 1);
+    assert!(focused(&h, cx, page, "draft") && !is_typing(&h, cx, page));
+    begin(&h, cx);
+    let mut buttons = 0;
+    loop {
+        h.press(cx, "shift-tab", 1);
+        let in_page = in_square(&h, cx, page, |s, _| s.find("page").focused());
+        if in_page == Some(true) {
+            break;
+        }
+        assert!(is_typing(&h, cx, page), "after {buttons}");
+        buttons += 1;
+        assert!(buttons < 80);
+    }
+    assert!(buttons > 5, "{buttons}");
+    assert!(!is_typing(&h, cx, page));
+}
+
 // --- What moves ---------------------------------------------------------------------------------
 
 /// How the corners of a framed square are, and its border, in pixels.

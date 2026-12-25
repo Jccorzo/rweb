@@ -353,7 +353,7 @@ impl BrowserWindow {
 
     /// Whether a menu of the component library has the focus. A window that has drawn nothing has no
     /// contexts to ask for.
-    fn is_in_menu(&self, window: &Window) -> bool {
+    pub(super) fn is_in_menu(&self, window: &Window) -> bool {
         self.seen.is_some() && menu_has_focus(&window.context_stack())
     }
 

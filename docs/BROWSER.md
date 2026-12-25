@@ -840,7 +840,9 @@ closed, web views shown and hidden, timers set, a search result loaded.
   arrows go from pill to pill, left and right in a bar and up and down in a rail, and on at the other end
   after the last one; Home and End go to the first and the last. Enter or Space shows the tab, and Delete
   (or Backspace, which is the delete key of a Mac) closes it and goes on to the next one, or to the one before
-  (`Desk::after_key`). On a button the keys that scroll a page do nothing.
+  (`Desk::after_key`). On a button the keys that scroll a page do nothing. An address half typed stays when
+  Tab goes from its field to a button, for Shift+Tab leads back to it; the typing ends when Tab goes into a
+  page.
 - **For who cannot see it** every button has its role and its name, the desks and the tabs are two lists of
   tabs, and what a page asks for is an alert that says it. A pill is called by the title of its tab alone;
   that the tab is locked, waits for a permission or loads is its description, in the browser's words.

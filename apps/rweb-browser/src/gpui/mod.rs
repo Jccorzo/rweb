@@ -75,7 +75,7 @@
 //! does what a click on its node does.
 //!
 //! After everything in the pages Tab goes through the browser's own buttons, which do nothing with the
-//! keys that scroll.
+//! keys that scroll. What the window's fields and pages hold meanwhile stays, an address half typed too.
 //!
 //! While a dialog, popover or menu of the page is open and the page has the focus, the keys that do
 //! something in one (section 18) do that first, before any shortcut: what they do is
@@ -472,6 +472,9 @@ pub struct BrowserWindow {
     refocus: bool,
     /// What had the focus when the last frame was made.
     seen: Option<FocusHandle>,
+    /// The tab whose address the keyboard left half typed for a button of the browser's: that is not
+    /// left before the focus goes on from there ([`BrowserWindow::settle_typing`]).
+    half_typed: Option<TabKey>,
     scene_options: Scene3dOptions,
     cookies: Option<CookieJar>,
     native: Option<Rc<dyn NativeWebViews>>,
@@ -561,6 +564,7 @@ impl BrowserWindow {
             focus: cx.focus_handle(),
             refocus: false,
             seen: None,
+            half_typed: None,
             scene_options: Scene3dOptions::default(),
             cookies: None,
             native: None,
@@ -915,9 +919,25 @@ impl BrowserWindow {
     /// that stays where it is. An address being typed is left, as by a press anywhere beside it.
     fn chrome_pressed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.prevent_default();
-        if (self.ui.values()).any(|ui| has_focus(&ui.url, window, cx)) {
+        let is_typed = (self.ui.values()).any(|ui| has_focus(&ui.url, window, cx));
+        if is_typed || self.half_typed.is_some() {
             self.take_focus(&self.focus.clone(), window, cx);
         }
+    }
+
+    /// Whether a button of the browser's has the focus: something has, and it is neither what stands for
+    /// the window or a square, nor in a page, nor one of the browser's fields.
+    fn is_on_button(&self, window: &Window, cx: &App) -> bool {
+        let in_tab = |ui: &TabUi| {
+            ui.square_focus.is_focused(window)
+                || ui.focused(window, cx).is_some()
+                || has_focus(&ui.url, window, cx)
+        };
+        window.focused(cx).is_some()
+            && !self.focus.is_focused(window)
+            && !has_focus(&self.find_input, window, cx)
+            && !self.is_in_menu(window)
+            && !self.ui.values().any(in_tab)
     }
 
     // --- URL bar --------------------------------------------------------------------------
@@ -975,22 +995,38 @@ impl BrowserWindow {
                 self.submit_in(id, &text, cx);
                 self.take_focus(&self.focus.clone(), window, cx);
             }
-            InputEvent::Blur => {
-                // A blur is reported after the fact: when the bar has the focus again by now
-                // (a new tab focuses it right after a shortcut moved the focus away), it is
-                // not the user leaving the bar. Nor is it when the tab left the screen, or is on its
-                // way there.
-                if !has_focus(state, window, cx)
-                    && self.is_drawn(id)
-                    && let Some(tab) = self.tabs.tab_mut(id)
-                    && tab.typing().is_text()
-                {
-                    tab.type_event(TypingEvent::Escape);
-                }
-            }
+            InputEvent::Blur => match window.last_input_was_keyboard() {
+                true if self.is_on_button(window, cx) => self.half_typed = Some(id),
+                _ => self.address_left(id, window, cx),
+            },
             InputEvent::Focus => {}
         }
         cx.notify();
+    }
+
+    /// The field of tab `id`'s address lost the focus: the typing ends.
+    fn address_left(&mut self, id: TabKey, window: &Window, cx: &App) {
+        // This is told after the fact: when the field has the focus again by now (a new tab focuses it
+        // right after a shortcut moved the focus away), it is not the user leaving it. Nor is it when
+        // the tab left the screen, or is on its way there.
+        let is_back = (self.ui.get(&id)).is_some_and(|ui| has_focus(&ui.url, window, cx));
+        if !is_back
+            && self.is_drawn(id)
+            && let Some(tab) = self.tabs.tab_mut(id)
+            && tab.typing().is_text()
+        {
+            tab.type_event(TypingEvent::Escape);
+        }
+    }
+
+    /// An address that the keyboard left for a button of the browser's is still being typed, for Tab
+    /// leads back to it. It is left once the focus goes on from there to anything but the field.
+    fn settle_typing(&mut self, window: &Window, cx: &App) {
+        if !self.is_on_button(window, cx)
+            && let Some(id) = self.half_typed.take()
+        {
+            self.address_left(id, window, cx);
+        }
     }
 
     // --- Find -----------------------------------------------------------------------------
@@ -1158,6 +1194,7 @@ impl Render for BrowserWindow {
         self.ensure_ui(window, cx);
         self.fit(window, cx);
         self.settle_stage(now, window, cx);
+        self.settle_typing(window, cx);
         self.settle_focus(window, cx);
         // Before anything around them, for a page is made by a function that calls itself for each level
         // of it: what is on the stack meanwhile is little.
