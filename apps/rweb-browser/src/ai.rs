@@ -709,10 +709,26 @@ impl AiConversation {
         self.send(secrets)
     }
 
-    /// The tabs whose text went with the questions that the service is not known to have.
+    /// The questions that the service is not known to have: they go to it with the next one.
+    fn waiting(&self) -> impl Iterator<Item = &AiPrompt> {
+        self.turns
+            .iter()
+            .skip(self.had)
+            .filter_map(AiTurn::question)
+    }
+
+    /// The tabs whose text went with these.
     fn new_to_the_service(&self) -> impl Iterator<Item = u64> + '_ {
-        let new = self.turns.iter().skip(self.had);
-        new.filter_map(AiTurn::question).flat_map(told_by)
+        self.waiting().flat_map(told_by)
+    }
+
+    /// How many questions wait for the service to get them, and the tabs whose text goes to it with these.
+    /// None does while it is asked: they are on their way.
+    pub(crate) fn waits(&self) -> (usize, BTreeSet<u64>) {
+        if self.exchange.streaming().is_some() {
+            return (0, BTreeSet::new());
+        }
+        (self.waiting().count(), self.new_to_the_service().collect())
     }
 
     /// Makes the request for what follows the turns.
