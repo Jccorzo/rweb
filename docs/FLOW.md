@@ -299,7 +299,10 @@ to it.
 ## Known limits
 
 - Tables: no column or row spans; column widths come from each column's narrowest and widest
-  content, and a column narrower than its longest word overflows and is clipped.
+  content. Where the longest words do not fit beside each other, those that need the most room are
+  broken. A table with too many columns for a few letters in each is cut off at its right side (there is
+  no horizontal scrolling). The keyboard goes to the links that are cut away too, where no ring shows, and
+  a screen reader is told of them.
 - Code blocks wrap softly by default; with `CodeWrap::None` long lines are clipped (there is no
   horizontal scrolling).
 - No hyphenation, justification, vertical text, or dictionary line breaking for Southeast Asian

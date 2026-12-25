@@ -1077,7 +1077,7 @@ impl<S: Shaper> Flow<S> {
     }
 }
 
-/// Rectangles (block coordinates) covering bytes `range` of a block's text.
+/// Rectangles (block coordinates) covering bytes `range` of a block's text, as far as that is painted.
 pub(crate) fn block_rects(layout: &BlockLayout, range: core::ops::Range<u32>) -> Vec<Rect> {
     let mut out = Vec::new();
     for p in &layout.paras {
@@ -1095,25 +1095,32 @@ pub(crate) fn block_rects(layout: &BlockLayout, range: core::ops::Range<u32>) ->
             if l.bytes.end < a || l.bytes.start > b || (l.bytes.start == b && b != a) {
                 continue;
             }
-            let lx = p.x + p.line_x(li);
             let ranges = p.lines.x_ranges(&p.shaped, li, a..b);
-            if ranges.is_empty() {
-                if l.glyphs.is_empty()
-                    && a <= l.bytes.start
-                    && b >= l.bytes.end
-                    && range.end > p.base + l.bytes.end
-                {
-                    // An empty line inside the range: a sliver, so it shows as selected.
-                    out.push(Rect::new(lx, p.y + l.top, l.height / 4, l.height));
-                }
-                continue;
+            if ranges.is_empty()
+                && l.glyphs.is_empty()
+                && a <= l.bytes.start
+                && b >= l.bytes.end
+                && range.end > p.base + l.bytes.end
+            {
+                // An empty line inside the range: a sliver, so it shows as selected.
+                out.extend(rect_on(p, li, (Lu::ZERO, l.height / 4)));
             }
-            for (x0, x1) in ranges {
-                out.push(Rect::new(lx + x0, p.y + l.top, x1 - x0, l.height));
-            }
+            out.extend(ranges.into_iter().filter_map(|x| rect_on(p, li, x)));
         }
     }
     out
+}
+
+/// What is painted of line `li` of `p` between two places on it (block coordinates): in a cell too
+/// narrow for its text that is cut.
+fn rect_on(p: &ParaBox, li: usize, (from, to): (Lu, Lu)) -> Option<Rect> {
+    let l = &p.lines.lines[li];
+    let x = p.x + p.line_x(li);
+    let (mut from, mut to) = (x + from, x + to);
+    if let Some(clip) = p.clip {
+        (from, to) = (from.max(clip.x), to.min(clip.right()));
+    }
+    (from < to).then(|| Rect::new(from, p.y + l.top, to - from, l.height))
 }
 
 /// How far the ring around the link the keyboard is at goes beyond the text's rectangle.

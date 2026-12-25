@@ -1004,9 +1004,12 @@ Nothing is on crates.io; every crate has `publish = false`.
 - `rweb-flow`: a new document while a find is active keeps the current match, when its block stayed, and
   the place: `set_document` scrolled to a match. `Finder::apply` takes no block to start from and leaves
   no match current, and `TextLayout::paint` takes the marks to paint behind the text.
+- `rweb-flow`: a table whose longest words do not fit beside each other breaks those that need the most
+  room, and all of it is in the column: its last columns were cut off. Only one with too many columns for a
+  few letters in each still is, and there the marks of find and of the selection are cut off with the text.
 - `rweb-flow`: `DocumentFlow` is a stop of Tab, and its keys for the next and the previous match go on to
-  what is around the view while nothing is searched for: they did nothing. `Flow::paint` is told whether
-  the view has the keyboard's focus.
+  what is around the view while nothing is searched for: they did nothing. `gpui::init` binds each key
+  once, however often it is called. `Flow::paint` is told whether the view has the keyboard's focus.
 - `apps/rweb-browser`: a document's images are fetched and drawn; they were boxes with their
   description. `rweb-runtime`: `transport::asset_url` takes paths as long as a navigation's.
 - `rweb-view`: `html::attrs` takes the tree and a node id; a producer sends the fallback a

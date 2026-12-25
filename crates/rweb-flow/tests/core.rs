@@ -402,6 +402,46 @@ fn a_table_that_fits_keeps_every_cell_on_one_line() {
 }
 
 #[test]
+fn a_table_breaks_the_words_there_is_no_room_for() {
+    let hash = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+    let mut table = TableBlock::new(["File", "Sum", "Get it"]);
+    table.rows = vec![vec![
+        vec![InlineSpan::text("a.tar.gz")],
+        vec![InlineSpan::code(hash)],
+        vec![InlineSpan::link("/a.tar.gz", "Download")],
+    ]];
+    // The cells of `table` in a view `width` wide: how many lines each has, and whether it is all in
+    // the column.
+    let cells = |table: &TableBlock, width: i64| -> Vec<(usize, bool)> {
+        let mut f = flow(Document::new().block(table.clone().into()), width, 400);
+        let column = f.column_width();
+        let layout = f.layout(0);
+        let cells = layout.paras.iter().map(|p| {
+            let widest = p.lines.lines.iter().map(|l| l.width).max();
+            assert!(widest <= Some(p.width), "a cell {:?} wide", p.width);
+            let is_in = p.x >= Lu::ZERO && p.x + p.width <= column;
+            (p.lines.lines.len(), is_in)
+        });
+        cells.collect()
+    };
+    // Only the word that needs more than its share gives way, and it has all that the others leave.
+    let one = (1, true);
+    assert_eq!(cells(&table, 900), [one; 6]);
+    assert_eq!(cells(&table, 550), [one, one, one, one, (2, true), one]);
+    // With one more like it they share alike.
+    table.rows[0][0] = vec![InlineSpan::code(hash)];
+    let shared = cells(&table, 550);
+    assert_eq!((shared[3], shared[5]), (shared[4], one));
+    assert!(shared[3].0 > 2, "{shared:?}");
+    // However narrow it is, a column has room for a few letters. Those there is no room for are cut off.
+    let word = |n: usize| format!("Column{n}");
+    let wide = TableBlock::new((0..40).map(word).collect::<Vec<_>>());
+    let cut = cells(&wide, 550);
+    assert!(cut[0].1 && !cut[39].1, "{cut:?}");
+    assert!(cut.iter().all(|(lines, _)| *lines < 8), "{cut:?}");
+}
+
+#[test]
 fn estimates_are_close_to_exact_heights_for_prose() {
     let doc = article(3000);
     let mut f = flow(doc.clone(), 800, 600);
