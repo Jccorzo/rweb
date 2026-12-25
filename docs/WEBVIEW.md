@@ -369,8 +369,8 @@ gets the place of that one and shows at once.
   its service turn, takes the keyboard focus back from a web view when its own chrome is clicked
   or focused, and keeps its shortcuts working while a web view has the focus: they go to the tab of
   that one (`NativeWebViews::focused`, `Tabs::tab_of_surface`). The window draws two things over page
-  areas: the engine popover of the URL bar's badge, and a tab, a square or the bar while the user drags
-  it. Meanwhile `WebSurfaces::set_overlays` hides the web views, and the window's placeholder (title and
+  areas: an overlay of its own (the engine popover of the URL bar's badge, the menu, the sheet of
+  shortcuts), and a tab, a square or the bar while the user drags it. Meanwhile `WebSurfaces::set_overlays` hides the web views, and the window's placeholder (title and
   address, no image of the page) shows in their place. See `docs/BROWSER.md`.
 - **The command line** sets the policy for the process (`--web-policy`, `--primary-origin`,
   `--allow-html`, `--rust-only`, `--rust-origin`, `--unlisted-html`, `--web-ephemeral`; see

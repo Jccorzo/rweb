@@ -550,18 +550,19 @@ find bar, and the bar and the devtools drawer are the window's.
    each, with the host and path (an HTML page's own title) and a button that closes it; and `+`. The
    pill of a tab on screen is filled, that of the active one most, and that of a docked tab is an
    outline. A click on it shows the tab ([below](#the-stage-in-the-window)), and one with the middle button closes it.
-   Closing the last tab leaves one empty tab. At the end of the bar is a button that brings the docked
-   tabs on the stage, or gives the active square all of it; before it, in a narrow window with several
-   squares on its stage, one that shows two of them or one. The bar is above the stage, and a program can
-   put it below, or beside it as a rail.
+   Closing the last tab leaves one empty tab. At the end of the bar are, in a narrow window with several
+   squares on its stage, a button that shows two of them or one; one that brings the docked tabs on the
+   stage, or gives the active square all of it; and `···`, which opens the [menu](#commands). The bar is
+   above the stage at first. The user drags it below that or beside it, as a rail, or has a command put it
+   there.
 2. **Header.** One row, as high whatever it shows. Back, forward and reload, which show while the
    pointer is on the header or the keyboard has them, and stop in the place of reload while something
-   loads; the URL bar; find and devtools; the lock (nothing of a locked page goes to a service); a
+   loads; the URL bar; the lock (nothing of a locked page goes to a service); a
    button that shows this square alone, or, when it is alone, the tabs in the bar beside it; and one
    that puts the square in the bar. Of several squares the active one has the header that is easiest to
    read. In a narrow one parts are left out, one after the other (`rweb_browser::header::HeaderRoom`):
-   find and devtools, the button for the bar, that for the square alone, the path, back, forward and
-   reload, the security state. The badge, the host as far as it goes, and the lock are always there.
+   the button for the bar, that for the square alone, the path, back, forward and reload, the security
+   state. The badge, the host as far as it goes, and the lock are always there.
 3. **URL bar.** Shows which engine shows the page (a badge, `Rust` or `HTML`), the security
    state (`https`, or `dev http` for plain HTTP to loopback), the host in bold and the path
    after it. The badge is derived from the tab each time it is drawn. Clicking it opens a
@@ -716,8 +717,8 @@ On macOS:
 ### Overlays
 
 What the browser itself draws over the squares is an overlay, and one is open at most: the engine
-popover of the badge, the sheet of shortcuts (`secondary-?`), or the browser's menu, which has no button
-yet. It is drawn over all of the window and has the keyboard from the moment it opens:
+popover of the badge, the sheet of shortcuts (`secondary-?`), or the browser's menu. It is drawn over all
+of the window and has the keyboard from the moment it opens:
 
 - Tab and Shift-Tab, and Up and Down, go through its buttons and to nothing else. No page hears a key,
   and none takes the focus, whether it loads, opens a dialog or goes.
@@ -730,17 +731,18 @@ yet. It is drawn over all of the window and has the keyboard from the moment it 
   open. One that cannot be done now does nothing, and the overlay stays. A key that opens an overlay
   puts it in the place of the one that is open.
 
-The engine popover is below the toolbar of its square, and inside the window however small that is. The
-menu is at the end of the tab bar, and the sheet in the middle of the window, in up to three columns.
-Where the window is too small for all their lines they scroll: with the wheel, with the keys that scroll
-a page, and by themselves to the row that a key goes to.
+The engine popover is below the header of its square, and inside the window however small that is. The
+menu is beside its button, which is the last one of the bar at whatever edge that is, and leaves the
+button in sight. The sheet is in the middle of the window, in up to three columns. Where the window is too
+small for all their lines they scroll: with the wheel, with the keys that scroll a page, and by themselves
+to the row that a key goes to.
 
 ## Desks and the stage
 
 Several pages can show at once, as squares on a stage. What follows is the model of it, without a
 window; what the window makes of it is [further down](#the-stage-in-the-window). In the window the
-pointer drags tabs, squares and gutters, the buttons in the header of a square and a click on a tab in the
-bar do it too, as do the [commands](#commands) for squares and desks, and for a program
+pointer drags tabs, squares, gutters and the bar, the buttons in the bar and in the header of a square do
+the rest, and there is a [command](#commands) for each of it. A program does it with
 `BrowserWindow::apply_stage`.
 
 A window has desks, three at first and at most nine, one of them in front. A desk has its own tabs,
@@ -849,9 +851,10 @@ closed, web views shown and hidden, timers set, a search result loaded.
   user goes to something in it themselves. Text that an input method was composing stands as it is when
   the field loses the focus.
 - **From the keyboard.** `secondary-alt` and an arrow go to the square on that side of the active one, and
-  `secondary-d` docks it or brings a tab back. All else that can be done with squares is a
-  [command](#commands): the active square moves to a side, or grows and gives way there, has the stage
-  alone, or the squares are spread evenly.
+  `secondary-d` docks it or brings a tab back. All else that the pointer does with squares and with the bar
+  is a [command](#commands): the active square moves to a side, or grows and gives way there, has the stage
+  alone, the squares are spread evenly, or the bar goes to an edge. Enter on a pill does what a click on it
+  does.
 - **An empty stage** has no active square: the active tab is one in the bar, which nobody sees. No key
   scrolls its page or copies from it, closes it or stops its load. A command for a page (reload, back,
   forward, the address, find, the engine popover) brings it on the stage first.
@@ -1031,7 +1034,8 @@ from it, so a title and a key are said once:
   keys as the platform writes them, and the keys that are no command. The row of a command is a button,
   faint while it cannot be done. The sheet opens wherever the focus is, also in a dialog that keeps Tab,
   so every command is there for who uses the keyboard alone;
-- **the browser's menu**: the commands that can be done now and have no button in the window.
+- **the browser's menu**, which the last button of the bar opens: the commands that can be done now and have
+  no button in the window. Find and devtools are there.
 
 What a command for the stage does is a `StageCommand` (module `commands`), which says what move of the
 [stage](#desks-and-the-stage) it is now, or that nothing would come of it. A menu asks the same, so it
@@ -1048,6 +1052,8 @@ offers nothing that would be refused. These have no key of their own:
 | Lock Square, Unlock Square | [The lock](#desks-and-the-stage) of the active square |
 | One Square, Two Squares | What a narrow window shows |
 | New Desk | Adds a desk and goes to it |
+| Bar at Top, Left, Bottom, Right | The bar goes to that edge. A narrow window has it at the top or the bottom |
+| Go to the Permission Prompt | The focus goes to "Deny" of what the page of the active square asks for, and Tab goes on to the other answers. From the sheet too while a dialog of the page keeps Tab |
 | Page Engine | The engine popover of the active square |
 | Invert Light and Dark | The browser's own rows are light on black, or black on light. Pages stay as they are |
 
