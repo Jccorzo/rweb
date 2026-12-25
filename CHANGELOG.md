@@ -1169,6 +1169,9 @@ Nothing is on crates.io; every crate has `publish = false`.
 
 ### Fixed
 
+- `rweb-protocol`: a URL whose host is longer than a name can be (253 bytes, 63 between two dots) is refused.
+  A page could have the browser ask about a site with a name of thousands of letters, which put the answers
+  far below the question.
 - `apps/rweb-browser`: what find marked goes with its bar also when the tab goes to another page or another
   tab becomes the active one. The marks stayed, and the tab's next document had them too.
 - `apps/rweb-wasm-shell`: an answer of a page's server that holds many outputs no longer keeps the
