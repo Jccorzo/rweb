@@ -958,6 +958,8 @@ Nothing is on crates.io; every crate has `publish = false`.
     more: the selection stays, and no link is followed;
   - `DocumentFlowEvent::LinkClicked` has `split`: the link was clicked with the middle button, which did
     nothing before, or with command held (control elsewhere). The browser follows both in the same tab;
+  - `DocumentFlowEvent::MenuAsked`: the user pressed the right button, or shift-F10 with the focus in the
+    view. It says where a menu is to open and which link it is about; the view draws none;
   - `selected_passage` of `Flow` and `DocumentFlow`: the words that are selected, without the descriptions
     of images that are copied with them.
 - `apps/rweb-browser`: the model of searches and AI services, without a window yet (`docs/BROWSER.md`,

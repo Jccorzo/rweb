@@ -732,6 +732,19 @@ impl<S: Shaper> Flow<S> {
         out
     }
 
+    /// The line position `pos` is on, in content coordinates (x from the column's left), laying out
+    /// its block if needed. `None` for a position in a block that is not there or has no text.
+    pub fn line_rect(&mut self, pos: DocPos) -> Option<Rect> {
+        self.index.blocks.get(pos.block)?;
+        let layout = self.layout(pos.block);
+        let mut texts = layout.paras.iter().filter(|p| p.segment.is_some());
+        let p = texts.find(|p| (p.base..=p.base + p.shaped.text_len).contains(&pos.offset))?;
+        let line = p.lines.line_of_offset(pos.offset - p.base);
+        let l = p.lines.lines.get(line)?;
+        let (x, y) = (p.x + p.line_x(line), p.y + l.top);
+        Some(Rect::new(x, y, l.width, l.height).offset(Lu::ZERO, self.virt.block_top(pos.block)))
+    }
+
     // --- Selection and copy -------------------------------------------------------------
 
     /// The selection.

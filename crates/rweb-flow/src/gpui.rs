@@ -16,6 +16,7 @@
 //!   than this document, with [`DocumentFlow::mark_find`], [`DocumentFlow::find_from_here`] and
 //!   [`DocumentFlow::find_to`], which answer their caller and send no event;
 //! - handle [`DocumentFlowEvent::LinkClicked`]: the view never navigates by itself;
+//! - handle [`DocumentFlowEvent::MenuAsked`]: the view draws no menu by itself;
 //! - read [`DocumentFlowEvent::LinkHovered`] and [`DocumentFlow::visible_links`] to learn
 //!   which links the reader may follow next;
 //! - fetch the images of [`DocumentFlow::image_sources`] themselves and hand the pixels over
@@ -233,6 +234,8 @@ actions!(
         FindPrevious,
         /// Clears the find query.
         ClearFind,
+        /// Asks for the menu of what the keyboard is at.
+        AskMenu,
     ]
 );
 
@@ -242,7 +245,7 @@ pub const KEY_CONTEXT: &str = "DocumentFlow";
 /// Binds the view's keys in its key context. `secondary` is the command key on macOS and
 /// control elsewhere.
 pub fn init(cx: &mut App) {
-    let bindings: [(&str, Box<dyn Action>); 18] = [
+    let bindings: [(&str, Box<dyn Action>); 19] = [
         ("up", Box::new(ScrollLineUp)),
         ("down", Box::new(ScrollLineDown)),
         ("pageup", Box::new(ScrollPageUp)),
@@ -261,6 +264,7 @@ pub fn init(cx: &mut App) {
         ("enter", Box::new(FindNext)),
         ("secondary-shift-g", Box::new(FindPrevious)),
         ("shift-enter", Box::new(FindPrevious)),
+        ("shift-f10", Box::new(AskMenu)),
     ];
     let context = KeyBindingContextPredicate::parse(KEY_CONTEXT)
         .ok()
@@ -292,6 +296,15 @@ pub enum DocumentFlowEvent {
     LinkHovered {
         /// The link's target, as written in the document.
         href: Option<String>,
+    },
+    /// The user asked for a menu: with the right button, or with a key while the view has the focus.
+    /// The view draws none, and what is selected stays as it is.
+    MenuAsked {
+        /// Where it is to open, in the window: at the pointer; for the key, below the line the
+        /// selection was extended to, or at the top of the text in view without a selection.
+        position: Point<Pixels>,
+        /// The link under the pointer, as written in the document.
+        link: Option<String>,
     },
     /// The selection changed.
     SelectionChanged,
@@ -337,6 +350,8 @@ pub struct DocumentFlow {
     /// The sources of the document's images, each once, in its order.
     sources: Vec<String>,
     autoscroll: AutoscrollParams,
+    /// Where in the window the view was last drawn.
+    origin: Point<Pixels>,
 }
 
 impl EventEmitter<DocumentFlowEvent> for DocumentFlow {}
@@ -366,6 +381,7 @@ impl DocumentFlow {
             images: HashMap::new(),
             sources: Vec::new(),
             autoscroll: AutoscrollParams::default(),
+            origin: Point::default(),
         }
     }
 
@@ -648,6 +664,30 @@ impl DocumentFlow {
         self.flow.hit_test(lu(local.x), lu(local.y))?.link
     }
 
+    /// The right button was pressed at `local`. While another one is at work it is nothing.
+    fn right_down(&mut self, local: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.drag == DragState::Idle {
+            let link = self.link_at(local);
+            let position = self.origin + local;
+            cx.emit(DocumentFlowEvent::MenuAsked { position, link });
+        }
+    }
+
+    /// The user asked for a menu with the keyboard.
+    fn ask_menu(&mut self, cx: &mut Context<Self>) {
+        let focus = self.flow.selection().range().map(|r| r.focus);
+        let line = focus.and_then(|at| self.flow.line_rect(at));
+        // Below the line, or at the edge of the view it is beyond.
+        let y = line.map_or(Lu::ZERO, |line| line.bottom() - self.flow.scroll_offset());
+        let y = y.clamp(Lu::ZERO, self.flow.viewport_height());
+        let x = self.flow.column_x() + line.map_or(Lu::ZERO, |line| line.x);
+        let position = self.origin + point(to_px(x), to_px(y));
+        cx.emit(DocumentFlowEvent::MenuAsked {
+            position,
+            link: None,
+        });
+    }
+
     /// The middle button was pressed at `local`. While the left one is at work it is nothing.
     fn middle_down(&mut self, local: Point<Pixels>, cx: &mut Context<Self>) {
         if matches!(self.drag, DragState::Idle | DragState::PressedMiddle { .. }) {
@@ -778,6 +818,7 @@ impl Render for DocumentFlow {
                 this.find_previous(cx);
             }))
             .on_action(cx.listener(|this, _: &ClearFind, _, cx| this.clear_find(cx)))
+            .on_action(cx.listener(|this, _: &AskMenu, _, cx| this.ask_menu(cx)))
             .child(FlowElement { view: cx.entity() })
     }
 }
@@ -892,6 +933,7 @@ impl Element for FlowElement {
         cx: &mut App,
     ) -> Prepainted {
         let keep_scrolling = self.view.update(cx, |this, _| {
+            this.origin = bounds.origin;
             this.flow
                 .set_viewport(lu(bounds.size.width), lu(bounds.size.height));
             let more = this.autoscroll_tick();
@@ -959,6 +1001,9 @@ impl Element for FlowElement {
             }
             if ev.button == MouseButton::Middle {
                 view.update(cx, |this, cx| this.middle_down(ev.position - origin, cx));
+            }
+            if ev.button == MouseButton::Right {
+                view.update(cx, |this, cx| this.right_down(ev.position - origin, cx));
             }
             if ev.button != MouseButton::Left {
                 return;

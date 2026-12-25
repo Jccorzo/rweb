@@ -818,7 +818,7 @@ impl BrowserWindow {
                         this.link_hovered(id, href.clone(), cx)
                     }
                     DocumentFlowEvent::FindUpdated(_) => this.document_searched(id, cx),
-                    DocumentFlowEvent::SelectionChanged => {}
+                    DocumentFlowEvent::MenuAsked { .. } | DocumentFlowEvent::SelectionChanged => {}
                 },
             );
             self.ui.insert(

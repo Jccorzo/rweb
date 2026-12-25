@@ -14,7 +14,7 @@ use rweb_flow::find::FindOptions;
 use rweb_flow::flow::{BlockHeight, FindSummary, Painter};
 use rweb_flow::gpui::{DocumentFlow, DocumentFlowEvent, DragState, TextView, TextViews};
 use rweb_flow::paragraph::Glyph;
-use rweb_flow::selection::{DocPos, SelectionRange};
+use rweb_flow::selection::{DocPos, Granularity, SelectionRange};
 use rweb_flow::testing::article;
 use rweb_flow::theme::{Color, Theme};
 use rweb_flow::units::{Lu, Rect};
@@ -22,11 +22,13 @@ use rweb_flow::units::{Lu, Rect};
 struct Harness {
     view: Entity<DocumentFlow>,
     events: Vec<DocumentFlowEvent>,
+    /// How much of the window is around the view.
+    around: Pixels,
 }
 
 impl Render for Harness {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().child(self.view.clone())
+        div().size_full().p(self.around).child(self.view.clone())
     }
 }
 
@@ -49,6 +51,7 @@ fn open(cx: &mut TestAppContext, doc: Document) -> (WindowHandle<Harness>, Entit
         Harness {
             view,
             events: Vec::new(),
+            around: px(0.),
         }
     });
     let view = cx.read(|cx| handle.read(cx).unwrap().view.clone());
@@ -566,6 +569,121 @@ fn the_middle_button_and_the_modifier_open_a_link_beside(cx: &mut TestAppContext
     view.read_with(cx, |v, _| {
         assert!(matches!(v.drag_state(), DragState::Selecting { .. }))
     });
+}
+
+#[gpui_kit::test]
+fn a_menu_is_asked_for_where_the_user_is_and_the_selection_stays(cx: &mut TestAppContext) {
+    let mut doc = article(5_000);
+    let see = [
+        InlineSpan::text("See "),
+        InlineSpan::link("/card", "the card"),
+        InlineSpan::text(" now."),
+    ];
+    doc.blocks.insert(0, DocBlock::paragraph(see));
+    let (handle, view) = open(cx, doc);
+    let at = |cx: &mut TestAppContext, from: u32| {
+        let range = SelectionRange::new(DocPos::new(0, from), DocPos::new(0, from + 2));
+        point_of(cx, &view, range)
+    };
+    let (plain, card) = (at(cx, 0), at(cx, 5));
+    let asked = |cx: &mut TestAppContext| {
+        let events = handle.update(cx, |h, _, _| std::mem::take(&mut h.events));
+        let changed = |e: &DocumentFlowEvent| matches!(e, DocumentFlowEvent::SelectionChanged);
+        let events = events.unwrap();
+        assert!(!events.iter().any(changed), "{events:?}");
+        let asked = events.into_iter().filter_map(|e| match e {
+            DocumentFlowEvent::MenuAsked { position, link } => Some((position, link)),
+            _ => None,
+        });
+        asked.collect::<Vec<_>>()
+    };
+    let right = |cx: &mut TestAppContext, position| {
+        cx.update_window(any(handle), |_, window, cx| {
+            let button = MouseButton::Right;
+            let down = MouseDownEvent {
+                button,
+                position,
+                ..Default::default()
+            };
+            let up = MouseUpEvent {
+                button,
+                position,
+                ..Default::default()
+            };
+            for event in [down.to_platform_input(), up.to_platform_input()] {
+                window.dispatch_event(event, cx);
+                window.render_frame(cx);
+            }
+        })
+        .unwrap();
+        asked(cx)
+    };
+    let key = |cx: &mut TestAppContext| {
+        cx.update_window(any(handle), |_, w, cx| w.press("shift-f10", cx))
+            .unwrap();
+        asked(cx)
+    };
+    // The pointer: on a link and beside one. It selects nothing.
+    assert_eq!(right(cx, card), [(card, Some("/card".into()))]);
+    assert_eq!(right(cx, plain), [(plain, None)]);
+    let selected = |cx: &mut TestAppContext| view.read_with(cx, |v, _| v.selected_text());
+    assert_eq!(selected(cx), "");
+    // The key without a selection: at the top of the text.
+    let left = view.read_with(cx, |v, _| px(v.flow().column_x().to_px()));
+    assert_eq!(key(cx), [(point(left, px(0.)), None)]);
+
+    // With one, below the line it was extended to. It stays, pressed in it or beside it.
+    view.update(cx, |v, _| {
+        let f = v.flow_mut();
+        f.begin_selection(DocPos::new(0, 0), Granularity::Character);
+        f.extend_selection(DocPos::new(0, 3));
+    });
+    assert_eq!(right(cx, plain), [(plain, None)]);
+    assert_eq!(right(cx, card), [(card, Some("/card".into()))]);
+    assert_eq!(selected(cx), "See");
+    let below = view.update(cx, |v, _| {
+        let f = v.flow_mut();
+        let line = f.range_rects(SelectionRange::new(DocPos::new(0, 0), DocPos::new(0, 3)))[0];
+        point(
+            px((f.column_x() + line.x).to_px()),
+            px((line.bottom() - f.scroll_offset()).to_px()),
+        )
+    });
+    assert_eq!(key(cx), [(below, None)]);
+    // Scrolled away: at the edge of the view it is beyond.
+    view.update(cx, |v, cx| v.scroll_by(Lu::whole_px(900), cx));
+    frame(cx, handle);
+    assert_eq!(key(cx), [(point(below.x, px(0.)), None)]);
+    assert_eq!(selected(cx), "See");
+
+    // The place is one in the window, wherever the view is in that.
+    view.update(cx, |v, cx| {
+        v.flow_mut().scroll_to(Lu::ZERO);
+        cx.notify();
+    });
+    let around = px(30.);
+    handle
+        .update(cx, |h, _, cx| (h.around = around, cx.notify()))
+        .unwrap();
+    frame(cx, handle);
+    let left = view.read_with(cx, |v, _| px(v.flow().column_x().to_px()));
+    assert_eq!(key(cx), [(point(around + left, around + below.y), None)]);
+    let plain = at(cx, 0) + point(around, around);
+    assert_eq!(right(cx, plain), [(plain, None)]);
+
+    // While the left button selects the right one asks for nothing.
+    cx.update_window(any(handle), |_, window, cx| {
+        let down = MouseDownEvent {
+            button: MouseButton::Left,
+            position: plain,
+            click_count: 1,
+            ..Default::default()
+        };
+        window.dispatch_event(down.to_platform_input(), cx);
+    })
+    .unwrap();
+    handle.update(cx, |h, _, _| h.events.clear()).unwrap();
+    assert_eq!(right(cx, plain), []);
 }
 
 #[gpui_kit::test]
