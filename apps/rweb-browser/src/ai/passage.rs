@@ -34,6 +34,12 @@ impl Passage {
         &self.of.title
     }
 
+    /// The host it is from, when that is a page.
+    pub fn host(&self) -> Option<&str> {
+        let is_of_page = !self.of.url.is_empty();
+        is_of_page.then(|| self.from().split('/').next().unwrap_or(""))
+    }
+
     /// Whether it is only the start of what the user selected.
     pub fn is_cut(&self) -> bool {
         self.is_cut

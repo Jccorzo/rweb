@@ -1599,16 +1599,41 @@ fn what_is_said_to_go_to_a_service_on_this_computer_is_what_goes() {
     assert_eq!(said.passage, None);
     let had_coats = Had::Page(of_coats);
     assert_eq!((said.squares, said.had), (1, vec![had_coats.clone()]));
-    // A passage is what the conversation shows, so nothing is said of it until its square is locked or left
-    // out.
-    let of_passage = Had::Passage(of_hats.clone());
     w.go(StageMove::DockToBar(hats));
     let of_page = Had::Page(of_hats);
     let had = line.asks(&mut w, "Four?", Answered).had;
     assert_eq!(had, [of_page.clone(), had_coats.clone()]);
     w.go(StageMove::ToggleLock(hats));
+    // Of a page that is named no passage is.
     let had = line.asks(&mut w, "Five?", Answered).had;
-    assert_eq!(had, [of_page, had_coats, of_passage]);
+    assert_eq!(had, [of_page, had_coats]);
+}
+
+#[test]
+fn a_passage_that_a_service_has_is_named_once_its_square_is_locked() {
+    let mut w = Asking::away();
+    let hats = w.page("/hats", "a felt hat");
+    let told = w.talk(ProviderId::Local);
+    w.ask(told, AiPrompt::new("When?"), "At noon, they say.");
+    let talk = w.talk(ProviderId::ChatGpt);
+    let had = |w: &Asking| {
+        let chips = w.tabs.chips(talk, &[]);
+        w.tabs.goes(talk, &chips, false).unwrap().had
+    };
+    for (of, passage) in [(hats, "a felt"), (told, "At noon"), (hats, "hat of")] {
+        w.waits(talk, of, passage);
+        w.follow_up(talk, "", "So it is.");
+    }
+    // It is what the conversation shows, and the user selected it for that.
+    assert_eq!(had(&w), []);
+    w.go(StageMove::DockToBar(hats));
+    assert_eq!(had(&w), []);
+    w.go(StageMove::ToggleLock(hats));
+    let host = w.site.origin.strip_prefix("http://").unwrap().to_owned();
+    let of_page = Had::Passage(format!("{host}/hats"));
+    assert_eq!(had(&w), [of_page.clone()], "once");
+    w.go(StageMove::ToggleLock(told));
+    assert_eq!(had(&w), [of_page, Had::Passage("When?".into())]);
 }
 
 #[test]

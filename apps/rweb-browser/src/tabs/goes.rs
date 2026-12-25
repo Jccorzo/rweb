@@ -51,8 +51,9 @@ pub enum Had {
     Page(String),
     /// What was said in the conversation with this first question. So it is with its square.
     Conversation(String),
-    /// A passage of the page at this host and path, or of what was said in a conversation. Its square is
-    /// locked or left out now. (While it is not the passage is no more than what the conversation shows.)
+    /// A passage of the page at this host and path, or of what was said in a conversation, when the text of
+    /// that is not among these. Its square is locked or left out now. (While it is not the passage is no
+    /// more than what the conversation shows.)
     Passage(String),
 }
 
@@ -147,19 +148,26 @@ impl Tabs {
             let passage = passage.filter(|passage| self.is_kept_back(reader, &passage.squares));
             had.extend(passage.map(|passage| Had::Passage(passage.title.clone())));
         }
-        let mut seen = Vec::new();
-        had.retain(|had| {
-            let is_new = !seen.contains(had);
-            seen.extend(is_new.then(|| had.clone()));
-            is_new
-        });
+        let mut all = Vec::new();
+        for one in &had {
+            let is_part = match one {
+                Had::Passage(of) => {
+                    let whole = [Had::Page(of.clone()), Had::Conversation(of.clone())];
+                    whole.iter().any(|whole| had.contains(whole))
+                }
+                _ => false,
+            };
+            if !is_part && !all.contains(one) {
+                all.push(one.clone());
+            }
+        }
         let passage = self.passage_that_waits(reader);
         let passage = passage.filter(|(_, state)| *state == ChipState::Goes);
         Ok(Goes {
             conversation: !conversation.turns().is_empty(),
             passage: passage.map(|(passage, _)| extent(passage)),
             squares: squares.len(),
-            had,
+            had: all,
             lacks_key,
         })
     }
