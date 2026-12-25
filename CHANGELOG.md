@@ -939,7 +939,8 @@ Nothing is on crates.io; every crate has `publish = false`.
   - a header is one row, as high whatever it shows, with as much as its width has room for
     (`header::HeaderRoom`): the badge, the host and the lock are in every one, and the buttons that put
     the square in the bar or show it alone stay longer than back, forward and reload. How far a load has
-    come is a line along its edge, and what went wrong stands where the path was;
+    come is a line along its edge, and what went wrong stands where the path was, in the room the host
+    leaves it;
   - what a page asks for can be read and answered however small its square is: the page area gives way
     to it, and then it scrolls. "Deny" is the first answer. `BrowserWindow::focus_prompt` brings the
     keyboard to it. A click answers the request it was made on: one that began on another request, and the
@@ -967,6 +968,8 @@ Nothing is on crates.io; every crate has `publish = false`.
 - `rweb-server`: what fails in a page it drives is told to the client as `the page failed on its
   server`, while the page starts and after, and what failed goes to the log. The message held the
   error's text.
+- `apps/rweb-browser`: a host that does not fit in the URL bar is cut at its beginning, not at its end,
+  which says whose site it is.
 - `apps/rweb-browser`: a press on a page's dialog closes a menu that is open in it, as a press on the
   page closes one that is open there.
 - `apps/rweb-browser`: going back to a tab gives the keyboard focus to what had it there, such as a

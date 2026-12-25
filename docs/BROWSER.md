@@ -564,7 +564,9 @@ find bar, and the bar and the devtools drawer are the window's.
    path, the security state. The badge, the host as far as it goes, and the lock are always there.
 3. **URL bar.** Shows which engine shows the page (a badge, `Rust` or `HTML`), the security
    state (`https`, or `dev http` for plain HTTP to loopback), the host in bold and the path
-   after it. The badge is derived from the tab each time it is drawn. Clicking it opens a
+   after it. A host with less room than it needs is cut at its beginning, for its end says whose site it is
+   and anyone can choose how theirs begins. The badge is derived from the tab
+   each time it is drawn. Clicking it opens a
    popover naming the engine (`Rust page, shown by the Rust engine` or `HTML page, shown by the
    system web view`), the fallback policy's mode and the number of known Rust origins; in a debug
    build, an HTML page's popover offers "Open web inspector". Escape or Close closes it. It is in one of four states, derived each time from what
@@ -575,7 +577,8 @@ find bar, and the bar and the devtools drawer are the window's.
      loading and starting the page's module (or loading the HTML page in a web surface), with
      a line along the header's lower edge that says how far it has come.
    - `Failed { error }`: why the load failed or the page was blocked, on one line in the place of the
-     path, with Retry where there is room.
+     path, with Retry where there is room. It has only what the host leaves it, and is not there where a path
+     would not be; a tab that has no address yet has it in the place of that.
 4. **Permission prompt and pills** (see below).
 5. **Notice line.** Says that the site was updated and the page loaded again, or that the page
    is out of date (see [Guest pages](#guest-pages), Stale); why a page's module did not run;

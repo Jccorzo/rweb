@@ -4,12 +4,97 @@
 //! does, and what it says of tabs that are not on screen. And what moves: the squares on the stage and
 //! the tabs between it and the bar, on a clock that the tests turn.
 
+use std::borrow::Cow;
+use std::sync::{Arc, Mutex};
+
 use gpui_kit::test::TestEventExt as _;
-use gpui_kit::{Modifiers, ScrollDelta, point};
+use gpui_kit::{
+    DevicePixels, Font, FontId, FontMetrics, FontRun, FontWeight, GlyphId, LineLayout, Modifiers,
+    NoopTextSystem, PlatformTextSystem, RenderGlyphParams, ScrollDelta, Size, TextRenderingMode,
+    point,
+};
 use rweb_browser::bsp::{STAGE_PAD_PX, TileRect};
 use rweb_browser::desks::DockEdge;
+use rweb_protocol::frame::StreamFlags;
+use rweb_protocol::http::guest_path;
+use rweb_protocol::payload::{GuestBytes, GuestModule, RouteHeader, ServerError};
+use rweb_protocol::{Frame, FrameEncoder};
+use rweb_runtime::guest::ModuleHash;
 
 use super::*;
+
+/// The fonts of a test window that keep what is written with them: its lines in bold as they were laid
+/// out, each cut where it is cut.
+#[derive(Clone, Default)]
+struct Written {
+    bold: Arc<Mutex<Vec<String>>>,
+}
+
+impl Written {
+    const BOLD: FontId = FontId(700);
+
+    /// A program whose windows write with these.
+    fn program(&self, cx: &TestAppContext) -> TestAppContext {
+        let fonts = Arc::new(self.clone());
+        TestAppContext::build_with_text_system(cx.dispatcher.clone(), None, fonts)
+    }
+
+    /// The lines in bold that were cut since this was asked last.
+    fn cut(&self) -> Vec<String> {
+        let mut lines = std::mem::take(&mut *self.bold.lock().unwrap());
+        lines.retain(|line| line.contains('…'));
+        lines
+    }
+}
+
+impl PlatformTextSystem for Written {
+    fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> gpui_kit::Result<()> {
+        NoopTextSystem.add_fonts(fonts)
+    }
+    fn all_font_names(&self) -> Vec<String> {
+        NoopTextSystem.all_font_names()
+    }
+    fn font_id(&self, font: &Font) -> gpui_kit::Result<FontId> {
+        match font.weight == FontWeight::BOLD {
+            true => Ok(Self::BOLD),
+            false => NoopTextSystem.font_id(font),
+        }
+    }
+    fn font_metrics(&self, font: FontId) -> FontMetrics {
+        NoopTextSystem.font_metrics(font)
+    }
+    fn typographic_bounds(&self, font: FontId, glyph: GlyphId) -> gpui_kit::Result<Bounds<f32>> {
+        NoopTextSystem.typographic_bounds(font, glyph)
+    }
+    fn advance(&self, font: FontId, glyph: GlyphId) -> gpui_kit::Result<Size<f32>> {
+        NoopTextSystem.advance(font, glyph)
+    }
+    fn glyph_for_char(&self, font: FontId, c: char) -> Option<GlyphId> {
+        NoopTextSystem.glyph_for_char(font, c)
+    }
+    fn glyph_raster_bounds(
+        &self,
+        params: &RenderGlyphParams,
+    ) -> gpui_kit::Result<Bounds<DevicePixels>> {
+        NoopTextSystem.glyph_raster_bounds(params)
+    }
+    fn rasterize_glyph(
+        &self,
+        params: &RenderGlyphParams,
+        bounds: Bounds<DevicePixels>,
+    ) -> gpui_kit::Result<(Size<DevicePixels>, Vec<u8>)> {
+        NoopTextSystem.rasterize_glyph(params, bounds)
+    }
+    fn layout_line(&self, text: &str, size: Pixels, runs: &[FontRun]) -> LineLayout {
+        if runs.iter().any(|run| run.font_id == Self::BOLD) {
+            self.bold.lock().unwrap().push(text.to_owned());
+        }
+        NoopTextSystem.layout_line(text, size, runs)
+    }
+    fn recommended_rendering_mode(&self, font: FontId, size: Pixels) -> TextRenderingMode {
+        NoopTextSystem.recommended_rendering_mode(font, size)
+    }
+}
 
 /// The parts of a header that can be told by their ids, from the left.
 const PARTS: [&str; 13] = [
@@ -248,6 +333,147 @@ async fn what_went_wrong_stands_where_the_path_was(cx: &mut TestAppContext) {
     assert!(line.left() >= host.right() && line.right() < lock.left());
     assert!(line.size.width > px(40.) && line.size.height < px(24.));
     assert!(at(&h, cx, tab, "retry").is_none(), "nothing to try again");
+}
+
+/// A site whose name begins as another one does.
+const LONG: &str = "https://login.example.com.accounts.evil-host.test:8443";
+
+/// Answers `path` of the site `LONG` with `stream`, and the module of the fixture's pages there.
+fn serve_long(server: &scripted::Server, path: &str, stream: &[u8]) {
+    let module = fixture::module();
+    let address = guest_path(&ModuleHash::of(module).0);
+    let module = scripted::Answer::full(200, "application/wasm", module);
+    server.answer_url(&format!("{LONG}{address}"), module);
+    server.answer_url(&format!("{LONG}{path}"), scripted::Answer::frames(stream));
+}
+
+/// The stream of an interactive page whose server gives up meanwhile, and says `message`.
+fn failing(message: &str) -> Vec<u8> {
+    let module = fixture::module();
+    let mut enc = FrameEncoder::new(StreamFlags::NONE);
+    enc.push(&Frame::GuestModule(GuestModule {
+        module: ModuleHash::of(module).0,
+        size: module.len() as u32,
+        contract: rweb_view::guest::CONTRACT,
+        level: rweb_view::vocab::LEVEL,
+        bytes: GuestBytes::Address,
+    }))
+    .unwrap();
+    enc.push(&Frame::RouteHeader(RouteHeader {
+        target: "/tall".to_owned(),
+        capabilities: CapabilityMask::EMPTY,
+    }))
+    .unwrap();
+    enc.push(&Frame::ServerError(ServerError {
+        status: 500,
+        message: message.to_owned(),
+    }))
+    .unwrap();
+    enc.finish().unwrap()
+}
+
+async fn until_it_failed(h: &Harness, cx: &mut TestAppContext) {
+    h.until(cx, "the failure", |w, _| {
+        matches!(w.active().load_state(), LoadState::Failed { .. })
+    })
+    .await;
+    drawn(h, cx);
+}
+
+#[gpui_kit::test]
+async fn a_long_host_shows_its_end(cx: &mut TestAppContext) {
+    let written = Written::default();
+    let cx = &mut written.program(cx);
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    serve_long(
+        &server,
+        "/signin",
+        &fixture::page_stream("/tall", CapabilityMask::EMPTY),
+    );
+    h.update(cx, |w, cx| w.open_address(LONG, "/signin", cx));
+    h.ready(cx).await;
+    drawn(&h, cx);
+    let tab = active(&h, cx);
+    // All of it where there is room.
+    assert_eq!(written.cut(), [""; 0]);
+    let whole = &LONG["https://".len()..];
+    for (width, at_least) in [
+        (500., "evil-host.test:8443"),
+        (336., "evil-host.test:8443"),
+        (280., "host.test:8443"),
+        (175., "8443"),
+    ] {
+        written.cut();
+        resize(&h, cx, width, 700.);
+        let cut = written.cut();
+        assert!(!cut.is_empty(), "at {width}");
+        // It is laid out in less room too, to find out how much it needs.
+        let ends = cut.iter().map(|line| line.strip_prefix('…'));
+        let ends = ends.map(|end| end.filter(|end| whole.ends_with(end)));
+        let longest = ends.map(|end| end.unwrap_or_else(|| panic!("at {width}: {cut:?}")));
+        let longest = longest.max_by_key(|end| end.len()).unwrap();
+        assert!(longest.ends_with(at_least), "{longest} at {width}");
+    }
+    // Who cannot see it has all of the address.
+    assert_eq!(label(&h, cx, tab, "url"), format!("{LONG}/signin"));
+    cx.quit();
+}
+
+#[gpui_kit::test]
+async fn what_went_wrong_takes_nothing_of_the_host(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    // How wide the host is at each width of the square, and whether there is a path or an error.
+    let hosts = |h: &Harness, cx: &mut TestAppContext, tab: TabKey, beside: &'static str| {
+        [0.18, 0.22, 0.26, 0.28, 0.3, 0.32, 0.36, 0.4, 0.44, 0.48].map(|ratio| {
+            split(h, cx, &[], ratio);
+            let host = at(h, cx, tab, "url-host").unwrap().size.width;
+            (host, at(h, cx, tab, beside).is_some())
+        })
+    };
+    for origin in [ORIGIN, LONG] {
+        let well = fixture::page_stream("/tall", CapabilityMask::EMPTY);
+        match origin == LONG {
+            true => serve_long(&server, "/signin", &well),
+            false => fixture::serve(&server, "/signin", "/tall", CapabilityMask::EMPTY),
+        }
+        h.update(cx, |w, cx| w.open_address(origin, "/signin", cx));
+        h.ready(cx).await;
+        let tab = active(&h, cx);
+        stage(&h, cx, StageMove::Open { beside: None });
+        let well = hosts(&h, cx, tab, "url-path");
+        stage(&h, cx, StageMove::Focus(tab));
+        let wall = scripted::Answer::frames(&failing("no"));
+        server.answer_url(&format!("{origin}/wall"), wall);
+        h.update(cx, |w, cx| w.open_address(origin, "/wall", cx));
+        until_it_failed(&h, cx).await;
+        let failed = hosts(&h, cx, tab, "url-error");
+        for (well, failed) in well.iter().zip(&failed) {
+            assert!((well.0 - failed.0).abs() < px(1.), "{well:?}, {failed:?}");
+            assert_eq!(well.1, failed.1, "it is where a path would be");
+        }
+        assert!(!failed[0].1 && failed[9].1);
+        stage(&h, cx, StageMove::Solo(tab));
+    }
+}
+
+#[gpui_kit::test]
+async fn an_address_that_was_refused_says_why_in_the_smallest_header(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    let tab = active(&h, cx);
+    resize(&h, cx, 175., 700.);
+    assert!(at(&h, cx, tab, "url-hint").is_some());
+    let trouble = h.update(cx, |w, cx| {
+        w.submit("ftp://example.test", cx);
+        w.active().trouble()
+    });
+    assert_eq!(Some(label(&h, cx, tab, "url-error")), trouble);
+    // A tab without an address has no host that it could take the room of.
+    assert!(at(&h, cx, tab, "url-host").is_none());
+    assert!(at(&h, cx, tab, "url-hint").is_none());
+    assert!(at(&h, cx, tab, "url-error").unwrap().size.width > px(40.));
 }
 
 #[gpui_kit::test]

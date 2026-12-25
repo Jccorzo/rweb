@@ -21,6 +21,7 @@ use super::theme::{
 };
 use super::{BrowserWindow, TabModels, images, page, scroll};
 use crate::address::{Address, Security};
+use crate::ai::one_line;
 use crate::desks::{DockEdge, StageMove};
 use crate::header::{HANDLE_PX, HeaderPart, HeaderRoom};
 use crate::scroll::{AreaId, Axis};
@@ -436,37 +437,47 @@ impl BrowserWindow {
                 .child(security.label())
                 .into_any_element()
         });
+        // It stands in the place of the path, in a header with room for one, or in that of an address there
+        // is not. The host gives way to neither: whose page it is matters more.
+        let has_path = room.has(HeaderPart::Path);
         let error = match bar {
-            UrlBar::Failed { error } => Some(SharedString::from(error.clone())),
+            UrlBar::Failed { error } => Some(one_line(error)),
             _ => None,
         };
+        let error = error.filter(|_| has_path || address.is_none());
+        let error = error.map(SharedString::from);
         let words = |id: &'static str, text: SharedString| {
             let line = div().id(id).test_support();
             line.min_w_0().truncate().child(text)
         };
         let host = match address {
             Some(address) => Some(
-                words("url-host", address.host().to_owned().into()).font_weight(FontWeight::BOLD),
+                words("url-host", address.host().to_owned().into())
+                    // The end of a host says whose it is, and anyone can choose how theirs begins.
+                    .text_ellipsis_start()
+                    .font_weight(FontWeight::BOLD),
             ),
             None if error.is_some() => None,
             None => Some(words("url-hint", ADDRESS_HINT.into()).text_color(colors.faint)),
         };
         // The host is the last to give way.
-        let path = address.filter(|_| error.is_none() && room.has(HeaderPart::Path));
+        let path = address.filter(|_| error.is_none() && has_path);
         let path = path.map(|address| {
             words("url-path", address.path.clone().into())
                 .flex_shrink(1000.)
                 .text_color(colors.faint)
         });
         let error_line = error.map(|error| {
-            // On one line, whatever it says.
-            let line = error.split_whitespace().collect::<Vec<_>>().join(" ");
-            words("url-error", line.into())
-                .aria_label(error)
+            div()
+                .id("url-error")
+                .test_support()
+                .aria_label(error.clone())
                 .flex_shrink(1000.)
-                .min_w(px(32.))
-                .pl(px(6.))
+                .min_w_0()
+                .overflow_hidden()
                 .text_color(colors.error)
+                // The gap before it is within it, and gives way with it.
+                .child(div().pl(px(6.)).truncate().child(error))
         });
         let full = address.map_or_else(|| ADDRESS_HINT.to_owned(), |a| a.url());
         let chip = div()
