@@ -464,11 +464,7 @@ async fn what_shows_over_a_page_stays_beside_the_browser_s_own_controls(cx: &mut
     h.ready(cx).await;
     // With the drawer below it, the page area is too short for the popover under its anchor: it is
     // moved up until all of it shows.
-    let toggle = |h: &Harness, cx: &mut TestAppContext| {
-        h.frame(cx, |w, cx| w.click("devtools-toggle", cx));
-        h.frame(cx, |_, _| ());
-    };
-    toggle(&h, cx);
+    h.toggle_devtools(cx);
     let area = h.frame(cx, |w, _| w.find("page").bounds());
     h.click(cx, "open");
     let (opener, words) = (at(&h, cx, "open"), at(&h, cx, "words"));
@@ -500,7 +496,7 @@ async fn what_shows_over_a_page_stays_beside_the_browser_s_own_controls(cx: &mut
         near(after.top(), before.top() - px(20.)),
         "{after:?} {before:?}"
     );
-    toggle(&h, cx);
+    h.toggle_devtools(cx);
     h.frame(cx, |w, _| assert!(w.try_find("devtools-stats").is_none()));
     assert_eq!(open_now(&h, cx), ["must"], "the page heard of none of it");
 }

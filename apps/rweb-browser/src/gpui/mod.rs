@@ -7,18 +7,18 @@
 //!
 //! # Layout
 //!
-//! The bar at its edge of the window ([`crate::desks::Desks::bar_edge`]), with the desks and the
-//! tabs of the one in front, and in the rest, from the top, the stage and the devtools drawer. On
-//! the stage is one square for each tab on screen ([`crate::desks::Desks::on_screen`]). In a
-//! square, from the top: its header, with as much as its width has room for ([`crate::header`]):
-//! back, forward, reload or stop, the engine's badge, the security state, the address with the host
-//! in bold, find and devtools, and what is done with the square (the lock, alone or spread, into
-//! the bar); the permission prompt; the granted-permission pills; the notice line; the find bar, in
-//! the active one; the page area. Where a square is low the page area gives way to those rows, then
-//! the pills and the notice do, and the prompt scrolls in what is left. The chrome is drawn by the
-//! browser only. The page area comes after it and clips what the page draws, its open dialogs,
-//! popovers and menus too, and a page's styles have no positioning, so a page cannot draw over the
-//! chrome or imitate a prompt there.
+//! The bar at its edge of the window ([`crate::desks::Desks::bar_edge`]), with the desks, the
+//! tabs of the one in front and the button of the menu, and in the rest, from the top, the stage and
+//! the devtools drawer. On the stage is one square for each tab on screen
+//! ([`crate::desks::Desks::on_screen`]). In a square, from the top: its header, with as much as its
+//! width has room for ([`crate::header`]): back, forward, reload or stop, the engine's badge, the
+//! security state, the address with the host in bold, and what is done with the square (the lock,
+//! alone or spread, into the bar); the permission prompt; the granted-permission pills; the notice
+//! line; the find bar, in the active one; the page area. Where a square is low the page area gives way
+//! to those rows, then the pills and the notice do, and the prompt scrolls in what is left. The chrome
+//! is drawn by the browser only. The page area comes after it and clips what the page draws, its open
+//! dialogs, popovers and menus too, and a page's styles have no positioning, so a page cannot draw over
+//! the chrome or imitate a prompt there.
 //!
 //! # The stage
 //!

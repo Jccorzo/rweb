@@ -502,27 +502,11 @@ impl BrowserWindow {
         security.into_iter().chain([chip]).chain(retry).collect()
     }
 
-    /// What is done with the page of square `id` and with the square, at the end of its header.
+    /// What is done with square `id`, at the end of its header.
     fn square_buttons(&self, id: TabKey, room: HeaderRoom, cx: &Context<Self>) -> Vec<AnyElement> {
         let colors = self.colors();
         let desks = self.tabs.desks();
         let mut buttons = Vec::new();
-        if room.has(HeaderPart::Tools) {
-            // Both are about the active square, which this one is not yet when the keyboard is used.
-            let find = chrome_button("find", "Find", "Find in page", colors).on_click(cx.listener(
-                move |this, _, window, cx| {
-                    this.square_pressed(id, window, cx);
-                    this.open_find(window, cx);
-                },
-            ));
-            let devtools = chrome_button("devtools-toggle", "Devtools", "Devtools", colors)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.square_pressed(id, window, cx);
-                    this.toggle_devtools(window, cx);
-                }));
-            buttons.push(find.into_any_element());
-            buttons.push(devtools.into_any_element());
-        }
         let locked = desks.is_locked(id);
         let says = match locked {
             true => "Unlock this page",

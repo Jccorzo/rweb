@@ -260,6 +260,11 @@ impl Harness {
         self.frame(cx, |_, _| ());
     }
 
+    /// Shows the devtools drawer, or hides it: a command of the menu, with a key of its own.
+    fn toggle_devtools(&self, cx: &mut TestAppContext) {
+        self.press(cx, "secondary-alt-i", 1);
+    }
+
     async fn ready(&self, cx: &mut TestAppContext) {
         self.until(cx, "the page to load", |w, _| {
             matches!(
@@ -411,7 +416,7 @@ async fn browse_find_and_devtools_against_the_example(cx: &mut TestAppContext) {
     // Devtools on a document page: it came as its content, drawn from its data.
     h.update(cx, |w, cx| w.submit(&format!("{origin}/orders/3"), cx));
     h.ready(cx).await;
-    h.frame(cx, |w, cx| w.click("devtools-toggle", cx));
+    h.toggle_devtools(cx);
     h.frame(cx, |w, _| {
         let network = w.find("devtools-network").label().unwrap_or("").to_owned();
         assert!(network.contains("/orders/3"), "{network}");
@@ -426,7 +431,7 @@ async fn browse_find_and_devtools_against_the_example(cx: &mut TestAppContext) {
         assert!(w.try_find("devtools-edit").is_none());
         assert!(w.try_find("devtools-source").is_none());
     });
-    h.frame(cx, |w, cx| w.click("devtools-toggle", cx));
+    h.toggle_devtools(cx);
 
     // The interactive actions page runs as its guest: devtools say so, and where its module
     // came from; there is still no source.
@@ -435,7 +440,7 @@ async fn browse_find_and_devtools_against_the_example(cx: &mut TestAppContext) {
     });
     h.ready(cx).await;
     assert_eq!(h.update(cx, |w, _| status(w)), "Order #1");
-    h.frame(cx, |w, cx| w.click("devtools-toggle", cx));
+    h.toggle_devtools(cx);
     h.frame(cx, |w, _| {
         let network = w.find("devtools-network").label().unwrap_or("").to_owned();
         assert!(network.contains("/orders/1/actions"), "{network}");
@@ -448,7 +453,7 @@ async fn browse_find_and_devtools_against_the_example(cx: &mut TestAppContext) {
         assert!(w.try_find("devtools-edit").is_none());
         assert!(w.try_find("devtools-console").is_some());
     });
-    h.frame(cx, |w, cx| w.click("devtools-toggle", cx));
+    h.toggle_devtools(cx);
 
     // A real click in the page area goes to the guest; its server function's answer shows.
     h.frame(cx, |w, cx| w.within("page").click("refresh", cx));
@@ -2022,7 +2027,7 @@ async fn a_page_driven_by_its_server_end_to_end(cx: &mut TestAppContext) {
     h.ready(cx).await;
 
     // Devtools say who drives it, and the exchange; no module came or was asked for.
-    h.frame(cx, |w, cx| w.click("devtools-toggle", cx));
+    h.toggle_devtools(cx);
     h.frame(cx, |w, _| {
         let network = w.find("devtools-network").label().unwrap_or("").to_owned();
         assert!(network.contains("  events  "), "{network}");
@@ -2031,7 +2036,7 @@ async fn a_page_driven_by_its_server_end_to_end(cx: &mut TestAppContext) {
         let stats = w.find("devtools-stats").label().unwrap_or("").to_owned();
         assert!(stats.contains("page: driven by its server"), "{stats}");
     });
-    h.frame(cx, |w, cx| w.click("devtools-toggle", cx));
+    h.toggle_devtools(cx);
 
     // Its server lets it go: a click loads it again, with a notice, and it works.
     clock.advance(Duration::from_secs(60 * 60));
@@ -2134,14 +2139,14 @@ async fn a_page_driven_by_a_node_server_in_the_window(cx: &mut TestAppContext) {
     })
     .await;
 
-    h.frame(cx, |w, cx| w.click("devtools-toggle", cx));
+    h.toggle_devtools(cx);
     h.frame(cx, |w, _| {
         let network = w.find("devtools-network").label().unwrap_or("").to_owned();
         assert!(!network.contains(" guest module "), "{network}");
         let stats = w.find("devtools-stats").label().unwrap_or("").to_owned();
         assert!(stats.contains("page: driven by its server"), "{stats}");
     });
-    h.frame(cx, |w, cx| w.click("devtools-toggle", cx));
+    h.toggle_devtools(cx);
 
     // It refuses someone who is not signed in, and says so.
     h.click(cx, "empty");
@@ -2537,7 +2542,7 @@ async fn an_image_has_its_box_before_its_bytes_and_its_text_when_it_cannot_be_sh
     asked_ahead(&server);
 
     // Devtools say which could not be shown, and why.
-    h.frame(cx, |w, cx| w.click("devtools-toggle", cx));
+    h.toggle_devtools(cx);
     h.frame(cx, |w, _| {
         let stats = w.find("devtools-stats").label().unwrap_or("").to_owned();
         assert!(stats.contains("image /broken.png: not shown: "), "{stats}");
@@ -2547,7 +2552,7 @@ async fn an_image_has_its_box_before_its_bytes_and_its_text_when_it_cannot_be_sh
         );
         assert!(!stats.contains("image /dot.png"), "{stats}");
     });
-    h.frame(cx, |w, cx| w.click("devtools-toggle", cx));
+    h.toggle_devtools(cx);
 
     // The page no longer shows it: its memory is given back.
     h.frame(cx, |w, cx| {
@@ -2677,7 +2682,7 @@ async fn a_document_with_very_many_images_loads_the_first_ones_a_few_at_a_time_a
     let h = open(cx, Rc::new(server.clone()));
     go(&h, cx, "/doc");
     h.ready(cx).await;
-    h.frame(cx, |w, cx| w.click("devtools-toggle", cx));
+    h.toggle_devtools(cx);
     cx.run_until_parked();
     h.frame(cx, |_, _| ());
     assert_eq!(server.requests.borrow().len(), 1 + 6);
@@ -2950,7 +2955,7 @@ async fn a_link_from_a_page_of_one_module_to_a_page_of_the_other_is_followed(
     })
     .await;
     assert_eq!(running(cx), [about.clone(), delivery.clone()]);
-    h.frame(cx, |w, cx| w.click("devtools-toggle", cx));
+    h.toggle_devtools(cx);
     h.frame(cx, |w, _| {
         let stats = w.find("devtools-stats").label().unwrap_or("").to_owned();
         assert!(

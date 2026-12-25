@@ -10,7 +10,7 @@ use rweb_browser::desks::DockEdge;
 use super::*;
 
 /// The parts of a header that can be told by their ids, from the left.
-const PARTS: [&str; 13] = [
+const PARTS: [&str; 11] = [
     "back",
     "forward",
     "reload",
@@ -19,8 +19,6 @@ const PARTS: [&str; 13] = [
     "url-host",
     "url-path",
     "handle",
-    "find",
-    "devtools-toggle",
     "lock",
     "solo",
     "dock",
@@ -102,7 +100,7 @@ async fn a_header_is_there_however_small_the_square(cx: &mut TestAppContext) {
     // that little room.
     let sizes: [(f32, f32, &[&str]); 9] = [
         (1400., 0.5, &[]),
-        (1000., 0.5, &["find", "devtools-toggle"]),
+        (1000., 0.5, &[]),
         (1000., 0.48, &["dock"]),
         (1000., 0.45, &["solo"]),
         // The room to take hold of it is not kept any more.
@@ -145,9 +143,9 @@ async fn a_header_is_there_however_small_the_square(cx: &mut TestAppContext) {
 
     // Alone on the stage it has all of its width.
     stage(&h, cx, StageMove::Solo(small));
-    for (width, has_tools) in [(1000., true), (500., false)] {
+    for width in [1000., 500.] {
         resize(&h, cx, width, 700.);
-        assert_eq!(at(&h, cx, small, "find").is_some(), has_tools);
+        assert!(at(&h, cx, small, "dock").is_some());
         assert_eq!(at(&h, cx, small, "header").unwrap().size.width, px(width));
     }
 }
@@ -508,7 +506,8 @@ async fn a_button_of_the_chrome_leaves_the_focus_where_it_was(cx: &mut TestAppCo
     let (h, tabs) = squares(cx, &server, &["/tall", "/draft"]).await;
     let tab = tabs[1];
     resize(&h, cx, 1400., 700.);
-    let buttons = ["lock", "devtools-toggle"];
+    // There is nowhere to go back to.
+    let buttons = ["lock", "back"];
     click(&h, cx, tab, "draft");
     h.press(cx, "home", 1);
     h.press(cx, "right", 2);
@@ -520,6 +519,9 @@ async fn a_button_of_the_chrome_leaves_the_focus_where_it_was(cx: &mut TestAppCo
         assert_eq!(field_with_focus(&h, cx), field, "{id}");
         assert_eq!(in_field(&h, cx, &field), caret, "{id}");
     }
+    h.toggle_devtools(cx);
+    assert_eq!(field_with_focus(&h, cx), field);
+    assert_eq!(in_field(&h, cx, &field), caret);
     h.types(cx, "x");
     assert_eq!(in_field(&h, cx, &field).0, "fixrst");
 
@@ -532,9 +534,8 @@ async fn a_button_of_the_chrome_leaves_the_focus_where_it_was(cx: &mut TestAppCo
         })
     };
     h.types(cx, "a");
-    for id in buttons {
-        push(&h, cx, tab, id);
-    }
+    push(&h, cx, tab, "lock");
+    h.toggle_devtools(cx);
     h.types(cx, "b");
     assert_eq!(query(&h, cx).as_deref(), Some("ab"));
 
@@ -639,30 +640,6 @@ async fn a_button_of_a_header_acts_for_its_own_square(cx: &mut TestAppContext) {
     assert!(square.left() < popover.left() && popover.left() < square.right());
     h.frame(cx, |w, cx| w.click("engine-info-close", cx));
     drawn(&h, cx);
-    // These two are about the active square: theirs is, then.
-    press(&h, cx, "devtools-toggle");
-    assert_eq!(active(&h, cx), one);
-    assert!(h.update(cx, |w, _| w.devtools().is_open()));
-    let find_is_open = |h: &Harness, cx: &mut TestAppContext| {
-        h.update(cx, |w, _| matches!(w.find_bar(), FindBar::Open { .. }))
-    };
-    press(&h, cx, "find");
-    assert_eq!(active(&h, cx), one);
-    assert!(find_is_open(&h, cx));
-    // Also when the keyboard comes to it from another square.
-    stage(&h, cx, StageMove::Focus(two));
-    assert!(!find_is_open(&h, cx));
-    tab_to(&h, cx, one, "find");
-    assert_eq!(active(&h, cx), two);
-    h.press(cx, "enter", 1);
-    assert_eq!(active(&h, cx), one);
-    h.types(cx, "x");
-    let query = h.update(cx, |w, _| match w.find_bar() {
-        FindBar::Open { query, .. } => Some(query.clone()),
-        FindBar::Closed => None,
-    });
-    assert_eq!(query.as_deref(), Some("x"), "and its field has the focus");
-
     press(&h, cx, "solo");
     assert_eq!(on_screen(&h, cx), [one]);
     stage(&h, cx, StageMove::Spread);
@@ -707,7 +684,7 @@ fn click_on(h: &Harness, cx: &mut TestAppContext, id: impl Into<ElementId>) {
 }
 
 /// Goes on with Tab until `id` of the bar has the keyboard.
-fn tab_on_to(h: &Harness, cx: &mut TestAppContext, id: impl Into<ElementId>) {
+pub(super) fn tab_on_to(h: &Harness, cx: &mut TestAppContext, id: impl Into<ElementId>) {
     let id = id.into();
     for _ in 0..80 {
         h.press(cx, "tab", 1);
