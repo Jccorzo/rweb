@@ -550,7 +550,8 @@ find bar, and the bar and the devtools drawer are the window's.
    each, with the host and path (an HTML page's own title) and a button that closes it; and `+`. The
    pill of a tab on screen is filled, that of the active one most, and that of a docked tab is an
    outline. A click on it shows the tab ([below](#the-stage-in-the-window)), and one with the middle button closes it.
-   Closing the last tab leaves one empty tab. At the end of the bar are, in a narrow window with several
+   Closing the last tab leaves one empty tab, and a closed tab [can be had again](#closed-tabs).
+   At the end of the bar are, in a narrow window with several
    squares on its stage, a button that shows two of them or one; one that brings the docked tabs on the
    stage, or gives the active square all of it; and `···`, which opens the [menu](#commands). The bar is
    above the stage at first. The user drags it below that or beside it, as a rail, or has a command put it
@@ -624,6 +625,22 @@ server's redirects records where it ended.
 
 A navigation started while another is in flight drops the older one: its response, however
 late, changes nothing, whichever engine either went to.
+
+### Closed tabs
+
+`secondary-shift-t`, or "Reopen Closed Tab", has the tab again that was closed last, however it was
+closed, and then the one closed before it. The last ten are kept (module `closed`): of each its history,
+with the place in every page it was left at, whether it was locked, its desk and its place in the bar. A
+tab that never went anywhere is not kept.
+
+It is a new tab: its desk comes to the front, it is at its place in the bar, or as near to that as there
+is, and it shows as a click on a docked tab has it show. It is locked before anything loads, if it was.
+Then the page it showed is loaded, as going back to it from another origin does, and is scrolled where it
+was left; back and forward go where they went. Nothing that ran in the closed tab is kept. Its pages,
+their code, its web view and what was allowed for a page alone went when it was closed, so a page asks
+again for that, and what was typed in it is gone. For a tab that is not had again nothing is loaded.
+
+What is kept is in memory only and goes with the window.
 
 ### Scrolling
 
@@ -834,6 +851,10 @@ closed, web views shown and hidden, timers set, a search result loaded.
   on it. A double click on a header shows its square alone, and the next one brings the tabs in the bar
   beside it. A double click beside the squares spreads them evenly, or brings those in the bar on an empty
   stage.
+- **The buttons of the mouse that go back and forward** do that in the square under the pointer, wherever on it
+  that is, and make it the active one as any press does. On the bar, on a gutter and beside the squares they
+  do nothing, nor under an overlay or while something is dragged. Those pressed on a web view are the
+  platform's.
 - **A page stays.** What belongs to a page (where it is scrolled to, its selection, the text and the
   caret in its fields, its menus, the camera of a scene, what its code holds) is the tab's. It is the
   same wherever its square goes, in the bar and behind another desk.
@@ -850,11 +871,14 @@ closed, web views shown and hidden, timers set, a search result loaded.
   square that is not active stays in it and gets the focus when the square is made active, unless the
   user goes to something in it themselves. Text that an input method was composing stands as it is when
   the field loses the focus.
-- **From the keyboard.** `secondary-alt` and an arrow go to the square on that side of the active one, and
-  `secondary-d` docks it or brings a tab back. All else that the pointer does with squares and with the bar
-  is a [command](#commands): the active square moves to a side, or grows and gives way there, has the stage
-  alone, the squares are spread evenly, or the bar goes to an edge. Enter on a pill does what a click on it
-  does.
+- **From the keyboard.** `secondary-alt` and an arrow go to the square on that side of the active one,
+  `secondary-d` docks it or brings a tab back, and `secondary-alt-enter` shows it alone and then those in
+  the bar beside it, as a double click on its header does. `ctrl-tab` goes along the bar to the next tab and
+  round at its end (`Desks::to_step`): a square becomes the active one, and a docked tab takes the place of
+  the active square, so the stage stays arranged as it is and every tab has its turn. All else that the
+  pointer does with squares and with the bar is a [command](#commands): the active square moves to a side,
+  or grows and gives way there, has the stage alone, the squares are spread evenly, or the bar goes to an
+  edge. Enter on a pill does what a click on it does.
 - **An empty stage** has no active square: the active tab is one in the bar, which nobody sees. No key
   scrolls its page or copies from it, closes it or stops its load. A command for a page (reload, back,
   forward, the address, find, the engine popover) brings it on the stage first.
@@ -1029,11 +1053,12 @@ called, its keys, its action and whether something would come of it now. All tha
 from it, so a title and a key are said once:
 
 - **the application's menus** (rweb, File, Edit, View, History, Squares, Desks), which macOS draws. They
-  have every command, and one that cannot be done now does nothing;
+  have every command, with the first of its keys, and one that cannot be done now does nothing;
 - **the sheet of shortcuts** (`secondary-?`): every command that has a key or can be done now, with its
-  keys as the platform writes them, and the keys that are no command. The row of a command is a button,
-  faint while it cannot be done. The sheet opens wherever the focus is, also in a dialog that keeps Tab,
-  so every command is there for who uses the keyboard alone;
+  keys as the platform writes them ("Ctrl+R or F5"), and the keys that are no command: the pointer does
+  the same by a press, as a double click on a header does what `secondary-alt-enter` does. The row of a
+  command is a button, faint while it cannot be done. The sheet opens wherever the focus is, also in a
+  dialog that keeps Tab, so every command is there for who uses the keyboard alone;
 - **the browser's menu**, which the last button of the bar opens: the commands that can be done now and have
   no button in the window. Find and devtools are there.
 
@@ -1064,23 +1089,27 @@ when the overlay opened.
 
 ## Shortcuts
 
-`secondary` is command on macOS and control elsewhere. What a key does to a page, or to its URL bar, it
-does in the active tab.
+`secondary` is command on macOS and control elsewhere, and `ctrl` is control everywhere. What a key does
+to a page, or to its URL bar, it does in the active tab.
 
 | Keys | Action |
 |---|---|
 | `secondary-t` | New tab |
 | `secondary-w` | Close tab |
-| `secondary-r` | Reload (retry after a failure) |
+| `secondary-shift-t` | Open the tab [closed last](#closed-tabs) again |
+| `ctrl-tab`, `ctrl-pagedown` | The next tab in the bar, after the last one the first |
+| `ctrl-shift-tab`, `ctrl-pageup` | The tab before it |
+| `secondary-r`, `f5` | Reload (retry after a failure) |
 | `secondary-.` | Stop |
 | `secondary-[`, `alt-left` | Back |
 | `secondary-]`, `alt-right` | Forward |
 | `secondary-l` | Focus the URL bar |
 | `secondary-f` | Find in page |
-| `secondary-alt-i` | Devtools |
+| `secondary-alt-i`, `f12` | Devtools |
 | `secondary-?` | The sheet of shortcuts |
 | `secondary-d` | Dock the active square, or bring a tab back from the bar: with one square on the stage and a tab in the bar, that tab comes beside it |
 | `secondary-alt-left`, `-right`, `-up`, `-down` | The square on that side is the active one |
+| `secondary-alt-enter` | The active square alone, or, when it is alone, the tabs in the bar beside it |
 | `secondary-1` to `secondary-9` | Desk 1 to 9, where there is one |
 | `secondary-c` | Copy |
 | `secondary-x`, `secondary-v`, `secondary-a` | Cut, paste, select all, in a web page (macOS) |
@@ -1093,19 +1122,21 @@ does in the active tab.
 The keys that scroll are a page's after what has the focus: a text field keeps every one of them,
 and `space` presses a focused button, disclosure, checkbox or link, and a box that is clicked.
 
-They are bound from the vocabulary's list of keys no page may bind (`docs/VIEW.md`, section 12), so
-a page that names one of them for itself is refused when it is read. Those of the arrows with
-`secondary-alt` are not in it: a page can name no key with `alt`, and the window takes them before a text
-field does. A key of the browser's that does nothing now, as that of a desk that is not there, reaches no
-page either. The keys an interactive page
-may bind (section 17 there) count while the focus is in the page or nowhere in the window, not
-while it is in the URL bar, in find or on a button of the browser's.
+They are bound from the vocabulary's list of keys no page may bind (`docs/VIEW.md`, section 12), so a
+page that names one of them for itself is refused when it is read. Some are not in it, for a page can
+name none of them: those with `alt`, `f5` and `f12`, and `ctrl` with Tab or a key that scrolls. The
+window takes these before anything else hears of a key, so they do the same in a text field, in a dialog
+that keeps Tab and while something is dragged. A key of the browser's that does nothing now, as that of
+a desk that is not there, reaches no page either. The keys an interactive page may bind (section 17
+there) count while the focus is in the page or nowhere in the window, not while it is in the URL bar, in
+find or on a button of the browser's.
 
 While the page has a dialog, popover or menu open and the focus, the keys that do something in it come
 before all of these: `escape`, and in a menu `up`, `down`, `left`, `right`, `home`, `end`, `tab` and
 what types a character; in a dialog `tab` and `shift-tab` go round what is in it, and the keys that
-scroll move it and not the page. None of them has `secondary` or `alt`, so every shortcut of the browser's
-own that leaves, closes or reloads the page works whatever the page has open.
+scroll move it and not the page. None of them has `secondary`, `ctrl` or `alt` or is a function key, so
+every shortcut of the browser's own that leaves, closes or reloads the page works whatever the page has
+open.
 
 ## Storage
 
@@ -1122,7 +1153,7 @@ the same directory, under `v1/`, are removed when the browser starts
 (`rweb_runtime::cache::sweep_old_layout`): exactly those files and the directories they leave
 empty, at most 4096 entries looked at per start, so a large tree goes over several starts.
 Compiled code and pages fetched ahead are never written. Grants, history, cookies, TLS sessions and each origin's key-value
-store live in memory and end with the browser.
+store live in memory and end with the browser. So does what is kept of [closed tabs](#closed-tabs).
 
 Web views on macOS keep their own storage, apart from all of that: with `--web-ephemeral` each
 web view has a non-persistent store that ends with it; without it, web views use WebKit's
@@ -1147,7 +1178,7 @@ The browser uses `RuntimeLimits::DEFAULT` (see `RUNTIME.md`). Per tab: 48 MiB so
 hard memory, 64 live tasks per page and chains of at most 10,000 tasks spawned without waiting,
 a 64 KiB console, 50 runtime history entries. Per origin: a 1 MiB key-value store, 64 MiB of
 GPU memory. Per load: 16 MiB server function responses, 32 MiB model files, 8 MiB images. The browser adds: at most 100
-history entries per tab, interactive pages within the view format's limits (at most 20,000
+history entries per tab, the histories of the last ten tabs closed in each window, interactive pages within the view format's limits (at most 20,000
 nodes nested at most 128 deep, a text node counting as a node and a level; a page past them
 keeps its last good frame with a banner, or shows the error page), 6 images of a page loading at
 once and 256 in all, at most 64 queued clipboard, file or
@@ -1164,7 +1195,8 @@ for a web search), 16 KiB of a square's text and 64 KiB of all, 1 MiB for one ev
 eight entries for each side of a comparison.
 
 Closing a tab closes its runtime tab or its web view: its memory is released, its prompts go,
-and its GPU account is closed, with the scene's models released as its view is dropped.
+and its GPU account is closed, with the scene's models released as its view is dropped. Its history stays
+for as long as it [can be had again](#closed-tabs).
 
 ## The window test
 

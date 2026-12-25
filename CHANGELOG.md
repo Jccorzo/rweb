@@ -948,7 +948,15 @@ Nothing is on crates.io; every crate has `publish = false`.
     application's menus, a menu and a sheet of shortcuts (`secondary-?`) are made: new are those that dock,
     spread, move, resize and lock squares, those of the desks and of the bar's edge, and the one that goes
     to what a page asks for. `secondary-d`, `secondary-1` to `-9` and `secondary-alt` with an arrow are keys
-    of the browser's now. Find and devtools are in the menu, and have no button in a header any more.
+    of the browser's now. Find and devtools are in the menu, and have no button in a header any more;
+  - the keys other browsers have. `ctrl-tab` and `ctrl-shift-tab`, or `ctrl-pagedown` and `ctrl-pageup`, go
+    along the bar and round at its end, and a docked tab takes the place of the active square
+    (`Desks::to_step`). `f5` reloads and `f12` is for devtools, beside the keys they had.
+    `secondary-alt-enter` is for one square alone and back. The buttons of the mouse that go back and
+    forward do so in the square under the pointer;
+  - `secondary-shift-t` opens the tab closed last again (`closed`; `docs/BROWSER.md`, "Closed tabs"): the
+    last ten, with their history, the place in each page, the lock, the desk and the place in the bar
+    (`Tabs::to_reopen`, `StageMove::Reopen`, `BrowserTab::reopen`). It is in memory only.
 - `apps/rweb-browser`: the model of searches and AI services, without a window yet (`docs/BROWSER.md`,
   "Search and AI services"; `docs/SECURITY.md`, "AI services"):
   - `providers`: Kagi, Google, DuckDuckGo and a search of the user's own; Claude, Gemini, ChatGPT and a
