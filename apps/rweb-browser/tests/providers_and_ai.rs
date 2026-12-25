@@ -26,7 +26,9 @@ use rweb_browser::synthesis::{
     AiSquare, ComparedBy, Consensus, ConsensusState, ContextRefused, ScreenSquareSource,
     build_highlight_prompt, collect_screen_context,
 };
-use rweb_browser::tabs::{Chip, ChipState, Followed, Launched, Moved, NotLaunched, Place, Tabs};
+use rweb_browser::tabs::{
+    Chip, ChipState, Followed, Launched, Moved, NotLaunched, Place, Tabs, ToCompare,
+};
 use rweb_browser::web::TabKey;
 use rweb_protocol::frame::StreamFlags;
 use rweb_protocol::payload::RouteHeader;
@@ -509,7 +511,8 @@ fn what_two_services_answered_is_compared_by_a_third() {
         panic!("{:?}", consensus.state())
     };
     assert_eq!(summary.by, ComparedBy::Words);
-    assert_eq!(summary.instead.as_deref(), Some("the service answered 503"));
+    let instead = summary.instead.as_ref().map(ToString::to_string);
+    assert_eq!(instead.as_deref(), Some("Local answered with error 503"));
 }
 
 // --- Asking in a window's tabs -----------------------------------------------------------------
@@ -1896,7 +1899,7 @@ fn a_service_is_asked_to_compare_only_what_no_conversation_leaves_out() {
             panic!("{:?}", consensus.state())
         };
         assert_eq!(summary.by, ComparedBy::Words);
-        let why = summary.instead.as_ref().unwrap();
+        let why = summary.instead.as_ref().unwrap().to_string();
         assert!(why.contains("locked or left out"), "{why}");
         // The browser's own needs nobody.
         assert!(consensus.open(&w.tabs.ai_squares()));
@@ -1917,6 +1920,45 @@ fn a_service_is_asked_to_compare_only_what_no_conversation_leaves_out() {
     let ask = w.tabs.ask_to_compare(&mut consensus, service, &Keys);
     assert!(ask.is_none() && consensus.state() == &ConsensusState::Hidden);
     assert_eq!(w.service.asked().len(), before);
+}
+
+#[test]
+fn what_is_said_to_be_compared_is_what_goes() {
+    let mut w = Asking::new();
+    let hats = w.page("/hats", "a felt hat");
+    let of_page = w.passage(hats, "a felt hat");
+    for (prompt, passage) in [(AiPrompt::new("When?"), false), (of_page, true)] {
+        w.go(StageMove::OpenGroup(1));
+        assert_eq!(w.tabs.to_compare(), None);
+        let says = ["It is made of felt.", "It is a hat.", "It is so."];
+        let tabs = [ProviderId::Local, ProviderId::ChatGpt, ProviderId::Claude];
+        let tabs = tabs.map(|id| w.talk(id));
+        for n in 0..2 {
+            assert_eq!(w.tabs.to_compare(), None, "{n}");
+            w.ask(tabs[n], prompt.clone(), says[n]);
+        }
+        // The third was asked too, and has not answered.
+        let waits = w.tabs.ask(tabs[2], prompt, &Keys).unwrap();
+        let answers = tabs[..2].to_vec();
+        let told = Some(ToCompare { answers, passage });
+        assert_eq!(w.tabs.to_compare(), told);
+
+        let before = w.service.asked().len();
+        let (service, mut consensus) = (w.ai(ProviderId::Local), Consensus::default());
+        let ask = w.tabs.ask_to_compare(&mut consensus, service, &Keys);
+        w.service.says(200, CHAT_END);
+        let mut stream = ask.unwrap().send(&w.net);
+        while block_on(stream.next()).is_some() {}
+        let sent = w.sent_since(before);
+        for (n, says) in says.iter().enumerate() {
+            assert_eq!(sent.contains(says), n < 2, "{sent}");
+        }
+        assert_eq!(sent.contains("a felt hat"), passage, "{sent}");
+        drop(waits);
+        // One of them locked, there is nothing to compare.
+        w.go(StageMove::ToggleLock(tabs[1]));
+        assert_eq!(w.tabs.to_compare(), None);
+    }
 }
 
 #[test]

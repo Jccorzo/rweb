@@ -35,7 +35,7 @@ use crate::flight::{FlightDir, flights};
 use crate::tab::{BrowserTab, Nav, Revision, Slot};
 use crate::web::{TabKey, WebProfile, WebSurfaces};
 
-pub use asking::{Chip, ChipState, Followed, Goes, Launched, NotLaunched, Place};
+pub use asking::{Chip, ChipState, Followed, Goes, Launched, NotLaunched, Place, ToCompare};
 
 /// What came of a move ([`Tabs::apply_flying`]).
 #[derive(Clone, Debug, Default, PartialEq)]
