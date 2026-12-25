@@ -674,7 +674,7 @@ fn read_comparison(
 ///
 /// ```text
 ///   any ──the squares changed──▶ Ready, or Hidden when no two share a question
-///   Ready, Open ──compared──▶ Open
+///   Ready, Loading, Open ──compared──▶ Open
 ///   Ready, Open ──asked(n)──▶ Loading(n) ──answered(n)──▶ Open
 ///   Open, Loading ──closed──▶ Ready
 /// ```
@@ -784,19 +784,40 @@ impl Consensus {
     }
 
     /// Takes the squares on screen, whenever they or their conversations change. A comparison of
-    /// others, or of fewer answers, is gone.
+    /// others is gone. When another of the same squares has answered, the browser's own, while it is
+    /// open, is made anew with that answer; a service's is of fewer answers, and is gone too.
     pub fn look(&mut self, visible: &[AiSquare<'_>]) {
         let sharing = sharing(visible);
         let squares: Vec<_> = sharing
             .iter()
             .map(|s| (s.id, s.conversation.answer_to_query().is_some()))
             .collect();
-        if squares != self.squares {
-            self.squares = squares;
-            self.asked = None;
-            let providers = sharing.iter().map(|s| s.conversation.provider()).collect();
-            self.state.apply(ConsensusEvent::Changed(providers));
+        if squares == self.squares {
+            return;
         }
+        // Each is there still, and what had answered has.
+        let same = squares.len() == self.squares.len()
+            && squares
+                .iter()
+                .zip(&self.squares)
+                .all(|((id, answered), (was, had))| id == was && answered >= had);
+        self.squares = squares;
+        self.asked = None;
+        let anew = match &self.state {
+            ConsensusState::Open { summary, .. } if same && summary.by == ComparedBy::Words => {
+                compare(visible).map(|now| ConsensusSummary {
+                    instead: summary.instead.clone(),
+                    ..now
+                })
+            }
+            _ => None,
+        };
+        self.state.apply(match anew {
+            Some(summary) => ConsensusEvent::Compared(summary),
+            None => {
+                ConsensusEvent::Changed(sharing.iter().map(|s| s.conversation.provider()).collect())
+            }
+        });
     }
 
     /// Shows the browser's own comparison. Returns whether there are two whole answers to compare.
@@ -1527,13 +1548,82 @@ mod tests {
         // The same squares: it stays.
         c.look(&on_screen(&all[..2]));
         assert_eq!(shown(&c).shared, ["It is so."]);
-        // One more, which then answers.
+        // One more, which then answers: the browser's own is of its answer too.
         c.look(&on_screen(&all));
         assert_eq!(c.state(), &ready(&[Gemini, Local, Claude]));
         assert!(c.open(&on_screen(&all)));
+        assert_eq!(shown(&c).compared, [Gemini, Local]);
         all[2] = asked(Claude, "a", "It is not.");
         c.look(&on_screen(&all));
+        let anew = ConsensusState::Open {
+            providers: vec![Gemini, Local, Claude],
+            summary: compare(&on_screen(&all)).unwrap(),
+        };
+        assert_eq!(c.state(), &anew);
+        assert_eq!(shown(&c).compared, [Gemini, Local, Claude]);
+        assert_eq!(shown(&c).shared, [""; 0]);
+        // It is not opened by an answer when the user closed it.
+        c.close();
+        let waits = asked(Claude, "a", "");
+        let two = [all[0].clone(), all[1].clone(), waits];
+        c.look(&on_screen(&two));
+        c.look(&on_screen(&all));
         assert_eq!(c.state(), &ready(&[Gemini, Local, Claude]));
+        // Fewer answers, or as many of other squares: what is open is not of these.
+        assert!(c.open(&on_screen(&all)));
+        c.look(&on_screen(&two));
+        assert_eq!(c.state(), &ready(&[Gemini, Local, Claude]));
+        assert!(c.open(&on_screen(&two)));
+        let mut others = on_screen(&all);
+        others[0].id = 9;
+        c.look(&others);
+        assert_eq!(c.state(), &ready(&[Gemini, Local, Claude]));
+    }
+
+    #[test]
+    fn only_the_browser_s_own_comparison_goes_on_with_another_answer() {
+        let mut all = [
+            asked(Gemini, "a", "It is so."),
+            asked(Local, "a", "It is so."),
+            asked(Claude, "a", ""),
+        ];
+        let answered = asked(Claude, "a", "It is not.");
+        let ready = ConsensusState::Ready {
+            providers: vec![Gemini, Local, Claude],
+        };
+        // What a service said is of fewer answers, and it is asked again only when the user says so.
+        let mut said = Consensus::default();
+        let ask = said.ask(&on_screen(&all), service(Local), &Keys).unwrap();
+        brings(&mut said, ask.generation(), "## Shared\n- It is so.\n");
+        assert_eq!(shown(&said).by, ComparedBy::Provider(Local));
+        // One that is under way is of fewer too, and is given up.
+        let mut asking = Consensus::default();
+        let ask = asking.ask(&on_screen(&all), service(Local), &Keys).unwrap();
+        // The browser's stands in for one that failed, and says so still.
+        let mut instead = Consensus::default();
+        let none = instead.ask(&on_screen(&all), service(Gemini), &Keys);
+        assert!(none.is_none());
+        let why = shown(&instead).instead.clone();
+        assert!(why.is_some());
+
+        all[2] = answered;
+        said.look(&on_screen(&all));
+        assert_eq!(said.state(), &ready);
+        asking.look(&on_screen(&all));
+        assert_eq!(asking.state(), &ready);
+        assert!(!asking.apply(AiEvent::Text {
+            generation: ask.generation(),
+            text: "## Shared\n- It is so.\n".into()
+        }));
+        assert_eq!(asking.state(), &ready);
+        instead.look(&on_screen(&all));
+        assert_eq!(
+            shown(&instead),
+            &ConsensusSummary {
+                instead: why,
+                ..compare(&on_screen(&all)).unwrap()
+            }
+        );
     }
 
     #[test]
