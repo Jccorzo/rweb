@@ -529,6 +529,8 @@ pub enum AskRefused {
     /// The user locked or left out a square whose text goes with the question, or with one before it
     /// that the service never had: another conversation has to be started.
     Locked,
+    /// The tab shows no conversation: it was closed, or shows a page now.
+    NoConversation,
 }
 
 impl fmt::Display for AskRefused {
@@ -541,6 +543,7 @@ impl fmt::Display for AskRefused {
             Self::Locked => f.write_str(
                 "a square this was to be told of is locked or left out now: start another conversation",
             ),
+            Self::NoConversation => f.write_str("the conversation is closed"),
         }
     }
 }
@@ -642,17 +645,28 @@ impl AiConversation {
         if prompt.len() > MAX_TURN_BYTES {
             return Err(AskRefused::TooLong);
         }
+        self.takes(told_by(&prompt), locked)?;
+        self.stop();
+        self.turns.push(AiTurn::Question(prompt));
+        self.send(secrets)
+    }
+
+    /// Whether it takes another question now, when text of `squares` goes with it, and why not.
+    /// `locked` as in [`AiConversation::ask`].
+    pub(crate) fn takes(
+        &self,
+        mut squares: impl Iterator<Item = u64>,
+        locked: &dyn Fn(u64) -> bool,
+    ) -> Result<(), AskRefused> {
         // Room for the answer that is under way, the question and its answer.
         let under_way = usize::from(self.exchange.streaming().is_some());
         if self.turns.len() + under_way + 2 > MAX_TURNS {
             return Err(AskRefused::Full);
         }
-        if told_by(&prompt).any(locked) || self.new_to_the_service().any(locked) {
+        if squares.any(locked) || self.new_to_the_service().any(locked) {
             return Err(AskRefused::Locked);
         }
-        self.stop();
-        self.turns.push(AiTurn::Question(prompt));
-        self.send(secrets)
+        Ok(())
     }
 
     /// Asks the last question again, when no answer to it came. `locked` as in

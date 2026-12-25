@@ -13,6 +13,12 @@
 //! navigation or an answer that comes later finds its tab by id, on whatever desk it is
 //! ([`Tabs::tab`], [`Tabs::tab_mut`]). [`Tabs::new_tab`] and [`Tabs::select`] show one tab at a
 //! time, as a window without a stage does.
+//!
+//! What asks a search or an AI service something, and what opens a tab for an answer or a result, is
+//! in a part of its own (`asking`), with the one rule on what no service is told
+//! ([`Tabs::is_off_limits`]).
+
+mod asking;
 
 use std::rc::Rc;
 
@@ -28,6 +34,8 @@ use crate::find::{StageFind, StageFindEvent, StageSearch};
 use crate::flight::{FlightDir, flights};
 use crate::tab::{BrowserTab, Nav, Revision, Slot};
 use crate::web::{TabKey, WebProfile, WebSurfaces};
+
+pub use asking::{Chip, ChipState, Launched, NotLaunched, Place};
 
 /// What came of a move ([`Tabs::apply_flying`]).
 #[derive(Clone, Debug, Default, PartialEq)]
