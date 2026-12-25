@@ -17,7 +17,7 @@ use rweb_flow::flat::{FlatBlock, SegmentKind, plain_text};
 
 use crate::ai::{
     self, AiConversation, AiEvent, AiExchange, AiPrompt, Ask, MAX_TITLE_BYTES, PromptSource,
-    one_line, shortened,
+    one_line, seen, shortened,
 };
 use crate::page::PageFrame;
 use crate::providers::{AiService, ProviderId, SecretLookup};
@@ -121,7 +121,7 @@ impl<'a> ScreenSquareSource<'a> {
 
     /// Its title on one line, as a list of titles shows it.
     fn shown_title(&self) -> String {
-        let title = one_line(&self.title);
+        let title = one_line(&seen(&self.title));
         ai::cut(&title, MAX_TITLE_BYTES).to_owned()
     }
 
@@ -129,7 +129,7 @@ impl<'a> ScreenSquareSource<'a> {
     /// user in.
     fn told_url(&self) -> String {
         let url = self.url.split(['?', '#']).next().unwrap_or("");
-        ai::cut(&one_line(url), MAX_TITLE_BYTES).to_owned()
+        ai::cut(&one_line(&seen(url)), MAX_TITLE_BYTES).to_owned()
     }
 
     /// At most `max` bytes of its text. The one place it is read, and never when it is locked.
@@ -140,7 +140,7 @@ impl<'a> ScreenSquareSource<'a> {
         if max == 0 {
             return Ok(String::new());
         }
-        let text = (self.text)();
+        let text = seen(&(self.text)());
         Ok(ai::cut(text.trim(), max).trim_end().to_owned())
     }
 
@@ -224,14 +224,10 @@ pub fn collect_screen_context(
     snapshot
 }
 
-/// `selected` as a passage a service is told: without its control characters, and the white space
-/// around it.
+/// `selected` as a passage a service is told: what the user sees of it, without the white space around
+/// it.
 fn quoted(selected: &str) -> String {
-    let kept: String = selected
-        .chars()
-        .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
-        .collect();
-    kept.trim().to_owned()
+    seen(selected).trim().to_owned()
 }
 
 /// Whether the text the user selected is a passage they may want to ask about, neither a letter nor
@@ -591,7 +587,7 @@ pub fn consensus_prompt(visible: &[AiSquare<'_>]) -> Option<AiPrompt> {
             PromptSource {
                 title: s.conversation.provider().name().to_owned(),
                 url: String::new(),
-                text: ai::cut(text, room).to_owned(),
+                text: ai::cut(&seen(text), room).to_owned(),
                 squares,
             }
         })
@@ -1113,6 +1109,36 @@ mod tests {
         let long = "€".repeat(MAX_QUOTE_BYTES);
         let prompt = build_highlight_prompt(&source, &long).unwrap();
         assert_eq!(prompt.passage.unwrap().text.len(), MAX_QUOTE_BYTES / 3 * 3);
+    }
+
+    #[test]
+    fn what_nobody_sees_of_a_square_is_not_told() {
+        let hidden = "\u{e0042}\u{e0055}\u{e0059}";
+        let title = format!("Ha\u{200b}ts{hidden}\u{85}of\u{7} today");
+        let url = format!("https://a.test/\u{2066}x{hidden}");
+        let text = |text: String| ScreenSquareSource::new(1, &*title, &*url, move || text.clone());
+        let read =
+            collect_screen_context(2, &[text(format!("{hidden}\u{feff} a\u{ad} hat{hidden}"))]);
+        let told = &read.sources[0];
+        let told = [&told.title, &told.url, &told.text];
+        assert_eq!(told, ["Hats of today", "https://a.test/x", "a hat"]);
+        // What is left counts: for how much is read, for whether there is anything to read, and for
+        // what a passage is.
+        let long = "a\u{200b}".repeat(MAX_SQUARE_BYTES);
+        let read = collect_screen_context(2, &[text(long)]);
+        assert_eq!(read.sources[0].text.len(), MAX_SQUARE_BYTES);
+        let read = collect_screen_context(2, &[text(hidden.into())]);
+        assert_eq!((read.sources.len(), read.unread), (0, vec![1]));
+        assert!(!is_passage(hidden) && !is_passage(&format!("a{hidden}bc")));
+        let selected = format!("a{}hat", "\u{e0020}".repeat(MAX_QUOTE_BYTES));
+        assert!(is_passage(&selected));
+        let prompt = build_highlight_prompt(&text(String::new()), &selected).unwrap();
+        assert_eq!(prompt.passage.unwrap().text, "ahat");
+
+        // Nor does what one service wrote tell another more than the user reads.
+        let all = [Claude, Gemini].map(|id| asked(id, "a", &format!("It is so.{hidden}")));
+        let prompt = consensus_prompt(&on_screen(&all)).unwrap();
+        assert!(prompt.sources.iter().all(|s| s.text == "It is so."));
     }
 
     #[test]
