@@ -101,6 +101,37 @@ impl DockEdge {
     }
 }
 
+/// What a key does in the row of tabs in the bar, from the tab that has the keyboard there
+/// ([`Desk::after_key`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RowKey {
+    /// Goes to the tab before it.
+    Before,
+    /// Goes to the tab after it.
+    After,
+    /// Goes to the first one.
+    First,
+    /// Goes to the last one.
+    Last,
+    /// Closes it.
+    Close,
+}
+
+impl RowKey {
+    /// What the key `key` does in a bar at `edge`, if it is one of the row's: the arrows are those that
+    /// point along the row. A Mac calls the key delete that is backspace elsewhere.
+    pub fn named(key: &str, edge: DockEdge) -> Option<Self> {
+        Some(match (key, edge.is_side()) {
+            ("left", false) | ("up", true) => Self::Before,
+            ("right", false) | ("down", true) => Self::After,
+            ("home", _) => Self::First,
+            ("end", _) => Self::Last,
+            ("delete" | "backspace", _) => Self::Close,
+            _ => return None,
+        })
+    }
+}
+
 /// Which squares a narrow window shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum MobileStageMode {
@@ -178,6 +209,24 @@ impl Desk {
     /// Where `tab` is in the bar's order, if it is on this desk.
     pub fn index_of(&self, tab: TabKey) -> Option<usize> {
         self.tabs().position(|t| t == tab)
+    }
+
+    /// The tab that has the keyboard in the bar once `key` did what it does on tab `tab`: at an end of
+    /// the row the arrows go on at the other one, and a tab that closes leaves it to the next one, or
+    /// the one before. `None` when there is none: `tab` is not one of the desk's, or was its only one and
+    /// closes.
+    pub fn after_key(&self, key: RowKey, tab: TabKey) -> Option<TabKey> {
+        let (at, last) = (self.index_of(tab)?, self.len() - 1);
+        let to = match key {
+            RowKey::Before => at.checked_sub(1).unwrap_or(last),
+            RowKey::After if at == last => 0,
+            RowKey::After => at + 1,
+            RowKey::First => 0,
+            RowKey::Last => last,
+            RowKey::Close if at == last => at.checked_sub(1)?,
+            RowKey::Close => at + 1,
+        };
+        self.tabs().nth(to)
     }
 
     /// What is known of `tab`, if it is on this desk.
@@ -1489,6 +1538,40 @@ mod tests {
             go(&mut desks, StageMove::Close(tab));
         }
         assert!(!desks.is_locked(1) && desks.is_locked(2) && !desks.is_locked(3));
+    }
+
+    #[test]
+    fn the_keys_of_the_bar_go_from_tab_to_tab() {
+        use RowKey::{After, Before, Close, First, Last};
+        let desks = with_squares(3);
+        let after = |key| [1, 2, 3].map(|tab| desks.current().after_key(key, tab).unwrap());
+        assert_eq!(after(Before), [3, 1, 2]);
+        assert_eq!(after(After), [2, 3, 1]);
+        assert_eq!(after(First), [1; 3]);
+        assert_eq!(after(Last), [3; 3]);
+        assert_eq!(after(Close), [2, 3, 2]);
+        let alone = Desks::new();
+        for key in [Before, After, First, Last] {
+            assert_eq!(alone.current().after_key(key, 1), Some(1));
+        }
+        assert_eq!(alone.current().after_key(Close, 1), None);
+        assert_eq!(alone.current().after_key(First, 9), None, "it is gone");
+
+        let named = |edge| {
+            let keys = ["left", "right", "up", "down", "home", "end"];
+            keys.map(|key| RowKey::named(key, edge))
+        };
+        let (first, last) = (Some(First), Some(Last));
+        let along = [Some(Before), Some(After), None, None, first, last];
+        let down = [None, None, Some(Before), Some(After), first, last];
+        assert_eq!([DockEdge::Top, DockEdge::Bottom].map(named), [along; 2]);
+        assert_eq!([DockEdge::Left, DockEdge::Right].map(named), [down; 2]);
+        for key in ["delete", "backspace"] {
+            assert_eq!(RowKey::named(key, DockEdge::Top), Some(Close));
+        }
+        for key in ["enter", "space", "tab", "escape", "a"] {
+            assert_eq!(RowKey::named(key, DockEdge::Left), None, "{key}");
+        }
     }
 
     #[test]

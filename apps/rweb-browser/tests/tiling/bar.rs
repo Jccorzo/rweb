@@ -9,9 +9,9 @@ use std::sync::{Arc, Mutex};
 
 use gpui_kit::test::TestEventExt as _;
 use gpui_kit::{
-    DevicePixels, Font, FontId, FontMetrics, FontRun, FontWeight, GlyphId, Hsla, LineLayout,
-    Modifiers, NoopTextSystem, PlatformTextSystem, RenderGlyphParams, ScrollDelta, Size,
-    TextRenderingMode, point,
+    DevicePixels, Font, FontId, FontMetrics, FontRun, FontWeight, GlyphId, Hsla, KeyDownEvent,
+    Keystroke, LineLayout, Modifiers, NoopTextSystem, PlatformTextSystem, RenderGlyphParams,
+    ScrollDelta, Size, TextRenderingMode, point,
 };
 use rweb_browser::bsp::{STAGE_PAD_PX, TileRect};
 use rweb_browser::desks::DockEdge;
@@ -1289,6 +1289,42 @@ fn tab_on_to(h: &Harness, cx: &mut TestAppContext, id: impl Into<ElementId>) {
     panic!("Tab does not come to {id:?}");
 }
 
+/// Whether the pill of `tab` has the keyboard.
+fn on_the_pill(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> bool {
+    drawn(h, cx);
+    h.frame(cx, |w, _| {
+        let pill = w.try_find(("pill", tab));
+        pill.is_some_and(|pill| pill.focused() == Some(true))
+    })
+}
+
+/// Goes to the pill of `tab` with the keyboard: with Tab to the one of the row that it stops at, and on
+/// from there with an arrow.
+fn go_to_pill(h: &Harness, cx: &mut TestAppContext, tab: TabKey) {
+    let (row, is_rail) = h.update(cx, |w, _| {
+        let desks = w.tabs().desks();
+        let row: Vec<TabKey> = desks.current().tabs().collect();
+        (row, desks.bar_edge().is_side())
+    });
+    let mut presses = 0;
+    while !row.iter().any(|tab| on_the_pill(h, cx, *tab)) {
+        h.press(cx, "tab", 1);
+        presses += 1;
+        assert!(presses < 80, "Tab does not come to the row");
+    }
+    let mut presses = 0;
+    while !on_the_pill(h, cx, tab) {
+        h.press(cx, if is_rail { "down" } else { "right" }, 1);
+        presses += 1;
+        assert!(presses < row.len(), "the arrows do not come to {tab}");
+    }
+}
+
+/// The tabs of the desk in front, in the order of the bar.
+fn in_the_bar(h: &Harness, cx: &mut TestAppContext) -> Vec<TabKey> {
+    h.update(cx, |w, _| w.tabs().desks().current().tabs().collect())
+}
+
 /// Whether the bar has `id`.
 fn bar_has(h: &Harness, cx: &mut TestAppContext, id: &'static str) -> bool {
     drawn(h, cx);
@@ -1615,7 +1651,7 @@ async fn a_click_on_a_pill_counts_once(cx: &mut TestAppContext) {
     let by_mouse: fn(&Harness, &mut TestAppContext, TabKey) =
         |h, cx, tab| click_on(h, cx, ("pill", tab));
     let by_keyboard: fn(&Harness, &mut TestAppContext, TabKey) = |h, cx, tab| {
-        tab_on_to(h, cx, ("pill", tab));
+        go_to_pill(h, cx, tab);
         h.press(cx, "enter", 1);
         drawn(h, cx);
     };
@@ -1675,11 +1711,7 @@ async fn a_pill_closes_its_own_tab(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
     let (h, tabs) = squares(cx, &server, &["/draft", "/tall"]).await;
     let [one, two] = tabs[..] else { panic!() };
-    let open = |h: &Harness, cx: &mut TestAppContext| {
-        h.update(cx, |w, _| {
-            w.tabs().desks().current().tabs().collect::<Vec<_>>()
-        })
-    };
+    let open = in_the_bar;
     let shows = |h: &Harness, cx: &mut TestAppContext, tab: TabKey| {
         drawn(h, cx);
         h.frame(cx, |w, _| w.find(("pill-close", tab)).visible())
@@ -1720,15 +1752,13 @@ async fn a_pill_closes_its_own_tab(cx: &mut TestAppContext) {
     h.frame(cx, |w, cx| w.right_click(("pill", docked[2]), cx));
     assert_eq!(open(&h, cx), [one, two, docked[2], docked[3]]);
     assert_eq!((on_screen(&h, cx), active(&h, cx)), (vec![one, two], one));
-    // With the keyboard, for which the button shows too.
-    h.frame(cx, |w, cx| w.hover("stage", cx));
-    assert!(!shows(&h, cx, docked[2]));
-    tab_on_to(&h, cx, ("pill-close", docked[2]));
-    assert!(shows(&h, cx, docked[2]));
-    h.press(cx, "enter", 1);
+    // With the keyboard.
+    go_to_pill(&h, cx, docked[2]);
+    h.press(cx, "delete", 1);
     assert_eq!(open(&h, cx), [one, two, docked[3]]);
     assert_eq!(on_screen(&h, cx), [one, two]);
     // A square, by its button.
+    h.frame(cx, |w, cx| w.hover("stage", cx));
     close(&h, cx, one);
     assert_eq!((on_screen(&h, cx), active(&h, cx)), (vec![two], two));
     let places = h.update(cx, |w, _| w.bar_places());
@@ -1981,10 +2011,123 @@ async fn a_long_row_of_tabs_scrolls_the_active_one_into_sight(cx: &mut TestAppCo
     // The keyboard brings those into sight that it comes to, and the active one after it.
     stage(&h, cx, StageMove::SetDockEdge(DockEdge::Top));
     stage(&h, cx, StageMove::Solo(last));
-    tab_on_to(&h, cx, ("pill", more[2]));
+    go_to_pill(&h, cx, more[2]);
     assert!(shows(&h, cx, more[2]) && !shows(&h, cx, last));
     h.press(cx, "secondary-l", 1);
     assert!(shows(&h, cx, last));
+}
+
+#[gpui_kit::test]
+async fn the_row_of_tabs_is_one_stop_of_tab(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    let first = active(&h, cx);
+    let more = open_tabs(&h, cx, 3);
+    let [two, three, four] = more[..] else {
+        panic!()
+    };
+    stage(&h, cx, StageMove::Solo(three));
+    let has_it = |h: &Harness, cx: &mut TestAppContext| {
+        let mut on = in_the_bar(h, cx);
+        on.retain(|tab| on_the_pill(h, cx, *tab));
+        on
+    };
+    // How strong the border of the button is that is next to the row.
+    let on_new_tab = |h: &Harness, cx: &mut TestAppContext| {
+        drawn(h, cx);
+        h.frame(cx, |w, _| {
+            let at = w.find("new-tab").bounds();
+            boxes_at(w, at).iter().any(|q| q.border_color.a > 0.99)
+        })
+    };
+    for (edge, before, after, across) in [
+        (DockEdge::Top, "left", "right", ["up", "down"]),
+        (DockEdge::Right, "up", "down", ["left", "right"]),
+    ] {
+        stage(&h, cx, StageMove::SetDockEdge(edge));
+        // From the desks to that of the active tab, and from there to the button behind the row.
+        tab_on_to(&h, cx, ("desk", 2usize));
+        h.press(cx, "tab", 1);
+        assert_eq!(has_it(&h, cx), [three], "{edge:?}");
+        h.press(cx, "tab", 1);
+        assert!(has_it(&h, cx).is_empty() && on_new_tab(&h, cx), "{edge:?}");
+        h.press(cx, "shift-tab", 1);
+        // The arrows along the row go on in it, round at its ends, and show no tab.
+        for (key, tab) in [
+            (before, two),
+            (before, first),
+            (before, four),
+            (after, first),
+            (after, two),
+            ("end", four),
+            ("home", first),
+            (across[0], first),
+            (across[1], first),
+            ("shift-end", first),
+            (after, two),
+        ] {
+            h.press(cx, key, 1);
+            assert_eq!(has_it(&h, cx), [tab], "{edge:?}, {key}");
+            assert_eq!((on_screen(&h, cx), active(&h, cx)), (vec![three], three));
+        }
+        // It is the one stop as long as the keyboard is there, and then the active one is again.
+        h.press(cx, "tab", 1);
+        assert!(on_new_tab(&h, cx), "{edge:?}");
+        h.press(cx, "shift-tab", 1);
+        assert_eq!(has_it(&h, cx), [three], "{edge:?}");
+        h.press(cx, "tab", 1);
+    }
+}
+
+#[gpui_kit::test]
+async fn delete_closes_the_tab_the_keyboard_is_on_and_goes_on_to_the_next(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft"]).await;
+    let one = tabs[0];
+    let docked = open_tabs(&h, cx, 4);
+    let [two, three, four, five] = docked[..] else {
+        panic!()
+    };
+    stage(&h, cx, StageMove::Solo(one));
+    go_to_pill(&h, cx, three);
+    // The key held down closes no more than one.
+    let held = |h: &Harness, cx: &mut TestAppContext| {
+        h.frame(cx, |w, cx| {
+            let held = KeyDownEvent {
+                keystroke: Keystroke::parse("delete").unwrap(),
+                is_held: true,
+                prefer_character_input: false,
+            };
+            w.dispatch_event(held.to_platform_input(), cx);
+        });
+    };
+    for (key, left, to) in [
+        ("delete", vec![one, two, four, five], four),
+        ("backspace", vec![one, two, five], five),
+        // The last one leaves it to the one before.
+        ("delete", vec![one, two], two),
+    ] {
+        h.press(cx, key, 1);
+        held(&h, cx);
+        assert_eq!(in_the_bar(&h, cx), left);
+        assert!(on_the_pill(&h, cx, to), "{key}: {to}");
+        assert_eq!((on_screen(&h, cx), active(&h, cx)), (vec![one], one));
+    }
+    // The active one too: what comes in its place on the stage does not take the keyboard along.
+    h.press(cx, "home", 1);
+    h.press(cx, "delete", 1);
+    rest(&h, cx);
+    assert_eq!(in_the_bar(&h, cx), [two]);
+    assert!(on_the_pill(&h, cx, two));
+    // And the only one, which leaves an empty one.
+    h.press(cx, "delete", 1);
+    rest(&h, cx);
+    let left = in_the_bar(&h, cx);
+    assert!(left.len() == 1 && left != [two]);
+    assert!(on_the_pill(&h, cx, left[0]));
+    // A shortcut works from there.
+    h.press(cx, "secondary-l", 1);
+    assert!(is_typing(&h, cx, left[0]));
 }
 
 // --- What moves ---------------------------------------------------------------------------------

@@ -74,6 +74,9 @@
 //! section 17) are never one of them. A page's key counts only while the page has the focus, and
 //! does what a click on its node does.
 //!
+//! After everything in the pages Tab goes through the browser's own buttons, which do nothing with the
+//! keys that scroll.
+//!
 //! While a dialog, popover or menu of the page is open and the page has the focus, the keys that do
 //! something in one (section 18) do that first, before any shortcut: what they do is
 //! [`rweb_view::Controls::overlay_key`]'s to say. The window's own shortcuts all hold command or
@@ -305,8 +308,8 @@ struct TabUi {
     prompt_scroll: ScrollHandle,
     /// What it asked for when it was last drawn, and which of the answers had the focus.
     prompt_seen: Option<(PromptId, Option<usize>)>,
-    /// Its pill in the bar, and the button on that which closes it.
-    pill_focus: [FocusHandle; 2],
+    /// Its pill in the bar.
+    pill_focus: FocusHandle,
     document: Entity<DocumentFlow>,
     scene: Option<(TabId, Entity<Scene3dView>)>,
     shown: Option<(TabId, PageId)>,
@@ -848,7 +851,7 @@ impl BrowserWindow {
                     prompt_focus: [(); 3].map(|()| cx.focus_handle().tab_index(1).tab_stop(true)),
                     prompt_scroll: ScrollHandle::new(),
                     prompt_seen: None,
-                    pill_focus: [(); 2].map(|()| cx.focus_handle().tab_index(1).tab_stop(true)),
+                    pill_focus: cx.focus_handle().tab_index(1),
                     document,
                     scene: None,
                     shown: None,

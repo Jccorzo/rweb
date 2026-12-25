@@ -4,6 +4,8 @@
 //! What a page chose of all that is here is its title, and that is an element of its own: the shield
 //! of a locked tab, the dot of one that waits and the button that closes it are others beside it, so no
 //! title can draw one.
+//!
+//! The row of pills is one stop of Tab, and has keys of its own ([`crate::desks::RowKey`]).
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -12,14 +14,14 @@ use std::time::Duration;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Bounds, BoxShadow, ClickEvent, Context, Hsla, Pixels, Rgba, ScrollHandle,
-    SharedString, TestSupportExt as _, Window, canvas, div, px, rgba,
+    AnyElement, Bounds, BoxShadow, ClickEvent, Context, Hsla, KeyDownEvent, Pixels, Rgba,
+    ScrollHandle, SharedString, TestSupportExt as _, Window, canvas, div, px, rgba,
 };
 
 use super::BrowserWindow;
 use super::theme::{BAR_PX, Colors, Icon, RAIL_PX, chrome_button, icon, of_chrome, sign_button};
 use crate::bsp::TileRect;
-use crate::desks::{DockEdge, MobileStageMode, StageMove};
+use crate::desks::{DockEdge, MobileStageMode, RowKey, StageMove};
 use crate::tabs::Meanwhile;
 use crate::web::TabKey;
 
@@ -52,9 +54,8 @@ pub struct BarPlaces {
 /// scrolls it as they like.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct InSight {
-    active: TabKey,
-    /// The tab whose pill, or the button on it, the keyboard has.
-    held: Option<TabKey>,
+    /// The tab whose pill is to be seen.
+    tab: TabKey,
     /// Where the bar is, so where the row is and how long.
     bar: TileRect,
 }
@@ -92,10 +93,11 @@ impl BrowserWindow {
             .borrow_mut()
             .pills
             .retain(|tab, _| tabs.contains(tab));
-        self.bring_pill_into_sight(&tabs, window, cx);
+        let stop = self.stop_of_row(&tabs, window);
+        self.bring_pill_into_sight(stop, &tabs, window, cx);
         let pills: Vec<AnyElement> = tabs
             .iter()
-            .filter_map(|tab| self.render_pill(*tab, edge.is_side(), now, cx))
+            .filter_map(|tab| self.render_pill(*tab, *tab == stop, edge.is_side(), now, cx))
             .collect();
         let row = div()
             .id("pills")
@@ -162,31 +164,66 @@ impl BrowserWindow {
             .into_any_element()
     }
 
-    /// Scrolls the row of pills to the one the keyboard came to, or to that of the active tab when that is
-    /// another one than before or the bar changed: once, so that who scrolls on after that can.
+    /// The tab of `tabs` whose pill Tab goes to, the one of the row: the one the keyboard is on, or else
+    /// the active one. The keys of the row go on from there ([`BrowserWindow::pill_key`]).
+    fn stop_of_row(&self, tabs: &[TabKey], window: &Window) -> TabKey {
+        let has_keyboard = |tab: &TabKey| {
+            let ui = self.ui.get(tab);
+            ui.is_some_and(|ui| ui.pill_focus.is_focused(window))
+        };
+        let held = tabs.iter().copied().find(has_keyboard);
+        held.unwrap_or(self.active_id())
+    }
+
+    /// Scrolls the row of the pills of `tabs` to that of `tab` when that is another one than before or the
+    /// bar changed: once, so that who scrolls on after that can.
     fn bring_pill_into_sight(
         &mut self,
+        tab: TabKey,
         tabs: &[TabKey],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let held = tabs.iter().copied().find(|tab| {
-            let ui = self.ui.get(tab);
-            ui.is_some_and(|ui| ui.pill_focus.iter().any(|focus| focus.is_focused(window)))
-        });
-        let now = InSight {
-            active: self.active_id(),
-            held,
-            bar: self.bar_and_room(window).0,
-        };
-        let before = self.in_sight.replace(now);
-        if before == Some(now) {
+        let bar = self.bar_and_room(window).0;
+        let now = Some(InSight { tab, bar });
+        if std::mem::replace(&mut self.in_sight, now) == now {
             return;
         }
-        let came_to = held.filter(|_| before.is_none_or(|before| before.held != held));
-        let wanted = came_to.unwrap_or(now.active);
-        if let Some(at) = tabs.iter().position(|tab| *tab == wanted) {
+        if let Some(at) = tabs.iter().position(|t| *t == tab) {
             into_sight(&self.bar_scroll, at, window, cx);
+        }
+    }
+
+    /// Key `event` was pressed while the pill of tab `id` has the keyboard: what is one of the row's
+    /// ([`RowKey`]) goes on to another pill, or closes the tab.
+    fn pill_key(
+        &mut self,
+        id: TabKey,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let desks = self.tabs.desks();
+        let k = &event.keystroke;
+        let key = RowKey::named(&k.key, desks.bar_edge()).filter(|_| !k.modifiers.modified());
+        let Some(key) = key else { return };
+        cx.stop_propagation();
+        let mut to = desks.current().after_key(key, id);
+        if key == RowKey::Close {
+            if event.is_held {
+                // One tab for one press.
+                return;
+            }
+            self.close_tab_of(id, window, cx);
+            // After the last one there is an empty one.
+            to = to.or(Some(self.active_id()));
+        }
+        let to = to.and_then(|to| self.ui.get(&to));
+        if let Some(pill) = to.map(|ui| ui.pill_focus.clone()) {
+            // This is later than what a move of the stage wanted the focus for.
+            self.refocus = false;
+            self.take_focus(&pill, window, cx);
+            cx.notify();
         }
     }
 
@@ -258,10 +295,11 @@ impl BrowserWindow {
     }
 
     /// The pill of tab `id`: what it shows, whether it is on screen, and at `now` whether it just caught
-    /// its card.
+    /// its card. Tab goes to it if it is the `stop` of the row.
     fn render_pill(
         &self,
         id: TabKey,
+        stop: bool,
         rail: bool,
         now: Duration,
         cx: &Context<Self>,
@@ -283,9 +321,10 @@ impl BrowserWindow {
             PillLook::OnScreen | PillLook::Active => inverted,
         };
         let title = SharedString::from(tab.title());
-        let [pill, close] = ui.pill_focus.clone();
+        let pill = ui.pill_focus.clone().tab_stop(stop);
         let close = sign_button(("pill-close", id), "×", "Close tab", written)
-            .track_focus(&close)
+            // The keyboard closes a tab from its pill.
+            .tab_stop(false)
             .size(px(18.))
             .rounded_full()
             .when(!active, |d| {
@@ -302,7 +341,10 @@ impl BrowserWindow {
             .test_support()
             .aria_label(title.clone())
             .aria_selected(look != PillLook::Docked)
-            .group(PILL);
+            .group(PILL)
+            .on_key_down(cx.listener(move |this, event, window, cx| {
+                this.pill_key(id, event, window, cx);
+            }));
         let element = of_chrome(element, colors)
             .track_focus(&pill)
             .focus_visible(move |s| s.border_color(colors.text).shadow(ring(colors)))

@@ -828,6 +828,15 @@ closed, web views shown and hidden, timers set, a search result loaded.
   square that is not active stays in it and gets the focus when the square is made active, unless the
   user goes to something in it themselves. Text that an input method was composing stands as it is when
   the field loses the focus.
+- **Tab and the browser's own.** After the last control of the last page Tab goes on through the browser's
+  buttons in the order they have in the window: the desks, the row of tabs and what is behind it before the
+  headers, or after them where the bar is below or right of the stage; and square by square the header, the
+  answers to what its page asks for and the rows below them. Then it is at the first control of the first
+  page again. Shift+Tab goes the other way. The row of tabs is one stop: the pill of the active tab. From there the
+  arrows go from pill to pill, left and right in a bar and up and down in a rail, and on at the other end
+  after the last one; Home and End go to the first and the last. Enter or Space shows the tab, and Delete
+  (or Backspace, which is the delete key of a Mac) closes it and goes on to the next one, or to the one before
+  (`Desk::after_key`). On a button the keys that scroll a page do nothing.
 - **On the way.** A square that is not drawn yet has no focus: the window has it, so every shortcut works,
   and the active square has it again when it lands, unless the user went to something else meanwhile. The
   keys that bring the user into it (its address, find, a prompt) have it land at once. An address half
@@ -1027,7 +1036,9 @@ does in the active tab.
 | `home`, `end`, `secondary-up`, `secondary-down` | Scroll to the beginning, to the end |
 
 The keys that scroll are a page's after what has the focus: a text field keeps every one of them,
-and `space` presses a focused button, disclosure, checkbox or link, and a box that is clicked.
+and `space` presses a focused button, disclosure, checkbox or link, and a box that is clicked. While a
+button of the browser's has the focus they scroll nothing; the arrows, `home`, `end` and `delete` are keys
+of the row of tabs while it has it ([above](#the-stage-in-the-window)).
 
 They are bound from the vocabulary's list of keys no page may bind (`docs/VIEW.md`, section 12), so
 a page that names one of them for itself is refused when it is read. The keys an interactive page
