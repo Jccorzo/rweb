@@ -566,8 +566,10 @@ find bar, and the bar and the devtools drawer are the window's.
 3. **URL bar.** Shows which engine shows the page (a badge, `Rust` or `HTML`), the security
    state (`https`, or `dev http` for plain HTTP to loopback), the host in bold and the path
    after it. A host with less room than it needs is cut at its beginning, for its end says whose site it is
-   and anyone can choose how theirs begins. The badge is derived from the tab
-   each time it is drawn. Clicking it opens a
+   and anyone can choose how theirs begins. Until something came back from the site
+   (`BrowserTab::is_reached`) the badge is faint and says that there is no page yet, and `https` does not
+   have the colour of a connection that is protected; nothing moves when they change. The badge is derived
+   from the tab each time it is drawn. Clicking it opens a
    popover naming the engine (`Rust page, shown by the Rust engine` or `HTML page, shown by the
    system web view`), the fallback policy's mode and the number of known Rust origins; in a debug
    build, an HTML page's popover offers "Open web inspector". Escape or Close closes it. It is in one of four states, derived each time from what

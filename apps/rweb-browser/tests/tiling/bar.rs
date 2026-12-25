@@ -9,9 +9,9 @@ use std::sync::{Arc, Mutex};
 
 use gpui_kit::test::TestEventExt as _;
 use gpui_kit::{
-    DevicePixels, Font, FontId, FontMetrics, FontRun, FontWeight, GlyphId, LineLayout, Modifiers,
-    NoopTextSystem, PlatformTextSystem, RenderGlyphParams, ScrollDelta, Size, TextRenderingMode,
-    point,
+    DevicePixels, Font, FontId, FontMetrics, FontRun, FontWeight, GlyphId, Hsla, LineLayout,
+    Modifiers, NoopTextSystem, PlatformTextSystem, RenderGlyphParams, ScrollDelta, Size,
+    TextRenderingMode, point,
 };
 use rweb_browser::bsp::{STAGE_PAD_PX, TileRect};
 use rweb_browser::desks::DockEdge;
@@ -24,10 +24,11 @@ use rweb_runtime::guest::ModuleHash;
 use super::*;
 
 /// The fonts of a test window that keep what is written with them: its lines in bold as they were laid
-/// out, each cut where it is cut.
+/// out, each cut where it is cut, and the colours of all of its letters.
 #[derive(Clone, Default)]
 struct Written {
     bold: Arc<Mutex<Vec<String>>>,
+    colors: Arc<Mutex<Vec<Hsla>>>,
 }
 
 impl Written {
@@ -44,6 +45,13 @@ impl Written {
         let mut lines = std::mem::take(&mut *self.bold.lock().unwrap());
         lines.retain(|line| line.contains('…'));
         lines
+    }
+
+    /// Whether anything was written in green since this was asked last.
+    fn in_green(&self) -> bool {
+        let colors = std::mem::take(&mut *self.colors.lock().unwrap());
+        let green = |c: &Hsla| c.s > 0.3 && (0.3..0.45).contains(&c.h);
+        colors.iter().any(green)
     }
 }
 
@@ -93,6 +101,10 @@ impl PlatformTextSystem for Written {
     }
     fn recommended_rendering_mode(&self, font: FontId, size: Pixels) -> TextRenderingMode {
         NoopTextSystem.recommended_rendering_mode(font, size)
+    }
+    fn glyph_dilation_for_color(&self, color: Hsla) -> u8 {
+        self.colors.lock().unwrap().push(color);
+        0
     }
 }
 
@@ -539,6 +551,62 @@ async fn a_notice_is_a_few_lines_that_begin_with_the_browsers_words(cx: &mut Tes
     assert!(said.starts_with("Not opened: "), "{said}");
     push(&h, cx, one, "notice-dismiss");
     assert!(at(&h, cx, one, "notice").is_none());
+}
+
+#[gpui_kit::test]
+async fn a_connection_is_shown_as_protected_once_the_site_was_heard_from(cx: &mut TestAppContext) {
+    let written = Written::default();
+    let cx = &mut written.program(cx);
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    let tab = active(&h, cx);
+    let engine = |h: &Harness, cx: &mut TestAppContext| {
+        // What the popover says is what the badge says.
+        push(h, cx, tab, "engine-badge");
+        let says = label(h, cx, tab, "engine-badge");
+        let more = label(h, cx, tab, "engine-info");
+        assert_eq!(more.lines().next(), Some(&*says));
+        push(h, cx, tab, "engine-info-close");
+        says
+    };
+    let green = |h: &Harness, cx: &mut TestAppContext| {
+        written.in_green();
+        drawn(h, cx);
+        written.in_green()
+    };
+    let places = |h: &Harness, cx: &mut TestAppContext| {
+        ["engine-badge", "security", "url-host"].map(|id| at(h, cx, tab, id))
+    };
+    // Its name may not exist: nothing has come back yet.
+    let (answer, body) = scripted::Answer::fed();
+    server.answer_url(&format!("{LONG}/signin"), answer);
+    h.update(cx, |w, cx| w.open_address(LONG, "/signin", cx));
+    cx.run_until_parked();
+    drawn(&h, cx);
+    let was = places(&h, cx);
+    assert_eq!(label(&h, cx, tab, "security"), "https");
+    assert!(!green(&h, cx));
+    assert!(engine(&h, cx).starts_with("No page yet"));
+    let faint = border(&h, cx, tab, "engine-badge");
+    push(&h, cx, tab, "stop");
+    drop(body);
+    assert!(!green(&h, cx) && engine(&h, cx).starts_with("No page yet"));
+
+    let page = fixture::page_stream("/tall", CapabilityMask::EMPTY);
+    serve_long(&server, "/signin", &page);
+    h.update(cx, |w, cx| w.open_address(LONG, "/signin", cx));
+    h.ready(cx).await;
+    drawn(&h, cx);
+    assert!(green(&h, cx));
+    assert!(engine(&h, cx).starts_with("Rust page"));
+    assert!(border(&h, cx, tab, "engine-badge") > faint);
+    assert_eq!(places(&h, cx), was, "nothing moves for that");
+
+    // One where nobody answers, after it.
+    h.update(cx, |w, cx| w.open_address("https://nobody.test", "/", cx));
+    until_it_failed(&h, cx).await;
+    assert!(!green(&h, cx) && engine(&h, cx).starts_with("No page yet"));
+    cx.quit();
 }
 
 #[gpui_kit::test]

@@ -372,7 +372,8 @@ impl BrowserWindow {
         on_hover(reload, true, colors).into_any_element()
     }
 
-    /// Which engine shows the page: what is known of it opens with it.
+    /// Which engine shows the page, or, fainter, which one is asked for it: what is known of it opens
+    /// with it.
     fn engine_badge_button(
         &self,
         id: TabKey,
@@ -380,13 +381,17 @@ impl BrowserWindow {
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let colors = self.colors();
-        let badge = tab.engine_badge()?;
+        let (badge, is_reached) = (tab.engine_badge()?, tab.is_reached());
+        let says = badge.meaning(is_reached);
         Some(
-            chrome_button("engine-badge", badge.label(), badge.description(), colors)
+            chrome_button("engine-badge", badge.label(), says, colors)
                 .px(px(5.))
                 .py_0()
                 .text_size(px(11.))
-                .border_color(colors.line_strong)
+                .map(|d| match is_reached {
+                    true => d.border_color(colors.line_strong),
+                    false => d.border_color(colors.line).text_color(colors.faint),
+                })
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_engine_info_of(id, cx)))
                 .into_any_element(),
         )
@@ -430,8 +435,9 @@ impl BrowserWindow {
                 .pl(px(4.))
                 .text_size(px(11.))
                 .text_color(match security {
-                    Security::Https => colors.secure,
-                    Security::LoopbackHttp => colors.faint,
+                    // Of a site nobody heard from it is only how the connection would be protected.
+                    Security::Https if tab.is_reached() => colors.secure,
+                    Security::Https | Security::LoopbackHttp => colors.faint,
                 })
                 .child(security.label())
                 .into_any_element()
