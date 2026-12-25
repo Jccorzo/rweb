@@ -35,6 +35,9 @@ pub const MIN_QUOTE_BYTES: usize = 4;
 /// The longest passage that is asked about, in bytes: a longer one is cut.
 pub const MAX_QUOTE_BYTES: usize = 1024;
 
+/// The longest selection that is taken for a passage ([`is_passage`]), in characters.
+pub const MAX_PASSAGE_CHARS: usize = 280;
+
 // --- Reading the squares ----------------------------------------------------------------------
 
 /// A square on screen, as it can be read. Its text is taken only when it is asked for.
@@ -156,6 +159,8 @@ impl<'a> ScreenSquareSource<'a> {
 pub enum ContextRefused {
     /// The user locked it, or a square that its conversation was told of.
     SquareLocked,
+    /// It is not on screen: it was closed, or docked, or its desk is not in front.
+    NotOnScreen,
     /// The passage is shorter than [`MIN_QUOTE_BYTES`].
     TooShort,
 }
@@ -166,6 +171,7 @@ impl std::fmt::Display for ContextRefused {
             Self::SquareLocked => {
                 "this square is locked, or was told of one that is: no AI service gets anything of it"
             }
+            Self::NotOnScreen => "this square is not on screen",
             Self::TooShort => "select more text to ask about",
         })
     }
@@ -187,6 +193,8 @@ pub struct ScreenContextSnapshot {
     pub muted_titles: Vec<String>,
     /// The titles of those with no text the browser can read, or none left room for.
     pub unread_titles: Vec<String>,
+    /// The ids of the tabs that [`unread_titles`](Self::unread_titles) names, in its order.
+    pub unread: Vec<u64>,
 }
 
 /// Reads the squares `visible` for the one of tab `requester`: at most [`MAX_SQUARE_BYTES`] of
@@ -206,6 +214,7 @@ pub fn collect_screen_context(
             let text = square.read(room.min(MAX_SQUARE_BYTES)).unwrap_or_default();
             if text.is_empty() {
                 snapshot.unread_titles.push(square.shown_title());
+                snapshot.unread.push(square.id);
             } else {
                 room -= text.len();
                 snapshot.sources.push(square.source(text));
@@ -213,6 +222,25 @@ pub fn collect_screen_context(
         }
     }
     snapshot
+}
+
+/// `selected` as a passage a service is told: without its control characters, and the white space
+/// around it.
+fn quoted(selected: &str) -> String {
+    let kept: String = selected
+        .chars()
+        .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
+        .collect();
+    kept.trim().to_owned()
+}
+
+/// Whether the text the user selected is a passage they may want to ask about, neither a letter nor
+/// a page: [`MIN_QUOTE_BYTES`] at the least, [`MAX_PASSAGE_CHARS`] at the most, and none that
+/// [`build_highlight_prompt`] would refuse as too short, or cut.
+pub fn is_passage(selected: &str) -> bool {
+    let quote = quoted(selected);
+    (MIN_QUOTE_BYTES..=MAX_QUOTE_BYTES).contains(&quote.len())
+        && quote.chars().count() <= MAX_PASSAGE_CHARS
 }
 
 /// The question about the passage `quote` the user selected in `source`: refused when it is
@@ -224,11 +252,8 @@ pub fn build_highlight_prompt(
     if source.locked {
         return Err(ContextRefused::SquareLocked);
     }
-    let quote: String = quote
-        .chars()
-        .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
-        .collect();
-    let quote = ai::cut(quote.trim(), MAX_QUOTE_BYTES).trim_end();
+    let quote = quoted(quote);
+    let quote = ai::cut(&quote, MAX_QUOTE_BYTES).trim_end();
     if quote.len() < MIN_QUOTE_BYTES {
         return Err(ContextRefused::TooShort);
     }
@@ -1003,6 +1028,7 @@ mod tests {
             ]
         );
         assert_eq!(snapshot.unread_titles, ["Web"]);
+        assert_eq!(snapshot.unread, [3]);
         // A page says what its title and its address are: no more is told than fits.
         let long = "é".repeat(MAX_TITLE_BYTES);
         let square = ScreenSquareSource::new(1, &*long, format!("https://{long}"), || "a".into());
@@ -1026,6 +1052,7 @@ mod tests {
             "{all}"
         );
         assert_eq!(sizes.len() + snapshot.unread_titles.len(), 6);
+        assert_eq!(snapshot.unread, [5, 6]);
         // One with no room left for it is not read at all.
         let read = Cell::new(false);
         let mut squares = squares;
@@ -1033,13 +1060,9 @@ mod tests {
             read.set(true);
             "a".into()
         }));
-        assert_eq!(
-            collect_screen_context(9, &squares)
-                .unread_titles
-                .last()
-                .unwrap(),
-            "Last"
-        );
+        let snapshot = collect_screen_context(9, &squares);
+        assert_eq!(snapshot.unread_titles.last().unwrap(), "Last");
+        assert_eq!(snapshot.unread, [5, 6, 7]);
         assert!(!read.get());
     }
 
@@ -1069,6 +1092,38 @@ mod tests {
         let long = "€".repeat(MAX_QUOTE_BYTES);
         let prompt = build_highlight_prompt(&source, &long).unwrap();
         assert_eq!(prompt.passage.unwrap().text.len(), MAX_QUOTE_BYTES / 3 * 3);
+    }
+
+    #[test]
+    fn a_passage_is_neither_a_letter_nor_a_page() {
+        let long = "é".repeat(MAX_PASSAGE_CHARS);
+        for passage in [
+            "abcd",
+            "é€",
+            " a hat \n",
+            "a hat\n\na coat",
+            // What is around it, and is not told, does not count.
+            &format!("\n\n \u{7}{long}{}", " ".repeat(MAX_QUOTE_BYTES)),
+            &"😀".repeat(MAX_QUOTE_BYTES / 4),
+        ] {
+            assert!(is_passage(passage), "{passage}");
+            // All of it is asked about.
+            let prompt = build_highlight_prompt(&square(1, "Hats", ""), passage).unwrap();
+            let told = prompt.passage.unwrap().text;
+            assert_eq!(told, passage.replace('\u{7}', "").trim());
+        }
+        for other in [
+            "",
+            "abc",
+            "  abc  ",
+            "a\0b\0c",
+            "\n\n\n\n\n",
+            &format!("{long}a"),
+            // Fewer characters than that, and more than is asked about.
+            &"😀".repeat(MAX_QUOTE_BYTES / 4 + 1),
+        ] {
+            assert!(!is_passage(other), "{other}");
+        }
     }
 
     #[test]

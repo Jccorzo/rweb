@@ -731,7 +731,27 @@ impl AiConversation {
     /// A link in it is the service's: a host's name alone can say what the service was told, so
     /// whoever draws it asks and opens nothing ahead of the user's click.
     pub fn to_document(&self) -> Document {
+        let mut document = Document::new().blocks(self.drawn().0);
+        document.title = self.first().map(|prompt| {
+            let line = prompt.question.trim().lines().next().unwrap_or("");
+            match &prompt.passage {
+                Some(p) => format!("{line} “{}”", shortened(&p.text, MAX_TITLE_BYTES)),
+                None => line.to_owned(),
+            }
+        });
+        document
+    }
+
+    /// The block of [`AiConversation::to_document`] that is the heading of the last question, when
+    /// there is one: where its reader goes when it was asked.
+    pub fn last_question_block(&self) -> Option<usize> {
+        self.drawn().1
+    }
+
+    /// The blocks of the document, and which of them is the heading of the last question.
+    fn drawn(&self) -> (Vec<DocBlock>, Option<usize>) {
         let mut out = Vec::new();
+        let mut last = None;
         let note = |text: &str| DocBlock::paragraph([InlineSpan::emphasis(text)]);
         let written = |lines: std::str::Lines<'_>| -> Vec<DocBlock> {
             lines
@@ -743,6 +763,7 @@ impl AiConversation {
             match turn {
                 AiTurn::Question(prompt) => {
                     let mut lines = prompt.question.trim().lines();
+                    last = Some(out.len());
                     out.push(DocBlock::heading(2, lines.next().unwrap_or("")));
                     out.extend(written(lines));
                     if let Some(passage) = &prompt.passage {
@@ -768,15 +789,7 @@ impl AiConversation {
                 out.push(note(&format!("No answer: {error}.")));
             }
         }
-        let mut document = Document::new().blocks(out);
-        document.title = self.first().map(|prompt| {
-            let line = prompt.question.trim().lines().next().unwrap_or("");
-            match &prompt.passage {
-                Some(p) => format!("{line} “{}”", shortened(&p.text, MAX_TITLE_BYTES)),
-                None => line.to_owned(),
-            }
-        });
-        document
+        (out, last)
     }
 }
 
@@ -1498,6 +1511,49 @@ mod tests {
                 .block(DocBlock::text("So"))
                 .block(note("No answer: the answer stopped before its end."))
         );
+    }
+
+    #[test]
+    fn the_last_question_is_where_its_heading_is() {
+        let mut c = talk(ProviderId::Local);
+        assert_eq!(c.last_question_block(), None);
+        let is_at = |c: &AiConversation, question: &str, at: usize| {
+            assert_eq!(c.last_question_block(), Some(at));
+            let heading = &c.to_document().blocks[at];
+            assert_eq!(heading, &DocBlock::heading(2, question));
+        };
+        // What is before it: a passage, titles, lines of the question, and an answer with headings
+        // of its own and a note.
+        let passage = PromptSource {
+            title: "Hats".into(),
+            text: "a hat\n\na coat".into(),
+            ..Default::default()
+        };
+        let asked = c.ask(
+            AiPrompt::new("One\ntwo\nthree").about(passage),
+            &NONE,
+            &|_| false,
+        );
+        let n = asked.unwrap().generation();
+        is_at(&c, "One", 0);
+        assert!(c.apply(text(n, "## Four\n\nfive\n\n- six\n- seven")));
+        is_at(&c, "One", 0);
+        // One that overtakes it, waits, fails and is asked again.
+        let n = c
+            .ask(AiPrompt::new("Eight"), &NONE, &|_| false)
+            .unwrap()
+            .generation();
+        is_at(&c, "Eight", 9);
+        assert!(c.apply(text(n, "nine\n\n## Ten")));
+        is_at(&c, "Eight", 9);
+        assert!(!c.apply(AiEvent::Failed {
+            generation: n,
+            error: AiError::Cut
+        }));
+        is_at(&c, "Eight", 9);
+        // The next is after it, though it got no answer.
+        exchange(&mut c, "Eleven", "twelve");
+        is_at(&c, "Eleven", 10);
     }
 
     #[test]
