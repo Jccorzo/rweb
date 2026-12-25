@@ -271,7 +271,7 @@ impl BrowserWindow {
     /// What has the focus while nothing else does.
     fn free_focus(&self) -> FocusHandle {
         let several = self.tabs.desks().on_screen().len() > 1;
-        let square = self.front().filter(|_| several);
+        let square = self.front().filter(|id| several && !self.in_the_air(*id));
         let square = square.and_then(|id| self.ui.get(&id));
         square.map_or(&self.focus, |ui| &ui.square_focus).clone()
     }
@@ -314,7 +314,7 @@ impl BrowserWindow {
                 };
             }
         }
-        if self.refocus && self.front().is_none() {
+        if self.refocus && self.front().is_none_or(|id| self.in_the_air(id)) {
             self.take_focus(&self.focus.clone(), window, cx);
             self.refocus = false;
         }
@@ -341,11 +341,10 @@ impl BrowserWindow {
         let mut fields = self.ui.iter();
         if let Some((id, _)) = fields.find(|(_, ui)| has_focus(&ui.url, window, cx)) {
             let typing = self.tabs.tab(*id).is_some_and(|t| t.typing().is_text());
-            return !typing || !self.tabs.desks().is_on_screen(*id);
+            return !typing || !self.is_drawn(*id);
         }
         if has_focus(&self.find_input, window, cx) {
-            return !matches!(self.find, FindBar::Open { .. })
-                || !self.tabs.desks().is_on_screen(self.active_id());
+            return !matches!(self.find, FindBar::Open { .. }) || !self.is_drawn(self.active_id());
         }
         // All that is in the window is in its key context, and what the last frame did not draw in
         // none. What was given the focus since is drawn by the next one.
@@ -362,9 +361,8 @@ impl BrowserWindow {
     fn square_with_focus(&self, window: &Window, cx: &App) -> Option<TabKey> {
         let mut on_screen = self.tabs.desks().on_screen().into_iter();
         on_screen.find(|id| {
-            self.ui.get(id).is_some_and(|ui| {
-                ui.focused(window, cx).is_some() || has_focus(&ui.url, window, cx)
-            })
+            let ui = self.ui.get(id).filter(|_| !self.in_the_air(*id));
+            ui.is_some_and(|ui| ui.focused(window, cx).is_some() || has_focus(&ui.url, window, cx))
         })
     }
 
@@ -435,7 +433,7 @@ impl BrowserWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let moved = self.front().filter(|id| {
+        let moved = self.front().filter(|id| self.is_drawn(*id)).filter(|id| {
             let Some((ui, page)) =
                 (self.ui.get(id)).and_then(|ui| Some((ui, ui.scrolls.as_ref()?)))
             else {
@@ -513,6 +511,7 @@ impl BrowserWindow {
         let ui = self.ui.get(&id);
         let on_page = || ui.is_some_and(|ui| ui.focused(window, cx).is_some());
         self.front() == Some(id)
+            && !self.in_the_air(id)
             && self.engine_info != Some(id)
             && (self.focus_is_free(window) || on_page())
     }

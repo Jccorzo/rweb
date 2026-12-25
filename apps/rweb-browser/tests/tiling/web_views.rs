@@ -205,7 +205,7 @@ async fn a_web_view_that_comes_on_the_screen_shows_in_its_place(cx: &mut TestApp
         assert!(!first.is_visible(), "it was not placed yet");
         assert!(second.is_visible(), "the other stays");
     });
-    drawn(&h, cx);
+    rest(&h, cx);
     assert!(first.is_visible() && first.bounds().width < wide.width / 1.9);
     let calls = first.take_calls();
     let shown = calls.iter().position(|c| *c == Call::SetVisible(true));

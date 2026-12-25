@@ -1,5 +1,7 @@
 //! What the browser says of a page to who asks: the engine popover and the devtools drawer.
 
+use std::time::Duration;
+
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, Context, FontWeight, SharedString, TestSupportExt as _, Window, div, px,
@@ -80,7 +82,7 @@ impl BrowserWindow {
         )
     }
 
-    pub(super) fn render_devtools(&self, window: &Window) -> Option<AnyElement> {
+    pub(super) fn render_devtools(&self, now: Duration, window: &Window) -> Option<AnyElement> {
         if !self.devtools.is_open() {
             return None;
         }
@@ -133,7 +135,7 @@ impl BrowserWindow {
             div()
                 .id("devtools")
                 .test_support()
-                .map(|d| match self.is_framed() {
+                .map(|d| match self.is_framed(now) {
                     true => d.flex_none().h(px(self.drawer_px(window))),
                     // It gives way to the rows of the one square.
                     false => d.h(px(DEVTOOLS_PX)),
