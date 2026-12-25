@@ -58,6 +58,15 @@
 //! address and no history. Each question is a request of its own, which goes on in the bar and behind
 //! another desk, and ends with what wanted it. A window that asks nothing has no network for this.
 //!
+//! The text of the squares beside it goes with a question typed there, but for those the user locked or
+//! had it leave out: the footer has a chip for each.
+//!
+//! # Links
+//!
+//! A link of a document, of an interactive page or of an answer opens where [`Tabs::follow`] says: in its
+//! square, or in another one beside it, as a result of a search and what the user clicks with the middle
+//! button or with the secondary key held.
+//!
 //! # Overlays
 //!
 //! An overlay of the browser's ([`Overlay`]: the engine popover of the URL bar's badge, the menu, the
@@ -156,7 +165,7 @@ use crate::embedder::BrowserEmbedder;
 use crate::find::{FindBar, FindEvent};
 use crate::layers::{Overlay, covers};
 use crate::scroll::Key;
-use crate::tab::{BrowserTab, Slot};
+use crate::tab::{BrowserTab, Revision, Slot};
 use crate::tabs::Tabs;
 use crate::urlbar::{Typing, TypingEvent};
 use crate::web::{TabKey, WebSurfaces};
@@ -352,6 +361,9 @@ struct TabUi {
     talk: Option<Talk>,
     /// The field for its next question.
     question: Option<Question>,
+    /// The squares that had no text to go with its last question, with what they showed then
+    /// ([`Tabs::chips`]).
+    unread: Vec<(TabKey, Revision)>,
     /// The text fields of the interactive page shown.
     inputs: page::PageInputs,
     /// The images of the page shown.
@@ -898,6 +910,7 @@ impl BrowserWindow {
                     shown: None,
                     talk: None,
                     question: None,
+                    unread: Vec::new(),
                     inputs: page::PageInputs::default(),
                     images: images::PageImages::default(),
                     texts: TextViews::new(window),

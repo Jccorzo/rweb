@@ -61,6 +61,15 @@ impl BrowserWindow {
             });
             (target, wait)
         });
+        if self
+            .tabs
+            .tab(id)
+            .and_then(BrowserTab::conversation)
+            .is_some()
+        {
+            // The footer says where it leads.
+            cx.notify();
+        }
     }
 
     /// The pointer came over link `href` of tab `id`'s interactive page, or left it. Each of
