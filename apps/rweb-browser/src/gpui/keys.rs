@@ -1404,8 +1404,16 @@ mod tests {
         press(cx, "secondary-alt-i");
         assert!(view.update(cx, |w, _| w.devtools.is_open()));
         assert!(drags(cx));
+        // The composer opens over it by the key that is the browser's own, and goes after it.
+        let asks = |cx: &mut TestAppContext| view.update(cx, |w, _| w.composer_open());
+        press(cx, "secondary-k");
+        assert!(!asks(cx));
+        press(cx, "secondary-t");
+        assert!(asks(cx) && drags(cx));
         press(cx, "escape");
-        assert!(!drags(cx));
+        assert!(asks(cx) && !drags(cx));
+        press(cx, "escape");
+        assert!(!asks(cx));
         press(cx, "a");
         assert_eq!(typed(cx), "a");
     }

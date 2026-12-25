@@ -370,9 +370,8 @@ impl BrowserWindow {
             .id("composer")
             .test_support()
             .aria_label("Search or ask")
+            // Nothing behind it takes the focus by a press on it.
             .occlude()
-            // The focus stays where it is, but for a press on the field.
-            .on_any_mouse_down(|_, window, _| window.prevent_default())
             .flex_none()
             .w(px(WIDE_PX.min(room(all.w))))
             .max_h(px((room(all.h) - above).max(0.0)))
@@ -392,7 +391,6 @@ impl BrowserWindow {
                     .test_support()
                     .flex_none()
                     .text_color(on_paper().text)
-                    .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
                     .child(Input::new(&composer.field)),
             )
             .child(below_field);

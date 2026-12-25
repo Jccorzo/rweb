@@ -218,8 +218,8 @@ pub fn draft(window: &mut Window, cx: &mut App) -> Div {
 /// and one on another origin.
 pub const PICTURES: [&str; 3] = ["/dot.png", "/broken.png", "https://elsewhere.test/dot.png"];
 
-/// Text with links inside a box that counts its clicks, a card that is a link, pictures, and a
-/// link far below them. Clicking the box takes the first picture away, and adds a link that leads
+/// Text with links inside a box that counts its clicks, a card that is a link and has a key, pictures,
+/// and a link far below them. Clicking the box takes the first picture away, and adds a link that leads
 /// nowhere a browser goes.
 #[page("/links")]
 pub fn links(window: &mut Window, cx: &mut App) -> Div {
@@ -256,6 +256,7 @@ pub fn links(window: &mut Window, cx: &mut App) -> Div {
         .child(
             link_box("/c")
                 .id("card")
+                .shortcut("secondary-k")
                 .child(heading(2).child("A card"))
                 .child(paragraph().child("All of it leads there.")),
         )
