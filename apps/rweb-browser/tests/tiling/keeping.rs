@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 
+use gpui_kit::VisualTestContext;
 use rweb_browser::bsp::TileRect;
 use rweb_browser::desks::DockEdge;
 use rweb_browser::gpui::{InvertLook, Look, window_options};
@@ -256,6 +257,22 @@ fn what_is_not_written_yet_is_written_when_the_browser_quits(cx: &mut TestAppCon
     let folder = Folder::new("quits");
     let (h, ..) = start(cx, folder.open());
     leave(&h, cx, &folder);
+    cx.quit();
+    assert_eq!(folder.says(), Some(LEFT));
+}
+
+#[gpui_kit::test]
+fn what_is_not_written_yet_is_written_when_the_window_was_closed(cx: &mut TestAppContext) {
+    let folder = Folder::new("closed");
+    let (h, ..) = start(cx, folder.open());
+    leave(&h, cx, &folder);
+    assert!(VisualTestContext::from_window(h.window, cx).simulate_close());
+    cx.update_window(h.window, |_, w, _| w.remove_window())
+        .expect("the window is open");
+    drop(h);
+    cx.run_until_parked();
+    assert!(cx.windows().is_empty());
+    assert_eq!(folder.says(), None);
     cx.quit();
     assert_eq!(folder.says(), Some(LEFT));
 }

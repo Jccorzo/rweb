@@ -59,7 +59,8 @@
 //! # Overlays
 //!
 //! An overlay of the browser's ([`Overlay`]: the engine popover of the URL bar's badge, the menu, the
-//! sheet of shortcuts) is drawn from the window's root over all the squares, and there is at most one.
+//! sheet of shortcuts, the question before it quits) is drawn from the window's root over all the
+//! squares, and there is at most one.
 //! It has the keyboard from its first frame until it is closed: Tab stays in it, no page hears a key,
 //! and nothing a page does takes the focus from it. A click beside it closes it and does nothing else.
 //! Then the active square has the focus where it had it, and an address that was being typed goes on.
@@ -111,6 +112,7 @@ mod keys;
 mod overlay;
 mod overlays;
 pub mod page;
+mod quitting;
 mod run;
 mod scroll;
 mod smoke;
@@ -525,6 +527,7 @@ pub struct BrowserWindow {
     in_sight: Option<topbar::InSight>,
     /// What it keeps from one run to the next, if anything ([`BrowserWindow::with_file`]).
     keeping: Option<keeping::Keeping>,
+    quitting: quitting::Quitting,
     smoke: Option<Smoke>,
     handle: AnyWindowHandle,
     _service: Task<()>,
@@ -605,6 +608,7 @@ impl BrowserWindow {
             bar_scroll: ScrollHandle::new(),
             in_sight: None,
             keeping: None,
+            quitting: quitting::Quitting::new(window, cx),
             smoke: None,
             handle: window.window_handle(),
             _service: service,

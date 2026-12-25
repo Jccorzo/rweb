@@ -20,6 +20,8 @@ pub enum Overlay {
     Shortcuts,
     /// The field for a search or a question.
     Composer,
+    /// Whether to quit, with what is open in the tabs.
+    Quit,
 }
 
 /// What is open now.
@@ -87,11 +89,12 @@ mod tests {
     use crate::desks::{Desks, StageMove};
     use crate::drag::{Grab, Ground, Press};
 
-    const OVERLAYS: [Overlay; 4] = [
+    const OVERLAYS: [Overlay; 5] = [
         Overlay::Engine(1),
         Overlay::Menu,
         Overlay::Shortcuts,
         Overlay::Composer,
+        Overlay::Quit,
     ];
 
     #[test]

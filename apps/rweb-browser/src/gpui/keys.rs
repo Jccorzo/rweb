@@ -545,6 +545,7 @@ impl BrowserWindow {
         }
         self.set_overlay(None, cx);
         match self.front() {
+            _ if self.focus_before_question(window, cx) => self.refocus = false,
             Some(id) => self.give_focus(id, window, cx),
             None => {
                 self.refocus = false;
@@ -780,6 +781,7 @@ impl BrowserWindow {
             self.refocus = false;
             return;
         }
+        self.refocus = self.refocus && !self.focus_before_question(window, cx);
         if !self.refocus
             && let Some(id) = self.square_with_focus(window, cx)
             && id != self.active_id()
@@ -824,10 +826,13 @@ impl BrowserWindow {
         let focused = window.focused(cx);
         let is_drawn = !window.context_stack().is_empty();
         let is_new = focused.is_some() && focused != self.seen && !is_drawn;
-        if is_new || self.is_in_menu(window) || self.overlay_focus.contains_focused(window, cx) {
+        let to = self.overlay_field(cx);
+        // A press beside its field leaves the focus on the overlay as a whole.
+        let is_beside = to.is_some() && self.overlay_focus.is_focused(window);
+        let has_it = self.overlay_focus.contains_focused(window, cx) && !is_beside;
+        if is_new || self.is_in_menu(window) || has_it {
             return;
         }
-        let to = self.overlay_field(cx);
         let to = to.unwrap_or_else(|| self.overlay_focus.clone());
         self.take_focus(&to, window, cx);
     }
@@ -852,9 +857,14 @@ impl BrowserWindow {
         self.seen.as_ref() == Some(&focused) && window.context_stack().is_empty()
     }
 
+    /// Whether what has the focus is a square's, which knows where it had it, or stands for one.
+    pub(super) fn is_focus_of_square(&self, window: &Window, cx: &App) -> bool {
+        self.focus_is_free(window) || self.square_with_focus(window, cx).is_some()
+    }
+
     /// Whether a menu of the component library has the focus. A window that has drawn nothing has no
     /// contexts to ask for.
-    fn is_in_menu(&self, window: &Window) -> bool {
+    pub(super) fn is_in_menu(&self, window: &Window) -> bool {
         self.seen.is_some() && menu_has_focus(&window.context_stack())
     }
 

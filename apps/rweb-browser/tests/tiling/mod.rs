@@ -8,6 +8,7 @@ mod focus;
 mod gestures;
 mod keeping;
 mod pointer;
+mod quitting;
 mod rooms;
 mod web_views;
 

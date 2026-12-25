@@ -15,8 +15,8 @@ use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, AnyElement, App, Context, FocusHandle, FontWeight, ScrollHandle, SharedString,
-    TestSupportExt as _, Window, anchored, div, point, px,
+    Anchor, AnyElement, App, ClickEvent, Context, FocusHandle, FontWeight, ScrollHandle,
+    SharedString, TestSupportExt as _, Window, anchored, div, point, px,
 };
 
 use super::BrowserWindow;
@@ -202,6 +202,7 @@ impl BrowserWindow {
     pub(super) fn overlay_field(&self, _: &App) -> Option<FocusHandle> {
         match self.overlay? {
             Overlay::Engine(_) | Overlay::Menu | Overlay::Shortcuts | Overlay::Composer => None,
+            Overlay::Quit => Some(self.quitting.cancel().clone()),
         }
     }
 
@@ -218,6 +219,7 @@ impl BrowserWindow {
             Overlay::Shortcuts => Some(self.render_shortcuts(window, cx)),
             // Nothing opens it.
             Overlay::Composer => None,
+            Overlay::Quit => Some(self.render_quit(window, cx)),
         };
         let held = div()
             .size_full()
@@ -230,7 +232,12 @@ impl BrowserWindow {
             .left_0()
             .size_full()
             .occlude()
-            .on_click(cx.listener(|this, _, _, cx| this.set_overlay(None, cx)))
+            // The second click of two is where the first was, which opened the overlay then.
+            .on_click(cx.listener(|this, click: &ClickEvent, _, cx| {
+                if click.click_count() == 1 {
+                    this.set_overlay(None, cx);
+                }
+            }))
             .child(held);
         Some(backdrop.into_any_element())
     }
