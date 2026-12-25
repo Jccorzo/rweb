@@ -501,7 +501,8 @@ fn what_two_services_answered_is_compared_by_a_third() {
     };
     assert_eq!(summary.by, ComparedBy::Provider(ProviderId::Local));
     assert_eq!(summary.shared, ["Noon."]);
-    assert_eq!(summary.differing[0].provider, Some(ProviderId::Gemini));
+    let by = summary.differing[0].by.map(|by| by.to_string());
+    assert_eq!(by.as_deref(), Some("Gemini"));
     let sent = service.asked()[2].body.to_string();
     assert!(sent.contains("Bring a hat.") && sent.contains("Leave early."));
 

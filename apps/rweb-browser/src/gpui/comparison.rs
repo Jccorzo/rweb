@@ -32,10 +32,10 @@ use gpui_kit::{
 
 use super::BrowserWindow;
 use super::theme::{Colors, chrome_button};
-use crate::providers::{AiService, ProviderId};
+use crate::providers::AiService;
 use crate::scroll::LINE;
 use crate::synthesis::{
-    ComparedBy, Consensus, ConsensusState, ConsensusSummary, MAX_SUMMARY_ENTRIES,
+    Answerer, ComparedBy, Consensus, ConsensusState, ConsensusSummary, MAX_SUMMARY_ENTRIES,
 };
 use crate::tabs::ToCompare;
 use crate::web::TabKey;
@@ -235,9 +235,9 @@ impl BrowserWindow {
         let consensus = &self.comparison.consensus;
         let asked = match consensus.state() {
             ConsensusState::Hidden => return None,
-            ConsensusState::Ready { providers }
-            | ConsensusState::Loading { providers, .. }
-            | ConsensusState::Open { providers, .. } => providers,
+            ConsensusState::Ready { asked }
+            | ConsensusState::Loading { asked, .. }
+            | ConsensusState::Open { asked, .. } => asked,
         };
         let rows = match consensus.to_read() {
             Some(summary) => vec![
@@ -267,10 +267,10 @@ impl BrowserWindow {
         )
     }
 
-    fn render_strip(&self, providers: &[ProviderId], cx: &mut Context<Self>) -> AnyElement {
+    fn render_strip(&self, asked: &[Answerer], cx: &mut Context<Self>) -> AnyElement {
         let colors = self.colors();
         let says = match self.tabs.to_compare() {
-            Some(_) => format!("Asked the same: {}", named(providers)),
+            Some(_) => format!("Asked the same: {}", named(asked)),
             None => "Waiting for two answers".to_owned(),
         };
         row()
@@ -344,7 +344,7 @@ impl BrowserWindow {
         let shared = shared.map(|text| (named(&summary.compared), text.as_str()));
         let differing = summary.differing.iter();
         let differing = differing.map(|difference| {
-            let of = difference.provider.map(|id| id.name().to_owned());
+            let of = difference.by.map(|by| by.to_string());
             (of.unwrap_or_default(), difference.text.as_str())
         });
         let instead = summary.instead.as_ref().map(|why| {
@@ -470,18 +470,9 @@ fn what_it_gets(service: &AiService, told: &ToCompare) -> String {
     )
 }
 
-/// The names of `services`, each once, with how many of them there are when that is more than one.
-fn named(services: &[ProviderId]) -> String {
-    let mut names: Vec<String> = Vec::new();
-    for (at, id) in services.iter().enumerate() {
-        if services[..at].contains(id) {
-            continue;
-        }
-        names.push(match services.iter().filter(|other| *other == id).count() {
-            1 => id.name().to_owned(),
-            n => format!("{} ({n})", id.name()),
-        });
-    }
+/// The names of `answers`.
+fn named(answers: &[Answerer]) -> String {
+    let names: Vec<String> = answers.iter().map(Answerer::to_string).collect();
     names.join(", ")
 }
 
