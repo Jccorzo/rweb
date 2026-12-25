@@ -5,9 +5,9 @@
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, Context, Entity, Focusable as _, InputEvent as _,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _,
-    Pixels, Point, Render, ScrollDelta, ScrollEvent, Styled as _, TestAppContext, TouchPhase,
-    Window, WindowHandle, div, point, px, size,
+    IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement as _, Pixels, Point, Render, ScrollDelta, ScrollEvent, Styled as _,
+    TestAppContext, TouchPhase, Window, WindowHandle, div, point, px, size,
 };
 use rweb::doc::{DocBlock, Document, InlineSpan};
 use rweb_flow::find::FindOptions;
@@ -402,7 +402,8 @@ fn clicking_a_link_emits_it(cx: &mut TestAppContext) {
     let events = cx.read(|cx| handle.read(cx).unwrap().events.clone());
     assert!(
         events.contains(&DocumentFlowEvent::LinkClicked {
-            href: "https://example.com/card".into()
+            href: "https://example.com/card".into(),
+            split: false,
         }),
         "{events:?}"
     );
@@ -426,6 +427,99 @@ fn clicking_a_link_emits_it(cx: &mut TestAppContext) {
             .count()
     });
     assert_eq!(links, 1);
+}
+
+#[gpui_kit::test]
+fn the_middle_button_and_the_modifier_open_a_link_beside(cx: &mut TestAppContext) {
+    let doc = Document::new()
+        .block(DocBlock::paragraph([
+            InlineSpan::text("See "),
+            InlineSpan::link("/card", "the card"),
+            InlineSpan::text(" and "),
+            InlineSpan::link("/theme", "the theme"),
+        ]))
+        .block(DocBlock::text("The theme ships tomorrow."));
+    let (handle, view) = open(cx, doc);
+    let at = |cx: &mut TestAppContext, block: usize, offset: u32| {
+        let (from, to) = (DocPos::new(block, offset), DocPos::new(block, offset + 2));
+        point_of(cx, &view, SelectionRange::new(from, to))
+    };
+    let (card, theme, plain) = (at(cx, 0, 5), at(cx, 0, 19), at(cx, 1, 4));
+    let secondary = cx.update(|cx| Modifiers::secondary_key(cx));
+    // Presses `button` at `from`, moves to `to` and releases it there: the links clicked.
+    let click = |cx: &mut TestAppContext, button, modifiers, from, to| {
+        cx.update_window(any(handle), |_, window, cx| {
+            let down = MouseDownEvent {
+                button,
+                position: from,
+                modifiers,
+                click_count: 1,
+                first_mouse: false,
+            };
+            let moved = MouseMoveEvent {
+                position: to,
+                pressed_button: Some(button),
+                modifiers,
+            };
+            let up = MouseUpEvent {
+                button,
+                position: to,
+                modifiers,
+                click_count: 1,
+            };
+            for event in [
+                down.to_platform_input(),
+                moved.to_platform_input(),
+                up.to_platform_input(),
+            ] {
+                window.dispatch_event(event, cx);
+                window.render_frame(cx);
+            }
+        })
+        .unwrap();
+        let events = handle.update(cx, |h, _, _| std::mem::take(&mut h.events));
+        let clicked = events.unwrap().into_iter().filter_map(|e| match e {
+            DocumentFlowEvent::LinkClicked { href, split } => Some((href, split)),
+            _ => None,
+        });
+        clicked.collect::<Vec<_>>()
+    };
+    use MouseButton::{Left, Middle, Right};
+    let none = Modifiers::default();
+    let beside = [("/card".to_owned(), true)];
+    let card_too = card + point(px(9.), px(0.));
+    assert_eq!(click(cx, Left, none, card, card), [("/card".into(), false)]);
+    assert_eq!(click(cx, Left, secondary, card, card), beside);
+    assert_eq!(click(cx, Middle, none, card, card), beside);
+    assert_eq!(click(cx, Middle, none, card, card_too), beside);
+    // Released elsewhere, pressed beside a link, or with the button that opens menus.
+    assert_eq!(click(cx, Middle, none, card, theme), []);
+    assert_eq!(click(cx, Middle, none, card, plain), []);
+    assert_eq!(click(cx, Middle, none, plain, card), []);
+    assert_eq!(click(cx, Right, none, card, card), []);
+    // It selects nothing, and leaves a selection as it is, also one that is being made.
+    let selected = |cx: &mut TestAppContext| view.read_with(cx, |v, _| v.selected_text());
+    assert_eq!(selected(cx), "");
+    view.update(cx, |v, cx| v.select_all(cx));
+    let all = selected(cx);
+    click(cx, Middle, none, plain, card);
+    assert_eq!(selected(cx), all);
+    cx.update_window(any(handle), |_, window, cx| {
+        let down = MouseDownEvent {
+            button: Left,
+            position: plain,
+            modifiers: none,
+            click_count: 2,
+            first_mouse: false,
+        };
+        window.dispatch_event(down.to_platform_input(), cx);
+    })
+    .unwrap();
+    assert_eq!(click(cx, Middle, none, card, card), []);
+    assert_eq!(selected(cx), "theme");
+    view.read_with(cx, |v, _| {
+        assert!(matches!(v.drag_state(), DragState::Selecting { .. }))
+    });
 }
 
 #[gpui_kit::test]

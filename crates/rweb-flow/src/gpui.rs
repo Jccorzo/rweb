@@ -281,6 +281,9 @@ pub enum DocumentFlowEvent {
     LinkClicked {
         /// The link's target, as written in the document.
         href: String,
+        /// The user wants it beside this page and not in its place: it was clicked with the middle
+        /// button, or with the secondary key held (command on macOS, control elsewhere).
+        split: bool,
     },
     /// The pointer came to rest on a link (`Some`), or left the links (`None`): sent when it
     /// changes, while no button is held.
@@ -306,6 +309,12 @@ pub enum DragState {
         href: String,
         /// Where it was pressed (view coordinates).
         origin: Point<Pixels>,
+    },
+    /// Pressed on a link with the middle button: a release on that link is a click, and one
+    /// elsewhere is nothing. It selects nothing.
+    PressedMiddle {
+        /// The link.
+        href: String,
     },
     /// Selecting: the pointer's last position (view coordinates), which also drives
     /// autoscroll when it is near or past an edge.
@@ -563,7 +572,7 @@ impl DocumentFlow {
 
     fn mouse_drag(&mut self, local: Point<Pixels>, cx: &mut Context<Self>) {
         match &self.drag {
-            DragState::Idle => return,
+            DragState::Idle | DragState::PressedMiddle { .. } => return,
             DragState::PressedLink { origin, .. } => {
                 let d = local - *origin;
                 if f32::from(d.x).abs() < DRAG_SLOP && f32::from(d.y).abs() < DRAG_SLOP {
@@ -584,12 +593,37 @@ impl DocumentFlow {
         cx.notify();
     }
 
+    /// The link at `local`.
+    fn link_at(&mut self, local: Point<Pixels>) -> Option<String> {
+        self.flow.hit_test(lu(local.x), lu(local.y))?.link
+    }
+
+    /// The middle button was pressed at `local`. While the left one is at work it is nothing.
+    fn middle_down(&mut self, local: Point<Pixels>, cx: &mut Context<Self>) {
+        if matches!(self.drag, DragState::Idle | DragState::PressedMiddle { .. }) {
+            let pressed = self.link_at(local);
+            self.drag = pressed.map_or(DragState::Idle, |href| DragState::PressedMiddle { href });
+            cx.notify();
+        }
+    }
+
+    /// The middle button was released, at `local` if that is on the view.
+    fn middle_up(&mut self, local: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+        let DragState::PressedMiddle { href } = &mut self.drag else {
+            return;
+        };
+        let href = core::mem::take(href);
+        self.drag = DragState::Idle;
+        if local.and_then(|l| self.link_at(l)).as_ref() == Some(&href) {
+            cx.emit(DocumentFlowEvent::LinkClicked { href, split: true });
+        }
+        cx.notify();
+    }
+
     /// The pointer moved to `local` with no button held: tells the embedder when the link
     /// under it changes.
     fn mouse_hover(&mut self, local: Option<Point<Pixels>>, cx: &mut Context<Self>) {
-        let href = local
-            .and_then(|l| self.flow.hit_test(lu(l.x), lu(l.y)))
-            .and_then(|h| h.link);
+        let href = local.and_then(|l| self.link_at(l));
         if href != self.hovered {
             self.hovered = href.clone();
             cx.emit(DocumentFlowEvent::LinkHovered { href });
@@ -612,10 +646,10 @@ impl DocumentFlow {
         self.flow.visible_links(max)
     }
 
-    fn mouse_up(&mut self, cx: &mut Context<Self>) {
-        match core::mem::take(&mut self.drag) {
-            DragState::PressedLink { href, .. } => cx.emit(DocumentFlowEvent::LinkClicked { href }),
-            DragState::Selecting { .. } | DragState::Idle => {}
+    /// The left button was released, with the secondary key held if `split`.
+    fn mouse_up(&mut self, split: bool, cx: &mut Context<Self>) {
+        if let DragState::PressedLink { href, .. } = core::mem::take(&mut self.drag) {
+            cx.emit(DocumentFlowEvent::LinkClicked { href, split });
         }
         cx.notify();
     }
@@ -870,10 +904,13 @@ impl Element for FlowElement {
         let view = self.view.clone();
         let hitbox = pre.hitbox.clone();
         window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
-            if phase != DispatchPhase::Bubble
-                || ev.button != MouseButton::Left
-                || !hitbox.is_hovered(window)
-            {
+            if phase != DispatchPhase::Bubble || !hitbox.is_hovered(window) {
+                return;
+            }
+            if ev.button == MouseButton::Middle {
+                view.update(cx, |this, cx| this.middle_down(ev.position - origin, cx));
+            }
+            if ev.button != MouseButton::Left {
                 return;
             }
             let focus = view.read(cx).focus.clone();
@@ -903,13 +940,23 @@ impl Element for FlowElement {
             }
         });
         let view = self.view.clone();
+        let hitbox = pre.hitbox.clone();
         window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
-            if phase != DispatchPhase::Bubble || ev.button != MouseButton::Left {
+            if phase != DispatchPhase::Bubble {
                 return;
             }
-            if !matches!(view.read(cx).drag, DragState::Idle) {
+            if ev.button == MouseButton::Middle {
+                let local = hitbox.is_hovered(window).then(|| ev.position - origin);
+                view.update(cx, |this, cx| this.middle_up(local, cx));
+            }
+            let idle = matches!(
+                view.read(cx).drag,
+                DragState::Idle | DragState::PressedMiddle { .. }
+            );
+            if ev.button == MouseButton::Left && !idle {
                 window.release_pointer();
-                view.update(cx, |this, cx| this.mouse_up(cx));
+                let split = ev.modifiers.secondary(cx);
+                view.update(cx, |this, cx| this.mouse_up(split, cx));
             }
         });
         let view = self.view.clone();
