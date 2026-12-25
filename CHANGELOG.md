@@ -897,8 +897,12 @@ Nothing is on crates.io; every crate has `publish = false`.
   the stage"):
   - `desks`: up to nine desks, each with its tabs and at most four of them as squares on its stage.
     `Tabs::apply` makes every change and says what the window has to carry out, or why it cannot be
-    done. A fifth square docks the oldest one and closes nothing; the results of a search open in one
-    square beside it, with its history; a locked square is not read by others (`Tabs::read_square`);
+    done. A fifth square docks the oldest one, whose very place it takes, and closes nothing; the results
+    of a search open in one square beside it, with its history; a locked square is not read by others
+    (`Tabs::read_square`). A desk remembers its stage when one square gets it alone or a new tab opens,
+    and puts it back, sizes too, when the user goes back or closes the only square (`Desk::before`). A
+    docked tab comes back to the side and size it had (`StageMove::BringBack`). On a stage of 2140 pixels
+    or more three squares are three columns;
   - `bsp`: how the stage is split, where each square and gutter is, what a drop at a point does, and
     which square is next in a direction;
   - `flight`: the curve a tab flies along between the bar and the stage, and the spring that takes a
@@ -916,7 +920,8 @@ Nothing is on crates.io; every crate has `publish = false`.
   - `drag`: a tab is dragged by its pill in the bar, or a square by its header, to an edge of a square, to
     its middle or onto the bar, with a mark where it will be. A gutter follows the pointer, and the bar goes
     to the edge of the window it is dragged to. Escape gives up what is dragged. A double click on a header
-    is for one square alone and back, and one beside the squares spreads them evenly;
+    is for one square alone and back, and one beside the squares spreads them evenly. `Desks::would_dock`
+    says which square a drop on a full stage would send to the bar;
   - `BrowserWindow::apply_stage` makes a move, and pages, web views, timers and the keyboard focus
     follow. A page stays as it is wherever its square goes, a field with its caret and a menu too;
   - a press makes its square the active one, and Tab goes from one square into the next;
@@ -929,10 +934,11 @@ Nothing is on crates.io; every crate has `publish = false`.
   - a bar in the place of the tab strip, at any edge of the window (`Desks::bar_edge`), beside the stage as a
     rail, with the desks as dots and the tabs as pills: filled while the tab is on screen, an outline while
     it is docked. They scroll where there are more than fit. A click on a pill brings its tab in the place
-    of the one square there is or beside several, with command or control held beside in any case. A dot
+    of the active square, with command or control held beside the squares. A dot
     says that the page of a docked tab asks for a permission or loads, a ring that one on that desk asks
-    (`Tabs::meanwhile`, `Tabs::asks_on`). Buttons at its end spread the docked tabs over the stage or
-    show the active square alone, in a narrow window show two squares or one, and open the menu.
+    (`Tabs::meanwhile`, `Tabs::asks_on`). Buttons at its end put the stage back as it was, bring the
+    docked tabs on it or show the active square alone, in a narrow window show two squares or one, and open
+    the menu.
     `BrowserWindow::stage_layout` and `bar_places` say where the squares, the bar and its pills are;
   - a header is one row, as high whatever it shows, with as much as its width has room for
     (`header::HeaderRoom`): the badge, the host and the lock are in every one. How far a load has come
@@ -949,13 +955,15 @@ Nothing is on crates.io; every crate has `publish = false`.
   - the browser's commands are one list (`gpui::COMMANDS`; `docs/BROWSER.md`, "Commands"), of which the
     application's menus, a menu and a sheet of shortcuts (`secondary-?`) are made: new are those that dock,
     spread, move, resize and lock squares, those of the desks and of the bar's edge, and the one that goes
-    to what a page asks for. `secondary-d`, `secondary-1` to `-9` and `secondary-alt` with an arrow are keys
-    of the browser's now. Find and devtools are in the menu, and have no button in a header any more. Cut,
-    copy, paste and select all of the application's menus work in the browser's text fields too;
+    to what a page asks for. `secondary-d` puts the active square in the bar and, beside one alone, brings
+    the last one back, which `secondary-shift-d` does at any time. These, `secondary-1` to `-9` and
+    `secondary-alt` with an arrow are keys of the browser's now. Find and devtools are in the menu, and
+    have no button in a header any more. Cut, copy, paste and select all of the application's menus work in
+    the browser's text fields too;
   - the keys other browsers have. `ctrl-tab` and `ctrl-shift-tab`, or `ctrl-pagedown` and `ctrl-pageup`, go
     along the bar and round at its end, and a docked tab takes the place of the active square
     (`Desks::to_step`). `f5` reloads and `f12` is for devtools, beside the keys they had.
-    `secondary-alt-enter` is for one square alone and back. The buttons of the mouse that go back and
+    `secondary-alt-enter` is for one square alone and the stage as it was. The buttons of the mouse that go back and
     forward do so in the square under the pointer;
   - `secondary-shift-t` opens the tab closed last again (`closed`; `docs/BROWSER.md`, "Closed tabs"): the
     last ten, with their history, the place in each page, the lock, the desk and the place in the bar

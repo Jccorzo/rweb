@@ -24,7 +24,7 @@ const PARTS: [&str; 11] = [
     "dock",
 ];
 
-fn resize(h: &Harness, cx: &mut TestAppContext, width: f32, height: f32) {
+pub(super) fn resize(h: &Harness, cx: &mut TestAppContext, width: f32, height: f32) {
     cx.simulate_window_resize(h.window, size(px(width), px(height)));
     cx.run_until_parked();
     drawn(h, cx);
@@ -58,14 +58,14 @@ fn at(
     in_square(h, cx, tab, |s, _| s.try_find(id).map(|e| e.bounds()))
 }
 
-fn label(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'static str) -> String {
+pub(super) fn label(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'static str) -> String {
     in_square(h, cx, tab, |s, _| {
         s.find(id).label().unwrap_or_default().to_owned()
     })
 }
 
 /// Clicks button `id` of the browser's in square `tab`, as a user does.
-fn push(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'static str) {
+pub(super) fn push(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'static str) {
     in_square(h, cx, tab, |s, cx| s.click(id, cx));
     drawn(h, cx);
 }
@@ -594,10 +594,10 @@ async fn the_buttons_of_a_header_do_what_they_say(cx: &mut TestAppContext) {
         assert!(!is_locked(&h, cx, one));
 
         stage(&h, cx, StageMove::Focus(two));
-        assert_eq!(label(&h, cx, one, "solo"), "Show this square alone");
+        assert_eq!(label(&h, cx, one, "solo"), "Show Only This Square");
         push(&h, cx, one, "solo");
         assert_eq!((on_screen(&h, cx), active(&h, cx)), (vec![one], one));
-        assert!(label(&h, cx, one, "solo").starts_with("Spread"));
+        assert_eq!(label(&h, cx, one, "solo"), "Back to your 2 squares");
         push(&h, cx, one, "solo");
         assert_eq!(on_screen(&h, cx).len(), 2);
 
@@ -677,7 +677,7 @@ const EDGES: [DockEdge; 4] = [
 ];
 
 /// Clicks `id` of the bar, as a user does.
-fn click_on(h: &Harness, cx: &mut TestAppContext, id: impl Into<ElementId>) {
+pub(super) fn click_on(h: &Harness, cx: &mut TestAppContext, id: impl Into<ElementId>) {
     let id = id.into();
     h.frame(cx, |w, cx| w.click(id, cx));
     drawn(h, cx);
@@ -707,7 +707,7 @@ fn bar_has(h: &Harness, cx: &mut TestAppContext, id: &'static str) -> bool {
     h.frame(cx, |w, _| w.try_find(id).is_some())
 }
 
-fn label_on(h: &Harness, cx: &mut TestAppContext, id: impl Into<ElementId>) -> String {
+pub(super) fn label_on(h: &Harness, cx: &mut TestAppContext, id: impl Into<ElementId>) -> String {
     let id = id.into();
     drawn(h, cx);
     h.frame(cx, |w, _| w.find(id).label().unwrap_or_default().to_owned())
@@ -1063,19 +1063,24 @@ async fn a_click_on_a_pill_counts_once(cx: &mut TestAppContext) {
         (vec![three, one], three),
         "it is there already"
     );
-    for click_pill in [by_mouse, by_keyboard, with_modifier] {
-        // Beside several, without it too.
+    for click_pill in [by_mouse, by_keyboard] {
+        // Without it in the place of the active one of several, which goes to the bar. Tab comes through
+        // the squares to the pills, and leaves the last one active.
+        stage(&h, cx, StageMove::Focus(one));
         click_pill(&h, cx, two);
-        assert_eq!(on_screen(&h, cx).len(), 3);
-        assert_eq!(active(&h, cx), two);
-        assert_eq!(is_on_screen(&h, cx), [true; 3]);
+        assert_eq!(now(&h, cx), (vec![three, two], two));
+        assert_eq!(is_on_screen(&h, cx), [false, true, true]);
         // One that is there already is made the active one, where it is.
-        let was = on_screen(&h, cx);
+        click_pill(&h, cx, three);
+        assert_eq!(now(&h, cx), (vec![three, two], three));
+        stage(&h, cx, StageMove::Focus(two));
         click_pill(&h, cx, one);
-        assert_eq!(now(&h, cx), (was, one));
-        stage(&h, cx, StageMove::DockToBar(two));
-        stage(&h, cx, StageMove::Focus(three));
+        assert_eq!(now(&h, cx), (vec![three, one], one));
     }
+    // With it beside them.
+    with_modifier(&h, cx, two);
+    assert_eq!(on_screen(&h, cx).len(), 3);
+    assert_eq!((active(&h, cx), is_on_screen(&h, cx)), (two, [true; 3]));
 }
 
 #[gpui_kit::test]
@@ -1163,10 +1168,11 @@ async fn the_button_at_the_end_of_the_bar_spreads_the_tabs_or_shows_one_alone(
     let two = active(&h, cx);
     assert_eq!(on_screen(&h, cx), [two]);
     assert!(is_typing(&h, cx, two));
-    assert!(label_on(&h, cx, "spread").starts_with("Spread"));
+    // There was only one square before.
+    assert_eq!(label_on(&h, cx, "spread"), "Show Tabs Side by Side");
     click_on(&h, cx, "spread");
     assert_eq!(on_screen(&h, cx), [two, one]);
-    assert_eq!(label_on(&h, cx, "spread"), "Show the active square alone");
+    assert_eq!(label_on(&h, cx, "spread"), "Show Only This Square");
     tab_on_to(&h, cx, "spread");
     // Tab went through the squares, and the last of them is the active one.
     let last = active(&h, cx);

@@ -20,13 +20,13 @@ fn typing(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> bool {
 }
 
 /// How far the page of `tab` is scrolled, in pixels.
-fn down(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> i64 {
+pub(super) fn down(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> i64 {
     let anchor = h.update(cx, |w, _| w.page_scroll_of(tab));
     anchor.expect("a page shows").offset.floor_px()
 }
 
 /// Turns the wheel over the page of `tab`.
-fn read_on(h: &Harness, cx: &mut TestAppContext, tab: TabKey, by: f32) {
+pub(super) fn read_on(h: &Harness, cx: &mut TestAppContext, tab: TabKey, by: f32) {
     in_square(h, cx, tab, |s, cx| {
         s.scroll("page", ScrollDelta::Pixels(point(px(0.), px(-by))), cx)
     });

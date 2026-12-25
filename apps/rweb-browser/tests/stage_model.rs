@@ -614,7 +614,7 @@ fn every_tab_keeps_its_page_whatever_moves_are_made() {
     for _ in 0..2000 {
         let tab = tabs.id(any(tabs.len() as u64) as usize).unwrap();
         let other = tabs.id(any(tabs.len() as u64) as usize).unwrap();
-        let mv = match any(12) {
+        let mv = match any(13) {
             0 | 1 => StageMove::Open { beside: None },
             2 => StageMove::OpenGroup(1 + any(4) as usize),
             3 | 4 => StageMove::Close(tab),
@@ -631,6 +631,7 @@ fn every_tab_keeps_its_page_whatever_moves_are_made() {
             8 => StageMove::Solo(tab),
             9 => StageMove::Spread,
             10 => StageMove::SwitchDesk(any(5) as usize),
+            11 => StageMove::BringBack(tab),
             _ => StageMove::Focus(tab),
         };
         let _ = tabs.apply(mv);
