@@ -842,7 +842,9 @@ closed, web views shown and hidden, timers set, a search result loaded.
   (or Backspace, which is the delete key of a Mac) closes it and goes on to the next one, or to the one before
   (`Desk::after_key`). On a button the keys that scroll a page do nothing. An address half typed stays when
   Tab goes from its field to a button, for Shift+Tab leads back to it; the typing ends when Tab goes into a
-  page.
+  page. A dialog that opens in the active square while a button of the browser's has the focus takes it,
+  so that Escape closes it. It takes it neither from an answer to what a page asks for nor from an address
+  being typed, and has it once that is over.
 - **For who cannot see it** every button has its role and its name, the desks and the tabs are two lists of
   tabs, and what a page asks for is an alert that says it. A pill is called by the title of its tab alone;
   that the tab is locked, waits for a permission or loads is its description, in the browser's words.

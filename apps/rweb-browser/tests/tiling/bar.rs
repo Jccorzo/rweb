@@ -2445,6 +2445,55 @@ async fn an_address_half_typed_stays_while_the_keyboard_is_on_a_button(cx: &mut 
     assert!(!is_typing(&h, cx, page));
 }
 
+#[gpui_kit::test]
+async fn a_dialog_has_the_keys_though_a_button_of_the_browsers_had_them(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    let asks = asking(&[Capability::ClipboardRead]);
+    fixture::serve(&server, "/layers", "/layers", asks);
+    go(&h, cx, "/layers");
+    h.ready(cx).await;
+    drawn(&h, cx);
+    let tab = active(&h, cx);
+    let view = h.view.clone();
+    let ask = |h: &Harness, cx: &mut TestAppContext| {
+        h.update(cx, |w, cx| w.click_active_page("ask", cx));
+        assert!(draws(h, cx, tab, "sheet"));
+    };
+    let close = |h: &Harness, cx: &mut TestAppContext| {
+        assert!(focused(h, cx, tab, "name"));
+        h.press(cx, "escape", 1);
+        assert!(!draws(h, cx, tab, "sheet"), "escape closes it");
+    };
+    // Not from an answer the user is about to give, but as soon as it is given.
+    h.frame(cx, |w, cx| view.update(cx, |b, cx| b.focus_prompt(w, cx)));
+    ask(&h, cx);
+    let on_deny = in_square(&h, cx, tab, |s, _| s.find("prompt-deny").focused());
+    assert_eq!(on_deny, Some(true));
+    h.press(cx, "enter", 1);
+    assert!(at(&h, cx, tab, "prompt").is_none());
+    close(&h, cx);
+    // From another button at once.
+    for (key, id) in [("shift-tab", "dock"), ("shift-tab", "lock")] {
+        tab_to(&h, cx, tab, id);
+        ask(&h, cx);
+        close(&h, cx);
+        h.press(cx, key, 1);
+    }
+    // Not from an address that is typed, in its field or on the way round, but once it is left.
+    for presses in [0, 1] {
+        h.press(cx, "secondary-l", 1);
+        h.types(cx, "half");
+        h.press(cx, "shift-tab", presses);
+        ask(&h, cx);
+        assert_eq!(has_field(&h, cx), presses == 0);
+        assert!(!focused(&h, cx, tab, "name") && is_typing(&h, cx, tab));
+        h.press(cx, "escape", 1);
+        assert!(!is_typing(&h, cx, tab));
+        close(&h, cx);
+    }
+}
+
 // --- What moves ---------------------------------------------------------------------------------
 
 /// How the corners of a framed square are, and its border, in pixels.

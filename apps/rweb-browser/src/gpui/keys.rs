@@ -516,6 +516,17 @@ impl BrowserWindow {
             && (self.focus_is_free(window) || on_page())
     }
 
+    /// Whether a dialog that opens in the page of tab `id` takes the focus from outside of the page: from
+    /// a button of the browser's. Not from an answer to what a page asks for, which is the user's to
+    /// give, nor while an address is typed.
+    fn gives_way_to_dialog(&self, id: TabKey, window: &Window, cx: &App) -> bool {
+        let mut answers = self.ui.values().flat_map(|ui| &ui.prompt_focus);
+        self.front() == Some(id)
+            && self.half_typed.is_none()
+            && !answers.any(|answer| answer.is_focused(window))
+            && self.is_on_button(window, cx)
+    }
+
     // --- Dialogs, popovers and menus of the page ---------------------------------------------
 
     /// The page of tab `id`, when it is drawn as an interactive one.
@@ -640,7 +651,7 @@ impl BrowserWindow {
 
     /// Gives the focus to what the controls of the page `frame` of tab `id` have it on, when they moved
     /// it there since they were last followed, or the window has it outside of an open dialog. Whether
-    /// they were followed: not while the page does not have the keys.
+    /// they were followed, or will be: not while the page does not have the keys.
     pub(super) fn follow_focus(
         &mut self,
         id: TabKey,
@@ -649,7 +660,9 @@ impl BrowserWindow {
         cx: &mut Context<Self>,
     ) -> bool {
         let (tree, controls) = (frame.tree(), frame.controls());
-        let has_keys = self.has_keys(id, window, cx);
+        let is_modal = controls.modal(tree).is_some();
+        let has_keys =
+            self.has_keys(id, window, cx) || is_modal && self.gives_way_to_dialog(id, window, cx);
         let Some(ui) = self.ui.get_mut(&id) else {
             return false;
         };
@@ -659,6 +672,11 @@ impl BrowserWindow {
         let node = ui.inputs.focused(window, cx);
         let node = node.or_else(|| ui.focus.node(window, cx));
         let outside = node.is_some_and(|node| controls.is_inert(tree, node));
+        if !has_keys && follow && is_modal {
+            // A dialog waits for it, for nothing else of the page can have it until that closes.
+            ui.follow.asked = true;
+            return true;
+        }
         if !has_keys || !(follow || outside) {
             return false;
         }
