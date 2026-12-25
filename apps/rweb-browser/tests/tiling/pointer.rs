@@ -10,8 +10,8 @@ use rweb_browser::gpui::{COMMANDS, OnStage, ToggleMenu};
 use rweb_flow::gpui::DragState;
 use rweb_webview::scripted::Call;
 
-use super::bar::tab_on_to;
 use super::commands::{act, called};
+use super::keyboard::ring_on_pill;
 use super::web_views::html_squares;
 use super::*;
 
@@ -683,7 +683,7 @@ async fn a_click_on_a_pill_counts_once(cx: &mut TestAppContext) {
             let mut after = desks(&h, cx);
             let at = pill(&h, cx, tab);
             if by_key {
-                tab_on_to(&h, cx, ("pill", tab));
+                ring_on_pill(&h, cx, tab);
                 h.press(cx, "enter", 1);
             } else {
                 for hand in [Press(at, 1), Release(at, 1)] {
@@ -1438,8 +1438,8 @@ async fn a_second_click_closes_no_tab_the_first_one_was_not_on(cx: &mut TestAppC
     let close = bounds(&h, cx, ("pill-close", next)).center();
     slowly(&h, cx, &[Press(close, 2), Release(close, 2)]);
     assert!(is_there(&h, cx, next));
-    tab_on_to(&h, cx, ("pill-close", next));
-    h.press(cx, "enter", 1);
+    ring_on_pill(&h, cx, next);
+    h.press(cx, "delete", 1);
     assert!(!is_there(&h, cx, next));
     let next = active(&h, cx);
     let close = bounds(&h, cx, ("pill-close", next)).center();

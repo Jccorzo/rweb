@@ -348,8 +348,8 @@ struct TabUi {
     prompt_seen: Option<(PromptId, Option<usize>)>,
     /// The last of what it asked for of which an answer had the focus.
     prompt_reached: Option<PromptId>,
-    /// Its pill in the bar, and the button on that which closes it.
-    pill_focus: [FocusHandle; 2],
+    /// Its pill in the bar.
+    pill_focus: FocusHandle,
     document: Entity<DocumentFlow>,
     scene: Option<(TabId, Entity<Scene3dView>)>,
     shown: Option<(TabId, PageId)>,
@@ -555,6 +555,8 @@ pub struct BrowserWindow {
     bar_scroll: ScrollHandle,
     /// What it was last scrolled for.
     in_sight: Option<topbar::InSight>,
+    /// Where Tab stops in the bar.
+    stops: around::BarStops,
     smoke: Option<Smoke>,
     handle: AnyWindowHandle,
     _service: Task<()>,
@@ -642,6 +644,7 @@ impl BrowserWindow {
             places: Rc::default(),
             bar_scroll: ScrollHandle::new(),
             in_sight: None,
+            stops: around::BarStops::new(cx),
             smoke: None,
             handle: window.window_handle(),
             _service: service,
@@ -915,7 +918,7 @@ impl BrowserWindow {
                     prompt_scroll: ScrollHandle::new(),
                     prompt_seen: None,
                     prompt_reached: None,
-                    pill_focus: [(); 2].map(|()| cx.focus_handle().tab_index(1).tab_stop(true)),
+                    pill_focus: cx.focus_handle().tab_index(1),
                     document,
                     scene: None,
                     shown: None,

@@ -1,5 +1,5 @@
 //! The short ways of the keyboard through the window: a document that has it as soon as it is there, the
-//! key that goes from part to part, and the way back to the page.
+//! key that goes from part to part, the keys of the bar, and the way back to the page.
 
 use gpui_kit::Focusable as _;
 use gpui_kit::test::TestQueryExt as _;
@@ -118,6 +118,35 @@ fn pill_id(tab: TabKey) -> String {
 
 fn desk_id(desk: usize) -> String {
     ElementId::from(("desk", desk)).to_string()
+}
+
+/// Goes to the pill of `tab` with the keyboard: to the bar, and along it.
+pub(super) fn ring_on_pill(h: &Harness, cx: &mut TestAppContext, tab: TabKey) {
+    for _ in 0..5 {
+        if ring(h, cx).starts_with("pill-") {
+            break;
+        }
+        h.press(cx, "f6", 1);
+    }
+    along_to(h, cx, &pill_id(tab));
+}
+
+/// Goes to desk `desk` in the same way.
+pub(super) fn ring_on_desk(h: &Harness, cx: &mut TestAppContext, desk: usize) {
+    let tab = active(h, cx);
+    ring_on_pill(h, cx, tab);
+    h.press(cx, "shift-tab", 1);
+    along_to(h, cx, &desk_id(desk));
+}
+
+fn along_to(h: &Harness, cx: &mut TestAppContext, id: &str) {
+    for _ in 0..40 {
+        if ring(h, cx) == id {
+            return;
+        }
+        h.press(cx, "right", 1);
+    }
+    panic!("the arrow does not come to {id}, it is at {}", ring(h, cx));
 }
 
 fn serve_long(server: &scripted::Server, path: &str) {
@@ -444,7 +473,7 @@ async fn a_key_goes_round_the_parts_of_the_window(cx: &mut TestAppContext) {
         (&["tab"][..], "prompt-deny", "draft"),
         (&["f6", "tab"], "url", "find-field"),
         (&["f6", "f6", "tab"], &pill, "prompt-deny"),
-        (&["f6", "f6", "f6", "tab", "tab"], "draft", "url"),
+        (&["f6", "f6", "f6", "tab"], "draft", "url"),
     ] {
         for (key, to) in [("f6", on), ("shift-f6", back)] {
             for key in keys {
@@ -532,6 +561,7 @@ async fn escape_on_a_button_gives_the_page_the_keyboard_back(cx: &mut TestAppCon
         &["f6", "f6"],
         &["f6", "f6", "tab"],
         &["f6", "f6", "f6"],
+        &["f6", "f6", "f6", "right"],
         &["f6", "f6", "f6", "tab"],
         &["f6", "f6", "f6", "shift-tab"],
     ] {
@@ -652,6 +682,136 @@ async fn tab_goes_to_a_prompt_only_while_nothing_has_the_focus(cx: &mut TestAppC
         assert_eq!(rings(&h, cx, ["tab"]), ["first"]);
         assert!(is_drawn(&h, cx, "prompt"));
     }
+}
+
+// --- The bar -------------------------------------------------------------------------------------
+
+#[gpui_kit::test]
+async fn the_desks_are_one_stop_and_the_tabs_another(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft", "/tall", "/counter"]).await;
+    let [one, two, three] = tabs[..] else {
+        panic!()
+    };
+    let (pills, desks) = ([one, two, three].map(pill_id), [0, 1, 2].map(desk_id));
+    let [a, b, c] = pills.each_ref().map(String::as_str);
+    let [first, second, third] = desks.each_ref().map(String::as_str);
+    // The active ones, as long as the keyboard was at none.
+    stage(&h, cx, StageMove::Focus(two));
+    while !ring(&h, cx).starts_with("desk-") {
+        h.press(cx, "tab", 1);
+    }
+    assert_eq!(ring(&h, cx), first);
+    h.press(cx, "tab", 1);
+    let of_active = pill_id(active(&h, cx));
+    assert_eq!(ring(&h, cx), of_active);
+    for edge in [DockEdge::Top, DockEdge::Right] {
+        stage(&h, cx, StageMove::SetDockEdge(edge));
+        stage(&h, cx, StageMove::Solo(one));
+        stage(
+            &h,
+            cx,
+            StageMove::PullToStage {
+                tab: two,
+                drop: None,
+                ratio: None,
+            },
+        );
+        ring_on_pill(&h, cx, two);
+        // Both pairs of arrows, round at the ends.
+        for [back, on] in [["left", "right"], ["up", "down"]] {
+            let went = rings(&h, cx, [on, on, on, back, back, back]);
+            assert_eq!(went, [c, a, b, a, c, b], "{edge:?}");
+        }
+        let went = rings(&h, cx, ["end", "home", "end"]);
+        assert_eq!(went, [c, a, c]);
+        // Nothing else happens of that: no tab is shown, and no page scrolls.
+        assert_eq!(active(&h, cx), two);
+        // With a modifier they are other keys.
+        assert_eq!(rings(&h, cx, ["shift-home", "secondary-right"]), [c, c]);
+        // One step of Tab is past them, and one back is where the keyboard was.
+        assert_eq!(rings(&h, cx, ["tab", "shift-tab"]), ["new-tab", c]);
+        assert_eq!(rings(&h, cx, ["shift-tab", "tab"]), [first, c]);
+        h.press(cx, "shift-tab", 1);
+        assert_eq!(
+            rings(&h, cx, ["down", "right", "right", "left", "up"]),
+            [second, third, first, third, second]
+        );
+        assert_eq!(
+            rings(&h, cx, ["end", "home", "right"]),
+            [third, first, second]
+        );
+        assert_eq!(rings(&h, cx, ["tab", "shift-tab"]), [c, second]);
+        assert_eq!(h.update(cx, |w, _| w.tabs().desks().current_index()), 0);
+        // The way round goes to the active tab.
+        while ring(&h, cx) != b {
+            h.press(cx, "f6", 1);
+            assert_ne!(ring(&h, cx), c);
+        }
+        // Not where it was before.
+        h.press(cx, "home", 1);
+        ring_on_desk(&h, cx, 0);
+        h.press(cx, "escape", 1);
+    }
+}
+
+#[gpui_kit::test]
+async fn the_keys_of_a_tab_show_it_and_close_it(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let paths = ["/draft", "/tall", "/counter", "/layers"];
+    let (h, tabs) = squares(cx, &server, &paths).await;
+    let [one, two, three, four] = tabs[..] else {
+        panic!()
+    };
+    let on_screen =
+        |h: &Harness, cx: &mut TestAppContext| h.update(cx, |w, _| w.tabs().desks().on_screen());
+    let open = |h: &Harness, cx: &mut TestAppContext| {
+        h.update(cx, |w, _| {
+            w.tabs().desks().current().tabs().collect::<Vec<_>>()
+        })
+    };
+    stage(&h, cx, StageMove::Solo(one));
+    // In the place of the active one, or beside it; and the page has the keyboard then.
+    ring_on_pill(&h, cx, two);
+    h.press(cx, "enter", 1);
+    assert_eq!((on_screen(&h, cx), active(&h, cx)), (vec![two], two));
+    assert!(!ring(&h, cx).starts_with("pill"));
+    ring_on_pill(&h, cx, three);
+    h.press(cx, "secondary-enter", 1);
+    assert_eq!(
+        (on_screen(&h, cx), active(&h, cx)),
+        (vec![two, three], three)
+    );
+    assert!(!ring(&h, cx).starts_with("pill"));
+    // Desks come to the front.
+    ring_on_desk(&h, cx, 1);
+    h.press(cx, "enter", 1);
+    assert_eq!(h.update(cx, |w, _| w.tabs().desks().current_index()), 1);
+    h.press(cx, "secondary-1", 1);
+
+    // Delete closes the tab with the ring, which goes to the next one; and to the one before the last.
+    ring_on_pill(&h, cx, one);
+    h.press(cx, "delete", 1);
+    assert_eq!(open(&h, cx), [two, three, four]);
+    assert_eq!(
+        (on_screen(&h, cx), active(&h, cx)),
+        (vec![two, three], three)
+    );
+    assert_eq!(ring(&h, cx), pill_id(two));
+    // Also when that is a square, or the only one, and another page comes on the stage.
+    h.press(cx, "right", 1);
+    press_at_once(&h, cx, "delete");
+    press_at_once(&h, cx, "delete");
+    assert_eq!(open(&h, cx), [two]);
+    assert_eq!(ring(&h, cx), pill_id(two));
+    h.press(cx, "delete", 1);
+    let left = open(&h, cx);
+    assert!(left.len() == 1 && left[0] != two);
+    assert_eq!(ring(&h, cx), pill_id(left[0]));
+    // With a modifier it is another key.
+    h.press(cx, "shift-delete", 1);
+    h.press(cx, "secondary-right", 1);
+    assert_eq!(open(&h, cx), left);
 }
 
 // --- Beside a field ------------------------------------------------------------------------------

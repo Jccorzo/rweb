@@ -51,7 +51,7 @@ pub struct BarPlaces {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct InSight {
     active: TabKey,
-    /// The tab whose pill, or the button on it, the keyboard has.
+    /// The tab whose pill the keyboard has.
     held: Option<TabKey>,
     /// Where the bar is, so where the row is and how long.
     bar: TileRect,
@@ -85,6 +85,7 @@ impl BrowserWindow {
             .borrow_mut()
             .pills
             .retain(|tab, _| tabs.contains(tab));
+        self.note_stops(window);
         self.bring_pill_into_sight(&tabs, window, cx);
         let pills: Vec<AnyElement> = tabs
             .iter()
@@ -158,10 +159,7 @@ impl BrowserWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let held = tabs.iter().copied().find(|tab| {
-            let ui = self.ui.get(tab);
-            ui.is_some_and(|ui| ui.pill_focus.iter().any(|focus| focus.is_focused(window)))
-        });
+        let held = self.pill_with_focus(window);
         let now = InSight {
             active: self.active_id(),
             held,
@@ -215,6 +213,7 @@ impl BrowserWindow {
                 .aria_label(SharedString::from(label))
                 .aria_selected(desk == front);
             of_chrome(button, colors)
+                .track_focus(&self.focus_of_desk(desk))
                 .h(px(24.))
                 .px(px(2.))
                 .flex()
@@ -238,7 +237,7 @@ impl BrowserWindow {
     /// The pill of tab `id`: what it shows, and whether it is on screen.
     fn render_pill(&self, id: TabKey, rail: bool, cx: &Context<Self>) -> Option<AnyElement> {
         let desks = self.tabs.desks();
-        let (tab, ui) = (self.tabs.tab(id)?, self.ui.get(&id)?);
+        let (tab, focus) = (self.tabs.tab(id)?, self.focus_of_pill(id)?);
         let active = id == self.active_id();
         let look = match desks.is_on_screen(id) {
             true if active => PillLook::Active,
@@ -254,16 +253,14 @@ impl BrowserWindow {
             PillLook::OnScreen | PillLook::Active => inverted,
         };
         let title = SharedString::from(tab.title());
-        let [pill, close] = ui.pill_focus.clone();
         let close = sign_button(("pill-close", id), "×", "Close tab", written)
-            .track_focus(&close)
+            // A key closes the tab with the focus on the pill ([`BrowserWindow::key_in_bar`]).
+            .tab_stop(false)
             .on_any_mouse_down(cx.listener(move |this, event, _, _| this.close_pressed(id, event)))
             .size(px(18.))
             .rounded_full()
             .when(!active, |d| {
-                d.opacity(0.)
-                    .group_hover(PILL, |s| s.opacity(1.))
-                    .focus_visible(move |s| s.opacity(1.).border_color(written.text))
+                d.opacity(0.).group_hover(PILL, |s| s.opacity(1.))
             })
             .on_click(cx.listener(move |this, click, window, cx| {
                 cx.stop_propagation();
@@ -278,7 +275,7 @@ impl BrowserWindow {
             .aria_selected(look != PillLook::Docked)
             .group(PILL);
         let element = grabs(of_chrome(element, colors), Handle::Pill(id), cx)
-            .track_focus(&pill)
+            .track_focus(&focus)
             .focus_visible(move |s| s.border_color(colors.text).shadow(ring(colors)))
             .relative()
             .flex_none()
