@@ -1530,3 +1530,24 @@ async fn escape_closes_find_from_wherever_the_user_is(cx: &mut TestAppContext) {
     h.press(cx, "escape", 1);
     assert_eq!(query(&h, cx), None);
 }
+
+/// Who cannot see the row is told what was found as it changes, and what its buttons are.
+#[gpui_kit::test]
+async fn find_says_what_it_is_to_who_cannot_see_it(cx: &mut TestAppContext) {
+    use gpui_kit::accesskit::Role;
+    let server = scripted::Server::default();
+    let (h, [one, _]) = articles(cx, &server).await;
+    h.press(cx, "secondary-f", 1);
+    for query in ["order", "no such word"] {
+        h.update(cx, |w, cx| w.find_text(query, cx));
+        drawn(&h, cx);
+        let roles = h.frame(cx, |w, _| {
+            let hits = w.within(("square", one)).find("hits").role();
+            let ids = ["find-count", "find-previous", "find-next", "find-close"];
+            (hits, ids.map(|id| w.find(id).role()))
+        });
+        let button = Some(Role::Button);
+        let expected = [Some(Role::Status), button, button, button];
+        assert_eq!(roles, (Some(Role::Label), expected), "{query}");
+    }
+}

@@ -16,7 +16,7 @@
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, Entity, EntityInputHandler as _, SharedString, TestSupportExt as _,
+    AnyElement, Context, Entity, EntityInputHandler as _, Role, SharedString, TestSupportExt as _,
     Window, div, px,
 };
 use rweb_flow::flow::FindSummary;
@@ -322,7 +322,7 @@ impl BrowserWindow {
         });
         // Where there is no hit to go to they are no stops of Tab.
         let step = |id, sign, label, forward| {
-            let button = chrome_button(id, sign, label, colors);
+            let button = chrome_button(id, sign, label, colors).role(Role::Button);
             let go = cx.listener(move |this, _, _, cx| this.find_step(forward, cx));
             match hits {
                 true => button.on_click(go).into_any_element(),
@@ -347,6 +347,7 @@ impl BrowserWindow {
                     div()
                         .id("find-count")
                         .test_support()
+                        .role(Role::Status)
                         .aria_label(self.tabs.find_label())
                         .flex_1()
                         .min_w_0()
@@ -374,6 +375,7 @@ impl BrowserWindow {
                 .child(step("find-next", "↓", "Next hit (Enter)", true))
                 .child(
                     chrome_button("find-close", "×", "Close find (Esc)", colors)
+                        .role(Role::Button)
                         .on_click(cx.listener(|this, _, _, cx| this.close_find(cx))),
                 )
                 .into_any_element(),
@@ -390,6 +392,7 @@ impl BrowserWindow {
             div()
                 .id("hits")
                 .test_support()
+                .role(Role::Label)
                 .aria_label(text.clone())
                 .flex_none()
                 .text_size(px(12.))
