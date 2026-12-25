@@ -533,6 +533,20 @@ impl Page<'_> {
         }
     }
 
+    /// The text field `field`, which has a menu of its own: the right button opens none of the page there.
+    /// It is a function of its own for the stack, as those that draw the blocks of a text.
+    fn with_own_menu(&self, field: AnyElement) -> gpui_kit::Div {
+        let tab = self.tab;
+        let pressed = self
+            .cx
+            .listener(move |w, _, _, _| w.right_pressed_on(tab, None));
+        div()
+            .flex_1()
+            .min_w_0()
+            .on_mouse_down(MouseButton::Right, pressed)
+            .child(field)
+    }
+
     /// The text of node `id`, which the page shows. Each that [`PageFrame::shown_texts`] tells of is
     /// drawn through here and no other text is, so what is counted is what is marked.
     fn shown_text(&self, id: NodeId, words: Words) -> AnyElement {
@@ -724,17 +738,7 @@ impl Page<'_> {
                     .flex()
                     .flex_row()
                     .gap(px(4.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            // It has a menu of its own.
-                            .on_mouse_down(
-                                MouseButton::Right,
-                                cx.listener(move |w, _, _, _| w.right_pressed_on(tab, None)),
-                            )
-                            .child(field),
-                    );
+                    .child(self.with_own_menu(field));
                 if required {
                     d = d.child(div().text_color(rgba(crate::page::ALERT_TEXT)).child("*"));
                 }
