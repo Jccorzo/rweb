@@ -11,7 +11,7 @@ use core::ops::Range;
 use std::collections::HashMap;
 
 use crate::flat::{InlineRun, Segment, SegmentKind};
-use crate::flow::{PaintStats, Painter, block_rects, paint_para};
+use crate::flow::{PaintStats, Painter, block_rects, paint_paras};
 use crate::layout::{Align, BlockLayout, Fonts, ImageSizes, LayoutEnv, ParaBox};
 use crate::shaper::{ShapeCache, Shaper};
 use crate::theme::{FontSpec, Theme};
@@ -172,8 +172,9 @@ impl TextLayout {
     /// Paints it, its top left at the painter's origin.
     pub fn paint(&self, painter: &mut dyn Painter) -> PaintStats {
         let mut stats = PaintStats::default();
-        paint_para(
-            self.para(),
+        paint_paras(
+            &self.block.paras,
+            &[],
             Lu::ZERO,
             Lu::ZERO,
             Lu::MAX,

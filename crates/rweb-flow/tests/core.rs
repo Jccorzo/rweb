@@ -845,6 +845,49 @@ fn find_jumps_to_far_matches_and_wraps() {
     assert_eq!(f.find_summary().matches, n + 1);
 }
 
+/// What was painted, from back to front: the colour of a rectangle, `None` for a glyph.
+#[derive(Default)]
+struct Layers(Vec<Option<Color>>);
+
+impl Layers {
+    /// The colours of what is behind the first glyph.
+    fn behind(&self) -> Vec<Color> {
+        self.0.iter().copied().map_while(|c| c).collect()
+    }
+}
+
+impl Painter for Layers {
+    fn quad(&mut self, _: Rect, color: Color) {
+        self.0.push(Some(color));
+    }
+    fn glyph(&mut self, _: Lu, _: Lu, _: &Glyph, _: Lu, _: Color) {
+        self.0.push(None);
+    }
+    fn image(&mut self, _: Rect, _: &str) {}
+}
+
+#[test]
+fn marks_are_painted_behind_the_text() {
+    let theme = Theme::default();
+    let c = &theme.colors;
+    // In a document: over the background of code, which hides what is behind it, then the
+    // selection, then the text with the line under a link.
+    let code = InlineSpan::code("order");
+    let doc = Document::new().block(DocBlock::paragraph([
+        InlineSpan::link("/", "This"),
+        InlineSpan::text(" "),
+        code,
+        InlineSpan::text(" and that order"),
+    ]));
+    let mut f = flow(doc, 800, 600);
+    assert_eq!(f.find("order", FindOptions::default()).matches, 2);
+    f.select_all();
+    let mut painted = Layers::default();
+    f.paint(&mut painted);
+    let marks = [c.code_background, c.find_current, c.find_match, c.selection];
+    assert_eq!(painted.behind(), [&marks[..], &[c.link]].concat());
+}
+
 #[test]
 fn the_visible_links_are_listed_once_in_order_without_images_or_far_blocks() {
     let mut doc = Document::new()

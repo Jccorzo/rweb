@@ -193,8 +193,10 @@ cluster boundary (positions are snapped when made).
   `Stale`. A query that extends the previous one (same mode, same document) only re-checks the
   previous match starts.
 - Next and previous wrap; a new query's current match is the first at or after the block at
-  the top of the view; jumping centers the match (`Flow::reveal`). Matches are highlighted with
-  the theme's `find_match` and `find_current` colors.
+  the top of the view; jumping centers the match (`Flow::reveal`).
+- Matches are highlighted with the theme's `find_match` and `find_current` colors. From back to front a
+  block is painted as: its backgrounds, those of inline code, the matches, the selection, the text with
+  its underlines.
 
 ## The GPUI element
 

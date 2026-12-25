@@ -39,9 +39,9 @@ use crate::fenwick::{ScrollAlign, ScrollAnchor, Virtualizer};
 use crate::find::{FindMatch, FindOptions, FindResults, FindTicket, Finder, Stale, search};
 use crate::flat::{BlockHash, DocIndex, FlatBlock, SegmentKind};
 use crate::layout::{
-    BlockLayout, Fonts, ImageSizes, LayoutEnv, ParaBox, estimate_block, layout_block,
+    BlockLayout, Fonts, ImageSizes, LayoutEnv, PaintRun, ParaBox, estimate_block, layout_block,
 };
-use crate::paragraph::Glyph;
+use crate::paragraph::{Glyph, Line};
 use crate::selection::{
     DocPos, Granularity, Selection, SelectionRange, copy_markdown, copy_text, passage_text,
 };
@@ -563,14 +563,12 @@ impl<S: Shaper> Flow<S> {
             };
             stats.blocks += 1;
             let top = self.virt.block_top(b) - scroll;
-            let mut quad = |r: Rect, c: Color, stats: &mut PaintStats| {
-                stats.quads += 1;
-                painter.quad(r.offset(cx, top), c);
-            };
             for (r, c) in &layout.quads {
-                quad(*r, *c, &mut stats);
+                stats.quads += 1;
+                painter.quad(r.offset(cx, top), *c);
             }
             // Find highlights, then the selection, behind the text.
+            let mut marks = Vec::new();
             let first = matches.partition_point(|m| m.block < b);
             for (i, m) in matches[first..]
                 .iter()
@@ -582,21 +580,18 @@ impl<S: Shaper> Flow<S> {
                 } else {
                     self.theme.colors.find_match
                 };
-                for r in block_rects(layout, m.range.clone()) {
-                    quad(r, color, &mut stats);
-                }
+                let rects = block_rects(layout, m.range.clone());
+                marks.extend(rects.into_iter().map(|r| (r, color)));
             }
             if let Some(sel) = selection {
                 let len = self.index.blocks[b].text.len() as u32;
                 if let Some(r) = sel.block_range(b, len) {
-                    for r in block_rects(layout, r) {
-                        quad(r, self.theme.colors.selection, &mut stats);
-                    }
+                    let color = self.theme.colors.selection;
+                    let rects = block_rects(layout, r);
+                    marks.extend(rects.into_iter().map(|r| (r, color)));
                 }
             }
-            for p in &layout.paras {
-                paint_para(p, cx, top, vh, painter, &mut stats);
-            }
+            paint_paras(&layout.paras, &marks, cx, top, vh, painter, &mut stats);
             for (r, src) in &layout.images {
                 painter.image(r.offset(cx, top), src);
             }
@@ -934,7 +929,72 @@ pub(crate) fn block_rects(layout: &BlockLayout, range: core::ops::Range<u32>) ->
     out
 }
 
-pub(crate) fn paint_para(
+/// The lines of `p` that are in a viewport `vh` high when its block is at `top`.
+fn lines_in_view(p: &ParaBox, top: Lu, vh: Lu) -> impl Iterator<Item = (usize, &Line)> {
+    let lines = p.lines.lines.iter().enumerate();
+    lines.filter(move |(_, l)| {
+        let ly = top + p.y + l.top;
+        ly + l.height > Lu::ZERO && ly < vh
+    })
+}
+
+/// The parts of line `li` of `p` that its paint runs picked by `wanted` cover (block coordinates).
+fn run_rects(p: &ParaBox, li: usize, wanted: impl Fn(&PaintRun) -> bool) -> Vec<(&PaintRun, Rect)> {
+    let mut out = Vec::new();
+    let l = &p.lines.lines[li];
+    let (lx, ly) = (p.x + p.line_x(li), p.y + l.top);
+    let mut at = l.bytes.start;
+    for run in &p.paint {
+        if at >= l.bytes.end {
+            break;
+        }
+        if run.end <= at {
+            continue;
+        }
+        let end = run.end.min(l.bytes.end);
+        if wanted(run) {
+            for (x0, x1) in p.lines.x_ranges(&p.shaped, li, at..end) {
+                out.push((run, Rect::new(lx + x0, ly, x1 - x0, l.height)));
+            }
+        }
+        at = end;
+    }
+    out
+}
+
+/// Paints paragraphs and what is behind their text, from back to front: the backgrounds of inline
+/// code, `marks` (block coordinates), and the text with its lines. A mark on code shows, though the
+/// background of code lets nothing through.
+pub(crate) fn paint_paras(
+    paras: &[ParaBox],
+    marks: &[(Rect, Color)],
+    cx: Lu,
+    top: Lu,
+    vh: Lu,
+    painter: &mut dyn Painter,
+    stats: &mut PaintStats,
+) {
+    for p in paras {
+        for (li, _) in lines_in_view(p, top, vh) {
+            for (run, r) in run_rects(p, li, |run| run.background.is_some()) {
+                if let Some(bg) = run.background {
+                    painter.quad(r.offset(cx, top), bg);
+                    stats.quads += 1;
+                }
+            }
+        }
+    }
+    for (r, c) in marks {
+        painter.quad(r.offset(cx, top), *c);
+        stats.quads += 1;
+    }
+    for p in paras {
+        paint_para(p, cx, top, vh, painter, stats);
+    }
+}
+
+/// Paints a paragraph's text, underlined and struck through where it is.
+fn paint_para(
     p: &ParaBox,
     cx: Lu,
     top: Lu,
@@ -943,48 +1003,22 @@ pub(crate) fn paint_para(
     stats: &mut PaintStats,
 ) {
     let clip = p.clip.map(|c| c.offset(cx, top));
-    for (li, l) in p.lines.lines.iter().enumerate() {
-        let ly = top + p.y + l.top;
-        if ly + l.height <= Lu::ZERO || ly >= vh {
-            continue;
-        }
+    for (li, l) in lines_in_view(p, top, vh) {
         stats.lines += 1;
         let lx = cx + p.x + p.line_x(li);
-        let baseline = ly + l.baseline;
-        // Inline code backgrounds and decorations, per paint run on this line.
-        let mut at = l.bytes.start;
-        for run in &p.paint {
-            if run.end <= at || at >= l.bytes.end {
-                if at >= l.bytes.end {
-                    break;
-                }
-                continue;
+        let baseline = top + p.y + l.top + l.baseline;
+        for (run, r) in run_rects(p, li, |run| run.underline || run.strike) {
+            let r = r.offset(cx, top);
+            let thick = Lu(64);
+            if run.underline {
+                painter.quad(Rect::new(r.x, baseline + Lu(128), r.w, thick), run.color);
+                stats.quads += 1;
             }
-            let end = run.end.min(l.bytes.end);
-            if run.background.is_some() || run.underline || run.strike {
-                for (x0, x1) in p.lines.x_ranges(&p.shaped, li, at..end) {
-                    if let Some(bg) = run.background {
-                        painter.quad(Rect::new(lx + x0, ly, x1 - x0, l.height), bg);
-                        stats.quads += 1;
-                    }
-                    let thick = Lu(64);
-                    if run.underline {
-                        painter.quad(
-                            Rect::new(lx + x0, baseline + Lu(128), x1 - x0, thick),
-                            run.color,
-                        );
-                        stats.quads += 1;
-                    }
-                    if run.strike {
-                        painter.quad(
-                            Rect::new(lx + x0, baseline - l.baseline / 3, x1 - x0, thick),
-                            run.color,
-                        );
-                        stats.quads += 1;
-                    }
-                }
+            if run.strike {
+                let y = baseline - l.baseline / 3;
+                painter.quad(Rect::new(r.x, y, r.w, thick), run.color);
+                stats.quads += 1;
             }
-            at = end;
         }
         for i in l.glyphs.start as usize..l.glyphs.end as usize {
             let g = &p.shaped.glyphs[i];
