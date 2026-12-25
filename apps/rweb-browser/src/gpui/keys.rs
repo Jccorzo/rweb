@@ -5,7 +5,7 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    App, Context, EntityInputHandler as _, FocusHandle, Focusable as _, KeyBinding,
+    Action, App, Context, EntityInputHandler as _, FocusHandle, Focusable as _, KeyBinding,
     KeyBindingContextPredicate, KeyContext, KeyDownEvent, Keystroke, KeystrokeEvent, Menu,
     MenuItem, OsAction, Window, actions,
 };
@@ -144,7 +144,7 @@ const QUIT: &str = "secondary-q";
 
 /// What the browser binds key `keys` to: a shortcut of its own, or scrolling a page. `None` for a
 /// key it leaves to what has the focus.
-pub fn shortcut(keys: &str) -> Option<Box<dyn gpui_kit::Action>> {
+pub fn shortcut(keys: &str) -> Option<Box<dyn Action>> {
     Some(match keys {
         "secondary-t" => Box::new(NewTab),
         "secondary-w" => Box::new(CloseTab),
@@ -198,6 +198,39 @@ fn stroke<'a>(k: &'a Keystroke, cx: &App) -> behaviour::Keystroke<'a> {
     }
 }
 
+/// Whether key `k` is a shortcut for something the browser itself does, and not for something that is done in
+/// a page, where it edits, scrolls or closes. No page can have one of these for itself.
+fn is_shortcut(k: &Keystroke, cx: &App) -> bool {
+    let bindings = cx.key_bindings();
+    let bound = bindings
+        .borrow()
+        .all_bindings_for_input(std::slice::from_ref(k));
+    let in_page: [&dyn Action; 7] = [
+        &CopySelection,
+        &Cut,
+        &Paste,
+        &SelectAll,
+        &Dismiss,
+        &ScrollOn,
+        &ScrollBack,
+    ];
+    let is_own = |action: &dyn Action| {
+        let own = action.name().starts_with("rweb_browser::");
+        own && !in_page.iter().any(|a| a.partial_eq(action))
+    };
+    bound.iter().any(|binding| is_own(binding.action()))
+}
+
+/// What is known of the key that goes through the window now.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct KeyNow {
+    /// It was taken before any binding ([`BrowserWindow::key_first`]). GPUI has the first listener of the
+    /// window hear of it all the same.
+    taken: bool,
+    /// It was held down since before, so nobody pressed it now. The first listener is told so.
+    held: bool,
+}
+
 /// Whether a menu that the component library draws has the focus, as the context menu of a text field
 /// on Linux: `stack` is of the key contexts around what has it. It lies beside all that is the
 /// browser's, keeps its keys, and gives the focus back by itself.
@@ -215,13 +248,67 @@ impl BrowserWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.key_now = KeyNow::default();
         self.tip_sent_away(cx);
         if menu_has_focus(&event.context_stack) {
             return false;
         }
-        self.key_calls_down(&event.keystroke, window, cx)
+        self.key_now.taken = self.key_calls_down(&event.keystroke, window, cx)
             || self.key_of_web_view(&event.keystroke, window, cx)
-            || self.overlay_key(&event.keystroke, window, cx)
+            || self.overlay_key(&event.keystroke, window, cx);
+        self.key_now.taken
+    }
+
+    /// Key `k` was pressed. While the active square is on its way to the stage it is there at once, with
+    /// what had the focus in it, and the key goes there: the user types to what they called, and Tab goes
+    /// on from it. Whether that was so. A shortcut of the browser's leaves it in the air, for it is not for
+    /// what is in a page ([`is_shortcut`]). A key held down since before is for what was there then, and
+    /// does nothing.
+    fn key_calls_down(
+        &mut self,
+        k: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let front = self.front().filter(|id| self.in_the_air(*id));
+        let is_for_it = !k.is_modifier_key() && !(k.modifiers.secondary(cx) && is_shortcut(k, cx));
+        let Some(id) = front.filter(|_| is_for_it) else {
+            return false;
+        };
+        let (k, view) = (k.clone(), cx.weak_entity());
+        // Not before the listeners heard of this one, or they would do in the page what it does there. And
+        // what is to get it is drawn before it is dispatched again.
+        window.defer(cx, move |window, cx| {
+            let landed = view.update(cx, |w, cx| {
+                let is_pressed = !w.key_now.held;
+                if is_pressed {
+                    w.call_down(id);
+                    w.landed(id, window);
+                    cx.notify();
+                }
+                is_pressed
+            });
+            if landed.is_ok_and(|landed| landed) {
+                window.dispatch_keystroke(k, cx);
+            }
+        });
+        true
+    }
+
+    /// A key was pressed: the first listener in the window hears of it, after what
+    /// [`BrowserWindow::key_first`] made of it and before all others.
+    pub(super) fn key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.key_now.taken {
+            self.key_now.held = event.is_held;
+            cx.stop_propagation();
+        } else {
+            self.page_key(event, window, cx);
+        }
     }
 
     /// Key `k` was pressed while a web view may have the keyboard focus. It took that focus from the
@@ -482,12 +569,7 @@ impl BrowserWindow {
     /// A key pressed in the window: when the page has the focus and bound it, its node is
     /// activated as a click activates it, and the key goes no further. One held down does so
     /// once.
-    pub(super) fn page_key(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn page_key(&mut self, event: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) {
         // The page has the keys while the focus is in it, or nowhere: not while it is in a field
         // or a button of the browser's, or what the browser shows lies over the page.
         let id = self.active_id();

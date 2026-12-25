@@ -3280,8 +3280,10 @@ async fn a_shortcut_works_while_the_active_square_is_in_the_air(cx: &mut TestApp
             begin(&h, cx, pull(two));
             turn(&h, cx, ms);
             // One that changes nothing on the stage leaves the tab in the air.
-            h.press(cx, "secondary-c", 1);
-            assert!(card(&h, cx, two).is_some());
+            for key in ["secondary-.", "secondary-]"] {
+                h.press(cx, key, 1);
+                assert!(card(&h, cx, two).is_some(), "{key}");
+            }
             let was = drawer(&h, cx);
             h.press(cx, "secondary-alt-i", 1);
             assert_ne!(drawer(&h, cx), was, "alone: {alone}");
@@ -3411,52 +3413,111 @@ async fn what_is_typed_right_after_a_click_on_a_pill_reaches_the_page_that_was_c
 }
 
 #[gpui_kit::test]
-async fn a_key_does_in_a_page_what_it_does_once_that_is_there(cx: &mut TestAppContext) {
+async fn a_key_does_in_a_page_that_comes_what_it_does_in_one_that_is_there(
+    cx: &mut TestAppContext,
+) {
     let server = scripted::Server::default();
     let (h, tabs) = squares(cx, &server, &["/keys", "/tall"]).await;
     let [keys, tall] = tabs[..] else { panic!() };
-    let state = |w: &mut BrowserWindow| {
-        let down = w.page_scroll_of(tall).unwrap().offset.floor_px();
-        (text_in(w, keys, "told"), down)
+    let down = |h: &Harness, cx: &mut TestAppContext| {
+        h.update(cx, |w, _| w.page_scroll_of(tall).unwrap().offset.floor_px())
+    };
+    // Has `tab` come, and presses `key` on its way or once it is there. One held down since before does
+    // nothing in a page that comes, and what the page has for itself is not done again for it at rest.
+    let press = |h: &Harness, cx: &mut TestAppContext, tab: TabKey, key: &str, flies: bool| {
+        if on_screen(h, cx).contains(&tab) {
+            stage(h, cx, StageMove::DockToBar(tab));
+        }
+        begin(h, cx, pull(tab));
+        turn(h, cx, 100);
+        if !flies {
+            rest(h, cx);
+        }
+        if flies || tab == keys {
+            h.frame(cx, |w, cx| w.key_down(key, true, cx));
+            h.frame(cx, |_, _| ());
+        }
+        assert_eq!(card(h, cx, tab).is_some(), flies, "{key}");
+        h.press(cx, key, 1);
+        assert_eq!(card(h, cx, tab), None, "{key}");
+        rest(h, cx);
     };
     for alone in [false, true] {
         if alone {
             stage(&h, cx, StageMove::DockToBar(keys));
             stage(&h, cx, StageMove::DockToBar(tall));
         }
-        // One that the page has for itself, and one that scrolls it: with the key held that a shortcut has,
-        // and without. The first kind leaves the tab in the air, where there is nothing of a page.
-        for (tab, key, back) in [
-            (keys, "secondary-enter", None),
-            (keys, "b", None),
-            (tall, "secondary-down", Some("home")),
-            (tall, "pagedown", Some("home")),
-        ] {
-            let case = format!("{key}, alone: {alone}");
-            if on_screen(&h, cx).contains(&tab) {
-                stage(&h, cx, StageMove::DockToBar(tab));
+        for flies in [false, true] {
+            let case = format!("alone: {alone}, on its way: {flies}");
+            // Those the page has for itself. It hears of one after the other: so when it was told of the next
+            // one, it was told all there was of this one.
+            for (key, does, next, last) in [
+                ("b", "box ", "x", "mark "),
+                ("x", "mark ", "b", "box "),
+                ("secondary-enter", "send ", "b", "box "),
+            ] {
+                let told = |w: &mut BrowserWindow| text_in(w, keys, "told");
+                let was = h.update(cx, |w, _| told(w));
+                press(&h, cx, keys, key, flies);
+                h.press(cx, next, 1);
+                h.until(cx, &case, |w, _| {
+                    told(w).strip_prefix(&was).unwrap().ends_with(last)
+                })
+                .await;
+                let now = h.update(cx, |w, _| told(w));
+                assert_eq!(now, format!("{was}{does}{last}"), "{key}, {case}");
             }
-            let was = h.update(cx, |w, _| state(w));
-            begin(&h, cx, pull(tab));
-            turn(&h, cx, 100);
-            if key.starts_with("secondary") {
-                h.press(cx, key, 1);
-                cx.run_until_parked();
-                assert!(card(&h, cx, tab).is_some(), "{case}");
-                rest(&h, cx);
-                assert_eq!(h.update(cx, |w, _| state(w)), was, "{case}");
-            }
-            h.press(cx, key, 1);
-            assert_eq!(card(&h, cx, tab), None, "{case}");
-            h.until(cx, &case, |w, _| state(w) != was).await;
-            if let Some(back) = back {
-                h.press(cx, back, 1);
-            }
-            rest(&h, cx);
             if alone {
-                stage(&h, cx, StageMove::DockToBar(tab));
+                stage(&h, cx, StageMove::DockToBar(keys));
+            }
+            // Those that scroll it.
+            for (key, by) in [
+                ("down", 1..100),
+                ("pagedown", 100..900),
+                ("secondary-down", 900..90_000),
+            ] {
+                assert_eq!(down(&h, cx), 0);
+                press(&h, cx, tall, key, flies);
+                let at = down(&h, cx);
+                assert!(by.contains(&at), "{key}, {case}: {at}");
+                h.press(cx, "home", 1);
+            }
+            if alone {
+                stage(&h, cx, StageMove::DockToBar(tall));
             }
         }
+    }
+}
+
+#[gpui_kit::test]
+async fn what_is_pasted_right_after_a_click_on_a_pill_reaches_the_page_that_was_called(
+    cx: &mut TestAppContext,
+) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/tall", "/draft"]).await;
+    let [_, two] = tabs[..] else { panic!() };
+    click(&h, cx, two, "draft");
+    h.press(cx, "end", 1);
+    let field = field_with_focus(&h, cx);
+    cx.write_to_clipboard(ClipboardItem::new_string("AB".into()));
+    // Each takes the place of what the one before selected.
+    for (keys, text) in [
+        (["secondary-v", "secondary-a"], "firstAB"),
+        (["secondary-x", "secondary-v"], "firstAB"),
+        (["secondary-a", "secondary-c"], "firstAB"),
+        (["secondary-v", "secondary-v"], "firstABfirstAB"),
+    ] {
+        stage(&h, cx, StageMove::DockToBar(two));
+        call(&h, cx, two, true);
+        turn(&h, cx, 100);
+        assert!(card(&h, cx, two).is_some());
+        for key in keys {
+            h.press(cx, key, 1);
+            assert_eq!(card(&h, cx, two), None, "{key}");
+        }
+        rest(&h, cx);
+        assert_eq!(field_with_focus(&h, cx), field);
+        assert_eq!(in_field(&h, cx, &field).0, text, "{keys:?}");
     }
 }
 

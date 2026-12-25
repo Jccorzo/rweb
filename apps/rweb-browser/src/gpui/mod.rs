@@ -477,6 +477,8 @@ pub struct BrowserWindow {
     /// The tab whose address the keyboard left half typed for a button of the browser's: that is not
     /// left before the focus goes on from there ([`BrowserWindow::settle_typing`]).
     half_typed: Option<TabKey>,
+    /// The key that goes through the window now ([`BrowserWindow::key_first`]).
+    key_now: keys::KeyNow,
     scene_options: Scene3dOptions,
     cookies: Option<CookieJar>,
     native: Option<Rc<dyn NativeWebViews>>,
@@ -567,6 +569,7 @@ impl BrowserWindow {
             refocus: false,
             seen: None,
             half_typed: None,
+            key_now: keys::KeyNow::default(),
             scene_options: Scene3dOptions::default(),
             cookies: None,
             native: None,
@@ -1303,7 +1306,7 @@ impl BrowserWindow {
                 this.scroll_key(Key::End, false, window, cx)
             }))
             .capture_key_down(cx.listener(|this, event, window, cx| {
-                this.page_key(event, window, cx);
+                this.key_down(event, window, cx);
             }))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
                 if this.engine_info.is_some() {
