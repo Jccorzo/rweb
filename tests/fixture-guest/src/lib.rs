@@ -287,6 +287,8 @@ pub fn keys(window: &mut Window, cx: &mut App) -> Div {
         }
     };
     let (submit, send, tap, mark) = (tell("submit "), tell("send "), tell("box "), tell("mark "));
+    let looked = told.contains("look ");
+    let look = tell("look ");
     form()
         .id("form")
         .gap_2()
@@ -301,6 +303,15 @@ pub fn keys(window: &mut Window, cx: &mut App) -> Div {
                 .child("Send"),
         )
         .child(button().id("go").submit().child("Go"))
+        // A key that the browser has a use for where no page does, and it clicks once.
+        .child(
+            button()
+                .id("look")
+                .shortcut("secondary-k")
+                .disabled(looked)
+                .on_click(move |_, _, cx| look(cx))
+                .child("Look"),
+        )
         .child(
             div()
                 .id("box")

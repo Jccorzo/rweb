@@ -50,8 +50,14 @@ impl BrowserWindow {
         cx: &mut Context<Self>,
     ) -> Result<(), StageRefused> {
         let before = self.before();
+        let by_itself = mv.opens_by_itself();
         let effects = self.tabs.apply(mv)?;
+        let opened = effects.iter().any(|e| matches!(e, StageEffect::Opened(_)));
         self.carry_out(effects, before, cx);
+        // The user is asked what is to be in it. A smoke run has its URLs.
+        if by_itself && opened && self.smoke.is_none() {
+            self.open_composer(cx);
+        }
         Ok(())
     }
 

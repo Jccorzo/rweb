@@ -4,6 +4,7 @@
 mod asking;
 mod bar;
 mod commands;
+mod composer;
 mod find;
 mod focus;
 mod gestures;
@@ -26,10 +27,22 @@ use rweb_example_orders::orders::TICK;
 
 use super::*;
 
-/// Makes a move of the stage and draws what it leaves.
+/// Makes a move of the stage and draws what it leaves: of a desk that was empty its empty tab.
 fn stage(h: &Harness, cx: &mut TestAppContext, mv: StageMove) {
     h.update(cx, |w, cx| w.apply_stage(mv, cx))
         .expect("a move that is made");
+    drawn(h, cx);
+    if h.update(cx, |w, _| w.composer_open()) {
+        leave_composer(h, cx);
+    }
+}
+
+/// Closes the composer, which is open.
+fn leave_composer(h: &Harness, cx: &mut TestAppContext) {
+    let open = |w: &mut BrowserWindow, _: &mut Context<BrowserWindow>| w.composer_open();
+    assert!(h.update(cx, open));
+    h.press(cx, "escape", 1);
+    assert!(!h.update(cx, open));
     drawn(h, cx);
 }
 
@@ -493,7 +506,7 @@ async fn going_back_to_a_tab_fetches_nothing_ahead_again(cx: &mut TestAppContext
     wait(cx, 600);
     assert_eq!(asked_ahead(&server), ["/b", "/c"]);
     for _ in 0..3 {
-        h.press(cx, "secondary-t", 1);
+        h.new_tab(cx);
         // What was held is let go of meanwhile.
         wait(cx, 60_000);
         h.press(cx, "secondary-w", 1);

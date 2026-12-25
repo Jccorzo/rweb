@@ -199,7 +199,10 @@ fn the_application_s_menus_are_every_command() {
         titles[..5],
         [
             ("rweb", "Quit rweb"),
-            ("File", "New Tab, Close Tab, -, Open Location"),
+            (
+                "File",
+                "Search or Ask, New Tab, Close Tab, -, Open Location"
+            ),
             ("Edit", "Cut, Copy, Paste, Select All, -, Find"),
             (
                 "View",
@@ -740,10 +743,14 @@ fn walk(h: &Harness, cx: &mut TestAppContext, from: &str) {
         if is_offered && !command.button {
             assert!(toggle_list(h, cx, LISTS[0]));
             click_row(h, cx, command.title);
-            assert!(!in_overlay(h, cx));
         } else {
             act(h, cx, action);
         }
+        // What is left on a desk that was empty is the composer.
+        if h.update(cx, |w, _| w.composer_open()) {
+            leave_composer(h, cx);
+        }
+        assert!(!in_overlay(h, cx));
         let done = desks(h, cx) != was;
         assert_eq!(done, is_offered, "{} from {from}", command.title);
     }
@@ -818,6 +825,10 @@ async fn a_command_closes_the_overlay_that_is_open(cx: &mut TestAppContext) {
         open(&h, cx, n);
         h.press(cx, "secondary-2", 1);
         assert_eq!(desks(&h, cx).current_index(), 1);
+        if n == 0 {
+            // It is empty, and the composer is there in its place.
+            leave_composer(&h, cx);
+        }
         assert!(!in_overlay(&h, cx));
         open(&h, cx, n);
         h.press(cx, "secondary-1", 1);

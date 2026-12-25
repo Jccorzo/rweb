@@ -52,6 +52,10 @@
 //!
 //! # Conversations
 //!
+//! The user asks web searches and AI services in the composer ([`BrowserWindow::open_composer`]), an overlay
+//! with one text field, which says who gets what is typed. Nobody is asked anything before the user presses
+//! Enter there.
+//!
 //! A tab can show a conversation with an AI service in place of a page ([`BrowserWindow::launch`]). The
 //! tab's `DocumentFlow` draws it as a document, and a footer below that has the field of the next
 //! question and says who gets what. Its header names the service and the first question: it has no
@@ -61,10 +65,11 @@
 //! # Overlays
 //!
 //! An overlay of the browser's ([`Overlay`]: the engine popover of the URL bar's badge, the menu, the
-//! sheet of shortcuts) is drawn from the window's root over all the squares, and there is at most one.
-//! It has the keyboard from its first frame until it is closed: Tab stays in it, no page hears a key,
-//! and nothing a page does takes the focus from it. A click beside it closes it and does nothing else.
-//! Then the active square has the focus where it had it, and an address that was being typed goes on.
+//! sheet of shortcuts, the composer) is drawn from the window's root over all the squares, and there is
+//! at most one. It has the keyboard from its first frame until it is closed: Tab stays in it, no page
+//! hears a key, and nothing a page does takes the focus from it. A click beside it closes it and does
+//! nothing else. Then the active square has the focus where it had it, and an address that was being
+//! typed goes on.
 //! A command closes it too, before it does anything.
 //!
 //! A web view is a native view above everything the window draws, so all of them are hidden while
@@ -91,7 +96,9 @@
 //! ([`rweb_view::vocab::RESERVED_KEYS`]), so an interactive page's own keys (`docs/VIEW.md`,
 //! section 17) are never one of them. Those that go to the square on a side hold `alt`, which no key
 //! of a page does, and are taken before any binding: a text field binds two of them on some platforms.
-//! A page's key counts only while the page has the focus, and does what a click on its node does.
+//! A page's key counts only while the page has the focus, and does what a click on its node does. One key
+//! of the browser's is on no such list, `secondary-k` for the composer: it is not bound, and the browser
+//! takes it only after the page did not.
 //!
 //! While something is dragged, Escape gives that up, the commands work, and no other key does anything.
 //!
@@ -162,12 +169,12 @@ use crate::urlbar::{Typing, TypingEvent};
 use crate::web::{TabKey, WebSurfaces};
 
 use asking::{Question, Talk};
-use composer::Services;
+use composer::{Composer, Services};
 pub use keys::{
     Back, COMMANDS, CloseTab, Command, CopySelection, Cut, Dismiss, Find, FocusUrl, Forward, Group,
     InvertLook, KEY_CONTEXT, NewTab, OnStage, PLAIN_KEYS, Paste, PlainKey, Quit, Reload,
-    ScrollBack, ScrollOn, SelectAll, Stop, ToggleDevtools, ToggleEngineInfo, ToggleMenu,
-    ToggleShortcuts, init, menus, shortcut, shortcuts,
+    ScrollBack, ScrollOn, SearchOrAsk, SelectAll, Stop, ToggleDevtools, ToggleEngineInfo,
+    ToggleMenu, ToggleShortcuts, init, menus, shortcut, shortcuts,
 };
 use overlays::Rows;
 use smoke::Smoke;
@@ -537,6 +544,8 @@ pub struct BrowserWindow {
     in_sight: Option<topbar::InSight>,
     /// The rows of the menu or of the sheet of shortcuts, while that is open.
     rows: Rows,
+    /// What is in the composer, while that is open, from its first frame on.
+    composer: Option<Composer>,
     smoke: Option<Smoke>,
     handle: AnyWindowHandle,
     _service: Task<()>,
@@ -617,6 +626,7 @@ impl BrowserWindow {
             bar_scroll: ScrollHandle::new(),
             in_sight: None,
             rows: Rows::default(),
+            composer: None,
             smoke: None,
             handle: window.window_handle(),
             _service: service,
@@ -805,13 +815,16 @@ impl BrowserWindow {
         self.ui.get(&id).map(|u| &u.document)
     }
 
-    /// The one-line text field with the keyboard focus, of a page, of an address or of a question: what
-    /// an input method writes in.
+    /// The one-line text field with the keyboard focus, of a page, of an address, of a question or of the
+    /// composer: what an input method writes in.
     #[cfg(feature = "gpui-test")]
     pub fn field_with_focus(&self, window: &Window, cx: &App) -> Option<Entity<InputState>> {
         let of_page = |ui: &TabUi| ui.inputs.line_with_focus(window, cx);
         let questions = self.ui.values().filter_map(|ui| ui.question.as_ref());
-        let mut fields = (self.ui.values().map(|ui| &ui.url)).chain(questions.map(|q| &q.field));
+        let composer = self.composer.iter().map(Composer::field);
+        let mut fields = (self.ui.values().map(|ui| &ui.url))
+            .chain(questions.map(|q| &q.field))
+            .chain(composer);
         let of_browser = fields.find(|field| has_focus(field, window, cx)).cloned();
         self.ui.values().find_map(of_page).or(of_browser)
     }
@@ -1202,6 +1215,7 @@ fn has_focus(field: &Entity<InputState>, window: &Window, cx: &App) -> bool {
 impl Render for BrowserWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_ui(window, cx);
+        self.ensure_composer(window, cx);
         self.fit(window, cx);
         self.settle_focus(window, cx);
         let colors = self.colors();
@@ -1241,6 +1255,9 @@ impl Render for BrowserWindow {
             .bg(colors.chrome)
             .text_color(colors.text)
             .text_size(px(14.))
+            .on_action(
+                cx.listener(|this, _: &SearchOrAsk, window, cx| this.search_or_ask(window, cx)),
+            )
             .on_action(cx.listener(|this, a: &NewTab, window, cx| {
                 this.command(a, window, cx, Self::new_tab)
             }))
@@ -1317,7 +1334,9 @@ impl Render for BrowserWindow {
                 this.scroll_key(Key::End, false, window, cx)
             }))
             .capture_key_down(cx.listener(|this, event, window, cx| {
-                this.page_key(event, window, cx);
+                if !this.page_key(event, window, cx) {
+                    this.key_after_page(event, window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
                 if !this.close_first(window, cx) {

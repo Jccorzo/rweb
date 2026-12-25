@@ -32,7 +32,7 @@ impl SecretLookup for Later {
 }
 
 /// A window whose pages come from `server`, with the services of `registry` and `keys`.
-fn window_with(
+pub(super) fn window_with(
     cx: &mut TestAppContext,
     server: &scripted::Server,
     registry: ProviderRegistry,
@@ -55,7 +55,7 @@ fn launch(h: &Harness, cx: &mut TestAppContext, question: &str, services: &[Prov
 }
 
 /// Opens an empty conversation with `service` beside the active square.
-fn talk(h: &Harness, cx: &mut TestAppContext, service: ProviderId) -> TabKey {
+pub(super) fn talk(h: &Harness, cx: &mut TestAppContext, service: ProviderId) -> TabKey {
     let opened = h.update(cx, |w, cx| w.open_ai_beside(None, service, cx));
     opened.expect("it opens");
     drawn(h, cx);
@@ -91,7 +91,7 @@ fn ask(h: &Harness, cx: &mut TestAppContext, question: &str) {
     h.press(cx, "enter", 1);
 }
 
-fn conversation(w: &BrowserWindow, tab: TabKey) -> &AiConversation {
+pub(super) fn conversation(w: &BrowserWindow, tab: TabKey) -> &AiConversation {
     let tab = w.tabs().tab(tab).expect("a tab");
     tab.conversation().expect("a conversation")
 }
@@ -110,12 +110,12 @@ fn said_in(w: &BrowserWindow, tab: TabKey, cx: &App) -> String {
         .join("\n")
 }
 
-fn said(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> String {
+pub(super) fn said(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> String {
     h.update(cx, |w, cx| said_in(w, tab, cx))
 }
 
 /// Waits until the document view of `tab` has `text`.
-async fn shows(h: &Harness, cx: &mut TestAppContext, tab: TabKey, text: &str) {
+pub(super) async fn shows(h: &Harness, cx: &mut TestAppContext, tab: TabKey, text: &str) {
     let what = format!("{text} to show");
     h.until(cx, &what, |w, cx| said_in(w, tab, cx).contains(text))
         .await;

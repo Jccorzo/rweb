@@ -66,7 +66,7 @@ async fn what_find_marked_goes_with_its_bar(cx: &mut TestAppContext) {
     stage(&h, cx, StageMove::Focus(one));
     // Another tab, and back.
     find(&h, cx);
-    h.press(cx, "secondary-t", 1);
+    h.new_tab(cx);
     assert_eq!((bar(&h, cx), marks(&h, cx, one)), (None, 0));
     h.press(cx, "secondary-w", 1);
     stage(&h, cx, StageMove::Solo(one));

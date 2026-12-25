@@ -964,6 +964,7 @@ async fn each_desk_keeps_its_own_squares(cx: &mut TestAppContext) {
 
     // A desk that was never in front has an empty tab.
     click_on(&h, cx, ("desk", 1usize));
+    leave_composer(&h, cx);
     assert_eq!(selected(&h, cx), [false, true, false]);
     let empty = active(&h, cx);
     assert_eq!(on_screen(&h, cx), [empty]);
@@ -1196,7 +1197,7 @@ async fn the_button_at_the_end_of_the_bar_spreads_the_tabs_or_shows_one_alone(
     let (h, tabs) = squares(cx, &server, &["/draft"]).await;
     let one = tabs[0];
     assert!(!bar_has(&h, cx, "spread"), "there is nothing to spread");
-    click_on(&h, cx, "new-tab");
+    h.new_tab(cx);
     let two = active(&h, cx);
     assert_eq!(on_screen(&h, cx), [two]);
     assert!(is_typing(&h, cx, two));
@@ -1268,6 +1269,7 @@ async fn what_a_page_waits_for_shows_in_the_bar(cx: &mut TestAppContext) {
     assert_eq!(dot(&h, cx, other), None);
     // From another desk that desk does.
     click_on(&h, cx, ("desk", 1usize));
+    leave_composer(&h, cx);
     assert_eq!(
         desk(&h, cx, 0),
         "Desk 1: a page there waits for a permission"
