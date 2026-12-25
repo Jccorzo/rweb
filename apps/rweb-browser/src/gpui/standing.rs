@@ -18,22 +18,18 @@ use gpui_kit::{
 };
 
 use super::BrowserWindow;
-use super::asking::{FOOTER_PAD_PX, LINES_SHRINK};
+use super::asking::FOOTER_PAD_PX;
 use super::composer::line;
 use super::theme::chrome_button;
 use crate::ai::{Act, Standing};
+use crate::footer::{FooterRow, STANDS_LINE_PX, STANDS_PX};
 use crate::tab::BrowserTab;
 use crate::web::TabKey;
 
-/// How high its button is, in pixels, and a line of what it says, which is in the middle of the button.
+/// How high its button is, in pixels, and how much room there is above and below that. A line of what it says is
+/// in the middle of the button.
 const BUTTON_PX: f32 = 24.0;
-const LINE_PX: f32 = 16.0;
-
-/// How much room there is above and below both.
-const PAD_PX: f32 = 4.0;
-
-/// How high the strip is with one line.
-pub(super) const STRIP_PX: f32 = BUTTON_PX + 2.0 * PAD_PX;
+const PAD_PX: f32 = (STANDS_PX - BUTTON_PX) / 2.0;
 
 /// The request for the last question of a conversation, as long as it is wanted: it ends with this.
 pub(super) struct Answer {
@@ -114,17 +110,16 @@ impl BrowserWindow {
         })
     }
 
-    /// The strip of the conversation in tab `id`, which stands as `stands` says. `asks` is whether Enter in
-    /// the field below it asks something. `None` when there is nothing to say. Without `has_room` for
-    /// a line of it nothing of it is seen, and not half a line. It is there all the same for who hears it.
+    /// The strip of the conversation in tab `id`, which stands as `stands` says, and which row of the footer
+    /// that is. `asks` is whether Enter in the field below it asks something. `None` when there is nothing to
+    /// say. Where it has no room nothing of it is seen. It is there all the same for who hears it.
     pub(super) fn render_standing(
         &self,
         id: TabKey,
         stands: Standing,
         asks: bool,
-        has_room: bool,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    ) -> Option<(FooterRow, impl Styled + IntoElement + use<>)> {
         let colors = self.colors();
         let service = self.tabs.tab(id)?.conversation()?.service();
         let says = stands.says(service, self.waited(id, cx), asks)?;
@@ -142,37 +137,33 @@ impl BrowserWindow {
             })
             .flex_1()
             .min_w_0()
-            .py(px((BUTTON_PX - LINE_PX) / 2.))
-            .line_height(px(LINE_PX))
-            .child(line("answer-stands", says, colors.text));
+            // Where there is little room the lines at its end are cut off, and not the room below them.
+            .flex()
+            .flex_col()
+            .py(px((BUTTON_PX - STANDS_LINE_PX) / 2.))
+            .line_height(px(STANDS_LINE_PX))
+            .child(
+                line("answer-stands", says, colors.text)
+                    .min_h_0()
+                    .overflow_hidden(),
+            );
         let act = stands.act();
+        let row = match act {
+            Some(_) => FooterRow::Act,
+            None => FooterRow::Stands,
+        };
+        let button = act.map(|act| self.act_button(id, act, cx));
         let all = div()
+            .h_full()
             .flex()
             .flex_row()
-            // Where there is little room the end of what it says is cut off, and not its button.
-            .items_start()
             .gap(px(8.))
             .px(px(FOOTER_PAD_PX))
             .py(px(PAD_PX))
-            .text_size(px(12.))
             .child(says)
-            .children(act.map(|act| self.act_button(id, act, cx)));
-        Some(
-            div()
-                .id("standing")
-                .test_support()
-                // Without a button it is no more than a line.
-                .flex_shrink(match act {
-                    Some(_) => 1.,
-                    None => LINES_SHRINK,
-                })
-                .min_h_0()
-                .when(!has_room, |strip| strip.h(px(0.)))
-                .overflow_hidden()
-                .bg(colors.raised)
-                .child(all)
-                .into_any_element(),
-        )
+            .children(button);
+        let strip = div().id("standing").test_support().bg(colors.raised);
+        Some((row, strip.child(all)))
     }
 
     /// The button that does `act` about the conversation in tab `id`.

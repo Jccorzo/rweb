@@ -29,6 +29,7 @@ pub mod drag;
 pub mod embedder;
 pub mod find;
 pub mod flight;
+pub mod footer;
 pub mod guest;
 pub mod header;
 pub mod history;

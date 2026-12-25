@@ -1312,38 +1312,49 @@ async fn no_half_of_a_line_is_drawn_where_a_square_is_low(cx: &mut TestAppContex
     let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
     document(&h, cx, &server, "/hats", &["A felt hat"]).await;
     let (tab, _part) = answered(&h, cx, &service, "When?", "At noon").await;
-    let mut shown = Vec::new();
-    for height in (140..260).step_by(6) {
-        resize(&h, cx, 1000., height as f32);
-        let rows = in_square(&h, cx, tab, |s, _| {
-            let square = s.find("footer").bounds();
-            let rows = [
-                ("standing", 32.),
-                ("stop-answer", 24.),
-                ("chips", 24.),
-                ("question-goes", 18.),
-            ];
-            rows.map(|(id, whole)| {
-                let row = s.find(id);
-                let is_whole = row.bounds().size.height >= px(whole)
-                    && row.bounds().bottom() <= square.bottom();
-                assert!(!row.visible() || is_whole, "{id} at {height}: {row:?}");
-                row.visible()
-            })
-        });
-        assert!(place_of(&h, cx, tab, "question").size.height >= px(32.));
-        if shown.last() != Some(&rows) {
-            shown.push(rows);
+    // Also in a narrow one, where all that is said takes several lines.
+    for (ratio, typed) in [(0.5, ""), (0.72, "Why?")] {
+        let path = Vec::new();
+        stage(&h, cx, StageMove::Resize { path, ratio });
+        h.types(cx, typed);
+        let mut shown = Vec::new();
+        for height in (140..400).step_by(3) {
+            resize(&h, cx, 1000., height as f32);
+            let rows = in_square(&h, cx, tab, |s, _| {
+                let square = s.find("footer").bounds();
+                let rows = [
+                    ("standing", 32.),
+                    ("stop-answer", 24.),
+                    ("chips", 24.),
+                    ("question-goes", 18.),
+                ];
+                let strip = f32::from(s.find("standing").bounds().size.height);
+                assert_eq!(strip % 16., 0., "at {height}");
+                rows.map(|(id, whole)| {
+                    let row = s.find(id);
+                    let is_whole = row.bounds().size.height >= px(whole)
+                        && row.bounds().bottom() <= square.bottom();
+                    assert!(!row.visible() || is_whole, "{id} at {height}: {row:?}");
+                    row.visible()
+                })
+            });
+            assert!(place_of(&h, cx, tab, "question").size.height >= px(32.));
+            if shown.last() != Some(&rows) {
+                shown.push(rows);
+            }
         }
+        // What can be stopped comes first, then what goes along, and what is said of that last.
+        let [none, stop, chips, all] = shown[..] else {
+            panic!("{shown:?}");
+        };
+        assert_eq!(none, [false; 4]);
+        assert_eq!(stop, [true, true, false, false]);
+        assert_eq!(chips, [true, true, true, false]);
+        assert_eq!(all, [true; 4]);
+        // Where the square is high all is said of how it stands.
+        let lines = f32::from(place_of(&h, cx, tab, "answer-stands").size.height) / 16.;
+        assert_eq!(lines > 2., !typed.is_empty(), "{lines}");
     }
-    // What can be stopped comes first, then what goes along, and what is said of that last.
-    let [none, stop, chips, all] = shown[..] else {
-        panic!("{shown:?}");
-    };
-    assert_eq!(none, [false; 4]);
-    assert_eq!(stop, [true, true, false, false]);
-    assert_eq!(chips, [true, true, true, false]);
-    assert_eq!(all, [true; 4]);
 }
 
 #[gpui_kit::test]

@@ -67,8 +67,8 @@ use rweb_flow::selection::{DocPos, SelectionRange};
 use rweb_flow::units::{Lu, Rect};
 use rweb_runtime::tab::yield_now;
 
+use super::footer::FooterRows;
 use super::keys::Dismiss;
-use super::standing::STRIP_PX;
 use super::theme::{Colors, FRAME_PX, HEADER_PX, INK, Icon, icon, of_chrome, on_paper};
 use super::topbar::ring;
 use super::{BrowserWindow, TabUi, has_focus, is_composing};
@@ -77,6 +77,7 @@ use crate::ai::{
 };
 use crate::bsp::TileRect;
 use crate::desks::StageMove;
+use crate::footer::FooterRow;
 use crate::offer;
 use crate::providers::ProviderId;
 use crate::synthesis::{ContextRefused, Selected};
@@ -84,13 +85,14 @@ use crate::tab::{BrowserTab, shown_title};
 use crate::tabs::{Chip, ChipState, NotLaunched};
 use crate::web::TabKey;
 
-/// How high the footer of a conversation is at the least, in pixels: its field is in it.
-const FOOTER_PX: f32 = 45.0;
+/// How high the footer of a conversation is at the least, in pixels: its field is in it, with the line that is
+/// over all of it.
+const FOOTER_PX: f32 = FIELD_PX + 2.0 * GAP_PX + 1.0;
 
 /// How much room there is on the left and on the right of what is in it.
 pub(super) const FOOTER_PAD_PX: f32 = 8.0;
 
-/// How much there is above and below each of its rows.
+/// How much there is below each of its rows, and above the first one that is not how the conversation stands.
 const GAP_PX: f32 = 6.0;
 
 /// How high the field is with one line, how high each line of it is and how large its text, in pixels, and
@@ -103,9 +105,6 @@ const FIELD_LINES: usize = 6;
 /// How much of a square below its header the field can have, however many lines are typed. The rest is for what
 /// is read, and for what is said around the field.
 const FIELD_SHARE: f32 = 1.0 / 3.0;
-
-/// How high the line on who gets what is, in pixels, where it is not wrapped.
-const LINE_PX: f32 = 20.0;
 
 /// How high a chip over the field is, and how wide at most, in pixels.
 const CHIP_PX: f32 = 24.0;
@@ -122,11 +121,6 @@ const HOSTS_FROM_PX: f32 = 480.0;
 
 /// How faint the host in a chip is, on whatever ground.
 const HOST_OPACITY: f32 = 0.65;
-
-/// How much sooner the lines of the footer give way than its chips, where there is little room, and how much
-/// sooner both than the strip over them while that has a button.
-pub(super) const LINES_SHRINK: f32 = 100_000.0;
-const BELOW_STRIP_SHRINK: f32 = 300.0;
 
 /// The most bytes of a selection that is read to see what can be done with it. Of a longer one that is
 /// known, for nobody looks for that much, and it would be read in each frame.
@@ -586,8 +580,8 @@ impl BrowserWindow {
 
     /// What is below the conversation of tab `id`, `width` pixels wide, if it shows one: how that stands, a
     /// chip for the passage that waits and one for each square beside it, the field of the next question, and
-    /// who gets what. Where the square is low the conversation gives way to it, then the lines go, then the
-    /// chips, then how it stands. The field is always there.
+    /// who gets what. Where the square is low the conversation gives way to it, and then its rows go, as
+    /// [`crate::footer`] says.
     pub(super) fn render_footer(
         &self,
         id: TabKey,
@@ -618,21 +612,7 @@ impl BrowserWindow {
         let passage = self.tabs.passage_that_waits(id);
         let typed = !question.field.read(cx).value().trim().is_empty();
         let asks = typed || passage.is_some_and(|(_, state)| state == ChipState::Goes);
-        let high = self.below_header(id);
-        // What of the rows around the field has room for a line of it, for half of one says nothing. Without
-        // a button the strip goes before the chips do.
-        let chips_px = match passage.is_some() || !chips.is_empty() {
-            true => CHIP_PX + GAP_PX,
-            false => 0.0,
-        };
-        let over_field = high - FOOTER_PX;
-        let (strip_has, chips_have) = match stands.act() {
-            Some(_) => (over_field, over_field - STRIP_PX),
-            None => (over_field - chips_px, over_field),
-        };
-        let strip = self.render_standing(id, stands, asks, strip_has >= STRIP_PX, cx);
-        let strip_px = strip.as_ref().map_or(0.0, |_| STRIP_PX);
-        let has_line = over_field - strip_px - chips_px >= GAP_PX + LINE_PX;
+        let strip = self.render_standing(id, stands, asks, cx);
         let said = refused.filter(|why| !matches!(why, AskRefused::Full | AskRefused::Locked));
         let refused = kept.or(said).filter(|why| !stands.says_why(why));
         let refused = refused.map(AskRefused::says);
@@ -653,12 +633,10 @@ impl BrowserWindow {
                 .id(id)
                 .test_support()
                 .aria_label(text.clone())
-                .min_h_0()
-                .overflow_hidden()
-                .text_size(px(12.))
                 .child(StyledText::new(text).with_highlights(way))
         };
-        let lines = 1.0 + (high * FIELD_SHARE - FIELD_PX) / FIELD_LINE_PX;
+        let most = self.below_header(id) * FIELD_SHARE;
+        let lines = 1.0 + (most - FIELD_PX) / FIELD_LINE_PX;
         let lines = (lines.max(1.0) as usize).min(FIELD_LINES);
         if question.lines.replace(lines) != lines {
             (question.field).update(cx, |s, cx| s.set_auto_grow(1, lines, cx));
@@ -670,8 +648,10 @@ impl BrowserWindow {
             .text_size(px(FIELD_TEXT_PX))
             .line_height(px(FIELD_LINE_PX));
         let compare = self.compare_button(id, width, cx);
-        let row = div()
-            .flex_none()
+        let row = |row: Div| row.px(px(FOOTER_PAD_PX)).pb(px(GAP_PX));
+        let first = |row: Div| row.px(px(FOOTER_PAD_PX)).pt(px(GAP_PX));
+        let field = first(div())
+            .pb(px(GAP_PX))
             .flex()
             .flex_row()
             .items_end()
@@ -707,40 +687,26 @@ impl BrowserWindow {
         let squares = squares.map(|(chip, focus)| render_chip(id, chip, focus, &look, cx));
         let with_it: Vec<_> = passage.into_iter().chain(squares).collect();
         let with_it = (!with_it.is_empty()).then(|| {
-            // The room below them goes with them.
-            div()
-                .h(px(if chips_have < chips_px { 0. } else { chips_px }))
-                .min_h_0()
-                .overflow_hidden()
-                .child(
-                    div()
-                        .id("chips")
-                        .test_support()
-                        .overflow_x_scroll()
-                        .track_scroll(&question.scroll)
-                        .flex()
-                        .flex_row()
-                        .gap(px(4.))
-                        .children(with_it),
-                )
+            first(div()).child(
+                div()
+                    .id("chips")
+                    .test_support()
+                    .overflow_x_scroll()
+                    .track_scroll(&question.scroll)
+                    .flex()
+                    .flex_row()
+                    .gap(px(4.))
+                    .children(with_it),
+            )
         });
         // The one takes the room of the other, so that nothing moves away under the pointer.
         let goes = line("question-goes", who).text_color(colors.faint);
-        let says = div()
+        let goes = div()
             .relative()
-            .mt(px(GAP_PX))
-            .flex_shrink(LINES_SHRINK)
-            .min_h_0()
-            .when(!has_line, |line| line.h(px(0.)))
-            .overflow_hidden()
             .child(goes.when(link.is_some(), |line| line.invisible()))
             .children(link.and_then(|href| link_line(href, colors)));
         let had = had.map(|had| {
-            div()
-                .mt(px(GAP_PX))
-                .flex_shrink(LINES_SHRINK)
-                .min_h_0()
-                .overflow_hidden()
+            row(div())
                 .flex()
                 .flex_row()
                 .items_center()
@@ -748,25 +714,20 @@ impl BrowserWindow {
                 .child(line("question-had", had).flex_1().min_w_0())
                 .child(self.act_button(id, Act::StartAnother, cx))
         });
-        // Less high than its field it never is.
-        let below = div()
-            .flex_shrink(BELOW_STRIP_SHRINK)
-            .min_h(px(FOOTER_PX - 1.))
-            .overflow_hidden()
-            .flex()
-            .flex_col()
-            .px(px(FOOTER_PAD_PX))
-            .py(px(GAP_PX))
-            .children(with_it)
-            .child(row)
-            .children(refused.map(|why| {
-                line("question-refused", why)
-                    .mt(px(GAP_PX))
-                    .flex_shrink(LINES_SHRINK)
-                    .text_color(colors.error)
-            }))
-            .child(says)
-            .children(had);
+        let refused = refused.map(|why| {
+            let why = line("question-refused", why).text_color(colors.error);
+            row(div()).child(why)
+        });
+        let mut rows = FooterRows::new(px(width));
+        if let Some((of, strip)) = strip {
+            rows = rows.row(of, Some(strip));
+        }
+        let rows = rows
+            .row(FooterRow::Chips, with_it)
+            .row(FooterRow::Field, Some(field))
+            .row(FooterRow::Refused, refused)
+            .row(FooterRow::Goes, Some(row(div()).child(goes)))
+            .row(FooterRow::Had, had);
         Some(
             div()
                 .id("footer")
@@ -778,6 +739,8 @@ impl BrowserWindow {
                 .bg(colors.chrome)
                 .border_t_1()
                 .border_color(colors.line)
+                // Also of its buttons. The field has its own.
+                .text_size(px(12.))
                 .on_any_mouse_down(cx.listener(|w, _, window, cx| w.chrome_pressed(window, cx)))
                 // Everything that can be open went before this.
                 .on_action(cx.listener(move |this, _: &Dismiss, window, cx| {
@@ -785,8 +748,7 @@ impl BrowserWindow {
                         this.take_focus(&ui.document.focus_handle(cx), window, cx);
                     }
                 }))
-                .children(strip)
-                .child(below)
+                .child(rows)
                 .into_any_element(),
         )
     }

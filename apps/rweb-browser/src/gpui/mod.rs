@@ -135,6 +135,7 @@ mod asking;
 mod comparison;
 mod composer;
 mod elsewhere;
+mod footer;
 mod images;
 mod keys;
 mod overlay;
