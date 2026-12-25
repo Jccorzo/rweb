@@ -8,20 +8,20 @@
 //!
 //! The row of pills is one stop of Tab, and has keys of its own ([`crate::desks::RowKey`]).
 
-use std::cell::RefCell;
-use std::collections::BTreeMap;
-use std::rc::Rc;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Bounds, BoxShadow, ClickEvent, Context, Hsla, KeyDownEvent, MouseButton,
-    Orientation, Pixels, Rgba, Role, ScrollHandle, SharedString, TestSupportExt as _, Window,
-    canvas, div, px, rgba,
+    AccessibleAction, AnyElement, App, AvailableSpace, Bounds, BoxShadow, ClickEvent, Context,
+    Hsla, KeyDownEvent, MouseButton, Orientation, Pixels, Rgba, Role, ScrollHandle, SharedString,
+    TestSupportExt as _, Window, canvas, div, px, rgba, size,
 };
 
 use super::BrowserWindow;
-use super::theme::{BAR_PX, Colors, Icon, RAIL_PX, chrome_button, icon, of_chrome, sign_button};
+use super::theme::{
+    BAR_PX, Colors, Icon, RAIL_PX, chrome_button, does, icon, of_chrome, sign_button,
+};
 use crate::bsp::TileRect;
 use crate::desks::{DockEdge, MobileStageMode, RowKey, StageMove};
 use crate::tabs::Meanwhile;
@@ -31,8 +31,13 @@ use crate::web::TabKey;
 const PILL_PX: f32 = 28.0;
 const PILL_WIDE_PX: f32 = 190.0;
 
-/// How much room there is around the row of pills for a line around one, in pixels.
+/// How far the pills are apart, and how much room there is around the row of them for a line around one, in
+/// pixels.
+const ROW_GAP_PX: f32 = 6.0;
 const ROW_PAD_PX: f32 = 2.0;
+
+/// How far off adding up leaves a place in the row, in pixels: less than the user may scroll at a time.
+const ROUNDING_PX: f32 = 0.1;
 
 /// How much of its ground a pill has whose square is on screen and is not the active one, and with the
 /// pointer on it.
@@ -65,6 +70,46 @@ pub(super) struct InSight {
     behind: [Option<&'static str>; 2],
 }
 
+/// The row of pills as a frame made it.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Row {
+    /// Whether it is the column of a rail.
+    rail: bool,
+    /// Its tabs, and in a bar how wide the pill of each is. In a rail all are as large as each other.
+    pills: Vec<(TabKey, f32)>,
+}
+
+/// What a pill shows, and of which tab. How wide it is hangs on that alone.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct PillShows {
+    tab: TabKey,
+    title: SharedString,
+    is_locked: bool,
+    meanwhile: Option<Meanwhile>,
+}
+
+/// What a pill is made on.
+trait Pill: StatefulInteractiveElement + Styled + ParentElement + IntoElement {}
+impl<E: StatefulInteractiveElement + Styled + ParentElement + IntoElement> Pill for E {}
+
+/// How wide the pill of a tab is in a bar, and what that was found for.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct PillWidth {
+    shows: PillShows,
+    /// How many pixels of the screen one of the window's is: it ends at a whole one of those.
+    scale: f32,
+    width: f32,
+}
+
+impl PillShows {
+    /// What the signs on it say, in the browser's words and apart from the title.
+    fn signs(&self) -> Option<String> {
+        let locked = self.is_locked.then_some("Locked").into_iter();
+        let signs: Vec<&str> = locked.chain(self.meanwhile.map(says)).collect();
+        (!signs.is_empty()).then(|| signs.join(". "))
+    }
+}
+
 /// How a pill looks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PillLook {
@@ -94,20 +139,23 @@ impl BrowserWindow {
         let desks = self.tabs.desks();
         let edge = desks.bar_edge();
         let tabs: Vec<TabKey> = desks.current().tabs().collect();
-        self.places
-            .borrow_mut()
-            .pills
-            .retain(|tab, _| tabs.contains(tab));
         let stop = self.stop_of_row(&tabs, window);
         self.keep_in_sight(stop, &tabs, window, cx);
-        let far = self.far_pills(&tabs, edge.is_side());
-        let pills: Vec<AnyElement> = tabs
-            .iter()
-            .filter_map(|tab| match far.get(tab) {
-                Some(at) => Some(self.room_of_pill(*tab, *at)),
-                None => self.render_pill(*tab, *tab == stop, edge.is_side(), now, cx),
-            })
-            .collect();
+        let far = self.far_pills(&tabs, stop, edge.is_side());
+        let shows = tabs.iter().filter_map(|tab| self.pill_shows(*tab));
+        let shows: Vec<PillShows> = shows.collect();
+        self.measure_pills(&shows, edge.is_side(), window, cx);
+        let pill = |(shows, (tab, width)): (&PillShows, &(TabKey, f32))| {
+            let told = self.pill_as_told(shows, cx);
+            if far.contains(tab) {
+                let room = told.flex_none().h(px(PILL_PX));
+                let room = room.when(!edge.is_side(), |d| d.w(px(*width)));
+                return Some(room.into_any_element());
+            }
+            self.render_pill(told, shows, *tab == stop, edge.is_side(), now, cx)
+        };
+        let pills = shows.iter().zip(&self.row_was.pills).filter_map(pill);
+        let pills: Vec<AnyElement> = pills.collect();
         let row = div()
             .id("pills")
             .test_support()
@@ -119,7 +167,7 @@ impl BrowserWindow {
             })
             .track_scroll(&self.bar_scroll)
             .flex()
-            .gap(px(6.))
+            .gap(px(ROW_GAP_PX))
             .children(pills);
         let line = div().absolute().bg(colors.line);
         let bar = div()
@@ -175,21 +223,20 @@ impl BrowserWindow {
             .children(self.one_or_two_button(cx))
             .children(self.spread_button(cx))
             .child(line)
-            .child(noted(&self.places, 0., |places, bar| places.bar = bar))
+            .child(self.note_places(far))
             .into_any_element()
     }
 
-    /// Which pills of `tabs` are so far out of sight that none of them is made in this frame, and where each
-    /// was in the last one. The others are in the part of the row that shows or within one more length of it,
-    /// or as near the pill of the active tab, or the one the keyboard has: the row may be scrolled to that in
-    /// this very frame, and Tab goes on from it. One that was not drawn yet, or while the bar was a row and is
-    /// a rail now, is made to know its size.
-    fn far_pills(&self, tabs: &[TabKey], rail: bool) -> BTreeMap<TabKey, TileRect> {
+    /// Which pills of `tabs` are so far out of sight that none of them is made in this frame. The others are
+    /// in the part of the row that shows or within one more length of it, or as near the pill of the active
+    /// tab, or that of the `stop` of the row: that may be scrolled there in this very frame, and Tab goes on
+    /// from it. Where one is, is known of the last frame. So one that was not drawn yet is made, and all are
+    /// where the bar was a row and is a rail now.
+    fn far_pills(&self, tabs: &[TabKey], stop: TabKey, rail: bool) -> BTreeSet<TabKey> {
+        if self.row_was.rail != rail {
+            return BTreeSet::new();
+        }
         let places = self.places.borrow();
-        let was_rail = places.bar.h > places.bar.w;
-        let Some(sight) = self.in_sight.filter(|_| was_rail == rail) else {
-            return BTreeMap::new();
-        };
         let row = tile(self.bar_scroll.bounds());
         let around = |at: TileRect| {
             let (w, h) = (at.w + 2.0 * row.w, at.h + 2.0 * row.h);
@@ -200,28 +247,148 @@ impl BrowserWindow {
             let before = tabs.iter().rev().skip_while(|t| **t != tab);
             before.filter_map(|t| places.pills.get(t)).next().copied()
         };
-        let near = [Some(row), pill_of(self.active_id()), pill_of(sight.tab)];
+        let near = [Some(row), pill_of(self.active_id()), pill_of(stop)];
         let near = near.map(|at| at.map(around));
         let is_near = |at: TileRect| near.iter().flatten().any(|room| room.common(at).is_some());
-        let pills = tabs
-            .iter()
-            .filter_map(|tab| Some((*tab, *places.pills.get(tab)?)));
-        pills.filter(|(_, at)| !is_near(*at)).collect()
+        let far = |tab: &&TabKey| places.pills.get(tab).is_some_and(|at| !is_near(*at));
+        tabs.iter().filter(far).copied().collect()
     }
 
-    /// What is in the row for the pill of tab `id` while that is far out of sight ([`BrowserWindow::far_pills`]):
-    /// nothing, as large as the pill was `at`, so that the row is as long as with it. If it shows after all,
-    /// the row was scrolled far at once: then the pill is there with the next frame.
-    fn room_of_pill(&self, id: TabKey, at: TileRect) -> AnyElement {
-        let places = self.places.clone();
-        let note = move |at: Bounds<Pixels>, window: &mut Window, _: &mut App| {
-            places.borrow_mut().pills.insert(id, tile(at));
-            if at.intersects(&window.content_mask().bounds) {
+    /// Notes where the bar this is the last child of is in this frame, and its pills. One that is `far` out
+    /// of sight ([`BrowserWindow::far_pills`]) is not made: there is nothing to see in its place, but that
+    /// has its size, so that the row is as long as with it. If it shows after all, the row was scrolled far
+    /// at once: then the pill is there with the next frame.
+    fn note_places(&self, far: BTreeSet<TabKey>) -> impl IntoElement + use<> {
+        let (places, scroll) = (self.places.clone(), self.bar_scroll.clone());
+        let row: Vec<TabKey> = self.row_was.pills.iter().map(|(tab, _)| *tab).collect();
+        let note = move |bar: Bounds<Pixels>, window: &mut Window, _: &mut App| {
+            let (row_at, offset) = (scroll.bounds(), scroll.offset());
+            let at = |(n, tab)| Some((tab, scroll.bounds_for_item(n)? + offset));
+            let pills: Vec<_> = row.into_iter().enumerate().filter_map(at).collect();
+            let shows =
+                |(tab, at): &(TabKey, Bounds<Pixels>)| far.contains(tab) && at.intersects(&row_at);
+            if pills.iter().any(shows) {
                 window.request_animation_frame();
             }
+            *places.borrow_mut() = BarPlaces {
+                bar: tile(bar),
+                pills: pills.into_iter().map(|(tab, at)| (tab, tile(at))).collect(),
+            };
         };
-        let room = canvas(note, |_, (), _, _| ()).flex_none();
-        room.w(px(at.w)).h(px(at.h)).into_any_element()
+        let noted = canvas(note, |_, (), _, _| ());
+        noted.absolute().top_0().left_0().size_full()
+    }
+
+    /// The pill that `shows` a tab as who cannot see it is told of it, with nothing to see yet.
+    fn pill_as_told(&self, shows: &PillShows, cx: &Context<Self>) -> impl Pill + use<> {
+        let id = shows.tab;
+        let show = cx.listener(move |this, (), _, cx| this.show_tab(id, false, cx));
+        let pill = div()
+            .id(("pill", id))
+            .test_support()
+            .role(Role::Tab)
+            .aria_label(shows.title.clone())
+            .when_some(shows.signs(), |d, signs| d.aria_description(signs))
+            .aria_selected(self.tabs.desks().is_on_screen(id));
+        // Not by a press of the pointer in the middle of it: most of them are out of sight.
+        pill.on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
+            show(&(), window, cx);
+        })
+    }
+
+    /// What the pill of tab `id` shows of it: nothing before the first frame of the window that has the tab.
+    fn pill_shows(&self, id: TabKey) -> Option<PillShows> {
+        let tab = self.tabs.tab(id).filter(|_| self.ui.contains_key(&id))?;
+        Some(PillShows {
+            tab: id,
+            title: tab.title().into(),
+            is_locked: self.tabs.desks().is_locked(id),
+            meanwhile: self.tabs.meanwhile(id),
+        })
+    }
+
+    /// Knows how wide each pill of a row that `shows` these will be in this frame, before the row is laid
+    /// out: also one far out of sight. So the row can be scrolled in this same frame by what it grew before
+    /// what shows of it ([`BrowserWindow::keep_in_place`]).
+    fn measure_pills(
+        &mut self,
+        shows: &[PillShows],
+        rail: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut pills = Vec::with_capacity(shows.len());
+        for shows in shows {
+            let width = match rail {
+                true => 0.,
+                false => self.pill_width(shows, window, cx),
+            };
+            pills.push((shows.tab, width));
+        }
+        let was = std::mem::replace(&mut self.row_was, Row { rail, pills });
+        self.keep_in_place(&was);
+    }
+
+    /// How wide the pill is in a bar that `shows` this. It is laid out for that by itself, once for what it
+    /// shows.
+    fn pill_width(
+        &mut self,
+        shows: &PillShows,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> f32 {
+        let scale = window.scale_factor();
+        let known = self
+            .ui
+            .get(&shows.tab)
+            .and_then(|ui| ui.pill_width.as_ref());
+        if let Some(known) = known.filter(|known| known.shows == *shows && known.scale == scale) {
+            return known.width;
+        }
+        let alone = div().id("measured");
+        let Some(mut pill) = self.render_pill(alone, shows, false, false, Duration::ZERO, cx)
+        else {
+            return 0.;
+        };
+        let room = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
+        let width = f32::from(pill.layout_as_root(room, window, cx).width);
+        if let Some(ui) = self.ui.get_mut(&shows.tab) {
+            ui.pill_width = Some(PillWidth {
+                shows: shows.clone(),
+                scale,
+                width,
+            });
+        }
+        width
+    }
+
+    /// Has what shows of the row stay where it is, whatever came, went, or got wider or narrower before that
+    /// since the last frame, which `was` the row then: the row is scrolled by as much. One that shows and is
+    /// closed leaves its place to the next one.
+    fn keep_in_place(&self, was: &Row) {
+        let (scroll, now) = (&self.bar_scroll, &self.row_was);
+        let mut offset = scroll.offset();
+        let edge = scroll.bounds().left() - px(ROUNDING_PX);
+        let shows = |at: &usize| {
+            let pill = scroll.bounds_for_item(*at);
+            pill.is_some_and(|pill| pill.left() + offset.x >= edge)
+        };
+        let Some(first) = (0..was.pills.len()).find(shows) else {
+            return;
+        };
+        let place = |(tab, _): &(TabKey, f32)| now.pills.iter().position(|(t, _)| t == tab);
+        let Some(is) = was.pills[first..].iter().find_map(place) else {
+            return;
+        };
+        let length = |pills: &[(TabKey, f32)]| -> f32 {
+            pills.iter().map(|(_, width)| width + ROW_GAP_PX).sum()
+        };
+        let grew = length(&now.pills[..is]) - length(&was.pills[..first]);
+        // Most often it is the same sum, to the last bit.
+        if !was.rail && !now.rail && grew != 0. {
+            offset.x -= px(grew);
+            scroll.set_offset(offset);
+        }
     }
 
     /// The tab of `tabs` whose pill Tab goes to, the one of the row: the one the keyboard is on, or else
@@ -292,6 +459,8 @@ impl BrowserWindow {
         let Some(key) = key else { return };
         cx.stop_propagation();
         let mut to = desks.current().after_key(key, id);
+        // Also where that is the one it is on, and the user scrolled away from it.
+        self.in_sight = None;
         if key == RowKey::Close {
             if event.is_held {
                 // One tab for one press.
@@ -382,18 +551,20 @@ impl BrowserWindow {
         pill.unwrap_or(last).kept_in(row)
     }
 
-    /// The pill of tab `id`: what it shows, whether it is on screen, and at `now` whether it just caught
-    /// its card. Tab goes to it if it is the `stop` of the row.
+    /// The pill that `shows` a tab, and is `told` to who cannot see it: also whether the tab is on screen,
+    /// and at `now` whether the pill just caught its card. Tab goes to it if it is the `stop` of the row.
     fn render_pill(
         &self,
-        id: TabKey,
+        told: impl Pill,
+        shows: &PillShows,
         stop: bool,
         rail: bool,
         now: Duration,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let desks = self.tabs.desks();
-        let (tab, ui) = (self.tabs.tab(id)?, self.ui.get(&id)?);
+        let (id, title) = (shows.tab, shows.title.clone());
+        let ui = self.ui.get(&id)?;
         let active = id == self.active_id();
         let look = match desks.is_on_screen(id) {
             true if active => PillLook::Active,
@@ -408,9 +579,7 @@ impl BrowserWindow {
             PillLook::Docked => colors,
             PillLook::OnScreen | PillLook::Active => inverted,
         };
-        let title = SharedString::from(tab.title());
         let pill = ui.pill_focus.clone().tab_stop(stop);
-        let (is_locked, meanwhile) = (desks.is_locked(id), self.tabs.meanwhile(id));
         let close = sign_button(("pill-close", id), "×", "Close tab", written)
             .aria_description(title.clone())
             // The keyboard closes a tab from its pill.
@@ -429,18 +598,12 @@ impl BrowserWindow {
                 d.opacity(0.)
                     .group_hover(PILL, |s| s.opacity(1.))
                     .focus_visible(move |s| s.opacity(1.).border_color(written.text))
-            })
-            .on_click(cx.listener(move |this, _, window, cx| this.close_tab_of(id, window, cx)));
-        // What the signs on it say, in the browser's words and apart from the title.
-        let signs = is_locked.then_some("Locked").into_iter();
-        let signs: Vec<&str> = signs.chain(meanwhile.map(says)).collect();
-        let element = div()
-            .id(("pill", id))
-            .test_support()
-            .role(Role::Tab)
-            .aria_label(title.clone())
-            .when(!signs.is_empty(), |d| d.aria_description(signs.join(". ")))
-            .aria_selected(look != PillLook::Docked)
+            });
+        let close = does(
+            close,
+            cx.listener(move |this, _, window, cx| this.close_tab_of(id, window, cx)),
+        );
+        let element = told
             .group(PILL)
             .on_key_down(cx.listener(move |this, event, window, cx| {
                 this.pill_key(id, event, window, cx);
@@ -459,7 +622,9 @@ impl BrowserWindow {
             .gap(px(5.))
             .pl(px(11.))
             .pr(px(4.))
-            .rounded_full();
+            .rounded_full()
+            // Of its own, for it is measured outside of the bar.
+            .text_size(px(12.));
         let element = match look {
             PillLook::Docked => element
                 .border_color(colors.line)
@@ -482,8 +647,8 @@ impl BrowserWindow {
                     this.close_tab_of(id, window, cx);
                 }
             }))
-            .children(is_locked.then(locked_sign))
-            .children(meanwhile.map(|what| dot(what, colors)))
+            .children(shows.is_locked.then(locked_sign))
+            .children(shows.meanwhile.map(|what| dot(what, colors)))
             .child(
                 div()
                     .id("pill-title")
@@ -494,10 +659,7 @@ impl BrowserWindow {
                     .child(title),
             )
             .child(close)
-            .children(self.motion.pulse(id, now).map(|left| caught(left, colors)))
-            .child(noted(&self.places, 1., move |places, pill| {
-                places.pills.insert(id, pill);
-            }));
+            .children(self.motion.pulse(id, now).map(|left| caught(left, colors)));
         Some(element.into_any_element())
     }
 
@@ -505,6 +667,8 @@ impl BrowserWindow {
     /// on the stage.
     fn show_tab(&mut self, id: TabKey, beside: bool, cx: &mut Context<Self>) {
         self.set_engine_info(None, cx);
+        // Its pill may have been scrolled away, and still be the last that was to be in sight.
+        self.in_sight = None;
         let desks = self.tabs.desks();
         let mv = match beside {
             true => desks.to_show_beside(id),
@@ -623,30 +787,11 @@ fn tile(at: Bounds<Pixels>) -> TileRect {
     )
 }
 
-/// Has `note` told on every frame where the element is that this is a child of, whose border is `border`
-/// pixels wide.
-fn noted<F>(places: &Rc<RefCell<BarPlaces>>, border: f32, note: F) -> impl IntoElement + use<F>
-where
-    F: Fn(&mut BarPlaces, TileRect) + 'static,
-{
-    let places = places.clone();
-    canvas(
-        move |at: Bounds<Pixels>, _, _| note(&mut places.borrow_mut(), tile(at)),
-        |_, (), _, _| (),
-    )
-    .absolute()
-    .top(px(-border))
-    .bottom(px(-border))
-    .left(px(-border))
-    .right(px(-border))
-}
-
 /// Whether child `item` of what `scroll` is of can be seen whole, as they were in the last frame but where
 /// it is scrolled to now.
 fn is_in_sight(scroll: &ScrollHandle, item: usize) -> bool {
     let Some(item) = scroll.bounds_for_item(item) else {
         return false;
     };
-    // A little off is what adding up leaves. The user may scroll by less than a pixel at a time.
-    (item + scroll.offset()).is_contained_within(&scroll.bounds().dilate(px(0.1)))
+    (item + scroll.offset()).is_contained_within(&scroll.bounds().dilate(px(ROUNDING_PX)))
 }

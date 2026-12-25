@@ -17,7 +17,7 @@ use rweb_runtime::tab::TabError;
 use rweb_webview::surface::SurfaceBounds;
 
 use super::theme::{
-    Colors, HEADER_PX, Icon, chrome_button, goes_on, icon, of_chrome, on_paper, sign_button,
+    Colors, HEADER_PX, Icon, chrome_button, does, goes_on, icon, of_chrome, on_paper, sign_button,
 };
 use super::{BrowserWindow, TabModels, images, page, scroll};
 use crate::address::{Address, Security};
@@ -673,10 +673,12 @@ impl BrowserWindow {
             ),
         ];
         let answers = answers.map(|(button, says, answer, focus)| {
-            chrome_button(button, says, says, colors)
+            let button = chrome_button(button, says, says, colors)
                 .track_focus(&focus)
-                .border_color(colors.line_strong)
-                .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
+                .border_color(colors.line_strong);
+            does(
+                button,
+                cx.listener(move |this, click: &ClickEvent, window, cx| {
                     // The first click of a double click may have answered another request, or have been
                     // for the page, where this one is now.
                     if goes_on(click) {
@@ -685,7 +687,8 @@ impl BrowserWindow {
                     // Who answers with the keyboard goes on where they were in the page.
                     let has_keyboard = focus.is_focused(window);
                     this.refocus |= this.answer(asked, answer, cx) && has_keyboard;
-                }))
+                }),
+            )
         });
         let text = SharedString::from(prompt.to_string());
         // The answers are beside the text where that has room for all of them, and else below it.
@@ -771,12 +774,15 @@ impl BrowserWindow {
                 .rounded(px(11.))
                 .bg(colors.raised)
                 .border_color(colors.line)
-                .text_size(px(11.))
-                .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
+                .text_size(px(11.));
+            let pill = does(
+                pill,
+                cx.listener(move |this, click: &ClickEvent, _, cx| {
                     if !goes_on(click) {
                         this.revoke(&origin, &ask, cx);
                     }
-                }));
+                }),
+            );
             div().id(about).flex_initial().max_w_full().child(pill)
         });
         Some(gives_way(
@@ -830,16 +836,15 @@ impl BrowserWindow {
                         .text_ellipsis()
                         .child(notice),
                 )
-                .child(
-                    sign_button("notice-dismiss", "×", "Dismiss", colors).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            if let Some(tab) = this.tabs.tab_mut(id) {
-                                tab.dismiss_notice();
-                            }
-                            cx.notify();
-                        },
-                    )),
-                ),
+                .child(does(
+                    sign_button("notice-dismiss", "×", "Dismiss", colors),
+                    cx.listener(move |this, _, _, cx| {
+                        if let Some(tab) = this.tabs.tab_mut(id) {
+                            tab.dismiss_notice();
+                        }
+                        cx.notify();
+                    }),
+                )),
         ))
     }
 }

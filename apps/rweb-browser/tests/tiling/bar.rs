@@ -5,6 +5,7 @@
 //! the tabs between it and the bar, on a clock that the tests turn.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _};
@@ -2085,6 +2086,99 @@ async fn a_long_row_of_tabs_scrolls_the_active_one_into_sight(cx: &mut TestAppCo
     assert!(shows(&h, cx, more[2]) && !shows(&h, cx, last));
     h.press(cx, "secondary-l", 1);
     assert!(shows(&h, cx, last));
+    // Also to the one they are on, where the user turned the wheel since: with a key of the row, and with
+    // the one that shows its tab.
+    for (tab, key, away) in [
+        (last, "end", 5000.),
+        (first, "home", -5000.),
+        (first, "enter", -5000.),
+    ] {
+        go_to_pill(&h, cx, tab);
+        assert!(shows(&h, cx, tab));
+        row(&h, cx, away);
+        assert!(!shows(&h, cx, tab), "{key}");
+        h.press(cx, key, 1);
+        assert!(shows(&h, cx, tab), "{key}");
+    }
+    assert_eq!(active(&h, cx), first);
+}
+
+#[gpui_kit::test]
+async fn what_shows_of_the_row_stays_in_its_place_whatever_changes_before_it(
+    cx: &mut TestAppContext,
+) {
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    let first = active(&h, cx);
+    let all: Vec<TabKey> = std::iter::once(first)
+        .chain(open_tabs(&h, cx, 49))
+        .collect();
+    let last = all[49];
+    let wheel = |h: &Harness, cx: &mut TestAppContext, y: f32| {
+        let by = ScrollDelta::Pixels(point(px(0.), px(y)));
+        h.frame(cx, |w, cx| w.scroll("pills", by, cx));
+        h.frame(cx, |_, _| ());
+    };
+    // Where each is in the window that shows whole, as it was drawn last.
+    let shown = |h: &Harness, cx: &mut TestAppContext| -> Vec<(TabKey, f32)> {
+        let places = h.update(cx, |w, _| w.bar_places().pills);
+        h.frame(cx, |w, _| {
+            let row = tile(w.find("pills").bounds());
+            let whole = |at: TileRect| row.common(at).is_some_and(|part| same(part, at));
+            let shown = all.iter().filter_map(|tab| Some((*tab, *places.get(tab)?)));
+            shown
+                .filter(|(_, at)| whole(*at))
+                .map(|(tab, at)| (tab, at.x))
+                .collect()
+        })
+    };
+    // Whether those of `was` that show still are `by` pixels further.
+    let moved =
+        |h: &Harness, cx: &mut TestAppContext, was: &[(TabKey, f32)], by: f32, case: &str| {
+            let is: BTreeMap<TabKey, f32> = shown(h, cx).into_iter().collect();
+            let both = was
+                .iter()
+                .filter_map(|(tab, x)| Some((tab, *x, *is.get(tab)?)));
+            let both: Vec<_> = both.collect();
+            assert!(both.len() >= 2, "{case}: {was:?}, {is:?}");
+            for (tab, was, is) in both {
+                assert!(
+                    (is - was - by).abs() < 1.,
+                    "{case}: {tab} at {was}, then at {is}"
+                );
+            }
+        };
+    // A page comes in some tabs far out of sight, near it and right before what shows; then with the lock
+    // of one. The user turned the wheel, so the active one is not to be in sight.
+    wheel(&h, cx, 1500.);
+    let was = shown(&h, cx);
+    let at = all.iter().position(|tab| *tab == was[0].0).unwrap();
+    assert!(at > 20, "{at}");
+    for tab in [all[1], all[at - 8], all[at - 2]] {
+        grow(&h, cx, tab, last);
+        h.frame(cx, |_, _| ());
+        moved(&h, cx, &was, 0., &format!("{tab} grew"));
+    }
+    stage(&h, cx, StageMove::ToggleLock(all[at - 6]));
+    moved(&h, cx, &was, 0., "a lock");
+    // One before them is closed, and one of them: that leaves its place to the next one.
+    stage(&h, cx, StageMove::Close(all[at - 3]));
+    moved(&h, cx, &was, 0., "one before was closed");
+    stage(&h, cx, StageMove::Close(was[0].0));
+    let next = shown(&h, cx)[0];
+    assert_eq!(next.0, was[1].0);
+    assert!((next.1 - was[0].1).abs() < 1., "{next:?} for {:?}", was[0]);
+    // Turning the wheel goes by as much as it is turned, past all that grew.
+    for n in 0..60 {
+        let was = shown(&h, cx);
+        wheel(&h, cx, 60.);
+        if shown(&h, cx)[0].0 == first {
+            assert!(n > 30, "{n}");
+            return;
+        }
+        moved(&h, cx, &was, 60., "the wheel");
+    }
+    panic!("it does not come to the first one");
 }
 
 /// Has tab `tab` go to a page whose title is as long as a pill has room for, with `active` the active one
@@ -4346,6 +4440,10 @@ async fn only_the_pills_that_show_soon_are_made(cx: &mut TestAppContext) {
     rest(&h, cx);
     let all: Vec<TabKey> = h.update(cx, |w, _| w.tabs().desks().current().tabs().collect());
     let last = *all.last().unwrap();
+    let titles: BTreeMap<TabKey, String> = h.update(cx, |w, _| {
+        let title = |tab: &TabKey| w.tabs().tab(*tab).unwrap().title();
+        all.iter().map(|tab| (*tab, title(tab))).collect()
+    });
     let next = |h: &Harness, cx: &mut TestAppContext| {
         h.frame(cx, |w, cx| w.simulate_next_frame(cx));
         cx.run_until_parked();
@@ -4354,12 +4452,18 @@ async fn only_the_pills_that_show_soon_are_made(cx: &mut TestAppContext) {
     let made = |h: &Harness, cx: &mut TestAppContext| -> Vec<TabKey> {
         let places = h.update(cx, |w, _| w.bar_places().pills);
         assert_eq!(places.len(), all.len());
+        let shown = on_screen(h, cx);
         h.frame(cx, |w, _| {
             let row = tile(w.find("pills").bounds());
-            let made = all
-                .iter()
-                .filter(|tab| w.try_find(("pill", **tab)).is_some());
-            let made: Vec<TabKey> = made.copied().collect();
+            // What is told of the others is that they are there, and what they are.
+            for tab in &all {
+                let pill = pill(w, *tab);
+                assert_eq!(pill.role(), Some(Role::Tab));
+                assert_eq!(pill.label(), Some(titles[tab].as_str()));
+                assert_eq!(pill.selected(), Some(shown.contains(tab)));
+            }
+            let is_made = |tab: &&TabKey| w.try_find(("pill-close", **tab)).is_some();
+            let made: Vec<TabKey> = all.iter().filter(is_made).copied().collect();
             for (tab, at) in places {
                 assert!(
                     made.contains(&tab) || row.common(at).is_none(),
@@ -4417,6 +4521,29 @@ async fn only_the_pills_that_show_soon_are_made(cx: &mut TestAppContext) {
         assert!(made(&h, cx).contains(&all[all.len() - 2]), "{edge:?}");
         next(&h, cx);
         assert_eq!(made(&h, cx), few, "{edge:?}");
+    }
+    // Where the row is a rail from now on, or a row again, none shows that is not made in the first frame
+    // either: the one has room for many where the other has room for few.
+    resize(&h, cx, 760., 1100.);
+    for edge in [DockEdge::Top, DockEdge::Left, DockEdge::Top] {
+        next(&h, cx);
+        h.update(cx, |w, cx| {
+            w.apply_stage(StageMove::SetDockEdge(edge), cx).unwrap()
+        });
+        // As that has drawn it, with no other frame.
+        cx.update_window(h.window, |_, w, cx| {
+            let places = h.view.read(cx).bar_places().pills;
+            let row = tile(w.find("pills").bounds());
+            assert_eq!(row.h > row.w, edge == DockEdge::Left);
+            let shows = |at: &TileRect| row.common(*at).is_some();
+            let shown: Vec<_> = places.iter().filter(|(_, at)| shows(at)).collect();
+            assert!(shown.len() > 1, "{edge:?}: {shown:?}");
+            for (tab, at) in shown {
+                let is_made = w.try_find(("pill-close", *tab)).is_some();
+                assert!(is_made, "{edge:?}: {tab} at {at:?}");
+            }
+        })
+        .unwrap();
     }
     // What the keyboard is on is made, wherever the row was scrolled to since, and what is beside it.
     resize(&h, cx, 1000., 500.);

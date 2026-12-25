@@ -6,10 +6,13 @@
 //! component takes its colours from one theme for the whole program, which the fields of pages use
 //! too.
 
+use std::rc::Rc;
+
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    BorderStyle, Bounds, ClickEvent, Corners, ElementId, Hsla, Pixels, Rgba, Role, SharedString,
-    TestSupportExt as _, Window, canvas, div, fill, outline, point, px, rgba, size,
+    AccessibleAction, App, BorderStyle, Bounds, ClickEvent, Corners, ElementId, Hsla, Pixels, Rgba,
+    Role, SharedString, TestSupportExt as _, Window, canvas, div, fill, outline, point, px, rgba,
+    size,
 };
 
 /// How high the bar is while it is above or below the stage, in pixels.
@@ -124,6 +127,23 @@ where
         .on_any_mouse_down(|_, window, _| window.prevent_default())
         .border_1()
         .cursor_pointer()
+}
+
+/// Has `button` do what it `does` for assistive technology too, wherever it is. GPUI presses it for that with
+/// the pointer, in the middle of it: where that is scrolled or cut out of sight, something else is there.
+pub(super) fn does<E, F>(button: E, does: F) -> E
+where
+    E: StatefulInteractiveElement,
+    F: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+{
+    let does = Rc::new(does);
+    let told = does.clone();
+    button
+        .on_click(move |click, window, cx| does(click, window, cx))
+        .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
+            // As with a key: where the pointer is does not matter, and it is no double click.
+            told(&ClickEvent::default(), window, cx);
+        })
 }
 
 /// Whether `click` goes on with the one before it, as the second one of a double click does. A button

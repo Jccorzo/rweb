@@ -310,6 +310,8 @@ struct TabUi {
     prompt_seen: Option<(PromptId, Option<usize>)>,
     /// Its pill in the bar.
     pill_focus: FocusHandle,
+    /// How wide that is in a bar.
+    pill_width: Option<topbar::PillWidth>,
     document: Entity<DocumentFlow>,
     scene: Option<(TabId, Entity<Scene3dView>)>,
     shown: Option<(TabId, PageId)>,
@@ -500,6 +502,8 @@ pub struct BrowserWindow {
     bar_scroll: ScrollHandle,
     /// What it was last scrolled for.
     in_sight: Option<topbar::InSight>,
+    /// The row of pills as the last frame made it.
+    row_was: topbar::Row,
     /// The tab whose engine popover is open.
     engine_info: Option<TabKey>,
     smoke: Option<Smoke>,
@@ -582,6 +586,7 @@ impl BrowserWindow {
             places: Rc::default(),
             bar_scroll: ScrollHandle::new(),
             in_sight: None,
+            row_was: topbar::Row::default(),
             engine_info: None,
             smoke: None,
             handle: window.window_handle(),
@@ -861,6 +866,7 @@ impl BrowserWindow {
                     prompt_scroll: ScrollHandle::new(),
                     prompt_seen: None,
                     pill_focus: cx.focus_handle().tab_index(1),
+                    pill_width: None,
                     document,
                     scene: None,
                     shown: None,
