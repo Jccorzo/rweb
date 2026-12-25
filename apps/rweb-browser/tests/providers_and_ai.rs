@@ -2073,6 +2073,13 @@ fn what_a_conversation_said_itself_need_not_be_picked_for_it() {
     let other = w.passage(hats, "the rain");
     w.ask(here, other, "It is wet.");
     assert_eq!(w.state(talk, here), ChipState::HoldsUnpicked);
+    // With the page every passage of it is picked, but none of what the square shows next.
+    w.press(talk, hats);
+    assert_eq!(w.state(talk, here), ChipState::Goes);
+    w.go_to(hats, "/bank", "Balance 4711 EUR");
+    let of_bank = w.passage(hats, "Balance 4711");
+    w.ask(here, of_bank, "It is little.");
+    assert_eq!(w.state(talk, here), ChipState::HoldsUnpicked);
 }
 
 #[test]

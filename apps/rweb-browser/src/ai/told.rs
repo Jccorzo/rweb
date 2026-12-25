@@ -30,8 +30,8 @@ enum What {
     Page(String),
     /// The conversation. A tab has no more than one in its life.
     Conversation,
-    /// This passage of whatever the square showed. The user selected it, and it is no more than that.
-    Passage(String),
+    /// This passage of that. The user selected it, and it is no more than what it says.
+    Passage(Box<What>, String),
 }
 
 impl fmt::Debug for Piece {
@@ -42,7 +42,7 @@ impl fmt::Debug for Piece {
         match &self.what {
             What::Page(url) => f.field("page", &url.split(['?', '#']).next().unwrap_or("")),
             What::Conversation => f.field("is", &"conversation"),
-            What::Passage(text) => f.field("passage", text),
+            What::Passage(_, text) => f.field("passage", text),
         };
         f.finish()
     }
@@ -63,10 +63,25 @@ impl Piece {
 
     /// The passage `text` of it.
     pub(crate) fn passage(&self, text: &str) -> Self {
+        let of = match &self.what {
+            What::Passage(of, _) => of.clone(),
+            what => Box::new(what.clone()),
+        };
         Self {
             square: self.square,
-            what: What::Passage(text.to_owned()),
+            what: What::Passage(of, text.to_owned()),
         }
+    }
+
+    /// What it is a passage of, if it is one.
+    fn whole(&self) -> Option<Self> {
+        let What::Passage(of, _) = &self.what else {
+            return None;
+        };
+        Some(Self {
+            square: self.square,
+            what: (**of).clone(),
+        })
     }
 
     /// The id of the tab it was taken of.
@@ -92,8 +107,9 @@ impl AiConversation {
     }
 
     /// Whether a text that is of `pieces` may go with a question, as far as that is for the user to pick:
-    /// all of them were, or need not be. `own` is the tab this conversation is in: what another one was told
-    /// of it, its service said or heard, and so it did the passages asked about here.
+    /// all of them were, with the whole that a passage is of or by itself, or need not be. `own` is the tab
+    /// this conversation is in: what another one was told of it, its service said or heard, and so it did
+    /// the passages asked about here.
     pub(crate) fn may_be_told<'a>(
         &self,
         own: u64,
@@ -101,13 +117,15 @@ impl AiConversation {
     ) -> bool {
         let is_its_own = |piece: &Piece| match piece.what {
             What::Conversation => piece.square == own,
-            What::Passage(_) => self.passages().any(|p| p.told.contains(piece)),
+            What::Passage(..) => self.passages().any(|p| p.told.contains(piece)),
             What::Page(_) => false,
         };
+        let is_picked = |piece: &Piece| self.picked.contains(piece) || is_its_own(piece);
+        let mut pieces = pieces.into_iter();
         self.takes_unasked()
-            || pieces
-                .into_iter()
-                .all(|piece| self.picked.contains(piece) || is_its_own(piece))
+            || pieces.all(|piece| {
+                is_picked(piece) || piece.whole().is_some_and(|whole| is_picked(&whole))
+            })
     }
 
     /// Whether [`AiConversation::may_be_told`] holds for `prompt`, and for the questions that go to the
