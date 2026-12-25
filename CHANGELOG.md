@@ -919,7 +919,8 @@ Nothing is on crates.io; every crate has `publish = false`.
   prompts and page (`docs/BROWSER.md`, "The stage in the window"). The buttons in a header show its square
   alone, bring the tabs in the bar beside it and put it in the bar, and the pointer does the rest:
   - `drag`: a tab is dragged by its pill in the bar, or a square by its header, to an edge of a square, to
-    its middle or onto the bar, with a mark where it will be. A gutter follows the pointer, and the bar goes
+    its middle or onto the bar, with a mark where it will be that says what comes of it, and on a full stage
+    one on the square that goes for it. A gutter follows the pointer, and the bar goes
     to the edge of the window it is dragged to. Escape gives up what is dragged. A double click on a header
     is for one square alone and back, and one beside the squares spreads them evenly. `Desks::would_dock`
     says which square a drop on a full stage would send to the bar;

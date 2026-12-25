@@ -22,9 +22,9 @@ use gpui_kit::{
 use super::BrowserWindow;
 use super::stage::{bar_at, window_rect};
 use super::theme::{INK, PAPER, on_paper};
-use crate::bsp::{DropAction, Gutter, SplitAxis, TileRect};
+use crate::bsp::{Gutter, SplitAxis, TileRect};
 use crate::desks::StageMove;
-use crate::drag::{Grab, Ground, Over, Press, Released, StageDrag};
+use crate::drag::{GOES_TO_BAR, Grab, Ground, Over, Press, Released, StageDrag, out_of_the_way};
 use crate::tab::{BrowserTab, Nav};
 use crate::web::TabKey;
 
@@ -32,14 +32,22 @@ use crate::web::TabKey;
 /// seen.
 const CARD_OFF_PX: f32 = 12.0;
 
-/// How wide that card is at most, in pixels.
+/// How wide that card is at most, and how high, in pixels.
 const CARD_PX: f32 = 220.0;
+const CARD_HIGH_PX: f32 = 30.0;
 
-/// How much of what is there the mark of a place covers.
-const MARKED_ALPHA: f32 = 0.72;
+/// How much ink lies over the place that something goes to.
+const MARKED_ALPHA: f32 = 0.12;
+
+/// How high what is said there is, in pixels, and how wide the card takes it for at most.
+const SAID_PX: f32 = 28.0;
+const SAID_WIDE_PX: f32 = 130.0;
 
 /// How much of a square that is being dragged can be seen where it was.
 pub(super) const DRAGGED_OPACITY: f32 = 0.35;
+
+/// How much can be seen of one that goes to the bar for what is dragged.
+pub(super) const GOING_OPACITY: f32 = 0.45;
 
 /// What the user drags something by.
 #[derive(Clone, Debug)]
@@ -463,29 +471,33 @@ impl BrowserWindow {
         gutters.collect()
     }
 
+    /// Whether the square of tab `id` goes to the bar for what is dragged, if that is let go of where it is
+    /// now.
+    pub(super) fn is_going(&self, id: TabKey) -> bool {
+        self.drag.docks(self.tabs.desks()) == Some(id)
+    }
+
     /// What is drawn over all of the window while something is dragged: the dragged tab, as a card by the
-    /// pointer, and where it or the bar goes when it is let go of there. Nothing under it hears of the
-    /// pointer, and the pointer looks as what it does.
+    /// pointer; where it or the bar goes when it is let go of there, and that a square goes to the bar for
+    /// it. Nothing of it moves by itself, nothing under it hears of the pointer, and the pointer looks as
+    /// what it does.
     pub(super) fn render_drag(&self, window: &Window) -> Option<AnyElement> {
         let StageDrag::Moving { press, to, over } = &self.drag else {
             return None;
         };
         let all = window_rect(window);
-        let marked = match over {
-            Over::Nothing | Over::Bar => None,
-            Over::EmptyStage => Some(("drop-preview", self.stage_rect(window), None)),
-            Over::Square {
-                action, preview, ..
-            } => {
-                let says = match action {
-                    DropAction::Split(_) => "Split",
-                    DropAction::Swap => "Swap",
-                };
-                Some(("drop-preview", *preview, Some(says)))
-            }
-            Over::Edge(edge) => Some(("edge-guide", bar_at(all, *edge).0, None)),
+        let goes = match over {
+            Over::Nothing => None,
+            Over::Bar => Some(("bar-mark", self.bar_and_room(window).0)),
+            Over::EmptyStage => Some(("drop-preview", self.stage_rect(window))),
+            Over::Square { preview, .. } => Some(("drop-preview", *preview)),
+            Over::Edge(edge) => Some(("edge-guide", bar_at(all, *edge).0)),
         };
-        let marked = marked.map(|(id, rect, says)| self.marked(id, rect, all, says));
+        let says = self.drag.says();
+        let docks = self.drag.docks(self.tabs.desks());
+        let going = docks.and_then(|tab| self.square_rect(tab, window));
+        let of_goes = goes.filter(|_| says.is_some()).map(|(_, rect)| rect);
+        let said: Vec<TileRect> = of_goes.into_iter().chain(going).map(said_at).collect();
         let layer = div()
             .id("drag")
             .test_support()
@@ -498,32 +510,58 @@ impl BrowserWindow {
                 Grab::Gutter { gutter, .. } => resizes(d, gutter.axis),
                 _ => d.cursor_grabbing(),
             })
-            .children(marked)
-            .children(press.grab.tab().map(|tab| self.dragged_card(tab, *to)));
+            .children(goes.map(|(id, rect)| {
+                let (ink, paper) = (rgba(INK), rgba(PAPER));
+                let ground = Rgba {
+                    a: MARKED_ALPHA,
+                    ..ink
+                };
+                // One of the two lines can be told from whatever is there: a page, or the browser's rows
+                // in either look.
+                let inner = div().absolute().top_0().left_0().size_full();
+                self.marked(id, rect, all, says)
+                    .bg(ground)
+                    .border(px(1.5))
+                    .border_color(ink)
+                    .child(inner.border_1().border_color(paper))
+            }))
+            .children(going.map(|rect| self.marked("goes-to-bar", rect, all, Some(GOES_TO_BAR))))
+            .children(press.grab.tab().map(|tab| {
+                let card = TileRect::new(
+                    to.0 + CARD_OFF_PX - CARD_PX,
+                    to.1 + CARD_OFF_PX,
+                    2.0 * CARD_PX,
+                    CARD_HIGH_PX,
+                );
+                let top = out_of_the_way(card, &said, all);
+                self.dragged_card(tab, (to.0 + CARD_OFF_PX, top))
+            }));
         Some(layer.into_any_element())
     }
 
-    /// Marks `rect` of the window `all` as where something goes, and `says` in a word how. What is there
-    /// can still be made out. The word is at its top: in the middle the card would be over it.
+    /// The element `id` over `rect` of the window `all`, with what it `says` in the middle.
     fn marked(
         &self,
         id: &'static str,
         rect: TileRect,
         all: TileRect,
         says: Option<&'static str>,
-    ) -> AnyElement {
+    ) -> impl ParentElement + Styled + IntoElement + use<> {
         let colors = self.colors();
-        let ground = Rgba {
-            a: MARKED_ALPHA,
-            ..colors.raised
-        };
-        let word = says.map(|says| {
+        let said = says.map(|says| {
             div()
-                .px(px(10.))
-                .py(px(3.))
-                .rounded(px(5.))
+                .id("said")
+                .test_support()
+                .flex_none()
+                .h(px(SAID_PX))
+                .flex()
+                .items_center()
+                .px(px(12.))
+                .rounded(px(8.))
                 .bg(colors.raised)
                 .text_color(colors.text)
+                .text_size(px(13.))
+                .whitespace_nowrap()
                 .child(says)
         });
         placed(rect, all)
@@ -531,39 +569,57 @@ impl BrowserWindow {
             .test_support()
             .when_some(says, |d, says| d.aria_label(says))
             .flex()
+            .items_center()
             .justify_center()
-            .items_start()
-            .pt(px(10.))
-            .bg(ground)
-            .border_2()
-            .border_color(colors.text)
-            .children(word)
-            .into_any_element()
+            .children(said)
     }
 
-    /// The card of tab `id` while it is dragged, by the pointer at `to`: paper, with the tab's title.
-    fn dragged_card(&self, id: TabKey, to: (f32, f32)) -> impl IntoElement + use<> {
-        let title = self.tabs.tab(id).map(|tab| tab.title());
-        let title = SharedString::from(title.unwrap_or_default());
+    /// The card of tab `id` while it is dragged, `at` a point of the window: paper, with the engine of its
+    /// page and its title, each an element of its own.
+    fn dragged_card(&self, id: TabKey, at: (f32, f32)) -> impl IntoElement + use<> {
+        let tab = self.tabs.tab(id);
+        let title = SharedString::from(tab.map(BrowserTab::title).unwrap_or_default());
+        let badge = tab.and_then(BrowserTab::engine_badge).map(|badge| {
+            div()
+                .id("drag-badge")
+                .test_support()
+                .aria_label(badge.description())
+                .flex_none()
+                .px(px(5.))
+                .rounded(px(5.))
+                .border_1()
+                .border_color(on_paper().line_strong)
+                .text_size(px(11.))
+                .child(badge.label())
+        });
         let card = div()
             .id("drag-card")
             .test_support()
             .aria_label(title.clone())
             .max_w(px(CARD_PX))
+            .h(px(CARD_HIGH_PX))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
             .px(px(12.))
-            .py(px(6.))
             .rounded(px(8.))
             .bg(rgba(PAPER))
             .border_1()
             .border_color(on_paper().line_strong)
             .text_color(rgba(INK))
             .text_size(px(12.))
-            .truncate()
-            .child(title);
-        anchored()
-            .position(point(px(to.0 + CARD_OFF_PX), px(to.1 + CARD_OFF_PX)))
-            .child(card)
+            .children(badge)
+            .child(div().min_w_0().truncate().child(title));
+        anchored().position(point(px(at.0), px(at.1))).child(card)
     }
+}
+
+/// Where in the window what is said in the middle of `rect` is, at most.
+fn said_at(rect: TileRect) -> TileRect {
+    let (x, y) = rect.center();
+    let (wide, high) = (SAID_WIDE_PX, SAID_PX);
+    TileRect::new(x - wide / 2.0, y - high / 2.0, wide, high)
 }
 
 /// Where the pointer is, as the stage says it.

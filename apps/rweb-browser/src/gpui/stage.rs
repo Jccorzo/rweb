@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 
 use super::BrowserWindow;
-use super::gestures::DRAGGED_OPACITY;
+use super::gestures::{DRAGGED_OPACITY, GOING_OPACITY};
 use super::theme::{
     BAR_PX, DEVTOOLS_PX, FIND_PX, FRAME_PX, HEADER_PX, INK, PAGE_TEXT_PX, PAPER, RAIL_PX,
 };
@@ -300,6 +300,7 @@ impl BrowserWindow {
             .test_support()
             .when_some(square, |d, focus| d.track_focus(&focus))
             .when(self.is_dragged(id), |d| d.opacity(DRAGGED_OPACITY))
+            .when(self.is_going(id), |d| d.opacity(GOING_OPACITY))
             .map(|d| match place {
                 Place::Alone { most, .. } => d.relative().flex_1().max_h(most),
                 Place::Framed(at) => d
