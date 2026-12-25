@@ -10,7 +10,7 @@ use rweb_browser::providers::{
     SecretLookup,
 };
 use rweb_browser::tab::Slot;
-use rweb_browser::tabs::Place;
+use rweb_browser::tabs::{Meanwhile, Place};
 use rweb_browser::web::{WebProfile, WebSurfaces};
 use rweb_flow::fenwick::ScrollAnchor;
 use rweb_flow::units::Lu;
@@ -639,6 +639,12 @@ async fn an_answer_goes_on_on_another_desk(cx: &mut TestAppContext) {
             matches!(exchange, AiExchange::Streaming { partial, .. } if *partial == text)
         })
         .await;
+        // The bar says so while it is not on screen.
+        let (meanwhile, shows) = h.update(cx, |w, _| {
+            let tabs = w.tabs();
+            (tabs.meanwhile(tab), tabs.desks().is_on_screen(tab))
+        });
+        assert_eq!(meanwhile, (!shows).then_some(Meanwhile::Loads), "{away:?}");
         stage(&h, cx, back);
         assert!(said(&h, cx, tab).ends_with(&text), "{away:?}");
         assert_eq!(active(&h, cx), tab);
@@ -992,7 +998,9 @@ async fn the_header_of_a_conversation_names_its_service_and_its_question(cx: &mu
         for id in of_a_page {
             assert_eq!(label(&h, cx, tab, id), None, "{id}");
         }
-        assert_eq!(label(&h, cx, tab, "url").as_deref(), Some(""));
+        // An address opens beside it, so there is a place to type one.
+        let hint = label(&h, cx, tab, "url");
+        assert_eq!(hint.as_deref(), Some("Search or type an address"));
         let goes = format!("Goes to {}, {way}: your question", id.name());
         assert_eq!(label(&h, cx, tab, "question-goes"), Some(goes));
     }

@@ -771,6 +771,11 @@ impl BrowserTab {
             .is_some_and(|c| c.exchange().streaming().is_some())
     }
 
+    /// Whether something the user can stop is on its way: a page, or an answer.
+    pub fn is_busy(&self) -> bool {
+        matches!(self.load_state(), LoadState::Loading { .. }) || self.answering()
+    }
+
     /// The runtime tab, while one is open.
     pub fn runtime_tab(&self) -> Option<&TabHandle> {
         match &self.slot {

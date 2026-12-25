@@ -27,10 +27,9 @@ use crate::desks::DockEdge;
 use crate::layers::Overlay;
 use crate::web::TabKey;
 
-/// How far below the top of a square what is said of its page is shown, in pixels: below the badge in
-/// its toolbar, also where one square shows and the title of a tab above it takes two lines
-/// ([`super::theme::BAR_PX`]).
-const TOOLBAR_PX: f32 = 60.0;
+/// How far below the top of a square what is said of its page is shown, in pixels: below the badge in its
+/// header.
+const BELOW_HEADER_PX: f32 = super::theme::HEADER_PX + MARGIN_PX;
 
 /// How far an overlay is from the left edge of its square, and from an edge of the window that it would
 /// go over, in pixels.
@@ -256,7 +255,10 @@ impl BrowserWindow {
             .max_h(px(inside(all.h)));
         Some(
             anchored()
-                .position(point(px(square.x + MARGIN_PX), px(square.y + TOOLBAR_PX)))
+                .position(point(
+                    px(square.x + MARGIN_PX),
+                    px(square.y + BELOW_HEADER_PX),
+                ))
                 .snap_to_window_with_margin(px(MARGIN_PX))
                 .child(panel)
                 .into_any_element(),

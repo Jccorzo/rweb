@@ -29,7 +29,7 @@ use crate::find::FindBar;
 use crate::layers::{Layer, Open, Overlay};
 use crate::page::PageFrame;
 use crate::scroll::Key;
-use crate::tab::{LoadState, PageOutput, PageView};
+use crate::tab::{BrowserTab, PageOutput, PageView};
 use crate::urlbar::TypingEvent;
 use crate::web::TabKey;
 
@@ -238,7 +238,7 @@ pub const COMMANDS: &[Command] = &{
             .when(|w, cx| w.returns_to_text(cx)),
         command(Find, "Find", &["secondary-f"], || Box::new(super::Find)).with_button(),
         command(Load, "Reload", &["secondary-r"], || Box::new(Reload)).with_button()
-            .when(|w, _| w.active().address().is_some()),
+            .when(BrowserWindow::can_reload),
         command(Load, "Stop", &["secondary-."], || Box::new(Stop)).with_button()
             .when(BrowserWindow::is_loading),
         command(About, "Page Engine", &[], || Box::new(ToggleEngineInfo)).with_button(),
@@ -545,7 +545,16 @@ impl BrowserWindow {
     /// Whether the page of the active square is on its way.
     fn is_loading(&self, _: &App) -> bool {
         let tab = self.front().and_then(|id| self.tabs.tab(id));
-        tab.is_some_and(|tab| matches!(tab.load_state(), LoadState::Loading { .. }))
+        tab.is_some_and(BrowserTab::is_busy)
+    }
+
+    /// Whether the page of the active tab can be loaded again, or its service asked again.
+    fn can_reload(&self, _: &App) -> bool {
+        let tab = self.active();
+        match tab.conversation() {
+            Some(conversation) => conversation.can_retry(),
+            None => tab.address().is_some(),
+        }
     }
 
     /// Whether what gets the focus in the active square when it comes back is a text field.
