@@ -15,13 +15,14 @@ use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, AnyElement, App, Context, FocusHandle, FontWeight, ScrollHandle, SharedString,
-    TestSupportExt as _, Window, anchored, div, point, px,
+    Anchor, AnyElement, App, Context, FocusHandle, Focusable as _, FontWeight, ScrollHandle,
+    SharedString, TestSupportExt as _, Window, anchored, div, point, px,
 };
 
 use super::BrowserWindow;
 use super::keys::{COMMANDS, Command, PLAIN_KEYS, PlainKey, keystroke};
 use super::stage::window_rect;
+use super::stops::Stops;
 use super::theme::{BAR_PX, of_chrome};
 use crate::desks::DockEdge;
 use crate::layers::Overlay;
@@ -33,7 +34,7 @@ const BELOW_HEADER_PX: f32 = super::theme::HEADER_PX + MARGIN_PX;
 
 /// How far an overlay is from the left edge of its square, and from an edge of the window that it would
 /// go over, in pixels.
-const MARGIN_PX: f32 = 8.0;
+pub(super) const MARGIN_PX: f32 = 8.0;
 
 /// How wide what an overlay says in words is at most, in pixels.
 const MOST_PX: f32 = 520.0;
@@ -168,7 +169,7 @@ fn line_id(kind: &str, title: &str) -> SharedString {
 }
 
 /// How the platform writes `keys`, each of which does.
-fn written<'a>(keys: impl IntoIterator<Item = &'a str>, cx: &App) -> String {
+pub(super) fn written<'a>(keys: impl IntoIterator<Item = &'a str>, cx: &App) -> String {
     let keys = keys.into_iter().filter_map(|keys| keystroke(keys, cx));
     let keys: Vec<String> = keys.map(|key| Kbd::format(&key)).collect();
     keys.join(" or ")
@@ -188,6 +189,9 @@ impl BrowserWindow {
         if self.overlay != open {
             self.overlay = open;
             self.rows = Rows::default();
+            self.stops = Stops::default();
+            self.leave_composer(cx);
+            self.services.look_up_again();
             self.sync_overlays();
             if open.is_some() {
                 // What had the focus in the one before is in none any more.
@@ -202,9 +206,13 @@ impl BrowserWindow {
     }
 
     /// The field of the open overlay, which has the focus first. One without has it as a whole.
-    pub(super) fn overlay_field(&self, _: &App) -> Option<FocusHandle> {
+    pub(super) fn overlay_field(&self, cx: &App) -> Option<FocusHandle> {
         match self.overlay? {
-            Overlay::Engine(_) | Overlay::Menu | Overlay::Shortcuts | Overlay::Composer => None,
+            Overlay::Engine(_) | Overlay::Menu | Overlay::Shortcuts => None,
+            Overlay::Composer => {
+                let composer = self.composer.as_ref();
+                composer.map(|composer| composer.field().focus_handle(cx))
+            }
         }
     }
 
@@ -219,8 +227,7 @@ impl BrowserWindow {
             Overlay::Engine(tab) => self.render_engine_info(tab, window, cx),
             Overlay::Menu => Some(self.render_menu(window, cx)),
             Overlay::Shortcuts => Some(self.render_shortcuts(window, cx)),
-            // Nothing opens it.
-            Overlay::Composer => None,
+            Overlay::Composer => self.render_composer(window, cx),
         };
         let held = div()
             .size_full()

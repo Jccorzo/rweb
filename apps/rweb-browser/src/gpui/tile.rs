@@ -16,6 +16,8 @@ use rweb_runtime::caps::Answer;
 use rweb_runtime::tab::TabError;
 use rweb_webview::surface::SurfaceBounds;
 
+use super::keys::{Command, SearchOrAsk};
+use super::overlays::written;
 use super::theme::{
     Colors, HEADER_PX, Icon, chrome_button, icon, of_chrome, on_paper, sign_button,
 };
@@ -76,7 +78,7 @@ impl BrowserWindow {
                 ui.shown = None;
                 ui.page_left();
                 let loading = matches!(tab.load_state(), LoadState::Loading { .. });
-                return blank_page(loading).into_any_element();
+                return blank_page(loading, cx).into_any_element();
             }
             PageView::Error(e) => {
                 ui.no_page();
@@ -432,7 +434,7 @@ impl BrowserWindow {
                 .flex_basis(px(0.))
                 .flex_grow(1000.)
                 .min_w_0()
-                .max_w(px(640.))
+                .max_w(px(ADDRESS_PX))
                 .ml(px(4.))
                 .text_color(on_paper().text)
                 .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
@@ -500,8 +502,16 @@ impl BrowserWindow {
             .id("url")
             .test_support()
             .aria_label(SharedString::from(full));
+        // That of an empty tab is as wide as the field in its place, and to be pressed wherever that is.
         let chip = of_chrome(chip, colors)
-            .flex_initial()
+            .map(|chip| match tab.is_blank() {
+                true => chip
+                    .flex_basis(px(0.))
+                    .flex_grow(1000.)
+                    .max_w(px(ADDRESS_PX))
+                    .border_color(colors.line_strong),
+                false => chip.flex_initial(),
+            })
             .min_w_0()
             .overflow_hidden()
             .flex()
@@ -519,7 +529,7 @@ impl BrowserWindow {
             .children(error_line)
             .into_any_element();
         // Where there is little room what went wrong has it, and the page area a button like this.
-        let retry = bar.offers_retry(tab.typing()) && room.has(HeaderPart::Tools);
+        let retry = bar.offers_retry() && room.has(HeaderPart::Tools);
         let retry =
             retry.then(|| {
                 chrome_button("retry", "Retry", "Retry", colors)
@@ -554,13 +564,10 @@ impl BrowserWindow {
             buttons.push(devtools.into_any_element());
         }
         let locked = desks.is_locked(id);
-        // The service of a conversation has it already.
-        let talks = self.tabs.tab(id).and_then(BrowserTab::conversation);
-        let says = match (locked, talks) {
-            (true, None) => "Unlock this page",
-            (false, None) => "Lock this page: nothing of it goes to a service",
-            (true, Some(_)) => "Unlock this conversation",
-            (false, Some(_)) => "Lock this conversation: nothing of it goes to another service",
+        // As its commands are called.
+        let says = match locked {
+            true => "Unlock Square",
+            false => "Lock Square",
         };
         let lock = sign_button("lock", icon(Icon::Shield { on: locked }), says, colors)
             // That it is locked is to be seen in every square.
@@ -799,6 +806,9 @@ impl BrowserWindow {
 /// The group of a header: what is on it can show while the pointer is anywhere on it.
 const HEADER: &str = "header";
 
+/// How wide the field of an address is at most, in pixels.
+const ADDRESS_PX: f32 = 640.0;
+
 /// What an empty address says.
 pub(super) const ADDRESS_HINT: &str = "Search or type an address";
 
@@ -847,8 +857,30 @@ fn gives_way(row: impl Styled + IntoElement) -> AnyElement {
         .into_any_element()
 }
 
-/// A tab without a page, which may be `loading` its first.
-fn blank_page(loading: bool) -> impl IntoElement {
+/// A tab without a page, which may be `loading` its first: then there is nothing in it, else the button that
+/// opens the composer.
+fn blank_page(loading: bool, cx: &mut Context<BrowserWindow>) -> impl IntoElement {
+    let colors = on_paper();
+    let says = "Search, ask or open an address";
+    let keys = Command::of(&SearchOrAsk).and_then(|command| command.keys.first());
+    let keys = SharedString::from(written(keys.copied(), cx));
+    let button = div().id("blank-compose").test_support().aria_label(says);
+    let button = of_chrome(button, colors)
+        .flex_initial()
+        .min_w_0()
+        .h(px(36.))
+        .px(px(14.))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(12.))
+        .rounded(px(8.))
+        .border_color(colors.line_strong)
+        .text_color(colors.text)
+        .hover(move |s| s.bg(colors.line))
+        .on_click(cx.listener(|this, _, _, cx| this.open_composer(cx)))
+        .child(div().min_w_0().truncate().child(says))
+        .child(div().flex_none().text_color(colors.faint).child(keys));
     div()
         .id("page-blank")
         .size_full()
@@ -856,8 +888,9 @@ fn blank_page(loading: bool) -> impl IntoElement {
         .items_center()
         .justify_center()
         .p(px(24.))
-        .text_color(on_paper().faint)
-        .when(!loading, |d| d.child("Type an address above."))
+        // The address being typed goes on.
+        .on_any_mouse_down(|_, window, _| window.prevent_default())
+        .when(!loading, |d| d.child(button))
 }
 
 /// Where a web surface shows an HTML page: the page area names the address while the web

@@ -21,7 +21,7 @@ use rweb_flow::gpui::{
 use rweb_view::behaviour;
 use rweb_view::overlay::{OverlayKey, OverlayKind};
 
-use super::{BrowserWindow, Follow, TabUi, has_focus, page};
+use super::{BrowserWindow, Follow, NativeWebViews, TabUi, has_focus, page};
 use crate::bsp::SplitSide;
 use crate::commands::StageCommand;
 use crate::desks::StageMove;
@@ -36,6 +36,8 @@ use crate::web::TabKey;
 actions!(
     rweb_browser,
     [
+        /// Opens the composer: the field for a search, a question or an address.
+        SearchOrAsk,
         /// Opens a new tab.
         NewTab,
         /// Closes the active tab.
@@ -236,11 +238,13 @@ pub const COMMANDS: &[Command] = &{
     use Group::*;
     use StageCommand as Does;
     [
-        command(Tabs, "New Tab", &["secondary-t"], || Box::new(NewTab)).with_button(),
+        command(Tabs, "Search or Ask", &["secondary-t", LEFT_TO_PAGES], || Box::new(SearchOrAsk)).with_button()
+            .when(|w, _| !w.composer_open()),
+        command(Tabs, "New Tab", &[], || Box::new(NewTab)),
         // The user closes what they see. A tab in the bar has a button of its own for it.
         command(Tabs, "Close Tab", &["secondary-w"], || Box::new(CloseTab)).with_button()
             .when(|w, _| w.front().is_some()),
-        command(Address, "Open Location", &["secondary-l"], || Box::new(FocusUrl)).with_button(),
+        command(Address, "Open Address", &["secondary-l"], || Box::new(FocusUrl)).with_button(),
         command(Edit, "Cut", &["secondary-x"], || Box::new(Cut)).when(|w, cx| w.returns_to_field(cx)),
         command(Edit, "Copy", &["secondary-c"], || Box::new(CopySelection))
             .when(|w, cx| w.returns_to_text(cx)),
@@ -417,8 +421,14 @@ pub fn init(cx: &mut App) {
 
 const QUIT: &str = "secondary-q";
 
-/// What the browser binds key `keys` to: a command, or what one of [`PLAIN_KEYS`] does. `None` for a key
-/// it leaves to what has the focus.
+/// The one key of the browser's that a page may bind, and then it is the page's while that has the focus:
+/// many have a field of their own to look for something, and this is its key. So it is not bound here,
+/// for a binding is done before anything in the window hears of a key: the browser takes it after the
+/// page did not ([`BrowserWindow::key_after_page`]).
+const LEFT_TO_PAGES: &str = "secondary-k";
+
+/// What key `keys` does in the browser: a command, or what one of [`PLAIN_KEYS`] does. `None` for a key it
+/// leaves to what has the focus. [`init`] binds those that no page may bind.
 pub fn shortcut(keys: &str) -> Option<Box<dyn Action>> {
     let command = COMMANDS.iter().find(|c| c.keys.contains(&keys));
     let plain = || PLAIN_KEYS.iter().find(|key| key.keys == keys);
@@ -530,8 +540,12 @@ impl BrowserWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.overlay.is_none() {
-            return false;
+        match self.overlay {
+            None => return false,
+            // The composer has a field of its own, which does these. What that has no use for, as a copy of
+            // nothing, is for no page behind it.
+            Some(Overlay::Composer) => return true,
+            Some(_) => {}
         }
         self.command(action, window, cx, |_, window, cx| {
             let keys = Command::of(action).and_then(|c| c.keys.first());
@@ -558,6 +572,13 @@ impl BrowserWindow {
                 self.take_focus(&self.focus.clone(), window, cx);
             }
         }
+    }
+
+    /// Opens the composer, as a command.
+    pub(super) fn search_or_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.command(&SearchOrAsk, window, cx, |this, _, cx| {
+            this.open_composer(cx)
+        });
     }
 
     /// Whether the page of the active square is on its way.
@@ -663,6 +684,7 @@ impl BrowserWindow {
                     let _ = self.apply_stage(back, cx);
                 }
             }
+            Some(Layer::Overlay(Overlay::Composer)) => self.drop_composer(cx),
             Some(Layer::Overlay(_)) => self.set_overlay(None, cx),
             Some(Layer::Find) => self.close_find(cx),
             Some(Layer::Comparison) => self.compare_answers(cx),
@@ -677,9 +699,15 @@ impl BrowserWindow {
 
     /// Key `k` was pressed while an overlay may be open: whether it scrolled the lines of a menu or of the
     /// sheet, or moved the focus in the overlay, as Up and Down do from one of its stops of Tab to
-    /// another. Tab itself is left to the root of the window, which keeps it in the overlay
-    /// ([`BrowserWindow::render_overlay`]).
-    fn key_in_overlay(&self, k: &Keystroke, window: &mut Window, cx: &mut App) -> bool {
+    /// another. Left and Right do that between the buttons of the composer, which are beside each other.
+    /// What they do in its field is its own ([`BrowserWindow::key_in_composer`]). Tab itself is left to the
+    /// root of the window, which keeps it in the overlay ([`BrowserWindow::render_overlay`]).
+    fn key_in_overlay(
+        &mut self,
+        k: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let has_lines = matches!(self.overlay, Some(Overlay::Menu | Overlay::Shortcuts));
         if has_lines && !k.modifiers.modified() && self.rows.scroll(&k.key) {
             window.refresh();
@@ -688,12 +716,15 @@ impl BrowserWindow {
         let step: fn(&mut Window, &mut App) = match k.key.as_str() {
             "up" => Window::focus_prev,
             "down" => Window::focus_next,
+            "left" if self.composer_open() => Window::focus_prev,
+            "right" if self.composer_open() => Window::focus_next,
             _ => return false,
         };
-        // The composer's are its field's.
-        let has_stops = self.overlay.is_some_and(|o| o != Overlay::Composer);
-        if !has_stops || k.modifiers.modified() {
+        if self.overlay.is_none() || k.modifiers.modified() {
             return false;
+        }
+        if let Some(taken) = self.key_in_composer(&k.key, window, cx) {
+            return taken;
         }
         let mut passed = Vec::new();
         loop {
@@ -733,7 +764,9 @@ impl BrowserWindow {
         let ui = self.ui.get(&self.active_id());
         let in_no_field =
             self.focus_is_free(window) || ui.is_some_and(|ui| ui.page_focus.is_focused(window));
-        if !k.modifiers.secondary(cx) || in_no_field {
+        // Whether an HTML page has a use for this one is not known: it is left to it.
+        let left_to_it = is_pressed(LEFT_TO_PAGES, k, cx);
+        if !k.modifiers.secondary(cx) || in_no_field || left_to_it {
             return false;
         }
         self.take_focus(&self.focus.clone(), window, cx);
@@ -835,11 +868,16 @@ impl BrowserWindow {
 
     /// Has the overlay that is open have the focus, in its field if it has one. What of it has the focus
     /// keeps it, as does a menu of the component library. That takes it before it is drawn: where
-    /// something else is that was given the focus since the last frame, the next one tells.
+    /// something else is that was given the focus since the last frame, the next one tells. Before the
+    /// first frame only the window itself was.
     fn focus_overlay(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.composer_open() && self.composer.is_none() {
+            // Its field is made with its first frame. What had the focus as a whole would keep it from that.
+            return;
+        }
         let focused = window.focused(cx);
-        let is_drawn = !window.context_stack().is_empty();
-        let is_new = focused.is_some() && focused != self.seen && !is_drawn;
+        let is_other = self.seen.is_some() && focused.is_some() && focused != self.seen;
+        let is_new = is_other && window.context_stack().is_empty();
         if is_new || self.is_in_menu(window) || self.overlay_focus.contains_focused(window, cx) {
             return;
         }
@@ -896,10 +934,12 @@ impl BrowserWindow {
     }
 
     /// Gives the focus to square `id`, the active one: to the field of its address while the user
-    /// types in it, else to what had it there last, else to the field of the next question of a
+    /// types in it, and in an empty tab, else to what had it there last, else to the field of the next question of a
     /// conversation, else to its document, else to what stands for the square.
     pub(super) fn give_focus(&mut self, id: TabKey, window: &mut Window, cx: &mut Context<Self>) {
         self.refocus = false;
+        self.open_empty_address(id);
+        self.fill_address(id, window, cx);
         let Some(to) = self.place_of_focus(id, cx) else {
             return;
         };
@@ -914,7 +954,7 @@ impl BrowserWindow {
         let (tab, ui) = (self.tabs.tab(id)?, self.ui.get(&id)?);
         let question = ui.question.as_ref().map(|q| q.field.focus_handle(cx));
         let had = ui.had_focus.as_ref().filter(|had| ui.holds(had, cx));
-        Some(if tab.typing().is_text() {
+        Some(if tab.typing().is_text() || tab.is_blank() {
             ui.url.focus_handle(cx)
         } else if let Some(had) = had {
             had.clone()
@@ -944,6 +984,12 @@ impl BrowserWindow {
         fields.extend(questions.map(|q| q.field.clone()));
         fields.push(self.find_input.clone());
         if let Some(field) = fields.iter().find(|f| has_focus(f, window, cx)) {
+            field.update(cx, |s, cx| s.unmark_text(window, cx));
+        }
+        if let Some(composer) = &self.composer
+            && has_focus(composer.field(), window, cx)
+        {
+            let field = composer.field().clone();
             field.update(cx, |s, cx| s.unmark_text(window, cx));
         }
         for ui in self.ui.values() {
@@ -1009,18 +1055,18 @@ impl BrowserWindow {
 
     /// A key pressed in the window: when the page has the focus and bound it, its node is
     /// activated as a click activates it, and the key goes no further. One held down does so
-    /// once.
+    /// once. Returns whether the page took it.
     pub(super) fn page_key(
         &mut self,
         event: &KeyDownEvent,
         window: &Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         // The page has the keys while the focus is in it, or nowhere: not while it is in a field
         // or a button of the browser's.
         let id = self.active_id();
         if !self.has_keys(id, window, cx) {
-            return;
+            return false;
         }
         let tab = self.tabs.active_mut();
         let Some(node) = tab.shortcut(&stroke(&event.keystroke, cx)) else {
@@ -1028,33 +1074,62 @@ impl BrowserWindow {
         };
         cx.stop_propagation();
         if event.is_held {
-            return;
+            return true;
         }
         match tab.link_at(node) {
             Some(href) => self.follow_page_link(id, node, &href, cx),
             None => self.click_page(id, node, cx),
         }
+        true
+    }
+
+    /// A key was pressed that the page did not take: [`LEFT_TO_PAGES`] is the browser's now. It is not where
+    /// the page bound it to what cannot be used now, where something that is open in the page or lies over
+    /// it has the keys, and where a web view does.
+    pub(super) fn key_after_page(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !is_pressed(LEFT_TO_PAGES, &event.keystroke, cx) {
+            return;
+        }
+        let in_web_view = |native: &Rc<dyn NativeWebViews>| native.has_focus();
+        let bound = self.has_keys(self.active_id(), window, cx)
+            && self.active().binds(&stroke(&event.keystroke, cx));
+        if bound || self.native.as_ref().is_some_and(in_web_view) {
+            return;
+        }
+        let first = self.open_now(window, cx).first();
+        if !matches!(first, Some(Layer::Drag | Layer::Page | Layer::Overlay(_))) {
+            cx.stop_propagation();
+            self.search_or_ask(window, cx);
+        }
     }
 
     /// The page of tab `id` has the keys and did not bind this one: Enter with the secondary key held, on a
-    /// link of it, opens that beside its square, as a click with the key held does.
+    /// link of it, opens that beside its square, as a click with the key held does. Says whether it did.
     fn link_key(
         &mut self,
         id: TabKey,
         event: &KeyDownEvent,
         window: &Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         if !is_pressed("secondary-enter", &event.keystroke, cx) {
-            return;
+            return false;
         }
         let node = self.ui.get(&id).and_then(|ui| ui.focus.node(window, cx));
         let link = node.and_then(|node| Some((node, self.tabs.tab(id)?.link_at(node)?)));
-        let Some((node, href)) = link else { return };
+        let Some((node, href)) = link else {
+            return false;
+        };
         cx.stop_propagation();
         if !event.is_held {
             self.page_link_clicked(id, node, &href, true, cx);
         }
+        true
     }
 
     /// Whether the page of tab `id` has the keys: its square is the active one and on screen, the
@@ -1402,8 +1477,16 @@ mod tests {
         press(cx, "secondary-alt-i");
         assert!(view.update(cx, |w, _| w.devtools.is_open()));
         assert!(drags(cx));
+        // The composer opens over it by the key that is the browser's own, and goes after it.
+        let asks = |cx: &mut TestAppContext| view.update(cx, |w, _| w.composer_open());
+        press(cx, "secondary-k");
+        assert!(!asks(cx));
+        press(cx, "secondary-t");
+        assert!(asks(cx) && drags(cx));
         press(cx, "escape");
-        assert!(!drags(cx));
+        assert!(asks(cx) && !drags(cx));
+        press(cx, "escape");
+        assert!(!asks(cx));
         press(cx, "a");
         assert_eq!(typed(cx), "a");
     }

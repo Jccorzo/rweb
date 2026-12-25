@@ -151,7 +151,7 @@ fn main() {
                         w.smoke(smoke, loads, click, SMOKE_GUARD, report, cx)
                     }
                     (Some(u), false) => w.submit(u, cx),
-                    (None, _) => {}
+                    (None, _) => w.start(window, cx),
                 }
                 w
             })

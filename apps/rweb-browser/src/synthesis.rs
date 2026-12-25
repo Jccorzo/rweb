@@ -6,7 +6,7 @@
 //!   locked square is never read, whatever asks, and neither is a conversation that was told
 //!   something of it. The rule is here, where the text is taken, and not in what draws the lock.
 //! - [`Consensus`] knows which conversations on screen were asked the same. [`compare`] sets their
-//!   answers side by side by their words, on this machine; [`consensus_prompt`] asks a service to
+//!   answers side by side by their words, on this computer; [`consensus_prompt`] asks a service to
 //!   do it by what they mean, and when that fails the first stands in for it. [`ConsensusState`]
 //!   is what the window shows.
 

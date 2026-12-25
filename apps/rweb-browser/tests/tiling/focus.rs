@@ -239,7 +239,7 @@ async fn a_page_stays_where_it_was_read_when_the_focus_comes_back_to_it(cx: &mut
     read_on(&h, cx, one, 900.);
     h.press(cx, "secondary-l", 1);
     h.press(cx, "escape", 1);
-    h.press(cx, "secondary-t", 1);
+    h.new_tab(cx);
     assert_ne!(active(&h, cx), one);
     h.press(cx, "secondary-w", 1);
     assert_eq!((active(&h, cx), down(&h, cx, one)), (one, 900));
@@ -247,7 +247,7 @@ async fn a_page_stays_where_it_was_read_when_the_focus_comes_back_to_it(cx: &mut
     // And with a press that is drawn before it is let go.
     let plus = h.frame(cx, |w, _| w.find("new-tab").bounds()).center();
     press_at(&h, cx, plus);
-    h.press(cx, "secondary-w", 1);
+    leave_composer(&h, cx);
     assert_eq!((active(&h, cx), down(&h, cx, one)), (one, 900));
 
     // From another square, and typing brings the field into view again.
@@ -321,6 +321,8 @@ async fn the_only_square_has_its_focus_again_when_it_is_back_from_the_bar(cx: &m
     // While the stage is empty the window has the keys.
     stage(&h, cx, StageMove::DockToBar(one));
     h.press(cx, "secondary-t", 1);
+    leave_composer(&h, cx);
+    h.new_tab(cx);
     assert_ne!(active(&h, cx), one);
 }
 

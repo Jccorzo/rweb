@@ -4,6 +4,7 @@
 mod asking;
 mod bar;
 mod commands;
+mod composer;
 mod find;
 mod focus;
 mod gestures;
@@ -13,11 +14,11 @@ mod web_views;
 use std::ops::Range;
 use std::rc::Rc;
 
-use gpui_kit::component::input::InputState;
+use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::test::{ElementSnapshot, ScopedWindow, TestInput};
 use gpui_kit::{
-    App, ElementId, ElementInputHandler, InputEvent as _, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels,
+    App, ElementId, ElementInputHandler, EntityInputHandler, InputEvent as _, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
 };
 use rweb_browser::bsp::{DropAction, SplitSide};
 use rweb_browser::desks::StageMove;
@@ -26,10 +27,22 @@ use rweb_example_orders::orders::TICK;
 
 use super::*;
 
-/// Makes a move of the stage and draws what it leaves.
+/// Makes a move of the stage and draws what it leaves: of a desk that was empty its empty tab.
 fn stage(h: &Harness, cx: &mut TestAppContext, mv: StageMove) {
     h.update(cx, |w, cx| w.apply_stage(mv, cx))
         .expect("a move that is made");
+    drawn(h, cx);
+    if h.update(cx, |w, _| w.composer_open()) {
+        leave_composer(h, cx);
+    }
+}
+
+/// Closes the composer, which is open.
+fn leave_composer(h: &Harness, cx: &mut TestAppContext) {
+    let open = |w: &mut BrowserWindow, _: &mut Context<BrowserWindow>| w.composer_open();
+    assert!(h.update(cx, open));
+    h.press(cx, "escape", 1);
+    assert!(!h.update(cx, open));
     drawn(h, cx);
 }
 
@@ -232,22 +245,39 @@ fn long_document(path: &str) -> Vec<u8> {
     scripted::data_page(path, &PageData::Document(doc))
 }
 
+/// A text field, of one line or of several.
+trait Field: EntityInputHandler {
+    fn text(&self) -> String;
+}
+
+impl Field for InputState {
+    fn text(&self) -> String {
+        self.value().to_string()
+    }
+}
+
+impl Field for TextareaState {
+    fn text(&self) -> String {
+        self.value().to_string()
+    }
+}
+
 /// What an input method and the caret are at in `field`: its text, the text being composed, and the
 /// selection.
-fn in_field(
+fn in_field<F: Field>(
     h: &Harness,
     cx: &mut TestAppContext,
-    field: &Entity<InputState>,
+    field: &Entity<F>,
 ) -> (String, Option<Range<usize>>, Range<usize>) {
     h.frame(cx, |w, cx| {
-        let text = field.read(cx).value().to_string();
+        let text = Field::text(field.read(cx));
         let mut input = TestInput::new(handler(field), w);
         let selected = input.selected_text_range(cx).expect("a caret").range;
         (text, input.marked_text_range(cx), selected)
     })
 }
 
-fn handler(field: &Entity<InputState>) -> ElementInputHandler<InputState> {
+fn handler<F: Field>(field: &Entity<F>) -> ElementInputHandler<F> {
     ElementInputHandler::new(Bounds::default(), field.clone())
 }
 
@@ -493,7 +523,7 @@ async fn going_back_to_a_tab_fetches_nothing_ahead_again(cx: &mut TestAppContext
     wait(cx, 600);
     assert_eq!(asked_ahead(&server), ["/b", "/c"]);
     for _ in 0..3 {
-        h.press(cx, "secondary-t", 1);
+        h.new_tab(cx);
         // What was held is let go of meanwhile.
         wait(cx, 60_000);
         h.press(cx, "secondary-w", 1);
