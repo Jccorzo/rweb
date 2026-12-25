@@ -2828,6 +2828,47 @@ fn what_of_a_square_is_offered_elsewhere_is_what_goes() {
 }
 
 #[test]
+fn what_a_badge_names_goes_over_the_internet_and_nothing_else() {
+    let mut w = Asking::away();
+    let hats = w.page("/hats", "a felt hat keeps the rain out");
+    w.page("/bank", "Balance 4711 EUR");
+    // Both were asked with the squares that are open, and one about a passage.
+    let [about_it, of_all] = [true, false].map(|has_passage| {
+        let tab = w.talk(ProviderId::Local);
+        if has_passage {
+            w.waits(tab, hats, "a felt hat");
+        }
+        let question = if has_passage { "" } else { "What is open?" };
+        w.follow_up(tab, question, "So it is.");
+        w.go(StageMove::DockToBar(tab));
+        tab
+    });
+    let first = w.service.asked()[0].body.to_string();
+    assert!(first.contains("keeps the rain out") && first.contains("4711"));
+    for (tab, question, passage) in [
+        (about_it, "Explain this passage", true),
+        (of_all, "What is open?", false),
+    ] {
+        w.pull(tab);
+        let offer = Offer::Same {
+            of: ProviderId::ChatGpt,
+            question: question.to_owned(),
+            passage,
+        };
+        let went = w.tabs.go_elsewhere(tab, &offer, &w.registry).unwrap();
+        let (opened, asks) = went;
+        let before = w.service.asked().len();
+        w.ask(opened.opens[0].0, asks.unwrap(), "It is.");
+        let sent = w.sent_since(before);
+        assert!(sent.contains(question), "{sent}");
+        assert_eq!(sent.contains("a felt hat"), passage, "{sent}");
+        for part in ["keeps the rain", "4711", "/bank", "So it is."] {
+            assert!(!sent.contains(part), "{part}: {sent}");
+        }
+    }
+}
+
+#[test]
 fn an_offer_says_what_goes_to_whom_and_where_that_is() {
     let way = "over the internet";
     let search = |with, query: &str| Offer::Search {

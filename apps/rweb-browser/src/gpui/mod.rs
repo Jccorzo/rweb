@@ -65,9 +65,10 @@
 //! address and no history. Each question is a request of its own, which goes on in the bar and behind
 //! another desk, and ends with what wanted it. A window that asks nothing has no network for this.
 //!
-//! The text of the squares beside it goes with a question typed there, but for those the user locked or
-//! had it leave out: the footer has a chip for each. A passage selected in a document can be asked about,
-//! or looked for, with the buttons over it.
+//! The text of the squares beside it can go with a question typed there: the footer has a chip for each,
+//! which says whether it does and which the user presses to change that ([`Tabs::press_chip`]). Over the
+//! internet nothing goes that they did not pick there. A passage selected in a document can be looked for,
+//! or taken to a conversation to be asked about there, with the buttons over it.
 //!
 //! While several on screen were asked the same, a strip below the stage compares what they answered
 //! ([`BrowserWindow::compare_answers`]): by their words, for which nobody is asked, and by a service when

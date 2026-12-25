@@ -986,18 +986,57 @@ took the place of is not taken for the other's. Dropping the stream ends the req
   fetcher and its TLS, as for pages, but with no cookie jar, and it waits up to five minutes for the
   next part of an answer, as a model may have to be read from the disk first.
 
-**What the user has open** can go with a question. `collect_screen_context` reads the squares on
-screen beside the one that asks, except those the user locked or left out, and
-`build_highlight_prompt` asks about a passage the user selected. A locked square is never read. The
-service gets a square's title, its address without the query, and its text: a document's, an
-interactive page's, or a conversation's. The text is what the page draws: not what a closed
+**What the user has open** can go with a question, [as they say](#what-goes-with-a-question).
+`collect_screen_context` reads the squares on screen beside the one that asks, except those the user
+locked or left out, and `select_passage` takes a passage they selected. A locked square is never read. The
+service gets a square's host and path as its title, its address without the query, and its text: a
+document's, an interactive page's, or a conversation's. The text is what the page draws: not what a closed
 disclosure, dialog or menu hides, what stands for an image, or what is in a text field. A 3D page and
-a page in a web view have none the browser reads; the snapshot names them.
+a page in a web view have none the browser reads; the snapshot names them. While another page is on its
+way to a square, it is the one still there that is read, and it is told with its own address.
 
 A conversation knows the squares it was told of (`AiConversation::squares`), and is locked and left out
 with them. It also asks nothing that would give its service text of a locked square for the first
 time. `Desks::is_locked` says of any tab's id whether it is locked, on screen or not, and still yes for
 one that was closed while it was locked; a `ScreenSquareSource`, an `AiSquare` and `ask` are given it.
+
+### What goes with a question
+
+Over the field of the next question in a conversation is a chip for each square beside it, which says
+whether its text goes along (`Tabs::chips`). A press has it go, or not any more (`Tabs::press_chip`).
+
+- **For a service on this computer** the squares go from the start, and a press leaves one out.
+- **Over the internet** none does before the user pressed its chip. That is said by the address the request
+  goes to (`AiService::stays_here`) and not by the name of the service. What the user picks is the page the
+  square shows then, at its whole address, for that conversation alone. It goes with each question there
+  until they take it back, and while the square is on screen. What the square shows next was not picked; back
+  at the page, it goes again. Another conversation begins with nothing picked, also one that is started in
+  the place of this one.
+- **A conversation beside it** can say what the pages said that it was told of. So over the internet it goes
+  only when these are picked too, and its chip says "told of a page that is off" until they are.
+- A lock wins over all of this, also when it is put on after the last frame. The chip says "locked".
+
+Taking a square out holds for a question that waits with its text, for a key or after a failure: neither
+that question nor a later one is asked then, until the square goes again or another conversation is started.
+
+**A passage.** "Ask Claude…" at a selected text sends nothing. The passage waits as a chip over the field of
+the conversation beside it, or of a new one, with the caret in the field (`Tabs::have_wait`). Enter asks about
+it: what the user typed, or, in the empty field, "Explain this passage", which is what that says then. It
+goes with that one question, and the page around it does not for that. A press on the chip takes it out. While
+its square is locked, or one its conversation was told of, it goes nowhere. It has 1024 bytes at most; a
+longer one is cut and ends with an ellipsis. "Search DuckDuckGo" beside it does look for the text at once, one
+of up to 280 characters.
+
+**A line below the field** says who gets what: "Goes to Claude, over the internet: your question, this
+conversation and the text of 2 squares." It is made of one count (`Tabs::goes`) of what the request is made
+of. From the second question on everything said before goes again, with the text of the pages that went with
+it. When the service has the text of a page from before of which nothing goes now, because its square is
+locked, left out, not picked any more, in the bar, closed or at another page, a second line names it: "Claude
+has the text of shop.test/orders from before, and gets it again." The button beside that, "Start another",
+opens a conversation with the same service that is told nothing of this one, and takes what is typed along.
+Without a key it says "Nothing is sent while the key is missing."
+
+### Several answers
 
 **The answers of several services to one question** can be compared (`Consensus`): what all say, and
 what not all say. Conversations about a passage were asked the same only if it is the same passage. An
