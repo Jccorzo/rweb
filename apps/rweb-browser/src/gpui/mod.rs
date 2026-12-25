@@ -869,7 +869,9 @@ impl BrowserWindow {
             let read = cx.subscribe(
                 &document,
                 move |this, _, ev: &DocumentFlowEvent, cx| match ev {
-                    DocumentFlowEvent::LinkClicked { href, .. } => this.follow_link(id, href, cx),
+                    DocumentFlowEvent::LinkClicked { href, split } => {
+                        this.follow(id, href, *split, cx)
+                    }
                     DocumentFlowEvent::LinkHovered { href } => {
                         this.link_hovered(id, href.clone(), cx)
                     }
