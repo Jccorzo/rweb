@@ -14,7 +14,7 @@ use crate::console::Console;
 use crate::guest::{ModuleFetchError, ModuleHash, VerifiedModule};
 use crate::limits::RuntimeLimits;
 use crate::nav::NavigationRequest;
-use crate::transport::{Fetcher, TransferStats};
+use crate::transport::{FetchError, FetchErrorKind, Fetcher, TransferStats};
 
 /// A tab's id, unique in its runtime.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -89,16 +89,18 @@ impl Shared {
             });
         }
         if bytes.uncompressed_len as usize != size {
-            return Err(ModuleFetchError::Fetch(format!(
+            let why = format!(
                 "the stream carried {} bytes of the module, not the {size} announced",
                 bytes.uncompressed_len
-            )));
+            );
+            let error = FetchError::new(FetchErrorKind::Unreadable, why);
+            return Err(ModuleFetchError::Fetch(error));
         }
         // Decompressed to exactly the announced size, never more.
         let mut limits = self.limits.frames;
         limits.max_uncompressed_bytes = u32::try_from(size).unwrap_or(u32::MAX);
-        let raw = crate::transport::decompress(bytes, &limits)
-            .map_err(|e| ModuleFetchError::Fetch(e.to_string()))?;
+        let raw =
+            crate::transport::decompress(bytes, &limits).map_err(ModuleFetchError::not_read)?;
         let module = VerifiedModule::verify(hash, raw, max).map_err(ModuleFetchError::Verify)?;
         self.modules.borrow_mut().keep(origin, &module);
         Ok(module)

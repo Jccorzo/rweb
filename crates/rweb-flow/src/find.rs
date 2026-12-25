@@ -57,7 +57,13 @@ use crate::selection::DocPos;
 /// How many matches of a query are kept in one document, and in one page of a caller that searches
 /// texts of its own ([`search_text`]). One letter can be found more often than there is any use for, and
 /// who wrote the text decides how often.
-pub const MAX_MATCHES: usize = 10_000;
+pub const MAX_MATCHES: usize = 100_000;
+
+/// Whether there may be more matches than the `found` ones, after the last of them: as many were found as
+/// are kept.
+pub fn may_be_more(found: usize) -> bool {
+    found >= MAX_MATCHES
+}
 
 /// What counts as the same text. See the module documentation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -240,8 +246,8 @@ impl Finder {
                 let refine = (*old_options == options
                     && *old_document == document
                     && added.is_some_and(|added| begins_a_character(added, options.case))
-                    && matches.len() < MAX_MATCHES)
-                    .then(|| matches.clone());
+                    && !may_be_more(matches.len()))
+                .then(|| matches.clone());
                 (refine, matches.clone())
             }
             FindState::Pending { shown, .. } => (None, shown.clone()),
@@ -347,11 +353,11 @@ impl Finder {
         }
     }
 
-    /// The first match that begins at `from` or after it, or else the first of all.
+    /// The first match that begins at `from` or after it.
     pub fn first_from(&self, from: DocPos) -> Option<usize> {
         let matches = self.matches();
         let at = matches.partition_point(|m| m.start() < from);
-        (!matches.is_empty()).then(|| at % matches.len())
+        (at < matches.len()).then_some(at)
     }
 
     /// Which matches are in `block`.

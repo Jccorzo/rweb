@@ -460,6 +460,7 @@ impl BrowserWindow {
         // What the pages show now is searched before the browser's rows say what was found.
         self.search_stage(cx);
         self.go_after_frame(window, cx);
+        self.await_look(cx);
         pages
     }
 

@@ -11,8 +11,6 @@
 /// a header that has one of them has all that come after it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum HeaderPart {
-    /// The buttons for find in page and for devtools.
-    Tools,
     /// Room of some width with nothing on it, to take hold of the square there. What is left of any
     /// header is that too.
     Handle,
@@ -32,8 +30,7 @@ pub enum HeaderPart {
 
 impl HeaderPart {
     /// All of them, the first to go first.
-    pub const ALL: [Self; 8] = [
-        Self::Tools,
+    pub const ALL: [Self; 7] = [
         Self::Handle,
         Self::History,
         Self::Dock,
@@ -47,7 +44,6 @@ impl HeaderPart {
     /// showing, and with the buttons of the history goes a host of the usual length.
     fn px(self) -> f32 {
         match self {
-            Self::Tools => 110.0,
             Self::Dock | Self::Solo | Self::Stop => BUTTON_PX,
             Self::Handle => HANDLE_PX,
             Self::Path => 54.0,
@@ -62,6 +58,10 @@ const BUTTON_PX: f32 = 28.0;
 
 /// How much of a header is left with nothing on it at least, where there is room for that, in pixels.
 pub const HANDLE_PX: f32 = 40.0;
+
+/// How wide what is around the words of an address is, in pixels: the paddings and the gaps beside the
+/// security state and the host.
+pub const ADDRESS_PX: f32 = 28.0;
 
 /// How wide what is in every header is, with a host of a few letters, in pixels.
 const ALWAYS_PX: f32 = 122.0;
@@ -127,21 +127,21 @@ mod tests {
         let stage = 1000.0 - 2.0 * STAGE_PAD_PX - STAGE_GAP_PX;
         let smallest = left_out(stage * MIN_SPLIT_RATIO);
         assert_eq!(smallest.last(), Some(&HeaderPart::Security));
-        // Two beside each other in such a window have all but the tools.
-        assert_eq!(left_out(stage / 2.0), [HeaderPart::Tools]);
+        // Two beside each other in such a window have all.
+        assert_eq!(left_out(stage / 2.0), []);
     }
 
     #[test]
     fn a_header_keeps_the_buttons_of_the_square_longer_than_those_of_the_history() {
         use HeaderPart::*;
-        assert_eq!(left_out(336.0), [Tools, Handle, History]);
-        assert_eq!(left_out(280.0), [Tools, Handle, History, Dock, Solo]);
+        assert_eq!(left_out(336.0), [Handle, History]);
+        assert_eq!(left_out(280.0), [Handle, History, Dock, Solo]);
         let all_but_stop = &HeaderPart::ALL[..HeaderPart::ALL.len() - 1];
         assert_eq!(left_out(175.0), all_but_stop);
         // Three beside each other in a window of this width still have both.
         let stage = 1000.0 - 2.0 * STAGE_PAD_PX - 2.0 * STAGE_GAP_PX;
         let third = stage / 3.0 - 2.0 * TILE_BORDER_PX;
-        assert_eq!(left_out(third), [Tools, Handle, History]);
+        assert_eq!(left_out(third), [Handle, History]);
     }
 
     #[test]

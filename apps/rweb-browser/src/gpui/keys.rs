@@ -1188,7 +1188,7 @@ impl BrowserWindow {
         };
         self.take_focus(&to, window, cx);
         self.place_has_it();
-        if let Some(ui) = self.ui.get(&id) {
+        if let Some(ui) = self.ui.get_mut(&id) {
             ui.focus_returned(window, cx);
         }
     }
@@ -1274,6 +1274,7 @@ impl BrowserWindow {
         });
         match moved {
             Some(id) => self.page_scrolled(id, cx),
+            None if self.scroll_said(key, space, window, cx) => {}
             None => cx.propagate(),
         }
     }

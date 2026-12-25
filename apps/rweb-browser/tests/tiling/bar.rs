@@ -24,7 +24,7 @@ use rweb_protocol::{Frame, FrameEncoder};
 use rweb_runtime::guest::ModuleHash;
 use rweb_webview::scripted::ScriptedSurface;
 
-use super::find::query;
+use super::find::{query, said};
 use super::keyboard::ring_on_desk;
 use super::*;
 
@@ -326,7 +326,7 @@ async fn the_path_gives_way_to_how_much_was_found(cx: &mut TestAppContext) {
         let hits = at(&h, cx, one, "hits");
         assert_eq!(hits.is_some(), has_path, "{ratio}");
         if let Some((hits, was)) = hits.zip(path) {
-            assert_eq!(label(&h, cx, one, "hits"), "300 hits");
+            assert_eq!(said(&h, cx, one).as_deref(), Some("300 hits"));
             let path = at(&h, cx, one, "url-path").unwrap();
             let in_sight = hits.bottom() <= at(&h, cx, one, "header").unwrap().bottom();
             assert_eq!(in_sight, has_room, "{ratio}");
@@ -383,7 +383,7 @@ async fn how_much_was_found_takes_nothing_from_a_host(cx: &mut TestAppContext) {
         // It is there whole and in the room between, or it is out of sight.
         let header = at(&h, cx, one, "header").unwrap();
         let hits = at(&h, cx, one, "hits").unwrap();
-        assert_eq!(label(&h, cx, one, "hits"), "300 hits");
+        assert_eq!(said(&h, cx, one).as_deref(), Some("300 hits"));
         let in_sight = hits.bottom() <= header.bottom();
         if in_sight {
             assert!(after[0].right() <= hits.left() && hits.right() <= after[2].left());
@@ -419,7 +419,7 @@ async fn a_load_moves_nothing_in_a_header(cx: &mut TestAppContext) {
         };
         let (was, reload) = (lefts(&h, cx), at(&h, cx, tab, "reload"));
         assert!(at(&h, cx, tab, "stop").is_none());
-        let (answer, _body) = scripted::Answer::fed();
+        let (answer, _body) = scripted::Answer::awaited();
         server.answer(&slow, answer);
         go(&h, cx, &slow);
         cx.run_until_parked();
@@ -470,7 +470,6 @@ async fn what_went_wrong_stands_where_the_path_was(cx: &mut TestAppContext) {
     let lock = at(&h, cx, tab, "lock").unwrap();
     assert!(line.left() >= host.right() && line.right() < lock.left());
     assert!(line.size.width > px(40.) && line.size.height < px(24.));
-    assert!(at(&h, cx, tab, "retry").is_none(), "nothing to try again");
 }
 
 /// A site whose name begins as another one does.
@@ -668,15 +667,15 @@ async fn outside_of_the_page_what_went_wrong_is_said_in_the_browsers_words(
     until_it_failed(&h, cx).await;
     h.until(cx, "the notice", |w, _| w.active().notice().is_some())
         .await;
-    for row in ["url-error", "notice"] {
-        let row = label(&h, cx, tab, row);
-        assert!(row.contains("the server failed (500)"), "{row}");
-        assert!(!row.contains("bank.example"), "{row}");
-    }
+    assert_eq!(label(&h, cx, tab, "url-error"), "Not loaded");
+    let notice = label(&h, cx, tab, "notice");
+    assert!(notice.contains("the server failed (500)"), "{notice}");
+    assert!(!notice.contains("bank.example"), "{notice}");
     assert!(at(&h, cx, tab, "notice").unwrap().size.height < px(40.));
     assert!(at(&h, cx, tab, "page").unwrap().size.height > px(500.));
-    // The page area has all of it.
-    assert!(label(&h, cx, tab, "page-error").contains(says));
+    // The page area quotes it, as the words of the server.
+    let quoted = label(&h, cx, tab, "page-server");
+    assert!(quoted.starts_with("The server says: “x ") && quoted.contains(says));
 }
 
 #[gpui_kit::test]
@@ -746,7 +745,7 @@ async fn a_connection_is_shown_as_protected_once_the_site_was_heard_from(cx: &mu
         ["engine-badge", "security", "url-host"].map(|id| at(h, cx, tab, id))
     };
     // Its name may not exist: nothing has come back yet.
-    let (answer, body) = scripted::Answer::fed();
+    let (answer, body) = scripted::Answer::awaited();
     server.answer_url(&format!("{LONG}/signin"), answer);
     h.update(cx, |w, cx| w.open_address(LONG, "/signin", cx));
     cx.run_until_parked();

@@ -11,14 +11,21 @@
 
 mod sites;
 
+use std::rc::Rc;
+
 use rweb_browser::history::Engine;
 use rweb_browser::tab::PageOutput;
 use rweb_browser::tab::{
     BrowserTab, LoadState, MAX_CROSS_ORIGIN_REDIRECTS, NotShown, PageView, Slot,
 };
+use rweb_browser::trouble::Trouble;
 use rweb_browser::urlbar::{Progress, UrlBar};
+use rweb_protocol::frame::StreamFlags;
+use rweb_protocol::payload::{RouteHeader, ServerError};
 use rweb_protocol::url::parse_url;
+use rweb_protocol::{CapabilityMask, Frame, FrameEncoder};
 use rweb_runtime::tab::TabError;
+use rweb_runtime::transport::LocalFuture;
 use rweb_webview::scripted::ScriptedFactory;
 use rweb_webview::surface::NavigationResponse;
 use rweb_webview::{BlockReason, UnlistedHtml, WebFallbackMode};
@@ -388,6 +395,148 @@ fn a_redirect_to_another_origin_goes_there_as_a_cross_site_navigation() {
     // Reloaded, it is the user's navigation: same-site.
     visit(&mut tab, BrowserTab::reload);
     assert!(other.seen_at("/land")[1].has_cookie("strict"));
+}
+
+/// The entry stays where the user went, for loading it again; what went wrong is about where that led.
+#[test]
+fn what_fails_after_a_redirect_is_said_of_the_address_it_led_to() {
+    let app = Site::start("127.0.0.1");
+    let other = Site::start("localhost");
+    let gone = other.url("/gone");
+    app.answer("/go", Reply::redirect(302, &gone));
+    let factory = ScriptedFactory::new();
+    let b = Browser::scripted(&factory);
+    let mut tab = b.tab();
+    let state = visit(&mut tab, |t| t.submit(&app.url("/go")));
+    assert!(matches!(state, LoadState::Failed { .. }), "{state:?}");
+    assert_eq!(tab.address().unwrap().url(), app.url("/go"));
+    assert_eq!(tab.asked().unwrap().url(), gone);
+    // Loaded again it goes the whole way again. The entry is where that ends, and so is what is asked.
+    other.answer("/gone", Reply::redirect(302, "/found"));
+    other.answer("/found", page("/found", "Found"));
+    visit(&mut tab, BrowserTab::reload);
+    assert_eq!(title(&mut tab), "Found");
+    assert_eq!(app.seen_at("/go").len(), 2);
+    assert_eq!(tab.address().unwrap().url(), other.url("/found"));
+    assert_eq!(tab.asked(), tab.address());
+    // A load that nothing sent elsewhere asks where the user went.
+    app.answer("/go", Reply::redirect(302, &other.url("/nowhere")));
+    visit(&mut tab, |t| t.submit(&app.url("/go")));
+    assert_ne!(tab.asked(), tab.address());
+    visit(&mut tab, |t| t.submit(&app.url("/nowhere")));
+    assert_eq!(tab.asked(), tab.address());
+    // An HTML page is a place to land as well.
+    app.answer("/go", Reply::redirect(302, &other.url("/doc")));
+    other.answer("/doc", Reply::redirect(302, "/doc/2"));
+    other.answer("/doc/2", Reply::html("<p>doc</p>"));
+    visit(&mut tab, |t| t.submit(&app.url("/go")));
+    assert_eq!(tab.engine(), Some(Engine::Web));
+    assert_eq!(tab.address().unwrap().url(), other.url("/doc/2"));
+    assert_eq!(tab.asked(), tab.address());
+}
+
+/// What the page area says of the page of `site` at `path`, which does not load.
+fn words(site: &Site, path: &str) -> Trouble {
+    let b = Browser::scripted(&ScriptedFactory::new());
+    // What the server says of it comes in time, however long that is.
+    let never = |_| -> LocalFuture<()> { Box::pin(std::future::pending()) };
+    b.runtime.set_timer(Rc::new(never));
+    let mut tab = b.tab();
+    visit(&mut tab, |t| t.submit(&site.url(path)));
+    let asked = tab.asked().cloned().expect("an address");
+    match tab.render() {
+        PageView::Error(error) => Trouble::failed(&asked, &error),
+        PageView::Blocked { url, reason } => Trouble::blocked(&url, &reason),
+        other => panic!("not an error: {other:?}"),
+    }
+}
+
+/// A redirect that stays on the site is followed below the browser. What does not exist is where it leads,
+/// whether the server says so with the status or in the page's stream.
+#[test]
+fn a_missing_page_is_named_by_the_address_that_has_none() {
+    let app = Site::start("127.0.0.1");
+    let host = app.origin.strip_prefix("http://").unwrap();
+    app.answer("/orders/new", Reply::redirect(302, "/orders/7"));
+    let header = Frame::RouteHeader(RouteHeader {
+        target: "/orders/{id}".into(),
+        capabilities: CapabilityMask::EMPTY,
+    });
+    let error = Frame::ServerError(ServerError {
+        status: 404,
+        message: "no order 7".into(),
+    });
+    let frames = |flags, frames: &[&Frame]| {
+        let mut enc = FrameEncoder::new(flags);
+        for frame in frames {
+            enc.push(frame).unwrap();
+        }
+        Reply::frames(enc.finish().unwrap())
+    };
+    let with_the_status = Reply {
+        status: 404,
+        ..frames(StreamFlags::NONE, &[&error])
+    };
+    let in_the_stream = frames(StreamFlags::PAGE_DATA, &[&header, &error]);
+    for (gone, server_says) in [
+        (Reply::not_found(), None),
+        (with_the_status, Some("no order 7")),
+        (in_the_stream, Some("no order 7")),
+    ] {
+        app.answer("/orders/7", gone);
+        let says = words(&app, "/orders/new");
+        assert_eq!(says.title, "This page does not exist");
+        assert_eq!(says.sentence, format!("{host} has nothing at /orders/7"));
+        assert_eq!(says.server_said.as_deref(), server_says);
+    }
+}
+
+#[test]
+fn an_answer_that_is_no_error_is_not_called_one() {
+    let app = Site::start("127.0.0.1");
+    let unreadable = "https://b\u{fc}cher.test/";
+    app.answer("/302", Reply::redirect(302, unreadable));
+    for status in [202, 204, 300, 304] {
+        let empty = Reply::text("");
+        app.answer(&format!("/{status}"), Reply { status, ..empty });
+    }
+    for status in [202, 204, 300, 302, 304] {
+        let says = words(&app, &format!("/{status}"));
+        let no_page = "did not answer with a page this browser can show.";
+        assert!(
+            says.sentence.ends_with(no_page),
+            "{status}: {}",
+            says.sentence
+        );
+        assert_eq!(says.try_again, status == 202, "{status}");
+    }
+}
+
+/// Whoever finds it out, the network thread within a site or the tab between two.
+#[test]
+fn a_way_that_leads_nowhere_is_not_to_be_tried_again() {
+    let app = Site::start("127.0.0.1");
+    let other = Site::start("localhost");
+    app.answer("/round", Reply::redirect(302, "/round"));
+    app.answer("/http", Reply::redirect(302, "http://shop.test/x"));
+    app.answer("/ftp", Reply::redirect(302, "ftp://shop.test/x"));
+    app.answer("/there", Reply::redirect(302, &other.url("/back")));
+    other.answer("/back", Reply::redirect(302, &app.url("/there")));
+    let way = "The site sends this browser on, but never to a page it can open.";
+    for (path, sentence) in [
+        ("/round", way),
+        ("/http", way),
+        ("/ftp", way),
+        ("/there", "The way to it goes round in a circle."),
+    ] {
+        let says = words(&app, path);
+        assert_eq!(says.title, "This page was not opened", "{path}");
+        assert_eq!(
+            (&*says.sentence, says.try_again),
+            (sentence, false),
+            "{path}"
+        );
+    }
 }
 
 #[test]
