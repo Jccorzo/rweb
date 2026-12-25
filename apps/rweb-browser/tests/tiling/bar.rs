@@ -2235,6 +2235,21 @@ async fn a_press_on_the_button_of_a_pill_is_none_on_the_pill(cx: &mut TestAppCon
     assert_eq!(in_the_bar(&h, cx), [one, docked[0]]);
 }
 
+#[gpui_kit::test]
+async fn no_key_closes_a_tab_that_nobody_sees(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/tall", "/draft", "/counter"]).await;
+    stage(&h, cx, StageMove::Solo(tabs[2]));
+    push(&h, cx, tabs[2], "dock");
+    assert!(on_screen(&h, cx).is_empty());
+    h.press(cx, "secondary-w", 2);
+    assert_eq!(in_the_bar(&h, cx), tabs);
+    // The one the user looks at.
+    click_on(&h, cx, ("pill", tabs[1]));
+    h.press(cx, "secondary-w", 1);
+    assert_eq!(in_the_bar(&h, cx), [tabs[0], tabs[2]]);
+}
+
 // --- What moves ---------------------------------------------------------------------------------
 
 /// How the corners of a framed square are, and its border, in pixels.

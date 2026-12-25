@@ -845,8 +845,8 @@ closed, web views shown and hidden, timers set, a search result loaded.
   and the active square has it again when it lands, unless the user went to something else meanwhile. The
   keys that bring the user into it (its address, find, a prompt) have it land at once. An address half
   typed is there again too.
-- **An empty stage** has no active square: the active tab is one in the bar, and no key scrolls its page
-  or copies from it.
+- **An empty stage** has no active square: the active tab is one in the bar, and no key scrolls its page,
+  copies from it or closes it.
 
 ## Search and AI services
 
@@ -1018,7 +1018,8 @@ line, within the tab's console bound.
 ## Shortcuts
 
 `secondary` is command on macOS and control elsewhere. What a key does to a page, or to its URL bar, it
-does in the active tab.
+does in the active tab. While the stage is empty that is a tab in the bar, where nothing says which one it
+is: `secondary-w`, `secondary-c` and the keys that scroll do nothing then. The others are about that tab.
 
 | Keys | Action |
 |---|---|

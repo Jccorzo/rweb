@@ -1216,7 +1216,10 @@ impl BrowserWindow {
             .text_size(px(14.))
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(window, cx)))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
-                this.close_tab_of(this.active_id(), window, cx)
+                // With an empty stage the active tab is one in the bar, which is not known to the user.
+                if let Some(id) = this.front() {
+                    this.close_tab_of(id, window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &Reload, _, cx| this.reload(cx)))
             .on_action(cx.listener(|this, _: &Stop, _, cx| this.stop(cx)))
