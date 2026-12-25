@@ -541,6 +541,8 @@ pub struct BrowserWindow {
     seen: Option<FocusHandle>,
     /// That was a button beside the field of find.
     seen_in_find: bool,
+    /// What has it since, where the window or a command moved it after that frame.
+    seen_since: Option<FocusHandle>,
     scene_options: Scene3dOptions,
     cookies: Option<CookieJar>,
     native: Option<Rc<dyn NativeWebViews>>,
@@ -645,6 +647,7 @@ impl BrowserWindow {
             focus: cx.focus_handle(),
             refocus: false,
             seen: None,
+            seen_since: None,
             seen_in_find: false,
             scene_options: Scene3dOptions::default(),
             cookies: None,
@@ -1130,6 +1133,7 @@ impl Render for BrowserWindow {
         let overlay = self.render_overlay(window, cx);
         // What this frame leaves out may be what has the focus.
         self.seen = window.focused(cx);
+        self.seen_since = None;
         self.seen_in_find = self.find_focus.contains_focused(window, cx);
         if !self.focus.is_focused(window) {
             cx.on_next_frame(window, |this, window, cx| this.bring_focus_back(window, cx));

@@ -556,6 +556,7 @@ impl BrowserWindow {
                 w.leave_overlay(window, cx);
                 act(w, window, cx);
             });
+            self.seen_since = window.focused(cx);
         }
     }
 
@@ -1009,7 +1010,7 @@ impl BrowserWindow {
     /// Has the overlay that is open have the focus, in its field if it has one. What of it has the focus
     /// keeps it, as does a menu of the component library. That takes it before it is drawn: where
     /// something else is that was given the focus since the last frame, the next one tells.
-    fn focus_overlay(&self, window: &mut Window, cx: &mut Context<Self>) {
+    fn focus_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let focused = window.focused(cx);
         let is_drawn = !window.context_stack().is_empty();
         let is_new = focused.is_some() && focused != self.seen && !is_drawn;
@@ -1139,11 +1140,17 @@ impl BrowserWindow {
     }
 
     /// Moves the focus to `to`: the one way the window itself does. A press moves it by itself.
-    pub(super) fn take_focus(&self, to: &FocusHandle, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn take_focus(
+        &mut self,
+        to: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !to.is_focused(window) {
             self.end_composition(window, cx);
             window.focus(to, cx);
         }
+        self.seen_since = Some(to.clone());
     }
 
     /// The field with the focus keeps what an input method is composing in it, as it stands. A field
