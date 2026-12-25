@@ -588,11 +588,7 @@ impl<S: Shaper> Flow<S> {
                 .enumerate()
                 .take_while(|(_, m)| m.block == b)
             {
-                let color = if current == Some(first + i) {
-                    self.theme.colors.find_current
-                } else {
-                    self.theme.colors.find_match
-                };
+                let color = self.theme.colors.found(current == Some(first + i));
                 let rects = block_rects(layout, m.range.clone());
                 marks.extend(rects.into_iter().map(|r| (r, color)));
             }

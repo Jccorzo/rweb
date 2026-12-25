@@ -12,7 +12,7 @@ use rweb_flow::paragraph::{Glyph, StyleRun, break_paragraph, shape_paragraph};
 use rweb_flow::selection::{DocPos, Granularity, SelectionRange, copy_markdown, copy_text};
 use rweb_flow::shaper::{BreakParams, Shaper, TextStyle};
 use rweb_flow::testing::{article, harfrust_shaper, word_count};
-use rweb_flow::text::{StyledText, TextFlow};
+use rweb_flow::text::{StyledText, TextFlow, TextLayout};
 use rweb_flow::theme::{Color, Theme};
 use rweb_flow::units::{Lu, Rect};
 
@@ -1014,6 +1014,7 @@ impl Painter for Layers {
 
 #[test]
 fn marks_are_painted_behind_the_text() {
+    use rweb_flow::flat::style::{CODE, LINK};
     let theme = Theme::default();
     let c = &theme.colors;
     // In a document: over the background of code, which hides what is behind it, then the
@@ -1032,6 +1033,29 @@ fn marks_are_painted_behind_the_text() {
     f.paint(&mut painted);
     let marks = [c.code_background, c.find_current, c.find_match, c.selection];
     assert_eq!(painted.behind(), [&marks[..], &[c.link]].concat());
+    // In a text outside a document the marks are the caller's, in bytes of the whole text.
+    let runs = [("This", LINK), (" ", 0), ("order", CODE), (" and that", 0)];
+    let text = StyledText::new(None, runs);
+    let mut flow = TextFlow::new(harfrust_shaper());
+    let l = flow.layout(&text, &theme, None);
+    let painted = |l: &TextLayout, marks: &[(std::ops::Range<u32>, Color)]| {
+        let mut painted = Layers::default();
+        let quads = l.paint(marks, &mut painted).quads;
+        assert_eq!(quads, painted.0.iter().flatten().count());
+        painted
+    };
+    let marks = [(5..10, c.find_current), (3..6, c.find_match)];
+    let expected = [c.code_background, c.find_current, c.find_match, c.link];
+    assert_eq!(painted(&l, &marks).behind(), expected);
+    // A range that goes past the end marks nothing, nor does an empty one or one turned round.
+    let end = text.text().len() as u32;
+    let turned = std::ops::Range { start: 9, end: 6 };
+    for none in [end - 1..end + 1, end..end + 9, 900..u32::MAX, 4..4, turned] {
+        let marked = painted(&l, &[(none.clone(), c.find_match)]).0;
+        assert_eq!(marked, painted(&l, &[]).0, "{none:?}");
+    }
+    let nothing = flow.layout(&StyledText::new(None, []), &theme, None);
+    assert_eq!(painted(&nothing, &[(0..4, c.find_match)]).0, []);
 }
 
 #[test]
@@ -1145,7 +1169,7 @@ fn a_text_says_where_its_runs_are_and_how_wide_it_is() {
     // It paints its glyphs, and the link's line under them; again from the caches.
     let l = f.layout(&text, &theme, Some(Lu(adv * 6).ceil_px()));
     let mut r = Recorder::default();
-    assert_eq!(l.paint(&mut r).lines, 2);
+    assert_eq!(l.paint(&[], &mut r).lines, 2);
     assert_eq!(r.glyphs, 10);
     assert!(r.quads.iter().all(|(_, c)| *c == theme.colors.link));
     assert_eq!(r.quads.len(), 2);

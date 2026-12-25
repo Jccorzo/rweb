@@ -14,7 +14,7 @@ use crate::flat::{InlineRun, Segment, SegmentKind};
 use crate::flow::{PaintStats, Painter, block_rects, paint_paras};
 use crate::layout::{Align, BlockLayout, Fonts, ImageSizes, LayoutEnv, ParaBox};
 use crate::shaper::{ShapeCache, Shaper};
-use crate::theme::{FontSpec, Theme};
+use crate::theme::{Color, FontSpec, Theme};
 use crate::units::{Lu, Rect};
 
 /// A text and the runs that cover it. See the module documentation.
@@ -164,17 +164,25 @@ impl TextLayout {
     }
 
     /// Where bytes `range` of the text are: a rectangle per line they are on (more where the
-    /// text turns direction).
+    /// text turns direction). A range that goes past the text's end is nowhere.
     pub fn rects(&self, range: Range<u32>) -> Vec<Rect> {
+        if range.end > self.para().shaped.text_len {
+            return Vec::new();
+        }
         block_rects(&self.block, range)
     }
 
-    /// Paints it, its top left at the painter's origin.
-    pub fn paint(&self, painter: &mut dyn Painter) -> PaintStats {
+    /// Paints it, its top left at the painter's origin, with each of `marks` (bytes of the text)
+    /// in its colour behind the text and over the background of its code.
+    pub fn paint(&self, marks: &[(Range<u32>, Color)], painter: &mut dyn Painter) -> PaintStats {
         let mut stats = PaintStats::default();
+        let marks: Vec<(Rect, Color)> = marks
+            .iter()
+            .flat_map(|(range, c)| self.rects(range.clone()).into_iter().map(|r| (r, *c)))
+            .collect();
         paint_paras(
             &self.block.paras,
-            &[],
+            &marks,
             Lu::ZERO,
             Lu::ZERO,
             Lu::MAX,

@@ -92,6 +92,17 @@ pub struct Colors {
     pub scrollbar: Color,
 }
 
+impl Colors {
+    /// The colour of a find match: the current one's, or any other's.
+    pub(crate) fn found(&self, current: bool) -> Color {
+        if current {
+            self.find_current
+        } else {
+            self.find_match
+        }
+    }
+}
+
 /// Everything the layout reads. [`Theme::default`] is a light theme with system fonts.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Theme {

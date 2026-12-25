@@ -4,7 +4,7 @@
 
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Context, Entity, Focusable as _, InputEvent as _,
+    AnyWindowHandle, AppContext as _, Bounds, Context, Entity, Focusable as _, InputEvent as _,
     IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement as _, Pixels, Point, Render, ScrollDelta, ScrollEvent, Styled as _,
     TestAppContext, TouchPhase, Window, WindowHandle, div, point, px, size,
@@ -826,4 +826,115 @@ fn a_text_wraps_in_its_column_and_its_link_is_where_its_words_are(cx: &mut TestA
     })
     .unwrap();
     assert_eq!(clicks.get(), 2);
+}
+
+/// A text on two lines, code and a red box over a link in it, with what is marked in it.
+struct Marked {
+    views: TextViews,
+    /// Where each mark starts and ends.
+    marks: Vec<(u32, u32)>,
+    current: Option<usize>,
+    /// Where the text was told that the current mark is.
+    told: std::rc::Rc<std::cell::RefCell<Vec<Bounds<Pixels>>>>,
+}
+
+const RED: u32 = 0xff0000ff;
+
+impl Render for Marked {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        use gpui_kit::{InteractiveElement as _, TestSupportExt as _};
+        use rweb_flow::flat::style::{CODE, LINK};
+        let told = self.told.clone();
+        let runs = [("One ", 0), ("code", CODE), ("\n", 0), ("link", LINK)];
+        let text = TextView::new(&self.views, None, runs)
+            .over(3, |_, s| {
+                let red = div().w(s.width).h(s.height).bg(gpui_kit::rgba(RED));
+                red.into_any_element()
+            })
+            .marks(self.marks.iter().map(|m| m.0..m.1), self.current)
+            .on_current(move |at, _, _| told.borrow_mut().push(at));
+        let text = div().id("text").test_support().child(text);
+        div().p(px(20.)).flex().child(text)
+    }
+}
+
+#[gpui_kit::test]
+fn a_text_shows_its_marks_and_says_where_the_current_one_is(cx: &mut TestAppContext) {
+    let told = std::rc::Rc::<std::cell::RefCell<Vec<Bounds<Pixels>>>>::default();
+    let t = told.clone();
+    let handle = cx.open_window(size(px(W), px(H)), move |window, _| Marked {
+        views: TextViews::new(window),
+        marks: Vec::new(),
+        current: None,
+        told: t,
+    });
+    let any: AnyWindowHandle = handle.into();
+    let colors = Theme::default().colors;
+    // Where the text is, its boxes from back to front, and where the current mark was said to be.
+    let draw = |cx: &mut TestAppContext, marks: &[(u32, u32)], current| {
+        let marks = marks.to_vec();
+        let set = handle.update(cx, |m, _, cx| {
+            (m.marks, m.current) = (marks, current);
+            cx.notify();
+        });
+        set.unwrap();
+        cx.update_window(any, |_, w, cx| {
+            told.borrow_mut().clear();
+            w.render_frame(cx);
+            let scale = w.scale_factor();
+            let quads: Vec<_> = (w.painted_quads().into_iter())
+                .filter_map(|q| Some((q.background.as_solid()?, q.bounds)))
+                .collect();
+            let last = told.borrow().last().map(|at| at.scale(scale));
+            (w.find("text").bounds(), quads, last)
+        })
+        .unwrap()
+    };
+    let hsla = |c: Color| gpui_kit::Hsla::from(gpui_kit::rgba(c.0));
+    let of = |quads: &[(gpui_kit::Hsla, _)]| quads.iter().map(|(c, _)| *c).collect::<Vec<_>>();
+    let (unmarked, quads, at) = draw(cx, &[], Some(0));
+    let (red, code) = (gpui_kit::rgba(RED).into(), hsla(colors.code_background));
+    let (current, other) = (hsla(colors.find_current), hsla(colors.find_match));
+    let line = hsla(colors.link);
+    assert_eq!((of(&quads), at), (vec![red, code, line], None));
+    // From the code on the first line over the end of it, and the link: over the backgrounds and
+    // what lies over the text, and nothing moves.
+    let marks = [(4, 9), (9, 13)];
+    let (marked, quads, at) = draw(cx, &marks, Some(1));
+    assert_eq!(marked, unmarked);
+    assert_eq!(of(&quads), [red, code, other, current, line]);
+    let bounds = |c| quads.iter().find(|q| q.0 == c).unwrap().1;
+    assert_eq!(
+        (bounds(code), bounds(red)),
+        (bounds(other), bounds(current))
+    );
+    // It is told in the window, whatever the text is in (boxes are drawn at whole pixels).
+    let is_at = |at: Option<Bounds<gpui_kit::ScaledPixels>>, drawn: Bounds<_>| {
+        let at = at.unwrap();
+        let near = |a: Point<gpui_kit::ScaledPixels>, b: Point<_>| {
+            (a.x - b.x).0.abs() <= 1. && (a.y - b.y).0.abs() <= 1.
+        };
+        assert!(near(at.origin, drawn.origin), "{at:?} {drawn:?}");
+        assert!(
+            near(at.bottom_right(), drawn.bottom_right()),
+            "{at:?} {drawn:?}"
+        );
+    };
+    is_at(at, bounds(current));
+    assert!(bounds(current).top() > bounds(other).top());
+    // One on two lines is where it begins.
+    let (_, quads, at) = draw(cx, &[(0, 13)], Some(0));
+    let first = quads.iter().find(|q| q.0 == current).unwrap().1;
+    assert_eq!(of(&quads).iter().filter(|c| **c == current).count(), 2);
+    is_at(at, first);
+    // Nothing is told without a current mark, or of one that the text does not have.
+    for current in [None, Some(2)] {
+        let (_, quads, at) = draw(cx, &marks, current);
+        let expected = [red, code, other, other, line];
+        assert_eq!((of(&quads), at), (expected.to_vec(), None));
+    }
+    for past in [(10, 14), (40, 50)] {
+        let (_, quads, at) = draw(cx, &[past], Some(0));
+        assert_eq!((of(&quads), at), (vec![red, code, line], None), "{past:?}");
+    }
 }
