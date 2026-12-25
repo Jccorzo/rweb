@@ -937,11 +937,14 @@ Nothing is on crates.io; every crate has `publish = false`.
     Nothing moves where motion is to be reduced, and no frame is drawn for motion while nothing moves
     (`BrowserWindow::is_moving`);
   - a header is one row, as high whatever it shows, with as much as its width has room for
-    (`header::HeaderRoom`): the badge, the host and the lock are in every one. How far a load has come
-    is a line along its edge, and what went wrong stands where the path was;
+    (`header::HeaderRoom`): the badge, the host and the lock are in every one, and the buttons that put
+    the square in the bar or show it alone stay longer than back, forward and reload. How far a load has
+    come is a line along its edge, and what went wrong stands where the path was, in the room the host
+    leaves it;
   - what a page asks for can be read and answered however small its square is: the page area gives way
     to it, and then it scrolls. "Deny" is the first answer. `BrowserWindow::focus_prompt` brings the
-    keyboard to it;
+    keyboard to it. A click answers the request it was made on: one that began on another request, and the
+    second one of a double click, answer nothing. It is the same with the pills that take a permission away;
   - the text of a document is a column of at most 820 pixels in the browser, 760 before.
 - `apps/rweb-browser`: the model of searches and AI services, without a window yet (`docs/BROWSER.md`,
   "Search and AI services"; `docs/SECURITY.md`, "AI services"):
@@ -965,6 +968,14 @@ Nothing is on crates.io; every crate has `publish = false`.
 - `rweb-server`: what fails in a page it drives is told to the client as `the page failed on its
   server`, while the page starts and after, and what failed goes to the log. The message held the
   error's text.
+- `apps/rweb-browser`: a host that does not fit in the URL bar is cut at its beginning, not at its end,
+  which says whose site it is.
+- `apps/rweb-browser`: the notice line and the URL bar say of a server that failed only that it did, and
+  with which status. Its message was there too, at any length; the error page and devtools have it.
+  A notice is at most three lines and begins with the browser's words, not with an address.
+- `apps/rweb-browser`: `https` has the colour of a connection that is protected only once something came
+  back from the site, and until then the badge says that there is no page yet (`EngineBadge::meaning`).
+- `apps/rweb-browser`: the second click of a double click on reload does not stop the load any more.
 - `apps/rweb-browser`: a press on a page's dialog closes a menu that is open in it, as a press on the
   page closes one that is open there.
 - `apps/rweb-browser`: going back to a tab gives the keyboard focus to what had it there, such as a
@@ -1174,6 +1185,9 @@ Nothing is on crates.io; every crate has `publish = false`.
 
 ### Fixed
 
+- `rweb-protocol`: a URL whose host is longer than a name can be (253 bytes, 63 between two dots) is refused.
+  A page could have the browser ask about a site with a name of thousands of letters, which put the answers
+  far below the question.
 - `apps/rweb-browser`: what find marked goes with its bar also when the tab goes to another page or another
   tab becomes the active one. The marks stayed, and the tab's next document had them too.
 - `apps/rweb-wasm-shell`: an answer of a page's server that holds many outputs no longer keeps the

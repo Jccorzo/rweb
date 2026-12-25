@@ -262,7 +262,9 @@ the user's consent. The prompt is chrome, drawn by the browser outside the page 
 requesting origin and exactly what is asked; a page's elements are clipped to the page area and
 cannot be positioned, so a page can neither cover the prompt nor draw a look-alike where it
 sits. Prompts queue rather than replace one another, are dropped with the page that raised them,
-and an answer to a dropped prompt is ignored. Requests to other origins are asked per origin;
+and an answer to a dropped prompt is ignored. A button answers the prompt it was drawn for and no other:
+a press that began on another one, or on the page, and the second click of a double click answer
+nothing, so a page cannot have one request allowed with a click that was meant for another. Requests to other origins are asked per origin;
 navigation and cross-origin requests need `https://` (plain `http://` only to loopback, for
 development).
 
@@ -317,7 +319,9 @@ an attack that imitates the browser needs, so what they can cover is bounded:
   prompt or the notice line, never leaves the window, and is never a window of the operating system's
   own, whose frame would make a page's box look like the system's. So everything outside that area
   is the browser's word, and nothing inside it is, as for a page without any of this: a dialog that
-  says it is the browser's is a picture of one, in the page.
+  says it is the browser's is a picture of one, in the page. What a server says of its failure shows only
+  there and in devtools. An address or a name that a page chose shows elsewhere after words of the browser's
+  that say what it is, or in a place of its own, on lines the browser cuts.
 - **It has no other place to be.** A page does not say where one goes, only what it is beside. Without
   colors of its own it has the page's default ones, and a dialog dims the page, not the browser.
 - **It traps nobody.** Escape closes the last one opened. A dialog that must be answered does not close

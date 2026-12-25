@@ -7,8 +7,8 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::Input;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, Div, FontWeight, Point, SharedString, TestSupportExt as _, Window, canvas,
-    div, px, relative, rgba,
+    AnyElement, ClickEvent, Context, Div, FontWeight, Point, SharedString, TestSupportExt as _,
+    Window, canvas, div, px, relative, rgba,
 };
 use rweb_3d::gpui::{ModelSource, Scene3dView};
 use rweb_runtime::TabId;
@@ -17,14 +17,14 @@ use rweb_runtime::tab::TabError;
 use rweb_webview::surface::SurfaceBounds;
 
 use super::theme::{
-    Colors, HEADER_PX, Icon, chrome_button, icon, of_chrome, on_paper, sign_button,
+    Colors, HEADER_PX, Icon, chrome_button, goes_on, icon, of_chrome, on_paper, sign_button,
 };
 use super::{BrowserWindow, TabModels, images, page, scroll};
 use crate::address::{Address, Security};
 use crate::desks::{DockEdge, StageMove};
 use crate::header::{HANDLE_PX, HeaderPart, HeaderRoom};
 use crate::scroll::{AreaId, Axis};
-use crate::tab::{BrowserTab, LoadState, PageOutput, PageView};
+use crate::tab::{BrowserTab, LoadState, PageOutput, PageView, said_in_a_row};
 use crate::urlbar::{Progress, UrlBar};
 use crate::web::{TabKey, WebSurfaces};
 
@@ -283,7 +283,12 @@ impl BrowserWindow {
         let beside_active = id != self.active_id() && self.tabs.desks().on_screen().len() > 1;
         let stop = loading.then(|| {
             sign_button("stop", "✕", "Stop", colors)
-                .on_click(cx.listener(move |this, _, _, cx| this.stop_in(id, cx)))
+                .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
+                    // The first click of a double click may have started this load.
+                    if !goes_on(click) {
+                        this.stop_in(id, cx);
+                    }
+                }))
                 .into_any_element()
         });
         // What stops a load stands where a reload does, and in a header without room for that behind
@@ -366,13 +371,19 @@ impl BrowserWindow {
 
     fn reload_button(&self, id: TabKey, cx: &Context<Self>) -> AnyElement {
         let colors = self.colors();
-        let reload = sign_button("reload", "↻", "Reload", colors).on_click(
-            cx.listener(move |this, _, _, cx| this.navigate_with(id, cx, BrowserTab::reload)),
-        );
+        let reload = sign_button("reload", "↻", "Reload", colors).on_click(cx.listener(
+            move |this, click: &ClickEvent, _, cx| {
+                // The first click of a double click may have stopped a load here.
+                if !goes_on(click) {
+                    this.navigate_with(id, cx, BrowserTab::reload);
+                }
+            },
+        ));
         on_hover(reload, true, colors).into_any_element()
     }
 
-    /// Which engine shows the page: what is known of it opens with it.
+    /// Which engine shows the page, or, fainter, which one is asked for it: what is known of it opens
+    /// with it.
     fn engine_badge_button(
         &self,
         id: TabKey,
@@ -380,13 +391,17 @@ impl BrowserWindow {
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let colors = self.colors();
-        let badge = tab.engine_badge()?;
+        let (badge, is_reached) = (tab.engine_badge()?, tab.is_reached());
+        let says = badge.meaning(is_reached);
         Some(
-            chrome_button("engine-badge", badge.label(), badge.description(), colors)
+            chrome_button("engine-badge", badge.label(), says, colors)
                 .px(px(5.))
                 .py_0()
                 .text_size(px(11.))
-                .border_color(colors.line_strong)
+                .map(|d| match is_reached {
+                    true => d.border_color(colors.line_strong),
+                    false => d.border_color(colors.line).text_color(colors.faint),
+                })
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_engine_info_of(id, cx)))
                 .into_any_element(),
         )
@@ -430,43 +445,50 @@ impl BrowserWindow {
                 .pl(px(4.))
                 .text_size(px(11.))
                 .text_color(match security {
-                    Security::Https => colors.secure,
-                    Security::LoopbackHttp => colors.faint,
+                    // Of a site nobody heard from it is only how the connection would be protected.
+                    Security::Https if tab.is_reached() => colors.secure,
+                    Security::Https | Security::LoopbackHttp => colors.faint,
                 })
                 .child(security.label())
                 .into_any_element()
         });
-        let error = match bar {
-            UrlBar::Failed { error } => Some(SharedString::from(error.clone())),
-            _ => None,
-        };
+        // It stands in the place of the path, in a header with room for one, or in that of an address there
+        // is not. The host gives way to neither: whose page it is matters more.
+        let has_path = room.has(HeaderPart::Path);
+        let error = tab.trouble().filter(|_| has_path || address.is_none());
+        let error = error.map(SharedString::from);
         let words = |id: &'static str, text: SharedString| {
             let line = div().id(id).test_support();
             line.min_w_0().truncate().child(text)
         };
         let host = match address {
             Some(address) => Some(
-                words("url-host", address.host().to_owned().into()).font_weight(FontWeight::BOLD),
+                words("url-host", address.host().to_owned().into())
+                    // The end of a host says whose it is, and anyone can choose how theirs begins.
+                    .text_ellipsis_start()
+                    .font_weight(FontWeight::BOLD),
             ),
             None if error.is_some() => None,
             None => Some(words("url-hint", ADDRESS_HINT.into()).text_color(colors.faint)),
         };
         // The host is the last to give way.
-        let path = address.filter(|_| error.is_none() && room.has(HeaderPart::Path));
+        let path = address.filter(|_| error.is_none() && has_path);
         let path = path.map(|address| {
             words("url-path", address.path.clone().into())
                 .flex_shrink(1000.)
                 .text_color(colors.faint)
         });
         let error_line = error.map(|error| {
-            // On one line, whatever it says.
-            let line = error.split_whitespace().collect::<Vec<_>>().join(" ");
-            words("url-error", line.into())
-                .aria_label(error)
+            div()
+                .id("url-error")
+                .test_support()
+                .aria_label(error.clone())
                 .flex_shrink(1000.)
-                .min_w(px(32.))
-                .pl(px(6.))
+                .min_w_0()
+                .overflow_hidden()
                 .text_color(colors.error)
+                // The gap before it is within it, and gives way with it.
+                .child(div().pl(px(6.)).truncate().child(error))
         });
         let full = address.map_or_else(|| ADDRESS_HINT.to_owned(), |a| a.url());
         let chip = div()
@@ -612,6 +634,7 @@ impl BrowserWindow {
                 });
             }
         }
+        let asked = prompt.id;
         let [deny, page, session] = ui.prompt_focus.clone();
         let answers = [
             ("prompt-deny", "Deny", Answer::Deny, deny),
@@ -632,48 +655,61 @@ impl BrowserWindow {
             chrome_button(button, says, says, colors)
                 .track_focus(&focus)
                 .border_color(colors.line_strong)
-                .on_click(cx.listener(move |this, _, window, cx| {
+                .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
+                    // The first click of a double click may have answered another request, or have been
+                    // for the page, where this one is now.
+                    if goes_on(click) {
+                        return;
+                    }
                     // Who answers with the keyboard goes on where they were in the page.
-                    this.refocus |= focus.is_focused(window);
-                    this.answer_prompt_of(id, answer, cx);
+                    let has_keyboard = focus.is_focused(window);
+                    this.refocus |= this.answer(asked, answer, cx) && has_keyboard;
                 }))
         });
         let text = SharedString::from(prompt.to_string());
         // The answers are beside the text where that has room for all of them, and else below it.
         let beside = width >= ANSWERS_PX + PROMPT_LETTER_PX * text.chars().count() as f32;
+        let row = div()
+            .id("prompt")
+            .test_support()
+            .aria_label(text.clone())
+            .on_any_mouse_down(cx.listener(|w, _, window, cx| w.chrome_pressed(window, cx)))
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&ui.prompt_scroll)
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .content_start()
+            .items_center()
+            .gap(px(6.))
+            .px(px(10.))
+            .py(px(6.))
+            .bg(colors.raised)
+            .border_b_1()
+            .border_color(colors.line_strong)
+            .text_size(px(13.))
+            // [`FIRST_ANSWER`] is behind it.
+            .child(
+                div()
+                    .id("prompt-text")
+                    .test_support()
+                    .map(|d| match beside {
+                        true => d.mr(px(8.)),
+                        false => d.w_full(),
+                    })
+                    .child(text),
+            )
+            .children(answers);
         Some(
+            // GPUI knows a button by its id and by those of what it is in. So the buttons of another
+            // request are others, and a press that began on one of these does not end on them.
             div()
-                .id("prompt")
-                .test_support()
-                .aria_label(text.clone())
-                .on_any_mouse_down(cx.listener(|w, _, window, cx| w.chrome_pressed(window, cx)))
+                .id(("asked", asked.0))
                 .min_h_0()
-                .overflow_y_scroll()
-                .track_scroll(&ui.prompt_scroll)
                 .flex()
-                .flex_row()
-                .flex_wrap()
-                .content_start()
-                .items_center()
-                .gap(px(6.))
-                .px(px(10.))
-                .py(px(6.))
-                .bg(colors.raised)
-                .border_b_1()
-                .border_color(colors.line_strong)
-                .text_size(px(13.))
-                // [`FIRST_ANSWER`] is behind it.
-                .child(
-                    div()
-                        .id("prompt-text")
-                        .test_support()
-                        .map(|d| match beside {
-                            true => d.mr(px(8.)),
-                            false => d.w_full(),
-                        })
-                        .child(text),
-                )
-                .children(answers)
+                .flex_col()
+                .child(row)
                 .into_any_element(),
         )
     }
@@ -697,21 +733,29 @@ impl BrowserWindow {
     /// The permissions the page of tab `id` has, if there are any: each goes with a click.
     pub(super) fn render_grants(&self, id: TabKey, cx: &mut Context<Self>) -> Option<AnyElement> {
         let colors = self.colors();
-        let grants = self.tabs.tab(id)?.grants();
+        let tab = self.tabs.tab(id)?;
+        let grants = tab.grants();
         if grants.is_empty() {
             return None;
         }
-        let pills = grants.iter().enumerate().map(|(i, (ask, scope))| {
+        let origin = SharedString::from(tab.page_context()?.origin.clone());
+        let pills = grants.into_iter().enumerate().map(|(i, (ask, scope))| {
             let label = format!("Can {ask} ({scope:?}) — revoke");
+            // What it is about, wherever it stands: another one that takes its place was not pressed.
+            let about = SharedString::from(format!("{origin} can {ask}"));
+            let origin = origin.clone();
             let pill = SharedString::from(format!("pill-{i}"));
-            chrome_button(pill, label.clone(), label, colors)
-                .flex_initial()
-                .max_w_full()
+            let pill = chrome_button(pill, label.clone(), label, colors)
                 .rounded(px(11.))
                 .bg(colors.raised)
                 .border_color(colors.line)
                 .text_size(px(11.))
-                .on_click(cx.listener(move |this, _, _, cx| this.revoke_pill_of(id, i, cx)))
+                .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
+                    if !goes_on(click) {
+                        this.revoke(&origin, &ask, cx);
+                    }
+                }));
+            div().id(about).flex_initial().max_w_full().child(pill)
         });
         Some(gives_way(
             div()
@@ -729,10 +773,11 @@ impl BrowserWindow {
         ))
     }
 
-    /// What the browser has to say to the user of tab `id`, if anything.
+    /// What the browser has to say to the user of tab `id`, if anything: a few lines at most, however
+    /// much a page or its server had a say in it, and from their beginning, which is the browser's.
     pub(super) fn render_notice(&self, id: TabKey, cx: &mut Context<Self>) -> Option<AnyElement> {
         let colors = self.colors();
-        let notice = SharedString::from(self.tabs.tab(id)?.notice()?.to_owned());
+        let notice = SharedString::from(said_in_a_row(self.tabs.tab(id)?.notice()?));
         Some(gives_way(
             div()
                 .id("notice")
@@ -740,7 +785,7 @@ impl BrowserWindow {
                 .aria_label(notice.clone())
                 .flex()
                 .flex_row()
-                .items_center()
+                .items_start()
                 .gap(px(6.))
                 .pl(px(10.))
                 .pr(px(6.))
@@ -750,7 +795,18 @@ impl BrowserWindow {
                 .border_color(colors.line)
                 .on_any_mouse_down(cx.listener(|w, _, window, cx| w.chrome_pressed(window, cx)))
                 .text_size(px(12.))
-                .child(div().flex_1().min_w_0().child(notice))
+                .child(
+                    div()
+                        .id("notice-text")
+                        .test_support()
+                        .flex_1()
+                        .min_w_0()
+                        // As high as the button beside it while it is one line.
+                        .py(px(2.))
+                        .line_clamp(NOTICE_LINES)
+                        .text_ellipsis()
+                        .child(notice),
+                )
                 .child(
                     sign_button("notice-dismiss", "×", "Dismiss", colors).on_click(cx.listener(
                         move |this, _, _, cx| {
@@ -773,6 +829,9 @@ pub(super) const ADDRESS_HINT: &str = "Search or type an address";
 
 /// Which child of a prompt its first answer is: the text is before it.
 const FIRST_ANSWER: usize = 1;
+
+/// How many lines of a notice show.
+const NOTICE_LINES: usize = 3;
 
 /// How wide the answers of a prompt are beside each other, with the room around them, and a letter of its
 /// text, in pixels: about, and no less.

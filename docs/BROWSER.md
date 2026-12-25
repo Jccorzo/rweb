@@ -334,7 +334,8 @@ holds it, and the guest starts once it is compiled and bound. Each move is made 
   no longer fetches or compiles. The page area shows the tab's own error, as for any load that
   failed, not the server's first frame; the notice line (`This page could not be loaded: …`)
   and devtools (`page: guest module <hash> (not run: the page's load failed: …)`) say what the
-  tab's error says. A stream of another major is refused at its header, before any module is
+  tab's error says, but for the message of a server that answered an error: the notice line says only
+  `the server failed (500)`. A stream of another major is refused at its header, before any module is
   announced, so no guest is ever on its way for it.
 
 - **Stopped.** The guest ran, then stopped (a trap, its time or memory ran out, a request it
@@ -560,11 +561,16 @@ find bar, and the bar and the devtools drawer are the window's.
    button that shows this square alone, or, when it is alone, the tabs in the bar beside it; and one
    that puts the square in the bar. Of several squares the active one has the header that is easiest to
    read. In a narrow one parts are left out, one after the other (`rweb_browser::header::HeaderRoom`):
-   find and devtools, the button for the bar, that for the square alone, the path, back, forward and
-   reload, the security state. The badge, the host as far as it goes, and the lock are always there.
+   find and devtools, back, forward and reload, the button for the bar, that for the square alone, the
+   path, the security state. The badge, the host as far as it goes, and the lock are always there. The
+   second click of a double click on reload does not stop the load that the first one started.
 3. **URL bar.** Shows which engine shows the page (a badge, `Rust` or `HTML`), the security
    state (`https`, or `dev http` for plain HTTP to loopback), the host in bold and the path
-   after it. The badge is derived from the tab each time it is drawn. Clicking it opens a
+   after it. A host with less room than it needs is cut at its beginning, for its end says whose site it is
+   and anyone can choose how theirs begins. Until something came back from the site
+   (`BrowserTab::is_reached`) the badge is faint and says that there is no page yet, and `https` does not
+   have the colour of a connection that is protected; nothing moves when they change. The badge is derived
+   from the tab each time it is drawn. Clicking it opens a
    popover naming the engine (`Rust page, shown by the Rust engine` or `HTML page, shown by the
    system web view`), the fallback policy's mode and the number of known Rust origins; in a debug
    build, an HTML page's popover offers "Open web inspector". Escape or Close closes it. It is in one of four states, derived each time from what
@@ -575,12 +581,16 @@ find bar, and the bar and the devtools drawer are the window's.
      loading and starting the page's module (or loading the HTML page in a web surface), with
      a line along the header's lower edge that says how far it has come.
    - `Failed { error }`: why the load failed or the page was blocked, on one line in the place of the
-     path, with Retry where there is room.
+     path, with Retry where there is room. It has only what the host leaves it, and is not there where a path
+     would not be; a tab that has no address yet has it in the place of that. What the site's own server said
+     of its failure is not in it (`BrowserTab::trouble`): the page area has that.
 4. **Permission prompt and pills** (see below).
 5. **Notice line.** Says that the site was updated and the page loaded again, or that the page
    is out of date (see [Guest pages](#guest-pages), Stale); why a page's module did not run;
    that an address opened in the system browser; that an HTML page's navigation or frame was
-   not allowed.
+   not allowed. The browser's words come first, then what a page had a say in, such as an address, without
+   line ends or characters that turn text round, at most three lines of all of it
+   (`rweb_browser::tab::said_in_a_row`).
 6. **Find bar**, while open. It closes when the tab goes to another page or another tab becomes the
    active one, and what it marked in the page goes with it.
 7. **Page area.** Documents scroll, their text in a column of at most 820 pixels; interactive pages are laid out in the area's flow, and scroll
@@ -922,11 +932,15 @@ dropped, and an answer to it is ignored.
   A page's elements are laid out inside the page area and clipped to it, and their styles have
   no positioning, so a page cannot draw over the prompt or draw something that looks like it
   in its place.
+- An answer is for the request it was given to. A press of a button that begins on one request does
+  nothing when another one has its place by the time it is let go, and neither does the second click of a
+  double click: nobody has read that one yet.
 - It names the origin and what is asked: "http://app.test wants to read your clipboard".
 - **Allow on this page** lasts until the tab leaves the page. **Allow until quit** lasts for the
   origin until the browser exits. **Deny** makes the page's call return an error for the rest of the page's life.
 - Each granted permission shows as a pill under the URL bar. Clicking a pill revokes it at once:
-  the token the page holds stops working and its next call fails.
+  the token the page holds stops working and its next call fails. The second click of a double click
+  revokes nothing more, though another pill may be there by then.
 - Nothing is persisted: grants live in memory.
 
 Clipboard reads and writes go through the window's clipboard; the file picker is the platform's

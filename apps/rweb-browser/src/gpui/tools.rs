@@ -26,7 +26,7 @@ impl BrowserWindow {
         }
         let tab = self.tabs.tab(id)?;
         let badge = tab.engine_badge();
-        let what = badge.map_or("No page", EngineBadge::description);
+        let what = badge.map_or("No page", |badge| badge.meaning(tab.is_reached()));
         let line = Snapshot::of(tab).engine_line();
         let colors = self.colors();
         let inspector =

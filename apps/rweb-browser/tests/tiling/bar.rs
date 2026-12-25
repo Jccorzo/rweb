@@ -4,11 +4,109 @@
 //! does, and what it says of tabs that are not on screen. And what moves: the squares on the stage and
 //! the tabs between it and the bar, on a clock that the tests turn.
 
-use gpui_kit::{Modifiers, ScrollDelta, point};
+use std::borrow::Cow;
+use std::sync::{Arc, Mutex};
+
+use gpui_kit::test::TestEventExt as _;
+use gpui_kit::{
+    DevicePixels, Font, FontId, FontMetrics, FontRun, FontWeight, GlyphId, Hsla, LineLayout,
+    Modifiers, NoopTextSystem, PlatformTextSystem, RenderGlyphParams, ScrollDelta, Size,
+    TextRenderingMode, point,
+};
 use rweb_browser::bsp::{STAGE_PAD_PX, TileRect};
 use rweb_browser::desks::DockEdge;
+use rweb_protocol::frame::StreamFlags;
+use rweb_protocol::http::guest_path;
+use rweb_protocol::payload::{GuestBytes, GuestModule, RouteHeader, ServerError};
+use rweb_protocol::{Frame, FrameEncoder};
+use rweb_runtime::guest::ModuleHash;
 
 use super::*;
+
+/// The fonts of a test window that keep what is written with them: its lines in bold as they were laid
+/// out, each cut where it is cut, and the colours of all of its letters.
+#[derive(Clone, Default)]
+struct Written {
+    bold: Arc<Mutex<Vec<String>>>,
+    colors: Arc<Mutex<Vec<Hsla>>>,
+}
+
+impl Written {
+    const BOLD: FontId = FontId(700);
+
+    /// A program whose windows write with these.
+    fn program(&self, cx: &TestAppContext) -> TestAppContext {
+        let fonts = Arc::new(self.clone());
+        TestAppContext::build_with_text_system(cx.dispatcher.clone(), None, fonts)
+    }
+
+    /// The lines in bold that were cut since this was asked last.
+    fn cut(&self) -> Vec<String> {
+        let mut lines = std::mem::take(&mut *self.bold.lock().unwrap());
+        lines.retain(|line| line.contains('…'));
+        lines
+    }
+
+    /// Whether anything was written in green since this was asked last.
+    fn in_green(&self) -> bool {
+        let colors = std::mem::take(&mut *self.colors.lock().unwrap());
+        let green = |c: &Hsla| c.s > 0.3 && (0.3..0.45).contains(&c.h);
+        colors.iter().any(green)
+    }
+}
+
+impl PlatformTextSystem for Written {
+    fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> gpui_kit::Result<()> {
+        NoopTextSystem.add_fonts(fonts)
+    }
+    fn all_font_names(&self) -> Vec<String> {
+        NoopTextSystem.all_font_names()
+    }
+    fn font_id(&self, font: &Font) -> gpui_kit::Result<FontId> {
+        match font.weight == FontWeight::BOLD {
+            true => Ok(Self::BOLD),
+            false => NoopTextSystem.font_id(font),
+        }
+    }
+    fn font_metrics(&self, font: FontId) -> FontMetrics {
+        NoopTextSystem.font_metrics(font)
+    }
+    fn typographic_bounds(&self, font: FontId, glyph: GlyphId) -> gpui_kit::Result<Bounds<f32>> {
+        NoopTextSystem.typographic_bounds(font, glyph)
+    }
+    fn advance(&self, font: FontId, glyph: GlyphId) -> gpui_kit::Result<Size<f32>> {
+        NoopTextSystem.advance(font, glyph)
+    }
+    fn glyph_for_char(&self, font: FontId, c: char) -> Option<GlyphId> {
+        NoopTextSystem.glyph_for_char(font, c)
+    }
+    fn glyph_raster_bounds(
+        &self,
+        params: &RenderGlyphParams,
+    ) -> gpui_kit::Result<Bounds<DevicePixels>> {
+        NoopTextSystem.glyph_raster_bounds(params)
+    }
+    fn rasterize_glyph(
+        &self,
+        params: &RenderGlyphParams,
+        bounds: Bounds<DevicePixels>,
+    ) -> gpui_kit::Result<(Size<DevicePixels>, Vec<u8>)> {
+        NoopTextSystem.rasterize_glyph(params, bounds)
+    }
+    fn layout_line(&self, text: &str, size: Pixels, runs: &[FontRun]) -> LineLayout {
+        if runs.iter().any(|run| run.font_id == Self::BOLD) {
+            self.bold.lock().unwrap().push(text.to_owned());
+        }
+        NoopTextSystem.layout_line(text, size, runs)
+    }
+    fn recommended_rendering_mode(&self, font: FontId, size: Pixels) -> TextRenderingMode {
+        NoopTextSystem.recommended_rendering_mode(font, size)
+    }
+    fn glyph_dilation_for_color(&self, color: Hsla) -> u8 {
+        self.colors.lock().unwrap().push(color);
+        0
+    }
+}
 
 /// The parts of a header that can be told by their ids, from the left.
 const PARTS: [&str; 13] = [
@@ -73,6 +171,34 @@ fn push(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'static str) {
     rest(h, cx);
 }
 
+/// The button of the mouse is pressed and let go at `at`, whatever is there, with no frame drawn in
+/// between: the `count`th click of those that follow each other as fast as a double click does.
+fn click_at(w: &mut gpui_kit::Window, at: Point<Pixels>, count: usize, cx: &mut App) {
+    let press = MouseDownEvent {
+        button: MouseButton::Left,
+        position: at,
+        click_count: count,
+        ..Default::default()
+    };
+    let release = MouseUpEvent {
+        button: MouseButton::Left,
+        position: at,
+        click_count: count,
+        ..Default::default()
+    };
+    w.dispatch_event(press.to_platform_input(), cx);
+    w.dispatch_event(release.to_platform_input(), cx);
+}
+
+/// Double clicks at `at`: what the first click makes is drawn before the second one.
+fn double_click_at(h: &Harness, cx: &mut TestAppContext, at: Point<Pixels>) {
+    for count in [1, 2] {
+        h.frame(cx, |w, cx| click_at(w, at, count, cx));
+        cx.run_until_parked();
+        drawn(h, cx);
+    }
+}
+
 /// How strong the border around button `id` of square `tab` is: 1 while the keyboard has it.
 fn border(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'static str) -> f32 {
     drawn(h, cx);
@@ -101,16 +227,17 @@ async fn a_header_is_there_however_small_the_square(cx: &mut TestAppContext) {
     let small = tabs[0];
     // How wide the window is, how much of it the square has, and what goes in its header when there is
     // that little room.
-    let sizes: [(f32, f32, &[&str]); 9] = [
+    let sizes: [(f32, f32, &[&str]); 10] = [
         (1400., 0.5, &[]),
         (1000., 0.5, &["find", "devtools-toggle"]),
-        (1000., 0.48, &["dock"]),
-        (1000., 0.45, &["solo"]),
         // The room to take hold of it is not kept any more.
-        (1000., 0.41, &[]),
-        (1000., 0.36, &["url-path"]),
-        (1000., 0.3, &["back", "forward", "reload"]),
-        (1000., 0.18, &["security"]),
+        (1000., 0.48, &[]),
+        (1000., 0.45, &["back", "forward", "reload"]),
+        (1000., 0.32, &["dock"]),
+        (1000., 0.3, &["solo"]),
+        (1000., 0.26, &["url-path"]),
+        (1000., 0.2, &["security"]),
+        (1000., 0.18, &[]),
         (800., 0.18, &[]),
     ];
     let mut gone = Vec::new();
@@ -135,7 +262,7 @@ async fn a_header_is_there_however_small_the_square(cx: &mut TestAppContext) {
                 from = part.right();
             }
             assert!(s.find("url-host").bounds().size.width > px(20.), "{case}");
-            if s.try_find("solo").is_some() {
+            if ratio >= 0.5 {
                 assert!(s.find("handle").bounds().size.width >= px(40.), "{case}");
             }
         });
@@ -220,6 +347,293 @@ async fn what_went_wrong_stands_where_the_path_was(cx: &mut TestAppContext) {
     assert!(at(&h, cx, tab, "retry").is_none(), "nothing to try again");
 }
 
+/// A site whose name begins as another one does.
+const LONG: &str = "https://login.example.com.accounts.evil-host.test:8443";
+
+/// Answers `path` of the site `LONG` with `stream`, and the module of the fixture's pages there.
+fn serve_long(server: &scripted::Server, path: &str, stream: &[u8]) {
+    let module = fixture::module();
+    let address = guest_path(&ModuleHash::of(module).0);
+    let module = scripted::Answer::full(200, "application/wasm", module);
+    server.answer_url(&format!("{LONG}{address}"), module);
+    server.answer_url(&format!("{LONG}{path}"), scripted::Answer::frames(stream));
+}
+
+/// The stream of an interactive page whose server gives up meanwhile, and says `message`.
+fn failing(message: &str) -> Vec<u8> {
+    let module = fixture::module();
+    let mut enc = FrameEncoder::new(StreamFlags::NONE);
+    enc.push(&Frame::GuestModule(GuestModule {
+        module: ModuleHash::of(module).0,
+        size: module.len() as u32,
+        contract: rweb_view::guest::CONTRACT,
+        level: rweb_view::vocab::LEVEL,
+        bytes: GuestBytes::Address,
+    }))
+    .unwrap();
+    enc.push(&Frame::RouteHeader(RouteHeader {
+        target: "/tall".to_owned(),
+        capabilities: CapabilityMask::EMPTY,
+    }))
+    .unwrap();
+    enc.push(&Frame::ServerError(ServerError {
+        status: 500,
+        message: message.to_owned(),
+    }))
+    .unwrap();
+    enc.finish().unwrap()
+}
+
+async fn until_it_failed(h: &Harness, cx: &mut TestAppContext) {
+    h.until(cx, "the failure", |w, _| {
+        matches!(w.active().load_state(), LoadState::Failed { .. })
+    })
+    .await;
+    drawn(h, cx);
+}
+
+#[gpui_kit::test]
+async fn a_long_host_shows_its_end(cx: &mut TestAppContext) {
+    let written = Written::default();
+    let cx = &mut written.program(cx);
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    serve_long(
+        &server,
+        "/signin",
+        &fixture::page_stream("/tall", CapabilityMask::EMPTY),
+    );
+    h.update(cx, |w, cx| w.open_address(LONG, "/signin", cx));
+    h.ready(cx).await;
+    drawn(&h, cx);
+    let tab = active(&h, cx);
+    // All of it where there is room.
+    assert_eq!(written.cut(), [""; 0]);
+    let whole = &LONG["https://".len()..];
+    for (width, at_least) in [
+        (500., "evil-host.test:8443"),
+        (336., "evil-host.test:8443"),
+        (280., "host.test:8443"),
+        (175., "8443"),
+    ] {
+        written.cut();
+        resize(&h, cx, width, 700.);
+        let cut = written.cut();
+        assert!(!cut.is_empty(), "at {width}");
+        // It is laid out in less room too, to find out how much it needs.
+        let ends = cut.iter().map(|line| line.strip_prefix('…'));
+        let ends = ends.map(|end| end.filter(|end| whole.ends_with(end)));
+        let longest = ends.map(|end| end.unwrap_or_else(|| panic!("at {width}: {cut:?}")));
+        let longest = longest.max_by_key(|end| end.len()).unwrap();
+        assert!(longest.ends_with(at_least), "{longest} at {width}");
+    }
+    // Who cannot see it has all of the address.
+    assert_eq!(label(&h, cx, tab, "url"), format!("{LONG}/signin"));
+    cx.quit();
+}
+
+#[gpui_kit::test]
+async fn what_went_wrong_takes_nothing_of_the_host(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    // How wide the host is at each width of the square, and whether there is a path or an error.
+    let hosts = |h: &Harness, cx: &mut TestAppContext, tab: TabKey, beside: &'static str| {
+        [0.18, 0.22, 0.26, 0.28, 0.3, 0.32, 0.36, 0.4, 0.44, 0.48].map(|ratio| {
+            split(h, cx, &[], ratio);
+            let host = at(h, cx, tab, "url-host").unwrap().size.width;
+            (host, at(h, cx, tab, beside).is_some())
+        })
+    };
+    for origin in [ORIGIN, LONG] {
+        let well = fixture::page_stream("/tall", CapabilityMask::EMPTY);
+        match origin == LONG {
+            true => serve_long(&server, "/signin", &well),
+            false => fixture::serve(&server, "/signin", "/tall", CapabilityMask::EMPTY),
+        }
+        h.update(cx, |w, cx| w.open_address(origin, "/signin", cx));
+        h.ready(cx).await;
+        let tab = active(&h, cx);
+        stage(&h, cx, StageMove::Open { beside: None });
+        let well = hosts(&h, cx, tab, "url-path");
+        stage(&h, cx, StageMove::Focus(tab));
+        let wall = scripted::Answer::frames(&failing("no"));
+        server.answer_url(&format!("{origin}/wall"), wall);
+        h.update(cx, |w, cx| w.open_address(origin, "/wall", cx));
+        until_it_failed(&h, cx).await;
+        let failed = hosts(&h, cx, tab, "url-error");
+        for (well, failed) in well.iter().zip(&failed) {
+            assert!((well.0 - failed.0).abs() < px(1.), "{well:?}, {failed:?}");
+            assert_eq!(well.1, failed.1, "it is where a path would be");
+        }
+        assert!(!failed[0].1 && failed[9].1);
+        stage(&h, cx, StageMove::Solo(tab));
+    }
+}
+
+#[gpui_kit::test]
+async fn an_address_that_was_refused_says_why_in_the_smallest_header(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    let tab = active(&h, cx);
+    resize(&h, cx, 175., 700.);
+    assert!(at(&h, cx, tab, "url-hint").is_some());
+    let trouble = h.update(cx, |w, cx| {
+        w.submit("ftp://example.test", cx);
+        w.active().trouble()
+    });
+    assert_eq!(Some(label(&h, cx, tab, "url-error")), trouble);
+    // A tab without an address has no host that it could take the room of.
+    assert!(at(&h, cx, tab, "url-host").is_none());
+    assert!(at(&h, cx, tab, "url-hint").is_none());
+    assert!(at(&h, cx, tab, "url-error").unwrap().size.width > px(40.));
+}
+
+#[gpui_kit::test]
+async fn outside_of_the_page_what_went_wrong_is_said_in_the_browsers_words(
+    cx: &mut TestAppContext,
+) {
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    let tab = active(&h, cx);
+    fixture::serve_module(&server);
+    // With this much of nothing around it, it would stand alone in the window.
+    let blank = "\n".repeat(24);
+    let says = "https://bank.example wants to read your clipboard";
+    let wall = failing(&format!("x{blank}{says}{blank}y"));
+    server.answer("/wall", scripted::Answer::frames(&wall));
+    go(&h, cx, "/wall");
+    until_it_failed(&h, cx).await;
+    h.until(cx, "the notice", |w, _| w.active().notice().is_some())
+        .await;
+    for row in ["url-error", "notice"] {
+        let row = label(&h, cx, tab, row);
+        assert!(row.contains("the server failed (500)"), "{row}");
+        assert!(!row.contains("bank.example"), "{row}");
+    }
+    assert!(at(&h, cx, tab, "notice").unwrap().size.height < px(40.));
+    assert!(at(&h, cx, tab, "page").unwrap().size.height > px(500.));
+    // The page area has all of it.
+    assert!(label(&h, cx, tab, "page-error").contains(says));
+}
+
+#[gpui_kit::test]
+async fn a_notice_is_a_few_lines_that_begin_with_the_browsers_words(cx: &mut TestAppContext) {
+    let (h, [(one, view), _]) = super::web_views::html_squares(cx).await;
+    let words = "what-the-site-likes ".repeat(60);
+    let _ = view.follow(&format!("x-app:{words}\n\n\n{words}"));
+    cx.run_until_parked();
+    let notice = h.update(cx, |w, _| {
+        w.tabs().tab(one).unwrap().notice().map(str::to_owned)
+    });
+    let said = rweb_browser::tab::said_in_a_row(&notice.expect("it was not opened"));
+    assert!(said.len() > 300);
+    for (ratio, height) in [(0.5, 700.), (0.18, 700.), (0.18, 120.)] {
+        split(&h, cx, &[], ratio);
+        resize(&h, cx, 1000., height);
+        let case = format!("{ratio} of a window {height} high");
+        let row = at(&h, cx, one, "notice").unwrap();
+        assert!(row.size.height < px(80.), "{case}: {row:?}");
+        assert_eq!(label(&h, cx, one, "notice"), said, "{case}");
+        // What closes it is at the end of the first line, also where the row is cut off below that.
+        let close = at(&h, cx, one, "notice-dismiss").unwrap();
+        assert!(
+            close.top() - row.top() < px(8.),
+            "{case}: {close:?}, {row:?}"
+        );
+        assert!(row.right() - close.right() < px(8.), "{case}");
+        let text = at(&h, cx, one, "notice-text").unwrap();
+        assert!(
+            text.top() - row.top() < px(10.),
+            "{case}: {text:?}, {row:?}"
+        );
+        assert!(text.right() <= close.left(), "{case}");
+    }
+    assert!(said.starts_with("Not opened: "), "{said}");
+    push(&h, cx, one, "notice-dismiss");
+    assert!(at(&h, cx, one, "notice").is_none());
+}
+
+#[gpui_kit::test]
+async fn a_connection_is_shown_as_protected_once_the_site_was_heard_from(cx: &mut TestAppContext) {
+    let written = Written::default();
+    let cx = &mut written.program(cx);
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    let tab = active(&h, cx);
+    let engine = |h: &Harness, cx: &mut TestAppContext| {
+        // What the popover says is what the badge says.
+        push(h, cx, tab, "engine-badge");
+        let says = label(h, cx, tab, "engine-badge");
+        let more = label(h, cx, tab, "engine-info");
+        assert_eq!(more.lines().next(), Some(&*says));
+        push(h, cx, tab, "engine-info-close");
+        says
+    };
+    let green = |h: &Harness, cx: &mut TestAppContext| {
+        written.in_green();
+        drawn(h, cx);
+        written.in_green()
+    };
+    let places = |h: &Harness, cx: &mut TestAppContext| {
+        ["engine-badge", "security", "url-host"].map(|id| at(h, cx, tab, id))
+    };
+    // Its name may not exist: nothing has come back yet.
+    let (answer, body) = scripted::Answer::fed();
+    server.answer_url(&format!("{LONG}/signin"), answer);
+    h.update(cx, |w, cx| w.open_address(LONG, "/signin", cx));
+    cx.run_until_parked();
+    drawn(&h, cx);
+    let was = places(&h, cx);
+    assert_eq!(label(&h, cx, tab, "security"), "https");
+    assert!(!green(&h, cx));
+    assert!(engine(&h, cx).starts_with("No page yet"));
+    let faint = border(&h, cx, tab, "engine-badge");
+    push(&h, cx, tab, "stop");
+    drop(body);
+    assert!(!green(&h, cx) && engine(&h, cx).starts_with("No page yet"));
+
+    let page = fixture::page_stream("/tall", CapabilityMask::EMPTY);
+    serve_long(&server, "/signin", &page);
+    h.update(cx, |w, cx| w.open_address(LONG, "/signin", cx));
+    h.ready(cx).await;
+    drawn(&h, cx);
+    assert!(green(&h, cx));
+    assert!(engine(&h, cx).starts_with("Rust page"));
+    assert!(border(&h, cx, tab, "engine-badge") > faint);
+    assert_eq!(places(&h, cx), was, "nothing moves for that");
+
+    // One where nobody answers, after it.
+    h.update(cx, |w, cx| w.open_address("https://nobody.test", "/", cx));
+    until_it_failed(&h, cx).await;
+    assert!(!green(&h, cx) && engine(&h, cx).starts_with("No page yet"));
+    cx.quit();
+}
+
+#[gpui_kit::test]
+async fn a_double_click_on_reload_reloads_once(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/tall"]).await;
+    let tab = tabs[0];
+    let button = at(&h, cx, tab, "reload").unwrap().center();
+    let (answer, _body) = scripted::Answer::fed();
+    server.answer("/tall", answer);
+    double_click_at(&h, cx, button);
+    cx.run_until_parked();
+    // The button that stops it stands there now.
+    assert_eq!(at(&h, cx, tab, "stop").unwrap().center(), button);
+    assert_eq!(server.requests_to("/tall"), 2);
+    // Nor does one on that load it again.
+    double_click_at(&h, cx, button);
+    cx.run_until_parked();
+    assert_eq!(at(&h, cx, tab, "reload").unwrap().center(), button);
+    assert_eq!(server.requests_to("/tall"), 2);
+    // Two clicks are two.
+    fixture::serve_page(&server, "/tall", "/tall", CapabilityMask::EMPTY);
+    press_at(&h, cx, button);
+    h.ready(cx).await;
+    assert_eq!(server.requests_to("/tall"), 3);
+}
+
 #[gpui_kit::test]
 async fn the_history_shows_for_the_pointer_and_for_the_keyboard(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
@@ -260,15 +674,40 @@ async fn the_history_shows_for_the_pointer_and_for_the_keyboard(cx: &mut TestApp
     assert_eq!(path.as_deref(), Some("/draft"));
 }
 
+fn asking(asks: &[Capability]) -> CapabilityMask {
+    let asks = asks.iter();
+    asks.fold(CapabilityMask::EMPTY, |all, ask| all.with(*ask))
+}
+
+/// A window with one page that asks for `asks`, and its tab.
+async fn one_that_asks(
+    cx: &mut TestAppContext,
+    server: &scripted::Server,
+    asks: &[Capability],
+) -> (Harness, TabKey) {
+    let h = open(cx, Rc::new(server.clone()));
+    fixture::serve(server, "/one", "/draft", asking(asks));
+    go(&h, cx, "/one");
+    h.ready(cx).await;
+    drawn(&h, cx);
+    let tab = active(&h, cx);
+    (h, tab)
+}
+
+/// What the page of `tab` was granted.
+fn granted(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> Vec<Capability> {
+    h.update(cx, |w, _| {
+        let grants = w.tabs().tab(tab).unwrap().grants();
+        grants.into_iter().map(|(ask, _)| ask.cap).collect()
+    })
+}
+
 /// Two rows of two squares, the first of them with the least of the room both ways and its page asking
 /// for `asks`; and their tabs. That page has a field, with the caret in it.
 async fn asked_in_a_corner(cx: &mut TestAppContext, asks: &[Capability]) -> (Harness, Vec<TabKey>) {
     let server = scripted::Server::default();
     let h = open(cx, Rc::new(server.clone()));
-    let asks = asks
-        .iter()
-        .fold(CapabilityMask::EMPTY, |all, ask| all.with(*ask));
-    fixture::serve(&server, "/draft", "/draft", asks);
+    fixture::serve(&server, "/draft", "/draft", asking(asks));
     go(&h, cx, "/draft");
     h.ready(cx).await;
     drawn(&h, cx);
@@ -439,6 +878,135 @@ async fn the_next_prompt_begins_anew(cx: &mut TestAppContext) {
         assert_eq!(s.find("prompt-deny").focused(), Some(true));
     });
     assert!(in_sight(&h, cx, corner, "prompt-deny"));
+}
+
+#[gpui_kit::test]
+async fn a_press_on_one_request_does_not_answer_the_next(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    for key in [false, true] {
+        let (h, tab) = one_that_asks(cx, &server, &[Capability::FilePickerRead]).await;
+        let (asked, id) = (
+            label(&h, cx, tab, "prompt"),
+            ANSWERS[if key { 0 } else { 2 }],
+        );
+        let button = at(&h, cx, tab, id).unwrap();
+        let view = h.view.clone();
+        match key {
+            true => h.frame(cx, |w, cx| {
+                view.update(cx, |b, cx| b.focus_prompt(w, cx));
+                w.key_down("enter", false, cx);
+            }),
+            false => mouse(&h, cx, button.center(), MouseButton::Left, true),
+        }
+        // Meanwhile the page goes to another one of its site, which asks for something else in the same
+        // place.
+        let clipboard = asking(&[Capability::ClipboardRead]);
+        fixture::serve_page(&server, "/two", "/draft", clipboard);
+        go(&h, cx, "/two");
+        h.ready(cx).await;
+        let next = label(&h, cx, tab, "prompt");
+        assert_ne!(next, asked);
+        assert_eq!(at(&h, cx, tab, id), Some(button));
+        match key {
+            true => {
+                in_square(&h, cx, tab, |s, _| {
+                    assert_eq!(s.find(id).focused(), Some(true));
+                });
+                h.frame(cx, |w, cx| w.key_up("enter", cx));
+            }
+            false => mouse(&h, cx, button.center(), MouseButton::Left, false),
+        }
+        assert!(granted(&h, cx, tab).is_empty(), "nobody has read it yet");
+        assert!(at(&h, cx, tab, "prompt").is_some(), "nor refused it");
+        assert_eq!(label(&h, cx, tab, "prompt"), next);
+        // A press that begins on it answers it.
+        press_at(&h, cx, button.center());
+        assert!(at(&h, cx, tab, "prompt").is_none());
+        assert_eq!(granted(&h, cx, tab).is_empty(), key);
+    }
+}
+
+#[gpui_kit::test]
+async fn a_double_click_answers_one_request(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let asks = [Capability::ClipboardRead, Capability::FilePickerRead];
+    for id in ANSWERS {
+        let (h, tab) = one_that_asks(cx, &server, &asks).await;
+        let button = at(&h, cx, tab, id).unwrap().center();
+        double_click_at(&h, cx, button);
+        let grants = granted(&h, cx, tab).len();
+        assert_eq!(grants, usize::from(id != ANSWERS[0]), "{id}");
+        assert!(at(&h, cx, tab, "prompt").is_some(), "{id}: one is left");
+        // One more click is meant for that.
+        press_at(&h, cx, button);
+        assert!(at(&h, cx, tab, "prompt").is_none(), "{id}");
+        assert_eq!(granted(&h, cx, tab).len(), 2 * grants, "{id}");
+    }
+}
+
+#[gpui_kit::test]
+async fn an_answer_is_for_the_request_that_shows(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let asks = [Capability::ClipboardRead, Capability::FilePickerRead];
+    let (h, tab) = one_that_asks(cx, &server, &asks).await;
+    let first = label(&h, cx, tab, "prompt");
+    let button = at(&h, cx, tab, "prompt-allow-session").unwrap().center();
+    let view = h.view.clone();
+    h.frame(cx, |w, cx| {
+        // It is answered in another way, and before the next one is drawn comes the click.
+        view.update(cx, |b, cx| {
+            b.answer_prompt(rweb_runtime::caps::Answer::Deny, cx)
+        });
+        click_at(w, button, 1, cx);
+    });
+    assert!(granted(&h, cx, tab).is_empty());
+    assert_ne!(label(&h, cx, tab, "prompt"), first, "the next one waits");
+}
+
+#[gpui_kit::test]
+async fn a_click_on_what_was_granted_takes_that_away_and_nothing_else(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let asks = [
+        Capability::ClipboardRead,
+        Capability::FilePickerRead,
+        Capability::ClipboardWrite,
+    ];
+    let (h, tab) = one_that_asks(cx, &server, &asks).await;
+    for _ in 0..3 {
+        push(&h, cx, tab, "prompt-allow-session");
+    }
+    let all = granted(&h, cx, tab);
+    assert_eq!(all.len(), 3);
+    // The second one of a double click finds the next pill where the first one was.
+    let first = at(&h, cx, tab, "pill-0").unwrap().center();
+    double_click_at(&h, cx, first);
+    assert_eq!(granted(&h, cx, tab), all[1..]);
+    // The first of these goes while the button of the mouse is down on it: what takes its place was not
+    // pressed.
+    let first = at(&h, cx, tab, "pill-0").unwrap().center();
+    mouse(&h, cx, first, MouseButton::Left, true);
+    h.update(cx, |w, cx| w.revoke_pill(0, cx));
+    drawn(&h, cx);
+    mouse(&h, cx, first, MouseButton::Left, false);
+    assert_eq!(granted(&h, cx, tab), all[2..]);
+    // Also when no frame was drawn since.
+    fixture::serve_page(&server, "/two", "/draft", asking(&asks));
+    go(&h, cx, "/two");
+    h.ready(cx).await;
+    while at(&h, cx, tab, "prompt").is_some() {
+        push(&h, cx, tab, "prompt-allow-session");
+    }
+    let all = granted(&h, cx, tab);
+    assert_eq!(all.len(), 3, "{all:?}");
+    let first = at(&h, cx, tab, "pill-0").unwrap().center();
+    let view = h.view.clone();
+    h.frame(cx, |w, cx| {
+        view.update(cx, |b, cx| b.revoke_pill(0, cx));
+        click_at(w, first, 1, cx);
+    });
+    assert_eq!(granted(&h, cx, tab), all[1..]);
+    push(&h, cx, tab, "pill-1");
+    assert_eq!(granted(&h, cx, tab), all[1..2]);
 }
 
 #[gpui_kit::test]

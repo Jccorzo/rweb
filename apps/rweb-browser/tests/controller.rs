@@ -193,6 +193,7 @@ fn the_bar_follows_the_load_through_its_stages() {
             progress: Progress::Fetching
         }
     );
+    assert!(!s.tab.is_reached(), "nothing was heard of the site yet");
     pipe.push(head);
     assert!(poll_once(&mut future).is_none());
     assert!(
@@ -206,12 +207,40 @@ fn the_bar_follows_the_load_through_its_stages() {
             progress: Progress::Page
         }
     );
+    assert!(s.tab.is_reached());
     pipe.push(data);
     pipe.close();
     let result = run(future);
     assert!(s.tab.finished(generation, result).taken());
     assert_eq!(s.tab.url_bar(), UrlBar::Idle);
     assert_eq!(title(&mut s.tab), "Slow");
+}
+
+#[test]
+fn a_site_is_reached_while_it_answers() {
+    let mut s = setup();
+    assert!(!s.tab.is_reached());
+    serve_doc(&s.server, "/a", "A", &[]);
+    step(&mut s.tab, |t| t.open(at(ORIGIN, "/a")));
+    assert!(s.tab.is_reached());
+    // Its next page is on its way; then there is none.
+    let nav = s.tab.open(at(ORIGIN, "/missing"));
+    assert!(s.tab.is_reached());
+    drive(&mut s.tab, nav);
+    assert!(matches!(
+        s.tab.load_state(),
+        LoadState::Failed {
+            last_good: true,
+            ..
+        }
+    ));
+    assert!(s.tab.is_reached(), "its page before still shows");
+    // A site that does not answer was not, though its address says how it would be protected.
+    let nav = s.tab.open(at("https://nobody.test", "/"));
+    assert!(!s.tab.is_reached());
+    drive(&mut s.tab, nav);
+    assert!(matches!(s.tab.load_state(), LoadState::Failed { .. }));
+    assert!(!s.tab.is_reached());
 }
 
 #[test]
