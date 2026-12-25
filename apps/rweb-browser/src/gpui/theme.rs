@@ -8,8 +8,8 @@
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    BorderStyle, Bounds, ClickEvent, ElementId, Hsla, PathBuilder, Pixels, Rgba, SharedString,
-    TestSupportExt as _, Window, canvas, div, outline, point, px, rgba, size,
+    BorderStyle, Bounds, ClickEvent, Corners, ElementId, Hsla, Pixels, Rgba, SharedString,
+    TestSupportExt as _, Window, canvas, div, fill, outline, point, px, rgba, size,
 };
 
 /// How high the bar is while it is above or below the stage, in pixels.
@@ -231,21 +231,20 @@ fn paint_square(
     window.paint_quad(line.corner_radii(px(side / 5.)));
 }
 
+/// A box that is round below. It is no path: the first one of a window has its graphics made ready for
+/// paths, which the first page would wait for.
 fn paint_shield(bounds: Bounds<Pixels>, filled: bool, color: Hsla, window: &mut Window) {
-    let mut shield = match filled {
-        true => PathBuilder::fill(),
-        false => PathBuilder::stroke(px(1.2)),
+    let at = bounds.origin + point(px(1.5), px(1.));
+    let at = Bounds::new(at, size(px(11.), px(12.)));
+    let corners = Corners {
+        top_left: px(2.),
+        top_right: px(2.),
+        bottom_right: px(5.5),
+        bottom_left: px(5.5),
     };
-    let at = |x: f32, y: f32| bounds.origin + point(px(x), px(y));
-    shield.move_to(at(7., 0.8));
-    shield.line_to(at(12.4, 2.8));
-    shield.line_to(at(12.4, 6.8));
-    shield.curve_to(at(7., 13.4), at(12., 11.2));
-    shield.curve_to(at(1.6, 6.8), at(2., 11.2));
-    shield.line_to(at(1.6, 2.8));
-    shield.close();
-    // A path that cannot be made is a sign less, and the button is there all the same.
-    if let Ok(path) = shield.build() {
-        window.paint_path(path, color);
-    }
+    let shield = match filled {
+        true => fill(at, color),
+        false => outline(at, color, BorderStyle::Solid),
+    };
+    window.paint_quad(shield.corner_radii(corners));
 }
