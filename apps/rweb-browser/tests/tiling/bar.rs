@@ -7,6 +7,7 @@ use gpui_kit::{Modifiers, ScrollDelta, point};
 use rweb_browser::bsp::{STAGE_PAD_PX, TileRect};
 use rweb_browser::desks::DockEdge;
 
+use super::gestures::popover;
 use super::*;
 
 /// The parts of a header that can be told by their ids, from the left.
@@ -508,7 +509,7 @@ async fn a_button_of_the_chrome_leaves_the_focus_where_it_was(cx: &mut TestAppCo
     let (h, tabs) = squares(cx, &server, &["/tall", "/draft"]).await;
     let tab = tabs[1];
     resize(&h, cx, 1400., 700.);
-    let buttons = ["lock", "engine-badge", "engine-badge", "devtools-toggle"];
+    let buttons = ["lock", "devtools-toggle"];
     click(&h, cx, tab, "draft");
     h.press(cx, "home", 1);
     h.press(cx, "right", 2);
@@ -520,6 +521,13 @@ async fn a_button_of_the_chrome_leaves_the_focus_where_it_was(cx: &mut TestAppCo
         assert_eq!(field_with_focus(&h, cx), field, "{id}");
         assert_eq!(in_field(&h, cx, &field), caret, "{id}");
     }
+    // What the badge opens has it, until it is closed.
+    push(&h, cx, tab, "engine-badge");
+    assert!(popover(&h, cx));
+    h.press(cx, "escape", 1);
+    assert!(!popover(&h, cx));
+    assert_eq!(field_with_focus(&h, cx), field);
+    assert_eq!(in_field(&h, cx, &field), caret);
     h.types(cx, "x");
     assert_eq!(in_field(&h, cx, &field).0, "fixrst");
 
@@ -633,8 +641,12 @@ async fn a_button_of_a_header_acts_for_its_own_square(cx: &mut TestAppContext) {
     let asked = ["/draft", "/tall"].map(|path| server.requests_to(path));
     assert_eq!(asked, [2, 1]);
     press(&h, cx, "engine-badge");
-    assert!(at(&h, cx, one, "engine-info").is_some());
-    push(&h, cx, one, "engine-info-close");
+    assert!(popover(&h, cx));
+    // It says what is known of the page of that square, and is below its header.
+    let popover = h.frame(cx, |w, _| w.find("engine-info").bounds());
+    let of_one = at(&h, cx, one, "header").unwrap();
+    assert!(of_one.left() <= popover.left() && popover.left() < of_one.right());
+    h.frame(cx, |w, cx| w.click("engine-info-close", cx));
     // These two are about the active square: theirs is, then.
     press(&h, cx, "devtools-toggle");
     assert_eq!(active(&h, cx), one);
@@ -1088,14 +1100,16 @@ async fn a_click_on_a_pill_counts_once(cx: &mut TestAppContext) {
         assert_eq!(on_screen(&h, cx).len(), 3);
         assert_eq!(active(&h, cx), two);
         assert_eq!(is_on_screen(&h, cx), [true; 3]);
-        // One that is there already is made the active one, where it is, and what is open over the pages
-        // closes.
+        // While something is open over all of it a click closes that, and does nothing else.
         let was = on_screen(&h, cx);
         push(&h, cx, three, "engine-badge");
-        assert!(h.update(cx, |w, _| w.engine_info_open()));
+        assert!(popover(&h, cx));
+        by_mouse(&h, cx, one);
+        assert_eq!(now(&h, cx), (was.clone(), three));
+        assert!(!popover(&h, cx));
+        // One that is there already is made the active one, where it is.
         click_pill(&h, cx, one);
         assert_eq!(now(&h, cx), (was, one));
-        assert!(!h.update(cx, |w, _| w.engine_info_open()));
         stage(&h, cx, StageMove::DockToBar(two));
         stage(&h, cx, StageMove::Focus(three));
     }

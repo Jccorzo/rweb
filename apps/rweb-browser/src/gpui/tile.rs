@@ -283,9 +283,7 @@ impl BrowserWindow {
         let tab = self.tabs.tab(id)?;
         let room = HeaderRoom::of(width);
         let bar = tab.url_bar();
-        let loading = matches!(bar, UrlBar::Loading { .. })
-            || matches!(tab.load_state(), LoadState::Loading { .. })
-            || tab.answering();
+        let loading = matches!(bar, UrlBar::Loading { .. }) || tab.is_busy();
         let beside_active = id != self.active_id() && self.tabs.desks().on_screen().len() > 1;
         let stop = loading.then(|| {
             sign_button("stop", "✕", "Stop", colors)

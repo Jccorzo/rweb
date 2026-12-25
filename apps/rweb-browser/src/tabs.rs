@@ -32,7 +32,7 @@ use crate::desks::{ContextRefused, Desks, StageEffect, StageMove, StageRefused};
 use crate::embedder::BrowserEmbedder;
 use crate::find::{StageFind, StageFindEvent, StageSearch};
 use crate::flight::{FlightDir, flights};
-use crate::tab::{BrowserTab, LoadState, Nav, Revision, Slot};
+use crate::tab::{BrowserTab, Nav, Revision, Slot};
 use crate::web::{TabKey, WebProfile, WebSurfaces};
 
 pub use asking::{Chip, ChipState, Followed, Launched, NotLaunched, Place};
@@ -61,7 +61,7 @@ impl Moved {
 pub enum Meanwhile {
     /// Its page asks for a permission, and waits until the user answers.
     Asks,
-    /// Its page loads.
+    /// Its page loads, or the service of its conversation answers.
     Loads,
 }
 
@@ -347,8 +347,7 @@ impl Tabs {
         if tab.prompt().is_some() {
             return Some(Meanwhile::Asks);
         }
-        let loads = matches!(tab.load_state(), LoadState::Loading { .. });
-        loads.then_some(Meanwhile::Loads)
+        tab.is_busy().then_some(Meanwhile::Loads)
     }
 
     /// Whether a page of a tab on desk `desk` asks for a permission.

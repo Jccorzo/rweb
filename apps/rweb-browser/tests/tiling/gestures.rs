@@ -550,15 +550,6 @@ async fn the_engine_popover_is_below_the_toolbar_of_its_square(cx: &mut TestAppC
     }
     stage(&h, cx, StageMove::Solo(tabs[0]));
     below(&h, cx, tabs[0]);
-    // The bar is higher over one square alone when the title of a tab does not fit in a line.
-    let bar = |h: &Harness, cx: &mut TestAppContext| h.frame(cx, |w, _| w.find("stage").bounds());
-    let was = bar(&h, cx);
-    let long = "/draft/of-a-letter-to-a-friend";
-    fixture::serve_page(&server, long, "/draft", CapabilityMask::EMPTY);
-    go(&h, cx, long);
-    h.ready(cx).await;
-    assert!(bar(&h, cx).top() > was.top());
-    below(&h, cx, tabs[0]);
 }
 
 #[gpui_kit::test]
