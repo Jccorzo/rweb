@@ -941,7 +941,9 @@ Nothing is on crates.io; every crate has `publish = false`.
   - the text of a document is a column of at most 820 pixels in the browser, 760 before;
   - find goes through every document and every interactive page on the stage (`docs/BROWSER.md`, "Find and
     copy"). Its row is the window's, above the stage; each header says how much was found in its
-    square, and enter goes from match to match through all of them. While the user types only the active
+    square, or that it was not searched, as an HTML page or a 3D scene. The row says which hit of how many
+    is the current one, and how many pages were left out. Enter goes from match to match through all of
+    them. While the user types only the active
     square scrolls. `BrowserWindow::find_text`, `find_step` and `close_find` do the same for a program;
   - what is found in an interactive page is marked in its texts and moves nothing there. A match gone to
     comes into view through every container it is in, and stays the current one while the page changes

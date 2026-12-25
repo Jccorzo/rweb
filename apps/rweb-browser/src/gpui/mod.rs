@@ -504,7 +504,7 @@ impl BrowserWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let find_input = cx.new(|cx| InputState::new(window, cx).placeholder("Find in page"));
+        let find_input = cx.new(|cx| InputState::new(window, cx));
         let (view, own) = (cx.weak_entity(), window.window_handle());
         let keys = cx.intercept_keystrokes(move |event, window, cx| {
             if window.window_handle() != own {
@@ -1020,7 +1020,7 @@ impl Render for BrowserWindow {
             .min_h_0()
             .flex()
             .flex_col()
-            .children(self.render_find(cx))
+            .children(self.render_find(window, cx))
             .child(stage)
             .children(self.render_devtools(window))
             .into_any_element();

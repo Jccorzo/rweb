@@ -303,9 +303,17 @@ async fn find_steps_through(cx: &mut TestAppContext, kinds: [Kind; 2]) {
                 assert!(seen.contains(&at[n]), "{case}");
             }
         }
-        assert_eq!(row(h, cx).as_deref(), Some("8 hits · 2 squares"));
-        assert_eq!(said(h, cx, one).as_deref(), Some("3 hits"));
-        assert_eq!(said(h, cx, two).as_deref(), Some("5 hits"));
+        // The row counts the place through both squares, and each header its own.
+        let place = n + 1 + if tab == one { 0 } else { 3 };
+        let says = format!("{place} of 8 hits · 2 squares");
+        assert_eq!(row(h, cx).as_deref(), Some(&*says));
+        for (id, all) in [(one, 3), (two, 5)] {
+            let says = match id == tab {
+                true => format!("{} of {all}", n + 1),
+                false => format!("{all} hits"),
+            };
+            assert_eq!(said(h, cx, id).as_deref(), Some(&*says));
+        }
         assert_eq!(active(h, cx), one, "the user types there");
     };
     check(&h, cx, current);
@@ -357,19 +365,19 @@ async fn one_match_is_the_current_one_whoever_goes_to_it(cx: &mut TestAppContext
     assert_eq!(row(&h, cx).as_deref(), Some("3 of 5"));
     // It is in the bar while the user goes to one elsewhere, and has none when it is back.
     stage(&h, cx, StageMove::Solo(one));
-    assert_eq!(row(&h, cx).as_deref(), Some("3 matches"));
+    assert_eq!(row(&h, cx).as_deref(), Some("3 hits"));
     assert_eq!(marks(&h, cx, two), (5, Some(2)));
     assert_eq!(next(&h, cx), [Some(0), None]);
     assert_eq!(row(&h, cx).as_deref(), Some("1 of 3"));
     stage(&h, cx, StageMove::Solo(two));
-    assert_eq!(row(&h, cx).as_deref(), Some("5 matches"));
+    assert_eq!(row(&h, cx).as_deref(), Some("5 hits"));
     // Nor one on another desk.
     assert_eq!(next(&h, cx), [None, Some(0)]);
     stage(&h, cx, StageMove::AddDesk);
     server.answer("/three", scripted::Answer::frames(&orders("/three", &[9])));
     go(&h, cx, "/three");
     h.ready(cx).await;
-    assert_eq!(row(&h, cx).as_deref(), Some("1 match"));
+    assert_eq!(row(&h, cx).as_deref(), Some("1 hit"));
     assert_eq!(next(&h, cx), [None, None]);
     assert_eq!(row(&h, cx).as_deref(), Some("1 of 1"));
     // A document that is searched for something else by itself is none of find's.
@@ -413,30 +421,30 @@ async fn find_goes_on_when_a_page_is_left(cx: &mut TestAppContext) {
     // An interactive one, which says how much is in it.
     fixture::serve(&server, "/links", "/links", CapabilityMask::EMPTY);
     h.update(cx, |w, cx| w.find_text("next page", cx));
-    assert_eq!(row(&h, cx).as_deref(), Some("no matches"));
+    assert_eq!(row(&h, cx).as_deref(), Some("No hits"));
     h.update(cx, |w, cx| w.click_link("/links", cx));
     h.ready(cx).await;
     assert_eq!(row(&h, cx).as_deref(), Some("1 hit · 1 square"));
     assert_eq!(said(&h, cx, one).as_deref(), Some("1 hit"));
-    assert_eq!(said(&h, cx, two).as_deref(), Some("0 hits"));
+    assert_eq!(said(&h, cx, two).as_deref(), Some("No hits"));
     // An empty tab, in which nothing can be searched, and the tab before again.
     h.update(cx, |w, cx| w.find_text("order", cx));
     stage(&h, cx, StageMove::Focus(two));
     h.press(cx, "secondary-t", 1);
     let empty = active(&h, cx);
     assert_eq!(query(&h, cx).as_deref(), Some("order"));
-    assert_eq!(row(&h, cx).as_deref(), Some(""));
+    assert_eq!(row(&h, cx).as_deref(), Some("No page to search."));
     assert_eq!(said(&h, cx, empty), None);
     let index = h.update(cx, |w, _| w.tabs().index_of(two)).unwrap();
     h.update(cx, |w, cx| w.select_tab(index, cx));
-    assert_eq!(row(&h, cx).as_deref(), Some("5 matches"));
+    assert_eq!(row(&h, cx).as_deref(), Some("5 hits"));
     // Another desk.
     stage(&h, cx, StageMove::AddDesk);
-    assert_eq!(row(&h, cx).as_deref(), Some(""));
+    assert_eq!(row(&h, cx).as_deref(), Some("No page to search."));
     server.answer("/there", scripted::Answer::frames(&orders("/there", &[1])));
     go(&h, cx, "/there");
     h.ready(cx).await;
-    assert_eq!(row(&h, cx).as_deref(), Some("1 match"));
+    assert_eq!(row(&h, cx).as_deref(), Some("1 hit"));
     // One that is searched for something else meanwhile is searched for that when it is back.
     h.update(cx, |w, cx| w.find_text("row 1", cx));
     stage(&h, cx, StageMove::SwitchDesk(0));
@@ -507,7 +515,13 @@ async fn a_page_fetched_ahead_is_searched_again_as_its_load_takes_over(cx: &mut 
         let said = cx.update_window(h.window, |_, w, _| {
             w.find("hits").label().map(str::to_owned)
         });
-        assert_eq!(said.unwrap(), Some(rweb_browser::find::hits(matches)));
+        assert_eq!(
+            said.unwrap(),
+            Some(match matches {
+                1 => "1 hit".to_owned(),
+                n => format!("{n} hits"),
+            })
+        );
     }
 }
 
@@ -1082,7 +1096,7 @@ async fn a_page_that_changes_keeps_its_current_match(cx: &mut TestAppContext) {
         let label = row(&h, cx).unwrap();
         match found.1 {
             Some(n) => assert_eq!(label, format!("{} of {}", n + 1, found.0)),
-            None => assert_eq!(label, format!("{} matches", found.0)),
+            None => assert_eq!(label, format!("{} hits", found.0)),
         }
     }
     // The one that had words put before it is a match like any other.
@@ -1191,7 +1205,7 @@ async fn a_page_has_no_current_match_once_one_is_elsewhere(cx: &mut TestAppConte
     assert_eq!(current(&h, cx, two), Some(0));
     stage(&h, cx, StageMove::Solo(one));
     assert_eq!(current(&h, cx, one), None);
-    assert_eq!(row(&h, cx).as_deref(), Some("3 matches"));
+    assert_eq!(row(&h, cx).as_deref(), Some("3 hits"));
     assert_eq!(
         marks_seen(&h, cx, one).1.len(),
         1,
@@ -1236,24 +1250,116 @@ async fn what_find_marked_in_a_page_goes_with_its_query(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
-async fn an_html_page_and_an_empty_tab_count_for_nothing(cx: &mut TestAppContext) {
+async fn find_says_what_it_did_not_search(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
     let (h, views) = super::web_views::html_squares_of(cx, &server).await;
     stage(&h, cx, StageMove::Open { beside: None });
     let empty = active(&h, cx);
-    let nothing = [views[0].0, views[1].0, empty];
+    let left_out = [views[0].0, views[1].0];
     h.press(cx, "secondary-f", 1);
     h.types(cx, "page");
-    assert_eq!(row(&h, cx).as_deref(), Some(""));
+    let says = "These pages cannot be searched.";
+    assert_eq!(row(&h, cx).as_deref(), Some(says));
     h.press(cx, "enter", 1);
-    // A page beside them is found in as if they were not there.
+    // A page beside them is found in, and they are named.
     let page = scripted::Answer::frames(&orders_in(Interactive, "/page", &ONE));
     server.answer("/page", page);
     let page = beside(&h, cx, "/page").await;
     h.press(cx, "enter", 1);
-    assert_eq!(row(&h, cx).as_deref(), Some("200 hits · 1 square"));
+    let says = "1 of 200 hits · 1 square · 2 web pages not searched";
+    assert_eq!(row(&h, cx).as_deref(), Some(says));
     assert_eq!(known(&h, cx, page), Some((200, Some(0))));
-    for tab in nothing {
-        assert_eq!((known(&h, cx, tab), said(&h, cx, tab)), (None, None));
+    for tab in left_out {
+        let says = Some("not searched".to_owned());
+        assert_eq!((known(&h, cx, tab), said(&h, cx, tab)), (None, says));
     }
+    // The tab without a page is none that was left out. A scene is no web page.
+    assert_eq!((known(&h, cx, empty), said(&h, cx, empty)), (None, None));
+    stage(&h, cx, StageMove::Focus(empty));
+    let camera =
+        rweb::scene::Camera3d::perspective(45.0).orbit(rweb::scene::OrbitControls::default());
+    let scene = rweb::data::PageData::Scene(Box::new(rweb::scene::Scene3dDesc::new(camera)));
+    let scene = scripted::Answer::frames(&scripted::data_page("/scene", &scene));
+    server.answer("/scene", scene);
+    go(&h, cx, "/scene");
+    h.ready(cx).await;
+    let says = "1 of 200 hits · 1 square · 3 pages not searched";
+    assert_eq!(row(&h, cx).as_deref(), Some(says));
+    // Its header has room to say so once it is wide enough.
+    stage(&h, cx, StageMove::Solo(empty));
+    let says = "This page cannot be searched.";
+    assert_eq!(row(&h, cx).as_deref(), Some(says));
+    assert_eq!(said(&h, cx, empty).as_deref(), Some("not searched"));
+}
+
+/// Where the current hit is, the header of its square stands out; and what cannot be done looks so.
+#[gpui_kit::test]
+async fn find_shows_where_the_user_is_and_what_can_be_done(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, [one, two]) = articles(cx, &server).await;
+    // The empty field says what is searched.
+    let hint = |h: &Harness, cx: &mut TestAppContext| {
+        drawn(h, cx);
+        h.update(cx, |w, cx| {
+            let field = w.find_field().read(cx).presentation();
+            field.placeholder().to_string()
+        })
+    };
+    h.press(cx, "secondary-f", 1);
+    assert_eq!(hint(&h, cx), "Find in these pages");
+    stage(&h, cx, StageMove::Solo(one));
+    assert_eq!(hint(&h, cx), "Find in this page");
+    pull(&h, cx, two);
+    assert_eq!(hint(&h, cx), "Find in these pages");
+
+    // The count in the header of a square has a ground while the current hit is in it.
+    let ground = |h: &Harness, cx: &mut TestAppContext, tab: TabKey| {
+        let at = in_square(h, cx, tab, |s, _| s.find("hits").bounds());
+        h.frame(cx, |w, _| {
+            let at = at.scale(w.scale_factor());
+            let mut quads = w.painted_quads().into_iter();
+            quads.any(|q| q.bounds == at && !q.background.is_transparent())
+        })
+    };
+    let steps = |h: &Harness, cx: &mut TestAppContext| {
+        drawn(h, cx);
+        h.frame(cx, |w, _| {
+            ["find-previous", "find-next"].map(|id| w.find(id).label().map(str::to_owned))
+        })
+    };
+    h.update(cx, |w, cx| w.find_text("order", cx));
+    let on = |h: &Harness, cx: &mut TestAppContext| [one, two].map(|tab| ground(h, cx, tab));
+    let first = active(&h, cx);
+    assert_eq!(on(&h, cx), [first == one, first == two]);
+    h.press(cx, "shift-enter", 1);
+    assert_ne!(on(&h, cx), [first == one, first == two]);
+    let says = ["Previous hit (Shift+Enter)", "Next hit (Enter)"];
+    assert_eq!(steps(&h, cx), says.map(|says| Some(says.to_owned())));
+
+    // Tab goes from the field to the buttons that do something: all three, or the last alone.
+    let stops = |h: &Harness, cx: &mut TestAppContext| {
+        h.press(cx, "secondary-f", 1);
+        let mut stops = Vec::new();
+        for _ in 0..40 {
+            h.press(cx, "tab", 1);
+            drawn(h, cx);
+            stops.extend(h.frame(cx, |w, _| {
+                let mut buttons = ["find-previous", "find-next", "find-close"].into_iter();
+                // The one the keyboard is at has a border, a faint one where the button is faint.
+                buttons.find(|id| {
+                    let at = w.find(*id).bounds();
+                    boxes_at(w, at).iter().any(|q| q.border_color.a > 0.2)
+                })
+            }));
+            if stops.last() == Some(&"find-close") {
+                break;
+            }
+        }
+        stops
+    };
+    assert_eq!(stops(&h, cx), ["find-previous", "find-next", "find-close"]);
+    h.update(cx, |w, cx| w.find_text("no such word", cx));
+    assert_eq!(row(&h, cx).as_deref(), Some("No hits"));
+    assert_eq!(on(&h, cx), [false, false]);
+    assert_eq!(stops(&h, cx), ["find-close"]);
 }

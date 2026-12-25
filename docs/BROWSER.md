@@ -561,7 +561,7 @@ the devtools drawer are the window's.
 3. **Header.** One row, as high whatever it shows. Back, forward and reload, which show while the
    pointer is on the header or the keyboard has them, and stop in the place of reload while something
    loads; the URL bar; find and devtools; while find is open, how much it found in this square
-   (`3 hits`); the lock (nothing of a locked page goes to a service); a button that shows this square
+   (`3 hits`, or `2 of 3`, or that it was `not searched`); the lock (nothing of a locked page goes to a service); a button that shows this square
    alone, or, when it is alone, the tabs in the bar beside it; and one that puts the square in the bar. Of several squares the active one has the header that is easiest to
    read. In a narrow one parts are left out, one after the other (`rweb_browser::header::HeaderRoom`):
    find and devtools, the button for the bar, that for the square alone, the path, back, forward and
@@ -931,10 +931,15 @@ There is one query for every square on the [stage](#desks-and-the-stage). It is 
 document and each interactive page on screen, whatever the case of the letters, and all that is found is
 marked.
 
-- **What was found.** The find row says `2 of 7` where one square is on screen, or `7 matches` while no
-  match is the current one; with several squares it says `7 hits · 2 squares`, and each header says how
-  much is in its own. A square that shows nothing that can be searched (an HTML page, a scene, an empty
-  tab) counts for nothing.
+- **What was found.** The find row says `3 of 7` where one square is on screen, or `7 hits` while none
+  is the current one; with several squares it says `3 of 7 hits · 2 squares`, counted through them in
+  their order. Each header says it of its own square: `2 of 3` where the current hit is, on a ground of
+  its own, and `3 hits` elsewhere. Without a hit (`No hits`) the buttons for the next and the previous
+  one do nothing.
+- **What was not searched.** Find sees neither into an HTML page nor into a 3D scene. The header of such a
+  square says `not searched`, and the row adds how many there are, `2 web pages not searched`, so that
+  nobody takes them for pages without a hit. Where nothing else is on screen it says `This page cannot be
+  searched.` A tab without a page is none that was left out.
 - **While the user types** the active square goes to its first match from where they are reading, or to
   the first of all when there is none from there on. No other square scrolls.
 - **Enter and shift-enter** in the field, or the buttons of the row, go to the next and the previous

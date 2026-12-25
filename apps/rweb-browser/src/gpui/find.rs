@@ -20,8 +20,9 @@ use rweb_flow::gpui::DocumentFlow;
 
 use super::theme::{FIND_PX, chrome_button, on_paper};
 use super::{BrowserWindow, TabUi};
-use crate::find::{STAGE_FIND, StageFindEvent, StageSearch, find_in_page, hits};
+use crate::find::{NotSearched, STAGE_FIND, Searched, StageFindEvent, StageSearch, find_in_page};
 use crate::page::PageFrame;
+use crate::tab::{BrowserTab, Slot};
 use crate::web::TabKey;
 
 /// Where find goes in a page.
@@ -62,6 +63,12 @@ impl BrowserWindow {
     /// Whether find is open.
     pub(super) fn find_is_open(&self) -> bool {
         self.tabs.stage_find().query().is_some()
+    }
+
+    /// The find field.
+    #[cfg(feature = "gpui-test")]
+    pub fn find_field(&self) -> &Entity<InputState> {
+        &self.find_input
     }
 
     /// Opens find and gives its field the focus, with what it holds from before selected: that is
@@ -135,17 +142,23 @@ impl BrowserWindow {
             let Some(ui) = ui.filter(|ui| ui.drawn == Some(search.revision)) else {
                 continue;
             };
+            let scene = ui.scene.is_some();
             if ui.shows_document() {
                 let mark = |d: &mut DocumentFlow, cx: &mut Context<DocumentFlow>| {
                     d.mark_find(&search.query, STAGE_FIND, cx)
                 };
                 let summary = ui.document.update(cx, mark);
-                self.searched(search, Some(summary), cx);
+                self.searched(search, Searched::Found(summary), cx);
             } else if let Some(page) = self.interactive_page(search.tab) {
                 self.search_page(search.tab, &page, cx);
             } else {
-                // An HTML page, a scene and an empty tab have nothing to search.
-                self.searched(search, None, cx);
+                let slot = self.tabs.tab(search.tab).map(BrowserTab::slot);
+                let searched = match slot {
+                    Some(Slot::Web(_)) => Searched::LeftOut(NotSearched::HtmlPage),
+                    _ if scene => Searched::LeftOut(NotSearched::Scene),
+                    _ => Searched::NoPage,
+                };
+                self.searched(search, searched, cx);
             }
         }
     }
@@ -159,7 +172,7 @@ impl BrowserWindow {
         };
         ui.mark(page, &search.query);
         let summary = ui.marked();
-        self.searched(search, Some(summary), cx);
+        self.searched(search, Searched::Found(summary), cx);
     }
 
     /// A frame noted where the texts of the interactive page of tab `id` are, which find waited for to
@@ -212,7 +225,7 @@ impl BrowserWindow {
             query,
             revision,
         };
-        self.searched(search, Some(summary), cx);
+        self.searched(search, Searched::Found(summary), cx);
     }
 
     /// The document of tab `id` says that what is found in it is something else, or which match is the
@@ -223,8 +236,10 @@ impl BrowserWindow {
             return;
         };
         let flow = ui.document.read(cx).flow();
-        let summary = Some(flow.find_summary());
-        if flow.finder().query() != Some((query, STAGE_FIND)) || self.tabs.found_in(id) == summary {
+        let summary = flow.find_summary();
+        if flow.finder().query() != Some((query, STAGE_FIND))
+            || self.tabs.found_in(id) == Some(summary)
+        {
             return;
         }
         let Some(revision) = ui.drawn else { return };
@@ -233,20 +248,15 @@ impl BrowserWindow {
             query: query.to_owned(),
             revision,
         };
-        self.searched(search, summary, cx);
+        self.searched(search, Searched::Found(summary), cx);
         cx.notify();
     }
 
-    /// `summary` came of `search`. Everything found in a square goes through here, for of all matches
+    /// `searched` came of `search`. Everything found in a square goes through here, for of all matches
     /// one at most is the current one: when it is in this square, no other page has one any more, on
     /// whatever desk its tab is.
-    fn searched(
-        &mut self,
-        search: StageSearch,
-        summary: Option<FindSummary>,
-        cx: &mut Context<Self>,
-    ) {
-        if summary.is_some_and(|s| s.current.is_some()) {
+    fn searched(&mut self, search: StageSearch, searched: Searched, cx: &mut Context<Self>) {
+        if searched.is_current() {
             for (_, ui) in self.ui.iter_mut().filter(|(id, _)| **id != search.tab) {
                 ui.at_mark = None;
                 if ui.document.read(cx).flow().finder().current().is_some() {
@@ -255,7 +265,7 @@ impl BrowserWindow {
             }
         }
         self.tabs
-            .apply_find(StageFindEvent::Summary { search, summary });
+            .apply_find(StageFindEvent::Summary { search, searched });
     }
 
     /// An event of the find field.
@@ -279,12 +289,39 @@ impl BrowserWindow {
     /// The find row, while find is open: above the stage, of the same height always. What was found is
     /// said before the field, so that this stays where it is while it is typed in; both give way in a
     /// narrow window, and the buttons do not.
-    pub(super) fn render_find(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_find(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         if !self.find_is_open() {
             return None;
         }
+        self.hint_find(window, cx);
         let colors = self.colors();
-        let label = SharedString::from(self.tabs.find_label());
+        let total = self.tabs.find_total();
+        let hits = total.is_some_and(|total| total.hits > 0);
+        let said = total.map(|total| {
+            div()
+                .flex()
+                .flex_row()
+                .justify_end()
+                .child(
+                    div()
+                        .when(total.is_nothing(), |d| d.text_color(colors.error))
+                        .child(total.found()),
+                )
+                .children(total.left_out().map(|pages| format!("\u{a0}· {pages}")))
+        });
+        // Where there is no hit to go to they are no stops of Tab.
+        let step = |id, sign, label, forward| {
+            let button = chrome_button(id, sign, label, colors);
+            let go = cx.listener(move |this, _, _, cx| this.find_step(forward, cx));
+            match hits {
+                true => button.on_click(go).into_any_element(),
+                false => button.tab_stop(false).opacity(0.35).into_any_element(),
+            }
+        };
         Some(
             div()
                 .id("find-bar")
@@ -303,14 +340,13 @@ impl BrowserWindow {
                     div()
                         .id("find-count")
                         .test_support()
-                        .aria_label(label.clone())
+                        .aria_label(self.tabs.find_label())
                         .flex_1()
                         .min_w_0()
                         .overflow_hidden()
                         .whitespace_nowrap()
-                        .text_right()
                         .text_size(px(12.))
-                        .child(label),
+                        .children(said),
                 )
                 .child(
                     div()
@@ -322,27 +358,27 @@ impl BrowserWindow {
                         .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
                         .child(Input::new(&self.find_input)),
                 )
+                .child(step(
+                    "find-previous",
+                    "↑",
+                    "Previous hit (Shift+Enter)",
+                    false,
+                ))
+                .child(step("find-next", "↓", "Next hit (Enter)", true))
                 .child(
-                    chrome_button("find-previous", "↑", "Previous match", colors)
-                        .on_click(cx.listener(|this, _, _, cx| this.find_step(false, cx))),
-                )
-                .child(
-                    chrome_button("find-next", "↓", "Next match", colors)
-                        .on_click(cx.listener(|this, _, _, cx| this.find_step(true, cx))),
-                )
-                .child(
-                    chrome_button("find-close", "×", "Close find", colors)
+                    chrome_button("find-close", "×", "Close find (Esc)", colors)
                         .on_click(cx.listener(|this, _, _, cx| this.close_find(cx))),
                 )
                 .into_any_element(),
         )
     }
 
-    /// How much was found in the square of tab `id`: nothing while it was not searched for anything,
-    /// or cannot be.
+    /// What find says of the square of tab `id`: how much was found in it, and which of that is the
+    /// current match, where it stands out from the other squares; or that it was not searched.
     pub(super) fn render_hits(&self, id: TabKey) -> Option<AnyElement> {
-        let found = self.tabs.found_in(id)?;
-        let text = SharedString::from(hits(found.matches));
+        let searched = self.tabs.searched(id)?;
+        let text = SharedString::from(searched.label()?);
+        let colors = self.colors();
         Some(
             div()
                 .id("hits")
@@ -350,9 +386,29 @@ impl BrowserWindow {
                 .aria_label(text.clone())
                 .flex_none()
                 .text_size(px(12.))
-                .text_color(self.colors().faint)
+                .map(|d| match searched.is_current() {
+                    true => d
+                        .px(px(5.))
+                        .rounded(px(4.))
+                        .bg(colors.line)
+                        .text_color(colors.text),
+                    false => d.text_color(colors.faint),
+                })
                 .child(text)
                 .into_any_element(),
         )
+    }
+
+    /// Has the empty find field say what is searched: this page, or these.
+    fn hint_find(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let hint = match self.tabs.desks().on_screen().len() > 1 {
+            true => "Find in these pages",
+            false => "Find in this page",
+        };
+        self.find_input.update(cx, |s, cx| {
+            if s.presentation().placeholder() != hint {
+                s.set_placeholder(hint, window, cx);
+            }
+        });
     }
 }

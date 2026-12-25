@@ -24,7 +24,7 @@ use crate::address::Address;
 use crate::ahead::{Ahead, MayGo, NotAhead};
 use crate::desks::{ContextRefused, Desks, StageEffect, StageMove, StageRefused};
 use crate::embedder::BrowserEmbedder;
-use crate::find::{StageFind, StageFindEvent, StageSearch};
+use crate::find::{Searched, StageFind, StageFindEvent, StageHits, StageSearch};
 use crate::flight::{FlightDir, flights};
 use crate::tab::{BrowserTab, LoadState, Nav, Revision, Slot};
 use crate::web::{TabKey, WebProfile, WebSurfaces};
@@ -203,7 +203,7 @@ impl Tabs {
 
     /// The searches the window still has to make for the find through the stage: of each square on
     /// screen that was not searched for the query since what it shows may have changed. It answers
-    /// each with [`StageFindEvent::Summary`], also where nothing can be searched.
+    /// each with [`StageFindEvent::Summary`], also where there is nothing to search.
     pub fn to_search(&self) -> Vec<StageSearch> {
         self.find.to_search(&self.shown())
     }
@@ -213,9 +213,19 @@ impl Tabs {
         self.find.found_in(tab, &self.shown())
     }
 
-    /// What the find through the stage found in all of it ([`StageFind::label`]).
+    /// What came of searching square `tab` as it is now, once it was ([`StageFind::searched`]).
+    pub fn searched(&self, tab: TabKey) -> Option<Searched> {
+        self.find.searched(tab, &self.shown())
+    }
+
+    /// What the find through the stage found in all of it ([`StageFind::total`]).
+    pub fn find_total(&self) -> Option<StageHits> {
+        self.find.total(&self.shown())
+    }
+
+    /// The same in words; nothing while there is nothing to say.
     pub fn find_label(&self) -> String {
-        self.find.label(&self.shown())
+        self.find_total().map(|t| t.to_string()).unwrap_or_default()
     }
 
     /// The match the find through the stage goes to next, or before that when not `forward`, and
