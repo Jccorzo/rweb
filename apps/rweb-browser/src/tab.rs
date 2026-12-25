@@ -1142,8 +1142,8 @@ impl BrowserTab {
     /// Queues `url` for the system browser; the notice line says so (and it is returned).
     fn send_out(&mut self, url: &str) -> String {
         let note = match self.web.open_externally(url) {
-            Ok(()) => format!("{url} opened in the system browser"),
-            Err(e) => format!("{url} could not be opened in the system browser: {e}"),
+            Ok(()) => format!("Opened in the system browser: {url}"),
+            Err(e) => format!("Not opened in the system browser ({e}): {url}"),
         };
         self.notice = Some(note.clone());
         note
@@ -1710,7 +1710,7 @@ impl BrowserTab {
                 None
             }
             NavigationVerdict::Block { url, reason } => {
-                self.notice = Some(format!("{url} was not opened: {}", reason.explain()));
+                self.notice = Some(format!("Not opened: {} {url}", reason.explain()));
                 None
             }
             NavigationVerdict::RefuseFrame { reason } => {
@@ -1728,7 +1728,7 @@ impl BrowserTab {
     /// the surface closes, and the Rust engine opens `url` in cookie context `site`.
     fn hand_back(&mut self, surface: SurfaceId, url: &str, site: SiteContext) -> Option<Nav> {
         let Ok(address) = Address::parse(url) else {
-            self.notice = Some(format!("{url} cannot be opened here"));
+            self.notice = Some(format!("This address cannot be opened here: {url}"));
             return None;
         };
         let from = self.current_url();
@@ -1793,7 +1793,7 @@ impl BrowserTab {
                 match verdict {
                     NavigationVerdict::Proceed => {
                         if let Err(e) = self.web.navigate(surface, &url) {
-                            self.notice = Some(format!("{url} was not opened: {e}"));
+                            self.notice = Some(format!("Not opened ({e}): {url}"));
                         }
                         None
                     }
@@ -1825,7 +1825,9 @@ impl BrowserTab {
         }
     }
 
-    /// The notice line, if any (cleared by the next navigation or [`BrowserTab::dismiss_notice`]).
+    /// The notice line, if any (cleared by the next navigation or [`BrowserTab::dismiss_notice`]). The
+    /// browser's own words come first in it, for a row may have no room for more than its beginning:
+    /// what a page or its server has a say in, such as an address, comes after them.
     pub fn notice(&self) -> Option<&str> {
         self.notice.as_deref()
     }

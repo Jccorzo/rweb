@@ -240,11 +240,11 @@ fn a_navigation_the_policy_stops_in_a_surface_is_cancelled_and_said() {
         NavigationResponse::Cancel
     );
     assert!(tab.serve_web().is_none());
-    assert!(
-        tab.notice().unwrap().contains("does not allow HTML pages"),
-        "{:?}",
-        tab.notice()
-    );
+    // The browser's words come first: the site may have chosen an address as long as the row.
+    let notice = tab.notice().unwrap();
+    assert!(notice.starts_with("Not opened: "), "{notice}");
+    assert!(notice.contains("does not allow HTML pages"), "{notice}");
+    assert!(notice.ends_with("https://unlisted.test/x"), "{notice}");
     assert_eq!(surface.current_url(), Some(idp.url("/doc")));
     assert!(!surface.is_closed());
     // A frame of the app's own origin inside the page is refused; the page stays.

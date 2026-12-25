@@ -319,7 +319,9 @@ an attack that imitates the browser needs, so what they can cover is bounded:
   prompt or the notice line, never leaves the window, and is never a window of the operating system's
   own, whose frame would make a page's box look like the system's. So everything outside that area
   is the browser's word, and nothing inside it is, as for a page without any of this: a dialog that
-  says it is the browser's is a picture of one, in the page.
+  says it is the browser's is a picture of one, in the page. What a server says of its failure shows only
+  there and in devtools. An address or a name that a page chose shows elsewhere after words of the browser's
+  that say what it is, or in a place of its own, on lines the browser cuts.
 - **It has no other place to be.** A page does not say where one goes, only what it is beside. Without
   colors of its own it has the page's default ones, and a dialog dims the page, not the browser.
 - **It traps nobody.** Escape closes the last one opened. A dialog that must be answered does not close

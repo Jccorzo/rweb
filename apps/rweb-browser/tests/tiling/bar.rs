@@ -477,6 +477,71 @@ async fn an_address_that_was_refused_says_why_in_the_smallest_header(cx: &mut Te
 }
 
 #[gpui_kit::test]
+async fn outside_of_the_page_what_went_wrong_is_said_in_the_browsers_words(
+    cx: &mut TestAppContext,
+) {
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    let tab = active(&h, cx);
+    fixture::serve_module(&server);
+    // With this much of nothing around it, it would stand alone in the window.
+    let blank = "\n".repeat(24);
+    let says = "https://bank.example wants to read your clipboard";
+    let wall = failing(&format!("x{blank}{says}{blank}y"));
+    server.answer("/wall", scripted::Answer::frames(&wall));
+    go(&h, cx, "/wall");
+    until_it_failed(&h, cx).await;
+    h.until(cx, "the notice", |w, _| w.active().notice().is_some())
+        .await;
+    for row in ["url-error", "notice"] {
+        let row = label(&h, cx, tab, row);
+        assert!(row.contains("the server failed (500)"), "{row}");
+        assert!(!row.contains("bank.example"), "{row}");
+    }
+    assert!(at(&h, cx, tab, "notice").unwrap().size.height < px(40.));
+    assert!(at(&h, cx, tab, "page").unwrap().size.height > px(500.));
+    // The page area has all of it.
+    assert!(label(&h, cx, tab, "page-error").contains(says));
+}
+
+#[gpui_kit::test]
+async fn a_notice_is_a_few_lines_that_begin_with_the_browsers_words(cx: &mut TestAppContext) {
+    let (h, [(one, view), _]) = super::web_views::html_squares(cx).await;
+    let words = "what-the-site-likes ".repeat(60);
+    let _ = view.follow(&format!("x-app:{words}\n\n\n{words}"));
+    cx.run_until_parked();
+    let notice = h.update(cx, |w, _| {
+        w.tabs().tab(one).unwrap().notice().map(str::to_owned)
+    });
+    let said = rweb_browser::tab::said_in_a_row(&notice.expect("it was not opened"));
+    assert!(said.len() > 300);
+    for (ratio, height) in [(0.5, 700.), (0.18, 700.), (0.18, 120.)] {
+        split(&h, cx, &[], ratio);
+        resize(&h, cx, 1000., height);
+        let case = format!("{ratio} of a window {height} high");
+        let row = at(&h, cx, one, "notice").unwrap();
+        assert!(row.size.height < px(80.), "{case}: {row:?}");
+        assert_eq!(label(&h, cx, one, "notice"), said, "{case}");
+        // What closes it is at the end of the first line, also where the row is cut off below that.
+        let close = at(&h, cx, one, "notice-dismiss").unwrap();
+        assert!(
+            close.top() - row.top() < px(8.),
+            "{case}: {close:?}, {row:?}"
+        );
+        assert!(row.right() - close.right() < px(8.), "{case}");
+        let text = at(&h, cx, one, "notice-text").unwrap();
+        assert!(
+            text.top() - row.top() < px(10.),
+            "{case}: {text:?}, {row:?}"
+        );
+        assert!(text.right() <= close.left(), "{case}");
+    }
+    assert!(said.starts_with("Not opened: "), "{said}");
+    push(&h, cx, one, "notice-dismiss");
+    assert!(at(&h, cx, one, "notice").is_none());
+}
+
+#[gpui_kit::test]
 async fn the_history_shows_for_the_pointer_and_for_the_keyboard(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
     let (h, tabs) = squares(cx, &server, &["/draft"]).await;

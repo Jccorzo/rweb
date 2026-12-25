@@ -21,11 +21,10 @@ use super::theme::{
 };
 use super::{BrowserWindow, TabModels, images, page, scroll};
 use crate::address::{Address, Security};
-use crate::ai::one_line;
 use crate::desks::{DockEdge, StageMove};
 use crate::header::{HANDLE_PX, HeaderPart, HeaderRoom};
 use crate::scroll::{AreaId, Axis};
-use crate::tab::{BrowserTab, LoadState, PageOutput, PageView};
+use crate::tab::{BrowserTab, LoadState, PageOutput, PageView, said_in_a_row};
 use crate::urlbar::{Progress, UrlBar};
 use crate::web::{TabKey, WebSurfaces};
 
@@ -440,11 +439,7 @@ impl BrowserWindow {
         // It stands in the place of the path, in a header with room for one, or in that of an address there
         // is not. The host gives way to neither: whose page it is matters more.
         let has_path = room.has(HeaderPart::Path);
-        let error = match bar {
-            UrlBar::Failed { error } => Some(one_line(error)),
-            _ => None,
-        };
-        let error = error.filter(|_| has_path || address.is_none());
+        let error = tab.trouble().filter(|_| has_path || address.is_none());
         let error = error.map(SharedString::from);
         let words = |id: &'static str, text: SharedString| {
             let line = div().id(id).test_support();
@@ -762,10 +757,11 @@ impl BrowserWindow {
         ))
     }
 
-    /// What the browser has to say to the user of tab `id`, if anything.
+    /// What the browser has to say to the user of tab `id`, if anything: a few lines at most, however
+    /// much a page or its server had a say in it, and from their beginning, which is the browser's.
     pub(super) fn render_notice(&self, id: TabKey, cx: &mut Context<Self>) -> Option<AnyElement> {
         let colors = self.colors();
-        let notice = SharedString::from(self.tabs.tab(id)?.notice()?.to_owned());
+        let notice = SharedString::from(said_in_a_row(self.tabs.tab(id)?.notice()?));
         Some(gives_way(
             div()
                 .id("notice")
@@ -773,7 +769,7 @@ impl BrowserWindow {
                 .aria_label(notice.clone())
                 .flex()
                 .flex_row()
-                .items_center()
+                .items_start()
                 .gap(px(6.))
                 .pl(px(10.))
                 .pr(px(6.))
@@ -783,7 +779,18 @@ impl BrowserWindow {
                 .border_color(colors.line)
                 .on_any_mouse_down(cx.listener(|w, _, window, cx| w.chrome_pressed(window, cx)))
                 .text_size(px(12.))
-                .child(div().flex_1().min_w_0().child(notice))
+                .child(
+                    div()
+                        .id("notice-text")
+                        .test_support()
+                        .flex_1()
+                        .min_w_0()
+                        // As high as the button beside it while it is one line.
+                        .py(px(2.))
+                        .line_clamp(NOTICE_LINES)
+                        .text_ellipsis()
+                        .child(notice),
+                )
                 .child(
                     sign_button("notice-dismiss", "×", "Dismiss", colors).on_click(cx.listener(
                         move |this, _, _, cx| {
@@ -806,6 +813,9 @@ pub(super) const ADDRESS_HINT: &str = "Search or type an address";
 
 /// Which child of a prompt its first answer is: the text is before it.
 const FIRST_ANSWER: usize = 1;
+
+/// How many lines of a notice show.
+const NOTICE_LINES: usize = 3;
 
 /// How wide the answers of a prompt are beside each other, with the room around them, and a letter of its
 /// text, in pixels: about, and no less.

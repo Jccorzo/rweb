@@ -334,7 +334,8 @@ holds it, and the guest starts once it is compiled and bound. Each move is made 
   no longer fetches or compiles. The page area shows the tab's own error, as for any load that
   failed, not the server's first frame; the notice line (`This page could not be loaded: …`)
   and devtools (`page: guest module <hash> (not run: the page's load failed: …)`) say what the
-  tab's error says. A stream of another major is refused at its header, before any module is
+  tab's error says, but for the message of a server that answered an error: the notice line says only
+  `the server failed (500)`. A stream of another major is refused at its header, before any module is
   announced, so no guest is ever on its way for it.
 
 - **Stopped.** The guest ran, then stopped (a trap, its time or memory ran out, a request it
@@ -578,12 +579,15 @@ find bar, and the bar and the devtools drawer are the window's.
      a line along the header's lower edge that says how far it has come.
    - `Failed { error }`: why the load failed or the page was blocked, on one line in the place of the
      path, with Retry where there is room. It has only what the host leaves it, and is not there where a path
-     would not be; a tab that has no address yet has it in the place of that.
+     would not be; a tab that has no address yet has it in the place of that. What the site's own server said
+     of its failure is not in it (`BrowserTab::trouble`): the page area has that.
 4. **Permission prompt and pills** (see below).
 5. **Notice line.** Says that the site was updated and the page loaded again, or that the page
    is out of date (see [Guest pages](#guest-pages), Stale); why a page's module did not run;
    that an address opened in the system browser; that an HTML page's navigation or frame was
-   not allowed.
+   not allowed. The browser's words come first, then what a page had a say in, such as an address, without
+   line ends or characters that turn text round, at most three lines of all of it
+   (`rweb_browser::tab::said_in_a_row`).
 6. **Find bar**, while open. It closes when the tab goes to another page or another tab becomes the
    active one, and what it marked in the page goes with it.
 7. **Page area.** Documents scroll, their text in a column of at most 820 pixels; interactive pages are laid out in the area's flow, and scroll
