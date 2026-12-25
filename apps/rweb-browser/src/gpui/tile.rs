@@ -59,6 +59,11 @@ impl BrowserWindow {
         let (Some(tab), Some(ui)) = (self.tabs.tab(id), self.ui.get_mut(&id)) else {
             return div().into_any_element();
         };
+        if let (PageView::Conversation, Some(conversation)) = (&view, tab.conversation()) {
+            ui.show_conversation(conversation, tab.revision().talk, cx);
+            return ui.document.clone().into_any_element();
+        }
+        ui.leave_conversation(cx);
         let (page, output, banner) = match view {
             PageView::Blank | PageView::Conversation => {
                 ui.scene = None;
@@ -264,8 +269,10 @@ impl BrowserWindow {
         let colors = self.colors();
         let tab = self.tabs.tab(id)?;
         let bar = tab.url_bar();
+        let conversation = tab.conversation();
         let loading = matches!(bar, UrlBar::Loading { .. })
-            || matches!(tab.load_state(), LoadState::Loading { .. });
+            || matches!(tab.load_state(), LoadState::Loading { .. })
+            || tab.answering();
         let mut row = div()
             .on_any_mouse_down(cx.listener(|w, _, window, cx| w.chrome_pressed(window, cx)))
             .flex()
@@ -273,26 +280,35 @@ impl BrowserWindow {
             .items_center()
             .gap(px(6.))
             .px(px(8.))
-            .py(px(6.))
-            .child(
-                chrome_button("back", "‹", "Back", colors)
-                    .when(!tab.history().can_go_back(), |d| d.opacity(0.4))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.navigate_with(id, cx, BrowserTab::back)
-                    })),
-            )
-            .child(
-                chrome_button("forward", "›", "Forward", colors)
-                    .when(!tab.history().can_go_forward(), |d| d.opacity(0.4))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.navigate_with(id, cx, BrowserTab::forward)
-                    })),
-            );
+            .py(px(6.));
+        // A conversation is no entry of a history.
+        if conversation.is_none() {
+            row = row
+                .child(
+                    chrome_button("back", "‹", "Back", colors)
+                        .when(!tab.history().can_go_back(), |d| d.opacity(0.4))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.navigate_with(id, cx, BrowserTab::back)
+                        })),
+                )
+                .child(
+                    chrome_button("forward", "›", "Forward", colors)
+                        .when(!tab.history().can_go_forward(), |d| d.opacity(0.4))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.navigate_with(id, cx, BrowserTab::forward)
+                        })),
+                );
+        }
         row = if loading {
             row.child(
                 chrome_button("stop", "✕", "Stop", colors)
                     .on_click(cx.listener(move |this, _, _, cx| this.stop_in(id, cx))),
             )
+        } else if let Some(conversation) = conversation {
+            row.children(conversation.can_retry().then(|| {
+                chrome_button("reload", "↻", "Ask again", colors)
+                    .on_click(cx.listener(move |this, _, _, cx| this.ask_again(id, cx)))
+            }))
         } else {
             row.child(chrome_button("reload", "↻", "Reload", colors).on_click(
                 cx.listener(move |this, _, _, cx| this.navigate_with(id, cx, BrowserTab::reload)),
@@ -328,6 +344,10 @@ impl BrowserWindow {
                 .children(self.ui.get(&id).map(|ui| Input::new(&ui.url)))
                 .into_any_element();
         }
+        // What a conversation is about, in quotation marks and not as a host is written: whatever the
+        // question was, it is no address.
+        let query = tab.conversation().and_then(|c| c.query());
+        let about = query.map(|_| format!("“{}”", tab.title()));
         let (security, host, path, full) = match tab.address() {
             Some(a) => (
                 a.security().label(),
@@ -335,7 +355,12 @@ impl BrowserWindow {
                 a.path.clone(),
                 a.url(),
             ),
-            None => ("", String::new(), String::new(), String::new()),
+            None => (
+                "",
+                String::new(),
+                String::new(),
+                about.clone().unwrap_or_default(),
+            ),
         };
         let status: Option<AnyElement> = match bar {
             UrlBar::Loading { progress } => Some(
@@ -449,6 +474,15 @@ impl BrowserWindow {
                     .overflow_hidden()
                     .child(SharedString::from(path)),
             )
+            // It takes the room there is, and none from the buttons beside the address.
+            .children(about.map(|about| {
+                div()
+                    .w(px(0.))
+                    .flex_grow(1.)
+                    .truncate()
+                    .italic()
+                    .child(SharedString::from(about))
+            }))
             .children(status)
             .into_any_element()
     }

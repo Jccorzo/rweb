@@ -20,7 +20,7 @@ use crate::layers::Overlay;
 use crate::web::TabKey;
 
 /// The stage before a move, to tell what the move changed.
-struct Before {
+pub(super) struct Before {
     on_screen: Vec<TabKey>,
     front: Option<TabKey>,
 }
@@ -33,17 +33,27 @@ impl BrowserWindow {
         mv: StageMove,
         cx: &mut Context<Self>,
     ) -> Result<(), StageRefused> {
-        let before = Before {
-            on_screen: self.tabs.desks().on_screen(),
-            front: self.front(),
-        };
+        let before = self.before();
         let effects = self.tabs.apply(mv)?;
         self.carry_out(effects, before, cx);
         Ok(())
     }
 
+    /// The stage as it is, for [`BrowserWindow::carry_out`] after a move of it.
+    pub(super) fn before(&self) -> Before {
+        Before {
+            on_screen: self.tabs.desks().on_screen(),
+            front: self.front(),
+        }
+    }
+
     /// What is left to the window of a move that was made.
-    fn carry_out(&mut self, effects: Vec<StageEffect>, before: Before, cx: &mut Context<Self>) {
+    pub(super) fn carry_out(
+        &mut self,
+        effects: Vec<StageEffect>,
+        before: Before,
+        cx: &mut Context<Self>,
+    ) {
         for effect in effects {
             match effect {
                 StageEffect::Closed { tab, .. } => {
@@ -203,6 +213,7 @@ impl BrowserWindow {
         let active = id == self.active_id();
         let page = self.render_page(id, window, cx);
         let find = active.then(|| self.render_find(cx)).flatten();
+        let footer = self.render_footer(id, cx);
         let focus = self.ui.get(&id);
         let focus = focus.map(|ui| (ui.square_focus.clone(), ui.page_focus.clone()));
         let (square, area) = focus.unzip();
@@ -248,6 +259,7 @@ impl BrowserWindow {
                     .child(page)
                     .children(web),
             )
+            .children(footer)
             .child(presses(cx, move |w, window, cx| {
                 w.square_pressed(id, window, cx)
             }))

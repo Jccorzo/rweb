@@ -24,6 +24,7 @@ mod growing;
 mod node;
 mod overlays;
 mod scrolling;
+mod service;
 mod tiling;
 use scripted as support;
 

@@ -358,7 +358,8 @@ impl BrowserWindow {
         let on_screen = self.tabs.desks().on_screen();
         for id in &on_screen {
             if let Some(ui) = self.ui.get_mut(id)
-                && let Some(focused) = ui.focused(window, cx)
+                && let Some(focused) =
+                    (ui.focused(window, cx)).or_else(|| ui.question_focused(window, cx))
             {
                 ui.had_focus = Some(focused);
             }
@@ -449,12 +450,15 @@ impl BrowserWindow {
         self.seen.is_some() && menu_has_focus(&window.context_stack())
     }
 
-    /// The square on screen with the focus in its page area or its address field.
+    /// The square on screen with the focus in its page area, its address field or the field of its next
+    /// question.
     fn square_with_focus(&self, window: &Window, cx: &App) -> Option<TabKey> {
         let mut on_screen = self.tabs.desks().on_screen().into_iter();
         on_screen.find(|id| {
             self.ui.get(id).is_some_and(|ui| {
-                ui.focused(window, cx).is_some() || has_focus(&ui.url, window, cx)
+                ui.focused(window, cx).is_some()
+                    || has_focus(&ui.url, window, cx)
+                    || ui.question_focused(window, cx).is_some()
             })
         })
     }
@@ -468,18 +472,21 @@ impl BrowserWindow {
     }
 
     /// Gives the focus to square `id`, the active one: to the field of its address while the user
-    /// types in it, else to what had it there last, else to its document, else to what stands for
-    /// the square.
+    /// types in it, else to what had it there last, else to the field of the next question of a
+    /// conversation, else to its document, else to what stands for the square.
     pub(super) fn give_focus(&mut self, id: TabKey, window: &mut Window, cx: &mut Context<Self>) {
         self.refocus = false;
         let (Some(tab), Some(ui)) = (self.tabs.tab(id), self.ui.get(&id)) else {
             return;
         };
+        let question = ui.question.as_ref().map(|q| q.field.focus_handle(cx));
         let had = ui.had_focus.as_ref().filter(|had| ui.holds(had, cx));
         let to = if tab.typing().is_text() {
             ui.url.focus_handle(cx)
         } else if let Some(had) = had {
             had.clone()
+        } else if let Some(question) = question {
+            question
         } else if ui.shows_document() {
             ui.document.focus_handle(cx)
         } else {
@@ -504,6 +511,8 @@ impl BrowserWindow {
     /// place of what was.
     pub(super) fn end_composition(&self, window: &mut Window, cx: &mut Context<Self>) {
         let mut fields: Vec<_> = self.ui.values().map(|ui| ui.url.clone()).collect();
+        let questions = self.ui.values().filter_map(|ui| ui.question.as_ref());
+        fields.extend(questions.map(|q| q.field.clone()));
         fields.push(self.find_input.clone());
         if let Some(field) = fields.iter().find(|f| has_focus(f, window, cx)) {
             field.update(cx, |s, cx| s.unmark_text(window, cx));
