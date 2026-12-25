@@ -416,10 +416,49 @@ impl<'a> AiSquare<'a> {
     }
 }
 
+/// Whose an answer is, among several to one question. As text it is what the answer is called wherever it
+/// is named, to the user and to a service that compares them: the name of its service, and with it a number
+/// where that was asked twice, "Local 2".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Answerer {
+    /// The service.
+    pub service: ProviderId,
+    /// Which of the conversations with it that were asked the same, from 1 in the order of their squares.
+    /// Nothing where there is no other.
+    pub number: Option<usize>,
+}
+
+impl std::fmt::Display for Answerer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.service.name())?;
+        match self.number {
+            Some(number) => write!(f, " {number}"),
+            None => Ok(()),
+        }
+    }
+}
+
+/// `squares`, that were asked the same, each with whose its answer is. The numbers are of all of them,
+/// whether they have answered or not: they stay as they are when another one does.
+fn with_names<'a>(squares: Vec<AiSquare<'a>>) -> Vec<(Answerer, AiSquare<'a>)> {
+    let services = squares.iter().map(|s| s.conversation.provider());
+    let services: Vec<ProviderId> = services.collect();
+    let named = squares.into_iter().enumerate().map(|(at, square)| {
+        let service = square.conversation.provider();
+        let of_it = |among: usize| {
+            let among = services.iter().take(among);
+            among.filter(|other| **other == service).count()
+        };
+        let number = (of_it(services.len()) > 1).then(|| of_it(at + 1));
+        (Answerer { service, number }, square)
+    });
+    named.collect()
+}
+
 /// The squares of `visible` whose conversations started with the same question, but for its case
 /// and its spaces, about the same passage if about one: the largest such set, the first of two as
 /// large. A locked one is in none.
-fn sharing<'a>(visible: &[AiSquare<'a>]) -> Vec<AiSquare<'a>> {
+fn sharing<'a>(visible: &[AiSquare<'a>]) -> Vec<(Answerer, AiSquare<'a>)> {
     let asked: Vec<_> = visible
         .iter()
         .filter(|s| !s.locked)
@@ -440,14 +479,18 @@ fn sharing<'a>(visible: &[AiSquare<'a>]) -> Vec<AiSquare<'a>> {
             best = same;
         }
     }
-    if best.len() < 2 { Vec::new() } else { best }
+    if best.len() < 2 {
+        Vec::new()
+    } else {
+        with_names(best)
+    }
 }
 
 /// The squares that answered the question they share, and what: none, or two at the least.
-fn answers<'a>(visible: &[AiSquare<'a>]) -> Vec<(AiSquare<'a>, &'a str)> {
+fn answers<'a>(visible: &[AiSquare<'a>]) -> Vec<(Answerer, AiSquare<'a>, &'a str)> {
     let answers: Vec<_> = sharing(visible)
         .into_iter()
-        .filter_map(|s| Some((s, s.conversation.answer_to_query()?)))
+        .filter_map(|(by, s)| Some((by, s, s.conversation.answer_to_query()?)))
         .collect();
     if answers.len() < 2 {
         Vec::new()
@@ -456,9 +499,10 @@ fn answers<'a>(visible: &[AiSquare<'a>]) -> Vec<(AiSquare<'a>, &'a str)> {
     }
 }
 
-/// The tabs whose answers are compared: none, or two at the least.
-pub(crate) fn compared(visible: &[AiSquare<'_>]) -> Vec<u64> {
-    answers(visible).into_iter().map(|(s, _)| s.id).collect()
+/// The answers that are compared, whose each is and the id of its tab: none, or two at the least.
+pub(crate) fn compared(visible: &[AiSquare<'_>]) -> Vec<(Answerer, u64)> {
+    let answers = answers(visible).into_iter();
+    answers.map(|(by, s, _)| (by, s.id)).collect()
 }
 
 /// Who compared the answers.
@@ -475,7 +519,7 @@ pub enum ComparedBy {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Difference {
     /// Whose answer, when it is known.
-    pub provider: Option<ProviderId>,
+    pub by: Option<Answerer>,
     /// What it says.
     pub text: String,
 }
@@ -484,7 +528,7 @@ pub struct Difference {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConsensusSummary {
     /// Whose answers were compared. One that has not come, or not whole, is not among them.
-    pub compared: Vec<ProviderId>,
+    pub compared: Vec<Answerer>,
     /// What all of them say.
     pub shared: Vec<String>,
     /// What not all of them say.
@@ -658,9 +702,9 @@ fn sentences(line: &str) -> Vec<String> {
 /// A statement is shared when every other answer has one with nearly all of the same words, the same
 /// numbers and as many negations (the English ones). The same answers always compare the same.
 pub fn compare(visible: &[AiSquare<'_>]) -> Option<ConsensusSummary> {
-    let said: Vec<(ProviderId, Vec<Statement>)> = answers(visible)
+    let said: Vec<(Answerer, Vec<Statement>)> = answers(visible)
         .into_iter()
-        .map(|(s, text)| (s.conversation.provider(), statements(text)))
+        .map(|(by, _, text)| (by, statements(text)))
         .collect();
     let (_, first) = said.first()?;
     let by_all = |of: usize, statement: &Statement| {
@@ -678,12 +722,12 @@ pub fn compare(visible: &[AiSquare<'_>]) -> Option<ConsensusSummary> {
     let own: Vec<Vec<Difference>> = said
         .iter()
         .enumerate()
-        .map(|(i, (id, statements))| {
+        .map(|(i, (by, statements))| {
             statements
                 .iter()
                 .filter(|s| !by_all(i, s))
                 .map(|s| Difference {
-                    provider: Some(*id),
+                    by: Some(*by),
                     text: s.text.clone(),
                 })
                 .take(MAX_SUMMARY_ENTRIES)
@@ -696,7 +740,7 @@ pub fn compare(visible: &[AiSquare<'_>]) -> Option<ConsensusSummary> {
         .take(MAX_SUMMARY_ENTRIES)
         .collect();
     Some(ConsensusSummary {
-        compared: said.iter().map(|(id, _)| *id).collect(),
+        compared: said.iter().map(|(by, _)| *by).collect(),
         shared,
         differing,
         by: ComparedBy::Words,
@@ -708,27 +752,29 @@ pub fn compare(visible: &[AiSquare<'_>]) -> Option<ConsensusSummary> {
 /// `None` while fewer than two have come whole. Nothing of a locked square is in it.
 pub fn consensus_prompt(visible: &[AiSquare<'_>]) -> Option<AiPrompt> {
     let answers = answers(visible);
-    let asked = answers.first()?.0.conversation.first()?;
+    let (_, first, _) = answers.first()?;
+    let asked = first.conversation.first()?;
     let question = shortened(&asked.question, MAX_QUOTE_BYTES);
     let room = MAX_SCREEN_BYTES / answers.len();
     let mut prompt = AiPrompt::new(format!(
         "Several AI services were asked: “{question}”\n\n\
-         Compare their answers, which follow, in the language of the question. Write two Markdown \
-         lists of short sentences and nothing else. Under the heading `## Shared`: what all of \
-         them say. Under the heading `## Different`: where they disagree, and what matters that \
-         only some say, each item beginning with the service's name and a colon."
+         Compare their answers, which follow, each under its name, in the language of the question. \
+         Write two Markdown lists of short sentences and nothing else. Under the heading \
+         `## Shared`: what all of them say. Under the heading `## Different`: where they disagree, \
+         and what matters that only some say, each item beginning with the name of the answer and a \
+         colon."
     ));
     prompt.passage = asked.passage.clone();
     let sources = answers
         .into_iter()
-        .map(|(s, text)| {
+        .map(|(by, s, text)| {
             let mut squares = s.conversation.squares();
             squares.insert(s.id);
             let of = Piece::conversation(s.id);
             let mut told: BTreeSet<Piece> = s.conversation.told().cloned().collect();
             told.insert(of.clone());
             PromptSource {
-                title: s.conversation.provider().name().to_owned(),
+                title: by.to_string(),
                 url: String::new(),
                 text: ai::cut(&seen(text), room).to_owned(),
                 squares,
@@ -745,7 +791,7 @@ pub fn consensus_prompt(visible: &[AiSquare<'_>]) -> Option<AiPrompt> {
 fn read_comparison(
     answer: &str,
     by: ProviderId,
-    compared: &[ProviderId],
+    compared: &[Answerer],
 ) -> Option<ConsensusSummary> {
     let (mut shared, mut different) = (Vec::new(), Vec::new());
     let mut under: Option<&mut Vec<String>> = None;
@@ -783,19 +829,18 @@ fn read_comparison(
     let differing = different
         .into_iter()
         .map(|entry| {
+            // As it was told that the answer is called. Any other name stays in what it says.
             let named = entry.split_once(':').and_then(|(name, text)| {
-                let id = ProviderId::ALL
-                    .into_iter()
-                    .find(|id| id.name().eq_ignore_ascii_case(name.trim()))?;
-                Some((id, text.trim().to_owned()))
+                let is_it = |of: &&Answerer| of.to_string().eq_ignore_ascii_case(name.trim());
+                Some((compared.iter().find(is_it)?, text.trim().to_owned()))
             });
             match named {
-                Some((id, text)) => Difference {
-                    provider: Some(id),
+                Some((of, text)) => Difference {
+                    by: Some(*of),
                     text,
                 },
                 None => Difference {
-                    provider: None,
+                    by: None,
                     text: entry,
                 },
             }
@@ -824,22 +869,22 @@ pub enum ConsensusState {
     /// No two squares on screen share a question.
     #[default]
     Hidden,
-    /// These services were asked the same: their answers can be compared.
+    /// Several were asked the same: their answers can be compared.
     Ready {
-        /// The services, in the order of their squares.
-        providers: Vec<ProviderId>,
+        /// Who was asked, in the order of the squares.
+        asked: Vec<Answerer>,
     },
     /// A service compares them.
     Loading {
-        /// The services, as in [`ConsensusState::Ready`].
-        providers: Vec<ProviderId>,
+        /// Who was asked, as in [`ConsensusState::Ready`].
+        asked: Vec<Answerer>,
         /// The request's generation.
         generation: u64,
     },
     /// The comparison is shown.
     Open {
-        /// The services, as in [`ConsensusState::Ready`].
-        providers: Vec<ProviderId>,
+        /// Who was asked, as in [`ConsensusState::Ready`].
+        asked: Vec<Answerer>,
         /// The comparison, of those that have answered.
         summary: ConsensusSummary,
     },
@@ -848,8 +893,8 @@ pub enum ConsensusState {
 /// What moves a [`ConsensusState`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConsensusEvent {
-    /// Other squares share a question, or none do, or one of them has answered.
-    Changed(Vec<ProviderId>),
+    /// Other squares share a question, or none do, or one of them has answered: who was asked it.
+    Changed(Vec<Answerer>),
     /// The browser compared the answers.
     Compared(ConsensusSummary),
     /// A service was asked to.
@@ -872,33 +917,25 @@ impl ConsensusState {
     /// The transition function.
     pub fn apply(&mut self, event: ConsensusEvent) {
         *self = match (std::mem::take(self), event) {
-            (_, ConsensusEvent::Changed(providers)) if providers.len() < 2 => Self::Hidden,
-            (_, ConsensusEvent::Changed(providers)) => Self::Ready { providers },
+            (_, ConsensusEvent::Changed(asked)) if asked.len() < 2 => Self::Hidden,
+            (_, ConsensusEvent::Changed(asked)) => Self::Ready { asked },
             (
-                Self::Loading {
-                    providers,
-                    generation,
-                },
+                Self::Loading { asked, generation },
                 ConsensusEvent::Answered {
                     generation: of,
                     summary,
                 },
-            ) if of == generation => Self::Open { providers, summary },
+            ) if of == generation => Self::Open { asked, summary },
             // Of a request that is over, or overtaken; and nothing is compared while nothing is
             // shared.
             (was, ConsensusEvent::Answered { .. }) | (was @ Self::Hidden, _) => was,
             (
-                Self::Ready { providers }
-                | Self::Loading { providers, .. }
-                | Self::Open { providers, .. },
+                Self::Ready { asked } | Self::Loading { asked, .. } | Self::Open { asked, .. },
                 event,
             ) => match event {
-                ConsensusEvent::Compared(summary) => Self::Open { providers, summary },
-                ConsensusEvent::Asked { generation } => Self::Loading {
-                    providers,
-                    generation,
-                },
-                _ => Self::Ready { providers },
+                ConsensusEvent::Compared(summary) => Self::Open { asked, summary },
+                ConsensusEvent::Asked { generation } => Self::Loading { asked, generation },
+                _ => Self::Ready { asked },
             },
         };
     }
@@ -951,7 +988,7 @@ impl Consensus {
         let sharing = sharing(visible);
         let squares: Vec<_> = sharing
             .iter()
-            .map(|s| (s.id, s.conversation.answer_to_query().is_some()))
+            .map(|(_, s)| (s.id, s.conversation.answer_to_query().is_some()))
             .collect();
         if squares == self.squares {
             return;
@@ -975,9 +1012,7 @@ impl Consensus {
         };
         self.state.apply(match anew {
             Some(summary) => ConsensusEvent::Compared(summary),
-            None => {
-                ConsensusEvent::Changed(sharing.iter().map(|s| s.conversation.provider()).collect())
-            }
+            None => ConsensusEvent::Changed(sharing.iter().map(|(by, _)| *by).collect()),
         });
     }
 
@@ -1497,6 +1532,14 @@ mod tests {
         ProviderRegistry::default().get(id).unwrap().ai().unwrap()
     }
 
+    /// The answers of `services`, each the only one of its service.
+    fn of<const N: usize>(services: [ProviderId; N]) -> [Answerer; N] {
+        services.map(|service| Answerer {
+            service,
+            number: None,
+        })
+    }
+
     fn on_screen(conversations: &[AiConversation]) -> Vec<AiSquare<'_>> {
         conversations
             .iter()
@@ -1526,7 +1569,7 @@ mod tests {
         let differing: Vec<_> = summary
             .differing
             .iter()
-            .map(|d| (d.provider.unwrap(), d.text.as_str()))
+            .map(|d| (d.by.unwrap().service, d.text.as_str()))
             .collect();
         // The numbers differ, and the other says no: they are not the same for having the same
         // words.
@@ -1540,7 +1583,7 @@ mod tests {
             ]
         );
         assert_eq!((summary.by, &summary.instead), (ComparedBy::Words, &None));
-        assert_eq!(summary.compared, [Claude, Gemini]);
+        assert_eq!(summary.compared, of([Claude, Gemini]));
         assert_eq!(compare(&squares), Some(summary));
         // Not with one that is locked, or has not answered.
         let mut locked = squares.clone();
@@ -1562,7 +1605,7 @@ mod tests {
         // With two whole ones it is left out, and the comparison says of whom it is.
         all.push(asked(Local, "a", "It is so."));
         let summary = compare(&on_screen(&all)).unwrap();
-        assert_eq!(summary.compared, [Claude, Local]);
+        assert_eq!(summary.compared, of([Claude, Local]));
         assert_eq!(summary.shared, ["It is so."]);
         assert_eq!(consensus_prompt(&on_screen(&all)).unwrap().sources.len(), 2);
         // One word more or less is no difference, but one that stands for another is.
@@ -1588,9 +1631,75 @@ mod tests {
         let all = [asked(Claude, "a", hidden), asked(Local, "a", "It is so.")];
         assert_eq!(compare(&on_screen(&all)).unwrap().shared, ["It is so."]);
         let said = format!("## Shared\n- {hidden}\n## Different\n- Claude: {hidden}\n");
-        let said = read_comparison(&said, Local, &[Claude, Local]).unwrap();
+        let said = read_comparison(&said, Local, &of([Claude, Local])).unwrap();
         assert_eq!(said.shared, ["It is so."]);
         assert_eq!(said.differing[0].text, "It is so.");
+    }
+
+    #[test]
+    fn two_answers_of_one_service_are_told_apart_wherever_they_are_named() {
+        let asked_of = asked;
+        let asked = |id, answer: &str| asked_of(id, "When?", answer);
+        let mut all = vec![
+            asked(Local, "It is at noon. Bring a hat."),
+            asked(Claude, "It is at noon. Leave early."),
+            asked(Local, "It is at noon. Bring a coat."),
+            asked_of(Local, "Where?", "At the pier."),
+        ];
+        let named = |answers: &[Answerer]| -> Vec<String> {
+            answers.iter().map(Answerer::to_string).collect()
+        };
+        let names = ["Local 1", "Claude", "Local 2"];
+        // What the browser shows of them.
+        let mut c = Consensus::default();
+        c.look(&on_screen(&all));
+        let ConsensusState::Ready { asked: who } = c.state() else {
+            panic!("{:?}", c.state())
+        };
+        assert_eq!(named(who), names);
+        let summary = compare(&on_screen(&all)).unwrap();
+        assert_eq!(named(&summary.compared), names);
+        let says = |summary: &ConsensusSummary| -> Vec<(String, String)> {
+            let differing = summary.differing.iter();
+            let by = |d: &Difference| d.by.map(|by| by.to_string()).unwrap_or_default();
+            differing.map(|d| (by(d), d.text.clone())).collect()
+        };
+        let own = [
+            ("Local 1", "Bring a hat."),
+            ("Claude", "Leave early."),
+            ("Local 2", "Bring a coat."),
+        ];
+        let own = own.map(|(by, text)| (by.to_owned(), text.to_owned()));
+        assert_eq!(says(&summary), own);
+        // What a service is told that they are called, and whom it means when it names them so. Which one
+        // it means by the service's name alone nobody knows, nor who is not among them: that stays there.
+        let prompt = consensus_prompt(&on_screen(&all)).unwrap();
+        let titles = prompt.sources.iter().map(|source| source.title.as_str());
+        assert_eq!(titles.collect::<Vec<_>>(), names);
+        let answer = "## Different\n- Local 2: a coat\n- LOCAL 1 : a hat\n- Claude: early\n- Local: a hat\n\
+                      - Local 3: a hat\n- Gemini: a hat\n";
+        let read = read_comparison(answer, Claude, &summary.compared).unwrap();
+        let read = says(&read);
+        let read: Vec<_> = read.iter().map(|(by, text)| (&**by, &**text)).collect();
+        assert_eq!(
+            read,
+            [
+                ("Local 2", "a coat"),
+                ("Local 1", "a hat"),
+                ("Claude", "early"),
+                ("", "Local: a hat"),
+                ("", "Local 3: a hat"),
+                ("", "Gemini: a hat"),
+            ]
+        );
+        // One that has not answered has its number too: the others are called the same once it does.
+        all[0] = asked(Local, "");
+        let summary = compare(&on_screen(&all)).unwrap();
+        assert_eq!(named(&summary.compared), names[1..]);
+        // Alone with its service it needs none.
+        all.remove(0);
+        let summary = compare(&on_screen(&all)).unwrap();
+        assert_eq!(named(&summary.compared), ["Claude", "Local"]);
     }
 
     #[test]
@@ -1646,7 +1755,7 @@ mod tests {
                 .all(|d| d.text.len() <= MAX_ENTRY_BYTES + '…'.len_utf8())
         );
         for id in [Claude, Gemini, Local] {
-            assert!(summary.differing.iter().any(|d| d.provider == Some(id)));
+            assert!((summary.differing.iter()).any(|d| d.by.unwrap().service == id));
         }
         let prompt = consensus_prompt(&on_screen(&all)).unwrap();
         assert!(prompt.sources.iter().map(|s| s.text.len()).sum::<usize>() <= MAX_SCREEN_BYTES);
@@ -1654,7 +1763,7 @@ mod tests {
         assert!(prompt.question.len() < MAX_QUOTE_BYTES + 600);
         // And what a service makes of them.
         let long = format!("## Shared\n{}\n## Different\n{0}", many("hat"));
-        let summary = read_comparison(&long, Claude, &[Gemini]).unwrap();
+        let summary = read_comparison(&long, Claude, &of([Gemini])).unwrap();
         assert_eq!(summary.shared.len(), MAX_SUMMARY_ENTRIES);
         assert_eq!(summary.differing.len(), MAX_SUMMARY_ENTRIES);
         assert!(summary.shared[0].len() <= MAX_ENTRY_BYTES + '…'.len_utf8());
@@ -1664,32 +1773,30 @@ mod tests {
     fn the_state_moves_only_as_it_says() {
         use ConsensusEvent::{Answered, Asked, Changed, Closed, Compared};
         let summary = |text: &str| ConsensusSummary {
-            compared: vec![Claude, Gemini],
+            compared: of([Claude, Gemini]).to_vec(),
             shared: vec![text.into()],
             differing: vec![],
             by: ComparedBy::Words,
             instead: None,
         };
-        let two = vec![Claude, Gemini];
+        let two = of([Claude, Gemini]).to_vec();
         let answered = |generation, text: &str| Answered {
             generation,
             summary: summary(text),
         };
-        let ready = ConsensusState::Ready {
-            providers: two.clone(),
-        };
+        let ready = ConsensusState::Ready { asked: two.clone() };
         let loading = |generation| ConsensusState::Loading {
-            providers: two.clone(),
+            asked: two.clone(),
             generation,
         };
         let open = |text: &str| ConsensusState::Open {
-            providers: two.clone(),
+            asked: two.clone(),
             summary: summary(text),
         };
         let mut state = ConsensusState::default();
         for (event, then) in [
             // Nothing is compared while nothing is shared.
-            (Changed(vec![Claude]), ConsensusState::Hidden),
+            (Changed(of([Claude]).to_vec()), ConsensusState::Hidden),
             (Compared(summary("a")), ConsensusState::Hidden),
             (Asked { generation: 1 }, ConsensusState::Hidden),
             (Closed, ConsensusState::Hidden),
@@ -1753,15 +1860,15 @@ mod tests {
         assert_eq!(
             shown(&c),
             &ConsensusSummary {
-                compared: vec![Gemini, Local],
+                compared: of([Gemini, Local]).to_vec(),
                 shared: vec!["It is so.".into(), "Yes: it is".into()],
                 differing: vec![
                     Difference {
-                        provider: Some(Local),
+                        by: Some(of([Local])[0]),
                         text: "or not".into()
                     },
                     Difference {
-                        provider: None,
+                        by: None,
                         text: "Neither says why.".into()
                     },
                 ],
@@ -1887,8 +1994,8 @@ mod tests {
             asked(Claude, "a", ""),
         ];
         let mut c = Consensus::default();
-        let ready = |providers: &[ProviderId]| ConsensusState::Ready {
-            providers: providers.to_vec(),
+        let ready = ConsensusState::Ready {
+            asked: of([Gemini, Local, Claude]).to_vec(),
         };
         c.look(&on_screen(&all[..1]));
         assert_eq!(c.state(), &ConsensusState::Hidden);
@@ -1899,17 +2006,17 @@ mod tests {
         assert_eq!(shown(&c).shared, ["It is so."]);
         // One more, which then answers: the browser's own is of its answer too.
         c.look(&on_screen(&all));
-        assert_eq!(c.state(), &ready(&[Gemini, Local, Claude]));
+        assert_eq!(c.state(), &ready);
         assert!(c.open(&on_screen(&all)));
-        assert_eq!(shown(&c).compared, [Gemini, Local]);
+        assert_eq!(shown(&c).compared, of([Gemini, Local]));
         all[2] = asked(Claude, "a", "It is not.");
         c.look(&on_screen(&all));
         let anew = ConsensusState::Open {
-            providers: vec![Gemini, Local, Claude],
+            asked: of([Gemini, Local, Claude]).to_vec(),
             summary: compare(&on_screen(&all)).unwrap(),
         };
         assert_eq!(c.state(), &anew);
-        assert_eq!(shown(&c).compared, [Gemini, Local, Claude]);
+        assert_eq!(shown(&c).compared, of([Gemini, Local, Claude]));
         assert_eq!(shown(&c).shared, [""; 0]);
         // It is not opened by an answer when the user closed it.
         c.close();
@@ -1917,16 +2024,16 @@ mod tests {
         let two = [all[0].clone(), all[1].clone(), waits];
         c.look(&on_screen(&two));
         c.look(&on_screen(&all));
-        assert_eq!(c.state(), &ready(&[Gemini, Local, Claude]));
+        assert_eq!(c.state(), &ready);
         // Fewer answers, or as many of other squares: what is open is not of these.
         assert!(c.open(&on_screen(&all)));
         c.look(&on_screen(&two));
-        assert_eq!(c.state(), &ready(&[Gemini, Local, Claude]));
+        assert_eq!(c.state(), &ready);
         assert!(c.open(&on_screen(&two)));
         let mut others = on_screen(&all);
         others[0].id = 9;
         c.look(&others);
-        assert_eq!(c.state(), &ready(&[Gemini, Local, Claude]));
+        assert_eq!(c.state(), &ready);
     }
 
     #[test]
@@ -1938,7 +2045,7 @@ mod tests {
         ];
         let answered = asked(Claude, "a", "It is not.");
         let ready = ConsensusState::Ready {
-            providers: vec![Gemini, Local, Claude],
+            asked: of([Gemini, Local, Claude]).to_vec(),
         };
         // What a service said is of fewer answers, and it is asked again only when the user says so.
         let mut said = Consensus::default();

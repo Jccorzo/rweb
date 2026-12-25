@@ -10,18 +10,22 @@
 //! - A square is off limits while the user has it locked, and a conversation also while one it was told
 //!   of is ([`Tabs::is_off_limits`]). Nothing of it goes to a service or to a search, and nothing of it
 //!   is read to find that out: whatever would tell of a square asks this first.
-//! - A square the user has a conversation leave out counts like a locked one for whatever is sent to
-//!   that conversation's service.
+//! - A square the user has a conversation leave out counts like a locked one for whatever else is sent to
+//!   that conversation's service, and so does another conversation that was told of it.
 //! - A service that is reached over the internet gets nothing of a square that the user did not pick for
 //!   that conversation ([`AiConversation::takes_unasked`]). They pick the page that is in it then. To a
 //!   service on this computer a square goes unless they leave it out.
 //! - A passage the user selected is one they picked, by itself and for one question. It waits for that where
-//!   they see it ([`Tabs::have_wait`]), and does not go while its square is locked or left out.
+//!   they see it ([`Tabs::have_wait`]). Whether its square goes has nothing to do with it, for a service on
+//!   this computer as for one over the internet: only a lock keeps it back.
 //! - Whether a square goes with a question is one answer ([`ChipState`]), which [`Tabs::chips`] says before
 //!   and by which [`Tabs::follow_up`] reads. What is sent is looked at once more as it is
 //!   ([`Tabs::ask`]).
 //! - A service that is told of a square gets its address without the query, its text, and as its title
 //!   the host and the path, or the first question of a conversation: never what a page calls itself.
+//! - One that compares answers gets what these say, and with that what the pages said that they were told
+//!   of. Where it is over the internet the user reads which of these they did not pick
+//!   ([`Tabs::to_compare`]), and it is asked for what they read and nothing else.
 //!
 //! The lock keeps a square from everybody else. In a conversation that is locked itself the user goes
 //! on asking: its own service said and heard all that is in it, and gets their question, with the other
@@ -31,7 +35,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use super::{Moved, Tabs};
-use crate::address::Address;
+use crate::address::{Address, host_and_path};
 use crate::ai::{
     AiConversation, AiEvent, AiPrompt, Ask, AskRefused, Passage, Piece, one_line, seen,
 };
@@ -42,8 +46,8 @@ use crate::providers::{
     ProviderClass, ProviderId, ProviderLaunch, ProviderRegistry, SecretLookup,
 };
 use crate::synthesis::{
-    self, AiSquare, Consensus, ContextRefused, MAX_SEARCHED_CHARS, ScreenSquareSource, Selected,
-    collect_screen_context, select_passage,
+    self, ContextRefused, MAX_SEARCHED_CHARS, ScreenSquareSource, Selected, collect_screen_context,
+    select_passage,
 };
 use crate::tab::{BrowserTab, Nav, PageView, Revision};
 use crate::web::TabKey;
@@ -180,27 +184,11 @@ pub struct Chip {
     pub had: bool,
 }
 
-/// What goes to a service that is asked to compare the answers on screen ([`Tabs::ask_to_compare`]),
-/// beside the question they are to.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ToCompare {
-    /// The tabs of the conversations whose answers it gets: two at the least.
-    pub answers: Vec<TabKey>,
-    /// Whether it gets a passage: the one the question is about.
-    pub passage: bool,
-}
-
 /// Whether the user has square `reader` leave out `square`, wherever the two are and also when that one
-/// was closed.
-fn leaves_out(desks: &Desks, reader: TabKey, square: TabKey) -> bool {
+/// was closed. That is of its text as a whole, and of no passage they select there.
+pub(super) fn leaves_out(desks: &Desks, reader: TabKey, square: TabKey) -> bool {
     let reader = desks.all().iter().find_map(|desk| desk.meta(reader));
     reader.is_some_and(|meta| meta.muted_context.contains(&square))
-}
-
-/// Whether nothing of `square` goes to the service of conversation `reader`: what every question is
-/// asked with ([`AiConversation::ask`]).
-fn is_kept_from(desks: &Desks, reader: TabKey, square: TabKey) -> bool {
-    desks.is_locked(square) || leaves_out(desks, reader, square)
 }
 
 impl Tabs {
@@ -243,9 +231,9 @@ impl Tabs {
             let service = || conversation.provider().name();
             return conversation.query().unwrap_or_else(service).to_owned();
         }
-        page.shown_address().map_or_else(String::new, |address| {
-            let path = address.path.split(['?', '#']).next().unwrap_or("");
-            format!("{}{path}", address.host())
+        let address = page.shown_address();
+        address.map_or_else(String::new, |address| {
+            host_and_path(&address.url()).to_owned()
         })
     }
 
@@ -345,17 +333,18 @@ impl Tabs {
 
     /// Asks `prompt` in the conversation of tab `tab`, as the user's next question: what the window has
     /// to send. Refused when text of a square goes with it, or waits in the conversation for a service
-    /// that never had it, that the user locked or left out here ([`AiConversation::ask`]), or that they had
-    /// to pick for it and did not. A passage need not be picked: the user asks about just that.
+    /// that never had it, that the user locked ([`AiConversation::ask`]) or left out here, or that they had
+    /// to pick for it and did not. Of a passage only the lock is asked: the user asks about just that.
     pub fn ask(
         &mut self,
         tab: TabKey,
         prompt: AiPrompt,
         secrets: &dyn SecretLookup,
     ) -> Result<Ask, AskRefused> {
-        self.talk(tab, |conversation, kept| {
-            match conversation.may_be_asked(tab, Some(&prompt)) {
-                true => conversation.ask(prompt, secrets, kept),
+        self.talk(tab, |conversation, desks| {
+            let left_out = |square| leaves_out(desks, tab, square);
+            match conversation.may_be_asked(tab, Some(&prompt), &left_out) {
+                true => conversation.ask(prompt, secrets, &|square| desks.is_locked(square)),
                 false => Err(AskRefused::Locked),
             }
         })
@@ -364,26 +353,27 @@ impl Tabs {
     /// Asks the last question in tab `tab` again, to which no whole answer came ([`AiConversation::retry`]):
     /// what the window has to send. Refused as [`Tabs::ask`] is.
     pub fn retry(&mut self, tab: TabKey, secrets: &dyn SecretLookup) -> Result<Ask, AskRefused> {
-        self.talk(tab, |conversation, kept| {
-            match conversation.may_be_asked(tab, None) {
-                true => conversation.retry(secrets, kept),
+        self.talk(tab, |conversation, desks| {
+            let left_out = |square| leaves_out(desks, tab, square);
+            match conversation.may_be_asked(tab, None, &left_out) {
+                true => conversation.retry(secrets, &|square| desks.is_locked(square)),
                 false => Err(AskRefused::Locked),
             }
         })
     }
 
-    /// Has `say` ask something in the conversation of tab `tab`, with what is kept from its service.
+    /// Has `say` ask something in the conversation of tab `tab`, with the desks that say what is kept from
+    /// its service.
     fn talk(
         &mut self,
         tab: TabKey,
-        say: impl FnOnce(&mut AiConversation, &dyn Fn(TabKey) -> bool) -> Result<Ask, AskRefused>,
+        say: impl FnOnce(&mut AiConversation, &Desks) -> Result<Ask, AskRefused>,
     ) -> Result<Ask, AskRefused> {
         let Self { desks, pages, .. } = self;
         let at = desks.find(tab);
         let page = at.and_then(|(desk, index)| pages.get_mut(desk)?.get_mut(index));
         let conversation = page.and_then(BrowserTab::conversation_mut);
-        let conversation = conversation.ok_or(AskRefused::NoConversation)?;
-        say(conversation, &|square| is_kept_from(desks, tab, square))
+        say(conversation.ok_or(AskRefused::NoConversation)?, desks)
     }
 
     /// Asks `text` in the conversation of tab `tab`, with the text of the other squares on screen that go
@@ -499,26 +489,17 @@ impl Tabs {
         self.beside(reader).into_iter().filter_map(chip).collect()
     }
 
-    /// The conversation of tab `tab`, when it takes another question now that text of `squares` goes with,
-    /// and why not.
-    pub(super) fn takes(
-        &self,
-        tab: TabKey,
-        squares: impl Iterator<Item = TabKey>,
-    ) -> Result<&AiConversation, AskRefused> {
+    /// The conversation of tab `tab`, when it takes another question now, and why not.
+    pub(super) fn takes(&self, tab: TabKey) -> Result<&AiConversation, AskRefused> {
         let conversation = self.tab(tab).and_then(BrowserTab::conversation);
         let conversation = conversation.ok_or(AskRefused::NoConversation)?;
-        conversation.takes(squares, &|square| is_kept_from(&self.desks, tab, square))?;
-        match conversation.may_be_asked(tab, None) {
+        let nothing = std::iter::empty();
+        conversation.takes(nothing, &|square| self.desks.is_locked(square))?;
+        let left_out = |square| leaves_out(&self.desks, tab, square);
+        match conversation.may_be_asked(tab, None, &left_out) {
             true => Ok(conversation),
             false => Err(AskRefused::Locked),
         }
-    }
-
-    /// Whether one of `squares` is locked, or left out by the conversation of tab `reader`.
-    pub(super) fn is_kept_back(&self, reader: TabKey, squares: &BTreeSet<TabKey>) -> bool {
-        let mut squares = squares.iter();
-        squares.any(|square| is_kept_from(&self.desks, reader, *square))
     }
 
     // --- A passage -----------------------------------------------------------------------------
@@ -564,14 +545,13 @@ impl Tabs {
     }
 
     /// The passage that waits in the conversation of tab `tab`, and whether it goes with the next question:
-    /// not while a square is locked or left out that it is from, or that the conversation it is from was
-    /// told of.
+    /// it does, whatever goes of its square, unless that is locked or, for a passage of a conversation,
+    /// a square that one was told of. It is one of [`ChipState::Goes`] and [`ChipState::Locked`].
     pub fn passage_that_waits(&self, tab: TabKey) -> Option<(&Passage, ChipState)> {
         let passage = self.tab(tab)?.conversation()?.passage()?;
-        let state = if passage.squares().any(|square| self.desks.is_locked(square)) {
+        let is_locked = passage.squares().any(|square| self.desks.is_locked(square));
+        let state = if is_locked {
             ChipState::Locked
-        } else if (passage.squares()).any(|square| leaves_out(&self.desks, tab, square)) {
-            ChipState::Muted
         } else {
             ChipState::Goes
         };
@@ -593,10 +573,11 @@ impl Tabs {
     }
 
     /// Where a question about a passage of square `source` is asked, and with which service: in the first
-    /// other conversation on screen that takes it, else in a new one (`None`) with the service the user
-    /// has for that. One that is answering is passed over, for another question would stop the answer the
-    /// user waits for. `None` when nothing of the square goes to a service. A button that offers it and
-    /// what the button does ask the same.
+    /// other conversation on screen that takes a question, else in a new one (`None`) with the service the
+    /// user has for that. Whether that one leaves the square out does not matter to a passage of it. One that
+    /// is answering is passed over, for another question would stop the answer the user waits for. `None`
+    /// when nothing of the square goes to a service. A button that offers it and what the button does ask
+    /// the same.
     pub fn ask_place(
         &self,
         source: TabKey,
@@ -605,21 +586,14 @@ impl Tabs {
         if self.is_off_limits(source) || self.desks.may_read(None, source).is_err() {
             return None;
         }
-        let held = self.held_by(source);
         let takes = |tab: TabKey| {
-            let conversation = self.takes(tab, held.iter().copied()).ok()?;
+            let conversation = self.takes(tab).ok()?;
             let is_free = conversation.exchange().streaming().is_none();
             let takes = is_free && !self.is_off_limits(tab);
             takes.then_some((Some(tab), conversation.provider()))
         };
         let there = self.beside(source).into_iter().find_map(takes);
-        there.or_else(|| {
-            // A new conversation leaves out what this one does ([`Tabs::open_ai_beside`]).
-            let mut held = held.iter();
-            let kept = held.any(|square| leaves_out(&self.desks, source, *square));
-            let service = registry.get(registry.ai())?.ai()?;
-            (!kept).then_some((None, service.id()))
-        })
+        there.or_else(|| Some((None, registry.get(registry.ai())?.ai()?.id())))
     }
 
     // --- Opening -------------------------------------------------------------------------------
@@ -710,17 +684,13 @@ impl Tabs {
 
     /// The question the conversation of tab `tab` began with, to be asked of another service
     /// ([`Tabs::open_ai_beside`], then [`Tabs::ask`]): the user's words and the passage they are about,
-    /// without the text of other squares that went with it. `None` for one that is off limits, and when
-    /// the user has the conversation leave the square of the passage out now.
+    /// without the text of other squares that went with it. `None` for one that is off limits, as it is while
+    /// the square of the passage is locked.
     pub fn same_question(&self, tab: TabKey) -> Option<AiPrompt> {
         if self.is_off_limits(tab) {
             return None;
         }
         let first = self.tab(tab)?.conversation()?.first()?;
-        let mut told = first.passage.iter().flat_map(|passage| &passage.squares);
-        if told.any(|square| leaves_out(&self.desks, tab, *square)) {
-            return None;
-        }
         Some(AiPrompt {
             sources: Vec::new(),
             ..first.clone()
@@ -935,54 +905,5 @@ impl Tabs {
             moved.effects.push(StageEffect::Navigate { tab, link });
         }
         Ok(Followed::Moved(moved))
-    }
-
-    // --- Several answers -----------------------------------------------------------------------
-
-    /// The conversations on screen, to compare their answers ([`Consensus`]). One that is off limits is
-    /// compared with none.
-    pub fn ai_squares(&self) -> Vec<AiSquare<'_>> {
-        let on_screen = self.desks.on_screen().into_iter();
-        let squares = on_screen.filter_map(|tab| {
-            let conversation = self.tab(tab)?.conversation()?;
-            let locked = |square| self.desks.is_locked(square);
-            Some(AiSquare::new(tab, conversation, locked))
-        });
-        squares.collect()
-    }
-
-    /// What a service gets that is asked to compare the answers on screen: `None` while no two of the
-    /// conversations that were asked the same have answered.
-    pub fn to_compare(&self) -> Option<ToCompare> {
-        let squares = self.ai_squares();
-        let answers = synthesis::compared(&squares);
-        let first = self.tab(*answers.first()?)?.conversation()?.first()?;
-        Some(ToCompare {
-            passage: first.passage.is_some(),
-            answers,
-        })
-    }
-
-    /// Asks `service` to compare the answers on screen: what the window has to send
-    /// ([`Consensus::ask`]). The user has just these answers go to it, so it does not matter that one of
-    /// the conversations leaves out another of them. What does is a square that any of them was told of
-    /// and that is locked, or left out by any of them, for an answer can say what it held: then the
-    /// service is not asked, and the browser's own comparison says so.
-    pub fn ask_to_compare(
-        &self,
-        consensus: &mut Consensus,
-        service: AiService,
-        secrets: &dyn SecretLookup,
-    ) -> Option<Ask> {
-        let squares = self.ai_squares();
-        let compared = synthesis::compared(&squares);
-        let left_out = |square| {
-            let mut compared = compared.iter();
-            compared.any(|tab| leaves_out(&self.desks, *tab, square))
-        };
-        let kept = |square| {
-            self.desks.is_locked(square) || (!compared.contains(&square) && left_out(square))
-        };
-        consensus.ask(&squares, service, secrets, &kept)
     }
 }

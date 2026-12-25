@@ -586,19 +586,23 @@ impl BrowserWindow {
         tab.is_some_and(BrowserTab::is_busy)
     }
 
-    /// Whether the page of the active tab can be loaded again, or its service asked again.
+    /// Whether the page of the active tab can be loaded again, or its service asked again by that.
     fn can_reload(&self, _: &App) -> bool {
         let tab = self.active();
         match tab.conversation() {
-            Some(conversation) => conversation.can_retry(),
+            Some(conversation) => conversation.can_reload(),
             None => tab.address().is_some(),
         }
     }
 
     /// Whether what gets the focus in the active square when it comes back is a text field.
     fn returns_to_field(&self, cx: &App) -> bool {
+        let is_question = |ui: &TabUi, to: &FocusHandle| {
+            let question = ui.question.as_ref();
+            question.is_some_and(|question| question.field.focus_handle(cx) == *to)
+        };
         self.returns_to(cx, |ui, to| {
-            ui.url.focus_handle(cx) == *to || ui.inputs.has(to, cx)
+            ui.url.focus_handle(cx) == *to || ui.inputs.has(to, cx) || is_question(ui, to)
         })
     }
 
@@ -986,16 +990,15 @@ impl BrowserWindow {
     /// place of what was.
     pub(super) fn end_composition(&self, window: &mut Window, cx: &mut Context<Self>) {
         let mut fields: Vec<_> = self.ui.values().map(|ui| ui.url.clone()).collect();
-        let questions = self.ui.values().filter_map(|ui| ui.question.as_ref());
-        fields.extend(questions.map(|q| q.field.clone()));
         fields.push(self.find_input.clone());
         if let Some(field) = fields.iter().find(|f| has_focus(f, window, cx)) {
             field.update(cx, |s, cx| s.unmark_text(window, cx));
         }
-        if let Some(composer) = &self.composer
-            && has_focus(composer.field(), window, cx)
-        {
-            let field = composer.field().clone();
+        // Those of several lines.
+        let questions = self.ui.values().filter_map(|ui| ui.question.as_ref());
+        let mut fields: Vec<_> = questions.map(|q| q.field.clone()).collect();
+        fields.extend(self.composer.as_ref().map(|c| c.field().clone()));
+        if let Some(field) = fields.iter().find(|f| has_focus(f, window, cx)) {
             field.update(cx, |s, cx| s.unmark_text(window, cx));
         }
         for ui in self.ui.values() {

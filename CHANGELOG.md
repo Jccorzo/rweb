@@ -939,6 +939,18 @@ Nothing is on crates.io; every crate has `publish = false`.
     to it, and then it scrolls. "Deny" is the first answer. `BrowserWindow::focus_prompt` brings the
     keyboard to it;
   - the text of a document is a column of at most 820 pixels in the browser, 760 before;
+  - find goes through every document and every interactive page on the stage (`docs/BROWSER.md`, "Find and
+    copy"). Its row is the window's, above the stage; each header says how much was found in its
+    square, or that it was not searched, as an HTML page or a 3D scene. The row says which hit of how many
+    is the current one, and how many pages were left out, and a screen reader is told so once the user has
+    stopped typing. Enter goes from match to match through all of
+    them. While the user types only the active
+    square scrolls, and a word is found where its first letters were. `BrowserWindow::find_text`,
+    `find_step` and `close_find` do the same for a program.
+    The row is left out where a prompt could not be answered beside it (`Tabs::find_gives_way`);
+  - what is found in an interactive page is marked in its texts and moves nothing there. A match gone to
+    comes into view through every container it is in, and stays the current one while the page changes
+    around it;
   - the engine popover is an overlay of the window's (`layers::Overlay`), below its square's toolbar: it has
     the keyboard while it is open, a click beside it closes it, and then the focus and an address being
     typed are as they were. Escape closes one thing at a time, also with the focus in a document.
@@ -965,21 +977,13 @@ Nothing is on crates.io; every crate has `publish = false`.
     page that was there then, and no conversation that was told of another. For a service on this computer the
     squares go unless they are left out;
   - "Ask Claude…" at a selected text sends nothing: the passage waits over the field of a conversation, goes
-    with the next question, and can be taken out;
+    with the next question, and can be taken out. Selecting it picks it, for every service: it goes though the
+    chip of its page is off, and only a lock keeps it back;
   - the line below the field is made of the same count as the request, and names the pages a service has from
-    before.
-  - find goes through every document and every interactive page on the stage (`docs/BROWSER.md`, "Find and
-    copy"). Its row is the window's, above the stage; each header says how much was found in its
-    square, or that it was not searched, as an HTML page or a 3D scene. The row says which hit of how many
-    is the current one, and how many pages were left out, and a screen reader is told so once the user has
-    stopped typing. Enter goes from match to match through all of
-    them. While the user types only the active
-    square scrolls, and a word is found where its first letters were. `BrowserWindow::find_text`,
-    `find_step` and `close_find` do the same for a program.
-    The row is left out where a prompt could not be answered beside it (`Tabs::find_gives_way`);
-  - what is found in an interactive page is marked in its texts and moves nothing there. A match gone to
-    comes into view through every container it is in, and stays the current one while the page changes
-    around it.
+    before;
+  - a service over the internet that is to compare answers gets what an answer from this computer quotes: the
+    line beside its button names the pages that can be (`Tabs::to_compare`), and the press sends that or
+    nothing. Two answers of one service have a number each (`synthesis::Answerer`).
 - `apps/rweb-browser`: where there is no page the browser says why in plain words (`docs/BROWSER.md`, "Where
   there is no page"), which `rweb_browser::trouble` chooses for every kind of failure:
   - a load with nothing to show says after a second what it waits for, and after ten without an answer that
@@ -1031,8 +1035,10 @@ Nothing is on crates.io; every crate has `publish = false`.
   - `ai`: conversations whose answers stream in, with one state for the answer under way and a
     generation for each request; requests and answers in the formats of OpenAI, Anthropic and Gemini;
     a conversation as a document that shows who speaks; how it stands (`Standing`), in the browser's own
-    words and with what can be done about it; and the last question asked again when it has no whole answer.
-    What a service says of an error is in the developer tools of the tab;
+    words and with what can be done about it; and the last question asked again when it has no whole answer,
+    which a reload does too unless that drops an answer cut at its longest. The window says how it stands in
+    a strip over the field of the next question, which has several lines. What a service says of an error is
+    in the developer tools of the tab;
   - `synthesis`: the text of the squares on screen that goes with a question, without the locked ones
     and the conversations told of them; a question about a selected passage; and the answers of several
     services to one question compared, by the browser or by a service.

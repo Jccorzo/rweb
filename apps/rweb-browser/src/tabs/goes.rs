@@ -14,7 +14,7 @@ use crate::providers::AiService;
 use crate::tab::{BrowserTab, shown_title};
 use crate::web::TabKey;
 
-/// How many of the pages that a service has from before are named.
+/// How many of the pages are named that a service has from before, or that an answer can quote.
 const MAX_NAMED: usize = 3;
 
 /// What goes to a service with the next question.
@@ -52,8 +52,8 @@ pub enum Had {
     /// What was said in the conversation with this first question. So it is with its square.
     Conversation(String),
     /// A passage of the page at this host and path, or of what was said in a conversation, when the text of
-    /// that is not among these. Its square is locked or left out now. (While it is not the passage is no
-    /// more than what the conversation shows.)
+    /// that is not among these. Its square is locked now. (While it is not the passage is no more than what
+    /// the conversation shows, whatever goes of the square.)
     Passage(String),
 }
 
@@ -91,16 +91,12 @@ impl Goes {
 
     /// What `service` has from before, if there is something to say of that.
     pub fn says_had(&self, service: &AiService) -> Option<String> {
-        let more = self.had.len().saturating_sub(MAX_NAMED);
-        let mut all: Vec<_> = self.had.iter().take(MAX_NAMED).map(Had::says).collect();
-        if self.lacks_key || all.is_empty() {
+        if self.lacks_key || self.had.is_empty() {
             return None;
         }
-        if more > 0 {
-            all.push(format!("{more} more"));
-        }
-        let it = if all.len() > 1 { "them" } else { "it" };
-        let (name, all) = (service.id().name(), listed(all));
+        let it = if self.had.len() > 1 { "them" } else { "it" };
+        let all = listed_first(self.had.iter().map(Had::says).collect());
+        let name = service.id().name();
         Some(format!(
             "{name} has {all} from before, and gets {it} again."
         ))
@@ -108,12 +104,20 @@ impl Goes {
 }
 
 /// `all` as they stand in a sentence.
-fn listed(mut all: Vec<String>) -> String {
+pub(super) fn listed(mut all: Vec<String>) -> String {
     let last = all.pop().unwrap_or_default();
     match all.is_empty() {
         true => last,
         false => format!("{} and {last}", all.join(", ")),
     }
+}
+
+/// The first of `all` as they stand in a sentence, [`MAX_NAMED`] at the most, and how many more there are.
+pub(super) fn listed_first(mut all: Vec<String>) -> String {
+    let more = all.len().saturating_sub(MAX_NAMED);
+    all.truncate(MAX_NAMED);
+    all.extend((more > 0).then(|| format!("{more} more")));
+    listed(all)
 }
 
 impl Tabs {
@@ -129,7 +133,7 @@ impl Tabs {
         lacks_key: bool,
     ) -> Result<Goes, AskRefused> {
         // What of the squares beside it does not go keeps no question back.
-        let conversation = self.takes(reader, std::iter::empty())?;
+        let conversation = self.takes(reader)?;
         let go = chips.iter().filter(|chip| chip.state == ChipState::Goes);
         let now: BTreeSet<Piece> = go.map(|chip| self.shows(chip.tab)).collect();
         let waiting = conversation.waiting().flat_map(|prompt| &prompt.sources);
@@ -144,8 +148,9 @@ impl Tabs {
                 false => Had::Page(source.title.clone()),
             };
             had.extend(prompt.sources.iter().filter(is_away).map(name));
+            let is_locked = |square: &TabKey| self.desks.is_locked(*square);
             let passage = prompt.passage.iter();
-            let passage = passage.filter(|passage| self.is_kept_back(reader, &passage.squares));
+            let passage = passage.filter(|passage| passage.squares.iter().any(is_locked));
             had.extend(passage.map(|passage| Had::Passage(passage.title.clone())));
         }
         let mut all = Vec::new();

@@ -22,6 +22,7 @@ use super::theme::{
 };
 use super::{BrowserWindow, TabModels, images, page, scroll};
 use crate::address::{Address, Security};
+use crate::ai::Act;
 use crate::desks::{DockEdge, StageMove};
 use crate::header::{HANDLE_PX, HeaderPart, HeaderRoom};
 use crate::scroll::{AreaId, Axis};
@@ -71,8 +72,7 @@ impl BrowserWindow {
             ui.show_conversation(conversation, revision.talk, cx);
             // It waits with what came while the user selects in it.
             ui.drawn = ui.shows_talk(revision.talk).then_some(revision);
-            let document = ui.document.clone();
-            return self.with_offer(id, document, cx);
+            return self.render_talk(id, cx);
         }
         ui.leave_conversation(cx);
         ui.drawn = Some(revision);
@@ -374,7 +374,7 @@ impl BrowserWindow {
         ]
     }
 
-    /// What loads the page again, or asks a service again: only where that can be done.
+    /// What loads the page again, or asks a service again: only where a reload does that.
     fn reload_button(
         &self,
         id: TabKey,
@@ -383,10 +383,11 @@ impl BrowserWindow {
     ) -> Option<AnyElement> {
         let colors = self.colors();
         if let Some(conversation) = tab.conversation() {
-            let again = sign_button("reload", "↻", "Ask again", colors).on_click(cx.listener(
-                move |this, event, window, cx| this.again_pressed(id, event, window, cx),
-            ));
-            return (conversation.can_retry()).then(|| again.into_any_element());
+            let again =
+                sign_button("reload", "↻", Act::TryAgain.label(), colors).on_click(cx.listener(
+                    move |this, event, window, cx| this.again_pressed(id, event, window, cx),
+                ));
+            return (conversation.can_reload()).then(|| again.into_any_element());
         }
         let reload = sign_button("reload", "↻", "Reload", colors).on_click(
             cx.listener(move |this, _, _, cx| this.navigate_with(id, cx, BrowserTab::reload)),

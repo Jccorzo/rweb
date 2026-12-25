@@ -1009,7 +1009,8 @@ the window is low, what is below the field scrolls and the field stays.
 ### The address field
 
 A click on the address, `secondary-l` and Enter on it open the field with all of the address selected, so
-that what is typed takes its place; `secondary-l` again selects what is typed. An empty tab opens its field
+that what is typed takes its place; `secondary-l` again selects what is typed. A press in the open field is
+one in a text: it places the caret, and nothing is selected any more. An empty tab opens its field
 by itself when it becomes the active one, unless the composer opens over it, and once that is closed.
 
 What is typed there is an address, a search or a question, as `ComposerInput::parse` says with the user's
@@ -1067,7 +1068,9 @@ the selection. Another service that is told of a conversation gets what was said
 `Standing::says` has the words for it, a sentence or two, and `Standing::act` what the user can do: stop,
 try again or start another. The words go by the kind of what happened and have nothing in them that the
 service or the system said, which is in the [developer tools](#devtools) of the tab and nowhere else. The
-window says them in a line below the field of the next question.
+window has them in one strip between the conversation and the field of the next question, with the button at
+its right. There is no strip while there is nothing to say. A screen reader is told what it says as that
+changes, but not of each second.
 
 | It stands | What is said | What can be done |
 |---|---|---|
@@ -1079,11 +1082,26 @@ window says them in a line below the field of the next question.
 | the service did not take the key, pointed elsewhere, declined, is too busy or had an error | which of these | Try again |
 | the answer broke off, has no text, cannot be read, or is longer than what is given or kept of one | which of these | Try again |
 | the conversation takes no more questions | that it is full | Start another |
+| a square whose text would go with the question is locked or left out now | that, in the place of how the last answer ended (`Standing::for_who_asks`) | Start another |
 
 "Try again" (`retry`) asks the last question again when it has no whole answer. What there is of one goes
 then, whether the user stopped it, it broke off, or it was cut at the longest the service gives or the browser
 keeps; a whole answer is never dropped. When the question cannot be asked, for its key or for a square that
 was locked or left out since, what there is stays.
+
+`secondary-r`, its command and the button in the header do the same, except for an answer that was cut at the
+longest (`can_reload`): there they do nothing, and the button is not there. That is a long text which does not
+come back, and a reload is a habit. "Try again" beside the words that say so drops it.
+
+**What is read keeps its place.** A new question goes to the top of the view as soon as there is enough below
+it, unless the user scrolls meanwhile. Nothing else moves the text: not an answer that comes, and not what
+comes and goes below the conversation. When the strip goes, its room stays empty for who reads the end, until
+they scroll or the square changes its size. While an answer comes a mark stands behind its last word. It is
+drawn over the document and is not in its text, so nobody copies it; it does not blink, and the window draws
+nothing while nothing comes, but for the seconds of a long wait.
+
+**The field of the next question** grows with what is typed, up to six lines, or fewer in a low square.
+`shift-enter` makes a line, and pasted text keeps its lines. Enter asks: while an answer comes it stops that.
 
 - An answer is read as Markdown: headings, lists, tables, code, quotations and links to addresses the
   browser opens. HTML in it is text, and an image is a link, never loaded
@@ -1125,11 +1143,14 @@ whether its text goes along (`Tabs::chips`). A press has it go, or not any more 
 
 Taking a square out holds for a question that waits with its text, for a key or after a failure: neither
 that question nor a later one is asked then, until the square goes again or another conversation is started.
+It does not hold for a passage, which the user picked by selecting it.
 
 **A passage.** "Ask Claude…" at a selected text sends nothing. The passage waits as a chip over the field of
 the conversation beside it, or of a new one, with the caret in the field (`Tabs::have_wait`). Enter asks about
 it: what the user typed, or, in the empty field, "Explain this passage", which is what that says then. It
-goes with that one question, and the page around it does not for that. A press on the chip takes it out. While
+goes with that one question, and the page around it does not for that. The chip of the page and that of the
+passage have nothing to do with each other, for a service on this computer as for one over the internet: with
+the page's off the passage goes, and nothing else of the page. A press on its own chip takes it out. Only while
 its square is locked, or one its conversation was told of, it goes nowhere. It has 1024 bytes at most; a
 longer one is cut and ends with an ellipsis. "Search DuckDuckGo" beside it does look for the text at once, one
 of up to 280 characters.
@@ -1151,6 +1172,17 @@ answer that was stopped or cut is not compared, and the summary names those that
 compares them itself, by their words: statements with nearly all of the same words, the same numbers
 and as many negations are one. It knows what is said alike, not what means the same. Or an AI service
 compares them; when that fails, the browser's own comparison stands in for it and says why.
+
+Two answers of one service are told apart by a number, in the order of their squares: "Local 1" and "Local 2"
+(`Answerer`), in what is shown of them, in the line on what goes and to the service that compares them. The
+numbers are of all that were asked the same, so they stay when another one answers.
+
+Beside the button that has a service compare the answers is what that gets (`ToCompare::says`): "It gets the
+question and the 2 answers, over the internet. The answer of Local can quote shop.test/orders." The second
+sentence is there when the service is over the internet and an answer was told of something that the user did
+not pick to go there. It names up to three pages, by host and path, or conversations, and how many more there
+are. All of it shows, on as many lines as it takes, and the press sends what it says or nothing
+([`SECURITY.md`](SECURITY.md#ai-services)).
 
 The tests ask services on a loopback port that speak each format. No request has been made to the
 real ones.
@@ -1334,7 +1366,7 @@ does in the active tab.
 | `secondary-t` | [The composer](#the-composer): search, ask, or open an address |
 | `secondary-k` | The same, where the page with the focus did not bind it |
 | `secondary-w` | Close tab |
-| `secondary-r` | Reload (try again after a failure or a stop) |
+| `secondary-r` | Reload (try again after a failure or a stop). In a conversation [ask again](#conversations-and-answers), unless that drops an answer cut at its longest |
 | `secondary-.` | Stop |
 | `secondary-[`, `alt-left` | Back |
 | `secondary-]`, `alt-right` | Forward |

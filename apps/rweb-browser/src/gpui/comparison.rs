@@ -26,17 +26,17 @@ use std::mem::{Discriminant, discriminant};
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, Div, FocusHandle, FontWeight, KeyDownEvent, ScrollHandle,
-    SharedString, Task, TestSupportExt as _, Window, div, point, px,
+    AnyElement, App, Context, Div, FocusHandle, FontWeight, HighlightStyle, KeyDownEvent,
+    ScrollHandle, SharedString, StyledText, Task, TestSupportExt as _, Window, div, point, px,
 };
 
 use super::BrowserWindow;
 use super::theme::{Colors, chrome_button};
 use crate::bsp::TileRect;
-use crate::providers::{AiService, ProviderId};
+use crate::providers::AiService;
 use crate::scroll::LINE;
 use crate::synthesis::{
-    ComparedBy, Consensus, ConsensusState, ConsensusSummary, MAX_SUMMARY_ENTRIES,
+    Answerer, ComparedBy, Consensus, ConsensusState, ConsensusSummary, MAX_SUMMARY_ENTRIES,
 };
 use crate::tabs::ToCompare;
 use crate::web::TabKey;
@@ -49,6 +49,13 @@ const PANEL_PX: f32 = 320.0;
 
 /// How much of what the bar leaves of the window either takes at the most.
 const MOST_OF_ROOM: f32 = 0.4;
+
+/// How wide the line on what a service gets is at the least, beside the button that asks it, in pixels. With
+/// less room than that the button is below the line.
+const LINE_PX: f32 = 280.0;
+
+/// How much room there is on the left and on the right of a row, in pixels.
+const PAD_PX: f32 = 10.0;
 
 /// How wide a conversation is at the least to have the button in its footer too, in pixels: the field of
 /// its next question goes before.
@@ -69,6 +76,11 @@ pub(super) struct Comparison {
     /// The button that closes it.
     close: FocusHandle,
     scroll: ScrollHandle,
+    /// The button that has a service compare the answers, behind the line on what that gets: how far the two
+    /// are scrolled, and whether the button had the focus in the last frame.
+    ask: FocusHandle,
+    who: ScrollHandle,
+    was_on_ask: bool,
     /// The state it was drawn in last.
     drawn: Option<Discriminant<ConsensusState>>,
 }
@@ -83,6 +95,9 @@ impl Comparison {
             text: stop(),
             close: stop(),
             scroll: ScrollHandle::new(),
+            ask: stop(),
+            who: ScrollHandle::new(),
+            was_on_ask: false,
             drawn: None,
         }
     }
@@ -139,7 +154,7 @@ impl BrowserWindow {
 
     /// Whether that would do anything.
     pub(super) fn can_compare(&self, _: &App) -> bool {
-        self.comparison.is_open() || self.tabs.to_compare().is_some()
+        self.comparison.is_open() || self.tabs.can_compare()
     }
 
     /// The same, as a command: who used the keyboard for that goes on in what there is to read.
@@ -167,21 +182,23 @@ impl BrowserWindow {
     }
 
     /// Asks the service the user has for that to compare the answers. `told` is what they read that it
-    /// gets: when it would get anything else by now it is not asked.
+    /// gets, and it gets that or is not asked ([`crate::tabs::Tabs::ask_to_compare`]).
     fn ask_to_compare(&mut self, told: &ToCompare, cx: &mut Context<Self>) {
         cx.notify();
         let Some(service) = self.comparing_service() else {
             return;
         };
-        if self.tabs.to_compare().as_ref() != Some(told) {
-            // The next frame says what there is now.
-            return;
-        }
         let secrets = self.services.secrets();
         let consensus = &mut self.comparison.consensus;
-        let ask = self.tabs.ask_to_compare(consensus, service, &*secrets);
+        let ask = self
+            .tabs
+            .ask_to_compare(consensus, service, told, &*secrets);
+        let Some(ask) = ask else {
+            // The next frame says what there is now, or why the service cannot be asked.
+            return self.comparison.moved();
+        };
         self.comparison.request =
-            ask.and_then(|ask| self.hear(ask, |w, event| w.comparison.consensus.apply(event), cx));
+            self.hear(ask, |w, event| w.comparison.consensus.apply(event), cx);
     }
 
     /// The service that compares the answers, when the user wants one to.
@@ -192,8 +209,15 @@ impl BrowserWindow {
 
     /// What there is to read begins at its top, whenever it came. The focus stays in the comparison when
     /// what had it there goes with what was shown, and goes back to the active square when the panel
-    /// closed. Once per frame, before that square is given it.
+    /// closed. A button that the keyboard comes to is scrolled into sight. Once per frame, before that square
+    /// is given the focus.
     pub(super) fn settle_comparison(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let is_on_ask = self.comparison.ask.is_focused(window);
+        if is_on_ask && !self.comparison.was_on_ask {
+            // The end of the line is there with it.
+            self.comparison.who.scroll_to_item(1);
+        }
+        self.comparison.was_on_ask = is_on_ask;
         let state = self.comparison.consensus.state();
         let now = discriminant(state);
         let came = matches!(state, ConsensusState::Open { .. });
@@ -241,15 +265,15 @@ impl BrowserWindow {
         let consensus = &self.comparison.consensus;
         let asked = match consensus.state() {
             ConsensusState::Hidden => return None,
-            ConsensusState::Ready { providers }
-            | ConsensusState::Loading { providers, .. }
-            | ConsensusState::Open { providers, .. } => providers,
+            ConsensusState::Ready { asked }
+            | ConsensusState::Loading { asked, .. }
+            | ConsensusState::Open { asked, .. } => asked,
         };
         let rows = match consensus.to_read() {
             Some(summary) => vec![
                 self.render_comparison_head(asked.len(), summary, cx),
                 self.render_what_is_compared(summary, cx),
-                self.render_who_compares(cx),
+                self.render_who_compares(window, cx),
             ],
             None => vec![self.render_strip(asked, cx)],
         };
@@ -273,11 +297,11 @@ impl BrowserWindow {
         )
     }
 
-    fn render_strip(&self, providers: &[ProviderId], cx: &mut Context<Self>) -> AnyElement {
+    fn render_strip(&self, asked: &[Answerer], cx: &mut Context<Self>) -> AnyElement {
         let colors = self.colors();
-        let says = match self.tabs.to_compare() {
-            Some(_) => format!("Asked the same: {}", named(providers)),
-            None => "Waiting for two answers".to_owned(),
+        let says = match self.tabs.can_compare() {
+            true => format!("Asked the same: {}", named(asked)),
+            false => "Waiting for two answers".to_owned(),
         };
         row()
             .h(px(STRIP_PX))
@@ -350,14 +374,12 @@ impl BrowserWindow {
         let shared = shared.map(|text| (named(&summary.compared), text.as_str()));
         let differing = summary.differing.iter();
         let differing = differing.map(|difference| {
-            let of = difference.provider.map(|id| id.name().to_owned());
+            let of = difference.by.map(|by| by.to_string());
             (of.unwrap_or_default(), difference.text.as_str())
         });
         let instead = summary.instead.as_ref().map(|why| {
-            let line = said("comparison-instead", format!("{why}."));
-            line.flex_none()
-                .whitespace_normal()
-                .text_color(colors.error)
+            let line = said_in_full("comparison-instead", format!("{why}."));
+            line.flex_none().text_color(colors.error)
         });
         div()
             .id("comparison-text")
@@ -385,9 +407,8 @@ impl BrowserWindow {
             .pb(px(6.))
             .children(instead)
             .child(
-                said("comparison-how", how)
+                said_in_full("comparison-how", how)
                     .flex_none()
-                    .whitespace_normal()
                     .text_color(colors.faint),
             )
             .child(
@@ -408,16 +429,41 @@ impl BrowserWindow {
             .into_any_element()
     }
 
-    /// The service that can compare the answers, and what it gets for that; or the one that does.
-    fn render_who_compares(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The service that can compare the answers, and what it gets for that; or the one that does. All that
+    /// it gets is there to read, on as many lines as that takes: what is compared gives way to it. Where
+    /// there is not room enough all the same it scrolls, and who comes to the button came past the line.
+    fn render_who_compares(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let colors = self.colors();
-        let row = row().flex_none().min_h(px(STRIP_PX)).border_t_1();
-        let row = row.border_color(colors.line);
-        let goes = |text: String| {
-            said("comparison-goes", text)
+        let row = row()
+            .id("comparison-who")
+            .test_support()
+            .flex_wrap()
+            .gap_y(px(4.))
+            .py(px(4.))
+            .min_h(px(STRIP_PX))
+            .overflow_y_scroll()
+            .track_scroll(&self.comparison.who)
+            .border_t_1()
+            .border_color(colors.line);
+        let room = self.bar_and_room(window).1.w - 2.0 * PAD_PX;
+        let goes = |service: &AiService, text: String| {
+            // Where it goes stands out from the rest, and what is said behind that: what can be quoted there.
+            let style = HighlightStyle {
+                color: Some(colors.text.into()),
+                ..Default::default()
+            };
+            let way = text.find(service.way());
+            let way = way.map(|at| (at..text.len(), style));
+            let text = SharedString::from(text);
+            div()
+                .id("comparison-goes")
+                .test_support()
+                .aria_label(text.clone())
                 .flex_1()
+                .min_w(px(LINE_PX.min(room)))
                 .whitespace_normal()
                 .text_color(colors.faint)
+                .child(StyledText::new(text).with_highlights(way))
         };
         if let Some(service) = self.comparison.consensus.asks() {
             let (who, way) = (service.id().name(), service.way());
@@ -428,19 +474,26 @@ impl BrowserWindow {
                     cx.notify();
                 }));
             return row
-                .child(goes(format!("{who} compares the answers, {way}.")))
+                .child(goes(service, format!("{who} compares the answers, {way}.")))
                 .child(stop)
                 .into_any_element();
         }
-        let (Some(service), Some(told)) = (self.comparing_service(), self.tabs.to_compare()) else {
+        let service = self.comparing_service();
+        let told = service.and_then(|service| Some((self.tabs.to_compare(&service)?, service)));
+        let Some((told, service)) = told else {
             return row.into_any_element();
         };
         let says = format!("Ask {} to compare", service.id().name());
-        let gets = what_it_gets(&service, &told);
+        let gets = told.says(&service);
         let ask = chrome_button("ask-to-compare", says.clone(), says, colors)
+            .track_focus(&self.comparison.ask)
             .border_color(colors.line_strong)
             .on_click(cx.listener(move |this, _, _, cx| this.ask_to_compare(&told, cx)));
-        row.child(ask).child(goes(gets)).into_any_element()
+        // What the button's service gets stands behind it, and above it where they are not on one line.
+        let row = row.flex_row_reverse();
+        row.child(goes(&service, gets))
+            .child(ask)
+            .into_any_element()
     }
 
     /// The button for the comparison in the footer of the conversation in tab `id`, `width` pixels wide:
@@ -463,31 +516,9 @@ impl BrowserWindow {
     }
 }
 
-/// What `service` gets when it is asked to compare the answers of `told`, and where it is.
-fn what_it_gets(service: &AiService, told: &ToCompare) -> String {
-    let question = match told.passage {
-        true => "the question, the passage it is about",
-        false => "the question",
-    };
-    let answers = told.answers.len();
-    format!(
-        "It gets {question} and the {answers} answers, {}.",
-        service.way()
-    )
-}
-
-/// The names of `services`, each once, with how many of them there are when that is more than one.
-fn named(services: &[ProviderId]) -> String {
-    let mut names: Vec<String> = Vec::new();
-    for (at, id) in services.iter().enumerate() {
-        if services[..at].contains(id) {
-            continue;
-        }
-        names.push(match services.iter().filter(|other| *other == id).count() {
-            1 => id.name().to_owned(),
-            n => format!("{} ({n})", id.name()),
-        });
-    }
+/// The names of `answers`.
+fn named(answers: &[Answerer]) -> String {
+    let names: Vec<String> = answers.iter().map(Answerer::to_string).collect();
     names.join(", ")
 }
 
@@ -498,11 +529,19 @@ fn row() -> Div {
         .flex_row()
         .items_center()
         .gap(px(8.))
-        .px(px(10.))
+        .px(px(PAD_PX))
 }
 
-/// Element `id`, which says `text` on one line.
+/// Element `id`, which says `text` on one line, as much of it as there is room for.
 fn said(
+    id: &'static str,
+    text: String,
+) -> impl StatefulInteractiveElement + Styled + ParentElement + IntoElement {
+    said_in_full(id, text).truncate()
+}
+
+/// Element `id`, which says all of `text`, on as many lines as that takes.
+fn said_in_full(
     id: &'static str,
     text: String,
 ) -> impl StatefulInteractiveElement + Styled + ParentElement + IntoElement {
@@ -512,7 +551,7 @@ fn said(
         .test_support()
         .aria_label(text.clone())
         .min_w_0()
-        .truncate()
+        .whitespace_normal()
         .child(text)
 }
 

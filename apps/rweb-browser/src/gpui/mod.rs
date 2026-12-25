@@ -61,9 +61,10 @@
 //! offers what of its square can go to another service ([`Tabs::elsewhere`]).
 //!
 //! A tab can show a conversation with an AI service in place of a page ([`BrowserWindow::launch`]). The
-//! tab's `DocumentFlow` draws it as a document, and a footer below that has the field of the next
-//! question, says how the last one stands ([`crate::ai::Standing`]) and who gets what. Its header names
-//! the service and the first question: it has no address and no history. Each question is a request of its own, which goes on in the bar and behind
+//! tab's `DocumentFlow` draws it as a document. The footer below that says in a strip how the last question
+//! stands ([`crate::ai::Standing`]), with the button for what can be done about it, and has the field of the
+//! next one and a line on who gets what. The header names the service and the first question: a conversation
+//! has no address and no history. Each question is a request of its own, which goes on in the bar and behind
 //! another desk, and ends with what wanted it. A window that asks nothing has no network for this.
 //!
 //! The text of the squares beside it can go with a question typed there: the footer has a chip for each,
@@ -147,6 +148,7 @@ mod run;
 mod scroll;
 mod smoke;
 mod stage;
+mod standing;
 mod stops;
 mod theme;
 mod tile;
@@ -160,6 +162,8 @@ use std::rc::Rc;
 
 use crate::ai::AskRefused;
 use crate::tab::PageOutput;
+#[cfg(feature = "gpui-test")]
+use gpui_kit::component::input::TextareaState;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -207,6 +211,7 @@ pub use keys::{
 use overlays::Rows;
 use smoke::Smoke;
 pub use smoke::SmokeReport;
+use standing::Answer;
 use stops::Stops;
 use theme::Colors;
 pub use theme::Look;
@@ -349,7 +354,7 @@ struct TabWork {
     tip_wait: Option<Task<()>>,
     /// The request for the last question of its conversation, as long as it is wanted (see
     /// [`asking`]).
-    answer: Option<Task<()>>,
+    answer: Option<Answer>,
     /// Why that conversation did not take what was to be asked last.
     refused: Option<AskRefused>,
     /// What the user typed for it before it had a field ([`asking`]).
@@ -877,16 +882,23 @@ impl BrowserWindow {
         self.ui.get(&id).map(|u| &u.document)
     }
 
-    /// The one-line text field with the keyboard focus, of a page, of an address or of a question: what an
-    /// input method writes in.
+    /// The one-line text field with the keyboard focus, of a page or of an address: what an input method
+    /// writes in.
     #[cfg(feature = "gpui-test")]
     pub fn field_with_focus(&self, window: &Window, cx: &App) -> Option<Entity<InputState>> {
         let of_page = |ui: &TabUi| ui.inputs.line_with_focus(window, cx);
-        let questions = self.ui.values().filter_map(|ui| ui.question.as_ref());
-        let addresses = self.ui.values().map(|ui| &ui.url);
-        let mut fields = addresses.chain(questions.map(|q| &q.field));
-        let of_browser = fields.find(|field| has_focus(field, window, cx)).cloned();
+        let mut addresses = self.ui.values().map(|ui| &ui.url);
+        let of_browser = addresses.find(|field| has_focus(field, window, cx));
+        let of_browser = of_browser.cloned();
         self.ui.values().find_map(of_page).or(of_browser)
+    }
+
+    /// The same for the field of the next question of a conversation, which has several lines.
+    #[cfg(feature = "gpui-test")]
+    pub fn question_with_focus(&self, window: &Window, cx: &App) -> Option<Entity<TextareaState>> {
+        let questions = self.ui.values().filter_map(|ui| ui.question.as_ref());
+        let mut fields = questions.map(|question| &question.field);
+        fields.find(|field| has_focus(field, window, cx)).cloned()
     }
 
     /// The active tab's scene view, while it shows a scene.
