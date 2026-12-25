@@ -526,8 +526,8 @@ impl BrowserWindow {
             .filter(|_| room.has(HeaderPart::Solo))
         {
             let (sign, says) = match mv {
-                StageMove::Spread => (Icon::Spread, "Spread: show the tabs in the bar beside it"),
-                _ => (Icon::Alone, "Show this square alone"),
+                StageMove::Spread => (Icon::Spread, self.spread_says()),
+                _ => (Icon::Alone, "Show Only This Square".into()),
             };
             let solo = sign_button("solo", icon(sign), says, colors).on_click(cx.listener(
                 move |this, _, _, cx| {
@@ -545,7 +545,7 @@ impl BrowserWindow {
                 DockEdge::Right => "→",
                 DockEdge::Bottom => "↓",
             };
-            let dock = sign_button("dock", to_the_bar, "Put this square in the bar", colors);
+            let dock = sign_button("dock", to_the_bar, "Put Square in Bar", colors);
             let dock = dock.on_click(cx.listener(move |this, _, _, cx| {
                 let _ = this.apply_stage(StageMove::DockToBar(id), cx);
             }));
