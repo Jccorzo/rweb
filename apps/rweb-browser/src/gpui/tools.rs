@@ -68,7 +68,7 @@ impl BrowserWindow {
                                 .on_click(cx.listener(|this, _, _, cx| this.set_overlay(None, cx))),
                         ),
                 );
-        self.below_toolbar(id, popover, window)
+        self.below_header(id, popover, window)
     }
 
     pub(super) fn render_devtools(&self, window: &Window) -> Option<AnyElement> {
