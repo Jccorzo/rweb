@@ -23,13 +23,14 @@ use rweb_browser::embedder::BrowserEmbedder;
 use rweb_browser::find::{STAGE_FIND, StageFind, StageFindEvent, StageSearch, find_in_page};
 use rweb_browser::flight::FlightDir;
 use rweb_browser::tab::{BrowserTab, PageOutput, PageView, Slot};
-use rweb_browser::tabs::Tabs;
+use rweb_browser::tabs::{Meanwhile, Tabs};
 use rweb_browser::web::TabKey;
 use rweb_flow::find::{FindTicket, search as search_in};
 use rweb_flow::flat::DocIndex;
 use rweb_flow::flow::FindSummary;
-use rweb_protocol::CapabilityMask;
+use rweb_protocol::{Capability, CapabilityMask};
 use rweb_runtime::ahead::NotFetched;
+use rweb_runtime::caps::Answer as Choice;
 use rweb_view::{Limits, Tree, encode, parse_ops};
 use rweb_webview::scripted::{Call, ScriptedFactory, ScriptedSurface};
 use rweb_webview::surface::SurfaceGeneration;
@@ -770,4 +771,45 @@ fn a_refused_move_leaves_the_tabs_as_they_were() {
     let refused = tabs.apply(StageMove::OpenGroup(5));
     assert_eq!(refused, Err(StageRefused::GroupSize(5)));
     assert_eq!((tabs.len(), tabs.desks().on_screen()), (1, vec![1]));
+}
+
+#[test]
+fn what_goes_on_in_a_tab_that_is_not_on_screen_is_known() {
+    let server = Server::default();
+    let runtime = fixture::runtime(&server, Rc::new(BrowserEmbedder::new()));
+    let mut tabs = Tabs::new(runtime.clone());
+    let at = |path: &str| Address {
+        origin: ORIGIN.into(),
+        path: path.into(),
+    };
+    let clipboard = CapabilityMask::EMPTY.with(Capability::ClipboardRead);
+    fixture::serve(&server, "/p", "/clipboard", clipboard);
+    let nav = tabs.active_mut().open(at("/p"));
+    fixture::drive(tabs.active_mut(), nav);
+    let prompt = tabs.active().prompt().expect("a prompt");
+    // On screen its square shows it, and its desk is known to have it wherever it is.
+    assert_eq!((tabs.meanwhile(1), tabs.asks_on(0)), (None, true));
+    go(&mut tabs, StageMove::DockToBar(1));
+    assert_eq!(tabs.meanwhile(1), Some(Meanwhile::Asks));
+    go(&mut tabs, StageMove::SwitchDesk(1));
+    assert_eq!(tabs.meanwhile(1), Some(Meanwhile::Asks));
+    let asks = [0, 1, 2, 3].map(|desk| tabs.asks_on(desk));
+    assert_eq!(asks, [true, false, false, false]);
+    assert!(runtime.answer_prompt(prompt.id, Choice::Deny));
+    assert_eq!((tabs.meanwhile(1), tabs.asks_on(0)), (None, false));
+
+    // Its next page is on its way, and then there.
+    let (answer, pipe) = Answer::fed();
+    server.answer("/q", answer);
+    let mut nav = tabs.tab_mut(1).unwrap().open(at("/q"));
+    assert!(support::poll_on(&mut nav.future).is_none());
+    assert_eq!(tabs.meanwhile(1), Some(Meanwhile::Loads));
+    go(&mut tabs, StageMove::SwitchDesk(0));
+    go(&mut tabs, StageMove::Solo(1));
+    assert_eq!(tabs.meanwhile(1), None);
+    go(&mut tabs, StageMove::DockToBar(1));
+    pipe.push(&support::content_parts("/q", &Document::new(), &[]).concat());
+    pipe.close();
+    fixture::drive(tabs.tab_mut(1).unwrap(), nav);
+    assert_eq!((tabs.meanwhile(1), tabs.meanwhile(99)), (None, None));
 }

@@ -18,6 +18,9 @@ pub(super) const BAR_PX: f32 = 40.0;
 /// How high the find row is, in pixels.
 pub(super) const FIND_PX: f32 = 36.0;
 
+/// How wide the bar is while it is a rail left or right of the stage, in pixels.
+pub(super) const RAIL_PX: f32 = 210.0;
+
 /// How high the header of a square is, in pixels.
 pub(super) const HEADER_PX: f32 = 34.0;
 

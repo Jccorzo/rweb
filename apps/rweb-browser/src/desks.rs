@@ -68,6 +68,39 @@ pub enum DockEdge {
     Bottom,
 }
 
+impl DockEdge {
+    /// Whether the bar is a rail there, beside the stage and not above or below it.
+    pub fn is_side(self) -> bool {
+        matches!(self, Self::Left | Self::Right)
+    }
+
+    /// What a bar takes of `all` at this edge, `px` pixels high, or wide as a rail, and what it
+    /// leaves. It takes no more than there is.
+    pub fn cut(self, all: TileRect, px: f32) -> (TileRect, TileRect) {
+        let TileRect { x, y, w, h } = all;
+        let bar = px.clamp(0.0, if self.is_side() { w } else { h }.max(0.0));
+        let (wide, high) = (w - bar, h - bar);
+        match self {
+            Self::Top => (
+                TileRect::new(x, y, w, bar),
+                TileRect::new(x, y + bar, w, high),
+            ),
+            Self::Bottom => (
+                TileRect::new(x, y + high, w, bar),
+                TileRect::new(x, y, w, high),
+            ),
+            Self::Left => (
+                TileRect::new(x, y, bar, h),
+                TileRect::new(x + bar, y, wide, h),
+            ),
+            Self::Right => (
+                TileRect::new(x + wide, y, bar, h),
+                TileRect::new(x, y, wide, h),
+            ),
+        }
+    }
+}
+
 /// Which squares a narrow window shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum MobileStageMode {
@@ -569,10 +602,17 @@ impl Desks {
     /// comes in the place of the one square there is, or beside several.
     pub fn to_show(&self, tab: TabKey) -> StageMove {
         let desk = self.current();
-        if desk.is_on_stage(tab) {
+        if !desk.is_on_stage(tab) && desk.squares().len() <= 1 {
+            return StageMove::Solo(tab);
+        }
+        self.to_show_beside(tab)
+    }
+
+    /// What a click on tab `tab` in the bar does with the secondary modifier held: a docked tab comes
+    /// beside what is on the stage, also when that is one square.
+    pub fn to_show_beside(&self, tab: TabKey) -> StageMove {
+        if self.current().is_on_stage(tab) {
             StageMove::Focus(tab)
-        } else if desk.squares().len() <= 1 {
-            StageMove::Solo(tab)
         } else {
             pull(tab, None)
         }
@@ -614,6 +654,17 @@ impl Desks {
         }
         let several = desk.squares().len() > 1;
         desk.active().filter(|_| several).map(StageMove::Solo)
+    }
+
+    /// What the bar's button of a narrow window does: it shows two squares instead of one, or one
+    /// instead of two, where the desk has several.
+    pub fn one_or_two(&self) -> Option<StageMove> {
+        let several = self.current().squares().len() > 1;
+        let other = match self.mobile {
+            MobileStageMode::OneUp => MobileStageMode::TwoUpSplit,
+            MobileStageMode::TwoUpSplit => MobileStageMode::OneUp,
+        };
+        (self.narrow && several).then_some(StageMove::SetMobileMode(other))
     }
 
     /// What moves the active square `toward` a side: it changes places with its neighbour there, or,
@@ -1729,6 +1780,7 @@ mod tests {
         assert_eq!(desks.spread_or_solo(), None);
         go(&mut desks, DockToBar(1));
         assert_eq!(desks.to_show(1), Solo(1));
+        assert_eq!(desks.to_show_beside(1), pull(1));
         assert_eq!(desks.dock_or_pull(), Some(pull(1)));
         assert_eq!(desks.solo_or_spread(1), Some(Solo(1)));
         assert_eq!(desks.spread_or_solo(), Some(Spread));
@@ -1738,6 +1790,7 @@ mod tests {
         let mut desks = with_squares(2);
         go(&mut desks, Solo(2));
         assert_eq!(desks.to_show(1), Solo(1));
+        assert_eq!(desks.to_show_beside(1), pull(1));
         assert_eq!(desks.dock_or_pull(), Some(pull(1)));
         assert_eq!(desks.solo_or_spread(2), Some(Spread));
         assert_eq!(desks.spread_or_solo(), Some(Spread));
@@ -1745,8 +1798,14 @@ mod tests {
         // Several, and one in the bar.
         let mut desks = with_squares(3);
         go(&mut desks, DockToBar(1));
-        assert_eq!(desks.to_show(2), Focus(2));
-        assert_eq!(desks.to_show(1), pull(1));
+        assert_eq!(
+            (desks.to_show(2), desks.to_show_beside(2)),
+            (Focus(2), Focus(2))
+        );
+        assert_eq!(
+            (desks.to_show(1), desks.to_show_beside(1)),
+            (pull(1), pull(1))
+        );
         assert_eq!(desks.dock_or_pull(), Some(DockToBar(3)));
         assert_eq!(desks.solo_or_spread(2), Some(Solo(2)));
         assert_eq!(desks.spread_or_solo(), Some(Spread));
@@ -1762,6 +1821,67 @@ mod tests {
         // All that is offered can be done.
         for mv in [desks.dock_or_pull(), desks.spread_or_solo()] {
             assert!(desks.clone().apply(mv.unwrap()).is_ok());
+        }
+    }
+
+    #[test]
+    fn a_narrow_window_with_several_squares_shows_one_or_two_of_them() {
+        use MobileStageMode::{OneUp, TwoUpSplit};
+        let mut desks = with_squares(2);
+        assert_eq!(desks.one_or_two(), None, "both show");
+        go(&mut desks, StageMove::Resized(NARROW_PX));
+        let two = StageMove::SetMobileMode(TwoUpSplit);
+        assert_eq!(desks.one_or_two(), Some(two.clone()));
+        go(&mut desks, two);
+        assert_eq!(desks.on_screen(), [1, 2]);
+        let one = StageMove::SetMobileMode(OneUp);
+        assert_eq!(desks.one_or_two(), Some(one.clone()));
+        go(&mut desks, one);
+        assert_eq!(desks.on_screen(), [2]);
+        // With one there is nothing to choose, and with none.
+        go(&mut desks, StageMove::Solo(2));
+        assert_eq!(desks.one_or_two(), None);
+        go(&mut desks, StageMove::DockToBar(2));
+        assert_eq!(desks.one_or_two(), None);
+    }
+
+    #[test]
+    fn a_bar_takes_its_room_at_its_edge() {
+        let all = TileRect::new(10.0, 20.0, 1000.0, 600.0);
+        let rect = TileRect::new;
+        let edges = [
+            (
+                DockEdge::Top,
+                rect(10.0, 20.0, 1000.0, 40.0),
+                rect(10.0, 60.0, 1000.0, 560.0),
+            ),
+            (
+                DockEdge::Bottom,
+                rect(10.0, 580.0, 1000.0, 40.0),
+                rect(10.0, 20.0, 1000.0, 560.0),
+            ),
+            (
+                DockEdge::Left,
+                rect(10.0, 20.0, 40.0, 600.0),
+                rect(50.0, 20.0, 960.0, 600.0),
+            ),
+            (
+                DockEdge::Right,
+                rect(970.0, 20.0, 40.0, 600.0),
+                rect(10.0, 20.0, 960.0, 600.0),
+            ),
+        ];
+        for (edge, bar, left) in edges {
+            assert_eq!(edge.cut(all, 40.0), (bar, left), "{edge:?}");
+            assert_eq!(edge.is_side(), bar.h == all.h);
+            // A window with less room than that has nothing but the bar.
+            for px in [5000.0, f32::INFINITY] {
+                let (bar, left) = edge.cut(all, px);
+                assert_eq!(bar, all, "{edge:?}");
+                assert_eq!(left.w * left.h, 0.0, "{edge:?}");
+            }
+            let nothing = rect(0.0, 0.0, 0.0, 0.0);
+            assert_eq!(edge.cut(nothing, 40.0), (nothing, nothing));
         }
     }
 

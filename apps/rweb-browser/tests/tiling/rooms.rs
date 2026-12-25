@@ -64,7 +64,7 @@ async fn squares_fill_the_room_between_the_bar_and_the_drawer(cx: &mut TestAppCo
         h.frame(cx, |w, _| {
             let window = w.bounds().size;
             let stage = w.find("stage").bounds();
-            assert!(w.find("tab-0").bounds().bottom() <= stage.top());
+            assert!(pill(w, tabs[0]).bounds().bottom() <= stage.top());
             // The find row is between the bar and the stage, over all of the window's width.
             let find = w.try_find("find-bar").map(|f| f.bounds());
             assert_eq!(find.is_some(), row);

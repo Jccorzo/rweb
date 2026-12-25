@@ -9,7 +9,9 @@ use rweb_webview::surface::{SurfaceBounds, SurfaceGeneration};
 use super::*;
 
 /// A window with an HTML page in each of two squares, the second one active; and their web views.
-async fn html_squares(cx: &mut TestAppContext) -> (Harness, [(TabKey, ScriptedSurface); 2]) {
+pub(super) async fn html_squares(
+    cx: &mut TestAppContext,
+) -> (Harness, [(TabKey, ScriptedSurface); 2]) {
     html_squares_of(cx, &scripted::Server::default()).await
 }
 

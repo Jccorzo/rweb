@@ -26,7 +26,7 @@ use crate::desks::{ContextRefused, Desks, StageEffect, StageMove, StageRefused};
 use crate::embedder::BrowserEmbedder;
 use crate::find::{StageFind, StageFindEvent, StageSearch};
 use crate::flight::{FlightDir, flights};
-use crate::tab::{BrowserTab, Nav, Revision, Slot};
+use crate::tab::{BrowserTab, LoadState, Nav, Revision, Slot};
 use crate::web::{TabKey, WebProfile, WebSurfaces};
 
 /// What came of a move ([`Tabs::apply_flying`]).
@@ -46,6 +46,15 @@ impl Moved {
             flights: Vec::new(),
         }
     }
+}
+
+/// What goes on in a tab that is not on screen, and is to be seen in the bar ([`Tabs::meanwhile`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Meanwhile {
+    /// Its page asks for a permission, and waits until the user answers.
+    Asks,
+    /// Its page loads.
+    Loads,
 }
 
 /// The tabs of a window. The desk in front always has one: closing its last tab leaves one empty
@@ -308,7 +317,7 @@ impl Tabs {
         &mut self.pages[self.desks.current_index()][index]
     }
 
-    /// Every tab, in strip order.
+    /// Every tab of the desk in front, in its bar's order.
     pub fn all(&self) -> &[BrowserTab] {
         &self.pages[self.desks.current_index()]
     }
@@ -328,6 +337,23 @@ impl Tabs {
     pub fn tab_mut(&mut self, id: TabKey) -> Option<&mut BrowserTab> {
         let (desk, index) = self.desks.find(id)?;
         self.pages.get_mut(desk)?.get_mut(index)
+    }
+
+    /// What goes on in tab `id`, on whatever desk it is, while it is not on screen: what it asks for
+    /// before what it does. A square on screen shows it itself.
+    pub fn meanwhile(&self, id: TabKey) -> Option<Meanwhile> {
+        let tab = self.tab(id).filter(|_| !self.desks.is_on_screen(id))?;
+        if tab.prompt().is_some() {
+            return Some(Meanwhile::Asks);
+        }
+        let loads = matches!(tab.load_state(), LoadState::Loading { .. });
+        loads.then_some(Meanwhile::Loads)
+    }
+
+    /// Whether a page of a tab on desk `desk` asks for a permission.
+    pub fn asks_on(&self, desk: usize) -> bool {
+        let pages = self.pages.get(desk).into_iter().flatten();
+        pages.into_iter().any(|tab| tab.prompt().is_some())
     }
 
     /// The tab whose web view is the one of `generation`, on whatever desk it is.
