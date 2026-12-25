@@ -98,6 +98,45 @@ fn what_an_older_web_view_sent_is_dropped() {
     assert_eq!(tabs.active().title(), "new");
 }
 
+#[test]
+fn a_title_is_one_line_and_turns_no_text_round() {
+    let site = html_site("localhost");
+    let factory = ScriptedFactory::new();
+    let b = Browser::scripted(&factory);
+    let mut tab = b.tab();
+    let surface = open_html(&mut tab, &factory, &site.url("/doc"));
+    let mut shown = |title: &str| {
+        surface.set_title(title);
+        assert!(tab.serve_web().is_none());
+        tab.title()
+    };
+    assert_eq!(
+        shown("  Orders \u{2028}\n of\u{a0}\u{3000}today "),
+        "Orders of today"
+    );
+    // What turns the text round, and what does not show, is left out; what joins letters is not.
+    assert_eq!(
+        shown("a\u{202e}b\u{2066}c\u{200f}d\u{61c}e"),
+        "abcde",
+        "nothing after it reads the other way"
+    );
+    assert_eq!(shown("pay\u{200b}\u{feff}\u{2060}pal\u{ad}s"), "paypals");
+    assert_eq!(
+        shown("👩\u{200d}🌾 می\u{200c}خواهم"),
+        "👩\u{200d}🌾 می\u{200c}خواهم"
+    );
+    // One of nothing that shows is none.
+    let address = format!("localhost:{}/doc", port(&site));
+    assert_eq!(shown("\u{202e} \u{200b}\n"), address);
+    let long = shown(&"é ".repeat(400));
+    assert!(long.len() <= 200 && long.starts_with("é é") && long.ends_with('é'));
+    // An address may be long, too.
+    let long = format!("/{}", "a".repeat(400));
+    tab.stop();
+    let _ = tab.submit(&site.url(&long));
+    assert!(tab.title().starts_with("localhost:") && tab.title().len() == 200);
+}
+
 fn port(site: &Site) -> &str {
     site.origin.rsplit(':').next().unwrap()
 }

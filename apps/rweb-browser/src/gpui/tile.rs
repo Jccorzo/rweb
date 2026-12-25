@@ -15,10 +15,12 @@ use rweb_runtime::caps::Answer;
 use rweb_runtime::tab::TabError;
 use rweb_webview::surface::SurfaceBounds;
 
-use super::{BrowserWindow, TabModels, chrome_button, images, page, scroll};
+use super::theme::{Look, chrome_button};
+use super::{BrowserWindow, TabModels, images, page, scroll};
+use crate::address::{Address, Security};
 use crate::scroll::{AreaId, Axis};
 use crate::tab::{BrowserTab, LoadState, PageOutput, PageView};
-use crate::urlbar::{Badge, EngineBadge, UrlBar};
+use crate::urlbar::UrlBar;
 use crate::web::{TabKey, WebSurfaces};
 
 impl BrowserWindow {
@@ -259,11 +261,13 @@ impl BrowserWindow {
 
     /// The toolbar of tab `id`.
     pub(super) fn render_toolbar(&self, id: TabKey, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let colors = self.colors();
         let tab = self.tabs.tab(id)?;
         let bar = tab.url_bar();
         let loading = matches!(bar, UrlBar::Loading { .. })
             || matches!(tab.load_state(), LoadState::Loading { .. });
         let mut row = div()
+            .on_any_mouse_down(cx.listener(|w, _, window, cx| w.chrome_pressed(window, cx)))
             .flex()
             .flex_row()
             .items_center()
@@ -271,14 +275,14 @@ impl BrowserWindow {
             .px(px(8.))
             .py(px(6.))
             .child(
-                chrome_button("back", "‹", "Back")
+                chrome_button("back", "‹", "Back", colors)
                     .when(!tab.history().can_go_back(), |d| d.opacity(0.4))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.navigate_with(id, cx, BrowserTab::back)
                     })),
             )
             .child(
-                chrome_button("forward", "›", "Forward")
+                chrome_button("forward", "›", "Forward", colors)
                     .when(!tab.history().can_go_forward(), |d| d.opacity(0.4))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.navigate_with(id, cx, BrowserTab::forward)
@@ -286,22 +290,22 @@ impl BrowserWindow {
             );
         row = if loading {
             row.child(
-                chrome_button("stop", "✕", "Stop")
+                chrome_button("stop", "✕", "Stop", colors)
                     .on_click(cx.listener(move |this, _, _, cx| this.stop_in(id, cx))),
             )
         } else {
-            row.child(chrome_button("reload", "↻", "Reload").on_click(
+            row.child(chrome_button("reload", "↻", "Reload", colors).on_click(
                 cx.listener(move |this, _, _, cx| this.navigate_with(id, cx, BrowserTab::reload)),
             ))
         };
         let row = row
             .child(self.render_url_bar(id, tab, &bar, cx))
             .child(
-                chrome_button("find", "Find", "Find in page")
+                chrome_button("find", "Find", "Find in page", colors)
                     .on_click(cx.listener(|this, _, window, cx| this.open_find(window, cx))),
             )
             .child(
-                chrome_button("devtools-toggle", "Devtools", "Devtools")
+                chrome_button("devtools-toggle", "Devtools", "Devtools", colors)
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_devtools(window, cx))),
             );
         Some(row.into_any_element())
@@ -314,11 +318,13 @@ impl BrowserWindow {
         bar: &UrlBar,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let colors = self.colors();
         let typing = tab.typing().clone();
         if let UrlBar::Editing { .. } = bar {
             return div()
                 .id("url-editing")
                 .flex_1()
+                .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
                 .children(self.ui.get(&id).map(|ui| Input::new(&ui.url)))
                 .into_any_element();
         }
@@ -331,60 +337,59 @@ impl BrowserWindow {
             ),
             None => ("", String::new(), String::new(), String::new()),
         };
-        let status: Option<AnyElement> =
-            match bar {
-                UrlBar::Loading { progress } => Some(
+        let status: Option<AnyElement> = match bar {
+            UrlBar::Loading { progress } => Some(
+                div()
+                    .id("url-progress")
+                    .test_support()
+                    .aria_label(SharedString::from(progress.label()))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.))
+                    .text_size(px(11.))
+                    .child(
+                        div().w(px(40.)).h(px(4.)).bg(colors.line).child(
+                            div()
+                                .h_full()
+                                .w(px(f32::from(progress.percent()) * 0.4))
+                                .bg(colors.text),
+                        ),
+                    )
+                    .child(progress.label())
+                    .into_any_element(),
+            ),
+            UrlBar::Failed { error } => {
+                let retry = bar.offers_retry(&typing);
+                Some(
                     div()
-                        .id("url-progress")
+                        .id("url-error")
                         .test_support()
-                        .aria_label(SharedString::from(progress.label()))
+                        .aria_label(SharedString::from(error.clone()))
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(4.))
+                        .gap(px(6.))
                         .text_size(px(11.))
+                        .text_color(colors.error)
                         .child(
-                            div().w(px(40.)).h(px(4.)).bg(rgba(0xd4d4_d8ff)).child(
-                                div()
-                                    .h_full()
-                                    .w(px(f32::from(progress.percent()) * 0.4))
-                                    .bg(rgba(0x2563_ebff)),
-                            ),
+                            div()
+                                .max_w(px(360.))
+                                .overflow_hidden()
+                                .child(SharedString::from(error.clone())),
                         )
-                        .child(progress.label())
+                        .when(retry, |d| {
+                            d.child(chrome_button("retry", "Retry", "Retry", colors).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.navigate_with(id, cx, BrowserTab::reload)
+                                }),
+                            ))
+                        })
                         .into_any_element(),
-                ),
-                UrlBar::Failed { error } => {
-                    let retry = bar.offers_retry(&typing);
-                    Some(
-                        div()
-                            .id("url-error")
-                            .test_support()
-                            .aria_label(SharedString::from(error.clone()))
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(6.))
-                            .text_size(px(11.))
-                            .text_color(rgba(0xb0_20_20_ff))
-                            .child(
-                                div()
-                                    .max_w(px(360.))
-                                    .overflow_hidden()
-                                    .child(SharedString::from(error.clone())),
-                            )
-                            .when(retry, |d| {
-                                d.child(chrome_button("retry", "Retry", "Retry").on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.navigate_with(id, cx, BrowserTab::reload)
-                                    }),
-                                ))
-                            })
-                            .into_any_element(),
-                    )
-                }
-                UrlBar::Idle | UrlBar::Editing { .. } => None,
-            };
+                )
+            }
+            UrlBar::Idle | UrlBar::Editing { .. } => None,
+        };
         div()
             .id("url")
             .test_support()
@@ -397,7 +402,7 @@ impl BrowserWindow {
             .px(px(10.))
             .py(px(4.))
             .rounded(px(6.))
-            .bg(rgba(0xf4f4_f5ff))
+            .bg(colors.raised)
             .cursor_text()
             .on_click(cx.listener(move |this, _, window, cx| this.focus_url_of(id, window, cx)))
             .children(tab.badge().map(|badge| {
@@ -409,11 +414,8 @@ impl BrowserWindow {
                     .px(px(4.))
                     .rounded(px(4.))
                     .cursor_pointer()
-                    .bg(match badge {
-                        Badge::Engine(EngineBadge::Rust) => rgba(0xffed_d5ff),
-                        Badge::Engine(EngineBadge::Html) => rgba(0xe0e7_ffff),
-                        Badge::Service(_) => rgba(0xf3e8_ffff),
-                    })
+                    .border_1()
+                    .border_color(colors.line_strong)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.toggle_engine_info_of(id, cx);
@@ -429,10 +431,9 @@ impl BrowserWindow {
                         .text_size(px(11.))
                         .px(px(4.))
                         .rounded(px(4.))
-                        .bg(if security == "https" {
-                            rgba(0xdcfc_e7ff)
-                        } else {
-                            rgba(0xfef3_c7ff)
+                        .text_color(match tab.address().map(Address::security) {
+                            Some(Security::Https) => colors.secure,
+                            _ => colors.faint,
                         })
                         .child(security),
                 )
@@ -444,7 +445,7 @@ impl BrowserWindow {
             )
             .child(
                 div()
-                    .text_color(rgba(0x7171_7aff))
+                    .text_color(colors.faint)
                     .overflow_hidden()
                     .child(SharedString::from(path)),
             )
@@ -458,13 +459,20 @@ impl BrowserWindow {
         id: TabKey,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let colors = self.colors();
         let tab = self.tabs.tab(id)?;
         let prompt = tab.prompt();
         let grants = tab.grants();
         if prompt.is_none() && grants.is_empty() {
             return None;
         }
-        let mut col = div().flex().flex_col().gap(px(4.)).px(px(8.)).pb(px(6.));
+        let mut col = div()
+            .on_any_mouse_down(cx.listener(|w, _, window, cx| w.chrome_pressed(window, cx)))
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .px(px(8.))
+            .pb(px(6.));
         if let Some(p) = prompt {
             let text = p.to_string();
             col = col.child(
@@ -479,14 +487,15 @@ impl BrowserWindow {
                     .p(px(8.))
                     .rounded(px(6.))
                     .border_1()
-                    .border_color(rgba(0x2563_ebff))
-                    .bg(rgba(0xeff6_ffff))
+                    .border_color(colors.line_strong)
+                    .bg(colors.raised)
                     .child(div().flex_1().child(SharedString::from(text)))
                     .child(
                         chrome_button(
                             "prompt-allow-page",
                             "Allow on this page",
                             "Allow on this page",
+                            colors,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.answer_prompt_of(id, Answer::AllowPage, cx)
@@ -497,13 +506,14 @@ impl BrowserWindow {
                             "prompt-allow-session",
                             "Allow until quit",
                             "Allow until quit",
+                            colors,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.answer_prompt_of(id, Answer::AllowSession, cx)
                         })),
                     )
                     .child(
-                        chrome_button("prompt-deny", "Deny", "Deny").on_click(cx.listener(
+                        chrome_button("prompt-deny", "Deny", "Deny", colors).on_click(cx.listener(
                             move |this, _, _, cx| this.answer_prompt_of(id, Answer::Deny, cx),
                         )),
                     ),
@@ -522,7 +532,7 @@ impl BrowserWindow {
                         .px(px(8.))
                         .py(px(2.))
                         .rounded(px(10.))
-                        .bg(rgba(0xe0e7_ffff))
+                        .bg(colors.raised)
                         .text_size(px(11.))
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| this.revoke_pill_of(id, i, cx)))
@@ -537,6 +547,7 @@ impl BrowserWindow {
 
     /// What the browser has to say to the user of tab `id`, if anything.
     pub(super) fn render_notice(&self, id: TabKey, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let colors = self.colors();
         let notice = self.tabs.tab(id)?.notice()?;
         Some(
             div()
@@ -548,11 +559,12 @@ impl BrowserWindow {
                 .gap(px(8.))
                 .px(px(8.))
                 .py(px(4.))
-                .bg(rgba(0xecfd_f5ff))
+                .bg(colors.raised)
+                .on_any_mouse_down(cx.listener(|w, _, window, cx| w.chrome_pressed(window, cx)))
                 .text_size(px(12.))
                 .child(div().flex_1().child(SharedString::from(notice.to_owned())))
                 .child(
-                    chrome_button("notice-dismiss", "×", "Dismiss").on_click(cx.listener(
+                    chrome_button("notice-dismiss", "×", "Dismiss", colors).on_click(cx.listener(
                         move |this, _, _, cx| {
                             if let Some(tab) = this.tabs.tab_mut(id) {
                                 tab.dismiss_notice();
@@ -659,9 +671,10 @@ fn error_page(
         .child(SharedString::from(detail.to_owned()))
         .when_some(retry, |d, id| {
             d.child(
-                chrome_button("page-retry", "Try again", "Try again").on_click(cx.listener(
-                    move |this, _, _, cx| this.navigate_with(id, cx, BrowserTab::reload),
-                )),
+                chrome_button("page-retry", "Try again", "Try again", Look::Light.colors())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.navigate_with(id, cx, BrowserTab::reload)
+                    })),
             )
         })
 }

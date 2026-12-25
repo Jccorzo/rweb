@@ -132,7 +132,7 @@ use rweb_webview::{
 
 use crate::address::Address;
 use crate::ahead::{Ahead, NotAhead};
-use crate::ai::{AiConversation, MAX_TITLE_BYTES, shortened};
+use crate::ai::{AiConversation, MAX_TITLE_BYTES, cut, one_line, shortened};
 use crate::embedder::BrowserEmbedder;
 use crate::guest::{
     First, FrameMove, FramePhase, GuestCell, GuestMove, GuestPhase, GuestStep, HeldShow, Inert,
@@ -774,24 +774,27 @@ impl BrowserTab {
         self.history.current().map(|e| &e.address)
     }
 
-    /// The page's title for the tab strip: an HTML page's own title, or the host and path; a
-    /// conversation's first question, or the service while there is none.
+    /// The page's title: an HTML page's own title, or the host and path; a conversation's first
+    /// question, or the service while there is none. The browser shows it as it is, beside words and
+    /// signs of its own, so it is one short line that turns no text round and holds nothing that does
+    /// not show.
     pub fn title(&self) -> String {
         if let Some(conversation) = self.conversation() {
-            return match conversation.query() {
-                Some(query) => shortened(query, MAX_TITLE_BYTES),
-                None => conversation.provider().name().to_owned(),
-            };
+            let query = conversation.query().map(shown_title);
+            let query = query.filter(|title| !title.is_empty());
+            return query.unwrap_or_else(|| conversation.provider().name().to_owned());
         }
         if let Slot::Web(WebSlot {
             title: Some(title), ..
         }) = &self.slot
-            && !title.trim().is_empty()
         {
-            return title.clone();
+            let title = shown_title(title);
+            if !title.is_empty() {
+                return title;
+            }
         }
         match self.address() {
-            Some(a) => format!("{}{}", a.host(), a.path),
+            Some(a) => shown_title(&format!("{}{}", a.host(), a.path)),
             None => "New tab".into(),
         }
     }
@@ -3161,6 +3164,22 @@ fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
         .map(|s| (*s).to_owned())
         .or_else(|| panic.downcast_ref::<String>().cloned())
         .unwrap_or_else(|| "an unknown panic".to_owned())
+}
+
+/// `raw` as the browser's own rows can show it: see [`BrowserTab::title`]. White space of any kind,
+/// the end of a line too, is one space.
+fn shown_title(raw: &str) -> String {
+    let shows = raw.chars().filter_map(|c| match c {
+        _ if c.is_whitespace() || c.is_control() => Some(' '),
+        // Nothing to see: a break that is none, a mark of a byte order, joiners of words.
+        '\u{ad}' | '\u{180e}' | '\u{200b}' | '\u{2060}'..='\u{2065}' | '\u{feff}' => None,
+        // What turns the text after it round.
+        '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' => None,
+        '\u{2066}'..='\u{206f}' => None,
+        c => Some(c),
+    });
+    let line = one_line(&shows.collect::<String>());
+    cut(&line, MAX_TITLE_BYTES).trim_end().to_owned()
 }
 
 #[cfg(test)]

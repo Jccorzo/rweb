@@ -2,16 +2,14 @@
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, FontWeight, SharedString, TestSupportExt as _, Window, div, px, rgba,
+    AnyElement, Context, FontWeight, SharedString, TestSupportExt as _, Window, div, px,
 };
 
-use super::{BrowserWindow, chrome_button};
+use super::BrowserWindow;
+use super::theme::{DEVTOOLS_PX, chrome_button};
 use crate::devtools::{Snapshot, bytes_text};
 use crate::urlbar::{Badge, EngineBadge};
 use crate::web::TabKey;
-
-/// How high the devtools drawer is where there is room for it, in pixels.
-pub(super) const DEVTOOLS_PX: f32 = 300.0;
 
 impl BrowserWindow {
     /// The engine popover of tab `id`, while it is open: which engine shows the page and under
@@ -28,6 +26,7 @@ impl BrowserWindow {
         let badge = tab.badge();
         let what = badge.map_or("No page".to_owned(), Badge::description);
         let line = Snapshot::of(tab).engine_line();
+        let colors = self.colors();
         let inspector = cfg!(debug_assertions)
             && badge == Some(Badge::Engine(EngineBadge::Html))
             && self.native.is_some();
@@ -46,8 +45,10 @@ impl BrowserWindow {
                 .p(px(10.))
                 .rounded(px(6.))
                 .border_1()
-                .border_color(rgba(0xd4d4_d8ff))
-                .bg(rgba(0xffff_ffff))
+                .border_color(colors.line_strong)
+                .bg(colors.raised)
+                .text_color(colors.text)
+                .on_any_mouse_down(cx.listener(|w, _, window, cx| w.chrome_pressed(window, cx)))
                 .text_size(px(12.))
                 .occlude()
                 .child(div().font_weight(FontWeight::BOLD).child(what))
@@ -63,6 +64,7 @@ impl BrowserWindow {
                                     "open-web-inspector",
                                     "Open web inspector",
                                     "Open web inspector",
+                                    colors,
                                 )
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| this.open_web_inspector_of(id, cx),
@@ -70,7 +72,7 @@ impl BrowserWindow {
                             )
                         })
                         .child(
-                            chrome_button("engine-info-close", "Close", "Close").on_click(
+                            chrome_button("engine-info-close", "Close", "Close", colors).on_click(
                                 cx.listener(|this, _, _, cx| this.set_engine_info(None, cx)),
                             ),
                         ),
@@ -142,7 +144,7 @@ impl BrowserWindow {
                 .gap(px(8.))
                 .p(px(8.))
                 .border_t_1()
-                .border_color(rgba(0xd4d4_d8ff))
+                .border_color(self.colors().line)
                 .child(
                     div()
                         .id("devtools-panels")

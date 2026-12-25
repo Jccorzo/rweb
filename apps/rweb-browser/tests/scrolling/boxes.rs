@@ -122,9 +122,20 @@ async fn the_keys_scroll_the_container_with_the_focus_and_the_focus_scrolls_ever
     h.press(cx, "tab", 1);
     assert!(seen_in(&h, cx, "side", "wide"));
     assert_eq!(at(&h, cx), 0);
-    // One that shows all it holds is no stop: the next is the first again.
-    h.press(cx, "tab", 1);
-    h.press(cx, "pagedown", 1);
+    // One that shows all it holds is no stop: next come the buttons of the browser, from which no key
+    // scrolls the page, and after those the page's first again.
+    let mut buttons = 0;
+    loop {
+        h.press(cx, "tab", 1);
+        h.press(cx, "pagedown", 1);
+        if plain(cx) != px(0.) {
+            break;
+        }
+        assert_eq!(at(&h, cx), 0);
+        buttons += 1;
+        assert!(buttons < 50, "Tab does not come round");
+    }
+    assert!(buttons > 3, "{buttons}");
     assert_eq!((plain(cx), at(&h, cx)), (px(52.), 0));
 }
 
