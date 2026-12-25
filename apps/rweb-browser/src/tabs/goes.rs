@@ -14,7 +14,7 @@ use crate::providers::AiService;
 use crate::tab::{BrowserTab, shown_title};
 use crate::web::TabKey;
 
-/// How many of the pages that a service has from before are named.
+/// How many of the pages are named that a service has from before, or that an answer can quote.
 const MAX_NAMED: usize = 3;
 
 /// What goes to a service with the next question.
@@ -91,16 +91,12 @@ impl Goes {
 
     /// What `service` has from before, if there is something to say of that.
     pub fn says_had(&self, service: &AiService) -> Option<String> {
-        let more = self.had.len().saturating_sub(MAX_NAMED);
-        let mut all: Vec<_> = self.had.iter().take(MAX_NAMED).map(Had::says).collect();
-        if self.lacks_key || all.is_empty() {
+        if self.lacks_key || self.had.is_empty() {
             return None;
         }
-        if more > 0 {
-            all.push(format!("{more} more"));
-        }
-        let it = if all.len() > 1 { "them" } else { "it" };
-        let (name, all) = (service.id().name(), listed(all));
+        let it = if self.had.len() > 1 { "them" } else { "it" };
+        let all = listed_first(self.had.iter().map(Had::says).collect());
+        let name = service.id().name();
         Some(format!(
             "{name} has {all} from before, and gets {it} again."
         ))
@@ -108,12 +104,20 @@ impl Goes {
 }
 
 /// `all` as they stand in a sentence.
-fn listed(mut all: Vec<String>) -> String {
+pub(super) fn listed(mut all: Vec<String>) -> String {
     let last = all.pop().unwrap_or_default();
     match all.is_empty() {
         true => last,
         false => format!("{} and {last}", all.join(", ")),
     }
+}
+
+/// The first of `all` as they stand in a sentence, [`MAX_NAMED`] at the most, and how many more there are.
+pub(super) fn listed_first(mut all: Vec<String>) -> String {
+    let more = all.len().saturating_sub(MAX_NAMED);
+    all.truncate(MAX_NAMED);
+    all.extend((more > 0).then(|| format!("{more} more")));
+    listed(all)
 }
 
 impl Tabs {

@@ -499,9 +499,10 @@ fn answers<'a>(visible: &[AiSquare<'a>]) -> Vec<(Answerer, AiSquare<'a>, &'a str
     }
 }
 
-/// The tabs whose answers are compared: none, or two at the least.
-pub(crate) fn compared(visible: &[AiSquare<'_>]) -> Vec<u64> {
-    answers(visible).into_iter().map(|(_, s, _)| s.id).collect()
+/// The answers that are compared, whose each is and the id of its tab: none, or two at the least.
+pub(crate) fn compared(visible: &[AiSquare<'_>]) -> Vec<(Answerer, u64)> {
+    let answers = answers(visible).into_iter();
+    answers.map(|(by, s, _)| (by, s.id)).collect()
 }
 
 /// Who compared the answers.

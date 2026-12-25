@@ -88,6 +88,18 @@ impl Piece {
     pub fn square(&self) -> u64 {
         self.square
     }
+
+    /// The whole address of the page it is, or is a passage of. Nothing for what is of a conversation.
+    pub(crate) fn page_url(&self) -> Option<&str> {
+        let what = match &self.what {
+            What::Passage(of, _) => of,
+            what => what,
+        };
+        match what {
+            What::Page(url) => Some(url),
+            What::Conversation | What::Passage(..) => None,
+        }
+    }
 }
 
 impl AiConversation {

@@ -16,10 +16,12 @@
 //!
 //! What asks a search or an AI service something, and what opens a tab for an answer, a result or a
 //! link, is in a part of its own (`asking`), with the one rule on what no service is told
-//! ([`Tabs::is_off_limits`]). What of a square can be had elsewhere is in another (`elsewhere`), and what
-//! Enter does where the user types in a third (`typed`).
+//! ([`Tabs::is_off_limits`]). What of a square can be had elsewhere is in another (`elsewhere`), what
+//! Enter does where the user types in a third (`typed`), and what goes to a service that compares answers
+//! in a fourth (`comparing`).
 
 mod asking;
+mod comparing;
 mod elsewhere;
 mod goes;
 mod typed;
@@ -39,7 +41,8 @@ use crate::providers::{ComposerInput, ComposerRefused};
 use crate::tab::{BrowserTab, Nav, Revision, Slot};
 use crate::web::{TabKey, WebProfile, WebSurfaces};
 
-pub use asking::{Chip, ChipState, Followed, Launched, NotLaunched, Place, ToCompare};
+pub use asking::{Chip, ChipState, Followed, Launched, NotLaunched, Place};
+pub use comparing::{Quotable, Quotes, ToCompare};
 pub use elsewhere::{Elsewhere, Offer};
 pub use goes::{Extent, Goes, Had};
 pub use typed::{Opens, says_instead};

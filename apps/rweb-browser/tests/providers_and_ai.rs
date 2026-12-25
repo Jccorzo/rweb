@@ -27,13 +27,13 @@ use rweb_browser::providers::{
     ProviderRegistry, ProviderSpec, SearchTemplate, vars,
 };
 use rweb_browser::synthesis::{
-    AiSquare, ComparedBy, Consensus, ConsensusState, ContextRefused, MAX_SEARCHED_CHARS,
+    AiSquare, Answerer, ComparedBy, Consensus, ConsensusState, ContextRefused, MAX_SEARCHED_CHARS,
     ScreenSquareSource, Selected, collect_screen_context, select_passage,
 };
 use rweb_browser::tab::{Nav, PageView};
 use rweb_browser::tabs::{
     Chip, ChipState, Elsewhere, Extent, Followed, Goes, Had, Launched, Moved, NotLaunched, Offer,
-    Opens, Place, Tabs, ToCompare, says_instead,
+    Opens, Place, Quotable, Quotes, Tabs, ToCompare, says_instead,
 };
 use rweb_browser::web::TabKey;
 use rweb_protocol::frame::StreamFlags;
@@ -757,6 +757,27 @@ impl Asking {
         asked[before..].iter().map(|a| a.body.to_string()).collect()
     }
 
+    /// What service `id` gets when it is asked to compare the answers on screen.
+    fn to_compare(&self, id: ProviderId) -> Option<ToCompare> {
+        self.tabs.to_compare(&self.ai(id))
+    }
+
+    /// The user reads what service `id` gets to compare the answers on screen, and has it do that.
+    fn compare(&self, consensus: &mut Consensus, id: ProviderId) -> Option<Ask> {
+        let told = self.to_compare(id)?;
+        let service = self.ai(id);
+        self.tabs.ask_to_compare(consensus, service, &told, &Keys)
+    }
+
+    /// Sends `ask`, which the service answers with nothing: what it got.
+    fn sent_with(&mut self, ask: Ask) -> String {
+        let before = self.service.asked().len();
+        self.service.says(200, CHAT_END);
+        let mut stream = ask.send(&*self.net);
+        while block_on(stream.next()).is_some() {}
+        self.sent_since(before)
+    }
+
     fn state(&self, reader: TabKey, square: TabKey) -> ChipState {
         let chips = self.tabs.chips(reader, &[]);
         chips.iter().find(|c| c.tab == square).unwrap().state
@@ -1197,6 +1218,7 @@ fn a_locked_square_is_not_read_by_any_way_in() {
     assert!(matches!(no_key, Err(AskRefused::Unconfigured(_))));
     let mut consensus = Consensus::default();
     assert!(consensus.open(&w.tabs.ai_squares()));
+    let goes = w.to_compare(ProviderId::Local).unwrap();
     let before = w.service.asked().len();
     assert_eq!(before, 2);
     w.go(StageMove::ToggleLock(bank));
@@ -1219,7 +1241,7 @@ fn a_locked_square_is_not_read_by_any_way_in() {
             assert_eq!(asked.unwrap_err(), AskRefused::Locked);
         }
         let service = w.ai(ProviderId::Local);
-        let asked = w.tabs.ask_to_compare(&mut consensus, service, &Keys);
+        let asked = (w.tabs).ask_to_compare(&mut consensus, service, &goes, &Keys);
         assert!(asked.is_none());
         assert_eq!(consensus.state(), &ConsensusState::Hidden);
         assert!(!consensus.open(&w.tabs.ai_squares()));
@@ -2178,8 +2200,7 @@ fn what_an_address_asks_for_goes_to_no_service() {
     w.ask(second, same, "It is a hat.");
     w.follow_up(second, "What does it cost?", "It costs 12.");
     let mut consensus = Consensus::default();
-    let local = w.ai(ProviderId::Local);
-    let ask = w.tabs.ask_to_compare(&mut consensus, local, &Keys).unwrap();
+    let ask = w.compare(&mut consensus, ProviderId::Local).unwrap();
     w.service
         .says(200, &format!("{}{CHAT_END}", chat("## Shared\n- A hat.\n")));
     let mut stream = ask.send(&*w.net);
@@ -2537,16 +2558,9 @@ fn answers_about_a_passage_are_compared_though_its_page_is_left_out() {
         w.ask(tab, prompt.clone(), "It is made of felt.");
         tab
     });
-    let asks = |w: &Asking| {
-        let (service, mut consensus) = (w.ai(ProviderId::Local), Consensus::default());
-        w.tabs.ask_to_compare(&mut consensus, service, &Keys)
-    };
-    let before = w.service.asked().len();
+    let asks = |w: &Asking| w.compare(&mut Consensus::default(), ProviderId::Local);
     let ask = asks(&w).expect("only a passage of it went");
-    w.service.says(200, CHAT_END);
-    let mut stream = ask.send(&*w.net);
-    while block_on(stream.next()).is_some() {}
-    let sent = w.sent_since(before);
+    let sent = w.sent_with(ask);
     assert!(
         sent.contains("a felt hat") && !sent.contains("rain"),
         "{sent}"
@@ -3284,10 +3298,7 @@ fn a_service_is_asked_to_compare_only_what_no_conversation_leaves_out() {
     w.leave_out(other, hats);
     let before = w.service.asked().len();
     let mut consensus = Consensus::default();
-    let service = w.ai(ProviderId::ChatGpt);
-    let ask = w
-        .tabs
-        .ask_to_compare(&mut consensus, service.clone(), &Keys);
+    let ask = w.compare(&mut consensus, ProviderId::ChatGpt);
     w.service
         .says(200, &format!("{}{CHAT_END}", chat("## Shared\n- Felt.\n")));
     let mut stream = ask.unwrap().send(&*w.net);
@@ -3305,10 +3316,7 @@ fn a_service_is_asked_to_compare_only_what_no_conversation_leaves_out() {
     let before = w.service.asked().len();
     let refused = |w: &Asking| {
         let mut consensus = Consensus::default();
-        let ask = w
-            .tabs
-            .ask_to_compare(&mut consensus, service.clone(), &Keys);
-        assert!(ask.is_none());
+        assert!(w.compare(&mut consensus, ProviderId::ChatGpt).is_none());
         let ConsensusState::Open { summary, .. } = consensus.state() else {
             panic!("{:?}", consensus.state())
         };
@@ -3329,9 +3337,10 @@ fn a_service_is_asked_to_compare_only_what_no_conversation_leaves_out() {
         w.leave_out(reader, square);
     }
     // When it is locked there is nothing to compare what the other said with.
+    let told = w.to_compare(ProviderId::ChatGpt).unwrap();
     w.go(StageMove::ToggleLock(other));
-    let mut consensus = Consensus::default();
-    let ask = w.tabs.ask_to_compare(&mut consensus, service, &Keys);
+    let (mut consensus, service) = (Consensus::default(), w.ai(ProviderId::ChatGpt));
+    let ask = (w.tabs).ask_to_compare(&mut consensus, service, &told, &Keys);
     assert!(ask.is_none() && consensus.state() == &ConsensusState::Hidden);
     assert_eq!(w.service.asked().len(), before);
 }
@@ -3343,27 +3352,28 @@ fn what_is_said_to_be_compared_is_what_goes() {
     let of_page = w.passage(hats, "a felt hat");
     for (prompt, passage) in [(AiPrompt::new("When?"), false), (of_page, true)] {
         w.go(StageMove::OpenGroup(1));
-        assert_eq!(w.tabs.to_compare(), None);
+        assert!(w.to_compare(ProviderId::Local).is_none() && !w.tabs.can_compare());
         let says = ["It is made of felt.", "It is a hat.", "It is so."];
         let tabs = [ProviderId::Local, ProviderId::ChatGpt, ProviderId::Claude];
         let tabs = tabs.map(|id| w.talk(id));
         for n in 0..2 {
-            assert_eq!(w.tabs.to_compare(), None, "{n}");
+            assert_eq!(w.to_compare(ProviderId::Local), None, "{n}");
+            assert!(!w.tabs.can_compare());
             w.ask(tabs[n], prompt.clone(), says[n]);
         }
         // The third was asked too, and has not answered.
         let waits = w.tabs.ask(tabs[2], prompt, &Keys).unwrap();
         let answers = tabs[..2].to_vec();
-        let told = Some(ToCompare { answers, passage });
-        assert_eq!(w.tabs.to_compare(), told);
+        let told = ToCompare {
+            answers,
+            passage,
+            quotes: Vec::new(),
+        };
+        assert_eq!(w.to_compare(ProviderId::Local), Some(told));
+        assert!(w.tabs.can_compare());
 
-        let before = w.service.asked().len();
-        let (service, mut consensus) = (w.ai(ProviderId::Local), Consensus::default());
-        let ask = w.tabs.ask_to_compare(&mut consensus, service, &Keys);
-        w.service.says(200, CHAT_END);
-        let mut stream = ask.unwrap().send(&*w.net);
-        while block_on(stream.next()).is_some() {}
-        let sent = w.sent_since(before);
+        let ask = w.compare(&mut Consensus::default(), ProviderId::Local);
+        let sent = w.sent_with(ask.unwrap());
         for (n, says) in says.iter().enumerate() {
             assert_eq!(sent.contains(says), n < 2, "{sent}");
         }
@@ -3371,7 +3381,274 @@ fn what_is_said_to_be_compared_is_what_goes() {
         drop(waits);
         // One of them locked, there is nothing to compare.
         w.go(StageMove::ToggleLock(tabs[1]));
-        assert_eq!(w.tabs.to_compare(), None);
+        assert_eq!(w.to_compare(ProviderId::Local), None);
+    }
+}
+
+/// The one thing an answer of Local's can quote, and the answer alone.
+fn local_quotes(of: Vec<Quotable>) -> Vec<Quotes> {
+    let by = Answerer {
+        service: ProviderId::Local,
+        number: None,
+    };
+    vec![Quotes { by, of }]
+}
+
+#[test]
+fn what_an_answer_can_quote_is_named_before_it_goes_over_the_internet() {
+    use ProviderId::{ChatGpt, Claude, Local};
+    let mut w = Asking::away();
+    let host = w.site.origin.strip_prefix("http://").unwrap().to_owned();
+    let orders = w.page("/orders?token=T0KEN#two", "Order 4711 is on its way");
+    // The one on this computer was told of the page unasked, and the other one of nothing.
+    let here = w.talk(Local);
+    w.follow_up(here, "When?", "On Monday.");
+    let there = w.talk(ChatGpt);
+    w.ask(there, AiPrompt::new("When?"), "At noon.");
+    let page = local_quotes(vec![Quotable::Page(format!("{host}/orders"))]);
+    let quotes = |w: &Asking, id| w.to_compare(id).unwrap().quotes;
+    let says = |w: &Asking, id| w.to_compare(id).unwrap().says(&w.ai(id));
+    assert_eq!(quotes(&w, Claude), page);
+    assert_eq!(
+        says(&w, Claude),
+        format!(
+            "It gets the question and the 2 answers, over the internet. The answer of Local can quote \
+             {host}/orders."
+        )
+    );
+    // To one on this computer it may go.
+    assert_eq!(quotes(&w, Local), []);
+    let on_this_computer = "It gets the question and the 2 answers, on this computer.";
+    assert_eq!(says(&w, Local), on_this_computer);
+    // What was said is what goes: the answers, and the page itself does not.
+    let ask = w.compare(&mut Consensus::default(), Claude).unwrap();
+    let sent = w.sent_with(ask);
+    for part in ["On Monday.", "At noon."] {
+        assert!(sent.contains(part), "{sent}");
+    }
+    assert!(!sent.contains("4711") && !sent.contains("orders"), "{sent}");
+
+    // Picked for the one over the internet it is picked, whether that was told of it or not, and until the
+    // user takes it back; at another address, or picked for the one here, it is not.
+    assert_eq!(w.press(there, orders), ChipState::Goes);
+    assert_eq!(quotes(&w, Claude), []);
+    w.follow_up(there, "And then?", "On Tuesday.");
+    assert_eq!(quotes(&w, Claude), []);
+    assert_eq!(w.press(there, orders), ChipState::Unpicked);
+    assert_eq!(quotes(&w, Claude), page);
+    w.go_to(orders, "/orders?token=other", "Nothing");
+    assert_eq!(w.press(there, orders), ChipState::Goes);
+    assert_eq!(quotes(&w, Claude), page);
+    // Closed, docked and on another desk it is what the answer was told of all the same.
+    w.go(StageMove::Close(orders));
+    assert_eq!(quotes(&w, Claude), page);
+}
+
+#[test]
+fn an_answer_can_quote_what_it_was_told_of_before_and_not_what_comes_later() {
+    use ProviderId::{ChatGpt, Claude, Local};
+    let mut w = Asking::away();
+    let host = w.site.origin.strip_prefix("http://").unwrap().to_owned();
+    let there = w.talk(ChatGpt);
+    w.ask(there, AiPrompt::new("When?"), "At noon.");
+    let hats = w.page("/hats", "a felt hat");
+    let here = w.talk(Local);
+    w.leave_out(here, there);
+    w.follow_up(here, "When?", "At one.");
+    let named = local_quotes(vec![Quotable::Page(format!("{host}/hats"))]);
+    let quotes = |w: &Asking| w.to_compare(Claude).unwrap().quotes;
+    assert_eq!(quotes(&w), named);
+    // Asked on with that page in the bar and another one there it answers anew, and that is not compared.
+    w.go(StageMove::DockToBar(hats));
+    w.page("/bank", "Balance 4711 EUR");
+    w.follow_up(here, "How much?", "It is 4711 EUR.");
+    assert_eq!(quotes(&w), named);
+    let ask = w.compare(&mut Consensus::default(), Claude).unwrap();
+    let sent = w.sent_with(ask);
+    assert!(sent.contains("At one.") && !sent.contains("4711"), "{sent}");
+}
+
+#[test]
+fn an_answer_can_quote_what_another_conversation_was_told_of() {
+    use ProviderId::{ChatGpt, Claude, Local};
+    let mut w = Asking::away();
+    let host = w.site.origin.strip_prefix("http://").unwrap().to_owned();
+    // A page, a conversation that was told of it, one that was told of that, and the answer.
+    let bank = w.page("/bank", "Balance 4711 EUR");
+    let first = w.talk(Local);
+    w.follow_up(first, "How much?", "It is 4711 EUR.");
+    w.go(StageMove::DockToBar(bank));
+    let second = w.talk(Local);
+    w.follow_up(second, "Is that much?", "It is little.");
+    w.go(StageMove::DockToBar(first));
+    let here = w.talk(Local);
+    w.follow_up(here, "When?", "At one.");
+    w.go(StageMove::DockToBar(second));
+    let there = w.talk(ChatGpt);
+    w.ask(there, AiPrompt::new("When?"), "At noon.");
+    let quotes = |w: &Asking| w.to_compare(Claude).unwrap().quotes;
+    let said = |question: Option<&str>| Quotable::Conversation(question.map(str::to_owned));
+    let page = Quotable::Page(format!("{host}/bank"));
+    let direct = said(Some("Is that much?"));
+    let all = |first| local_quotes(vec![page.clone(), said(first), direct.clone()]);
+    assert_eq!(quotes(&w), all(Some("How much?")));
+    let line = w.to_compare(Claude).unwrap().says(&w.ai(Claude));
+    let names = format!(
+        "The answer of Local can quote {host}/bank, the conversation “How much?” and the conversation \
+         “Is that much?”."
+    );
+    assert!(line.ends_with(&names), "{line}");
+    // What the user picked for the one over the internet is not named: here the page, by a passage of it.
+    let of_bank = {
+        w.pull(bank);
+        w.tabs.passage(bank, || "Balance 4711".into()).unwrap()
+    };
+    w.go(StageMove::DockToBar(bank));
+    w.ask(there, of_bank.asked(""), "It is a balance.");
+    assert_eq!(
+        quotes(&w),
+        all(Some("How much?")),
+        "no more than the passage"
+    );
+    // Once they are closed the one it was told of itself is known by its question still.
+    for tab in [bank, first, second] {
+        w.go(StageMove::Close(tab));
+    }
+    assert_eq!(quotes(&w), all(None));
+}
+
+#[test]
+fn a_passage_counts_as_what_it_is_of_and_is_picked_by_itself() {
+    use ProviderId::{ChatGpt, Claude, Local};
+    let mut w = Asking::away();
+    let host = w.site.origin.strip_prefix("http://").unwrap().to_owned();
+    let hats = w.page("/hats", "a felt hat keeps the rain out");
+    let prompt = w.passage(hats, "a felt hat");
+    let one = w.talk(Local);
+    w.ask(one, prompt.clone(), "It is a hat.");
+    let two = w.talk(Local);
+    w.ask(two, prompt.clone(), "It is made of felt.");
+    // It never left this computer: with the answers of both it does.
+    let told = w.to_compare(Claude).unwrap();
+    assert!(told.passage);
+    assert_eq!(
+        told.says(&w.ai(Claude)),
+        format!(
+            "It gets the question, the passage it is about and the 2 answers, over the internet. The \
+             answers of Local 1 and Local 2 can quote {host}/hats."
+        )
+    );
+    // Asked about it over the internet the user picked it for that, and no more of its page.
+    w.go(StageMove::DockToBar(two));
+    let there = w.talk(ChatGpt);
+    w.ask(there, prompt, "It is so.");
+    assert_eq!(w.state(there, hats), ChipState::Unpicked);
+    assert_eq!(w.to_compare(Claude).unwrap().quotes, []);
+    // One that was told of the page itself with the same question can say more than that.
+    w.go(StageMove::DockToBar(one));
+    let whole = w.talk(Local);
+    w.leave_out(whole, there);
+    w.waits(whole, hats, "a felt hat");
+    w.follow_up(whole, "", "It keeps the rain out.");
+    let page = Quotable::Page(format!("{host}/hats"));
+    assert_eq!(
+        w.to_compare(Claude).unwrap().quotes,
+        local_quotes(vec![page])
+    );
+}
+
+#[test]
+fn a_page_that_joins_since_the_user_read_what_goes_sends_nothing() {
+    use ProviderId::{ChatGpt, Claude, Local};
+    let mut w = Asking::away();
+    let orders = w.page("/orders", "Order 4711 is on its way");
+    let there = w.talk(ChatGpt);
+    w.ask(there, AiPrompt::new("When?"), "At noon.");
+    w.press(there, orders);
+    let here = w.talk(Local);
+    w.leave_out(here, there);
+    w.follow_up(here, "When?", "On Monday.");
+    let (claude, before) = (w.ai(Claude), w.service.asked().len());
+    let told = w.to_compare(Claude).unwrap();
+    assert_eq!(told.quotes, []);
+    let mut consensus = Consensus::default();
+    assert!(consensus.open(&w.tabs.ai_squares()));
+    let open = consensus.state().clone();
+    // The user takes the page back that they had picked: nothing else changed.
+    w.press(there, orders);
+    let asked = (w.tabs).ask_to_compare(&mut consensus, claude.clone(), &told, &Keys);
+    assert!(asked.is_none());
+    assert_eq!(consensus.state(), &open, "the browser's own is there still");
+    w.press(there, orders);
+    // Another answer comes, that was told of another page.
+    w.go(StageMove::DockToBar(orders));
+    w.page("/bank", "Balance 4711 EUR");
+    let third = w.talk(Local);
+    w.follow_up(third, "When?", "Today.");
+    let asked = (w.tabs).ask_to_compare(&mut consensus, claude.clone(), &told, &Keys);
+    assert!(asked.is_none());
+    assert_eq!(w.service.asked().len(), before + 1, "that was the question");
+    // What they read now is what goes.
+    let told = w.to_compare(Claude).unwrap();
+    assert_eq!((told.answers.len(), told.quotes.len()), (3, 1));
+    assert!(
+        (w.tabs)
+            .ask_to_compare(&mut consensus, claude, &told, &Keys)
+            .is_some()
+    );
+}
+
+#[test]
+fn what_goes_to_be_compared_is_said_in_the_browser_s_words() {
+    use ProviderId::{Claude, Gemini, Local};
+    let service = Service::start();
+    let registry = service.registry_away();
+    let claude = registry.get(Claude).and_then(ProviderSpec::ai).unwrap();
+    let by = |service, number| Answerer { service, number };
+    let page = |n: usize| Quotable::Page(format!("shop.test/{n}"));
+    let says = |passage, quotes: Vec<Quotes>| {
+        let answers = vec![1, 2, 3];
+        ToCompare {
+            answers,
+            passage,
+            quotes,
+        }
+        .says(&claude)
+    };
+    let gets = "It gets the question and the 3 answers, over the internet.";
+    assert_eq!(says(false, vec![]), gets);
+    let quotes = |by, of: &[Quotable]| Quotes {
+        by,
+        of: of.to_vec(),
+    };
+    let local = |of: &[Quotable]| quotes(by(Local, Some(2)), of);
+    let gemini = |of: &[Quotable]| quotes(by(Gemini, None), of);
+    let closed = Quotable::Conversation(None);
+    let hidden = Quotable::Conversation(Some("How\n much\u{202e}?".into()));
+    let odd = Quotable::Page("shop.test/a\u{202e}b\n c".into());
+    for (quotes, names) in [
+        (
+            vec![local(&[page(1)])],
+            "The answer of Local 2 can quote shop.test/1.",
+        ),
+        (
+            vec![local(&[page(1), hidden]), gemini(&[page(1), closed])],
+            "The answers of Local 2 and Gemini can quote shop.test/1, the conversation “How much?” and a \
+             conversation that is closed.",
+        ),
+        (
+            vec![
+                local(&[page(1), page(2)]),
+                gemini(&[page(2), page(3), page(4), page(5)]),
+            ],
+            "The answers of Local 2 and Gemini can quote shop.test/1, shop.test/2, shop.test/3 and 2 more.",
+        ),
+        (
+            vec![local(&[odd])],
+            "The answer of Local 2 can quote shop.test/ab c.",
+        ),
+    ] {
+        assert_eq!(says(false, quotes), format!("{gets} {names}"));
     }
 }
 
@@ -3387,10 +3664,7 @@ fn answers_are_compared_though_one_conversation_leaves_out_another() {
     w.ask(second, prompt, "It is a hat.");
     assert_eq!(w.state(second, first), ChipState::Muted);
     w.leave_out(first, second);
-    let compares = |w: &Asking| {
-        let (service, mut consensus) = (w.ai(ProviderId::ChatGpt), Consensus::default());
-        w.tabs.ask_to_compare(&mut consensus, service, &Keys)
-    };
+    let compares = |w: &Asking| w.compare(&mut Consensus::default(), ProviderId::ChatGpt);
     let before = w.service.asked().len();
     let ask = compares(&w).expect("the user has these two answers go");
     w.service

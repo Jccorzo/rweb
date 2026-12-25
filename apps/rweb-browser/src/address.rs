@@ -172,6 +172,14 @@ impl fmt::Display for Address {
     }
 }
 
+/// The host and the path of the page at `url`: what a service is told that it is called, and what the user
+/// reads of it in a line of the browser's. What the address asks for is not in it, for that can hold what
+/// signs the user in.
+pub(crate) fn host_and_path(url: &str) -> &str {
+    let from_host = url.split_once("://").map_or(url, |(_, rest)| rest);
+    from_host.split(['?', '#']).next().unwrap_or("")
+}
+
 /// The scheme of `url`, when it has one that is not of the web.
 fn other_scheme(url: &str) -> Option<String> {
     let scheme = url.split_once(':')?.0.to_ascii_lowercase();
@@ -188,6 +196,18 @@ mod tests {
 
     fn ok(text: &str) -> Address {
         Address::parse(text).unwrap_or_else(|e| panic!("{text}: {e}"))
+    }
+
+    #[test]
+    fn a_page_is_called_by_its_host_and_its_path() {
+        for (url, is) in [
+            ("https://shop.test/orders/1?x=2#top", "shop.test/orders/1"),
+            ("http://127.0.0.1:3000/orders#top?", "127.0.0.1:3000/orders"),
+            ("https://shop.test/?to=https://bank.test/", "shop.test/"),
+            ("", ""),
+        ] {
+            assert_eq!(host_and_path(url), is);
+        }
     }
 
     #[test]
