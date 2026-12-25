@@ -7,6 +7,8 @@ use gpui_kit::{Modifiers, ScrollDelta, point};
 use rweb_browser::bsp::{STAGE_PAD_PX, TileRect};
 use rweb_browser::desks::DockEdge;
 
+use super::find::query;
+use super::keyboard::{ring_on_desk, ring_on_pill};
 use super::*;
 
 /// The parts of a header that can be told by their ids, from the left.
@@ -24,7 +26,7 @@ const PARTS: [&str; 11] = [
     "dock",
 ];
 
-fn resize(h: &Harness, cx: &mut TestAppContext, width: f32, height: f32) {
+pub(super) fn resize(h: &Harness, cx: &mut TestAppContext, width: f32, height: f32) {
     cx.simulate_window_resize(h.window, size(px(width), px(height)));
     cx.run_until_parked();
     drawn(h, cx);
@@ -58,14 +60,14 @@ fn at(
     in_square(h, cx, tab, |s, _| s.try_find(id).map(|e| e.bounds()))
 }
 
-fn label(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'static str) -> String {
+pub(super) fn label(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'static str) -> String {
     in_square(h, cx, tab, |s, _| {
         s.find(id).label().unwrap_or_default().to_owned()
     })
 }
 
 /// Clicks button `id` of the browser's in square `tab`, as a user does.
-fn push(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'static str) {
+pub(super) fn push(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'static str) {
     in_square(h, cx, tab, |s, cx| s.click(id, cx));
     drawn(h, cx);
 }
@@ -147,6 +149,46 @@ async fn a_header_is_there_however_small_the_square(cx: &mut TestAppContext) {
         resize(&h, cx, width, 700.);
         assert!(at(&h, cx, small, "dock").is_some());
         assert_eq!(at(&h, cx, small, "header").unwrap().size.width, px(width));
+    }
+}
+
+#[gpui_kit::test]
+async fn the_path_gives_way_to_how_much_was_found(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    let path = "/orders/of/this/week/and/of/all/the/weeks/before/it";
+    server.answer(path, scripted::Answer::frames(&long_document(path)));
+    go(&h, cx, path);
+    h.ready(cx).await;
+    let one = active(&h, cx);
+    fixture::serve(&server, "/tall", "/tall", CapabilityMask::EMPTY);
+    beside(&h, cx, "/tall").await;
+    // Half of the window, the least that has a path, and less than that.
+    for (ratio, has_path) in [(0.5, true), (0.41, true), (0.36, false), (0.18, false)] {
+        split(&h, cx, &[], ratio);
+        let always = |h: &Harness, cx: &mut TestAppContext| {
+            ["engine-badge", "url-host", "lock"].map(|id| at(h, cx, one, id).unwrap())
+        };
+        let before = always(&h, cx);
+        let path = at(&h, cx, one, "url-path");
+        assert_eq!(path.is_some(), has_path, "{ratio}");
+        assert!(at(&h, cx, one, "hits").is_none());
+        h.update(cx, |w, cx| w.find_text("number", cx));
+        // The badge, the host and the lock stay as they are.
+        for (was, is) in before.iter().zip(always(&h, cx)) {
+            assert!((is.left() - was.left()).abs() < px(1.), "{ratio}");
+            assert!((is.size.width - was.size.width).abs() < px(1.), "{ratio}");
+        }
+        let hits = at(&h, cx, one, "hits");
+        assert_eq!(hits.is_some(), has_path, "{ratio}");
+        if let Some((hits, was)) = hits.zip(path) {
+            assert_eq!(label(&h, cx, one, "hits"), "300 hits");
+            let path = at(&h, cx, one, "url-path").unwrap();
+            assert!(path.size.width < was.size.width, "{ratio}");
+            assert!(path.right() <= hits.left(), "{ratio}");
+            assert!(hits.right() <= before[2].left(), "{ratio}");
+        }
+        h.update(cx, |w, cx| w.close_find(cx));
     }
 }
 
@@ -482,11 +524,20 @@ async fn a_prompt_can_be_answered_in_a_window_too_low_for_it(cx: &mut TestAppCon
     h.frame(cx, |w, cx| {
         view.update(cx, |b, cx| b.toggle_devtools(w, cx))
     });
-    resize(&h, cx, 500., 115.);
-    h.frame(cx, |w, _| {
-        assert!(w.find("stage").bounds().bottom() <= px(115.));
-        assert!(w.find("prompt").bounds().bottom() <= px(115.));
-    });
+    // The find row takes its height from what there is for it.
+    for (height, finding) in [(151., true), (115., false)] {
+        resize(&h, cx, 500., height);
+        h.update(cx, |w, cx| match finding {
+            true => w.find_text("", cx),
+            false => w.close_find(cx),
+        });
+        drawn(&h, cx);
+        h.frame(cx, |w, _| {
+            assert_eq!(w.try_find("find-bar").is_some(), finding);
+            assert!(w.find("stage").bounds().bottom() <= px(height));
+            assert!(w.find("prompt").bounds().bottom() <= px(height));
+        });
+    }
     assert!(!in_sight(&h, cx, tab, ANSWERS[2]));
     h.frame(cx, |w, cx| view.update(cx, |b, cx| b.focus_prompt(w, cx)));
     h.press(cx, "tab", 2);
@@ -527,12 +578,6 @@ async fn a_button_of_the_chrome_leaves_the_focus_where_it_was(cx: &mut TestAppCo
 
     // In the find field too.
     h.press(cx, "secondary-f", 1);
-    let query = |h: &Harness, cx: &mut TestAppContext| {
-        h.update(cx, |w, _| match w.find_bar() {
-            FindBar::Open { query, .. } => Some(query.clone()),
-            FindBar::Closed => None,
-        })
-    };
     h.types(cx, "a");
     push(&h, cx, tab, "lock");
     h.toggle_devtools(cx);
@@ -586,18 +631,18 @@ async fn the_buttons_of_a_header_do_what_they_say(cx: &mut TestAppContext) {
     };
     for push in [by_mouse, by_keyboard] {
         stage(&h, cx, StageMove::Focus(two));
-        assert!(label(&h, cx, one, "lock").starts_with("Lock this page"));
+        assert_eq!(label(&h, cx, one, "lock"), "Lock Square");
         push(&h, cx, one, "lock");
         assert!(is_locked(&h, cx, one) && !is_locked(&h, cx, two));
-        assert_eq!(label(&h, cx, one, "lock"), "Unlock this page");
+        assert_eq!(label(&h, cx, one, "lock"), "Unlock Square");
         push(&h, cx, one, "lock");
         assert!(!is_locked(&h, cx, one));
 
         stage(&h, cx, StageMove::Focus(two));
-        assert_eq!(label(&h, cx, one, "solo"), "Show this square alone");
+        assert_eq!(label(&h, cx, one, "solo"), "Show Only This Square");
         push(&h, cx, one, "solo");
         assert_eq!((on_screen(&h, cx), active(&h, cx)), (vec![one], one));
-        assert!(label(&h, cx, one, "solo").starts_with("Spread"));
+        assert_eq!(label(&h, cx, one, "solo"), "Back to your 2 squares");
         push(&h, cx, one, "solo");
         assert_eq!(on_screen(&h, cx).len(), 2);
 
@@ -677,7 +722,7 @@ const EDGES: [DockEdge; 4] = [
 ];
 
 /// Clicks `id` of the bar, as a user does.
-fn click_on(h: &Harness, cx: &mut TestAppContext, id: impl Into<ElementId>) {
+pub(super) fn click_on(h: &Harness, cx: &mut TestAppContext, id: impl Into<ElementId>) {
     let id = id.into();
     h.frame(cx, |w, cx| w.click(id, cx));
     drawn(h, cx);
@@ -707,7 +752,7 @@ fn bar_has(h: &Harness, cx: &mut TestAppContext, id: &'static str) -> bool {
     h.frame(cx, |w, _| w.try_find(id).is_some())
 }
 
-fn label_on(h: &Harness, cx: &mut TestAppContext, id: impl Into<ElementId>) -> String {
+pub(super) fn label_on(h: &Harness, cx: &mut TestAppContext, id: impl Into<ElementId>) -> String {
     let id = id.into();
     drawn(h, cx);
     h.frame(cx, |w, _| w.find(id).label().unwrap_or_default().to_owned())
@@ -797,13 +842,22 @@ async fn the_stage_is_where_the_window_says_it_is(cx: &mut TestAppContext) {
             let worked_out = TileRect::new(left, top, right - left, bottom - top);
             let stage = tile(w.find("stage").bounds());
             assert!(same(stage, worked_out), "{case}: {stage:?}, {worked_out:?}");
-            // The bar has one edge of the window, the drawer the lower part of the rest.
+            // The bar has one edge of the window, the find row the upper part of the rest and the
+            // drawer the lower one.
             let window = TileRect::new(0., 0., width, height);
             let bar = tile(w.find("bar").bounds());
             let below = w.try_find("devtools").map(|d| tile(d.bounds()));
             assert_eq!(below.is_some(), drawer, "{case}");
             let below = below.unwrap_or(TileRect::new(stage.x, stage.y + stage.h, stage.w, 0.));
-            let room = TileRect::new(stage.x, stage.y, stage.w, stage.h + below.h);
+            let row = w.try_find("find-bar").map(|f| tile(f.bounds()));
+            assert_eq!(row.is_some(), find, "{case}");
+            let row = row.unwrap_or(TileRect::new(stage.x, stage.y, stage.w, 0.));
+            assert!(same(
+                row,
+                TileRect::new(stage.x, stage.y - row.h, stage.w, row.h)
+            ));
+            assert_eq!(row.h, if find { 36. } else { 0. }, "{case}");
+            let room = TileRect::new(stage.x, row.y, stage.w, row.h + stage.h + below.h);
             assert!(same(
                 below,
                 TileRect {
@@ -958,7 +1012,7 @@ async fn each_desk_keeps_its_own_squares(cx: &mut TestAppContext) {
         assert_eq!(read_to(&h, cx, article, 0), read);
         assert_eq!(pills(&h, cx), tabs);
         // With the keyboard too.
-        tab_on_to(&h, cx, ("desk", 1usize));
+        ring_on_desk(&h, cx, 1);
         h.press(cx, "enter", 1);
         assert_eq!((on_screen(&h, cx), active(&h, cx)), (vec![empty], empty));
         assert_eq!(read_to(&h, cx, empty, 0), there);
@@ -977,7 +1031,7 @@ async fn a_narrow_window_shows_one_square_or_two(cx: &mut TestAppContext) {
     assert!(!bar_has(&h, cx, "mobile-mode"), "all of them show");
     resize(&h, cx, 700., 700.);
     assert_eq!(on_screen(&h, cx), [one]);
-    assert!(label_on(&h, cx, "mobile-mode").starts_with("Show two squares"));
+    assert_eq!(label_on(&h, cx, "mobile-mode"), "2 Squares");
     click_on(&h, cx, "mobile-mode");
     assert_eq!(on_screen(&h, cx), [one, two]);
     let places = |h: &Harness, cx: &mut TestAppContext| {
@@ -1001,7 +1055,7 @@ async fn a_narrow_window_shows_one_square_or_two(cx: &mut TestAppContext) {
         (on_screen(&h, cx), active(&h, cx)),
         (vec![two, three], three)
     );
-    assert!(label_on(&h, cx, "mobile-mode").starts_with("Show one square"));
+    assert_eq!(label_on(&h, cx, "mobile-mode"), "1 Square");
     tab_on_to(&h, cx, "mobile-mode");
     h.press(cx, "enter", 1);
     assert_eq!(on_screen(&h, cx), [three]);
@@ -1027,7 +1081,7 @@ async fn a_click_on_a_pill_counts_once(cx: &mut TestAppContext) {
     let by_mouse: fn(&Harness, &mut TestAppContext, TabKey) =
         |h, cx, tab| click_on(h, cx, ("pill", tab));
     let by_keyboard: fn(&Harness, &mut TestAppContext, TabKey) = |h, cx, tab| {
-        tab_on_to(h, cx, ("pill", tab));
+        ring_on_pill(h, cx, tab);
         h.press(cx, "enter", 1);
         drawn(h, cx);
     };
@@ -1063,19 +1117,23 @@ async fn a_click_on_a_pill_counts_once(cx: &mut TestAppContext) {
         (vec![three, one], three),
         "it is there already"
     );
-    for click_pill in [by_mouse, by_keyboard, with_modifier] {
-        // Beside several, without it too.
+    for click_pill in [by_mouse, by_keyboard] {
+        // Without it in the place of the active one of several, which goes to the bar.
+        stage(&h, cx, StageMove::Focus(one));
         click_pill(&h, cx, two);
-        assert_eq!(on_screen(&h, cx).len(), 3);
-        assert_eq!(active(&h, cx), two);
-        assert_eq!(is_on_screen(&h, cx), [true; 3]);
+        assert_eq!(now(&h, cx), (vec![three, two], two));
+        assert_eq!(is_on_screen(&h, cx), [false, true, true]);
         // One that is there already is made the active one, where it is.
-        let was = on_screen(&h, cx);
+        click_pill(&h, cx, three);
+        assert_eq!(now(&h, cx), (vec![three, two], three));
+        stage(&h, cx, StageMove::Focus(two));
         click_pill(&h, cx, one);
-        assert_eq!(now(&h, cx), (was, one));
-        stage(&h, cx, StageMove::DockToBar(two));
-        stage(&h, cx, StageMove::Focus(three));
+        assert_eq!(now(&h, cx), (vec![three, one], one));
     }
+    // With it beside them.
+    with_modifier(&h, cx, two);
+    assert_eq!(on_screen(&h, cx).len(), 3);
+    assert_eq!((active(&h, cx), is_on_screen(&h, cx)), (two, [true; 3]));
 }
 
 #[gpui_kit::test]
@@ -1119,21 +1177,19 @@ async fn a_pill_closes_its_own_tab(cx: &mut TestAppContext) {
     assert_eq!(open(&h, cx), [one, two, docked[0], docked[2], docked[3]]);
     assert_eq!((on_screen(&h, cx), active(&h, cx)), (vec![one, two], one));
     assert_eq!(field_with_focus(&h, cx), field);
-    // By the middle button of the mouse, anywhere on it. The right one does nothing.
+    // By the middle button of the mouse, anywhere on it. The right one has a menu.
     let middle = gpui_kit::test::ClickOptions::new().with_button(MouseButton::Middle);
     h.frame(cx, |w, cx| {
         w.click_with_options(("pill", docked[0]), middle, cx)
     });
     assert_eq!(open(&h, cx), [one, two, docked[2], docked[3]]);
     h.frame(cx, |w, cx| w.right_click(("pill", docked[2]), cx));
+    h.press(cx, "escape", 1);
     assert_eq!(open(&h, cx), [one, two, docked[2], docked[3]]);
     assert_eq!((on_screen(&h, cx), active(&h, cx)), (vec![one, two], one));
-    // With the keyboard, for which the button shows too.
-    h.frame(cx, |w, cx| w.hover("stage", cx));
-    assert!(!shows(&h, cx, docked[2]));
-    tab_on_to(&h, cx, ("pill-close", docked[2]));
-    assert!(shows(&h, cx, docked[2]));
-    h.press(cx, "enter", 1);
+    // With the keyboard.
+    ring_on_pill(&h, cx, docked[2]);
+    h.press(cx, "delete", 1);
     assert_eq!(open(&h, cx), [one, two, docked[3]]);
     assert_eq!(on_screen(&h, cx), [one, two]);
     // A square, by its button.
@@ -1163,10 +1219,11 @@ async fn the_button_at_the_end_of_the_bar_spreads_the_tabs_or_shows_one_alone(
     let two = active(&h, cx);
     assert_eq!(on_screen(&h, cx), [two]);
     assert!(is_typing(&h, cx, two));
-    assert!(label_on(&h, cx, "spread").starts_with("Spread"));
+    // There was only one square before.
+    assert_eq!(label_on(&h, cx, "spread"), "Show Tabs Side by Side");
     click_on(&h, cx, "spread");
     assert_eq!(on_screen(&h, cx), [two, one]);
-    assert_eq!(label_on(&h, cx, "spread"), "Show the active square alone");
+    assert_eq!(label_on(&h, cx, "spread"), "Show Only This Square");
     tab_on_to(&h, cx, "spread");
     // Tab went through the squares, and the last of them is the active one.
     let last = active(&h, cx);
@@ -1389,7 +1446,7 @@ async fn a_long_row_of_tabs_scrolls_the_active_one_into_sight(cx: &mut TestAppCo
     // The keyboard brings those into sight that it comes to, and the active one after it.
     stage(&h, cx, StageMove::SetDockEdge(DockEdge::Top));
     stage(&h, cx, StageMove::Solo(last));
-    tab_on_to(&h, cx, ("pill", more[2]));
+    ring_on_pill(&h, cx, more[2]);
     assert!(shows(&h, cx, more[2]) && !shows(&h, cx, last));
     h.press(cx, "secondary-l", 1);
     assert!(shows(&h, cx, last));

@@ -206,16 +206,13 @@ impl BrowserWindow {
         cx.notify();
     }
 
-    /// Records where the tab's page is scrolled to before it navigates away.
-    pub(super) fn before_leaving(&mut self, id: u64, cx: &mut Context<Self>) {
+    /// Records where the page of tab `id` is scrolled to before the tab leaves it, or is closed.
+    pub(super) fn before_leaving(&mut self, id: TabKey, cx: &Context<Self>) {
         let Some(ui) = self.ui.get(&id) else { return };
         let Some((_, page)) = ui.shown else { return };
         let anchor = ui.anchor(cx);
         if let Some(tab) = self.tabs.tab_mut(id) {
             tab.note_scroll(page, anchor);
-        }
-        if id == self.active_id() {
-            self.close_find(cx);
         }
     }
 

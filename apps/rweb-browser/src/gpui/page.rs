@@ -18,13 +18,17 @@
 //! A paragraph or heading is one text of the document engine ([`TextView`]): its runs wrap as
 //! one flow. A link in it, or a box that is one, is the browser's: a click or Enter follows it
 //! as a document's link is followed (`BrowserWindow::follow_link`), the pointer resting on it
-//! fetches it ahead, and the page is sent nothing. An image has its box from its first frame,
-//! and shows in it its pixels or, when it cannot, the text that stands for it.
+//! fetches it ahead, the right button opens its menu (`about.rs`), and the page is sent nothing. An
+//! image has its box from its first frame, and shows in it its pixels or, when it cannot, the text that
+//! stands for it.
 //!
 //! A scroll container is a box around an `Area`, and a long list the rows it holds with empty
 //! room between them for the others, so each is at its place among all the list has
 //! ([`crate::scroll`]). What the list says of the rows it does not hold is drawn only when
 //! nobody answers for them.
+//!
+//! While find is open every text the page shows ([`PageFrame::shown_texts`]) has the marks of what was
+//! found in it, all through one function (`Page::shown_text`).
 //!
 //! What can be clicked can be reached with Tab, in tree order, and pressed with Enter or
 //! Space; disabled controls are skipped.
@@ -50,8 +54,8 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, BoxShadow, Context, ElementId, Entity, EntityInputHandler as _, FocusHandle,
-    Focusable as _, FontWeight, ObjectFit, Role, SharedString, StyleRefinement, Subscription,
-    TestSupportExt as _, WeakEntity, Window, canvas, div, img, px, rgba,
+    Focusable as _, FontWeight, MouseButton, ObjectFit, Role, SharedString, StyleRefinement,
+    Subscription, TestSupportExt as _, WeakEntity, Window, canvas, div, img, px, rgba,
 };
 use rweb_flow::flat::style as text_style;
 use rweb_flow::gpui::{TextView, TextViews};
@@ -63,8 +67,10 @@ use rweb_view::vocab::{Side, SideAlign, TextAlign};
 use rweb_view::{Action, ControlValue, Node, NodeId, Tree};
 
 use super::images::{Look, PageImages};
+use super::marks::{Marks, Words};
 use super::overlay::{Layer, Overs, Said, SharedTips, Tipped, Told, Where};
 use super::scroll::{Area, Around, PageFocus, PageScrolls, to_px};
+use crate::find::PageMatch;
 use crate::page::{
     BoxStyle, Draw, Flow, Justify, PageFrame, RunLooks, StateLooks, columns, draw, item_mark, runs,
     text_under,
@@ -410,6 +416,8 @@ pub(super) struct Drawn<'a> {
     pub(super) tips: &'a SharedTips,
     /// The node whose tooltip shows, if it has one.
     pub(super) tip: Option<NodeId>,
+    /// What find found in it, and which of that is the current match, while find is open.
+    pub(super) found: Option<(&'a [PageMatch], Option<usize>)>,
 }
 
 /// A page's elements.
@@ -449,6 +457,7 @@ pub(super) fn element(
             .filter(|(_, o)| o.kind != OverlayKind::Dialog)
             .flat_map(|(_, o)| [o.anchor, o.opener])
             .collect(),
+        marks: (drawn.found).map(|(matches, current)| Marks::new(matches, current, drawn.scrolls)),
     };
     if let Some(root) = tree.root() {
         page.node(tree, root, &mut out);
@@ -485,6 +494,8 @@ struct Page<'a> {
     modal: Option<NodeId>,
     /// What the popovers and menus that are open are beside, and what opened them.
     noted: BTreeSet<NodeId>,
+    /// What find marks, while it is open.
+    marks: Option<Marks<'a>>,
 }
 
 impl Page<'_> {
@@ -519,6 +530,29 @@ impl Page<'_> {
             self.drawn.overs.noted(id, element)
         } else {
             element
+        }
+    }
+
+    /// The text field `field`, which has a menu of its own: the right button opens none of the page there.
+    /// It is a function of its own for the stack, as those that draw the blocks of a text.
+    fn with_own_menu(&self, field: AnyElement) -> gpui_kit::Div {
+        let tab = self.tab;
+        let pressed = self
+            .cx
+            .listener(move |w, _, _, _| w.right_pressed_on(tab, None));
+        div()
+            .flex_1()
+            .min_w_0()
+            .on_mouse_down(MouseButton::Right, pressed)
+            .child(field)
+    }
+
+    /// The text of node `id`, which the page shows. Each that [`PageFrame::shown_texts`] tells of is
+    /// drawn through here and no other text is, so what is counted is what is marked.
+    fn shown_text(&self, id: NodeId, words: Words) -> AnyElement {
+        match &self.marks {
+            Some(marks) => marks.on(id, words),
+            None => words.element(),
         }
     }
 
@@ -607,7 +641,7 @@ impl Page<'_> {
             }
             Draw::Text(t) => out.push(
                 div()
-                    .child(SharedString::from(t.to_owned()))
+                    .child(self.shown_text(id, Words::plain(t)))
                     .into_any_element(),
             ),
             // The blocks of a text are drawn by functions of their own, so that this one, which
@@ -704,7 +738,7 @@ impl Page<'_> {
                     .flex()
                     .flex_row()
                     .gap(px(4.))
-                    .child(div().flex_1().min_w_0().child(field));
+                    .child(self.with_own_menu(field));
                 if required {
                     d = d.child(div().text_color(rgba(crate::page::ALERT_TEXT)).child("*"));
                 }
@@ -790,6 +824,7 @@ impl Page<'_> {
                     };
                     let on = chosen.as_deref() == Some(value);
                     let off = off || disabled;
+                    let words = self.shown_text(c, Words::plain(label));
                     let label = SharedString::from(label.to_owned());
                     let mut row = div()
                         .id(ElementId::NamedInteger(
@@ -816,9 +851,9 @@ impl Page<'_> {
                     row = if select {
                         let row = row
                             .role(Role::ListBoxOption)
-                            .aria_label(label.clone())
+                            .aria_label(label)
                             .aria_selected(on)
-                            .child(label);
+                            .child(words);
                         let row = if on { row.bg(rgba(0xd6e4_ffff)) } else { row };
                         if off {
                             row
@@ -830,7 +865,7 @@ impl Page<'_> {
                         let mut mark = Radio::new(mark)
                             .checked(on)
                             .disabled(off)
-                            .accessibility_label(label.clone());
+                            .accessibility_label(label);
                         if !off {
                             let value = value.to_owned();
                             mark = mark.on_click(cx.listener(move |this, _: &bool, _, cx| {
@@ -838,7 +873,7 @@ impl Page<'_> {
                                 choose(this, &value, cx);
                             }));
                         }
-                        row.child(self.focus(o, c).around(mark)).child(label)
+                        row.child(self.focus(o, c).around(mark)).child(words)
                     };
                     if off {
                         row = row.opacity(0.55);
@@ -899,7 +934,7 @@ impl Page<'_> {
             // Drawn by their list; an option elsewhere cannot be in a tree.
             Draw::Option { label, .. } => out.push(
                 div()
-                    .child(SharedString::from(label.to_owned()))
+                    .child(self.shown_text(id, Words::plain(label)))
                     .into_any_element(),
             ),
         }
@@ -945,7 +980,11 @@ impl Link {
         let (tab, node) = (self.tab, self.node);
         let (window, href) = (self.window.clone(), self.href.clone());
         let (hovered, rests_on) = (self.window.clone(), self.href.clone());
+        let (asked, about) = (self.window.clone(), self.href.clone());
         d.cursor_pointer()
+            .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+                let _ = asked.update(cx, |w, _| w.right_pressed_on(tab, Some(&about)));
+            })
             .on_click(move |_, _, cx| {
                 // A clickable box around it is not clicked.
                 cx.stop_propagation();
@@ -1232,7 +1271,7 @@ impl Page<'_> {
             Some(level) => d.role(Role::Heading).aria_level(usize::from(level)),
             None => d.role(Role::Paragraph),
         }
-        .child(view)
+        .child(self.shown_text(id, Words::Styled(view)))
     }
 
     /// Picture `id`: its pixels, or its text as long as they are not there.
@@ -1259,15 +1298,17 @@ impl Page<'_> {
             Some(Look::Pixels(image)) => d
                 .child(img(image).max_w_full().id("rweb-pixels").test_support())
                 .into_any_element(),
-            // Its room is not known: its text has it until its bytes are there.
-            Some(Look::Coming | Look::Alt) | None => d
-                .child(
-                    div()
-                        .id("rweb-alt")
-                        .test_support()
-                        .child(SharedString::from(alt.to_owned())),
-                )
-                .into_any_element(),
+            // Its room is not known: its text has it until its bytes are there. That of a picture that
+            // has no bytes to come is a text of the page.
+            look @ (Some(Look::Coming | Look::Alt) | None) => {
+                let alt = Words::plain(alt);
+                let alt = match look {
+                    Some(_) => alt.element(),
+                    None => self.shown_text(id, alt),
+                };
+                d.child(div().id("rweb-alt").test_support().child(alt))
+                    .into_any_element()
+            }
         }
     }
 
@@ -1287,7 +1328,8 @@ impl Page<'_> {
         if style.background.is_none() {
             d = d.bg(rgba(0xf4f4_f5ff));
         }
-        in_states(d.child(view), &StateLooks::of(n), false).into_any_element()
+        let words = self.shown_text(id, Words::Styled(view));
+        in_states(d.child(words), &StateLooks::of(n), false).into_any_element()
     }
 
     /// Item list `id`, counted from `start` or with bullets.

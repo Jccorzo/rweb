@@ -22,13 +22,23 @@
 //! Shaping is cached by content, so even a re-laid-out block whose paragraphs did not change
 //! reuses its shaping. The scroll anchor follows its block (see [`Virtualizer::splice`]); a
 //! document with no block in common with the previous one starts at the top. The selection is
-//! kept when it is outside the replaced blocks (cleared otherwise), and an active find query is
-//! run again on the new document.
+//! kept when it is outside the replaced blocks (cleared otherwise). An active find query is run
+//! again on the new document: the current match stays the one it was when its block did, and there
+//! is none otherwise, so a document that changes never scrolls to a match.
 //!
 //! [`Flow::append`] is for a document that arrives in parts: the blocks there are stay as they
 //! are, so nothing the user sees moves, and only the new ones are flattened, estimated and
 //! searched. The current match stays the one it was, and a query that had found nothing has no
 //! current match until the user steps to one: text that arrives never scrolls the page.
+//!
+//! A query whose results are pending ([`Flow::begin_find`]) when the document changes is answered at
+//! once, in either case, as [`Flow::apply_find`] answers it.
+//!
+//! # Find
+//!
+//! Marking and going to a match are two things. [`Flow::mark_find`] marks every match of a query and
+//! leaves the reader where they are; [`Flow::find_from_here`] and [`Flow::find_to`] make one of them
+//! the current match and bring it into view. [`Flow::find`] does both.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -36,12 +46,14 @@ use std::sync::Arc;
 use rweb::doc::{DocBlock, Document};
 
 use crate::fenwick::{ScrollAlign, ScrollAnchor, Virtualizer};
-use crate::find::{FindMatch, FindOptions, FindResults, FindTicket, Finder, Stale, search};
-use crate::flat::{BlockHash, DocIndex, FlatBlock, SegmentKind};
-use crate::layout::{
-    BlockLayout, Fonts, ImageSizes, LayoutEnv, ParaBox, estimate_block, layout_block,
+use crate::find::{
+    FindMatch, FindOptions, FindResults, FindState, FindTicket, Finder, Stale, search,
 };
-use crate::paragraph::Glyph;
+use crate::flat::{BlockHash, DocIndex, FlatBlock, SegmentKind, moved_block};
+use crate::layout::{
+    BlockLayout, Fonts, ImageSizes, LayoutEnv, PaintRun, ParaBox, estimate_block, layout_block,
+};
+use crate::paragraph::{Glyph, Line};
 use crate::selection::{
     DocPos, Granularity, Selection, SelectionRange, copy_markdown, copy_text, passage_text,
 };
@@ -315,10 +327,8 @@ impl<S: Shaper> Flow<S> {
         // Retained layouts: drop the replaced, shift the ones after.
         let layouts = core::mem::take(&mut self.layouts);
         for (b, l) in layouts {
-            if b < old.start {
+            if let Some(b) = moved_block(b, &old, new.len()) {
                 self.layouts.insert(b, l);
-            } else if b >= old.end {
-                self.layouts.insert(b - old.len() + new.len(), l);
             }
         }
         if prefix == 0 && suffix == 0 {
@@ -328,8 +338,11 @@ impl<S: Shaper> Flow<S> {
         self.selection.remap(old.clone(), new.len());
         self.document = doc;
         self.generation += 1;
-        if let Some((q, o)) = self.finder.query().map(|(q, o)| (q.to_owned(), o)) {
-            self.find(&q, o);
+        let again = (self.finder).remap(&self.index, old.clone(), new.len(), self.generation);
+        if let Some(again) = again {
+            let results = search(&self.index, &again);
+            // The ticket was made just now, so its results are the newest.
+            let _ = self.apply_find(results);
         }
         DocumentUpdate {
             replaced: old,
@@ -563,40 +576,31 @@ impl<S: Shaper> Flow<S> {
             };
             stats.blocks += 1;
             let top = self.virt.block_top(b) - scroll;
-            let mut quad = |r: Rect, c: Color, stats: &mut PaintStats| {
-                stats.quads += 1;
-                painter.quad(r.offset(cx, top), c);
-            };
             for (r, c) in &layout.quads {
-                quad(*r, *c, &mut stats);
+                stats.quads += 1;
+                painter.quad(r.offset(cx, top), *c);
             }
             // Find highlights, then the selection, behind the text.
+            let mut marks = Vec::new();
             let first = matches.partition_point(|m| m.block < b);
             for (i, m) in matches[first..]
                 .iter()
                 .enumerate()
                 .take_while(|(_, m)| m.block == b)
             {
-                let color = if current == Some(first + i) {
-                    self.theme.colors.find_current
-                } else {
-                    self.theme.colors.find_match
-                };
-                for r in block_rects(layout, m.range.clone()) {
-                    quad(r, color, &mut stats);
-                }
+                let color = self.theme.colors.found(current == Some(first + i));
+                let rects = block_rects(layout, m.range.clone());
+                marks.extend(rects.into_iter().map(|r| (r, color)));
             }
             if let Some(sel) = selection {
                 let len = self.index.blocks[b].text.len() as u32;
                 if let Some(r) = sel.block_range(b, len) {
-                    for r in block_rects(layout, r) {
-                        quad(r, self.theme.colors.selection, &mut stats);
-                    }
+                    let color = self.theme.colors.selection;
+                    let rects = block_rects(layout, r);
+                    marks.extend(rects.into_iter().map(|r| (r, color)));
                 }
             }
-            for p in &layout.paras {
-                paint_para(p, cx, top, vh, painter, &mut stats);
-            }
+            paint_paras(&layout.paras, &marks, cx, top, vh, painter, &mut stats);
             for (r, src) in &layout.images {
                 painter.image(r.offset(cx, top), src);
             }
@@ -728,6 +732,19 @@ impl<S: Shaper> Flow<S> {
         out
     }
 
+    /// The line position `pos` is on, in content coordinates (x from the column's left), laying out
+    /// its block if needed. `None` for a position in a block that is not there or has no text.
+    pub fn line_rect(&mut self, pos: DocPos) -> Option<Rect> {
+        self.index.blocks.get(pos.block)?;
+        let layout = self.layout(pos.block);
+        let mut texts = layout.paras.iter().filter(|p| p.segment.is_some());
+        let p = texts.find(|p| (p.base..=p.base + p.shaped.text_len).contains(&pos.offset))?;
+        let line = p.lines.line_of_offset(pos.offset - p.base);
+        let l = p.lines.lines.get(line)?;
+        let (x, y) = (p.x + p.line_x(line), p.y + l.top);
+        Some(Rect::new(x, y, l.width, l.height).offset(Lu::ZERO, self.virt.block_top(pos.block)))
+    }
+
     // --- Selection and copy -------------------------------------------------------------
 
     /// The selection.
@@ -798,20 +815,56 @@ impl<S: Shaper> Flow<S> {
         if results.document != self.generation {
             return Err(Stale);
         }
-        let from = self.virt.anchor().block;
-        self.finder.apply(results, from)?;
-        self.scroll_to_current_match();
-        Ok(self.find_summary())
+        self.finder.apply(results)?;
+        Ok(self.find_from_here())
     }
 
     /// Searches for `query` now and jumps to the first match from the top of the viewport.
     pub fn find(&mut self, query: &str, options: FindOptions) -> FindSummary {
-        match self.begin_find(query, options) {
-            Some(ticket) => {
-                let results = search(&self.index, &ticket);
-                self.apply_find(results).unwrap_or_default()
-            }
-            None => FindSummary::default(),
+        self.search_now(query, options);
+        self.find_from_here()
+    }
+
+    /// Marks the matches of `query`: none is the current one, and nothing scrolls. For the query it
+    /// has already it only answers what there is of it: the matches, the current one and the place
+    /// stay. An empty query clears.
+    pub fn mark_find(&mut self, query: &str, options: FindOptions) -> FindSummary {
+        let has = match self.finder.state() {
+            FindState::Idle => query.is_empty(),
+            FindState::Pending { .. } => false,
+            FindState::Ready {
+                query: had,
+                options: by,
+                ..
+            } => had == query && *by == options,
+        };
+        if !has {
+            self.search_now(query, options);
+        }
+        self.find_summary()
+    }
+
+    /// Goes to the first match at or after the block at the top of the viewport, or else to the
+    /// first of all: it is the current one, scrolled into view.
+    pub fn find_from_here(&mut self) -> FindSummary {
+        let first = self.finder.first_from(self.virt.anchor().block);
+        self.find_to(first)
+    }
+
+    /// Goes to match `to`: it is the current one, scrolled into view. With `None`, or when there is
+    /// no such match, none is, and nothing scrolls.
+    pub fn find_to(&mut self, to: Option<usize>) -> FindSummary {
+        self.finder.go_to(to);
+        self.scroll_to_current_match();
+        self.find_summary()
+    }
+
+    /// Runs `query` now; none of its matches is the current one.
+    fn search_now(&mut self, query: &str, options: FindOptions) {
+        if let Some(ticket) = self.begin_find(query, options) {
+            let results = search(&self.index, &ticket);
+            // The ticket was made just now, so its results are the newest.
+            let _ = self.finder.apply(results);
         }
     }
 
@@ -934,7 +987,72 @@ pub(crate) fn block_rects(layout: &BlockLayout, range: core::ops::Range<u32>) ->
     out
 }
 
-pub(crate) fn paint_para(
+/// The lines of `p` that are in a viewport `vh` high when its block is at `top`.
+fn lines_in_view(p: &ParaBox, top: Lu, vh: Lu) -> impl Iterator<Item = (usize, &Line)> {
+    let lines = p.lines.lines.iter().enumerate();
+    lines.filter(move |(_, l)| {
+        let ly = top + p.y + l.top;
+        ly + l.height > Lu::ZERO && ly < vh
+    })
+}
+
+/// The parts of line `li` of `p` that its paint runs picked by `wanted` cover (block coordinates).
+fn run_rects(p: &ParaBox, li: usize, wanted: impl Fn(&PaintRun) -> bool) -> Vec<(&PaintRun, Rect)> {
+    let mut out = Vec::new();
+    let l = &p.lines.lines[li];
+    let (lx, ly) = (p.x + p.line_x(li), p.y + l.top);
+    let mut at = l.bytes.start;
+    for run in &p.paint {
+        if at >= l.bytes.end {
+            break;
+        }
+        if run.end <= at {
+            continue;
+        }
+        let end = run.end.min(l.bytes.end);
+        if wanted(run) {
+            for (x0, x1) in p.lines.x_ranges(&p.shaped, li, at..end) {
+                out.push((run, Rect::new(lx + x0, ly, x1 - x0, l.height)));
+            }
+        }
+        at = end;
+    }
+    out
+}
+
+/// Paints paragraphs and what is behind their text, from back to front: the backgrounds of inline
+/// code, `marks` (block coordinates), and the text with its lines. A mark on code shows, though the
+/// background of code lets nothing through.
+pub(crate) fn paint_paras(
+    paras: &[ParaBox],
+    marks: &[(Rect, Color)],
+    cx: Lu,
+    top: Lu,
+    vh: Lu,
+    painter: &mut dyn Painter,
+    stats: &mut PaintStats,
+) {
+    for p in paras {
+        for (li, _) in lines_in_view(p, top, vh) {
+            for (run, r) in run_rects(p, li, |run| run.background.is_some()) {
+                if let Some(bg) = run.background {
+                    painter.quad(r.offset(cx, top), bg);
+                    stats.quads += 1;
+                }
+            }
+        }
+    }
+    for (r, c) in marks {
+        painter.quad(r.offset(cx, top), *c);
+        stats.quads += 1;
+    }
+    for p in paras {
+        paint_para(p, cx, top, vh, painter, stats);
+    }
+}
+
+/// Paints a paragraph's text, underlined and struck through where it is.
+fn paint_para(
     p: &ParaBox,
     cx: Lu,
     top: Lu,
@@ -943,48 +1061,22 @@ pub(crate) fn paint_para(
     stats: &mut PaintStats,
 ) {
     let clip = p.clip.map(|c| c.offset(cx, top));
-    for (li, l) in p.lines.lines.iter().enumerate() {
-        let ly = top + p.y + l.top;
-        if ly + l.height <= Lu::ZERO || ly >= vh {
-            continue;
-        }
+    for (li, l) in lines_in_view(p, top, vh) {
         stats.lines += 1;
         let lx = cx + p.x + p.line_x(li);
-        let baseline = ly + l.baseline;
-        // Inline code backgrounds and decorations, per paint run on this line.
-        let mut at = l.bytes.start;
-        for run in &p.paint {
-            if run.end <= at || at >= l.bytes.end {
-                if at >= l.bytes.end {
-                    break;
-                }
-                continue;
+        let baseline = top + p.y + l.top + l.baseline;
+        for (run, r) in run_rects(p, li, |run| run.underline || run.strike) {
+            let r = r.offset(cx, top);
+            let thick = Lu(64);
+            if run.underline {
+                painter.quad(Rect::new(r.x, baseline + Lu(128), r.w, thick), run.color);
+                stats.quads += 1;
             }
-            let end = run.end.min(l.bytes.end);
-            if run.background.is_some() || run.underline || run.strike {
-                for (x0, x1) in p.lines.x_ranges(&p.shaped, li, at..end) {
-                    if let Some(bg) = run.background {
-                        painter.quad(Rect::new(lx + x0, ly, x1 - x0, l.height), bg);
-                        stats.quads += 1;
-                    }
-                    let thick = Lu(64);
-                    if run.underline {
-                        painter.quad(
-                            Rect::new(lx + x0, baseline + Lu(128), x1 - x0, thick),
-                            run.color,
-                        );
-                        stats.quads += 1;
-                    }
-                    if run.strike {
-                        painter.quad(
-                            Rect::new(lx + x0, baseline - l.baseline / 3, x1 - x0, thick),
-                            run.color,
-                        );
-                        stats.quads += 1;
-                    }
-                }
+            if run.strike {
+                let y = baseline - l.baseline / 3;
+                painter.quad(Rect::new(r.x, y, r.w, thick), run.color);
+                stats.quads += 1;
             }
-            at = end;
         }
         for i in l.glyphs.start as usize..l.glyphs.end as usize {
             let g = &p.shaped.glyphs[i];

@@ -2,14 +2,20 @@
 //! wherever its square goes, two pages do not mix, and a press or a key goes to one of them.
 
 mod bar;
+mod closed;
 mod commands;
 mod find;
 mod focus;
 mod gestures;
+mod given_back;
 mod icons;
 mod keeping;
+mod keyboard;
+mod menu_keys;
+mod menus;
 mod pointer;
 mod quitting;
+mod remembers;
 mod rooms;
 mod web_views;
 
@@ -613,6 +619,8 @@ async fn a_press_makes_its_square_the_active_one_and_does_what_it_is_on(cx: &mut
     mouse(&h, cx, ground, MouseButton::Right, true);
     mouse(&h, cx, ground, MouseButton::Right, false);
     assert_eq!(active(&h, cx), two);
+    // The right one has a menu.
+    h.press(cx, "escape", 1);
     // A document stops the press that it selects by.
     server.answer("/long", scripted::Answer::frames(&long_document("/long")));
     let article = beside(&h, cx, "/long").await;

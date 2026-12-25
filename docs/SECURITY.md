@@ -317,9 +317,10 @@ The browser carries these out, and a page gains nothing by them it could not hav
   it hears only of a disclosure that asks, as of a checkbox.
 - **No key is taken from the browser.** What a page may bind is a short list, and the keys the browser and
   web browsers use are on another, in the vocabulary; a batch that names one of those is refused whole.
-  The browser binds its own shortcuts from the same list. A key counts only while the focus is in the
-  page, so what is typed in the URL bar or in find never reaches it, and what is typed in a text input is
-  text.
+  The browser binds its own shortcuts from the same list, and those that are not on it are keys no page
+  can name: a function key, one with `alt`, control with Tab or with a key that scrolls. A key
+  counts only while the focus is in the page, so what is typed in the URL bar or in find never reaches it,
+  and what is typed in a text input is text.
 - **A look moves nothing.** A state's style is colors and an opacity, of the node's own box. The ring
   that shows the focus stays the browser's.
 - **The declared is bounded**: styles of states, disclosures and keys in a tree, and the longest quiet
@@ -672,7 +673,10 @@ check that nothing the page wrote becomes markup.
   embedder. The embedder is trusted.
 - **Persistence**: grants, cookies and the key-value store are in memory only. The kept guest
   modules on disk hold public code (what servers sent) and are not encrypted at rest. Nor is the file of
-  how the window was left, which names no page.
+  how the window was left, which names no page. Of the last ten tabs closed the window keeps, in memory
+  only, the addresses they went to and where each page was scrolled: whoever is at the browser can have
+  them again. Nothing else reads that, and nothing of a page that ran is in it. A tab that was locked
+  comes back locked, before anything of it loads.
 - **Server-only code an interactive page reaches**: nothing analyses the app's code. Anything a
   page's code reaches (a constant, a helper, a table) is compiled into the guest module, and a
   guest crate that turns the app's `ssr` feature on, directly or through another dependency,

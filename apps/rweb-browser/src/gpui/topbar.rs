@@ -52,7 +52,7 @@ pub struct BarPlaces {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct InSight {
     active: TabKey,
-    /// The tab whose pill, or the button on it, the keyboard has.
+    /// The tab whose pill the keyboard has.
     held: Option<TabKey>,
     /// Where the bar is, so where the row is and how long.
     bar: TileRect,
@@ -86,6 +86,7 @@ impl BrowserWindow {
             .borrow_mut()
             .pills
             .retain(|tab, _| tabs.contains(tab));
+        self.note_stops(window);
         self.bring_pill_into_sight(&tabs, window, cx);
         let pills: Vec<AnyElement> = tabs
             .iter()
@@ -137,7 +138,7 @@ impl BrowserWindow {
             DockEdge::Left => line.right_0(),
             DockEdge::Right => line.left_0(),
         };
-        let new_tab = sign_button("new-tab", "+", "New tab", colors)
+        let new_tab = sign_button("new-tab", "+", "New Tab", colors)
             .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx)));
         bar.child(self.render_desks(cx))
             .child(row)
@@ -159,10 +160,7 @@ impl BrowserWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let held = tabs.iter().copied().find(|tab| {
-            let ui = self.ui.get(tab);
-            ui.is_some_and(|ui| ui.pill_focus.iter().any(|focus| focus.is_focused(window)))
-        });
+        let held = self.pill_with_focus(window);
         let now = InSight {
             active: self.active_id(),
             held,
@@ -216,6 +214,7 @@ impl BrowserWindow {
                 .aria_label(SharedString::from(label))
                 .aria_selected(desk == front);
             of_chrome(button, colors)
+                .track_focus(&self.focus_of_desk(desk))
                 .h(px(24.))
                 .px(px(2.))
                 .flex()
@@ -239,7 +238,7 @@ impl BrowserWindow {
     /// The pill of tab `id`: what it shows, and whether it is on screen.
     fn render_pill(&self, id: TabKey, rail: bool, cx: &Context<Self>) -> Option<AnyElement> {
         let desks = self.tabs.desks();
-        let (tab, ui) = (self.tabs.tab(id)?, self.ui.get(&id)?);
+        let (tab, focus) = (self.tabs.tab(id)?, self.focus_of_pill(id)?);
         let active = id == self.active_id();
         let look = match desks.is_on_screen(id) {
             true if active => PillLook::Active,
@@ -255,19 +254,20 @@ impl BrowserWindow {
             PillLook::OnScreen | PillLook::Active => inverted,
         };
         let title = SharedString::from(tab.title());
-        let [pill, close] = ui.pill_focus.clone();
-        let close = sign_button(("pill-close", id), "×", "Close tab", written)
-            .track_focus(&close)
+        let close = sign_button(("pill-close", id), "×", "Close Tab", written)
+            // A key closes the tab with the focus on the pill ([`BrowserWindow::key_in_bar`]).
+            .tab_stop(false)
+            .on_any_mouse_down(cx.listener(move |this, event, _, _| this.close_pressed(id, event)))
             .size(px(18.))
             .rounded_full()
             .when(!active, |d| {
-                d.opacity(0.)
-                    .group_hover(PILL, |s| s.opacity(1.))
-                    .focus_visible(move |s| s.opacity(1.).border_color(written.text))
+                d.opacity(0.).group_hover(PILL, |s| s.opacity(1.))
             })
-            .on_click(cx.listener(move |this, _, window, cx| {
+            .on_click(cx.listener(move |this, click, window, cx| {
                 cx.stop_propagation();
-                this.close_tab_of(id, window, cx);
+                if this.closes(click) {
+                    this.close_tab_of(id, window, cx);
+                }
             }));
         let element = div()
             .id(("pill", id))
@@ -276,7 +276,7 @@ impl BrowserWindow {
             .aria_selected(look != PillLook::Docked)
             .group(PILL);
         let element = grabs(of_chrome(element, colors), Handle::Pill(id), cx)
-            .track_focus(&pill)
+            .track_focus(&focus)
             .focus_visible(move |s| s.border_color(colors.text).shadow(ring(colors)))
             .relative()
             .flex_none()
@@ -351,13 +351,11 @@ impl BrowserWindow {
     /// says which.
     fn one_or_two_button(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let mv = self.tabs.desks().one_or_two()?;
-        let (text, says) = match mv {
-            StageMove::SetMobileMode(MobileStageMode::TwoUpSplit) => {
-                ("50/50", "Show two squares, one above the other")
-            }
-            _ => ("1-Up", "Show one square"),
+        let says = match mv {
+            StageMove::SetMobileMode(MobileStageMode::TwoUpSplit) => "2 Squares",
+            _ => "1 Square",
         };
-        let button = chrome_button("mobile-mode", text, says, self.colors());
+        let button = chrome_button("mobile-mode", says, says, self.colors());
         let button = button.on_click(cx.listener(|this, _, _, cx| {
             if let Some(mv) = this.tabs.desks().one_or_two() {
                 let _ = this.apply_stage(mv, cx);
@@ -366,15 +364,21 @@ impl BrowserWindow {
         Some(button.into_any_element())
     }
 
-    /// What brings the tabs in the bar on the stage, or gives the active square all of it, where either
-    /// would do something.
+    /// What a button says that has several squares on the stage ([`StageMove::Spread`]): how many it goes
+    /// back to, if the stage before is remembered.
+    pub(super) fn spread_says(&self) -> SharedString {
+        match self.tabs.desks().current().before() {
+            Some(before) => format!("Back to your {} squares", before.leaves().len()).into(),
+            None => "Show Tabs Side by Side".into(),
+        }
+    }
+
+    /// What puts the stage back or brings the tabs in the bar on it, or gives the active square all of it,
+    /// where one of these would do something.
     fn spread_button(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let (sign, says) = match self.tabs.desks().spread_or_solo()? {
-            StageMove::Spread => (
-                Icon::Spread,
-                "Spread: bring the tabs in the bar on the stage",
-            ),
-            _ => (Icon::Alone, "Show the active square alone"),
+            StageMove::Spread => (Icon::Spread, self.spread_says()),
+            _ => (Icon::Alone, "Show Only This Square".into()),
         };
         let button = sign_button("spread", icon(sign), says, self.colors());
         let button = button.on_click(cx.listener(|this, _, _, cx| {
@@ -389,6 +393,7 @@ impl BrowserWindow {
     /// ([`BrowserWindow::menu_place`]).
     fn menu_button(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         sign_button("menu-button", "···", "Menu", self.colors())
+            .on_any_mouse_down(cx.listener(|this, _, _, _| this.opener_pressed()))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_overlay(Overlay::Menu, cx)))
     }
 }

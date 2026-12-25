@@ -230,7 +230,7 @@ fn find_bench(doc: &Document) {
         let ticket = finder.begin(&q, FindOptions::default(), 1).unwrap();
         let (t, r) = time(|| search(&index, &ticket));
         total += t;
-        finder.apply(r, 0).unwrap();
+        finder.apply(r).unwrap();
     }
     println!(
         "  typing \"carrier\" (refining each step): {} per keystroke",

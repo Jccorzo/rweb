@@ -897,15 +897,20 @@ Nothing is on crates.io; every crate has `publish = false`.
   the stage"):
   - `desks`: up to nine desks, each with its tabs and at most four of them as squares on its stage.
     `Tabs::apply` makes every change and says what the window has to carry out, or why it cannot be
-    done. A fifth square docks the oldest one and closes nothing; the results of a search open in one
-    square beside it, with its history; a locked square is not read by others (`Tabs::read_square`);
+    done. A fifth square docks the oldest one, whose very place it takes, and closes nothing; the results
+    of a search open in one square beside it, with its history; a locked square is not read by others
+    (`Tabs::read_square`). A desk remembers its stage when one square gets it alone or a new tab opens,
+    and puts it back, sizes too, when the user goes back or closes the only square (`Desk::before`). A
+    docked tab comes back to the side and size it had (`StageMove::BringBack`). On a stage of 2140 pixels
+    or more three squares are three columns;
   - `bsp`: how the stage is split, where each square and gutter is, what a drop at a point does, and
     which square is next in a direction;
   - `flight`: the curve a tab flies along between the bar and the stage, and the spring that takes a
     square to its place, computed from the caller's times;
   - `find`: `StageFind`, one query for every square on screen, which counts what was found in what they
-    show now (`BrowserTab::revision` says when that may have changed), and `find_in_page`, which
-    searches what an interactive page shows (`PageFrame::shown_texts`);
+    show now (`BrowserTab::revision` says when that may have changed) and says which match is next
+    through all of them (`Tabs::find_step`), and `find_in_page`, which searches what an interactive page
+    shows (`PageFrame::shown_texts`);
   - `ahead`: `Tabs::may_go` works for a link of any square on screen, and `MayGo::InView` is for a link
     that is only in view, in the active tab alone;
   - `BrowserTab::read_link` and `BrowserTab::open_link`: a link of one tab's page, opened in another
@@ -914,9 +919,11 @@ Nothing is on crates.io; every crate has `publish = false`.
   prompts and page (`docs/BROWSER.md`, "The stage in the window"). The buttons in a header show its square
   alone, bring the tabs in the bar beside it and put it in the bar, and the pointer does the rest:
   - `drag`: a tab is dragged by its pill in the bar, or a square by its header, to an edge of a square, to
-    its middle or onto the bar, with a mark where it will be. A gutter follows the pointer, and the bar goes
+    its middle or onto the bar, with a mark where it will be that says what comes of it, and on a full stage
+    one on the square that goes for it. A gutter follows the pointer, and the bar goes
     to the edge of the window it is dragged to. Escape gives up what is dragged. A double click on a header
-    is for one square alone and back, and one beside the squares spreads them evenly;
+    is for one square alone and back, and one beside the squares spreads them evenly. `Desks::would_dock`
+    says which square a drop on a full stage would send to the bar;
   - `BrowserWindow::apply_stage` makes a move, and pages, web views, timers and the keyboard focus
     follow. A page stays as it is wherever its square goes, a field with its caret and a menu too;
   - a press makes its square the active one, and Tab goes from one square into the next;
@@ -929,10 +936,11 @@ Nothing is on crates.io; every crate has `publish = false`.
   - a bar in the place of the tab strip, at any edge of the window (`Desks::bar_edge`), beside the stage as a
     rail, with the desks as dots and the tabs as pills: filled while the tab is on screen, an outline while
     it is docked. They scroll where there are more than fit. A click on a pill brings its tab in the place
-    of the one square there is or beside several, with command or control held beside in any case. A dot
+    of the active square, with command or control held beside the squares. A dot
     says that the page of a docked tab asks for a permission or loads, a ring that one on that desk asks
-    (`Tabs::meanwhile`, `Tabs::asks_on`). Buttons at its end spread the docked tabs over the stage or
-    show the active square alone, in a narrow window show two squares or one, and open the menu.
+    (`Tabs::meanwhile`, `Tabs::asks_on`). Buttons at its end put the stage back as it was, bring the
+    docked tabs on it or show the active square alone, in a narrow window show two squares or one, and open
+    the menu.
     `BrowserWindow::stage_layout` and `bar_places` say where the squares, the bar and its pills are;
   - a header is one row, as high whatever it shows, with as much as its width has room for
     (`header::HeaderRoom`): the badge, the host and the lock are in every one. How far a load has come
@@ -942,13 +950,47 @@ Nothing is on crates.io; every crate has `publish = false`.
     keyboard to it;
   - the text of a document is a column of at most 820 pixels in the browser, 760 before;
   - the engine popover is an overlay of the window's (`layers::Overlay`), below its square's header: it has
-    the keyboard while it is open, a click beside it closes it, and then the focus and an address being
-    typed are as they were. Escape closes one thing at a time, also with the focus in a document;
+    the keyboard while it is open, a click beside it closes it, and then what had the keyboard has it again:
+    a page, find, an answer to a prompt, an address being typed, a web view, a tab in the bar, a button. Escape closes one thing at a
+    time, also with the focus in a document;
+  - an address is typed until Enter, Escape or a press beside it, whatever a key or a command did meanwhile;
+  - a document has the keyboard as soon as it is there and nothing else has, so the keys that scroll do that
+    without a click first. A square is the active one while the keyboard is on a button of its header, so
+    commands are for it. `f6` and `shift-f6` go round the page, what it asks for, the address, find and the
+    active tab (`around::Part`), from wherever the focus is, and Escape on a button of the browser's goes
+    back to the page. The desks are one stop of Tab and the tabs another, with the arrows, Home, End, Enter and
+    Delete for them, and the buttons beside the address and beside find come right after the field;
   - the browser's commands are one list (`gpui::COMMANDS`; `docs/BROWSER.md`, "Commands"), of which the
-    application's menus, a menu and a sheet of shortcuts (`secondary-?`) are made: new are those that dock,
-    spread, move, resize and lock squares, those of the desks and of the bar's edge, and the one that goes
-    to what a page asks for. `secondary-d`, `secondary-1` to `-9` and `secondary-alt` with an arrow are keys
-    of the browser's now. Find and devtools are in the menu, and have no button in a header any more;
+    application's menus and a sheet of shortcuts (`secondary-?`) are made, which says what the pointer does
+    too, and a short menu with fixed places: new are those that dock, spread, move, resize and lock squares,
+    those of the desks and of the bar's edge, and the one that goes to what a page asks for. A row that
+    cannot be done now stays where it is, and is no button. `secondary-d` puts the active square in the bar
+    and, beside one alone, brings the last one back, which `secondary-shift-d` does at any time. These,
+    `secondary-1` to `-9` and `secondary-alt` with an arrow are keys of the browser's now. Find and devtools
+    are in the menu, and have no button in a header any more. Cut, copy, paste and select all of the
+    application's menus work in the browser's text fields too;
+  - the keys other browsers have. `ctrl-tab` and `ctrl-shift-tab`, or `ctrl-pagedown` and `ctrl-pageup`, go
+    along the bar and round at its end, and a docked tab takes the place of the active square
+    (`Desks::to_step`). `f5` reloads and `f12` is for devtools, beside the keys they had.
+    `secondary-alt-enter` is for one square alone and the stage as it was. The buttons of the mouse that go back and
+    forward do so in the square under the pointer;
+  - `secondary-shift-t` opens the tab closed last again (`closed`; `docs/BROWSER.md`, "Closed tabs"): the
+    last ten, with their history, the place in each page, the lock, the desk and the place in the bar
+    (`Tabs::to_reopen`, `StageMove::Reopen`, `BrowserTab::reopen`). It is in memory only;
+  - the right button, or `shift-f10`, opens a menu of what it is pressed on (`about`; `docs/BROWSER.md`,
+    "The menus of the right button"): a tab in the bar, a page, a link in it. New for it are a tab that goes
+    to another desk (`StageMove::MoveToDesk`) and a link that opens in a tab of its own, beside its square
+    or in the bar (`StageMove::OpenLink`), as locked as that square. `BrowserTab::link_address` says where a
+    link leads. An interactive page is told nothing of the right button, and an HTML page keeps its own menu;
+  - find goes through every document and every interactive page on the stage (`docs/BROWSER.md`, "Find and
+    copy"). Its row is the window's, above the stage; each header says how much was found in its
+    square, or that it was not searched, as an HTML page or a 3D scene. The row says which hit of how many
+    is the current one, and how many pages were left out. Enter goes from match to match through all of
+    them. While the user types only the active
+    square scrolls. `BrowserWindow::find_text`, `find_step` and `close_find` do the same for a program;
+  - what is found in an interactive page is marked in its texts and moves nothing there. A match gone to
+    comes into view through every container it is in, and stays the current one while the page changes
+    around it.
   - the window opens as it was left: light or dark, with the bar at its edge, as large as it was and
     maximized if it was (`window_file`, `BrowserWindow::with_file`, `gpui::window_options`; `docs/BROWSER.md`,
     "Storage"). It can be no smaller than 400 by 300 pixels;
@@ -964,6 +1006,20 @@ Nothing is on crates.io; every crate has `publish = false`.
 - `rweb-runtime`: `Runtime::fetcher` and `transport::fetch_asset_with`, for what an embedder asks an origin
   for itself, with its cookies or without.
 - `examples/orders`: an icon of its own at `/favicon.ico`, a parcel, made in code.
+- `rweb-flow`, for an embedder that shows several documents, or none:
+  - `Flow` and `DocumentFlow`: `mark_find` marks what is found and scrolls nothing, `find_from_here` goes to
+    the first match from where the reader is, and `find_to` to one by its number. The view sends no event
+    for them;
+  - `gpui::TextView::marks` marks parts of a text outside a document as matches, and
+    `TextView::on_current` tells where the current one is;
+  - `DocumentFlow::end_drag` ends a drag whose release the view does not hear, since it is not drawn any
+    more: the selection stays, and no link is followed;
+  - `DocumentFlowEvent::LinkClicked` has `split`: the link was clicked with the middle button, which did
+    nothing before, or with command held (control elsewhere). The browser follows both in the same tab;
+  - `DocumentFlowEvent::MenuAsked`: the user pressed the right button, or shift-F10 with the focus in the
+    view. It says where a menu is to open and which link it is about; the view draws none;
+  - `selected_passage` of `Flow` and `DocumentFlow`: the words that are selected, without the descriptions
+    of images that are copied with them.
 - `apps/rweb-browser`: the model of searches and AI services, without a window yet (`docs/BROWSER.md`,
   "Search and AI services"; `docs/SECURITY.md`, "AI services"):
   - `providers`: Kagi, Google, DuckDuckGo and a search of the user's own; Claude, Gemini, ChatGPT and a
@@ -993,6 +1049,16 @@ Nothing is on crates.io; every crate has `publish = false`.
   is still there too if the tab was left with a key; a press elsewhere ends the typing, as before.
 - `apps/rweb-browser`: the menu of a text field in a page, or of the find field, keeps its keys on Linux:
   the arrows and escape did nothing in it.
+- `apps/rweb-browser`: what a button does has the same name everywhere: "Try again" after a failure, which was
+  "Retry" in the header, "Developer Tools", "Open Address", "About This Page". What went wrong is said in a
+  sentence (`urlbar::sentence`).
+- `apps/rweb-browser`: find finds letters whatever their case, and stays open when a page, a tab or a desk
+  gives way to another, until the user closes it. Opened again, it searches for what its field holds.
+  `BrowserWindow::find_bar`, `find::FindBar` and `find::FindEvent` are gone: `Tabs::stage_find` says what
+  is searched for, and `Tabs::found_in` and `Tabs::find_label` what was found.
+- `rweb-flow`: a new document while a find is active keeps the current match, when its block stayed, and
+  the place: `set_document` scrolled to a match. `Finder::apply` takes no block to start from and leaves
+  no match current, and `TextLayout::paint` takes the marks to paint behind the text.
 - `apps/rweb-browser`: a document's images are fetched and drawn; they were boxes with their
   description. `rweb-runtime`: `transport::asset_url` takes paths as long as a navigation's.
 - `rweb-view`: `html::attrs` takes the tree and a node id; a producer sends the fallback a
@@ -1201,8 +1267,10 @@ Nothing is on crates.io; every crate has `publish = false`.
 
 ### Fixed
 
-- `apps/rweb-browser`: what find marked goes with its bar also when the tab goes to another page or another
-  tab becomes the active one. The marks stayed, and the tab's next document had them too.
+- `apps/rweb-browser`: what find marked goes from every page when find closes. The marks stayed in a tab
+  that was not the active one any more.
+- `rweb-flow`: a match and a selection show in the inline code of a document. The background of the code
+  hid them.
 - `apps/rweb-wasm-shell`: an answer of a page's server that holds many outputs no longer keeps the
   browser's tab from drawing and from hearing the user until all of it is shown: each turn of it is a
   task of its own there too, also in a tab behind another. A page that is left in between takes no more

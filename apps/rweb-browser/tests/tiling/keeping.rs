@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use gpui_kit::VisualTestContext;
 use rweb_browser::bsp::TileRect;
 use rweb_browser::desks::DockEdge;
-use rweb_browser::gpui::{InvertLook, Look, window_options};
+use rweb_browser::gpui::{Look, SetLook, window_options};
 use rweb_browser::window_file::{FILE, FIRST_PX, KeptWindow, LEAST_PX, WRITE_AFTER, WindowFile};
 
 use super::commands::act;
@@ -162,12 +162,18 @@ fn a_window_opens_no_larger_than_the_screen_and_maximized_as_it_was(cx: &mut Tes
     assert_eq!(at.size.height, px(700.));
 }
 
+/// The user has the browser's own rows look the other way, by the command.
+pub(super) fn other_look(h: &Harness, cx: &mut TestAppContext) {
+    let look = h.update(cx, |w, _| w.look()).inverted();
+    act(h, cx, Box::new(SetLook(look)));
+}
+
 #[gpui_kit::test]
 fn what_changed_is_written_once_nothing_did_for_a_while(cx: &mut TestAppContext) {
     let folder = Folder::new("after-a-while");
     let (h, ..) = start(cx, folder.open());
     let most = WRITE_AFTER - Duration::from_millis(1);
-    act(&h, cx, Box::new(InvertLook));
+    other_look(&h, cx);
     pass(cx, most);
     assert_eq!(folder.says(), None);
     // Each change has its own while, and one write is for all of them.
@@ -181,7 +187,7 @@ fn what_changed_is_written_once_nothing_did_for_a_while(cx: &mut TestAppContext)
     assert_eq!(folder.says(), Some(LEFT));
 
     // It is written over, and with what is newest.
-    act(&h, cx, Box::new(InvertLook));
+    other_look(&h, cx);
     pass(cx, WRITE_AFTER);
     let light = false;
     assert_eq!(folder.says(), Some(KeptWindow { light, ..LEFT }));
@@ -194,8 +200,8 @@ fn nothing_is_written_of_a_window_nobody_changed(cx: &mut TestAppContext) {
     pass(cx, WRITE_AFTER * 10);
     drawn(&h, cx);
     // To what it was, before that was written.
-    act(&h, cx, Box::new(InvertLook));
-    act(&h, cx, Box::new(InvertLook));
+    other_look(&h, cx);
+    other_look(&h, cx);
     pass(cx, WRITE_AFTER * 10);
     cx.quit();
     assert_eq!(folder.says(), None);
@@ -227,7 +233,7 @@ fn a_window_that_was_given_no_file_leaves_the_user_s_alone(cx: &mut TestAppConte
     let h = open(cx, Rc::new(scripted::Server::default()));
     let (look, edge) = h.update(cx, |w, _| (w.look(), w.tabs().desks().chosen_edge()));
     assert_eq!((look, edge), (Look::Dark, DockEdge::Top));
-    act(&h, cx, Box::new(InvertLook));
+    other_look(&h, cx);
     let mut size = LEFT.size;
     for _ in 0..2 {
         size.0 += 1;
@@ -235,7 +241,7 @@ fn a_window_that_was_given_no_file_leaves_the_user_s_alone(cx: &mut TestAppConte
         pass(cx, WRITE_AFTER);
         assert_eq!(says(), was);
     }
-    act(&h, cx, Box::new(InvertLook));
+    other_look(&h, cx);
     cx.quit();
     assert_eq!(says(), was);
 }
@@ -243,7 +249,7 @@ fn a_window_that_was_given_no_file_leaves_the_user_s_alone(cx: &mut TestAppConte
 /// Changes a window from what it is on a first run to what [`LEFT`] says, of which nothing is written yet.
 /// Then the platform has it over all of the screen, and says so with no frame after that.
 fn leave(h: &Harness, cx: &mut TestAppContext, folder: &Folder) {
-    act(h, cx, Box::new(InvertLook));
+    other_look(h, cx);
     stage(h, cx, StageMove::SetDockEdge(LEFT.bar));
     resize(h, cx, LEFT.size);
     pass(cx, WRITE_AFTER / 2);
@@ -285,7 +291,7 @@ fn a_bar_at_the_side_is_kept_by_a_window_too_narrow_for_it(cx: &mut TestAppConte
     let (h, opened, _, bar) = start(cx, folder.open());
     assert_eq!(opened, size);
     assert!(bar.w > bar.h, "it is above");
-    act(&h, cx, Box::new(InvertLook));
+    other_look(&h, cx);
     resize(&h, cx, (480, 640));
     pass(cx, WRITE_AFTER);
     let narrow = KeptWindow {
@@ -319,7 +325,7 @@ fn the_size_from_before_is_kept_of_a_window_over_all_of_the_screen(cx: &mut Test
     resize(&h, cx, (1920, 1080));
     h.frame(cx, |w, _| w.toggle_fullscreen());
     drawn(&h, cx);
-    act(&h, cx, Box::new(InvertLook));
+    other_look(&h, cx);
     pass(cx, WRITE_AFTER);
     let kept = KeptWindow {
         light: false,
@@ -339,7 +345,7 @@ fn a_file_that_cannot_be_written_changes_nothing_for_the_window(cx: &mut TestApp
     std::fs::write(&folder.0, "").unwrap();
     let (h, ..) = start(cx, file);
     for look in [Look::Light, Look::Dark, Look::Light] {
-        act(&h, cx, Box::new(InvertLook));
+        other_look(&h, cx);
         pass(cx, WRITE_AFTER);
         assert_eq!(h.update(cx, |w, _| w.look()), look);
     }

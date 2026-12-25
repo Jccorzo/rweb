@@ -4,11 +4,12 @@
 use gpui_kit::test::TestQueryExt as _;
 use gpui_kit::{Role, VisualTestContext, point};
 use rweb_browser::cli::SmokeLoads;
-use rweb_browser::gpui::{GoToPrompt, InvertLook, Look, Paste, Quit, ToggleMenu, ToggleShortcuts};
+use rweb_browser::gpui::{GoToPrompt, Look, Paste, Quit, ToggleMenu, ToggleShortcuts};
 
 use super::bar::tab_on_to;
 use super::commands::act;
 use super::gestures::{finds, in_overlay, press_at_once};
+use super::keeping::other_look;
 use super::web_views::{generation, html_squares, native};
 use super::*;
 
@@ -59,12 +60,9 @@ fn desks(cx: &mut TestAppContext, paths: &[&str]) -> Harness {
     h
 }
 
-/// The query in the find bar.
+/// The query in the find row.
 fn query(h: &Harness, cx: &mut TestAppContext) -> String {
-    h.update(cx, |w, _| match w.find_bar() {
-        FindBar::Open { query, .. } => query.clone(),
-        FindBar::Closed => panic!("find is closed"),
-    })
+    super::find::query(h, cx).expect("find is open")
 }
 
 /// Presses `button` at `position` and lets it go, for the `click_count`th time one after another.
@@ -388,28 +386,30 @@ async fn the_menu_of_a_text_field_gives_way_to_the_question(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
-async fn a_press_beside_it_that_is_no_click_leaves_it_the_keys(cx: &mut TestAppContext) {
+async fn a_click_beside_it_cancels_with_any_button(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
-    let (h, _) = squares(cx, &server, &["/tall", "/draft"]).await;
+    let (h, tabs) = squares(cx, &server, &["/tall", "/draft"]).await;
+    click(&h, cx, tabs[1], "draft");
+    let field = field_with_focus(&h, cx);
     let beside = point(px(5.), px(200.));
     for button in [MouseButton::Right, MouseButton::Middle, MouseButton::Left] {
         h.press(cx, "secondary-q", 1);
-        h.press(cx, "tab", 1);
-        assert!(has_focus(&h, cx, "quit-now"));
-        match button {
-            // It is let go on the question.
-            MouseButton::Left => {
-                let panel = at(&h, cx, "quit");
-                mouse(&h, cx, beside, button, true);
-                mouse(&h, cx, panel.origin + point(px(4.), px(4.)), button, false);
-            }
-            _ => click_again(&h, cx, (button, 1), beside),
-        }
         assert!(asked(&h, cx).is_some());
-        assert!(has_focus(&h, cx, "quit-cancel"), "{button:?}");
-        h.press(cx, "enter", 1);
+        click_again(&h, cx, (button, 1), beside);
         assert!(asked(&h, cx).is_none() && !quits(&h, cx), "{button:?}");
+        assert_eq!(field_with_focus(&h, cx), field, "{button:?}");
     }
+    // A press there that is let go on the question is no click, and leaves the question the keys.
+    h.press(cx, "secondary-q", 1);
+    h.press(cx, "tab", 1);
+    assert!(has_focus(&h, cx, "quit-now"));
+    let panel = at(&h, cx, "quit");
+    mouse(&h, cx, beside, MouseButton::Left, true);
+    let on_it = panel.origin + point(px(4.), px(4.));
+    mouse(&h, cx, on_it, MouseButton::Left, false);
+    assert!(asked(&h, cx).is_some() && has_focus(&h, cx, "quit-cancel"));
+    h.press(cx, "enter", 1);
+    assert!(asked(&h, cx).is_none() && !quits(&h, cx));
 }
 
 /// Its row in the menu may be where the question is then, or beside that.
@@ -437,7 +437,7 @@ fn the_answer_with_the_focus_is_seen_also_without_a_key(cx: &mut TestAppContext)
     let h = desks(cx, &["/a", "/b"]);
     let mut looks = Vec::new();
     for _ in 0..2 {
-        act(&h, cx, Box::new(InvertLook));
+        other_look(&h, cx);
         act(&h, cx, Box::new(ToggleMenu));
         let row = at(&h, cx, "command-quit-rweb").center();
         click_again(&h, cx, (MouseButton::Left, 1), row);

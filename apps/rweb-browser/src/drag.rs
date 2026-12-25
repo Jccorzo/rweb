@@ -14,7 +14,9 @@
 //! ([`StageDrag::desk_changed`]) and looks again at what the pointer is over with its next frame
 //! ([`StageDrag::look_again`]).
 
-use crate::bsp::{DropAction, Gutter, TileRect, detect_drop};
+use std::iter::once;
+
+use crate::bsp::{DropAction, Gutter, SplitSide, TileRect, detect_drop};
 use crate::desks::{Desk, Desks, DockEdge, NARROW_PX, StageMove};
 use crate::web::TabKey;
 
@@ -27,6 +29,12 @@ pub const BAR_SLOP_PX: f32 = 24.0;
 /// How near to an edge of the window the tab bar goes to it, as a share of the window's shorter
 /// side.
 const EDGE_FRACTION: f32 = 0.25;
+
+/// What is said on what letting go sends to the bar.
+pub const GOES_TO_BAR: &str = "Goes to the bar";
+
+/// How far the card of what is dragged keeps from what is said, in pixels ([`out_of_the_way`]).
+const CARD_GAP_PX: f32 = 8.0;
 
 /// What the pointer was pressed on.
 #[derive(Clone, Debug, PartialEq)]
@@ -264,6 +272,38 @@ impl StageDrag {
         }
     }
 
+    /// What letting go here does with the tab that is dragged, in a few words to write where it goes.
+    pub fn says(&self) -> Option<&'static str> {
+        let Self::Moving { press, over, .. } = self else {
+            return None;
+        };
+        match over {
+            Over::Square { action, .. } => Some(match action {
+                DropAction::Split(SplitSide::Left) => "Left",
+                DropAction::Split(SplitSide::Right) => "Right",
+                DropAction::Split(SplitSide::Top) => "Above",
+                DropAction::Split(SplitSide::Bottom) => "Below",
+                // One out of the bar sends that there.
+                DropAction::Swap if self.pulls() => "Take its place",
+                DropAction::Swap => "Swap",
+            }),
+            Over::Bar => press.grab.tab().map(|_| GOES_TO_BAR),
+            Over::Nothing | Over::EmptyStage | Over::Edge(_) => None,
+        }
+    }
+
+    /// The square that goes to the bar if the tab is let go of here, because the stage of `desks` is full.
+    pub fn docks(&self, desks: &Desks) -> Option<TabKey> {
+        match self {
+            Self::Moving {
+                press,
+                over: Over::Square { target, action, .. },
+                ..
+            } => desks.would_dock(&pull(press.grab.tab()?, Some((*target, *action)))),
+            _ => None,
+        }
+    }
+
     /// Whether something is dragged, not only pressed.
     pub fn is_moving(&self) -> bool {
         matches!(self, Self::Moving { .. })
@@ -338,7 +378,8 @@ impl Press {
 
 impl Ground<'_> {
     /// What the pointer is over at `to` on the stage while it drags `tab`; `None` when letting go there
-    /// changes nothing.
+    /// changes nothing. In the room about the squares and in a gutter it counts as over the nearest one, so
+    /// that a tab thrown to the edge of the window is dropped at that edge.
     ///
     /// Where the tab goes is seen on a copy of the desks that makes the move. It is not always half of
     /// the square it is dropped on: a square leaves its old place to the others first, a full stage
@@ -353,6 +394,7 @@ impl Ground<'_> {
             Some(_) => {
                 // As they show: with frames while the tab is pulled out of the bar.
                 let layout = self.desks.layout(self.stage, !desk.is_on_stage(tab));
+                let to = into_nearest(to, layout.rects.values())?;
                 let (target, action, _) = detect_drop(to, &layout.rects, Some(tab))?;
                 Some((target, action))
             }
@@ -372,6 +414,36 @@ impl Ground<'_> {
             preview,
         })
     }
+}
+
+/// The point nearest to `to` that is in one of `rects`.
+fn into_nearest<'a>(
+    to: (f32, f32),
+    rects: impl Iterator<Item = &'a TileRect>,
+) -> Option<(f32, f32)> {
+    // A rectangle ends right before its right and lower edges.
+    let within = |at: f32, from: f32, long: f32| at.max(from).min((from + long).next_down());
+    let points = rects.map(|r| (within(to.0, r.x, r.w), within(to.1, r.y, r.h)));
+    let far = |at: &(f32, f32)| (at.0 - to.0).hypot(at.1 - to.1);
+    points.min_by(|a, b| far(a).total_cmp(&far(b)))
+}
+
+/// The top of the card of what is dragged, which would be `card` by the pointer: a little lower or higher in
+/// `window` where it would lie over one of `labels`, that say what letting go does.
+pub fn out_of_the_way(card: TileRect, labels: &[TileRect], window: TileRect) -> f32 {
+    let (top, bottom) = (window.y, window.y + window.h - card.h);
+    let is_free = |y: f32| {
+        let free = |label: &TileRect| {
+            let beside = card.x >= label.x + label.w || label.x >= card.x + card.w;
+            beside || y >= label.y + label.h || label.y >= y + card.h
+        };
+        (top..=bottom).contains(&y) && labels.iter().all(free)
+    };
+    let below = labels.iter().map(|label| label.y + label.h + CARD_GAP_PX);
+    let above = labels.iter().map(|label| label.y - CARD_GAP_PX - card.h);
+    let mut at = once(card.y).chain(below).chain(above);
+    at.find(|y| is_free(*y))
+        .unwrap_or(card.y.min(bottom).max(top))
 }
 
 /// Puts `tab` on the stage, dropped as `drop` says.
@@ -594,11 +666,115 @@ mod tests {
         assert!(!pressed(pill(2, true)).pulls(), "only pressed");
         let drag = dragged(pill(2, true), (30.0, 300.0), &ground);
         assert!(drag.pulls() && drag.covers());
-        // Over the bar, outside the window and beside the squares, which are framed, nothing happens.
-        for to in [(500.0, 20.0), (-20.0, 300.0), (500.0, 700.0), (4.0, 300.0)] {
+        // Over the bar and outside the window nothing happens.
+        for to in [(500.0, 20.0), (-20.0, 300.0), (500.0, 700.0)] {
             let released = dropped(pill(2, true), to, &ground);
             assert_eq!(released, Released::Nothing, "{to:?}");
         }
+    }
+
+    #[test]
+    fn it_is_said_where_a_tab_goes_and_which_square_goes_for_it() {
+        // 1 beside 2, and 3 in the bar: there is room.
+        let two = desks(2, 1);
+        let ground = ground(&two);
+        let says = |press: Press, to| dragged(press, to, &ground).says();
+        for (to, side) in [
+            ((30.0, 340.0), "Left"),
+            ((470.0, 340.0), "Right"),
+            ((250.0, 60.0), "Above"),
+            ((250.0, 620.0), "Below"),
+        ] {
+            assert_eq!(says(pill(3, true), to), Some(side), "{to:?}");
+            // It is on the right already.
+            let square = (side != "Right").then_some(side);
+            assert_eq!(says(header(2), to), square, "{to:?}");
+        }
+        let middle = (250.0, 340.0);
+        assert_eq!(says(pill(3, true), middle), Some("Take its place"));
+        assert_eq!(says(pill(2, false), middle), Some("Swap"));
+        assert_eq!(says(header(2), middle), Some("Swap"));
+        let bar = (500.0, 20.0);
+        assert_eq!(says(header(2), bar), Some(GOES_TO_BAR));
+        assert_eq!(says(pill(3, true), bar), None, "it is there");
+        assert_eq!(says(press(Grab::Bar, bar), (30.0, 340.0)), None);
+        assert_eq!(StageDrag::default().says(), None);
+
+        // Four, and 4 in the bar.
+        let mut four = desks(3, 1);
+        four.apply(StageMove::Open { beside: None }).unwrap();
+        let ground = ground_in(WINDOW, &four);
+        let docks = |press: Press, to| dragged(press, to, &ground).docks(&four);
+        let into = four.layout(ground.stage, true).rects[&1];
+        let left = (into.x + 5.0, into.center().1);
+        // The one that has been there for longest, but for the one it goes beside.
+        assert_eq!(docks(pill(4, true), left), Some(2));
+        // In the place of one that goes itself, or with nothing new, none goes for want of room.
+        assert_eq!(docks(pill(4, true), into.center()), None);
+        assert_eq!(docks(header(3), left), None);
+        assert_eq!(docks(pill(4, true), bar), None);
+        // Nor where there is room.
+        let ground = ground_in(WINDOW, &two);
+        assert_eq!(dragged(pill(3, true), left, &ground).docks(&two), None);
+    }
+
+    #[test]
+    fn the_card_lies_over_nothing_that_is_said() {
+        let card = |x, y| TileRect::new(x, y, 220.0, 30.0);
+        let label = TileRect::new(440.0, 326.0, 120.0, 28.0);
+        let top = |card: TileRect, labels: &[TileRect]| out_of_the_way(card, labels, WINDOW);
+        // By the pointer, where nothing is said, or beside that.
+        assert_eq!(top(card(400.0, 330.0), &[]), 330.0);
+        assert_eq!(top(card(560.0, 330.0), &[label]), 330.0);
+        assert_eq!(top(card(400.0, 354.0), &[label]), 354.0);
+        // Below it, and with no room there above it.
+        assert_eq!(top(card(400.0, 330.0), &[label]), 362.0);
+        let low = TileRect::new(440.0, 606.0, 120.0, 28.0);
+        assert_eq!(top(card(400.0, 612.0), &[low]), 568.0);
+        // Two of them, one below the other.
+        let second = TileRect::new(440.0, 380.0, 120.0, 28.0);
+        assert_eq!(top(card(400.0, 330.0), &[label, second]), 416.0);
+        // It stays in the window.
+        assert_eq!(top(card(400.0, 635.0), &[]), 610.0);
+    }
+
+    #[test]
+    fn beside_the_squares_a_tab_is_dropped_on_the_nearest() {
+        // 1 beside 2, with 3 in the bar. Framed they are 10 pixels from the edges and from each other.
+        let two = desks(2, 1);
+        let ground = ground(&two);
+        let docked = pill(3, true);
+        let split = |target, side| (target, DropAction::Split(side));
+        for (to, at_the_edge, (target, action)) in [
+            ((0.0, 340.0), (10.0, 340.0), split(1, SplitSide::Left)),
+            ((999.9, 340.0), (989.0, 340.0), split(2, SplitSide::Right)),
+            ((300.0, 40.0), (300.0, 50.0), split(1, SplitSide::Top)),
+            ((700.0, 639.9), (700.0, 629.0), split(2, SplitSide::Bottom)),
+            ((0.0, 639.9), (10.0, 600.0), split(1, SplitSide::Left)),
+            // In the gutter.
+            ((499.0, 340.0), (494.0, 340.0), split(1, SplitSide::Right)),
+            ((501.0, 340.0), (506.0, 340.0), split(2, SplitSide::Left)),
+        ] {
+            let drag = dragged(docked.clone(), to, &ground);
+            let shown = over(&drag);
+            assert!(
+                matches!(shown, Over::Square { target: t, action: a, .. } if (t, a) == (target, action)),
+                "{to:?}: {shown:?}"
+            );
+            assert_eq!(
+                shown,
+                over(&dragged(docked.clone(), at_the_edge, &ground)),
+                "{to:?}"
+            );
+            let released = dropped(docked.clone(), to, &ground);
+            assert_eq!(released, pulled(3, target, action), "{to:?}");
+        }
+        // A square that is dragged beside itself stays.
+        for to in [(0.0, 340.0), (499.0, 340.0)] {
+            assert_eq!(dropped(header(1), to, &ground), Released::Nothing, "{to:?}");
+        }
+        let released = dropped(header(2), (0.0, 340.0), &ground);
+        assert_eq!(released, pulled(2, 1, DropAction::Split(SplitSide::Left)));
     }
 
     #[test]
@@ -773,15 +949,17 @@ mod tests {
             assert_eq!(dropped(bar(), near, &ground), moved);
             assert_eq!(dropped(bar(), far, &ground), Released::Nothing, "{edge:?}");
         }
-        let drag = dragged(pill(2, true), (311.0, 520.0), &ground);
         let left = Over::Square {
             target: 1,
             action: DropAction::Split(SplitSide::Left),
             preview: TileRect::new(310.0, 250.0, 485.0, 580.0),
         };
-        assert_eq!(over(&drag), left);
-        let released = dropped(pill(2, true), (301.0, 520.0), &ground);
-        assert_eq!(released, Released::Nothing, "beside the square");
+        for x in [311.0, 301.0] {
+            let drag = dragged(pill(2, true), (x, 520.0), &ground);
+            assert_eq!(over(&drag), left, "{x}");
+        }
+        let released = dropped(pill(2, true), (299.0, 520.0), &ground);
+        assert_eq!(released, Released::Nothing, "in the shadow");
     }
 
     #[test]
@@ -949,12 +1127,14 @@ mod tests {
             preview: TileRect::new(505.0, 50.0, 485.0, 580.0),
         };
         assert_eq!(over(&drag), right);
-        // That has a frame, with room beside it.
-        for (to, released) in [
-            ((500.0, 340.0), pulled(1, 2, DropAction::Swap)),
-            ((4.0, 340.0), Released::Nothing),
+        // That has a frame, and what is near its edge is counted from there: from the edge of the window
+        // the second would be a swap.
+        for (to, action) in [
+            ((500.0, 340.0), DropAction::Swap),
+            ((262.0, 340.0), DropAction::Split(SplitSide::Left)),
         ] {
-            assert_eq!(drag.clone().release(to, &ground(&two)), released);
+            let released = drag.clone().release(to, &ground(&two));
+            assert_eq!(released, pulled(1, 2, action), "{to:?}");
         }
     }
 

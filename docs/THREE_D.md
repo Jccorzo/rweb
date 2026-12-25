@@ -201,7 +201,8 @@ A scene holds at most 1,024 models and 8 lights; a frame at most 65,536 instance
 shift-drag pans (when `pan` is on), scroll and pinch zoom between the page's distances, and
 an idle camera turns at `auto_rotate` degrees per second. Without `OrbitControls` the camera
 stays where the page put it. Motion eases toward its goal; the view asks for frames only
-while it moves.
+while it moves. A release is heard only while the view is drawn: an embedder that stops drawing it
+calls `Scene3dView::end_drag`, which turns the camera no further and picks nothing.
 
 A click that did not drag (3 px) picks: a ray from the camera through the pointer is tested
 against each `pickable` model's per-primitive BVH, in model space, and the nearest hit is

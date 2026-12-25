@@ -5,14 +5,14 @@ use proptest::prelude::*;
 use rweb::doc::content::{Content, ContentReader};
 use rweb::doc::{CodeBlock, DocBlock, Document, ImageBlock, InlineSpan, ListBlock, TableBlock};
 use rweb_flow::fenwick::{HeightTree, ScrollAnchor, Virtualizer};
-use rweb_flow::find::{CaseMode, FindMatch, FindOptions, Finder, search};
+use rweb_flow::find::{CaseMode, FindMatch, FindOptions, FindState, Finder, search};
 use rweb_flow::flat::DocIndex;
-use rweb_flow::flow::{BlockHeight, Flow, Painter};
+use rweb_flow::flow::{BlockHeight, FindSummary, Flow, Painter};
 use rweb_flow::paragraph::{Glyph, StyleRun, break_paragraph, shape_paragraph};
 use rweb_flow::selection::{DocPos, Granularity, SelectionRange, copy_markdown, copy_text};
 use rweb_flow::shaper::{BreakParams, Shaper, TextStyle};
 use rweb_flow::testing::{article, harfrust_shaper, word_count};
-use rweb_flow::text::{StyledText, TextFlow};
+use rweb_flow::text::{StyledText, TextFlow, TextLayout};
 use rweb_flow::theme::{Color, Theme};
 use rweb_flow::units::{Lu, Rect};
 
@@ -683,7 +683,7 @@ fn found(doc: &Document, q: &str, case: CaseMode) -> Vec<(usize, std::ops::Range
     let mut finder = Finder::new();
     let t = finder.begin(q, FindOptions { case }, 1).unwrap();
     let r = search(&index, &t);
-    finder.apply(r, 0).unwrap();
+    finder.apply(r).unwrap();
     finder
         .matches()
         .iter()
@@ -761,7 +761,7 @@ fn a_growing_query_refines_the_previous_matches() {
             let refined = t.refine.is_some();
             let r = search(&index, &t);
             assert_eq!(r.refined, refined);
-            finder.apply(r, 0).unwrap();
+            finder.apply(r).unwrap();
             let full = search(&index, &Finder::new().begin(&query, o, 1).unwrap());
             assert_eq!(
                 finder.matches(),
@@ -782,8 +782,8 @@ fn stale_find_results_are_dropped() {
     let fast = finder.begin("theme", FindOptions::default(), 1).unwrap();
     let fast_r = search(&index, &fast);
     let slow_r = search(&index, &slow);
-    finder.apply(fast_r, 0).unwrap();
-    assert!(finder.apply(slow_r, 0).is_err());
+    finder.apply(fast_r).unwrap();
+    assert!(finder.apply(slow_r).is_err());
     assert_eq!(
         finder.matches(),
         [FindMatch {
@@ -794,7 +794,7 @@ fn stale_find_results_are_dropped() {
     // A cleared query drops results too.
     let t = finder.begin("card", FindOptions::default(), 1).unwrap();
     finder.clear();
-    assert!(finder.apply(search(&index, &t), 0).is_err());
+    assert!(finder.apply(search(&index, &t)).is_err());
 }
 
 #[test]
@@ -843,6 +843,219 @@ fn find_jumps_to_far_matches_and_wraps() {
     doc.blocks.push(DocBlock::text("one more order"));
     f.set_document(doc);
     assert_eq!(f.find_summary().matches, n + 1);
+}
+
+#[test]
+fn marking_matches_leaves_the_reader_where_they_are() {
+    let doc = article(3_000);
+    let mut f = flow(doc.clone(), 600, 400);
+    f.scroll_to(Lu::whole_px(2_000));
+    f.prepare();
+    let here = (f.anchor(), f.scroll_offset(), f.stats().blocks_laid_out);
+    let place = |f: &Flow<_>| (f.anchor(), f.scroll_offset(), f.stats().blocks_laid_out);
+    let sensitive = FindOptions::default();
+    // Every match is marked, none is the current one, and nothing moves or is laid out for it.
+    let s = f.mark_find("the", sensitive);
+    let whole = search_all(&doc, "the");
+    assert!(whole.len() > 10);
+    assert_eq!((s.matches, s.current), (whole.len(), None));
+    assert_eq!((f.finder().matches(), place(&f)), (&whole[..], here));
+    let colors = Theme::default().colors;
+    let mut r = Recorder::default();
+    f.paint(&mut r);
+    assert!(r.quads.iter().any(|(_, c)| *c == colors.find_match));
+    assert!(r.quads.iter().all(|(_, c)| *c != colors.find_current));
+    // The first from here is gone to only when that is asked for.
+    let first = whole.iter().position(|m| m.block >= here.0.block).unwrap();
+    assert!(first > 0);
+    assert_eq!(f.find_from_here().current, Some(first));
+    assert!(f.visible_blocks().contains(&whole[first].block));
+    // The query it has already: the current match and the place stay.
+    f.scroll_to(Lu::ZERO);
+    let top = place(&f);
+    let again = f.mark_find("the", sensitive);
+    assert_eq!((again.matches, again.current), (whole.len(), Some(first)));
+    assert_eq!(place(&f), top);
+    // Another one, or the same with other options, is searched for, and none is current again.
+    let longer = f.mark_find("the o", sensitive);
+    assert_eq!((longer.current, place(&f)), (None, top));
+    assert_eq!(f.finder().matches(), search_all(&doc, "the o"));
+    let case = CaseMode::UnicodeInsensitive;
+    assert_eq!(f.mark_find("THE O", sensitive).matches, 0);
+    let any_case = f.mark_find("THE O", FindOptions { case });
+    assert_eq!(any_case.matches, longer.matches);
+    // No query marks nothing.
+    assert_eq!(f.mark_find("", sensitive), FindSummary::default());
+    assert_eq!((f.finder().state(), place(&f)), (&FindState::Idle, top));
+}
+
+#[test]
+fn a_match_gone_to_is_the_current_one_and_comes_into_view() {
+    let lines = (0..100).map(|i| DocBlock::text(format!("line {i}")));
+    let mut f = flow(Document::new().blocks(lines), 600, 400);
+    let options = FindOptions::default();
+    // Lines 7 and 70 to 79.
+    assert_eq!(f.mark_find("line 7", options).matches, 11);
+    let s = f.find_to(Some(3));
+    assert_eq!((s.matches, s.current), (11, Some(3)));
+    assert!(f.visible_blocks().contains(&72), "{:?}", f.visible_blocks());
+    // None, or one that is not there: none is the current one, and nothing scrolls.
+    for none in [None, Some(11)] {
+        f.find_to(Some(3));
+        f.scroll_to(Lu::whole_px(1_000));
+        let place = f.anchor();
+        assert!((8..70).contains(&place.block), "{place:?}");
+        assert_eq!(f.find_to(none).current, None, "{none:?}");
+        assert_eq!(f.anchor(), place);
+    }
+    // From here on, and round to the first where none is below.
+    assert_eq!(f.find_from_here().current, Some(1));
+    f.scroll_to(f.virtualizer().max_scroll());
+    assert!(f.visible_blocks().start > 79);
+    assert_eq!(f.find_from_here().current, Some(0));
+    assert!(f.visible_blocks().contains(&7));
+    // A query whose results were still to come is answered, and what comes late is dropped.
+    let ticket = f.begin_find("line 9", options).unwrap();
+    assert_eq!(f.find_from_here().current, None, "nothing to go to yet");
+    let late = search(f.index(), &ticket);
+    assert_eq!(f.mark_find("line 9", options).matches, 11);
+    assert!(f.apply_find(late).is_err());
+    assert_eq!(f.find_summary().current, None);
+}
+
+#[test]
+fn a_new_document_keeps_the_current_match_and_the_place() {
+    let line = |i: usize| DocBlock::text(format!("line {i}"));
+    let doc = Document::new().blocks((0..100).map(line));
+    let mut f = flow(doc.clone(), 600, 400);
+    // Line 72 is the current match, and the reader has gone on to somewhere else.
+    f.mark_find("line 7", FindOptions::default());
+    f.find_to(Some(3));
+    f.scroll_to(Lu::whole_px(1_000));
+    f.prepare();
+    let (current, place) = (f.current_match().cloned().unwrap(), f.anchor());
+    assert_eq!(current.block, 72);
+    assert!((1..72).contains(&place.block), "{place:?}");
+    let moved = |by: usize| ScrollAnchor {
+        block: place.block + by,
+        ..place
+    };
+    // One more match comes after both, then two before them.
+    let mut longer = doc.clone();
+    longer.blocks.push(line(79));
+    f.set_document(longer.clone());
+    let s = f.find_summary();
+    assert_eq!((s.matches, s.current), (12, Some(3)));
+    assert_eq!((f.current_match(), f.anchor()), (Some(&current), place));
+    longer.blocks.splice(0..0, [line(70), line(71), line(8)]);
+    f.set_document(longer.clone());
+    let s = f.find_summary();
+    assert_eq!((s.matches, s.current), (14, Some(5)));
+    let same = FindMatch {
+        block: 75,
+        range: current.range.clone(),
+    };
+    assert_eq!((f.current_match(), f.anchor()), (Some(&same), moved(3)));
+    // Its block becomes another: none is the current one, though it says the same words there.
+    longer.blocks[75] = DocBlock::text("line 72 again");
+    f.set_document(longer.clone());
+    let s = f.find_summary();
+    assert_eq!((s.matches, s.current), (14, None));
+    assert_eq!(f.anchor(), moved(3));
+    // None stays none.
+    longer.blocks.pop();
+    f.set_document(longer);
+    let s = f.find_summary();
+    assert_eq!((s.matches, s.current), (13, None));
+    assert_eq!(f.anchor(), moved(3));
+    // Another document is read from its top, whatever is found in it.
+    f.find_to(Some(1));
+    f.set_document(Document::new().blocks((0..60).map(|i| DocBlock::text(format!("a line {i}")))));
+    let s = f.find_summary();
+    assert_eq!((s.matches, s.current), (1, None));
+    assert_eq!(f.scroll_offset(), Lu::ZERO);
+}
+
+#[test]
+fn a_search_that_runs_while_the_document_changes_is_answered_by_the_new_one() {
+    let line = |i: usize| DocBlock::text(format!("line {i}"));
+    let mut f = flow(Document::new().blocks((0..60).map(line)), 600, 400);
+    let ticket = f.begin_find("line 9", FindOptions::default()).unwrap();
+    let late = search(f.index(), &ticket);
+    f.set_document(Document::new().blocks((0..100).map(line)));
+    // Whoever asked for it is taken to the first match, as by the results that were awaited.
+    let s = f.find_summary();
+    assert_eq!((s.matches, s.current), (11, Some(0)));
+    assert!(f.visible_blocks().contains(&9));
+    assert!(f.apply_find(late).is_err());
+    assert_eq!(f.find_summary(), s);
+}
+
+/// What was painted, from back to front: the colour of a rectangle, `None` for a glyph.
+#[derive(Default)]
+struct Layers(Vec<Option<Color>>);
+
+impl Layers {
+    /// The colours of what is behind the first glyph.
+    fn behind(&self) -> Vec<Color> {
+        self.0.iter().copied().map_while(|c| c).collect()
+    }
+}
+
+impl Painter for Layers {
+    fn quad(&mut self, _: Rect, color: Color) {
+        self.0.push(Some(color));
+    }
+    fn glyph(&mut self, _: Lu, _: Lu, _: &Glyph, _: Lu, _: Color) {
+        self.0.push(None);
+    }
+    fn image(&mut self, _: Rect, _: &str) {}
+}
+
+#[test]
+fn marks_are_painted_behind_the_text() {
+    use rweb_flow::flat::style::{CODE, LINK};
+    let theme = Theme::default();
+    let c = &theme.colors;
+    // In a document: over the background of code, which hides what is behind it, then the
+    // selection, then the text with the line under a link.
+    let code = InlineSpan::code("order");
+    let doc = Document::new().block(DocBlock::paragraph([
+        InlineSpan::link("/", "This"),
+        InlineSpan::text(" "),
+        code,
+        InlineSpan::text(" and that order"),
+    ]));
+    let mut f = flow(doc, 800, 600);
+    assert_eq!(f.find("order", FindOptions::default()).matches, 2);
+    f.select_all();
+    let mut painted = Layers::default();
+    f.paint(&mut painted);
+    let marks = [c.code_background, c.find_current, c.find_match, c.selection];
+    assert_eq!(painted.behind(), [&marks[..], &[c.link]].concat());
+    // In a text outside a document the marks are the caller's, in bytes of the whole text.
+    let runs = [("This", LINK), (" ", 0), ("order", CODE), (" and that", 0)];
+    let text = StyledText::new(None, runs);
+    let mut flow = TextFlow::new(harfrust_shaper());
+    let l = flow.layout(&text, &theme, None);
+    let painted = |l: &TextLayout, marks: &[(std::ops::Range<u32>, Color)]| {
+        let mut painted = Layers::default();
+        let quads = l.paint(marks, &mut painted).quads;
+        assert_eq!(quads, painted.0.iter().flatten().count());
+        painted
+    };
+    let marks = [(5..10, c.find_current), (3..6, c.find_match)];
+    let expected = [c.code_background, c.find_current, c.find_match, c.link];
+    assert_eq!(painted(&l, &marks).behind(), expected);
+    // A range that goes past the end marks nothing, nor does an empty one or one turned round.
+    let end = text.text().len() as u32;
+    let turned = std::ops::Range { start: 9, end: 6 };
+    for none in [end - 1..end + 1, end..end + 9, 900..u32::MAX, 4..4, turned] {
+        let marked = painted(&l, &[(none.clone(), c.find_match)]).0;
+        assert_eq!(marked, painted(&l, &[]).0, "{none:?}");
+    }
+    let nothing = flow.layout(&StyledText::new(None, []), &theme, None);
+    assert_eq!(painted(&nothing, &[(0..4, c.find_match)]).0, []);
 }
 
 #[test]
@@ -956,7 +1169,7 @@ fn a_text_says_where_its_runs_are_and_how_wide_it_is() {
     // It paints its glyphs, and the link's line under them; again from the caches.
     let l = f.layout(&text, &theme, Some(Lu(adv * 6).ceil_px()));
     let mut r = Recorder::default();
-    assert_eq!(l.paint(&mut r).lines, 2);
+    assert_eq!(l.paint(&[], &mut r).lines, 2);
     assert_eq!(r.glyphs, 10);
     assert!(r.quads.iter().all(|(_, c)| *c == theme.colors.link));
     assert_eq!(r.quads.len(), 2);

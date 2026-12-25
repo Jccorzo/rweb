@@ -26,7 +26,7 @@ use crate::desks::{DockEdge, StageMove};
 use crate::header::{HANDLE_PX, HeaderPart, HeaderRoom};
 use crate::scroll::{AreaId, Axis};
 use crate::tab::{BrowserTab, LoadState, PageOutput, PageView};
-use crate::urlbar::{Progress, UrlBar};
+use crate::urlbar::{Progress, UrlBar, sentence};
 use crate::web::{TabKey, WebSurfaces};
 
 impl BrowserWindow {
@@ -43,6 +43,7 @@ impl BrowserWindow {
     }
 
     fn page_of(&mut self, id: TabKey, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let size = self.page_size(id);
         // The document page drawn before, and how much of it.
         let drawn = self.ui.get(&id).and_then(|ui| {
             let (tab, page) = ui.shown?;
@@ -52,6 +53,8 @@ impl BrowserWindow {
             return div().into_any_element();
         };
         let view = tab.render_after(drawn);
+        // Drawing may have changed it.
+        let revision = tab.revision();
         // The page's context: a running guest's, or the runtime tab's.
         let runtime_ctx = tab.page_context();
         if tab.has_tasks() {
@@ -65,6 +68,7 @@ impl BrowserWindow {
         let (Some(tab), Some(ui)) = (self.tabs.tab(id), self.ui.get_mut(&id)) else {
             return div().into_any_element();
         };
+        ui.drawn = Some(revision);
         let (page, output, banner) = match view {
             PageView::Blank => {
                 ui.scene = None;
@@ -77,16 +81,18 @@ impl BrowserWindow {
                 ui.no_page();
                 let (title, retry) = crate::tab::error_heading(&e);
                 let retry = retry.then_some(id);
-                return error_page(title, &e.to_string(), retry, cx).into_any_element();
+                return error_page(title, &sentence(&e.to_string()), retry, cx).into_any_element();
             }
             PageView::Crashed(reason) => {
                 ui.no_page();
-                return error_page("The page crashed", &reason, Some(id), cx).into_any_element();
+                return error_page("The page crashed", &sentence(&reason), Some(id), cx)
+                    .into_any_element();
             }
             PageView::Blocked { url, reason } => {
                 ui.no_page();
                 let title = format!("{url} was not shown");
-                return error_page(&title, &reason.to_string(), None, cx).into_any_element();
+                return error_page(&title, &sentence(&reason.to_string()), None, cx)
+                    .into_any_element();
             }
             PageView::Web {
                 url,
@@ -148,7 +154,7 @@ impl BrowserWindow {
         let body = match output {
             text @ (PageOutput::Document(_) | PageOutput::More(_)) => {
                 let growing = tab.is_growing();
-                ui.show_document(text, new_page.then_some(restore), growing, cx);
+                ui.show_document(text, new_page.then_some(restore), growing, size, cx);
                 let document = ui.document.clone();
                 let all = document.read(cx).image_sources();
                 let over = all.len().saturating_sub(images::MAX_IMAGES);
@@ -183,20 +189,26 @@ impl BrowserWindow {
             PageOutput::Element(frame) => {
                 ui.inputs.sync(&frame, id, window, cx);
                 ui.focus.sync(frame.tree(), cx);
+                // Without these it would count as a document, and that be given the focus.
+                let scrolls = ui
+                    .scrolls
+                    .get_or_insert_with(|| scroll::PageScrolls::new(restore))
+                    .clone();
                 // What of it is gone has no handle any more, and what the page wants the focus for
                 // goes before what had it.
                 self.focus_asked(id, window, cx);
                 self.sync_focus(id, &frame, window, cx);
+                // What is found in it is marked as its texts are drawn.
+                self.search_page(id, &frame, cx);
+                let finding = self.find_is_open();
                 let (Some(tab), Some(ui)) = (self.tabs.tab(id), self.ui.get_mut(&id)) else {
                     return div().into_any_element();
                 };
                 let sources = page::image_sources(frame.tree());
                 // Its tree holds no more than may load.
                 ui.images.sync(&sources, 0, id, tab, window, cx);
-                let scrolls = ui
-                    .scrolls
-                    .get_or_insert_with(|| scroll::PageScrolls::new(restore));
                 scrolls.sync(&frame);
+                scrolls.finding(finding);
                 let focused = ui.inputs.focused(window, cx);
                 let focused = focused.or_else(|| ui.focus.node(window, cx));
                 let focus_shows = window.last_input_was_keyboard();
@@ -211,13 +223,14 @@ impl BrowserWindow {
                     images: &ui.images,
                     texts: &ui.texts,
                     links: &ui.links,
-                    scrolls,
+                    scrolls: &scrolls,
                     focus: &ui.focus,
                     focused,
                     focus_shows,
                     overs: &ui.overs,
                     tips: &ui.tips,
                     tip,
+                    found: finding.then_some((&ui.marks[..], ui.at_mark)),
                 };
                 let around = scroll::Around {
                     scrolls: scrolls.clone(),
@@ -242,6 +255,7 @@ impl BrowserWindow {
         if new_page {
             // It may have loaded while its tab was not on screen.
             self.await_due(id, cx);
+            self.page_gone(id, window, cx);
         }
         div()
             .size_full()
@@ -251,15 +265,18 @@ impl BrowserWindow {
                 div()
                     .id("page-banner")
                     .test_support()
-                    .aria_label(SharedString::from(b.to_string()))
+                    .aria_label(sentence(&b.to_string()))
                     .px(px(8.))
                     .py(px(4.))
                     .bg(rgba(0xfff3_cdff))
                     .text_size(px(12.))
                     .child(match &b {
                         // It is this page, as far as it came.
-                        TabError::Cut(_) => format!("{b}."),
-                        _ => format!("Showing the last good version. {b}"),
+                        TabError::Cut(_) => sentence(&b.to_string()),
+                        _ => {
+                            let why = sentence(&b.to_string());
+                            format!("Showing the last good version. {why}")
+                        }
                     })
             }))
             .child(div().flex_1().min_h_0().child(body))
@@ -285,6 +302,7 @@ impl BrowserWindow {
         let stop = loading.then(|| {
             sign_button("stop", "✕", "Stop", colors)
                 .on_click(cx.listener(move |this, _, _, cx| this.stop_in(id, cx)))
+                .tab_index(self.stop_in_header(id))
                 .into_any_element()
         });
         // What stops a load stands where a reload does, and in a header without room for that behind
@@ -336,6 +354,13 @@ impl BrowserWindow {
         Some(header.into_any_element())
     }
 
+    /// Which index of Tab the buttons in the header of tab `id` have: that of all that is the browser's, which
+    /// comes after the pages, or that of its address while this is typed, for they stand beside it.
+    fn stop_in_header(&self, id: TabKey) -> isize {
+        let typing = self.tabs.tab(id).is_some_and(|tab| tab.typing().is_text());
+        if typing { 0 } else { 1 }
+    }
+
     /// Back and forward, in a header with room for them. They are always there for the keyboard and for
     /// who cannot see them, and show while the pointer is on the header.
     fn history_arrows(
@@ -356,10 +381,10 @@ impl BrowserWindow {
         let forward = sign_button("forward", "›", "Forward", colors).on_click(
             cx.listener(move |this, _, _, cx| this.navigate_with(id, cx, BrowserTab::forward)),
         );
-        vec![
-            on_hover(back, history.can_go_back(), colors).into_any_element(),
-            on_hover(forward, history.can_go_forward(), colors).into_any_element(),
-        ]
+        let stop = self.stop_in_header(id);
+        let back = on_hover(back, history.can_go_back(), colors).tab_index(stop);
+        let forward = on_hover(forward, history.can_go_forward(), colors).tab_index(stop);
+        vec![back.into_any_element(), forward.into_any_element()]
     }
 
     fn reload_button(&self, id: TabKey, cx: &Context<Self>) -> AnyElement {
@@ -367,7 +392,8 @@ impl BrowserWindow {
         let reload = sign_button("reload", "↻", "Reload", colors).on_click(
             cx.listener(move |this, _, _, cx| this.navigate_with(id, cx, BrowserTab::reload)),
         );
-        on_hover(reload, true, colors).into_any_element()
+        let reload = on_hover(reload, true, colors);
+        reload.tab_index(self.stop_in_header(id)).into_any_element()
     }
 
     /// Which engine shows the page: what is known of it opens with it.
@@ -379,12 +405,15 @@ impl BrowserWindow {
     ) -> Option<AnyElement> {
         let colors = self.colors();
         let badge = tab.engine_badge()?;
+        let about = format!("About This Page: {}", badge.description());
         Some(
-            chrome_button("engine-badge", badge.label(), badge.description(), colors)
+            chrome_button("engine-badge", badge.label(), about, colors)
+                .tab_index(self.stop_in_header(id))
                 .px(px(5.))
                 .py_0()
                 .text_size(px(11.))
                 .border_color(colors.line_strong)
+                .on_any_mouse_down(cx.listener(|this, _, _, _| this.opener_pressed()))
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_engine_info_of(id, cx)))
                 .into_any_element(),
         )
@@ -412,7 +441,10 @@ impl BrowserWindow {
                 .max_w(px(640.))
                 .ml(px(4.))
                 .text_color(on_paper().text)
-                .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                .on_any_mouse_down(cx.listener(move |this, _, _, cx| {
+                    this.address_pressed(id);
+                    cx.stop_propagation();
+                }))
                 .children(self.ui.get(&id).map(|ui| Input::new(&ui.url).small()));
             return vec![field.into_any_element()];
         }
@@ -471,7 +503,9 @@ impl BrowserWindow {
             .id("url")
             .test_support()
             .aria_label(SharedString::from(full));
+        let focus = self.ui.get(&id).map(|ui| ui.address_focus.clone());
         let chip = grabs(of_chrome(chip, colors), Handle::Address(id), cx)
+            .when_some(focus, |d, focus| d.track_focus(&focus))
             .flex_initial()
             .min_w_0()
             .overflow_hidden()
@@ -492,7 +526,7 @@ impl BrowserWindow {
         let retry = bar.offers_retry(tab.typing()) && room.has(HeaderPart::Tools);
         let retry =
             retry.then(|| {
-                chrome_button("retry", "Retry", "Retry", colors)
+                chrome_button("retry", "Try again", "Try again", colors)
                     .border_color(colors.line_strong)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.navigate_with(id, cx, BrowserTab::reload)
@@ -506,11 +540,14 @@ impl BrowserWindow {
     fn square_buttons(&self, id: TabKey, room: HeaderRoom, cx: &Context<Self>) -> Vec<AnyElement> {
         let colors = self.colors();
         let desks = self.tabs.desks();
+        let stop = self.stop_in_header(id);
         let mut buttons = Vec::new();
+        // The path gives way to how much find found here.
+        buttons.extend(self.render_hits(id).filter(|_| room.has(HeaderPart::Path)));
         let locked = desks.is_locked(id);
         let says = match locked {
-            true => "Unlock this page",
-            false => "Lock this page: nothing of it goes to a service",
+            true => "Unlock Square",
+            false => "Lock Square",
         };
         let lock = sign_button("lock", icon(Icon::Shield { on: locked }), says, colors)
             // That it is locked is to be seen in every square.
@@ -519,14 +556,14 @@ impl BrowserWindow {
                 // The stage may have changed under a press: then there is nothing to do.
                 let _ = this.apply_stage(StageMove::ToggleLock(id), cx);
             }));
-        buttons.push(lock.into_any_element());
+        buttons.push(lock.tab_index(stop).into_any_element());
         if let Some(mv) = desks
             .solo_or_spread(id)
             .filter(|_| room.has(HeaderPart::Solo))
         {
             let (sign, says) = match mv {
-                StageMove::Spread => (Icon::Spread, "Spread: show the tabs in the bar beside it"),
-                _ => (Icon::Alone, "Show this square alone"),
+                StageMove::Spread => (Icon::Spread, self.spread_says()),
+                _ => (Icon::Alone, "Show Only This Square".into()),
             };
             let solo = sign_button("solo", icon(sign), says, colors).on_click(cx.listener(
                 move |this, _, _, cx| {
@@ -535,7 +572,7 @@ impl BrowserWindow {
                     }
                 },
             ));
-            buttons.push(solo.into_any_element());
+            buttons.push(solo.tab_index(stop).into_any_element());
         }
         if room.has(HeaderPart::Dock) {
             let to_the_bar = match desks.bar_edge() {
@@ -544,11 +581,11 @@ impl BrowserWindow {
                 DockEdge::Right => "→",
                 DockEdge::Bottom => "↓",
             };
-            let dock = sign_button("dock", to_the_bar, "Put this square in the bar", colors);
+            let dock = sign_button("dock", to_the_bar, "Put Square in Bar", colors);
             let dock = dock.on_click(cx.listener(move |this, _, _, cx| {
                 let _ = this.apply_stage(StageMove::DockToBar(id), cx);
             }));
-            buttons.push(dock.into_any_element());
+            buttons.push(dock.tab_index(stop).into_any_element());
         }
         buttons
     }
@@ -578,6 +615,9 @@ impl BrowserWindow {
                 window.focus(&ui.prompt_focus[0], cx);
                 button = Some(0);
             }
+        }
+        if button.is_some() {
+            ui.prompt_reached = Some(prompt.id);
         }
         let seen = Some((prompt.id, button));
         if ui.prompt_seen != seen {
@@ -668,8 +708,7 @@ impl BrowserWindow {
         if let Some(ui) = self.ui.get(&id).filter(|_| asks) {
             let deny = ui.prompt_focus[0].clone();
             self.release_native_focus();
-            // This is later than what a move of the stage wanted the focus for.
-            self.refocus = false;
+            self.focus_is_placed();
             self.take_focus(&deny, window, cx);
             cx.notify();
         }

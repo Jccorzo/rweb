@@ -210,15 +210,15 @@ impl std::fmt::Display for NotShown {
         match self {
             Self::Policy(reason) => f.write_str(reason.explain()),
             Self::NoWebView => f.write_str(
-                "the page is HTML, and this build of the browser has no web view to show it",
+                "The page is HTML, and this build of the browser has no web view to show it.",
             ),
-            Self::WebViewFailed(e) => write!(f, "the web view could not be opened: {e}"),
+            Self::WebViewFailed(e) => write!(f, "The web view could not be opened: {e}."),
             Self::TooManyRedirects => write!(
                 f,
-                "the page redirects to other sites more than {MAX_CROSS_ORIGIN_REDIRECTS} times"
+                "The page redirects to other sites more than {MAX_CROSS_ORIGIN_REDIRECTS} times."
             ),
-            Self::RedirectLoop => f.write_str("the page's redirects go round in a loop"),
-            Self::OpenedExternally => f.write_str("the page opened in the system browser"),
+            Self::RedirectLoop => f.write_str("The page's redirects go round in a loop."),
+            Self::OpenedExternally => f.write_str("The page opened in the system browser."),
         }
     }
 }
@@ -616,6 +616,13 @@ impl BrowserTab {
             hidden: false,
             opened: 0,
         }
+    }
+
+    /// The same with `history`, that of a tab that was closed. It shows nothing until its page is loaded
+    /// ([`BrowserTab::reopen`]).
+    pub fn with_history(mut self, history: History) -> Self {
+        self.history = history;
+        self
     }
 
     /// Moves the tab to `web` (another window's surfaces, or a profile set after the window
@@ -1083,11 +1090,16 @@ impl BrowserTab {
     /// refused or went out of the browser. This tab stays where it is. Only a page the Rust engine
     /// shows has links to read: of an HTML page, in a web view, the browser sees none.
     pub fn read_link(&mut self, href: &str) -> Result<PageLink, String> {
-        let origin = self.runtime_tab();
-        let origin = origin.ok_or("no page is open whose links the browser can read")?;
-        let origin = origin.context().origin.clone();
+        let address = self.link_address(href)?;
+        self.leave_by(address)
+    }
+
+    /// Where link `href` of the shown page leads, and why not when it is refused. Nothing goes there.
+    pub fn link_address(&self, href: &str) -> Result<Address, String> {
+        let page = self.runtime_tab();
+        let page = page.ok_or("no page is open whose links the browser can read")?;
         let target = self.resolve(href)?;
-        self.leave_by(Address::of_target(&origin, &target))
+        Ok(Address::of_target(&page.context().origin, &target))
     }
 
     /// Opens a link another tab's page showed ([`BrowserTab::read_link`]), as a new entry. It is a
@@ -1099,8 +1111,8 @@ impl BrowserTab {
     /// Queues `url` for the system browser; the notice line says so (and it is returned).
     fn send_out(&mut self, url: &str) -> String {
         let note = match self.web.open_externally(url) {
-            Ok(()) => format!("{url} opened in the system browser"),
-            Err(e) => format!("{url} could not be opened in the system browser: {e}"),
+            Ok(()) => format!("{url} opened in the system browser."),
+            Err(e) => format!("{url} could not be opened in the system browser: {e}."),
         };
         self.notice = Some(note.clone());
         note
@@ -1128,6 +1140,14 @@ impl BrowserTab {
             How::Traverse(delta),
             Start::user(Undo::Step(-delta)),
         ))
+    }
+
+    /// Loads the current entry in a tab made with the history of a closed one
+    /// ([`BrowserTab::with_history`]), as going back to it from another origin does: it is scrolled where
+    /// it was left.
+    pub fn reopen(&mut self) -> Option<Nav> {
+        let address = self.address()?.clone();
+        Some(self.go(address, How::Traverse(0), Start::user(Undo::Stay)))
     }
 
     /// Loads the current entry again (the retry of a failed or crashed load). Which engine
@@ -1685,12 +1705,12 @@ impl BrowserTab {
     /// the surface closes, and the Rust engine opens `url` in cookie context `site`.
     fn hand_back(&mut self, surface: SurfaceId, url: &str, site: SiteContext) -> Option<Nav> {
         let Ok(address) = Address::parse(url) else {
-            self.notice = Some(format!("{url} cannot be opened here"));
+            self.notice = Some(format!("{url} cannot be opened here."));
             return None;
         };
         let from = self.current_url();
         if let Err(e) = self.web.bring_cookies_back(surface, url) {
-            self.notice = Some(format!("The web page's cookies did not come back: {e}"));
+            self.notice = Some(format!("The web page's cookies did not come back: {e}."));
         }
         let start = Start {
             from,
@@ -1750,7 +1770,7 @@ impl BrowserTab {
                 match verdict {
                     NavigationVerdict::Proceed => {
                         if let Err(e) = self.web.navigate(surface, &url) {
-                            self.notice = Some(format!("{url} was not opened: {e}"));
+                            self.notice = Some(format!("{url} was not opened: {e}."));
                         }
                         None
                     }

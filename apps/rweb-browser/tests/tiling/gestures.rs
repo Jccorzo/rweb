@@ -5,6 +5,7 @@ use gpui_kit::base::active_focus_trap;
 use gpui_kit::{Keystroke, ScrollDelta, point};
 use rweb_webview::scripted::Call;
 
+use super::find::query;
 use super::web_views::{generation, html_squares, native};
 use super::*;
 
@@ -36,7 +37,7 @@ pub(super) fn typing(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> bool 
 
 /// Whether find is open.
 pub(super) fn finds(h: &Harness, cx: &mut TestAppContext) -> bool {
-    h.update(cx, |w, _| matches!(w.find_bar(), FindBar::Open { .. }))
+    query(h, cx).is_some()
 }
 
 /// Presses `key` with no frame but the one that was due anyway before it.
@@ -111,9 +112,11 @@ async fn escape_closes_one_thing_at_a_time(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
     let (h, tabs) = squares(cx, &server, &["/layers", "/draft"]).await;
     let [one, two] = tabs[..] else { panic!() };
-    // A dialog of the page, find, and an overlay over both.
-    click(&h, cx, one, "ask");
+    // Find, a dialog of the page that has the focus, and an overlay over both.
+    h.update(cx, |w, cx| w.apply_stage(StageMove::Focus(one), cx))
+        .unwrap();
     h.press(cx, "secondary-f", 1);
+    click(&h, cx, one, "ask");
     toggle(&h, cx);
     let open = |h: &Harness, cx: &mut TestAppContext| {
         let dialog = draws(h, cx, one, "sheet");
@@ -400,15 +403,19 @@ async fn nothing_of_the_pointer_goes_through_an_overlay(cx: &mut TestAppContext)
         s.scroll("page", ScrollDelta::Pixels(point(px(0.), px(-300.))), cx)
     });
     assert_eq!(down(&h, cx), was);
-    // A press on what is in it does nothing, another button no more, and a click beside it closes it.
+    // A press on what is in it does nothing, and a click beside it closes it, with any button.
     let words = h.frame(cx, |w, _| w.find("engine-info").bounds()).origin;
     press_at(&h, cx, words + point(px(4.), px(4.)));
     assert!(popover(&h, cx) && in_overlay(&h, cx));
-    mouse(&h, cx, press, MouseButton::Right, true);
-    mouse(&h, cx, press, MouseButton::Right, false);
-    assert!(popover(&h, cx));
-    press_at(&h, cx, press);
-    assert!(!popover(&h, cx));
+    for button in [MouseButton::Right, MouseButton::Left] {
+        for down in [true, false] {
+            assert!(popover(&h, cx), "{button:?}");
+            mouse(&h, cx, press, button, down);
+        }
+        assert!(!popover(&h, cx) && !in_overlay(&h, cx), "{button:?}");
+        toggle(&h, cx);
+    }
+    toggle(&h, cx);
     assert_eq!(active(&h, cx), one);
     assert_eq!(text(&h, cx, two, "n"), "0");
     assert!(draws(&h, cx, one, "choices"), "it was not pressed beside");
@@ -462,11 +469,7 @@ async fn a_command_that_goes_to_a_field_or_another_tab_closes_the_overlay(cx: &m
         h.types(cx, "a");
     };
     closed_by(&h, cx, "secondary-f");
-    let query = h.update(cx, |w, _| match w.find_bar() {
-        FindBar::Open { query, .. } => query.clone(),
-        FindBar::Closed => panic!("find is open"),
-    });
-    assert_eq!(query, "a");
+    assert_eq!(query(&h, cx).as_deref(), Some("a"));
     closed_by(&h, cx, "secondary-l");
     let typed = |h: &Harness, cx: &mut TestAppContext| {
         let field = field_with_focus(h, cx);

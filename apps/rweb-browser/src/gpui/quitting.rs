@@ -25,9 +25,6 @@ use crate::quitting::{asks, question};
 pub(super) struct Quitting {
     /// The answers to the question, "Cancel" first.
     focus: [FocusHandle; 2],
-    /// What had the focus beside the pages as the question came up: find, an answer to what a page asks
-    /// for, a button of the browser's.
-    had_focus: Option<FocusHandle>,
     /// The program was told to end.
     ends: Rc<Cell<bool>>,
 }
@@ -63,7 +60,6 @@ impl Quitting {
         });
         Self {
             focus: [(); 2].map(|()| cx.focus_handle().tab_index(1).tab_stop(true)),
-            had_focus: None,
             ends,
         }
     }
@@ -112,9 +108,6 @@ impl BrowserWindow {
                 // That of a text field would lie over the question and have its keys.
                 window.dispatch_action(Box::new(Cancel), cx);
             }
-            if !self.is_focus_of_square(window, cx) {
-                self.quitting.had_focus = window.focused(cx);
-            }
             self.set_overlay(Some(Overlay::Quit), cx);
         }
         // Nobody would see it in a window that is put away.
@@ -127,20 +120,6 @@ impl BrowserWindow {
     fn end(&mut self, cx: &mut Context<Self>) {
         self.quitting.ends.set(true);
         cx.defer(|cx| cx.dispatch_action(&Quit));
-    }
-
-    /// Gives the focus back to what had it beside the pages as the question came up: whether there was
-    /// something, and it is drawn still.
-    pub(super) fn focus_before_question(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(had) = self.quitting.had_focus.take() else {
-            return false;
-        };
-        self.take_focus(&had, window, cx);
-        !window.context_stack().is_empty()
     }
 
     /// The question, in the middle of the window.
