@@ -900,6 +900,11 @@ fn render_chip(
             "Left out, for it was told of a square that is",
             Some("told of one left out"),
         ),
+        ChipState::Unpicked => ("Not picked", Some("not picked")),
+        ChipState::HoldsUnpicked => (
+            "Told of a page that is not picked",
+            Some("told of one not picked"),
+        ),
         ChipState::Locked => ("Locked", Some("locked")),
         ChipState::NoText => ("No text to go along", Some("no text")),
     };
@@ -937,18 +942,20 @@ fn render_chip(
         .children(state.map(|state| part("chip-state", state.into()).flex_none().italic()));
     match chip.state {
         // Nothing that is done to it here changes anything.
-        ChipState::Locked | ChipState::HoldsMuted => element
+        ChipState::Locked | ChipState::HoldsMuted | ChipState::HoldsUnpicked => element
             .border_dashed()
             .border_color(colors.line_strong)
             .into_any_element(),
-        ChipState::Goes | ChipState::Muted | ChipState::NoText => of_chrome(element, colors)
-            .track_focus(&focus)
-            .hover(move |s| s.bg(colors.line))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                // The stage may have changed under a press.
-                let _ = this.apply_stage(StageMove::ToggleContext { reader, square }, cx);
-            }))
-            .into_any_element(),
+        ChipState::Goes | ChipState::Unpicked | ChipState::Muted | ChipState::NoText => {
+            of_chrome(element, colors)
+                .track_focus(&focus)
+                .hover(move |s| s.bg(colors.line))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.tabs.press_chip(reader, square);
+                    cx.notify();
+                }))
+                .into_any_element()
+        }
     }
 }
 

@@ -12,6 +12,12 @@
 //!   is read to find that out: whatever would tell of a square asks this first.
 //! - A square the user has a conversation leave out counts like a locked one for whatever is sent to
 //!   that conversation's service.
+//! - A service that is reached over the internet gets nothing of a square that the user did not pick for
+//!   that conversation ([`AiConversation::takes_unasked`]). They pick the page that is in it then. To a
+//!   service on this computer a square goes unless they leave it out.
+//! - Whether a square goes with a question is one answer ([`ChipState`]), which [`Tabs::chips`] says before
+//!   and by which [`Tabs::follow_up`] reads. What is sent is looked at once more as it is
+//!   ([`Tabs::ask`]).
 //! - A service that is told of a square gets its address without the query, its text, and as its title
 //!   the host and the path, or the first question of a conversation: never what a page calls itself.
 //!
@@ -24,7 +30,7 @@ use std::fmt;
 
 use super::{Moved, Tabs};
 use crate::address::Address;
-use crate::ai::{AiConversation, AiEvent, AiPrompt, Ask, AskRefused, one_line, seen};
+use crate::ai::{AiConversation, AiEvent, AiPrompt, Ask, AskRefused, Piece, one_line, seen};
 use crate::bsp::MAX_STAGE_TILES;
 use crate::desks::{Desk, Desks, StageEffect, StageMove, StageRefused};
 use crate::providers::{
@@ -129,11 +135,17 @@ pub enum Followed {
     Moved(Moved),
 }
 
-/// What of a square beside a conversation goes with its next question.
+/// What of a square beside a conversation goes with its next question. Of several reasons why nothing does
+/// it is the first here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChipState {
     /// Its text does.
     Goes,
+    /// Nothing: the user did not pick the page it shows, and the question goes over the internet.
+    Unpicked,
+    /// Nothing: it is a conversation that was told of a page the user did not pick here, and what it says
+    /// can say what that page did. It can go once they picked that page too.
+    HoldsUnpicked,
     /// Nothing: the user has the conversation leave it out.
     Muted,
     /// Nothing: it is a conversation that was told of a square the user has this one leave out. It goes
@@ -150,7 +162,8 @@ pub enum ChipState {
 pub struct Chip {
     /// Its tab.
     pub tab: TabKey,
-    /// Its title ([`BrowserTab::title`]), for the user alone.
+    /// The title of what it shows ([`BrowserTab::title`]), for the user alone. While another page is on
+    /// its way it names the one that is there.
     pub title: String,
     /// The host of the page it shows, unless the title begins with it as an address does: that of an HTML
     /// page is whatever the page says.
@@ -237,31 +250,102 @@ impl Tabs {
         })
     }
 
-    /// Square `tab` as a service is told of it. `read` is what was read of its page, and `None` when it
-    /// was refused. A conversation that was not is read later, when nothing it was told of is locked or
-    /// left out either ([`ScreenSquareSource::conversation`]).
-    fn source(&self, tab: TabKey, read: Option<String>) -> ScreenSquareSource<'_> {
+    /// Square `tab` as a service is told of it. `text` is what was read of its page; a conversation is read
+    /// later, when nothing it was told of is locked or left out either
+    /// ([`ScreenSquareSource::conversation`]).
+    fn source(&self, tab: TabKey, text: String) -> ScreenSquareSource<'_> {
         let title = self.told_title(tab);
-        let page = self.tab(tab);
-        let source = match page.and_then(BrowserTab::conversation) {
-            Some(conversation) if read.is_some() => {
-                ScreenSquareSource::conversation(tab, title, conversation)
-            }
-            _ => {
-                let url = page.and_then(BrowserTab::shown_address);
-                let url = url.map(|address| address.url());
-                let text = read.unwrap_or_default();
-                ScreenSquareSource::new(tab, title, url.unwrap_or_default(), move || text.clone())
-            }
+        let source = match self.tab(tab).and_then(BrowserTab::conversation) {
+            Some(conversation) => ScreenSquareSource::conversation(tab, title, conversation),
+            None => ScreenSquareSource::new(tab, title, self.url_of(tab), move || text.clone()),
         };
         source.locked(|square| self.desks.is_locked(square))
+    }
+
+    /// The whole address of the page that square `tab` shows, or nothing. It is not for a service: it has
+    /// the query.
+    fn url_of(&self, tab: TabKey) -> String {
+        let address = self.tab(tab).and_then(BrowserTab::shown_address);
+        address.map(|address| address.url()).unwrap_or_default()
+    }
+
+    /// What square `tab` shows, as the user picks it for a conversation.
+    fn shows(&self, tab: TabKey) -> Piece {
+        match self.tab(tab).and_then(BrowserTab::conversation) {
+            Some(_) => Piece::conversation(tab),
+            None => Piece::page(tab, self.url_of(tab)),
+        }
+    }
+
+    // --- What goes with a question -------------------------------------------------------------
+
+    /// What of square `square` goes with the next question in the conversation of tab `reader`: the one
+    /// answer to that. It goes by what kind of thing is in the square and what the user said of it, and
+    /// reads nothing.
+    fn stands(&self, reader: TabKey, square: TabKey) -> ChipState {
+        let asks = self.tab(reader).and_then(BrowserTab::conversation);
+        let (Some(asks), Some(shows)) = (asks, self.tab(square)) else {
+            // Nobody asks there, or there is no such square.
+            return ChipState::Unpicked;
+        };
+        let left_out = |square| leaves_out(&self.desks, reader, square);
+        let another = shows.conversation();
+        if self.is_off_limits(square) {
+            ChipState::Locked
+        } else if left_out(square) {
+            ChipState::Muted
+        } else if self.held_by(square).into_iter().any(left_out) {
+            ChipState::HoldsMuted
+        } else if another.is_some_and(|another| !asks.may_be_told(reader, another.told())) {
+            ChipState::HoldsUnpicked
+        } else if !shows.may_have_text() {
+            ChipState::NoText
+        } else if !asks.may_be_told(reader, [&self.shows(square)]) {
+            ChipState::Unpicked
+        } else {
+            ChipState::Goes
+        }
+    }
+
+    /// The user pressed the chip of `square` below the conversation of tab `reader` ([`Tabs::chips`]): it
+    /// goes with the questions there from now on, or does not any more. What they pick is the page it shows
+    /// now. Taking that back takes back every page of the square, also for a question that waits with the
+    /// text of one. Nothing comes of it where there is no such chip, nor when that says why nothing of its
+    /// square can go.
+    pub fn press_chip(&mut self, reader: TabKey, square: TabKey) {
+        let shows = self.shows(square);
+        let asks = self.tab(reader).and_then(BrowserTab::conversation);
+        let Some(asks) = asks.filter(|_| self.beside(reader).contains(&square)) else {
+            return;
+        };
+        let has_to_be_picked = !asks.takes_unasked();
+        let (is_left_out, picks) = match self.stands(reader, square) {
+            ChipState::Goes => (false, false),
+            ChipState::Unpicked => (false, true),
+            ChipState::Muted => (true, true),
+            ChipState::Locked
+            | ChipState::HoldsMuted
+            | ChipState::HoldsUnpicked
+            | ChipState::NoText => return,
+        };
+        if is_left_out || !has_to_be_picked {
+            // Both are on the desk in front.
+            let _ = self.apply(StageMove::ToggleContext { reader, square });
+        }
+        let asks = self.tab_mut(reader).and_then(BrowserTab::conversation_mut);
+        match asks.filter(|_| has_to_be_picked) {
+            Some(asks) if picks => asks.pick(shows),
+            Some(asks) => asks.unpick(square),
+            None => {}
+        }
     }
 
     // --- Questions and answers -----------------------------------------------------------------
 
     /// Asks `prompt` in the conversation of tab `tab`, as the user's next question: what the window has
     /// to send. Refused when text of a square goes with it, or waits in the conversation for a service
-    /// that never had it, that the user locked or left out here ([`AiConversation::ask`]).
+    /// that never had it, that the user locked or left out here ([`AiConversation::ask`]), or that they had
+    /// to pick for it and did not. A passage need not be picked: the user asks about just that.
     pub fn ask(
         &mut self,
         tab: TabKey,
@@ -269,14 +353,22 @@ impl Tabs {
         secrets: &dyn SecretLookup,
     ) -> Result<Ask, AskRefused> {
         self.talk(tab, |conversation, kept| {
-            conversation.ask(prompt, secrets, kept)
+            match conversation.may_be_asked(tab, Some(&prompt)) {
+                true => conversation.ask(prompt, secrets, kept),
+                false => Err(AskRefused::Locked),
+            }
         })
     }
 
     /// Asks the last question in tab `tab` again, to which no answer came ([`AiConversation::retry`]):
     /// what the window has to send. Refused as [`Tabs::ask`] is.
     pub fn retry(&mut self, tab: TabKey, secrets: &dyn SecretLookup) -> Result<Ask, AskRefused> {
-        self.talk(tab, |conversation, kept| conversation.retry(secrets, kept))
+        self.talk(tab, |conversation, kept| {
+            match conversation.may_be_asked(tab, None) {
+                true => conversation.retry(secrets, kept),
+                false => Err(AskRefused::Locked),
+            }
+        })
     }
 
     /// Has `say` ask something in the conversation of tab `tab`, with what is kept from its service.
@@ -311,25 +403,27 @@ impl Tabs {
         if seen(text).trim().is_empty() {
             return Err(AskRefused::Nothing);
         }
-        let squares = self.beside(tab);
-        let read: Vec<Option<String>> = squares
-            .iter()
-            .map(|square| {
-                let page = self.read_square(Some(tab), *square).ok()?;
-                Some(match page.render() {
-                    PageView::Page { output, .. } => synthesis::page_text(&output),
-                    _ => String::new(),
-                })
-            })
-            .collect();
-        let sources: Vec<_> = squares
-            .iter()
-            .zip(read)
-            .map(|(square, read)| {
-                let source = self.source(*square, read);
-                source.muted(|square| leaves_out(&self.desks, tab, square))
-            })
-            .collect();
+        // A square that has no text goes on the list of those: there is nothing to read of it.
+        let mut read = Vec::new();
+        for square in self.beside(tab) {
+            let text = match self.stands(tab, square) {
+                ChipState::Goes => self
+                    .read_square(Some(tab), square)
+                    .ok()
+                    .map(|page| match page.render() {
+                        PageView::Page { output, .. } => synthesis::page_text(&output),
+                        _ => String::new(),
+                    }),
+                ChipState::NoText => Some(String::new()),
+                _ => None,
+            };
+            read.extend(text.map(|text| (square, text)));
+        }
+        let sources = read.into_iter().map(|(square, text)| {
+            let source = self.source(square, text);
+            source.muted(|square| leaves_out(&self.desks, tab, square))
+        });
+        let sources: Vec<_> = sources.collect();
         let context = collect_screen_context(tab, &sources);
         drop(sources);
         let unread = context.unread.into_iter();
@@ -358,23 +452,22 @@ impl Tabs {
     /// tab `reader`. No text is read for this. `unread` is what the last [`Tabs::follow_up`] found no text
     /// in: a square of these has none as long as it shows the same.
     pub fn chips(&self, reader: TabKey, unread: &[(TabKey, Revision)]) -> Vec<Chip> {
-        let left_out = |square| leaves_out(&self.desks, reader, square);
+        if self
+            .tab(reader)
+            .and_then(BrowserTab::conversation)
+            .is_none()
+        {
+            return Vec::new();
+        }
         let chip = |tab| {
             let page = self.tab(tab)?;
-            let state = if self.is_off_limits(tab) {
-                ChipState::Locked
-            } else if left_out(tab) {
-                ChipState::Muted
-            } else if self.held_by(tab).into_iter().any(left_out) {
-                ChipState::HoldsMuted
-            } else if page.may_have_text() && !unread.contains(&(tab, page.revision())) {
-                ChipState::Goes
-            } else {
-                ChipState::NoText
+            let state = match self.stands(reader, tab) {
+                ChipState::Goes if unread.contains(&(tab, page.revision())) => ChipState::NoText,
+                state => state,
             };
-            let title = page.title();
-            let host = page.address().map(Address::host);
-            let host = host.filter(|host| {
+            let title = page.content_title();
+            let address = page.shown_address();
+            let host = address.as_ref().map(Address::host).filter(|host| {
                 let behind = title.strip_prefix(host);
                 !behind.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
             });
@@ -423,7 +516,7 @@ impl Tabs {
         }
         let may = self.desks.may_read(None, tab);
         may.map_err(|_| ContextRefused::NotOnScreen)?;
-        build_highlight_prompt(&self.source(tab, Some(String::new())), &quote())
+        build_highlight_prompt(&self.source(tab, String::new()), &quote())
     }
 
     /// Whether the user selected a passage in square `tab` that can be asked about or looked for
@@ -548,7 +641,7 @@ impl Tabs {
 
     /// Opens an empty conversation with the service of the one in tab `tab`, in a square beside it, for
     /// when that one takes no more questions. It begins anew: it leaves out what that one leaves out, and
-    /// that one too, until the user has it take that in ([`StageMove::ToggleContext`]). `tab` may be of a
+    /// that one too, until the user has it take that in ([`Tabs::press_chip`]). `tab` may be of a
     /// conversation that is off limits.
     pub fn start_another(&mut self, tab: TabKey) -> Result<Launched, NotLaunched> {
         let conversation = self.tab(tab).and_then(BrowserTab::conversation);

@@ -31,6 +31,7 @@
 //! document and every `Debug` output here are then without the key, unless the user typed it.
 
 mod markdown;
+mod told;
 mod wire;
 
 use std::collections::BTreeSet;
@@ -47,6 +48,7 @@ use crate::net::ThreadedFetcher;
 use crate::providers::{AiService, ProviderId, Secret, SecretLookup};
 
 pub(crate) use markdown::{address_of_link, blocks};
+pub use told::Piece;
 pub use wire::MAX_EVENT_BYTES;
 use wire::{AnswerDecoder, Side};
 
@@ -95,6 +97,8 @@ pub struct PromptSource {
     /// The ids of the tabs whose text is in it: the one it was taken of and, when that shows a
     /// conversation, those that one was told of ([`AiConversation::squares`]).
     pub squares: BTreeSet<u64>,
+    /// What it is of, in each of these. Over the internet a service is told only of what the user picked.
+    pub told: BTreeSet<Piece>,
 }
 
 /// What a service is asked: the question, and what the user has open that goes with it.
@@ -575,6 +579,8 @@ pub struct AiConversation {
     exchange: AiExchange,
     /// How many of the turns the service is known to have: it answered a request with them.
     had: usize,
+    /// What the user picked to go with its questions.
+    picked: BTreeSet<Piece>,
 }
 
 impl AiConversation {
@@ -585,6 +591,7 @@ impl AiConversation {
             turns: Vec::new(),
             exchange: AiExchange::Idle,
             had: 0,
+            picked: BTreeSet::new(),
         }
     }
 
@@ -1359,6 +1366,7 @@ mod tests {
             url: String::new(),
             text: "4711 EUR".into(),
             squares: BTreeSet::from([tab]),
+            ..Default::default()
         };
         let about = |tab| AiPrompt::new("How much?").with(vec![of(tab)]);
         let two = |tab| tab == 2;

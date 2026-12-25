@@ -17,7 +17,7 @@ use rweb_flow::flat::{FlatBlock, SegmentKind, plain_text};
 
 use crate::ai::{
     self, AiConversation, AiError, AiEvent, AiExchange, AiPrompt, Ask, AskRefused, MAX_TITLE_BYTES,
-    PromptSource, one_line, seen, shortened,
+    Piece, PromptSource, one_line, seen, shortened,
 };
 use crate::page::PageFrame;
 use crate::providers::{AiService, ProviderId, SecretLookup};
@@ -50,6 +50,8 @@ pub struct ScreenSquareSource<'a> {
     pub url: String,
     /// The squares whose text is in its own, itself among them.
     holds: BTreeSet<u64>,
+    /// What that text is of, in each of them.
+    told: BTreeSet<Piece>,
     /// No AI service gets anything of it.
     locked: bool,
     /// It is left out of what the asking square is told.
@@ -79,10 +81,12 @@ impl<'a> ScreenSquareSource<'a> {
         url: impl Into<String>,
         text: impl Fn() -> String + 'a,
     ) -> Self {
+        let url = url.into();
         Self {
             id,
             title: title.into(),
-            url: url.into(),
+            told: BTreeSet::from([Piece::page(id, &*url)]),
+            url,
             holds: BTreeSet::from([id]),
             locked: false,
             muted: false,
@@ -99,6 +103,8 @@ impl<'a> ScreenSquareSource<'a> {
     ) -> Self {
         let mut source = Self::new(id, title, "", || document_text(&conversation.to_document()));
         source.holds.extend(conversation.squares());
+        source.told = conversation.told().cloned().collect();
+        source.told.insert(Piece::conversation(id));
         source
     }
 
@@ -150,6 +156,7 @@ impl<'a> ScreenSquareSource<'a> {
             url: self.told_url(),
             text,
             squares: self.holds.clone(),
+            told: self.told.clone(),
         }
     }
 }
@@ -253,7 +260,11 @@ pub fn build_highlight_prompt(
     if quote.len() < MIN_QUOTE_BYTES {
         return Err(ContextRefused::TooShort);
     }
-    Ok(AiPrompt::new("Explain the passage").about(source.source(quote.to_owned())))
+    let mut passage = source.source(quote.to_owned());
+    // It is of the passage, and of no more of these.
+    let of_it = passage.told.iter().map(|piece| piece.passage(quote));
+    passage.told = of_it.collect();
+    Ok(AiPrompt::new("Explain the passage").about(passage))
 }
 
 /// The text of what a tab shows, when the browser can read it: a document's, or an interactive
@@ -656,11 +667,14 @@ pub fn consensus_prompt(visible: &[AiSquare<'_>]) -> Option<AiPrompt> {
         .map(|(s, text)| {
             let mut squares = s.conversation.squares();
             squares.insert(s.id);
+            let mut told: BTreeSet<Piece> = s.conversation.told().cloned().collect();
+            told.insert(Piece::conversation(s.id));
             PromptSource {
                 title: s.conversation.provider().name().to_owned(),
                 url: String::new(),
                 text: ai::cut(&seen(text), room).to_owned(),
                 squares,
+                told,
             }
         })
         .collect();
@@ -1199,6 +1213,8 @@ mod tests {
                 url: "https://a.test/x".into(),
                 text: "a felt\n hat".into(),
                 squares: BTreeSet::from([1]),
+                // Of the passage alone, and not of all of the page.
+                told: BTreeSet::from([Piece::conversation(1).passage("a felt\n hat")]),
             })
         );
         for short in ["", "abc", " a\0b\0c ", "\n\n\n\n\n"] {
