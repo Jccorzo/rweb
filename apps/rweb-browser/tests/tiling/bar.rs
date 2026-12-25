@@ -593,10 +593,10 @@ async fn the_buttons_of_a_header_do_what_they_say(cx: &mut TestAppContext) {
     };
     for push in [by_mouse, by_keyboard] {
         stage(&h, cx, StageMove::Focus(two));
-        assert!(label(&h, cx, one, "lock").starts_with("Lock this page"));
+        assert_eq!(label(&h, cx, one, "lock"), "Lock Square");
         push(&h, cx, one, "lock");
         assert!(is_locked(&h, cx, one) && !is_locked(&h, cx, two));
-        assert_eq!(label(&h, cx, one, "lock"), "Unlock this page");
+        assert_eq!(label(&h, cx, one, "lock"), "Unlock Square");
         push(&h, cx, one, "lock");
         assert!(!is_locked(&h, cx, one));
 

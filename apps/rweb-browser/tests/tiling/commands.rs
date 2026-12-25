@@ -199,10 +199,7 @@ fn the_application_s_menus_are_every_command() {
         titles[..5],
         [
             ("rweb", "Quit rweb"),
-            (
-                "File",
-                "Search or Ask, New Tab, Close Tab, -, Open Location"
-            ),
+            ("File", "Search or Ask, New Tab, Close Tab, -, Open Address"),
             ("Edit", "Cut, Copy, Paste, Select All, -, Find"),
             (
                 "View",
@@ -347,7 +344,7 @@ async fn a_row_acts_on_the_field_the_caret_was_in(cx: &mut TestAppContext) {
     assert_eq!(query, "ab");
     h.press(cx, "escape", 1);
     assert!(toggle_list(&h, cx, sheet));
-    click_row(&h, cx, "Open Location");
+    click_row(&h, cx, "Open Address");
     assert!(typing(&h, cx, one));
     h.types(cx, "c");
     let address = field_with_focus(&h, cx);
@@ -670,7 +667,7 @@ async fn a_command_for_a_page_brings_the_tab_of_an_empty_stage_on_it_first(
         empties(&h, cx);
     }
     h.press(cx, "secondary-l", 1);
-    shows(&h, cx, "Open Location");
+    shows(&h, cx, "Open Address");
     assert!(typing(&h, cx, one));
     h.types(cx, "x");
     let field = field_with_focus(&h, cx);
@@ -694,7 +691,7 @@ async fn a_command_for_a_page_brings_the_tab_of_an_empty_stage_on_it_first(
     h.press(cx, "escape", 1);
     empties(&h, cx);
     assert!(toggle_list(&h, cx, LISTS[1]));
-    click_row(&h, cx, "Open Location");
+    click_row(&h, cx, "Open Address");
     shows(&h, cx, "its row");
     assert!(typing(&h, cx, one) && !in_overlay(&h, cx));
 }
