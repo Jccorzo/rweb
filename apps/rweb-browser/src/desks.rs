@@ -24,7 +24,11 @@
 //!
 //! No move closes a tab but [`StageMove::Close`]. [`StageMove::Reopen`] has one that was closed again,
 //! which is another tab in its place, with a key of its own: what is still held of the closed one, by its
-//! key, is not taken for the new one's.
+//! key, is not taken for the new one's. [`StageMove::MoveToDesk`] takes a tab to the bar of another desk:
+//! it is the same tab there, and the desk it left is as if the tab was closed.
+//!
+//! What a locked square opens is locked from the start: where that leads, and what it shows, can say what
+//! the square held.
 //!
 //! # Where a square comes
 //!
@@ -148,7 +152,7 @@ pub struct TabMeta {
     pub locked: bool,
     /// The square its search results open in, while that is on the stage.
     pub companion: Option<TabKey>,
-    /// The squares it does not read, though they are not locked.
+    /// The squares it does not read, though they are not locked. It is so on whatever desk either is.
     pub muted_context: BTreeSet<TabKey>,
     /// When it last came on the stage, by its desk's count.
     arrived: u64,
@@ -329,8 +333,8 @@ impl Desk {
         true
     }
 
-    /// Takes `tab`, which was closed, out of what is remembered of the stage. One square is none to go
-    /// back to.
+    /// Takes `tab`, which was closed or left the desk, out of what is remembered of the stage. One square is
+    /// none to go back to.
     fn forget(&mut self, tab: TabKey) {
         self.before = self.before.take().and_then(|(tree, active)| {
             let next = next_to(&tree.leaves(), tab);
@@ -388,6 +392,24 @@ impl Desk {
         evicted
     }
 
+    /// Takes `tab` off the desk, and out of all that is known of it here.
+    fn take_out(&mut self, tab: TabKey) -> Result<TakenOut, StageRefused> {
+        let index = self.index_of(tab).ok_or(StageRefused::NoSuchTab(tab))?;
+        let was_square = self.is_on_stage(tab);
+        self.leave(tab);
+        let (_, meta) = self.tabs.remove(index);
+        for (_, meta) in &mut self.tabs {
+            meta.companion = meta.companion.filter(|c| *c != tab);
+        }
+        self.forget(tab);
+        Ok(TakenOut {
+            tab,
+            index,
+            was_square,
+            meta,
+        })
+    }
+
     /// Takes `tab` off the stage. If it was active, the next square is, while there is one.
     fn leave(&mut self, tab: TabKey) {
         let before = self.squares();
@@ -396,6 +418,15 @@ impl Desk {
             self.active = next_to(&before, tab);
         }
     }
+}
+
+/// A tab that was taken off a desk ([`Desk::take_out`]).
+struct TakenOut {
+    tab: TabKey,
+    /// Where it was in the bar.
+    index: usize,
+    was_square: bool,
+    meta: TabMeta,
 }
 
 /// The square after `tab` in `squares`, else the one before it.
@@ -432,6 +463,26 @@ pub enum StageMove {
         index: usize,
         /// Whether it is locked.
         locked: bool,
+    },
+    /// Opens a link of a square in a tab of its own, which is locked if the square is: beside that and
+    /// active, or, `docked`, in the bar, and then the stage stays as it is.
+    OpenLink {
+        /// The square.
+        from: TabKey,
+        /// The link.
+        link: PageLink,
+        /// The user wants it in the bar.
+        docked: bool,
+    },
+    /// Takes a tab to another desk, where it is docked, the last one in the bar. Its key, its page, its lock
+    /// and what it does not read stay; what it was to the squares it leaves is forgotten. The desk in
+    /// front stays in front, with what [`StageMove::Close`] leaves on its stage. A tab that is there
+    /// already stays as it is.
+    MoveToDesk {
+        /// The tab.
+        tab: TabKey,
+        /// Which desk: `0`, `1`, ...
+        desk: usize,
     },
     /// Makes a square the active one. One that is on screen changes nothing of what is.
     Focus(TabKey),
@@ -507,6 +558,17 @@ pub enum StageMove {
 pub enum StageEffect {
     /// An empty tab was opened, last in the bar, and is on the stage.
     Opened(TabKey),
+    /// An empty tab was opened, last in the bar, and is docked there.
+    OpenedInBar(TabKey),
+    /// A tab went to another desk: the last one in the bar there.
+    MovedToDesk {
+        /// The tab.
+        tab: TabKey,
+        /// Where it was in the bar of the desk in front.
+        index: usize,
+        /// The desk it is on now.
+        desk: usize,
+    },
     /// A tab was closed: it was at this place in the bar.
     Closed {
         /// The tab.
@@ -529,7 +591,7 @@ pub enum StageEffect {
     /// A square goes to its place in the bar because the stage was full: it had been on it for
     /// longest.
     AutoDocked(TabKey),
-    /// A tab that has been on the stage, or was just opened there, is to load a search result
+    /// A tab that has been on the stage, or was just opened, is to load a link of another one
     /// ([`crate::tab::BrowserTab::open_link`]).
     Navigate {
         /// The tab.
@@ -793,6 +855,12 @@ impl Desks {
         desk.tabs().nth(at).map(|tab| self.to_show(tab))
     }
 
+    /// Whether `mv` would change anything, and is not refused.
+    pub fn changes(&self, mv: &StageMove) -> bool {
+        let mut after = self.clone();
+        after.apply(mv.clone()).is_ok() && after != *self
+    }
+
     /// The square that `mv` would send to the bar because the stage is full, if it would.
     pub fn would_dock(&self, mv: &StageMove) -> Option<TabKey> {
         let effects = self.clone().apply(mv.clone()).ok()?;
@@ -928,7 +996,8 @@ impl Desks {
     /// The transition function. A move that is refused changes nothing.
     pub fn apply(&mut self, mv: StageMove) -> Result<Vec<StageEffect>, StageRefused> {
         use StageEffect::{
-            AutoDocked, Closed, FlyToBar, FlyToStage, LockChanged, Navigate, Opened, Reopened,
+            AutoDocked, Closed, FlyToBar, FlyToStage, LockChanged, MovedToDesk, Navigate, Opened,
+            OpenedInBar, Reopened,
         };
         let wide = self.is_wide();
         let desk = &mut self.desks[self.current];
@@ -953,33 +1022,55 @@ impl Desks {
                 effects.extend(group.into_iter().map(Opened));
             }
             StageMove::Close(tab) => {
-                let index = desk.index_of(tab).ok_or(StageRefused::NoSuchTab(tab))?;
-                let was_square = desk.is_on_stage(tab);
-                desk.leave(tab);
-                let (_, meta) = desk.tabs.remove(index);
-                if meta.locked {
+                let out = desk.take_out(tab)?;
+                if out.meta.locked {
                     self.closed_locked.insert(tab);
                 }
-                for (_, meta) in &mut desk.tabs {
-                    meta.companion = meta.companion.filter(|c| *c != tab);
+                for (_, meta) in self.desks.iter_mut().flat_map(|desk| &mut desk.tabs) {
                     meta.muted_context.remove(&tab);
                 }
-                desk.forget(tab);
+                let index = out.index;
                 effects.push(Closed { tab, index });
-                // The tab after it, else the one before.
-                let next = desk.tabs().nth(index).or(desk.tabs().last());
-                match next {
-                    None => self.open_alone(&mut effects),
-                    Some(next) if was_square && desk.tree.is_none() => {
-                        if !desk.put_back(&mut effects) {
-                            desk.enter(next, At::beside(None), wide);
-                            desk.active = Some(next);
-                            effects.push(FlyToStage(next));
-                        }
-                    }
-                    Some(next) if desk.active == Some(tab) => desk.active = Some(next),
-                    Some(_) => {}
+                self.fill_in_for(&out, &mut effects);
+            }
+            StageMove::MoveToDesk { tab, desk: to } => {
+                desk.known(tab)?;
+                if to >= self.desks.len() {
+                    return Err(StageRefused::NoSuchDesk(to));
                 }
+                if to == self.current {
+                    return Ok(effects);
+                }
+                let out = self.current_mut().take_out(tab)?;
+                let meta = TabMeta {
+                    locked: out.meta.locked,
+                    muted_context: out.meta.muted_context.clone(),
+                    ..TabMeta::default()
+                };
+                let there = &mut self.desks[to];
+                there.tabs.push((tab, meta));
+                there.active.get_or_insert(tab);
+                there.depart(tab, None);
+                let (index, desk) = (out.index, to);
+                effects.push(MovedToDesk { tab, index, desk });
+                self.fill_in_for(&out, &mut effects);
+            }
+            StageMove::OpenLink { from, link, docked } => {
+                desk.square(from)?;
+                let tab = if docked {
+                    let tab = self.new_tab();
+                    effects.push(OpenedInBar(tab));
+                    tab
+                } else {
+                    let tab = self.open_at(At::beside(Some(from)), &mut effects);
+                    self.current_mut().active = Some(tab);
+                    tab
+                };
+                let locked = self.is_locked(from);
+                if let Some(meta) = self.current_mut().meta_mut(tab) {
+                    meta.locked = locked;
+                }
+                effects.push(Navigate { tab, link });
             }
             StageMove::Reopen {
                 desk,
@@ -1218,6 +1309,27 @@ impl Desks {
         tab
     }
 
+    /// The desk in front lost the tab `out`: has it have a tab and an active one, and squares if it had only
+    /// that one.
+    fn fill_in_for(&mut self, out: &TakenOut, effects: &mut Vec<StageEffect>) {
+        let wide = self.is_wide();
+        let desk = self.current_mut();
+        // The tab after it, else the one before.
+        let next = desk.tabs().nth(out.index).or(desk.tabs().last());
+        match next {
+            None => self.open_alone(effects),
+            Some(next) if out.was_square && desk.tree.is_none() => {
+                if !desk.put_back(effects) {
+                    desk.enter(next, At::beside(None), wide);
+                    desk.active = Some(next);
+                    effects.push(StageEffect::FlyToStage(next));
+                }
+            }
+            Some(next) if desk.active == Some(out.tab) => desk.active = Some(next),
+            Some(_) => {}
+        }
+    }
+
     /// Opens the only tab of the desk in front, which has none.
     fn open_alone(&mut self, effects: &mut Vec<StageEffect>) {
         let tab = self.open_at(At::beside(None), effects);
@@ -1256,7 +1368,8 @@ mod tests {
 
     use crate::address::Address;
     use StageEffect::{
-        AutoDocked, Closed, FlyToBar, FlyToStage, LockChanged, Navigate, Opened, Reopened,
+        AutoDocked, Closed, FlyToBar, FlyToStage, LockChanged, MovedToDesk, Navigate, Opened,
+        OpenedInBar, Reopened,
     };
     use rweb_protocol::cookie::SiteContext;
 
@@ -1331,6 +1444,15 @@ mod tests {
         }
     }
 
+    fn follow(from: TabKey, path: &str, docked: bool) -> StageMove {
+        let link = link(path);
+        StageMove::OpenLink { from, link, docked }
+    }
+
+    fn to_desk(tab: TabKey, desk: usize) -> StageMove {
+        StageMove::MoveToDesk { tab, desk }
+    }
+
     fn reopen(desk: usize, index: usize, locked: bool) -> StageMove {
         StageMove::Reopen {
             desk,
@@ -1370,9 +1492,10 @@ mod tests {
             }
             for tab in desk.tabs() {
                 let meta = desk.meta(tab).unwrap();
-                for other in meta.companion.iter().chain(&meta.muted_context) {
-                    assert!(*other != tab && desk.index_of(*other).is_some());
-                }
+                let companion = meta.companion;
+                assert!(companion.is_none_or(|c| c != tab && desk.index_of(c).is_some()));
+                let mut muted = meta.muted_context.iter();
+                assert!(muted.all(|other| *other != tab && desks.find(*other).is_some()));
             }
             if let Some((before, active)) = &desk.before {
                 assert!(squares.len() <= 1, "{squares:?} {before:?}");
@@ -2346,7 +2469,7 @@ mod tests {
                     SplitSide::Top,
                     SplitSide::Bottom,
                 ][any(4) as usize];
-                let mv = match any(26) {
+                let mv = match any(28) {
                     0 | 1 => StageMove::Open { beside: None },
                     2 => StageMove::Open { beside: Some(one) },
                     3 => StageMove::OpenGroup(any(6) as usize),
@@ -2374,6 +2497,8 @@ mod tests {
                     },
                     23 => reopen(any(6) as usize, any(5) as usize, any(2) == 0),
                     24 => StageMove::BringBack(one),
+                    25 => follow(one, "/l", any(2) == 0),
+                    26 => to_desk(one, any(5) as usize),
                     _ => match any(3) {
                         0 => StageMove::Resized(700.0 + any(80) as f32),
                         1 => StageMove::SetMobileMode(MobileStageMode::TwoUpSplit),
@@ -2416,7 +2541,12 @@ mod tests {
                             stage.remove(&tab);
                             desks.find(tab).is_none()
                         }
-                        Navigate { tab, .. } => stage.contains(&tab),
+                        MovedToDesk { tab, desk, .. } => {
+                            stage.remove(&tab);
+                            desks.all()[desk].tabs().last() == Some(tab)
+                        }
+                        OpenedInBar(tab) => before.find(tab).is_none(),
+                        Navigate { tab, .. } => desks.current().index_of(tab).is_some(),
                         LockChanged { .. } => true,
                     };
                     assert!(told, "{name}: {effect:?}");
@@ -2433,6 +2563,129 @@ mod tests {
 
     fn rects(desks: &Desks) -> BTreeMap<TabKey, TileRect> {
         desks.layout(STAGE, false).rects
+    }
+
+    #[test]
+    fn a_link_opens_beside_its_square_or_in_the_bar_and_as_locked_as_that() {
+        let navigate = |tab| Navigate {
+            tab,
+            link: link("/a"),
+        };
+        for locked in [false, true] {
+            let mut desks = with_squares(2);
+            if locked {
+                go(&mut desks, StageMove::ToggleLock(1));
+            }
+            // The other square is active, and is not asked.
+            let stage = desks.current().tree().cloned();
+            let effects = go(&mut desks, follow(1, "/a", true));
+            assert_eq!(effects, [OpenedInBar(3), navigate(3)]);
+            assert_eq!(desks.current().tree(), stage.as_ref());
+            assert_eq!((active(&desks), desks.is_locked(3)), (2, locked));
+            assert_eq!(desks.current().index_of(3), Some(2));
+            let effects = go(&mut desks, follow(1, "/a", false));
+            assert_eq!(effects, [Opened(4), navigate(4)]);
+            let tree = row(col(leaf(1), leaf(4)), leaf(2));
+            assert_eq!(desks.current().tree(), Some(&tree));
+            assert_eq!((active(&desks), desks.is_locked(4)), (4, locked));
+            assert!(!desks.is_locked(2));
+            // What was put away last is what comes back, and that is no link in the bar.
+            go(&mut desks, StageMove::DockToBar(2));
+            go(&mut desks, follow(1, "/a", true));
+            assert_eq!(desks.bring_back_last(), Some(StageMove::BringBack(2)));
+            let docked = desks.apply(follow(3, "/a", true));
+            assert_eq!(docked, Err(StageRefused::NotOnStage(3)));
+        }
+    }
+
+    #[test]
+    fn a_tab_that_goes_to_another_desk_is_the_same_one_in_the_bar_there() {
+        let moved = |tab, index, desk| MovedToDesk { tab, index, desk };
+        let bar = |desks: &Desks, desk: usize| desks.all()[desk].tabs().collect::<Vec<_>>();
+        let mut desks = with_squares(3);
+        go(&mut desks, StageMove::ToggleLock(2));
+        for (reader, square) in [(1, 2), (2, 3)] {
+            go(&mut desks, StageMove::ToggleContext { reader, square });
+        }
+        go(&mut desks, StageMove::Focus(2));
+        // A square among others: the desk in front stays there, and the next square is active.
+        assert_eq!(go(&mut desks, to_desk(2, 1)), [moved(2, 1, 1)]);
+        assert_eq!((desks.current_index(), active(&desks)), (0, 3));
+        assert_eq!((bar(&desks, 0), on_stage(&desks)), (vec![1, 3], vec![1, 3]));
+        assert_eq!(bar(&desks, 1), [2]);
+        assert!(desks.is_locked(2));
+        // Docked ones too, and after those that are there.
+        go(&mut desks, StageMove::DockToBar(3));
+        assert_eq!(go(&mut desks, to_desk(3, 1)), [moved(3, 1, 1)]);
+        assert_eq!(bar(&desks, 1), [2, 3]);
+        assert_eq!(on_stage(&desks), [1]);
+
+        // There it is in the bar, the one that came last is the one put away last, and what was not to be
+        // read of a tab is not on any desk.
+        go(&mut desks, StageMove::SwitchDesk(1));
+        assert_eq!((on_stage(&desks), active(&desks)), (vec![], 2));
+        assert_eq!(desks.bring_back_last(), Some(StageMove::BringBack(3)));
+        go(&mut desks, StageMove::Spread);
+        assert_eq!(desks.may_read(Some(2), 3), Err(ContextRefused::Muted));
+        // It is where it is already.
+        let before = desks.clone();
+        assert_eq!(go(&mut desks, to_desk(3, 1)), []);
+        assert_eq!(desks, before);
+
+        for (mv, why) in [
+            (to_desk(1, 1), StageRefused::NoSuchTab(1)),
+            (to_desk(3, 3), StageRefused::NoSuchDesk(3)),
+        ] {
+            assert_eq!(desks.apply(mv), Err(why));
+            assert_eq!(desks, before);
+        }
+        // It came after what was put in that bar before.
+        go(&mut desks, StageMove::DockToBar(2));
+        go(&mut desks, StageMove::SwitchDesk(0));
+        go(&mut desks, to_desk(1, 1));
+        assert_eq!(desks.all()[1].put_away_last(), Some(1));
+    }
+
+    /// Whichever tab goes, and whatever is on the stage and in the bar: what is left is what is left when it
+    /// is closed.
+    #[test]
+    fn a_desk_that_a_tab_left_is_as_if_that_was_closed() {
+        let several = with_squares(3);
+        let mut alone = several.clone();
+        go(&mut alone, StageMove::Solo(2));
+        let mut with_docked = several.clone();
+        go(&mut with_docked, StageMove::DockToBar(1));
+        go(&mut with_docked, StageMove::DockToBar(3));
+        for before in [several, alone, with_docked, Desks::new()] {
+            for tab in before.current().tabs().collect::<Vec<_>>() {
+                let (mut left, mut closed) = (before.clone(), before.clone());
+                let effects = go(&mut left, to_desk(tab, 2));
+                assert_eq!(effects[1..], go(&mut closed, StageMove::Close(tab))[1..]);
+                let (left, closed) = (left.current(), closed.current());
+                assert!(left.tabs().eq(closed.tabs()));
+                assert_eq!(
+                    (left.tree(), left.active()),
+                    (closed.tree(), closed.active())
+                );
+                assert_eq!(left.before(), closed.before());
+            }
+        }
+        // A result went: the next one opens in a square of its own.
+        let mut desks = Desks::new();
+        go(&mut desks, result(1, "/a", false));
+        go(&mut desks, to_desk(2, 1));
+        assert_eq!(go(&mut desks, result(1, "/b", false))[0], Opened(3));
+        // Closed there, nothing asks for it any more.
+        let muted = StageMove::ToggleContext {
+            reader: 1,
+            square: 3,
+        };
+        go(&mut desks, muted);
+        go(&mut desks, to_desk(3, 1));
+        go(&mut desks, StageMove::SwitchDesk(1));
+        go(&mut desks, StageMove::Close(3));
+        let reads = &desks.all()[0].meta(1).unwrap().muted_context;
+        assert!(reads.is_empty());
     }
 
     #[test]
