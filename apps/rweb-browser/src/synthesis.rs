@@ -106,7 +106,7 @@ impl<'a> ScreenSquareSource<'a> {
         title: impl Into<String>,
         conversation: &'a AiConversation,
     ) -> Self {
-        let mut source = Self::new(id, title, "", || document_text(&conversation.to_document()));
+        let mut source = Self::new(id, title, "", || document_text(&conversation.said()));
         source.holds.extend(conversation.squares());
         source.of = Piece::conversation(id);
         source.told = conversation.told().cloned().collect();
@@ -538,6 +538,7 @@ impl std::fmt::Display for Instead {
         };
         match error {
             AiError::Network(_) => write!(f, "{who} was not reached"),
+            AiError::Lost(_) => write!(f, "{who} was lost in the middle of its answer"),
             AiError::Redirected => {
                 write!(f, "{who} pointed to another address, where nothing is sent")
             }
@@ -1802,6 +1803,10 @@ mod tests {
                 "Claude answered with error 503",
             ),
             (AiError::Network(said.into()), "Claude was not reached"),
+            (
+                AiError::Lost(said.into()),
+                "Claude was lost in the middle of its answer",
+            ),
             (
                 AiError::Service(Some(said.into())),
                 "Claude broke its answer off",

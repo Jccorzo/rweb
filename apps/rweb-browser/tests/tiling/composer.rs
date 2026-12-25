@@ -14,6 +14,7 @@ use crate::service::{KEY, Keys, NoKeys, Service, chat};
 use super::asking::{conversation, said, shows, talk, window_with};
 use super::bar::tab_to;
 use super::gestures::{finds, in_overlay, press_at_once, typing};
+use super::talk::{NoKey, Standing, stands};
 use super::web_views::html_squares;
 use super::*;
 
@@ -443,10 +444,9 @@ async fn a_question_goes_from_the_composer_to_three_squares(cx: &mut TestAppCont
     assert!(pages.iter().all(|page| !squares.contains(page)));
     part.send(&chat("At noon."));
     shows(&h, cx, squares[2], "At noon.").await;
-    assert_eq!(
-        said(&h, cx, squares[0]),
-        "When is high tide?\nClaude needs a key: set ANTHROPIC_API_KEY."
-    );
+    let missing = Standing::NoKey(NoKey::NotSet("ANTHROPIC_API_KEY"));
+    stands(&h, cx, squares[0], missing).await;
+    assert_eq!(said(&h, cx, squares[0]), "When is high tide?\nClaude");
     assert_eq!(service.asked().len(), 1);
     // The focus is in the first of them, whose next question is typed right away.
     assert_eq!(active(&h, cx), squares[0]);
@@ -1718,8 +1718,9 @@ async fn a_badge_offers_what_goes_to_another_service(cx: &mut TestAppContext) {
     let other = active(&h, cx);
     let on_screen = h.update(cx, |w, _| w.tabs().desks().on_screen());
     assert!(on_screen.contains(&talks) && on_screen.contains(&other) && other != talks);
-    let missing = "When?\nGemini needs a key: set GEMINI_API_KEY.";
-    assert_eq!(said(&h, cx, other), missing);
+    let missing = Standing::NoKey(NoKey::NotSet("GEMINI_API_KEY"));
+    stands(&h, cx, other, missing).await;
+    assert_eq!(said(&h, cx, other), "When?\nGemini");
     // The one it came from is asked in the other's place.
     let part = service.answers(200);
     open_badge(&h, cx, other);
