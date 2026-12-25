@@ -543,12 +543,19 @@ always does, and changes while you look.
 ## Chrome
 
 From the top of the window, where one tab shows. Where a [stage](#desks-and-the-stage) has several
-squares on screen, each has its own toolbar, prompts, notice and page area, the active one has the
+squares on screen, each has its own header, prompts, notice and page area, the active one has the
 find bar, and the tab strip and the devtools drawer are the window's.
 
 1. **Tab strip.** One entry per tab with its host and path (an HTML page's own title), a close
    button, and `+`. Closing the last tab leaves one empty tab.
-2. **Toolbar.** Back, forward, reload (stop while loading), then the URL bar, find and devtools.
+2. **Header.** One row, as high whatever it shows. Back, forward and reload, which show while the
+   pointer is on the header or the keyboard has them, and stop in the place of reload while something
+   loads; the URL bar; find and devtools; the lock (nothing of a locked page goes to a service); a
+   button that shows this square alone, or, when it is alone, the tabs in the bar beside it; and one
+   that puts the square in the bar. Of several squares the active one has the header that is easiest to
+   read. In a narrow one parts are left out, one after the other (`rweb_browser::header::HeaderRoom`):
+   find and devtools, the button for the bar, that for the square alone, the path, back, forward and
+   reload, the security state. The badge, the host as far as it goes, and the lock are always there.
 3. **URL bar.** Shows which engine shows the page (a badge, `Rust` or `HTML`), the security
    state (`https`, or `dev http` for plain HTTP to loopback), the host in bold and the path
    after it. The badge is derived from the tab each time it is drawn. Clicking it opens a
@@ -560,8 +567,9 @@ find bar, and the tab strip and the devtools drawer are the window's.
    - `Editing { text }`: the user is typing; enter opens it, escape goes back.
    - `Loading { progress }`: connecting, then loading the page, then, for an interactive page,
      loading and starting the page's module (or loading the HTML page in a web surface), with
-     a bar.
-   - `Failed { error }`: why the load failed or the page was blocked, with Retry.
+     a line along the header's lower edge that says how far it has come.
+   - `Failed { error }`: why the load failed or the page was blocked, on one line in the place of the
+     path, with Retry where there is room.
 4. **Permission prompt and pills** (see below).
 5. **Notice line.** Says that the site was updated and the page loaded again, or that the page
    is out of date (see [Guest pages](#guest-pages), Stale); why a page's module did not run;
@@ -569,7 +577,7 @@ find bar, and the tab strip and the devtools drawer are the window's.
    not allowed.
 6. **Find bar**, while open. It closes when the tab goes to another page or another tab becomes the
    active one, and what it marked in the page goes with it.
-7. **Page area.** Documents scroll; interactive pages are laid out in the area's flow, and scroll
+7. **Page area.** Documents scroll, their text in a column of at most 820 pixels; interactive pages are laid out in the area's flow, and scroll
    when they are taller ([Scrolling](#scrolling)); scenes fill it. An interactive page's renders arrive as view batches (a snapshot, then patches),
    which the tab applies to its tree (`rweb_runtime::view::ViewReader`) within the format's
    limits; the window draws that tree, each node as one function of its properties says
@@ -700,9 +708,10 @@ On macOS:
 ## Desks and the stage
 
 Several pages can show at once, as squares on a stage. What follows is the model of it, without a
-window; what the window makes of it is [further down](#the-stage-in-the-window). **Nothing in the
-window's chrome moves a square yet**, so a user has one tab on the stage at a time; a program does it
-with `BrowserWindow::apply_stage`.
+window; what the window makes of it is [further down](#the-stage-in-the-window). The
+buttons in the header of a square show it alone, bring the tabs in the bar beside it and put it in the
+bar. **Nothing else in the window's chrome moves a square yet**; a program does it with
+`BrowserWindow::apply_stage`.
 
 A window has desks, three at first and at most nine, one of them in front. A desk has its own tabs,
 in the bar's order, and its own stage. Some of its tabs are squares on the stage, at most four; the
@@ -756,17 +765,19 @@ screen, on whatever desk it is.
 `BrowserWindow::apply_stage` makes a move, and what hangs on it follows: pages are made, hidden and
 closed, web views shown and hidden, timers set, a search result loaded.
 
-- **Drawing.** Every tab on screen is one square, with its toolbar, its prompts and its page. One alone
+- **Drawing.** Every tab on screen is one square, with its header, its prompts and its page. One alone
   fills the window below the tab strip, as [Chrome](#chrome) says. Several are framed, where
   `Desks::layout` says. That is worked out from the window's size and not measured, so the first frame
-  after a move is right; the tab strip then has a fixed height, and titles that do not fit are cut. The
+  after a move is right; the tab strip has a fixed height, and titles that do not fit are cut. The
   devtools drawer takes at most half of what the strip leaves, so that in a short window too the
-  toolbars and prompts are there.
+  headers and prompts are there.
 - **A page stays.** What belongs to a page (where it is scrolled to, its selection, the text and the
   caret in its fields, its menus, the camera of a scene, what its code holds) is the tab's. It is the
   same wherever its square goes, in the bar and behind another desk.
 - **A press** with any button of the mouse makes its square the active one, and then does what it does
-  there. Whatever it is on, a menu open in another square closes.
+  there. Whatever it is on, a menu open in another square closes. One on a row or a button of the
+  browser's leaves the focus where it is in the square, and only ends the typing of an address. A button
+  in a header acts for its own square, also when the keyboard comes to it from another one.
 - **The keyboard** is the active square's. Tab goes from the last control of a square into the next one,
   which is then the active one. When a square becomes active, or the active one is on screen again, the
   focus goes to where it was in it: a control, a field with its caret, the document. The page does not
@@ -867,7 +878,11 @@ per other origin at the first request to it ("wants to send requests to https://
 A second request while a prompt shows waits behind it; a prompt of a page the tab has left is
 dropped, and an answer to it is ignored.
 
-- The prompt is drawn by the browser in the chrome, below the URL bar and above the page area.
+- The prompt is drawn by the browser in the chrome, below the header of the square whose page asks and
+  above its page area. It can be read and answered however small the square is: the page area gives way
+  to it, then the pills and the notice do, and then it scrolls. Tab goes from **Deny** to the other two,
+  and what it goes to is scrolled into sight. After an answer from the keyboard the focus is back where
+  it was in the page, also when the page asks for something else then.
   A page's elements are laid out inside the page area and clipped to it, and their styles have
   no positioning, so a page cannot draw over the prompt or draw something that looks like it
   in its place.
