@@ -17,7 +17,7 @@
 //!
 //! A paragraph or heading is one text of the document engine ([`TextView`]): its runs wrap as
 //! one flow. A link in it, or a box that is one, is the browser's: a click or Enter follows it
-//! as a document's link is followed (`BrowserWindow::follow_link`), the pointer resting on it
+//! as a document's link is followed (`BrowserWindow::follow`), the pointer resting on it
 //! fetches it ahead, and the page is sent nothing. An image has its box from its first frame,
 //! and shows in it its pixels or, when it cannot, the text that stands for it.
 //!
@@ -936,20 +936,27 @@ impl Link {
             .child(self.links.note(&self.href))
     }
 
-    /// `d` as a part of the link under the pointer: a click follows it, and resting on it
-    /// fetches it ahead.
+    /// `d` as a part of the link under the pointer: a click follows it, beside its square when the
+    /// secondary key is held or it is the middle button's, and resting on it fetches it ahead.
     fn pointer<E>(&self, d: E) -> E
     where
         E: StatefulInteractiveElement + ParentElement + Styled,
     {
         let (tab, node) = (self.tab, self.node);
         let (window, href) = (self.window.clone(), self.href.clone());
+        let follow = move |split: bool, cx: &mut App| {
+            // A clickable box around it is not clicked.
+            cx.stop_propagation();
+            let _ = window.update(cx, |w, cx| w.page_link_clicked(tab, node, &href, split, cx));
+        };
+        let beside = follow.clone();
         let (hovered, rests_on) = (self.window.clone(), self.href.clone());
         d.cursor_pointer()
-            .on_click(move |_, _, cx| {
-                // A clickable box around it is not clicked.
-                cx.stop_propagation();
-                let _ = window.update(cx, |w, cx| w.follow_page_link(tab, node, &href, cx));
+            .on_click(move |event, _, cx| follow(event.modifiers().secondary(cx), cx))
+            .on_aux_click(move |event, _, cx| {
+                if event.is_middle_click() {
+                    beside(true, cx);
+                }
             })
             .on_hover(move |over, _, cx| {
                 let _ = hovered.update(cx, |w, cx| {

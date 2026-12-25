@@ -68,7 +68,8 @@ impl BrowserWindow {
         };
         if let (PageView::Conversation, Some(conversation)) = (&view, tab.conversation()) {
             ui.show_conversation(conversation, tab.revision().talk, cx);
-            return ui.document.clone().into_any_element();
+            let document = ui.document.clone();
+            return self.with_offer(id, document, cx);
         }
         ui.leave_conversation(cx);
         let (page, output, banner) = match view {
@@ -162,7 +163,7 @@ impl BrowserWindow {
                 let sources: Vec<&str> = sources.iter().map(String::as_str).collect();
                 ui.images.sync(&sources, over, id, tab, window, cx);
                 document.update(cx, |d, cx| d.set_images(ui.images.shown(), cx));
-                document.into_any_element()
+                self.with_offer(id, document, cx)
             }
             PageOutput::Scene(desc) => {
                 let tab_id = runtime_tab.unwrap_or(TabId(0));
@@ -289,7 +290,9 @@ impl BrowserWindow {
         let beside_active = id != self.active_id() && self.tabs.desks().on_screen().len() > 1;
         let stop = loading.then(|| {
             sign_button("stop", "✕", "Stop", colors)
-                .on_click(cx.listener(move |this, _, _, cx| this.stop_in(id, cx)))
+                .on_click(cx.listener(move |this, event, window, cx| {
+                    this.stop_pressed(id, event, window, cx)
+                }))
                 .into_any_element()
         });
         // What stops a load stands where a reload does, and in a header without room for that behind
@@ -380,8 +383,9 @@ impl BrowserWindow {
     ) -> Option<AnyElement> {
         let colors = self.colors();
         if let Some(conversation) = tab.conversation() {
-            let again = sign_button("reload", "↻", "Ask again", colors)
-                .on_click(cx.listener(move |this, _, _, cx| this.ask_again(id, cx)));
+            let again = sign_button("reload", "↻", "Ask again", colors).on_click(cx.listener(
+                move |this, event, window, cx| this.again_pressed(id, event, window, cx),
+            ));
             return (conversation.can_retry()).then(|| again.into_any_element());
         }
         let reload = sign_button("reload", "↻", "Reload", colors).on_click(

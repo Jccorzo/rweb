@@ -464,21 +464,38 @@ pub(crate) fn cut(text: &str, max: usize) -> &str {
 }
 
 /// Whether nobody sees `c` in a text that has it, but for what it does to the characters about it: it
-/// says where a line may break, how the character before it is drawn or which way the text goes on, or
-/// is a tag. The two joiners that some scripts are written with, U+200C and U+200D, are not among them.
+/// says where a line may break, how the character before it is drawn or which way the text goes on,
+/// fills the place of a letter, or is a tag.
+///
+/// These are the characters that Unicode has every program show nothing for
+/// (`Default_Ignorable_Code_Point`), and the three that annotate a text between its lines, U+FFF9 to
+/// U+FFFB, which it leaves out of that set for a program that does not know them to show. Not among them are
+///
+/// - U+200C and U+200D, the joiners that some scripts and many signs are written with: without them it is
+///   another text that the user sees;
+/// - the format characters that are drawn, such as the signs around the numbers of some scripts
+///   (U+0600 to U+0605, U+06DD), or that say how hieroglyphs stand together (U+13430 to U+1343F);
+/// - U+FFFC and U+FFFD, which show that something is missing there.
 pub(crate) fn is_unseen(c: char) -> bool {
     matches!(c,
         '\u{ad}'
+        | '\u{34f}'
         | '\u{61c}'
-        | '\u{180e}'
+        | '\u{115f}'..='\u{1160}'
+        | '\u{17b4}'..='\u{17b5}'
+        | '\u{180b}'..='\u{180f}'
         | '\u{200b}'
-        | '\u{200e}'
-        | '\u{200f}'
+        | '\u{200e}'..='\u{200f}'
         | '\u{202a}'..='\u{202e}'
         | '\u{2060}'..='\u{206f}'
+        | '\u{3164}'
         | '\u{fe00}'..='\u{fe0f}'
         | '\u{feff}'
-        | '\u{e0000}'..='\u{e01ef}')
+        | '\u{ffa0}'
+        | '\u{fff0}'..='\u{fffb}'
+        | '\u{1bca0}'..='\u{1bca3}'
+        | '\u{1d173}'..='\u{1d17a}'
+        | '\u{e0000}'..='\u{e0fff}')
 }
 
 /// `text` as a service is told it: what the user sees of it, without the characters nobody does
@@ -692,10 +709,26 @@ impl AiConversation {
         self.send(secrets)
     }
 
-    /// The tabs whose text went with the questions that the service is not known to have.
+    /// The questions that the service is not known to have: they go to it with the next one.
+    fn waiting(&self) -> impl Iterator<Item = &AiPrompt> {
+        self.turns
+            .iter()
+            .skip(self.had)
+            .filter_map(AiTurn::question)
+    }
+
+    /// The tabs whose text went with these.
     fn new_to_the_service(&self) -> impl Iterator<Item = u64> + '_ {
-        let new = self.turns.iter().skip(self.had);
-        new.filter_map(AiTurn::question).flat_map(told_by)
+        self.waiting().flat_map(told_by)
+    }
+
+    /// How many questions wait for the service to get them, and the tabs whose text goes to it with these.
+    /// None does while it is asked: they are on their way.
+    pub(crate) fn waits(&self) -> (usize, BTreeSet<u64>) {
+        if self.exchange.streaming().is_some() {
+            return (0, BTreeSet::new());
+        }
+        (self.waiting().count(), self.new_to_the_service().collect())
     }
 
     /// Makes the request for what follows the turns.
@@ -1502,18 +1535,46 @@ mod tests {
 
     #[test]
     fn what_nobody_sees_is_not_told() {
+        // The first and the last of each kind that stands together, and beside them what is told.
         let unseen = [
-            0x00, 0x07, 0x1b, 0x7f, 0x9b, 0xad, 0x61c, 0x180e, 0x200b, 0x200e, 0x200f, 0x202a,
-            0x202e, 0x2060, 0x2066, 0x206f, 0xfe00, 0xfe0f, 0xfeff, 0xe0000, 0xe0041, 0xe007f,
-            0xe0100, 0xe01ef,
+            (0x00, 0x08),
+            (0x0e, 0x1f),
+            (0x7f, 0x84),
+            (0x86, 0x9f),
+            (0xad, 0xad),
+            (0x34f, 0x34f),
+            (0x61c, 0x61c),
+            (0x115f, 0x1160),
+            (0x17b4, 0x17b5),
+            (0x180b, 0x180f),
+            (0x200b, 0x200b),
+            (0x200e, 0x200f),
+            (0x202a, 0x202e),
+            (0x2060, 0x206f),
+            (0x3164, 0x3164),
+            (0xfe00, 0xfe0f),
+            (0xfeff, 0xfeff),
+            (0xffa0, 0xffa0),
+            (0xfff0, 0xfffb),
+            (0x1bca0, 0x1bca3),
+            (0x1d173, 0x1d17a),
+            (0xe0000, 0xe0fff),
         ];
-        for c in unseen.map(|c| char::from_u32(c).unwrap()) {
-            assert_eq!(seen(&format!("a{c}{c}b{c}")), "ab", "{c:?}");
+        for (first, last) in unseen {
+            for c in (first..=last).filter_map(char::from_u32) {
+                assert_eq!(seen(&format!("a{c}{c}b{c}")), "ab", "{c:?}");
+            }
+            let beside = [u32::checked_sub(first, 1), Some(last + 1)];
+            for c in beside.into_iter().flatten().filter_map(char::from_u32) {
+                assert_eq!(seen(&format!("a{c}b")), format!("a{c}b"), "{c:?}");
+            }
         }
         for told in [
             "a\tb\r\nc\u{85}d\u{c}e",
             "می\u{200c}خواهم 👩\u{200d}🌾",
             "\u{2028}é €",
+            // Drawn, though they are format characters.
+            "\u{600}\u{605}\u{6dd}\u{70f}\u{8e2}\u{13430}\u{1343f}\u{fffc}\u{fffd}",
         ] {
             assert_eq!(seen(told), told);
         }

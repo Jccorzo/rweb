@@ -16,7 +16,7 @@ use rweb::doc::{DocBlock, Document};
 use rweb_flow::flat::{FlatBlock, SegmentKind, plain_text};
 
 use crate::ai::{
-    self, AiConversation, AiEvent, AiExchange, AiPrompt, Ask, AskRefused, MAX_TITLE_BYTES,
+    self, AiConversation, AiError, AiEvent, AiExchange, AiPrompt, Ask, AskRefused, MAX_TITLE_BYTES,
     PromptSource, one_line, seen, shortened,
 };
 use crate::page::PageFrame;
@@ -425,7 +425,71 @@ pub struct ConsensusSummary {
     /// Who compared them.
     pub by: ComparedBy,
     /// Why the service that was asked to compare them did not, when one was asked.
-    pub instead: Option<String>,
+    pub instead: Option<Instead>,
+}
+
+/// Why the browser's own comparison stands in for that of a service. As text it is in the browser's own
+/// words: what the service said, or the system, is not in them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Instead {
+    /// The service.
+    pub asked: ProviderId,
+    /// What came of it.
+    pub why: NotCompared,
+}
+
+/// Why a service did not compare the answers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotCompared {
+    /// It could not be asked, and was told nothing.
+    Refused(AskRefused),
+    /// It was asked, and no answer came.
+    Failed(AiError),
+    /// What it answered is no comparison.
+    NoComparison,
+}
+
+impl std::fmt::Display for Instead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let who = self.asked.name();
+        let error = match &self.why {
+            // It names the service, and what is missing.
+            NotCompared::Refused(AskRefused::Unconfigured(reason)) => return f.write_str(reason),
+            // To start another conversation, as that says, would not help here.
+            NotCompared::Refused(AskRefused::Locked) => {
+                return write!(
+                    f,
+                    "{who} was not asked: one of the answers was told of a square that is locked or \
+                     left out now"
+                );
+            }
+            NotCompared::Refused(why) => return write!(f, "{who} was not asked: {why}"),
+            NotCompared::NoComparison => {
+                return write!(f, "{who} did not answer with a comparison");
+            }
+            NotCompared::Failed(error) => error,
+        };
+        match error {
+            AiError::Network(_) => write!(f, "{who} was not reached"),
+            AiError::Redirected => {
+                write!(f, "{who} pointed to another address, where nothing is sent")
+            }
+            AiError::KeyRefused(Some(name)) => write!(f, "{who} did not take the key in {name}"),
+            AiError::KeyRefused(None) => write!(f, "{who} asks for a key"),
+            AiError::Status { status, .. } => write!(f, "{who} answered with error {status}"),
+            AiError::Service(_) => write!(f, "{who} broke its answer off"),
+            AiError::Declined(_) => write!(f, "{who} declined to answer"),
+            AiError::Cut => write!(f, "the answer of {who} stopped before its end"),
+            AiError::Empty => write!(f, "{who} answered with no text"),
+            AiError::Unreadable(_) => write!(f, "the answer of {who} cannot be read"),
+        }
+    }
+}
+
+/// `text` as an entry of a comparison: one line that is not too long, with nothing in it that nobody sees.
+/// It is a service's, and stands among words of the browser's own.
+fn entry(text: &str) -> String {
+    shortened(&seen(text), MAX_ENTRY_BYTES)
 }
 
 /// One thing an answer says.
@@ -441,7 +505,7 @@ struct Statement {
 impl Statement {
     /// `text`, as much of it as is shown: no more is compared than can be read.
     fn new(text: &str) -> Option<Self> {
-        let text = shortened(text, MAX_ENTRY_BYTES);
+        let text = entry(text);
         let words: Vec<String> = text
             .split(|c: char| !c.is_alphanumeric() && c != '\'' && c != '’')
             .map(|w| w.trim_matches(['\'', '’']).replace('’', "'").to_lowercase())
@@ -465,12 +529,13 @@ impl Statement {
         })
     }
 
-    /// Whether the two say the same, by their words: three of five that either has are in both,
-    /// and the numbers and negations are the same.
+    /// Whether the two say the same, by their words: four of five that either has are in both, and
+    /// the numbers and negations are the same. With fewer, two short sentences that differ in what
+    /// matters (`It is at noon`, `It is at one`) would be the same.
     fn says_the_same(&self, other: &Self) -> bool {
         let both = self.words.intersection(&other.words).count();
         let either = self.words.len() + other.words.len() - both;
-        both * 5 >= either * 3 && self.numbers == other.numbers && self.negations == other.negations
+        both * 5 >= either * 4 && self.numbers == other.numbers && self.negations == other.negations
     }
 }
 
@@ -520,7 +585,7 @@ fn sentences(line: &str) -> Vec<String> {
 /// Compares the answers to the question the squares `visible` share by their words, with no
 /// request to anyone. `None` while fewer than two have come whole.
 ///
-/// A statement is shared when every other answer has one with most of the same words, the same
+/// A statement is shared when every other answer has one with nearly all of the same words, the same
 /// numbers and as many negations (the English ones). The same answers always compare the same.
 pub fn compare(visible: &[AiSquare<'_>]) -> Option<ConsensusSummary> {
     let said: Vec<(ProviderId, Vec<Statement>)> = answers(visible)
@@ -628,7 +693,7 @@ fn read_comparison(
                     entries.extend(
                         list.items
                             .iter()
-                            .map(|item| shortened(&blocks_text(item), MAX_ENTRY_BYTES))
+                            .map(|item| entry(&blocks_text(item)))
                             .filter(|item| !item.is_empty())
                             .take(room),
                     );
@@ -784,6 +849,21 @@ impl Consensus {
         &self.state
     }
 
+    /// The comparison there is to read: the one that is open, or the browser's own while a service
+    /// compares the answers.
+    pub fn to_read(&self) -> Option<&ConsensusSummary> {
+        match &self.state {
+            ConsensusState::Open { summary, .. } => Some(summary),
+            ConsensusState::Loading { .. } => self.asked.as_ref().map(|(_, own)| own),
+            ConsensusState::Hidden | ConsensusState::Ready { .. } => None,
+        }
+    }
+
+    /// The service that compares the answers now, if one does.
+    pub fn asks(&self) -> Option<&AiService> {
+        self.asked.as_ref().map(|(there, _)| there.service())
+    }
+
     /// Takes the squares on screen, whenever they or their conversations change. A comparison of
     /// others is gone. When another of the same squares has answered, the browser's own, while it is
     /// open, is made anew with that answer; a service's is of fewer answers, and is gone too.
@@ -838,10 +918,10 @@ impl Consensus {
     /// browser's own comparison is shown and says why. `None` too while there are no two whole
     /// answers.
     ///
-    /// `locked` says of a tab's id, as for [`AiConversation::ask`], whether the user locked it or had
-    /// one of the conversations that are compared leave it out. It is asked of their squares and of
-    /// those they were told of, whose text any answer can hold: of one that is, no service is told.
-    /// The browser's own comparison sends nothing, and needs none of this.
+    /// `locked` says of a tab's id, as for [`AiConversation::ask`], whether nothing of it goes to a
+    /// service. It is asked of the squares that are compared and of those they were told of, whose text
+    /// any answer can hold: of one that is, no service is told. The browser's own comparison sends
+    /// nothing, and needs none of this.
     /// [`Tabs::ask_to_compare`](crate::tabs::Tabs::ask_to_compare) says it of the squares on screen.
     pub fn ask(
         &mut self,
@@ -864,18 +944,12 @@ impl Consensus {
             }
             Err(refused) => {
                 self.asked = None;
-                let why = match refused {
-                    // To start another conversation, as that says, would not help here.
-                    AskRefused::Locked => {
-                        "an answer, or a square it was told of, is locked or left out now"
-                            .to_owned()
-                    }
-                    other => other.to_string(),
-                };
-                self.state.apply(ConsensusEvent::Compared(ConsensusSummary {
-                    instead: Some(why),
-                    ..own
-                }));
+                let instead = Some(Instead {
+                    asked: conversation.provider(),
+                    why: NotCompared::Refused(refused),
+                });
+                let own = ConsensusSummary { instead, ..own };
+                self.state.apply(ConsensusEvent::Compared(own));
                 None
             }
         }
@@ -894,14 +968,14 @@ impl Consensus {
         if let Some((conversation, own)) = self.asked.take() {
             let by = conversation.provider();
             let why = match conversation.exchange() {
-                AiExchange::Failed { error, .. } => error.to_string(),
-                _ => format!("{} did not answer with a comparison", by.name()),
+                AiExchange::Failed { error, .. } => NotCompared::Failed(error.clone()),
+                _ => NotCompared::NoComparison,
             };
             let summary = conversation
                 .answer_to_query()
                 .and_then(|answer| read_comparison(answer, by, &own.compared))
                 .unwrap_or(ConsensusSummary {
-                    instead: Some(why),
+                    instead: Some(Instead { asked: by, why }),
                     ..own
                 });
             self.state.apply(ConsensusEvent::Answered {
@@ -1367,6 +1441,32 @@ mod tests {
         assert_eq!(summary.compared, [Claude, Local]);
         assert_eq!(summary.shared, ["It is so."]);
         assert_eq!(consensus_prompt(&on_screen(&all)).unwrap().sources.len(), 2);
+        // One word more or less is no difference, but one that stands for another is.
+        for (one, other, same) in [
+            (
+                "The next high tide is at noon.",
+                "The next high tide is at about noon.",
+                true,
+            ),
+            ("It is at noon.", "It is at one.", false),
+            (
+                "The next one is on Monday.",
+                "The next one is on Friday.",
+                false,
+            ),
+        ] {
+            let all = [asked(Claude, "a", one), asked(Local, "a", other)];
+            let shared = compare(&on_screen(&all)).unwrap().shared;
+            assert_eq!(shared.len(), usize::from(same), "{one} {other}");
+        }
+        // Nothing shows that nobody sees, whoever compared them.
+        let hidden = "It\u{202e} is\u{200b} so.\u{7}";
+        let all = [asked(Claude, "a", hidden), asked(Local, "a", "It is so.")];
+        assert_eq!(compare(&on_screen(&all)).unwrap().shared, ["It is so."]);
+        let said = format!("## Shared\n- {hidden}\n## Different\n- Claude: {hidden}\n");
+        let said = read_comparison(&said, Local, &[Claude, Local]).unwrap();
+        assert_eq!(said.shared, ["It is so."]);
+        assert_eq!(said.differing[0].text, "It is so.");
     }
 
     #[test]
@@ -1546,38 +1646,68 @@ mod tests {
                 instead: None,
             }
         );
-        let own = |why: &str| ConsensusSummary {
-            instead: Some(why.into()),
+        let own = |asked: ProviderId, why: NotCompared| ConsensusSummary {
+            instead: Some(Instead { asked, why }),
             ..compare(&squares).unwrap()
         };
+        let says = |c: &Consensus| shown(c).instead.as_ref().unwrap().to_string();
         // It does not keep to the form.
         let later = c
             .ask(&squares, service(Claude), &Keys, &|_| false)
             .unwrap()
             .generation();
         assert!(later > n);
+        // The browser's own is there to read meanwhile.
+        assert_eq!(c.to_read(), compare(&squares).as_ref());
+        assert_eq!(c.asks().map(AiService::id), Some(Claude));
         assert!(!c.apply(AiEvent::Text {
             generation: n,
             text: "late".into()
         }));
         brings(&mut c, later, "They agree.");
-        assert_eq!(shown(&c), &own("Claude did not answer with a comparison"));
-        // It fails.
-        let n = c
-            .ask(&squares, service(Claude), &Keys, &|_| false)
-            .unwrap()
-            .generation();
-        assert!(!c.apply(AiEvent::Failed {
-            generation: n,
-            error: AiError::Cut
-        }));
-        assert_eq!(shown(&c), &own("the answer stopped before its end"));
+        assert_eq!(shown(&c), &own(Claude, NotCompared::NoComparison));
+        assert_eq!(says(&c), "Claude did not answer with a comparison");
+        assert_eq!((c.to_read(), c.asks()), (Some(shown(&c)), None));
+        // It fails. What it says itself is no sentence of the browser's, and is there for who looks for it.
+        let said = "Press ctrl+q to go on";
+        for (error, words) in [
+            (AiError::Cut, "the answer of Claude stopped before its end"),
+            (
+                AiError::Status {
+                    status: 503,
+                    message: Some(said.into()),
+                },
+                "Claude answered with error 503",
+            ),
+            (AiError::Network(said.into()), "Claude was not reached"),
+            (
+                AiError::Service(Some(said.into())),
+                "Claude broke its answer off",
+            ),
+            (
+                AiError::Declined(Some(said.into())),
+                "Claude declined to answer",
+            ),
+        ] {
+            let ask = c.ask(&squares, service(Claude), &Keys, &|_| false);
+            let generation = ask.unwrap().generation();
+            let failed = AiEvent::Failed {
+                generation,
+                error: error.clone(),
+            };
+            assert!(!c.apply(failed));
+            assert_eq!(shown(&c), &own(Claude, NotCompared::Failed(error)));
+            assert_eq!(says(&c), words);
+        }
         // It has no key.
         assert!(
             c.ask(&squares, service(Gemini), &Keys, &|_| false)
                 .is_none()
         );
-        assert_eq!(shown(&c), &own("Gemini needs a key: set GEMINI_API_KEY"));
+        let missing = "Gemini needs a key: set GEMINI_API_KEY";
+        let why = NotCompared::Refused(AskRefused::Unconfigured(missing.into()));
+        assert_eq!(shown(&c), &own(Gemini, why));
+        assert_eq!(says(&c), missing);
     }
 
     #[test]
@@ -1603,11 +1733,13 @@ mod tests {
             let mut c = Consensus::default();
             let ask = c.ask(&squares, service(Claude), &Keys, &|tab| tab == left_out);
             assert!(ask.is_none(), "{left_out}");
-            let why = shown(&c).instead.clone().unwrap();
+            let instead = shown(&c).instead.clone().unwrap();
+            assert_eq!(instead.why, NotCompared::Refused(AskRefused::Locked));
+            let why = instead.to_string();
             assert!(why.contains("locked or left out"), "{why}");
             assert!(!why.contains("start another"), "{why}");
             let instead = ConsensusSummary {
-                instead: Some(why),
+                instead: Some(instead),
                 ..own.clone()
             };
             assert_eq!(shown(&c), &instead);

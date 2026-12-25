@@ -38,7 +38,7 @@ use crate::providers::{ComposerInput, ComposerRefused};
 use crate::tab::{BrowserTab, Nav, Revision, Slot};
 use crate::web::{TabKey, WebProfile, WebSurfaces};
 
-pub use asking::{Chip, ChipState, Followed, Launched, NotLaunched, Place};
+pub use asking::{Chip, ChipState, Followed, Goes, Launched, NotLaunched, Place, ToCompare};
 pub use elsewhere::{Elsewhere, Offer};
 pub use typed::{Opens, says_instead};
 

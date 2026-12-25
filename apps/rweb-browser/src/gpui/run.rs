@@ -16,6 +16,7 @@ use super::BrowserWindow;
 use crate::ahead::MayGo;
 use crate::embedder::ServiceRequest;
 use crate::tab::{BrowserTab, Finished, Nav, Tasks};
+use crate::tabs::{Followed, Launched};
 use crate::web::TabKey;
 
 /// How long the pointer rests on a link before the browser acts ahead on it.
@@ -60,6 +61,15 @@ impl BrowserWindow {
             });
             (target, wait)
         });
+        if self
+            .tabs
+            .tab(id)
+            .and_then(BrowserTab::conversation)
+            .is_some()
+        {
+            // The footer says where it leads.
+            cx.notify();
+        }
     }
 
     /// The pointer came over link `href` of tab `id`'s interactive page, or left it. Each of
@@ -200,29 +210,58 @@ impl BrowserWindow {
     }
 
     pub(super) fn follow_link(&mut self, id: u64, href: &str, cx: &mut Context<Self>) {
-        self.before_leaving(id, cx);
-        let Some(tab) = self.tabs.tab_mut(id) else {
-            return;
-        };
-        if let Ok(nav) = tab.follow_link(href) {
-            self.run_nav(id, nav, cx);
+        self.follow(id, href, false, cx);
+    }
+
+    /// Follows link `href` of what tab `id` shows: every link of the window, however the user followed it.
+    /// `split`: they want it beside. Where it opens is [`Tabs::follow`](crate::tabs::Tabs::follow)'s to
+    /// say; when it opens nowhere, the notice line of its square says why.
+    pub(super) fn follow(&mut self, id: TabKey, href: &str, split: bool, cx: &mut Context<Self>) {
+        // While what it leaves is still there; and if it stays, nothing is lost by it.
+        self.note_place(id, cx);
+        let before = self.before();
+        match self.tabs.follow(id, href, split, &self.services.registry) {
+            Ok(Followed::Here(nav)) => {
+                self.close_find_of(id, cx);
+                self.run_nav(id, nav, cx);
+            }
+            Ok(Followed::Moved(moved)) => {
+                let opens = Vec::new();
+                // It loads by the last of the moves' effects.
+                let _ = self.opened(Ok(Launched { moved, opens }), before, cx);
+            }
+            Err(why) => {
+                if let Some(tab) = self.tabs.tab_mut(id) {
+                    tab.set_notice(why);
+                }
+            }
         }
         cx.notify();
     }
 
-    /// Records where the tab's page is scrolled to before it navigates away. Nothing leads back to a
-    /// conversation.
+    /// Tab `id` is about to leave what it shows, if anything: its history keeps where that was scrolled
+    /// to, and find closes.
     pub(super) fn before_leaving(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.note_place(id, cx);
+        self.close_find_of(id, cx);
+    }
+
+    /// Records where the page of tab `id` is scrolled to, for its history. Nothing leads back to a
+    /// conversation.
+    fn note_place(&mut self, id: TabKey, cx: &mut Context<Self>) {
         let Some(ui) = self.ui.get(&id) else { return };
         if let Some((_, page)) = ui.shown {
             let anchor = ui.anchor(cx);
             if let Some(tab) = self.tabs.tab_mut(id) {
                 tab.note_scroll(page, anchor);
             }
-        } else if ui.talk.is_none() {
-            return;
         }
-        if id == self.active_id() {
+    }
+
+    /// Closes find, when it is what tab `id` shows that it is open for.
+    fn close_find_of(&mut self, id: TabKey, cx: &mut Context<Self>) {
+        let ui = self.ui.get(&id);
+        if id == self.active_id() && ui.is_some_and(|ui| ui.shown.is_some() || ui.talk.is_some()) {
             self.close_find(cx);
         }
     }
