@@ -267,7 +267,7 @@ impl BrowserWindow {
     /// The browser's menu: the commands that can be done now and have no button on screen.
     fn render_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let mut shown: Vec<&'static Command> = COMMANDS.iter().collect();
-        shown.retain(|c| !c.button && (c.offered)(self, cx));
+        shown.retain(|c| !c.button && (c.offered)(self, window, cx));
         let mut lines = Vec::new();
         for group in shown.chunk_by(|a, b| a.group == b.group) {
             if !lines.is_empty() {
@@ -308,7 +308,7 @@ impl BrowserWindow {
     /// now, and the keys that are no commands.
     fn render_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let mut shown: Vec<&'static Command> = COMMANDS.iter().collect();
-        shown.retain(|c| !c.keys.is_empty() || (c.offered)(self, cx));
+        shown.retain(|c| !c.keys.is_empty() || (c.offered)(self, window, cx));
         let by_menu = shown.chunk_by(|a, b| a.group.menu() == b.group.menu());
         let commands = by_menu.map(|commands| {
             let title = Line::Title(commands[0].group.menu());
@@ -354,7 +354,10 @@ impl BrowserWindow {
         let wide = COLUMN_PX.min(lines_room(window));
         let mut drawn = Vec::new();
         for lines in columns {
-            let lines: Vec<AnyElement> = lines.iter().map(|l| self.render_line(*l, cx)).collect();
+            let lines: Vec<AnyElement> = lines
+                .iter()
+                .map(|l| self.render_line(*l, window, cx))
+                .collect();
             let column = div().flex_none().w(px(wide)).flex().flex_col();
             drawn.push(column.children(lines));
         }
@@ -380,7 +383,7 @@ impl BrowserWindow {
             .children(drawn)
     }
 
-    fn render_line(&mut self, line: Line, cx: &mut Context<Self>) -> AnyElement {
+    fn render_line(&mut self, line: Line, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let colors = self.colors();
         let drawn = div().flex_none().h(px(line.height()));
         let (id, title, keys) = match line {
@@ -424,7 +427,7 @@ impl BrowserWindow {
         let Line::Command(command) = line else {
             return row.into_any_element();
         };
-        let offered = (command.offered)(self, cx);
+        let offered = (command.offered)(self, window, cx);
         let focus = self.rows.focus.entry(title);
         let focus = focus.or_insert_with(|| cx.focus_handle().tab_index(1).tab_stop(true));
         of_chrome(row.track_focus(focus), colors)

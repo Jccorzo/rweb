@@ -24,7 +24,7 @@ use rweb_view::overlay::{OverlayKey, OverlayKind};
 use super::{BrowserWindow, Follow, TabUi, has_focus, page};
 use crate::bsp::SplitSide;
 use crate::commands::StageCommand;
-use crate::desks::StageMove;
+use crate::desks::{DockEdge, StageMove};
 use crate::find::FindBar;
 use crate::layers::{Layer, Open, Overlay};
 use crate::page::PageFrame;
@@ -66,6 +66,8 @@ actions!(
         SelectAll,
         /// Shows or hides what the URL bar's engine badge says.
         ToggleEngineInfo,
+        /// Goes to what the page of the active square asks for.
+        GoToPrompt,
         /// Shows or hides the menu of the browser's commands.
         ToggleMenu,
         /// Shows or hides the sheet of the browser's keyboard shortcuts.
@@ -103,6 +105,8 @@ pub enum Group {
     About,
     /// What the browser shows of itself.
     Browser,
+    /// Where the bar is.
+    Bar,
     /// The pages before and after a page.
     History,
     /// Which squares are on the stage, and which is the active one.
@@ -127,7 +131,7 @@ impl Group {
         match self {
             Self::Tabs | Self::Address => "File",
             Self::Edit | Self::Find => "Edit",
-            Self::Load | Self::About | Self::Browser => "View",
+            Self::Load | Self::About | Self::Browser | Self::Bar => "View",
             Self::History => "History",
             Self::Squares | Self::Place | Self::Size | Self::Lock | Self::Narrow => "Squares",
             Self::Desks => "Desks",
@@ -150,7 +154,7 @@ pub struct Command {
     /// What does it.
     pub action: fn() -> Box<dyn Action>,
     /// Whether something would come of it now. It does nothing while nothing would.
-    pub offered: fn(&BrowserWindow, &App) -> bool,
+    pub offered: fn(&BrowserWindow, &Window, &App) -> bool,
 }
 
 impl Command {
@@ -193,7 +197,7 @@ const fn command(
         keys,
         button: false,
         action,
-        offered: |_, _| true,
+        offered: |_, _, _| true,
     }
 }
 
@@ -205,7 +209,7 @@ impl Command {
     }
 
     /// The same, offered only while `offered` says so.
-    const fn when(mut self, offered: fn(&BrowserWindow, &App) -> bool) -> Self {
+    const fn when(mut self, offered: fn(&BrowserWindow, &Window, &App) -> bool) -> Self {
         self.offered = offered;
         self
     }
@@ -215,7 +219,7 @@ impl Command {
 macro_rules! on_stage {
     ($group:expr, $title:expr, $keys:expr, $does:expr) => {
         command($group, $title, $keys, || Box::new(OnStage($does)))
-            .when(|w, _| w.stage_move($does).is_some())
+            .when(|w, window, _| w.stage_move($does, window).is_some())
     };
 }
 
@@ -228,27 +232,33 @@ pub const COMMANDS: &[Command] = &{
         command(Tabs, "New Tab", &["secondary-t"], || Box::new(NewTab)).with_button(),
         // The user closes what they see. A tab in the bar has a button of its own for it.
         command(Tabs, "Close Tab", &["secondary-w"], || Box::new(CloseTab)).with_button()
-            .when(|w, _| w.front().is_some()),
+            .when(|w, _, _| w.front().is_some()),
         command(Address, "Open Location", &["secondary-l"], || Box::new(FocusUrl)).with_button(),
-        command(Edit, "Cut", &["secondary-x"], || Box::new(Cut)).when(|w, cx| w.returns_to_field(cx)),
+        command(Edit, "Cut", &["secondary-x"], || Box::new(Cut)).when(|w, _, cx| w.returns_to_field(cx)),
         command(Edit, "Copy", &["secondary-c"], || Box::new(CopySelection))
-            .when(|w, cx| w.returns_to_text(cx)),
-        command(Edit, "Paste", &["secondary-v"], || Box::new(Paste)).when(|w, cx| w.returns_to_field(cx)),
+            .when(|w, _, cx| w.returns_to_text(cx)),
+        command(Edit, "Paste", &["secondary-v"], || Box::new(Paste)).when(|w, _, cx| w.returns_to_field(cx)),
         command(Edit, "Select All", &["secondary-a"], || Box::new(SelectAll))
-            .when(|w, cx| w.returns_to_text(cx)),
+            .when(|w, _, cx| w.returns_to_text(cx)),
         command(Find, "Find", &["secondary-f"], || Box::new(super::Find)),
         command(Load, "Reload", &["secondary-r"], || Box::new(Reload)).with_button()
-            .when(|w, _| w.active().address().is_some()),
+            .when(|w, _, _| w.active().address().is_some()),
         command(Load, "Stop", &["secondary-."], || Box::new(Stop)).with_button()
-            .when(BrowserWindow::is_loading),
+            .when(|w, _, _| w.is_loading()),
+        command(About, "Go to the Permission Prompt", &[], || Box::new(GoToPrompt))
+            .when(|w, _, _| w.asks()),
         command(About, "Page Engine", &[], || Box::new(ToggleEngineInfo)).with_button(),
         command(About, "Developer Tools", &["secondary-alt-i"], || Box::new(ToggleDevtools)),
         command(Browser, "Keyboard Shortcuts", &["secondary-?"], || Box::new(ToggleShortcuts)),
         command(Browser, "Invert Light and Dark", &[], || Box::new(InvertLook)),
+        on_stage!(Bar, "Bar at Top", &[], Does::BarAt(DockEdge::Top)),
+        on_stage!(Bar, "Bar at Left", &[], Does::BarAt(DockEdge::Left)),
+        on_stage!(Bar, "Bar at Bottom", &[], Does::BarAt(DockEdge::Bottom)),
+        on_stage!(Bar, "Bar at Right", &[], Does::BarAt(DockEdge::Right)),
         command(History, "Back", &["secondary-[", "alt-left"], || Box::new(Back)).with_button()
-            .when(|w, _| w.active().history().can_go_back()),
+            .when(|w, _, _| w.active().history().can_go_back()),
         command(History, "Forward", &["secondary-]", "alt-right"], || Box::new(Forward)).with_button()
-            .when(|w, _| w.active().history().can_go_forward()),
+            .when(|w, _, _| w.active().history().can_go_forward()),
         on_stage!(Squares, "Next Square", &[], Does::NextSquare),
         on_stage!(Squares, "Dock Square or Bring Back", &["secondary-d"], Does::DockOrPull).with_button(),
         on_stage!(Squares, "This Square Alone", &[], Does::Alone).with_button(),
@@ -456,7 +466,7 @@ impl BrowserWindow {
     ) {
         // An item of the application's menus comes with no key, by which that would be known.
         self.adopt_native_focus(cx);
-        if Command::of(action).is_some_and(|c| (c.offered)(self, cx)) {
+        if Command::of(action).is_some_and(|c| (c.offered)(self, window, cx)) {
             self.leave_overlay(window, cx);
             act(self, window, cx);
         }
@@ -492,16 +502,16 @@ impl BrowserWindow {
         cx: &mut Context<Self>,
     ) {
         self.adopt_native_focus(cx);
-        if let Some(mv) = self.stage_move(command) {
+        if let Some(mv) = self.stage_move(command, window) {
             self.leave_overlay(window, cx);
             let _ = self.apply_stage(mv, cx);
         }
     }
 
-    /// The move of the stage that `command` is now, if anything would come of it.
-    fn stage_move(&self, command: StageCommand) -> Option<StageMove> {
-        let desks = self.tabs.desks();
-        command.to_move(desks, &desks.layout(self.stage, false).rects)
+    /// The move of the stage that `command` is now, if anything would come of it. The squares are where
+    /// the desks have them by now, which the last frame need not have drawn.
+    fn stage_move(&self, command: StageCommand, window: &Window) -> Option<StageMove> {
+        command.to_move(self.tabs.desks(), &self.layout_now(window).rects)
     }
 
     /// The edit command of `action` came to the browser: whether that was because an overlay is open. If
@@ -544,9 +554,15 @@ impl BrowserWindow {
     }
 
     /// Whether the page of the active square is on its way.
-    fn is_loading(&self, _: &App) -> bool {
+    fn is_loading(&self) -> bool {
         let tab = self.front().and_then(|id| self.tabs.tab(id));
         tab.is_some_and(|tab| matches!(tab.load_state(), LoadState::Loading { .. }))
+    }
+
+    /// Whether that page asks the user for something.
+    fn asks(&self) -> bool {
+        let tab = self.front().and_then(|id| self.tabs.tab(id));
+        tab.is_some_and(|tab| tab.prompt().is_some())
     }
 
     /// Whether what gets the focus in the active square when it comes back is a text field.

@@ -298,7 +298,7 @@ fn wheel(h: &Harness, cx: &mut TestAppContext, tab: TabKey, y: f32) {
     drawn(h, cx);
 }
 
-const ANSWERS: [&str; 3] = ["prompt-deny", "prompt-allow-page", "prompt-allow-session"];
+pub(super) const ANSWERS: [&str; 3] = ["prompt-deny", "prompt-allow-page", "prompt-allow-session"];
 
 #[gpui_kit::test]
 async fn a_prompt_can_be_read_and_answered_in_the_smallest_square(cx: &mut TestAppContext) {

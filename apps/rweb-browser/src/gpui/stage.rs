@@ -200,7 +200,6 @@ impl BrowserWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let stage = self.stage_rect(window);
-        self.stage = stage;
         let framed = self.is_framed();
         self.layout = self.layout_now(window);
         // How high the stage can be at all, which the one square on it can not be more than.
