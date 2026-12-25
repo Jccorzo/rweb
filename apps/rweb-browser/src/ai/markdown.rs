@@ -2,13 +2,14 @@
 //!
 //! What an AI service writes is as little trusted as a page. A block nests at most [`MAX_DEPTH`]
 //! deep: what is deeper joins what it is in. A link leads only where the browser opens an address
-//! ([`Address::parse`]); another is its text. An image is never loaded, for its URL can carry
+//! ([`address_of_link`]); another is its text. An image is never loaded, for its URL can carry
 //! what the service was told to a server of someone else's: it is a link with the text that stands
 //! for it. HTML is the text it is written as.
 
 use pulldown_cmark::{Alignment as Column, CodeBlockKind, Event, Options, Parser, Tag};
 use rweb::doc::{Alignment, CodeBlock, DocBlock, InlineSpan, ListBlock, TableBlock, TableCell};
 
+use super::{MAX_TITLE_BYTES, shortened};
 use crate::address::Address;
 
 /// How many parts of a text are open at once, the whole text among them: how deep its blocks, and
@@ -262,7 +263,10 @@ fn kind(tag: Tag<'_>) -> Kind {
         Tag::Emphasis => Kind::Emphasis,
         Tag::Strong => Kind::Strong,
         Tag::Strikethrough => Kind::Struck,
-        Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. } => Kind::Link(leads(&dest_url)),
+        Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. } => {
+            let leads = address_of_link(&dest_url).is_ok();
+            Kind::Link(leads.then(|| dest_url.to_string()))
+        }
         // The others are not asked for; each is a paragraph of its text.
         Tag::Paragraph
         | Tag::FootnoteDefinition(_)
@@ -275,10 +279,16 @@ fn kind(tag: Tag<'_>) -> Kind {
     }
 }
 
-/// Where a link to `url` leads: an absolute URL the browser opens. An answer is on no site, so a
-/// relative one leads nowhere.
-fn leads(url: &str) -> Option<String> {
-    (url.contains("://") && Address::parse(url).is_ok()).then(|| url.to_owned())
+/// Where link `href` of an answer leads, or why nowhere. An answer is on no site, so there is nothing
+/// that what it names could be relative to: it is a whole URL the browser opens, or no address.
+pub(crate) fn address_of_link(href: &str) -> Result<Address, String> {
+    if !href.contains("://") {
+        let href = shortened(href, MAX_TITLE_BYTES);
+        return Err(format!(
+            "`{href}` is not a whole address, and an answer has none that would complete it"
+        ));
+    }
+    Address::parse(href).map_err(|refused| refused.0)
 }
 
 #[cfg(test)]

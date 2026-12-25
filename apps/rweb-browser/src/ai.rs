@@ -46,7 +46,7 @@ use rweb_runtime::transport::{Body, FetchError, Fetcher, LocalFuture, Request, R
 use crate::net::ThreadedFetcher;
 use crate::providers::{AiService, ProviderId, Secret, SecretLookup};
 
-pub(crate) use markdown::blocks;
+pub(crate) use markdown::{address_of_link, blocks};
 pub use wire::MAX_EVENT_BYTES;
 use wire::{AnswerDecoder, Side};
 
