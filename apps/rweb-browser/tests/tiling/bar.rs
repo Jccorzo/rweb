@@ -2198,6 +2198,43 @@ async fn delete_closes_the_tab_the_keyboard_is_on_and_goes_on_to_the_next(cx: &m
     assert!(is_typing(&h, cx, left[0]));
 }
 
+#[gpui_kit::test]
+async fn a_press_on_the_button_of_a_pill_is_none_on_the_pill(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft"]).await;
+    let one = tabs[0];
+    let docked = open_tabs(&h, cx, 2);
+    stage(&h, cx, StageMove::Solo(one));
+    let places = |h: &Harness, cx: &mut TestAppContext, tab: TabKey| {
+        drawn(h, cx);
+        h.frame(cx, |w, _| {
+            let pill = w.within(("pill", tab));
+            let close = pill.find(("pill-close", tab)).bounds().center();
+            (close, pill.find("pill-title").bounds().center())
+        })
+    };
+    // Let go beside it on the pill it does nothing but end the typing of an address.
+    push(&h, cx, one, "url");
+    let (close, title) = places(&h, cx, docked[0]);
+    mouse(&h, cx, close, MouseButton::Left, true);
+    mouse(&h, cx, title, MouseButton::Left, false);
+    rest(&h, cx);
+    assert_eq!((on_screen(&h, cx), active(&h, cx)), (vec![one], one));
+    assert_eq!(in_the_bar(&h, cx).len(), 3);
+    assert!(!is_typing(&h, cx, one));
+    // Nor does one on the pill close the tab.
+    mouse(&h, cx, title, MouseButton::Left, true);
+    mouse(&h, cx, close, MouseButton::Left, false);
+    rest(&h, cx);
+    assert_eq!(on_screen(&h, cx), [docked[0]]);
+    assert_eq!(in_the_bar(&h, cx).len(), 3);
+    // The middle button closes it there as it does anywhere on the pill.
+    let (close, _) = places(&h, cx, docked[1]);
+    mouse(&h, cx, close, MouseButton::Middle, true);
+    mouse(&h, cx, close, MouseButton::Middle, false);
+    assert_eq!(in_the_bar(&h, cx), [one, docked[0]]);
+}
+
 // --- What moves ---------------------------------------------------------------------------------
 
 /// How the corners of a framed square are, and its border, in pixels.

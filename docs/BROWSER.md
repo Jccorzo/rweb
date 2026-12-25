@@ -810,7 +810,9 @@ closed, web views shown and hidden, timers set, a search result loaded.
   left there.
 - **A click on a pill** makes its square the active one. A docked tab comes in the place of the one square
   there is, or beside several (`Desks::to_show`); with command (control on Linux) held it comes beside in
-  any case. A click on a dot brings that desk to the front, with its squares and what was active on it.
+  any case. A click on a dot brings that desk to the front, with its squares and what was active on it. The
+  button that closes a tab is no part of its pill to the pointer: a press on it that is let go beside it
+  does nothing.
 - **What a tab waits for** shows on its pill while it is not on screen: a bright dot when its page asks for a
   permission, a faint one while it loads (`Tabs::meanwhile`). The request waits, and nothing is granted.
   The dot of a desk has a ring while a page there asks (`Tabs::asks_on`). A locked tab has a shield. These

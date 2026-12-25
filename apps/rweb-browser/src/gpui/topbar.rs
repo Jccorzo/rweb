@@ -14,8 +14,8 @@ use std::time::Duration;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Bounds, BoxShadow, ClickEvent, Context, Hsla, KeyDownEvent, Pixels, Rgba,
-    ScrollHandle, SharedString, TestSupportExt as _, Window, canvas, div, px, rgba,
+    AnyElement, Bounds, BoxShadow, ClickEvent, Context, Hsla, KeyDownEvent, MouseButton, Pixels,
+    Rgba, ScrollHandle, SharedString, TestSupportExt as _, Window, canvas, div, px, rgba,
 };
 
 use super::BrowserWindow;
@@ -348,6 +348,14 @@ impl BrowserWindow {
         let close = sign_button(("pill-close", id), "×", "Close tab", written)
             // The keyboard closes a tab from its pill.
             .tab_stop(false)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    // It is no press of the pill: that would show the tab if it were let go beside this.
+                    this.chrome_pressed(window, cx);
+                    cx.stop_propagation();
+                }),
+            )
             .size(px(18.))
             .rounded_full()
             .when(!active, |d| {
@@ -355,10 +363,7 @@ impl BrowserWindow {
                     .group_hover(PILL, |s| s.opacity(1.))
                     .focus_visible(move |s| s.opacity(1.).border_color(written.text))
             })
-            .on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.close_tab_of(id, window, cx);
-            }));
+            .on_click(cx.listener(move |this, _, window, cx| this.close_tab_of(id, window, cx)));
         let element = div()
             .id(("pill", id))
             .test_support()
