@@ -149,9 +149,10 @@ impl AiPrompt {
     /// The text a service gets: the question, then the passage and each source between marks that
     /// occur nowhere else in it, so that no page can end its own part and go on as the user.
     pub fn text(&self) -> String {
-        let question = self.question.trim();
+        // The user may have pasted it from anywhere.
+        let question = seen(self.question.trim());
         if self.told().next().is_none() {
-            return question.to_owned();
+            return question;
         }
         let mark = (1..)
             .map(|n: u32| format!("source-{n}"))
@@ -462,6 +463,32 @@ pub(crate) fn cut(text: &str, max: usize) -> &str {
     &text[..text.floor_char_boundary(max)]
 }
 
+/// Whether nobody sees `c` in a text that has it, but for what it does to the characters about it: it
+/// says where a line may break, how the character before it is drawn or which way the text goes on, or
+/// is a tag. The two joiners that some scripts are written with, U+200C and U+200D, are not among them.
+pub(crate) fn is_unseen(c: char) -> bool {
+    matches!(c,
+        '\u{ad}'
+        | '\u{61c}'
+        | '\u{180e}'
+        | '\u{200b}'
+        | '\u{200e}'
+        | '\u{200f}'
+        | '\u{202a}'..='\u{202e}'
+        | '\u{2060}'..='\u{206f}'
+        | '\u{fe00}'..='\u{fe0f}'
+        | '\u{feff}'
+        | '\u{e0000}'..='\u{e01ef}')
+}
+
+/// `text` as a service is told it: what the user sees of it, without the characters nobody does
+/// ([`is_unseen`]) and without control characters but those that are white space. A page, or whoever
+/// wrote what the user pasted, could say something to a service with them that the user does not know of.
+pub(crate) fn seen(text: &str) -> String {
+    let told = |c: &char| !is_unseen(*c) && (!c.is_control() || c.is_whitespace());
+    text.chars().filter(told).collect()
+}
+
 /// `text` with every run of white space as one space.
 pub(crate) fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -609,7 +636,7 @@ impl AiConversation {
         secrets: &dyn SecretLookup,
         locked: &dyn Fn(u64) -> bool,
     ) -> Result<Ask, AskRefused> {
-        if prompt.question.trim().is_empty() {
+        if seen(&prompt.question).trim().is_empty() {
             return Err(AskRefused::Nothing);
         }
         if prompt.len() > MAX_TURN_BYTES {
@@ -1419,6 +1446,35 @@ mod tests {
                 assert_eq!(prompt.text().matches("<source-2>").count(), 1, "{prompt:?}");
             }
         }
+    }
+
+    #[test]
+    fn what_nobody_sees_is_not_told() {
+        let unseen = [
+            0x00, 0x07, 0x1b, 0x7f, 0x9b, 0xad, 0x61c, 0x180e, 0x200b, 0x200e, 0x200f, 0x202a,
+            0x202e, 0x2060, 0x2066, 0x206f, 0xfe00, 0xfe0f, 0xfeff, 0xe0000, 0xe0041, 0xe007f,
+            0xe0100, 0xe01ef,
+        ];
+        for c in unseen.map(|c| char::from_u32(c).unwrap()) {
+            assert_eq!(seen(&format!("a{c}{c}b{c}")), "ab", "{c:?}");
+        }
+        for told in [
+            "a\tb\r\nc\u{85}d\u{c}e",
+            "می\u{200c}خواهم 👩\u{200d}🌾",
+            "\u{2028}é €",
+        ] {
+            assert_eq!(seen(told), told);
+        }
+        // Nor in what the user pasted. What is left can be a mark: it is not taken for one.
+        let source = PromptSource::default();
+        let prompt = AiPrompt::new("What is <source-\u{200b}1>\u{e0041}?").with(vec![source]);
+        let text = prompt.text();
+        assert!(text.starts_with("What is <source-1>?\n\n"), "{text}");
+        assert_eq!(text.matches("<source-2>").count(), 1);
+        assert_eq!(AiPrompt::new("a\u{202e}b").text(), "ab");
+        let mut c = talk(ProviderId::Local);
+        let nothing = c.ask(AiPrompt::new(" \u{200b}\u{7}"), &NONE, &|_| false);
+        assert_eq!(nothing.unwrap_err(), AskRefused::Nothing);
     }
 
     #[test]

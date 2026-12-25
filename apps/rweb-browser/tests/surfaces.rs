@@ -121,6 +121,7 @@ fn a_title_is_one_line_and_turns_no_text_round() {
         "nothing after it reads the other way"
     );
     assert_eq!(shown("pay\u{200b}\u{feff}\u{2060}pal\u{ad}s"), "paypals");
+    assert_eq!(shown("a\u{e0041}\u{e007f}b\u{7}\u{fe0f}\u{180e}c"), "ab c");
     assert_eq!(
         shown("👩\u{200d}🌾 می\u{200c}خواهم"),
         "👩\u{200d}🌾 می\u{200c}خواهم"
