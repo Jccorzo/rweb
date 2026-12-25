@@ -104,13 +104,19 @@
 //!
 //! Escape closes one thing at a time, before anything that has the focus hears of it
 //! ([`crate::layers::Open::first`] says which): what is dragged is given up, the overlay closes, what the
-//! page with the focus has open, find, an address being typed. With nothing open it goes on to what has
-//! the focus.
+//! page with the focus has open, find, an address being typed. With nothing open it gives the page the
+//! keyboard back from a button of the browser's, and else goes on to what has the focus.
+//!
+//! A document has the focus as soon as it is there and nothing else has. F6 goes from there round the parts
+//! of the window ([`crate::around::Part`]), and in the bar the arrows go along the desks and along the tabs,
+//! of each of which Tab stops at one. The square with the focus is the active one, also while a button in its
+//! header has it, so a command is for that.
 //!
 //! While a dialog, popover or menu of the page is open and the page has the focus, the keys that do
 //! something in one (section 18) do that first, before any shortcut: what they do is
 //! [`rweb_view::Controls::overlay_key`]'s to say. The window's own shortcuts all hold command or
-//! control, and none of those keys does, so the way out of a page is always there.
+//! control, or are function keys, and none of those keys does or is, so the way out of a page is always
+//! there.
 
 mod around;
 mod gestures;
