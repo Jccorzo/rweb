@@ -8,13 +8,15 @@
 //! # Layout
 //!
 //! From the top: the tab strip; the stage; the devtools drawer. On the stage is one square for each
-//! tab on screen ([`crate::desks::Desks::on_screen`]). In a square, from the top: the toolbar (back,
-//! forward, reload or stop, the security state, the URL bar with the origin in bold, find and
-//! devtools); the permission prompt and the granted-permission pills; the notice line; the find
-//! bar, in the active one; the page area. The chrome is drawn by the browser only. The page area
-//! comes after it and clips what the page draws, its open dialogs, popovers and menus too, and a
-//! page's styles have no positioning, so a page cannot draw over the chrome or imitate a prompt
-//! there.
+//! tab on screen ([`crate::desks::Desks::on_screen`]). In a square, from the top: its header, with as
+//! much as its width has room for ([`crate::header`]): back, forward, reload or stop, the engine's
+//! badge, the security state, the address with the host in bold, find and devtools, and what is done
+//! with the square (the lock, alone or spread, into the bar); the permission prompt; the
+//! granted-permission pills; the notice line; the find bar, in the active one; the page area. Where a
+//! square is low the page area gives way to those rows, then the pills and the notice do, and the
+//! prompt scrolls in what is left. The chrome is drawn by the browser only. The page area comes after
+//! it and clips what the page draws, its open dialogs, popovers and menus too, and a page's styles have
+//! no positioning, so a page cannot draw over the chrome or imitate a prompt there.
 //!
 //! # The stage
 //!
@@ -769,8 +771,7 @@ impl BrowserWindow {
             if self.ui.contains_key(&id) {
                 continue;
             }
-            let url =
-                cx.new(|cx| InputState::new(window, cx).placeholder("Search or type an address"));
+            let url = cx.new(|cx| InputState::new(window, cx).placeholder(tile::ADDRESS_HINT));
             let typed = cx.subscribe_in(&url, window, move |this, url, ev, window, cx| {
                 this.on_url_event(id, url, ev, window, cx)
             });
@@ -1082,9 +1083,9 @@ impl BrowserWindow {
             .gap(px(4.))
             .px(px(6.))
             .py(px(4.))
-            .when(self.is_framed(), |d| {
-                d.flex_none().h(px(theme::BAR_PX)).overflow_hidden()
-            })
+            .flex_none()
+            .h(px(theme::BAR_PX))
+            .overflow_hidden()
             .on_any_mouse_down(cx.listener(|w, _, window, cx| w.chrome_pressed(window, cx)))
             .children(tabs)
             .child(
@@ -1112,6 +1113,7 @@ impl BrowserWindow {
                 .child(
                     div()
                         .w(px(240.))
+                        .text_color(theme::on_paper().text)
                         .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
                         .child(Input::new(&self.find_input)),
                 )

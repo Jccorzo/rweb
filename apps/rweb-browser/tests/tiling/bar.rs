@@ -1,0 +1,415 @@
+//! The header of a square: what it shows in the room it has, and what its buttons do and to which square.
+
+use rweb_browser::desks::DockEdge;
+
+use super::*;
+
+/// The parts of a header that can be told by their ids, from the left.
+const PARTS: [&str; 13] = [
+    "back",
+    "forward",
+    "reload",
+    "engine-badge",
+    "security",
+    "url-host",
+    "url-path",
+    "handle",
+    "find",
+    "devtools-toggle",
+    "lock",
+    "solo",
+    "dock",
+];
+
+fn resize(h: &Harness, cx: &mut TestAppContext, width: f32, height: f32) {
+    cx.simulate_window_resize(h.window, size(px(width), px(height)));
+    cx.run_until_parked();
+    drawn(h, cx);
+}
+
+/// Gives the first half of the split at `path` this much of its room.
+fn split(h: &Harness, cx: &mut TestAppContext, path: &[bool], ratio: f32) {
+    let path = path.to_vec();
+    stage(h, cx, StageMove::Resize { path, ratio });
+}
+
+fn on_screen(h: &Harness, cx: &mut TestAppContext) -> Vec<TabKey> {
+    h.update(cx, |w, _| w.tabs().desks().on_screen())
+}
+
+fn is_locked(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> bool {
+    h.update(cx, |w, _| w.tabs().desks().is_locked(tab))
+}
+
+fn is_typing(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> bool {
+    h.update(cx, |w, _| w.tabs().tab(tab).unwrap().typing().is_text())
+}
+
+/// Where element `id` of square `tab` is, if it is there.
+fn at(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    tab: TabKey,
+    id: &'static str,
+) -> Option<Bounds<Pixels>> {
+    in_square(h, cx, tab, |s, _| s.try_find(id).map(|e| e.bounds()))
+}
+
+fn label(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'static str) -> String {
+    in_square(h, cx, tab, |s, _| {
+        s.find(id).label().unwrap_or_default().to_owned()
+    })
+}
+
+/// Clicks button `id` of the browser's in square `tab`, as a user does.
+fn push(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'static str) {
+    in_square(h, cx, tab, |s, cx| s.click(id, cx));
+    drawn(h, cx);
+}
+
+/// How strong the border around button `id` of square `tab` is: 1 while the keyboard has it.
+fn border(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'static str) -> f32 {
+    drawn(h, cx);
+    h.frame(cx, |w, _| {
+        let at = w.within(("square", tab)).find(id).bounds();
+        let borders = boxes_at(w, at);
+        borders.iter().map(|q| q.border_color.a).fold(0., f32::max)
+    })
+}
+
+/// Goes on with Tab until button `id` of square `tab` has the keyboard.
+fn tab_to(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'static str) {
+    for _ in 0..80 {
+        h.press(cx, "tab", 1);
+        if border(h, cx, tab, id) > 0.99 {
+            return;
+        }
+    }
+    panic!("Tab does not come to {id}");
+}
+
+#[gpui_kit::test]
+async fn a_header_is_there_however_small_the_square(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft", "/tall"]).await;
+    let small = tabs[0];
+    // How wide the window is, how much of it the square has, and what goes in its header when there is
+    // that little room.
+    let sizes: [(f32, f32, &[&str]); 9] = [
+        (1400., 0.5, &[]),
+        (1000., 0.5, &["find", "devtools-toggle"]),
+        (1000., 0.48, &["dock"]),
+        (1000., 0.45, &["solo"]),
+        // The room to take hold of it is not kept any more.
+        (1000., 0.41, &[]),
+        (1000., 0.36, &["url-path"]),
+        (1000., 0.3, &["back", "forward", "reload"]),
+        (1000., 0.18, &["security"]),
+        (800., 0.18, &[]),
+    ];
+    let mut gone = Vec::new();
+    for (width, ratio, goes) in sizes {
+        gone.extend(goes);
+        resize(&h, cx, width, 700.);
+        split(&h, cx, &[], ratio);
+        let case = format!("{ratio} of {width}");
+        in_square(&h, cx, small, |s, _| {
+            let (header, page) = (s.find("header").bounds(), s.find("page").bounds());
+            assert_eq!(header.size.height, px(34.), "{case}");
+            assert_eq!((header.left(), header.right()), (page.left(), page.right()));
+            assert_eq!(header.bottom(), page.top());
+            let mut from = header.left();
+            for id in PARTS {
+                let part = s.try_find(id).map(|part| part.bounds());
+                assert_eq!(part.is_none(), gone.contains(&id), "{id} at {case}");
+                let Some(part) = part else { continue };
+                assert!(part.left() >= from, "{id} at {case}");
+                assert!(part.right() <= header.right(), "{id} at {case}");
+                assert!((part.center().y - header.center().y).abs() <= px(1.));
+                from = part.right();
+            }
+            assert!(s.find("url-host").bounds().size.width > px(20.), "{case}");
+            if s.try_find("solo").is_some() {
+                assert!(s.find("handle").bounds().size.width >= px(40.), "{case}");
+            }
+        });
+    }
+    // Nor does one go where the square is low.
+    resize(&h, cx, 1000., 130.);
+    assert_eq!(at(&h, cx, small, "header").unwrap().size.height, px(34.));
+
+    // Alone on the stage it has all of its width.
+    stage(&h, cx, StageMove::Solo(small));
+    for (width, has_tools) in [(1000., true), (500., false)] {
+        resize(&h, cx, width, 700.);
+        assert_eq!(at(&h, cx, small, "find").is_some(), has_tools);
+        assert_eq!(at(&h, cx, small, "header").unwrap().size.width, px(width));
+    }
+}
+
+#[gpui_kit::test]
+async fn a_load_moves_nothing_in_a_header(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/tall", "/draft"]).await;
+    let tab = tabs[1];
+    let slow = format!("/slow{}", "/and/slow".repeat(20));
+    for (ratio, stands_for_reload) in [(0.5, true), (0.82, false)] {
+        split(&h, cx, &[], ratio);
+        let lefts = |h: &Harness, cx: &mut TestAppContext| {
+            ["engine-badge", "url-host", "lock"].map(|id| at(h, cx, tab, id).unwrap().left())
+        };
+        let (was, reload) = (lefts(&h, cx), at(&h, cx, tab, "reload"));
+        assert!(at(&h, cx, tab, "stop").is_none());
+        let (answer, _body) = scripted::Answer::fed();
+        server.answer(&slow, answer);
+        go(&h, cx, &slow);
+        cx.run_until_parked();
+        assert_eq!(lefts(&h, cx), was);
+        // A long path does not take the room there is to take hold of the square.
+        let handle = at(&h, cx, tab, "handle").unwrap().size.width;
+        assert_eq!(handle >= px(40.), stands_for_reload, "{handle:?}");
+        let stop = at(&h, cx, tab, "stop").expect("a button that stops it");
+        assert!(at(&h, cx, tab, "reload").is_none());
+        match stands_for_reload {
+            true => assert_eq!(Some(stop), reload),
+            false => assert!(stop.left() > was[1] && stop.right() < was[2]),
+        }
+        // A line along the lower edge says how far it has come.
+        assert_eq!(label(&h, cx, tab, "url-progress"), "connecting");
+        let header = at(&h, cx, tab, "header").unwrap();
+        let line = at(&h, cx, tab, "url-progress").unwrap();
+        assert_eq!(line.size.height, px(2.));
+        assert_eq!((line.left(), line.right()), (header.left(), header.right()));
+        assert_eq!(line.bottom(), header.bottom() - px(1.));
+        push(&h, cx, tab, "stop");
+        assert!(at(&h, cx, tab, "stop").is_none());
+        assert!(at(&h, cx, tab, "url-progress").is_none());
+    }
+}
+
+#[gpui_kit::test]
+async fn what_went_wrong_stands_where_the_path_was(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/tall", "/draft"]).await;
+    let tab = tabs[1];
+    let host = at(&h, cx, tab, "url-host").unwrap();
+    assert!(at(&h, cx, tab, "url-path").is_some());
+    let address = format!("ftp://{}", "never-heard-of".repeat(40));
+    let error = h.update(cx, |w, cx| {
+        w.submit(&address, cx);
+        match w.active().url_bar() {
+            rweb_browser::urlbar::UrlBar::Failed { error } => error,
+            bar => panic!("{bar:?}"),
+        }
+    });
+    // All of it for who cannot see it, and on the line as much as there is room for.
+    assert!(error.len() > 100, "{error}");
+    assert_eq!(label(&h, cx, tab, "url-error"), error);
+    assert!(at(&h, cx, tab, "url-path").is_none());
+    assert_eq!(at(&h, cx, tab, "url-host"), Some(host));
+    let line = at(&h, cx, tab, "url-error").unwrap();
+    let lock = at(&h, cx, tab, "lock").unwrap();
+    assert!(line.left() >= host.right() && line.right() < lock.left());
+    assert!(line.size.width > px(40.) && line.size.height < px(24.));
+    assert!(at(&h, cx, tab, "retry").is_none(), "nothing to try again");
+}
+
+#[gpui_kit::test]
+async fn the_history_shows_for_the_pointer_and_for_the_keyboard(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft"]).await;
+    let tab = tabs[0];
+    // How strong what the pointer makes of a button is.
+    let ground = |h: &Harness, cx: &mut TestAppContext, id: &'static str| {
+        in_square(h, cx, tab, |s, cx| s.hover(id, cx));
+        drawn(h, cx);
+        h.frame(cx, |w, _| {
+            let at = w.within(("square", tab)).find(id).bounds();
+            let bounds = at.scale(w.scale_factor());
+            let quads = w.painted_quads().into_iter();
+            let quads = quads.filter(|q| q.bounds == bounds);
+            let ground = quads.filter_map(|q| q.background.as_solid());
+            ground.map(|color| color.a).fold(0., f32::max)
+        })
+    };
+    let whole = ground(&h, cx, "lock");
+    assert!(whole > 0.);
+    assert_eq!(ground(&h, cx, "reload"), whole);
+    // One that leads nowhere is fainter, and says so to the keyboard too.
+    let faint = ground(&h, cx, "back");
+    assert!(faint > 0. && faint < whole / 2., "{faint} of {whole}");
+    tab_to(&h, cx, tab, "reload");
+    h.press(cx, "shift-tab", 2);
+    let faint = border(&h, cx, tab, "back");
+    assert!(faint > 0. && faint < 0.5, "{faint}");
+    // And one that leads somewhere is not.
+    fixture::serve_page(&server, "/tall", "/tall", CapabilityMask::EMPTY);
+    go(&h, cx, "/tall");
+    h.ready(cx).await;
+    tab_to(&h, cx, tab, "back");
+    fixture::serve_page(&server, "/draft", "/draft", CapabilityMask::EMPTY);
+    h.press(cx, "enter", 1);
+    h.ready(cx).await;
+    let path = h.update(cx, |w, _| w.active().address().map(|a| a.path.clone()));
+    assert_eq!(path.as_deref(), Some("/draft"));
+}
+
+#[gpui_kit::test]
+async fn a_button_of_the_chrome_leaves_the_focus_where_it_was(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/tall", "/draft"]).await;
+    let tab = tabs[1];
+    resize(&h, cx, 1400., 700.);
+    let buttons = ["lock", "engine-badge", "engine-badge", "devtools-toggle"];
+    click(&h, cx, tab, "draft");
+    h.press(cx, "home", 1);
+    h.press(cx, "right", 2);
+    let field = field_with_focus(&h, cx);
+    let caret = in_field(&h, cx, &field);
+    assert_eq!(caret.2, 2..2);
+    for id in buttons {
+        push(&h, cx, tab, id);
+        assert_eq!(field_with_focus(&h, cx), field, "{id}");
+        assert_eq!(in_field(&h, cx, &field), caret, "{id}");
+    }
+    h.types(cx, "x");
+    assert_eq!(in_field(&h, cx, &field).0, "fixrst");
+
+    // In the find field too.
+    h.press(cx, "secondary-f", 1);
+    let query = |h: &Harness, cx: &mut TestAppContext| {
+        h.update(cx, |w, _| match w.find_bar() {
+            FindBar::Open { query, .. } => Some(query.clone()),
+            FindBar::Closed => None,
+        })
+    };
+    h.types(cx, "a");
+    for id in buttons {
+        push(&h, cx, tab, id);
+    }
+    h.types(cx, "b");
+    assert_eq!(query(&h, cx).as_deref(), Some("ab"));
+
+    // An address being typed is left.
+    push(&h, cx, tab, "url");
+    assert!(is_typing(&h, cx, tab));
+    push(&h, cx, tab, "lock");
+    assert!(!is_typing(&h, cx, tab));
+}
+
+#[gpui_kit::test]
+async fn a_header_pressed_gives_its_square_what_had_the_focus_in_it(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft"; 2]).await;
+    let [one, two] = tabs[..] else { panic!() };
+    click(&h, cx, one, "draft");
+    h.press(cx, "home", 1);
+    h.press(cx, "right", 2);
+    let field = field_with_focus(&h, cx);
+    let caret = in_field(&h, cx, &field);
+    click(&h, cx, two, "draft");
+    assert_ne!(field_with_focus(&h, cx), field);
+    // What is left of a header has nothing on it, and an address is no place for the focus until it is
+    // clicked.
+    for id in ["handle", "lock"] {
+        push(&h, cx, one, id);
+        assert_eq!(active(&h, cx), one);
+        assert_eq!(field_with_focus(&h, cx), field);
+        assert_eq!(in_field(&h, cx, &field), caret);
+        click(&h, cx, two, "draft");
+    }
+}
+
+#[gpui_kit::test]
+async fn the_buttons_of_a_header_do_what_they_say(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft"]).await;
+    let one = tabs[0];
+    assert!(at(&h, cx, one, "solo").is_none(), "it is alone already");
+    fixture::serve_page(&server, "/tall", "/tall", CapabilityMask::EMPTY);
+    let two = beside(&h, cx, "/tall").await;
+    resize(&h, cx, 1400., 700.);
+    let by_mouse: fn(&Harness, &mut TestAppContext, TabKey, &'static str) = push;
+    let by_keyboard = |h: &Harness, cx: &mut TestAppContext, tab, id| {
+        tab_to(h, cx, tab, id);
+        h.press(cx, "enter", 1);
+        drawn(h, cx);
+    };
+    for push in [by_mouse, by_keyboard] {
+        stage(&h, cx, StageMove::Focus(two));
+        assert!(label(&h, cx, one, "lock").starts_with("Lock this page"));
+        push(&h, cx, one, "lock");
+        assert!(is_locked(&h, cx, one) && !is_locked(&h, cx, two));
+        assert_eq!(label(&h, cx, one, "lock"), "Unlock this page");
+        push(&h, cx, one, "lock");
+        assert!(!is_locked(&h, cx, one));
+
+        stage(&h, cx, StageMove::Focus(two));
+        assert_eq!(label(&h, cx, one, "solo"), "Show this square alone");
+        push(&h, cx, one, "solo");
+        assert_eq!((on_screen(&h, cx), active(&h, cx)), (vec![one], one));
+        assert!(label(&h, cx, one, "solo").starts_with("Spread"));
+        push(&h, cx, one, "solo");
+        assert_eq!(on_screen(&h, cx).len(), 2);
+
+        push(&h, cx, one, "dock");
+        assert_eq!((on_screen(&h, cx), active(&h, cx)), (vec![two], two));
+        stage(&h, cx, StageMove::Spread);
+        assert_eq!(on_screen(&h, cx).len(), 2);
+    }
+    // The bar may be at any edge, and the button that goes there stays where it is.
+    let dock = at(&h, cx, one, "dock");
+    stage(&h, cx, StageMove::SetDockEdge(DockEdge::Bottom));
+    assert_eq!(at(&h, cx, one, "dock"), dock);
+}
+
+#[gpui_kit::test]
+async fn a_button_of_a_header_acts_for_its_own_square(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft", "/tall"]).await;
+    let [one, two] = tabs[..] else { panic!() };
+    resize(&h, cx, 1400., 700.);
+    let press = |h: &Harness, cx: &mut TestAppContext, id: &'static str| {
+        let button = at(h, cx, one, id).unwrap().center();
+        click_while_active_goes_to(h, cx, button, two);
+    };
+    press(&h, cx, "lock");
+    assert!(is_locked(&h, cx, one) && !is_locked(&h, cx, two));
+    fixture::serve_page(&server, "/draft", "/draft", CapabilityMask::EMPTY);
+    press(&h, cx, "reload");
+    cx.run_until_parked();
+    let asked = ["/draft", "/tall"].map(|path| server.requests_to(path));
+    assert_eq!(asked, [2, 1]);
+    press(&h, cx, "engine-badge");
+    assert!(at(&h, cx, one, "engine-info").is_some());
+    push(&h, cx, one, "engine-info-close");
+    // These two are about the active square: theirs is, then.
+    press(&h, cx, "devtools-toggle");
+    assert_eq!(active(&h, cx), one);
+    assert!(h.update(cx, |w, _| w.devtools().is_open()));
+    let find_is_open = |h: &Harness, cx: &mut TestAppContext| {
+        h.update(cx, |w, _| matches!(w.find_bar(), FindBar::Open { .. }))
+    };
+    press(&h, cx, "find");
+    assert_eq!(active(&h, cx), one);
+    assert!(find_is_open(&h, cx));
+    // Also when the keyboard comes to it from another square.
+    stage(&h, cx, StageMove::Focus(two));
+    assert!(!find_is_open(&h, cx));
+    tab_to(&h, cx, one, "find");
+    assert_eq!(active(&h, cx), two);
+    h.press(cx, "enter", 1);
+    assert_eq!(active(&h, cx), one);
+    h.types(cx, "x");
+    let query = h.update(cx, |w, _| match w.find_bar() {
+        FindBar::Open { query, .. } => Some(query.clone()),
+        FindBar::Closed => None,
+    });
+    assert_eq!(query.as_deref(), Some("x"), "and its field has the focus");
+
+    press(&h, cx, "solo");
+    assert_eq!(on_screen(&h, cx), [one]);
+    stage(&h, cx, StageMove::Spread);
+    press(&h, cx, "dock");
+    assert_eq!(on_screen(&h, cx), [two]);
+}
