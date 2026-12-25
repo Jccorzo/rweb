@@ -23,6 +23,7 @@ use super::theme::{
 };
 use super::{BrowserWindow, TabModels, images, page, scroll};
 use crate::address::{Address, Security};
+use crate::ai::Act;
 use crate::desks::{DockEdge, StageMove};
 use crate::header::{HANDLE_PX, HeaderPart, HeaderRoom};
 use crate::scroll::{AreaId, Axis};
@@ -68,8 +69,7 @@ impl BrowserWindow {
         };
         if let (PageView::Conversation, Some(conversation)) = (&view, tab.conversation()) {
             ui.show_conversation(conversation, tab.revision().talk, cx);
-            let document = ui.document.clone();
-            return self.with_offer(id, document, cx);
+            return self.render_talk(id, cx);
         }
         ui.leave_conversation(cx);
         let (page, output, banner) = match view {
@@ -384,9 +384,10 @@ impl BrowserWindow {
     ) -> Option<AnyElement> {
         let colors = self.colors();
         if let Some(conversation) = tab.conversation() {
-            let again = sign_button("reload", "↻", "Ask again", colors).on_click(cx.listener(
-                move |this, event, window, cx| this.again_pressed(id, event, window, cx),
-            ));
+            let again =
+                sign_button("reload", "↻", Act::TryAgain.label(), colors).on_click(cx.listener(
+                    move |this, event, window, cx| this.again_pressed(id, event, window, cx),
+                ));
             return (conversation.can_retry()).then(|| again.into_any_element());
         }
         let reload = sign_button("reload", "↻", "Reload", colors).on_click(

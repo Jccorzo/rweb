@@ -1,5 +1,6 @@
 //! A conversation with an AI service in the window: the request of each question and what ends it, the
-//! document it is drawn as, and below that the field of the next question.
+//! document it is drawn as, and below that the field of the next question. How it stands is said in a strip
+//! between the two ([`super::standing`]).
 //!
 //! What may be asked and what goes with it is [`crate::tabs::Tabs`]' to decide, and the conversation keeps
 //! what was said ([`AiConversation`]). The window sends the [`Ask`] it gets and hands back what comes of
@@ -29,6 +30,13 @@
 //! service gets, and what it has from before. All of it is made of the same answers of the models
 //! ([`crate::tabs::Tabs::chips`], [`crate::tabs::Tabs::goes`]), for which nothing is read.
 //!
+//! # Where its reader is
+//!
+//! A new question goes to the top of the view, and an answer that comes moves nobody. Nor does what comes and
+//! goes below the view: the strip, a line, a field that has fewer lines. The view gets the room it had again
+//! without the text coming down for that ([`Reading`]). While an answer comes a mark stands behind the last
+//! word of it. It is drawn over the document and is not in it, so that nobody copies it.
+//!
 //! # A selected passage
 //!
 //! Over a document, that of a page or a conversation, are two buttons while a passage of it is selected
@@ -41,16 +49,16 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::time::Duration;
 
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::Sizable as _;
+use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Bounds, ClickEvent, Context, DispatchPhase, Div, Element, ElementId, Entity,
     EntityInputHandler as _, FocusHandle, Focusable as _, GlobalElementId, HighlightStyle,
     InspectorElementId, LayoutId, MouseButton, MouseUpEvent, Pixels, Position, ScrollHandle,
-    SharedString, Style, StyledText, Subscription, Task, TestSupportExt as _, Window, canvas, div,
-    point, px, relative, rgba, size,
+    SharedString, Style, StyledText, Subscription, Task, TestSupportExt as _, WeakEntity, Window,
+    canvas, div, point, px, relative, rgba, size,
 };
 use rweb::doc::Document;
 use rweb_flow::fenwick::{ScrollAlign, ScrollAnchor};
@@ -60,10 +68,13 @@ use rweb_flow::units::{Lu, Rect};
 use rweb_runtime::tab::yield_now;
 
 use super::keys::Dismiss;
-use super::theme::{Colors, INK, Icon, chrome_button, icon, of_chrome};
+use super::standing::STRIP_PX;
+use super::theme::{Colors, FRAME_PX, HEADER_PX, INK, Icon, icon, of_chrome, on_paper};
 use super::topbar::ring;
-use super::{BrowserWindow, TabUi, has_focus};
-use crate::ai::{self, AiConversation, AiError, AiEvent, AiPrompt, Ask, AskRefused, Passage};
+use super::{BrowserWindow, TabUi, has_focus, is_composing};
+use crate::ai::{
+    self, Act, AiConversation, AiError, AiEvent, AiPrompt, Ask, AskRefused, Passage, Standing,
+};
 use crate::bsp::TileRect;
 use crate::desks::StageMove;
 use crate::offer;
@@ -77,10 +88,24 @@ use crate::web::TabKey;
 const FOOTER_PX: f32 = 45.0;
 
 /// How much room there is on the left and on the right of what is in it.
-const FOOTER_PAD_PX: f32 = 8.0;
+pub(super) const FOOTER_PAD_PX: f32 = 8.0;
 
 /// How much there is above and below each of its rows.
 const GAP_PX: f32 = 6.0;
+
+/// How high the field is with one line, how high each line of it is and how large its text, in pixels, and
+/// how many lines it shows where the square is high enough.
+const FIELD_PX: f32 = 32.0;
+const FIELD_LINE_PX: f32 = 18.0;
+const FIELD_TEXT_PX: f32 = 14.0;
+const FIELD_LINES: usize = 6;
+
+/// How much of a square below its header the field can have, however many lines are typed. The rest is for what
+/// is read, and for what is said around the field.
+const FIELD_SHARE: f32 = 1.0 / 3.0;
+
+/// How high the line on who gets what is, in pixels, where it is not wrapped.
+const LINE_PX: f32 = 20.0;
 
 /// How high a chip over the field is, and how wide at most, in pixels.
 const CHIP_PX: f32 = 24.0;
@@ -98,8 +123,10 @@ const HOSTS_FROM_PX: f32 = 480.0;
 /// How faint the host in a chip is, on whatever ground.
 const HOST_OPACITY: f32 = 0.65;
 
-/// How much sooner the lines of the footer give way than its chips, where there is little room.
-const LINES_SHRINK: f32 = 100_000.0;
+/// How much sooner the lines of the footer give way than its chips, where there is little room, and how much
+/// sooner both than the strip over them while that has a button.
+pub(super) const LINES_SHRINK: f32 = 100_000.0;
+const BELOW_STRIP_SHRINK: f32 = 300.0;
 
 /// The most bytes of a selection that is read to see what can be done with it. Of a longer one that is
 /// known, for nobody looks for that much, and it would be read in each frame.
@@ -114,22 +141,26 @@ pub(super) struct Talk {
     question: Option<usize>,
     /// The view is on its way to that block: there was not enough below it yet to have it at the top.
     on_its_way: bool,
-    /// Where its reader was left.
+    /// Where its reader was when it was laid out last.
     left_at: ScrollAnchor,
+    /// How large its square was then.
+    square: (f32, f32),
 }
 
 /// The field for the next question of a conversation, and what the chips over it are drawn with.
 pub(super) struct Question {
-    pub(super) field: Entity<InputState>,
+    pub(super) field: Entity<TextareaState>,
+    /// How many lines that shows at most.
+    lines: Cell<usize>,
     /// How far the chips are scrolled, where there is little room for them.
     scroll: ScrollHandle,
     /// What has the focus while a chip does: that of a square, or, with no tab, that of the passage.
     chips: RefCell<HashMap<Option<TabKey>, FocusHandle>>,
     /// Which of them had it when they were drawn last.
     chip_seen: Cell<Option<usize>>,
-    /// What has it while one of the buttons does that stop the answer: the one here, and the one in the
-    /// header.
-    stops: [FocusHandle; 2],
+    /// What has it while one of the buttons does that stop the answer: the one in the strip, and the one in
+    /// the header.
+    pub(super) stops: [FocusHandle; 2],
     _events: Subscription,
 }
 
@@ -170,7 +201,9 @@ impl TabUi {
             self.no_page();
             self.clear_document(cx);
         }
-        if drawn.is_some_and(|talk| talk.at == at) {
+        let goes_on = self.is_on_its_way(cx);
+        if let Some(talk) = self.talk.as_mut().filter(|talk| talk.at == at) {
+            talk.on_its_way = goes_on;
             return;
         }
         let drawn = drawn.unwrap_or_default();
@@ -181,12 +214,7 @@ impl TabUi {
                 return;
             }
             let (document, question) = conversation.drawn();
-            let flow = d.flow();
-            let is_at_end = flow.scroll_offset() >= flow.virtualizer().max_scroll();
-            let place = flow.anchor();
-            // What is below the view may have taken room from it since, or given it some.
-            let stayed = is_at_end || place == drawn.left_at;
-            let goes_on = drawn.on_its_way && stayed;
+            let place = d.flow().anchor();
             let to = question.filter(|_| goes_on || question != drawn.question);
             if let Some(question) = question.filter(|_| question != drawn.question) {
                 // What a new question changes before it goes first. Of both at once the view would take all
@@ -204,14 +232,27 @@ impl TabUi {
             // Also where nothing goes anywhere: an open find goes to its match again with each document,
             // and one that got longer may be taken for a shorter one until it is laid out.
             flow.reveal(anchor.block, anchor.offset, Lu::ZERO, ScrollAlign::Top);
-            let is_above = |block| flow.scroll_offset() < flow.virtualizer().block_top(block);
             self.talk = Some(Talk {
                 at,
                 question,
-                on_its_way: to.is_some_and(is_above),
+                on_its_way: to.is_some(),
                 left_at: flow.anchor(),
+                square: drawn.square,
             });
         });
+    }
+
+    /// Whether the document view still goes to the last question of the conversation in it: it is not there
+    /// yet, and the user did not scroll since it was laid out last.
+    fn is_on_its_way(&self, cx: &App) -> bool {
+        let Some(talk) = self.talk.filter(|talk| talk.on_its_way) else {
+            return false;
+        };
+        let flow = self.document.read(cx).flow();
+        let (at, all) = (flow.scroll_offset(), flow.virtualizer());
+        let is_above = |block| at < all.block_top(block);
+        talk.question.is_some_and(is_above)
+            && (flow.anchor() == talk.left_at || at >= all.max_scroll())
     }
 
     /// The tab shows no conversation any more: what it said does not show for a moment in what comes,
@@ -267,7 +308,12 @@ impl BrowserWindow {
 
     /// Opens another conversation with the service of the one in tab `id`, which takes no more questions
     /// ([`crate::tabs::Tabs::start_another`]). What is typed for that one goes over to it.
-    fn start_another(&mut self, id: TabKey, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn start_another(
+        &mut self,
+        id: TabKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.end_composition(window, cx);
         let before = self.before();
         let launched = self.tabs.start_another(id);
@@ -383,10 +429,14 @@ impl BrowserWindow {
     /// Sends `ask`, and has what comes of it added to the conversation of tab `id` as long as that takes
     /// it. The request before it, if one is under way, ends.
     fn hear_answer(&mut self, id: TabKey, ask: Ask, cx: &mut Context<Self>) {
-        let task = self.hear(ask, move |w, event| w.tabs.apply_answer(id, event), cx);
-        if let Some(work) = self.work_of(id) {
-            work.answer = task;
-        }
+        let asked_at = cx.background_executor().now();
+        let takes = move |w: &mut Self, event| {
+            let takes_more = w.tabs.apply_answer(id, event);
+            w.answer_came(id);
+            takes_more
+        };
+        let request = self.hear(ask, takes, cx);
+        self.keep_answer(id, asked_at, request, cx);
     }
 
     /// Sends `ask`, and gives `takes` what comes of it until that wants no more. The request is the task,
@@ -447,7 +497,13 @@ impl BrowserWindow {
                     goes_on = Some(question.field.focus_handle(cx));
                 }
             } else {
-                let field = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
+                let field = cx.new(|cx| {
+                    // Shift and Enter make a line, and what is pasted keeps its own.
+                    TextareaState::new(window, cx)
+                        .placeholder(hint)
+                        .auto_grow(1, FIELD_LINES)
+                        .submit_on_enter(true)
+                });
                 let typed = self.work.get_mut(&id).and_then(|work| work.typed.take());
                 if let Some(typed) = typed {
                     field.update(cx, |field, cx| {
@@ -463,6 +519,7 @@ impl BrowserWindow {
                 });
                 ui.question = Some(Question {
                     field,
+                    lines: Cell::new(FIELD_LINES),
                     scroll: ScrollHandle::new(),
                     chips: RefCell::default(),
                     chip_seen: Cell::default(),
@@ -487,7 +544,7 @@ impl BrowserWindow {
     fn on_question_event(
         &mut self,
         id: TabKey,
-        field: &Entity<InputState>,
+        field: &Entity<TextareaState>,
         ev: &InputEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -500,11 +557,10 @@ impl BrowserWindow {
                 }
                 cx.notify();
             }
+            // It made a line.
+            InputEvent::PressEnter { shift: true, .. } => {}
             InputEvent::PressEnter { .. } => {
-                let composing = |s: &mut InputState, cx: &mut Context<InputState>| {
-                    s.marked_text_range(window, cx).is_some()
-                };
-                if field.update(cx, composing) {
+                if is_composing(field, window, cx) {
                     // It says that what an input method composes is as it is to be.
                     self.end_composition(window, cx);
                     return;
@@ -514,14 +570,23 @@ impl BrowserWindow {
                     field.update(cx, |s, cx| s.set_value("", window, cx));
                 }
             }
-            InputEvent::Focus | InputEvent::Blur => {}
+            // It would go on composing once the focus is back, and what is typed then would take the place
+            // of what was.
+            InputEvent::Blur => field.update(cx, |s, cx| s.unmark_text(window, cx)),
+            InputEvent::Focus => {}
         }
     }
 
-    /// What is below the conversation of tab `id`, `width` pixels wide, if it shows one: a chip for the
-    /// passage that waits and one for each square beside it, the field of the next question with what can be
-    /// done about the last one, and who gets what. Where the square is low the conversation gives way to it,
-    /// then the lines go, then the chips. The field is always there.
+    /// How high the square of tab `id` is without its header, in pixels.
+    fn below_header(&self, id: TabKey) -> f32 {
+        let square = self.layout.rects.get(&id);
+        square.map_or(0.0, |rect| rect.h - HEADER_PX - 2.0 * FRAME_PX)
+    }
+
+    /// What is below the conversation of tab `id`, `width` pixels wide, if it shows one: how that stands, a
+    /// chip for the passage that waits and one for each square beside it, the field of the next question, and
+    /// who gets what. Where the square is low the conversation gives way to it, then the lines go, then the
+    /// chips, then how it stands. The field is always there.
     pub(super) fn render_footer(
         &self,
         id: TabKey,
@@ -543,20 +608,33 @@ impl BrowserWindow {
             Err(_) => format!("Nothing goes to {name} now."),
         };
         let had = goes.as_ref().ok().and_then(|goes| goes.says_had(service));
-        let answering = conversation.exchange().streaming().is_some();
-        let typed = !question.field.read(cx).value().trim().is_empty();
-        // That it is full is said below, with what can be done about it.
-        let stands = Some(conversation.standing());
-        let stands = stands.filter(|stands| *stands != ai::Standing::Full);
-        let stands =
-            stands.and_then(|stands| stands.says(conversation.service(), Duration::ZERO, typed));
         let work = self.work.get(&id);
         // What it says of every question holds until it takes one again, and what it said of the last one
         // until the user types.
-        let goes_no_further = goes.is_err();
-        let said = work.and_then(|work| work.refused.clone());
-        let said = said.filter(|why| !matches!(why, AskRefused::Full | AskRefused::Locked));
-        let refused = goes.err().or(said);
+        let kept = goes.as_ref().err();
+        let refused = work.and_then(|work| work.refused.as_ref());
+        let stands = conversation.standing().for_who_asks(kept, refused);
+        let passage = self.tabs.passage_that_waits(id);
+        let typed = !question.field.read(cx).value().trim().is_empty();
+        let asks = typed || passage.is_some_and(|(_, state)| state == ChipState::Goes);
+        let high = self.below_header(id);
+        // What of the rows around the field has room for a line of it, for half of one says nothing. Without
+        // a button the strip goes before the chips do.
+        let chips_px = match passage.is_some() || !chips.is_empty() {
+            true => CHIP_PX + GAP_PX,
+            false => 0.0,
+        };
+        let over_field = high - FOOTER_PX;
+        let (strip_has, chips_have) = match stands.act() {
+            Some(_) => (over_field, over_field - STRIP_PX),
+            None => (over_field - chips_px, over_field),
+        };
+        let strip = self.render_standing(id, stands, asks, strip_has >= STRIP_PX, cx);
+        let strip_px = strip.as_ref().map_or(0.0, |_| STRIP_PX);
+        let has_line = over_field - strip_px - chips_px >= GAP_PX + LINE_PX;
+        let said = refused.filter(|why| !matches!(why, AskRefused::Full | AskRefused::Locked));
+        let refused = kept.or(said).filter(|why| !stands.says_why(why));
+        let refused = refused.map(AskRefused::says);
         let link = work.and_then(|work| Some(work.hover.as_ref()?.0.as_str()));
         let line = |id: &'static str, text: String| {
             let text = SharedString::from(text);
@@ -579,11 +657,23 @@ impl BrowserWindow {
                 .text_size(px(12.))
                 .child(StyledText::new(text).with_highlights(way))
         };
+        let lines = 1.0 + (high * FIELD_SHARE - FIELD_PX) / FIELD_LINE_PX;
+        let lines = (lines.max(1.0) as usize).min(FIELD_LINES);
+        if question.lines.replace(lines) != lines {
+            (question.field).update(cx, |s, cx| s.set_auto_grow(1, lines, cx));
+        }
+        // As high with one line as the browser's other fields are.
+        let field = Textarea::new(&question.field)
+            .small()
+            .py(px(4.))
+            .text_size(px(FIELD_TEXT_PX))
+            .line_height(px(FIELD_LINE_PX));
+        let compare = self.compare_button(id, width, cx);
         let row = div()
             .flex_none()
             .flex()
             .flex_row()
-            .items_center()
+            .items_end()
             .gap(px(6.))
             .child(
                 div()
@@ -594,23 +684,12 @@ impl BrowserWindow {
                     // A field is paper in both looks.
                     .text_color(rgba(INK))
                     .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-                    .child(Input::new(&question.field)),
+                    .child(field),
             )
-            .children(conversation.can_retry().then(|| {
-                chrome_button("ask-again", "Try again", "Try again", colors).on_click(cx.listener(
-                    move |this, event, window, cx| this.again_pressed(id, event, window, cx),
-                ))
-            }))
-            .children(answering.then(|| {
-                chrome_button("stop-answer", "Stop", "Stop the answer", colors)
-                    .track_focus(&question.stops[0])
-                    .on_click(cx.listener(move |this, event, window, cx| {
-                        this.stop_pressed(id, event, window, cx)
-                    }))
-            }))
-            .children(goes_no_further.then(|| self.start_another_button(id, name, cx)))
-            .children(self.compare_button(id, width, cx));
-        let passage = self.tabs.passage_that_waits(id);
+            .children(compare.map(|button| {
+                let beside = div().flex_none().h(px(FIELD_PX)).flex().items_center();
+                beside.child(button)
+            }));
         let of = passage.iter().map(|_| None);
         let of: Vec<_> = of.chain(chips.iter().map(|chip| Some(chip.tab))).collect();
         let mut focus = question.chip_focus(&of, window, cx).into_iter();
@@ -629,7 +708,7 @@ impl BrowserWindow {
         let with_it = (!with_it.is_empty()).then(|| {
             // The room below them goes with them.
             div()
-                .h(px(CHIP_PX + GAP_PX))
+                .h(px(if chips_have < chips_px { 0. } else { chips_px }))
                 .min_h_0()
                 .overflow_hidden()
                 .child(
@@ -651,6 +730,7 @@ impl BrowserWindow {
             .mt(px(GAP_PX))
             .flex_shrink(LINES_SHRINK)
             .min_h_0()
+            .when(!has_line, |line| line.h(px(0.)))
             .overflow_hidden()
             .child(goes.when(link.is_some(), |line| line.invisible()))
             .children(link.and_then(|href| link_line(href, colors)));
@@ -665,8 +745,27 @@ impl BrowserWindow {
                 .items_center()
                 .gap(px(6.))
                 .child(line("question-had", had).flex_1().min_w_0())
-                .child(self.start_another_button(id, name, cx))
+                .child(self.act_button(id, Act::StartAnother, cx))
         });
+        // Less high than its field it never is.
+        let below = div()
+            .flex_shrink(BELOW_STRIP_SHRINK)
+            .min_h(px(FOOTER_PX - 1.))
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .px(px(FOOTER_PAD_PX))
+            .py(px(GAP_PX))
+            .children(with_it)
+            .child(row)
+            .children(refused.map(|why| {
+                line("question-refused", why)
+                    .mt(px(GAP_PX))
+                    .flex_shrink(LINES_SHRINK)
+                    .text_color(colors.error)
+            }))
+            .child(says)
+            .children(had);
         Some(
             div()
                 .id("footer")
@@ -675,8 +774,7 @@ impl BrowserWindow {
                 .overflow_hidden()
                 .flex()
                 .flex_col()
-                .px(px(FOOTER_PAD_PX))
-                .py(px(GAP_PX))
+                .bg(colors.chrome)
                 .border_t_1()
                 .border_color(colors.line)
                 .on_any_mouse_down(cx.listener(|w, _, window, cx| w.chrome_pressed(window, cx)))
@@ -686,39 +784,10 @@ impl BrowserWindow {
                         this.take_focus(&ui.document.focus_handle(cx), window, cx);
                     }
                 }))
-                .children(with_it)
-                .child(row)
-                .children(stands.map(|says| {
-                    line("answer-stands", says)
-                        .mt(px(GAP_PX))
-                        .flex_shrink(LINES_SHRINK)
-                        .text_color(colors.text)
-                }))
-                .children(refused.map(|why| {
-                    line("question-refused", why.to_string())
-                        .mt(px(GAP_PX))
-                        .flex_shrink(LINES_SHRINK)
-                        .text_color(colors.error)
-                }))
-                .child(says)
-                .children(had)
+                .children(strip)
+                .child(below)
                 .into_any_element(),
         )
-    }
-
-    /// The button that starts another conversation in the place of the one of tab `id`, with the same
-    /// service, `name`.
-    fn start_another_button(
-        &self,
-        id: TabKey,
-        name: &'static str,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let colors = self.colors();
-        let says = format!("Start another conversation with {name}");
-        chrome_button("start-another", "Start another", says, colors)
-            .border_color(colors.line_strong)
-            .on_click(cx.listener(move |this, _, window, cx| this.start_another(id, window, cx)))
     }
 
     /// The user pressed the chip of the passage that waits below the conversation of tab `id`: it is out,
@@ -906,17 +975,68 @@ impl BrowserWindow {
         document: Entity<DocumentFlow>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let offer = self.offer(id, cx);
-        let offer = offer.map(|offer| OverText {
+        let offer = self.offer(id, cx).map(|offer| OverText {
             document: document.clone(),
-            released: self.released,
+            at: At::Selection {
+                released: self.released,
+            },
             content: self.render_offer(id, offer, cx),
         });
+        let view = div().size_full().relative().child(document);
+        view.children(offer).into_any_element()
+    }
+
+    /// The conversation in tab `id`, whose reader stays where they are when the room for it changes below,
+    /// and while its service answers a mark behind the last word.
+    pub(super) fn render_talk(&mut self, id: TabKey, cx: &mut Context<Self>) -> AnyElement {
+        let square = self.layout.rects.get(&id);
+        let square = square.map_or((0.0, 0.0), |rect| (rect.w, rect.h));
+        let Some(ui) = self.ui.get_mut(&id) else {
+            return div().into_any_element();
+        };
+        let document = ui.document.clone();
+        let (mut to, mut is_new) = (None, true);
+        if let Some(talk) = &mut ui.talk {
+            to = talk.question.filter(|_| talk.on_its_way);
+            is_new = std::mem::replace(&mut talk.square, square) != square;
+        }
+        let reading = Reading {
+            window: cx.weak_entity(),
+            tab: id,
+            to,
+            fills: is_new,
+            document: document.clone(),
+            view: self.with_offer(id, document.clone(), cx),
+        };
+        let conversation = self.tabs.tab(id).and_then(BrowserTab::conversation);
+        let comes = conversation.is_some_and(|c| c.standing() == Standing::Answering);
+        let (w, h) = offer::MARK_PX;
+        let mark = div().id("answer-goes-on").test_support();
+        // On paper, as the page is.
+        let mark = mark.w(px(w)).h(px(h)).bg(on_paper().faint);
+        let mark = comes.then(|| OverText {
+            document: document.clone(),
+            at: At::End,
+            content: mark.into_any_element(),
+        });
+        // What the view leaves empty is of the page all the same: only what it did not take comes here.
+        let (scrolled, pressed) = (document.clone(), document);
         div()
             .size_full()
             .relative()
-            .child(document)
-            .children(offer)
+            .on_scroll(move |event, _, cx| {
+                scrolled.update(cx, |d, cx| {
+                    let line = px(d.flow().line_step().to_px());
+                    let by = event.delta.pixel_delta(line).y;
+                    d.scroll_by(Lu::px(-f32::from(by)), cx);
+                });
+            })
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                window.focus(&pressed.focus_handle(cx), cx);
+                cx.stop_propagation();
+            })
+            .child(reading)
+            .children(mark)
             .into_any_element()
     }
 
@@ -1246,15 +1366,126 @@ fn render_passage(
         .into_any_element()
 }
 
-// --- Over a selection ----------------------------------------------------------------------------
+// --- A conversation in its page area ---------------------------------------------------------------
 
-/// What is offered for the selection of a document, over the view of it: where [`offer::place`] says, by
-/// how the frame laid out both. Nothing of the text is looked at for that, only where it is.
+/// The document view of a conversation, as high as its page area is, or less. That area grows when
+/// something below it goes, and for who reads the end of the conversation the text would come down with that.
+/// So the view is as high as there is text for below where they are, and what is below it stays empty until
+/// they scroll. When its whole square changed it is filled again.
+struct Reading {
+    window: WeakEntity<BrowserWindow>,
+    tab: TabKey,
+    /// The block the view is on its way to: as far up as there is something below it.
+    to: Option<usize>,
+    fills: bool,
+    document: Entity<DocumentFlow>,
+    view: AnyElement,
+}
+
+impl IntoElement for Reading {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for Reading {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let style = Style {
+            size: size(relative(1.).into(), relative(1.).into()),
+            ..Style::default()
+        };
+        (window.request_layout(style, None, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let (w, h) = (bounds.size.width, bounds.size.height);
+        let high = self.document.update(cx, |d, _| {
+            let flow = d.flow_mut();
+            if !self.fills && flow.scroll_offset() > Lu::ZERO {
+                // How high what is there is: else it is a guess.
+                flow.prepare();
+                let below = (flow.content_height() - flow.scroll_offset()).to_px();
+                if px(below) < h {
+                    return px(below.floor());
+                }
+            }
+            if let Some(block) = self.to {
+                flow.set_viewport(Lu::px(w.into()), Lu::px(h.into()));
+                flow.reveal(block, Lu::ZERO, Lu::ZERO, ScrollAlign::Top);
+            }
+            h
+        });
+        let area = size(w.into(), high.into());
+        self.view.prepaint_as_root(bounds.origin, area, window, cx);
+        let left_at = self.document.read(cx).flow().anchor();
+        let _ = self.window.update(cx, |w, _| {
+            let ui = w.ui.get_mut(&self.tab);
+            if let Some(talk) = ui.and_then(|ui| ui.talk.as_mut()) {
+                talk.left_at = left_at;
+            }
+        });
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.view.paint(window, cx);
+    }
+}
+
+// --- Over a document -------------------------------------------------------------------------------
+
+/// Something of the browser's over the view of a document, by how the frame laid out both. Nothing of the text
+/// is told for that, only where it is.
 struct OverText {
     document: Entity<DocumentFlow>,
-    /// Where the button of the pointer was let go last, in the window.
-    released: Option<gpui_kit::Point<Pixels>>,
+    at: At,
     content: AnyElement,
+}
+
+/// Where that is.
+enum At {
+    /// At the selection, where [`offer::place`] says.
+    Selection {
+        /// Where the button of the pointer was let go last, in the window.
+        released: Option<gpui_kit::Point<Pixels>>,
+    },
+    /// Behind the last letter, as [`offer::mark_at`] says.
+    End,
 }
 
 impl OverText {
@@ -1281,16 +1512,48 @@ impl OverText {
             let column = (flow.column_x(), -flow.scroll_offset());
             Some([first, last].map(|line| line.offset(column.0, column.1)))
         })?;
-        let line = |line: Rect| {
-            TileRect::new(
-                f32::from(at.x) + line.x.to_px(),
-                f32::from(at.y) + line.y.to_px(),
-                line.w.to_px(),
-                line.h.to_px(),
-            )
-        };
-        Some((line(first), line(last)))
+        Some((in_window(first, at), in_window(last, at)))
     }
+
+    /// Where the mark behind the last letter goes when the document is at `at`. `None` while that letter is
+    /// not in view: nothing is laid out to find it.
+    fn end(&self, at: gpui_kit::Point<Pixels>, cx: &mut App) -> Option<(f32, f32)> {
+        let (last, before, edge) = self.document.update(cx, |d, _| {
+            let flow = d.flow_mut();
+            let blocks = &flow.index().blocks;
+            // A line across the page, for one, has no letters.
+            let block = blocks.iter().rposition(|b| !b.text.trim().is_empty())?;
+            let flat = blocks.get(block)?;
+            let end = flat.text.trim_end().len() as u32;
+            // A letter can be made of several characters.
+            let last = flat.snap(end - 1);
+            let before = last.checked_sub(1).map(|before| flat.snap(before));
+            if !flow.visible_blocks().contains(&block) {
+                return None;
+            }
+            let column = (flow.column_x(), -flow.scroll_offset());
+            let mut letter = |from, to| {
+                let (from, to) = (DocPos::new(block, from), DocPos::new(block, to));
+                let at = flow.range_rects(SelectionRange::new(from, to)).pop()?;
+                Some(at.offset(column.0, column.1))
+            };
+            let (at, before) = (letter(last, end)?, before.and_then(|b| letter(b, last)));
+            Some((at, before, column.0 + flow.column_width()))
+        })?;
+        let before = before.map(|before| in_window(before, at));
+        let edge = f32::from(at.x) + edge.to_px();
+        Some(offer::mark_at(in_window(last, at), before, edge))
+    }
+}
+
+/// `rect` of a document, which is at `at` in the window.
+fn in_window(rect: Rect, at: gpui_kit::Point<Pixels>) -> TileRect {
+    TileRect::new(
+        f32::from(at.x) + rect.x.to_px(),
+        f32::from(at.y) + rect.y.to_px(),
+        rect.w.to_px(),
+        rect.h.to_px(),
+    )
 }
 
 impl IntoElement for OverText {
@@ -1344,19 +1607,23 @@ impl Element for OverText {
         cx: &mut App,
     ) -> bool {
         // The document is before it, so it is laid out for this frame.
-        let Some(selected) = self.selected(bounds.origin, cx) else {
-            return false;
-        };
         let laid = window.layout_bounds(*content);
-        let page = TileRect::new(
-            bounds.origin.x.into(),
-            bounds.origin.y.into(),
-            bounds.size.width.into(),
-            bounds.size.height.into(),
-        );
-        let released = self.released.map(|at| (at.x.into(), at.y.into()));
-        let extent = (laid.size.width.into(), laid.size.height.into());
-        let Some((x, y)) = offer::place(extent, selected, page, released) else {
+        let place = match self.at {
+            At::End => self.end(bounds.origin, cx),
+            At::Selection { released } => {
+                let page = TileRect::new(
+                    bounds.origin.x.into(),
+                    bounds.origin.y.into(),
+                    bounds.size.width.into(),
+                    bounds.size.height.into(),
+                );
+                let released = released.map(|at| (at.x.into(), at.y.into()));
+                let extent = (laid.size.width.into(), laid.size.height.into());
+                let selected = self.selected(bounds.origin, cx);
+                selected.and_then(|selected| offer::place(extent, selected, page, released))
+            }
+        };
+        let Some((x, y)) = place else {
             return false;
         };
         let by = point(px(x), px(y)) - laid.origin;

@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use super::{AiConversation, AiError, AiExchange, AiTurn, Ending};
+use super::{AiConversation, AiError, AiExchange, AiTurn, AskRefused, Ending};
 use crate::providers::{AiService, NoKey};
 
 /// How long the first word of an answer may take before it is said how long that has been.
@@ -51,6 +51,9 @@ pub enum Standing {
     AtItsLongest,
     /// The conversation takes no more questions ([`super::MAX_TURNS`]).
     Full,
+    /// It takes none for a square that is locked or left out now, whose text would go with it
+    /// ([`Standing::for_who_asks`]).
+    KeptBack,
 }
 
 /// What the user can do about how a conversation stands.
@@ -77,15 +80,15 @@ impl Act {
 
 impl Standing {
     /// What the user is told of it, in one sentence or two, when there is something to tell. `service` is
-    /// the conversation's ([`AiConversation::service`]), `waited` how long ago it was asked, and `typed`
-    /// whether there is text in the field of the next question.
-    pub fn says(self, service: &AiService, waited: Duration, typed: bool) -> Option<String> {
+    /// the conversation's ([`AiConversation::service`]), `waited` how long ago it was asked, and `asks`
+    /// whether Enter in the field of the next question asks one now.
+    pub fn says(self, service: &AiService, waited: Duration, asks: bool) -> Option<String> {
         let who = service.id().name();
         Some(match self {
             Self::Settled => return None,
             Self::Waiting if waited < LONG_WAIT => format!("Waiting for {who}…"),
             Self::Waiting => format!("Waiting for {who}… {} s", waited.as_secs()),
-            Self::Answering if typed => {
+            Self::Answering if asks => {
                 format!("{who} is answering… Enter stops this answer and asks the next question.")
             }
             Self::Answering => format!("{who} is answering…"),
@@ -131,8 +134,40 @@ impl Standing {
             Self::AtItsLongest => format!(
                 "{who} stopped at the longest answer it gives. Ask it to go on, or try again."
             ),
-            Self::Full => "This conversation is full: start another.".to_owned(),
+            Self::Full => AskRefused::Full.says(),
+            Self::KeptBack => AskRefused::Locked.says(),
         })
+    }
+
+    /// How long until it is said in other words though nothing happened, when the service was asked `waited`
+    /// ago. `None` when time alone changes nothing.
+    pub fn changes_in(self, waited: Duration) -> Option<Duration> {
+        let next = Duration::from_secs(waited.as_secs() + 1).max(LONG_WAIT);
+        (self == Self::Waiting).then(|| next - waited)
+    }
+
+    /// What is said in the one place there is for it, of a conversation that stands so and may take no
+    /// question: `now` is why it takes none ([`crate::tabs::Tabs::goes`]), and `asked` why it did not take
+    /// the one that was asked last.
+    ///
+    /// An answer on its way comes first, for the user can stop that. A square that is kept back does before
+    /// how the last answer ended: that question cannot be asked again either. That the conversation is full
+    /// is said in the place of that only to who asks: the last question can be asked again.
+    pub fn for_who_asks(self, now: Option<&AskRefused>, asked: Option<&AskRefused>) -> Self {
+        match self {
+            Self::Waiting | Self::Answering => self,
+            _ if now == Some(&AskRefused::Locked) => Self::KeptBack,
+            _ if now == Some(&AskRefused::Full) && asked == now => Self::Full,
+            _ => self,
+        }
+    }
+
+    /// Whether it says `why` no question was taken, so that nothing else has to.
+    pub fn says_why(self, why: &AskRefused) -> bool {
+        matches!(
+            (self, why),
+            (Self::Full, AskRefused::Full) | (Self::KeptBack, AskRefused::Locked)
+        )
     }
 
     /// The one thing the user is offered with that. None without a key: the browser gets one only when it
@@ -141,7 +176,7 @@ impl Standing {
         match self {
             Self::Settled | Self::NoKey(_) => None,
             Self::Waiting | Self::Answering => Some(Act::Stop),
-            Self::Full => Some(Act::StartAnother),
+            Self::Full | Self::KeptBack => Some(Act::StartAnother),
             Self::Stopped
             | Self::NotReached
             | Self::NobodyThere
@@ -161,6 +196,17 @@ impl Standing {
     /// Whether it says how the last answer of the conversation ended.
     pub(super) fn is_of_an_ending(self) -> bool {
         matches!(self, Self::Stopped | Self::TooLong | Self::AtItsLongest)
+    }
+}
+
+impl AskRefused {
+    /// Why nothing was asked, as a sentence.
+    pub fn says(&self) -> String {
+        let why = self.to_string();
+        let mut letters = why.chars();
+        let first = letters.next().map(char::to_uppercase);
+        let first: String = first.into_iter().flatten().collect();
+        format!("{first}{}.", letters.as_str())
     }
 }
 
@@ -453,6 +499,77 @@ mod tests {
         let refused = c.ask(AiPrompt::new("a"), &NONE, &|_| false).unwrap_err();
         assert_eq!(refused, AskRefused::Full);
         assert_eq!(format!("{refused}.").to_lowercase(), full.to_lowercase());
+    }
+
+    #[test]
+    fn what_is_said_of_waiting_changes_once_a_second_when_that_is_long() {
+        let after = |ms| Standing::Waiting.changes_in(Duration::from_millis(ms));
+        for (waited, rest) in [
+            (0, 5000),
+            (1, 4999),
+            (4999, 1),
+            (5000, 1000),
+            (6400, 600),
+            (125_000, 1000),
+        ] {
+            assert_eq!(after(waited), Some(Duration::from_millis(rest)), "{waited}");
+            // It is what it says that changes then, and nothing before that.
+            let service = talk(Local).service().clone();
+            let says = |ms| Standing::Waiting.says(&service, Duration::from_millis(ms), false);
+            assert_ne!(says(waited), says(waited + rest));
+            assert_eq!(says(waited), says(waited + rest - 1));
+        }
+        for standing in [Standing::Settled, Standing::Answering, Standing::Stopped] {
+            assert_eq!(standing.changes_in(Duration::ZERO), None, "{standing:?}");
+        }
+    }
+
+    #[test]
+    fn why_no_question_is_taken_is_said_in_one_place() {
+        let (locked, full) = (AskRefused::Locked, AskRefused::Full);
+        let missing = Standing::NoKey(NoKey::NotSet("ANTHROPIC_API_KEY"));
+        let ends = [
+            Standing::Settled,
+            Standing::Stopped,
+            Standing::Error,
+            missing,
+        ];
+        for stands in ends {
+            assert_eq!(stands.for_who_asks(None, None), stands);
+            assert_eq!(
+                stands.for_who_asks(Some(&locked), None),
+                Standing::KeptBack,
+                "nor can the last question be asked again"
+            );
+            // That it is full does not keep the last question back: it is said when another was asked.
+            assert_eq!(stands.for_who_asks(Some(&full), None), stands);
+            let asked = stands.for_who_asks(Some(&full), Some(&full));
+            assert_eq!(asked, Standing::Full);
+            // What was said of a question is not said once it is not so any more, and nothing else is.
+            assert_eq!(stands.for_who_asks(None, Some(&full)), stands);
+            assert_eq!(stands.for_who_asks(None, Some(&locked)), stands);
+            assert_eq!(
+                stands.for_who_asks(None, Some(&AskRefused::Nothing)),
+                stands
+            );
+        }
+        // What is on its way can be stopped, and why the next question is not taken stands elsewhere.
+        for stands in [Standing::Waiting, Standing::Answering] {
+            for why in [&locked, &full] {
+                assert_eq!(stands.for_who_asks(Some(why), Some(why)), stands);
+                assert!(!stands.says_why(why));
+            }
+        }
+        for (stands, why, other) in [
+            (Standing::KeptBack, &locked, &full),
+            (Standing::Full, &full, &locked),
+        ] {
+            assert!(stands.says_why(why) && !stands.says_why(other));
+            assert_eq!(stands.act(), Some(Act::StartAnother));
+            let says = stands.says(talk(Claude).service(), Duration::ZERO, false);
+            assert_eq!(says, Some(why.says()));
+        }
+        assert_eq!(AskRefused::Nothing.says(), "Type a question.");
     }
 
     #[test]

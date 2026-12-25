@@ -1,7 +1,8 @@
 //! Conversations with AI services in the window, against a service on a loopback port: what opens for a
 //! question, how its answer is drawn, what ends its request, and the field of the next one.
 
-use gpui_kit::{KeyDownEvent, Keystroke, Modifiers, ScrollDelta, point};
+use gpui_kit::component::input::TextareaState;
+use gpui_kit::{KeyDownEvent, Keystroke, Modifiers, ScrollDelta, ScrollEvent, point};
 use rweb::doc::{DocBlock, Document, InlineSpan};
 use rweb_browser::ai::{AiConversation, AiError, AiExchange};
 use rweb_browser::gpui::{AskSelection, CompareAnswers, Look, SearchSelection, ToggleMenu};
@@ -142,6 +143,20 @@ pub(super) async fn shows(h: &Harness, cx: &mut TestAppContext, tab: TabKey, tex
     let what = format!("{text} to show");
     h.until(cx, &what, |w, cx| said_in(w, tab, cx).contains(text))
         .await;
+}
+
+/// The field with the focus, of the next question: unlike the others of the browser's it has several lines.
+fn field_with_focus(h: &Harness, cx: &mut TestAppContext) -> Entity<TextareaState> {
+    question_with_focus(h, cx).expect("the field of a question with the focus")
+}
+
+pub(super) fn question_with_focus(
+    h: &Harness,
+    cx: &mut TestAppContext,
+) -> Option<Entity<TextareaState>> {
+    drawn(h, cx);
+    let view = h.view.clone();
+    h.frame(cx, |w, cx| view.read(cx).question_with_focus(w, cx))
 }
 
 /// The label of element `id` of the square of `tab`, if it is drawn.
@@ -331,15 +346,16 @@ async fn without_a_key_the_square_says_which_one_is_missing(cx: &mut TestAppCont
     stands(&h, cx, cloud, missing).await;
     assert_eq!(said(&h, cx, cloud), "When?\nChatGPT");
     assert_eq!(service.asked().len(), 1);
-    // What can be done there is to ask again, and nothing can be stopped.
+    // Nothing can be stopped there. It is offered to ask again where that takes no room, and not beside the
+    // words that say what is missing: that comes only with another start of the browser.
     let offers = |h: &Harness, cx: &mut TestAppContext, tab| {
         let ids = ["reload", "ask-again", "stop", "stop-answer"];
         ids.map(|id| label(h, cx, tab, id).is_some())
     };
-    assert_eq!(offers(&h, cx, cloud), [true, true, false, false]);
-    assert_eq!(label(&h, cx, cloud, "reload").as_deref(), Some("Ask again"));
+    assert_eq!(offers(&h, cx, cloud), [true, false, false, false]);
+    assert_eq!(label(&h, cx, cloud, "reload").as_deref(), Some("Try again"));
     assert_eq!(offers(&h, cx, local), [false, false, true, true]);
-    click_row(&h, cx, cloud, "ask-again");
+    click_row(&h, cx, cloud, "reload");
     stands(&h, cx, cloud, missing).await;
     assert_eq!(service.asked().len(), 1);
     // Another question waits with it, and is in the conversation and not in the field any more.
@@ -349,10 +365,10 @@ async fn without_a_key_the_square_says_which_one_is_missing(cx: &mut TestAppCont
     stands(&h, cx, cloud, missing).await;
     let field = field_with_focus(&h, cx);
     assert_eq!(in_field(&h, cx, &field).0, "");
-    // Once there is a key both are asked, by either button.
+    // Once there is a key both are asked.
     keys.0.set(true);
     let first = service.answers(200);
-    click_row(&h, cx, cloud, "ask-again");
+    click_row(&h, cx, cloud, "reload");
     first.send(&chat("In"));
     shows(&h, cx, cloud, "In").await;
     assert_eq!(offers(&h, cx, cloud), [false, false, true, true]);
@@ -943,7 +959,7 @@ async fn the_field_of_a_question_keeps_its_keys(cx: &mut TestAppContext) {
     assert_ne!(place_in(&h, cx, tab), on);
     // A press on the field goes to it, also while an address is typed, which that ends.
     h.press(cx, "secondary-l", 1);
-    assert_ne!(field_with_focus(&h, cx), field);
+    assert_eq!(question_with_focus(&h, cx), None);
     click_row(&h, cx, tab, "question");
     assert_eq!(field_with_focus(&h, cx), field);
     assert!(!h.update(cx, |w, _| w.active().typing().is_text()));
@@ -972,7 +988,7 @@ async fn a_question_that_is_not_taken_stays_in_its_field(cx: &mut TestAppContext
     assert_eq!(refused(&h, cx), None);
     ask(&h, cx, "  ");
     let field = field_with_focus(&h, cx);
-    assert_eq!(refused(&h, cx).as_deref(), Some("type a question"));
+    assert_eq!(refused(&h, cx).as_deref(), Some("Type a question."));
     assert_eq!(in_field(&h, cx, &field).0, "  ");
     // It is said of what the field had then.
     h.types(cx, "When?");
@@ -983,7 +999,7 @@ async fn a_question_that_is_not_taken_stays_in_its_field(cx: &mut TestAppContext
     part.send(&chat("At"));
     shows(&h, cx, tab, "At").await;
     ask(&h, cx, " ");
-    assert_eq!(refused(&h, cx).as_deref(), Some("type a question"));
+    assert_eq!(refused(&h, cx).as_deref(), Some("Type a question."));
     part.send(&chat(" noon."));
     shows(&h, cx, tab, "At noon.").await;
 }
@@ -1060,7 +1076,7 @@ async fn the_header_of_a_conversation_names_its_service_and_its_question(cx: &mu
     in_square(&h, cx, tab, |s, _| {
         let (page, footer) = (s.find("page").bounds(), s.find("footer").bounds());
         assert_eq!(page.bottom(), footer.top());
-        assert!(s.find("question").visible() && s.find("ask-again").visible());
+        assert!(s.find("question").visible() && s.find("answer-stands").visible());
         assert!(s.within("page").try_find("question").is_none());
     });
 }
@@ -1131,6 +1147,526 @@ async fn a_page_and_a_conversation_leave_nothing_to_each_other(cx: &mut TestAppC
     h.press(cx, "pagedown", 1);
     assert_ne!(place_in(&h, cx, tab), ScrollAnchor::default());
     part.0.closed().await;
+}
+
+// --- How an answer stands ----------------------------------------------------------------------------
+
+/// Where element `id` of the browser's is in the square of `tab`.
+fn place_of(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'static str) -> Bounds<Pixels> {
+    in_square(h, cx, tab, |s, _| s.find(id).bounds())
+}
+
+/// Turns the clock on by `by`: whether that had the window drawn anew.
+async fn turns(h: &Harness, cx: &mut TestAppContext, by: Duration) -> bool {
+    cx.run_until_parked();
+    let mut notes = pin!(cx.notifications(&h.view));
+    cx.executor().advance_clock(by);
+    cx.run_until_parked();
+    std::future::poll_fn(|cx| Poll::Ready(notes.as_mut().poll_next(cx).is_ready())).await
+}
+
+#[gpui_kit::test]
+async fn how_an_answer_stands_is_on_top_of_the_footer(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
+    resize(&h, cx, 1400., 900.);
+    document(&h, cx, &server, "/hats", &["A felt hat"]).await;
+    let tab = talk(&h, cx, ProviderId::Local);
+    assert_eq!(label(&h, cx, tab, "standing"), None, "nothing was asked");
+    let high = |h: &Harness, cx: &mut TestAppContext| place_of(h, cx, tab, "footer").size.height;
+    let without = high(&h, cx);
+    let part = service.answers(200);
+    ask(&h, cx, "When?");
+    stands(&h, cx, tab, Standing::Waiting).await;
+    let raised = [Look::Dark, Look::Light].map(|look| {
+        h.update(cx, |w, cx| w.set_look(look, cx));
+        in_square(&h, cx, tab, |s, _| {
+            let ids = ["footer", "standing", "chips", "question", "stop-answer"];
+            let [footer, strip, chips, field, stop] = ids.map(|id| s.find(id).bounds());
+            assert_eq!(
+                strip.top(),
+                footer.top() + px(1.),
+                "below the line of the footer"
+            );
+            assert_eq!(
+                (strip.left(), strip.right()),
+                (footer.left(), footer.right())
+            );
+            assert!(strip.bottom() < chips.top() && chips.bottom() < field.top());
+            assert_eq!(strip.size.height, px(32.));
+            assert_eq!(stop.size.height, px(24.));
+            assert_eq!(stop.right(), strip.right() - px(8.));
+            assert_eq!(stop.center().y, strip.center().y);
+        });
+        let strip = place_of(&h, cx, tab, "standing");
+        h.frame(cx, |w, _| {
+            let strip = strip.scale(w.scale_factor());
+            let mut quads = w.painted_quads().into_iter();
+            let ground = quads.find(|quad| quad.bounds == strip);
+            ground.expect("it has a ground").background
+        })
+    });
+    assert_ne!(raised[0], raised[1]);
+    assert_eq!(high(&h, cx), without + px(32.));
+    // One that reads the screen says how it stands as that changes, and is not told of each second.
+    let aloud = |h: &Harness, cx: &mut TestAppContext| {
+        in_square(h, cx, tab, |s, _| {
+            let all = s.find_all_by_role(gpui_kit::Role::Status);
+            assert_eq!(all.len(), 1);
+            let said = |said: Option<&str>| said.unwrap_or_default().to_owned();
+            assert_eq!(said(all[0].label()), said(all[0].value()));
+            said(all[0].label())
+        })
+    };
+    assert_eq!(aloud(&h, cx), "Waiting for Local…");
+    assert!(turns(&h, cx, Duration::from_secs(9)).await);
+    assert_eq!(aloud(&h, cx), "Waiting for Local…");
+    part.send(&chat("At noon."));
+    shows(&h, cx, tab, "At noon.").await;
+    assert_eq!(aloud(&h, cx), "Local is answering…");
+    part.send(CHAT_END);
+    stands(&h, cx, tab, Standing::Settled).await;
+    assert_eq!(high(&h, cx), without);
+}
+
+#[gpui_kit::test]
+async fn no_half_of_a_line_is_drawn_where_a_square_is_low(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
+    document(&h, cx, &server, "/hats", &["A felt hat"]).await;
+    let (tab, _part) = answered(&h, cx, &service, "When?", "At noon").await;
+    let mut shown = Vec::new();
+    for height in (140..260).step_by(6) {
+        resize(&h, cx, 1000., height as f32);
+        let rows = in_square(&h, cx, tab, |s, _| {
+            let square = s.find("footer").bounds();
+            let rows = [
+                ("standing", 32.),
+                ("stop-answer", 24.),
+                ("chips", 24.),
+                ("question-goes", 18.),
+            ];
+            rows.map(|(id, whole)| {
+                let row = s.find(id);
+                let is_whole = row.bounds().size.height >= px(whole)
+                    && row.bounds().bottom() <= square.bottom();
+                assert!(!row.visible() || is_whole, "{id} at {height}: {row:?}");
+                row.visible()
+            })
+        });
+        assert!(place_of(&h, cx, tab, "question").size.height >= px(32.));
+        if shown.last() != Some(&rows) {
+            shown.push(rows);
+        }
+    }
+    // What can be stopped comes first, then what goes along, and what is said of that last.
+    let [none, stop, chips, all] = shown[..] else {
+        panic!("{shown:?}");
+    };
+    assert_eq!(none, [false; 4]);
+    assert_eq!(stop, [true, true, false, false]);
+    assert_eq!(chips, [true, true, true, false]);
+    assert_eq!(all, [true; 4]);
+}
+
+#[gpui_kit::test]
+async fn enter_in_the_empty_field_asks_while_a_passage_waits(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
+    let page = document(&h, cx, &server, "/hats", &["A felt hat"]).await;
+    let (tab, _part) = answered(&h, cx, &service, "When?", "At noon").await;
+    click_row(&h, cx, tab, "stop-answer");
+    select(&h, cx, page, "felt hat");
+    click_row(&h, cx, page, "offer-ask");
+    assert_eq!(waits(&h, cx, tab), passage("/hats", "felt hat"));
+    let part = service.answers(200);
+    click_row(&h, cx, tab, "ask-again");
+    part.send(&chat("At six"));
+    shows(&h, cx, tab, "At six").await;
+    let says = |h: &Harness, cx: &mut TestAppContext| label(h, cx, tab, "answer-stands").unwrap();
+    let enter = "Local is answering… Enter stops this answer and asks the next question.";
+    assert_eq!(says(&h, cx), enter);
+    // While it goes nowhere there is nothing to ask.
+    stage(&h, cx, StageMove::ToggleLock(page));
+    assert_eq!(says(&h, cx), "Local is answering…");
+    stage(&h, cx, StageMove::ToggleLock(page));
+    let sent = asks(&h, cx, &service, tab, "", "Of felt.").await;
+    assert!(sent.contains("felt hat"), "{sent}");
+}
+
+#[gpui_kit::test]
+async fn how_long_a_service_takes_is_said_once_a_second(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
+    document(&h, cx, &server, "/hats", &["A felt hat"]).await;
+    let mut part = service.answers(200);
+    launch(&h, cx, "When?", &[ProviderId::Local]);
+    let tab = active(&h, cx);
+    stands(&h, cx, tab, Standing::Waiting).await;
+    let says = |h: &Harness, cx: &mut TestAppContext, seconds: &str| {
+        let expected = format!("Waiting for Local…{seconds}");
+        assert_eq!(label(h, cx, tab, "answer-stands"), Some(expected));
+    };
+    let ms = Duration::from_millis;
+    // Nothing is drawn while what it says is the same.
+    for (by, drawn, seconds) in [
+        (4999, false, ""),
+        (1, true, " 5 s"),
+        (999, false, " 5 s"),
+        (1, true, " 6 s"),
+        (3000, true, " 9 s"),
+    ] {
+        assert_eq!(turns(&h, cx, ms(by)).await, drawn, "{seconds}");
+        says(&h, cx, seconds);
+    }
+    // Nor while it is not on screen. Back there it says how long that is by then.
+    stage(&h, cx, StageMove::DockToBar(tab));
+    assert!(!turns(&h, cx, ms(10_000)).await);
+    let pull = StageMove::PullToStage {
+        tab,
+        drop: None,
+        ratio: None,
+    };
+    stage(&h, cx, pull);
+    says(&h, cx, " 19 s");
+    assert!(turns(&h, cx, ms(1000)).await);
+    says(&h, cx, " 20 s");
+    // With the first word, or when there will be none, that ends.
+    for ends in ["a word", "stop", "an error"] {
+        match ends {
+            "a word" => {
+                part.send(&chat("At"));
+                shows(&h, cx, tab, "At").await;
+            }
+            "stop" => click_row(&h, cx, tab, "stop-answer"),
+            _ => {
+                drop(part);
+                part = service.answers(200);
+                stands(&h, cx, tab, Standing::Cut).await;
+            }
+        }
+        assert!(!turns(&h, cx, ms(60_000)).await, "{ends}");
+        if ends == "a word" {
+            click_row(&h, cx, tab, "stop-answer");
+        }
+        // The next question begins anew.
+        if ends != "an error" {
+            part = service.answers(200);
+            ask(&h, cx, "Where?");
+            assert!(!turns(&h, cx, ms(4999)).await, "{ends}");
+            says(&h, cx, "");
+            assert!(turns(&h, cx, ms(1)).await, "{ends}");
+            says(&h, cx, " 5 s");
+        }
+    }
+    drop(part);
+}
+
+/// How high the view of the conversation of `tab` is, and how much of what it says is below its top.
+fn view_of(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> (f32, f32) {
+    drawn(h, cx);
+    let view = h.update(cx, |w, _| w.document_of(tab).cloned()).unwrap();
+    view.read_with(cx, |d, _| {
+        let flow = d.flow();
+        let below = flow.content_height() - flow.scroll_offset();
+        (flow.viewport_height().to_px(), below.to_px())
+    })
+}
+
+#[gpui_kit::test]
+async fn the_strip_comes_and_goes_and_nobody_loses_their_place(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
+    resize(&h, cx, 1000., 700.);
+    let to_the_end = |h: &Harness, cx: &mut TestAppContext, tab| wheel(h, cx, tab, 100_000.);
+    let page = |h: &Harness, cx: &mut TestAppContext, tab| {
+        let page = place_of(h, cx, tab, "page");
+        (page.top(), f32::from(page.size.height))
+    };
+    let (tab, part) = answered(&h, cx, &service, "How many?", &paragraphs(0..60)).await;
+    // Somewhere, and at the end, where the text would come down into the room of the strip.
+    let mut parts = vec![part];
+    for (n, at_the_end) in [false, true, true].into_iter().enumerate() {
+        match at_the_end {
+            true => to_the_end(&h, cx, tab),
+            false => wheel(&h, cx, tab, 300.),
+        }
+        let (reads, was) = (place_in(&h, cx, tab), page(&h, cx, tab));
+        assert!(reads.block > 0);
+        // The very last words come with the end.
+        parts[n].send(&chat(if n == 1 { "\n\nThat is all." } else { "" }));
+        parts[n].send(CHAT_END);
+        h.until(cx, "its end", |w, _| !w.active().answering()).await;
+        let now = page(&h, cx, tab);
+        assert_eq!(now, (was.0, was.1 + 32.), "the strip is gone");
+        assert_eq!(place_in(&h, cx, tab), reads, "{n}");
+        parts.push(service.answers(200));
+        if n < 2 {
+            // Asked again somewhere else, so that the view is where it was.
+            ask(&h, cx, "And then?");
+            let first = 100 * (n + 1);
+            parts[n + 1].send(&chat(&paragraphs(first..first + 30)));
+            shows(&h, cx, tab, &format!("number {} ", first + 29)).await;
+        }
+    }
+
+    // What the strip left empty is the text's again as soon as the reader goes up, also with the pointer
+    // there, and when the square is another one.
+    let (view, below) = view_of(&h, cx, tab);
+    let (top, all) = page(&h, cx, tab);
+    assert!(view < all && below - view < 1., "{view} of {all}, {below}");
+    let there = place_of(&h, cx, tab, "page").center().x;
+    let there = point(there, top + px(all - 4.));
+    press_at(&h, cx, there);
+    assert_eq!(question_with_focus(&h, cx), None);
+    h.press(cx, "pageup", 1);
+    assert_eq!(view_of(&h, cx, tab).0, all);
+    h.press(cx, "end", 1);
+    h.press(cx, "tab", 1);
+    for _ in 0..3 {
+        h.press(cx, "shift-enter", 1);
+    }
+    h.press(cx, "escape", 1);
+    h.press(cx, "end", 1);
+    h.press(cx, "tab", 1);
+    h.press(cx, "secondary-a", 1);
+    h.press(cx, "backspace", 1);
+    let (view, _) = view_of(&h, cx, tab);
+    assert!(view < all, "{view} of {all}");
+    h.frame(cx, |w, cx| {
+        let up = ScrollEvent {
+            position: there,
+            delta: ScrollDelta::Pixels(point(px(0.), px(200.))),
+            ..Default::default()
+        };
+        w.dispatch_event(up.to_platform_input(), cx);
+    });
+    let (view, below) = view_of(&h, cx, tab);
+    assert_eq!(view, all);
+    assert!(below > view + 100., "it went up: {below}");
+    // Several lines are typed, and gone when they are asked.
+    for _ in 0..3 {
+        h.press(cx, "shift-enter", 1);
+    }
+    to_the_end(&h, cx, tab);
+    let (reads, was) = (place_in(&h, cx, tab), page(&h, cx, tab).1);
+    h.press(cx, "secondary-a", 1);
+    h.press(cx, "backspace", 1);
+    assert!(page(&h, cx, tab).1 > was + 50.);
+    assert_eq!(place_in(&h, cx, tab), reads);
+    resize(&h, cx, 1000., 800.);
+    let (view, below) = view_of(&h, cx, tab);
+    assert_eq!(view, page(&h, cx, tab).1);
+    assert!(below - view < 1., "at its end");
+}
+
+#[gpui_kit::test]
+async fn a_question_that_waits_is_all_in_sight(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
+    let (tab, part) = answered(&h, cx, &service, "How many?", &paragraphs(0..60)).await;
+    part.send(CHAT_END);
+    stands(&h, cx, tab, Standing::Settled).await;
+    let part = service.answers(200);
+    ask(&h, cx, "And then?");
+    stands(&h, cx, tab, Standing::Waiting).await;
+    // What came below it did not cover the end of it.
+    let at_its_end = |h: &Harness, cx: &mut TestAppContext| {
+        let (view, below) = view_of(h, cx, tab);
+        assert_eq!(view, f32::from(place_of(h, cx, tab, "page").size.height));
+        assert!((below - view).abs() < 1., "{below} in {view}");
+    };
+    at_its_end(&h, cx);
+    // Nor does a longer strip, for a line that is typed meanwhile.
+    part.send(&chat("Wait"));
+    shows(&h, cx, tab, "Wait").await;
+    resize(&h, cx, 420., 700.);
+    h.types(cx, "Why?");
+    assert!(place_of(&h, cx, tab, "standing").size.height > px(32.));
+    at_its_end(&h, cx);
+    // When the strip goes before the question is at the top nothing comes down. Nor does it when more is
+    // expected of what came last than there is.
+    let reads = place_in(&h, cx, tab);
+    let narrow = "ill ".repeat(15);
+    part.send(&format!("{}{CHAT_END}", chat(&format!("\n\n{narrow}"))));
+    stands(&h, cx, tab, Standing::Settled).await;
+    assert_eq!(place_in(&h, cx, tab), reads);
+}
+
+#[gpui_kit::test]
+async fn a_mark_stands_behind_the_last_word_that_came(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
+    let part = service.answers(200);
+    launch(&h, cx, "When?", &[ProviderId::Local]);
+    let tab = active(&h, cx);
+    let mark = |h: &Harness, cx: &mut TestAppContext| {
+        in_square(h, cx, tab, |s, _| {
+            let mark = s.try_find("answer-goes-on");
+            mark.filter(|mark| mark.visible()).map(|mark| mark.bounds())
+        })
+    };
+    stands(&h, cx, tab, Standing::Waiting).await;
+    assert_eq!(mark(&h, cx), None, "there is no word yet");
+    let mut all = String::new();
+    for (next, last) in [
+        ("At noon", "noon"),
+        (", and at midnight.", "midnight."),
+        ("\n\n- One\n- Two", "Two"),
+        ("\n\n| a | b |\n|---|---|\n| c | long |", "long"),
+        ("\n\n```\nlet it = be;\n", "be;"),
+        ("```\n\nשלום", "שלום"),
+        ("\n\nIt is 👩‍👩‍👧", "👩‍👩‍👧"),
+        ("\n\n---\n\n", "👩‍👩‍👧"),
+    ] {
+        part.send(&chat(next));
+        all.push_str(next);
+        h.until(cx, "what comes next", |w, _| {
+            let exchange = conversation(w, tab).exchange();
+            matches!(exchange, AiExchange::Streaming { partial, .. } if *partial == all)
+        })
+        .await;
+        let word = words(&h, cx, tab, last);
+        let mark = mark(&h, cx).unwrap_or_else(|| panic!("a mark behind {last}"));
+        assert_eq!(mark.size, size(px(7.), px(16.)));
+        // Behind a word that is read to the left it is left of that.
+        let apart = match last {
+            "שלום" => word.left() - mark.right(),
+            _ => mark.left() - word.right(),
+        };
+        assert!((apart - px(2.)).abs() < px(1.), "{last}: {apart:?}");
+        let above = mark.center().y - word.center().y;
+        assert!(above.abs() <= px(1.), "{last}: {above:?}");
+    }
+    // It is no part of the text, and nothing is drawn for it while nothing comes.
+    assert!(!turns(&h, cx, Duration::from_secs(60)).await);
+    click_row(&h, cx, tab, "question");
+    h.press(cx, "escape", 1);
+    h.press(cx, "secondary-a", 1);
+    let copied = selected(&h, cx, tab);
+    assert!(copied.ends_with("It is 👩‍👩‍👧"), "{copied}");
+    // It goes with its word, and is cut where the page ends.
+    part.send(&chat(&paragraphs(0..40)));
+    shows(&h, cx, tab, "number 39 ").await;
+    assert_eq!(mark(&h, cx), None);
+    // It is not looked for while that is out of sight: that would lay it out in every frame.
+    let view = h.update(cx, |w, _| w.document_of(tab).cloned()).unwrap();
+    let laid_out = |cx: &mut TestAppContext| {
+        drawn(&h, cx);
+        view.read_with(cx, |d, _| d.flow().stats().blocks_laid_out)
+    };
+    let before = laid_out(cx);
+    assert_eq!(laid_out(cx), before);
+    wheel(&h, cx, tab, 100_000.);
+    let (at, page) = (mark(&h, cx).expect("a mark"), place_of(&h, cx, tab, "page"));
+    assert!(at.bottom() < page.bottom());
+    wheel(&h, cx, tab, f32::from(at.bottom() - page.bottom()) - 8.);
+    let cut = mark(&h, cx).expect("half a mark");
+    assert_eq!(cut.bottom(), page.bottom() + px(8.));
+    // On paper it is as dark in both looks.
+    let drawn_in = [Look::Dark, Look::Light].map(|look| {
+        h.update(cx, |w, cx| w.set_look(look, cx));
+        drawn(&h, cx);
+        h.frame(cx, |w, _| {
+            let scale = w.scale_factor();
+            let (cut, end) = (cut.scale(scale), page.bottom().scale(scale));
+            let mut quads = w.painted_quads().into_iter();
+            let quad = quads.find(|quad| quad.bounds == cut);
+            let quad = quad.expect("it is drawn");
+            assert_eq!(quad.content_mask.bounds.bottom(), end);
+            quad.background
+        })
+    });
+    assert_eq!(drawn_in[0], drawn_in[1]);
+    part.send(CHAT_END);
+    stands(&h, cx, tab, Standing::Settled).await;
+    wheel(&h, cx, tab, 100_000.);
+    assert_eq!(mark(&h, cx), None);
+}
+
+#[gpui_kit::test]
+async fn a_next_question_can_have_several_lines(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
+    let page = document(&h, cx, &server, "/hats", &["A felt hat"]).await;
+    let tab = talk(&h, cx, ProviderId::Local);
+    let field = field_with_focus(&h, cx);
+    let high = |h: &Harness, cx: &mut TestAppContext| {
+        f32::from(place_of(h, cx, tab, "question").size.height)
+    };
+    assert_eq!(high(&h, cx), 32.);
+    h.types(cx, "one");
+    h.press(cx, "shift-enter", 1);
+    assert!(!h.update(cx, |w, _| w.has_asked()));
+    // What is pasted keeps its lines, from the menu too.
+    for title in ["Cut", "Paste", "Select All"] {
+        let offered = called(title).offered;
+        assert!(h.update(cx, |w, cx| offered(w, cx)), "{title}");
+    }
+    cx.write_to_clipboard(ClipboardItem::new_string("two\nthree".into()));
+    act(&h, cx, Box::new(ToggleMenu));
+    h.frame(cx, |w, cx| w.click("command-paste", cx));
+    assert_eq!(in_field(&h, cx, &field).0, "one\ntwo\nthree");
+    assert_eq!(high(&h, cx), 32. + 2. * 18.);
+    // Up and Down are the caret's, and none of them is the page's.
+    let caret = |h: &Harness, cx: &mut TestAppContext| in_field(h, cx, &field).2.start;
+    let mut at = vec![caret(&h, cx)];
+    for key in ["up", "up", "down", "down"] {
+        h.press(cx, key, 1);
+        at.push(caret(&h, cx));
+    }
+    assert_eq!((at[0], at[2], at[4]), (13, 3, 13), "{at:?}");
+    // Tab leaves it both ways, and types nothing.
+    h.press(cx, "tab", 1);
+    assert_eq!(question_with_focus(&h, cx), None);
+    h.press(cx, "shift-tab", 1);
+    assert_eq!(field_with_focus(&h, cx), field);
+    h.press(cx, "shift-tab", 1);
+    assert_eq!(question_with_focus(&h, cx), None);
+    assert_eq!(in_field(&h, cx, &field).0, "one\ntwo\nthree");
+    click_row(&h, cx, tab, "question");
+    // Enter asks all of it, and the field is as high as before.
+    let sent = asks(&h, cx, &service, tab, "", "At noon.").await;
+    assert!(sent.contains("one\\ntwo\\nthree"), "{sent}");
+    assert_eq!(high(&h, cx), 32.);
+    // It has six lines at most, and fewer where the square is low.
+    let several = |h: &Harness, cx: &mut TestAppContext| {
+        for _ in 0..9 {
+            h.press(cx, "shift-enter", 1);
+        }
+        drawn(h, cx);
+        high(h, cx)
+    };
+    assert_eq!(several(&h, cx), 32. + 5. * 18.);
+    resize(&h, cx, 1000., 260.);
+    let square = h.frame(cx, |w, _| w.find(("square", tab)).bounds());
+    let low = high(&h, cx);
+    assert!(
+        low > 32. && low <= f32::from(square.size.height) / 3.,
+        "{low} of {square:?}"
+    );
+    assert!(place_of(&h, cx, tab, "question").bottom() <= square.bottom());
+    resize(&h, cx, 1000., 800.);
+    assert_eq!(high(&h, cx), 32. + 5. * 18.);
+
+    // A press somewhere else ends what an input method composes there, and what is typed next does not take
+    // the place of it: in another square, and on the conversation itself.
+    for elsewhere in [page, tab] {
+        h.press(cx, "secondary-a", 1);
+        h.press(cx, "backspace", 1);
+        h.frame(cx, |w, cx| {
+            TestInput::new(handler(&field), w).compose_text(None, "tide", None, cx);
+        });
+        let at = place_of(&h, cx, elsewhere, "page").center();
+        press_at(&h, cx, at);
+        assert_eq!(question_with_focus(&h, cx), None);
+        let stands = ("tide".to_owned(), None, 4..4);
+        assert_eq!(in_field(&h, cx, &field), stands, "{elsewhere}");
+        click_row(&h, cx, tab, "question");
+        h.press(cx, "end", 1);
+        h.types(cx, "s");
+        assert_eq!(in_field(&h, cx, &field).0, "tides", "{elsewhere}");
+    }
 }
 
 // --- Links -------------------------------------------------------------------------------------------
@@ -1779,13 +2315,19 @@ async fn a_chip_leaves_a_square_out(cx: &mut TestAppContext) {
     let left_out = Some(format!("Does not go along: {}", of("/bank")));
     assert_eq!(chip(&h, cx, first, bank), left_out);
     says(&h, cx, first, "Nothing goes to ChatGPT now");
+    stands(&h, cx, first, Standing::KeptBack).await;
     keys.0.set(true);
-    click_row(&h, cx, first, "ask-again");
+    click_row(&h, cx, first, "reload");
     ask(&h, cx, "And?");
     let field = field_with_focus(&h, cx);
     assert_eq!(in_field(&h, cx, &field).0, "And?", "it was not taken");
-    let refused = label(&h, cx, first, "question-refused").unwrap();
-    assert!(refused.ends_with("start another conversation"), "{refused}");
+    let refused = label(&h, cx, first, "answer-stands").unwrap();
+    assert!(
+        refused.ends_with("start another conversation."),
+        "{refused}"
+    );
+    // Which is said once.
+    assert_eq!(label(&h, cx, first, "question-refused"), None);
     assert!(service.asked().is_empty());
 
     // Another one is told of neither the square nor what waited. What is typed goes over to it, with the
@@ -1848,13 +2390,15 @@ async fn a_square_that_is_taken_in_again_goes(cx: &mut TestAppContext) {
     let first = talk(&h, cx, ProviderId::ChatGpt);
     ask(&h, cx, "How much?");
     click_chip(&h, cx, first, bank);
-    let refused = |h: &Harness, cx: &mut TestAppContext| label(h, cx, first, "question-refused");
     ask(&h, cx, "And?");
-    assert!(refused(&h, cx).is_some());
+    stands(&h, cx, first, Standing::KeptBack).await;
+    assert!(label(&h, cx, first, "start-another").is_some());
     // By the keyboard, as any button of the browser's.
     tab_to(&h, cx, first, ("chip", bank));
     h.press(cx, "enter", 1);
-    assert_eq!(refused(&h, cx), None);
+    let missing = Standing::NoKey(NoKey::NotSet("OPENAI_API_KEY"));
+    stands(&h, cx, first, missing).await;
+    assert_eq!(label(&h, cx, first, "question-refused"), None);
     assert_eq!(label(&h, cx, first, "start-another"), None);
     assert_eq!(
         goes(&h, cx, first),
@@ -1862,7 +2406,7 @@ async fn a_square_that_is_taken_in_again_goes(cx: &mut TestAppContext) {
     );
     keys.0.set(true);
     let part = service.answers(200);
-    click_row(&h, cx, first, "ask-again");
+    click_row(&h, cx, first, "reload");
     part.send(&chat("4711 EUR."));
     shows(&h, cx, first, "4711 EUR.").await;
     assert!(sent_since(&service, 0).contains("Balance 4711 EUR"));
@@ -1966,11 +2510,23 @@ async fn the_field_of_a_question_can_be_reached_in_the_smallest_square(cx: &mut 
         resize(&h, cx, 1000., height);
         let (square, field) = places(&h, cx);
         assert!(square.size.width < px(200.), "{square:?}");
-        assert!(field.bottom() <= square.bottom() && field.right() <= square.right());
+        let inside = field.bottom() <= square.bottom() && field.right() <= square.right();
+        assert!(inside, "{field:?} in {square:?}");
         assert!(
             field.size.height >= px(30.) && field.size.width > px(20.),
             "{field:?}"
         );
+        // What is over it has room for a line, or none at all. The strip has no button here, and is the first
+        // to go.
+        in_square(&h, cx, tab, |s, _| {
+            let [strip, chips] = ["standing", "chips"].map(|id| s.find(id));
+            let is_whole = |least| move |high: Pixels| high == px(0.) || high >= px(least);
+            let line = s.find("question-goes");
+            assert_eq!(line.visible(), height > 700., "{line:?}");
+            assert!(is_whole(32.)(strip.bounds().size.height), "{strip:?}");
+            assert_eq!(chips.visible(), height > 500., "{chips:?}");
+            assert!(chips.visible() || strip.bounds().size.height == px(0.));
+        });
         // It can be used there.
         click_row(&h, cx, tab, "question");
         h.types(cx, "a");
@@ -2801,14 +3357,12 @@ async fn a_locked_square_goes_nowhere(cx: &mut TestAppContext) {
         act(&h, cx, Box::new(AskSelection));
         act(&h, cx, Box::new(SearchSelection));
     }
-    for button in ["ask-again", "reload"] {
-        click_row(&h, cx, waits, button);
-    }
+    click_row(&h, cx, waits, "reload");
     stage(&h, cx, StageMove::Focus(waits));
     h.press(cx, "secondary-r", 1);
     click_row(&h, cx, waits, "question");
     ask(&h, cx, "And now?");
-    let refused = label(&h, cx, waits, "question-refused").unwrap();
+    let refused = label(&h, cx, waits, "answer-stands").unwrap();
     assert!(refused.contains("locked or left out"), "{refused}");
     assert_eq!(on_screen(&h, cx).len(), 4);
     assert_eq!(service.asked().len(), before);

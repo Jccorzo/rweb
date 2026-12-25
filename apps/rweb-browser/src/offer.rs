@@ -4,6 +4,8 @@
 //! it, and only while the end of it they are at is in view. They are never where the user let the button
 //! of the pointer go last. The next press comes there, and is meant for the text: the third one of a
 //! triple click comes where the second was let go.
+//!
+//! And where the mark is that says that a text goes on ([`mark_at`]).
 
 use crate::bsp::TileRect;
 
@@ -35,6 +37,23 @@ pub fn place(
         (in_view && has_room && !released.is_some_and(|point| is_near(at, point))).then_some((x, y))
     });
     places.next()
+}
+
+/// How wide and how high the mark is at the end of a text that goes on, in pixels, and how far it is from that.
+pub const MARK_PX: (f32, f32) = (7.0, 16.0);
+const MARK_APART_PX: f32 = 2.0;
+
+/// Where the top left corner of that mark goes: in the middle of the last line, behind the last letter, which
+/// is at `last`. Where that is left of `before`, the letter before it, the line is read to the left, and so is
+/// the mark of it. No line goes on past `edge`, the right one of its column, as far as it can be seen.
+pub fn mark_at(last: TileRect, before: Option<TileRect>, edge: f32) -> (f32, f32) {
+    let (w, h) = MARK_PX;
+    let is_to_the_left = before.is_some_and(|before| before.y == last.y && last.x < before.x);
+    let x = match is_to_the_left {
+        true => last.x - MARK_APART_PX - w,
+        false => (last.x + last.w).min(edge) + MARK_APART_PX,
+    };
+    (x, last.y + (last.h - h) / 2.0)
 }
 
 /// Whether `point` is on `rect`, or too near to it to be told from that.
@@ -152,5 +171,27 @@ mod tests {
         assert_eq!(place(SIZE, (word, word), PAGE, Some((700.0, 140.0))), None);
         let at_its_edge = place(SIZE, (word, word), PAGE, Some((640.0, 119.9)));
         assert_eq!(at_its_edge, Some((600.0, 128.0)));
+    }
+
+    #[test]
+    fn the_mark_is_behind_the_last_letter_of_its_line() {
+        let letter = |x, y| TileRect::new(x, y, 8.0, 20.0);
+        let last = letter(600.0, 200.0);
+        let behind = (610.0, 202.0);
+        // Alone, after another one, and first on its line.
+        for before in [None, Some(letter(592.0, 200.0)), Some(letter(880.0, 180.0))] {
+            assert_eq!(mark_at(last, before, 900.0), behind, "{before:?}");
+        }
+        // Of a line that is read to the left.
+        let before = Some(letter(608.0, 200.0));
+        assert_eq!(mark_at(last, before, 900.0), (591.0, 202.0));
+        // One that is longer than its column is wide is not seen past that.
+        assert_eq!(mark_at(letter(2000.0, 200.0), None, 900.0).0, 902.0);
+        assert_eq!(mark_at(letter(892.0, 200.0), None, 900.0).0, 902.0);
+        // As the line is high.
+        assert_eq!(
+            mark_at(TileRect::new(0.0, 0.0, 8.0, 12.0), None, 900.0).1,
+            -2.0
+        );
     }
 }

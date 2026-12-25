@@ -989,7 +989,9 @@ the selection. Another service that is told of a conversation gets what was said
 `Standing::says` has the words for it, a sentence or two, and `Standing::act` what the user can do: stop,
 try again or start another. The words go by the kind of what happened and have nothing in them that the
 service or the system said, which is in the [developer tools](#devtools) of the tab and nowhere else. The
-window says them in a line below the field of the next question.
+window has them in one strip between the conversation and the field of the next question, with the button at
+its right. There is no strip while there is nothing to say. A screen reader is told what it says as that
+changes, but not of each second.
 
 | It stands | What is said | What can be done |
 |---|---|---|
@@ -1001,11 +1003,22 @@ window says them in a line below the field of the next question.
 | the service did not take the key, pointed elsewhere, declined, is too busy or had an error | which of these | Try again |
 | the answer broke off, has no text, cannot be read, or is longer than what is given or kept of one | which of these | Try again |
 | the conversation takes no more questions | that it is full | Start another |
+| a square whose text would go with the question is locked or left out now | that, in the place of how the last answer ended (`Standing::for_who_asks`) | Start another |
 
 "Try again" (`retry`) asks the last question again when it has no whole answer. What there is of one goes
 then, whether the user stopped it, it broke off, or it was cut at the longest the service gives or the browser
 keeps; a whole answer is never dropped. When the question cannot be asked, for its key or for a square that
 was locked or left out since, what there is stays.
+
+**What is read keeps its place.** A new question goes to the top of the view as soon as there is enough below
+it, unless the user scrolls meanwhile. Nothing else moves the text: not an answer that comes, and not what
+comes and goes below the conversation. When the strip goes, its room stays empty for who reads the end, until
+they scroll or the square changes its size. While an answer comes a mark stands behind its last word. It is
+drawn over the document and is not in its text, so nobody copies it; it does not blink, and the window draws
+nothing while nothing comes, but for the seconds of a long wait.
+
+**The field of the next question** grows with what is typed, up to six lines, or fewer in a low square.
+`shift-enter` makes a line, and pasted text keeps its lines. Enter asks: while an answer comes it stops that.
 
 - An answer is read as Markdown: headings, lists, tables, code, quotations and links to addresses the
   browser opens. HTML in it is text, and an image is a link, never loaded
