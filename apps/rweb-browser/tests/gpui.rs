@@ -3283,7 +3283,7 @@ fn every_key_the_browser_binds_is_one_a_page_may_not() {
         "secondary-down",
     ];
     // What the other web browsers do something with, and this one too.
-    let web = ["secondary-?".to_owned(), "secondary-d".to_owned()];
+    let web = ["secondary-?", "secondary-d", "secondary-shift-t"].map(str::to_owned);
     let desks = (1..=9).map(|n| format!("secondary-{n}"));
     let web: Vec<String> = web.into_iter().chain(desks).collect();
     // They are bound from this list, so one that is not on it would do nothing.
@@ -3300,13 +3300,39 @@ fn every_key_the_browser_binds_is_one_a_page_may_not() {
             owner == KeyOwner::Browser || scrolls.contains(&keys) || web.iter().any(|k| k == keys);
         assert_eq!(bound, its, "{keys}");
     }
-    // Those that are not bound from it are taken before a page hears of them, and no page can name one.
+    // The others are taken before a page hears of them, and no page can name one: not as it is written
+    // here, nor where control is what `secondary` stands for.
+    let unnamed = [
+        "ctrl-tab",
+        "ctrl-pagedown",
+        "ctrl-shift-tab",
+        "ctrl-pageup",
+        "f5",
+        "f12",
+        "secondary-alt-left",
+        "secondary-alt-right",
+        "secondary-alt-up",
+        "secondary-alt-down",
+        "secondary-alt-enter",
+    ];
+    let parse = rweb_view::behaviour::Shortcut::parse;
+    let mut others = Vec::new();
     for (keys, does) in rweb_browser::gpui::shortcuts() {
-        let refused = rweb_view::behaviour::Shortcut::parse(keys).expect_err(does);
-        let holds_alt = keys.contains("alt-") && refused == ShortcutError::Malformed;
-        assert!(
-            holds_alt || matches!(refused, ShortcutError::Reserved(_)),
-            "{keys}"
-        );
+        match parse(keys).expect_err(does) {
+            ShortcutError::Reserved(_) => assert!(reserved.iter().any(|(k, _)| *k == keys)),
+            ShortcutError::Malformed => others.push(keys),
+        }
+        let as_secondary = keys.replace("ctrl-", "secondary-");
+        assert!(parse(&as_secondary).is_err(), "{keys}");
     }
+    assert_eq!(others, unnamed);
+    // A page can have the last one without `alt`, and that is another key.
+    let enter = parse("secondary-enter").expect("a key of a page's");
+    let pressed = |other| rweb_view::behaviour::Keystroke {
+        key: "enter",
+        secondary: true,
+        shift: false,
+        other,
+    };
+    assert!(enter.is(&pressed(false)) && !enter.is(&pressed(true)));
 }

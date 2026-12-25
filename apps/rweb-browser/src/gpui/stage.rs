@@ -15,7 +15,7 @@ use gpui_kit::{
 
 use super::BrowserWindow;
 use super::gestures::DRAGGED_OPACITY;
-use super::theme::{BAR_PX, DEVTOOLS_PX, FRAME_PX, INK, PAGE_TEXT_PX, PAPER, RAIL_PX};
+use super::theme::{BAR_PX, DEVTOOLS_PX, FRAME_PX, HEADER_PX, INK, PAGE_TEXT_PX, PAPER, RAIL_PX};
 use super::tile::page_area_reporter;
 use crate::bsp::{StageFrameMode, StageLayout, TileRect};
 use crate::desks::{DockEdge, StageEffect, StageMove, StageRefused};
@@ -199,6 +199,17 @@ impl BrowserWindow {
     /// Where in the window the square of tab `id` is, while it is on screen.
     pub(super) fn square_rect(&self, id: TabKey, window: &Window) -> Option<TileRect> {
         self.layout_now(window).rects.get(&id).copied()
+    }
+
+    /// How wide and high the page area of tab `id` is in this frame, with nothing but the header above it.
+    pub(super) fn page_size(&self, id: TabKey) -> (f32, f32) {
+        let square = self.layout.rects.get(&id).copied().unwrap_or_default();
+        let frame = if self.is_framed() {
+            2.0 * FRAME_PX
+        } else {
+            0.0
+        };
+        (square.w - frame, (square.h - frame - HEADER_PX).max(0.0))
     }
 
     /// The squares on screen, each in its place.

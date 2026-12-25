@@ -1,7 +1,9 @@
 //! What the pointer does with the stage: pills, headers, gutters and the bar dragged, clicks and double
 //! clicks on them, and what the pages and the web views do meanwhile.
 
-use gpui_kit::{Keystroke, Modifiers, PlatformInput, ScrollDelta, ScrollEvent, point};
+use gpui_kit::{
+    Keystroke, Modifiers, NavigationDirection, PlatformInput, ScrollDelta, ScrollEvent, point,
+};
 use rweb_browser::bsp::{BspNode, StageLayout, TileRect};
 use rweb_browser::desks::{Desks, DockEdge, MobileStageMode};
 use rweb_browser::gpui::{COMMANDS, OnStage};
@@ -1219,6 +1221,151 @@ async fn a_tab_that_is_closed_while_its_pill_is_dragged_ends_the_drag(cx: &mut T
     assert!(two_at.bottom() < one_at.top() && two_at.left() == one_at.left());
 }
 
+/// Presses the button of the mouse that goes back, or the one that goes forward, at `at`.
+fn history_button(h: &Harness, cx: &mut TestAppContext, at: Point<Pixels>, back: bool) {
+    let direction = match back {
+        true => NavigationDirection::Back,
+        false => NavigationDirection::Forward,
+    };
+    let button = MouseButton::Navigate(direction);
+    mouse(h, cx, at, button, true);
+    mouse(h, cx, at, button, false);
+    drawn(h, cx);
+}
+
+#[gpui_kit::test]
+async fn the_mouse_goes_back_and_forward_in_the_square_it_is_on(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    let visit = async |h: &Harness, cx: &mut TestAppContext, path: &str| {
+        server.answer(path, scripted::Answer::frames(&doc_bytes(path, path)));
+        go(h, cx, path);
+        h.ready(cx).await;
+        drawn(h, cx);
+        active(h, cx)
+    };
+    // Two squares, each gone from one page to the next, and one that has only its first.
+    let mut tabs = Vec::new();
+    for paths in [&["/1", "/2"][..], &["/3", "/4"], &["/5"]] {
+        if !tabs.is_empty() {
+            stage(&h, cx, StageMove::Open { beside: None });
+        }
+        for path in paths {
+            visit(&h, cx, path).await;
+        }
+        tabs.push(active(&h, cx));
+    }
+    let [one, two, three] = tabs[..] else {
+        panic!()
+    };
+    let paths = |h: &Harness, cx: &mut TestAppContext| {
+        h.update(cx, |w, _| {
+            let path = |tab| w.tabs().tab(tab).unwrap().address().unwrap().path.clone();
+            [one, two, three].map(path).join(" ")
+        })
+    };
+    assert_eq!(paths(&h, cx), "/2 /4 /5");
+    // The square under the pointer, which is not the active one before; on its page and on its header.
+    let page = in_square(&h, cx, one, |s, _| s.find("page").bounds()).center();
+    let on_header = header(&h, cx, two);
+    for (at, tab, there, back) in [
+        (page, one, "/1 /4 /5", "/2 /4 /5"),
+        (on_header, two, "/2 /3 /5", "/2 /4 /5"),
+    ] {
+        for (goes_back, now) in [(true, there), (false, back)] {
+            stage(&h, cx, StageMove::Focus(three));
+            history_button(&h, cx, at, goes_back);
+            assert_eq!(active(&h, cx), tab, "as any press makes it");
+            h.ready(cx).await;
+            assert_eq!(paths(&h, cx), now);
+        }
+    }
+
+    // There is nowhere to go: nothing at all, but that its square is the active one.
+    h.press(cx, "secondary-f", 1);
+    let find = |h: &Harness, cx: &mut TestAppContext| {
+        h.update(cx, |w, _| matches!(w.find_bar(), FindBar::Open { .. }))
+    };
+    history_button(&h, cx, page, false);
+    assert_eq!((active(&h, cx), find(&h, cx)), (one, false));
+    h.press(cx, "secondary-f", 1);
+    history_button(&h, cx, page, false);
+    assert!(find(&h, cx), "it is not left");
+    assert_eq!(paths(&h, cx), "/2 /4 /5");
+    h.press(cx, "escape", 1);
+
+    // On the bar, on a pill, on a gutter and beside the squares it is for none.
+    let was = desks(&h, cx);
+    let gutter = bounds(&h, cx, ("gutter", 0_usize)).center();
+    let beside = bounds(&h, cx, "stage").origin + point(px(4.), px(4.));
+    for at in [bar(&h, cx), pill(&h, cx, two), gutter, beside] {
+        history_button(&h, cx, at, true);
+        assert_eq!(
+            (desks(&h, cx), paths(&h, cx)),
+            (was.clone(), "/2 /4 /5".into())
+        );
+    }
+    // Nor under an overlay, or while something is dragged.
+    act(&h, cx, (called("Keyboard Shortcuts").action)());
+    history_button(&h, cx, page, true);
+    assert_eq!(
+        (desks(&h, cx), paths(&h, cx)),
+        (was.clone(), "/2 /4 /5".into())
+    );
+    h.press(cx, "escape", 1);
+    slowly(&h, cx, &held(on_header, page));
+    assert!(drags(&h, cx));
+    history_button(&h, cx, page, true);
+    assert!(drags(&h, cx));
+    assert_eq!(paths(&h, cx), "/2 /4 /5");
+    h.press(cx, "escape", 1);
+    history_button(&h, cx, page, true);
+    h.ready(cx).await;
+    assert_eq!(paths(&h, cx), "/1 /4 /5");
+}
+
+/// The commands work while something is dragged, and the step along the bar is one on every platform.
+#[gpui_kit::test]
+async fn a_step_along_the_bar_leaves_what_is_dragged(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let routes = ["/draft", "/tall", "/counter"];
+    let (h, tabs) = with_docked(cx, &server, &routes, 1).await;
+    let [one, two, three] = tabs[..] else {
+        panic!()
+    };
+    let to = spot(square(&h, cx, one), 0.5, 0.95);
+    let from = header(&h, cx, two);
+    for keys in [&["ctrl-shift-tab"][..], &["ctrl-pageup", "ctrl-pagedown"]] {
+        slowly(&h, cx, &held(from, to));
+        // It was pressed, and is the active one.
+        assert_eq!((active(&h, cx), drags(&h, cx)), (two, true));
+        for keys in keys {
+            h.press(cx, keys, 1);
+        }
+        let last = if keys.len() == 1 { one } else { two };
+        assert_eq!((active(&h, cx), drags(&h, cx)), (last, true));
+        // It is dropped where it is let go of all the same.
+        slowly(&h, cx, &[Release(to, 1)]);
+        assert_eq!((active(&h, cx), drags(&h, cx)), (two, false));
+        let below = square(&h, cx, two).top() > square(&h, cx, one).top();
+        assert!(below);
+        stage(&h, cx, StageMove::Solo(one));
+        let beside = StageMove::PullToStage {
+            tab: two,
+            drop: Some((one, DropAction::Split(SplitSide::Right))),
+            ratio: None,
+        };
+        stage(&h, cx, beside);
+    }
+    // One that takes its place on the stage ends it, as whatever else docks it does.
+    slowly(&h, cx, &held(from, to));
+    h.press(cx, "ctrl-tab", 1);
+    assert_eq!(on_stage(&h, cx), [one, three]);
+    assert!(!drags(&h, cx));
+    slowly(&h, cx, &[Release(to, 1)]);
+    assert_eq!(on_stage(&h, cx), [one, three]);
+}
+
 /// What the user sees of the desks: the edge the bar is at, which desk is in front, its active tab, its
 /// squares and which of them are locked.
 type Seen = (DockEdge, usize, Option<TabKey>, Vec<TabKey>, Vec<bool>);
@@ -1379,6 +1526,19 @@ async fn everything_the_pointer_does_is_a_command(cx: &mut TestAppContext) {
         }),
         does("Next Square", &[on(three)], |h, cx, tabs, _| {
             clicks(pill(h, cx, tabs[0]))
+        }),
+        // The pill of the next square; and one in the bar, pulled to the middle of the active square.
+        does("Next Tab", &[on(one)], |h, cx, tabs, _| {
+            clicks(pill(h, cx, tabs[1]))
+        }),
+        does("Next Tab", &[on(three)], |h, cx, tabs, _| {
+            drops(pill(h, cx, tabs[3]), square(h, cx, tabs[2]).center())
+        }),
+        does("Previous Tab", &[on(three)], |h, cx, tabs, _| {
+            clicks(pill(h, cx, tabs[1]))
+        }),
+        does("Previous Tab", &[on(one)], |h, cx, tabs, _| {
+            drops(pill(h, cx, tabs[3]), square(h, cx, tabs[0]).center())
         }),
         does("Lock Square", &[on(two)], |h, cx, tabs, _| {
             lock(h, cx, tabs[1])

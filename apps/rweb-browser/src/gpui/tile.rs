@@ -43,6 +43,7 @@ impl BrowserWindow {
     }
 
     fn page_of(&mut self, id: TabKey, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let size = self.page_size(id);
         // The document page drawn before, and how much of it.
         let drawn = self.ui.get(&id).and_then(|ui| {
             let (tab, page) = ui.shown?;
@@ -148,7 +149,7 @@ impl BrowserWindow {
         let body = match output {
             text @ (PageOutput::Document(_) | PageOutput::More(_)) => {
                 let growing = tab.is_growing();
-                ui.show_document(text, new_page.then_some(restore), growing, cx);
+                ui.show_document(text, new_page.then_some(restore), growing, size, cx);
                 let document = ui.document.clone();
                 let all = document.read(cx).image_sources();
                 let over = all.len().saturating_sub(images::MAX_IMAGES);
