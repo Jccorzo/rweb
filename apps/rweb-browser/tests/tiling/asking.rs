@@ -1770,9 +1770,17 @@ async fn a_chip_leaves_a_square_out(cx: &mut TestAppContext) {
     assert!(refused.ends_with("start another conversation"), "{refused}");
     assert!(service.asked().is_empty());
 
-    // Another one is told of neither the square nor what waited.
+    // Another one is told of neither the square nor what waited. What is typed goes over to it, with the
+    // caret behind it.
     click_row(&h, cx, first, "start-another");
     let second = active(&h, cx);
+    h.types(cx, " Then?");
+    let field_of_second = field_with_focus(&h, cx);
+    assert_ne!(field_of_second, field);
+    assert_eq!(in_field(&h, cx, &field_of_second).0, "And? Then?");
+    assert_eq!(in_field(&h, cx, &field).0, "");
+    h.press(cx, "secondary-a", 1);
+    h.press(cx, "backspace", 1);
     assert!(h.update(cx, |w, _| conversation(w, second).turns().is_empty()));
     assert_eq!(chip(&h, cx, second, bank), left_out);
     let of_first = Some("Does not go along: How much?".to_owned());
@@ -2982,6 +2990,30 @@ async fn who_stops_or_asks_again_with_the_keyboard_goes_on_in_the_field(cx: &mut
         assert_eq!(active(&h, cx), tab, "{button}");
         h.types(cx, "Why?");
         assert_eq!(in_field(&h, cx, &field).0, "Why?", "{button}");
+        stage(&h, cx, StageMove::Close(tab));
+    }
+    // An answer that ends by itself takes the button away under the keyboard: they go on in the field as
+    // well. Who is somewhere else then stays there.
+    for (button, is_on_it) in [("stop-answer", true), ("stop", true), ("stop", false)] {
+        let part = service.answers(200);
+        launch(&h, cx, "When?", &[ProviderId::Local]);
+        let tab = active(&h, cx);
+        part.send(&chat("At noon"));
+        shows(&h, cx, tab, "At noon").await;
+        let field = field_with_focus(&h, cx);
+        tab_to(&h, cx, tab, button);
+        if !is_on_it {
+            h.press(cx, "tab", 1);
+        }
+        part.send(CHAT_END);
+        h.until(cx, "its end", |w, _| !w.active().answering()).await;
+        drawn(&h, cx);
+        let typed_in = |h: &Harness, cx: &mut TestAppContext| {
+            h.types(cx, "Why?");
+            in_field(h, cx, &field).0
+        };
+        let expected = if is_on_it { "Why?" } else { "" };
+        assert_eq!(typed_in(&h, cx), expected, "{button}");
         stage(&h, cx, StageMove::Close(tab));
     }
     // With the pointer the focus stays where it was.

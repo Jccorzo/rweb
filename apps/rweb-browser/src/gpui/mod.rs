@@ -348,6 +348,8 @@ struct TabWork {
     answer: Option<Task<()>>,
     /// Why that conversation did not take what was to be asked last.
     refused: Option<AskRefused>,
+    /// What the user typed for it before it had a field ([`asking`]).
+    typed: Option<SharedString>,
 }
 
 impl TabWork {
