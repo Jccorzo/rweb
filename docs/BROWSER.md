@@ -1169,8 +1169,8 @@ from it, so a title and a key are said once:
   have every command, with the first of its keys, and one that cannot be done now does nothing;
 - **the sheet of shortcuts** (`secondary-?`): every command, with its keys as the platform writes them
   ("Ctrl+R or F5"), a row for each desk there is and one line for the others, the keys that are no command,
-  and in a section of its own what the pointer does: what is dragged, double clicked and clicked with
-  command or control held. The row of a command is a button. The sheet opens wherever the focus is, also in a
+  and in sections of their own the keys of a tab in the bar, and what the pointer does: what is dragged, double
+  clicked and clicked with command or control held. The row of a command is a button. The sheet opens wherever the focus is, also in a
   dialog that keeps Tab, so every command is there for who uses the keyboard alone;
 - **the browser's menu**, which the last button of the bar opens: a few of the commands, always the same, in
   the same places. It has "Reopen Closed Tab", "Find" and "Developer Tools"; "Make Squares Equal" and

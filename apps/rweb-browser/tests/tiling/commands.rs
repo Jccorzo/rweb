@@ -392,6 +392,36 @@ async fn the_sheet_has_every_command_in_its_place(cx: &mut TestAppContext) {
             "Show a tab beside the others",
             if mac { "⌘click it" } else { "Ctrl+click it" },
         ),
+        (
+            "key-go-to-the-next-part-of-the-window",
+            "Go to the next part of the window",
+            "F6",
+        ),
+        (
+            "key-go-to-the-part-before-it",
+            "Go to the part before it",
+            if mac { "⇧F6" } else { "Shift+F6" },
+        ),
+        (
+            "bar-go-along-the-tabs,-or-the-desks",
+            "Go along the tabs, or the desks",
+            "an arrow",
+        ),
+        (
+            "bar-go-to-the-first-or-the-last-one",
+            "Go to the first or the last one",
+            "Home or End",
+        ),
+        (
+            "bar-show-the-tab-beside-the-others",
+            "Show the tab beside the others",
+            if mac { "⌘⏎" } else { "Ctrl+Enter" },
+        ),
+        (
+            "bar-close-the-tab",
+            "Close the tab",
+            if mac { "⌫" } else { "Delete" },
+        ),
         // Two keys that do the same are one line.
         (
             "key-scroll-up-by-a-page",
@@ -1742,6 +1772,8 @@ async fn every_row_can_be_reached_in_a_short_window(cx: &mut TestAppContext) {
 async fn a_row_of_what_cannot_be_done_is_no_button(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
     let (h, _) = squares(cx, &server, &["/draft"]).await;
+    // All of the sheet is in sight.
+    resize(&h, cx, 1000., 900.);
     for (list, of_none) in LISTS.into_iter().zip([
         &["Make Squares Equal", "Compare the Answers"][..],
         &[
