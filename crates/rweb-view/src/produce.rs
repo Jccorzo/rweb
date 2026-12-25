@@ -229,9 +229,13 @@ impl Producer {
         producer
     }
 
-    /// From its next batch on, the producer is one for a reader that knows the vocabulary up to
-    /// `level` ([`Producer::for_level`]). It makes no difference before the first batch that
-    /// creates a row, so a program that has lists only at times can wait until it has one.
+    /// Tells the producer that its reader knows the vocabulary up to `level`: from
+    /// [`template::LEVEL`] on, it sends rows from its next batch on as one made for that reader does
+    /// ([`Producer::for_level`]). It makes no difference before the first batch that creates a row,
+    /// so a program that has lists only at times can wait until it has one.
+    ///
+    /// A lower level changes nothing. Told to a producer that shortens rows, it does not stop it: a
+    /// reader of that level needs a producer of its own.
     pub fn shorten_rows(&mut self, level: u32) {
         if level >= template::LEVEL && self.rows.is_none() {
             self.rows = Some((RowTemplates::default(), RowTemplates::shorten));

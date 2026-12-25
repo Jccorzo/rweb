@@ -192,6 +192,26 @@ fn a_reader_below_the_level_of_templates_gets_none() {
 }
 
 #[test]
+fn a_producer_told_the_level_of_its_reader_later_shortens_the_rows_from_then_on() {
+    let page = |from: u32| orders((from..from + 10).map(order));
+    let mut pair = Pair::new();
+    pair.producer = Producer::new(Limits::DEFAULT);
+    for level in 0..template::LEVEL {
+        pair.producer.shorten_rows(level);
+    }
+    let (templates, uses, _) = counts(&pair.render(&page(0)));
+    assert_eq!((templates, uses), (0, 0));
+    pair.producer.shorten_rows(template::LEVEL);
+    assert_eq!(counts(&pair.render(&page(10))), (1, 10, 0));
+    // It is never turned off, and told again it still knows what it declared.
+    for level in [0, template::LEVEL] {
+        pair.producer.shorten_rows(level);
+        let from = 20 + 10 * level;
+        assert_eq!(counts(&pair.render(&page(from))), (0, 10, 0));
+    }
+}
+
+#[test]
 fn a_snapshot_starts_again_with_no_template() {
     let mut pair = Pair::new();
     pair.render(&orders((0..10).map(order)));
