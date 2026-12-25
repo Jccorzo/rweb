@@ -184,6 +184,11 @@ impl BrowserWindow {
             PageOutput::Element(frame) => {
                 ui.inputs.sync(&frame, id, window, cx);
                 ui.focus.sync(frame.tree(), cx);
+                // Without these it would count as a document, and that be given the focus.
+                let scrolls = ui
+                    .scrolls
+                    .get_or_insert_with(|| scroll::PageScrolls::new(restore))
+                    .clone();
                 // What of it is gone has no handle any more, and what the page wants the focus for
                 // goes before what had it.
                 self.focus_asked(id, window, cx);
@@ -194,9 +199,6 @@ impl BrowserWindow {
                 let sources = page::image_sources(frame.tree());
                 // Its tree holds no more than may load.
                 ui.images.sync(&sources, 0, id, tab, window, cx);
-                let scrolls = ui
-                    .scrolls
-                    .get_or_insert_with(|| scroll::PageScrolls::new(restore));
                 scrolls.sync(&frame);
                 let focused = ui.inputs.focused(window, cx);
                 let focused = focused.or_else(|| ui.focus.node(window, cx));
@@ -212,7 +214,7 @@ impl BrowserWindow {
                     images: &ui.images,
                     texts: &ui.texts,
                     links: &ui.links,
-                    scrolls,
+                    scrolls: &scrolls,
                     focus: &ui.focus,
                     focused,
                     focus_shows,

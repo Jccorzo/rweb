@@ -898,7 +898,8 @@ impl BrowserWindow {
     // no shortcut does anything: so the focus is always in something that is drawn. Where nothing
     // else can have it, the window's root has it, which stands for the active square while that is
     // the only one; with several, the active square itself does, for Tab goes on from there. Neither
-    // counts as what had the focus in the page: that is what gets it back.
+    // counts as what had the focus in the page: that is what gets it back. A document takes it from
+    // either, as soon as it is there.
 
     /// What has the focus while nothing else does.
     pub(super) fn free_focus(&self) -> FocusHandle {
@@ -1024,11 +1025,30 @@ impl BrowserWindow {
         })
     }
 
-    /// Gives the focus to the square of tab `id` if a move of the stage asked for that and it is the
-    /// active one.
+    /// The page of tab `id` was made for this frame. The active square gets the focus if a move of the stage
+    /// asked for that. And a document has it as soon as it is there and nothing else has, for its keys scroll
+    /// it and select in it; it gives it up with the frame that shows another page.
     pub(super) fn focus_asked(&mut self, id: TabKey, window: &mut Window, cx: &mut Context<Self>) {
-        if self.refocus && id == self.active_id() && !self.is_in_menu(window) {
-            self.give_focus(id, window, cx);
+        if id != self.active_id() || self.is_in_menu(window) {
+            return;
+        }
+        if self.refocus {
+            return self.give_focus(id, window, cx);
+        }
+        let Some(ui) = self.ui.get(&id) else { return };
+        let document = ui.document.focus_handle(cx);
+        if !ui.shows_document() {
+            if document.is_focused(window) {
+                self.take_focus(&self.free_focus(), window, cx);
+            }
+            return;
+        }
+        let is_free = self.focus_is_free(window)
+            && !self.drag.is_moving()
+            // The keyboard is not the window's then.
+            && !self.edit_goes_to_web_view();
+        if is_free {
+            self.take_focus(&document, window, cx);
         }
     }
 
