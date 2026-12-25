@@ -16,8 +16,8 @@
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, Entity, EntityInputHandler as _, Role, SharedString, TestSupportExt as _,
-    Window, div, px,
+    AnyElement, Context, Entity, EntityInputHandler as _, FontWeight, Role, SharedString,
+    TestSupportExt as _, Window, div, px,
 };
 use rweb_flow::flow::FindSummary;
 use rweb_flow::gpui::DocumentFlow;
@@ -25,8 +25,10 @@ use rweb_flow::gpui::DocumentFlow;
 use super::theme::{FIND_PX, chrome_button, on_paper};
 use super::{BrowserWindow, TabUi};
 use crate::find::{NotSearched, STAGE_FIND, Searched, StageFindEvent, StageSearch, find_in_page};
+use crate::header::{HANDLE_PX, HeaderPart, HeaderRoom};
 use crate::page::PageFrame;
 use crate::tab::{BrowserTab, Slot};
+use crate::urlbar::UrlBar;
 use crate::web::TabKey;
 
 /// Where find goes in a page.
@@ -384,7 +386,7 @@ impl BrowserWindow {
 
     /// What find says of the square of tab `id`: how much was found in it, and which of that is the
     /// current match, where it stands out from the other squares; or that it was not searched.
-    pub(super) fn render_hits(&self, id: TabKey) -> Option<AnyElement> {
+    fn render_hits(&self, id: TabKey) -> Option<AnyElement> {
         let searched = self.tabs.searched(id)?;
         let text = SharedString::from(searched.label()?);
         let colors = self.colors();
@@ -407,6 +409,67 @@ impl BrowserWindow {
                 .child(text)
                 .into_any_element(),
         )
+    }
+
+    /// The `address` in the header of square `id`, with the room to take hold of the header, and beside it
+    /// how much find found there. For that the path gives way and nothing else does: where the room it has
+    /// is not enough, it is as if find had nothing to say. The host never gets shorter for it.
+    pub(super) fn hits_beside(
+        &self,
+        id: TabKey,
+        tab: &BrowserTab,
+        bar: &UrlBar,
+        room: HeaderRoom,
+        address: impl IntoIterator<Item = AnyElement>,
+    ) -> AnyElement {
+        // What went wrong stands where the path was, and keeps that room.
+        let has_path = room.has(HeaderPart::Path) && !matches!(bar, UrlBar::Failed { .. });
+        // All of the address but the path is as wide as this, which is not seen: its words, and what is
+        // around them. By that it is seen what fits beside it.
+        let words = tab.address().map(|address| {
+            let security = address.security().label();
+            div()
+                .invisible()
+                .h(px(0.))
+                .whitespace_nowrap()
+                .font_weight(FontWeight::BOLD)
+                .pr(px(28. + HANDLE_PX))
+                .when(!room.has(HeaderPart::History), |d| d.pl(px(28.)))
+                .child(format!("{security}{}", address.host()))
+        });
+        let address = div()
+            .relative()
+            .flex_grow(1.)
+            .flex_shrink(1.)
+            .min_w_0()
+            .h_full()
+            .children(words)
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.))
+                    .children(address),
+            );
+        // What does not fit goes on a second line, which is out of sight.
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_hidden()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap_x(px(4.))
+            .child(address)
+            .children(self.render_hits(id).filter(|_| has_path))
+            .into_any_element()
     }
 
     /// Has the empty find field say what is searched: this page, or these.

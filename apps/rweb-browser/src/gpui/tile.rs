@@ -304,6 +304,17 @@ impl BrowserWindow {
             UrlBar::Loading { progress } => Some(progress_line(*progress, colors)),
             _ => None,
         };
+        // Nothing is on it: this is where a header is taken hold of.
+        let handle = div()
+            .id("handle")
+            .test_support()
+            .flex_1()
+            .h_full()
+            .when(room.has(HeaderPart::Handle), |d| d.min_w(px(HANDLE_PX)));
+        let address = self.address_parts(id, tab, &bar, room, cx).into_iter();
+        let address = address
+            .chain(stop.filter(|_| room.has(HeaderPart::Stop)))
+            .chain([handle.into_any_element()]);
         let header = div()
             .id("header")
             .test_support()
@@ -330,17 +341,7 @@ impl BrowserWindow {
             .children(self.history_arrows(id, tab, room, cx))
             .children(reload_or_stop)
             .children(self.engine_badge_button(id, tab, cx))
-            .children(self.address_parts(id, tab, &bar, room, cx))
-            .children(room.has(HeaderPart::Stop).then_some(stop).flatten())
-            .child(
-                // Nothing is on it: this is where a header is taken hold of.
-                div()
-                    .id("handle")
-                    .test_support()
-                    .flex_1()
-                    .h_full()
-                    .when(room.has(HeaderPart::Handle), |d| d.min_w(px(HANDLE_PX))),
-            )
+            .child(self.hits_beside(id, tab, &bar, room, address))
             .children(self.square_buttons(id, room, cx))
             .children(progress);
         Some(header.into_any_element())
@@ -533,8 +534,6 @@ impl BrowserWindow {
             buttons.push(find.into_any_element());
             buttons.push(devtools.into_any_element());
         }
-        // The path gives way to how much find found here.
-        buttons.extend(self.render_hits(id).filter(|_| room.has(HeaderPart::Path)));
         let locked = desks.is_locked(id);
         let says = match locked {
             true => "Unlock this page",

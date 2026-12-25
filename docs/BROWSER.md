@@ -555,7 +555,7 @@ the devtools drawer are the window's.
    tabs on the stage, or gives the active square all of it; before it, in a narrow window with several
    squares on its stage, one that shows two of them or one. The bar is above the stage, and a program can
    put it below, or beside it as a rail.
-2. **Find row**, while find is open, which only the user closes: a field, what was found, previous,
+2. **Find row**, while find is open, which only the user closes: what was found, a field, previous,
    next and close. It is above the stage, and beside the bar where that is a rail. While a page asks for
    something in a square that would be too low for an answer with the row there, the row is left out. See
    [Find and copy](#find-and-copy).
@@ -566,8 +566,9 @@ the devtools drawer are the window's.
    alone, or, when it is alone, the tabs in the bar beside it; and one that puts the square in the bar. Of several squares the active one has the header that is easiest to
    read. In a narrow one parts are left out, one after the other (`rweb_browser::header::HeaderRoom`):
    find and devtools, the button for the bar, that for the square alone, the path, back, forward and
-   reload, the security state. What find found takes its room from the path, and is left out with it. The
-   badge, the host as far as it goes, and the lock are always there.
+   reload, the security state. What find found has the room of the path, where that is enough for it, and
+   none of the host's: else it is left out. The badge, the host as far as it goes, and the lock are always
+   there.
 4. **URL bar.** Shows which engine shows the page (a badge, `Rust` or `HTML`), the security
    state (`https`, or `dev http` for plain HTTP to loopback), the host in bold and the path
    after it. The badge is derived from the tab each time it is drawn. Clicking it opens a

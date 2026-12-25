@@ -164,8 +164,14 @@ async fn the_path_gives_way_to_how_much_was_found(cx: &mut TestAppContext) {
     let one = active(&h, cx);
     fixture::serve(&server, "/tall", "/tall", CapabilityMask::EMPTY);
     beside(&h, cx, "/tall").await;
-    // Half of the window, the least that has a path, and less than that.
-    for (ratio, has_path) in [(0.5, true), (0.41, true), (0.36, false), (0.18, false)] {
+    // Half of the window, the least that has a path, whose room is not enough, and less than that.
+    let cases = [
+        (0.5, true, true),
+        (0.41, true, false),
+        (0.36, false, false),
+        (0.18, false, false),
+    ];
+    for (ratio, has_path, has_room) in cases {
         split(&h, cx, &[], ratio);
         let always = |h: &Harness, cx: &mut TestAppContext| {
             ["engine-badge", "url-host", "lock"].map(|id| at(h, cx, one, id).unwrap())
@@ -185,12 +191,83 @@ async fn the_path_gives_way_to_how_much_was_found(cx: &mut TestAppContext) {
         if let Some((hits, was)) = hits.zip(path) {
             assert_eq!(label(&h, cx, one, "hits"), "300 hits");
             let path = at(&h, cx, one, "url-path").unwrap();
-            assert!(path.size.width < was.size.width, "{ratio}");
-            assert!(path.right() <= hits.left(), "{ratio}");
-            assert!(hits.right() <= before[2].left(), "{ratio}");
+            let in_sight = hits.bottom() <= at(&h, cx, one, "header").unwrap().bottom();
+            assert_eq!(in_sight, has_room, "{ratio}");
+            assert_eq!(path.size.width < was.size.width, has_room, "{ratio}");
+            if has_room {
+                assert!(path.right() <= hits.left(), "{ratio}");
+                assert!(hits.right() <= before[2].left(), "{ratio}");
+            }
         }
         h.update(cx, |w, cx| w.close_find(cx));
     }
+}
+
+/// The host says whose page it is, however long it is: how much was found has the room the path had, and
+/// none of the host's.
+#[gpui_kit::test]
+async fn how_much_was_found_takes_nothing_from_a_host(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    let origin = "https://orders.of-this-week.shop.test";
+    let path = "/orders/of/this/week";
+    server.answer_url(
+        &format!("{origin}{path}"),
+        scripted::Answer::frames(&long_document(path)),
+    );
+    h.update(cx, |w, cx| w.open_address(origin, path, cx));
+    h.ready(cx).await;
+    let one = active(&h, cx);
+    fixture::serve(&server, "/tall", "/tall", CapabilityMask::EMPTY);
+    beside(&h, cx, "/tall").await;
+    let mut shown = Vec::new();
+    for width in [
+        900., 950., 1000., 1050., 1100., 1150., 1200., 1300., 1400., 1800.,
+    ] {
+        cx.simulate_window_resize(h.window, size(px(width), px(700.)));
+        drawn(&h, cx);
+        let all = |h: &Harness, cx: &mut TestAppContext| {
+            ["url-host", "handle", "lock"].map(|id| at(h, cx, one, id).unwrap())
+        };
+        let before = all(&h, cx);
+        h.update(cx, |w, cx| w.find_text("number", cx));
+        let after = all(&h, cx);
+        for (was, is) in before.iter().zip(&after).step_by(2) {
+            assert!((is.left() - was.left()).abs() < px(1.), "{width}");
+            assert!(
+                (is.size.width - was.size.width).abs() < px(1.),
+                "{width}: {was:?} {is:?}"
+            );
+        }
+        let taken = after[1].size.width;
+        assert!(
+            taken >= px(rweb_browser::header::HANDLE_PX) - px(1.),
+            "{width}"
+        );
+        // It is there whole and in the room between, or it is out of sight.
+        let header = at(&h, cx, one, "header").unwrap();
+        let hits = at(&h, cx, one, "hits").unwrap();
+        assert_eq!(label(&h, cx, one, "hits"), "300 hits");
+        let in_sight = hits.bottom() <= header.bottom();
+        if in_sight {
+            assert!(after[0].right() <= hits.left() && hits.right() <= after[2].left());
+        }
+        assert!(
+            in_sight || hits.top() >= header.bottom() - px(1.),
+            "{width}"
+        );
+        // The path is there where nothing takes its room.
+        let path = at(&h, cx, one, "url-path").unwrap().size.width;
+        h.update(cx, |w, cx| w.close_find(cx));
+        let whole = at(&h, cx, one, "url-path").unwrap().size.width;
+        assert!(
+            in_sight || (path - whole).abs() < px(1.),
+            "{width}: {path} {whole}"
+        );
+        shown.push(in_sight);
+    }
+    assert_eq!((shown[0], shown.last()), (false, Some(&true)), "{shown:?}");
+    assert!(shown.is_sorted(), "{shown:?}");
 }
 
 #[gpui_kit::test]
