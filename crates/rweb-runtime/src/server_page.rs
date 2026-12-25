@@ -100,7 +100,7 @@ impl ServerLink for ContextLink {
         stats.add_request(&request.url);
         let answer = self.0.shared.fetcher.fetch(request);
         Box::pin(async move {
-            let response = answer.await.map_err(|e| e.0)?;
+            let response = answer.await.map_err(|e| e.to_string())?;
             stats.add_answer(&response);
             Ok(ServerAnswer {
                 status: response.status,
@@ -153,7 +153,7 @@ impl AnswerBody for Counted {
                     self.stats.add_body_bytes(bytes.len());
                     Ok(bytes)
                 }
-                Err(e) => Err(e.0),
+                Err(e) => Err(e.to_string()),
             })
         })
     }

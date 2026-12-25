@@ -69,8 +69,14 @@ pub struct NavId(pub u64);
 /// Why a page is not showing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TabError {
-    /// The network, the server or the stream failed.
-    Load(Diagnostic),
+    /// The network, the server or the stream failed. What of that the tab has an error of its own for
+    /// (`Version`, `NotFrames`, `Redirected`) is not in it.
+    Load {
+        /// The path that was loaded.
+        path: String,
+        /// What came of it.
+        error: LoadError,
+    },
     /// The site's server and this client speak different majors of the protocol: the one that
     /// is out of date says which. Nothing of the page was shown.
     Version(VersionSkew),
@@ -138,7 +144,7 @@ impl fmt::Display for NoGuest {
 impl fmt::Display for TabError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Load(d) => write!(f, "the page did not load: {d}"),
+            Self::Load { path, error } => write!(f, "the page did not load: {path}: {error}"),
             Self::Version(skew) => skew.fmt(f),
             Self::Server { status, message } => {
                 write!(f, "the server failed ({status}): {message}")
@@ -996,7 +1002,7 @@ impl TabInstance {
                 self.cut(
                     page,
                     match error {
-                        TabError::Load(d) => d.to_string(),
+                        TabError::Load { path, error } => format!("{path}: {error}"),
                         e => e.to_string(),
                     },
                 );
@@ -1231,7 +1237,20 @@ pub async fn yield_now() {
 fn load_error(path: &str, e: LoadError) -> TabError {
     match e {
         LoadError::Version(skew) => TabError::Version(skew),
-        e => TabError::Load(Diagnostic::general(path, e.to_string())),
+        LoadError::NotFrames { url, content_type } => TabError::NotFrames { url, content_type },
+        LoadError::Redirect {
+            url,
+            status,
+            location,
+        } => TabError::Redirected {
+            url,
+            status,
+            location,
+        },
+        error => TabError::Load {
+            path: path.to_owned(),
+            error,
+        },
     }
 }
 
@@ -1572,19 +1591,7 @@ impl TabHandle {
             &ctx.stats,
         )
         .await
-        .map_err(|e| match e {
-            LoadError::NotFrames { url, content_type } => TabError::NotFrames { url, content_type },
-            LoadError::Redirect {
-                url,
-                status,
-                location,
-            } => TabError::Redirected {
-                url,
-                status,
-                location,
-            },
-            e => load_error(path, e),
-        })?;
+        .map_err(|e| load_error(path, e))?;
         // Where the redirects the fetcher followed ended (`open_page` checked the origin).
         let landed =
             crate::nav::parse_url(stream.url()).map_or_else(|_| path.to_owned(), |u| u.path);

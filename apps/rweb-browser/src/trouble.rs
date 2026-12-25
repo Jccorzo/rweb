@@ -123,7 +123,7 @@ impl Trouble {
         let host = address.host();
         let trouble = match error {
             // What came is not said, for nothing here knows it: only that it is no page.
-            TabError::Load(_) | TabError::Redirected { .. } => Self::new(
+            TabError::Load { .. } | TabError::Redirected { .. } => Self::new(
                 NOT_LOADED,
                 format!("{host} did not answer with a page this browser can show."),
             ),
@@ -366,6 +366,7 @@ impl Waiting {
 #[cfg(test)]
 mod tests {
     use rweb_runtime::Diagnostic;
+    use rweb_runtime::transport::LoadError;
 
     use super::*;
 
@@ -390,7 +391,10 @@ mod tests {
         let address = at("127.0.0.1:18311/slow/a");
         let failed = [
             (
-                TabError::Load(raw()),
+                TabError::Load {
+                    path: "/slow/a".into(),
+                    error: LoadError::Frames(RAW.into()),
+                },
                 "This page could not be loaded",
                 "127.0.0.1:18311 did not answer with a page this browser can show.",
                 true,

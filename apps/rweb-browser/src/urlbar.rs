@@ -226,8 +226,8 @@ impl Typing {
 mod tests {
     use super::*;
     use crate::address::Address;
-    use rweb_runtime::Diagnostic;
     use rweb_runtime::tab::TabError;
+    use rweb_runtime::transport::{FetchError, FetchErrorKind, LoadError};
 
     fn addr() -> Address {
         Address::parse("https://a.test/x").unwrap()
@@ -241,7 +241,10 @@ mod tests {
         };
         let failed = LoadState::Failed {
             address: addr(),
-            error: TabError::Load(Diagnostic::general("x", "no route")),
+            error: TabError::Load {
+                path: "/x".into(),
+                error: LoadError::Fetch(FetchError::new(FetchErrorKind::Other, "no route")),
+            },
             last_good: false,
         };
         let mut t = Typing::default();

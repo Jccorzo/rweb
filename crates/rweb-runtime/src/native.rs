@@ -135,6 +135,14 @@
 //! have no `Set-Cookie` header: what a server sets reaches the jar and nothing else. Without a
 //! jar, headers pass as they are.
 //!
+//! # Errors
+//!
+//! The text of an error names the URL and says what happened, with what caused it. Its
+//! [`kind`](FetchError::kind) is of the type of that cause (an [`std::io::ErrorKind`], TLS's own
+//! error, HTTP's, or which bound or timeout above was passed) and never read from a text. Of a host
+//! with several addresses the error is that of the last one tried, but for one that this computer has
+//! no way to.
+//!
 //! The futures need a tokio runtime with IO and time enabled (current-thread is enough):
 //! connections are driven on it with `tokio::spawn`.
 
@@ -167,7 +175,8 @@ use rweb_protocol::cookie::CookieUrl;
 
 use crate::cookies::{CookieJar, SiteData};
 use crate::transport::{
-    Body, Credentials, FetchError, Fetcher, LocalFuture, Method, NotConnected, Request, Response,
+    Body, Credentials, FetchError, FetchErrorKind, Fetcher, LocalFuture, Method, NotConnected,
+    Request, Response,
 };
 
 use cork::{Cork, Corked};
@@ -543,7 +552,7 @@ impl Shared {
             .tls
             .get_or_init(|| tls_config(&self.config.roots))
             .clone()
-            .map_err(|e| FetchError(format!("`{url}`: TLS is not available: {e}")))?;
+            .map_err(|e| other(format!("`{url}`: TLS is not available: {e}")))?;
         let offers = match purpose {
             Purpose::Anonymous => return Ok(base),
             Purpose::Request(_) => Offers::Sessions,
@@ -725,15 +734,16 @@ fn check_chars(s: &str) -> Result<(), String> {
 }
 
 impl Target {
-    /// Parses `url` and applies the scheme rule: `https`, or `http` to a loopback host.
-    fn parse(url: &str) -> Result<Target, FetchError> {
+    /// Parses `url` and applies the scheme rule: `https`, or `http` to a loopback host. The error is
+    /// why it is refused.
+    fn parse(url: &str) -> Result<Target, String> {
         let target = Self::parse_syntax(url)
-            .map_err(|why| FetchError(format!("`{}` is not a valid URL: {why}", shown(url))))?;
+            .map_err(|why| format!("`{}` is not a valid URL: {why}", shown(url)))?;
         if target.origin.scheme == Scheme::Http && !target.origin.is_loopback() {
-            return Err(FetchError(format!(
+            return Err(format!(
                 "`{target}`: plain http is allowed only to localhost, 127.0.0.0/8 and [::1]; \
                  use https"
-            )));
+            ));
         }
         Ok(target)
     }
@@ -768,12 +778,12 @@ impl Target {
 
     /// Resolves a `Location` value against this URL (RFC 3986, section 5.2), and applies the
     /// scheme rule to the result.
-    fn join(&self, location: &str) -> Result<Target, FetchError> {
+    fn join(&self, location: &str) -> Result<Target, String> {
         let bad = |why: String| {
-            FetchError(format!(
+            format!(
                 "`{self}`: the redirect location `{}` is not a valid URL: {why}",
                 shown(location)
-            ))
+            )
         };
         check_chars(location).map_err(bad)?;
         if has_scheme(location) {
@@ -1374,7 +1384,7 @@ async fn fetch(
     mut request: Request,
 ) -> Result<Response, FetchError> {
     let limits = shared.config.limits;
-    let mut target = Target::parse(&request.url)?;
+    let mut target = Target::parse(&request.url).map_err(other)?;
     let mut seen = vec![target.to_string()];
     if cookies.is_some() {
         request
@@ -1414,13 +1424,13 @@ async fn fetch(
         };
         let next_url = next.to_string();
         if seen.contains(&next_url) {
-            return Err(FetchError(format!(
+            return Err(unreadable(format!(
                 "`{}`: redirect loop (`{next_url}` again)",
                 request.url
             )));
         }
         if seen.len() > limits.max_redirects {
-            return Err(FetchError(format!(
+            return Err(unreadable(format!(
                 "`{}`: more than {} redirects",
                 request.url, limits.max_redirects
             )));
@@ -1454,7 +1464,7 @@ fn stores_cookies(request: &Request, response: &Response) -> bool {
 /// rather than a request sent without its cookies.
 fn cookie_url(target: &Target) -> Result<CookieUrl, FetchError> {
     CookieUrl::parse(&target.to_string())
-        .map_err(|e| FetchError(format!("`{target}`: cookies cannot apply: {e}")))
+        .map_err(|e| other(format!("`{target}`: cookies cannot apply: {e}")))
 }
 
 /// Where a response redirects to, if this fetcher follows it (see the module documentation).
@@ -1469,7 +1479,7 @@ fn redirect(
     let Some(location) = response.header("location") else {
         return Ok(None);
     };
-    let next = target.join(location)?;
+    let next = target.join(location).map_err(unreadable)?;
     Ok((next.origin == target.origin).then_some(next))
 }
 
@@ -1506,7 +1516,7 @@ impl Drop for Place<'_> {
 /// [`Fetcher::connect_ahead`] and the module documentation).
 async fn connect_ahead(shared: &Shared, url: &str) -> Result<(), NotConnected> {
     let limits = &shared.config.limits;
-    let target = Target::parse(url).map_err(NotConnected::Failed)?;
+    let target = Target::parse(url).map_err(|why| NotConnected::Failed(other(why)))?;
     let open = PoolMove::OpenAhead(target.origin.clone());
     let id = match pool_apply(&shared.pool, open, limits) {
         PoolOutcome::Reserved(Some(id)) => id,
@@ -1530,7 +1540,7 @@ async fn connect_ahead(shared: &Shared, url: &str) -> Result<(), NotConnected> {
             Ok(())
         }
         // The server closed it at once, or the site's data was cleared meanwhile.
-        _ => Err(NotConnected::Failed(FetchError(format!(
+        _ => Err(NotConnected::Failed(other(format!(
             "`{target}`: the connection closed"
         )))),
     }
@@ -1738,7 +1748,7 @@ async fn send_h1(
     if !matches!(ready, Ok(Ok(()))) {
         close();
         return Err(Failure {
-            error: FetchError(format!("`{target}`: the connection closed")),
+            error: other(format!("`{target}`: the connection closed")),
             send_again: true,
             broke: true,
         });
@@ -1892,7 +1902,7 @@ fn build(
     }
     builder
         .body(Full::new(Bytes::from(request.body.clone())))
-        .map_err(|e| FetchError(format!("`{target}`: the request is malformed: {e}")))
+        .map_err(|e| other(format!("`{target}`: the request is malformed: {e}")))
 }
 
 /// Checks the head against the limits and wraps the body.
@@ -1904,7 +1914,7 @@ fn into_response(
 ) -> Result<Response, FetchError> {
     let (parts, incoming) = response.into_parts();
     if parts.headers.len() > limits.max_headers {
-        return Err(FetchError(format!(
+        return Err(unreadable(format!(
             "`{target}`: the response head has {} header fields, more than {}",
             parts.headers.len(),
             limits.max_headers
@@ -1916,7 +1926,7 @@ fn into_response(
         .map(|(n, v)| n.as_str().len() + v.len())
         .sum();
     if bytes > limits.max_header_bytes {
-        return Err(FetchError(format!(
+        return Err(unreadable(format!(
             "`{target}`: the response head is larger than {} bytes",
             limits.max_header_bytes
         )));
@@ -2014,10 +2024,8 @@ async fn connect(
         Scheme::Http => None,
         Scheme::Https => Some(shared.tls(target, purpose)?),
     };
-    let tcp = match tokio::time::timeout(limits.connect_timeout, tcp_connect(&target.origin)).await
-    {
-        Ok(Ok(tcp)) => tcp,
-        Ok(Err(e)) => return Err(failed(target, "could not connect", &e)),
+    let tcp = match tokio::time::timeout(limits.connect_timeout, tcp_connect(target)).await {
+        Ok(connected) => connected?,
         Err(_) => return Err(timed_out(target, Phase::Connect, limits.connect_timeout)),
     };
     // Small requests and responses go out at once.
@@ -2027,7 +2035,7 @@ async fn connect(
     };
     let name = match &target.origin.host {
         Host::Domain(d) => {
-            ServerName::try_from(d.clone()).map_err(|e| FetchError(format!("`{target}`: {e}")))?
+            ServerName::try_from(d.clone()).map_err(|e| other(format!("`{target}`: {e}")))?
         }
         Host::V4(ip) => ServerName::IpAddress(IpAddr::V4(*ip).into()),
         Host::V6(ip) => ServerName::IpAddress(IpAddr::V6(*ip).into()),
@@ -2100,34 +2108,65 @@ thread_local! {
     static STALL_CONNECT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Opens a TCP connection to the origin's host: an address as given; `localhost` as
+/// Opens a TCP connection to the host of `target`'s origin: an address as given; `localhost` as
 /// `127.0.0.1`, then `[::1]` (never through DNS); a domain through the system resolver, its
 /// addresses tried in order.
-async fn tcp_connect(origin: &Origin) -> std::io::Result<TcpStream> {
+async fn tcp_connect(target: &Target) -> Result<TcpStream, FetchError> {
+    const WHAT: &str = "could not connect";
+    // The resolver's errors have no kinds of their own: whatever it says, there is no address.
+    let unknown = |e: std::io::Error| {
+        let message = told(target, WHAT, &e);
+        FetchError::new(FetchErrorKind::NameUnknown, message)
+    };
     #[cfg(test)]
     if STALL_CONNECT.with(std::cell::Cell::get) {
         std::future::pending::<()>().await;
     }
-    let port = origin.port;
-    let addrs: Vec<SocketAddr> = match &origin.host {
+    let port = target.origin.port;
+    let addrs: Vec<SocketAddr> = match &target.origin.host {
         Host::V4(ip) => vec![SocketAddr::new(IpAddr::V4(*ip), port)],
         Host::V6(ip) => vec![SocketAddr::new(IpAddr::V6(*ip), port)],
         Host::Domain(d) if d == "localhost" => vec![
             SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
             SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), port),
         ],
-        Host::Domain(d) => tokio::net::lookup_host((d.as_str(), port)).await?.collect(),
+        Host::Domain(d) => tokio::net::lookup_host((d.as_str(), port))
+            .await
+            .map_err(unknown)?
+            .collect(),
     };
-    let mut last = None;
+    let mut why = None;
     for addr in addrs {
         match TcpStream::connect(addr).await {
             Ok(stream) => return Ok(stream),
-            Err(e) => last = Some(e),
+            Err(e) => {
+                why = Some(match why {
+                    Some(before) => more_telling(before, e),
+                    None => e,
+                })
+            }
         }
     }
-    Err(last.unwrap_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::NotFound, "the host has no addresses")
-    }))
+    Err(match why {
+        Some(e) => failed(target, WHAT, &e),
+        None => unknown(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "the host has no addresses",
+        )),
+    })
+}
+
+/// Which of two failures to connect, to one address of a host and then to another, says more of the
+/// host: the later one, unless it only says that this computer has no way to that address, as to every
+/// IPv6 address where it has no IPv6. A server that is not running at `localhost` is refused then, and
+/// not out of reach.
+fn more_telling(before: std::io::Error, after: std::io::Error) -> std::io::Error {
+    let says_nothing = |e| kind_of(e) == FetchErrorKind::Other;
+    if says_nothing(&after) && !says_nothing(&before) {
+        before
+    } else {
+        after
+    }
 }
 
 // --- Errors ---------------------------------------------------------------------------------
@@ -2147,7 +2186,16 @@ fn timed_out(url: impl fmt::Display, phase: Phase, after: Duration) -> FetchErro
         Phase::Head => "waiting for the response head",
         Phase::Body => "waiting for the next body chunk",
     };
-    FetchError(format!("`{url}`: timed out {phase} (after {after:?})"))
+    let message = format!("`{url}`: timed out {phase} (after {after:?})");
+    FetchError::new(FetchErrorKind::TimedOut, message)
+}
+
+fn unreadable(message: String) -> FetchError {
+    FetchError::new(FetchErrorKind::Unreadable, message)
+}
+
+fn other(message: String) -> FetchError {
+    FetchError::new(FetchErrorKind::Other, message)
 }
 
 /// A request that failed after it was handed to hyper.
@@ -2155,7 +2203,7 @@ fn request_failed(url: &Target, limits: &NativeLimits, e: &hyper::Error) -> Fetc
     // `hyper::Error::is_parse_too_large` exists only with hyper's `server` feature, which
     // this crate does not need; its message is stable ("message head is too large").
     if e.is_parse() && e.to_string().contains("too large") {
-        return FetchError(format!(
+        return unreadable(format!(
             "`{url}`: the response head is larger than {} bytes or has more than {} header \
              fields",
             limits.max_header_bytes, limits.max_headers
@@ -2165,7 +2213,44 @@ fn request_failed(url: &Target, limits: &NativeLimits, e: &hyper::Error) -> Fetc
 }
 
 /// `what` with the error and its sources.
-fn failed(url: &Target, what: &str, e: &dyn std::error::Error) -> FetchError {
+fn failed(url: &Target, what: &str, e: &(dyn std::error::Error + 'static)) -> FetchError {
+    FetchError::new(kind_of(e), told(url, what, e))
+}
+
+/// What kind of failure `e` is: by its type and those of its sources, never by their text.
+fn kind_of(e: &(dyn std::error::Error + 'static)) -> FetchErrorKind {
+    use std::io::ErrorKind as Io;
+    if let Some(e) = e.downcast_ref::<std::io::Error>() {
+        return match (e.kind(), e.get_ref()) {
+            (Io::ConnectionRefused, _) => FetchErrorKind::Refused,
+            (Io::TimedOut, _) => FetchErrorKind::TimedOut,
+            // One that another library's error is in, as TLS hands them on.
+            (_, Some(inner)) => kind_of(inner),
+            (_, None) => FetchErrorKind::Other,
+        };
+    }
+    if let Some(e) = e.downcast_ref::<rustls::Error>() {
+        return match e {
+            // The chain, the name, the time, or the signature that shows that it holds the key. rustls
+            // checks them before it ends the handshake, and nothing else is sent before that end.
+            rustls::Error::InvalidCertificate(_) | rustls::Error::NoCertificatesPresented => {
+                FetchErrorKind::Certificate
+            }
+            // No TLS at all: a server that speaks plain HTTP on this port, for one.
+            rustls::Error::InvalidMessage(_) => FetchErrorKind::Unreadable,
+            _ => FetchErrorKind::Other,
+        };
+    }
+    if e.downcast_ref::<hyper::Error>()
+        .is_some_and(hyper::Error::is_parse)
+    {
+        return FetchErrorKind::Unreadable;
+    }
+    e.source().map_or(FetchErrorKind::Other, kind_of)
+}
+
+/// The text of `what` with the error and its sources.
+fn told(url: &Target, what: &str, e: &dyn std::error::Error) -> String {
     let mut message = format!("`{url}`: {what}: {e}");
     let mut source = e.source();
     while let Some(s) = source {
@@ -2173,7 +2258,7 @@ fn failed(url: &Target, what: &str, e: &dyn std::error::Error) -> FetchError {
         message.push_str(&s.to_string());
         source = s.source();
     }
-    FetchError(message)
+    message
 }
 
 // --- The body -------------------------------------------------------------------------------
@@ -2201,10 +2286,10 @@ enum BodyState {
 }
 
 impl LimitedBody {
-    fn fail(&mut self, message: String) -> Poll<Option<Result<Vec<u8>, FetchError>>> {
+    fn fail(&mut self, error: FetchError) -> Poll<Option<Result<Vec<u8>, FetchError>>> {
         self.state = BodyState::Done;
         self.lease = None;
-        Poll::Ready(Some(Err(FetchError(message))))
+        Poll::Ready(Some(Err(error)))
     }
 }
 
@@ -2237,7 +2322,7 @@ impl Stream for LimitedBody {
                             "`{}`: the response body is larger than {} bytes",
                             this.url, this.max_bytes
                         );
-                        return this.fail(message);
+                        return this.fail(unreadable(message));
                     }
                     // The last byte of an answer that said how long it is: the connection is free
                     // before the caller has it, who may send the next request at once.
@@ -2252,7 +2337,7 @@ impl Stream for LimitedBody {
                 }
                 Poll::Ready(Some(Err(e))) => {
                     let message = format!("`{}`: the response body failed: {e}", this.url);
-                    return this.fail(message);
+                    return this.fail(FetchError::new(kind_of(&e), message));
                 }
                 Poll::Ready(None) => {
                     this.state = BodyState::Done;
@@ -2263,8 +2348,8 @@ impl Stream for LimitedBody {
                 }
                 Poll::Pending => {
                     if idle.as_mut().poll(cx).is_ready() {
-                        let message = timed_out(&this.url, Phase::Body, this.idle_timeout).0;
-                        return this.fail(message);
+                        let error = timed_out(&this.url, Phase::Body, this.idle_timeout);
+                        return this.fail(error);
                     }
                     return Poll::Pending;
                 }
@@ -2278,7 +2363,7 @@ mod tests {
     use super::*;
 
     fn parse(url: &str) -> Result<String, String> {
-        Target::parse(url).map(|t| t.to_string()).map_err(|e| e.0)
+        Target::parse(url).map(|t| t.to_string())
     }
 
     #[test]
@@ -2355,7 +2440,7 @@ mod tests {
     #[test]
     fn locations_resolve_against_the_request_url() {
         let base = Target::parse("https://a.b:8443/d/e/f?q").unwrap();
-        let join = |l: &str| base.join(l).map(|t| t.to_string()).map_err(|e| e.0);
+        let join = |l: &str| base.join(l).map(|t| t.to_string());
         assert_eq!(join("/x").unwrap(), "https://a.b:8443/x");
         assert_eq!(join("g").unwrap(), "https://a.b:8443/d/e/g");
         assert_eq!(join("../g?h#i").unwrap(), "https://a.b:8443/d/g?h");
@@ -2388,6 +2473,71 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_failure_is_told_by_its_type_and_not_by_its_text() {
+        use std::io::{Error, ErrorKind as Io};
+        let tls = |e: rustls::Error| Error::new(Io::InvalidData, e);
+        let expired = rustls::CertificateError::Expired;
+        let bad_name = rustls::CertificateError::NotValidForName;
+        let bad_key = rustls::CertificateError::BadSignature;
+        let not_tls = rustls::InvalidMessage::InvalidContentType;
+        for (e, kind) in [
+            (Io::ConnectionRefused.into(), FetchErrorKind::Refused),
+            (Io::TimedOut.into(), FetchErrorKind::TimedOut),
+            (Io::ConnectionReset.into(), FetchErrorKind::Other),
+            (Io::NetworkUnreachable.into(), FetchErrorKind::Other),
+            (tls(expired.into()), FetchErrorKind::Certificate),
+            (tls(bad_name.into()), FetchErrorKind::Certificate),
+            (tls(bad_key.into()), FetchErrorKind::Certificate),
+            (
+                tls(rustls::Error::NoCertificatesPresented),
+                FetchErrorKind::Certificate,
+            ),
+            (tls(not_tls.into()), FetchErrorKind::Unreadable),
+            // It may come at any time, so it does not say that nothing was sent.
+            (tls(rustls::Error::DecryptError), FetchErrorKind::Other),
+            (
+                Error::other("connection refused: invalid peer certificate"),
+                FetchErrorKind::Other,
+            ),
+        ] {
+            assert_eq!(kind_of(&e), kind, "{e}");
+            // So it is where it is the source of another.
+            assert_eq!(kind_of(&Around(e)), kind);
+        }
+    }
+
+    /// An error another one led to.
+    #[derive(Debug)]
+    struct Around(std::io::Error);
+
+    impl fmt::Display for Around {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("the request failed")
+        }
+    }
+
+    impl std::error::Error for Around {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(&self.0)
+        }
+    }
+
+    #[test]
+    fn no_way_to_one_address_does_not_hide_what_another_said() {
+        use std::io::ErrorKind as Io;
+        for (before, after, says) in [
+            (Io::ConnectionRefused, Io::AddrNotAvailable, 0),
+            (Io::TimedOut, Io::NetworkUnreachable, 0),
+            (Io::NetworkUnreachable, Io::ConnectionRefused, 1),
+            (Io::ConnectionRefused, Io::TimedOut, 1),
+            (Io::HostUnreachable, Io::AddrNotAvailable, 1),
+        ] {
+            let said = more_telling(before.into(), after.into());
+            assert_eq!(said.kind(), [before, after][says]);
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_stalled_connect_times_out_naming_the_phase_and_the_url() {
         STALL_CONNECT.with(|s| s.set(true));
@@ -2408,8 +2558,10 @@ mod tests {
                 .await
                 .expect("the connect timeout never fired")
                 .unwrap_err();
-            assert!(err.0.contains("timed out connecting (after 3s)"), "{err}");
-            assert!(err.0.contains(url), "{err}");
+            assert_eq!(err.kind(), FetchErrorKind::TimedOut);
+            let text = err.to_string();
+            assert!(text.contains("timed out connecting (after 3s)"), "{err}");
+            assert!(text.contains(url), "{err}");
         }
         STALL_CONNECT.with(|s| s.set(false));
     }

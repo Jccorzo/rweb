@@ -1009,6 +1009,18 @@ Nothing is on crates.io; every crate has `publish = false`.
 - `apps/rweb-browser`: `rweb_browser::tab::error_heading` is gone: `trouble::Trouble` has the title of an error,
   the rest of what is said of it, and whether trying again can help. An address or a service that is refused
   is told apart from "this computer", which was "this machine".
+- `rweb-runtime`: a request that failed has a kind, so that nobody has to read its text:
+  - `transport::FetchError` is made with `FetchError::new(kind, message)` and has `kind()`; it was a tuple
+    of its text, which `to_string()` still is. `FetchErrorKind` is `Refused`, `NameUnknown`, `TimedOut`,
+    `Certificate`, `Unreadable` or `Other`; a fetcher that cannot tell says `Other`. What the native fetcher
+    means by each is in `docs/RUNTIME.md`;
+  - `LoadError::Fetch` holds that error, and not its text. `LoadError::Status` has the message of a server that
+    answers a page that does not exist with a `SERVER_ERROR` frame, which was not read;
+  - `tab::TabError::Load` has the path and the `LoadError`; it was a diagnostic with their text, and reads the
+    same;
+  - where a host has several addresses, one that this computer has no way to does not hide that another refused
+    the connection;
+  - what is said of a target that may not be opened names "this computer", which was "this machine".
 - `rweb-flow`: a new document while a find is active keeps the current match, when its block stayed, and
   the place: `set_document` scrolled to a match. `Finder::apply` takes no block to start from and leaves
   no match current, and `TextLayout::paint` takes the marks to paint behind the text.

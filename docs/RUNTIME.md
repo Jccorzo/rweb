@@ -126,10 +126,14 @@ status and the `Location`), which a browser may follow by opening the tab on tha
 `TabHandle::withdraw` takes such a failure back when the embedder took the answer elsewhere:
 the tab shows its last data page again, or nothing.
 
-Any other status than `200` fails the load (`TabError::Load`). A `SERVER_ERROR` frame
-(section 4.6) fails it with the server's status and message (`TabError::Server`). A malformed
-or truncated stream, a payload that does not decompress to its declared length and a frame
-over a limit are `TabError::Load`, with a diagnostic naming the path.
+Any other status than `200` fails the load, and so do a request that did not complete, a
+malformed or truncated stream, a payload that does not decompress to its declared length and a
+frame over a limit: `TabError::Load`, with the path and the typed `LoadError`. An embedder that
+says why in words of its own chooses them by that type; the texts of these errors are for whoever
+wants to know more. `LoadError::Status` has the server's message when the answer was a frame stream
+of a `SERVER_ERROR` alone, as a server answers a page that does not exist (section 3.1); any other
+body is not read. A `SERVER_ERROR` frame in the stream of a page (section 4.6) fails the load with
+the server's status and message (`TabError::Server`).
 
 `TabHandle::navigate_as(path, site)` says who started the navigation (see
 [Cookies](#cookies)); `navigate`, `reload`, `back` and `forward` are the user's or the same
@@ -184,7 +188,8 @@ load (`Failed`) shows it with the error as a banner, and a failure with no earli
 error page (`View::Error`). A held page is the embedder's to show: the tab's view is blank
 for it (`View::Blank`). `Cancel` returns to the last data page, if the tab still holds it.
 
-`TabError` says why a page is not showing: `Load` (the network, the server or the stream),
+`TabError` says why a page is not showing: `Load` (the network, the server or the stream, as the
+`LoadError` in it says),
 `Version` (another protocol major, above), `Server` (a `SERVER_ERROR` frame), `Guest` (the
 page's guest failed or could not run; the embedder says why), `OutOfMemory`, `NotFrames`,
 `Redirected`, `Cut` (only the first part of a page came), and `NoGuest` (`NotOffered`: the server offered
@@ -628,6 +633,22 @@ only within the origin; a redirect to another origin comes back as the `3xx` res
 `location` included, for the embedder to decide (a top-level navigation may follow it by
 switching the tab to that origin). The runtime's own limits above still apply to what it reads
 from a body.
+
+A request that does not complete is a `transport::FetchError`: a text that says what happened, and
+its `FetchErrorKind`, for whoever decides something by it. The native fetcher takes the kind from the
+type of the error it met, never from its text; a fetcher that cannot tell says `Other`.
+
+| Kind | What the native fetcher means by it |
+|---|---|
+| `Refused` | the address refused the connection |
+| `NameUnknown` | the system's resolver gave no address for the host, for whatever reason |
+| `TimedOut` | one of the four timeouts above was over, or the system's own |
+| `Certificate` | the server showed no certificate, or one that is not valid for the host or not trusted. The handshake ends there, so nothing of the request was sent on that connection |
+| `Unreadable` | the answer is not HTTP (or not TLS), is past a bound above, or redirects in a circle, too often or to where no request may go |
+| `Other` | anything else: a connection that was reset or closed too early, a host there is no way to, a request that cannot be sent |
+
+Of a host with several addresses the error is that of the last one tried, but for one that this
+computer has no way to: `localhost` with nothing running is `Refused` also where there is no IPv6.
 
 ## Cookies
 

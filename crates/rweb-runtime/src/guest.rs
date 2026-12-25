@@ -133,7 +133,7 @@ pub async fn fetch_module(
             idempotent: false,
         })
         .await
-        .map_err(|e| ModuleFetchError::Fetch(e.0))?;
+        .map_err(|e| ModuleFetchError::Fetch(e.to_string()))?;
     stats.add_answer(&response);
     if response.status != 200 {
         return Err(ModuleFetchError::Status(response.status));

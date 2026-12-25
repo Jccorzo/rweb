@@ -16,7 +16,9 @@ use futures_core::Stream;
 use rweb_protocol::frame::{Compressed, StreamFlags};
 use rweb_protocol::payload::{GuestBytes, GuestInput, GuestModule, RouteHeader, ServerError};
 use rweb_protocol::{CapabilityMask, Frame, FrameEncoder, http};
-use rweb_runtime::transport::{Body, FetchError, Fetcher, LocalFuture, Request, Response};
+use rweb_runtime::transport::{
+    Body, FetchError, FetchErrorKind, Fetcher, LocalFuture, Request, Response,
+};
 
 pub const ORIGIN: &str = "http://app.test";
 
@@ -172,7 +174,10 @@ impl Fetcher for Server {
             .find(|(u, _)| *u == request.url)
             .and_then(|(_, q)| q.pop_front());
         Box::pin(async move {
-            let a = found.ok_or_else(|| FetchError(format!("no answer for {}", request.url)))?;
+            let a = found.ok_or_else(|| {
+                let message = format!("no answer for {}", request.url);
+                FetchError::new(FetchErrorKind::Other, message)
+            })?;
             Ok(Response {
                 reused: None,
                 url: request.url,

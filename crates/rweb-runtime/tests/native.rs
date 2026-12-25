@@ -1,7 +1,8 @@
 //! The native fetcher against local servers: TLS with a test CA made at run time, HTTP/2 when
 //! the server offers it and HTTP/1.1 when not, one HTTP/2 connection per origin and a broken one
 //! dropped, untrusted certificates refused, plain HTTP to loopback only, the body and head
-//! bounds, redirects, cookies at every hop, each timeout in virtual time, and hostile URLs.
+//! bounds, redirects, cookies at every hop, each timeout in virtual time, hostile URLs, and what
+//! kind of failure each of them is.
 
 use std::convert::Infallible;
 use std::future::Future;
@@ -21,7 +22,8 @@ use rweb_protocol::cookie::SiteContext;
 use rweb_runtime::cookies::CookieJar;
 use rweb_runtime::native::{NativeConfig, NativeFetcher, NativeLimits, TrustRoots};
 use rweb_runtime::transport::{
-    Body, Credentials, FetchError, Fetcher, Method, NotConnected, Request, Response, next_chunk,
+    Body, Credentials, FetchError, FetchErrorKind, Fetcher, Method, NotConnected, Request,
+    Response, next_chunk,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
@@ -37,6 +39,11 @@ struct Pki {
 }
 
 fn pki() -> Pki {
+    pki_for(&["localhost", "127.0.0.1"])
+}
+
+/// The same, with a server certificate for `names`.
+fn pki_for(names: &[&str]) -> Pki {
     use rcgen::{
         BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer,
         KeyPair, KeyUsagePurpose,
@@ -54,8 +61,8 @@ fn pki() -> Pki {
     let ca_cert = ca.self_signed(&ca_key).unwrap();
     let issuer = Issuer::new(ca, ca_key);
     let key = KeyPair::generate().unwrap();
-    let mut params =
-        CertificateParams::new(vec!["localhost".to_owned(), "127.0.0.1".to_owned()]).unwrap();
+    let names: Vec<String> = names.iter().map(|&n| n.to_owned()).collect();
+    let mut params = CertificateParams::new(names).unwrap();
     params
         .distinguished_name
         .push(DnType::CommonName, "localhost");
@@ -432,7 +439,7 @@ async fn https_speaks_http2_when_offered_and_keeps_one_connection_per_origin() {
     let mut bad = get(&url);
     bad.headers.push(("x-bad".into(), "a\r\nb".into()));
     let err = fetcher.fetch(bad).await.unwrap_err();
-    assert!(err.0.contains("malformed"), "{err}");
+    assert!(err.to_string().contains("malformed"), "{err}");
     assert_eq!(fetcher.fetch(get(&url)).await.unwrap().status, 200);
     assert_eq!(server.accepts(), 2);
 
@@ -535,7 +542,7 @@ async fn a_get_that_breaks_a_pooled_connection_is_sent_again_and_a_post_is_not()
         })
         .await
         .unwrap_err();
-    assert!(err.0.contains("the request failed"), "{err}");
+    assert!(err.to_string().contains("the request failed"), "{err}");
     assert_eq!(server.accepts(), 2);
     // The dead connection left the pool: the next request opens a new one.
     let mut r = fetcher.fetch(get(url("/4"))).await.unwrap();
@@ -554,16 +561,118 @@ async fn an_untrusted_certificate_is_refused() {
         trusting(&self::pki(), NativeLimits::DEFAULT),
     ] {
         let err = fetcher.fetch(get(&url)).await.unwrap_err();
-        assert!(err.0.contains("the TLS handshake failed"), "{err}");
-        assert!(err.0.contains("certificate"), "{err}");
-        assert!(err.0.contains(&url), "{err}");
+        assert_eq!(err.kind(), FetchErrorKind::Certificate);
+        assert!(
+            err.to_string().contains("the TLS handshake failed"),
+            "{err}"
+        );
+        assert!(err.to_string().contains("certificate"), "{err}");
+        assert!(err.to_string().contains(&url), "{err}");
     }
     // A root that is not a certificate is an error on every https request, not a panic.
     let fetcher = NativeFetcher::new(
         NativeConfig::default().with_roots(TrustRoots::Only(vec![b"not DER".to_vec()])),
     );
     let err = fetcher.fetch(get(&url)).await.unwrap_err();
-    assert!(err.0.contains("TLS is not available"), "{err}");
+    assert_eq!(err.kind(), FetchErrorKind::Other);
+    assert!(err.to_string().contains("TLS is not available"), "{err}");
+}
+
+#[tokio::test]
+async fn nothing_of_a_request_reaches_who_does_not_prove_to_be_the_host() {
+    let (ours, theirs, elsewhere) = (pki(), pki(), pki_for(&["elsewhere.test"]));
+    for version in [&rustls::version::TLS13, &rustls::version::TLS12] {
+        for alpn in [&[b"h2".as_slice()][..], &[b"http/1.1".as_slice()][..]] {
+            // One is signed by nobody the fetcher trusts; the other is for another name.
+            for (server, trusted) in [(&theirs, &ours), (&elsewhere, &elsewhere)] {
+                let server = LogServer::start(only(server, alpn, version)).await;
+                let jar = CookieJar::default();
+                let from = rweb_protocol::cookie::CookieUrl::parse(&server.url("/")).unwrap();
+                jar.store(&from, "sid=secret").unwrap();
+                let fetcher = trusting(trusted, NativeLimits::DEFAULT).with_cookies(jar);
+                let err = fetcher.fetch(get(server.url("/a"))).await.unwrap_err();
+                assert_eq!(err.kind(), FetchErrorKind::Certificate, "{err}");
+                // The connection ended, so this is all that was sent on it, and it was the only one.
+                server.ended(1).await;
+                let log = server.log();
+                assert_eq!(log.len(), 1);
+                assert_eq!((log[0].handshake, &log[0].inside[..]), (None, &b""[..]));
+                assert_eq!(fetcher.pool(), Default::default());
+            }
+        }
+    }
+}
+
+// --- What kind of failure it is -------------------------------------------------------------
+
+#[tokio::test]
+async fn an_address_that_nothing_listens_at_refuses() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let fetcher = NativeFetcher::default();
+    // `localhost` is two addresses, and this computer may have no way to the second.
+    for url in ["http://127.0.0.1", "http://localhost", "https://localhost"] {
+        let err = fetcher
+            .fetch(get(format!("{url}:{port}/")))
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), FetchErrorKind::Refused, "{err}");
+        assert!(err.to_string().contains("could not connect"), "{err}");
+    }
+}
+
+#[tokio::test]
+async fn a_name_without_an_address_is_unknown() {
+    // No name ends in `.invalid`. However long the resolver takes to say so, or to give up on it, the
+    // fetcher waits.
+    let limits = NativeLimits::DEFAULT.with_connect_timeout(DAY);
+    let fetcher = NativeFetcher::new(NativeConfig::default().with_limits(limits));
+    let err = fetcher.fetch(get("https://nobody.invalid/")).await;
+    let err = err.unwrap_err();
+    assert_eq!(err.kind(), FetchErrorKind::NameUnknown, "{err}");
+    assert!(err.to_string().contains("could not connect"), "{err}");
+}
+
+#[tokio::test]
+async fn an_answer_that_cannot_be_read_is_told_from_a_connection_that_broke() {
+    let server = raw_server(|_, path, _| match path {
+        "/no-http" => b"220 mail ready\r\n\r\n".to_vec(),
+        "/half-a-head" => b"HTTP/1.1 200 OK\r\ncontent-le".to_vec(),
+        "/half-a-body" => b"HTTP/1.1 200 OK\r\ncontent-length: 10\r\n\r\nhalf".to_vec(),
+        _ => Vec::new(),
+    })
+    .await;
+    let pki = pki();
+    let fetcher = trusting(&pki, NativeLimits::DEFAULT);
+    for (path, kind) in [
+        ("/no-http", FetchErrorKind::Unreadable),
+        ("/nothing", FetchErrorKind::Other),
+        ("/half-a-head", FetchErrorKind::Other),
+        ("/half-a-body", FetchErrorKind::Other),
+    ] {
+        let url = format!("http://127.0.0.1:{}{path}", server.port());
+        let err = match fetcher.fetch(get(url)).await {
+            Err(e) => e,
+            Ok(mut r) => read_all(&mut r.body).await.unwrap_err(),
+        };
+        assert_eq!(err.kind(), kind, "{err}");
+    }
+
+    // A server that speaks plain HTTP where TLS is asked for.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let (mut tcp, _) = listener.accept().await.unwrap();
+        let mut hello = [0; 1];
+        tcp.read_exact(&mut hello).await.unwrap();
+        tcp.write_all(&http_response(400, &[], b"")).await.unwrap();
+        // It goes on until the client had enough.
+        let _ = tcp.read_to_end(&mut Vec::new()).await;
+    });
+    let url = format!("https://localhost:{port}/");
+    let err = fetcher.fetch(get(url)).await.unwrap_err();
+    assert_eq!(err.kind(), FetchErrorKind::Unreadable, "{err}");
 }
 
 #[tokio::test]
@@ -948,7 +1057,7 @@ async fn a_kept_connection_closed_without_an_answer_is_retried_once_only_if_repe
             assert_eq!((server.accepts(), to_b), (2, 2));
         } else {
             let err = outcome.unwrap_err();
-            assert!(err.0.contains("/b"), "{err}");
+            assert!(err.to_string().contains("/b"), "{err}");
             assert_eq!((server.accepts(), to_b), (1, 1));
         }
     }
@@ -978,7 +1087,7 @@ async fn a_half_received_answer_is_never_retried() {
             Err(e) => e,
             Ok(mut r) => read_all(&mut r.body).await.unwrap_err(),
         };
-        assert!(failed.0.contains("/b"), "{failed}");
+        assert!(failed.to_string().contains("/b"), "{failed}");
         assert_eq!(server.accepts(), 1);
         assert_eq!(server.seen().len(), 2);
     }
@@ -1728,7 +1837,7 @@ async fn a_failed_connection_ahead_is_not_tried_again() {
     let fetcher = trusting(&pki(), lasting());
     let failed = fetcher.connect_ahead(&url).await.unwrap_err();
     assert!(
-        matches!(&failed, NotConnected::Failed(e) if e.0.contains("TLS")),
+        matches!(&failed, NotConnected::Failed(e) if e.to_string().contains("TLS")),
         "{failed}"
     );
     // It left the pool, and the user still pointing there makes no other attempt.
@@ -1925,7 +2034,10 @@ async fn plain_http_works_on_loopback_and_is_refused_elsewhere_before_connecting
         "http://localhost.example/",
     ] {
         let err = fetcher.fetch(get(url)).await.unwrap_err();
-        assert!(err.0.contains("plain http is allowed only"), "{url}: {err}");
+        assert!(
+            err.to_string().contains("plain http is allowed only"),
+            "{url}: {err}"
+        );
     }
 }
 
@@ -1954,7 +2066,8 @@ async fn hostile_urls_are_errors() {
         "gopher://localhost/",
     ] {
         let err = fetcher.fetch(get(url)).await.unwrap_err();
-        assert!(!err.0.is_empty(), "{url:?}");
+        assert!(!err.to_string().is_empty(), "{url:?}");
+        assert_eq!(err.kind(), FetchErrorKind::Other);
     }
     let long = format!("https://localhost/{}", "a".repeat(100_000));
     assert!(fetcher.fetch(get(long)).await.is_err());
@@ -1963,7 +2076,7 @@ async fn hostile_urls_are_errors() {
     let mut request = get(format!("http://127.0.0.1:{}/", server.port()));
     request.headers.push(("x-bad".into(), "a\r\nb".into()));
     let err = fetcher.fetch(request).await.unwrap_err();
-    assert!(err.0.contains("malformed"), "{err}");
+    assert!(err.to_string().contains("malformed"), "{err}");
 }
 
 // --- Limits ---------------------------------------------------------------------------------
@@ -1977,8 +2090,9 @@ async fn the_body_bound_is_enforced_while_streaming() {
     );
     let mut r = small.fetch(get(&url)).await.unwrap();
     let err = read_all(&mut r.body).await.unwrap_err();
-    assert!(err.0.contains("larger than 4096 bytes"), "{err}");
-    assert!(err.0.contains(&url), "{err}");
+    assert_eq!(err.kind(), FetchErrorKind::Unreadable);
+    assert!(err.to_string().contains("larger than 4096 bytes"), "{err}");
+    assert!(err.to_string().contains(&url), "{err}");
     // After the error the body ends.
     assert!(next_chunk(&mut r.body).await.is_none());
 
@@ -2008,8 +2122,12 @@ async fn the_head_bounds_are_enforced_on_http1_and_http2() {
             .fetch(get(format!("{base}{path}")))
             .await
             .unwrap_err();
-        assert!(err.0.contains(&format!("{base}{path}")), "{err}");
-        assert!(err.0.contains("the response head is larger than"), "{err}");
+        assert!(err.to_string().contains(&format!("{base}{path}")), "{err}");
+        assert!(
+            err.to_string().contains("the response head is larger than"),
+            "{err}"
+        );
+        assert_eq!(err.kind(), FetchErrorKind::Unreadable);
         // Within the defaults, both are fine.
         let r = NativeFetcher::default()
             .fetch(get(format!("{base}{path}")))
@@ -2037,7 +2155,7 @@ async fn the_head_bounds_are_enforced_on_http1_and_http2() {
             .fetch(get(format!("{base}{path}")))
             .await
             .unwrap_err();
-        assert!(err.0.contains(&format!("{base}{path}")), "{err}");
+        assert!(err.to_string().contains(&format!("{base}{path}")), "{err}");
         let r = trusting(&pki, NativeLimits::DEFAULT)
             .fetch(get(format!("{base}{path}")))
             .await
@@ -2147,7 +2265,11 @@ async fn redirect_loops_the_cap_and_refused_targets_are_errors() {
     let err = |path: &str| {
         let f = fetcher.clone();
         let url = format!("{base}{path}");
-        async move { f.fetch(get(url)).await.unwrap_err().0 }
+        async move {
+            let e = f.fetch(get(url)).await.unwrap_err();
+            assert_eq!(e.kind(), FetchErrorKind::Unreadable, "{e}");
+            e.to_string()
+        }
     };
     let e = err("/loop-a").await;
     assert!(e.contains("redirect loop"), "{e}");
@@ -2169,7 +2291,7 @@ async fn redirect_loops_the_cap_and_refused_targets_are_errors() {
         .fetch(get(format!("{base}/chain/0/3")))
         .await
         .unwrap_err();
-    assert!(e.0.contains("more than 2 redirects"), "{e}");
+    assert!(e.to_string().contains("more than 2 redirects"), "{e}");
     assert!(two.fetch(get(format!("{base}/chain/0/2"))).await.is_ok());
 }
 
@@ -2382,12 +2504,13 @@ async fn a_stalled_tls_handshake_times_out() {
     let fetcher = trusting(&pki, told_apart());
     let url = format!("https://127.0.0.1:{}/page", addr.port());
     let err = in_virtual_time(fetcher.fetch(get(&url)), reached).await;
+    assert_eq!(err.kind(), FetchErrorKind::TimedOut);
     assert!(
-        err.0
+        err.to_string()
             .contains("timed out in the TLS handshake (after 700s)"),
         "{err}"
     );
-    assert!(err.0.contains(&url), "{err}");
+    assert!(err.to_string().contains(&url), "{err}");
 }
 
 #[tokio::test]
@@ -2396,12 +2519,13 @@ async fn a_stalled_response_head_times_out() {
     let fetcher = NativeFetcher::new(NativeConfig::default().with_limits(told_apart()));
     let url = format!("http://127.0.0.1:{}/page", addr.port());
     let err = in_virtual_time(fetcher.fetch(get(&url)), reached).await;
+    assert_eq!(err.kind(), FetchErrorKind::TimedOut);
     assert!(
-        err.0
+        err.to_string()
             .contains("timed out waiting for the response head (after 800s)"),
         "{err}"
     );
-    assert!(err.0.contains(&url), "{err}");
+    assert!(err.to_string().contains(&url), "{err}");
 }
 
 #[tokio::test]
@@ -2424,10 +2548,11 @@ async fn a_stalled_body_times_out_between_chunks() {
         .expect("no timeout fired within an hour of virtual time")
         .unwrap()
         .unwrap_err();
+    assert_eq!(err.kind(), FetchErrorKind::TimedOut);
     assert!(
-        err.0
+        err.to_string()
             .contains("timed out waiting for the next body chunk (after 900s)"),
         "{err}"
     );
-    assert!(err.0.contains(&url), "{err}");
+    assert!(err.to_string().contains(&url), "{err}");
 }

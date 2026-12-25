@@ -16,7 +16,10 @@ use rweb_protocol::payload::{RouteHeader, ServerError};
 use rweb_protocol::{CapabilityMask, Frame, FrameEncoder};
 use rweb_runtime::guest::{GuestEngine, StopReason, VerifiedModule};
 use rweb_runtime::tab::{TabError, View};
-use rweb_runtime::transport::{LocalFuture, ahead_request, page_request};
+use rweb_runtime::transport::{
+    FetchError, FetchErrorKind, Fetcher, LoadError, LocalFuture, Request, Response, ahead_request,
+    page_request,
+};
 use rweb_runtime::{DefaultEmbedder, Runtime, RuntimeLimits, TabHandle};
 use support::*;
 
@@ -398,12 +401,81 @@ fn a_failed_load_or_bad_data_fails_the_navigation() {
     for path in ["/orders/5", "/orders/6"] {
         run(t.navigate(path));
         assert!(
-            matches!(t.render_view_error(), Some(TabError::Load(_))),
+            matches!(
+                t.render_view_error(),
+                Some(TabError::Load {
+                    error: LoadError::Frames(_),
+                    ..
+                })
+            ),
             "{path}: {:?}",
             t.render_view_error()
         );
     }
     assert_eq!(t.state_name(), "failed");
+}
+
+/// Every request to it is refused.
+struct Refuses;
+
+impl Fetcher for Refuses {
+    fn fetch(&self, _: Request) -> LocalFuture<Result<Response, FetchError>> {
+        let refused = FetchError::new(FetchErrorKind::Refused, "nobody listens");
+        Box::pin(std::future::ready(Err(refused)))
+    }
+}
+
+/// Who tells the user why there is no page goes by the types in the tab's error; its text is the one of
+/// what happened.
+#[test]
+fn a_tab_s_error_keeps_what_kind_of_failure_it_was() {
+    let server = Server::default();
+    let mut enc = FrameEncoder::new(StreamFlags::NONE);
+    enc.push(&Frame::ServerError(ServerError {
+        status: 404,
+        message: "there is no order 7".into(),
+    }))
+    .unwrap();
+    let mut gone = Answer::frames(&enc.finish().unwrap());
+    gone.status = 404;
+    server.answer("/orders/7", gone);
+    server.answer("/orders/8", Answer::full(503, "text/plain", b"later"));
+    let served = runtime(&server);
+    let limits = RuntimeLimits::DEFAULT;
+    let refused = Runtime::new(Rc::new(Refuses), Rc::new(DefaultEmbedder), limits);
+    let status = |status, path: &str, message: Option<&str>| LoadError::Status {
+        status,
+        url: format!("{ORIGIN}{path}"),
+        message: message.map(str::to_owned),
+    };
+    let nobody = FetchError::new(FetchErrorKind::Refused, "nobody listens");
+    for (rt, path, error, text) in [
+        (
+            &served,
+            "/orders/7",
+            status(404, "/orders/7", Some("there is no order 7")),
+            "the page did not load: /orders/7: http://app.test/orders/7 answered 404",
+        ),
+        (
+            &served,
+            "/orders/8",
+            status(503, "/orders/8", None),
+            "the page did not load: /orders/8: http://app.test/orders/8 answered 503",
+        ),
+        (
+            &refused,
+            "/orders/9",
+            LoadError::Fetch(nobody),
+            "the page did not load: /orders/9: the request failed: nobody listens",
+        ),
+    ] {
+        let t = tab(rt);
+        run(t.navigate(path));
+        let shown = t.render_view_error().unwrap();
+        assert_eq!(shown.to_string(), text);
+        let path = path.to_owned();
+        assert_eq!(shown, TabError::Load { path, error });
+    }
 }
 
 /// A small extension for these tests: the error a tab's view shows, if any.

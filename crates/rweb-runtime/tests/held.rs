@@ -124,13 +124,13 @@ fn a_stream_that_ends_before_the_module_s_input_fails_to_load() {
     );
     let tab = t.borrow();
     let TabState::Failed {
-        error: TabError::Load(d),
+        error: TabError::Load { error, .. },
         ..
     } = tab.state()
     else {
         panic!("{:?}", tab.state())
     };
-    assert!(d.message.contains("stream ended"), "{}", d.message);
+    assert!(error.to_string().contains("stream ended"), "{error}");
     // What its stream announced stays known after the load failed, for an embedder to end.
     assert!(tab.announced_module().is_none());
     assert!(tab.last_announced().is_some());

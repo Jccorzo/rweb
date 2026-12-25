@@ -430,7 +430,7 @@ fn a_scene_that_breaks_its_form_shows_what_is_wrong_with_it_and_retry_recovers()
         let PageView::Error(error) = s.tab.render() else {
             panic!("{says}: {:?}", s.tab.render())
         };
-        assert!(matches!(error, TabError::Load(_)), "{error:?}");
+        assert!(matches!(error, TabError::Load { .. }), "{error:?}");
         assert!(error.to_string().contains(says), "{says}: {error}");
         assert!(matches!(s.tab.load_state(), LoadState::Failed { .. }));
 

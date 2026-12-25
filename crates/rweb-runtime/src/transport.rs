@@ -138,17 +138,62 @@ impl Response {
     }
 }
 
-/// A request that did not complete: no connection, a reset, a body cut short.
+/// A request that did not complete: no connection, a reset, a body cut short. Its text says what
+/// happened in full; whoever decides something by what happened, or says it in words of its own, goes
+/// by its [`FetchErrorKind`] and never by that text.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FetchError(pub String);
+pub struct FetchError {
+    kind: FetchErrorKind,
+    message: String,
+}
+
+impl FetchError {
+    /// The failure `message` tells of, which is one of `kind`: [`FetchErrorKind::Other`] where a
+    /// fetcher cannot tell.
+    pub fn new(kind: FetchErrorKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+        }
+    }
+
+    /// What kind of failure it is.
+    pub fn kind(&self) -> FetchErrorKind {
+        self.kind
+    }
+}
 
 impl fmt::Display for FetchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.message)
     }
 }
 
 impl std::error::Error for FetchError {}
+
+/// What kept a request from completing ([`FetchError::kind`]). A status is none of these: it is an
+/// answer, whatever it says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FetchErrorKind {
+    /// The address refused the connection: nothing listens there.
+    Refused,
+    /// The host's name led to no address: there is no such name, or nobody to ask for it could be
+    /// reached, which the systems' resolvers do not tell apart.
+    NameUnknown,
+    /// The connection, the answer or the next part of it did not come in time.
+    TimedOut,
+    /// Whoever answered did not prove to be the host that was asked for: it showed no certificate, or
+    /// one that is not valid for that host or not trusted. The connection ended there, before anything
+    /// of the request was sent on it.
+    Certificate,
+    /// What came back is no answer that can be used: it is not HTTP, it is past a bound of the
+    /// fetcher, or it redirects in a circle, too often or to where no request may go.
+    Unreadable,
+    /// Anything else: the connection was reset or closed too early, there is no way to the host, or the
+    /// request cannot be sent.
+    Other,
+}
 
 /// What the runtime makes HTTP requests with. Implementations need not be `Send`; the runtime
 /// polls the futures on the thread that owns the tab.
@@ -367,13 +412,16 @@ impl TransferStats {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LoadError {
     /// The request did not complete.
-    Fetch(String),
+    Fetch(FetchError),
     /// The server answered with an unexpected status.
     Status {
         /// The status.
         status: u16,
         /// What was requested.
         url: String,
+        /// What the server says of it, if it sent its message with a page's status
+        /// ([`open_page`]). It is the server's text and not part of this error's.
+        message: Option<String>,
     },
     /// The response is not a frame stream (wrong `Content-Type`).
     NotFrames {
@@ -410,8 +458,8 @@ pub enum LoadError {
 impl fmt::Display for LoadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Fetch(m) => write!(f, "the request failed: {m}"),
-            Self::Status { status, url } => write!(f, "{url} answered {status}"),
+            Self::Fetch(e) => write!(f, "the request failed: {e}"),
+            Self::Status { status, url, .. } => write!(f, "{url} answered {status}"),
             Self::NotFrames { content_type, .. } => {
                 write!(f, "the response is `{content_type}`, not a frame stream")
             }
@@ -442,7 +490,7 @@ pub async fn read_body(
 ) -> Result<Vec<u8>, LoadError> {
     let mut out = Vec::new();
     while let Some(chunk) = next_chunk(body).await {
-        let chunk = chunk.map_err(|e| LoadError::Fetch(e.0))?;
+        let chunk = chunk.map_err(LoadError::Fetch)?;
         stats.add_bytes(chunk.len());
         if out.len() + chunk.len() > limit {
             return Err(LoadError::TooLarge { what, limit });
@@ -656,7 +704,7 @@ impl PageStream {
                     self.stats.add_bytes(chunk.len());
                     self.pending.extend_from_slice(&chunk);
                 }
-                Some(Err(e)) => return Err(LoadError::Fetch(e.0)),
+                Some(Err(e)) => return Err(LoadError::Fetch(e)),
                 None => self.ended = true,
             }
         }
@@ -762,13 +810,13 @@ fn frame_kind(frame: &Frame) -> &'static str {
 }
 
 /// Opens the page at `path` on `origin`, as a navigation started in cookie context `site`.
-/// Any status but `200` fails as [`LoadError::Status`], whatever the body: the frame stream a
+/// Any status but `200` fails as [`LoadError::Status`], whatever the body: of the frame stream a
 /// server answers a page that does not exist or a bad request with (its `SERVER_ERROR` frame
-/// and that status) is not read. A loader that fails after the route header went out cannot
-/// change the status: its `SERVER_ERROR` frame comes in the `200` stream, which is read. A
-/// redirect the fetcher did not follow (to another origin) is [`LoadError::Redirect`]. The
-/// stream's [`PageStream::url`] says where the redirects the fetcher followed ended; one that
-/// ended on another origin is an error.
+/// and that status) the message is read, and a body of any other kind is not. A loader that
+/// fails after the route header went out cannot change the status: its `SERVER_ERROR` frame
+/// comes in the `200` stream, which is read. A redirect the fetcher did not follow (to another
+/// origin) is [`LoadError::Redirect`]. The stream's [`PageStream::url`] says where the redirects
+/// the fetcher followed ended; one that ended on another origin is an error.
 #[allow(clippy::too_many_arguments)]
 pub async fn open_page(
     fetcher: &dyn Fetcher,
@@ -817,19 +865,19 @@ pub(crate) async fn open_request(
 ) -> Result<PageStream, LoadError> {
     let url = request.url.clone();
     stats.add_request(&url);
-    let response = fetcher
-        .fetch(request)
-        .await
-        .map_err(|e| LoadError::Fetch(e.0))?;
+    let response = fetcher.fetch(request).await.map_err(LoadError::Fetch)?;
     stats.add_answer(&response);
     let answered = rweb_protocol::url::parse_url(&response.url).map(|u| u.origin());
     if !answered
         .as_ref()
         .is_ok_and(|o| o.eq_ignore_ascii_case(origin))
     {
-        return Err(LoadError::Fetch(format!(
-            "`{url}` was answered from `{}`, which is not on its origin",
-            response.url.chars().take(200).collect::<String>()
+        return Err(LoadError::Fetch(FetchError::new(
+            FetchErrorKind::Unreadable,
+            format!(
+                "`{url}` was answered from `{}`, which is not on its origin",
+                response.url.chars().take(200).collect::<String>()
+            ),
         )));
     }
     if matches!(response.status, 301 | 302 | 303 | 307 | 308)
@@ -844,10 +892,25 @@ pub(crate) async fn open_request(
     if response.status != 200 {
         return Err(LoadError::Status {
             status: response.status,
-            url: response.url,
+            url: response.url.clone(),
+            message: server_says(response, limits, stats).await,
         });
     }
     PageStream::new(response, limits.frames, stats.clone())
+}
+
+/// The message in `response`, an answer with a status and no page, if it is the frame stream of a
+/// `SERVER_ERROR`.
+async fn server_says(
+    response: Response,
+    limits: &RuntimeLimits,
+    stats: &TransferStats,
+) -> Option<String> {
+    let mut stream = PageStream::new(response, limits.frames, stats.clone()).ok()?;
+    match stream.next().await {
+        Ok(Some(StreamItem::ServerError(e))) => Some(e.message),
+        _ => None,
+    }
 }
 
 /// The URL of asset `src` (a 3D model or an image) on `origin`: `src` must be an absolute path on
@@ -873,7 +936,8 @@ pub async fn fetch_asset(
     limit: usize,
     stats: &TransferStats,
 ) -> Result<Vec<u8>, LoadError> {
-    let url = asset_url(origin, src).map_err(LoadError::Fetch)?;
+    let url = asset_url(origin, src)
+        .map_err(|why| LoadError::Fetch(FetchError::new(FetchErrorKind::Other, why)))?;
     stats.add_request(&url);
     let mut response = fetcher
         .fetch(Request {
@@ -885,12 +949,13 @@ pub async fn fetch_asset(
             idempotent: false,
         })
         .await
-        .map_err(|e| LoadError::Fetch(e.0))?;
+        .map_err(LoadError::Fetch)?;
     stats.add_answer(&response);
     if response.status != 200 {
         return Err(LoadError::Status {
             status: response.status,
             url,
+            message: None,
         });
     }
     read_body(&mut response.body, limit, "an asset", stats).await
@@ -1022,7 +1087,7 @@ pub async fn rpc_exchange(
             idempotent,
         })
         .await
-        .map_err(|e| RpcError::Transport(e.0))?;
+        .map_err(|e| RpcError::Transport(e.to_string()))?;
     stats.add_answer(&response);
     let current = response
         .header(http::HEADER_SCHEMA)
@@ -1174,8 +1239,12 @@ pub(crate) mod test_support {
                 .find(|(u, _)| *u == request.url)
                 .and_then(|(_, q)| q.pop_front());
             Box::pin(async move {
-                let c =
-                    found.ok_or_else(|| FetchError(format!("no answer for {}", request.url)))?;
+                let c = found.ok_or_else(|| {
+                    FetchError::new(
+                        FetchErrorKind::Other,
+                        format!("no answer for {}", request.url),
+                    )
+                })?;
                 Ok(Response {
                     reused: None,
                     url: request.url.clone(),
@@ -1535,6 +1604,32 @@ mod tests {
                 location: "https://x.test/a".into()
             }
         );
+        // What a server says with a status is known where it says it in frames.
+        let mut enc = FrameEncoder::new(StreamFlags::NONE);
+        enc.push(&Frame::ServerError(ServerError {
+            status: 404,
+            message: "no order 7".into(),
+        }))
+        .unwrap();
+        let says = enc.finish().unwrap();
+        let cut = &says[..says.len() - 1];
+        for (kind, body, message) in [
+            (http::MEDIA_FRAME, &says[..], Some("no order 7")),
+            (http::MEDIA_FRAME, cut, None),
+            ("text/plain", b"no order 7", None),
+        ] {
+            fetcher.answer("http://o/7", Canned::full(404, kind, body));
+            let error = open("/7", SiteContext::SameSite).unwrap_err();
+            assert_eq!(error.to_string(), "http://o/7 answered 404");
+            assert_eq!(
+                error,
+                LoadError::Status {
+                    status: 404,
+                    url: "http://o/7".into(),
+                    message: message.map(str::to_owned),
+                }
+            );
+        }
         // A redirect without a location is a status like any other.
         fetcher.answer("http://o/nowhere", Canned::full(302, "text/plain", b""));
         assert!(matches!(
