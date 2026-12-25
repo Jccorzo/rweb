@@ -25,6 +25,7 @@ use gpui_kit::{
 use rweb_runtime::caps::PromptId;
 
 use super::BrowserWindow;
+use super::around::DELETE;
 use super::keys::{COMMANDS, Command, OnStage, PLAIN_KEYS, keystroke};
 use super::stage::window_rect;
 use super::theme::{BAR_PX, HEADER_PX, of_chrome};
@@ -209,6 +210,27 @@ const EDGES: [(DockEdge, &str); 4] = [
 /// The command that puts the bar at `edge`.
 fn at_edge(edge: DockEdge) -> Option<&'static Command> {
     Command::of(&OnStage(StageCommand::BarAt(edge)))
+}
+
+/// What the keys of a tab in the bar do besides those that any button has, and those of a desk
+/// ([`BrowserWindow::key_in_bar`]).
+fn in_the_bar(cx: &App) -> Vec<Line> {
+    let does = [
+        ("Go along the tabs, or the desks", "an arrow".to_owned()),
+        (
+            "Go to the first or the last one",
+            written(["home", "end"], cx),
+        ),
+        (
+            "Show the tab beside the others",
+            written(["secondary-enter"], cx),
+        ),
+        ("Close the tab", written([DELETE], cx)),
+    ];
+    let lines = does.map(|(what, by)| Line::says("bar", what, by));
+    once(Line::Title("On a Tab in the Bar"))
+        .chain(lines)
+        .collect()
 }
 
 /// What the pointer does, and how. Each has a command, a key or a menu that does it too.
@@ -585,7 +607,7 @@ impl BrowserWindow {
     }
 
     /// The sheet of shortcuts, in the middle of the window: every command, the keys that are no commands,
-    /// and what the pointer does.
+    /// those of the bar, and what the pointer does.
     fn render_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let desks = self.tabs.desks().all().len();
         let by_menu = COMMANDS.chunk_by(|a, b| a.group.menu() == b.group.menu());
@@ -614,7 +636,7 @@ impl BrowserWindow {
             Line::says("key", keys[0].does, by)
         });
         let plain = once(Line::Title("Other Keys")).chain(plain);
-        let sections = commands.chain([plain.collect(), with_the_pointer(cx)]);
+        let sections = commands.chain([plain.collect(), in_the_bar(cx), with_the_pointer(cx)]);
         let sections = sections.collect();
         let room = lines_room(window) + GAP_PX;
         let most = (room / (COLUMN_PX + GAP_PX)) as usize;

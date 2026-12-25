@@ -222,8 +222,12 @@ impl BrowserWindow {
     }
 }
 
-/// Whether `k` is the key called Delete. On the keyboards of Macs that is the one that goes back in a text.
+/// The key that is called Delete. On the keyboards of Macs that is the one that goes back in a text.
+pub(super) const DELETE: &str = match cfg!(target_os = "macos") {
+    true => "backspace",
+    false => "delete",
+};
+
 fn deletes(k: &Keystroke) -> bool {
-    let is_delete = k.key == "delete" || cfg!(target_os = "macos") && k.key == "backspace";
-    is_delete && !k.modifiers.modified()
+    (k.key == DELETE || k.key == "delete") && !k.modifiers.modified()
 }
