@@ -64,6 +64,10 @@ actions!(
         Paste,
         /// Selects all (an HTML page's, through the menu).
         SelectAll,
+        /// Asks an AI service about the passage that is selected.
+        AskSelection,
+        /// Looks for the passage that is selected.
+        SearchSelection,
         /// Shows or hides what the URL bar's engine badge says.
         ToggleEngineInfo,
         /// Shows or hides the menu of the browser's commands.
@@ -95,6 +99,8 @@ pub enum Group {
     Address,
     /// Text.
     Edit,
+    /// What is selected, to be sent somewhere.
+    Selection,
     /// What is looked for.
     Find,
     /// The load of a page.
@@ -126,7 +132,7 @@ impl Group {
     pub fn menu(self) -> &'static str {
         match self {
             Self::Tabs | Self::Address => "File",
-            Self::Edit | Self::Find => "Edit",
+            Self::Edit | Self::Selection | Self::Find => "Edit",
             Self::Load | Self::About | Self::Browser => "View",
             Self::History => "History",
             Self::Squares | Self::Place | Self::Size | Self::Lock | Self::Narrow => "Squares",
@@ -236,6 +242,11 @@ pub const COMMANDS: &[Command] = &{
         command(Edit, "Paste", &["secondary-v"], || Box::new(Paste)).when(|w, cx| w.returns_to_field(cx)),
         command(Edit, "Select All", &["secondary-a"], || Box::new(SelectAll))
             .when(|w, cx| w.returns_to_text(cx)),
+        // The buttons over a selection do these too, where there is a place for them.
+        command(Selection, "Ask About the Selection", &[], || Box::new(AskSelection))
+            .when(BrowserWindow::can_ask_selection),
+        command(Selection, "Search for the Selection", &[], || Box::new(SearchSelection))
+            .when(BrowserWindow::can_search_selection),
         command(Find, "Find", &["secondary-f"], || Box::new(super::Find)).with_button(),
         command(Load, "Reload", &["secondary-r"], || Box::new(Reload)).with_button()
             .when(BrowserWindow::can_reload),

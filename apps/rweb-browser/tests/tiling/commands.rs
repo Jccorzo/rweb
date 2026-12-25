@@ -23,14 +23,14 @@ const LISTS: [List; 2] = [
 ];
 
 /// Has the window do `action`, as an item of the application's menus does.
-fn act(h: &Harness, cx: &mut TestAppContext, action: Box<dyn Action>) {
+pub(super) fn act(h: &Harness, cx: &mut TestAppContext, action: Box<dyn Action>) {
     let done = cx.update_window(h.window, |_, w, cx| w.dispatch_action(action, cx));
     done.expect("the window is open");
     drawn(h, cx);
 }
 
 /// The command that is called `title`.
-fn called(title: &str) -> &'static Command {
+pub(super) fn called(title: &str) -> &'static Command {
     let mut all = COMMANDS.iter();
     all.find(|c| c.title == title)
         .unwrap_or_else(|| panic!("no command {title}"))
@@ -200,7 +200,10 @@ fn the_application_s_menus_are_every_command() {
         [
             ("rweb", "Quit rweb"),
             ("File", "New Tab, Close Tab, -, Open Location"),
-            ("Edit", "Cut, Copy, Paste, Select All, -, Find"),
+            (
+                "Edit",
+                "Cut, Copy, Paste, Select All, -, Ask About the Selection, Search for the Selection, -, Find"
+            ),
             (
                 "View",
                 "Reload, Stop, -, Page Engine, Developer Tools, -, Keyboard Shortcuts, Invert Light and Dark"

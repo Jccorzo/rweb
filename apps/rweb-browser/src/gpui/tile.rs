@@ -66,7 +66,8 @@ impl BrowserWindow {
         };
         if let (PageView::Conversation, Some(conversation)) = (&view, tab.conversation()) {
             ui.show_conversation(conversation, tab.revision().talk, cx);
-            return ui.document.clone().into_any_element();
+            let document = ui.document.clone();
+            return self.with_offer(id, document, cx);
         }
         ui.leave_conversation(cx);
         let (page, output, banner) = match view {
@@ -160,7 +161,7 @@ impl BrowserWindow {
                 let sources: Vec<&str> = sources.iter().map(String::as_str).collect();
                 ui.images.sync(&sources, over, id, tab, window, cx);
                 document.update(cx, |d, cx| d.set_images(ui.images.shown(), cx));
-                document.into_any_element()
+                self.with_offer(id, document, cx)
             }
             PageOutput::Scene(desc) => {
                 let tab_id = runtime_tab.unwrap_or(TabId(0));

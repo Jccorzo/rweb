@@ -59,7 +59,8 @@
 //! another desk, and ends with what wanted it. A window that asks nothing has no network for this.
 //!
 //! The text of the squares beside it goes with a question typed there, but for those the user locked or
-//! had it leave out: the footer has a chip for each.
+//! had it leave out: the footer has a chip for each. A passage selected in a document can be asked about,
+//! or looked for, with the buttons over it.
 //!
 //! # Links
 //!
@@ -139,8 +140,8 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Action, AnyElement, AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable as _,
-    PathPromptOptions, ScrollHandle, SharedString, Subscription, Task, TestSupportExt as _, Window,
-    div, px,
+    PathPromptOptions, Pixels, Point, ScrollHandle, SharedString, Subscription, Task,
+    TestSupportExt as _, Window, div, px,
 };
 use rweb_3d::gpui::{FetchFuture, ModelSource, Scene3dOptions, Scene3dView};
 use rweb_flow::fenwick::{ScrollAlign, ScrollAnchor};
@@ -173,10 +174,10 @@ use crate::web::{TabKey, WebSurfaces};
 use asking::{Question, Talk};
 use composer::Services;
 pub use keys::{
-    Back, COMMANDS, CloseTab, Command, CopySelection, Cut, Dismiss, Find, FocusUrl, Forward, Group,
-    InvertLook, KEY_CONTEXT, NewTab, OnStage, PLAIN_KEYS, Paste, PlainKey, Quit, Reload,
-    ScrollBack, ScrollOn, SelectAll, Stop, ToggleDevtools, ToggleEngineInfo, ToggleMenu,
-    ToggleShortcuts, init, menus, shortcut, shortcuts,
+    AskSelection, Back, COMMANDS, CloseTab, Command, CopySelection, Cut, Dismiss, Find, FocusUrl,
+    Forward, Group, InvertLook, KEY_CONTEXT, NewTab, OnStage, PLAIN_KEYS, Paste, PlainKey, Quit,
+    Reload, ScrollBack, ScrollOn, SearchSelection, SelectAll, Stop, ToggleDevtools,
+    ToggleEngineInfo, ToggleMenu, ToggleShortcuts, init, menus, shortcut, shortcuts,
 };
 use overlays::Rows;
 use smoke::Smoke;
@@ -364,6 +365,8 @@ struct TabUi {
     /// The squares that had no text to go with its last question, with what they showed then
     /// ([`Tabs::chips`]).
     unread: Vec<(TabKey, Revision)>,
+    /// The user did something with what is selected in the document view: no buttons for it any more.
+    offer_taken: bool,
     /// The text fields of the interactive page shown.
     inputs: page::PageInputs,
     /// The images of the page shown.
@@ -539,6 +542,8 @@ pub struct BrowserWindow {
     overlay_focus: FocusHandle,
     /// The searches and AI services the user can ask.
     services: Services,
+    /// Where the left button of the pointer was let go last ([`asking::releases`]).
+    released: Option<Point<Pixels>>,
     /// Where the squares were in the last frame ([`BrowserWindow::stage_layout`]).
     layout: StageLayout,
     /// Where the bar and its pills were ([`BrowserWindow::bar_places`]): written as they are drawn.
@@ -624,6 +629,7 @@ impl BrowserWindow {
             overlay: None,
             overlay_focus: cx.focus_handle(),
             services: Services::default(),
+            released: None,
             layout: StageLayout::default(),
             places: Rc::default(),
             bar_scroll: ScrollHandle::new(),
@@ -891,7 +897,13 @@ impl BrowserWindow {
                         this.find.apply(FindEvent::Summary(*s));
                         cx.notify();
                     }
-                    DocumentFlowEvent::FindUpdated(_) | DocumentFlowEvent::SelectionChanged => {}
+                    DocumentFlowEvent::FindUpdated(_) => {}
+                    DocumentFlowEvent::SelectionChanged => {
+                        if let Some(ui) = this.ui.get_mut(&id) {
+                            ui.offer_taken = false;
+                        }
+                        cx.notify();
+                    }
                 },
             );
             self.ui.insert(
@@ -911,6 +923,7 @@ impl BrowserWindow {
                     talk: None,
                     question: None,
                     unread: Vec::new(),
+                    offer_taken: false,
                     inputs: page::PageInputs::default(),
                     images: images::PageImages::default(),
                     texts: TextViews::new(window),
@@ -1285,6 +1298,12 @@ impl Render for BrowserWindow {
             .on_action(cx.listener(|this, a: &ToggleDevtools, window, cx| {
                 this.command(a, window, cx, Self::toggle_devtools)
             }))
+            .on_action(cx.listener(|this, a: &AskSelection, window, cx| {
+                this.command(a, window, cx, |this, _, cx| this.ask_selection(cx))
+            }))
+            .on_action(cx.listener(|this, a: &SearchSelection, window, cx| {
+                this.command(a, window, cx, |this, _, cx| this.search_selection(cx))
+            }))
             .on_action(cx.listener(|this, a: &InvertLook, window, cx| {
                 this.command(a, window, cx, |this, _, cx| {
                     this.set_look(this.look.inverted(), cx)
@@ -1342,6 +1361,7 @@ impl Render for BrowserWindow {
             .on_mouse_move(cx.listener(|this, _, _, cx| this.adopt_native_focus(cx)))
             .children(parts)
             .children(overlay)
+            .child(asking::releases(cx))
             // The last child, so that it hears a press whatever it is on.
             .child(stage::presses(cx, Self::pressed))
     }

@@ -27,6 +27,14 @@
 //! Below a conversation is a chip for each square beside it, which says whether its text goes with the
 //! next question and leaves it out or takes it in again, and one line about who gets what. Both are
 //! made of the same answer of the models ([`crate::tabs::Tabs::chips`]), for which nothing is read.
+//!
+//! # A selected passage
+//!
+//! Over a document, that of a page or a conversation, are two buttons while a passage of it is selected:
+//! one asks an AI service about it, and one looks for it ([`crate::offer`] says where they are). Of a
+//! square that is off limits ([`crate::tabs::Tabs::is_off_limits`]) the selection is not read, not even
+//! to see whether it is a passage: a line in their place says that nothing of it goes anywhere. The
+//! models are asked again when a button is pressed, so what was locked since the last frame stays here.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -34,24 +42,29 @@ use std::collections::HashMap;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, Entity, EntityInputHandler as _, FocusHandle,
-    Focusable as _, ScrollHandle, SharedString, Subscription, TestSupportExt as _, Window, div, px,
-    rgba,
+    AnyElement, App, Bounds, ClickEvent, Context, DispatchPhase, Element, ElementId, Entity,
+    EntityInputHandler as _, FocusHandle, Focusable as _, GlobalElementId, InspectorElementId,
+    LayoutId, MouseButton, MouseUpEvent, Pixels, Position, ScrollHandle, SharedString, Style,
+    Subscription, TestSupportExt as _, Window, canvas, div, point, px, relative, rgba, size,
 };
 use rweb::doc::Document;
 use rweb_flow::fenwick::{ScrollAlign, ScrollAnchor};
-use rweb_flow::gpui::DragState;
-use rweb_flow::units::Lu;
+use rweb_flow::gpui::{DocumentFlow, DragState};
+use rweb_flow::selection::{DocPos, SelectionRange};
+use rweb_flow::units::{Lu, Rect};
 use rweb_runtime::tab::yield_now;
 
 use super::keys::Dismiss;
 use super::theme::{Colors, INK, Icon, chrome_button, icon, of_chrome};
 use super::{BrowserWindow, TabUi, has_focus};
 use crate::ai::{self, AiConversation, AiError, AiEvent, AiPrompt, Ask, AskRefused};
+use crate::bsp::TileRect;
 use crate::desks::StageMove;
-use crate::providers::AiService;
+use crate::offer;
+use crate::providers::{AiService, ProviderId};
+use crate::synthesis::ContextRefused;
 use crate::tab::BrowserTab;
-use crate::tabs::{Chip, ChipState, Goes};
+use crate::tabs::{Chip, ChipState, Goes, NotLaunched};
 use crate::web::TabKey;
 
 /// How high the footer of a conversation is at the least, in pixels: its field is in it.
@@ -69,6 +82,10 @@ const CHIP_GAP_PX: f32 = 4.0;
 
 /// How high all of the chips are at most: two rows of them. More of them scroll.
 const CHIPS_PX: f32 = 2.0 * CHIP_PX + CHIP_GAP_PX;
+
+/// The most bytes of a selection that is looked at to see whether it is a passage: one that is longer is
+/// none, whatever of it shows.
+const MAX_MEASURED_BYTES: usize = 8 * 1024;
 
 /// The conversation in a tab's document view, as it was drawn there last.
 #[derive(Clone, Copy, Debug, Default)]
@@ -547,6 +564,245 @@ impl BrowserWindow {
                 .into_any_element(),
         )
     }
+
+    // --- A selected passage ----------------------------------------------------------------------
+
+    /// What is offered for the selection in the document of tab `id`, if anything is.
+    fn offer(&self, id: TabKey, cx: &App) -> Option<Offer> {
+        let ui = self.ui.get(&id).filter(|ui| ui.shows_document())?;
+        let document = ui.document.read(cx);
+        let is_still = *document.drag_state() == DragState::Idle && !self.drag.is_moving();
+        document.flow().selection().non_empty()?;
+        if !is_still || ui.offer_taken {
+            return None;
+        }
+        // Before anything of it is read.
+        if self.tabs.is_off_limits(id) {
+            return Some(Offer::Locked);
+        }
+        self.has_passage(id, cx).then(|| Offer::Passage {
+            ask: self.asks_at(id).map(|(_, service)| service),
+            search: self.services.registry.search(),
+        })
+    }
+
+    /// Whether a passage is selected in the document that tab `id` shows, which can go to a service. The
+    /// models have it read ([`crate::tabs::Tabs::has_passage`]).
+    fn has_passage(&self, id: TabKey, cx: &App) -> bool {
+        let ui = self.ui.get(&id).filter(|ui| ui.shows_document());
+        let flow = ui.map(|ui| ui.document.read(cx).flow());
+        let range = flow.and_then(|flow| flow.selection().non_empty());
+        let (Some(flow), Some(range)) = (flow, range) else {
+            return false;
+        };
+        self.tabs.has_passage(id, || {
+            let blocks = flow.index().blocks.iter().enumerate();
+            let blocks = blocks.take(range.end().block + 1).skip(range.start().block);
+            let mut length = 0;
+            for (block, flat) in blocks {
+                let part = range.block_range(block, flat.text.len() as u32);
+                length += part.map_or(0, |part| part.len());
+                if length > MAX_MEASURED_BYTES {
+                    return String::new();
+                }
+            }
+            flow.selected_passage()
+        })
+    }
+
+    /// Where a question about a passage of tab `id` goes, and to which service
+    /// ([`crate::tabs::Tabs::ask_place`]): what the button says, and what it does.
+    fn asks_at(&self, id: TabKey) -> Option<(Option<TabKey>, ProviderId)> {
+        self.tabs.ask_place(id, &self.services.registry)
+    }
+
+    /// Whether the user can ask about what is selected in the active square.
+    pub(super) fn can_ask_selection(&self, cx: &App) -> bool {
+        let id = self.front();
+        id.is_some_and(|id| self.has_passage(id, cx) && self.asks_at(id).is_some())
+    }
+
+    /// Whether they can look for it.
+    pub(super) fn can_search_selection(&self, cx: &App) -> bool {
+        self.front().is_some_and(|id| self.has_passage(id, cx))
+    }
+
+    /// Asks an AI service about the passage selected in the active square, in the conversation beside it
+    /// that takes it, or in a new one.
+    pub fn ask_selection(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.front() {
+            self.ask_about(id, None, cx);
+        }
+    }
+
+    /// Looks for the passage selected in the active square with the user's web search, beside it.
+    pub fn search_selection(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.front() {
+            self.search_for(id, cx);
+        }
+    }
+
+    /// Asks about the passage selected in tab `id`. `named` is the service the user was told, if one was:
+    /// no other gets it.
+    fn ask_about(&mut self, id: TabKey, named: Option<ProviderId>, cx: &mut Context<Self>) {
+        cx.notify();
+        let place = self.asks_at(id);
+        let place = place.filter(|(_, service)| named.is_none_or(|named| named == *service));
+        let Some((there, service)) = place else {
+            // The next frame says what there is now.
+            return;
+        };
+        let Some(document) = self.document_of(id) else {
+            return;
+        };
+        let quote = || document.read(cx).selected_passage();
+        let prompt = match self.tabs.passage(id, quote) {
+            Ok(prompt) => prompt,
+            // As above.
+            Err(ContextRefused::SquareLocked) => return,
+            Err(why) => return self.say(id, why.to_string(), cx),
+        };
+        let there = match there {
+            Some(there) => {
+                // It is on screen.
+                let _ = self.apply_stage(StageMove::Focus(there), cx);
+                Ok(there)
+            }
+            None => {
+                let before = self.before();
+                let service = self.services.registry.get(service).and_then(|s| s.ai());
+                let Some(service) = service else { return };
+                let launched = self.tabs.open_ai_beside(Some(id), service);
+                let opened = self.opened(launched, before, cx);
+                opened.map(|opened| opened.first().copied().unwrap_or(id))
+            }
+        };
+        match there {
+            Ok(there) => {
+                self.offer_taken(id);
+                self.ask(there, prompt, cx);
+            }
+            Err(why) => self.say(id, why, cx),
+        }
+    }
+
+    /// Looks for the passage selected in tab `id`.
+    fn search_for(&mut self, id: TabKey, cx: &mut Context<Self>) {
+        cx.notify();
+        let before = self.before();
+        let Some(document) = self.document_of(id).cloned() else {
+            return;
+        };
+        let quote = || document.read(cx).selected_passage();
+        let registry = &self.services.registry;
+        let launched = self.tabs.search_passage(id, quote, registry);
+        if launched == Err(NotLaunched::Locked) {
+            // The next frame says so in the place of the buttons.
+            return;
+        }
+        match self.opened(launched, before, cx) {
+            Ok(_) => self.offer_taken(id),
+            Err(why) => self.say(id, why, cx),
+        }
+    }
+
+    /// The user did something with the selection in tab `id`: the buttons are away until they select
+    /// something else.
+    fn offer_taken(&mut self, id: TabKey) {
+        if let Some(ui) = self.ui.get_mut(&id) {
+            ui.offer_taken = true;
+        }
+    }
+
+    /// The document view of tab `id`, and over it what is offered for the selection in it.
+    pub(super) fn with_offer(
+        &self,
+        id: TabKey,
+        document: Entity<DocumentFlow>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let offer = self.offer(id, cx);
+        let offer = offer.map(|offer| OverText {
+            document: document.clone(),
+            released: self.released,
+            content: self.render_offer(id, offer, cx),
+        });
+        div()
+            .size_full()
+            .relative()
+            .child(document)
+            .children(offer)
+            .into_any_element()
+    }
+
+    /// The buttons for the selection in tab `id`, or why there are none.
+    fn render_offer(&self, id: TabKey, offer: Offer, cx: &mut Context<Self>) -> AnyElement {
+        let colors = self.colors();
+        let row = div()
+            .id("offer")
+            .test_support()
+            // A press on it is none on the text, which would end the selection.
+            .occlude()
+            // As wide as it needs, or as the page is.
+            .min_w_0()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(2.))
+            .p(px(2.))
+            .rounded(px(6.))
+            .bg(colors.chrome)
+            .border_1()
+            .border_color(colors.line_strong)
+            .text_color(colors.text)
+            .text_size(px(12.))
+            .on_any_mouse_down(cx.listener(|w, _, window, cx| w.chrome_pressed(window, cx)));
+        let row = match offer {
+            Offer::Locked => row
+                .aria_label(OFF_LIMITS)
+                .flex_nowrap()
+                .gap(px(6.))
+                .px(px(8.))
+                .py(px(3.))
+                .child(div().flex_none().child(icon(Icon::Shield { on: true })))
+                .child(div().min_w_0().child(OFF_LIMITS)),
+            Offer::Passage { ask, search } => row
+                .children(ask.map(|service| {
+                    let says = format!("Ask {} beside", service.name());
+                    chrome_button("offer-ask", says.clone(), says, colors).on_click(
+                        cx.listener(move |this, _, _, cx| this.ask_about(id, Some(service), cx)),
+                    )
+                }))
+                .child({
+                    let says = match search {
+                        // The user's own has no name but that.
+                        ProviderId::Custom => search.name().to_owned(),
+                        named => format!("Search {}", named.name()),
+                    };
+                    chrome_button("offer-search", says.clone(), says, colors)
+                        .on_click(cx.listener(move |this, _, _, cx| this.search_for(id, cx)))
+                }),
+        };
+        row.into_any_element()
+    }
+}
+
+/// What a selection in a square that is off limits comes with.
+const OFF_LIMITS: &str = "Locked: nothing of it goes to a service";
+
+/// What is offered for a selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Offer {
+    /// Nothing: its square is off limits.
+    Locked,
+    /// It is a passage.
+    Passage {
+        /// To ask this service about it, if one can be asked.
+        ask: Option<ProviderId>,
+        /// To look for it with this search.
+        search: ProviderId,
+    },
 }
 
 /// Who gets what of the next question in a conversation with `service`: in the browser's own words and
@@ -683,4 +939,151 @@ fn render_chip(
             }))
             .into_any_element(),
     }
+}
+
+// --- Over a selection ----------------------------------------------------------------------------
+
+/// What is offered for the selection of a document, over the view of it: where [`offer::place`] says, by
+/// how the frame laid out both. Nothing of the text is looked at for that, only where it is.
+struct OverText {
+    document: Entity<DocumentFlow>,
+    /// Where the button of the pointer was let go last, in the window.
+    released: Option<gpui_kit::Point<Pixels>>,
+    content: AnyElement,
+}
+
+impl OverText {
+    /// Where the first and the last line of the selection are, in the window, when the document is at
+    /// `at`. Of a long one only the blocks at its ends are laid out for it.
+    fn selected(&self, at: gpui_kit::Point<Pixels>, cx: &mut App) -> Option<(TileRect, TileRect)> {
+        let [first, last] = self.document.update(cx, |d, _| {
+            let flow = d.flow_mut();
+            let range = flow.selection().non_empty()?;
+            let (start, end) = (range.start(), range.end());
+            let ends = [
+                SelectionRange::new(start, end.min(DocPos::new(start.block, u32::MAX))),
+                SelectionRange::new(start.max(DocPos::new(end.block, 0)), end),
+            ];
+            let [first, last] = ends.map(|part| flow.range_rects(part));
+            // One of the ends can be behind the last letter of a block, or before the first of one.
+            let first = first.first().or(last.first()).copied()?;
+            let last = last.last().copied().unwrap_or(first);
+            let column = (flow.column_x(), -flow.scroll_offset());
+            Some([first, last].map(|line| line.offset(column.0, column.1)))
+        })?;
+        let line = |line: Rect| {
+            TileRect::new(
+                f32::from(at.x) + line.x.to_px(),
+                f32::from(at.y) + line.y.to_px(),
+                line.w.to_px(),
+                line.h.to_px(),
+            )
+        };
+        Some((line(first), line(last)))
+    }
+}
+
+impl IntoElement for OverText {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for OverText {
+    type RequestLayoutState = LayoutId;
+    /// Whether it has a place.
+    type PrepaintState = bool;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, LayoutId) {
+        let content = self.content.request_layout(window, cx);
+        let mut style = Style {
+            position: Position::Absolute,
+            display: gpui_kit::Display::Flex,
+            align_items: Some(gpui_kit::AlignItems::FlexStart),
+            size: size(relative(1.).into(), relative(1.).into()),
+            ..Style::default()
+        };
+        style.inset.left = px(0.).into();
+        style.inset.top = px(0.).into();
+        (window.request_layout(style, [content], cx), content)
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        content: &mut LayoutId,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        // The document is before it, so it is laid out for this frame.
+        let Some(selected) = self.selected(bounds.origin, cx) else {
+            return false;
+        };
+        let laid = window.layout_bounds(*content);
+        let page = TileRect::new(
+            bounds.origin.x.into(),
+            bounds.origin.y.into(),
+            bounds.size.width.into(),
+            bounds.size.height.into(),
+        );
+        let released = self.released.map(|at| (at.x.into(), at.y.into()));
+        let extent = (laid.size.width.into(), laid.size.height.into());
+        let Some((x, y)) = offer::place(extent, selected, page, released) else {
+            return false;
+        };
+        let by = point(px(x), px(y)) - laid.origin;
+        window.with_element_offset(by, |window| self.content.prepaint(window, cx));
+        true
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut LayoutId,
+        placed: &mut bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if *placed {
+            self.content.paint(window, cx);
+        }
+    }
+}
+
+/// Notes where the left button of the pointer was let go, wherever in the window and whoever hears of it
+/// ([`BrowserWindow::released`]).
+pub(super) fn releases(cx: &mut Context<BrowserWindow>) -> impl IntoElement + use<> {
+    let view = cx.weak_entity();
+    canvas(
+        |_, _, _| (),
+        move |_, (), window, _| {
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                    let _ = view.update(cx, |w, _| w.released = Some(event.position));
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_0()
 }
