@@ -16,6 +16,7 @@ use super::theme::{BAR_PX, DEVTOOLS_PX, INK, PAPER};
 use super::tile::page_area_reporter;
 use crate::bsp::{StageFrameMode, TileRect};
 use crate::desks::{StageEffect, StageMove, StageRefused};
+use crate::layers::Overlay;
 use crate::web::TabKey;
 
 /// The stage before a move, to tell what the move changed.
@@ -76,8 +77,10 @@ impl BrowserWindow {
                 self.release_native_focus();
             }
         }
-        if self.engine_info.is_some_and(|t| !on_screen.contains(&t)) {
-            self.engine_info = None;
+        if let Some(Overlay::Engine(tab)) = self.overlay
+            && !on_screen.contains(&tab)
+        {
+            self.set_overlay(None, cx);
         }
         self.sync_overlays();
         cx.notify();
@@ -141,6 +144,12 @@ impl BrowserWindow {
         let all = window_rect(window);
         let taken = BAR_PX + self.drawer_px(window);
         TileRect::new(all.x, all.y + BAR_PX, all.w, (all.h - taken).max(0.0))
+    }
+
+    /// Where in the window the square of tab `id` is, while it is on screen.
+    pub(super) fn square_rect(&self, id: TabKey, window: &Window) -> Option<TileRect> {
+        let layout = self.tabs.desks().layout(self.stage_rect(window), false);
+        layout.rects.get(&id).copied()
     }
 
     /// The squares on screen, each in its place.
@@ -233,8 +242,7 @@ impl BrowserWindow {
                     .bg(rgba(PAPER))
                     .text_color(rgba(INK))
                     .child(page)
-                    .children(web)
-                    .children(self.render_engine_info(id, cx)),
+                    .children(web),
             )
             .child(presses(cx, move |w, window, cx| {
                 w.square_pressed(id, window, cx)
@@ -260,7 +268,10 @@ impl BrowserWindow {
     pub(super) fn pressed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.release_native_focus();
         self.tip_sent_away(cx);
-        self.page_pressed(window, cx);
+        // One on an overlay is outside of nothing that a page has open.
+        if self.overlay.is_none() {
+            self.page_pressed(window, cx);
+        }
     }
 }
 
@@ -290,7 +301,7 @@ where
 
 /// Where in the window its content is: all of it, or what is inside the shadow and the frame where
 /// the window draws those itself.
-fn window_rect(window: &Window) -> TileRect {
+pub(super) fn window_rect(window: &Window) -> TileRect {
     let size = window.viewport_size();
     let insets = window_paddings(window);
     let tiling = match window.window_decorations() {

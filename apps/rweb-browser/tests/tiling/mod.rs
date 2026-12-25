@@ -3,6 +3,7 @@
 
 mod find;
 mod focus;
+mod gestures;
 mod rooms;
 mod web_views;
 
