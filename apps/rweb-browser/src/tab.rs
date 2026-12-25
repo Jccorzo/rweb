@@ -132,7 +132,7 @@ use rweb_webview::{
 
 use crate::address::Address;
 use crate::ahead::{Ahead, NotAhead};
-use crate::ai::{AiConversation, MAX_TITLE_BYTES, cut, is_unseen, one_line, shortened};
+use crate::ai::{AiConversation, MAX_TITLE_BYTES, address_of_link, cut, is_unseen, one_line};
 use crate::embedder::BrowserEmbedder;
 use crate::guest::{
     First, FrameMove, FramePhase, GuestCell, GuestMove, GuestPhase, GuestStep, HeldShow, Inert,
@@ -1172,7 +1172,7 @@ impl BrowserTab {
     /// to, with the cookies of another site's link.
     pub fn read_link(&mut self, href: &str) -> Result<PageLink, String> {
         if self.conversation().is_some() {
-            return self.leave_by(address_of_answer(href)?);
+            return self.leave_by(address_of_link(href)?);
         }
         let origin = self.runtime_tab();
         let origin = origin.ok_or("no page is open whose links the browser can read")?;
@@ -3107,18 +3107,6 @@ fn loaded_page(h: &TabHandle) -> Option<(PageId, Option<String>)> {
         TabState::Held { page, held, .. } => Some((*page, Some(held.path.clone()))),
         _ => None,
     }
-}
-
-/// Where link `href` of an answer leads. An answer is on no site, so there is nothing that what it
-/// names could be relative to: it is a whole URL, or no address.
-fn address_of_answer(href: &str) -> Result<Address, String> {
-    if !href.contains("://") {
-        let href = shortened(href, MAX_TITLE_BYTES);
-        return Err(format!(
-            "`{href}` is not a whole address, and an answer has none that would complete it"
-        ));
-    }
-    Address::parse(href).map_err(|refused| refused.0)
 }
 
 /// Whether `content_type` is an HTML page's.
