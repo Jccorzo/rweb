@@ -121,7 +121,7 @@ use rweb_webview::{
 
 use crate::address::Address;
 use crate::ahead::{Ahead, NotAhead};
-use crate::ai::{MAX_TITLE_BYTES, cut, one_line};
+use crate::ai::{MAX_TITLE_BYTES, cut, one_line, shortened};
 use crate::embedder::BrowserEmbedder;
 use crate::guest::{
     First, FrameMove, FramePhase, GuestCell, GuestMove, GuestPhase, GuestStep, HeldShow, Inert,
@@ -292,6 +292,33 @@ pub enum PageOutput {
     Scene(Box<rweb::scene::Scene3dDesc>),
     /// An interactive page's view tree: its guest's last frame, or the server's first frame.
     Element(PageFrame),
+}
+
+impl PageOutput {
+    /// The ground the page lies on, `0xRRGGBBAA`, where it says one of its own: what a scene is cleared
+    /// with, unless its shader paints over that, or the background of an interactive page's root.
+    pub fn ground(&self) -> Option<u32> {
+        match self {
+            Self::Document(_) | Self::More(_) => None,
+            Self::Scene(scene) => {
+                let c = scene.background.filter(|_| scene.shader.is_none())?;
+                // A scene's colours are linear, and a window's are not.
+                let shown = |c: f32| match c {
+                    c if c <= 0.003_130_8 => 12.92 * c,
+                    c => 1.055 * c.powf(1.0 / 2.4) - 0.055,
+                };
+                // One that is no number is nothing.
+                let byte = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as u8;
+                let [r, g, b] = [c.r, c.g, c.b].map(|c| byte(shown(c)));
+                Some(u32::from_be_bytes([r, g, b, byte(c.a)]))
+            }
+            Self::Element(frame) => {
+                let tree = frame.tree();
+                let root = tree.get(tree.root()?)?;
+                root.props().background().map(|c| c.rgba())
+            }
+        }
+    }
 }
 
 impl std::fmt::Debug for PageOutput {
@@ -705,7 +732,8 @@ impl BrowserTab {
         self.history.current().map(|e| &e.address)
     }
 
-    /// The page's title: an HTML page's own title, or the host and path. The browser shows it as
+    /// The page's title: an HTML page's own title, or the host and path, a long host without its
+    /// beginning. The browser shows it as
     /// it is, beside words and signs of its own, so it is one short line that turns no text round and
     /// holds nothing that does not show.
     pub fn title(&self) -> String {
@@ -719,7 +747,7 @@ impl BrowserTab {
             }
         }
         match self.address() {
-            Some(a) => shown_title(&format!("{}{}", a.host(), a.path)),
+            Some(a) => shown_title(&format!("{}{}", shown_host(a.host()), a.path)),
             None => "New tab".into(),
         }
     }
@@ -849,6 +877,49 @@ impl BrowserTab {
                 last_good: last_good.is_some() || self.guest.borrow().frame_inert().is_some(),
             },
         }
+    }
+
+    /// Whether the address is that of a site this tab heard from: then how the connection to it is
+    /// protected ([`Address::security`]) and which engine shows it are known, and else only how they
+    /// would be. A site heard from before counts while its next page loads, not once that failed.
+    pub fn is_reached(&self) -> bool {
+        match self.load_state() {
+            LoadState::Ready { .. } | LoadState::Crashed { .. } => true,
+            LoadState::Loading { address, progress } => {
+                progress > Progress::Fetching || self.history.has_shown(&address.origin)
+            }
+            LoadState::Failed { last_good, .. } => last_good,
+            LoadState::Blank | LoadState::Blocked { .. } => false,
+        }
+    }
+
+    /// What went wrong with the page or with the address, as the browser's own rows say it, if anything
+    /// did ([`UrlBar::Failed`]). What the site's server has to say of it is not in it: that is the
+    /// server's word, which is for the page area and for devtools.
+    pub fn trouble(&self) -> Option<String> {
+        let UrlBar::Failed { error } = self.url_bar() else {
+            return None;
+        };
+        let by_server = self.server_failed().filter(|_| self.typing == Typing::Off);
+        Some(by_server.unwrap_or_else(|| said_in_a_row(&error)))
+    }
+
+    /// That the site's server said the load failed, in the browser's words.
+    fn server_failed(&self) -> Option<String> {
+        match self.runtime_tab()?.borrow().state() {
+            TabState::Failed {
+                error: TabError::Server { status, .. },
+                ..
+            } => Some(format!("the server failed ({status})")),
+            _ => None,
+        }
+    }
+
+    /// Why the guest could not run ([`BrowserTab::guest_failure`]), as the notice line says it.
+    fn guest_trouble(&self) -> Option<(GuestStep, String)> {
+        let (step, reason) = self.guest_failure()?;
+        let by_server = self.server_failed().filter(|_| step == GuestStep::Load);
+        Some((step, by_server.unwrap_or(reason)))
     }
 
     /// What the URL bar shows.
@@ -1111,8 +1182,8 @@ impl BrowserTab {
     /// Queues `url` for the system browser; the notice line says so (and it is returned).
     fn send_out(&mut self, url: &str) -> String {
         let note = match self.web.open_externally(url) {
-            Ok(()) => format!("{url} opened in the system browser."),
-            Err(e) => format!("{url} could not be opened in the system browser: {e}."),
+            Ok(()) => format!("Opened in the system browser: {url}"),
+            Err(e) => format!("Not opened in the system browser ({e}): {url}"),
         };
         self.notice = Some(note.clone());
         note
@@ -1419,7 +1490,7 @@ impl BrowserTab {
         );
         if self.restarted {
             self.say_restarted(elsewhere);
-        } else if let Some((step, reason)) = self.guest_failure() {
+        } else if let Some((step, reason)) = self.guest_trouble() {
             self.notice = Some(crate::guest::failure_notice(step, &reason));
         }
         // What was entered in a page that is gone is said wherever its address leads.
@@ -1445,7 +1516,7 @@ impl BrowserTab {
     /// show, so the page area shows neither page.
     fn say_restarted(&mut self, elsewhere: bool) {
         use rweb_runtime::guest::{entered, not_started_again, started_again};
-        let failed = self.guest_failure();
+        let failed = self.guest_trouble();
         let left = {
             let cell = self.guest.borrow();
             match cell.frame_inert() {
@@ -1687,7 +1758,7 @@ impl BrowserTab {
                 None
             }
             NavigationVerdict::Block { url, reason } => {
-                self.notice = Some(format!("{url} was not opened: {}", reason.explain()));
+                self.notice = Some(format!("Not opened: {} {url}", reason.explain()));
                 None
             }
             NavigationVerdict::RefuseFrame { reason } => {
@@ -1705,7 +1776,7 @@ impl BrowserTab {
     /// the surface closes, and the Rust engine opens `url` in cookie context `site`.
     fn hand_back(&mut self, surface: SurfaceId, url: &str, site: SiteContext) -> Option<Nav> {
         let Ok(address) = Address::parse(url) else {
-            self.notice = Some(format!("{url} cannot be opened here."));
+            self.notice = Some(format!("This address cannot be opened here: {url}"));
             return None;
         };
         let from = self.current_url();
@@ -1770,7 +1841,7 @@ impl BrowserTab {
                 match verdict {
                     NavigationVerdict::Proceed => {
                         if let Err(e) = self.web.navigate(surface, &url) {
-                            self.notice = Some(format!("{url} was not opened: {e}."));
+                            self.notice = Some(format!("Not opened ({e}): {url}"));
                         }
                         None
                     }
@@ -1802,7 +1873,9 @@ impl BrowserTab {
         }
     }
 
-    /// The notice line, if any (cleared by the next navigation or [`BrowserTab::dismiss_notice`]).
+    /// The notice line, if any (cleared by the next navigation or [`BrowserTab::dismiss_notice`]). The
+    /// browser's own words come first in it, for a row may have no room for more than its beginning:
+    /// what a page or its server has a say in, such as an address, comes after them.
     pub fn notice(&self) -> Option<&str> {
         self.notice.as_deref()
     }
@@ -1940,7 +2013,7 @@ impl BrowserTab {
     /// Why the guest of the page shown could not run, if it could not: the run bound to the
     /// page the runtime tab holds, or the one ended for the load that failed (refused at its
     /// offer, or failed with the load, [`GuestStep::Load`]). The one definition the page area,
-    /// the URL bar and the notice line read.
+    /// the URL bar and the notice line read: the last without what the site's server has to say of it.
     pub fn guest_failure(&self) -> Option<(GuestStep, String)> {
         if let Some(GuestPhase::Failed { step, reason }) = self.guest_phase() {
             return Some((step, reason));
@@ -3072,18 +3145,116 @@ fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
         .unwrap_or_else(|| "an unknown panic".to_owned())
 }
 
-/// `raw` as the browser's own rows can show it: see [`BrowserTab::title`]. White space of any kind,
-/// the end of a line too, is one space.
+/// `host` as the beginning of a title: what there is no room for of a long one is cut off at its start,
+/// for its end says whose it is.
+fn shown_host(host: &str) -> String {
+    let over = host.len().saturating_sub(MAX_HOST_IN_TITLE);
+    if over == 0 {
+        return host.to_owned();
+    }
+    let from = (over..host.len()).find(|at| host.is_char_boundary(*at));
+    format!("…{}", &host[from.unwrap_or(host.len())..])
+}
+
+/// The most bytes of a host at the beginning of a title: about as many as the pill of a tab shows.
+const MAX_HOST_IN_TITLE: usize = 22;
+
+/// `raw` as a title is shown: see [`BrowserTab::title`]. Empty when nothing of it is to be seen.
 fn shown_title(raw: &str) -> String {
+    let line = plain_line(raw);
+    // Joiners and selectors only say how the characters beside them look.
+    let looks = |c| matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe00}'..='\u{fe0f}');
+    if line.chars().all(looks) {
+        return String::new();
+    }
+    cut(&line, MAX_TITLE_BYTES).trim_end().to_owned()
+}
+
+/// `text`, which a page or its server may have chosen a part of, as one of the browser's own rows says
+/// it: on one line, no longer than a few of the row, with nothing in it that turns text round or does
+/// not show. So it cannot push the browser's words out of sight, nor stand apart from them.
+pub fn said_in_a_row(text: &str) -> String {
+    shortened(&plain_line(text), MAX_SAID_BYTES)
+}
+
+/// The most bytes of what one of the browser's rows says ([`said_in_a_row`]).
+const MAX_SAID_BYTES: usize = 400;
+
+/// `raw` on one line, white space of any kind as one space, without what turns text round and what does
+/// not show.
+fn plain_line(raw: &str) -> String {
     let shows = raw.chars().filter_map(|c| match c {
         _ if c.is_whitespace() || c.is_control() => Some(' '),
-        // Nothing to see: a break that is none, a mark of a byte order, joiners of words.
-        '\u{ad}' | '\u{180e}' | '\u{200b}' | '\u{2060}'..='\u{2065}' | '\u{feff}' => None,
         // What turns the text after it round.
         '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' => None,
         '\u{2066}'..='\u{206f}' => None,
+        // Nothing to see: a break that is none, a mark of a byte order, joiners of words, and letters
+        // and tags that are blank.
+        '\u{ad}' | '\u{34f}' | '\u{180b}'..='\u{180f}' | '\u{200b}' | '\u{feff}' => None,
+        '\u{2060}'..='\u{2065}' | '\u{fff9}'..='\u{fffb}' => None,
+        '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{2800}' => None,
+        '\u{3164}' | '\u{ffa0}' => None,
+        '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}' => None,
         c => Some(c),
     });
-    let line = one_line(&shows.collect::<String>());
-    cut(&line, MAX_TITLE_BYTES).trim_end().to_owned()
+    one_line(&shows.collect::<String>())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_host_begins_a_title_with_its_end() {
+        for short in ["app.test", "127.0.0.1:38417", "docs.example.org:8443"] {
+            assert_eq!(shown_host(short), short);
+        }
+        let shown = shown_host("login.example.com.accounts.evil-host.test:8443");
+        assert_eq!(shown, "…ts.evil-host.test:8443");
+        assert_eq!(shown.len(), MAX_HOST_IN_TITLE + '…'.len_utf8());
+    }
+
+    #[test]
+    fn the_ground_of_a_page_is_what_the_page_says_it_is() {
+        use rweb::scene::{Camera3d, Color, Scene3dDesc, ShaderCanvas};
+        let element = |ops: &str| {
+            let mut tree = Tree::new();
+            let batch = rweb_view::encode(&rweb_view::parse_ops(ops).unwrap());
+            tree.apply_snapshot(&batch, &rweb_view::Limits::DEFAULT)
+                .unwrap();
+            PageOutput::Element(PageFrame::new(Rc::new(tree))).ground()
+        };
+        let within = "create 2 box\nset 2 background=#00ff00ff\ninsert 1 0 2\n";
+        let own = format!("create 1 box\nroot 1\nset 1 background=#0f233aff\n{within}");
+        assert_eq!(element(&own), Some(0x0f23_3aff));
+        assert_eq!(element(&format!("create 1 box\nroot 1\n{within}")), None);
+        let empty = || Scene3dDesc::new(Camera3d::perspective(45.0));
+        let scene = |color: Option<Color>| {
+            let mut scene = empty();
+            scene.background = color;
+            PageOutput::Scene(Box::new(scene)).ground()
+        };
+        assert_eq!(scene(None), None, "what is behind it shows");
+        assert_eq!(scene(Some(Color::rgb(0.05, 0.1, 0.3))), Some(0x3f59_95ff));
+        let odd = Color::rgba(f32::NAN, 0.001, 7.0, 0.5);
+        assert_eq!(scene(Some(odd)), Some(0x0003_ff80));
+        let sky = empty().background(odd).shader(ShaderCanvas::new("a sky"));
+        assert_eq!(PageOutput::Scene(Box::new(sky)).ground(), None);
+        let words = rweb::doc::Document::new().title("Words");
+        assert_eq!(PageOutput::Document(words).ground(), None);
+        assert_eq!(PageOutput::More(Vec::new()).ground(), None);
+    }
+
+    #[test]
+    fn what_a_row_says_is_one_line_of_a_bounded_length() {
+        let blank = "\n".repeat(30);
+        let said = said_in_a_row(&format!(
+            "It failed: x{blank}\u{202e}Allow\u{2028}it{blank}"
+        ));
+        assert_eq!(said, "It failed: x Allow it");
+        assert_eq!(said_in_a_row(" \n\u{200b} "), "");
+        let long = said_in_a_row(&format!("It failed: {}", "é".repeat(5000)));
+        assert!(long.starts_with("It failed: é") && long.ends_with('…'));
+        assert!(long.len() <= MAX_SAID_BYTES + '…'.len_utf8());
+    }
 }

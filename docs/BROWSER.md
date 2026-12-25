@@ -343,7 +343,8 @@ holds it, and the guest starts once it is compiled and bound. Each move is made 
   no longer fetches or compiles. The page area shows the tab's own error, as for any load that
   failed, not the server's first frame; the notice line (`This page could not be loaded: …`)
   and devtools (`page: guest module <hash> (not run: the page's load failed: …)`) say what the
-  tab's error says. A stream of another major is refused at its header, before any module is
+  tab's error says, but for the message of a server that answered an error: the notice line says only
+  `the server failed (500)`. A stream of another major is refused at its header, before any module is
   announced, so no guest is ever on its way for it.
 
 - **Stopped.** The guest ran, then stopped (a trap, its time or memory ran out, a request it
@@ -581,10 +582,15 @@ the devtools drawer are the window's.
    read. In a narrow one parts are left out, one after the other (`rweb_browser::header::HeaderRoom`):
    the button for the bar, that for the square alone, the path, back, forward and reload, the security
    state. What find found has the room of the path, where that is enough for it, and none of the host's:
-   else it is left out. The badge, the host as far as it goes, and the lock are always there.
+   else it is left out. The badge, the host as far as it goes, and the lock are always there. The second
+   click of a double click on reload does not stop the load that the first one started.
 4. **URL bar.** Shows which engine shows the page (a badge, `Rust` or `HTML`), the security
    state (`https`, or `dev http` for plain HTTP to loopback), the host in bold and the path
-   after it. The badge is derived from the tab each time it is drawn. Clicking it opens a
+   after it. A host with less room than it needs is cut at its beginning, for its end says whose site it is
+   and anyone can choose how theirs begins. Until something came back from the site
+   (`BrowserTab::is_reached`) the badge is faint and says that there is no page yet, and `https` does not
+   have the colour of a connection that is protected; nothing moves when they change. The badge is derived
+   from the tab each time it is drawn. Clicking it opens a
    popover naming the engine (`Rust page, shown by the Rust engine` or `HTML page, shown by the
    system web view`), the fallback policy's mode and the number of known Rust origins; in a debug
    build, an HTML page's popover offers "Open web inspector". Escape, Close or a click beside it
@@ -597,12 +603,17 @@ the devtools drawer are the window's.
      loading and starting the page's module (or loading the HTML page in a web surface), with
      a line along the header's lower edge that says how far it has come.
    - `Failed { error }`: why the load failed or the page was blocked, on one line in the place of the
-     path, with "Try again" where there is room.
+     path, with "Try again" where there is room. It has only what the host leaves it, and is not there
+     where a path would not be, but where the user typed an address that is refused, which it says at any
+     width. What the site's own server said of its failure is not in it (`BrowserTab::trouble`): the page
+     area has that.
 5. **Permission prompt and pills** (see below).
 6. **Notice line.** Says that the site was updated and the page loaded again, or that the page
    is out of date (see [Guest pages](#guest-pages), Stale); why a page's module did not run;
    that an address opened in the system browser; that an HTML page's navigation or frame was
-   not allowed.
+   not allowed. The browser's words come first, then what a page had a say in, such as an address, without
+   line ends or characters that turn text round, at most three lines of all of it
+   (`rweb_browser::tab::said_in_a_row`).
 7. **Page area.** Documents scroll, their text in a column of at most 820 pixels; interactive pages are laid out in the area's flow, and scroll
    when they are taller ([Scrolling](#scrolling)); scenes fill it. An interactive page's renders arrive as view batches (a snapshot, then patches),
    which the tab applies to its tree (`rweb_runtime::view::ViewReader`) within the format's
@@ -626,7 +637,8 @@ the devtools drawer are the window's.
    An HTML page shows in a web view placed exactly over the area (on macOS; elsewhere a page
    saying this build cannot show it); under the web view, and while it is hidden, the area
    names the page's title and address. A page that was not shown names the address and why.
-8. **Devtools drawer**, while open. In a short window it gives way to the rows above the page.
+8. **Devtools drawer**, while open. It takes at most half of what the bar leaves of the window, and less
+   where the rows above the page of a square that is alone need more.
 
 Plain HTTP is refused off loopback, in the URL bar and in links and `Navigator.go`.
 
@@ -734,10 +746,13 @@ On macOS:
   and address instead (no image of the page). They show again once each is in its place. Text field menus
   and the file dialog are windows of their own, above the web view.
 - A web view is shown exactly while its tab is on screen, from when the window has drawn the tab's
-  square and told the web view its place. Where one tab alone takes the place of another, it shows
-  there at once. Making another tab the active one moves the
-  keyboard focus back to the window; closing the tab, or handing the page back to the Rust
-  engine, closes it.
+  square and told the web view its place. While the tab flies there its card is drawn and no square,
+  so the web view shows once it landed. It is as large as what shows of the page area while its
+  square goes to its place. Where that square crosses another one on the way, over it or under it, the
+  web view hides as it sets off: it would be over the header of the other, and over what a page asks for
+  there. It shows again once they are apart. Where one tab alone takes the place of another, it
+  shows there at once. Making another tab the active one moves the keyboard focus back to the
+  window; closing the tab, or handing the page back to the Rust engine, closes it.
 - A click into a web page is the platform's, and the window is not told of it. It asks which web view
   has the keyboard focus before it acts on a key, when a web view sent something and when the pointer
   is over the window's own parts again, and makes the square of that one the active one.
@@ -852,10 +867,11 @@ be done (`StageRefused`), and then nothing changed. The window keeps no second c
   top meanwhile.
 - **Motion** (module `flight`). A tab flies between the bar and the stage along a curve that depends on
   the edge the bar is at, and a square goes to its new place on a spring, at once while a gutter is
-  dragged. `StageMotion::settle` is told what the stage is and what flies in one call, and has each
-  card begin where its tab is by then and look as that does, so one sent back in the air turns round
-  there. All of it is computed from the times the caller gives; nothing there reads a clock. The
-  window does not use it yet: a square is in its new place with the next frame.
+  dragged. `StageMotion::settle` is told what the stage is and what flies in one call, and has each card
+  begin where its tab is by then and look as that does, so one sent back in the air turns round there,
+  and one whose tab is on the stage again without a flight is gone. `StageMotion::crossing` says which
+  squares lie over each other at a time. All of it is computed from the times the caller gives; nothing
+  there reads a clock. What the window draws of it is [below](#the-stage-in-the-window).
 
 What is on screen (`Desks::on_screen`) decides the rest: what is fetched and connected to ahead, what
 may be read across squares, what the stage's find counts, and which web views are to show
@@ -871,14 +887,48 @@ closed, web views shown and hidden, timers set, a search result loaded.
 - **Drawing.** Every tab on screen is one square, with its header, its prompts and its page. One alone
   fills all that the bar and the find row leave of the window, as [Chrome](#chrome) says. Several are framed, where
   `Desks::layout` says (`BrowserWindow::stage_layout` in the window). That is worked out from the window's
-  size and not measured, so the first frame after a move is right. The find row is above the stage and
-  has a fixed height. The devtools drawer is below it and takes at most half of what these leave, so that
-  in a short window too the headers and prompts are there.
+  size and not measured, so the first frame after a move is right. Their corners are round and their
+  borders thin, that of the active one stronger; the stage behind them has dots where no square is near.
+  The find row is above the stage and has a fixed height. The devtools drawer is below the stage and takes
+  at most half of what the bar and that row leave, so that in a short window too the headers and prompts
+  are there. `stage_layout` reckons with that for one square too,
+  which is higher than it says only where the drawer gives way to the rows above its page.
+- **What moves.** A square whose place changes goes there in a fraction of a second, and what is in it
+  is laid out once, as large as it will be there: a page keeps its place and is cut where its square
+  ends meanwhile. Nothing of it closes for that, a menu whose anchor is cut off neither. Beside a page
+  that is smaller by then its square has the ground of the page, as far as the page goes, where that has
+  one of its own (`PageOutput::ground`), and is white else. A tab that comes on the stage or leaves it flies between
+  its pill and its place as a card with the engine's badge and the title, over everything; its square is
+  drawn once it landed. It lands on its pill also where the row of them was scrolled meanwhile, or at
+  the end of the row the pill is beyond. A pill that caught a card has a ring for a moment. Nothing
+  flies where one page alone takes the place of another, nor over another desk, nor for a tab that is
+  closed. When the window is resized, the drawer opens or the bar goes to another edge, the squares are
+  in their places at once, and so is a tab that was on its way. `BrowserWindow::is_moving` says whether
+  anything is on its way, or a ring shows: no frame is asked for while neither is. The system's setting
+  for less motion is followed on macOS, Windows and Linux desktops, as GPUI Kit reads it: everything is
+  in its place with the next frame then. A change of it is noticed at once on Linux, and elsewhere when the
+  window is the one in front again. A program that embeds the window can say so itself
+  (`App::set_reduce_motion` of GPUI).
+- **The pointer on the way.** Where squares cross, or a card is over the stage, only the uppermost hears of
+  the pointer: a click never counts for a button, or an answer to what a page asks for, that something
+  lies over. A press on the card of a tab that comes has that tab be there at once, as the active square, and
+  does nothing else; one on a card that goes to the bar does nothing. Over the bar a card takes no press: a
+  second click on a pill counts there.
 - **The bar** has a fixed height, or a fixed width as a rail (`Desks::bar_edge` says at which edge it is).
-  Its pills are as wide as their titles, up to a limit, and as the rail; a title that does not fit is cut.
-  Where there are more than fit they scroll, and the rest of the bar stays in sight. The pill of the
-  active tab is scrolled into sight when another tab becomes the active one and when the bar changes, and
-  one the keyboard comes to is too.
+  Its pills are as wide as their titles, up to a limit, and as the rail; a title that does not fit is cut. A
+  long host at the beginning of a title is cut at its start, for its end says whose it is. Where there are
+  more than fit they scroll, and the rest of the bar stays in sight. The pill of the active tab is scrolled
+  into sight when another tab becomes the active one and when the bar changes, and one the keyboard comes to
+  is too. It stays in sight when a title in the row grows, as that of a new tab does once it has an address,
+  or when a button comes behind the row. One that the user scrolled away is left there until it is clicked,
+  or a key of the row goes to it. What shows of a bar's row stays where it is when a pill before it comes,
+  goes or has another width. Pills far out of sight are not made, and their room is kept, so that a frame
+  takes little longer for them; assistive technology is told of all.
+- **A click on a pill** makes its square the active one. A docked tab comes in the place of the one square
+  there is, or beside several (`Desks::to_show`); with command (control on Linux) held it comes beside in
+  any case. A click on a dot brings that desk to the front, with its squares and what was active on it. The
+  button that closes a tab is no part of its pill to the pointer: a press on it that is let go beside it
+  does nothing.
 - **What a tab waits for** shows on its pill while it is not on screen: a bright dot when its page asks for a
   permission, a faint one while it loads (`Tabs::meanwhile`). The request waits, and nothing is granted.
   The dot of a desk has a ring while a page there asks (`Tabs::asks_on`). A locked tab has a shield. These
@@ -931,7 +981,7 @@ closed, web views shown and hidden, timers set, a search result loaded.
   square. A button in a header acts for its own square, also when the keyboard comes to it from another one.
 - **An address** is typed until Enter or Escape, until the pointer is pressed beside it, in whatever square on
   screen or part of the window that is, or until a key goes on from it into its page: Tab does, over the
-  buttons beside it in the header. Only the button of the
+  buttons beside it in the header, from which shift-Tab leads back to it. Only the button of the
   menu and the engine's badge can be pressed meanwhile: what they open can be of use for it. It is there
   again, half typed, when a key, a command or a move of the stage left its square and the user comes back.
 - **The keyboard** is the active square's. Tab goes from the last control of a square, or the last link of
@@ -955,6 +1005,13 @@ closed, web views shown and hidden, timers set, a search result loaded.
   or grows and gives way there, has the stage alone, the squares are spread evenly, or the bar goes to an
   edge. Enter on a pill does what a click on it does.
 - **The short ways** of the keyboard are [below](#the-keyboard-in-the-window).
+- **On the way.** A square that is not drawn yet has no focus: the window has it, so every shortcut works,
+  and the active square has it again when it lands, unless something else was given it meanwhile. A key
+  that may be for the page has the active square land at once, and then does there what it does: what is typed
+  or pasted right after a click on a pill reaches the page that was called, and Tab goes on from what had the
+  focus in it. The browser's own shortcuts leave it on its way, but for those that bring the user into it (its
+  address, find, a prompt). A key held down since before the square took off does nothing in it.
+  An address half typed is there again too.
 - **An empty stage** has no active square: the active tab is one in the bar, which nobody sees. No key
   scrolls its page or copies from it, closes it or stops its load. A command for a page (reload, back,
   forward, the address, find, the engine popover) brings it on the stage first.
@@ -974,12 +1031,26 @@ closed, web views shown and hidden, timers set, a search result loaded.
   of `rweb_browser::around::Part`.
 - **Escape** on a button of the browser's gives the keyboard back to the page, once nothing is open that it
   closes. On an answer to what a page asks for it answers nothing.
+- **Tab and the browser's own.** After the last control of the last page Tab goes on through the browser's
+  buttons in the order they have in the window: the desks, the row of tabs and what is behind it before the
+  headers, or after them where the bar is below or right of the stage; and square by square the header, the
+  answers to what its page asks for and the rows below them. Then it is at the first control of the first
+  page again. Shift+Tab goes the other way. On a button the keys that scroll a page do nothing. A dialog
+  that opens in the active square while a button of the browser's has the focus takes it, so that Escape
+  closes it. It takes it neither from an answer to what a page asks for nor while an address is typed, nor
+  while something of the browser's is open over the page, and has it once that is over.
 - **In the bar** the arrows, Home and End go along the desks, and along the tabs, round at both ends. Tab
-  stops at one of each: where the keyboard was last, or else at the one in front. Enter brings the desk to the
-  front, or shows the tab as a click on it does, and with `secondary` beside the squares. Delete closes the
-  tab and goes to the next one; on macOS the key that deletes before the caret does too. `shift-f10` opens the
+  stops at one of each, the one in front or the active tab, and goes on from there. Enter or Space brings the
+  desk to the front, or shows the tab as a click on it does, and Enter with `secondary` beside the squares.
+  Delete closes the tab and goes to the next one, one tab for each press; on macOS the key that deletes
+  before the caret does too. `shift-f10` opens the
   [menu](#the-menus-of-the-right-button) of the tab, and the keyboard is on the tab again after that, or on the
   next one if a row took it away; a row that shows the tab gives it to the page.
+- **For who cannot see it** every button has its role and its name, the desks and the tabs are two lists of
+  tabs, and what a page asks for is an alert that says it. A pill is called by the title of its tab alone;
+  that the tab is locked, waits for a permission or loads is its description, in the browser's words. The
+  list has every tab of the desk, and one can be shown, or an answer given, from there also while it is
+  scrolled out of sight.
 
 ## Search and AI services
 
@@ -1080,11 +1151,15 @@ dropped, and an answer to it is ignored.
   A page's elements are laid out inside the page area and clipped to it, and their styles have
   no positioning, so a page cannot draw over the prompt or draw something that looks like it
   in its place.
+- An answer is for the request it was given to. A press of a button that begins on one request does
+  nothing when another one has its place by the time it is let go, and neither does the second click of a
+  double click: nobody has read that one yet.
 - It names the origin and what is asked: "http://app.test wants to read your clipboard".
 - **Allow on this page** lasts until the tab leaves the page. **Allow until quit** lasts for the
   origin until the browser exits. **Deny** makes the page's call return an error for the rest of the page's life.
 - Each granted permission shows as a pill under the URL bar. Clicking a pill revokes it at once:
-  the token the page holds stops working and its next call fails.
+  the token the page holds stops working and its next call fails. The second click of a double click
+  revokes nothing more, though another pill may be there by then.
 - Nothing is persisted: grants live in memory.
 
 Clipboard reads and writes go through the window's clipboard; the file picker is the platform's
@@ -1257,7 +1332,9 @@ key are the web view's. In a 3D scene the button moves the scene, and the key op
 ## Shortcuts
 
 `secondary` is command on macOS and control elsewhere, and `ctrl` is control everywhere. What a key does
-to a page, or to its URL bar, it does in the active tab.
+to a page, or to its URL bar, it does in the active tab. While the stage is empty that is a tab in the bar,
+where nothing says which one it is: `secondary-w`, `secondary-c` and the keys that scroll do nothing then.
+The others are about that tab.
 
 | Keys | Action |
 |---|---|
@@ -1295,7 +1372,9 @@ to a page, or to its URL bar, it does in the active tab.
 | `home`, `end`, `secondary-up`, `secondary-down` | Scroll to the beginning, to the end |
 
 The keys that scroll are a page's after what has the focus: a text field keeps every one of them,
-and `space` presses a focused button, disclosure, checkbox or link, and a box that is clicked.
+and `space` presses a focused button, disclosure, checkbox or link, and a box that is clicked. While a
+button of the browser's has the focus they scroll nothing; the arrows, `home`, `end` and `delete` are keys
+of the row of tabs while it has it ([above](#the-stage-in-the-window)).
 
 On a keyboard where a digit needs Shift, the key of a desk needs it too. A key that a second press undoes
 (`secondary-d`, `secondary-?`, `secondary-alt-i`, `f12`, `secondary-alt-enter`) is one press however long it

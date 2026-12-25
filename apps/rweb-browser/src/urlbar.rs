@@ -57,6 +57,16 @@ impl EngineBadge {
             Self::Html => "HTML page, shown by the system web view",
         }
     }
+
+    /// What it means on a tab that `is_reached` or not ([`crate::tab::BrowserTab::is_reached`]): before
+    /// that there is no page, and it only says which engine is asked for one.
+    pub fn meaning(self, is_reached: bool) -> &'static str {
+        match self {
+            _ if is_reached => self.description(),
+            Self::Rust => "No page yet: the Rust engine is asked first",
+            Self::Html => "No page yet: the system web view is asked for it",
+        }
+    }
 }
 
 /// How far a page load has come, from the runtime tab's states.
@@ -335,6 +345,10 @@ mod tests {
         assert_eq!(EngineBadge::of(Some(Engine::Web)), Some(EngineBadge::Html));
         assert_eq!(EngineBadge::Html.label(), "HTML");
         assert!(EngineBadge::Html.description().contains("web view"));
+        for badge in [EngineBadge::Rust, EngineBadge::Html] {
+            assert_eq!(badge.meaning(true), badge.description());
+            assert!(badge.meaning(false).starts_with("No page yet"));
+        }
         assert!(Progress::Page.percent() > Progress::Fetching.percent());
     }
 }

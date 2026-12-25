@@ -526,10 +526,10 @@ impl WebSurfaces {
         self.apply(SurfaceMove::SetShown(owned), None).map(|_| ())
     }
 
-    /// The tab `key` started moving on or off the screen, or landed. The window draws the tab
-    /// while it moves, and a web view is above everything the window draws: its surface hides,
-    /// alone, until it lands, and is placed where it landed if the window places tabs. A tab may
-    /// start before it is shown; one that is not among those shown next has landed.
+    /// The tab `key` started moving on or off the screen, or across another one there, or landed. The
+    /// window draws the tab while it moves, and a web view is above everything the window draws: its
+    /// surface hides, alone, until it lands, and is placed where it landed if the window places tabs.
+    /// A tab may start before it is shown; one that is not among those shown next has landed.
     pub fn set_in_flight(&self, key: TabKey, flying: bool) {
         let (owned, flying) = {
             let mut guard = self.backend.borrow_mut();

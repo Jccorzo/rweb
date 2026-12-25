@@ -926,7 +926,8 @@ Nothing is on crates.io; every crate has `publish = false`.
     says which square a drop on a full stage would send to the bar;
   - `BrowserWindow::apply_stage` makes a move, and pages, web views, timers and the keyboard focus
     follow. A page stays as it is wherever its square goes, a field with its caret and a menu too;
-  - a press makes its square the active one, and Tab goes from one square into the next;
+  - a press makes its square the active one, and Tab goes from one square into the next, and then through
+    the browser's own buttons;
   - each web view shows in its own square. `NativeWebViews::focused` says which one has the keyboard, and
     a shortcut goes to its tab (`Tabs::tab_of_surface`);
   - a tab is hidden exactly while it is not on screen, and a narrow window moves what it shows only when
@@ -942,12 +943,22 @@ Nothing is on crates.io; every crate has `publish = false`.
     docked tabs on it or show the active square alone, in a narrow window show two squares or one, and open
     the menu.
     `BrowserWindow::stage_layout` and `bar_places` say where the squares, the bar and its pills are;
+  - what changes its place is seen to go there: squares on a spring, with round corners and a border that
+    says which is active, and tabs as cards between their pills and their squares. A page is laid out once
+    for it, its web view is hidden while its tab flies or its square crosses another, and the keyboard is
+    where it was when it landed. A key pressed meanwhile is for the page that was called, unless it is a
+    shortcut of the browser's, and a click for nothing that something lies over. Nothing moves where the
+    system is set to less motion, and no frame is drawn for motion while nothing moves
+    (`BrowserWindow::is_moving`);
   - a header is one row, as high whatever it shows, with as much as its width has room for
-    (`header::HeaderRoom`): the badge, the host and the lock are in every one. How far a load has come
-    is a line along its edge, and what went wrong stands where the path was;
+    (`header::HeaderRoom`): the badge, the host and the lock are in every one, and the buttons that put
+    the square in the bar or show it alone stay longer than back, forward and reload. How far a load has
+    come is a line along its edge, and what went wrong stands where the path was, in the room the host
+    leaves it;
   - what a page asks for can be read and answered however small its square is: the page area gives way
     to it, and then it scrolls. "Deny" is the first answer. `BrowserWindow::focus_prompt` brings the
-    keyboard to it;
+    keyboard to it. A click answers the request it was made on: one that began on another request, and the
+    second one of a double click, answer nothing. It is the same with the pills that take a permission away;
   - the text of a document is a column of at most 820 pixels in the browser, 760 before;
   - the engine popover is an overlay of the window's (`layers::Overlay`), below its square's header: it has
     the keyboard while it is open, a click beside it closes it, and then what had the keyboard has it again:
@@ -1041,6 +1052,29 @@ Nothing is on crates.io; every crate has `publish = false`.
 - `rweb-server`: what fails in a page it drives is told to the client as `the page failed on its
   server`, while the page starts and after, and what failed goes to the log. The message held the
   error's text.
+- `apps/rweb-browser`: a host that does not fit in the URL bar is cut at its beginning, not at its end,
+  which says whose site it is.
+- `apps/rweb-browser`: the notice line and the URL bar say of a server that failed only that it did, and
+  with which status. Its message was there too, at any length; the error page and devtools have it.
+  A notice is at most three lines and begins with the browser's words, not with an address.
+- `apps/rweb-browser`: `https` has the colour of a connection that is protected only once something came
+  back from the site, and until then the badge says that there is no page yet (`EngineBadge::meaning`).
+- `apps/rweb-browser`: the second click of a double click on reload does not stop the load any more.
+- `apps/rweb-browser`: the row of tabs is one stop of Tab, with keys of its own from there (`around::Step`).
+  Every tab was one, and the button that closes it another.
+- `apps/rweb-browser`: the browser's own buttons, tabs, prompts and notices have roles, so assistive
+  technology is told of them, and presses the right one also where that is scrolled out of sight. It was not
+  told of any.
+- `apps/rweb-browser`: the pill of the active tab stays in sight when its title grows or a button comes
+  behind the row of tabs.
+- `apps/rweb-browser`: close tab does nothing while the stage is empty. It closed a tab in the bar.
+- `apps/rweb-browser`: an address half typed is kept when Tab goes on to a button of the browser's.
+- `apps/rweb-browser`: a dialog that opens while a button of the browser's has the keyboard focus gets it,
+  and so Escape closes it.
+- `apps/rweb-browser`: a press between the squares or on the devtools drawer leaves the focus where it is,
+  and one on the button that closes a tab does not count as one on the tab.
+- `apps/rweb-browser`: `BrowserWindow::stage_layout` says the right height of one square alone in a short
+  window with the devtools drawer open: the drawer takes no more than half of the room there either.
 - `apps/rweb-browser`: a press on a page's dialog closes a menu that is open in it, as a press on the
   page closes one that is open there.
 - `apps/rweb-browser`: going back to a tab gives the keyboard focus to what had it there, such as a
@@ -1276,6 +1310,9 @@ Nothing is on crates.io; every crate has `publish = false`.
 
 ### Fixed
 
+- `rweb-protocol`: a URL whose host is longer than a name can be (253 bytes, 63 between two dots) is refused.
+  A page could have the browser ask about a site with a name of thousands of letters, which put the answers
+  far below the question.
 - `apps/rweb-browser`: what find marked goes from every page when find closes. The marks stayed in a tab
   that was not the active one any more.
 - `rweb-flow`: a match and a selection show in the inline code of a document. The background of the code

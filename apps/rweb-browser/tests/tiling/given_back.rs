@@ -281,6 +281,7 @@ async fn an_address_is_typed_on_wherever_a_key_or_a_command_went_meanwhile(
         there(&h, cx);
         assert!(typing(&h, cx, two), "{what}");
         back(&h, cx);
+        rest(&h, cx);
         assert_eq!(active(&h, cx), two, "{what}");
         assert_eq!(field_with_focus(&h, cx), field, "{what}");
         h.types(cx, "!");

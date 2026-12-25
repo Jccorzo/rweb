@@ -116,6 +116,25 @@ impl TileRect {
         x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
     }
 
+    /// What it has in common with `other`, if that is any room at all.
+    pub fn common(&self, other: Self) -> Option<Self> {
+        let (x, y) = (self.x.max(other.x), self.y.max(other.y));
+        let w = (self.x + self.w).min(other.x + other.w) - x;
+        let h = (self.y + self.h).min(other.y + other.h) - y;
+        (w > 0.0 && h > 0.0).then_some(Self::new(x, y, w, h))
+    }
+
+    /// The same moved no further than it takes to lie in `room`, and cut where that is smaller.
+    pub fn kept_in(self, room: Self) -> Self {
+        let fit = |at: f32, length: f32, from: f32, all: f32| {
+            let length = length.min(all).max(0.0);
+            (at.min(from + (all - length)).max(from), length)
+        };
+        let (x, w) = fit(self.x, self.w, room.x, room.w);
+        let (y, h) = fit(self.y, self.h, room.y, room.h);
+        Self::new(x, y, w, h)
+    }
+
     /// Its half on `side`: what a square dropped there would take.
     pub fn half(&self, side: SplitSide) -> Self {
         let (first, _, second) = self.split(side.axis(), 0.5, 0.0);
@@ -646,6 +665,39 @@ mod tests {
 
     fn leaf(tab: TabKey) -> BspNode {
         BspNode::Leaf(tab)
+    }
+
+    #[test]
+    fn rectangles_have_in_common_what_is_in_both() {
+        let one = TileRect::new(100.0, 10.0, 300.0, 30.0);
+        for (other, both) in [
+            ((150.0, 20.0, 50.0, 90.0), Some((150.0, 20.0, 50.0, 20.0))),
+            ((0.0, 0.0, 900.0, 900.0), Some((100.0, 10.0, 300.0, 30.0))),
+            // Beside it, also where they touch.
+            ((400.0, 10.0, 50.0, 30.0), None),
+            ((100.0, 41.0, 300.0, 30.0), None),
+        ] {
+            let rect = |(x, y, w, h)| TileRect::new(x, y, w, h);
+            assert_eq!(one.common(rect(other)), both.map(rect));
+            assert_eq!(rect(other).common(one), both.map(rect));
+        }
+    }
+
+    #[test]
+    fn a_rectangle_is_kept_in_a_room() {
+        let room = TileRect::new(100.0, 10.0, 300.0, 30.0);
+        let kept = |x, y, w, h| {
+            let kept = TileRect::new(x, y, w, h).kept_in(room);
+            [kept.x, kept.y, kept.w, kept.h]
+        };
+        assert_eq!(kept(150.0, 11.0, 80.0, 28.0), [150.0, 11.0, 80.0, 28.0]);
+        // Beyond an end of it, or partly.
+        assert_eq!(kept(-500.0, 11.0, 80.0, 28.0), [100.0, 11.0, 80.0, 28.0]);
+        assert_eq!(kept(390.0, 60.0, 80.0, 28.0), [320.0, 12.0, 80.0, 28.0]);
+        // Larger than it.
+        assert_eq!(kept(50.0, 0.0, 400.0, 90.0), [100.0, 10.0, 300.0, 30.0]);
+        let nowhere = TileRect::new(5.0, 5.0, 9.0, 9.0).kept_in(TileRect::default());
+        assert_eq!(nowhere, TileRect::default());
     }
 
     /// Every tree of one to four squares that splits can make, with different ratios.

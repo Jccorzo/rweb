@@ -615,9 +615,13 @@ async fn a_menu_goes_with_the_page_it_is_about(cx: &mut TestAppContext) {
     for id in ["next", "dot"] {
         on(&h, cx, links, id);
         assert!(is_open(&h, cx));
-        fixture::serve_page(&server, "/tall", "/tall", CapabilityMask::EMPTY);
+        let (answer, pipe) = scripted::Answer::fed();
+        server.answer("/tall", answer);
         go(&h, cx, "/tall");
+        cx.run_until_parked();
         assert!(is_open(&h, cx), "it is there while the other one loads");
+        pipe.push(&fixture::page_stream("/tall", CapabilityMask::EMPTY));
+        pipe.close();
         h.ready(cx).await;
         assert!(!is_open(&h, cx), "{id}");
         fixture::serve_page(&server, "/links", "/links", CapabilityMask::EMPTY);

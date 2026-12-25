@@ -1514,11 +1514,15 @@ fn load_fails_after_the_announcement(served: &Served, rest: StreamRest, gated: b
             "{rest:?}: the guest is still on its way: {:?}",
             t.guest_progress()
         );
-        assert!(
-            t.notice().is_some_and(|n| n.contains(&error)),
-            "{rest:?}: the notice: {:?}, the tab's error: {error}",
-            t.notice()
-        );
+        // The notice line and the header say it in the browser's words: what the server has to say
+        // of it is for the page area and for devtools.
+        let said = error.split(": the loader failed").next().unwrap();
+        for row in [t.notice(), t.trouble().as_deref()] {
+            assert!(
+                row.is_some_and(|row| row.contains(said) && !row.contains("the loader")),
+                "{rest:?}: {row:?}, the tab's error: {error}"
+            );
+        }
         assert!(
             producer_line(t).contains(&error),
             "{rest:?}: devtools: {:?}, the tab's error: {error}",

@@ -75,8 +75,10 @@ fn place_of_ring(h: &Harness, cx: &mut TestAppContext) -> Option<Vec<String>> {
     })
 }
 
-/// What has the focus: the id of it, or "document", "url-field", "find-field" or "nothing".
+/// What has the focus once nothing moves any more: the id of it, or "document", "url-field", "find-field" or
+/// "nothing".
 pub(super) fn ring(h: &Harness, cx: &mut TestAppContext) -> String {
+    rest(h, cx);
     let view = h.view.clone();
     let in_document = h.frame(cx, |w, cx| {
         let browser = view.read(cx);
@@ -361,9 +363,11 @@ async fn tab_goes_from_a_document_to_what_comes_after_it(cx: &mut TestAppContext
     fixture::serve_page(&server, "/draft", "/draft", CapabilityMask::EMPTY);
     let form = beside(&h, cx, "/draft").await;
     stage(&h, cx, StageMove::Focus(article));
-    // Into the next square, and back over it: there is nothing in a document that Tab stops at.
+    // Into the next square, and back to it: it is a stop of Tab, for its links are.
     assert_eq!(rings(&h, cx, ["tab"]), ["draft"]);
     assert_eq!(active(&h, cx), form);
+    assert_eq!(rings(&h, cx, ["shift-tab"]), ["document"]);
+    assert_eq!(active(&h, cx), article);
     h.press(cx, "shift-tab", 1);
     assert_eq!(active(&h, cx), one);
     // Alone, to what is the browser's.
@@ -720,7 +724,7 @@ async fn the_desks_are_one_stop_and_the_tabs_another(cx: &mut TestAppContext) {
     let (pills, desks) = ([one, two, three].map(pill_id), [0, 1, 2].map(desk_id));
     let [a, b, c] = pills.each_ref().map(String::as_str);
     let [first, second, third] = desks.each_ref().map(String::as_str);
-    // The active ones, as long as the keyboard was at none.
+    // The active ones.
     stage(&h, cx, StageMove::Focus(two));
     while !ring(&h, cx).starts_with("desk-") {
         h.press(cx, "tab", 1);
@@ -753,9 +757,9 @@ async fn the_desks_are_one_stop_and_the_tabs_another(cx: &mut TestAppContext) {
         assert_eq!(active(&h, cx), two);
         // With a modifier they are other keys.
         assert_eq!(rings(&h, cx, ["shift-home", "secondary-right"]), [c, c]);
-        // One step of Tab is past them, and one back is where the keyboard was.
-        assert_eq!(rings(&h, cx, ["tab", "shift-tab"]), ["new-tab", c]);
-        assert_eq!(rings(&h, cx, ["shift-tab", "tab"]), [first, c]);
+        // One step of Tab is past them, and one back is at the active one again.
+        assert_eq!(rings(&h, cx, ["tab", "shift-tab"]), ["new-tab", b]);
+        assert_eq!(rings(&h, cx, ["shift-tab", "tab"]), [first, b]);
         h.press(cx, "shift-tab", 1);
         assert_eq!(
             rings(&h, cx, ["down", "right", "right", "left", "up"]),
@@ -765,7 +769,7 @@ async fn the_desks_are_one_stop_and_the_tabs_another(cx: &mut TestAppContext) {
             rings(&h, cx, ["end", "home", "right"]),
             [third, first, second]
         );
-        assert_eq!(rings(&h, cx, ["tab", "shift-tab"]), [c, second]);
+        assert_eq!(rings(&h, cx, ["tab", "shift-tab"]), [b, first]);
         assert_eq!(h.update(cx, |w, _| w.tabs().desks().current_index()), 0);
         // The way round goes to the active tab.
         while ring(&h, cx) != b {
