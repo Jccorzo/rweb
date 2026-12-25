@@ -18,7 +18,7 @@ use rweb_webview::surface::SurfaceBounds;
 use super::{BrowserWindow, TabModels, chrome_button, images, page, scroll};
 use crate::scroll::{AreaId, Axis};
 use crate::tab::{BrowserTab, LoadState, PageOutput, PageView};
-use crate::urlbar::{EngineBadge, UrlBar};
+use crate::urlbar::{Badge, EngineBadge, UrlBar};
 use crate::web::{TabKey, WebSurfaces};
 
 impl BrowserWindow {
@@ -58,7 +58,7 @@ impl BrowserWindow {
             return div().into_any_element();
         };
         let (page, output, banner) = match view {
-            PageView::Blank => {
+            PageView::Blank | PageView::Conversation => {
                 ui.scene = None;
                 ui.shown = None;
                 ui.page_left();
@@ -400,7 +400,7 @@ impl BrowserWindow {
             .bg(rgba(0xf4f4_f5ff))
             .cursor_text()
             .on_click(cx.listener(move |this, _, window, cx| this.focus_url_of(id, window, cx)))
-            .children(tab.engine_badge().map(|badge| {
+            .children(tab.badge().map(|badge| {
                 div()
                     .id("engine-badge")
                     .test_support()
@@ -410,8 +410,9 @@ impl BrowserWindow {
                     .rounded(px(4.))
                     .cursor_pointer()
                     .bg(match badge {
-                        EngineBadge::Rust => rgba(0xffed_d5ff),
-                        EngineBadge::Html => rgba(0xe0e7_ffff),
+                        Badge::Engine(EngineBadge::Rust) => rgba(0xffed_d5ff),
+                        Badge::Engine(EngineBadge::Html) => rgba(0xe0e7_ffff),
+                        Badge::Service(_) => rgba(0xf3e8_ffff),
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();

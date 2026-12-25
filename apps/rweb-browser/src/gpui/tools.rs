@@ -7,7 +7,7 @@ use gpui_kit::{
 
 use super::{BrowserWindow, chrome_button};
 use crate::devtools::{Snapshot, bytes_text};
-use crate::urlbar::EngineBadge;
+use crate::urlbar::{Badge, EngineBadge};
 use crate::web::TabKey;
 
 /// How high the devtools drawer is where there is room for it, in pixels.
@@ -25,11 +25,12 @@ impl BrowserWindow {
             return None;
         }
         let tab = self.tabs.tab(id)?;
-        let badge = tab.engine_badge();
-        let what = badge.map_or("No page", EngineBadge::description);
+        let badge = tab.badge();
+        let what = badge.map_or("No page".to_owned(), Badge::description);
         let line = Snapshot::of(tab).engine_line();
-        let inspector =
-            cfg!(debug_assertions) && badge == Some(EngineBadge::Html) && self.native.is_some();
+        let inspector = cfg!(debug_assertions)
+            && badge == Some(Badge::Engine(EngineBadge::Html))
+            && self.native.is_some();
         Some(
             div()
                 .id("engine-info")

@@ -13,18 +13,48 @@
 //!          | Failed{error}  for a refused address, or a load that failed or crashed
 //!          | Loading{progress} while the page loads (fetching → code → props, or an HTML
 //!                           page loading in a web surface)
-//!          | Idle           otherwise: the page's address, origin first
+//!          | Idle           otherwise: the page's address, origin first (a conversation has none)
 //! ```
 //!
 //! Because the bar is derived, it cannot disagree with the tab: there is no "loading" flag to
 //! forget to clear when a load is overtaken, stopped or crashes.
 
 use crate::history::Engine;
+use crate::providers::ProviderId;
 use crate::tab::LoadState;
 
-/// The URL bar's engine badge: which engine shows the page. Derived from the tab's slot (see
-/// [`crate::tab::BrowserTab::engine_badge`]), the same slot its load state is derived from, so
-/// the badge cannot disagree with the page: there is no copy to keep in step.
+/// The URL bar's badge: what shows in the tab. Derived from the tab's slot (see
+/// [`crate::tab::BrowserTab::badge`]), the same slot its load state is derived from, so the badge
+/// cannot disagree with the page: there is no copy to keep in step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Badge {
+    /// A page, by the engine that shows it.
+    Engine(EngineBadge),
+    /// A conversation, by the AI service it is with.
+    Service(ProviderId),
+}
+
+impl Badge {
+    /// What the badge says.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Engine(engine) => engine.label(),
+            Self::Service(service) => service.name(),
+        }
+    }
+
+    /// What it means, for its popover and screen readers.
+    pub fn description(self) -> String {
+        match self {
+            Self::Engine(engine) => engine.description().to_owned(),
+            Self::Service(service) => {
+                format!("Conversation with {}, an AI service", service.name())
+            }
+        }
+    }
+}
+
+/// Which engine shows a page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EngineBadge {
     /// A Rust page: rweb frames, run by the runtime.
@@ -150,7 +180,7 @@ impl UrlBar {
                 LoadState::Blocked { reason, .. } => Self::Failed {
                     error: reason.to_string(),
                 },
-                LoadState::Blank | LoadState::Ready { .. } => Self::Idle,
+                LoadState::Blank | LoadState::Conversation | LoadState::Ready { .. } => Self::Idle,
             },
         }
     }
@@ -299,5 +329,15 @@ mod tests {
         assert_eq!(EngineBadge::Html.label(), "HTML");
         assert!(EngineBadge::Html.description().contains("web view"));
         assert!(Progress::Page.percent() > Progress::Fetching.percent());
+    }
+
+    #[test]
+    fn the_badge_names_the_service_of_a_conversation() {
+        let badge = Badge::Service(ProviderId::ChatGpt);
+        assert_eq!(badge.label(), "ChatGPT");
+        assert!(badge.description().contains("ChatGPT"));
+        let page = Badge::Engine(EngineBadge::Html);
+        assert_eq!(page.label(), EngineBadge::Html.label());
+        assert_eq!(page.description(), EngineBadge::Html.description());
     }
 }

@@ -56,7 +56,7 @@ mod mac {
     use rweb_browser::net::ThreadedFetcher;
     use rweb_browser::tab::PageOutput;
     use rweb_browser::tab::{LoadState, PageView, Slot};
-    use rweb_browser::urlbar::EngineBadge;
+    use rweb_browser::urlbar::{Badge, EngineBadge};
     use rweb_browser::web::{WebProfile, WebSurfaces};
     use rweb_runtime::RuntimeLimits;
     use rweb_runtime::cookies::CookieJar;
@@ -368,7 +368,7 @@ mod mac {
             let surface = active_surface(w);
             (
                 w.active().engine(),
-                w.active().engine_badge(),
+                w.active().badge(),
                 w.active().address().map(|a| a.url()),
                 surface,
                 surface.is_some_and(|id| w.tabs().web().is_visible(id)),
@@ -380,7 +380,7 @@ mod mac {
             "the sign-in page's engine is the web view",
         )?;
         run.check(
-            badge == Some(EngineBadge::Html),
+            badge == Some(Badge::Engine(EngineBadge::Html)),
             "the URL bar's badge says HTML",
         )?;
         run.check(
@@ -579,9 +579,9 @@ mod mac {
             title.as_deref() == Some("Signed in as alice"),
             &format!("handed back: the Rust page at /dashboard is titled {title:?}"),
         )?;
-        let badge = cx.update(|cx| run.window.read(cx).active().engine_badge());
+        let badge = cx.update(|cx| run.window.read(cx).active().badge());
         run.check(
-            badge == Some(EngineBadge::Rust),
+            badge == Some(Badge::Engine(EngineBadge::Rust)),
             "the URL bar's badge says Rust",
         )?;
         run.check(

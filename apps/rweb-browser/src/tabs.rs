@@ -306,9 +306,9 @@ impl Tabs {
                 let opening = self.runtime.connect_ahead(&address.origin);
                 Ok(Ahead::Connection(opening))
             }
-            MayGo::Link { tab, href } => self.on_screen(tab)?.may_follow(href),
+            MayGo::Link { tab, href } => self.links_of(tab)?.may_follow(href),
             MayGo::InView { tab, href } => {
-                let page = self.on_screen(tab)?;
+                let page = self.links_of(tab)?;
                 if self.desks.current().active() != Some(tab) {
                     return Err(NotAhead::NotActive);
                 }
@@ -318,9 +318,13 @@ impl Tabs {
         }
     }
 
-    /// Tab `tab`, if it is a square on screen: only from there does the user go anywhere.
-    fn on_screen(&self, tab: TabKey) -> Result<&BrowserTab, NotAhead> {
+    /// Tab `tab`, if something may be done ahead of its links: a square on screen, for only from there
+    /// does the user go anywhere, that shows no conversation.
+    fn links_of(&self, tab: TabKey) -> Result<&BrowserTab, NotAhead> {
         let page = self.tab(tab).ok_or(NotAhead::NotShowing)?;
+        if page.conversation().is_some() {
+            return Err(NotAhead::OfAnAnswer);
+        }
         if self.desks.is_on_screen(tab) {
             Ok(page)
         } else {
