@@ -739,8 +739,9 @@ a page, and by themselves to the row that a key goes to.
 
 Several pages can show at once, as squares on a stage. What follows is the model of it, without a
 window; what the window makes of it is [further down](#the-stage-in-the-window). In the window the
-buttons in the header of a square and a click on a tab in the bar do it, the [commands](#commands) for
-squares and desks, and for a program `BrowserWindow::apply_stage`.
+pointer drags tabs, squares and gutters, the buttons in the header of a square and a click on a tab in the
+bar do it too, as do the [commands](#commands) for squares and desks, and for a program
+`BrowserWindow::apply_stage`.
 
 A window has desks, three at first and at most nine, one of them in front. A desk has its own tabs,
 in the bar's order, and its own stage. Some of its tabs are squares on the stage, at most four; the
@@ -805,19 +806,39 @@ closed, web views shown and hidden, timers set, a search result loaded.
   Where there are more than fit they scroll, and the rest of the bar stays in sight. The pill of the
   active tab is scrolled into sight when another tab becomes the active one and when the bar changes, and
   one the keyboard comes to is too.
-- **A click on a pill** makes its square the active one. A docked tab comes in the place of the one square
-  there is, or beside several (`Desks::to_show`); with command (control on Linux) held it comes beside in
-  any case. A click on a dot brings that desk to the front, with its squares and what was active on it.
 - **What a tab waits for** shows on its pill while it is not on screen: a bright dot when its page asks for a
   permission, a faint one while it loads (`Tabs::meanwhile`). The request waits, and nothing is granted.
   The dot of a desk has a ring while a page there asks (`Tabs::asks_on`). A locked tab has a shield. These
   are drawn by the browser beside the title, which is the one thing on a pill that a page chooses.
+- **Dragging** (module `drag`). A tab is dragged by its pill, and a square by its header too, where there is
+  no button on it; by the address as well, which a click opens. A card with the tab's title goes with the
+  pointer, the square it is stays where it was, faint, and a mark shows where on the stage the tab will be
+  if it is let go of now, with the word `Split` or `Swap`: near an edge of a square it goes on that side of
+  it, and in the middle the two change places. On an empty stage it has all of it. While a tab comes from
+  the bar, a square alone on the stage has a frame, to show where the tab can go. A square whose header is
+  let go of over the bar is docked. The gutter between two squares gives one of them more room, under the
+  pointer. The bar itself goes to any edge of the window, taken hold of where nothing is on it: a mark as
+  large as it will be there shows which. A window with no room for a rail has it at the top or at the
+  bottom.
+
+  Anywhere else nothing comes of it, and Escape gives it up: a gutter goes back to where it was. So does
+  a release that the window does not hear, with the next move of the pointer. Meanwhile no page hears of
+  the pointer, or of a key it bound, and no web view shows, since it would be drawn over the card. A
+  gutter is beside the web views, which stay and follow. When the stage changes meanwhile, by a key or a
+  page, what is dragged is dragged on, unless its tab is gone.
+- **Clicks.** A click on a pill makes its square the active one. A docked tab comes in the place of the one
+  square there is, or beside several (`Desks::to_show`); with command (control on Linux) held it comes
+  beside in any case. A click on a dot brings that desk to the front, with its squares and what was active
+  on it. A double click on a header shows its square alone, and the next one brings the tabs in the bar
+  beside it. A double click beside the squares spreads them evenly, or brings those in the bar on an empty
+  stage.
 - **A page stays.** What belongs to a page (where it is scrolled to, its selection, the text and the
   caret in its fields, its menus, the camera of a scene, what its code holds) is the tab's. It is the
   same wherever its square goes, in the bar and behind another desk.
 - **A press** with any button of the mouse makes its square the active one, and then does what it does
   there. Whatever it is on, a menu open in another square closes. One on a row or a button of the
-  browser's leaves the focus where it is in the square, and only ends the typing of an address. A button
+  browser's, on a gutter or beside the squares leaves the focus where it is in the square, and only ends
+  the typing of an address. A button
   in a header acts for its own square, also when the keyboard comes to it from another one.
 - **The keyboard** is the active square's. Tab goes from the last control of a square into the next one,
   which is then the active one. When a square becomes active, or the active one is on screen again, the
@@ -1058,7 +1079,7 @@ does in the active tab.
 | `secondary-c` | Copy |
 | `secondary-x`, `secondary-v`, `secondary-a` | Cut, paste, select all, in a web page (macOS) |
 | `secondary-q` | Quit (macOS) |
-| `escape` | Close what is open, one thing at a time: a dialog, popover or menu of the page with the focus, an overlay of the browser's, find, the address being typed |
+| `escape` | Close what is open, one thing at a time: what is dragged is given up, then an overlay of the browser's closes, a dialog, popover or menu of the page with the focus, find, the address being typed |
 | `up`, `down` | Scroll the page by a line |
 | `pageup`, `pagedown`, `shift-space`, `space` | Scroll the page by the height of the view, less two lines |
 | `home`, `end`, `secondary-up`, `secondary-down` | Scroll to the beginning, to the end |

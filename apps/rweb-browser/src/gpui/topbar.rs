@@ -16,6 +16,7 @@ use gpui_kit::{
 };
 
 use super::BrowserWindow;
+use super::gestures::{Handle, grabs};
 use super::theme::{BAR_PX, Colors, Icon, RAIL_PX, chrome_button, icon, of_chrome, sign_button};
 use crate::bsp::TileRect;
 use crate::desks::{DockEdge, MobileStageMode, StageMove};
@@ -96,10 +97,7 @@ impl BrowserWindow {
             .gap(px(6.))
             .children(pills);
         let line = div().absolute().bg(colors.line);
-        let bar = div()
-            .id("bar")
-            .test_support()
-            .on_any_mouse_down(cx.listener(|w, _, window, cx| w.chrome_pressed(window, cx)))
+        let bar = grabs(div().id("bar").test_support(), Handle::Bar, cx)
             .relative()
             .flex_none()
             .flex()
@@ -274,7 +272,7 @@ impl BrowserWindow {
             .aria_label(title.clone())
             .aria_selected(look != PillLook::Docked)
             .group(PILL);
-        let element = of_chrome(element, colors)
+        let element = grabs(of_chrome(element, colors), Handle::Pill(id), cx)
             .track_focus(&pill)
             .focus_visible(move |s| s.border_color(colors.text).shadow(ring(colors)))
             .relative()
@@ -303,8 +301,11 @@ impl BrowserWindow {
         };
         let element = element
             .text_color(written.text)
+            // One with the pointer is told from a drag first ([`super::gestures`]).
             .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
-                this.show_tab(id, click.modifiers().secondary(cx), cx)
+                if click.is_keyboard() {
+                    this.show_tab(id, false, cx)
+                }
             }))
             .on_aux_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
                 if click.is_middle_click() {
@@ -331,7 +332,7 @@ impl BrowserWindow {
 
     /// Shows tab `id`, as a click on its pill does ([`crate::desks::Desks::to_show`]), or `beside` what is
     /// on the stage.
-    fn show_tab(&mut self, id: TabKey, beside: bool, cx: &mut Context<Self>) {
+    pub(super) fn show_tab(&mut self, id: TabKey, beside: bool, cx: &mut Context<Self>) {
         self.set_overlay(None, cx);
         let desks = self.tabs.desks();
         let mv = match beside {

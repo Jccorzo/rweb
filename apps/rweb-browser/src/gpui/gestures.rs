@@ -1,0 +1,470 @@
+//! What the pointer does with the stage: it drags tabs, squares, the bar and the gutters, and a double
+//! click arranges the squares.
+//!
+//! What a drag is and what comes of it is [`crate::drag`]'s to say. The window tells it where the pointer
+//! is and where everything is, makes the moves it answers with, and draws what is dragged over all that
+//! it draws besides.
+//!
+//! An element that something is dragged by hears the press alone ([`grabs`]). Where the pointer goes
+//! then, and the release, the window's last child hears ([`ears`]), wherever that is and before anything
+//! else: a fast hand is gone from the element before the next frame, and the element may be gone too.
+
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    AnyElement, Context, DispatchPhase, HitboxBehavior, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba, SharedString, TestSupportExt as _, Window,
+    anchored, canvas, div, point, px, rgba,
+};
+
+use super::BrowserWindow;
+use super::stage::{bar_at, window_rect};
+use super::theme::{INK, PAPER, on_paper};
+use crate::bsp::{DropAction, Gutter, SplitAxis, TileRect};
+use crate::desks::StageMove;
+use crate::drag::{Grab, Ground, Over, Press, Released, StageDrag};
+use crate::web::TabKey;
+
+/// How far the card of a dragged tab is from the pointer, in pixels: what is under the pointer can be
+/// seen.
+const CARD_OFF_PX: f32 = 12.0;
+
+/// How wide that card is at most, in pixels.
+const CARD_PX: f32 = 220.0;
+
+/// How much of what is there the mark of a place covers.
+const MARKED_ALPHA: f32 = 0.72;
+
+/// How much of a square that is being dragged can be seen where it was.
+pub(super) const DRAGGED_OPACITY: f32 = 0.35;
+
+/// What the user drags something by.
+#[derive(Clone, Debug)]
+pub(super) enum Handle {
+    /// The pill of this tab in the bar.
+    Pill(TabKey),
+    /// The header of this square.
+    Header(TabKey),
+    /// The address in the header of this square, which a click opens.
+    Address(TabKey),
+    /// The bar, where nothing else is on it.
+    Bar,
+    /// A gutter.
+    Gutter(Gutter),
+}
+
+/// What a double click does something to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Twice {
+    /// The header of this square.
+    Header(TabKey),
+    /// The stage, where no square is.
+    Ground,
+}
+
+/// What is known of the pointer besides what it drags ([`StageDrag`]).
+#[derive(Debug, Default)]
+pub(super) struct Pointer {
+    /// Something was dragged since the left button was pressed. Its release is no click then, whatever
+    /// became of the drag.
+    dragged: bool,
+    /// How many presses there were, of any button.
+    presses: u64,
+    /// What was pressed last of what a double click does something to, and with which press.
+    last: Option<(Twice, u64)>,
+}
+
+impl Pointer {
+    /// How many presses in a row were on `on`, with the one under way, where the platform counts
+    /// `count`. The one before may have been on something else, which was gone after it.
+    fn clicks(&mut self, on: Twice, count: usize) -> usize {
+        let before = self.last.replace((on, self.presses));
+        match before {
+            Some((what, press)) if what == on && press + 1 == self.presses => count,
+            _ => 1,
+        }
+    }
+}
+
+/// Has a press on `element` take hold of what is dragged by `handle`. A button in it is no handle.
+pub(super) fn grabs<E: InteractiveElement>(
+    element: E,
+    handle: Handle,
+    cx: &Context<BrowserWindow>,
+) -> E {
+    element.on_any_mouse_down(
+        cx.listener(move |w, event, window, cx| w.grabbed(&handle, event, window, cx)),
+    )
+}
+
+/// Lies over all of the window, as its last child, takes no room and nothing of the pointer from what is
+/// under it, and has the window hear of every press, of where the pointer goes and of every release before
+/// anything else does. What belongs to a drag goes no further: whatever was pressed is not clicked then.
+///
+/// It is there in every frame, for press, moves and release can come without one in between.
+pub(super) fn ears(cx: &mut Context<BrowserWindow>) -> impl IntoElement + use<> {
+    let view = cx.weak_entity();
+    canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        move |_, over, window, _| {
+            let (moved, released) = (view.clone(), view.clone());
+            window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture && over.is_hovered(window) {
+                    let _ = view.update(cx, |w, cx| w.pointer_pressed(event, window, cx));
+                }
+            });
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture
+                    && let Ok(true) = moved.update(cx, |w, cx| w.pointer_moved(event, window, cx))
+                {
+                    cx.stop_propagation();
+                }
+            });
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture
+                    && let Ok(true) =
+                        released.update(cx, |w, cx| w.pointer_released(event, window, cx))
+                {
+                    cx.stop_propagation();
+                }
+            });
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
+impl BrowserWindow {
+    /// Runs `f` on what is dragged and on where everything is now.
+    pub(super) fn over_ground<R>(
+        &mut self,
+        window: &Window,
+        f: impl FnOnce(&mut StageDrag, &Ground<'_>) -> R,
+    ) -> R {
+        let ground = Ground {
+            window: window_rect(window),
+            bar: self.bar_and_room(window).0,
+            stage: self.stage_rect(window),
+            desks: self.tabs.desks(),
+        };
+        f(&mut self.drag, &ground)
+    }
+
+    /// A button of the pointer was pressed on `handle`, or on a button that is on it. Neither takes the
+    /// focus from where it is, and only the left one drags.
+    fn grabbed(
+        &mut self,
+        handle: &Handle,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A button heard of the press first, and had it leave the focus.
+        let is_on_button = window.default_prevented();
+        self.chrome_pressed(window, cx);
+        if is_on_button {
+            return;
+        }
+        // The bar is not dragged by a pill on it.
+        cx.stop_propagation();
+        if event.button != MouseButton::Left {
+            return;
+        }
+        let desk = self.tabs.desks().current();
+        let count = event.click_count;
+        let (grab, clicks) = match handle {
+            Handle::Pill(tab) => {
+                let docked = !desk.is_on_stage(*tab);
+                (Grab::Pill { tab: *tab, docked }, count)
+            }
+            Handle::Header(tab) => {
+                let clicks = self.pointer.clicks(Twice::Header(*tab), count);
+                (Grab::Square(*tab), clicks)
+            }
+            // The first click opens it, so there is no second.
+            Handle::Address(tab) => (Grab::Square(*tab), 1),
+            Handle::Bar => (Grab::Bar, count),
+            Handle::Gutter(gutter) => {
+                let (gutter, squares) = (gutter.clone(), desk.squares());
+                (Grab::Gutter { gutter, squares }, count)
+            }
+        };
+        let back = self.drag.press(Press {
+            grab,
+            at: at(event.position),
+            clicks,
+            secondary: event.modifiers.secondary(cx),
+        });
+        self.drag_changed(back, cx);
+    }
+
+    /// A button of the pointer was pressed on the stage. Where no square is, that leaves the focus where it
+    /// is, and a double click spreads the squares evenly, or brings those in the bar on an empty stage.
+    pub(super) fn ground_pressed(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let at = at(event.position);
+        let squares = self.layout_now(window).rects;
+        if !self.stage_rect(window).contains(at) || squares.values().any(|r| r.contains(at)) {
+            return;
+        }
+        self.chrome_pressed(window, cx);
+        if event.button != MouseButton::Left
+            || self.pointer.clicks(Twice::Ground, event.click_count) != 2
+        {
+            return;
+        }
+        let even = match squares.is_empty() {
+            true => StageMove::Spread,
+            false => StageMove::ResetBalancedGrid,
+        };
+        // Nothing may wait in the bar.
+        let _ = self.apply_stage(even, cx);
+    }
+
+    /// A button of the pointer was pressed anywhere on what the window draws, before anything else but the
+    /// square it is on hears of it.
+    fn pointer_pressed(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pointer.presses += 1;
+        if event.button == MouseButton::Left {
+            self.pointer.dragged = false;
+            // The release of what was pressed before was lost.
+            self.give_up_drag(cx);
+        }
+        self.pressed(window, cx);
+    }
+
+    /// The pointer went somewhere, before anything else hears of it: whether it dragged something there,
+    /// which is all it did then.
+    fn pointer_moved(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.drag.held().is_none() {
+            return false;
+        }
+        if event.pressed_button != Some(MouseButton::Left) {
+            // It was let go of where the window does not hear it.
+            self.give_up_drag(cx);
+            return false;
+        }
+        let to = at(event.position);
+        let resize = self.over_ground(window, |drag, ground| drag.moved(to, ground));
+        let drags = self.drag.is_moving();
+        self.pointer.dragged |= drags;
+        self.drag_changed(resize, cx);
+        drags
+    }
+
+    /// A button of the pointer was let go, before anything else hears of it: whether it had dragged
+    /// something, which is no click on anything.
+    fn pointer_released(
+        &mut self,
+        event: &MouseUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if event.button != MouseButton::Left {
+            return false;
+        }
+        let dragged = std::mem::take(&mut self.pointer.dragged);
+        if self.drag.held().is_none() {
+            return dragged;
+        }
+        let to = at(event.position);
+        let mv = match self.over_ground(window, |drag, ground| drag.release(to, ground)) {
+            Released::Click(press) => {
+                self.clicked(&press, cx);
+                return false;
+            }
+            Released::Drop(mv) => Some(mv),
+            Released::Nothing => None,
+        };
+        self.drag_changed(mv, cx);
+        true
+    }
+
+    /// Does what a click on what `press` took hold of does. That of an address is its own.
+    fn clicked(&mut self, press: &Press, cx: &mut Context<Self>) {
+        match press.grab {
+            Grab::Pill { tab, .. } => self.show_tab(tab, press.secondary, cx),
+            Grab::Square(tab) if press.clicks == 2 => {
+                if let Some(mv) = self.tabs.desks().solo_or_spread(tab) {
+                    let _ = self.apply_stage(mv, cx);
+                }
+            }
+            Grab::Square(_) | Grab::Bar | Grab::Gutter { .. } => {}
+        }
+    }
+
+    /// Gives up what is dragged, or only pressed. A gutter goes back to where it was.
+    pub(super) fn give_up_drag(&mut self, cx: &mut Context<Self>) {
+        if self.drag.held().is_some() {
+            let back = self.drag.cancel();
+            self.drag_changed(back, cx);
+        }
+    }
+
+    /// What is dragged changed, or ended, with `mv` for the stage to make. The web views hear of it at
+    /// once: one that shows lies over what is dragged. A move that is refused does nothing: the stage
+    /// changed under the drag.
+    fn drag_changed(&mut self, mv: Option<StageMove>, cx: &mut Context<Self>) {
+        if let Some(mv) = mv {
+            let _ = self.apply_stage(mv, cx);
+        }
+        self.sync_overlays();
+        cx.notify();
+    }
+
+    /// Whether the square of tab `id` is being dragged, by its header or its pill.
+    pub(super) fn is_dragged(&self, id: TabKey) -> bool {
+        let held = self.drag.held().filter(|_| self.drag.is_moving());
+        held.is_some_and(|press| press.grab.tab() == Some(id))
+    }
+
+    /// The gutters between the squares on `stage`, to drag.
+    pub(super) fn render_gutters(&self, stage: TileRect, cx: &Context<Self>) -> Vec<AnyElement> {
+        let gutters = self.layout.gutters.iter().enumerate().map(|(n, gutter)| {
+            let element = placed(gutter.rect, stage).id(("gutter", n)).test_support();
+            let element = resizes(element, gutter.axis);
+            grabs(element, Handle::Gutter(gutter.clone()), cx).into_any_element()
+        });
+        gutters.collect()
+    }
+
+    /// What is drawn over all of the window while something is dragged: the dragged tab, as a card by the
+    /// pointer, and where it or the bar goes when it is let go of there. Nothing under it hears of the
+    /// pointer, and the pointer looks as what it does.
+    pub(super) fn render_drag(&self, window: &Window) -> Option<AnyElement> {
+        let StageDrag::Moving { press, to, over } = &self.drag else {
+            return None;
+        };
+        let all = window_rect(window);
+        let marked = match over {
+            Over::Nothing | Over::Bar => None,
+            Over::EmptyStage => Some(("drop-preview", self.stage_rect(window), None)),
+            Over::Square {
+                action, preview, ..
+            } => {
+                let says = match action {
+                    DropAction::Split(_) => "Split",
+                    DropAction::Swap => "Swap",
+                };
+                Some(("drop-preview", *preview, Some(says)))
+            }
+            Over::Edge(edge) => Some(("edge-guide", bar_at(all, *edge).0, None)),
+        };
+        let marked = marked.map(|(id, rect, says)| self.marked(id, rect, all, says));
+        let layer = div()
+            .id("drag")
+            .test_support()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .map(|d| match &press.grab {
+                Grab::Gutter { gutter, .. } => resizes(d, gutter.axis),
+                _ => d.cursor_grabbing(),
+            })
+            .children(marked)
+            .children(press.grab.tab().map(|tab| self.dragged_card(tab, *to)));
+        Some(layer.into_any_element())
+    }
+
+    /// Marks `rect` of the window `all` as where something goes, and `says` in a word how. What is there
+    /// can still be made out. The word is at its top: in the middle the card would be over it.
+    fn marked(
+        &self,
+        id: &'static str,
+        rect: TileRect,
+        all: TileRect,
+        says: Option<&'static str>,
+    ) -> AnyElement {
+        let colors = self.colors();
+        let ground = Rgba {
+            a: MARKED_ALPHA,
+            ..colors.raised
+        };
+        let word = says.map(|says| {
+            div()
+                .px(px(10.))
+                .py(px(3.))
+                .rounded(px(5.))
+                .bg(colors.raised)
+                .text_color(colors.text)
+                .child(says)
+        });
+        placed(rect, all)
+            .id(id)
+            .test_support()
+            .when_some(says, |d, says| d.aria_label(says))
+            .flex()
+            .justify_center()
+            .items_start()
+            .pt(px(10.))
+            .bg(ground)
+            .border_2()
+            .border_color(colors.text)
+            .children(word)
+            .into_any_element()
+    }
+
+    /// The card of tab `id` while it is dragged, by the pointer at `to`: paper, with the tab's title.
+    fn dragged_card(&self, id: TabKey, to: (f32, f32)) -> impl IntoElement + use<> {
+        let title = self.tabs.tab(id).map(|tab| tab.title());
+        let title = SharedString::from(title.unwrap_or_default());
+        let card = div()
+            .id("drag-card")
+            .test_support()
+            .aria_label(title.clone())
+            .max_w(px(CARD_PX))
+            .px(px(12.))
+            .py(px(6.))
+            .rounded(px(8.))
+            .bg(rgba(PAPER))
+            .border_1()
+            .border_color(on_paper().line_strong)
+            .text_color(rgba(INK))
+            .text_size(px(12.))
+            .truncate()
+            .child(title);
+        anchored()
+            .position(point(px(to.0 + CARD_OFF_PX), px(to.1 + CARD_OFF_PX)))
+            .child(card)
+    }
+}
+
+/// Where the pointer is, as the stage says it.
+fn at(position: Point<Pixels>) -> (f32, f32) {
+    (position.x.into(), position.y.into())
+}
+
+/// An element at `rect` of the window, as a child of the one at `parent`.
+fn placed(rect: TileRect, parent: TileRect) -> gpui_kit::Div {
+    div()
+        .absolute()
+        .left(px(rect.x - parent.x))
+        .top(px(rect.y - parent.y))
+        .w(px(rect.w))
+        .h(px(rect.h))
+}
+
+/// Has the pointer look on `element` as it does on a gutter of a split laid out along `axis`.
+fn resizes<E: Styled>(element: E, axis: SplitAxis) -> E {
+    match axis {
+        SplitAxis::Row => element.cursor_col_resize(),
+        SplitAxis::Col => element.cursor_row_resize(),
+    }
+}

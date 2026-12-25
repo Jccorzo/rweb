@@ -912,8 +912,11 @@ Nothing is on crates.io; every crate has `publish = false`.
     with the cookies a link carries. The links of an HTML page cannot be read.
 - `apps/rweb-browser`: the window draws every square of a desk's stage, each with its own header,
   prompts and page (`docs/BROWSER.md`, "The stage in the window"). The buttons in a header show its square
-  alone, bring the tabs in the bar beside it and put it in the bar, and a click on a tab in the bar brings
-  it on the stage:
+  alone, bring the tabs in the bar beside it and put it in the bar, and the pointer does the rest:
+  - `drag`: a tab is dragged by its pill in the bar, or a square by its header, to an edge of a square, to
+    its middle or onto the bar, with a mark where it will be. A gutter follows the pointer, and the bar goes
+    to the edge of the window it is dragged to. Escape gives up what is dragged. A double click on a header
+    is for one square alone and back, and one beside the squares spreads them evenly;
   - `BrowserWindow::apply_stage` makes a move, and pages, web views, timers and the keyboard focus
     follow. A page stays as it is wherever its square goes, a field with its caret and a menu too;
   - a press makes its square the active one, and Tab goes from one square into the next;
