@@ -479,12 +479,21 @@ impl Tabs {
     }
 
     /// Opens an empty conversation with the service of the one in tab `tab`, in a square beside it, for
-    /// when that one takes no more questions. It leaves out what that one leaves out, and is told nothing
-    /// of it: it may be of one that is off limits.
+    /// when that one takes no more questions. It begins anew: it leaves out what that one leaves out, and
+    /// that one too, until the user has it take that in ([`StageMove::ToggleContext`]). `tab` may be of a
+    /// conversation that is off limits.
     pub fn start_another(&mut self, tab: TabKey) -> Result<Launched, NotLaunched> {
         let conversation = self.tab(tab).and_then(BrowserTab::conversation);
         let service = conversation.ok_or(NotLaunched::NotThere)?.service().clone();
-        self.open_after(tab, LaunchTarget::Ask(service))
+        let mut launched = self.open_after(tab, LaunchTarget::Ask(service))?;
+        for (reader, _) in &launched.opens {
+            let leave_out = StageMove::ToggleContext {
+                reader: *reader,
+                square: tab,
+            };
+            self.go_on(leave_out, &mut launched.moved)?;
+        }
+        Ok(launched)
     }
 
     /// The question the conversation of tab `tab` began with, to be asked of another service

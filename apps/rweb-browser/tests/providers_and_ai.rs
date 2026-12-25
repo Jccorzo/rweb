@@ -1219,11 +1219,35 @@ fn another_conversation_leaves_out_what_the_one_before_did() {
     assert_eq!((w.squares().len(), w.active()), (3, another));
     let conversation = w.tabs.tab(another).unwrap().conversation().unwrap();
     assert!(conversation.turns().is_empty());
-    // Neither the square nor what the one before was told of it.
-    assert_eq!(w.state(another, bank), ChipState::Muted);
-    assert_eq!(w.state(another, talk), ChipState::HoldsMuted);
+    // Neither the square nor the one before, whatever that was told.
+    for tab in [bank, talk] {
+        assert_eq!(w.state(another, tab), ChipState::Muted);
+    }
     w.follow_up(another, "What is open?", "Nothing.");
-    assert!(!w.sent_since(before).contains("4711"));
+    let sent = w.sent_since(before);
+    assert!(
+        !sent.contains("4711") && !sent.contains("How much"),
+        "{sent}"
+    );
+    // The user can have it take both in again: the one before with the square, which it was told of.
+    w.leave_out(another, talk);
+    assert_eq!(w.state(another, talk), ChipState::HoldsMuted);
+    w.leave_out(another, bank);
+    for tab in [bank, talk] {
+        assert_eq!(w.state(another, tab), ChipState::Goes);
+    }
+    let before = w.service.asked().len();
+    w.follow_up(another, "And now?", "4711 EUR.");
+    let sent = w.sent_since(before);
+    assert!(sent.contains("4711") && sent.contains("How much"), "{sent}");
+    // Where the one before leaves out nothing, it is all that is left out.
+    let third = w.tabs.start_another(another).unwrap().opens[0].0;
+    assert_eq!(w.state(third, bank), ChipState::Goes);
+    assert_eq!(w.state(third, another), ChipState::Muted);
+    let before = w.service.asked().len();
+    w.follow_up(third, "What is open?", "Nothing.");
+    let sent = w.sent_since(before);
+    assert!(sent.contains("4711") && !sent.contains("And now"), "{sent}");
     // So does another service that is opened beside it, but not beside another square.
     let local = w.ai(ProviderId::Local);
     let beside = w.tabs.open_ai_beside(Some(talk), local.clone()).unwrap();
