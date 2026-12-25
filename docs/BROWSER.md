@@ -897,7 +897,8 @@ closed, web views shown and hidden, timers set, a search result loaded.
   square, which goes to the bar, so the stage stays arranged as it is (`Desks::to_show`); with command
   (control on Linux) held it comes beside the squares. A click on a dot brings that desk to the front, with
   its squares and what was active on it. A double click on a header shows its square alone, and the next one
-  puts the stage back as it was. A double click beside the squares spreads them evenly; on an empty stage it
+  puts the stage back as it was. A double click beside the squares spreads them evenly, but for a narrow
+  window, which shows them even anyway; on an empty stage it
   puts back what was there before, or brings the tabs in the bar. The button that closes a tab does nothing
   for the second of two quick clicks when the first was on something else, which may have brought the
   button under the pointer. The right button on a pill or on a page has a

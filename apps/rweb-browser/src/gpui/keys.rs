@@ -597,7 +597,7 @@ impl BrowserWindow {
 
     /// The move of the stage that `command` is now, if anything would come of it. The squares are where
     /// the desks have them by now, which the last frame need not have drawn.
-    fn stage_move(&self, command: StageCommand, window: &Window) -> Option<StageMove> {
+    pub(super) fn stage_move(&self, command: StageCommand, window: &Window) -> Option<StageMove> {
         command.to_move(self.tabs.desks(), &self.layout_now(window).rects)
     }
 
