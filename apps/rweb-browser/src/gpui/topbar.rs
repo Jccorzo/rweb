@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Bounds, BoxShadow, ClickEvent, Context, Hsla, Pixels, Rgba, ScrollHandle,
+    AnyElement, App, Bounds, BoxShadow, ClickEvent, Context, Hsla, Pixels, Rgba, ScrollHandle,
     SharedString, TestSupportExt as _, Window, canvas, div, px, rgba,
 };
 
@@ -93,9 +93,13 @@ impl BrowserWindow {
             .pills
             .retain(|tab, _| tabs.contains(tab));
         self.bring_pill_into_sight(&tabs, window, cx);
+        let far = self.far_pills(&tabs, edge.is_side());
         let pills: Vec<AnyElement> = tabs
             .iter()
-            .filter_map(|tab| self.render_pill(*tab, edge.is_side(), now, cx))
+            .filter_map(|tab| match far.get(tab) {
+                Some(at) => Some(self.room_of_pill(*tab, *at)),
+                None => self.render_pill(*tab, edge.is_side(), now, cx),
+            })
             .collect();
         let row = div()
             .id("pills")
@@ -160,6 +164,51 @@ impl BrowserWindow {
             .child(line)
             .child(noted(&self.places, 0., |places, bar| places.bar = bar))
             .into_any_element()
+    }
+
+    /// Which pills of `tabs` are so far out of sight that none of them is made in this frame, and where each
+    /// was in the last one. The others are in the part of the row that shows or within one more length of it,
+    /// or as near the pill of the active tab, or the one the keyboard has: the row may be scrolled to that in
+    /// this very frame, and Tab goes on from it. One that was not drawn yet, or while the bar was a row and is
+    /// a rail now, is made to know its size.
+    fn far_pills(&self, tabs: &[TabKey], rail: bool) -> BTreeMap<TabKey, TileRect> {
+        let places = self.places.borrow();
+        let was_rail = places.bar.h > places.bar.w;
+        let Some(sight) = self.in_sight.filter(|_| was_rail == rail) else {
+            return BTreeMap::new();
+        };
+        let row = tile(self.bar_scroll.bounds());
+        let around = |at: TileRect| {
+            let (w, h) = (at.w + 2.0 * row.w, at.h + 2.0 * row.h);
+            TileRect::new(at.x - row.w, at.y - row.h, w, h)
+        };
+        let pill_of = |tab: TabKey| {
+            // One that was not drawn yet comes after those before it.
+            let before = tabs.iter().rev().skip_while(|t| **t != tab);
+            before.filter_map(|t| places.pills.get(t)).next().copied()
+        };
+        let held = sight.held.and_then(pill_of);
+        let near = [Some(row), pill_of(sight.active), held].map(|at| at.map(around));
+        let is_near = |at: TileRect| near.iter().flatten().any(|room| room.common(at).is_some());
+        let pills = tabs
+            .iter()
+            .filter_map(|tab| Some((*tab, *places.pills.get(tab)?)));
+        pills.filter(|(_, at)| !is_near(*at)).collect()
+    }
+
+    /// What is in the row for the pill of tab `id` while that is far out of sight ([`BrowserWindow::far_pills`]):
+    /// nothing, as large as the pill was `at`, so that the row is as long as with it. If it shows after all,
+    /// the row was scrolled far at once: then the pill is there with the next frame.
+    fn room_of_pill(&self, id: TabKey, at: TileRect) -> AnyElement {
+        let places = self.places.clone();
+        let note = move |at: Bounds<Pixels>, window: &mut Window, _: &mut App| {
+            places.borrow_mut().pills.insert(id, tile(at));
+            if at.intersects(&window.content_mask().bounds) {
+                window.request_animation_frame();
+            }
+        };
+        let room = canvas(note, |_, (), _, _| ()).flex_none();
+        room.w(px(at.w)).h(px(at.h)).into_any_element()
     }
 
     /// Scrolls the row of pills to the one the keyboard came to, or to that of the active tab when that is

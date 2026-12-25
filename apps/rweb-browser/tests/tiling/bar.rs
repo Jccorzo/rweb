@@ -1353,7 +1353,11 @@ async fn a_long_row_of_tabs_scrolls_the_active_one_into_sight(cx: &mut TestAppCo
     };
     let shows_now = |h: &Harness, cx: &mut TestAppContext, tab: TabKey| {
         h.frame(cx, |w, _| {
-            let (row, pill) = (w.find("pills").bounds(), pill(w, tab).bounds());
+            // One far out of sight is not even made.
+            let Some(pill) = w.try_find(("pill", tab)).map(|pill| pill.bounds()) else {
+                return false;
+            };
+            let row = w.find("pills").bounds();
             let whole = |from: Pixels, to, all_from, all_to| from >= all_from && to <= all_to;
             whole(pill.left(), pill.right(), row.left(), row.right())
                 && whole(pill.top(), pill.bottom(), row.top(), row.bottom())
@@ -2803,6 +2807,107 @@ async fn cards_land_on_their_own_pills_when_the_row_is_scrolled_for_another(
         stage(&h, cx, StageMove::Close(new));
         assert_eq!(h.update(cx, |w, _| w.tabs().len()), tabs.len() + more.len());
     }
+}
+
+#[gpui_kit::test]
+async fn only_the_pills_that_show_soon_are_made(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft"]).await;
+    let first = tabs[0];
+    h.update(cx, |w, cx| {
+        for _ in 0..80 {
+            w.apply_stage(StageMove::OpenGroup(1), cx).unwrap();
+        }
+    });
+    rest(&h, cx);
+    let all: Vec<TabKey> = h.update(cx, |w, _| w.tabs().desks().current().tabs().collect());
+    let last = *all.last().unwrap();
+    let next = |h: &Harness, cx: &mut TestAppContext| {
+        h.frame(cx, |w, cx| w.simulate_next_frame(cx));
+        cx.run_until_parked();
+    };
+    // Which are made; and every one that shows is, with the frame it shows in.
+    let made = |h: &Harness, cx: &mut TestAppContext| -> Vec<TabKey> {
+        let places = h.update(cx, |w, _| w.bar_places().pills);
+        assert_eq!(places.len(), all.len());
+        h.frame(cx, |w, _| {
+            let row = tile(w.find("pills").bounds());
+            let made = all
+                .iter()
+                .filter(|tab| w.try_find(("pill", **tab)).is_some());
+            let made: Vec<TabKey> = made.copied().collect();
+            for (tab, at) in places {
+                assert!(
+                    made.contains(&tab) || row.common(at).is_none(),
+                    "{tab} at {at:?}"
+                );
+            }
+            made
+        })
+    };
+    let scroll = |h: &Harness, cx: &mut TestAppContext, y: f32| {
+        let by = ScrollDelta::Pixels(point(px(0.), px(y)));
+        h.frame(cx, |w, cx| w.scroll("pills", by, cx));
+        h.frame(cx, |_, _| ());
+    };
+    // How often the wheel is turned a little first, and how far it then is at once, in a row and in a rail.
+    for (edge, times, far) in [(DockEdge::Top, 8, 2000.), (DockEdge::Left, 3, 1000.)] {
+        resize(&h, cx, 1000., 500.);
+        stage(&h, cx, StageMove::SetDockEdge(edge));
+        stage(&h, cx, StageMove::Focus(last));
+        next(&h, cx);
+        rest(&h, cx);
+        let few = made(&h, cx);
+        assert!(few.contains(&last) && !few.contains(&first));
+        assert!(few.len() < all.len() / 2, "{edge:?}: {}", few.len());
+        // Each has as much room as when it was made, so they are where they would be.
+        let lengths = |h: &Harness, cx: &mut TestAppContext| -> Vec<(f32, f32)> {
+            let places = h.update(cx, |w, _| w.bar_places().pills);
+            let sizes = all.iter().map(|tab| (places[tab].w, places[tab].h));
+            sizes.collect()
+        };
+        let was = lengths(&h, cx);
+        // Turning the wheel, the ones in sight are always there, and so is the active one.
+        for _ in 0..times {
+            scroll(&h, cx, 350.);
+            assert!(made(&h, cx).contains(&last), "{edge:?}");
+        }
+        // Turned far at once there are some that were not made: the window asks for one more frame.
+        let told = Rc::new(Cell::new(0));
+        let count = told.clone();
+        let watch = cx.update(|cx| cx.observe(&h.view, move |_, _| count.set(count.get() + 1)));
+        scroll(&h, cx, far);
+        told.set(0);
+        cx.update_window(h.window, |_, w, cx| w.simulate_next_frame(cx))
+            .unwrap();
+        assert!(told.get() > 0, "{edge:?}");
+        drop(watch);
+        made(&h, cx);
+        scroll(&h, cx, 50_000.);
+        next(&h, cx);
+        assert!(made(&h, cx).contains(&first), "{edge:?}");
+        assert_eq!(lengths(&h, cx), was, "{edge:?}");
+        // The row goes to the tab that is called, with the pills beside it.
+        stage(&h, cx, StageMove::Solo(first));
+        begin(&h, cx, StageMove::Solo(last));
+        assert!(made(&h, cx).contains(&all[all.len() - 2]), "{edge:?}");
+        next(&h, cx);
+        assert_eq!(made(&h, cx), few, "{edge:?}");
+    }
+    // What the keyboard is on is made, wherever the row was scrolled to since, and what is beside it.
+    resize(&h, cx, 1000., 500.);
+    stage(&h, cx, StageMove::SetDockEdge(DockEdge::Top));
+    stage(&h, cx, StageMove::Solo(last));
+    tab_on_to(&h, cx, ("pill", all[1]));
+    next(&h, cx);
+    scroll(&h, cx, -50_000.);
+    next(&h, cx);
+    let few = made(&h, cx);
+    assert!(
+        [all[0], all[1], all[2], last]
+            .iter()
+            .all(|tab| few.contains(tab))
+    );
 }
 
 #[gpui_kit::test]
