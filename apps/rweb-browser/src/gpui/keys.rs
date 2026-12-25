@@ -1016,7 +1016,7 @@ impl BrowserWindow {
         }
         let tab = self.tabs.active_mut();
         let Some(node) = tab.shortcut(&stroke(&event.keystroke, cx)) else {
-            return;
+            return self.link_key(id, event, window, cx);
         };
         cx.stop_propagation();
         if event.is_held {
@@ -1025,6 +1025,27 @@ impl BrowserWindow {
         match tab.link_at(node) {
             Some(href) => self.follow_page_link(id, node, &href, cx),
             None => self.click_page(id, node, cx),
+        }
+    }
+
+    /// The page of tab `id` has the keys and did not bind this one: Enter with the secondary key held, on a
+    /// link of it, opens that beside its square, as a click with the key held does.
+    fn link_key(
+        &mut self,
+        id: TabKey,
+        event: &KeyDownEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !is_pressed("secondary-enter", &event.keystroke, cx) {
+            return;
+        }
+        let node = self.ui.get(&id).and_then(|ui| ui.focus.node(window, cx));
+        let link = node.and_then(|node| Some((node, self.tabs.tab(id)?.link_at(node)?)));
+        let Some((node, href)) = link else { return };
+        cx.stop_propagation();
+        if !event.is_held {
+            self.page_link_clicked(id, node, &href, true, cx);
         }
     }
 

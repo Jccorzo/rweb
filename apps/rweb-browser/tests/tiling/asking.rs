@@ -1,7 +1,7 @@
 //! Conversations with AI services in the window, against a service on a loopback port: what opens for a
 //! question, how its answer is drawn, what ends its request, and the field of the next one.
 
-use gpui_kit::{Modifiers, ScrollDelta, point};
+use gpui_kit::{KeyDownEvent, Keystroke, Modifiers, ScrollDelta, point};
 use rweb::doc::{DocBlock, Document, InlineSpan};
 use rweb_browser::ai::{AiConversation, AiError, AiExchange};
 use rweb_browser::gpui::{AskSelection, Look, SearchSelection, ToggleMenu};
@@ -1349,9 +1349,12 @@ async fn a_link_with_the_modifier_or_the_middle_button_opens_beside(cx: &mut Tes
                     link => place(&h, cx, from, link).center(),
                 };
                 click_with(&h, cx, at, button, modifiers);
-                let opened = active(&h, cx);
-                assert!(![page, article].contains(&opened), "{link} {button:?}");
-                assert_eq!(on_screen(&h, cx).len(), 3);
+                let mut there = on_screen(&h, cx);
+                assert_eq!(there.len(), 3, "{link} {button:?}");
+                there.retain(|tab| ![page, article].contains(tab));
+                let opened = there[0];
+                // The user goes on where they read, with the keys too.
+                assert_eq!(active(&h, cx), from, "{link} {button:?}");
                 assert_eq!(is_locked(&h, cx, opened), locked);
                 shows(&h, cx, opened, "What it leads to").await;
                 assert_eq!(path(&h, cx, opened), to);
@@ -1376,6 +1379,67 @@ async fn a_link_with_the_modifier_or_the_middle_button_opens_beside(cx: &mut Tes
     click_with(&h, cx, at, MouseButton::Left, Modifiers::none());
     shows(&h, cx, page, "Here").await;
     assert_eq!(on_screen(&h, cx).len(), 2);
+}
+
+#[gpui_kit::test]
+async fn enter_with_the_modifier_opens_a_link_beside_unless_the_page_has_the_key(
+    cx: &mut TestAppContext,
+) {
+    let server = scripted::Server::default();
+    let h = window_with(cx, &server, ProviderRegistry::default(), Rc::new(NoKeys));
+    let first = document(&h, cx, &server, "/first", &["The first"]).await;
+    fixture::serve(&server, "/links", "/links", CapabilityMask::EMPTY);
+    let page = beside(&h, cx, "/links").await;
+    server.answer("/b", lines("/b", &["What it leads to"], &[]));
+    // With nothing of the page in focus there is nothing to open.
+    h.press(cx, "secondary-enter", 1);
+    assert_eq!(on_screen(&h, cx), [first, page]);
+    while !focused(&h, cx, page, "next") {
+        h.press(cx, "tab", 1);
+    }
+    h.press(cx, "secondary-enter", 1);
+    let [_, _, opened] = on_screen(&h, cx)[..] else {
+        panic!("three squares");
+    };
+    shows(&h, cx, opened, "What it leads to").await;
+    assert_eq!(
+        (active(&h, cx), path(&h, cx, page)),
+        (page, "/links".into())
+    );
+    assert!(focused(&h, cx, page, "next"), "and goes on there");
+    // Any other key held with it is another key.
+    for keys in ["secondary-shift-enter", "alt-enter"] {
+        h.press(cx, keys, 1);
+        assert_eq!(on_screen(&h, cx).len(), 3, "{keys}");
+    }
+    // Nor does it open one after the other while it is held down.
+    h.frame(cx, |w, cx| {
+        let os = cx.platform_info().os;
+        let held = KeyDownEvent {
+            keystroke: Keystroke::parse_with_os("secondary-enter", os).unwrap(),
+            is_held: true,
+            prefer_character_input: false,
+        };
+        w.dispatch_event(held.to_platform_input(), cx);
+    });
+    drawn(&h, cx);
+    assert_eq!(on_screen(&h, cx).len(), 3);
+    stage(&h, cx, StageMove::Close(opened));
+
+    // One that the page bound is the page's, on a link too.
+    fixture::serve_page(&server, "/keys", "/keys", CapabilityMask::EMPTY);
+    stage(&h, cx, StageMove::Focus(page));
+    go(&h, cx, "/keys");
+    h.ready(cx).await;
+    while !focused(&h, cx, page, "card") {
+        h.press(cx, "tab", 1);
+    }
+    h.press(cx, "secondary-enter", 1);
+    h.until(cx, "the page's own", |w, _| {
+        text_in(w, page, "told") == "send "
+    })
+    .await;
+    assert_eq!(on_screen(&h, cx), [first, page]);
 }
 
 #[gpui_kit::test]
