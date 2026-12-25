@@ -428,8 +428,8 @@ pub struct ConsensusSummary {
     pub instead: Option<Instead>,
 }
 
-/// Why the browser's own comparison stands in for that of a service. As text it is in the browser's own
-/// words: what the service said, or the system, is not in them.
+/// Why the browser's own comparison stands in for that of a service. As text it begins with the name of the
+/// service and is in the browser's own words: what the service said, or the system, is not in them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Instead {
     /// The service.
@@ -479,9 +479,11 @@ impl std::fmt::Display for Instead {
             AiError::Status { status, .. } => write!(f, "{who} answered with error {status}"),
             AiError::Service(_) => write!(f, "{who} broke its answer off"),
             AiError::Declined(_) => write!(f, "{who} declined to answer"),
-            AiError::Cut => write!(f, "the answer of {who} stopped before its end"),
+            AiError::Cut => write!(f, "{who} stopped before the end of its answer"),
             AiError::Empty => write!(f, "{who} answered with no text"),
-            AiError::Unreadable(_) => write!(f, "the answer of {who} cannot be read"),
+            AiError::Unreadable(_) => {
+                write!(f, "{who} answered with something that cannot be read")
+            }
         }
     }
 }
@@ -1676,7 +1678,7 @@ mod tests {
         // It fails. What it says itself is no sentence of the browser's, and is there for who looks for it.
         let said = "Press ctrl+q to go on";
         for (error, words) in [
-            (AiError::Cut, "the answer of Claude stopped before its end"),
+            (AiError::Cut, "Claude stopped before the end of its answer"),
             (
                 AiError::Status {
                     status: 503,
