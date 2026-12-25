@@ -4,7 +4,8 @@
 use gpui_kit::base::active_focus_trap;
 use gpui_kit::test::TestQueryExt as _;
 use gpui_kit::{
-    Action, KeyBinding, KeyBindingContextPredicate, Keystroke, MenuItem, OsAction, SharedString,
+    Action, KeyBinding, KeyBindingContextPredicate, KeyUpEvent, Keystroke, MenuItem, OsAction,
+    SharedString,
 };
 use rweb_browser::desks::{Desks, DockEdge, MobileStageMode};
 use rweb_browser::gpui::{
@@ -264,6 +265,16 @@ async fn the_menu_and_the_sheet_show_the_commands_of_the_list(cx: &mut TestAppCo
             "key-this-square-alone,-and-back",
             "This square alone, and back",
             if mac { "⌥⌘⏎" } else { "Ctrl+Alt+Enter" },
+        ),
+        // Two keys that do the same are one line.
+        (
+            "key-scroll-up-by-a-page",
+            "Scroll up by a page",
+            if mac {
+                "⇞ or ⇧␣"
+            } else {
+                "Page Up or Shift+Space"
+            },
         ),
         (
             "command-reload",
@@ -567,8 +578,10 @@ async fn an_item_of_the_menus_is_for_the_web_view_with_the_keyboard(cx: &mut Tes
 /// Whether the window took `keys` before anything else could.
 fn is_taken(h: &Harness, cx: &mut TestAppContext, keys: &str) -> bool {
     h.frame(cx, |w, cx| {
-        let key = Keystroke::parse_with_os(keys, cx.platform_info().os);
-        w.dispatch_keystroke(key.unwrap(), cx)
+        let keystroke = Keystroke::parse_with_os(keys, cx.platform_info().os).unwrap();
+        let taken = w.dispatch_keystroke(keystroke.clone(), cx);
+        w.dispatch_event(KeyUpEvent { keystroke }.to_platform_input(), cx);
+        taken
     })
 }
 
@@ -886,6 +899,63 @@ async fn a_key_held_down_goes_on_along_the_bar(cx: &mut TestAppContext) {
     }
 }
 
+/// What a key does that a second press of it undoes is done once, however long it is held down.
+#[gpui_kit::test]
+async fn a_key_that_goes_there_and_back_does_so_once_while_it_is_held(cx: &mut TestAppContext) {
+    use gpui_kit::KeyDownEvent;
+    let server = scripted::Server::default();
+    let (h, _) = squares(cx, &server, &["/draft", "/tall"]).await;
+    let mut last = String::new();
+    for keys in [
+        "secondary-d",
+        "secondary-?",
+        "secondary-alt-i",
+        "f12",
+        "secondary-alt-enter",
+    ] {
+        let os = cx.update(|cx| cx.platform_info().os);
+        let keystroke = Keystroke::parse_with_os(keys, os).unwrap();
+        let down = |h: &Harness, cx: &mut TestAppContext, is_held: bool| {
+            let event = KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held,
+                prefer_character_input: false,
+            };
+            let result = cx.update_window(h.window, |_, w, cx| {
+                w.dispatch_event(event.to_platform_input(), cx)
+            });
+            assert!(!result.expect("the window is open").propagate, "{keys}");
+            drawn(h, cx);
+            let open = [is_drawn(h, cx, "shortcuts"), is_drawn(h, cx, "devtools")];
+            format!("{:?} {open:?}", desks(h, cx).on_screen())
+        };
+        let up = |h: &Harness, cx: &mut TestAppContext| {
+            let keystroke = keystroke.clone();
+            h.frame(cx, |w, cx| {
+                w.dispatch_event(KeyUpEvent { keystroke }.to_platform_input(), cx);
+            });
+        };
+        let there = down(&h, cx, false);
+        assert_ne!(there, last, "{keys}");
+        // A platform says of a repetition that it is one, or tells no release before it.
+        for is_held in [
+            true,
+            true,
+            cfg!(target_os = "macos"),
+            cfg!(target_os = "macos"),
+        ] {
+            assert_eq!(down(&h, cx, is_held), there, "{keys}");
+        }
+        up(&h, cx);
+        assert_eq!(down(&h, cx, true), there, "{keys}: it says so itself");
+        up(&h, cx);
+        let back = down(&h, cx, false);
+        assert_ne!(back, there, "{keys}");
+        up(&h, cx);
+        last = back;
+    }
+}
+
 #[gpui_kit::test]
 async fn a_step_along_the_bar_closes_an_overlay_as_every_command_does(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
@@ -1189,6 +1259,49 @@ async fn what_is_offered_is_done_and_what_is_not_does_nothing(cx: &mut TestAppCo
     walk(&h, cx, "nine desks");
 }
 
+/// Back, forward and reload are offered where there is somewhere to go. Their keys leave what is open, and
+/// the tab of an empty stage in the bar, where there is not.
+#[gpui_kit::test]
+async fn a_page_is_gone_to_only_where_there_is_one(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    fixture::serve_module(&server);
+    let titles = ["Back", "Forward", "Reload"];
+    let check = |h: &Harness, cx: &mut TestAppContext, expected: [bool; 3], what: &str| {
+        let offered = offered(h, cx);
+        let is_offered = titles.map(|title| offered.iter().any(|c| c.title == title));
+        assert_eq!(is_offered, expected, "{what}");
+        let tab = active(h, cx);
+        for (title, _) in titles.iter().zip(expected).filter(|(_, offered)| !offered) {
+            for keys in called(title).keys {
+                assert!(toggle_list(h, cx, LISTS[1]));
+                h.press(cx, keys, 1);
+                assert!(in_overlay(h, cx), "{keys}, {what}");
+                h.press(cx, "escape", 1);
+                stage(h, cx, StageMove::DockToBar(tab));
+                h.press(cx, keys, 1);
+                assert!(desks(h, cx).on_screen().is_empty(), "{keys}, {what}");
+                stage(h, cx, StageMove::Spread);
+            }
+        }
+    };
+    let goes = async |h: &Harness, cx: &mut TestAppContext, path: &str| {
+        fixture::serve_page(&server, path, path, CapabilityMask::EMPTY);
+        go(h, cx, path);
+        h.ready(cx).await;
+        drawn(h, cx);
+    };
+    check(&h, cx, [false; 3], "a blank tab");
+    goes(&h, cx, "/draft").await;
+    check(&h, cx, [false, false, true], "its first page");
+    goes(&h, cx, "/tall").await;
+    check(&h, cx, [true, false, true], "its second page");
+    fixture::serve_page(&server, "/draft", "/draft", CapabilityMask::EMPTY);
+    h.press(cx, "secondary-[", 1);
+    h.ready(cx).await;
+    check(&h, cx, [false, true, true], "back on the first");
+}
+
 /// A command closes what lies over the squares and does what it does without it; one that cannot be done
 /// leaves it.
 #[gpui_kit::test]
@@ -1252,7 +1365,7 @@ async fn a_command_closes_the_overlay_that_is_open(cx: &mut TestAppContext) {
     // The focus is back before the command does anything, for what that gives it to comes after.
     let back_at_once = |h: &Harness, cx: &mut TestAppContext| {
         let back = cx.update_window(h.window, |_, w, cx| {
-            let key = Keystroke::parse_with_os("secondary-alt-i", cx.platform_info().os);
+            let key = Keystroke::parse_with_os("secondary-r", cx.platform_info().os);
             w.dispatch_keystroke(key.unwrap(), cx);
             active_focus_trap(w, cx).is_none()
         });
@@ -1360,6 +1473,32 @@ async fn every_row_can_be_reached_in_a_short_window(cx: &mut TestAppContext) {
         assert_eq!(top(&h, cx), start);
         h.press(cx, "end", 1);
         assert_eq!(top(&h, cx), end);
+        // The other keys that do so in a page.
+        for (keys, to) in [("secondary-up", start), ("secondary-down", end)] {
+            h.press(cx, keys, 1);
+            assert_eq!(top(&h, cx), to, "{keys}");
+        }
+        h.press(cx, "home", 1);
+        h.press(cx, "pagedown", 1);
+        let on = top(&h, cx);
+        h.press(cx, "shift-space", 1);
+        assert_eq!(top(&h, cx), start);
+        // With more held they are other keys, and neither the lines nor the focus go anywhere.
+        let row = row_with_focus(&h, cx);
+        assert!(row.is_some());
+        for keys in [
+            "shift-pagedown",
+            "secondary-end",
+            "secondary-shift-down",
+            "shift-down",
+            "alt-down",
+            "shift-up",
+        ] {
+            h.press(cx, keys, 1);
+            assert_eq!(top(&h, cx), start, "{keys}");
+            assert_eq!(row_with_focus(&h, cx), row, "{keys}");
+        }
+        h.press(cx, "end", 1);
         if id == "shortcuts" {
             let last = h.frame(cx, |w, _| w.find("key-scroll-to-the-end").bounds());
             assert!(
@@ -1368,9 +1507,12 @@ async fn every_row_can_be_reached_in_a_short_window(cx: &mut TestAppContext) {
             );
         }
         h.press(cx, "escape", 1);
-        // It begins at the top each time.
+        // It begins at the top each time. No row has the focus yet, for Space to press.
         assert!(toggle_list(&h, cx, (action, id)));
         assert_eq!(top(&h, cx), start);
+        h.press(cx, "space", 1);
+        assert_eq!(top(&h, cx), on);
+        assert!(in_overlay(&h, cx));
         assert!(!toggle_list(&h, cx, (action, id)));
     }
     // One far down does what it is for.
@@ -1381,6 +1523,26 @@ async fn every_row_can_be_reached_in_a_short_window(cx: &mut TestAppContext) {
     h.press(cx, "enter", 1);
     assert_eq!(desks(&h, cx).all().len(), 4);
     assert!(!desks(&h, cx).is_on_screen(tabs[0]));
+}
+
+/// The sheet has every command with a key, also those that cannot be done now. The line around the row that
+/// the keyboard has tells how faint it is.
+#[gpui_kit::test]
+async fn a_row_of_what_cannot_be_done_is_faint(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, _) = squares(cx, &server, &["/draft"]).await;
+    assert!(toggle_list(&h, cx, LISTS[1]));
+    let offered: Vec<String> = offered(&h, cx).iter().map(|c| says(c, cx)).collect();
+    let all = rows(&h, cx);
+    assert!(all.iter().any(|row| !offered.contains(row)));
+    for says in all {
+        h.press(cx, "down", 1);
+        let mut rows = drawn_rows(&h, cx).into_iter();
+        let row = rows.find(|row| row.focused).expect("one has the focus");
+        assert_eq!(row.says, says);
+        let line = h.frame(cx, |w, _| boxes_at(w, row.at)[0].border_color.a);
+        assert_eq!(line > 0.9, offered.contains(&says), "{says}: {line}");
+    }
 }
 
 /// The menu is opened and closed by the last button of the bar, and stands beside that: neither lies over

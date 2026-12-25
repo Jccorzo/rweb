@@ -351,6 +351,16 @@ pub const PLAIN_KEYS: &[PlainKey] = &[
     plain("secondary-down", "Scroll to the end", || Box::new(ScrollToBottom)),
 ];
 
+/// The keys that undo with a second press what they did with the first. One that is held down is pressed
+/// once, or what it does would come and go with every repetition.
+const THERE_AND_BACK: [&str; 5] = [
+    "secondary-d",
+    "secondary-?",
+    "secondary-alt-i",
+    "f12",
+    "secondary-alt-enter",
+];
+
 /// Every key the browser takes, with what it does.
 pub fn shortcuts() -> impl Iterator<Item = (&'static str, &'static str)> {
     let of_commands = COMMANDS
@@ -400,6 +410,32 @@ fn unnamed_keys() -> impl Iterator<Item = &'static str> {
 /// Whether the user pressed `keys`.
 fn is_pressed(keys: &str, pressed: &Keystroke, cx: &App) -> bool {
     keystroke(keys, cx).is_some_and(|k| k.key == pressed.key && k.modifiers == pressed.modifiers)
+}
+
+/// Whether `pressed` is a key of a command.
+fn is_of_command(pressed: &Keystroke, cx: &App) -> bool {
+    let mut keys = COMMANDS.iter().flat_map(|c| c.keys);
+    keys.any(|keys| is_pressed(keys, pressed, cx))
+}
+
+/// How `pressed` scrolls the lines of a menu or of the sheet, if it does: as it does a page, but for the
+/// two keys that go from one row to the next there.
+fn scrolls_lines(pressed: &Keystroke, cx: &App) -> Option<Key> {
+    let mut plain = PLAIN_KEYS.iter();
+    let action = plain.find(|key| is_pressed(key.keys, pressed, cx))?.action;
+    let action = action();
+    let scrolls: [(&dyn Action, Key); 6] = [
+        (&ScrollPageUp, Key::PageUp),
+        (&ScrollBack, Key::PageUp),
+        (&ScrollPageDown, Key::PageDown),
+        (&ScrollOn, Key::PageDown),
+        (&ScrollToTop, Key::Start),
+        (&ScrollToBottom, Key::End),
+    ];
+    let scrolls = scrolls
+        .into_iter()
+        .find(|(does, _)| does.partial_eq(&*action));
+    scrolls.map(|(_, key)| key)
 }
 
 /// The edit command a keystroke names (the title of its item in the Edit menu), for keys
@@ -635,13 +671,44 @@ impl BrowserWindow {
         }
         let k = &event.keystroke;
         let escapes = k.key == "escape" && !k.modifiers.modified();
-        self.key_of_web_view(k, window, cx)
+        self.key_there_and_back(k, cx)
+            || self.key_of_web_view(k, window, cx)
             || self.key_taken(k, window, cx)
             // While something is dragged there are its own way out and the commands, and nothing is typed.
-            || (self.drag.is_moving() && !escapes && !k.modifiers.secondary(cx))
+            || (self.drag.is_moving() && !escapes && !is_of_command(k, cx))
             || (escapes && self.close_first(window, cx))
             || self.key_in_overlay(k, window, cx)
             || self.overlay_key(k, window, cx)
+    }
+
+    /// Key `k` was pressed: whether it is one of [`THERE_AND_BACK`]. What it does waits for the event, which
+    /// comes right after this and says whether the key is held ([`BrowserWindow::key_down`]).
+    fn key_there_and_back(&mut self, k: &Keystroke, cx: &App) -> bool {
+        let keys = THERE_AND_BACK.iter().find(|keys| is_pressed(keys, k, cx));
+        self.waits = keys.and_then(|keys| shortcut(keys));
+        self.waits.is_some()
+    }
+
+    /// A key went down in the window, before anything in it hears of that: does what waited for it unless
+    /// the key was down before, or what the page bound it to. Not every platform says of a press that it is
+    /// a repetition: there it is one until some key is released. On macOS, which says so, no release of a
+    /// key is told while command is held.
+    pub(super) fn key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = &event.keystroke.key;
+        let is_new = !event.is_held && self.down.as_ref() != Some(key);
+        if !cfg!(target_os = "macos") {
+            self.down = Some(key.clone());
+        }
+        match self.waits.take() {
+            Some(action) if is_new => window.dispatch_action(action, cx),
+            Some(_) => {}
+            None => self.page_key(event, window, cx),
+        }
     }
 
     /// Key `k` was pressed: whether it is one of the browser's that no page can name, which does what it
@@ -695,7 +762,13 @@ impl BrowserWindow {
     /// ([`BrowserWindow::render_overlay`]).
     fn key_in_overlay(&self, k: &Keystroke, window: &mut Window, cx: &mut App) -> bool {
         let has_lines = matches!(self.overlay, Some(Overlay::Menu | Overlay::Shortcuts));
-        if has_lines && !k.modifiers.modified() && self.rows.scroll(&k.key) {
+        // Space presses the row that has the focus.
+        let presses = k.key == "space" && !k.modifiers.modified() && self.rows.have_focus(window);
+        if has_lines
+            && !presses
+            && let Some(key) = scrolls_lines(k, cx)
+        {
+            self.rows.scroll(key);
             window.refresh();
             return true;
         }
@@ -1015,12 +1088,7 @@ impl BrowserWindow {
     /// A key pressed in the window: when the page has the focus and bound it, its node is
     /// activated as a click activates it, and the key goes no further. One held down does so
     /// once.
-    pub(super) fn page_key(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn page_key(&mut self, event: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) {
         // The page has the keys while the focus is in it, or nowhere: not while it is in a field
         // or a button of the browser's.
         let id = self.active_id();
@@ -1346,6 +1414,7 @@ mod tests {
         };
         let drags = |cx: &mut TestAppContext| view.update(cx, |w, _| w.drag.is_moving());
         press(cx, "secondary-l");
+        press(cx, "a");
         // Its only square is dragged about.
         view.update(cx, |w, _| {
             let desks = w.tabs.desks().clone();
@@ -1367,10 +1436,20 @@ mod tests {
         let typed = |cx: &mut TestAppContext| {
             view.update(cx, |w, cx| w.ui[&w.active_id()].url.read(cx).value())
         };
-        for keys in ["a", "enter", "tab", "alt-left", "shift-escape"] {
+        for keys in [
+            "a",
+            "enter",
+            "tab",
+            "alt-left",
+            "shift-escape",
+            "backspace",
+            "secondary-backspace",
+            "secondary-z",
+            "secondary-enter",
+        ] {
             press(cx, keys);
             assert!(drags(cx), "{keys}");
-            assert_eq!(typed(cx), "", "{keys}");
+            assert_eq!(typed(cx), "a", "{keys}");
         }
         for (keys, there) in [("secondary-alt-i", true), ("f12", false)] {
             press(cx, keys);
@@ -1380,6 +1459,8 @@ mod tests {
         press(cx, "escape");
         assert!(!drags(cx));
         press(cx, "a");
-        assert_eq!(typed(cx), "a");
+        assert_eq!(typed(cx), "aa");
+        press(cx, "secondary-z");
+        assert_ne!(typed(cx), "aa");
     }
 }

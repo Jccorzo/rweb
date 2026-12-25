@@ -98,6 +98,7 @@
 //! has the focus, and does what a click on its node does.
 //!
 //! While something is dragged, Escape gives that up, the commands work, and no other key does anything.
+//! A key that a second press undoes is one press however long it is held down.
 //!
 //! Escape closes one thing at a time, before anything that has the focus hears of it
 //! ([`crate::layers::Open::first`] says which): what is dragged is given up, the overlay closes, what the
@@ -527,6 +528,11 @@ pub struct BrowserWindow {
     unplaced: bool,
     /// The rows of the menu or of the sheet of shortcuts, while that is open.
     rows: Rows,
+    /// What a key does that may be held down, until the event says whether it is
+    /// ([`BrowserWindow::key_down`]).
+    waits: Option<Box<dyn Action>>,
+    /// The key that went down last, until one is released, where the platform tells that.
+    down: Option<String>,
     /// Where the squares were in the last frame ([`BrowserWindow::stage_layout`]).
     layout: StageLayout,
     /// Where the bar and its pills were ([`BrowserWindow::bar_places`]): written as they are drawn.
@@ -565,6 +571,8 @@ impl BrowserWindow {
         let subscriptions = vec![
             cx.subscribe_in(&find_input, window, Self::on_find_event),
             keys,
+            // The release of a key is another window's then.
+            cx.observe_window_activation(window, |w, _, _| w.down = None),
         ];
         // Answers of pages driven by their server are bounded by the window's timer.
         let executor = cx.background_executor().clone();
@@ -611,6 +619,8 @@ impl BrowserWindow {
             overlay_focus: cx.focus_handle(),
             unplaced: false,
             rows: Rows::default(),
+            waits: None,
+            down: None,
             layout: StageLayout::default(),
             places: Rc::default(),
             bar_scroll: ScrollHandle::new(),
@@ -1325,9 +1335,8 @@ impl Render for BrowserWindow {
             .on_action(cx.listener(|this, _: &ScrollToBottom, window, cx| {
                 this.scroll_key(Key::End, false, window, cx)
             }))
-            .capture_key_down(cx.listener(|this, event, window, cx| {
-                this.page_key(event, window, cx);
-            }))
+            .capture_key_down(cx.listener(Self::key_down))
+            .capture_key_up(cx.listener(|this, _, _, _| this.down = None))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
                 if !this.close_first(window, cx) {
                     cx.propagate();

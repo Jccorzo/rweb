@@ -25,6 +25,7 @@ use super::stage::window_rect;
 use super::theme::{BAR_PX, HEADER_PX, of_chrome};
 use crate::desks::DockEdge;
 use crate::layers::Overlay;
+use crate::scroll::Key;
 use crate::web::TabKey;
 
 /// How far an overlay is from the left edge and the header of its square, and from an edge of the window that it would
@@ -140,21 +141,25 @@ impl Rows {
         }
     }
 
-    /// Scrolls the lines as key `key` scrolls a page: whether it does. Not all of them can have the
-    /// focus.
-    pub(super) fn scroll(&self, key: &str) -> bool {
+    /// Scrolls the lines as `key` scrolls a page. Not all of them can have the focus.
+    pub(super) fn scroll(&self, key: Key) {
         let page = self.scroll.bounds().size.height - px(2.0 * LINE_PX);
         let (at, end) = (self.scroll.offset().y, -self.scroll.max_offset().y);
         let to = match key {
-            "pageup" => at + page,
-            "pagedown" => at - page,
-            "home" => px(0.),
-            "end" => end,
-            _ => return false,
+            Key::LineUp => at + px(LINE_PX),
+            Key::LineDown => at - px(LINE_PX),
+            Key::PageUp => at + page,
+            Key::PageDown => at - page,
+            Key::Start => px(0.),
+            Key::End => end,
         };
         self.scroll
             .set_offset(point(px(0.), to.max(end).min(px(0.))));
-        true
+    }
+
+    /// Whether one of them has the focus.
+    pub(super) fn have_focus(&self, window: &Window) -> bool {
+        self.focus.values().any(|row| row.is_focused(window))
     }
 }
 
