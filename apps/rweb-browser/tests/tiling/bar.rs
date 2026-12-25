@@ -610,6 +610,31 @@ async fn a_connection_is_shown_as_protected_once_the_site_was_heard_from(cx: &mu
 }
 
 #[gpui_kit::test]
+async fn a_double_click_on_reload_reloads_once(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/tall"]).await;
+    let tab = tabs[0];
+    let button = at(&h, cx, tab, "reload").unwrap().center();
+    let (answer, _body) = scripted::Answer::fed();
+    server.answer("/tall", answer);
+    double_click_at(&h, cx, button);
+    cx.run_until_parked();
+    // The button that stops it stands there now.
+    assert_eq!(at(&h, cx, tab, "stop").unwrap().center(), button);
+    assert_eq!(server.requests_to("/tall"), 2);
+    // Nor does one on that load it again.
+    double_click_at(&h, cx, button);
+    cx.run_until_parked();
+    assert_eq!(at(&h, cx, tab, "reload").unwrap().center(), button);
+    assert_eq!(server.requests_to("/tall"), 2);
+    // Two clicks are two.
+    fixture::serve_page(&server, "/tall", "/tall", CapabilityMask::EMPTY);
+    press_at(&h, cx, button);
+    h.ready(cx).await;
+    assert_eq!(server.requests_to("/tall"), 3);
+}
+
+#[gpui_kit::test]
 async fn the_history_shows_for_the_pointer_and_for_the_keyboard(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
     let (h, tabs) = squares(cx, &server, &["/draft"]).await;

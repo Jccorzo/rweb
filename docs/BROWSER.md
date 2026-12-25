@@ -562,7 +562,8 @@ find bar, and the bar and the devtools drawer are the window's.
    that puts the square in the bar. Of several squares the active one has the header that is easiest to
    read. In a narrow one parts are left out, one after the other (`rweb_browser::header::HeaderRoom`):
    find and devtools, back, forward and reload, the button for the bar, that for the square alone, the
-   path, the security state. The badge, the host as far as it goes, and the lock are always there.
+   path, the security state. The badge, the host as far as it goes, and the lock are always there. The
+   second click of a double click on reload does not stop the load that the first one started.
 3. **URL bar.** Shows which engine shows the page (a badge, `Rust` or `HTML`), the security
    state (`https`, or `dev http` for plain HTTP to loopback), the host in bold and the path
    after it. A host with less room than it needs is cut at its beginning, for its end says whose site it is

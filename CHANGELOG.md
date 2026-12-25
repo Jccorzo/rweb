@@ -975,6 +975,7 @@ Nothing is on crates.io; every crate has `publish = false`.
   A notice is at most three lines and begins with the browser's words, not with an address.
 - `apps/rweb-browser`: `https` has the colour of a connection that is protected only once something came
   back from the site, and until then the badge says that there is no page yet (`EngineBadge::meaning`).
+- `apps/rweb-browser`: the second click of a double click on reload does not stop the load any more.
 - `apps/rweb-browser`: a press on a page's dialog closes a menu that is open in it, as a press on the
   page closes one that is open there.
 - `apps/rweb-browser`: going back to a tab gives the keyboard focus to what had it there, such as a

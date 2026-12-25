@@ -283,7 +283,12 @@ impl BrowserWindow {
         let beside_active = id != self.active_id() && self.tabs.desks().on_screen().len() > 1;
         let stop = loading.then(|| {
             sign_button("stop", "✕", "Stop", colors)
-                .on_click(cx.listener(move |this, _, _, cx| this.stop_in(id, cx)))
+                .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
+                    // The first click of a double click may have started this load.
+                    if !goes_on(click) {
+                        this.stop_in(id, cx);
+                    }
+                }))
                 .into_any_element()
         });
         // What stops a load stands where a reload does, and in a header without room for that behind
@@ -366,9 +371,14 @@ impl BrowserWindow {
 
     fn reload_button(&self, id: TabKey, cx: &Context<Self>) -> AnyElement {
         let colors = self.colors();
-        let reload = sign_button("reload", "↻", "Reload", colors).on_click(
-            cx.listener(move |this, _, _, cx| this.navigate_with(id, cx, BrowserTab::reload)),
-        );
+        let reload = sign_button("reload", "↻", "Reload", colors).on_click(cx.listener(
+            move |this, click: &ClickEvent, _, cx| {
+                // The first click of a double click may have stopped a load here.
+                if !goes_on(click) {
+                    this.navigate_with(id, cx, BrowserTab::reload);
+                }
+            },
+        ));
         on_hover(reload, true, colors).into_any_element()
     }
 
