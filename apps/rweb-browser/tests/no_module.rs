@@ -16,7 +16,9 @@ use rweb_browser::address::Address;
 use rweb_browser::embedder::BrowserEmbedder;
 use rweb_browser::guest::{FramePhase, GuestPhase, GuestStep};
 use rweb_browser::tab::{BrowserTab, LoadState, PageOutput, PageView, Producer};
+use rweb_browser::trouble::Trouble;
 use rweb_protocol::CapabilityMask;
+use rweb_runtime::tab::{NoGuest, TabError};
 use support::*;
 
 /// The page as its server drew it: a button.
@@ -114,7 +116,14 @@ fn a_page_with_no_module_is_not_run_and_a_reload_starts_over() {
         "{state:?}"
     );
     match tab.render() {
-        PageView::Error(e) => assert!(e.to_string().contains("cannot run here"), "{e}"),
+        PageView::Error(e) => {
+            assert_eq!(e, TabError::NoGuest(NoGuest::NotOffered));
+            let says = Trouble::failed(tab.asked().unwrap(), &e);
+            assert_eq!(
+                says.spoken(),
+                "This page cannot run here. app.test sent nothing that this browser can run."
+            );
+        }
         other => panic!("not the error page: {other:?}"),
     }
     assert!(

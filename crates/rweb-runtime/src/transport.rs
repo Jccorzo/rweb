@@ -12,9 +12,12 @@
 
 use std::cell::Cell;
 use std::fmt;
+use std::future::Future;
 use std::io::Read;
 use std::pin::Pin;
 use std::rc::Rc;
+use std::task::Poll;
+use std::time::Duration;
 
 use futures_core::Stream;
 use rweb::data::PageData;
@@ -29,6 +32,7 @@ use rweb_protocol::payload::{GuestInput, GuestModule, RouteHeader, ServerError, 
 use rweb_protocol::{Frame, FrameDecoder, FrameLimits, RpcName, SchemaHash};
 
 use crate::limits::RuntimeLimits;
+use crate::server_page::Timer;
 
 /// A boxed future that need not be `Send` (the runtime is single-threaded per tab).
 pub use rweb_host::LocalFuture;
@@ -187,9 +191,12 @@ pub enum FetchErrorKind {
     /// one that is not valid for that host or not trusted. The connection ended there, before anything
     /// of the request was sent on it.
     Certificate,
-    /// What came back is no answer that can be used: it is not HTTP, it is past a bound of the
-    /// fetcher, or it redirects in a circle, too often or to where no request may go.
+    /// What came back is no answer that can be used: it is not HTTP, or it is past a bound of the
+    /// fetcher, as far as that can tell (over HTTP/2 the native one takes some of it for `Other`).
     Unreadable,
+    /// The server sent the request on, and the fetcher does not go there: in a circle, once more than it
+    /// follows, or to where no request may go.
+    Redirect,
     /// Anything else: the connection was reset or closed too early, there is no way to the host, or the
     /// request cannot be sent.
     Other,
@@ -419,8 +426,9 @@ pub enum LoadError {
         status: u16,
         /// What was requested.
         url: String,
-        /// What the server says of it, if it sent its message with a page's status
-        /// ([`open_page`]). It is the server's text and not part of this error's.
+        /// What the server says of it, where a tab had that in time: the message of the
+        /// `SERVER_ERROR` a server answers a page that does not exist with. It is the server's text
+        /// and not part of this error's.
         message: Option<String>,
     },
     /// The response is not a frame stream (wrong `Content-Type`).
@@ -810,13 +818,13 @@ fn frame_kind(frame: &Frame) -> &'static str {
 }
 
 /// Opens the page at `path` on `origin`, as a navigation started in cookie context `site`.
-/// Any status but `200` fails as [`LoadError::Status`], whatever the body: of the frame stream a
+/// Any status but `200` fails as [`LoadError::Status`], whatever the body: the frame stream a
 /// server answers a page that does not exist or a bad request with (its `SERVER_ERROR` frame
-/// and that status) the message is read, and a body of any other kind is not. A loader that
-/// fails after the route header went out cannot change the status: its `SERVER_ERROR` frame
-/// comes in the `200` stream, which is read. A redirect the fetcher did not follow (to another
-/// origin) is [`LoadError::Redirect`]. The stream's [`PageStream::url`] says where the redirects
-/// the fetcher followed ended; one that ended on another origin is an error.
+/// and that status) is not read. A loader that fails after the route header went out cannot
+/// change the status: its `SERVER_ERROR` frame comes in the `200` stream, which is read. A
+/// redirect the fetcher did not follow (to another origin) is [`LoadError::Redirect`]. The
+/// stream's [`PageStream::url`] says where the redirects the fetcher followed ended; one that
+/// ended on another origin is an error.
 #[allow(clippy::too_many_arguments)]
 pub async fn open_page(
     fetcher: &dyn Fetcher,
@@ -863,6 +871,17 @@ pub(crate) async fn open_request(
     limits: &RuntimeLimits,
     stats: &TransferStats,
 ) -> Result<PageStream, LoadError> {
+    let response = answer_to(fetcher, origin, request, stats).await?;
+    page_in(response, limits, stats).map_err(|no_page| no_page.error)
+}
+
+/// Sends `request` (a page request of `origin`): its answer, as soon as the head of it is here.
+pub(crate) async fn answer_to(
+    fetcher: &dyn Fetcher,
+    origin: &str,
+    request: Request,
+    stats: &TransferStats,
+) -> Result<Response, LoadError> {
     let url = request.url.clone();
     stats.add_request(&url);
     let response = fetcher.fetch(request).await.map_err(LoadError::Fetch)?;
@@ -880,36 +899,79 @@ pub(crate) async fn open_request(
             ),
         )));
     }
-    if matches!(response.status, 301 | 302 | 303 | 307 | 308)
-        && let Some(location) = response.header("location")
-    {
-        return Err(LoadError::Redirect {
-            url: response.url.clone(),
-            status: response.status,
-            location: location.to_owned(),
-        });
-    }
-    if response.status != 200 {
-        return Err(LoadError::Status {
-            status: response.status,
-            url: response.url.clone(),
-            message: server_says(response, limits, stats).await,
-        });
-    }
-    PageStream::new(response, limits.frames, stats.clone())
+    Ok(response)
 }
 
-/// The message in `response`, an answer with a status and no page, if it is the frame stream of a
-/// `SERVER_ERROR`.
-async fn server_says(
+/// The page `response` brings, by its head.
+pub(crate) fn page_in(
     response: Response,
     limits: &RuntimeLimits,
     stats: &TransferStats,
-) -> Option<String> {
-    let mut stream = PageStream::new(response, limits.frames, stats.clone()).ok()?;
-    match stream.next().await {
-        Ok(Some(StreamItem::ServerError(e))) => Some(e.message),
-        _ => None,
+) -> Result<PageStream, NoPage> {
+    let (status, url) = (response.status, response.url.clone());
+    if matches!(status, 301 | 302 | 303 | 307 | 308)
+        && let Some(location) = response.header("location")
+    {
+        return Err(NoPage::from(LoadError::Redirect {
+            url,
+            status,
+            location: location.to_owned(),
+        }));
+    }
+    let stream = PageStream::new(response, limits.frames, stats.clone());
+    if status != 200 {
+        return Err(NoPage {
+            error: LoadError::Status {
+                status,
+                url,
+                message: None,
+            },
+            says: stream.ok().map(Box::new),
+        });
+    }
+    stream.map_err(NoPage::from)
+}
+
+/// An answer that brings no page.
+pub(crate) struct NoPage {
+    /// What it is instead.
+    error: LoadError,
+    /// Its body, where the server may say more of its status there: a frame stream.
+    says: Option<Box<PageStream>>,
+}
+
+impl From<LoadError> for NoPage {
+    fn from(error: LoadError) -> Self {
+        Self { error, says: None }
+    }
+}
+
+/// How long a tab waits for what a server says with a status, once it has that: a page that is not
+/// there is known by its status, and is not to look as if it were on its way for want of words.
+pub(crate) const SAYS_WITHIN: Duration = Duration::from_secs(1);
+
+impl NoPage {
+    /// What it is, with what the server says of it, if that comes within [`SAYS_WITHIN`] by `timer`.
+    /// Without a timer nothing is waited for: it is what is here already.
+    pub(crate) async fn said(mut self, timer: Option<Timer>) -> LoadError {
+        if let (LoadError::Status { message, .. }, Some(mut says)) = (&mut self.error, self.says) {
+            let mut over = timer.map(|after| after(SAYS_WITHIN));
+            let mut first = std::pin::pin!(says.next());
+            *message = std::future::poll_fn(|cx| {
+                if let Poll::Ready(first) = first.as_mut().poll(cx) {
+                    return Poll::Ready(match first {
+                        Ok(Some(StreamItem::ServerError(e))) => Some(e.message),
+                        _ => None,
+                    });
+                }
+                match &mut over {
+                    Some(over) => over.as_mut().poll(cx).map(|()| None),
+                    None => Poll::Ready(None),
+                }
+            })
+            .await;
+        }
+        self.error
     }
 }
 
@@ -1604,7 +1666,7 @@ mod tests {
                 location: "https://x.test/a".into()
             }
         );
-        // What a server says with a status is known where it says it in frames.
+        // What a server says with a status is known to a tab where it says it in frames.
         let mut enc = FrameEncoder::new(StreamFlags::NONE);
         enc.push(&Frame::ServerError(ServerError {
             status: 404,
@@ -1618,17 +1680,25 @@ mod tests {
             (http::MEDIA_FRAME, cut, None),
             ("text/plain", b"no order 7", None),
         ] {
-            fetcher.answer("http://o/7", Canned::full(404, kind, body));
+            let status = |message: Option<&str>| LoadError::Status {
+                status: 404,
+                url: "http://o/7".into(),
+                message: message.map(str::to_owned),
+            };
+            let gone = || fetcher.answer("http://o/7", Canned::full(404, kind, body));
+            gone();
             let error = open("/7", SiteContext::SameSite).unwrap_err();
             assert_eq!(error.to_string(), "http://o/7 answered 404");
-            assert_eq!(
-                error,
-                LoadError::Status {
-                    status: 404,
-                    url: "http://o/7".into(),
-                    message: message.map(str::to_owned),
-                }
-            );
+            assert_eq!(error, status(None));
+            gone();
+            let site = SiteContext::SameSite;
+            let request = page_request("http://o", "/7", RequestMode::Full, None, site);
+            let error = block_on(async {
+                let answer = answer_to(&fetcher, "http://o", request, &stats).await;
+                let no_page = page_in(answer.unwrap(), &limits, &stats).err().unwrap();
+                no_page.said(None).await
+            });
+            assert_eq!(error, status(message));
         }
         // A redirect without a location is a status like any other.
         fetcher.answer("http://o/nowhere", Canned::full(302, "text/plain", b""));

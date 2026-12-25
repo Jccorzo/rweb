@@ -320,8 +320,10 @@ holds it, and the guest starts once it is compiled and bound. Each move is made 
 
   | Step | When |
   | --- | --- |
-  | offer | The page came with no module and its server does not drive it, or it came with a module this browser cannot use: another contract, a newer vocabulary level, over the size limit |
-  | fetch | The module's address does not answer it (a status, a network error, more bytes than announced) |
+  | offer | The page came with no module and its server does not drive it, or it came with a module this browser cannot use: an older contract, over the size limit |
+  | newer | It came with a module that is made for a newer browser: a newer contract, a newer vocabulary level |
+  | request | The request for the module did not complete, with the kind of that failure ([RUNTIME.md](RUNTIME.md)) |
+  | fetch | The module's address answers with something else (a status) |
   | verify | Its bytes do not hash to the announced hash |
   | compile | It is not valid WebAssembly, imports what the host does not offer, lacks an export, or does not instantiate |
   | start | Its start call traps, gives up (a code other than 0), runs out of time or memory, or hands over output the view format refuses, before it returned: the guest stopped before its first frame |
@@ -612,26 +614,32 @@ Plain HTTP is refused off loopback, in the URL bar and in links and `Navigator.g
 
 ### Where there is no page
 
-A document or a scene stays while the next page of its origin loads, and when that is stopped or fails. Where
+A document or a scene that the user leaves stays while the next page of its origin loads, and when that is
+stopped or fails. An interactive page does not, and neither does the page before it come back. Where
 there is no page to show, the page area is the browser's, in words that `rweb_browser::trouble` chooses, and
 nothing else does. It chooses them by the type of what happened (`TabError`, and in it the `FetchErrorKind`
 of a request that failed) and never by an error's text. The host in them is the one of the address the user
-went to, or of where a redirect led from there (`BrowserTab::asked`); what a server wrote is quoted as the
-server's, on one line of bounded length.
+went to, or of where a redirect led from there (`BrowserTab::asked`), and so is the path of a page that does
+not exist. What a server wrote is quoted as the server's, on one line of bounded length, in quotes that it
+cannot end.
 
 - **Waiting.** Nothing for the first second, so that a page that is there soon is not announced. Then
-  `Connecting to <host>…` while nothing came back, and `Loading…` once something did. From ten seconds on
-  without an answer `<host> has not answered yet.`, with a button that stops the load. The time is that of
-  the runtime's clock since the load began (`BrowserTab::wait`); a redirect to another origin goes on with
-  it, and is an answer. A tab is drawn for this by a timer that is set to when the next change is due, and
-  has none while nothing would change or while it is not on screen.
+  `Connecting to <host>…` while nothing came back, and `Loading…` once the server has answered, if only
+  with its status and headers. From ten seconds on without an answer `<host> has not answered yet.`, with a
+  button that stops the load. The time is that of the runtime's clock since the load began
+  (`BrowserTab::wait`). A redirect to another origin goes on with it, and it is that host which is waited for
+  then. A tab is drawn for this by a timer that is set to when the next change is due, and has none while
+  nothing would change or while it is not on screen.
 - **Stopped.** `You stopped this page` and which address was not loaded, with Try again, and Back where the
   tab has somewhere to go back to. This is a state of the tab (`LoadState::Stopped`), not an empty tab:
-  reload loads the address, going anywhere else ends it, and the history is as it was.
+  reload loads the address, going anywhere else ends it, and the history is as it was. An HTML page in a
+  web view is not among these: whether its load can be stopped is up to the web view (`WEBVIEW.md`), and the
+  tab says what that reports.
 - **Failed.** A title, one sentence, what the server said, if it said anything, and Try again where that
   can help. It cannot help where the same question gets the same answer: a page that does not exist, may
   not be seen, is too large or is nothing this browser can show, a rule that keeps it out, a server that does
-  not prove to be the site, or a browser that is out of date itself. Some of the titles:
+  not prove to be the site, or a browser that is out of date itself. What kept an interactive page's module
+  from coming is said as if it had kept the page. Some of the titles:
 
   | What happened | Title | Try again |
   |---|---|---|
@@ -640,16 +648,19 @@ server's, on one line of bounded length.
   | The answer, or the next part of it, did not come in time | `<host>` took too long | yes |
   | Whoever answered has no certificate that is valid for the host and trusted | The connection to `<host>` is not secure | no |
   | The connection broke or could not be made, or what came cannot be read | This page could not be loaded | yes |
+  | The server answers with a status that is no error, and with no page | This page could not be loaded | where it says that it is at work on it (202) |
   | The server answers 404 or 410, or the page's stream says so | This page does not exist | no |
   | 401 or 403 | You may not see this page | no |
   | 500 to 599 | This site has a problem | yes |
   | The site speaks an older protocol major | This site is out of date | yes |
   | It speaks a newer one | This browser is out of date | no |
   | The page's code failed before anything showed | This page did not start | yes |
+  | The page is made for a newer browser | This page cannot run here | no |
+  | It came with nothing that this browser can run | This page cannot run here | yes |
   | The page is over a tab's memory bound | This page is too large | no |
   | What came is no page of any kind the browser shows | This browser cannot show this page | no |
   | The page made the browser panic, or a web page's process ended | This page crashed | yes |
-  | The [fallback policy](#html-pages) keeps it out | This page was not opened | no |
+  | The [fallback policy](#html-pages) keeps it out, or redirects lead round in a circle or to where the browser does not go | This page was not opened | no |
 
   Below them is a line, `Details`, that opens the text of the error as it was written. It is closed at
   first, and again for every new error.
@@ -658,8 +669,9 @@ server's, on one line of bounded length.
   around that. `rweb_browser::trouble::is_not_secure` tells it from the other failures, for the header.
 
 All of it scrolls where a square is small, with the pointer or with the keys that scroll a page, and a button
-that Tab goes to is scrolled into sight. Assistive technology is told the title and the sentence together,
-and each button by its name.
+that Tab goes to is scrolled into sight. The focus comes back to such a button as it does to a control of a
+page, when its square is the active one again. Assistive technology is told the title and the sentence
+together, and each button by its name.
 
 ### History
 

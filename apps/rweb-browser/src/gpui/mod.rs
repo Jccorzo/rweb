@@ -422,9 +422,11 @@ impl TabUi {
         self.shown.is_some() && self.scrolls.is_none() && self.scene.is_none()
     }
 
-    /// Whether `handle` is that of something its page shows.
+    /// Whether `handle` is that of something its page shows, or of what the browser says where there is
+    /// none.
     fn holds(&self, handle: &FocusHandle, cx: &App) -> bool {
         self.focus.has(handle)
+            || self.shown.is_none() && self.said.has(handle)
             || self.inputs.has(handle, cx)
             || self.shows_document() && self.document.focus_handle(cx) == *handle
     }
@@ -443,7 +445,8 @@ impl TabUi {
 
     /// The browser gave the focus back to what had it in the page. That is no step of the user's: the
     /// page does not scroll for it, and no tooltip shows.
-    fn focus_returned(&self, window: &Window, cx: &App) {
+    fn focus_returned(&mut self, window: &Window, cx: &App) {
+        self.said.focus_returned(window);
         let node = self.inputs.focused(window, cx);
         let Some(node) = node.or_else(|| self.focus.node(window, cx)) else {
             return;

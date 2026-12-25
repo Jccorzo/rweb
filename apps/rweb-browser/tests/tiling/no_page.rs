@@ -24,14 +24,14 @@ fn clocked(cx: &mut TestAppContext) -> (scripted::Server, Harness, TabKey) {
     (server, h, tab)
 }
 
-/// The active tab goes to `/slow` on `origin`, whose answer the returned pipe holds back.
+/// The active tab goes to `/slow` on `origin`, whose answer, its head too, the returned pipe holds back.
 fn waits(
     h: &Harness,
     cx: &mut TestAppContext,
     server: &scripted::Server,
     origin: &str,
 ) -> scripted::Pipe {
-    let (answer, pipe) = scripted::Answer::fed();
+    let (answer, pipe) = scripted::Answer::awaited();
     server.answer_url(&format!("{origin}/slow"), answer);
     h.update(cx, |w, cx| w.open_address(origin, "/slow", cx));
     cx.run_until_parked();
@@ -180,14 +180,16 @@ async fn a_square_says_what_it_waits_for_and_offers_to_stop(cx: &mut TestAppCont
         let below = stop.bounds().top() - page.center().y;
         assert!(below >= px(0.) && below < px(40.), "{below:?}");
     });
-    // Something of it comes, and then the rest.
+    // The server answers, then something of the page comes, and then the rest.
     let page = rweb::doc::Document::new().title("Slow");
     let parts = scripted::content_parts("/slow", &page, &[]);
-    pipe.push(&parts[0]);
-    cx.run_until_parked();
-    assert_eq!(says(&h, cx, tab), "Loading…");
-    assert!(buttons(&h, cx, tab).is_empty());
-    assert_eq!(pass(&h, cx, 60_000), 0, "it says nothing more");
+    for part in [b"", &parts[0][..]] {
+        pipe.push(part);
+        cx.run_until_parked();
+        assert_eq!(says(&h, cx, tab), "Loading…");
+        assert!(buttons(&h, cx, tab).is_empty());
+        assert_eq!(pass(&h, cx, 60_000), 0, "it says nothing more");
+    }
     for part in &parts[1..] {
         pipe.push(part);
     }
@@ -253,13 +255,68 @@ async fn a_piece_runs_along_the_line_while_nothing_came_back(cx: &mut TestAppCon
     cx.update(|cx| cx.set_reduce_motion(false));
     assert_eq!(pass(&h, cx, 1000), 10);
 
-    // Something came back: from now on it is known how far it has come.
+    // Something came back, if only the head of an answer: from now on it is known how far it has come.
     let parts = scripted::content_parts("/slow", &rweb::doc::Document::new(), &[]);
-    pipe.push(&parts[0]);
+    for (part, more_than) in [(&b""[..], PIECE), (&parts[0], 0.49)] {
+        pipe.push(part);
+        cx.run_until_parked();
+        let (at, share) = piece(&h, cx, tab);
+        assert!(at == 0. && share > more_than, "{at} {share}");
+        assert_eq!(pass(&h, cx, 60_000), 0);
+    }
+}
+
+/// What the page area says of a failure in each frame that is drawn until the active tab has loaded.
+async fn alerts_until_ready(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> Vec<String> {
+    let mut said = Vec::new();
+    let mut notes = std::pin::pin!(cx.notifications(&h.view));
+    loop {
+        let now = h.frame(cx, |w, _| {
+            let mut square = w.within(("square", tab));
+            let error = square.within("page").try_find("page-error");
+            error.and_then(|e| e.label().map(str::to_owned))
+        });
+        said.extend(now);
+        if h.update(cx, |w, _| {
+            matches!(w.active().load_state(), LoadState::Ready { .. })
+        }) {
+            return said;
+        }
+        std::future::poll_fn(|c| notes.as_mut().poll_next(c)).await;
+    }
+}
+
+/// A redirect to another site goes on with the load: nothing of it is a failure, and from then on it is
+/// the other site that is waited for, in the page area as in the header.
+#[gpui_kit::test]
+async fn a_load_that_is_sent_to_another_site_waits_for_that(cx: &mut TestAppContext) {
+    let (server, h, tab) = clocked(cx);
+    let to = format!("{ELSEWHERE}/o");
+    let moved = || {
+        let moved = scripted::Answer::full(302, "text/plain", b"").header("location", &to);
+        server.answer("/moved", moved);
+    };
+    moved();
+    server.answer_url(&to, scripted::Answer::frames(&doc_bytes("/o", "O")));
+    go(&h, cx, "/moved");
+    let said = alerts_until_ready(&h, cx, tab).await;
+    assert_eq!(h.document_title(cx), "O");
+    assert_eq!(said, [""; 0]);
+
+    moved();
+    let (answer, pipe) = scripted::Answer::awaited();
+    server.answer_url(&to, answer);
+    go(&h, cx, "/moved");
     cx.run_until_parked();
-    let (at, share) = piece(&h, cx, tab);
-    assert!(at == 0. && share > 0.49, "{at} {share}");
-    assert_eq!(pass(&h, cx, 60_000), 0);
+    pass(&h, cx, 1_000);
+    assert_eq!(says(&h, cx, tab), "Connecting to localhost:4000…");
+    assert_eq!(pass(&h, cx, 1_000), 10, "the piece runs");
+    pass(&h, cx, 8_000);
+    assert_eq!(says(&h, cx, tab), "localhost:4000 has not answered yet.");
+    assert_eq!(buttons(&h, cx, tab), ["page-stop"]);
+    pipe.push(b"");
+    cx.run_until_parked();
+    assert_eq!(says(&h, cx, tab), "Loading…");
 }
 
 #[gpui_kit::test]
@@ -605,13 +662,48 @@ async fn a_request_that_failed_says_what_there_is_to_do(cx: &mut TestAppContext)
     assert_eq!(h.document_title(cx), "Here");
 }
 
+#[gpui_kit::test]
+async fn a_square_that_is_active_again_has_the_focus_where_it_was_in_what_is_said(
+    cx: &mut TestAppContext,
+) {
+    let (server, h, one) = clocked(cx);
+    shows_a(&h, cx, &server).await;
+    stage(&h, cx, StageMove::Open { beside: None });
+    let two = active(&h, cx);
+    server.answer("/y", refusal("/y", 500, "out of paper"));
+    go(&h, cx, "/y");
+    fails(&h, cx, "the failure").await;
+    for id in ["page-retry", "page-details"] {
+        tab_to(&h, cx, two, id);
+        stage(&h, cx, StageMove::Focus(one));
+        assert!(!focused(&h, cx, two, id), "{id}");
+        stage(&h, cx, StageMove::Focus(two));
+        assert!(focused(&h, cx, two, id), "{id}");
+        dock_and_pull(&h, cx, two, one);
+        assert!(focused(&h, cx, two, id), "{id}");
+    }
+
+    // One that is not there any more does not get it, nor what stands for it before it is there.
+    let _pipe = waits(&h, cx, &server, ELSEWHERE);
+    pass(&h, cx, 10_000);
+    tab_to(&h, cx, two, "page-stop");
+    stage(&h, cx, StageMove::Focus(one));
+    let _pipe = waits_beside(&h, cx, &server, two);
+    stage(&h, cx, StageMove::Focus(one));
+    stage(&h, cx, StageMove::Focus(two));
+    assert_eq!(says(&h, cx, two), "");
+    pass(&h, cx, 10_000);
+    assert_eq!(buttons(&h, cx, two), ["page-stop"]);
+    assert!(!focused(&h, cx, two, "page-stop"));
+}
+
 /// Nothing the browser says in the place of a page is out of reach in the smallest square, with the
 /// pointer or the keyboard.
 #[gpui_kit::test]
 async fn what_stands_for_a_page_can_be_read_and_used_in_the_smallest_square(
     cx: &mut TestAppContext,
 ) {
-    let (server, h, _) = clocked(cx);
+    let (server, h, one) = clocked(cx);
     shows_a(&h, cx, &server).await;
     stage(&h, cx, StageMove::Open { beside: None });
     let tab = active(&h, cx);
@@ -655,6 +747,11 @@ async fn what_stands_for_a_page_can_be_read_and_used_in_the_smallest_square(
     // The keys that scroll a page scroll it, but for the one that presses the button.
     h.press(cx, "end", 1);
     assert!(text(&h, cx).1 >= px(0.));
+    // The focus that comes back to a button does not take the reader back to it.
+    stage(&h, cx, StageMove::Focus(one));
+    stage(&h, cx, StageMove::Focus(tab));
+    assert!(focused(&h, cx, tab, "page-details"));
+    assert!(text(&h, cx).1 >= px(0.));
     h.press(cx, "home", 1);
     assert!(text(&h, cx).0 > px(100.));
     let was = text(&h, cx).0;
@@ -663,6 +760,14 @@ async fn what_stands_for_a_page_can_be_read_and_used_in_the_smallest_square(
     assert!(page > px(20.) && page < px(100.), "{page:?}");
     h.press(cx, "up", 1);
     assert_eq!(was - text(&h, cx).0, page - px(24.));
+    // They are the address field's while the user types in it, also those that mean nothing there.
+    let was = text(&h, cx).0;
+    h.press(cx, "secondary-l", 1);
+    for key in ["pagedown", "end", "down"] {
+        h.press(cx, key, 1);
+    }
+    assert_eq!(text(&h, cx).0, was);
+    h.press(cx, "escape", 1);
     // So does the wheel.
     in_square(&h, cx, tab, |s, cx| {
         let by = ScrollDelta::Pixels(point(px(0.), px(-5_000.)));

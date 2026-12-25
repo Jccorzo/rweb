@@ -33,7 +33,8 @@
 //!
 //! What the page area says when there is no page is [`crate::trouble`]'s to say. How long a load has
 //! run is told by the runtime's clock ([`BrowserTab::wait`]), from when the user, or a page, began it:
-//! a redirect to another origin goes on with it.
+//! a redirect to another origin goes on with it. An answer the router has yet to decide about (the
+//! next section) is a load that goes on, and not one that failed.
 //!
 //! # Crashes
 //!
@@ -119,7 +120,7 @@ use rweb_runtime::caps::{Ask, GrantScope, Prompt};
 use rweb_runtime::guest::{GuestPage, GuestPageInfo};
 use rweb_runtime::nav::{NavTarget, parse_url};
 use rweb_runtime::tab::{Growth, HeldRuns, NoGuest, TabError, TabState, View};
-use rweb_runtime::transport::LocalFuture;
+use rweb_runtime::transport::{FetchError, LoadError, LocalFuture};
 use rweb_runtime::{Diagnostic, PageId, Runtime, TabContext, TabHandle, TabId};
 use rweb_view::behaviour::Keystroke;
 use rweb_view::{Action, ControlValue, NodeId, RowRange, Tree};
@@ -760,6 +761,12 @@ impl BrowserTab {
         if self.is_stopped() {
             return LoadState::Stopped { address };
         }
+        if self.is_undecided() {
+            return LoadState::Loading {
+                address,
+                progress: Progress::Answered,
+            };
+        }
         let t = match &self.slot {
             Slot::Empty => return LoadState::Blank,
             Slot::Crashed { reason } => {
@@ -798,9 +805,12 @@ impl BrowserTab {
                 last_good: true,
             },
             TabState::Idle | TabState::Closed => LoadState::Blank,
-            TabState::Fetching { .. } => LoadState::Loading {
+            TabState::Fetching { answered, .. } => LoadState::Loading {
                 address,
-                progress: Progress::Fetching,
+                progress: match answered {
+                    true => Progress::Answered,
+                    false => Progress::Fetching,
+                },
             },
             // The page is on its way: an interactive page's first frame and input, or a
             // document or scene page's data.
@@ -817,8 +827,8 @@ impl BrowserTab {
                     last_good: self.guest_page().is_some_and(|p| !p.tree().is_empty()),
                 },
                 Some(GuestPhase::Failed { step, reason }) => LoadState::Failed {
+                    error: not_run(&address.path, step, reason),
                     address,
-                    error: guest_error(crate::guest::failure_notice(step, &reason)),
                     last_good: self.guest.borrow().frame_inert().is_some(),
                 },
                 Some(GuestPhase::Running) => {
@@ -903,8 +913,25 @@ impl BrowserTab {
         }
     }
 
+    /// Whether the load brought an answer that is not the Rust engine's to show, and
+    /// [`BrowserTab::finished`] has yet to say what becomes of it: until then it goes on, as far as
+    /// anybody is told.
+    fn is_undecided(&self) -> bool {
+        let elsewhere = |t: &TabHandle| {
+            matches!(
+                t.borrow().state(),
+                TabState::Failed {
+                    error: TabError::NotFrames { .. } | TabError::Redirected { .. },
+                    ..
+                }
+            )
+        };
+        self.started.is_some() && self.runtime_tab().is_some_and(elsewhere)
+    }
+
     /// How the load that runs stands, for whoever says so while there is nothing of it to show, or
-    /// beside the page before it. `None` while none runs (a page that shows and still grows, or waits
+    /// beside the page before it: with the server at [`BrowserTab::asked`], which a redirect to
+    /// another origin changes. `None` while none runs (a page that shows and still grows, or waits
     /// for its server, has loaded in this sense), or when the runtime has no clock.
     pub fn wait(&self) -> Option<Wait> {
         let LoadState::Loading { progress, .. } = self.load_state() else {
@@ -912,8 +939,7 @@ impl BrowserTab {
         };
         let (_, start) = self.started.as_ref()?;
         let since = self.now()?.saturating_sub(start.began?);
-        // One that was sent on to another origin has had an answer.
-        let answered = progress != Progress::Fetching || !start.hops.is_empty();
+        let answered = progress != Progress::Fetching;
         Some(Wait { since, answered })
     }
 
@@ -1221,6 +1247,7 @@ impl BrowserTab {
     /// ([`LoadState::Stopped`]). The window drops the [`Nav`] it was running.
     pub fn stop(&mut self) {
         self.generation += 1;
+        let undecided = self.is_undecided();
         self.started = None;
         // A guest on its way to the page the runtime tab holds fails: the page stays as it
         // shows (its first frame, not interactive) and says so. Stopped before the page was
@@ -1262,6 +1289,9 @@ impl BrowserTab {
             }
         }
         match &self.slot {
+            Slot::Open(t) if undecided => {
+                t.withdraw();
+            }
             Slot::Open(t) => t.cancel(),
             Slot::Web(w) => {
                 // A backend that cannot stop says so; the load goes on, harmlessly.
@@ -1985,10 +2015,12 @@ impl BrowserTab {
                 };
             }
             // A load that failed shows the tab's own error (its heading, its last good page).
-            if let Some((step, reason)) =
-                self.guest_failure().filter(|(s, _)| *s != GuestStep::Load)
+            if self
+                .guest_failure()
+                .is_some_and(|(step, _)| step != GuestStep::Load)
+                && let LoadState::Failed { error, .. } = self.load_state()
             {
-                return PageView::Error(guest_error(crate::guest::failure_notice(step, &reason)));
+                return PageView::Error(error);
             }
             if self.guest_phase().is_some_and(|p| p.pending()) {
                 // The guest is on its way, and no frame came.
@@ -2042,15 +2074,16 @@ impl BrowserTab {
 
     /// Whether the runtime tab is loading a page (or holds one for its guest).
     fn runtime_loading(&self) -> bool {
-        self.runtime_tab().is_some_and(|t| {
-            matches!(
-                t.borrow().state(),
-                TabState::Fetching { .. }
-                    | TabState::AwaitingInput { .. }
-                    | TabState::AwaitingData { .. }
-                    | TabState::Held { .. }
-            )
-        })
+        self.is_undecided()
+            || self.runtime_tab().is_some_and(|t| {
+                matches!(
+                    t.borrow().state(),
+                    TabState::Fetching { .. }
+                        | TabState::AwaitingInput { .. }
+                        | TabState::AwaitingData { .. }
+                        | TabState::Held { .. }
+                )
+            })
     }
 
     /// The load has the page whose data (or frame), fetched ahead, showed: it takes over,
@@ -2083,6 +2116,8 @@ impl BrowserTab {
     /// What the runtime tab shows: a document (or what is new of the one in `have`) or a scene, or
     /// why not.
     fn render_runtime(&mut self, have: Option<(TabId, PageId, usize)>) -> PageView {
+        // The page before, if any, shows as it does while a load runs.
+        let undecided = self.is_undecided();
         let result = match &mut self.slot {
             Slot::Empty => return PageView::Blank,
             Slot::Crashed { reason } => return PageView::Crashed(reason.clone()),
@@ -2112,7 +2147,7 @@ impl BrowserTab {
                     return PageView::Page {
                         page,
                         output: PageOutput::More(new.blocks),
-                        banner: new.banner,
+                        banner: new.banner.filter(|_| !undecided),
                     };
                 }
                 catch_unwind(AssertUnwindSafe(|| t.view()))
@@ -2127,6 +2162,7 @@ impl BrowserTab {
         };
         let (page, data, banner) = match view {
             View::Blank => return PageView::Blank,
+            View::Error(_) if undecided => return PageView::Blank,
             View::Error(e) => return PageView::Error(e),
             View::Page { page, data, banner } => (page, data, banner),
         };
@@ -2137,7 +2173,7 @@ impl BrowserTab {
         PageView::Page {
             page,
             output,
-            banner,
+            banner: banner.filter(|_| !undecided),
         }
     }
 
@@ -3070,6 +3106,20 @@ async fn join(a: impl Future<Output = ()>, b: impl Future<Output = ()>) {
 /// A guest's banner, as the tab's error.
 fn guest_error(message: String) -> TabError {
     TabError::Guest(Diagnostic::general("guest", message))
+}
+
+/// Why the guest of the page at `path` did not run, as the tab's error: it failed at `step`, for
+/// `reason`. What of that is known by its type is so in the error.
+fn not_run(path: &str, step: GuestStep, reason: String) -> TabError {
+    match step {
+        GuestStep::Newer => TabError::NoGuest(NoGuest::Newer(reason)),
+        GuestStep::Offer => TabError::NoGuest(NoGuest::Refused(reason)),
+        GuestStep::Request(kind) => TabError::Load {
+            path: path.to_owned(),
+            error: LoadError::Fetch(FetchError::new(kind, reason)),
+        },
+        step => guest_error(crate::guest::failure_notice(step, &reason)),
+    }
 }
 
 /// The banner over a page that takes no input (the notice line says more).

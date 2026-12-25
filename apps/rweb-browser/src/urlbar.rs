@@ -64,6 +64,8 @@ impl EngineBadge {
 pub enum Progress {
     /// The request is out; nothing has come back yet.
     Fetching,
+    /// The server has answered; nothing of the page has come yet.
+    Answered,
     /// The route header is in; the page is on its way: an interactive page's first frame and
     /// input, or a document or scene page's data.
     Page,
@@ -84,6 +86,7 @@ impl Progress {
     pub fn percent(self) -> u8 {
         match self {
             Self::Fetching => 20,
+            Self::Answered => 35,
             Self::Page => 50,
             Self::Rest => 55,
             Self::WebPage => 60,
@@ -97,7 +100,7 @@ impl Progress {
     pub fn label(self) -> &'static str {
         match self {
             Self::Fetching => "connecting",
-            Self::Page => "loading the page",
+            Self::Answered | Self::Page => "loading the page",
             Self::Rest => "loading the rest of the page",
             Self::WebPage => "loading the HTML page",
             Self::GuestModule => "loading the page's module",

@@ -60,7 +60,8 @@ impl Runtime {
     }
 
     /// Sets the embedder's timer: answers of pages driven by their server are bounded by
-    /// [`crate::RuntimeLimits::server_answer_time`] with it, from the next request on.
+    /// [`crate::RuntimeLimits::server_answer_time`] with it, from the next request on, and what a
+    /// server says with the status of a page that is not there is waited for a second.
     pub fn set_timer(&self, timer: Timer) {
         *self.shared.timer.borrow_mut() = Some(timer);
     }

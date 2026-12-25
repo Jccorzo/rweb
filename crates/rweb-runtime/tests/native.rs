@@ -640,6 +640,7 @@ async fn an_answer_that_cannot_be_read_is_told_from_a_connection_that_broke() {
         "/no-http" => b"220 mail ready\r\n\r\n".to_vec(),
         "/half-a-head" => b"HTTP/1.1 200 OK\r\ncontent-le".to_vec(),
         "/half-a-body" => b"HTTP/1.1 200 OK\r\ncontent-length: 10\r\n\r\nhalf".to_vec(),
+        "/no-chunks" => b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\nmail\r\n".to_vec(),
         _ => Vec::new(),
     })
     .await;
@@ -647,6 +648,7 @@ async fn an_answer_that_cannot_be_read_is_told_from_a_connection_that_broke() {
     let fetcher = trusting(&pki, NativeLimits::DEFAULT);
     for (path, kind) in [
         ("/no-http", FetchErrorKind::Unreadable),
+        ("/no-chunks", FetchErrorKind::Unreadable),
         ("/nothing", FetchErrorKind::Other),
         ("/half-a-head", FetchErrorKind::Other),
         ("/half-a-body", FetchErrorKind::Other),
@@ -1860,7 +1862,7 @@ async fn a_failed_connection_ahead_is_not_tried_again() {
     ] {
         let refused = fetcher.connect_ahead(url).await.unwrap_err();
         assert!(
-            matches!(refused, NotConnected::Failed(_)),
+            matches!(&refused, NotConnected::Failed(e) if e.kind() == FetchErrorKind::Other),
             "{url:?}: {refused}"
         );
     }
@@ -2150,12 +2152,17 @@ async fn the_head_bounds_are_enforced_on_http1_and_http2() {
     });
     let server = https_server(server_tls(&pki, &[b"h2"]), handler, Mode::Normal).await;
     let base = format!("https://localhost:{}", server.port());
-    for (path, limits) in [("/many", few_headers), ("/big", small_head)] {
+    for (path, limits, kind) in [
+        ("/many", few_headers, FetchErrorKind::Unreadable),
+        // HTTP/2 refuses it before the fetcher sees it, and does not say more than that it failed.
+        ("/big", small_head, FetchErrorKind::Other),
+    ] {
         let err = trusting(&pki, limits)
             .fetch(get(format!("{base}{path}")))
             .await
             .unwrap_err();
         assert!(err.to_string().contains(&format!("{base}{path}")), "{err}");
+        assert_eq!(err.kind(), kind, "{err}");
         let r = trusting(&pki, NativeLimits::DEFAULT)
             .fetch(get(format!("{base}{path}")))
             .await
@@ -2267,7 +2274,7 @@ async fn redirect_loops_the_cap_and_refused_targets_are_errors() {
         let url = format!("{base}{path}");
         async move {
             let e = f.fetch(get(url)).await.unwrap_err();
-            assert_eq!(e.kind(), FetchErrorKind::Unreadable, "{e}");
+            assert_eq!(e.kind(), FetchErrorKind::Redirect, "{e}");
             e.to_string()
         }
     };

@@ -132,8 +132,10 @@ frame over a limit: `TabError::Load`, with the path and the typed `LoadError`. A
 says why in words of its own chooses them by that type; the texts of these errors are for whoever
 wants to know more. `LoadError::Status` has the server's message when the answer was a frame stream
 of a `SERVER_ERROR` alone, as a server answers a page that does not exist (section 3.1); any other
-body is not read. A `SERVER_ERROR` frame in the stream of a page (section 4.6) fails the load with
-the server's status and message (`TabError::Server`).
+body is not read. The load fails for its status whether or not that message comes: it is waited for
+at most a second, by the embedder's timer (`Runtime::set_timer`), and not at all without one. A
+`SERVER_ERROR` frame in the stream of a page (section 4.6) fails the load with the server's status
+and message (`TabError::Server`), and the path where the fetcher's redirects ended.
 
 `TabHandle::navigate_as(path, site)` says who started the navigation (see
 [Cookies](#cookies)); `navigate`, `reload`, `back` and `forward` are the user's or the same
@@ -182,11 +184,14 @@ function:
 
 Only the navigation that brought the page's first part moves it: an event of any other is dropped.
 
-`Idle` is a tab with nothing loaded. Every state but `Idle`, `Ready` and `Closed` carries the
-last data page that loaded (`last_good`). While a load is in flight that page shows; a failed
-load (`Failed`) shows it with the error as a banner, and a failure with no earlier page is an
-error page (`View::Error`). A held page is the embedder's to show: the tab's view is blank
-for it (`View::Blank`). `Cancel` returns to the last data page, if the tab still holds it.
+`Idle` is a tab with nothing loaded. `Fetching` says whether the server has answered: the event
+`Answered` comes with the head of the answer, before anything of the page. While a load is in
+flight, and once it failed, the state carries the last data page that loaded (`last_good`). While
+a load is in flight that page shows; a failed load (`Failed`) shows it with the error as a banner,
+and a failure with no earlier page is an error page (`View::Error`). A held page is the embedder's
+to show: the tab's view is blank for it (`View::Blank`), and it takes the place of the last data
+page, which does not come back for the load after it. `Cancel` returns to the last data page, if
+the tab still holds it.
 
 `TabError` says why a page is not showing: `Load` (the network, the server or the stream, as the
 `LoadError` in it says),
@@ -194,7 +199,8 @@ for it (`View::Blank`). `Cancel` returns to the last data page, if the tab still
 page's guest failed or could not run; the embedder says why), `OutOfMemory`, `NotFrames`,
 `Redirected`, `Cut` (only the first part of a page came), and `NoGuest` (`NotOffered`: the server offered
 no module, does not drive the page and sent no first frame; `NoEngine`: the
-runtime has no engine to run it).
+runtime has no engine to run it; `Newer` and `Refused` are for the embedder to say of a module it
+does not run).
 
 History keeps at most `max_history` entries. Back and forward restore a kept data page without
 a request, or load the entry again when it has none (a held page, one memory pressure
@@ -644,8 +650,9 @@ type of the error it met, never from its text; a fetcher that cannot tell says `
 | `NameUnknown` | the system's resolver gave no address for the host, for whatever reason |
 | `TimedOut` | one of the four timeouts above was over, or the system's own |
 | `Certificate` | the server showed no certificate, or one that is not valid for the host or not trusted. The handshake ends there, so nothing of the request was sent on that connection |
-| `Unreadable` | the answer is not HTTP (or not TLS), is past a bound above, or redirects in a circle, too often or to where no request may go |
-| `Other` | anything else: a connection that was reset or closed too early, a host there is no way to, a request that cannot be sent |
+| `Unreadable` | the answer is not HTTP (or not TLS), or is past a bound above |
+| `Redirect` | the server redirects in a circle, too often or to where no request may go |
+| `Other` | anything else: a connection that was reset or closed too early, a host there is no way to, a request that cannot be sent; and over HTTP/2 also an answer that is not HTTP/2, or whose head HTTP/2 itself refuses for the bound on its bytes, which its implementation does not tell from a stream that broke |
 
 Of a host with several addresses the error is that of the last one tried, but for one that this
 computer has no way to: `localhost` with nothing running is `Refused` also where there is no IPv6.

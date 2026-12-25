@@ -57,7 +57,7 @@ fn failed_with(t: &TabHandle) -> NoGuest {
         TabState::Failed {
             error: TabError::NoGuest(why),
             ..
-        } => *why,
+        } => why.clone(),
         other => panic!("not a page that cannot run: {other:?}"),
     }
 }
@@ -89,6 +89,42 @@ fn a_page_with_a_module_is_held_with_its_input_and_route_values() {
     assert_eq!(cursor, Some(0));
     assert_eq!(history[0].path, "/about/ada");
     assert_eq!(history[0].page, None);
+}
+
+/// What the user left for a held page is not what is left when the held page is left in turn.
+#[test]
+fn a_page_before_the_held_one_does_not_come_back_for_the_next_load() {
+    let server = Server::default();
+    let rt = runtime(&server, true);
+    let before = rweb::doc::Document::new().title("Before");
+    let before = data_page("/before", &rweb::data::PageData::Document(before));
+    server.answer("/before", Answer::frames(&before));
+    let t = rt.open_tab(ORIGIN).unwrap();
+    run(t.navigate("/before"));
+    let hold = || {
+        let page = GuestSpec::page("/held").encode().all();
+        server.answer("/held", Answer::frames(&page));
+        run(t.navigate("/held"));
+        assert_eq!(t.state_name(), "held");
+    };
+    hold();
+    let (slow, _pipe) = Answer::fed();
+    server.answer("/slow", slow);
+    let mut nav = Box::pin(t.navigate("/slow"));
+    assert!(poll_once(&mut nav).is_none());
+    assert!(matches!(t.view(), View::Blank), "{:?}", t.view());
+    t.cancel();
+    assert_eq!(t.state_name(), "idle");
+    // It is where the user left it: in the history.
+    let requests = server.requests.borrow().len();
+    assert!(run(t.back()));
+    assert!(matches!(t.view(), View::Page { banner: None, .. }));
+    assert_eq!(server.requests.borrow().len(), requests);
+    // Nor does a load that fails show it as if it were the last good version of the held page.
+    hold();
+    server.answer("/down", Answer::full(500, "text/plain", b"down"));
+    run(t.navigate("/down"));
+    assert!(matches!(t.view(), View::Error(_)), "{:?}", t.view());
 }
 
 #[test]
@@ -197,9 +233,17 @@ fn a_server_failure_after_the_header_is_the_server_s_error() {
     );
     match t.borrow().state() {
         TabState::Failed {
-            error: TabError::Server { status, message },
+            error:
+                TabError::Server {
+                    path,
+                    status,
+                    message,
+                },
             ..
-        } => assert_eq!((*status, message.as_str()), (503, "down for a moment")),
+        } => assert_eq!(
+            (path.as_str(), *status, message.as_str()),
+            ("/about/ada", 503, "down for a moment")
+        ),
         other => panic!("{other:?}"),
     }
 }

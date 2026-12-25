@@ -206,7 +206,7 @@ async fn a_load_moves_nothing_in_a_header(cx: &mut TestAppContext) {
         };
         let (was, reload) = (lefts(&h, cx), at(&h, cx, tab, "reload"));
         assert!(at(&h, cx, tab, "stop").is_none());
-        let (answer, _body) = scripted::Answer::fed();
+        let (answer, _body) = scripted::Answer::awaited();
         server.answer(&slow, answer);
         go(&h, cx, &slow);
         cx.run_until_parked();

@@ -401,7 +401,7 @@ impl BrowserWindow {
             self.free_focus()
         };
         self.take_focus(&to, window, cx);
-        if let Some(ui) = self.ui.get(&id) {
+        if let Some(ui) = self.ui.get_mut(&id) {
             ui.focus_returned(window, cx);
         }
     }

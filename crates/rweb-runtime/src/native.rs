@@ -1424,13 +1424,13 @@ async fn fetch(
         };
         let next_url = next.to_string();
         if seen.contains(&next_url) {
-            return Err(unreadable(format!(
+            return Err(sent_astray(format!(
                 "`{}`: redirect loop (`{next_url}` again)",
                 request.url
             )));
         }
         if seen.len() > limits.max_redirects {
-            return Err(unreadable(format!(
+            return Err(sent_astray(format!(
                 "`{}`: more than {} redirects",
                 request.url, limits.max_redirects
             )));
@@ -1479,7 +1479,7 @@ fn redirect(
     let Some(location) = response.header("location") else {
         return Ok(None);
     };
-    let next = target.join(location).map_err(unreadable)?;
+    let next = target.join(location).map_err(sent_astray)?;
     Ok((next.origin == target.origin).then_some(next))
 }
 
@@ -2194,6 +2194,11 @@ fn unreadable(message: String) -> FetchError {
     FetchError::new(FetchErrorKind::Unreadable, message)
 }
 
+/// The server sent the request on to where it does not go.
+fn sent_astray(message: String) -> FetchError {
+    FetchError::new(FetchErrorKind::Redirect, message)
+}
+
 fn other(message: String) -> FetchError {
     FetchError::new(FetchErrorKind::Other, message)
 }
@@ -2224,6 +2229,9 @@ fn kind_of(e: &(dyn std::error::Error + 'static)) -> FetchErrorKind {
         return match (e.kind(), e.get_ref()) {
             (Io::ConnectionRefused, _) => FetchErrorKind::Refused,
             (Io::TimedOut, _) => FetchErrorKind::TimedOut,
+            // HTTP's own, of a body that says it comes in chunks and does not. (The system's has nothing
+            // in it.)
+            (Io::InvalidInput, Some(_)) => FetchErrorKind::Unreadable,
             // One that another library's error is in, as TLS hands them on.
             (_, Some(inner)) => kind_of(inner),
             (_, None) => FetchErrorKind::Other,
@@ -2486,6 +2494,11 @@ mod tests {
             (Io::TimedOut.into(), FetchErrorKind::TimedOut),
             (Io::ConnectionReset.into(), FetchErrorKind::Other),
             (Io::NetworkUnreachable.into(), FetchErrorKind::Other),
+            (Io::InvalidInput.into(), FetchErrorKind::Other),
+            (
+                Error::new(Io::InvalidInput, "no chunk"),
+                FetchErrorKind::Unreadable,
+            ),
             (tls(expired.into()), FetchErrorKind::Certificate),
             (tls(bad_name.into()), FetchErrorKind::Certificate),
             (tls(bad_key.into()), FetchErrorKind::Certificate),

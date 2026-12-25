@@ -34,7 +34,7 @@ use crate::capuse::{self, CapFailure, CapOp, CapValue};
 use crate::console::Stream;
 use crate::context::{PageId, TabContext};
 use crate::nav::NavigationRequest;
-use crate::transport::{LocalFuture, RpcOutcome};
+use crate::transport::{FetchError, FetchErrorKind, LoadError, LocalFuture, RpcOutcome};
 
 /// Where the bytes of a page's guest module came from: what the transfer log and the
 /// developer tools say ([`crate::transport::TransferKind::Module`]).
@@ -78,8 +78,8 @@ pub enum ModuleFetchError {
         /// The announced size.
         announced: usize,
     },
-    /// The request failed, or its body was cut short or longer than announced.
-    Fetch(String),
+    /// The request did not complete, or what it brought is not of the announced size.
+    Fetch(FetchError),
     /// The endpoint answered with another status.
     Status(u16),
     /// The bytes do not verify against the announced hash.
@@ -93,7 +93,7 @@ impl fmt::Display for ModuleFetchError {
                 f,
                 "the announced module is {announced} bytes, over the {limit}-byte limit"
             ),
-            Self::Fetch(m) => write!(f, "the module could not be fetched: {m}"),
+            Self::Fetch(e) => write!(f, "the module could not be fetched: {e}"),
             Self::Status(s) => write!(f, "the module endpoint answered {s}"),
             Self::Verify(r) => write!(f, "the module was refused: {r}"),
         }
@@ -101,6 +101,17 @@ impl fmt::Display for ModuleFetchError {
 }
 
 impl std::error::Error for ModuleFetchError {}
+
+impl ModuleFetchError {
+    /// The bytes that came are not the module's, or stopped coming, as `e` says.
+    pub(crate) fn not_read(e: LoadError) -> Self {
+        let kind = match &e {
+            LoadError::Fetch(e) => e.kind(),
+            _ => FetchErrorKind::Unreadable,
+        };
+        Self::Fetch(FetchError::new(kind, e.to_string()))
+    }
+}
 
 /// Fetches the module with hash `hash` from `origin`'s module endpoint (`/_rweb/guest/<hash>`,
 /// a `GET` with the origin's cookies, `200` only), reading at most `size` bytes (the
@@ -133,14 +144,14 @@ pub async fn fetch_module(
             idempotent: false,
         })
         .await
-        .map_err(|e| ModuleFetchError::Fetch(e.to_string()))?;
+        .map_err(ModuleFetchError::Fetch)?;
     stats.add_answer(&response);
     if response.status != 200 {
         return Err(ModuleFetchError::Status(response.status));
     }
     let bytes = read_body(&mut response.body, size, "a guest module", stats)
         .await
-        .map_err(|e| ModuleFetchError::Fetch(e.to_string()))?;
+        .map_err(ModuleFetchError::not_read)?;
     VerifiedModule::verify(hash, bytes, limits.max_module_bytes).map_err(ModuleFetchError::Verify)
 }
 

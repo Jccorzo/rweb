@@ -53,6 +53,17 @@ impl Said {
         }
     }
 
+    /// Whether `handle` is that of one of its stops of Tab. The one it is of may not be there now: the
+    /// window takes the focus back from what the next frame leaves out.
+    pub(super) fn has(&self, handle: &FocusHandle) -> bool {
+        self.focus.contains(handle)
+    }
+
+    /// The browser gave the focus back to what had it here: nothing scrolls for that.
+    pub(super) fn focus_returned(&mut self, window: &Window) {
+        self.focused = self.focus.iter().position(|f| f.is_focused(window));
+    }
+
     /// It is about navigation `generation` from now on.
     fn about(&mut self, generation: u64) {
         if self.generation != generation {
@@ -108,10 +119,10 @@ impl BrowserWindow {
         let (Some(tab), Some(ui)) = (self.tabs.tab(id), self.ui.get_mut(&id)) else {
             return div().into_any_element();
         };
-        let (words, stop) = match tab.load_state() {
-            LoadState::Loading { address, .. } => {
+        let (words, stop) = match (tab.load_state(), tab.asked()) {
+            (LoadState::Loading { .. }, Some(asked)) => {
                 let says = tab.wait().map_or(Waiting::Quiet, |wait| wait.says());
-                (says.words(&address), says.offers_stop())
+                (says.words(asked), says.offers_stop())
             }
             _ => (Some("Type an address above.".to_owned()), false),
         };
@@ -185,13 +196,12 @@ impl BrowserWindow {
             );
         }
         let spoken = SharedString::from(trouble.spoken());
+        let server = trouble.quoted();
         let mut lines = vec![
             heading(trouble.title).into_any_element(),
             div().child(trouble.sentence).into_any_element(),
         ];
-        if let Some(server) = trouble.server_said {
-            // Its words and not the browser's, so they are quoted.
-            let server = SharedString::from(format!("The server says: “{server}”"));
+        if let Some(server) = server.map(SharedString::from) {
             let line = div().id("page-server").test_support().role(Role::Paragraph);
             let line = line.aria_label(server.clone()).text_color(colors.faint);
             lines.push(line.child(server).into_any_element());
