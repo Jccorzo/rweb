@@ -22,9 +22,13 @@
 //! A key is looked up when a request is made ([`crate::providers::SecretLookup`]) and goes in a
 //! header of that request alone, to the service's own [`crate::providers::Endpoint`]. TLS is the
 //! browser's own (`rweb_runtime::native`: rustls with the operating system's certificate
-//! verifier). A redirect is an answer that failed: nothing is sent where it points. No `Debug`
-//! output, error or document holds a key: an error that a service writes is shown without the words
-//! that have a part of it in them.
+//! verifier). A redirect is an answer that failed: nothing is sent where it points.
+//!
+//! A service can write the key it got, and what it writes is kept, drawn and told to other services.
+//! So [`AnswerStream`] takes the key out before anything else has the text: an ellipsis stands for
+//! each place in an answer where all of the key is, and in an error for each word that has a part of
+//! it. (A part of it in an answer stays, for it could be of any word.) What the conversation holds, its
+//! document and every `Debug` output here are then without the key, unless the user typed it.
 
 mod markdown;
 mod wire;
@@ -825,6 +829,7 @@ impl Ask {
         AnswerStream {
             generation: self.generation,
             state: Answering::Asked(fetcher.fetch(self.request)),
+            held: String::new(),
             decoder: AnswerDecoder::new(self.service.wire),
             service: self.service,
             key: self.key,
@@ -858,6 +863,8 @@ pub struct AnswerStream {
     key: Option<Secret>,
     decoder: AnswerDecoder,
     state: Answering,
+    /// The end of the text that came, while the key can begin with it: it is told with what comes next.
+    held: String,
 }
 
 impl fmt::Debug for AnswerStream {
@@ -904,6 +911,7 @@ impl AnswerStream {
                             part
                         }
                     };
+                    let text = self.without_key(&part.text, part.over.is_some());
                     match part.over {
                         None => {}
                         Some(Ok(ending)) => {
@@ -914,10 +922,10 @@ impl AnswerStream {
                         }
                         Some(Err(e)) => self.state = self.failed(e),
                     }
-                    if !part.text.is_empty() {
+                    if !text.is_empty() {
                         return Some(AiEvent::Text {
                             generation: self.generation,
-                            text: part.text,
+                            text,
                         });
                     }
                 }
@@ -942,6 +950,23 @@ impl AnswerStream {
                 Answering::Over => return None,
             }
         }
+    }
+
+    /// What is told of the answer now that `text` of it came: that, after what was held back, with an
+    /// ellipsis for each place where all of the key is. Its end is held back while the key can begin
+    /// with it, unless the answer is over.
+    fn without_key(&mut self, text: &str, over: bool) -> String {
+        let Some(key) = self.key.as_ref().and_then(Secret::text) else {
+            return text.to_owned();
+        };
+        self.held.push_str(text);
+        let mut told = std::mem::take(&mut self.held).replace(key, "…");
+        if !over {
+            let begins = |n: &usize| key.get(..*n).is_some_and(|start| told.ends_with(start));
+            let begun = (1..key.len()).rev().find(begins).unwrap_or(0);
+            self.held = told.split_off(told.len() - begun);
+        }
+        told
     }
 
     /// The answer failed: what is told of it, where a text from outside is one short line without
@@ -1639,21 +1664,37 @@ mod tests {
                 url: request.url,
                 status,
                 headers: vec![],
-                body: Box::pin(Chunks(body.into())),
+                body: Box::pin(Chunks(body.into(), false)),
                 reused: None,
             });
             Box::pin(std::future::ready(answer))
         }
     }
 
-    struct Chunks(VecDeque<Result<String, FetchError>>);
+    /// The chunks of a body. It has none yet each time before there is one.
+    struct Chunks(VecDeque<Result<String, FetchError>>, bool);
 
     impl futures_core::Stream for Chunks {
         type Item = Result<Vec<u8>, FetchError>;
 
         fn poll_next(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            self.1 = !self.1;
+            if self.1 {
+                return Poll::Pending;
+            }
             Poll::Ready(self.0.pop_front().map(|c| c.map(String::into_bytes)))
         }
+    }
+
+    /// The next event of `stream`. A call that has to wait is dropped, and made again.
+    fn next(stream: &mut AnswerStream) -> Option<AiEvent> {
+        let mut cx = Context::from_waker(Waker::noop());
+        for _ in 0..100 {
+            if let Poll::Ready(event) = pin!(stream.next()).poll(&mut cx) {
+                return event;
+            }
+        }
+        panic!("it waits for ever");
     }
 
     /// Why the answer of service `id`, which says this, failed.
@@ -1661,14 +1702,90 @@ mod tests {
         const LONG: Keys = Keys("sk-proj-abcdefghijklmnop1234");
         let ask = talk(id).ask(AiPrompt::new("a"), &LONG, &|_| false).unwrap();
         let mut stream = ask.send(&Service(says));
-        let mut cx = Context::from_waker(Waker::noop());
         loop {
-            match pin!(stream.next()).poll(&mut cx) {
-                Poll::Ready(Some(AiEvent::Failed { error, .. })) => return error,
-                Poll::Ready(Some(_)) => {}
-                other => panic!("{other:?}"),
+            match next(&mut stream) {
+                Some(AiEvent::Failed { error, .. }) => return error,
+                Some(_) => {}
+                None => panic!("it did not fail"),
             }
         }
+    }
+
+    /// What a conversation asked with `key` has of an answer that came in `parts`, after each event: its
+    /// last part has the end of the answer, unless that is `cut`.
+    fn has_of(key: &'static str, parts: &[&str], cut: bool) -> Vec<String> {
+        let event = |text: &&str| {
+            let event = serde_json::json!({"choices": [{"delta": {"content": text}}]});
+            format!("data: {event}\n\n")
+        };
+        let mut body: Vec<_> = parts.iter().map(event).collect();
+        if !cut && let Some(last) = body.last_mut() {
+            last.push_str("data: [DONE]\n\n");
+        }
+        let mut c = talk(ProviderId::ChatGpt);
+        let ask = c.ask(AiPrompt::new("a"), &Keys(key), &|_| false).unwrap();
+        let mut stream = ask.send(&Service(Ok((200, body.into_iter().map(Ok).collect()))));
+        let mut had = Vec::new();
+        while let Some(event) = next(&mut stream) {
+            c.apply(event);
+            assert!(!format!("{c:?}").contains(key), "{parts:?}");
+            had.push(match (c.exchange(), c.turns().last()) {
+                (AiExchange::Streaming { partial, .. }, _) => partial.clone(),
+                (AiExchange::Failed { partial, .. }, _) => partial.clone(),
+                (_, Some(AiTurn::Answer { text, .. })) => text.clone(),
+                other => panic!("{other:?}"),
+            });
+        }
+        had
+    }
+
+    #[test]
+    fn an_answer_that_has_the_key_in_it_is_kept_without_it() {
+        // Wherever it is, and wherever the parts are cut: in all of them is what is in one.
+        let one = "key-1234";
+        for (key, said, kept) in [
+            (one, "You sent key-1234.", "You sent …."),
+            (one, "key-1234", "…"),
+            (one, "key-1234key-1234 key-1234", "…… …"),
+            // It begins again within what was no key.
+            (one, "kkey-key-key-12key-12344", "kkey-key-key-12…4"),
+            ("1212-3", "121212-3 1212-1212-3", "12… 1212-…"),
+            // A part of it is of any text.
+            (one, "the key-123, key-", "the key-123, key-"),
+            (one, "a monkey", "a monkey"),
+        ] {
+            let last = |parts: &[&str], cut| has_of(key, parts, cut).pop().unwrap();
+            for cut in [false, true] {
+                assert_eq!(last(&[said], cut), kept);
+                for at in 1..said.len() {
+                    let (a, b) = said.split_at(at);
+                    assert_eq!(last(&[a, b], cut), kept, "{a:?}, {b:?}");
+                }
+                let letters: Vec<_> = said.split_inclusive(|_| true).collect();
+                assert_eq!(last(&letters, cut), kept, "{said}");
+            }
+        }
+        // Only what the key can begin with waits, and no longer than for what comes next.
+        assert_eq!(
+            has_of(one, &["a mon", "k", "ey", " is", " key-12", "35"], false),
+            [
+                "a mon",
+                "a monkey is",
+                "a monkey is ",
+                "a monkey is key-1235",
+                "a monkey is key-1235",
+            ]
+        );
+        // A service that gets no key has nothing to write.
+        let mut c = talk(ProviderId::Local);
+        let ask = c.ask(AiPrompt::new("a"), &KEY, &|_| false).unwrap();
+        let mut stream = ask.send(&Service(Ok((
+            200,
+            vec![Ok(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"key-\"}}]}\n\n".into(),
+            )],
+        ))));
+        assert!(matches!(next(&mut stream), Some(AiEvent::Text { text, .. }) if text == "key-"));
     }
 
     #[test]
