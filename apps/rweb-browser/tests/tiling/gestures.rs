@@ -57,8 +57,15 @@ async fn an_overlay_has_the_keys_from_its_first_frame_and_gives_them_back(cx: &m
     h.press(cx, "home", 1);
     h.press(cx, "right", 2);
     let field = field_with_focus(&h, cx);
-    // Any other place than its own ends in the page or in the next square.
-    for keys in [["tab"; 2], ["shift-tab"; 2], ["down"; 2], ["up"; 2]] {
+    // Any other place than its own ends in the page or in the next square. It has five buttons, "Close"
+    // the first.
+    for keys in [
+        &["tab"][..],
+        &["tab", "tab", "shift-tab"],
+        &["shift-tab"; 5],
+        &["down"; 6],
+        &["up"; 5],
+    ] {
         toggle(&h, cx);
         assert!(in_overlay(&h, cx));
         for key in keys {
@@ -68,7 +75,6 @@ async fn an_overlay_has_the_keys_from_its_first_frame_and_gives_them_back(cx: &m
         h.types(cx, "x");
         assert_eq!(in_field(&h, cx, &field), ("first".to_owned(), None, 2..2));
         assert_eq!(active(&h, cx), one);
-        // Its one button has the focus.
         h.press(cx, "enter", 1);
         assert!(!popover(&h, cx) && !in_overlay(&h, cx));
         assert_eq!(field_with_focus(&h, cx), field);
@@ -263,13 +269,14 @@ async fn an_overlay_hides_every_web_view_and_takes_the_keyboard_from_them(cx: &m
 async fn up_and_down_go_through_the_buttons_of_an_overlay(cx: &mut TestAppContext) {
     let (h, views) = html_squares(cx).await;
     let _native = native(&h, cx);
-    // The page's web inspector, and "Close" after it: which one has the focus is told by what Enter does.
+    // The page's web inspector, "Close" after it and four services: which one has the focus is told by what
+    // Enter does.
     for (keys, inspects) in [
         (&["down"][..], true),
         (&["down", "down"], false),
-        (&["down", "down", "down"], true),
-        (&["up"], false),
-        (&["up", "up"], true),
+        (&["down"; 7], true),
+        (&["up"; 5], false),
+        (&["up"; 6], true),
         (&["tab", "down", "up"], true),
     ] {
         toggle(&h, cx);
@@ -577,10 +584,9 @@ async fn the_engine_popover_stays_in_the_window_however_small_that_is(cx: &mut T
     popover_in(&h, cx, 260., 200.);
     popover_in(&h, cx, 120., 60.);
     // What does not fit is reached with the wheel.
-    let close = |h: &Harness, cx: &mut TestAppContext| {
-        h.frame(cx, |w, _| w.find("engine-info-close").visible())
-    };
-    assert!(!close(&h, cx));
+    let last =
+        |h: &Harness, cx: &mut TestAppContext| h.frame(cx, |w, _| w.find("beside-local").visible());
+    assert!(!last(&h, cx));
     h.frame(cx, |w, cx| {
         w.scroll(
             "engine-info",
@@ -588,7 +594,7 @@ async fn the_engine_popover_stays_in_the_window_however_small_that_is(cx: &mut T
             cx,
         )
     });
-    assert!(close(&h, cx));
-    h.frame(cx, |w, cx| w.click("engine-info-close", cx));
+    assert!(last(&h, cx));
+    h.frame(cx, |w, cx| w.click("beside-local", cx));
     assert!(!popover(&h, cx));
 }

@@ -16,9 +16,11 @@
 //!
 //! What asks a search or an AI service something, and what opens a tab for an answer, a result or a
 //! link, is in a part of its own (`asking`), with the one rule on what no service is told
-//! ([`Tabs::is_off_limits`]). What Enter does where the user types is in another (`typed`).
+//! ([`Tabs::is_off_limits`]). What of a square can be had elsewhere is in another (`elsewhere`), and what
+//! Enter does where the user types in a third (`typed`).
 
 mod asking;
+mod elsewhere;
 mod typed;
 
 use std::rc::Rc;
@@ -37,6 +39,7 @@ use crate::tab::{BrowserTab, Nav, Revision, Slot};
 use crate::web::{TabKey, WebProfile, WebSurfaces};
 
 pub use asking::{Chip, ChipState, Followed, Launched, NotLaunched, Place};
+pub use elsewhere::{Elsewhere, Offer};
 pub use typed::{Opens, says_instead};
 
 /// What came of a move ([`Tabs::apply_flying`]).

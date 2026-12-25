@@ -27,7 +27,8 @@ use rweb_browser::synthesis::{
     build_highlight_prompt, collect_screen_context,
 };
 use rweb_browser::tabs::{
-    Chip, ChipState, Followed, Launched, Moved, NotLaunched, Opens, Place, Tabs, says_instead,
+    Chip, ChipState, Elsewhere, Followed, Launched, Moved, NotLaunched, Offer, Opens, Place, Tabs,
+    says_instead,
 };
 use rweb_browser::web::TabKey;
 use rweb_protocol::frame::StreamFlags;
@@ -1044,6 +1045,23 @@ fn is_shut(w: &mut Asking, tab: TabKey) {
         assert_eq!(refused, Err(NotLaunched::Locked));
     }
     assert_eq!(w.tabs.same_question(tab), None);
+    assert_eq!(w.tabs.elsewhere(tab, &w.registry), Elsewhere::Locked);
+    let (query, question) = ("4711".to_owned(), "How much?".to_owned());
+    for offer in [
+        Offer::Search {
+            with: ProviderId::DuckDuckGo,
+            query,
+        },
+        Offer::Same {
+            of: ProviderId::Gemini,
+            question,
+            passage: false,
+        },
+        Offer::Beside(ProviderId::Gemini),
+    ] {
+        let refused = w.tabs.go_elsewhere(tab, &offer, &w.registry);
+        assert_eq!(refused, Err(NotLaunched::Locked));
+    }
     assert_eq!(w.tabs.desks(), &before);
 }
 
@@ -1595,6 +1613,125 @@ fn the_words_of_a_search_go_to_another_in_the_same_square() {
     assert_eq!(
         w.tabs.desks().current().squares(),
         before.current().squares()
+    );
+}
+
+#[test]
+fn what_of_a_square_is_offered_elsewhere_is_what_goes() {
+    use ProviderId::*;
+    let mut w = Asking::new();
+    let beside = [Claude, Gemini, ChatGpt, Local].map(Offer::Beside);
+    let offers = |w: &Asking, tab| match w.tabs.elsewhere(tab, &w.registry) {
+        Elsewhere::Offers(offers) => offers,
+        Elsewhere::Locked => panic!("it is not locked"),
+    };
+    // Of a page nothing but a conversation beside it.
+    let hats = w.page("/hats", "a felt hat");
+    assert_eq!(offers(&w, hats), beside);
+    let opened = w.tabs.go_elsewhere(hats, &beside[3], &w.registry).unwrap();
+    assert_eq!((opened.0.opens.len(), opened.1), (1, None));
+    let empty = opened.0.opens[0].0;
+    assert_eq!(offers(&w, empty), beside, "it was asked nothing");
+    w.go(StageMove::Close(empty));
+
+    // The words of a search go to each other one, where it shows its results.
+    w.has("/find", "Results", &[]);
+    let results = w.visit("/find?q=high%20tide&page=2");
+    let search = |with| Offer::Search {
+        with,
+        query: "high tide".to_owned(),
+    };
+    let searches = [Kagi, Google, DuckDuckGo].map(search);
+    let all = offers(&w, results);
+    assert_eq!((&all[..3], &all[3..]), (&searches[..], &beside[..]));
+    let went = w.tabs.go_elsewhere(results, &search(Kagi), &w.registry);
+    let kagi = Address::parse("https://kagi.com/search?q=high%20tide").unwrap();
+    let opened = Launched {
+        moved: Moved::default(),
+        opens: vec![(results, LaunchTarget::Results(kagi))],
+    };
+    assert_eq!(went, Ok((opened, None)));
+    // Not the words of what is there now, once that is something else.
+    w.has("/find", "Results", &[]);
+    let there = Address::parse(&w.site.url("/find?q=low%20tide")).unwrap();
+    let page = w.tabs.tab_mut(results).unwrap();
+    let nav = page.open(there);
+    settle(page, nav);
+    let refused = w.tabs.go_elsewhere(results, &search(Kagi), &w.registry);
+    assert_eq!(refused, Err(NotLaunched::NotThere));
+
+    // What a conversation was asked first goes to each other AI service, with its passage and nothing else.
+    let talk = w.talk(Local);
+    let prompt = w.passage(hats, "a felt hat");
+    w.ask(talk, prompt.clone(), "It is a hat.");
+    w.follow_up(talk, "What is open?", "Results.");
+    let same = |of| Offer::Same {
+        of,
+        question: prompt.question.clone(),
+        passage: true,
+    };
+    let all = offers(&w, talk);
+    let others = [Claude, Gemini, ChatGpt].map(same);
+    assert_eq!((&all[..3], &all[3..]), (&others[..], &beside[..]));
+    let went = w.tabs.go_elsewhere(talk, &same(Claude), &w.registry);
+    let (opened, asks) = went.unwrap();
+    assert_eq!(asks, Some(prompt.clone()));
+    assert_ne!(opened.opens[0].0, talk);
+    let refused = w.tabs.go_elsewhere(talk, &same(Local), &w.registry);
+    assert_eq!(refused, Err(NotLaunched::NotThere), "it was asked that");
+    // Not while the conversation leaves the square of the passage out.
+    w.leave_out(talk, hats);
+    assert_eq!(offers(&w, talk), beside);
+    let refused = w.tabs.go_elsewhere(talk, &same(Claude), &w.registry);
+    assert_eq!(refused, Err(NotLaunched::NotThere));
+    assert_eq!(offers(&w, 99), []);
+}
+
+#[test]
+fn an_offer_says_what_goes_to_whom_and_where_that_is() {
+    let way = "over the internet";
+    let search = |with, query: &str| Offer::Search {
+        with,
+        query: query.to_owned(),
+    };
+    let same = |question: &str, passage| Offer::Same {
+        of: ProviderId::Claude,
+        question: question.to_owned(),
+        passage,
+    };
+    for (offer, says) in [
+        (
+            search(ProviderId::Kagi, "high tide"),
+            "Search Kagi, over the internet, for “high tide”",
+        ),
+        (
+            search(ProviderId::Custom, "tide"),
+            "Search with your own search, over the internet, for “tide”",
+        ),
+        (
+            same("When?", false),
+            "Ask Claude the same, over the internet: “When?”",
+        ),
+        (
+            same("When?", true),
+            "Ask Claude the same, over the internet: “When?” and the passage",
+        ),
+        (
+            Offer::Beside(ProviderId::Claude),
+            "Open Claude beside, over the internet",
+        ),
+        // On one line, in the direction it is read, whatever it holds.
+        (
+            same("one\n two\u{202e}\u{200b}", false),
+            "Ask Claude the same, over the internet: “one two”",
+        ),
+    ] {
+        assert_eq!(offer.says(way), says);
+    }
+    let long = same(&"tide ".repeat(400), true).says(way);
+    assert!(
+        long.ends_with("…” and the passage") && long.len() < 400,
+        "{long}"
     );
 }
 

@@ -22,6 +22,7 @@ use gpui_kit::{
 use super::BrowserWindow;
 use super::keys::{COMMANDS, Command, PLAIN_KEYS, PlainKey, keystroke};
 use super::stage::window_rect;
+use super::stops::Stops;
 use super::theme::{BAR_PX, of_chrome};
 use crate::desks::DockEdge;
 use crate::layers::Overlay;
@@ -188,6 +189,7 @@ impl BrowserWindow {
         if self.overlay != open {
             self.overlay = open;
             self.rows = Rows::default();
+            self.stops = Stops::default();
             self.leave_composer(cx);
             self.services.look_up_again();
             self.sync_overlays();

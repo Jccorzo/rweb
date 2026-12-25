@@ -6,15 +6,17 @@ use gpui_kit::{
 };
 
 use super::BrowserWindow;
+use super::stops::Parts;
 use super::theme::{DEVTOOLS_PX, chrome_button};
 use crate::devtools::{Snapshot, bytes_text};
 use crate::urlbar::{Badge, EngineBadge};
 use crate::web::TabKey;
 
 impl BrowserWindow {
-    /// The engine popover of tab `id`: which engine shows the page and under which policy.
+    /// The engine popover of tab `id`: which engine shows the page and under which policy, and below that
+    /// what of it can go to another service ([`BrowserWindow::add_elsewhere`]).
     pub(super) fn render_engine_info(
-        &self,
+        &mut self,
         id: TabKey,
         window: &Window,
         cx: &mut Context<Self>,
@@ -27,48 +29,43 @@ impl BrowserWindow {
         let inspector = cfg!(debug_assertions)
             && badge == Some(Badge::Engine(EngineBadge::Html))
             && self.native.is_some();
-        let popover =
-            div()
-                .id("engine-info")
-                .test_support()
-                .aria_label(SharedString::from(format!("{what}\n{line}")))
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .p(px(10.))
-                .rounded(px(6.))
-                .border_1()
-                .border_color(colors.line_strong)
-                .bg(colors.raised)
-                .text_color(colors.text)
-                .text_size(px(12.))
-                .overflow_y_scroll()
-                .occlude()
-                .child(div().font_weight(FontWeight::BOLD).child(what))
-                .child(SharedString::from(line))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .gap(px(6.))
-                        .when(inspector, |d| {
-                            d.child(
-                                chrome_button(
-                                    "open-web-inspector",
-                                    "Open web inspector",
-                                    "Open web inspector",
-                                    colors,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| this.open_web_inspector_of(id, cx),
-                                )),
-                            )
-                        })
-                        .child(
-                            chrome_button("engine-info-close", "Close", "Close", colors)
-                                .on_click(cx.listener(|this, _, _, cx| this.set_overlay(None, cx))),
-                        ),
-                );
+        let label = SharedString::from(format!("{what}\n{line}"));
+        let mut parts = Parts::default();
+        let what = div().flex_none().font_weight(FontWeight::BOLD).child(what);
+        parts.push(what, &[]);
+        parts.push(div().flex_none().child(SharedString::from(line)), &[]);
+        let [inspect, close] = ["open-web-inspector", "engine-info-close"].map(SharedString::from);
+        let inspector = inspector.then(|| {
+            let says = "Open web inspector";
+            chrome_button(inspect.clone(), says, says, colors)
+                .track_focus(&self.stops.focus(&inspect, cx))
+                .on_click(cx.listener(move |this, _, _, cx| this.open_web_inspector_of(id, cx)))
+        });
+        let closes = chrome_button(close.clone(), "Close", "Close", colors)
+            .track_focus(&self.stops.focus(&close, cx))
+            .on_click(cx.listener(|this, _, _, cx| this.set_overlay(None, cx)));
+        let row = div().flex_none().flex().flex_row().gap(px(6.));
+        parts.push(row.children(inspector).child(closes), &[inspect, close]);
+        self.add_elsewhere(id, &mut parts, cx);
+        let parts = self.stops.of(parts, window);
+        let popover = div()
+            .id("engine-info")
+            .test_support()
+            .aria_label(label)
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .p(px(10.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(colors.line_strong)
+            .bg(colors.raised)
+            .text_color(colors.text)
+            .text_size(px(12.))
+            .overflow_y_scroll()
+            .track_scroll(&self.stops.scroll)
+            .occlude()
+            .children(parts);
         self.below_toolbar(id, popover, window)
     }
 

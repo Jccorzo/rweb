@@ -55,7 +55,8 @@
 //!
 //! The user asks web searches and AI services in the composer ([`BrowserWindow::open_composer`]), an overlay
 //! with a text field, and in the address field of a square. Both say who gets what is typed, by the function
-//! that Enter goes by ([`Tabs::says`]), and nobody is asked anything before that.
+//! that Enter goes by ([`Tabs::says`]), and nobody is asked anything before that. The popover of a badge
+//! offers what of its square can go to another service ([`Tabs::elsewhere`]).
 //!
 //! A tab can show a conversation with an AI service in place of a page ([`BrowserWindow::launch`]). The
 //! tab's `DocumentFlow` draws it as a document, and a footer below that has the field of the next
@@ -114,6 +115,7 @@
 
 mod asking;
 mod composer;
+mod elsewhere;
 mod images;
 mod keys;
 mod overlay;
@@ -182,6 +184,7 @@ pub use keys::{
 use overlays::Rows;
 use smoke::Smoke;
 pub use smoke::SmokeReport;
+use stops::Stops;
 pub use theme::Look;
 use theme::{Colors, chrome_button};
 pub use topbar::BarPlaces;
@@ -547,6 +550,8 @@ pub struct BrowserWindow {
     in_sight: Option<topbar::InSight>,
     /// The rows of the menu or of the sheet of shortcuts, while that is open.
     rows: Rows,
+    /// What the keyboard goes through in what the engine badge says, while that is open.
+    stops: Stops,
     /// What is in the composer, from the first frame that shows it, and while something is typed in it
     /// that the user left.
     composer: Option<Composer>,
@@ -630,6 +635,7 @@ impl BrowserWindow {
             bar_scroll: ScrollHandle::new(),
             in_sight: None,
             rows: Rows::default(),
+            stops: Stops::default(),
             composer: None,
             smoke: None,
             handle: window.window_handle(),
