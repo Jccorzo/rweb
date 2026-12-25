@@ -364,6 +364,14 @@ pub enum StageMove {
     Resized(f32),
 }
 
+impl StageMove {
+    /// Whether a tab that it opens ([`StageEffect::Opened`]) is there only because no desk is without
+    /// one: the user closed the last one, or went to a desk that had none, and asked for no empty tab.
+    pub fn opens_by_itself(&self) -> bool {
+        matches!(self, Self::Close(_) | Self::SwitchDesk(_) | Self::AddDesk)
+    }
+}
+
 /// What a move has the window carry out, in this order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StageEffect {
@@ -1504,6 +1512,28 @@ mod tests {
             go(&mut desks, StageMove::Close(tab));
         }
         assert!(!desks.is_locked(1) && desks.is_locked(2) && !desks.is_locked(3));
+    }
+
+    #[test]
+    fn an_empty_tab_was_asked_for_or_is_there_by_itself() {
+        let mut desks = with_squares(1);
+        let search = StageMove::OpenSearchResult {
+            search: 1,
+            link: link("/a"),
+            force_split: false,
+        };
+        for (mv, by_itself) in [
+            (StageMove::Open { beside: None }, false),
+            (search, false),
+            (StageMove::OpenGroup(1), false),
+            (StageMove::SwitchDesk(1), true),
+            (StageMove::Close(5), true),
+            (StageMove::AddDesk, true),
+        ] {
+            assert_eq!(mv.opens_by_itself(), by_itself, "{mv:?}");
+            let effects = go(&mut desks, mv);
+            assert!(effects.iter().any(|effect| matches!(effect, Opened(_))));
+        }
     }
 
     #[test]

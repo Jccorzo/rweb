@@ -700,22 +700,14 @@ impl AiConversation {
 
     /// Makes the request for what follows the turns.
     fn send(&mut self, secrets: &dyn SecretLookup) -> Result<Ask, AskRefused> {
-        let key = match self.service.key {
-            None => None,
-            Some(name) => {
-                let key = secrets.secret(name);
-                if key.as_ref().and_then(Secret::text).is_none() {
-                    let service = self.service.id.name();
-                    let reason = match key {
-                        None => format!("{service} needs a key: set {name}"),
-                        Some(_) => format!("{service} needs a key: what {name} holds is not one"),
-                    };
-                    self.apply(AiEvent::Unconfigured {
-                        reason: reason.clone(),
-                    });
-                    return Err(AskRefused::Unconfigured(reason));
-                }
-                key
+        let key = match self.service.find_key(secrets) {
+            Ok(key) => key,
+            Err(why) => {
+                let reason = format!("{} {why}", self.service.id.name());
+                self.apply(AiEvent::Unconfigured {
+                    reason: reason.clone(),
+                });
+                return Err(AskRefused::Unconfigured(reason));
             }
         };
         let generation = next_generation();
