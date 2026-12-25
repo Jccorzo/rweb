@@ -465,6 +465,15 @@ impl AiService {
     pub fn stays_here(&self) -> bool {
         self.endpoint.is_loopback()
     }
+
+    /// The same, as the user reads it before they ask.
+    pub fn way(&self) -> &'static str {
+        if self.stays_here() {
+            "on this machine"
+        } else {
+            "over the internet"
+        }
+    }
 }
 
 /// The services offered, and how each is reached.
@@ -1333,6 +1342,8 @@ mod tests {
         ] {
             let service = registry.get(id).unwrap().ai().unwrap();
             assert_eq!((service.model(), service.stays_here()), (model, stays));
+            let way = ["over the internet", "on this machine"][usize::from(stays)];
+            assert_eq!(service.way(), way);
         }
         assert_eq!(registry.get(Kagi).unwrap().ai(), None);
     }
