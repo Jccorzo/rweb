@@ -292,9 +292,10 @@ cluster boundary (positions are snapped when made).
   was pressed with that.
 - The right button, or `shift-f10` with the focus in the view, emits
   `DocumentFlowEvent::MenuAsked { position, link }`. The view draws no menu: `position` is where one is to
-  open in the window (the pointer; for the key, below the line the selection was extended to, or at the
-  top of the text in view), and `link` the target of the link under the pointer. The selection stays as
-  it is, wherever the button was pressed.
+  open in the window (the pointer; for the key, the lower left corner of the link with the ring, else
+  below the line the selection was extended to, or at the top of the text in view), and `link` the target
+  of the link under the pointer, or for the key of the one with the ring. The selection stays as it is,
+  wherever the button was pressed.
 - Find: `DocumentFlow::find`, `find_next`, `find_previous`, `clear_find` and the matching
   actions; each emits `DocumentFlowEvent::FindUpdated(FindSummary { matches, current })` for a
   find bar. An embedder whose find goes through more than one document drives it with `mark_find`,

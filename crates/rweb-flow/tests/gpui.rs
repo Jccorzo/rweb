@@ -1444,6 +1444,54 @@ fn a_press_and_escape_take_the_ring_away_and_nothing_else_does(cx: &mut TestAppC
     assert_eq!(keys.told(cx), (vec![], vec!["escape".to_owned()]));
 }
 
+/// The key for a menu is about the link with the ring, whatever is selected, and the menu opens below its
+/// last line.
+#[gpui_kit::test]
+fn a_menu_asked_for_with_the_key_is_about_the_link_with_the_ring(cx: &mut TestAppContext) {
+    let long = "a link of so many words that it goes on ".repeat(8);
+    let spans = [InlineSpan::text("Go to "), InlineSpan::link("/long", &long)];
+    let doc = Document::new().blocks([link_line("/one"), DocBlock::paragraph(spans)]);
+    let keys = Keys::open(cx, doc);
+    keys.view.update(cx, |v, _| {
+        let flow = v.flow_mut();
+        flow.begin_selection(DocPos::new(0, 0), Granularity::Character);
+        flow.extend_selection(DocPos::new(0, 3));
+    });
+    let mut menus = Vec::new();
+    for (key, link) in [("tab", "/one"), ("tab", "/long")] {
+        assert_eq!(keys.press(cx, key).1.as_deref(), Some(link));
+        assert_eq!(keys.press(cx, "shift-f10").1.as_deref(), Some(link));
+        // Where the ground of its last line ends, on the left.
+        let ground = gpui_kit::Hsla::from(gpui_kit::rgba(Theme::default().colors.link_ground.0));
+        let corner = keys.frame(cx, |w, _| {
+            let scale = w.scale_factor();
+            let quads = w.painted_quads();
+            let mut lines = quads
+                .iter()
+                .filter(|q| q.background.as_solid() == Some(ground));
+            let last = lines.next_back().expect("it has the ring").bounds;
+            last.bottom_left().map(|at| px(at.as_f32() / scale))
+        });
+        let (told, _) = keys.told(cx);
+        let [DocumentFlowEvent::MenuAsked { position, link: of }] = &told[..] else {
+            panic!("{told:?}");
+        };
+        assert_eq!(of.as_deref(), Some(link));
+        assert!(
+            (position.x - corner.x).abs() < px(1.),
+            "{position:?}, {corner:?}"
+        );
+        assert!(
+            (position.y - corner.y).abs() < px(1.),
+            "{position:?}, {corner:?}"
+        );
+        menus.push(*position);
+    }
+    // The long one begins where the short one does, and its last line at the column's left.
+    assert!(menus[1].x < menus[0].x && menus[1].y > menus[0].y + px(60.));
+    assert_eq!(keys.view.read_with(cx, |v, _| v.selected_text()), "Go ");
+}
+
 // --- A text outside a document ---------------------------------------------------------------
 
 /// A paragraph `width` wide in a column, its link covered by a box that counts its clicks.

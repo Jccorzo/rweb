@@ -75,7 +75,7 @@ use crate::find::FindOptions;
 use crate::flow::{DocumentUpdate, FindSummary, Flow, Painter};
 use crate::links::DocLink;
 use crate::paragraph::Glyph;
-use crate::selection::{AutoscrollParams, Granularity, autoscroll_delta};
+use crate::selection::{AutoscrollParams, DocPos, Granularity, SelectionRange, autoscroll_delta};
 use crate::shaper::{Direction, FontKey, FontMetrics, ShapedGlyph, Shaper, TextStyle};
 use crate::theme::{Color, FontSpec, Theme};
 use crate::units::{Lu, Rect};
@@ -346,10 +346,12 @@ pub enum DocumentFlowEvent {
     /// The user asked for a menu: with the right button, or with a key while the view has the focus.
     /// The view draws none, and what is selected stays as it is.
     MenuAsked {
-        /// Where it is to open, in the window: at the pointer; for the key, below the line the
-        /// selection was extended to, or at the top of the text in view without a selection.
+        /// Where it is to open, in the window: at the pointer; for the key, at the lower left corner of
+        /// the link the keyboard is at, else below the line the selection was extended to, or at the
+        /// top of the text in view without a selection.
         position: Point<Pixels>,
-        /// The link under the pointer, as written in the document.
+        /// The target of the link under the pointer, or for the key of the one the keyboard is at, as
+        /// written in the document.
         link: Option<String>,
     },
     /// The selection changed.
@@ -792,17 +794,25 @@ impl DocumentFlow {
 
     /// The user asked for a menu with the keyboard.
     fn ask_menu(&mut self, cx: &mut Context<Self>) {
-        let focus = self.flow.selection().range().map(|r| r.focus);
-        let line = focus.and_then(|at| self.flow.line_rect(at));
-        // Below the line, or at the edge of the view it is beyond.
+        let link = self.flow.keyboard_link().cloned();
+        let line = match &link {
+            Some(link) => {
+                let [from, to] =
+                    [link.range.start, link.range.end].map(|at| DocPos::new(link.block, at));
+                self.flow.range_rects(SelectionRange::new(from, to)).pop()
+            }
+            None => {
+                let focus = self.flow.selection().range().map(|r| r.focus);
+                focus.and_then(|at| self.flow.line_rect(at))
+            }
+        };
+        // Below that, or at the edge of the view it is beyond.
         let y = line.map_or(Lu::ZERO, |line| line.bottom() - self.flow.scroll_offset());
         let y = y.clamp(Lu::ZERO, self.flow.viewport_height());
         let x = self.flow.column_x() + line.map_or(Lu::ZERO, |line| line.x);
         let position = self.origin + point(to_px(x), to_px(y));
-        cx.emit(DocumentFlowEvent::MenuAsked {
-            position,
-            link: None,
-        });
+        let link = link.and_then(|link| self.flow.index().link_target(&link).map(str::to_owned));
+        cx.emit(DocumentFlowEvent::MenuAsked { position, link });
     }
 
     /// The middle button was pressed at `local`. While the left one is at work it is nothing.
