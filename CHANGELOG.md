@@ -952,6 +952,12 @@ Nothing is on crates.io; every crate has `publish = false`.
     a page, find, an answer to a prompt, an address being typed, a web view. Escape closes one thing at a
     time, also with the focus in a document;
   - an address is typed until Enter, Escape or a press beside it, whatever a key or a command did meanwhile;
+  - a document has the keyboard as soon as it is there and nothing else has, so the keys that scroll do that
+    without a click first. A square is the active one while the keyboard is on a button of its header, so
+    commands are for it. `f6` and `shift-f6` go round the page, find, what the page asks for, the address and
+    the active tab (`around::Part`), from wherever the focus is, and Escape on a button of the browser's goes
+    back to the page. The desks are one stop of Tab and the tabs another, with the arrows, Home, End, Enter and
+    Delete for them, and the buttons beside the address and beside find come right after the field;
   - the browser's commands are one list (`gpui::COMMANDS`; `docs/BROWSER.md`, "Commands"), of which the
     application's menus, a menu and a sheet of shortcuts (`secondary-?`) are made: new are those that dock,
     spread, move, resize and lock squares, those of the desks and of the bar's edge, and the one that goes
