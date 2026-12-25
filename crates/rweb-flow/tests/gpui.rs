@@ -11,7 +11,7 @@ use gpui_kit::{
 };
 use rweb::doc::{DocBlock, Document, InlineSpan};
 use rweb_flow::find::FindOptions;
-use rweb_flow::flow::{BlockHeight, Painter};
+use rweb_flow::flow::{BlockHeight, FindSummary, Painter};
 use rweb_flow::gpui::{DocumentFlow, DocumentFlowEvent, DragState, TextView, TextViews};
 use rweb_flow::paragraph::Glyph;
 use rweb_flow::selection::{DocPos, SelectionRange};
@@ -381,6 +381,52 @@ fn find_jumps_to_a_far_match_and_highlights_it(cx: &mut TestAppContext) {
         events
             .iter()
             .any(|e| matches!(e, DocumentFlowEvent::FindUpdated(s) if s.matches == 1))
+    );
+}
+
+#[gpui_kit::test]
+fn a_find_that_answers_its_caller_sends_no_event(cx: &mut TestAppContext) {
+    let (handle, view) = open(cx, article(5_000));
+    let told = std::rc::Rc::<std::cell::Cell<u32>>::default();
+    let count = told.clone();
+    cx.update(|cx| {
+        let counted = cx.observe(&view, move |_, _| count.set(count.get() + 1));
+        counted.detach();
+    });
+    // What the view does, and whether it asks for a frame.
+    type Find = fn(&mut DocumentFlow, &mut Context<DocumentFlow>) -> FindSummary;
+    let does = |cx: &mut TestAppContext, find: Find| {
+        told.set(0);
+        let s = view.update(cx, find);
+        (s.current, told.get() > 0)
+    };
+    let mark: Find = |v, cx| v.mark_find("the", FindOptions::default(), cx);
+    assert_eq!(does(cx, mark), (None, true));
+    assert!(view.read_with(cx, |v, _| v.flow().find_summary().matches) > 4);
+    assert_eq!(does(cx, mark), (None, false), "it has that query");
+    assert_eq!(does(cx, |v, cx| v.find_from_here(cx)), (Some(0), true));
+    assert_eq!(does(cx, mark), (Some(0), false));
+    let fourth: Find = |v, cx| v.find_to(Some(3), cx);
+    assert_eq!(does(cx, fourth), (Some(3), true));
+    assert_eq!(does(cx, fourth), (Some(3), false), "it is there");
+    // Scrolled away from it: the match is the same, and it comes into view again.
+    view.update(cx, |v, cx| v.scroll_by(Lu::whole_px(2_000), cx));
+    assert_eq!(does(cx, fourth), (Some(3), true));
+    let none: Find = |v, cx| v.find_to(None, cx);
+    assert_eq!(does(cx, none), (None, true));
+    assert_eq!(does(cx, none), (None, false));
+    let clear: Find = |v, cx| v.mark_find("", FindOptions::default(), cx);
+    assert_eq!(does(cx, clear), (None, true));
+    assert_eq!(does(cx, clear), (None, false));
+    let events = |cx: &mut TestAppContext| cx.read(|cx| handle.read(cx).unwrap().events.clone());
+    assert_eq!(events(cx), []);
+    // The view's own do send theirs.
+    let own: Find = |v, cx| v.find("the", FindOptions::default(), cx);
+    assert_eq!(does(cx, own), (Some(0), true));
+    let sent = events(cx);
+    assert!(
+        matches!(sent[..], [DocumentFlowEvent::FindUpdated(s)] if s.current == Some(0)),
+        "{sent:?}"
     );
 }
 

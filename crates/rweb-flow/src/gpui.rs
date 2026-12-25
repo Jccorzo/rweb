@@ -12,7 +12,9 @@
 //! - give it documents with [`DocumentFlow::set_document`] (unchanged blocks keep their
 //!   layout), and with [`DocumentFlow::append`] the blocks of one that is still arriving;
 //! - drive find with [`DocumentFlow::find`] and the `FindNext` / `FindPrevious` / `ClearFind`
-//!   actions, and read [`DocumentFlowEvent::FindUpdated`];
+//!   actions, and read [`DocumentFlowEvent::FindUpdated`]; or, for a find that goes through more
+//!   than this document, with [`DocumentFlow::mark_find`], [`DocumentFlow::find_from_here`] and
+//!   [`DocumentFlow::find_to`], which answer their caller and send no event;
 //! - handle [`DocumentFlowEvent::LinkClicked`]: the view never navigates by itself;
 //! - read [`DocumentFlowEvent::LinkHovered`] and [`DocumentFlow::visible_links`] to learn
 //!   which links the reader may follow next;
@@ -501,6 +503,48 @@ impl DocumentFlow {
         cx.emit(DocumentFlowEvent::FindUpdated(s));
         cx.notify();
         s
+    }
+
+    /// Marks the matches of `query` and nothing more ([`Flow::mark_find`]): the reader stays where
+    /// they are. No event is sent.
+    pub fn mark_find(
+        &mut self,
+        query: &str,
+        options: FindOptions,
+        cx: &mut Context<Self>,
+    ) -> FindSummary {
+        self.find_unsent(cx, |flow| flow.mark_find(query, options))
+    }
+
+    /// Goes to the first match from the top of the view ([`Flow::find_from_here`]). No event is
+    /// sent.
+    pub fn find_from_here(&mut self, cx: &mut Context<Self>) -> FindSummary {
+        self.find_unsent(cx, Flow::find_from_here)
+    }
+
+    /// Goes to match `to`; with `None` no match is the current one ([`Flow::find_to`]). No event is
+    /// sent.
+    pub fn find_to(&mut self, to: Option<usize>, cx: &mut Context<Self>) -> FindSummary {
+        self.find_unsent(cx, |flow| flow.find_to(to))
+    }
+
+    /// Lets `find` move the find of a caller that knows what came of it, so no event is sent.
+    /// Notifies when it changed the matches, the current one or the place.
+    fn find_unsent(
+        &mut self,
+        cx: &mut Context<Self>,
+        find: impl FnOnce(&mut Flow<GpuiShaper>) -> FindSummary,
+    ) -> FindSummary {
+        let shown = |flow: &Flow<GpuiShaper>| {
+            let finder = flow.finder();
+            (finder.generation(), finder.current(), flow.anchor())
+        };
+        let before = shown(&self.flow);
+        let summary = find(&mut self.flow);
+        if shown(&self.flow) != before {
+            cx.notify();
+        }
+        summary
     }
 
     /// Clears the query.

@@ -22,13 +22,23 @@
 //! Shaping is cached by content, so even a re-laid-out block whose paragraphs did not change
 //! reuses its shaping. The scroll anchor follows its block (see [`Virtualizer::splice`]); a
 //! document with no block in common with the previous one starts at the top. The selection is
-//! kept when it is outside the replaced blocks (cleared otherwise), and an active find query is
-//! run again on the new document.
+//! kept when it is outside the replaced blocks (cleared otherwise). An active find query is run
+//! again on the new document: the current match stays the one it was when its block did, and there
+//! is none otherwise, so a document that changes never scrolls to a match.
 //!
 //! [`Flow::append`] is for a document that arrives in parts: the blocks there are stay as they
 //! are, so nothing the user sees moves, and only the new ones are flattened, estimated and
 //! searched. The current match stays the one it was, and a query that had found nothing has no
 //! current match until the user steps to one: text that arrives never scrolls the page.
+//!
+//! A query whose results are pending ([`Flow::begin_find`]) when the document changes is answered at
+//! once, in either case, as [`Flow::apply_find`] answers it.
+//!
+//! # Find
+//!
+//! Marking and going to a match are two things. [`Flow::mark_find`] marks every match of a query and
+//! leaves the reader where they are; [`Flow::find_from_here`] and [`Flow::find_to`] make one of them
+//! the current match and bring it into view. [`Flow::find`] does both.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -36,8 +46,10 @@ use std::sync::Arc;
 use rweb::doc::{DocBlock, Document};
 
 use crate::fenwick::{ScrollAlign, ScrollAnchor, Virtualizer};
-use crate::find::{FindMatch, FindOptions, FindResults, FindTicket, Finder, Stale, search};
-use crate::flat::{BlockHash, DocIndex, FlatBlock, SegmentKind};
+use crate::find::{
+    FindMatch, FindOptions, FindResults, FindState, FindTicket, Finder, Stale, search,
+};
+use crate::flat::{BlockHash, DocIndex, FlatBlock, SegmentKind, moved_block};
 use crate::layout::{
     BlockLayout, Fonts, ImageSizes, LayoutEnv, PaintRun, ParaBox, estimate_block, layout_block,
 };
@@ -315,10 +327,8 @@ impl<S: Shaper> Flow<S> {
         // Retained layouts: drop the replaced, shift the ones after.
         let layouts = core::mem::take(&mut self.layouts);
         for (b, l) in layouts {
-            if b < old.start {
+            if let Some(b) = moved_block(b, &old, new.len()) {
                 self.layouts.insert(b, l);
-            } else if b >= old.end {
-                self.layouts.insert(b - old.len() + new.len(), l);
             }
         }
         if prefix == 0 && suffix == 0 {
@@ -328,8 +338,11 @@ impl<S: Shaper> Flow<S> {
         self.selection.remap(old.clone(), new.len());
         self.document = doc;
         self.generation += 1;
-        if let Some((q, o)) = self.finder.query().map(|(q, o)| (q.to_owned(), o)) {
-            self.find(&q, o);
+        let again = (self.finder).remap(&self.index, old.clone(), new.len(), self.generation);
+        if let Some(again) = again {
+            let results = search(&self.index, &again);
+            // The ticket was made just now, so its results are the newest.
+            let _ = self.apply_find(results);
         }
         DocumentUpdate {
             replaced: old,
@@ -793,20 +806,56 @@ impl<S: Shaper> Flow<S> {
         if results.document != self.generation {
             return Err(Stale);
         }
-        let from = self.virt.anchor().block;
-        self.finder.apply(results, from)?;
-        self.scroll_to_current_match();
-        Ok(self.find_summary())
+        self.finder.apply(results)?;
+        Ok(self.find_from_here())
     }
 
     /// Searches for `query` now and jumps to the first match from the top of the viewport.
     pub fn find(&mut self, query: &str, options: FindOptions) -> FindSummary {
-        match self.begin_find(query, options) {
-            Some(ticket) => {
-                let results = search(&self.index, &ticket);
-                self.apply_find(results).unwrap_or_default()
-            }
-            None => FindSummary::default(),
+        self.search_now(query, options);
+        self.find_from_here()
+    }
+
+    /// Marks the matches of `query`: none is the current one, and nothing scrolls. For the query it
+    /// has already it only answers what there is of it: the matches, the current one and the place
+    /// stay. An empty query clears.
+    pub fn mark_find(&mut self, query: &str, options: FindOptions) -> FindSummary {
+        let has = match self.finder.state() {
+            FindState::Idle => query.is_empty(),
+            FindState::Pending { .. } => false,
+            FindState::Ready {
+                query: had,
+                options: by,
+                ..
+            } => had == query && *by == options,
+        };
+        if !has {
+            self.search_now(query, options);
+        }
+        self.find_summary()
+    }
+
+    /// Goes to the first match at or after the block at the top of the viewport, or else to the
+    /// first of all: it is the current one, scrolled into view.
+    pub fn find_from_here(&mut self) -> FindSummary {
+        let first = self.finder.first_from(self.virt.anchor().block);
+        self.find_to(first)
+    }
+
+    /// Goes to match `to`: it is the current one, scrolled into view. With `None`, or when there is
+    /// no such match, none is, and nothing scrolls.
+    pub fn find_to(&mut self, to: Option<usize>) -> FindSummary {
+        self.finder.go_to(to);
+        self.scroll_to_current_match();
+        self.find_summary()
+    }
+
+    /// Runs `query` now; none of its matches is the current one.
+    fn search_now(&mut self, query: &str, options: FindOptions) {
+        if let Some(ticket) = self.begin_find(query, options) {
+            let results = search(&self.index, &ticket);
+            // The ticket was made just now, so its results are the newest.
+            let _ = self.finder.apply(results);
         }
     }
 

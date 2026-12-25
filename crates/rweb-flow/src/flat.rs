@@ -507,6 +507,18 @@ impl Flattener {
     }
 }
 
+/// Where block `block` of a document is after an edit that replaced blocks `old` with `new_len`
+/// others: `None` if it was one of those.
+pub(crate) fn moved_block(block: usize, old: &Range<usize>, new_len: usize) -> Option<usize> {
+    if block < old.start {
+        Some(block)
+    } else if block >= old.end {
+        Some(block - old.len() + new_len)
+    } else {
+        None
+    }
+}
+
 /// The document's blocks as text, shared between documents that have the same blocks.
 #[derive(Clone, Debug, Default)]
 pub struct DocIndex {
