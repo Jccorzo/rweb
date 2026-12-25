@@ -9,7 +9,9 @@ use rweb_webview::surface::{SurfaceBounds, SurfaceGeneration};
 use super::*;
 
 /// A window with an HTML page in each of two squares, the second one active; and their web views.
-async fn html_squares(cx: &mut TestAppContext) -> (Harness, [(TabKey, ScriptedSurface); 2]) {
+pub(super) async fn html_squares(
+    cx: &mut TestAppContext,
+) -> (Harness, [(TabKey, ScriptedSurface); 2]) {
     let server = scripted::Server::default();
     let factory = ScriptedFactory::new();
     let maker = factory.clone();
@@ -92,8 +94,8 @@ async fn each_web_view_sits_on_its_own_square(cx: &mut TestAppContext) {
 
 /// Web views one of which has the keyboard focus.
 #[derive(Default)]
-struct Focused {
-    generation: Cell<Option<SurfaceGeneration>>,
+pub(super) struct Focused {
+    pub(super) generation: Cell<Option<SurfaceGeneration>>,
     edits: RefCell<Vec<String>>,
 }
 
@@ -117,7 +119,7 @@ impl NativeWebViews for Focused {
 }
 
 /// Has the window use such web views, and says which has the focus.
-fn native(h: &Harness, cx: &mut TestAppContext) -> Rc<Focused> {
+pub(super) fn native(h: &Harness, cx: &mut TestAppContext) -> Rc<Focused> {
     let native = Rc::new(Focused::default());
     let given: Rc<dyn NativeWebViews> = native.clone();
     let view = h.view.clone();
@@ -129,7 +131,11 @@ fn native(h: &Harness, cx: &mut TestAppContext) -> Rc<Focused> {
 }
 
 /// What the web view of `tab` is known by.
-fn generation(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> Option<SurfaceGeneration> {
+pub(super) fn generation(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    tab: TabKey,
+) -> Option<SurfaceGeneration> {
     h.update(cx, |w, _| {
         let Slot::Web(page) = w.tabs().tab(tab).unwrap().slot() else {
             panic!("an HTML page")

@@ -18,9 +18,11 @@ use rweb_view::overlay::{OverlayKey, OverlayKind};
 use super::{BrowserWindow, Follow, TabUi, has_focus, page};
 use crate::desks::StageMove;
 use crate::find::FindBar;
+use crate::layers::{Layer, Open, Overlay};
 use crate::page::PageFrame;
 use crate::scroll::Key;
 use crate::tab::{PageOutput, PageView};
+use crate::urlbar::TypingEvent;
 use crate::web::TabKey;
 
 actions!(
@@ -46,7 +48,7 @@ actions!(
         ToggleDevtools,
         /// Copies the page's selection.
         CopySelection,
-        /// Closes find, or leaves the URL bar.
+        /// Closes one thing that is open: an overlay of the browser's, find, or an address being typed.
         Dismiss,
         /// Cuts the selection (an HTML page's, through the menu).
         Cut,
@@ -219,8 +221,75 @@ impl BrowserWindow {
         if menu_has_focus(&event.context_stack) {
             return false;
         }
-        self.key_of_web_view(&event.keystroke, window, cx)
-            || self.overlay_key(&event.keystroke, window, cx)
+        let k = &event.keystroke;
+        self.key_of_web_view(k, window, cx)
+            || (k.key == "escape" && !k.modifiers.modified() && self.close_first(window, cx))
+            || self.key_in_overlay(k, window, cx)
+            || self.overlay_key(k, window, cx)
+    }
+
+    /// What is open now, each thing asked of where it is kept.
+    fn open_now(&mut self, window: &Window, cx: &App) -> Open {
+        let id = self.active_id();
+        Open {
+            drag: self.drag.is_moving(),
+            page: self.has_keys(id, window, cx) && self.page_with_open(id).is_some(),
+            overlay: self.overlay,
+            find: matches!(self.find, FindBar::Open { .. }),
+            comparison: false,
+            address: self.front().is_some() && self.tabs.active().typing().is_text(),
+        }
+    }
+
+    /// Closes the first of what is open ([`Open::first`]): whether it did. What a page has open the page
+    /// closes, by its own rules ([`BrowserWindow::overlay_key`]).
+    pub(super) fn close_first(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match self.open_now(window, cx).first() {
+            None | Some(Layer::Page | Layer::Comparison) => return false,
+            Some(Layer::Drag) => {
+                if let Some(back) = self.drag.cancel() {
+                    let _ = self.apply_stage(back, cx);
+                }
+            }
+            Some(Layer::Overlay(_)) => self.set_overlay(None, cx),
+            Some(Layer::Find) => self.close_find(cx),
+            Some(Layer::Address) => {
+                self.tabs.active_mut().type_event(TypingEvent::Escape);
+                self.take_focus(&self.focus.clone(), window, cx);
+            }
+        }
+        cx.notify();
+        true
+    }
+
+    /// Key `k` was pressed while an overlay may be open: whether it moved the focus in it, as Up and Down
+    /// do from one of its stops of Tab to another. Tab itself is left to the root of the window, which
+    /// keeps it in the overlay ([`BrowserWindow::render_overlay`]).
+    fn key_in_overlay(&self, k: &Keystroke, window: &mut Window, cx: &mut App) -> bool {
+        let step: fn(&mut Window, &mut App) = match k.key.as_str() {
+            "up" => Window::focus_prev,
+            "down" => Window::focus_next,
+            _ => return false,
+        };
+        // The composer's are its field's.
+        let has_stops = self.overlay.is_some_and(|o| o != Overlay::Composer);
+        if !has_stops || k.modifiers.modified() {
+            return false;
+        }
+        let mut passed = Vec::new();
+        loop {
+            step(window, cx);
+            if self.overlay_focus.contains_focused(window, cx) {
+                return true;
+            }
+            let at = window.focused(cx);
+            if passed.contains(&at) {
+                // It has no stops.
+                window.focus(&self.overlay_focus, cx);
+                return true;
+            }
+            passed.push(at);
+        }
     }
 
     /// Key `k` was pressed while a web view may have the keyboard focus. It took that focus from the
@@ -297,6 +366,11 @@ impl BrowserWindow {
         if self.is_in_menu(window) {
             return;
         }
+        if self.overlay.is_some() {
+            self.focus_overlay(window, cx);
+            self.refocus = false;
+            return;
+        }
         if !self.refocus
             && let Some(id) = self.square_with_focus(window, cx)
             && id != self.active_id()
@@ -327,9 +401,26 @@ impl BrowserWindow {
     /// or its page changed. The frame that leaves it out is the one being made, so this is done
     /// again after it.
     pub(super) fn bring_focus_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.focus.is_focused(window) || self.focus_is_nowhere(window, cx) {
+        if self.overlay.is_some() {
+            self.focus_overlay(window, cx);
+        } else if self.focus.is_focused(window) || self.focus_is_nowhere(window, cx) {
             self.take_focus(&self.free_focus(), window, cx);
         }
+    }
+
+    /// Has the overlay that is open have the focus, in its field if it has one. What of it has the focus
+    /// keeps it, as does a menu of the component library. That takes it before it is drawn: where
+    /// something else is that was given the focus since the last frame, the next one tells.
+    fn focus_overlay(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = window.focused(cx);
+        let is_drawn = !window.context_stack().is_empty();
+        let is_new = focused.is_some() && focused != self.seen && !is_drawn;
+        if is_new || self.is_in_menu(window) || self.overlay_focus.contains_focused(window, cx) {
+            return;
+        }
+        let to = self.overlay_field(cx);
+        let to = to.unwrap_or_else(|| self.overlay_focus.clone());
+        self.take_focus(&to, window, cx);
     }
 
     /// Whether the focus is in nothing that is drawn. The address field is drawn only while the user
@@ -488,7 +579,7 @@ impl BrowserWindow {
         cx: &mut Context<Self>,
     ) {
         // The page has the keys while the focus is in it, or nowhere: not while it is in a field
-        // or a button of the browser's, or what the browser shows lies over the page.
+        // or a button of the browser's.
         let id = self.active_id();
         if !self.has_keys(id, window, cx) {
             return;
@@ -508,12 +599,12 @@ impl BrowserWindow {
     }
 
     /// Whether the page of tab `id` has the keys: its square is the active one and on screen, the
-    /// focus is in the page, or nowhere, and nothing the browser shows lies over it.
+    /// focus is in the page, or nowhere, and no overlay of the browser's is open.
     fn has_keys(&self, id: TabKey, window: &Window, cx: &App) -> bool {
         let ui = self.ui.get(&id);
         let on_page = || ui.is_some_and(|ui| ui.focused(window, cx).is_some());
         self.front() == Some(id)
-            && self.engine_info != Some(id)
+            && self.overlay.is_none()
             && (self.focus_is_free(window) || on_page())
     }
 
@@ -681,8 +772,9 @@ impl BrowserWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if id != self.active_id() {
-            // What its page wants the focus for waits until the square is the active one.
+        if id != self.active_id() || self.overlay.is_some() {
+            // What its page wants the focus for waits until the square is the active one, and until
+            // the browser's overlay is closed.
             return;
         }
         if self.follow_focus(id, frame, window, cx) {
