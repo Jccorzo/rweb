@@ -3264,7 +3264,7 @@ async fn a_key_of_the_page_clicks_its_node_while_the_page_has_the_focus(cx: &mut
 
 #[test]
 fn every_key_the_browser_binds_is_one_a_page_may_not() {
-    use rweb_view::behaviour::KeyOwner;
+    use rweb_view::behaviour::{KeyOwner, ShortcutError};
     let scrolls = [
         "up",
         "down",
@@ -3277,14 +3277,31 @@ fn every_key_the_browser_binds_is_one_a_page_may_not() {
         "secondary-up",
         "secondary-down",
     ];
+    // What the other web browsers do something with, and this one too.
+    let web = ["secondary-?".to_owned(), "secondary-d".to_owned()];
+    let desks = (1..=9).map(|n| format!("secondary-{n}"));
+    let web: Vec<String> = web.into_iter().chain(desks).collect();
     // They are bound from this list, so one that is not on it would do nothing.
     let reserved = rweb_view::vocab::RESERVED_KEYS;
     for keys in scrolls {
         assert!(reserved.contains(&(keys, KeyOwner::Page)), "{keys}");
     }
+    for keys in &web {
+        assert!(reserved.contains(&(keys, KeyOwner::Web)), "{keys}");
+    }
     for (keys, owner) in reserved {
         let bound = rweb_browser::gpui::shortcut(keys).is_some();
-        let its = owner == KeyOwner::Browser || scrolls.contains(&keys);
+        let its =
+            owner == KeyOwner::Browser || scrolls.contains(&keys) || web.iter().any(|k| k == keys);
         assert_eq!(bound, its, "{keys}");
+    }
+    // Those that are not bound from it are taken before a page hears of them, and no page can name one.
+    for (keys, does) in rweb_browser::gpui::shortcuts() {
+        let refused = rweb_view::behaviour::Shortcut::parse(keys).expect_err(does);
+        let holds_alt = keys.contains("alt-") && refused == ShortcutError::Malformed;
+        assert!(
+            holds_alt || matches!(refused, ShortcutError::Reserved(_)),
+            "{keys}"
+        );
     }
 }

@@ -159,6 +159,7 @@ impl BrowserWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let stage = self.stage_rect(window);
+        self.stage = stage;
         let framed = self.is_framed();
         let layout = self.tabs.desks().layout(stage, false);
         let mut squares = Vec::new();

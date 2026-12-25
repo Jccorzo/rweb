@@ -48,11 +48,12 @@
 //!
 //! # Overlays
 //!
-//! An overlay of the browser's ([`Overlay`], such as the engine popover of the URL bar's badge) is
-//! drawn from the window's root over all the squares, and there is at most one. It has the keyboard
-//! from its first frame until it is closed: Tab stays in it, no page hears a key, and nothing a
-//! page does takes the focus from it. A click beside it closes it and does nothing else. Then the
-//! active square has the focus where it had it, and an address that was being typed goes on.
+//! An overlay of the browser's ([`Overlay`]: the engine popover of the URL bar's badge, the menu, the
+//! sheet of shortcuts) is drawn from the window's root over all the squares, and there is at most one.
+//! It has the keyboard from its first frame until it is closed: Tab stays in it, no page hears a key,
+//! and nothing a page does takes the focus from it. A click beside it closes it and does nothing else.
+//! Then the active square has the focus where it had it, and an address that was being typed goes on.
+//! A command closes it too, before it does anything.
 //!
 //! A web view is a native view above everything the window draws, so all of them are hidden while
 //! the window draws anything over the squares: [`BrowserWindow::overlays`] counts that for
@@ -63,17 +64,24 @@
 //!
 //! # Keys
 //!
-//! The browser's shortcuts are bound in the window's key context, and on macOS the same
-//! actions are in the application menu. What they do to a page they do to that of the active tab.
-//! GPUI's view sees every key with the command key before the web view does, so they work while a
+//! What the user can have the browser do is one list, [`COMMANDS`]: the browser's shortcuts, which are
+//! bound in the window's key context, the application's menus on macOS, the browser's own menu and the
+//! sheet of shortcuts are made from it. A command that cannot be done now does nothing, wherever it
+//! came from. What one does to a page it does to that of the active tab, and brings that on the stage
+//! first if the stage is empty.
+//!
+//! GPUI's view sees every key with the command key before the web view does, so the shortcuts work while a
 //! web view has the keyboard focus, whose tab is made the active one first. Cut, copy,
 //! paste and select all on an HTML page go on to the menu's edit items, which AppKit sends to
 //! the web view. Keys without the command key (typing, arrows, escape) belong to the page.
 //!
 //! The shortcuts are bound from the one list of keys a page may not bind
 //! ([`rweb_view::vocab::RESERVED_KEYS`]), so an interactive page's own keys (`docs/VIEW.md`,
-//! section 17) are never one of them. A page's key counts only while the page has the focus, and
-//! does what a click on its node does.
+//! section 17) are never one of them. Those that go to the square on a side hold `alt`, which no key
+//! of a page does, and are taken before any binding: a text field binds two of them on some platforms.
+//! A page's key counts only while the page has the focus, and does what a click on its node does.
+//!
+//! While something is dragged, Escape gives that up, the commands work, and no other key does anything.
 //!
 //! Escape closes one thing at a time, before anything that has the focus hears of it
 //! ([`crate::layers::Open::first`] says which): what the page with the focus has open, the overlay,
@@ -104,7 +112,7 @@ use crate::tab::PageOutput;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable as _,
+    Action, AnyElement, AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable as _,
     PathPromptOptions, SharedString, Subscription, Task, TestSupportExt as _, Window, div, px,
 };
 use rweb_3d::gpui::{FetchFuture, ModelSource, Scene3dOptions, Scene3dView};
@@ -121,6 +129,7 @@ use rweb_runtime::{PageId, Runtime, TabContext, TabId};
 use rweb_webview::surface::SurfaceGeneration;
 
 use crate::ahead::MayGo;
+use crate::bsp::TileRect;
 use crate::desks::StageMove;
 use crate::devtools::{Devtools, DevtoolsEvent, bytes_text};
 use crate::drag::StageDrag;
@@ -134,10 +143,12 @@ use crate::urlbar::{Typing, TypingEvent};
 use crate::web::{TabKey, WebSurfaces};
 
 pub use keys::{
-    Back, CloseTab, CopySelection, Cut, Dismiss, Find, FocusUrl, Forward, KEY_CONTEXT, NewTab,
-    Paste, Quit, Reload, ScrollBack, ScrollOn, SelectAll, Stop, ToggleDevtools, ToggleEngineInfo,
-    init, menus, shortcut,
+    Back, COMMANDS, CloseTab, Command, CopySelection, Cut, Dismiss, Find, FocusUrl, Forward, Group,
+    InvertLook, KEY_CONTEXT, NewTab, OnStage, PLAIN_KEYS, Paste, PlainKey, Quit, Reload,
+    ScrollBack, ScrollOn, SelectAll, Stop, ToggleDevtools, ToggleEngineInfo, ToggleMenu,
+    ToggleShortcuts, init, menus, shortcut, shortcuts,
 };
+use overlays::Rows;
 use smoke::Smoke;
 pub use smoke::SmokeReport;
 pub use theme::Look;
@@ -466,12 +477,16 @@ pub struct BrowserWindow {
     native: Option<Rc<dyn NativeWebViews>>,
     /// How wide the window was when the stage was last told ([`BrowserWindow::fit`]).
     width: Option<f32>,
+    /// Where the stage was in the last frame.
+    stage: TileRect,
     /// What the user drags over the stage.
     drag: StageDrag,
     /// The browser's overlay that is open ([`BrowserWindow::set_overlay`]).
     overlay: Option<Overlay>,
     /// What holds all of that overlay. Another one has another.
     overlay_focus: FocusHandle,
+    /// The rows of the menu or of the sheet of shortcuts, while that is open.
+    rows: Rows,
     smoke: Option<Smoke>,
     handle: AnyWindowHandle,
     _service: Task<()>,
@@ -542,9 +557,11 @@ impl BrowserWindow {
             cookies: None,
             native: None,
             width: None,
+            stage: TileRect::default(),
             drag: StageDrag::default(),
             overlay: None,
             overlay_focus: cx.focus_handle(),
+            rows: Rows::default(),
             smoke: None,
             handle: window.window_handle(),
             _service: service,
@@ -643,17 +660,14 @@ impl BrowserWindow {
     /// Opens or closes what the engine badge of the active tab's URL bar says. A tab that is only in
     /// the bar comes on the stage for it.
     pub fn toggle_engine_info(&mut self, cx: &mut Context<Self>) {
+        self.adopt_native_focus(cx);
+        self.show_active(cx);
         self.toggle_engine_info_of(self.active_id(), cx);
     }
 
     fn toggle_engine_info_of(&mut self, id: TabKey, cx: &mut Context<Self>) {
-        let popover = Overlay::Engine(id);
-        if self.overlay == Some(popover) {
-            self.set_overlay(None, cx);
-        } else if self.tabs.desks().is_on_screen(id)
-            || self.apply_stage(StageMove::Solo(id), cx).is_ok()
-        {
-            self.set_overlay(Some(popover), cx);
+        if self.tabs.desks().is_on_screen(id) {
+            self.toggle_overlay(Overlay::Engine(id), cx);
         }
     }
 
@@ -1042,8 +1056,10 @@ impl BrowserWindow {
     /// Cut, paste or select all with the window's root focused: on an HTML page whose web view
     /// has the keyboard focus the key goes on (unhandled) to the platform, whose Edit menu
     /// sends it to the web view; a Rust page has nothing to cut or paste into here.
-    fn edit_key(&mut self, cx: &mut Context<Self>) {
-        cx.propagate();
+    fn edit_key(&mut self, action: &dyn Action, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.edit_behind_overlay(action, window, cx) {
+            cx.propagate();
+        }
     }
 
     // --- Devtools -------------------------------------------------------------------------
@@ -1192,27 +1208,58 @@ impl Render for BrowserWindow {
             .bg(colors.chrome)
             .text_color(colors.text)
             .text_size(px(14.))
-            .on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(window, cx)))
-            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
-                let i = this.tabs.active_index();
-                this.close_tab(i, window, cx)
+            .on_action(cx.listener(|this, a: &NewTab, window, cx| {
+                this.command(a, window, cx, Self::new_tab)
             }))
-            .on_action(cx.listener(|this, _: &Reload, _, cx| this.reload(cx)))
-            .on_action(cx.listener(|this, _: &Stop, _, cx| this.stop(cx)))
-            .on_action(cx.listener(|this, _: &Back, _, cx| this.back(cx)))
-            .on_action(cx.listener(|this, _: &Forward, _, cx| this.forward(cx)))
-            .on_action(cx.listener(|this, _: &FocusUrl, window, cx| this.focus_url(window, cx)))
-            .on_action(cx.listener(|this, _: &Find, window, cx| this.open_find(window, cx)))
-            .on_action(
-                cx.listener(|this, _: &ToggleDevtools, window, cx| {
-                    this.toggle_devtools(window, cx)
-                }),
-            )
-            .on_action(cx.listener(|this, _: &CopySelection, _, cx| this.copy_selection(cx)))
-            .on_action(cx.listener(|this, _: &Cut, _, cx| this.edit_key(cx)))
-            .on_action(cx.listener(|this, _: &Paste, _, cx| this.edit_key(cx)))
-            .on_action(cx.listener(|this, _: &SelectAll, _, cx| this.edit_key(cx)))
+            .on_action(cx.listener(|this, a: &CloseTab, window, cx| {
+                this.command(a, window, cx, |this, window, cx| {
+                    let i = this.tabs.active_index();
+                    this.close_tab(i, window, cx)
+                })
+            }))
+            .on_action(cx.listener(|this, a: &Reload, window, cx| {
+                this.page_command(a, window, cx, |this, _, cx| this.reload(cx))
+            }))
+            .on_action(cx.listener(|this, a: &Stop, window, cx| {
+                this.command(a, window, cx, |this, _, cx| this.stop(cx))
+            }))
+            .on_action(cx.listener(|this, a: &Back, window, cx| {
+                this.page_command(a, window, cx, |this, _, cx| this.back(cx))
+            }))
+            .on_action(cx.listener(|this, a: &Forward, window, cx| {
+                this.page_command(a, window, cx, |this, _, cx| this.forward(cx))
+            }))
+            .on_action(cx.listener(|this, a: &FocusUrl, window, cx| {
+                this.page_command(a, window, cx, Self::focus_url)
+            }))
+            .on_action(cx.listener(|this, a: &Find, window, cx| {
+                this.page_command(a, window, cx, Self::open_find)
+            }))
+            .on_action(cx.listener(|this, a: &ToggleDevtools, window, cx| {
+                this.command(a, window, cx, Self::toggle_devtools)
+            }))
+            .on_action(cx.listener(|this, a: &InvertLook, window, cx| {
+                this.command(a, window, cx, |this, _, cx| {
+                    this.set_look(this.look.inverted(), cx)
+                })
+            }))
+            .on_action(cx.listener(|this, a: &OnStage, window, cx| this.on_stage(a.0, window, cx)))
+            .on_action(cx.listener(|this, a: &CopySelection, window, cx| {
+                if !this.edit_behind_overlay(a, window, cx) {
+                    this.copy_selection(cx)
+                }
+            }))
+            .on_action(cx.listener(|this, a: &Cut, window, cx| this.edit_key(a, window, cx)))
+            .on_action(cx.listener(|this, a: &Paste, window, cx| this.edit_key(a, window, cx)))
+            .on_action(cx.listener(|this, a: &SelectAll, window, cx| this.edit_key(a, window, cx)))
+            // What opens an overlay takes the place of the one that is open, or closes it.
             .on_action(cx.listener(|this, _: &ToggleEngineInfo, _, cx| this.toggle_engine_info(cx)))
+            .on_action(
+                cx.listener(|this, _: &ToggleMenu, _, cx| this.toggle_overlay(Overlay::Menu, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ToggleShortcuts, _, cx| {
+                this.toggle_overlay(Overlay::Shortcuts, cx)
+            }))
             .on_action(cx.listener(|this, _: &ScrollLineUp, window, cx| {
                 this.scroll_key(Key::LineUp, false, window, cx)
             }))

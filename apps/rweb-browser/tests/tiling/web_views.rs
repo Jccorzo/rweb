@@ -96,7 +96,7 @@ async fn each_web_view_sits_on_its_own_square(cx: &mut TestAppContext) {
 #[derive(Default)]
 pub(super) struct Focused {
     pub(super) generation: Cell<Option<SurfaceGeneration>>,
-    edits: RefCell<Vec<String>>,
+    pub(super) edits: RefCell<Vec<String>>,
 }
 
 impl NativeWebViews for Focused {

@@ -693,8 +693,8 @@ On macOS:
 - The shortcuts work while the web page has the keyboard focus. Command keys reach the
   browser's own key handling before the page's; the window takes them from the page when its
   own URL bar or find field was focused before the click into the page, and sends the edit keys
-  (`secondary-c`, `-x`, `-v`, `-a`) on to the page. The application menu (rweb, File, Edit,
-  View, History) offers the same commands. A web view that cannot be made shows the page as not
+  (`secondary-c`, `-x`, `-v`, `-a`) on to the page. The application's menus offer the
+  same commands ([Commands](#commands)). A web view that cannot be made shows the page as not
   shown, and reload tries again.
 - The web page cannot open windows (the tab judges the address instead), ask for permissions
   (refused) or download files (cancelled).
@@ -702,8 +702,8 @@ On macOS:
 ### Overlays
 
 What the browser itself draws over the squares is an overlay, and one is open at most: the engine
-popover of the badge is the only one so far. It is drawn over all of the window and has the
-keyboard from the moment it opens:
+popover of the badge, the sheet of shortcuts (`secondary-?`), or the browser's menu, which has no button
+yet. It is drawn over all of the window and has the keyboard from the moment it opens:
 
 - Tab and Shift-Tab, and Up and Down, go through its buttons and to nothing else. No page hears a key,
   and none takes the focus, whether it loads, opens a dialog or goes.
@@ -711,17 +711,21 @@ keyboard from the moment it opens:
   no other square becomes the active one. A tooltip goes when it opens.
 - Then the focus is where it was in the active square. An address that was being typed is still there
   and goes on; only a press elsewhere or Escape ends that.
-- The commands that go to a field or change the tabs (`secondary-l`, `-f`, `-t`, `-w`) close it.
+- A [command](#commands) closes it and gives the focus back before it does anything, whether it comes by
+  its key, by a row of the overlay or from the application's menus. So it does what it does with none
+  open. One that cannot be done now does nothing, and the overlay stays. A key that opens an overlay
+  puts it in the place of the one that is open.
 
-The engine popover is below the toolbar of its square, and inside the window however small that is.
-While nothing is on the stage, its command shows the active tab there first.
+The engine popover is below the toolbar of its square, and inside the window however small that is. The
+menu is at the end of the tab bar, and the sheet in the middle of the window, in up to three columns.
+Where the window is too small for all their lines they scroll: with the wheel, with the keys that scroll
+a page, and by themselves to the row that a key goes to.
 
 ## Desks and the stage
 
 Several pages can show at once, as squares on a stage. What follows is the model of it, without a
-window; what the window makes of it is [further down](#the-stage-in-the-window). **Nothing in the
-window's chrome moves a square yet**, so a user has one tab on the stage at a time; a program does it
-with `BrowserWindow::apply_stage`.
+window; what the window makes of it is [further down](#the-stage-in-the-window). In the window the
+[commands](#commands) for squares and desks do it, and for a program `BrowserWindow::apply_stage`.
 
 A window has desks, three at first and at most nine, one of them in front. A desk has its own tabs,
 in the bar's order, and its own stage. Some of its tabs are squares on the stage, at most four; the
@@ -794,8 +798,13 @@ closed, web views shown and hidden, timers set, a search result loaded.
   square that is not active stays in it and gets the focus when the square is made active, unless the
   user goes to something in it themselves. Text that an input method was composing stands as it is when
   the field loses the focus.
-- **An empty stage** has no active square: the active tab is one in the bar, and no key scrolls its page
-  or copies from it.
+- **From the keyboard.** `secondary-alt` and an arrow go to the square on that side of the active one, and
+  `secondary-d` docks it or brings a tab back. All else that can be done with squares is a
+  [command](#commands): the active square moves to a side, or grows and gives way there, has the stage
+  alone, or the squares are spread evenly.
+- **An empty stage** has no active square: the active tab is one in the bar, which nobody sees. No key
+  scrolls its page or copies from it, closes it or stops its load. A command for a page (reload, back,
+  forward, the address, find, the engine popover) brings it on the stage first.
 
 ## Search and AI services
 
@@ -956,6 +965,43 @@ The console of a guest page shows its `log` records: lines of output as `out`, l
 output and panic messages (`panicked: …`) as `err`, at most 64 lines per call and 4096 bytes per
 line, within the tab's console bound.
 
+## Commands
+
+What the user can have the browser do is one list, `rweb_browser::gpui::COMMANDS`: what each command is
+called, its keys, its action and whether something would come of it now. All that shows commands is made
+from it, so a title and a key are said once:
+
+- **the application's menus** (rweb, File, Edit, View, History, Squares, Desks), which macOS draws. They
+  have every command, and one that cannot be done now does nothing;
+- **the sheet of shortcuts** (`secondary-?`): every command that has a key or can be done now, with its
+  keys as the platform writes them, and the keys that are no command. The row of a command is a button,
+  faint while it cannot be done. The sheet opens wherever the focus is, also in a dialog that keeps Tab,
+  so every command is there for who uses the keyboard alone;
+- **the browser's menu**: the commands that can be done now and have no button in the window.
+
+What a command for the stage does is a `StageCommand` (module `commands`), which says what move of the
+[stage](#desks-and-the-stage) it is now, or that nothing would come of it. A menu asks the same, so it
+offers nothing that would be refused. These have no key of their own:
+
+| Command | What it does |
+|---|---|
+| Next Square | The next square on screen is the active one, after the last one the first |
+| This Square Alone | Docks the others |
+| Spread | Brings tabs from the bar while there is room, and spreads the squares evenly |
+| Balanced Grid | Spreads the squares evenly |
+| Move Square Left, Right, Up, Down | The active square changes places with the one there, or goes to that side of the nearest |
+| Wider, Narrower, Taller, Shorter | The nearest gutter that way moves by a twentieth of its split |
+| Lock Square, Unlock Square | [The lock](#desks-and-the-stage) of the active square |
+| One Square, Two Squares | What a narrow window shows |
+| New Desk | Adds a desk and goes to it |
+| Page Engine | The engine popover of the active square |
+| Invert Light and Dark | The browser's own rows are light on black, or black on light. Pages stay as they are |
+
+Cut, copy, paste and select all are for what the caret was in, or the selection of a document. From a row
+of an overlay their key is sent to that, since a text field does these by itself. An HTML page gets them
+from the application's Edit menu and by their keys, not from a row: the web view gave the keyboard up
+when the overlay opened.
+
 ## Shortcuts
 
 `secondary` is command on macOS and control elsewhere. What a key does to a page, or to its URL bar, it
@@ -972,10 +1018,14 @@ does in the active tab.
 | `secondary-l` | Focus the URL bar |
 | `secondary-f` | Find in page |
 | `secondary-alt-i` | Devtools |
+| `secondary-?` | The sheet of shortcuts |
+| `secondary-d` | Dock the active square, or bring a tab back from the bar: with one square on the stage and a tab in the bar, that tab comes beside it |
+| `secondary-alt-left`, `-right`, `-up`, `-down` | The square on that side is the active one |
+| `secondary-1` to `secondary-9` | Desk 1 to 9, where there is one |
 | `secondary-c` | Copy |
 | `secondary-x`, `secondary-v`, `secondary-a` | Cut, paste, select all, in a web page (macOS) |
 | `secondary-q` | Quit (macOS) |
-| `escape` | Close what is open, one thing at a time: a dialog, popover or menu of the page with the focus, the engine popover, find, the address being typed |
+| `escape` | Close what is open, one thing at a time: a dialog, popover or menu of the page with the focus, an overlay of the browser's, find, the address being typed |
 | `up`, `down` | Scroll the page by a line |
 | `pageup`, `pagedown`, `shift-space`, `space` | Scroll the page by the height of the view, less two lines |
 | `home`, `end`, `secondary-up`, `secondary-down` | Scroll to the beginning, to the end |
@@ -984,7 +1034,10 @@ The keys that scroll are a page's after what has the focus: a text field keeps e
 and `space` presses a focused button, disclosure, checkbox or link, and a box that is clicked.
 
 They are bound from the vocabulary's list of keys no page may bind (`docs/VIEW.md`, section 12), so
-a page that names one of them for itself is refused when it is read. The keys an interactive page
+a page that names one of them for itself is refused when it is read. Those of the arrows with
+`secondary-alt` are not in it: a page can name no key with `alt`, and the window takes them before a text
+field does. A key of the browser's that does nothing now, as that of a desk that is not there, reaches no
+page either. The keys an interactive page
 may bind (section 17 there) count while the focus is in the page or nowhere in the window, not
 while it is in the URL bar, in find or on a button of the browser's.
 

@@ -911,8 +911,7 @@ Nothing is on crates.io; every crate has `publish = false`.
   - `BrowserTab::read_link` and `BrowserTab::open_link`: a link of one tab's page, opened in another
     with the cookies a link carries. The links of an HTML page cannot be read.
 - `apps/rweb-browser`: the window draws every square of a desk's stage, each with its own toolbar,
-  prompts and page (`docs/BROWSER.md`, "The stage in the window"). Nothing in its chrome moves a square
-  yet, so one tab shows as before:
+  prompts and page (`docs/BROWSER.md`, "The stage in the window"). One tab alone shows as before:
   - `BrowserWindow::apply_stage` makes a move, and pages, web views, timers and the keyboard focus
     follow. A page stays as it is wherever its square goes, a field with its caret and a menu too;
   - a press makes its square the active one, and Tab goes from one square into the next;
@@ -925,6 +924,10 @@ Nothing is on crates.io; every crate has `publish = false`.
   - the engine popover is an overlay of the window's (`layers::Overlay`), below its square's toolbar: it has
     the keyboard while it is open, a click beside it closes it, and then the focus and an address being
     typed are as they were. Escape closes one thing at a time, also with the focus in a document.
+  - the browser's commands are one list (`gpui::COMMANDS`; `docs/BROWSER.md`, "Commands"), of which the
+    application's menus, a menu and a sheet of shortcuts (`secondary-?`) are made: new are those that dock,
+    spread, move, resize and lock squares, and those of the desks. `secondary-d`, `secondary-1` to `-9` and
+    `secondary-alt` with an arrow are keys of the browser's now.
 - `apps/rweb-browser`: the model of searches and AI services, without a window yet (`docs/BROWSER.md`,
   "Search and AI services"; `docs/SECURITY.md`, "AI services"):
   - `providers`: Kagi, Google, DuckDuckGo and a search of the user's own; Claude, Gemini, ChatGPT and a
