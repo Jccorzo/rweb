@@ -3575,7 +3575,10 @@ mod tests {
             "127.0.0.1:11434: the service answered 429: Slow down"
         );
         assert_eq!(
-            fails(AiError::Network("offline".into())),
+            fails(AiError::Network(FetchError::new(
+                FetchErrorKind::Other,
+                "offline"
+            ))),
             "127.0.0.1:11434: the service was not reached: offline"
         );
         // However long.

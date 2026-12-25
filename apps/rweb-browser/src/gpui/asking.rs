@@ -66,6 +66,7 @@ use rweb_flow::gpui::{DocumentFlow, DragState};
 use rweb_flow::selection::{DocPos, SelectionRange};
 use rweb_flow::units::{Lu, Rect};
 use rweb_runtime::tab::yield_now;
+use rweb_runtime::transport::{FetchError, FetchErrorKind};
 
 use super::keys::Dismiss;
 use super::standing::STRIP_PX;
@@ -456,7 +457,7 @@ impl BrowserWindow {
         let mut stream = match self.services.net() {
             Ok(net) => ask.send(&*net),
             Err(why) => {
-                let error = AiError::Network(why);
+                let error = AiError::Network(FetchError::new(FetchErrorKind::Other, why));
                 takes(self, AiEvent::Failed { generation, error });
                 return None;
             }

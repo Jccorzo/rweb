@@ -6,6 +6,8 @@
 
 use std::time::Duration;
 
+use rweb_runtime::transport::FetchErrorKind;
+
 use super::{AiConversation, AiError, AiExchange, AiTurn, AskRefused, Ending};
 use crate::providers::{AiService, NoKey};
 
@@ -23,10 +25,16 @@ pub enum Standing {
     Answering,
     /// The user stopped the answer.
     Stopped,
-    /// The service was not reached over the internet.
+    /// The service was not reached, and it is not known why.
     NotReached,
-    /// Nothing answers where the service on this computer is asked.
+    /// Nothing answers where the service is asked.
     NobodyThere,
+    /// There is no site of the name the service is asked at, as far as the browser can find out.
+    NoSuchName,
+    /// The service did not answer in time.
+    TookTooLong,
+    /// Whoever answers where the service is asked did not prove to be that site.
+    NotProven,
     /// The service pointed elsewhere, where the browser sends nothing.
     PointedElsewhere,
     /// The service needs a key, and there is none.
@@ -83,7 +91,8 @@ impl Standing {
     /// the conversation's ([`AiConversation::service`]), `waited` how long ago it was asked, and `asks`
     /// whether Enter in the field of the next question asks one now.
     pub fn says(self, service: &AiService, waited: Duration, asks: bool) -> Option<String> {
-        let who = service.id().name();
+        let (who, at) = (service.id().name(), service.endpoint.authority());
+        let stays_here = service.stays_here();
         Some(match self {
             Self::Settled => return None,
             Self::Waiting if waited < LONG_WAIT => format!("Waiting for {who}…"),
@@ -93,13 +102,23 @@ impl Standing {
             }
             Self::Answering => format!("{who} is answering…"),
             Self::Stopped => "You stopped this answer.".to_owned(),
+            Self::NotReached | Self::NoSuchName if stays_here => {
+                format!("The connection to {at} on this computer broke, or could not be made.")
+            }
             Self::NotReached => {
                 format!("{who} could not be reached. Check that you are online.")
             }
-            Self::NobodyThere => format!(
-                "Nothing answers at {} on this computer. Start your AI service there.",
-                service.endpoint.authority()
-            ),
+            Self::NobodyThere if stays_here => {
+                format!("Nothing answers at {at} on this computer. Start your AI service there.")
+            }
+            Self::NobodyThere => format!("Nothing answers for {who} at {at}."),
+            Self::NoSuchName => {
+                format!("There is no site called {at} for {who}. Check that you are online.")
+            }
+            Self::TookTooLong => format!("{who} took too long to answer."),
+            Self::NotProven => {
+                format!("What answers at {at} could not prove that it is {at}. Nothing was sent.")
+            }
             Self::PointedElsewhere => format!(
                 "{who} pointed to another address. rweb sends a question to the service's own only."
             ),
@@ -174,12 +193,15 @@ impl Standing {
     /// is started again.
     pub fn act(self) -> Option<Act> {
         match self {
-            Self::Settled | Self::NoKey(_) => None,
+            // Nor where trying again would ask one that is not who it says.
+            Self::Settled | Self::NoKey(_) | Self::NotProven => None,
             Self::Waiting | Self::Answering => Some(Act::Stop),
             Self::Full | Self::KeptBack => Some(Act::StartAnother),
             Self::Stopped
             | Self::NotReached
             | Self::NobodyThere
+            | Self::NoSuchName
+            | Self::TookTooLong
             | Self::PointedElsewhere
             | Self::KeyRefused(_)
             | Self::Declined
@@ -238,8 +260,16 @@ impl AiConversation {
     /// How it stands when the last request brought `error`.
     fn failed_with(&self, error: &AiError) -> Standing {
         match error {
-            AiError::Network(_) if self.service.stays_here() => Standing::NobodyThere,
-            AiError::Network(_) => Standing::NotReached,
+            AiError::Network(e) => match e.kind() {
+                FetchErrorKind::Refused => Standing::NobodyThere,
+                FetchErrorKind::NameUnknown => Standing::NoSuchName,
+                FetchErrorKind::TimedOut => Standing::TookTooLong,
+                FetchErrorKind::Certificate => Standing::NotProven,
+                FetchErrorKind::Redirect => Standing::PointedElsewhere,
+                FetchErrorKind::Unreadable => Standing::Unreadable,
+                // `Other`, and any kind that these words do not know.
+                _ => Standing::NotReached,
+            },
             AiError::Redirected => Standing::PointedElsewhere,
             AiError::KeyRefused(name) => Standing::KeyRefused(*name),
             // Too many questions, no service at the moment, and one that has too much to do.
@@ -258,6 +288,8 @@ impl AiConversation {
 
 #[cfg(test)]
 mod tests {
+    use rweb_runtime::transport::FetchError;
+
     use super::super::tests::{KEY, Keys, NONE, exchange, talk, text};
     use super::super::{AiEvent, AiPrompt, AskRefused, MAX_TURNS};
     use super::*;
@@ -358,17 +390,48 @@ mod tests {
         };
         let error = "Claude answered with an error. The developer tools say which.";
         let busy = "Claude takes no more questions for now. Wait a little, then try again.";
+        let elsewhere =
+            "Claude pointed to another address. rweb sends a question to the service's own only.";
+        let unreadable = "Claude answered in a way rweb cannot read.";
+        let network = |kind| AiError::Network(FetchError::new(kind, SAID));
         for (why, standing, words) in [
             (
-                AiError::Network(SAID.into()),
+                network(FetchErrorKind::Other),
                 Standing::NotReached,
                 "Claude could not be reached. Check that you are online.",
             ),
             (
-                AiError::Redirected,
-                Standing::PointedElsewhere,
-                "Claude pointed to another address. rweb sends a question to the service's own only.",
+                network(FetchErrorKind::Refused),
+                Standing::NobodyThere,
+                "Nothing answers for Claude at api.anthropic.com.",
             ),
+            (
+                network(FetchErrorKind::NameUnknown),
+                Standing::NoSuchName,
+                "There is no site called api.anthropic.com for Claude. Check that you are online.",
+            ),
+            (
+                network(FetchErrorKind::TimedOut),
+                Standing::TookTooLong,
+                "Claude took too long to answer.",
+            ),
+            (
+                network(FetchErrorKind::Certificate),
+                Standing::NotProven,
+                "What answers at api.anthropic.com could not prove that it is api.anthropic.com. \
+                 Nothing was sent.",
+            ),
+            (
+                network(FetchErrorKind::Redirect),
+                Standing::PointedElsewhere,
+                elsewhere,
+            ),
+            (
+                network(FetchErrorKind::Unreadable),
+                Standing::Unreadable,
+                unreadable,
+            ),
+            (AiError::Redirected, Standing::PointedElsewhere, elsewhere),
             (
                 AiError::KeyRefused(Some("ANTHROPIC_API_KEY")),
                 Standing::KeyRefused(Some("ANTHROPIC_API_KEY")),
@@ -406,11 +469,7 @@ mod tests {
                 Standing::Empty,
                 "Claude answered with no text.",
             ),
-            (
-                AiError::Unreadable(SAID),
-                Standing::Unreadable,
-                "Claude answered in a way rweb cannot read.",
-            ),
+            (AiError::Unreadable(SAID), Standing::Unreadable, unreadable),
         ] {
             let mut c = talk(Claude);
             let generation = ask(&mut c, "a", &KEY);
@@ -419,7 +478,8 @@ mod tests {
                 generation,
                 error: why,
             });
-            is(&c, standing, words, Some(Act::TryAgain));
+            let act = (standing != Standing::NotProven).then_some(Act::TryAgain);
+            is(&c, standing, words, act);
             assert!(!words.contains(SAID), "{words}");
             // Nor does the document say anything of it. It has what came, but for what was taken back.
             let shown = format!("{:?}", c.to_document());
@@ -432,14 +492,14 @@ mod tests {
 
     #[test]
     fn a_service_on_this_computer_is_known_by_its_address() {
-        let there = |id, url: &str| {
+        let there = |id, url: &str, kind| {
             let service = AiService {
                 endpoint: Endpoint::parse(url).unwrap(),
                 ..talk(id).service().clone()
             };
             let mut c = AiConversation::new(service);
             let generation = ask(&mut c, "a", &KEY);
-            let error = AiError::Network("Connection refused".into());
+            let error = AiError::Network(FetchError::new(kind, "it failed"));
             c.apply(AiEvent::Failed { generation, error });
             (c.standing(), says(&c).0)
         };
@@ -450,11 +510,18 @@ mod tests {
         ] {
             let nobody =
                 format!("Nothing answers at {at} on this computer. Start your AI service there.");
-            assert_eq!(there(id, url), (Standing::NobodyThere, nobody));
+            let refused = there(id, url, FetchErrorKind::Refused);
+            assert_eq!(refused, (Standing::NobodyThere, nobody));
+            // Only where the connection was refused is it known that there is nothing.
+            let broke =
+                format!("The connection to {at} on this computer broke, or could not be made.");
+            let other = there(id, url, FetchErrorKind::Other);
+            assert_eq!(other, (Standing::NotReached, broke));
         }
-        let away = there(Local, "https://ai.test:8080/v1/chat");
-        assert_eq!(away.0, Standing::NotReached);
-        assert!(!away.1.contains("this computer"), "{}", away.1);
+        for kind in [FetchErrorKind::Refused, FetchErrorKind::Other] {
+            let (_, away) = there(Local, "https://ai.test:8080/v1/chat", kind);
+            assert!(!away.contains("this computer"), "{away}");
+        }
     }
 
     #[test]

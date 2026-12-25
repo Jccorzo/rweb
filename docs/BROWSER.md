@@ -1077,7 +1077,8 @@ changes, but not of each second.
 | nothing has come yet | "Waiting for Claude…", after 5 seconds with the seconds | Stop |
 | the answer comes | "Claude is answering…", and with text in the field what Enter does | Stop |
 | the user stopped it | "You stopped this answer." | Try again |
-| the service was not reached | whether to look at the connection or, for a service on this computer, where nothing answers | Try again |
+| the request did not complete | what kept it from that (`FetchError::kind`): nothing answers there, no site has the name, it took too long, or the connection broke | Try again |
+| whoever answered did not prove to be the site that was asked | that, and that nothing was sent | |
 | the key is missing, or is none | the variable to set, and that nothing was sent | |
 | the service did not take the key, pointed elsewhere, declined, is too busy or had an error | which of these | Try again |
 | the answer broke off, has no text, cannot be read, or is longer than what is given or kept of one | which of these | Try again |

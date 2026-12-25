@@ -15,6 +15,8 @@ use std::collections::BTreeSet;
 use rweb::doc::{DocBlock, Document};
 use rweb_flow::flat::{FlatBlock, SegmentKind, plain_text};
 
+use rweb_runtime::transport::FetchErrorKind;
+
 use crate::ai::{
     self, AiConversation, AiError, AiEvent, AiExchange, AiPrompt, Ask, AskRefused, MAX_TITLE_BYTES,
     Passage, Piece, PromptSource, one_line, seen, shortened,
@@ -581,7 +583,22 @@ impl std::fmt::Display for Instead {
             NotCompared::Failed(error) => error,
         };
         match error {
-            AiError::Network(_) => write!(f, "{who} was not reached"),
+            AiError::Network(e) => match e.kind() {
+                FetchErrorKind::TimedOut => write!(f, "{who} took too long to answer"),
+                FetchErrorKind::Certificate => {
+                    write!(
+                        f,
+                        "{who} was not asked: what answered did not prove to be it"
+                    )
+                }
+                FetchErrorKind::Redirect => {
+                    write!(f, "{who} pointed to another address, where nothing is sent")
+                }
+                FetchErrorKind::Unreadable => {
+                    write!(f, "{who} answered with something that cannot be read")
+                }
+                _ => write!(f, "{who} was not reached"),
+            },
             AiError::Lost(_) => write!(f, "{who} was lost in the middle of its answer"),
             AiError::Redirected => {
                 write!(f, "{who} pointed to another address, where nothing is sent")
@@ -1900,6 +1917,7 @@ mod tests {
         assert_eq!((c.to_read(), c.asks()), (Some(shown(&c)), None));
         // It fails. What it says itself is no sentence of the browser's, and is there for who looks for it.
         let said = "Press ctrl+q to go on";
+        let network = |kind| AiError::Network(rweb_runtime::transport::FetchError::new(kind, said));
         for (error, words) in [
             (AiError::Cut, "Claude stopped before the end of its answer"),
             (
@@ -1909,7 +1927,15 @@ mod tests {
                 },
                 "Claude answered with error 503",
             ),
-            (AiError::Network(said.into()), "Claude was not reached"),
+            (network(FetchErrorKind::Refused), "Claude was not reached"),
+            (
+                network(FetchErrorKind::TimedOut),
+                "Claude took too long to answer",
+            ),
+            (
+                network(FetchErrorKind::Certificate),
+                "Claude was not asked: what answered did not prove to be it",
+            ),
             (
                 AiError::Lost(said.into()),
                 "Claude was lost in the middle of its answer",
