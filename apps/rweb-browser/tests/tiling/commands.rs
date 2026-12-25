@@ -962,6 +962,7 @@ impl Places {
     /// Whether it still has the focus and holds what it held.
     fn is_there(&self, cx: &mut TestAppContext, what: &str) -> bool {
         let (h, tabs) = (&self.h, &self.tabs);
+        rest(h, cx);
         let holds = |cx: &mut TestAppContext, text: &str| {
             let field = field_with_focus(h, cx);
             in_field(h, cx, &field).0 == text

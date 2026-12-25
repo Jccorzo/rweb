@@ -4,57 +4,64 @@
 //!
 //! A square is searched once its page is drawn, whenever what it shows may have changed
 //! ([`BrowserWindow::search_stage`]), so whatever comes on the stage is searched while find is open.
-//! Only the user closes it. All that is found is marked, and what scrolls is one square at a time:
-//! the active one to its first match while the user types, and the one a step goes to. In that
-//! square is the current match, the only one there is ([`BrowserWindow::searched`]).
+//! Only the user closes it; its row alone goes while a page needs the room for what it asks
+//! ([`BrowserWindow::find_has_row`]). All that is found is marked, and what scrolls is one square
+//! at a time: the active one to its first match while the user types, and the one a step goes to. In
+//! that square is the current match, the only one there is ([`BrowserWindow::searched`]).
 //!
-//! A document keeps its own matches. Those of an interactive page are the window's (`TabUi::marks`):
+//! A document keeps its own matches. Those of an interactive page are the window's (`TabUi::find`):
 //! they are searched for before the page's elements are made, which show them (`marks.rs`), and where
-//! they are is known of the last frame (`scroll.rs`).
+//! they are is known of the last frame (`scroll.rs`). What changed since a frame was drawn is not known
+//! yet, neither what is in it nor where the reader is there, so find goes nowhere before the next one
+//! ([`BrowserWindow::go`]).
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Context, Entity, SharedString, TestSupportExt as _, Window, div, px};
-use rweb_flow::flow::FindSummary;
+use gpui_kit::{
+    AnyElement, Context, Entity, EntityInputHandler as _, FontWeight, Role, SharedString,
+    TestSupportExt as _, Window, div, px,
+};
 use rweb_flow::gpui::DocumentFlow;
 
+use super::scroll::PageScrolls;
 use super::theme::{FIND_PX, chrome_button, on_paper};
 use super::{BrowserWindow, TabUi};
-use crate::find::{NotSearched, STAGE_FIND, Searched, StageFindEvent, StageSearch, find_in_page};
+use crate::find::{NotSearched, STAGE_FIND, Searched, StageFindEvent, StageSearch, StepTo};
+use crate::header::{HANDLE_PX, HeaderPart, HeaderRoom};
 use crate::page::PageFrame;
 use crate::tab::{BrowserTab, Slot};
+use crate::urlbar::UrlBar;
 use crate::web::TabKey;
 
-/// Where find goes in a page.
+/// Where find goes.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Goes {
+    /// In the page of this tab to the first match from where the reader is, for they typed.
+    Typed(TabKey),
+    /// To the next match through the squares, or to the previous one.
+    Step {
+        /// To the next.
+        forward: bool,
+    },
+}
+
+/// To which match of a page.
 #[derive(Clone, Copy)]
-enum Goes {
-    /// To the first match from where the reader is.
-    FromHere,
-    /// To this one of its matches.
-    To(usize),
+enum To {
+    /// The first from where the reader is, for they typed.
+    Typed,
+    /// This one of its matches.
+    Match(usize),
+    /// The next from where the reader is, or the previous one: none is the current one.
+    Step { forward: bool },
 }
 
 impl TabUi {
-    /// Marks what is found of `query` in `page`, the interactive one the tab shows: the one place its
-    /// marks come from. The current match stays that where it is still found in the same place, and
-    /// else there is none.
-    fn mark(&mut self, page: &PageFrame, query: &str) {
-        let current = self.at_mark.and_then(|n| self.marks.get(n)).cloned();
-        self.marks = find_in_page(page, query);
-        self.at_mark = current.and_then(|c| self.marks.iter().position(|m| *m == c));
-    }
-
-    /// Takes the marks out of the interactive page shown.
-    pub(super) fn unmark(&mut self) {
-        self.marks.clear();
-        self.at_mark = None;
-    }
-
-    /// How much is marked in the interactive page shown.
-    fn marked(&self) -> FindSummary {
-        FindSummary {
-            matches: self.marks.len(),
-            current: self.at_mark,
+    /// The interactive page shown is searched for something else from now on, or for nothing.
+    fn leave_query(&mut self) {
+        self.find.leave();
+        if let Some(page) = &self.scrolls {
+            page.match_left();
         }
     }
 }
@@ -90,11 +97,13 @@ impl BrowserWindow {
     }
 
     /// Searches every square on the stage for `query`, and has the active one go to its first match
-    /// from where the reader is. No other one scrolls. Opens find if it is closed.
+    /// from where the reader is. No other one scrolls. Opens find if it is closed. The field of the row
+    /// keeps what it holds.
     pub fn find_text(&mut self, query: &str, cx: &mut Context<Self>) {
+        self.find_goes.clear();
         if self.tabs.stage_find().query() != Some(query) {
             // Those of another query are no match of this one, also where no square shows them now.
-            self.ui.values_mut().for_each(TabUi::unmark);
+            self.ui.values_mut().for_each(TabUi::leave_query);
         }
         self.tabs.apply_find(StageFindEvent::Open);
         self.tabs
@@ -104,7 +113,7 @@ impl BrowserWindow {
         } else {
             self.search_stage(cx);
             if let Some(id) = self.front() {
-                self.go_to_match(id, Goes::FromHere, cx);
+                self.go(Goes::Typed(id), cx);
             }
         }
         cx.notify();
@@ -113,9 +122,7 @@ impl BrowserWindow {
     /// Goes to the next (`forward`) or previous match, in whatever square it is. The active one
     /// stays that, and the focus where it is.
     pub fn find_step(&mut self, forward: bool, cx: &mut Context<Self>) {
-        if let Some((tab, n)) = self.tabs.find_step(forward) {
-            self.go_to_match(tab, Goes::To(n), cx);
-        }
+        self.go(Goes::Step { forward }, cx);
         cx.notify();
     }
 
@@ -131,7 +138,7 @@ impl BrowserWindow {
 
     fn unmark(&mut self, cx: &mut Context<Self>) {
         for ui in self.ui.values_mut() {
-            ui.unmark();
+            ui.leave_query();
             if ui.document.read(cx).flow().finder().query().is_some() {
                 ui.document.update(cx, |d, cx| d.clear_find(cx));
             }
@@ -174,53 +181,102 @@ impl BrowserWindow {
         let (Some(search), Some(ui)) = (search, self.ui.get_mut(&id)) else {
             return;
         };
-        ui.mark(page, &search.query);
-        let summary = ui.marked();
+        ui.find.search(page, &search.query);
+        let summary = ui.find.summary();
         self.searched(search, Searched::Found(summary), cx);
     }
 
-    /// A frame noted where the texts of the interactive page of tab `id` are, which find waited for to
-    /// go to its first match from where the reader is.
-    pub(super) fn find_from_here(&mut self, id: TabKey, cx: &mut Context<Self>) {
-        self.go_to_match(id, Goes::FromHere, cx);
-        cx.notify();
+    /// Has find go there: now, or once the next frame is drawn if that is to say first where the reader
+    /// is, or what is found in a page that changed.
+    fn go(&mut self, goes: Goes, cx: &mut Context<Self>) {
+        if self.find_goes.is_empty() && self.can_go(goes) {
+            self.go_now(goes, cx);
+        } else {
+            self.find_goes.push(goes);
+        }
     }
 
-    /// Goes to a match in the page of tab `id`: it is the current one, and comes into view.
-    fn go_to_match(&mut self, id: TabKey, goes: Goes, cx: &mut Context<Self>) {
-        let query = self.tabs.stage_find().query();
-        let query = query.unwrap_or_default().to_owned();
-        let changed = self.tabs.to_search().iter().any(|s| s.tab == id);
-        let Some(ui) = self.ui.get_mut(&id) else {
+    /// Has find go where it is still to go, once the frame being made is drawn.
+    pub(super) fn go_after_frame(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !self.find_goes.is_empty() {
+            cx.defer_in(window, |this, _, cx| {
+                for goes in std::mem::take(&mut this.find_goes) {
+                    this.go_now(goes, cx);
+                }
+                cx.notify();
+            });
+        }
+    }
+
+    /// Whether the last frame says all that is to be known for it.
+    fn can_go(&self, goes: Goes) -> bool {
+        let left = self.tabs.to_search();
+        let (from, searched) = match goes {
+            Goes::Typed(id) => (Some(id), left.iter().all(|s| s.tab != id)),
+            Goes::Step { forward } => {
+                let to = self.tabs.find_step(forward);
+                let from_here = to.filter(|(_, to)| *to == StepTo::FromHere);
+                (from_here.map(|(tab, _)| tab), left.is_empty())
+            }
+        };
+        let page = from.and_then(|id| self.ui.get(&id)?.scrolls.as_ref());
+        searched && page.is_none_or(PageScrolls::is_known)
+    }
+
+    fn go_now(&mut self, goes: Goes, cx: &mut Context<Self>) {
+        match goes {
+            Goes::Typed(id) => self.go_to_match(id, To::Typed, cx),
+            Goes::Step { forward } => match self.tabs.find_step(forward) {
+                Some((id, StepTo::Match(n))) => self.go_to_match(id, To::Match(n), cx),
+                Some((id, StepTo::FromHere)) => self.go_to_match(id, To::Step { forward }, cx),
+                None => {}
+            },
+        }
+    }
+
+    /// Goes to a match in the page of tab `id`, if that is still on the stage: it is the current one, and
+    /// comes into view.
+    fn go_to_match(&mut self, id: TabKey, to: To, cx: &mut Context<Self>) {
+        let Some(query) = self.tabs.stage_find().query().map(str::to_owned) else {
+            return;
+        };
+        let frame = self.interactive_page(id);
+        let on_screen = self.tabs.desks().is_on_screen(id);
+        let Some(ui) = self.ui.get_mut(&id).filter(|_| on_screen) else {
             return;
         };
         let Some(revision) = ui.drawn else { return };
         let summary = if ui.shows_document() {
-            ui.document.update(cx, |d, cx| {
-                // Marked already, unless its page changed and is not drawn yet: then this is about
-                // what the user still sees.
+            let summary = ui.document.update(cx, |d, cx| {
+                // It is marked already, unless its page could not be searched since it changed.
                 d.mark_find(&query, STAGE_FIND, cx);
-                match goes {
-                    Goes::FromHere => d.find_from_here(cx),
-                    Goes::To(n) => d.find_to(Some(n), cx),
+                match to {
+                    To::Typed => d.find_from_here(cx),
+                    To::Match(n) => d.find_to(Some(n), cx),
+                    To::Step { forward: true } => d.find_next(cx),
+                    To::Step { forward: false } => d.find_previous(cx),
                 }
-            })
-        } else if let Some(page) = &ui.scrolls {
-            let to = match goes {
-                Goes::FromHere if changed || !page.knows_texts() => {
-                    // The page changed and is not drawn yet, or find was closed until now: the next
-                    // frame tells where the reader is.
-                    page.go_from_here();
-                    return;
-                }
-                Goes::FromHere => page.first_ahead(&ui.marks),
-                Goes::To(n) => Some(n),
-            };
-            ui.at_mark = to.filter(|n| *n < ui.marks.len());
-            if ui.at_mark.is_some() {
-                page.go_to_current();
+            });
+            if summary.current.is_some() {
+                // That is where the reader is now, not where they left the page before.
+                ui.awaited = None;
             }
-            ui.marked()
+            summary
+        } else if let Some((page, frame)) = ui.scrolls.as_ref().zip(frame) {
+            let from_reader = |forward| ui.find.from_reader(forward, |node| page.ahead(node));
+            let to = match to {
+                To::Typed => {
+                    let place = page.shows_place().then(|| ui.find.first_from_place(&frame));
+                    place.flatten().or_else(|| from_reader(true))
+                }
+                To::Match(n) => Some(n),
+                To::Step { forward } => from_reader(forward),
+            };
+            if to.is_some() {
+                ui.find.go_to(to);
+                page.match_gone_to();
+            }
+            ui.find.summary()
         } else {
             return;
         };
@@ -258,12 +314,15 @@ impl BrowserWindow {
 
     /// `searched` came of `search`. Everything found in a square goes through here, for of all matches
     /// one at most is the current one: when it is in this square, no other page has one any more, on
-    /// whatever desk its tab is.
+    /// whatever desk its tab is, nor a place typing would go on from.
     fn searched(&mut self, search: StageSearch, searched: Searched, cx: &mut Context<Self>) {
         if searched.is_current() {
             for (_, ui) in self.ui.iter_mut().filter(|(id, _)| **id != search.tab) {
-                ui.at_mark = None;
-                if ui.document.read(cx).flow().finder().current().is_some() {
+                ui.find.go_to(None);
+                if let Some(page) = &ui.scrolls {
+                    page.match_left();
+                }
+                if ui.document.read(cx).flow().finder().place().is_some() {
                     ui.document.update(cx, |d, cx| d.find_to(None, cx));
                 }
             }
@@ -277,20 +336,23 @@ impl BrowserWindow {
         &mut self,
         state: &Entity<InputState>,
         ev: &InputEvent,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match ev {
-            InputEvent::Change => {
+            // Closed, find stays closed: what was being composed stands once its field is left.
+            InputEvent::Change if self.find_is_open() => {
                 let q = state.read(cx).value().to_string();
                 self.find_text(&q, cx);
             }
             InputEvent::PressEnter { shift, .. } => self.find_step(!shift, cx),
+            // A press or Tab takes the focus by itself, and what is composed is searched for then.
+            InputEvent::Blur => state.update(cx, |s, cx| s.unmark_text(window, cx)),
             _ => {}
         }
     }
 
-    /// The find row, while find is open: above the stage, of the same height always. What was found is
+    /// The find row, while find has one: above the stage, of the same height always. What was found is
     /// said before the field, so that this stays where it is while it is typed in; both give way in a
     /// narrow window, and the buttons do not.
     pub(super) fn render_find(
@@ -298,7 +360,7 @@ impl BrowserWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if !self.find_is_open() {
+        if !self.find_has_row(window) {
             return None;
         }
         self.hint_find(window, cx);
@@ -320,7 +382,9 @@ impl BrowserWindow {
         // The buttons follow the field in the order of Tab. Where there is no hit to go to they are no
         // stops of it.
         let step = |id, sign, label, forward| {
-            let button = chrome_button(id, sign, label, colors).tab_index(0);
+            let button = chrome_button(id, sign, label, colors)
+                .tab_index(0)
+                .role(Role::Button);
             let go = cx.listener(move |this, _, _, cx| this.find_step(forward, cx));
             match hits {
                 true => button.on_click(go).into_any_element(),
@@ -346,6 +410,7 @@ impl BrowserWindow {
                     div()
                         .id("find-count")
                         .test_support()
+                        .role(Role::Status)
                         .aria_label(self.tabs.find_label())
                         .flex_1()
                         .min_w_0()
@@ -374,6 +439,7 @@ impl BrowserWindow {
                 .child(
                     chrome_button("find-close", "×", "Close find (Esc)", colors)
                         .tab_index(0)
+                        .role(Role::Button)
                         .on_click(cx.listener(|this, _, _, cx| this.close_find(cx))),
                 )
                 .into_any_element(),
@@ -382,7 +448,7 @@ impl BrowserWindow {
 
     /// What find says of the square of tab `id`: how much was found in it, and which of that is the
     /// current match, where it stands out from the other squares; or that it was not searched.
-    pub(super) fn render_hits(&self, id: TabKey) -> Option<AnyElement> {
+    fn render_hits(&self, id: TabKey) -> Option<AnyElement> {
         let searched = self.tabs.searched(id)?;
         let text = SharedString::from(searched.label()?);
         let colors = self.colors();
@@ -390,6 +456,7 @@ impl BrowserWindow {
             div()
                 .id("hits")
                 .test_support()
+                .role(Role::Label)
                 .aria_label(text.clone())
                 .flex_none()
                 .text_size(px(12.))
@@ -404,6 +471,67 @@ impl BrowserWindow {
                 .child(text)
                 .into_any_element(),
         )
+    }
+
+    /// The `address` in the header of square `id`, with the room to take hold of the header, and beside it
+    /// how much find found there. For that the path gives way and nothing else does: where the room it has
+    /// is not enough, it is as if find had nothing to say. The host never gets shorter for it.
+    pub(super) fn hits_beside(
+        &self,
+        id: TabKey,
+        tab: &BrowserTab,
+        bar: &UrlBar,
+        room: HeaderRoom,
+        address: impl IntoIterator<Item = AnyElement>,
+    ) -> AnyElement {
+        // What went wrong stands where the path was, and keeps that room.
+        let has_path = room.has(HeaderPart::Path) && !matches!(bar, UrlBar::Failed { .. });
+        // All of the address but the path is as wide as this, which is not seen: its words, and what is
+        // around them. By that it is seen what fits beside it.
+        let words = tab.address().map(|address| {
+            let security = address.security().label();
+            div()
+                .invisible()
+                .h(px(0.))
+                .whitespace_nowrap()
+                .font_weight(FontWeight::BOLD)
+                .pr(px(28. + HANDLE_PX))
+                .when(!room.has(HeaderPart::History), |d| d.pl(px(28.)))
+                .child(format!("{security}{}", address.host()))
+        });
+        let address = div()
+            .relative()
+            .flex_grow(1.)
+            .flex_shrink(1.)
+            .min_w_0()
+            .h_full()
+            .children(words)
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.))
+                    .children(address),
+            );
+        // What does not fit goes on a second line, which is out of sight.
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_hidden()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap_x(px(4.))
+            .child(address)
+            .children(self.render_hits(id).filter(|_| has_path))
+            .into_any_element()
     }
 
     /// Has the empty find field say what is searched: this page, or these.

@@ -528,6 +528,49 @@ fn stroke<'a>(k: &'a Keystroke, cx: &App) -> behaviour::Keystroke<'a> {
     }
 }
 
+/// Whether key `k` is a shortcut for something the browser itself does, and not for something that is done in
+/// a page, where it edits, scrolls or closes. No page can have one of these for itself.
+fn is_shortcut(k: &Keystroke, cx: &App) -> bool {
+    let bindings = cx.key_bindings();
+    let bound = bindings
+        .borrow()
+        .all_bindings_for_input(std::slice::from_ref(k));
+    let in_page: [&dyn Action; 7] = [
+        &CopySelection,
+        &Cut,
+        &Paste,
+        &SelectAll,
+        &Dismiss,
+        &ScrollOn,
+        &ScrollBack,
+    ];
+    let is_own = |action: &dyn Action| {
+        let own = action.name().starts_with("rweb_browser::");
+        own && !in_page.iter().any(|a| a.partial_eq(action))
+    };
+    bound.iter().any(|binding| is_own(binding.action()))
+}
+
+/// What one press of a key does, however long the key is held down.
+pub(super) enum Once {
+    /// Dispatches this, which another press undoes ([`THERE_AND_BACK`]).
+    Does(Box<dyn Action>),
+    /// Closes the tab whose pill has the keyboard.
+    Closes(TabKey),
+}
+
+/// What is known of the key that goes through the window now.
+#[derive(Default)]
+pub(super) struct KeyNow {
+    /// It was taken before any binding ([`BrowserWindow::key_first`]). GPUI has the first listener of the
+    /// window hear of it all the same.
+    taken: bool,
+    /// It was held down since before, so nobody pressed it now. The first listener is told so.
+    held: bool,
+    /// What it does if it was not, until that listener says ([`BrowserWindow::key_down`]).
+    pub(super) waits: Option<Once>,
+}
+
 /// Whether a menu that the component library draws has the focus, as the context menu of a text field
 /// on Linux: `stack` is of the key contexts around what has it. It lies beside all that is the
 /// browser's, keeps its keys, and gives the focus back by itself.
@@ -726,34 +769,75 @@ impl BrowserWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.key_now = KeyNow::default();
         self.tip_sent_away(cx);
         if menu_has_focus(&event.context_stack) {
             return false;
         }
         let k = &event.keystroke;
         let escapes = k.key == "escape" && !k.modifiers.modified();
-        self.key_there_and_back(k, cx)
+        self.key_now.taken = self.key_there_and_back(k, cx)
             || self.key_of_web_view(k, window, cx)
             || self.key_taken(k, window, cx)
             // While something is dragged there are its own way out and the commands, and nothing is typed.
             || (self.drag.is_moving() && !escapes && !is_of_command(k, cx))
             || (escapes && (self.close_first(window, cx) || self.leave_chrome(window, cx)))
             || self.key_in_overlay(k, window, cx)
-            || self.overlay_key(k, window, cx)
             || self.key_in_bar(k, window, cx)
-            || self.tab_to_prompt(k, window, cx)
+            || self.key_calls_down(k, window, cx)
+            || self.overlay_key(k, window, cx)
+            || self.tab_to_prompt(k, window, cx);
+        self.key_now.taken
+    }
+
+    /// Key `k` was pressed. While the active square is on its way to the stage it is there at once, with
+    /// what had the focus in it, and the key goes there: the user types to what they called, and Tab goes
+    /// on from it. Whether that was so. A command of the browser's that is not for what is in a page
+    /// ([`is_shortcut`]) leaves it in the air. A key held down since before is for what was there then, and
+    /// does nothing.
+    fn key_calls_down(
+        &mut self,
+        k: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let front = self.front().filter(|id| self.in_the_air(*id));
+        let is_for_it = !k.is_modifier_key() && !(k.modifiers.secondary(cx) && is_shortcut(k, cx));
+        let Some(id) = front.filter(|_| is_for_it) else {
+            return false;
+        };
+        let (k, view) = (k.clone(), cx.weak_entity());
+        // Not before the listeners heard of this one, or they would do in the page what it does there. And
+        // what is to get it is drawn before it is dispatched again.
+        window.defer(cx, move |window, cx| {
+            let landed = view.update(cx, |w, cx| {
+                let is_pressed = !w.key_now.held;
+                if is_pressed {
+                    w.call_down(id);
+                    w.landed(id, window);
+                    cx.notify();
+                }
+                is_pressed
+            });
+            if landed.is_ok_and(|landed| landed) {
+                window.dispatch_keystroke(k, cx);
+            }
+        });
+        true
     }
 
     /// Key `k` was pressed: whether it is one of [`THERE_AND_BACK`]. What it does waits for the event, which
     /// comes right after this and says whether the key is held ([`BrowserWindow::key_down`]).
     fn key_there_and_back(&mut self, k: &Keystroke, cx: &App) -> bool {
         let keys = THERE_AND_BACK.iter().find(|keys| is_pressed(keys, k, cx));
-        self.waits = keys.and_then(|keys| shortcut(keys));
-        self.waits.is_some()
+        let action = keys.and_then(|keys| shortcut(keys));
+        self.key_now.waits = action.map(Once::Does);
+        self.key_now.waits.is_some()
     }
 
-    /// A key went down in the window, before anything in it hears of that: does what waited for it unless
-    /// the key was down before, or what the page bound it to. Not every platform says of a press that it is
+    /// A key went down in the window: the first listener there hears of it, after what
+    /// [`BrowserWindow::key_first`] made of it and before all others. It does what waited for it unless the
+    /// key was down before, or else what the page bound it to. Not every platform says of a press that it is
     /// a repetition: there it is one until some key is released. On macOS, which says so, no release of a
     /// key is told while command is held.
     pub(super) fn key_down(
@@ -767,10 +851,15 @@ impl BrowserWindow {
         if !cfg!(target_os = "macos") {
             self.down = Some(key.clone());
         }
-        match self.waits.take() {
-            Some(action) if is_new => window.dispatch_action(action, cx),
-            Some(_) => {}
-            None => self.page_key(event, window, cx),
+        if !self.key_now.taken {
+            return self.page_key(event, window, cx);
+        }
+        self.key_now.held = !is_new;
+        cx.stop_propagation();
+        match self.key_now.waits.take().filter(|_| is_new) {
+            Some(Once::Does(action)) => window.dispatch_action(action, cx),
+            Some(Once::Closes(tab)) => self.close_from_bar(tab, window, cx),
+            None => {}
         }
     }
 
@@ -932,7 +1021,7 @@ impl BrowserWindow {
     /// What has the focus while nothing else does.
     pub(super) fn free_focus(&self) -> FocusHandle {
         let several = self.tabs.desks().on_screen().len() > 1;
-        let square = self.front().filter(|_| several);
+        let square = self.front().filter(|id| several && !self.in_the_air(*id));
         let square = square.and_then(|id| self.ui.get(&id));
         square.map_or(&self.focus, |ui| &ui.square_focus).clone()
     }
@@ -987,7 +1076,7 @@ impl BrowserWindow {
                 };
             }
         }
-        if self.refocus && self.front().is_none() {
+        if self.refocus && self.front().is_none_or(|id| self.in_the_air(id)) {
             self.give_focus_beside(window, cx);
         }
         if !self.refocus {
@@ -1036,9 +1125,10 @@ impl BrowserWindow {
             return !typing || !self.tabs.desks().is_on_screen(*id);
         }
         if has_focus(&self.find_input, window, cx) {
-            // Drawn while find is open, whatever is on the stage. When that closed, the frame that
-            // leaves it out gives the focus to the active square.
-            return false;
+            // Drawn while find has a row, whatever is on the stage. When find closed, the frame that
+            // leaves it out gives the focus to the active square. What was typed for find goes into no
+            // page when a page takes the row's room.
+            return self.find_is_open() && !self.find_has_row(window);
         }
         // All that is in the window is in its key context, and what the last frame did not draw in
         // none. What was given the focus since is drawn by the next one.
@@ -1175,7 +1265,7 @@ impl BrowserWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let moved = self.front().filter(|id| {
+        let moved = self.front().filter(|id| self.is_drawn(*id)).filter(|id| {
             let Some((ui, page)) =
                 (self.ui.get(id)).and_then(|ui| Some((ui, ui.scrolls.as_ref()?)))
             else {
@@ -1248,9 +1338,22 @@ impl BrowserWindow {
         let ui = self.ui.get(&id);
         let on_page = || ui.is_some_and(|ui| ui.focused(window, cx).is_some());
         self.front() == Some(id)
+            && !self.in_the_air(id)
             && self.overlay.is_none()
             && !self.drag.is_moving()
             && (self.focus_is_free(window) || on_page())
+    }
+
+    /// Whether a dialog that opens in the page of tab `id` takes the focus from outside of the page: from
+    /// a button of the browser's. Not from an answer to what a page asks for, which is the user's to
+    /// give, nor while an address is typed or what the browser shows lies over the page.
+    fn gives_way_to_dialog(&self, id: TabKey, window: &Window, cx: &App) -> bool {
+        let mut answers = self.ui.values().flat_map(|ui| &ui.prompt_focus);
+        self.front() == Some(id)
+            && !self.tabs.active().typing().is_text()
+            && self.overlay.is_none()
+            && !answers.any(|answer| answer.is_focused(window))
+            && self.is_on_button(window, cx)
     }
 
     // --- Dialogs, popovers and menus of the page ---------------------------------------------
@@ -1377,7 +1480,7 @@ impl BrowserWindow {
 
     /// Gives the focus to what the controls of the page `frame` of tab `id` have it on, when they moved
     /// it there since they were last followed, or the window has it outside of an open dialog. Whether
-    /// they were followed: not while the page does not have the keys.
+    /// they were followed, or will be: not while the page does not have the keys.
     pub(super) fn follow_focus(
         &mut self,
         id: TabKey,
@@ -1386,7 +1489,9 @@ impl BrowserWindow {
         cx: &mut Context<Self>,
     ) -> bool {
         let (tree, controls) = (frame.tree(), frame.controls());
-        let has_keys = self.has_keys(id, window, cx);
+        let is_modal = controls.modal(tree).is_some();
+        let has_keys =
+            self.has_keys(id, window, cx) || is_modal && self.gives_way_to_dialog(id, window, cx);
         let Some(ui) = self.ui.get_mut(&id) else {
             return false;
         };
@@ -1396,6 +1501,11 @@ impl BrowserWindow {
         let node = ui.inputs.focused(window, cx);
         let node = node.or_else(|| ui.focus.node(window, cx));
         let outside = node.is_some_and(|node| controls.is_inert(tree, node));
+        if !has_keys && follow && is_modal {
+            // A dialog waits for it, for nothing else of the page can have it until that closes.
+            ui.follow.asked = true;
+            return true;
+        }
         if !has_keys || !(follow || outside) {
             return false;
         }

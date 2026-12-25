@@ -23,10 +23,11 @@ use rweb_webview::surface::SurfaceGeneration;
 
 use crate::address::Address;
 use crate::ahead::{Ahead, MayGo, NotAhead};
+use crate::bsp::TileRect;
 use crate::closed::{ClosedTab, ClosedTabs};
 use crate::desks::{ContextRefused, Desks, StageEffect, StageMove, StageRefused};
 use crate::embedder::BrowserEmbedder;
-use crate::find::{Searched, StageFind, StageFindEvent, StageHits, StageSearch};
+use crate::find::{Searched, StageFind, StageFindEvent, StageHits, StageSearch, StepTo};
 use crate::flight::{FlightDir, flights};
 use crate::tab::{BrowserTab, LoadState, Nav, Revision, Slot};
 use crate::web::{TabKey, WebProfile, WebSurfaces};
@@ -139,8 +140,15 @@ impl Tabs {
 
     /// Tab `tab` is where it flew to ([`Tabs::apply_flying`]), or does not fly after all.
     pub fn landed(&self, tab: TabKey) {
+        self.hold_web_view(tab, false);
+    }
+
+    /// Whether the web view of tab `tab` waits though the tab is on screen: its square is not drawn, or it
+    /// crosses another one on its way ([`crate::flight::StageMotion::crossing`]). One that waited shows
+    /// when the window places it next ([`WebSurfaces::set_in_flight`]).
+    pub fn hold_web_view(&self, tab: TabKey, waits: bool) {
         if let Some(page) = self.tab(tab) {
-            self.web.set_in_flight(page.web_key(), false);
+            self.web.set_in_flight(page.web_key(), waits);
         }
     }
 
@@ -252,9 +260,21 @@ impl Tabs {
         self.find_total().map(|t| t.to_string()).unwrap_or_default()
     }
 
+    /// Whether the find row gives its height up to a page that asks for something: where one of the
+    /// squares is `least` high, with which its prompt can be answered, on the stage `without` the row and
+    /// not on the one `with` it. In a square that is too low either way the row would give way for nothing.
+    pub fn find_gives_way(&self, with: TileRect, without: TileRect, least: f32) -> bool {
+        let [with, without] = [with, without].map(|stage| self.desks.layout(stage, false).rects);
+        let mut asks = without.into_iter().filter(|(id, _)| {
+            let tab = self.tab(*id);
+            tab.is_some_and(|tab| tab.prompt().is_some())
+        });
+        asks.any(|(id, rect)| rect.h >= least && with.get(&id).is_none_or(|rect| rect.h < least))
+    }
+
     /// The match the find through the stage goes to next, or before that when not `forward`, and
     /// the square it is in ([`StageFind::step`]).
-    pub fn find_step(&self, forward: bool) -> Option<(TabKey, usize)> {
+    pub fn find_step(&self, forward: bool) -> Option<(TabKey, StepTo)> {
         let active = self.desks.current().active();
         self.find.step(forward, active, &self.shown())
     }

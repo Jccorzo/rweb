@@ -3,8 +3,9 @@
 //! fallback share.
 //!
 //! [`parse_url`] reads an absolute `http` or `https` URL strictly: any other scheme, a host
-//! that is not an ASCII name or an address, user information, a bad port, a space, a control
-//! character, a backslash or more than [`MAX_URL_BYTES`] is an error, never a panic.
+//! that is not an ASCII name or an address, or is longer than a name can be
+//! ([`MAX_HOST_BYTES`]), user information, a bad port, a space, a control character, a backslash or
+//! more than [`MAX_URL_BYTES`] is an error, never a panic.
 //! International host names are not converted: they are refused, and a `xn--` name is an
 //! ordinary ASCII name. Which schemes may be opened where (plain `http` only to loopback) is
 //! the caller's rule; [`ParsedUrl::is_loopback`] is what it asks.
@@ -18,6 +19,12 @@ use std::net::Ipv6Addr;
 
 /// The longest URL accepted, in bytes.
 pub const MAX_URL_BYTES: usize = 8192;
+
+/// The longest host, in bytes: the longest name the DNS has.
+pub const MAX_HOST_BYTES: usize = 253;
+
+/// The longest part of a host between two dots, in bytes.
+pub const MAX_HOST_PART_BYTES: usize = 63;
 
 /// Why a URL was refused: the URL (shortened) and the reason, as one sentence.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -131,6 +138,17 @@ pub fn is_origin_path(text: &str) -> bool {
     text.starts_with('/') && !text.starts_with("//") && check_url_text(text).is_ok()
 }
 
+/// Whether `host` is no longer than a name in the DNS can be, nor any part of it between two dots. A
+/// longer one names no server, and it is a page's to choose where a browser asks the user about it.
+fn is_host_length(host: &str) -> bool {
+    // The dot that may end a name is the root's, and no part of its length.
+    let name = host.strip_suffix('.').unwrap_or(host);
+    name.len() <= MAX_HOST_BYTES
+        && name
+            .split('.')
+            .all(|part| part.len() <= MAX_HOST_PART_BYTES)
+}
+
 /// Parses an absolute `http(s)` URL strictly. Any other scheme is an error.
 pub fn parse_url(url: &str) -> Result<ParsedUrl, UrlError> {
     check_url_text(url)?;
@@ -185,6 +203,9 @@ pub fn parse_url(url: &str) -> Result<ParsedUrl, UrlError> {
             url,
             "has a host that is not a name or an address",
         ));
+    }
+    if !is_host_length(&host) {
+        return Err(url_error(url, "has a host longer than a name can be"));
     }
     let port = match port {
         None => None,
@@ -256,6 +277,26 @@ mod tests {
         }
         let long = format!("https://a.test/{}", "a".repeat(MAX_URL_BYTES));
         assert!(parse_url(&long).is_err());
+    }
+
+    #[test]
+    fn a_host_is_no_longer_than_a_name_can_be() {
+        let part = "a".repeat(MAX_HOST_PART_BYTES);
+        let long = format!("{part}.{part}.{part}.{}", "b".repeat(61));
+        assert_eq!(long.len(), MAX_HOST_BYTES);
+        for host in [part.clone(), long.clone(), format!("{long}.")] {
+            let url = parse_url(&format!("https://{host}:8443/x")).unwrap();
+            assert_eq!(url.host, host);
+        }
+        for host in [
+            format!("{part}a"),
+            format!("a.{part}a.test"),
+            format!("{long}b"),
+        ] {
+            let refused = parse_url(&format!("https://{host}/x")).unwrap_err();
+            let says = refused.to_string();
+            assert!(says.contains("longer than a name can be"), "{says}");
+        }
     }
 
     #[test]

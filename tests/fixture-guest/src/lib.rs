@@ -429,6 +429,23 @@ pub fn menu_of_links() -> Div {
         )
 }
 
+/// A menu whose button is in the middle of the page, from side to side, and more below it than a window
+/// shows.
+#[page("/middle")]
+pub fn middle() -> Div {
+    let opens = disclosure("choices", false).id("more").child("More");
+    v_flex()
+        .id("root")
+        .child(h_flex().justify_center().child(opens))
+        .child(
+            menu()
+                .id("choices")
+                .aria_label("Choices")
+                .child(button().id("one").child("One")),
+        )
+        .child(image("/none.png", 60, 3000, "").id("below"))
+}
+
 /// A page of several views' height: a button that counts its presses and a text input at the
 /// top, a link in a text in the middle, and a button at the bottom.
 #[page("/tall")]
@@ -799,6 +816,7 @@ rweb::guest_pages!(
     keys,
     over,
     layers,
+    middle,
     menu_of_links,
     tall,
     panels,

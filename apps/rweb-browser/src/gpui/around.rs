@@ -5,32 +5,12 @@
 use gpui_kit::{App, Context, FocusHandle, Focusable as _, Keystroke, Window};
 
 use super::BrowserWindow;
-use super::keys::is_pressed;
+use super::keys::{Once, is_pressed};
 use super::overlays::Held;
 use crate::around::{Part, Step, after_one_went};
-use crate::desks::{MAX_DESKS, StageMove};
+use crate::desks::StageMove;
 use crate::tab::Slot;
 use crate::web::TabKey;
-
-/// Where Tab stops in the bar at the tabs, and where at the desks: at one of each.
-pub(super) struct BarStops {
-    /// The focus of each desk.
-    pub(super) desks: [FocusHandle; MAX_DESKS],
-    /// The desk that had the focus last.
-    desk: Option<usize>,
-    /// The tab whose pill had it last.
-    tab: Option<TabKey>,
-}
-
-impl BarStops {
-    pub(super) fn new(cx: &App) -> Self {
-        Self {
-            desks: [(); MAX_DESKS].map(|()| cx.focus_handle().tab_index(1)),
-            desk: None,
-            tab: None,
-        }
-    }
-}
 
 impl BrowserWindow {
     // --- From one part to the next ----------------------------------------------------------------
@@ -152,35 +132,26 @@ impl BrowserWindow {
     }
 
     fn desk_with_focus(&self, window: &Window) -> Option<usize> {
-        self.stops.desks.iter().position(|f| f.is_focused(window))
+        self.desk_focus.iter().position(|f| f.is_focused(window))
     }
 
-    /// Notes which tab and which desk the keyboard is at: Tab comes back there.
-    pub(super) fn note_stops(&mut self, window: &Window) {
-        self.stops.tab = self.pill_with_focus(window).or(self.stops.tab);
-        self.stops.desk = self.desk_with_focus(window).or(self.stops.desk);
-    }
-
-    /// The focus of the pill of tab `id`. Of the tabs in the bar Tab stops only at the one the keyboard was
-    /// at last, or else at the active one.
-    pub(super) fn focus_of_pill(&self, id: TabKey) -> Option<FocusHandle> {
-        let mut tabs = self.tabs.desks().current().tabs();
-        let last = tabs.find(|tab| Some(*tab) == self.stops.tab);
-        let stop = last.unwrap_or(self.active_id());
-        let focus = self.ui.get(&id)?.pill_focus.clone();
-        Some(focus.tab_stop(id == stop))
+    /// The tab whose pill Tab goes to, the one of its row that it stops at: the one the keyboard is on, or
+    /// else the active one.
+    pub(super) fn stop_of_tabs(&self, window: &Window) -> TabKey {
+        self.pill_with_focus(window).unwrap_or(self.active_id())
     }
 
     /// The focus of desk `desk`, of which there is one stop of Tab in the same way.
-    pub(super) fn focus_of_desk(&self, desk: usize) -> FocusHandle {
+    pub(super) fn focus_of_desk(&self, desk: usize, window: &Window) -> FocusHandle {
         let front = self.tabs.desks().current_index();
-        let stop = self.stops.desk.unwrap_or(front);
-        self.stops.desks[desk].clone().tab_stop(desk == stop)
+        let stop = self.desk_with_focus(window).unwrap_or(front);
+        self.desk_focus[desk].clone().tab_stop(desk == stop)
     }
 
     /// Key `k` was pressed: whether a tab or a desk in the bar has the focus, and the key is one of theirs.
-    /// The arrows, Home and End go along them. Delete closes the tab and goes to the one after it, and Enter
-    /// with command or control shows it beside what is on the stage. Enter alone presses either.
+    /// The arrows, Home and End go along them. Delete closes the tab and goes to the one after it, one tab
+    /// for each press, and Enter with command or control shows it beside what is on the stage. Enter alone
+    /// presses either.
     pub(super) fn key_in_bar(
         &mut self,
         k: &Keystroke,
@@ -190,7 +161,7 @@ impl BrowserWindow {
         let step = Step::of_key(&k.key).filter(|_| !k.modifiers.modified());
         if let (Some(at), Some(step)) = (self.desk_with_focus(window), step) {
             let to = step.from(at, self.tabs.desks().all().len());
-            self.take_focus(&self.stops.desks[to].clone(), window, cx);
+            self.take_focus(&self.desk_focus[to].clone(), window, cx);
             return true;
         }
         let Some(id) = self.pill_with_focus(window) else {
@@ -206,16 +177,29 @@ impl BrowserWindow {
             let at = desk.index_of(id).unwrap_or_default();
             self.focus_pill(all[step.from(at, all.len())], window, cx);
         } else if deletes(k) {
-            self.stay_in_bar(id, window, cx, |w, cx| {
-                let _ = w.apply_stage(StageMove::Close(id), cx);
-            });
+            self.key_now.waits = Some(Once::Closes(id));
         } else {
             return false;
         }
         true
     }
 
+    /// Closes tab `id`, whose pill has the focus.
+    pub(super) fn close_from_bar(
+        &mut self,
+        id: TabKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.stay_in_bar(id, window, cx, |w, cx| {
+            let _ = w.apply_stage(StageMove::Close(id), cx);
+        });
+    }
+
     fn focus_pill(&mut self, id: TabKey, window: &mut Window, cx: &mut Context<Self>) {
+        // Its row goes there also where it is the one it was at, and the user scrolled away from it.
+        self.in_sight = None;
+        cx.notify();
         if let Some(ui) = self.ui.get(&id) {
             self.take_focus(&ui.pill_focus.clone(), window, cx);
         }

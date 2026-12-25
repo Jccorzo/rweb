@@ -184,8 +184,9 @@ async fn a_locked_tab_is_locked_before_its_page_loads_again(cx: &mut TestAppCont
     assert!(body.wanted(), "its page is on its way");
     drawn(&h, cx);
     h.frame(cx, |w, _| {
-        let pill = w.within(("pill", back));
-        assert_eq!(pill.find("pill-lock").label(), Some("Locked"));
+        assert!(w.within(("pill", back)).try_find("pill-lock").is_some());
+        let says = pill(w, back).description().unwrap_or_default().to_owned();
+        assert!(says.contains("Locked"), "{says}");
     });
     body.push(&fixture::page_stream("/draft", CapabilityMask::EMPTY));
     body.close();

@@ -70,7 +70,7 @@ fn leb(out: &mut Vec<u8>, mut n: usize) {
 }
 
 /// A module whose page of route `route` is `ops`, and which does nothing more.
-fn module(route: &str, ops: &str) -> Vec<u8> {
+pub(super) fn module(route: &str, ops: &str) -> Vec<u8> {
     let batch = rweb_view::encode(&rweb_view::parse_ops(ops).unwrap());
     // A snapshot's record: its tag, its length and the batch.
     let mut record = vec![0x02];

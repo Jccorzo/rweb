@@ -28,6 +28,7 @@ use super::topbar::BESIDE_ACTIVE;
 use super::{BrowserWindow, TabUi};
 use crate::address::Address;
 use crate::site_icon::{MAX_BYTES, PATH, SiteIcon, SiteIcons, Tone, has_come, site_of};
+use crate::tab::BrowserTab;
 use crate::web::TabKey;
 
 /// How large an icon is in a pill, and one that lies on a plate, in pixels.
@@ -146,13 +147,17 @@ impl BrowserWindow {
         }
     }
 
-    /// The room for the icon of the site tab `id` shows, which is on its pill before the icon is, and where
-    /// there is none too: so a title does not move for it. `None` for a tab that shows no site, and in a
+    /// Whether the pill of `tab` has the room for the icon of a site: not where it shows none, nor in a
     /// window that asks for no icons.
-    pub(super) fn room_for_icon(&self, id: TabKey) -> Option<AnyElement> {
-        site_of(self.tabs.tab(id)?).filter(|_| self.asks_for_icons())?;
+    pub(super) fn has_room_for_icon(&self, tab: &BrowserTab) -> bool {
+        self.asks_for_icons() && site_of(tab).is_some()
+    }
+
+    /// The room for the icon of the site tab `id` shows, which is on its pill before the icon is, and where
+    /// there is none too: so a title does not move for it, and the pill is as wide as it was.
+    pub(super) fn room_for_icon(&self, id: TabKey) -> impl IntoElement + use<> {
         let room = div().flex_none().size(px(ICON_PX));
-        Some(room.children(self.site_icon(id)).into_any_element())
+        room.children(self.site_icon(id))
     }
 
     /// The icon of the site tab `id` shows, for its pill: a square of [`ICON_PX`] pixels, or `None` while

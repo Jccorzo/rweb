@@ -31,7 +31,7 @@ pub const FIRST_PX: (u32, u32) = (1100, 800);
 
 /// The least it can be: the header of one square alone has its address and the buttons of its history
 /// then, and there is a page below it.
-pub const LEAST_PX: (u32, u32) = (400, 300);
+pub const LEAST_PX: (u32, u32) = (440, 300);
 
 /// The most a width or a height in the file is believed to be: a window over several screens can be large.
 const MOST_PX: u32 = 32_767;

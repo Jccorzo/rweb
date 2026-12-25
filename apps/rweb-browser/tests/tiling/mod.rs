@@ -11,6 +11,7 @@ mod given_back;
 mod icons;
 mod keeping;
 mod keyboard;
+mod links;
 mod menu_keys;
 mod menus;
 mod pointer;
@@ -35,10 +36,39 @@ use rweb_example_orders::orders::TICK;
 
 use super::*;
 
-/// Makes a move of the stage and draws what it leaves.
+/// Makes a move of the stage and draws what it leaves, once nothing moves any more.
 fn stage(h: &Harness, cx: &mut TestAppContext, mv: StageMove) {
+    begin(h, cx, mv);
+    rest(h, cx);
+}
+
+/// Makes a move of the stage and draws its first frame: what moves is where it was before.
+fn begin(h: &Harness, cx: &mut TestAppContext, mv: StageMove) {
     h.update(cx, |w, cx| w.apply_stage(mv, cx))
         .expect("a move that is made");
+    h.frame(cx, |_, _| ());
+}
+
+/// Turns the clock of the window by `ms` milliseconds and draws what is where by then.
+fn turn(h: &Harness, cx: &mut TestAppContext, ms: u64) {
+    cx.executor().advance_clock(Duration::from_millis(ms));
+    cx.run_until_parked();
+    h.frame(cx, |_, _| ());
+}
+
+fn is_moving(h: &Harness, cx: &mut TestAppContext) -> bool {
+    h.update(cx, |w, cx| w.is_moving(cx))
+}
+
+/// Turns the clock until nothing on the stage moves any more.
+fn rest(h: &Harness, cx: &mut TestAppContext) {
+    drawn(h, cx);
+    let mut turns = 0;
+    while is_moving(h, cx) {
+        turn(h, cx, 100);
+        turns += 1;
+        assert!(turns < 30, "it never rests");
+    }
     drawn(h, cx);
 }
 

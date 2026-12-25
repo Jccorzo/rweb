@@ -206,18 +206,8 @@ impl FlatBlock {
     /// The text with every character replaced by its lowercase mapping, and for each byte of
     /// that the offset of the character it came from; made on first use.
     pub fn unicode_folded(&self) -> (&str, &[u32]) {
-        let (s, m) = self.unicode_folded.get_or_init(|| {
-            let mut s = String::with_capacity(self.text.len());
-            let mut map = Vec::with_capacity(self.text.len());
-            for (i, c) in self.text.char_indices() {
-                for lc in c.to_lowercase() {
-                    let before = s.len();
-                    s.push(lc);
-                    map.extend(core::iter::repeat_n(i as u32, s.len() - before));
-                }
-            }
-            (s, map)
-        });
+        let folded = || unicode_folded(&self.text);
+        let (s, m) = self.unicode_folded.get_or_init(folded);
         (s, m)
     }
 
@@ -323,6 +313,21 @@ impl FlatBlock {
         }
         None
     }
+}
+
+/// `text` with every character replaced by its lowercase mapping, and for each byte of that the offset
+/// of the character it came from.
+pub(crate) fn unicode_folded(text: &str) -> (String, Vec<u32>) {
+    let mut s = String::with_capacity(text.len());
+    let mut map = Vec::with_capacity(text.len());
+    for (i, c) in text.char_indices() {
+        for lc in c.to_lowercase() {
+            let before = s.len();
+            s.push(lc);
+            map.extend(core::iter::repeat_n(i as u32, s.len() - before));
+        }
+    }
+    (s, map)
 }
 
 fn table_columns(t: &TableBlock) -> u32 {

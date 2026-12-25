@@ -11,10 +11,10 @@ use core::ops::Range;
 use std::collections::HashMap;
 
 use crate::flat::{InlineRun, Segment, SegmentKind};
-use crate::flow::{PaintStats, Painter, block_rects, paint_paras};
+use crate::flow::{Marks, PaintStats, Painter, block_rects, line_below, paint_paras};
 use crate::layout::{Align, BlockLayout, Fonts, ImageSizes, LayoutEnv, ParaBox};
 use crate::shaper::{ShapeCache, Shaper};
-use crate::theme::{Color, FontSpec, Theme};
+use crate::theme::{Colors, FontSpec, Theme};
 use crate::units::{Lu, Rect};
 
 /// A text and the runs that cover it. See the module documentation.
@@ -172,20 +172,40 @@ impl TextLayout {
         block_rects(&self.block, range)
     }
 
-    /// Paints it, its top left at the painter's origin, with each of `marks` (bytes of the text)
-    /// in its colour behind the text and over the background of its code.
-    pub fn paint(&self, marks: &[(Range<u32>, Color)], painter: &mut dyn Painter) -> PaintStats {
+    /// The first line that begins at height `y` or below: the byte of the text it begins with, and its
+    /// top. None where there is none.
+    pub fn line_below(&self, y: Lu) -> Option<(u32, Lu)> {
+        let line = line_below(self.para(), y)?;
+        Some((line.bytes.start, self.para().y + line.top))
+    }
+
+    /// Paints what is between the heights `view` of it, its top left at the painter's origin, with
+    /// `found` (bytes of the text, in the order they are in) marked in `colors` as a document's matches
+    /// are, the one at `current` as the current match: behind the text and over the background of its
+    /// code. A range that goes past the text's end marks nothing.
+    pub fn paint(
+        &self,
+        found: &[Range<u32>],
+        current: Option<usize>,
+        colors: &Colors,
+        view: Range<Lu>,
+        painter: &mut dyn Painter,
+    ) -> PaintStats {
         let mut stats = PaintStats::default();
-        let marks: Vec<(Rect, Color)> = marks
-            .iter()
-            .flat_map(|(range, c)| self.rects(range.clone()).into_iter().map(|r| (r, *c)))
-            .collect();
+        let end = self.para().shaped.text_len;
+        let marks = Marks {
+            found: &found[..found.partition_point(|range| range.end <= end)],
+            current,
+            selected: None,
+            colors,
+            behind: Vec::new(),
+        };
         paint_paras(
             &self.block.paras,
             &marks,
             Lu::ZERO,
             Lu::ZERO,
-            Lu::MAX,
+            view,
             painter,
             &mut stats,
         );

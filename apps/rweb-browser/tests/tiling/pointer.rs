@@ -77,12 +77,12 @@ fn at_once(h: &Harness, cx: &mut TestAppContext, hands: &[Hand]) {
     at_once_and(h, cx, hands, |_, _| ());
 }
 
-/// The same with frames after each, as a slow hand has them.
+/// The same with frames after each until nothing moves any more, as a slow hand has them.
 fn slowly(h: &Harness, cx: &mut TestAppContext, hands: &[Hand]) {
-    drawn(h, cx);
+    rest(h, cx);
     for hand in hands {
         at_once(h, cx, &[*hand]);
-        drawn(h, cx);
+        rest(h, cx);
     }
 }
 
@@ -110,7 +110,7 @@ fn passes(h: &Harness, cx: &mut TestAppContext, to: Point<Pixels>) {
     drawn(h, cx);
 }
 
-/// Where element `id` of the window is.
+/// Where element `id` of the window is, once nothing moves any more.
 fn bounds(h: &Harness, cx: &mut TestAppContext, id: impl Into<ElementId>) -> Bounds<Pixels> {
     try_bounds(h, cx, id).expect("it is drawn")
 }
@@ -120,7 +120,7 @@ fn try_bounds(
     cx: &mut TestAppContext,
     id: impl Into<ElementId>,
 ) -> Option<Bounds<Pixels>> {
-    drawn(h, cx);
+    rest(h, cx);
     h.frame(cx, |w, _| w.try_find(id).map(|e| e.bounds()))
 }
 
@@ -135,6 +135,7 @@ fn spot(bounds: Bounds<Pixels>, x: f32, y: f32) -> Point<Pixels> {
 
 /// Where the header of square `tab` is taken hold of.
 fn header(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> Point<Pixels> {
+    rest(h, cx);
     in_square(h, cx, tab, |s, _| s.find("handle").bounds()).center()
 }
 
@@ -435,7 +436,9 @@ async fn the_square_that_goes_for_a_newcomer_says_so(cx: &mut TestAppContext) {
         let at = square(h, cx, tab);
         h.frame(cx, |w, _| boxes_at(w, at)[0].border_color.a)
     };
-    let was = strong(&h, cx, three);
+    let others = [three, four, five];
+    let was = strong(&h, cx, two);
+    let were = others.map(|tab| strong(&h, cx, tab));
     let into = square(&h, cx, five);
     let from = pill(&h, cx, one);
     let to = spot(into, 0.9, 0.5);
@@ -446,7 +449,7 @@ async fn the_square_that_goes_for_a_newcomer_says_so(cx: &mut TestAppContext) {
     assert_eq!(label(&h, cx, "drop-preview"), "Right");
     let share = strong(&h, cx, two) / was;
     assert!((share - 0.45).abs() < 0.03, "{share}");
-    for tab in [three, four, five] {
+    for (tab, was) in others.into_iter().zip(were) {
         assert!((strong(&h, cx, tab) - was).abs() < 0.01);
     }
     // Two things are said then, and the card is over neither.
@@ -665,7 +668,10 @@ async fn a_gutter_follows_the_pointer_and_escape_puts_it_back(cx: &mut TestAppCo
         };
         slowly(&h, cx, &[Press(from, 1)]);
         for by in [-20., -90., 60.] {
-            slowly(&h, cx, &[To(along(by))]);
+            // The squares do not go there: they are there with the next frame.
+            at_once(&h, cx, &[To(along(by))]);
+            drawn(&h, cx);
+            assert!(!is_moving(&h, cx), "{n} by {by}");
             let now = bounds(&h, cx, ("gutter", n as usize));
             let moved = match stands {
                 true => now.center().x - gutter.center().x,
@@ -1364,15 +1370,16 @@ async fn a_web_view_shows_in_its_new_place_after_a_drop(cx: &mut TestAppContext)
         }
         let was = bounds();
         assert!(at_once_and(&h, cx, last, |_, _| hidden()), "{what}");
-        drawn(&h, cx);
+        rest(&h, cx);
         assert_ne!(bounds(), was, "{what}");
         for view in views {
             assert!(view.is_visible(), "{what}");
-            let calls = view.take_calls();
+            // It shows once, on its way or there, and not where it was.
+            let mut calls = view.take_calls();
             let shown = calls.iter().position(|c| *c == Call::SetVisible(true));
-            let placed = Call::SetBounds(view.bounds());
-            let placed = calls.iter().position(|c| *c == placed);
-            assert!(shown.is_some() && placed < shown, "{what}: {calls:?}");
+            assert!(shown > Some(0), "{what}: {calls:?}");
+            calls.retain(|c| matches!(c, Call::SetVisible(_)));
+            assert_eq!(calls.len(), 1, "{what}: {calls:?}");
         }
     };
     let both = [first, second];

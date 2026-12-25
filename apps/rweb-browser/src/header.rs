@@ -3,8 +3,9 @@
 //! A square can be a fraction of a small window, and has its header all the same: it says whose page
 //! it is, and what is asked for that page can be answered. So the badge of the engine, the host and the
 //! lock are in every header, the host as far as it goes. What else there is ([`HeaderPart`]) is there
-//! while there is room for it, and goes one after the other where there is less: what has a key or a
-//! menu of its own first, what says where the page is from last.
+//! while there is room for it, and goes one after the other where there is less: what has a key of its
+//! own first, then the buttons that take the square off the stage or give it all of it, for a small
+//! square is the one they are wanted in, and what says where the page is from last.
 
 /// A part of a square's header that is left out where there is no room for it, in the order they go:
 /// a header that has one of them has all that come after it.
@@ -12,17 +13,17 @@
 pub enum HeaderPart {
     /// The buttons for find in page and for devtools.
     Tools,
+    /// Room of some width with nothing on it, to take hold of the square there. What is left of any
+    /// header is that too.
+    Handle,
+    /// Back, forward and reload.
+    History,
     /// The button that puts the square in the bar.
     Dock,
     /// The button that gives the square the stage alone, or brings the tabs in the bar beside it.
     Solo,
-    /// Room of some width with nothing on it, to take hold of the square there. What is left of any
-    /// header is that too.
-    Handle,
     /// The path of the address, or what went wrong with it in its place.
     Path,
-    /// Back, forward and reload.
-    History,
     /// Whether the connection is protected.
     Security,
     /// The button that stops a load, while there is one.
@@ -33,11 +34,11 @@ impl HeaderPart {
     /// All of them, the first to go first.
     pub const ALL: [Self; 8] = [
         Self::Tools,
+        Self::Handle,
+        Self::History,
         Self::Dock,
         Self::Solo,
-        Self::Handle,
         Self::Path,
-        Self::History,
         Self::Security,
         Self::Stop,
     ];
@@ -49,7 +50,7 @@ impl HeaderPart {
             Self::Tools => 110.0,
             Self::Dock | Self::Solo | Self::Stop => BUTTON_PX,
             Self::Handle => HANDLE_PX,
-            Self::Path => 56.0,
+            Self::Path => 54.0,
             Self::History => 3.0 * BUTTON_PX + 36.0,
             Self::Security => 56.0,
         }
@@ -95,7 +96,7 @@ impl HeaderRoom {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bsp::{MIN_SPLIT_RATIO, STAGE_GAP_PX, STAGE_PAD_PX};
+    use crate::bsp::{MIN_SPLIT_RATIO, STAGE_GAP_PX, STAGE_PAD_PX, TILE_BORDER_PX};
 
     fn left_out(width: f32) -> Vec<HeaderPart> {
         let room = HeaderRoom::of(width);
@@ -128,6 +129,19 @@ mod tests {
         assert_eq!(smallest.last(), Some(&HeaderPart::Security));
         // Two beside each other in such a window have all but the tools.
         assert_eq!(left_out(stage / 2.0), [HeaderPart::Tools]);
+    }
+
+    #[test]
+    fn a_header_keeps_the_buttons_of_the_square_longer_than_those_of_the_history() {
+        use HeaderPart::*;
+        assert_eq!(left_out(336.0), [Tools, Handle, History]);
+        assert_eq!(left_out(280.0), [Tools, Handle, History, Dock, Solo]);
+        let all_but_stop = &HeaderPart::ALL[..HeaderPart::ALL.len() - 1];
+        assert_eq!(left_out(175.0), all_but_stop);
+        // Three beside each other in a window of this width still have both.
+        let stage = 1000.0 - 2.0 * STAGE_PAD_PX - 2.0 * STAGE_GAP_PX;
+        let third = stage / 3.0 - 2.0 * TILE_BORDER_PX;
+        assert_eq!(left_out(third), [Tools, Handle, History]);
     }
 
     #[test]

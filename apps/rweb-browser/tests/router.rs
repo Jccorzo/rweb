@@ -280,7 +280,11 @@ fn html_the_policy_sends_outside_leaves_the_tab_where_it_was() {
         "the page it stayed on was kept, not asked again"
     );
     assert_eq!(tab.history().entries().len(), 2);
-    assert!(tab.notice().unwrap().contains("system browser"));
+    let notice = tab.notice().unwrap();
+    assert!(
+        notice.starts_with("Opened in the system browser: "),
+        "{notice}"
+    );
 
     // From another origin's page (whose runtime tab the navigation closed), the page before
     // is loaded again.

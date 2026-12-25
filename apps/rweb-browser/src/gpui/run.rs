@@ -8,7 +8,7 @@ use std::time::Duration;
 use gpui_kit::component::input::InputEvent;
 use gpui_kit::{ClipboardItem, Context, Task, Window};
 use rweb_runtime::TabId;
-use rweb_runtime::caps::Answer;
+use rweb_runtime::caps::{Answer, Ask, PromptId};
 use rweb_runtime::tab::yield_now;
 use rweb_view::behaviour;
 
@@ -555,10 +555,21 @@ impl BrowserWindow {
     /// Answers the permission prompt tab `id` shows.
     pub fn answer_prompt_of(&mut self, id: TabKey, answer: Answer, cx: &mut Context<Self>) {
         if let Some(prompt) = self.tabs.tab(id).and_then(BrowserTab::prompt) {
-            // `false`: the prompt went meanwhile (its page was left); nothing to do.
-            let _ = self.tabs.runtime().answer_prompt(prompt.id, answer);
+            self.answer(prompt.id, answer, cx);
         }
+    }
+
+    /// Answers the permission prompt `prompt`, the one an answer was given to, and says whether that
+    /// did anything. It does nothing when the prompt went meanwhile (its page was left, or it was
+    /// answered already), whatever is asked for in its place.
+    pub(super) fn answer(
+        &mut self,
+        prompt: PromptId,
+        answer: Answer,
+        cx: &mut Context<Self>,
+    ) -> bool {
         cx.notify();
+        self.tabs.runtime().answer_prompt(prompt, answer)
     }
 
     /// Revokes the active tab's granted permission pill `index`.
@@ -573,6 +584,14 @@ impl BrowserWindow {
         {
             tab.revoke(ask);
         }
+        cx.notify();
+    }
+
+    /// Revokes `ask` for the pages of `origin`, whatever else they were granted meanwhile and whatever
+    /// page is there now.
+    pub(super) fn revoke(&mut self, origin: &str, ask: &Ask, cx: &mut Context<Self>) {
+        // `false`: it was gone already; nothing to do.
+        let _ = self.tabs.runtime().revoke_grant(origin, ask);
         cx.notify();
     }
 }
