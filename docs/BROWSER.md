@@ -727,9 +727,9 @@ While nothing is on the stage, its command shows the active tab there first.
 ## Desks and the stage
 
 Several pages can show at once, as squares on a stage. What follows is the model of it, without a
-window; what the window makes of it is [further down](#the-stage-in-the-window). The
-buttons in the header of a square show it alone, bring the tabs in the bar beside it and put it in the
-bar. **Nothing else in the window's chrome moves a square yet**; a program does it with
+window; what the window makes of it is [further down](#the-stage-in-the-window). In the window the
+pointer drags tabs, squares and gutters, and the buttons in the header of a square show it alone, bring
+the tabs in the bar beside it and put it in the bar. A program does it with
 `BrowserWindow::apply_stage`.
 
 A window has desks, three at first and at most nine, one of them in front. A desk has its own tabs,
@@ -790,12 +790,34 @@ closed, web views shown and hidden, timers set, a search result loaded.
   after a move is right; the tab strip has a fixed height, and titles that do not fit are cut. The
   devtools drawer takes at most half of what the strip leaves, so that in a short window too the
   headers and prompts are there.
+- **Dragging** (module `drag`). A tab is dragged by its entry in the tab strip, and a square by its header
+  too, where there is no button on it; by the address as well, which a click opens. A card with the
+  tab's title goes with the pointer, the square it is stays where it was, faint, and a mark shows where on
+  the stage the tab will be if it is let go of now, with the word `Split` or `Swap`: near an edge of a
+  square it goes on that side of it, and in the middle the two change places. On an empty stage it has all
+  of it. While a tab comes from the bar, a square alone on the stage has a frame, to show where the tab can
+  go. A square whose header is let go of over the tab strip is docked. The gutter between two squares
+  gives one of them more room, under the pointer. The tab strip itself, taken hold of where nothing is on
+  it, shows the edge of the window it would go to (`Desks::bar_edge`); it is drawn at the top all the
+  same so far.
+
+  Anywhere else nothing comes of it, and Escape gives it up: a gutter goes back to where it was. So does
+  a release that the window does not hear, with the next move of the pointer. Meanwhile no page hears of
+  the pointer, or of a key it bound, and no web view shows, since it would be drawn over the card. A
+  gutter is beside the web views, which stay and follow. When the stage changes meanwhile, by a key or a
+  page, what is dragged is dragged on, unless its tab is gone.
+- **Clicks.** A click on an entry of the tab strip shows its tab: a square is the active one, and a tab in
+  the bar comes in the place of the one square there is, or beside several. With `secondary` held it
+  comes beside the only one too. A double click on a header shows its square alone, and the next one brings
+  the tabs in the bar beside it. A double click beside the squares spreads them evenly, or brings those in
+  the bar on an empty stage.
 - **A page stays.** What belongs to a page (where it is scrolled to, its selection, the text and the
   caret in its fields, its menus, the camera of a scene, what its code holds) is the tab's. It is the
   same wherever its square goes, in the bar and behind another desk.
 - **A press** with any button of the mouse makes its square the active one, and then does what it does
   there. Whatever it is on, a menu open in another square closes. One on a row or a button of the
-  browser's leaves the focus where it is in the square, and only ends the typing of an address. A button
+  browser's, on a gutter or beside the squares leaves the focus where it is in the square, and only ends
+  the typing of an address. A button
   in a header acts for its own square, also when the keyboard comes to it from another one.
 - **The keyboard** is the active square's. Tab goes from the last control of a square into the next one,
   which is then the active one. When a square becomes active, or the active one is on screen again, the
@@ -990,7 +1012,7 @@ does in the active tab.
 | `secondary-c` | Copy |
 | `secondary-x`, `secondary-v`, `secondary-a` | Cut, paste, select all, in a web page (macOS) |
 | `secondary-q` | Quit (macOS) |
-| `escape` | Close what is open, one thing at a time: a dialog, popover or menu of the page with the focus, the engine popover, find, the address being typed |
+| `escape` | Close what is open, one thing at a time: what is dragged is given up, then the engine popover closes, a dialog, popover or menu of the page with the focus, find, the address being typed |
 | `up`, `down` | Scroll the page by a line |
 | `pageup`, `pagedown`, `shift-space`, `space` | Scroll the page by the height of the view, less two lines |
 | `home`, `end`, `secondary-up`, `secondary-down` | Scroll to the beginning, to the end |
