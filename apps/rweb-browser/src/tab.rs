@@ -698,7 +698,8 @@ impl BrowserTab {
         self.history.current().map(|e| &e.address)
     }
 
-    /// The page's title: an HTML page's own title, or the host and path. The browser shows it as
+    /// The page's title: an HTML page's own title, or the host and path, a long host without its
+    /// beginning. The browser shows it as
     /// it is, beside words and signs of its own, so it is one short line that turns no text round and
     /// holds nothing that does not show.
     pub fn title(&self) -> String {
@@ -712,7 +713,7 @@ impl BrowserTab {
             }
         }
         match self.address() {
-            Some(a) => shown_title(&format!("{}{}", a.host(), a.path)),
+            Some(a) => shown_title(&format!("{}{}", shown_host(a.host()), a.path)),
             None => "New tab".into(),
         }
     }
@@ -3097,6 +3098,20 @@ fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
         .unwrap_or_else(|| "an unknown panic".to_owned())
 }
 
+/// `host` as the beginning of a title: what there is no room for of a long one is cut off at its start,
+/// for its end says whose it is.
+fn shown_host(host: &str) -> String {
+    let over = host.len().saturating_sub(MAX_HOST_IN_TITLE);
+    if over == 0 {
+        return host.to_owned();
+    }
+    let from = (over..host.len()).find(|at| host.is_char_boundary(*at));
+    format!("…{}", &host[from.unwrap_or(host.len())..])
+}
+
+/// The most bytes of a host at the beginning of a title: about as many as the pill of a tab shows.
+const MAX_HOST_IN_TITLE: usize = 22;
+
 /// `raw` as a title is shown: see [`BrowserTab::title`]. Empty when nothing of it is to be seen.
 fn shown_title(raw: &str) -> String {
     let line = plain_line(raw);
@@ -3141,6 +3156,16 @@ fn plain_line(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_host_begins_a_title_with_its_end() {
+        for short in ["app.test", "127.0.0.1:38417", "docs.example.org:8443"] {
+            assert_eq!(shown_host(short), short);
+        }
+        let shown = shown_host("login.example.com.accounts.evil-host.test:8443");
+        assert_eq!(shown, "…ts.evil-host.test:8443");
+        assert_eq!(shown.len(), MAX_HOST_IN_TITLE + '…'.len_utf8());
+    }
 
     #[test]
     fn what_a_row_says_is_one_line_of_a_bounded_length() {

@@ -234,7 +234,7 @@ async fn a_header_is_there_however_small_the_square(cx: &mut TestAppContext) {
         (1000., 0.48, &[]),
         (1000., 0.45, &["back", "forward", "reload"]),
         (1000., 0.32, &["dock"]),
-        (1000., 0.3, &["solo"]),
+        (1000., 0.29, &["solo"]),
         (1000., 0.26, &["url-path"]),
         (1000., 0.2, &["security"]),
         (1000., 0.18, &[]),
@@ -486,6 +486,43 @@ async fn an_address_that_was_refused_says_why_in_the_smallest_header(cx: &mut Te
     assert!(at(&h, cx, tab, "url-host").is_none());
     assert!(at(&h, cx, tab, "url-hint").is_none());
     assert!(at(&h, cx, tab, "url-error").unwrap().size.width > px(40.));
+
+    // Nor does one that shows a page keep quiet about it: this is no site's doing.
+    fixture::serve_module(&server);
+    fixture::serve_page(&server, "/tall", "/tall", CapabilityMask::EMPTY);
+    go(&h, cx, "/tall");
+    h.ready(cx).await;
+    assert!(at(&h, cx, tab, "url-error").is_none());
+    let trouble = h.update(cx, |w, cx| {
+        w.submit("ftp://example.test", cx);
+        w.active().trouble()
+    });
+    assert_eq!(Some(label(&h, cx, tab, "url-error")), trouble);
+    assert!(at(&h, cx, tab, "url-error").unwrap().size.width > px(40.));
+}
+
+/// It is painted as a box, as all else of the browser's: a path has the first frame of a window wait.
+#[gpui_kit::test]
+async fn the_shield_is_a_box_that_is_filled_while_its_page_is_locked(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/tall"]).await;
+    let shield = |h: &Harness, cx: &mut TestAppContext| {
+        let button = at(h, cx, tabs[0], "lock").expect("the button of the lock");
+        h.frame(cx, |w, _| {
+            let button = button.scale(w.scale_factor());
+            // It is round below. An outline is painted in several parts, each of the whole box.
+            let shield = w.painted_quads().into_iter().filter(|q| {
+                let inside = button.contains(&q.bounds.origin);
+                inside && q.corner_radii.bottom_left > q.corner_radii.top_left
+            });
+            let grounds: Vec<_> = shield.map(|q| q.background.as_solid()).collect();
+            assert!(!grounds.is_empty(), "no shield");
+            grounds.iter().flatten().any(|ground| ground.a > 0.)
+        })
+    };
+    assert!(!shield(&h, cx));
+    stage(&h, cx, StageMove::ToggleLock(tabs[0]));
+    assert!(shield(&h, cx));
 }
 
 #[gpui_kit::test]

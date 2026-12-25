@@ -50,7 +50,7 @@ impl HeaderPart {
             Self::Tools => 110.0,
             Self::Dock | Self::Solo | Self::Stop => BUTTON_PX,
             Self::Handle => HANDLE_PX,
-            Self::Path => 56.0,
+            Self::Path => 54.0,
             Self::History => 3.0 * BUTTON_PX + 36.0,
             Self::Security => 56.0,
         }
@@ -96,7 +96,7 @@ impl HeaderRoom {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bsp::{MIN_SPLIT_RATIO, STAGE_GAP_PX, STAGE_PAD_PX};
+    use crate::bsp::{MIN_SPLIT_RATIO, STAGE_GAP_PX, STAGE_PAD_PX, TILE_BORDER_PX};
 
     fn left_out(width: f32) -> Vec<HeaderPart> {
         let room = HeaderRoom::of(width);
@@ -138,6 +138,10 @@ mod tests {
         assert_eq!(left_out(280.0), [Tools, Handle, History, Dock, Solo]);
         let all_but_stop = &HeaderPart::ALL[..HeaderPart::ALL.len() - 1];
         assert_eq!(left_out(175.0), all_but_stop);
+        // Three beside each other in a window of this width still have both.
+        let stage = 1000.0 - 2.0 * STAGE_PAD_PX - 2.0 * STAGE_GAP_PX;
+        let third = stage / 3.0 - 2.0 * TILE_BORDER_PX;
+        assert_eq!(left_out(third), [Tools, Handle, History]);
     }
 
     #[test]

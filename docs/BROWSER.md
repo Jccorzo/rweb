@@ -803,6 +803,7 @@ closed, web views shown and hidden, timers set, a search result loaded.
   its place with the next frame.
 - **The bar** has a fixed height, or a fixed width as a rail (`Desks::bar_edge` says at which edge it is).
   Its pills are as wide as their titles, up to a limit, and as the rail; a title that does not fit is cut.
+  A long host at the beginning of a title is cut at its start, for its end says whose it is.
   Where there are more than fit they scroll, and the rest of the bar stays in sight. The pill of the
   active tab is scrolled into sight when another tab becomes the active one and when the bar changes, and
   one the keyboard comes to is too.

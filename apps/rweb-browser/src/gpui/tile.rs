@@ -25,7 +25,7 @@ use crate::desks::{DockEdge, StageMove};
 use crate::header::{HANDLE_PX, HeaderPart, HeaderRoom};
 use crate::scroll::{AreaId, Axis};
 use crate::tab::{BrowserTab, LoadState, PageOutput, PageView, said_in_a_row};
-use crate::urlbar::{Progress, UrlBar};
+use crate::urlbar::{Progress, Typing, UrlBar};
 use crate::web::{TabKey, WebSurfaces};
 
 impl BrowserWindow {
@@ -455,7 +455,10 @@ impl BrowserWindow {
         // It stands in the place of the path, in a header with room for one, or in that of an address there
         // is not. The host gives way to neither: whose page it is matters more.
         let has_path = room.has(HeaderPart::Path);
-        let error = tab.trouble().filter(|_| has_path || address.is_none());
+        // That an address was refused is of what the user typed: no site can have it said.
+        let refused = matches!(tab.typing(), Typing::Refused { .. });
+        let error = tab.trouble();
+        let error = error.filter(|_| has_path || refused || address.is_none());
         let error = error.map(SharedString::from);
         let words = |id: &'static str, text: SharedString| {
             let line = div().id(id).test_support();
@@ -484,7 +487,8 @@ impl BrowserWindow {
                 .test_support()
                 .aria_label(error.clone())
                 .flex_shrink(1000.)
-                .min_w_0()
+                // Of what the user typed something is to be seen in any case.
+                .min_w(px(if refused { 48. } else { 0. }))
                 .overflow_hidden()
                 .text_color(colors.error)
                 // The gap before it is within it, and gives way with it.
