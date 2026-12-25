@@ -233,7 +233,7 @@ pub const COMMANDS: &[Command] = &{
         // The user closes what they see. A tab in the bar has a button of its own for it.
         command(Tabs, "Close Tab", &["secondary-w"], || Box::new(CloseTab)).with_button()
             .when(|w, _| w.front().is_some()),
-        command(Address, "Open Location", &["secondary-l"], || Box::new(FocusUrl)).with_button(),
+        command(Address, "Open Address", &["secondary-l"], || Box::new(FocusUrl)).with_button(),
         command(Edit, "Cut", &["secondary-x"], || Box::new(Cut)).when(|w, cx| w.returns_to_field(cx)),
         command(Edit, "Copy", &["secondary-c"], || Box::new(CopySelection))
             .when(|w, cx| w.returns_to_text(cx)),

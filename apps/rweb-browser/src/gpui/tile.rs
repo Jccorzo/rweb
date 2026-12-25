@@ -550,13 +550,10 @@ impl BrowserWindow {
             buttons.push(devtools.into_any_element());
         }
         let locked = desks.is_locked(id);
-        // The service of a conversation has it already.
-        let talks = self.tabs.tab(id).and_then(BrowserTab::conversation);
-        let says = match (locked, talks) {
-            (true, None) => "Unlock this page",
-            (false, None) => "Lock this page: nothing of it goes to a service",
-            (true, Some(_)) => "Unlock this conversation",
-            (false, Some(_)) => "Lock this conversation: nothing of it goes to another service",
+        // As its commands are called.
+        let says = match locked {
+            true => "Unlock Square",
+            false => "Lock Square",
         };
         let lock = sign_button("lock", icon(Icon::Shield { on: locked }), says, colors)
             // That it is locked is to be seen in every square.
