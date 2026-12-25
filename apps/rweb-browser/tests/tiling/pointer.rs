@@ -323,6 +323,180 @@ async fn a_square_dropped_on_the_bar_is_docked(cx: &mut TestAppContext) {
     assert_eq!(square(&h, cx, one), all);
 }
 
+/// What letting go does is written in the middle of where the tab goes, on the bar too, and the card by the
+/// pointer lies over none of it.
+#[gpui_kit::test]
+async fn what_a_drop_does_is_there_to_be_read(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let routes = ["/draft", "/tall", "/counter"];
+    let (h, tabs) = with_docked(cx, &server, &routes, 1).await;
+    let [one, two, three] = tabs[..] else {
+        panic!()
+    };
+    let check = |h: &Harness, cx: &mut TestAppContext, to: Point<Pixels>| {
+        h.frame(cx, |w, _| {
+            let window = Bounds::new(Point::default(), w.bounds().size);
+            let marks = ["drop-preview", "bar-mark"].into_iter();
+            let mut marks = marks.filter_map(|id| w.try_find(id));
+            let mark = marks.next()?;
+            assert!(marks.next().is_none());
+            let said = w.within(mark.path().last().unwrap().clone()).find("said");
+            let (said, at) = (said.bounds(), mark.bounds());
+            assert_eq!(said.size.height, px(28.), "{to:?}");
+            let off = said.center() - at.center();
+            assert!(
+                off.x.abs() <= px(1.) && off.y.abs() <= px(1.),
+                "{to:?}: {off:?}"
+            );
+            let card = w.find("drag-card").bounds();
+            assert!(!card.intersects(&said), "{to:?}: {card:?} {said:?}");
+            assert_eq!(card, card.intersect(&window), "{to:?}");
+            mark.label().map(str::to_owned)
+        })
+    };
+    for (width, height) in [(1000., 700.), (800., 380.)] {
+        cx.simulate_window_resize(h.window, size(px(width), px(height)));
+        for edge in [
+            DockEdge::Bottom,
+            DockEdge::Left,
+            DockEdge::Right,
+            DockEdge::Top,
+        ] {
+            stage(&h, cx, StageMove::SetDockEdge(edge));
+            // Out of the bar, and a square, wherever the pointer is over the window.
+            for tab in [three, one] {
+                let from = match tab == three {
+                    true => pill(&h, cx, tab),
+                    false => {
+                        stage(&h, cx, StageMove::Focus(tab));
+                        header(&h, cx, tab)
+                    }
+                };
+                let mut said = Vec::new();
+                slowly(&h, cx, &held(from, point(px(width / 2.), px(height / 2.))));
+                for x in 0..=12 {
+                    for y in 0..=8 {
+                        let share = |n: i32, of: f32| ((of - 1.) * n as f32).round();
+                        let to = point(px(share(x, width) / 12.), px(share(y, height) / 8.));
+                        at_once(&h, cx, &[To(to)]);
+                        said.extend(check(&h, cx, to));
+                    }
+                }
+                h.press(cx, "escape", 1);
+                slowly(&h, cx, &[Release(from, 1)]);
+                said.sort();
+                said.dedup();
+                let expected = match tab == three {
+                    true => ["Above", "Below", "Left", "Right", "Take its place"],
+                    // It is on the left already.
+                    false => ["Above", "Below", "Goes to the bar", "Right", "Swap"],
+                };
+                assert_eq!(said, expected, "{edge:?}");
+            }
+        }
+    }
+    cx.simulate_window_resize(h.window, size(px(1000.), px(700.)));
+    // The mark is as large as the bar, and that takes the square.
+    let from = header(&h, cx, one);
+    let to = bar(&h, cx);
+    slowly(&h, cx, &held(from, to));
+    assert_eq!(bounds(&h, cx, "bar-mark"), bounds(&h, cx, "bar"));
+    slowly(&h, cx, &[Release(to, 1)]);
+    assert_eq!(on_stage(&h, cx), [two]);
+    // The card says what shows the page before it says what the page is called.
+    let from = pill(&h, cx, three);
+    let to = square(&h, cx, two).center();
+    slowly(&h, cx, &held(from, to));
+    h.frame(cx, |w, _| {
+        let card = w.within("drag-card");
+        let badge = card.find("drag-badge");
+        assert_eq!(badge.label(), Some("Rust page, shown by the Rust engine"));
+        let title = w.find("drag-card");
+        assert_eq!(title.label(), Some("app.test/counter"));
+        let (badge, card) = (badge.bounds(), title.bounds());
+        assert!(badge.left() - card.left() < px(20.) && badge.right() < card.right());
+        assert_eq!(card.size.height, px(30.));
+    });
+    h.press(cx, "escape", 1);
+}
+
+/// On a full stage a square goes to the bar for the newcomer: which one is said on that one, which is
+/// faint, before the button is let go.
+#[gpui_kit::test]
+async fn the_square_that_goes_for_a_newcomer_says_so(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let routes = ["/draft", "/tall", "/counter", "/layers", "/menu"];
+    let (h, tabs) = squares(cx, &server, &routes).await;
+    let [one, two, three, four, five] = tabs[..] else {
+        panic!()
+    };
+    assert_eq!(on_stage(&h, cx).len(), 4);
+    let strong = |h: &Harness, cx: &mut TestAppContext, tab| {
+        let at = square(h, cx, tab);
+        h.frame(cx, |w, _| boxes_at(w, at)[0].border_color.a)
+    };
+    let was = strong(&h, cx, three);
+    let into = square(&h, cx, five);
+    let from = pill(&h, cx, one);
+    let to = spot(into, 0.9, 0.5);
+    slowly(&h, cx, &held(from, to));
+    let going = bounds(&h, cx, "goes-to-bar");
+    assert_eq!(going, square(&h, cx, two));
+    assert_eq!(label(&h, cx, "goes-to-bar"), "Goes to the bar");
+    assert_eq!(label(&h, cx, "drop-preview"), "Right");
+    let share = strong(&h, cx, two) / was;
+    assert!((share - 0.45).abs() < 0.03, "{share}");
+    for tab in [three, four, five] {
+        assert!((strong(&h, cx, tab) - was).abs() < 0.01);
+    }
+    // Two things are said then, and the card is over neither.
+    for x in 1..10 {
+        for y in 1..10 {
+            let to = point(px(100. * x as f32), px(70. * y as f32));
+            at_once(&h, cx, &[To(to)]);
+            h.frame(cx, |w, _| {
+                let card = w.find("drag-card").bounds();
+                for mark in ["drop-preview", "goes-to-bar"] {
+                    if w.try_find(mark).is_some() {
+                        let said = w.within(mark).find("said").bounds();
+                        assert!(!card.intersects(&said), "{to:?}: {mark}");
+                    }
+                }
+            });
+        }
+    }
+    // Nor where it would be, a little to the left of that square.
+    let mut near = false;
+    for x in 1..10 {
+        let to = point(going.left() - px(3. * x as f32), going.center().y - px(20.));
+        at_once(&h, cx, &[To(to)]);
+        h.frame(cx, |w, _| {
+            let card = w.find("drag-card").bounds();
+            let said = w.within("goes-to-bar").find("said").bounds();
+            assert!(!card.intersects(&said), "{to:?}");
+            near |= card.left() < said.right() && said.left() < card.right();
+        });
+    }
+    assert!(near);
+    slowly(&h, cx, &[To(to), Release(to, 1)]);
+    assert!(!on_stage(&h, cx).contains(&two) && on_stage(&h, cx).contains(&one));
+    // In the place of a square, or with a square that is there already, none goes for want of room.
+    let from = pill(&h, cx, two);
+    let to = square(&h, cx, five).center();
+    slowly(&h, cx, &held(from, to));
+    assert!(try_bounds(&h, cx, "goes-to-bar").is_none());
+    h.press(cx, "escape", 1);
+    slowly(&h, cx, &[Release(to, 1)]);
+    let from = header(&h, cx, four);
+    slowly(&h, cx, &held(from, spot(into, 0.9, 0.5)));
+    assert!(try_bounds(&h, cx, "goes-to-bar").is_none());
+    h.press(cx, "escape", 1);
+}
+
+fn label(h: &Harness, cx: &mut TestAppContext, id: &'static str) -> String {
+    h.frame(cx, |w, _| w.find(id).label().unwrap_or_default().to_owned())
+}
+
 #[gpui_kit::test]
 async fn a_square_goes_beside_another_by_its_header(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
@@ -362,11 +536,21 @@ async fn the_preview_is_where_the_square_is_after_the_drop(cx: &mut TestAppConte
     };
     // The first of them made room for the fifth.
     assert_eq!(on_stage(&h, cx).len(), 4);
-    let sides = [(0.1, 0.5), (0.9, 0.5), (0.5, 0.1), (0.5, 0.9), (0.5, 0.5)];
+    let sides = [
+        (0.1, 0.5, "Left"),
+        (0.9, 0.5, "Right"),
+        (0.5, 0.1, "Above"),
+        (0.5, 0.9, "Below"),
+        (0.5, 0.5, "Swap"),
+    ];
     let check = |h: &Harness, cx: &mut TestAppContext, tab, target, by_header: bool| {
         let was = desks(h, cx);
-        for (x, y) in sides {
+        for (x, y, says) in sides {
             let case = format!("{tab} on {target} at {x}, {y}");
+            let says = match says {
+                "Swap" if !was.is_on_screen(tab) => "Take its place",
+                says => says,
+            };
             let from = match by_header {
                 true => header(h, cx, tab),
                 false => pill(h, cx, tab),
@@ -379,8 +563,7 @@ async fn the_preview_is_where_the_square_is_after_the_drop(cx: &mut TestAppConte
                 let says = preview.label().unwrap_or_default().to_owned();
                 (preview.bounds(), says)
             });
-            let swaps = (x, y) == (0.5, 0.5);
-            assert_eq!(preview.1, if swaps { "Swap" } else { "Split" }, "{case}");
+            assert_eq!(preview.1, says, "{case}");
             slowly(h, cx, &[Release(to, 1)]);
             let at = square(h, cx, tab);
             assert!(same(at, preview.0), "{case}: {at:?}, {:?}", preview.0);
@@ -415,16 +598,16 @@ async fn a_tab_thrown_to_the_edge_of_the_window_is_dropped_there(cx: &mut TestAp
     let right_end = all.right() - px(1.);
     let last = all.bottom() - px(1.);
     let middle = all.center();
-    for (to, on) in [
-        (point(px(0.), middle.y), [two, one]),
-        (point(right_end, middle.y), [one, two]),
-        (point(middle.x, all.top()), [two, one]),
-        (point(middle.x, last), [one, two]),
+    for (to, on, says) in [
+        (point(px(0.), middle.y), [two, one], "Left"),
+        (point(right_end, middle.y), [one, two], "Right"),
+        (point(middle.x, all.top()), [two, one], "Above"),
+        (point(middle.x, last), [one, two], "Below"),
     ] {
         slowly(&h, cx, &held(from, to));
         let preview = h.frame(cx, |w, _| {
             let preview = w.find("drop-preview");
-            assert_eq!(preview.label(), Some("Split"), "{to:?}");
+            assert_eq!(preview.label(), Some(says), "{to:?}");
             preview.bounds()
         });
         slowly(&h, cx, &[Release(to, 1)]);

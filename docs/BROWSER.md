@@ -865,15 +865,18 @@ closed, web views shown and hidden, timers set, a search result loaded.
   are drawn by the browser beside the title, which is the one thing on a pill that a page chooses.
 - **Dragging** (module `drag`). A tab is dragged by its pill, and a square by its header too, where there is
   no button on it; by the address as well, which a click opens. A card with the tab's title goes with the
-  pointer, the square it is stays where it was, faint, and a mark shows where on the stage the tab will be
-  if it is let go of now, with the word `Split` or `Swap`: near an edge of a square it goes on that side of
-  it, and in the middle the two change places. On an empty stage it has all of it. While a tab comes from
-  the bar, a square alone on the stage has a frame, to show where the tab can go. A square whose header is
-  let go of over the bar is docked. Beside the squares and on a gutter the nearest square counts, so a tab
-  thrown to the edge of the window goes there. The gutter between two squares gives one of them more room, under the
-  pointer. The bar itself goes to any edge of the window, taken hold of where nothing is on it: a mark as
-  large as it will be there shows which. A window with no room for a rail has it at the top or at the
-  bottom.
+  pointer, after the badge of the engine that shows its page. The square it is stays where it was, faint,
+  and a mark shows where on the stage the tab will be if it is let go of now, and says what comes of it:
+  near an edge of a square it goes on that side of it (`Left`, `Right`, `Above`, `Below`), and in the middle
+  the two change places (`Swap`), or a tab from the bar has the square's place, which goes to the bar (`Take
+  its place`). On an empty stage it has all of it. A square that has to go because the stage is full is
+  faint meanwhile and says so itself: `Goes to the bar`. The card lies over nothing that is said. While a
+  tab comes from the bar, a square alone on the stage has a frame, to show where the tab can go. A square
+  whose header is let go of over the bar is docked, and the bar says that. Beside the squares and on a
+  gutter the nearest square counts, so a tab thrown to the edge of the window goes there. The gutter between
+  two squares gives one of them more room, under the pointer. The bar itself goes to any edge of the window,
+  taken hold of where nothing is on it: a mark as large as it will be there shows which. A window with no
+  room for a rail has it at the top or at the bottom.
 
   Anywhere else nothing comes of it, and Escape gives it up: a gutter goes back to where it was. So does
   a release that the window does not hear, with the next move of the pointer. Meanwhile no page hears of
