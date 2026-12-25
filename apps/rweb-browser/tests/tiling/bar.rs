@@ -15,6 +15,7 @@ use gpui_kit::{
 };
 use rweb_browser::bsp::{STAGE_PAD_PX, TileRect};
 use rweb_browser::desks::DockEdge;
+use rweb_browser::gpui::Look;
 use rweb_protocol::frame::StreamFlags;
 use rweb_protocol::http::guest_path;
 use rweb_protocol::payload::{GuestBytes, GuestModule, RouteHeader, ServerError};
@@ -23,10 +24,11 @@ use rweb_runtime::guest::ModuleHash;
 
 use super::*;
 
-/// The fonts of a test window that keep what is written with them: its lines in bold as they were laid
-/// out, each cut where it is cut, and the colours of all of its letters.
+/// The fonts of a test window that keep what is written with them: its lines as they were laid out, each
+/// cut where it is cut, those in bold once more, and the colours of all of its letters.
 #[derive(Clone, Default)]
 struct Written {
+    lines: Arc<Mutex<Vec<String>>>,
     bold: Arc<Mutex<Vec<String>>>,
     colors: Arc<Mutex<Vec<Hsla>>>,
 }
@@ -38,6 +40,11 @@ impl Written {
     fn program(&self, cx: &TestAppContext) -> TestAppContext {
         let fonts = Arc::new(self.clone());
         TestAppContext::build_with_text_system(cx.dispatcher.clone(), None, fonts)
+    }
+
+    /// The lines that are new since this was asked last. One that was there in the frame before is not.
+    fn new_lines(&self) -> Vec<String> {
+        std::mem::take(&mut *self.lines.lock().unwrap())
     }
 
     /// The lines in bold that were cut since this was asked last.
@@ -94,6 +101,7 @@ impl PlatformTextSystem for Written {
         NoopTextSystem.rasterize_glyph(params, bounds)
     }
     fn layout_line(&self, text: &str, size: Pixels, runs: &[FontRun]) -> LineLayout {
+        self.lines.lock().unwrap().push(text.to_owned());
         if runs.iter().any(|run| run.font_id == Self::BOLD) {
             self.bold.lock().unwrap().push(text.to_owned());
         }
@@ -2580,6 +2588,118 @@ async fn a_press_beside_the_pages_leaves_the_caret(cx: &mut TestAppContext) {
     assert!(!has_field(&h, cx));
     let has_it = in_square(&h, cx, tab, |s, _| s.find("page").focused());
     assert_eq!(has_it, Some(true));
+}
+
+// --- How it looks -------------------------------------------------------------------------------
+
+/// The grounds painted in exactly the place of an element, from below.
+fn grounds(w: &mut gpui_kit::Window, at: Bounds<Pixels>) -> Vec<Hsla> {
+    let at = at.scale(w.scale_factor());
+    let there = w.painted_quads().into_iter().filter(|q| q.bounds == at);
+    let grounds = there.filter_map(|q| q.background.as_solid());
+    grounds.filter(|color| color.a > 0.).collect()
+}
+
+#[gpui_kit::test]
+async fn the_button_for_the_bar_points_to_it(cx: &mut TestAppContext) {
+    let written = Written::default();
+    let cx = &mut written.program(cx);
+    let server = scripted::Server::default();
+    let (h, _) = squares(cx, &server, &["/draft"]).await;
+    for (edge, points) in [
+        (DockEdge::Left, "←"),
+        (DockEdge::Right, "→"),
+        (DockEdge::Bottom, "↓"),
+        (DockEdge::Top, "↑"),
+    ] {
+        written.new_lines();
+        stage(&h, cx, StageMove::SetDockEdge(edge));
+        let mut arrows = written.new_lines();
+        arrows.retain(|line| ["↑", "←", "→", "↓"].contains(&&**line));
+        assert_eq!(arrows, [points], "{edge:?}");
+    }
+}
+
+#[gpui_kit::test]
+async fn a_pill_is_filled_as_far_as_its_tab_shows(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft", "/tall"]).await;
+    let [one, two] = tabs[..] else { panic!() };
+    let docked = open_tabs(&h, cx, 1)[0];
+    stage(&h, cx, StageMove::DockToBar(docked));
+    stage(&h, cx, StageMove::Spread);
+    stage(&h, cx, StageMove::DockToBar(docked));
+    let filled = |h: &Harness, cx: &mut TestAppContext, tab: TabKey| {
+        drawn(h, cx);
+        h.frame(cx, |w, _| {
+            let at = pill(w, tab).bounds();
+            grounds(w, at).iter().map(|ground| ground.a).sum::<f32>()
+        })
+    };
+    for (active, other) in [(one, two), (two, one)] {
+        stage(&h, cx, StageMove::Focus(active));
+        assert_eq!(on_screen(&h, cx).len(), 2);
+        assert_eq!(filled(&h, cx, active), 1.);
+        let beside = filled(&h, cx, other);
+        assert!((0.4..0.8).contains(&beside), "{beside}");
+        assert_eq!(filled(&h, cx, docked), 0.);
+    }
+}
+
+#[gpui_kit::test]
+async fn the_look_is_that_of_the_browsers_rows_and_of_no_page(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft"]).await;
+    let light = |h: &Harness, cx: &mut TestAppContext, id: &'static str| {
+        drawn(h, cx);
+        h.frame(cx, |w, _| {
+            let at = w.find(id).bounds();
+            grounds(w, at).last().expect("a ground").l
+        })
+    };
+    for look in [Look::Dark, Look::Light, Look::Dark] {
+        h.update(cx, |w, cx| w.set_look(look, cx));
+        assert_eq!(h.update(cx, |w, _| w.look()), look);
+        for id in ["bar", "header"] {
+            let light = light(&h, cx, id);
+            assert_eq!(light > 0.9, look == Look::Light, "{id}: {light}");
+            assert_eq!(light < 0.1, look == Look::Dark, "{id}: {light}");
+        }
+        assert_eq!(light(&h, cx, "page"), 1.);
+        // What is on screen has the pill that stands out from it.
+        let pill = h.frame(cx, |w, _| {
+            let at = pill(w, tabs[0]).bounds();
+            grounds(w, at)[0].l
+        });
+        assert_eq!(pill > 0.9, look == Look::Dark, "{pill}");
+    }
+}
+
+#[gpui_kit::test]
+async fn the_shield_is_filled_while_a_page_is_locked(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft"]).await;
+    let one = tabs[0];
+    let shields = |h: &Harness, cx: &mut TestAppContext| {
+        in_square(h, cx, one, |s, _| {
+            let lock = s.within("lock");
+            ["icon-shield", "icon-shield-on"].map(|id| lock.try_find(id).is_some())
+        })
+    };
+    let on_the_pill = |h: &Harness, cx: &mut TestAppContext| {
+        h.frame(cx, |w, _| {
+            let pill = w.within(("pill", one));
+            pill.try_find("icon-shield-on").is_some()
+        })
+    };
+    for _ in 0..2 {
+        assert_eq!(shields(&h, cx), [true, false]);
+        assert!(!on_the_pill(&h, cx));
+        push(&h, cx, one, "lock");
+        assert_eq!(shields(&h, cx), [false, true]);
+        assert!(on_the_pill(&h, cx));
+        push(&h, cx, one, "lock");
+    }
 }
 
 // --- What moves ---------------------------------------------------------------------------------

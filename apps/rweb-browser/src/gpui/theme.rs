@@ -8,7 +8,7 @@
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    BorderStyle, Bounds, ClickEvent, ElementId, Hsla, PathBuilder, Pixels, Rgba, Role,
+    BorderStyle, Bounds, ClickEvent, ElementId, Hsla, Path, PathBuilder, Pixels, Point, Rgba, Role,
     SharedString, TestSupportExt as _, Window, canvas, div, outline, point, px, rgba, size,
 };
 
@@ -198,9 +198,21 @@ pub(super) enum Icon {
     },
 }
 
+impl Icon {
+    /// The id of what it is drawn on.
+    fn id(self) -> &'static str {
+        match self {
+            Self::Spread => "icon-spread",
+            Self::Alone => "icon-alone",
+            Self::Shield { on: true } => "icon-shield-on",
+            Self::Shield { on: false } => "icon-shield",
+        }
+    }
+}
+
 /// `icon` in the colour of the text around it.
 pub(super) fn icon(icon: Icon) -> impl IntoElement {
-    canvas(
+    let sign = canvas(
         |_, _, _| (),
         move |bounds, (), window, _| {
             let color = window.text_style().color;
@@ -211,11 +223,17 @@ pub(super) fn icon(icon: Icon) -> impl IntoElement {
                     }
                 }
                 Icon::Alone => paint_square(bounds, (1., 1.), 12., color, window),
-                Icon::Shield { on } => paint_shield(bounds, on, color, window),
+                // One that cannot be made is a sign less, and the button is there all the same.
+                Icon::Shield { on } => {
+                    if let Some(shield) = shield(bounds.origin, on) {
+                        window.paint_path(shield, color);
+                    }
+                }
             }
         },
-    )
-    .size(px(14.))
+    );
+    let drawn_on = div().id(icon.id()).test_support().size(px(14.));
+    drawn_on.child(sign.size_full())
 }
 
 /// The outline of a square with sides of `side` pixels, at `at` in `bounds`.
@@ -232,12 +250,13 @@ fn paint_square(
     window.paint_quad(line.corner_radii(px(side / 5.)));
 }
 
-fn paint_shield(bounds: Bounds<Pixels>, filled: bool, color: Hsla, window: &mut Window) {
+/// A shield from `origin` on, `filled` or its outline.
+fn shield(origin: Point<Pixels>, filled: bool) -> Option<Path<Pixels>> {
     let mut shield = match filled {
         true => PathBuilder::fill(),
         false => PathBuilder::stroke(px(1.2)),
     };
-    let at = |x: f32, y: f32| bounds.origin + point(px(x), px(y));
+    let at = |x: f32, y: f32| origin + point(px(x), px(y));
     shield.move_to(at(7., 0.8));
     shield.line_to(at(12.4, 2.8));
     shield.line_to(at(12.4, 6.8));
@@ -245,8 +264,39 @@ fn paint_shield(bounds: Bounds<Pixels>, filled: bool, color: Hsla, window: &mut 
     shield.curve_to(at(1.6, 6.8), at(2., 11.2));
     shield.line_to(at(1.6, 2.8));
     shield.close();
-    // A path that cannot be made is a sign less, and the button is there all the same.
-    if let Ok(path) = shield.build() {
-        window.paint_path(path, color);
+    shield.build().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_shield_of_what_is_locked_is_filled() {
+        // Whether there is anything of it at `at`: in one of the triangles it is made of.
+        let covers = |filled, at: (f32, f32)| {
+            let shield = shield(Point::default(), filled).expect("a shield");
+            let corners = shield.vertices.iter();
+            let corners = corners.map(|v| (f32::from(v.xy_position.x), f32::from(v.xy_position.y)));
+            let corners: Vec<_> = corners.collect();
+            corners.as_chunks::<3>().0.iter().any(|c| {
+                let side = |a: (f32, f32), b: (f32, f32)| {
+                    (b.0 - a.0) * (at.1 - a.1) - (b.1 - a.1) * (at.0 - a.0)
+                };
+                let sides = [side(c[0], c[1]), side(c[1], c[2]), side(c[2], c[0])];
+                sides.iter().all(|s| *s >= 0.) || sides.iter().all(|s| *s <= 0.)
+            })
+        };
+        for (at, filled, outlined) in [
+            ((7., 7.), true, false),
+            ((1.6, 5.), true, true),
+            ((0.2, 13.), false, false),
+        ] {
+            assert_eq!(
+                (covers(true, at), covers(false, at)),
+                (filled, outlined),
+                "{at:?}"
+            );
+        }
     }
 }
