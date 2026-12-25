@@ -10,12 +10,14 @@
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Context, Entity, SharedString, TestSupportExt as _, Window, div, px};
+use gpui_kit::{
+    AnyElement, Context, Entity, SharedString, TestSupportExt as _, Window, div, px, rgba,
+};
 use rweb_flow::flow::FindSummary;
 use rweb_flow::gpui::DocumentFlow;
 
 use super::BrowserWindow;
-use super::theme::{FIND_PX, chrome_button};
+use super::theme::{FIND_PX, INK, chrome_button};
 use crate::find::{STAGE_FIND, StageFindEvent, StageSearch, find_in_page, hits};
 use crate::web::TabKey;
 
@@ -220,6 +222,8 @@ impl BrowserWindow {
                 .child(
                     div()
                         .w(px(240.))
+                        // A field is dark on paper in both looks.
+                        .text_color(rgba(INK))
                         .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
                         .child(Input::new(&self.find_input)),
                 )
