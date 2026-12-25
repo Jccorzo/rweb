@@ -112,6 +112,48 @@ async fn squares_fill_the_room_between_the_bar_and_the_drawer(cx: &mut TestAppCo
     }
 }
 
+/// The field stays where it is while it is typed in, whatever is found, and gives way in a window that is
+/// too narrow for the row: its buttons are there to press.
+#[gpui_kit::test]
+async fn the_find_row_is_at_the_end_and_can_be_closed_in_any_window(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, _) = squares(cx, &server, &["/draft"]).await;
+    let mut fields = Vec::new();
+    for width in [1000., 420., 240.] {
+        resize(&h, cx, width, 700.);
+        let mut there = Vec::new();
+        for query in ["", "nothing of the kind", "a"] {
+            h.update(cx, |w, cx| w.find_text(query, cx));
+            drawn(&h, cx);
+            there.push(h.frame(cx, |w, _| {
+                let row = w.find("find-bar").bounds();
+                let mut from = w.find("find-field").bounds().right();
+                for id in ["find-previous", "find-next", "find-close"] {
+                    let button = w.find(id).bounds();
+                    assert!(button.left() >= from, "{id} at {width}");
+                    from = button.right();
+                }
+                assert!(
+                    from <= row.right() && row.right() - from < px(10.),
+                    "{width}"
+                );
+                let said = w.find("find-count").bounds();
+                assert!(said.left() >= row.left(), "{width}");
+                assert!(said.right() <= w.find("find-field").bounds().left());
+                w.find("find-field").bounds()
+            }));
+        }
+        assert!(there.iter().all(|at| *at == there[0]), "{there:?}");
+        fields.push(there[0].size.width);
+    }
+    assert_eq!(fields[..2], [px(240.); 2]);
+    assert!(fields[2] >= px(60.) && fields[2] < px(240.), "{fields:?}");
+    // The smallest one can still be closed with the pointer.
+    h.frame(cx, |w, cx| w.click("find-close", cx));
+    drawn(&h, cx);
+    assert!(h.frame(cx, |w, _| w.try_find("find-bar").is_none()));
+}
+
 /// The rows above a page keep their height, and the drawer gives way: what is asked can be answered,
 /// and the drawer closed again.
 #[gpui_kit::test]

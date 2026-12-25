@@ -276,7 +276,9 @@ impl BrowserWindow {
         }
     }
 
-    /// The find row, while find is open: between the bar and the stage, of the same height always.
+    /// The find row, while find is open: above the stage, of the same height always. What was found is
+    /// said before the field, so that this stays where it is while it is typed in; both give way in a
+    /// narrow window, and the buttons do not.
     pub(super) fn render_find(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.find_is_open() {
             return None;
@@ -299,18 +301,26 @@ impl BrowserWindow {
                 .on_any_mouse_down(cx.listener(|w, _, window, cx| w.chrome_pressed(window, cx)))
                 .child(
                     div()
-                        .w(px(240.))
-                        .text_color(on_paper().text)
-                        .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-                        .child(Input::new(&self.find_input)),
-                )
-                .child(
-                    div()
                         .id("find-count")
                         .test_support()
                         .aria_label(label.clone())
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_right()
                         .text_size(px(12.))
                         .child(label),
+                )
+                .child(
+                    div()
+                        .id("find-field")
+                        .test_support()
+                        .w(px(240.))
+                        .min_w(px(60.))
+                        .text_color(on_paper().text)
+                        .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                        .child(Input::new(&self.find_input)),
                 )
                 .child(
                     chrome_button("find-previous", "↑", "Previous match", colors)
