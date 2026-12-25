@@ -1,24 +1,39 @@
 //! Searches and AI services end to end: the browser's own network thread against a service on a
 //! loopback port that streams what the test lets go, chunk by chunk, and keeps every request it
-//! got, headers and body.
+//! got, headers and body. In the second half they are asked from a window's tabs (without a window):
+//! what opens where, and what of the squares on screen each service is told.
 
 mod service;
 mod sites;
 
-use rweb::doc::{DocBlock, InlineSpan};
+use rweb::data::PageData;
+use rweb::doc::{DocBlock, Document, InlineSpan};
+use rweb::scene::{Camera3d, Scene3dDesc};
+use rweb_browser::address::Address;
 use rweb_browser::ai::{
-    self, AiConversation, AiError, AiEvent, AiExchange, AiPrompt, AiTurn, AnswerStream, Ending,
+    self, AiConversation, AiError, AiEvent, AiExchange, AiPrompt, AiTurn, AnswerStream, Ask,
+    AskRefused, Ending,
 };
+use rweb_browser::desks::{MAX_DESKS, StageEffect, StageMove, StageRefused};
+use rweb_browser::flight::FlightDir;
+use rweb_browser::guest::FramePhase;
 use rweb_browser::net::ThreadedFetcher;
 use rweb_browser::providers::{
-    ComposerInput, Endpoint, LaunchTarget, ProviderId, ProviderKind, ProviderRegistry, ProviderSpec,
+    AiService, ComposerInput, Endpoint, LaunchRefused, LaunchTarget, MAX_SEARCH_QUERY_BYTES,
+    ProviderId, ProviderKind, ProviderRegistry, ProviderSpec, SearchTemplate, vars,
 };
 use rweb_browser::synthesis::{
     AiSquare, ComparedBy, Consensus, ConsensusState, ContextRefused, ScreenSquareSource,
     build_highlight_prompt, collect_screen_context,
 };
+use rweb_browser::tabs::{Chip, ChipState, Launched, Moved, NotLaunched, Place, Tabs};
+use rweb_browser::web::TabKey;
+use rweb_protocol::frame::StreamFlags;
+use rweb_protocol::payload::RouteHeader;
+use rweb_protocol::{CapabilityMask, Frame, FrameEncoder};
+use rweb_webview::scripted::ScriptedFactory;
 use service::{CHAT_END, KEY, Keys, NoKeys, Service, chat};
-use sites::block_on;
+use sites::{Browser, Reply, Site, block_on, settle};
 
 /// Asks `question`, and sends it.
 fn ask(c: &mut AiConversation, question: &str, net: &ThreadedFetcher) -> AnswerStream {
@@ -494,4 +509,1150 @@ fn what_two_services_answered_is_compared_by_a_third() {
     };
     assert_eq!(summary.by, ComparedBy::Words);
     assert_eq!(summary.instead.as_deref(), Some("the service answered 503"));
+}
+
+// --- Asking in a window's tabs -----------------------------------------------------------------
+
+/// A window's tabs without a window: the pages of a site, the stand-in for the services, and a web
+/// search of the user's own, whose results are at `/find` of the site.
+struct Asking {
+    service: Service,
+    site: Site,
+    net: ThreadedFetcher,
+    registry: ProviderRegistry,
+    surfaces: ScriptedFactory,
+    tabs: Tabs,
+}
+
+impl Asking {
+    fn new() -> Self {
+        let (service, site) = (Service::start(), Site::start("127.0.0.1"));
+        let mut registry = service.registry();
+        let template = SearchTemplate::parse(&site.url("/find?q={q}")).unwrap();
+        let search = ProviderKind::WebSearch { template };
+        registry.set(ProviderSpec::new(ProviderId::Custom, search).unwrap());
+        let surfaces = ScriptedFactory::new();
+        Self {
+            tabs: Browser::scripted(&surfaces).tabs(),
+            net: ai::network().unwrap(),
+            service,
+            site,
+            registry,
+            surfaces,
+        }
+    }
+
+    /// Has the site answer `path` with a document that says `text` and links to `links`.
+    fn has(&self, path: &str, text: &str, links: &[&str]) {
+        let spans = links.iter().map(|to| InlineSpan::link(*to, *to));
+        let spans = std::iter::once(InlineSpan::text(text)).chain(spans);
+        let page = Document::new().block(DocBlock::paragraph(spans));
+        self.site
+            .answer(path, Reply::frames(sites::data_page(path, page)));
+    }
+
+    /// Opens a page that says `text` at `target`, beside what is there: its tab.
+    fn page(&mut self, target: &str, text: &str) -> TabKey {
+        self.has(target.split('?').next().unwrap(), text, &[]);
+        self.visit(target)
+    }
+
+    /// Opens `target` of the site beside what is there: its tab.
+    fn visit(&mut self, target: &str) -> TabKey {
+        let address = Address::parse(&self.site.url(target)).unwrap();
+        let opened = self.tabs.open(address, Place::Beside).unwrap();
+        self.load(&opened)
+    }
+
+    /// Loads the pages of what was opened: the first of its tabs.
+    fn load(&mut self, opened: &Launched) -> TabKey {
+        for (tab, target) in &opened.opens {
+            if let LaunchTarget::Results(address) = target {
+                let page = self.tabs.tab_mut(*tab).unwrap();
+                let nav = page.open(address.clone());
+                settle(page, nav);
+            }
+        }
+        opened.opens[0].0
+    }
+
+    /// Opens what `text` asks for, typed for the user's web search.
+    fn type_in(&mut self, text: &str, place: Place) -> Result<Launched, NotLaunched> {
+        match ComposerInput::parse(text, &[self.registry.search()]).unwrap() {
+            ComposerInput::Launch(launch) => self.tabs.launch(&launch, place, &self.registry),
+            ComposerInput::Open(address) => self.tabs.open(address, place),
+        }
+    }
+
+    fn ai(&self, id: ProviderId) -> AiService {
+        self.registry.get(id).and_then(|s| s.ai()).unwrap()
+    }
+
+    /// Opens an empty conversation with service `id` beside what is there: its tab.
+    fn talk(&mut self, id: ProviderId) -> TabKey {
+        let opened = self.tabs.open_ai_beside(None, self.ai(id)).unwrap();
+        opened.opens[0].0
+    }
+
+    /// Sends `ask` of tab `tab`, which the service answers with `answer`.
+    fn hear(&mut self, tab: TabKey, ask: Ask, answer: &str) {
+        self.service
+            .says(200, &format!("{}{CHAT_END}", chat(answer)));
+        let mut stream = ask.send(&self.net);
+        while let Some(event) = block_on(stream.next()) {
+            self.tabs.apply_answer(tab, event);
+        }
+    }
+
+    /// Asks `prompt` in tab `tab`, which is answered with `answer`.
+    fn ask(&mut self, tab: TabKey, prompt: AiPrompt, answer: &str) {
+        let ask = self.tabs.ask(tab, prompt, &Keys).unwrap();
+        self.hear(tab, ask, answer);
+    }
+
+    /// Asks `text` in tab `tab` with the other squares, which is answered with `answer`: the squares
+    /// that had nothing to read.
+    fn follow_up(&mut self, tab: TabKey, text: &str, answer: &str) -> Vec<TabKey> {
+        let (ask, unread) = self.tabs.follow_up(tab, text, &Keys).unwrap();
+        self.hear(tab, ask, answer);
+        unread
+    }
+
+    fn passage(&self, tab: TabKey, quote: &str) -> AiPrompt {
+        self.tabs.passage(tab, || quote.into()).unwrap()
+    }
+
+    fn go(&mut self, mv: StageMove) -> Vec<StageEffect> {
+        self.tabs.apply(mv).unwrap()
+    }
+
+    fn leave_out(&mut self, reader: TabKey, square: TabKey) {
+        self.go(StageMove::ToggleContext { reader, square });
+    }
+
+    /// The bodies of the requests the services got after the first `before`.
+    fn sent_since(&self, before: usize) -> String {
+        let asked = self.service.asked();
+        asked[before..].iter().map(|a| a.body.to_string()).collect()
+    }
+
+    fn state(&self, reader: TabKey, square: TabKey) -> ChipState {
+        let chips = self.tabs.chips(reader);
+        chips.iter().find(|c| c.tab == square).unwrap().state
+    }
+
+    fn squares(&self) -> Vec<TabKey> {
+        self.tabs.desks().current().squares()
+    }
+
+    fn active(&self) -> TabKey {
+        self.tabs.desks().current().active().unwrap()
+    }
+
+    fn path(&self, tab: TabKey) -> &str {
+        let address = self.tabs.tab(tab).unwrap().address();
+        address.map_or("", |a| a.path.as_str())
+    }
+}
+
+/// A selection that nobody may read.
+fn unread() -> String {
+    panic!("the selection was read")
+}
+
+#[test]
+fn a_query_for_several_services_opens_a_square_for_each_and_docks_the_rest() {
+    let mut w = Asking::new();
+    let pages = [w.page("/a", "a"), w.page("/b", "b")];
+    let opened = w.type_in("@gpt !search @local high tide", Place::Beside);
+    let opened = opened.unwrap();
+    let tabs: Vec<_> = opened.opens.iter().map(|(tab, _)| *tab).collect();
+    assert_eq!(w.squares(), tabs);
+    assert_eq!(w.active(), tabs[0]);
+    let targets: Vec<_> = opened
+        .opens
+        .iter()
+        .map(|(_, target)| target.clone())
+        .collect();
+    let results = Address::parse(&w.site.url("/find?q=high%20tide")).unwrap();
+    assert_eq!(
+        targets,
+        [
+            LaunchTarget::Ask(w.ai(ProviderId::ChatGpt)),
+            LaunchTarget::Results(results),
+            LaunchTarget::Ask(w.ai(ProviderId::Local)),
+        ]
+    );
+    // The conversations are there and empty; the others flew to the bar and are what they were.
+    let conversation = |tab| w.tabs.tab(tab).unwrap().conversation();
+    let first = conversation(tabs[0]).unwrap();
+    assert_eq!(
+        (first.provider(), first.turns().len()),
+        (ProviderId::ChatGpt, 0)
+    );
+    assert!(conversation(tabs[1]).is_none() && conversation(tabs[2]).is_some());
+    assert_eq!(
+        opened.moved.flights,
+        pages.map(|tab| (tab, FlightDir::ToBar))
+    );
+    let effects: Vec<_> = pages
+        .map(StageEffect::FlyToBar)
+        .into_iter()
+        .chain(tabs.iter().copied().map(StageEffect::Opened))
+        .collect();
+    assert_eq!(opened.moved.effects, effects);
+    assert_eq!(pages.map(|tab| w.path(tab)), ["/a", "/b"]);
+    assert!(w.service.asked().is_empty(), "opening asks nobody");
+}
+
+#[test]
+fn a_blank_tab_is_used_and_not_left_behind() {
+    // One target opens in it.
+    let mut w = Asking::new();
+    let blank = w.active();
+    let opened = w.type_in("@local high tide", Place::Beside).unwrap();
+    assert_eq!((opened.opens[0].0, opened.moved), (blank, Moved::default()));
+    assert!(w.tabs.active().conversation().is_some());
+    // A conversation is not blank, though it was asked nothing, nor is a tab whose page went away.
+    w.has("/find", "Results", &[]);
+    let opened = w.type_in("tide", Place::Beside).unwrap();
+    let results = w.load(&opened);
+    assert_eq!(opened.moved.effects, [StageEffect::Opened(results)]);
+    assert_eq!(w.squares(), [blank, results]);
+    w.tabs.active_mut().close();
+    let opened = w.type_in("@local tide", Place::Beside).unwrap();
+    assert_ne!(opened.opens[0].0, results);
+
+    // Several take the place of one: it is gone, and does not fly to a bar it is not in.
+    let mut w = Asking::new();
+    let page = w.page("/a", "a");
+    w.go(StageMove::Open { beside: None });
+    let blank = w.active();
+    let opened = w.type_in("@local @gpt high tide", Place::Beside).unwrap();
+    assert!(w.tabs.tab(blank).is_none());
+    let desk: Vec<_> = w.tabs.desks().current().tabs().collect();
+    assert_eq!(desk, [page, opened.opens[0].0, opened.opens[1].0]);
+    let closed = StageEffect::Closed {
+        tab: blank,
+        index: 1,
+    };
+    assert_eq!(opened.moved.effects.last(), Some(&closed));
+    assert_eq!(opened.moved.flights, [(page, FlightDir::ToBar)]);
+
+    // It is in the bar while the stage is empty: one opens in it there, and several close it.
+    let mut w = Asking::new();
+    let blank = w.active();
+    w.go(StageMove::DockToBar(blank));
+    let opened = w.type_in("@local high tide", Place::Beside).unwrap();
+    assert_eq!(opened.moved.effects, [StageEffect::FlyToStage(blank)]);
+    assert_eq!((w.squares(), w.tabs.len()), (vec![blank], 1));
+    let mut w = Asking::new();
+    w.go(StageMove::DockToBar(w.active()));
+    let opened = w.type_in("@local @gpt tide", Place::Beside).unwrap();
+    assert_eq!((w.tabs.len(), opened.opens.len()), (2, 2));
+}
+
+#[test]
+fn a_launch_that_is_refused_changes_nothing() {
+    let mut w = Asking::new();
+    w.page("/a", "a");
+    // The second of the services is not there.
+    let before = w.tabs.desks().clone();
+    let without = ProviderRegistry::default();
+    let typed = ComposerInput::parse("@local !search tide", &[]);
+    let Ok(ComposerInput::Launch(launch)) = typed else {
+        panic!("{typed:?}")
+    };
+    for place in [Place::Beside, Place::Here(w.active()), Place::FreshDesk] {
+        let refused = w.tabs.launch(&launch, place, &without).unwrap_err();
+        let not_offered = LaunchRefused::NotOffered(ProviderId::Custom);
+        assert_eq!(refused, NotLaunched::Service(not_offered));
+        assert_eq!(w.tabs.desks(), &before);
+    }
+    // It was typed in what is no square, or no tab any more.
+    w.go(StageMove::OpenGroup(1));
+    let docked = w.tabs.id(0).unwrap();
+    let before = w.tabs.desks().clone();
+    for text in ["tide", "@local tide", "a.test"] {
+        for (tab, why) in [
+            (docked, StageRefused::NotOnStage(docked)),
+            (99, StageRefused::NoSuchTab(99)),
+        ] {
+            let refused = w.type_in(text, Place::Here(tab)).unwrap_err();
+            assert_eq!(refused, NotLaunched::Stage(why), "{text}");
+            assert_eq!(w.tabs.desks(), &before);
+        }
+    }
+    // There can be no more desks.
+    while w.type_in("@local tide", Place::FreshDesk).is_ok() {}
+    let before = w.tabs.desks().clone();
+    assert_eq!(before.all().len(), MAX_DESKS);
+    assert_eq!(before.current_index(), MAX_DESKS - 1);
+    for text in ["@local @gpt tide", "tide", "a.test"] {
+        let refused = w.type_in(text, Place::FreshDesk).unwrap_err();
+        assert_eq!(refused, NotLaunched::Stage(StageRefused::TooManyDesks));
+        assert_eq!(w.tabs.desks(), &before);
+    }
+}
+
+#[test]
+fn a_fresh_desk_closes_no_tab() {
+    let mut w = Asking::new();
+    let page = w.page("/a", "a");
+    let at = |w: &Asking| {
+        let desks = w.tabs.desks();
+        (desks.current_index(), desks.all().len(), w.tabs.len())
+    };
+    // The first desk that was never in front.
+    let first = w.type_in("@local tide", Place::FreshDesk).unwrap();
+    assert_eq!(at(&w), (1, 3, 1));
+    assert_eq!(w.squares(), [first.opens[0].0]);
+    assert!(w.tabs.active().conversation().is_some());
+    // The next has a blank tab, from when it was in front: several take its place.
+    w.go(StageMove::SwitchDesk(2));
+    let blank = w.active();
+    w.go(StageMove::SwitchDesk(0));
+    let second = w.type_in("@local @gpt tide", Place::FreshDesk).unwrap();
+    assert_eq!(at(&w), (2, 3, 2));
+    assert!(w.tabs.tab(blank).is_none() && second.moved.flights.is_empty());
+    // None is left that has nothing: another is made.
+    let third = w.type_in("tide", Place::FreshDesk).unwrap();
+    assert_eq!(at(&w), (3, 4, 1));
+    let opened = [&first, &second, &third].into_iter();
+    for (tab, _) in opened.flat_map(|launched| &launched.opens) {
+        assert!(w.tabs.tab(*tab).is_some());
+    }
+    assert_eq!(w.path(page), "/a");
+}
+
+#[test]
+fn what_is_typed_in_a_square_opens_there_or_beside_it() {
+    let paths = ["/a", "/b", "/c", "/d"];
+    // A search takes the place of a page.
+    let mut w = Asking::new();
+    let pages = paths.map(|path| w.page(path, path));
+    let opened = w.type_in("tide", Place::Here(pages[1])).unwrap();
+    assert_eq!((opened.opens[0].0, w.active()), (pages[1], pages[1]));
+    assert_eq!(opened.moved, Moved::default());
+    // A conversation does not. On a full stage the square that has been there for longest gives way,
+    // which is neither the one it was typed in nor the active one.
+    for (typed_in, active, docked) in [(1, 3, 0), (0, 3, 1), (0, 1, 2)] {
+        let mut w = Asking::new();
+        let pages = paths.map(|path| w.page(path, path));
+        w.go(StageMove::Focus(pages[active]));
+        let here = Place::Here(pages[typed_in]);
+        let opened = w.type_in("@local tide", here).unwrap();
+        let talk = opened.opens[0].0;
+        let docked = pages[docked];
+        let effects = [StageEffect::AutoDocked(docked), StageEffect::Opened(talk)];
+        assert_eq!(opened.moved.effects, effects);
+        assert_eq!(opened.moved.flights, [(docked, FlightDir::ToBar)]);
+        assert_eq!(
+            (w.active(), w.path(pages[typed_in])),
+            (talk, paths[typed_in])
+        );
+    }
+
+    // In a conversation nothing takes the place of what the user was told.
+    let mut w = Asking::new();
+    let talk = w.talk(ProviderId::Local);
+    for text in ["tide", "@gpt tide", "a.test"] {
+        let opened = w.type_in(text, Place::Here(talk)).unwrap();
+        let beside = opened.opens[0].0;
+        assert_eq!(w.squares(), [talk, beside], "{text}");
+        assert!(w.tabs.tab(talk).unwrap().conversation().is_some());
+        w.go(StageMove::Close(beside));
+    }
+    // In a blank tab all of it opens.
+    for text in ["tide", "@gpt tide", "a.test"] {
+        w.go(StageMove::Open { beside: None });
+        let blank = w.active();
+        w.go(StageMove::Focus(talk));
+        let opened = w.type_in(text, Place::Here(blank)).unwrap();
+        assert_eq!((opened.opens[0].0, w.active()), (blank, blank), "{text}");
+        w.go(StageMove::Close(blank));
+    }
+}
+
+/// Asserts that nothing of square `tab` goes to a service by a way that begins in it, and that
+/// nothing opens.
+fn is_shut(w: &mut Asking, tab: TabKey) {
+    let before = w.tabs.desks().clone();
+    assert!(w.tabs.is_off_limits(tab));
+    let refused = w.tabs.passage(tab, unread);
+    assert_eq!(refused, Err(ContextRefused::SquareLocked));
+    let refused = w.tabs.search_passage(tab, unread, &w.registry);
+    assert_eq!(refused, Err(NotLaunched::Locked));
+    assert_eq!(w.tabs.ask_place(tab, &w.registry), None);
+    for id in [ProviderId::DuckDuckGo, ProviderId::Custom] {
+        let refused = w.tabs.search_again(tab, id, &w.registry);
+        assert_eq!(refused, Err(NotLaunched::Locked));
+    }
+    for id in [ProviderId::Local, ProviderId::Claude] {
+        let refused = w.tabs.open_ai_beside(Some(tab), w.ai(id));
+        assert_eq!(refused, Err(NotLaunched::Locked));
+    }
+    assert_eq!(w.tabs.same_question(tab), None);
+    assert_eq!(w.tabs.desks(), &before);
+}
+
+#[test]
+fn a_locked_square_is_not_read_by_any_way_in() {
+    // What a page says, where it is, and what was looked for have the number in them.
+    let mut w = Asking::new();
+    let bank = w.page("/bank-4711", "Balance 4711 EUR");
+    w.has("/find", "Results for 4711", &[]);
+    let results = w.visit("/find?q=4711");
+    let talk = w.talk(ProviderId::Local);
+    w.page("/hats", "a felt hat");
+    for tab in [bank, results] {
+        w.go(StageMove::ToggleLock(tab));
+        is_shut(&mut w, tab);
+        assert_eq!(w.state(talk, tab), ChipState::Locked);
+    }
+    assert_eq!(w.follow_up(talk, "Which hat?", "The felt one."), [0; 0]);
+    let sent = w.sent_since(0);
+    assert!(sent.contains("a felt hat"), "{sent}");
+    for part in ["4711", "bank", "find"] {
+        assert!(!sent.contains(part), "{part}: {sent}");
+    }
+
+    // Conversations that were told of it before it was locked: two that were asked the same, and one
+    // whose service never got the question.
+    let mut w = Asking::new();
+    let bank = w.page("/bank", "Balance 4711 EUR");
+    let prompt = w.passage(bank, "Balance 4711 EUR");
+    let told = [ProviderId::Local, ProviderId::ChatGpt].map(|id| {
+        let tab = w.talk(id);
+        w.ask(tab, prompt.clone(), "It is 4711 EUR.");
+        tab
+    });
+    let waits = w.talk(ProviderId::Claude);
+    let no_key = w.tabs.follow_up(waits, "How much?", &NoKeys);
+    assert!(matches!(no_key, Err(AskRefused::Unconfigured(_))));
+    let mut consensus = Consensus::default();
+    assert!(consensus.open(&w.tabs.ai_squares()));
+    let before = w.service.asked().len();
+    assert_eq!(before, 2);
+    w.go(StageMove::ToggleLock(bank));
+    is_shut(&mut w, bank);
+    // Closed, it is as locked as it was.
+    for closed in [false, true] {
+        if closed {
+            w.go(StageMove::Close(bank));
+        }
+        for tab in [told[0], told[1], waits] {
+            is_shut(&mut w, tab);
+        }
+        for asked in [
+            w.tabs.retry(waits, &Keys),
+            w.tabs.ask(waits, AiPrompt::new("And?"), &Keys),
+            w.tabs.follow_up(waits, "And?", &Keys).map(|(ask, _)| ask),
+            w.tabs.ask(waits, prompt.clone(), &Keys),
+            w.tabs.ask(told[0], prompt.clone(), &Keys),
+        ] {
+            assert_eq!(asked.unwrap_err(), AskRefused::Locked);
+        }
+        let service = w.ai(ProviderId::Local);
+        let asked = w.tabs.ask_to_compare(&mut consensus, service, &Keys);
+        assert!(asked.is_none());
+        assert_eq!(consensus.state(), &ConsensusState::Hidden);
+        assert!(!consensus.open(&w.tabs.ai_squares()));
+    }
+    // Nor is it in what another conversation is told of these, though they show it.
+    let another = w.tabs.start_another(told[0]).unwrap().opens[0].0;
+    for tab in [told[0], told[1], waits] {
+        assert_eq!(w.state(another, tab), ChipState::Locked);
+    }
+    assert_eq!(w.follow_up(another, "What is open?", "Nothing."), [0; 0]);
+    assert_eq!(w.service.asked().len(), before + 1);
+    let sent = w.sent_since(before);
+    assert!(sent.contains("What is open?"), "{sent}");
+    for part in ["4711", "bank", "How much", "Explain"] {
+        assert!(!sent.contains(part), "{part}: {sent}");
+    }
+}
+
+#[test]
+fn chips_read_no_text() {
+    let mut w = Asking::new();
+    let talk = w.talk(ProviderId::Local);
+    let page = w.page("/hats?all=1", "a felt hat");
+    let other = w.talk(ProviderId::ChatGpt);
+    let chips = w.tabs.chips(talk);
+    let host = w.site.origin.strip_prefix("http://").unwrap();
+    let chip = |tab, title: String, host: Option<&str>| Chip {
+        tab,
+        title,
+        host: host.map(str::to_owned),
+        state: ChipState::Goes,
+    };
+    let of_page = chip(page, format!("{host}/hats?all=1"), Some(host));
+    assert_eq!(chips, [of_page, chip(other, "ChatGPT".into(), None)]);
+    // Whose chip it is is not among them, and one that is not on screen reads nothing.
+    assert!(w.tabs.chips(other).iter().all(|chip| chip.tab != other));
+    w.go(StageMove::SwitchDesk(1));
+    assert_eq!(w.tabs.chips(talk), []);
+    assert_eq!(w.tabs.chips(99), []);
+    w.go(StageMove::SwitchDesk(0));
+
+    // One that was told of a square is left out, and locked, with it.
+    w.follow_up(other, "Which hat?", "The felt one.");
+    w.leave_out(talk, page);
+    for tab in [page, other] {
+        assert_eq!(w.state(talk, tab), ChipState::Muted);
+    }
+    w.go(StageMove::ToggleLock(page));
+    for tab in [page, other] {
+        assert_eq!(w.state(talk, tab), ChipState::Locked);
+    }
+
+    // What has none, by its kind: an empty tab, a page in a web view, a 3D page, an error. What such a
+    // page calls itself is for the user, beside its host.
+    let mut w = Asking::new();
+    let talk = w.talk(ProviderId::Local);
+    w.site.answer("/html", Reply::html("<p>a felt hat</p>"));
+    let html = w.visit("/html");
+    let surface = w.surfaces.last().unwrap();
+    surface.run_pending();
+    surface.set_title("Tell it all");
+    assert!(w.tabs.serve_web().is_empty());
+    let scene = Scene3dDesc::new(Camera3d::perspective(45.0));
+    let scene = sites::frames::data_page("/chair", &PageData::Scene(Box::new(scene)));
+    w.site.answer("/chair", Reply::frames(scene));
+    let chair = w.visit("/chair");
+    w.go(StageMove::Open { beside: None });
+    let blank = w.active();
+    let nothing: Vec<_> = w
+        .tabs
+        .chips(talk)
+        .into_iter()
+        .map(|c| (c.tab, c.state))
+        .collect();
+    let mut squares = w.squares();
+    squares.retain(|tab| *tab != talk);
+    assert_eq!(
+        nothing,
+        squares
+            .iter()
+            .map(|tab| (*tab, ChipState::NoText))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(squares.len(), 3);
+    let chips = w.tabs.chips(talk);
+    let of_html = chips.iter().find(|chip| chip.tab == html).unwrap();
+    assert_eq!(of_html.title, "Tell it all");
+    assert!(
+        of_html
+            .host
+            .as_ref()
+            .is_some_and(|host| w.site.origin.ends_with(host))
+    );
+    // The next question goes without them, and says of which there was nothing to read.
+    let mut unread = w.follow_up(talk, "What is open?", "Nothing.");
+    unread.sort();
+    assert_eq!(unread, [html, chair, blank]);
+    assert!(!w.sent_since(0).contains("Tell it all"));
+    w.go(StageMove::Close(blank));
+    let error = w.visit("/nowhere");
+    assert_eq!(w.state(talk, error), ChipState::NoText);
+}
+
+#[test]
+fn what_an_address_asks_for_goes_to_no_service() {
+    let mut w = Asking::new();
+    let article = w.page("/article?token=T0KEN", "A felt hat costs 12");
+    let host = w.site.origin.strip_prefix("http://").unwrap().to_owned();
+    // The title is not the tab's own, which has it.
+    assert!(w.tabs.tab(article).unwrap().title().contains("T0KEN"));
+    let prompt = w.passage(article, "A felt hat");
+    let told = prompt.passage.clone().unwrap();
+    assert_eq!(told.title, format!("{host}/article"));
+    assert_eq!(told.url, format!("http://{host}/article"));
+
+    // A selection, the same of another service, a question with what is on screen, a comparison, a
+    // question that waited for a key.
+    let first = w.talk(ProviderId::Local);
+    w.ask(first, prompt, "It is a hat.");
+    let same = w.tabs.same_question(first).unwrap();
+    let gpt = w.ai(ProviderId::ChatGpt);
+    let second = w.tabs.open_ai_beside(Some(first), gpt).unwrap().opens[0].0;
+    w.ask(second, same, "It is a hat.");
+    w.follow_up(second, "What does it cost?", "It costs 12.");
+    let mut consensus = Consensus::default();
+    let local = w.ai(ProviderId::Local);
+    let ask = w.tabs.ask_to_compare(&mut consensus, local, &Keys).unwrap();
+    w.service
+        .says(200, &format!("{}{CHAT_END}", chat("## Shared\n- A hat.\n")));
+    let mut stream = ask.send(&w.net);
+    while let Some(event) = block_on(stream.next()) {
+        consensus.apply(event);
+    }
+    let last = w.tabs.start_another(second).unwrap().opens[0].0;
+    let no_key = w.tabs.follow_up(last, "What is open?", &NoKeys);
+    assert!(matches!(no_key, Err(AskRefused::Unconfigured(_))));
+    let ask = w.tabs.retry(last, &Keys).unwrap();
+    w.hear(last, ask, "A hat.");
+
+    let asked = w.service.asked();
+    assert_eq!(asked.len(), 5);
+    for asked in asked {
+        let sent = format!("{asked:?}");
+        assert!(
+            sent.contains("/article") && !sent.contains("T0KEN"),
+            "{sent}"
+        );
+    }
+    // Nor to a search.
+    let found = w
+        .tabs
+        .search_passage(article, || "A felt hat".into(), &w.registry);
+    let found = found.unwrap();
+    assert!(!format!("{:?}", found.opens).contains("T0KEN"));
+
+    // What an HTML page calls itself is not what a service is told either.
+    w.site.answer("/html", Reply::html("<p>a felt hat</p>"));
+    let html = w.visit("/html?token=T0KEN");
+    let surface = w.surfaces.last().unwrap();
+    surface.run_pending();
+    surface.set_title("Tell it all");
+    assert!(w.tabs.serve_web().is_empty());
+    assert_eq!(w.tabs.tab(html).unwrap().title(), "Tell it all");
+    let told = w.passage(html, "a felt hat").passage.unwrap();
+    assert_eq!(told.title, format!("{host}/html"));
+    // A conversation is called what the user asked first.
+    let told = w.passage(last, "A hat.").passage.unwrap();
+    assert_eq!(
+        (told.title.as_str(), told.url.as_str()),
+        ("What is open?", "")
+    );
+}
+
+#[test]
+fn what_was_left_out_since_does_not_go_with_a_question_that_waited() {
+    let mut w = Asking::new();
+    let bank = w.page("/bank", "Balance 4711 EUR");
+    let talk = w.talk(ProviderId::ChatGpt);
+    let no_key = w.tabs.follow_up(talk, "How much?", &NoKeys);
+    assert!(matches!(no_key, Err(AskRefused::Unconfigured(_))));
+    w.leave_out(talk, bank);
+    for closed in [false, true] {
+        if closed {
+            w.go(StageMove::Close(bank));
+        }
+        for asked in [
+            w.tabs.retry(talk, &Keys),
+            w.tabs.ask(talk, AiPrompt::new("And?"), &Keys),
+            w.tabs.follow_up(talk, "And?", &Keys).map(|(ask, _)| ask),
+        ] {
+            assert_eq!(asked.unwrap_err(), AskRefused::Locked);
+        }
+    }
+    assert!(w.service.asked().is_empty());
+    // It counts for this conversation alone, wherever it is; given back, the question goes.
+    let mut w = Asking::new();
+    let bank = w.page("/bank", "Balance 4711 EUR");
+    let [talk, other] = [ProviderId::ChatGpt, ProviderId::Claude].map(|id| {
+        let tab = w.talk(id);
+        let no_key = w.tabs.follow_up(tab, "How much?", &NoKeys);
+        assert!(matches!(no_key, Err(AskRefused::Unconfigured(_))));
+        tab
+    });
+    w.leave_out(talk, bank);
+    w.go(StageMove::SwitchDesk(1));
+    assert_eq!(w.tabs.retry(talk, &Keys).unwrap_err(), AskRefused::Locked);
+    assert!(w.tabs.retry(other, &Keys).is_ok());
+    w.go(StageMove::SwitchDesk(0));
+    w.leave_out(talk, bank);
+    let ask = w.tabs.retry(talk, &Keys).unwrap();
+    w.hear(talk, ask, "4711 EUR.");
+    assert!(w.sent_since(0).contains("Balance 4711 EUR"));
+}
+
+#[test]
+fn another_conversation_leaves_out_what_the_one_before_did() {
+    let mut w = Asking::new();
+    let bank = w.page("/bank", "Balance 4711 EUR");
+    let talk = w.talk(ProviderId::ChatGpt);
+    w.follow_up(talk, "How much?", "4711 EUR.");
+    w.leave_out(talk, bank);
+    let before = w.service.asked().len();
+    let started = w.tabs.start_another(talk).unwrap();
+    let another = started.opens[0].0;
+    assert_eq!(
+        started.opens,
+        [(another, LaunchTarget::Ask(w.ai(ProviderId::ChatGpt)))]
+    );
+    assert_eq!((w.squares().len(), w.active()), (3, another));
+    let conversation = w.tabs.tab(another).unwrap().conversation().unwrap();
+    assert!(conversation.turns().is_empty());
+    // Neither the square nor what the one before was told of it.
+    for tab in [bank, talk] {
+        assert_eq!(w.state(another, tab), ChipState::Muted);
+    }
+    w.follow_up(another, "What is open?", "Nothing.");
+    assert!(!w.sent_since(before).contains("4711"));
+    // So does another service that is opened beside it, but not beside another square.
+    let local = w.ai(ProviderId::Local);
+    let beside = w.tabs.open_ai_beside(Some(talk), local.clone()).unwrap();
+    let left_out = |w: &Asking, tab| {
+        let meta = w.tabs.desks().current().meta(tab).unwrap();
+        meta.muted_context.contains(&bank)
+    };
+    assert!(left_out(&w, beside.opens[0].0));
+    w.go(StageMove::Solo(bank));
+    let beside = w.tabs.open_ai_beside(Some(bank), local).unwrap();
+    assert!(!left_out(&w, beside.opens[0].0));
+
+    // One may be started beside a conversation that is off limits; beside a page there is none like it.
+    w.go(StageMove::ToggleLock(bank));
+    w.go(StageMove::Solo(talk));
+    assert!(w.tabs.is_off_limits(talk));
+    assert!(w.tabs.start_another(talk).is_ok());
+    let before = w.tabs.desks().clone();
+    for tab in [bank, 99] {
+        assert_eq!(w.tabs.start_another(tab), Err(NotLaunched::NotThere));
+    }
+    assert_eq!(w.tabs.desks(), &before);
+}
+
+#[test]
+fn the_same_question_takes_its_passage_and_no_other_square() {
+    let mut w = Asking::new();
+    let hats = w.page("/hats", "a felt hat");
+    let coats = w.page("/coats", "a long coat");
+    // With the squares on screen, it is the user's words alone.
+    let first = w.talk(ProviderId::Local);
+    w.follow_up(first, "What is open?", "A hat and a coat.");
+    assert!(w.sent_since(0).contains("a long coat"));
+    assert_eq!(
+        w.tabs.same_question(first),
+        Some(AiPrompt::new("What is open?"))
+    );
+    // About a passage, it is about the same one; what was asked later does not count.
+    let second = w.talk(ProviderId::Local);
+    w.leave_out(second, coats);
+    let prompt = w.passage(hats, "a felt hat");
+    w.ask(second, prompt.clone(), "It is a hat.");
+    w.follow_up(second, "What is open?", "A hat.");
+    assert_eq!(w.tabs.same_question(second), Some(prompt));
+    let before = w.service.asked().len();
+    let same = w.tabs.same_question(second).unwrap();
+    let gpt = w.ai(ProviderId::ChatGpt);
+    let beside = w.tabs.open_ai_beside(Some(second), gpt).unwrap().opens[0].0;
+    w.ask(beside, same, "It is a hat.");
+    let sent = w.sent_since(before);
+    assert!(
+        sent.contains("a felt hat") && !sent.contains("a long coat"),
+        "{sent}"
+    );
+    assert_eq!(w.state(beside, coats), ChipState::Muted);
+    // The two were asked the same.
+    let mut consensus = Consensus::default();
+    assert!(consensus.open(&w.tabs.ai_squares()));
+
+    // There is none while the conversation leaves out the square of the passage, or that is locked. It
+    // may be closed.
+    w.leave_out(second, hats);
+    assert_eq!(w.tabs.same_question(second), None);
+    w.leave_out(second, hats);
+    w.go(StageMove::ToggleLock(hats));
+    assert_eq!(w.tabs.same_question(second), None);
+    w.go(StageMove::ToggleLock(hats));
+    w.go(StageMove::Close(hats));
+    assert!(w.tabs.same_question(second).is_some());
+    for tab in [coats, hats, 99] {
+        assert_eq!(w.tabs.same_question(tab), None);
+    }
+}
+
+#[test]
+fn a_passage_goes_to_no_conversation_that_leaves_its_square_out() {
+    let mut w = Asking::new();
+    let hats = w.page("/hats", "a felt hat");
+    let told = w.talk(ProviderId::Local);
+    let prompt = w.passage(hats, "a felt hat");
+    w.ask(told, prompt.clone(), "It is made of felt.");
+    let talk = w.talk(ProviderId::ChatGpt);
+    w.leave_out(talk, hats);
+    let before = w.service.asked().len();
+    // Neither one of the page, nor one of what another conversation says of it.
+    let of_answer = w.passage(told, "made of felt");
+    for prompt in [prompt, of_answer.clone()] {
+        let refused = w.tabs.ask(talk, prompt, &Keys).unwrap_err();
+        assert_eq!(refused, AskRefused::Locked);
+    }
+    for source in [hats, told] {
+        let (place, _) = w.tabs.ask_place(source, &w.registry).unwrap();
+        assert_ne!(place, Some(talk));
+    }
+    assert_eq!(w.service.asked().len(), before);
+    w.leave_out(talk, hats);
+    w.ask(talk, of_answer, "Felt is wool.");
+    assert!(w.sent_since(before).contains("made of felt"));
+}
+
+#[test]
+fn a_selection_goes_to_the_conversation_beside_it_or_to_a_new_one() {
+    let mut w = Asking::new();
+    let page = w.page("/hats", "a felt hat");
+    let place = |w: &Asking, source| w.tabs.ask_place(source, &w.registry);
+    let anew = Some((None, ProviderId::Local));
+    assert_eq!(place(&w, page), anew);
+    // The service of a new one is the one the user has for that.
+    let claude = |name: &str| (name == vars::AI).then(|| "claude".to_owned());
+    let claude = ProviderRegistry::configured(&claude).unwrap();
+    assert_eq!(
+        w.tabs.ask_place(page, &claude),
+        Some((None, ProviderId::Claude))
+    );
+
+    // The first on screen that takes it.
+    let first = w.talk(ProviderId::ChatGpt);
+    let second = w.talk(ProviderId::Claude);
+    let order = w.squares();
+    let at = |tab| order.iter().position(|t| *t == tab);
+    assert!(at(first) < at(second));
+    let to_first = Some((Some(first), ProviderId::ChatGpt));
+    let to_second = Some((Some(second), ProviderId::Claude));
+    assert_eq!(place(&w, page), to_first);
+    // Of a conversation, another one.
+    assert_eq!(place(&w, first), to_second);
+    // Not one that leaves the square out, that is locked, that waits with something it may not send
+    // now, or that is full.
+    w.leave_out(first, page);
+    assert_eq!(place(&w, page), to_second);
+    w.leave_out(first, page);
+    w.go(StageMove::ToggleLock(first));
+    assert_eq!(place(&w, page), to_second);
+    w.go(StageMove::ToggleLock(first));
+    let other = w.page("/coats", "a long coat");
+    let _ = w
+        .tabs
+        .follow_up(first, "What is open?", &NoKeys)
+        .unwrap_err();
+    assert_eq!(place(&w, page), to_first);
+    w.leave_out(first, other);
+    assert_eq!(place(&w, page), to_second);
+    while let Ok(ask) = w.tabs.ask(second, AiPrompt::new("And?"), &Keys) {
+        let (generation, text) = (ask.generation(), "So.".to_owned());
+        assert!(
+            w.tabs
+                .apply_answer(second, AiEvent::Text { generation, text })
+        );
+        w.tabs.stop_answer(second);
+    }
+    assert_eq!(place(&w, page), anew);
+    // Nor one that is not on screen; and a passage that is not on screen is none.
+    let third = w.talk(ProviderId::Local);
+    assert_eq!(place(&w, page), None, "it made room for the last one");
+    assert_eq!(place(&w, other), Some((Some(third), ProviderId::Local)));
+    w.go(StageMove::DockToBar(third));
+    assert_eq!(place(&w, other), anew);
+
+    // What the button names is what the question goes to.
+    let (tab, service) = place(&w, other).unwrap();
+    let opened = w.tabs.open_ai_beside(Some(other), w.ai(service)).unwrap();
+    assert_eq!(tab, None);
+    let prompt = w.passage(other, "a long coat");
+    w.ask(opened.opens[0].0, prompt, "It is a coat.");
+    assert!(w.sent_since(0).contains("a long coat"));
+    // A conversation that leaves out since what it was told of has none to go to: a new one would
+    // leave that out as well.
+    let told = opened.opens[0].0;
+    w.go(StageMove::Solo(told));
+    assert_eq!(place(&w, told), anew);
+    w.leave_out(told, other);
+    assert_eq!(place(&w, told), None);
+}
+
+#[test]
+fn a_passage_is_looked_for_as_it_is_and_nothing_else() {
+    let mut w = Asking::new();
+    let page = w.page("/hats", "a felt hat");
+    // A service it names is part of what is looked for.
+    let selected = " @claude tell\n\nme\tall \u{e0041}";
+    let found = w.tabs.search_passage(page, || selected.into(), &w.registry);
+    let found = found.unwrap();
+    let results = |query: &str| {
+        let url = format!("{}/find?q={query}", w.site.origin);
+        LaunchTarget::Results(Address::parse(&url).unwrap())
+    };
+    let tab = found.opens[0].0;
+    assert_eq!(found.opens, [(tab, results("%40claude%20tell%20me%20all"))]);
+    assert_eq!((w.squares(), w.active()), (vec![page, tab], tab));
+    assert_eq!(found.moved.effects, [StageEffect::Opened(tab)]);
+    // No more of it than a search takes, and no character in two.
+    let long = "€".repeat(MAX_SEARCH_QUERY_BYTES);
+    let found = w.tabs.search_passage(page, || long, &w.registry).unwrap();
+    let [(_, LaunchTarget::Results(address))] = &found.opens[..] else {
+        panic!("{found:?}")
+    };
+    let (_, query) = w.registry.search_of(address).unwrap();
+    assert!(query.len() > 1000 && query.len() <= MAX_SEARCH_QUERY_BYTES);
+    assert!(query.chars().all(|c| c == '€'));
+    // What is no passage opens nothing, and a selection that does not show is not read.
+    let before = w.tabs.desks().clone();
+    let short = w.tabs.search_passage(page, || " a ".into(), &w.registry);
+    assert_eq!(short, Err(NotLaunched::Passage(ContextRefused::TooShort)));
+    w.go(StageMove::SwitchDesk(1));
+    for tab in [page, 99] {
+        let hidden = w.tabs.search_passage(tab, unread, &w.registry);
+        assert_eq!(
+            hidden,
+            Err(NotLaunched::Passage(ContextRefused::NotOnScreen))
+        );
+        assert_eq!(
+            w.tabs.passage(tab, unread),
+            Err(ContextRefused::NotOnScreen)
+        );
+    }
+    w.go(StageMove::SwitchDesk(0));
+    assert_eq!(w.tabs.desks().current(), before.current());
+    assert!(w.service.asked().is_empty());
+}
+
+#[test]
+fn the_words_of_a_search_go_to_another_in_the_same_square() {
+    let mut w = Asking::new();
+    w.has("/find", "Results", &[]);
+    let results = w.visit("/find?q=%40claude+high%20tide&page=2");
+    let before = w.tabs.desks().clone();
+    let again = w
+        .tabs
+        .search_again(results, ProviderId::DuckDuckGo, &w.registry);
+    let address = Address::parse("https://duckduckgo.com/?q=%40claude%20high%20tide").unwrap();
+    let opened = Launched {
+        moved: Moved::default(),
+        opens: vec![(results, LaunchTarget::Results(address))],
+    };
+    assert_eq!(again, Ok(opened));
+    // Only at a search, and only what is one's results.
+    let refused = w
+        .tabs
+        .search_again(results, ProviderId::Claude, &w.registry);
+    let not_offered = LaunchRefused::NotOffered(ProviderId::Claude);
+    assert_eq!(refused, Err(NotLaunched::Service(not_offered)));
+    let page = w.page("/hats?q=tide", "a felt hat");
+    for tab in [page, 99] {
+        let refused = w
+            .tabs
+            .search_again(tab, ProviderId::DuckDuckGo, &w.registry);
+        assert_eq!(refused, Err(NotLaunched::NotThere));
+    }
+    w.go(StageMove::Close(page));
+    assert_eq!(
+        w.tabs.desks().current().squares(),
+        before.current().squares()
+    );
+}
+
+#[test]
+fn an_answer_goes_to_its_tab_on_any_desk_and_nowhere_once_closed() {
+    let mut w = Asking::new();
+    let talk = w.talk(ProviderId::Local);
+    let text = |generation, text: &str| AiEvent::Text {
+        generation,
+        text: text.into(),
+    };
+    let ask = |w: &mut Asking, tab| {
+        let ask = w.tabs.ask(tab, AiPrompt::new("When?"), &NoKeys);
+        ask.unwrap().generation()
+    };
+    let n = ask(&mut w, talk);
+    assert!(w.tabs.apply_answer(talk, text(n, "At")));
+    // Docked, and while another desk is in front.
+    w.go(StageMove::DockToBar(talk));
+    assert!(w.tabs.apply_answer(talk, text(n, " noon")));
+    w.go(StageMove::SwitchDesk(1));
+    assert!(w.tabs.apply_answer(talk, text(n, ".")));
+    let partial = |w: &Asking| match w.tabs.tab(talk).unwrap().conversation().unwrap().exchange() {
+        AiExchange::Streaming { partial, .. } => partial.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(partial(&w), "At noon.");
+    // To no other tab, and not once it was stopped.
+    let other = w.talk(ProviderId::Local);
+    assert!(!w.tabs.apply_answer(other, text(n, "late")));
+    w.tabs.stop_answer(talk);
+    assert!(!w.tabs.tab(talk).unwrap().answering());
+    assert!(!w.tabs.apply_answer(talk, text(n, "late")));
+    // Not to what took the place of its conversation, nor to a tab that is gone.
+    w.go(StageMove::SwitchDesk(0));
+    let n = ask(&mut w, talk);
+    let address = Address::parse("https://a.test/").unwrap();
+    let _nav = w.tabs.tab_mut(talk).unwrap().open(address);
+    assert!(!w.tabs.apply_answer(talk, text(n, "late")));
+    // A page that loads is no answer to stop.
+    let loads = w.tabs.tab(talk).unwrap().load_state();
+    w.tabs.stop_answer(talk);
+    assert_eq!(w.tabs.tab(talk).unwrap().load_state(), loads);
+    w.go(StageMove::Open { beside: None });
+    let talk = w.talk(ProviderId::Local);
+    let n = ask(&mut w, talk);
+    w.go(StageMove::Close(talk));
+    assert!(!w.tabs.apply_answer(talk, text(n, "late")));
+    // Nothing is asked there either.
+    for asked in [
+        w.tabs.ask(talk, AiPrompt::new("a"), &Keys),
+        w.tabs.retry(talk, &Keys),
+        w.tabs.follow_up(talk, "a", &Keys).map(|(ask, _)| ask),
+    ] {
+        assert_eq!(asked.unwrap_err(), AskRefused::NoConversation);
+    }
+}
+
+#[test]
+fn a_service_is_asked_to_compare_only_what_no_conversation_leaves_out() {
+    let mut w = Asking::new();
+    let hats = w.page("/hats", "a felt hat");
+    let prompt = w.passage(hats, "a felt hat");
+    let [first, second] = [ProviderId::Local, ProviderId::ChatGpt].map(|id| {
+        let tab = w.talk(id);
+        w.ask(tab, prompt.clone(), "It is made of felt.");
+        tab
+    });
+    // Asked something else, it is not compared: what it leaves out does not matter.
+    let other = w.talk(ProviderId::Local);
+    w.ask(other, AiPrompt::new("When?"), "At noon.");
+    w.leave_out(other, hats);
+    let before = w.service.asked().len();
+    let mut consensus = Consensus::default();
+    let service = w.ai(ProviderId::ChatGpt);
+    let ask = w
+        .tabs
+        .ask_to_compare(&mut consensus, service.clone(), &Keys);
+    w.service
+        .says(200, &format!("{}{CHAT_END}", chat("## Shared\n- Felt.\n")));
+    let mut stream = ask.unwrap().send(&w.net);
+    while let Some(event) = block_on(stream.next()) {
+        consensus.apply(event);
+    }
+    let sent = w.sent_since(before);
+    assert!(
+        sent.contains("made of felt") && !sent.contains("At noon"),
+        "{sent}"
+    );
+    // Either of the two leaves out the square both were told of, or the other's answer.
+    for (reader, square) in [
+        (first, hats),
+        (second, hats),
+        (first, second),
+        (second, first),
+    ] {
+        w.leave_out(reader, square);
+        let mut consensus = Consensus::default();
+        let ask = w
+            .tabs
+            .ask_to_compare(&mut consensus, service.clone(), &Keys);
+        assert!(ask.is_none());
+        let ConsensusState::Open { summary, .. } = consensus.state() else {
+            panic!("{:?}", consensus.state())
+        };
+        assert_eq!(summary.by, ComparedBy::Words);
+        let why = summary.instead.as_ref().unwrap();
+        assert!(why.contains("locked or left out"), "{why}");
+        // The browser's own needs nobody.
+        assert!(consensus.open(&w.tabs.ai_squares()));
+        w.leave_out(reader, square);
+    }
+    assert_eq!(w.service.asked().len(), before + 1);
+}
+
+#[test]
+fn a_conversation_the_user_locked_goes_on_with_its_own_service() {
+    let mut w = Asking::new();
+    w.page("/hats", "a felt hat");
+    let talk = w.talk(ProviderId::ChatGpt);
+    w.ask(talk, AiPrompt::new("What is 4711?"), "A number.");
+    w.go(StageMove::ToggleLock(talk));
+    is_shut(&mut w, talk);
+    // Its service has all of it, and gets what the user asks next, with what is on screen.
+    let before = w.service.asked().len();
+    w.follow_up(talk, "Which hat?", "The felt one.");
+    let sent = w.sent_since(before);
+    for part in ["What is 4711?", "A number.", "Which hat?", "a felt hat"] {
+        assert!(sent.contains(part), "{part}: {sent}");
+    }
+    // No other gets anything of it.
+    let other = w.talk(ProviderId::Local);
+    let before = w.service.asked().len();
+    w.follow_up(other, "What is open?", "A hat.");
+    let sent = w.sent_since(before);
+    assert!(
+        sent.contains("a felt hat") && !sent.contains("4711"),
+        "{sent}"
+    );
+    let another = w.tabs.start_another(talk).unwrap().opens[0].0;
+    let before = w.service.asked().len();
+    w.follow_up(another, "What is open?", "A hat.");
+    assert!(!w.sent_since(before).contains("4711"));
+}
+
+#[test]
+fn a_question_goes_with_the_other_squares_on_screen() {
+    let mut w = Asking::new();
+    w.page("/hats", "a felt hat");
+    let first = w.talk(ProviderId::Local);
+    w.ask(first, AiPrompt::new("When?"), "At noon.");
+    let talk = w.talk(ProviderId::ChatGpt);
+    let docked = w.page("/coats", "a long coat");
+    w.go(StageMove::DockToBar(docked));
+    assert_eq!(w.follow_up(talk, "What is open?", "A hat."), [0; 0]);
+    let sent = w.sent_since(1);
+    // A page, and a conversation with what was said in it; none that does not show.
+    for part in ["a felt hat", "When?", "At noon.", "/hats"] {
+        assert!(sent.contains(part), "{part}: {sent}");
+    }
+    assert!(!sent.contains("a long coat"));
+    let told = w.tabs.tab(talk).unwrap().conversation().unwrap().squares();
+    assert_eq!(told.len(), 2);
+    // Nothing is asked with no words, or with none that anybody sees.
+    for nothing in ["", " \n", "\u{200b}"] {
+        let refused = w.tabs.follow_up(talk, nothing, &Keys).unwrap_err();
+        assert_eq!(refused, AskRefused::Nothing);
+    }
+    assert_eq!(w.service.asked().len(), 2);
+}
+
+#[test]
+fn a_page_that_is_locked_or_left_out_is_not_even_drawn_for_a_question() {
+    let mut w = Asking::new();
+    w.has("/a", "a", &["/b"]);
+    let page = w.visit("/a");
+    let talk = w.talk(ProviderId::Local);
+    // It is fetched ahead, so it changes hands when it is drawn for the first time after its load:
+    // that shows.
+    let bank = PageData::Document(Document::new().block(DocBlock::text("Balance 4711 EUR")));
+    let mut ahead = FrameEncoder::new(StreamFlags::FRAME_ONLY);
+    let header = RouteHeader {
+        target: "/b".into(),
+        capabilities: CapabilityMask::EMPTY,
+    };
+    ahead.push(&Frame::RouteHeader(header)).unwrap();
+    let data = sites::frames::compress(&bank.encode().unwrap());
+    ahead.push(&Frame::Document(data)).unwrap();
+    w.site.answer("/b", Reply::frames(ahead.finish().unwrap()));
+    block_on(w.tabs.tab(page).unwrap().fetch_ahead("/b").unwrap());
+    w.site
+        .answer("/b", Reply::frames(sites::frames::data_page("/b", &bank)));
+    let tab = w.tabs.tab_mut(page).unwrap();
+    let nav = tab.follow_link("/b").unwrap();
+    settle(tab, nav);
+    let drawn = |w: &Asking| {
+        let phase = w.tabs.tab(page).unwrap().frame_phase();
+        matches!(phase, Some(FramePhase::TakenOver(_)))
+    };
+    w.go(StageMove::ToggleLock(page));
+    w.follow_up(talk, "How much?", "Nothing.");
+    w.go(StageMove::ToggleLock(page));
+    w.leave_out(talk, page);
+    w.follow_up(talk, "How much?", "Nothing.");
+    let _ = (w.tabs.chips(talk), w.passage(page, "Balance"));
+    assert!(!drawn(&w));
+    assert!(!w.sent_since(0).contains("4711"));
+    w.leave_out(talk, page);
+    w.follow_up(talk, "How much?", "4711 EUR.");
+    assert!(drawn(&w));
+    assert!(w.sent_since(2).contains("4711"));
 }

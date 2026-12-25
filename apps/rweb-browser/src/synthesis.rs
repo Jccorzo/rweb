@@ -389,6 +389,11 @@ fn answers<'a>(visible: &[AiSquare<'a>]) -> Vec<(AiSquare<'a>, &'a str)> {
     }
 }
 
+/// The tabs whose answers are compared: none, or two at the least.
+pub(crate) fn compared(visible: &[AiSquare<'_>]) -> Vec<u64> {
+    answers(visible).into_iter().map(|(s, _)| s.id).collect()
+}
+
 /// Who compared the answers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ComparedBy {
@@ -837,6 +842,7 @@ impl Consensus {
     /// one of the conversations that are compared leave it out. It is asked of their squares and of
     /// those they were told of, whose text any answer can hold: of one that is, no service is told.
     /// The browser's own comparison sends nothing, and needs none of this.
+    /// [`Tabs::ask_to_compare`](crate::tabs::Tabs::ask_to_compare) says it of the squares on screen.
     pub fn ask(
         &mut self,
         visible: &[AiSquare<'_>],

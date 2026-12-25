@@ -696,12 +696,16 @@ impl BrowserTab {
         }
     }
 
-    /// Begins an empty conversation with `service`, and says whether it did: only in an empty tab
-    /// that was nowhere yet. (A navigation under way has its entry in the history from its start.)
-    // Only the tests begin one so far.
-    #[cfg_attr(not(test), expect(dead_code))]
+    /// Whether the tab is empty and was nowhere yet: what opens in it takes the place of nothing. (A
+    /// navigation under way has its entry in the history from its start.)
+    pub(crate) fn is_blank(&self) -> bool {
+        matches!(self.slot, Slot::Empty) && self.history.entries().is_empty()
+    }
+
+    /// Begins an empty conversation with `service`, and says whether it did: only in a blank tab
+    /// ([`BrowserTab::is_blank`]).
     pub(crate) fn begin_conversation(&mut self, service: AiService) -> bool {
-        if !matches!(self.slot, Slot::Empty) || !self.history.entries().is_empty() {
+        if !self.is_blank() {
             return false;
         }
         self.slot = Slot::Conversation(Box::new(AiConversation::new(service)));
@@ -730,6 +734,35 @@ impl BrowserTab {
             }
             _ => None,
         }
+    }
+
+    /// Whether what the tab shows can have text that the browser reads: a document, an interactive page
+    /// and a conversation do, and what is on its way may. An HTML page, a 3D page, an error and an empty
+    /// tab have none. It goes by what kind each is, and reads nothing.
+    pub(crate) fn may_have_text(&self) -> bool {
+        let shows = !matches!(
+            self.load_state(),
+            LoadState::Blank
+                | LoadState::Crashed { .. }
+                | LoadState::Blocked { .. }
+                | LoadState::Failed {
+                    last_good: false,
+                    ..
+                }
+        );
+        let is_scene = |data: &PageData| matches!(data, PageData::Scene(_));
+        shows
+            && match &self.slot {
+                Slot::Open(t) => match self.guest.borrow().data_shown() {
+                    Some((_, data)) => !is_scene(&data),
+                    None => {
+                        let tab = t.borrow();
+                        let page = tab.state().shown().and_then(|page| tab.data_page(page));
+                        !page.is_some_and(|page| is_scene(&page.data))
+                    }
+                },
+                slot => !matches!(slot, Slot::Web(_)),
+            }
     }
 
     /// Whether an answer is under way in the conversation the tab shows.
