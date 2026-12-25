@@ -168,6 +168,16 @@ pub struct Goes {
     pub squares: usize,
 }
 
+/// What goes to a service that is asked to compare the answers on screen ([`Tabs::ask_to_compare`]),
+/// beside the question they are to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToCompare {
+    /// The tabs of the conversations whose answers it gets: two at the least.
+    pub answers: Vec<TabKey>,
+    /// Whether it gets a passage: the one the question is about.
+    pub passage: bool,
+}
+
 /// Whether the user has square `reader` leave out `square`, wherever the two are and also when that one
 /// was closed.
 fn leaves_out(desks: &Desks, reader: TabKey, square: TabKey) -> bool {
@@ -775,6 +785,18 @@ impl Tabs {
             Some(AiSquare::new(tab, conversation, locked))
         });
         squares.collect()
+    }
+
+    /// What a service gets that is asked to compare the answers on screen: `None` while no two of the
+    /// conversations that were asked the same have answered.
+    pub fn to_compare(&self) -> Option<ToCompare> {
+        let squares = self.ai_squares();
+        let answers = synthesis::compared(&squares);
+        let first = self.tab(*answers.first()?)?.conversation()?.first()?;
+        Some(ToCompare {
+            passage: first.passage.is_some(),
+            answers,
+        })
     }
 
     /// Asks `service` to compare the answers on screen: what the window has to send
