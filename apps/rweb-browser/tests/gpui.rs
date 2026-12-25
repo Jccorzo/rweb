@@ -3330,6 +3330,8 @@ fn every_key_the_browser_binds_is_one_a_page_may_not() {
         "secondary-alt-up",
         "secondary-alt-down",
         "secondary-alt-enter",
+        "f6",
+        "shift-f6",
         "shift-f10",
     ];
     let parse = rweb_view::behaviour::Shortcut::parse;

@@ -8,6 +8,7 @@ use rweb_browser::bsp::{STAGE_PAD_PX, TileRect};
 use rweb_browser::desks::DockEdge;
 
 use super::find::query;
+use super::keyboard::{ring_on_desk, ring_on_pill};
 use super::*;
 
 /// The parts of a header that can be told by their ids, from the left.
@@ -1011,7 +1012,7 @@ async fn each_desk_keeps_its_own_squares(cx: &mut TestAppContext) {
         assert_eq!(read_to(&h, cx, article, 0), read);
         assert_eq!(pills(&h, cx), tabs);
         // With the keyboard too.
-        tab_on_to(&h, cx, ("desk", 1usize));
+        ring_on_desk(&h, cx, 1);
         h.press(cx, "enter", 1);
         assert_eq!((on_screen(&h, cx), active(&h, cx)), (vec![empty], empty));
         assert_eq!(read_to(&h, cx, empty, 0), there);
@@ -1080,7 +1081,7 @@ async fn a_click_on_a_pill_counts_once(cx: &mut TestAppContext) {
     let by_mouse: fn(&Harness, &mut TestAppContext, TabKey) =
         |h, cx, tab| click_on(h, cx, ("pill", tab));
     let by_keyboard: fn(&Harness, &mut TestAppContext, TabKey) = |h, cx, tab| {
-        tab_on_to(h, cx, ("pill", tab));
+        ring_on_pill(h, cx, tab);
         h.press(cx, "enter", 1);
         drawn(h, cx);
     };
@@ -1117,8 +1118,7 @@ async fn a_click_on_a_pill_counts_once(cx: &mut TestAppContext) {
         "it is there already"
     );
     for click_pill in [by_mouse, by_keyboard] {
-        // Without it in the place of the active one of several, which goes to the bar. Tab comes through
-        // the squares to the pills, and leaves the last one active.
+        // Without it in the place of the active one of several, which goes to the bar.
         stage(&h, cx, StageMove::Focus(one));
         click_pill(&h, cx, two);
         assert_eq!(now(&h, cx), (vec![three, two], two));
@@ -1187,12 +1187,9 @@ async fn a_pill_closes_its_own_tab(cx: &mut TestAppContext) {
     h.press(cx, "escape", 1);
     assert_eq!(open(&h, cx), [one, two, docked[2], docked[3]]);
     assert_eq!((on_screen(&h, cx), active(&h, cx)), (vec![one, two], one));
-    // With the keyboard, for which the button shows too.
-    h.frame(cx, |w, cx| w.hover("stage", cx));
-    assert!(!shows(&h, cx, docked[2]));
-    tab_on_to(&h, cx, ("pill-close", docked[2]));
-    assert!(shows(&h, cx, docked[2]));
-    h.press(cx, "enter", 1);
+    // With the keyboard.
+    ring_on_pill(&h, cx, docked[2]);
+    h.press(cx, "delete", 1);
     assert_eq!(open(&h, cx), [one, two, docked[3]]);
     assert_eq!(on_screen(&h, cx), [one, two]);
     // A square, by its button.
@@ -1449,7 +1446,7 @@ async fn a_long_row_of_tabs_scrolls_the_active_one_into_sight(cx: &mut TestAppCo
     // The keyboard brings those into sight that it comes to, and the active one after it.
     stage(&h, cx, StageMove::SetDockEdge(DockEdge::Top));
     stage(&h, cx, StageMove::Solo(last));
-    tab_on_to(&h, cx, ("pill", more[2]));
+    ring_on_pill(&h, cx, more[2]);
     assert!(shows(&h, cx, more[2]) && !shows(&h, cx, last));
     h.press(cx, "secondary-l", 1);
     assert!(shows(&h, cx, last));

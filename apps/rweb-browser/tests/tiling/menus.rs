@@ -6,10 +6,10 @@ use rweb_browser::desks::{Desks, DockEdge};
 use rweb_browser::gpui::ToggleMenu;
 use rweb_flow::selection::{DocPos, SelectionRange};
 
-use super::bar::tab_on_to;
 use super::commands::{act, all_rows, is_drawn, row_with_focus, rows};
 use super::find::query;
 use super::gestures::{in_overlay, typing};
+use super::keyboard::ring_on_pill;
 use super::web_views::{generation, html_squares, native};
 use super::*;
 
@@ -455,26 +455,19 @@ async fn the_key_is_about_what_has_the_keyboard(cx: &mut TestAppContext) {
     choose(&h, cx, "Copy Link");
     assert_eq!(copied(cx), Some(address("/b")));
     assert!(focused(&h, cx, links, "next"), "it has the keyboard again");
-    // A pill, or the button on it. It is not that of the active tab for that.
-    for id in ["pill", "pill-close"] {
-        for edge in [DockEdge::Top, DockEdge::Bottom] {
-            stage(&h, cx, StageMove::SetDockEdge(edge));
-            tab_on_to(&h, cx, (id, draft));
-            h.press(cx, "shift-f10", 1);
-            let (menu, pill) = h.frame(cx, |w, _| {
-                (w.find("about").bounds(), pill(w, draft).bounds())
-            });
-            assert!(!menu.intersects(&pill), "{edge:?}: {menu:?} {pill:?}");
-            assert!((menu.left() - pill.left()).abs() <= px(1.));
-            let title = if desks(&h, cx).is_locked(draft) {
-                "Unlock"
-            } else {
-                "Lock"
-            };
-            choose(&h, cx, title);
-            assert_eq!(desks(&h, cx).is_locked(draft), title == "Lock", "{id}");
-            assert!(!desks(&h, cx).is_locked(links));
-        }
+    // A pill, to which the arrows go. It is not that of the active tab for that.
+    for (edge, title) in [(DockEdge::Top, "Lock"), (DockEdge::Bottom, "Unlock")] {
+        stage(&h, cx, StageMove::SetDockEdge(edge));
+        ring_on_pill(&h, cx, draft);
+        h.press(cx, "shift-f10", 1);
+        let (menu, pill) = h.frame(cx, |w, _| {
+            (w.find("about").bounds(), pill(w, draft).bounds())
+        });
+        assert!(!menu.intersects(&pill), "{edge:?}: {menu:?} {pill:?}");
+        assert!((menu.left() - pill.left()).abs() <= px(1.));
+        choose(&h, cx, title);
+        assert_eq!(desks(&h, cx).is_locked(draft), title == "Lock");
+        assert!(!desks(&h, cx).is_locked(links));
     }
     // Nothing is on an empty stage.
     for tab in tabs {

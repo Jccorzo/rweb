@@ -85,6 +85,10 @@ actions!(
         AskAbout,
         /// Quits the browser.
         Quit,
+        /// Gives the keyboard to the next part of the window.
+        NextPart,
+        /// Gives the keyboard to the part of the window before this one.
+        PreviousPart,
         /// Scrolls an interactive page down by what is in view.
         ScrollOn,
         /// Scrolls an interactive page up by what is in view.
@@ -347,6 +351,8 @@ const fn plain(
 /// The keys that are no commands, in the order they are shown.
 #[rustfmt::skip] // One line for each.
 pub const PLAIN_KEYS: &[PlainKey] = &[
+    plain("f6", "Go to the next part of the window", || Box::new(NextPart)),
+    plain("shift-f6", "Go to the part before it", || Box::new(PreviousPart)),
     plain("escape", "Close what is open", || Box::new(Dismiss)),
     plain("shift-f10", "Open a menu", || Box::new(AskAbout)),
     // An interactive page's: a document has its own, bound to the same keys.
@@ -419,7 +425,7 @@ fn unnamed_keys() -> impl Iterator<Item = &'static str> {
 }
 
 /// Whether the user pressed `keys`.
-fn is_pressed(keys: &str, pressed: &Keystroke, cx: &App) -> bool {
+pub(super) fn is_pressed(keys: &str, pressed: &Keystroke, cx: &App) -> bool {
     keystroke(keys, cx).is_some_and(|k| k.key == pressed.key && k.modifiers == pressed.modifiers)
 }
 
@@ -684,7 +690,7 @@ impl BrowserWindow {
     }
 
     /// Whether that page asks the user for something.
-    fn asks(&self) -> bool {
+    pub(super) fn asks(&self) -> bool {
         let tab = self.front().and_then(|id| self.tabs.tab(id));
         tab.is_some_and(|tab| tab.prompt().is_some())
     }
@@ -728,9 +734,11 @@ impl BrowserWindow {
             || self.key_taken(k, window, cx)
             // While something is dragged there are its own way out and the commands, and nothing is typed.
             || (self.drag.is_moving() && !escapes && !is_of_command(k, cx))
-            || (escapes && self.close_first(window, cx))
+            || (escapes && (self.close_first(window, cx) || self.leave_chrome(window, cx)))
             || self.key_in_overlay(k, window, cx)
             || self.overlay_key(k, window, cx)
+            || self.key_in_bar(k, window, cx)
+            || self.tab_to_prompt(k, window, cx)
     }
 
     /// Key `k` was pressed: whether it is one of [`THERE_AND_BACK`]. What it does waits for the event, which
@@ -915,7 +923,8 @@ impl BrowserWindow {
     // no shortcut does anything: so the focus is always in something that is drawn. Where nothing
     // else can have it, the window's root has it, which stands for the active square while that is
     // the only one; with several, the active square itself does, for Tab goes on from there. Neither
-    // counts as what had the focus in the page: that is what gets it back.
+    // counts as what had the focus in the page: that is what gets it back. A document takes it from
+    // either, as soon as it is there.
 
     /// What has the focus while nothing else does.
     pub(super) fn free_focus(&self) -> FocusHandle {
@@ -926,7 +935,7 @@ impl BrowserWindow {
     }
 
     /// Whether nothing has the focus.
-    fn focus_is_free(&self, window: &Window) -> bool {
+    pub(super) fn focus_is_free(&self, window: &Window) -> bool {
         let square = self.front().and_then(|id| self.ui.get(&id));
         self.focus.is_focused(window) || square.is_some_and(|ui| ui.square_focus.is_focused(window))
     }
@@ -1037,21 +1046,43 @@ impl BrowserWindow {
         self.seen.is_some() && menu_has_focus(&window.context_stack())
     }
 
-    /// The square on screen with the focus in its page area or its address field.
+    /// The square on screen with the focus: in its page area, in its address field, or on anything of the
+    /// browser's that is drawn in it.
     fn square_with_focus(&self, window: &Window, cx: &App) -> Option<TabKey> {
         let mut on_screen = self.tabs.desks().on_screen().into_iter();
         on_screen.find(|id| {
             self.ui.get(id).is_some_and(|ui| {
-                ui.focused(window, cx).is_some() || has_focus(&ui.url, window, cx)
+                ui.focused(window, cx).is_some()
+                    || has_focus(&ui.url, window, cx)
+                    || ui.square_focus.contains_focused(window, cx)
             })
         })
     }
 
-    /// Gives the focus to the square of tab `id` if a move of the stage asked for that and it is the
-    /// active one.
+    /// The page of tab `id` was made for this frame. The active square gets the focus if a move of the stage
+    /// asked for that. And a document has it as soon as it is there and nothing else has, for its keys scroll
+    /// it and select in it; it gives it up with the frame that shows another page.
     pub(super) fn focus_asked(&mut self, id: TabKey, window: &mut Window, cx: &mut Context<Self>) {
-        if self.refocus && id == self.active_id() && !self.is_in_menu(window) {
-            self.give_focus(id, window, cx);
+        if id != self.active_id() || self.is_in_menu(window) {
+            return;
+        }
+        if self.refocus {
+            return self.give_focus(id, window, cx);
+        }
+        let Some(ui) = self.ui.get(&id) else { return };
+        let document = ui.document.focus_handle(cx);
+        if !ui.shows_document() {
+            if document.is_focused(window) {
+                self.take_focus(&self.free_focus(), window, cx);
+            }
+            return;
+        }
+        let is_free = self.focus_is_free(window)
+            && !self.drag.is_moving()
+            // The keyboard is not the window's then.
+            && !self.edit_goes_to_web_view();
+        if is_free {
+            self.take_focus(&document, window, cx);
         }
     }
 
@@ -1525,6 +1556,7 @@ mod tests {
             "secondary-backspace",
             "secondary-z",
             "secondary-enter",
+            "f6",
         ] {
             press(cx, keys);
             assert!(drags(cx), "{keys}");
