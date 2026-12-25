@@ -262,7 +262,9 @@ the user's consent. The prompt is chrome, drawn by the browser outside the page 
 requesting origin and exactly what is asked; a page's elements are clipped to the page area and
 cannot be positioned, so a page can neither cover the prompt nor draw a look-alike where it
 sits. Prompts queue rather than replace one another, are dropped with the page that raised them,
-and an answer to a dropped prompt is ignored. Requests to other origins are asked per origin;
+and an answer to a dropped prompt is ignored. A button answers the prompt it was drawn for and no other:
+a press that began on another one, or on the page, and the second click of a double click answer
+nothing, so a page cannot have one request allowed with a click that was meant for another. Requests to other origins are asked per origin;
 navigation and cross-origin requests need `https://` (plain `http://` only to loopback, for
 development).
 

@@ -4,6 +4,7 @@
 //! does, and what it says of tabs that are not on screen. And what moves: the squares on the stage and
 //! the tabs between it and the bar, on a clock that the tests turn.
 
+use gpui_kit::test::TestEventExt as _;
 use gpui_kit::{Modifiers, ScrollDelta, point};
 use rweb_browser::bsp::{STAGE_PAD_PX, TileRect};
 use rweb_browser::desks::DockEdge;
@@ -71,6 +72,34 @@ fn label(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'static str) ->
 fn push(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'static str) {
     in_square(h, cx, tab, |s, cx| s.click(id, cx));
     rest(h, cx);
+}
+
+/// The button of the mouse is pressed and let go at `at`, whatever is there, with no frame drawn in
+/// between: the `count`th click of those that follow each other as fast as a double click does.
+fn click_at(w: &mut gpui_kit::Window, at: Point<Pixels>, count: usize, cx: &mut App) {
+    let press = MouseDownEvent {
+        button: MouseButton::Left,
+        position: at,
+        click_count: count,
+        ..Default::default()
+    };
+    let release = MouseUpEvent {
+        button: MouseButton::Left,
+        position: at,
+        click_count: count,
+        ..Default::default()
+    };
+    w.dispatch_event(press.to_platform_input(), cx);
+    w.dispatch_event(release.to_platform_input(), cx);
+}
+
+/// Double clicks at `at`: what the first click makes is drawn before the second one.
+fn double_click_at(h: &Harness, cx: &mut TestAppContext, at: Point<Pixels>) {
+    for count in [1, 2] {
+        h.frame(cx, |w, cx| click_at(w, at, count, cx));
+        cx.run_until_parked();
+        drawn(h, cx);
+    }
 }
 
 /// How strong the border around button `id` of square `tab` is: 1 while the keyboard has it.
@@ -261,15 +290,40 @@ async fn the_history_shows_for_the_pointer_and_for_the_keyboard(cx: &mut TestApp
     assert_eq!(path.as_deref(), Some("/draft"));
 }
 
+fn asking(asks: &[Capability]) -> CapabilityMask {
+    let asks = asks.iter();
+    asks.fold(CapabilityMask::EMPTY, |all, ask| all.with(*ask))
+}
+
+/// A window with one page that asks for `asks`, and its tab.
+async fn one_that_asks(
+    cx: &mut TestAppContext,
+    server: &scripted::Server,
+    asks: &[Capability],
+) -> (Harness, TabKey) {
+    let h = open(cx, Rc::new(server.clone()));
+    fixture::serve(server, "/one", "/draft", asking(asks));
+    go(&h, cx, "/one");
+    h.ready(cx).await;
+    drawn(&h, cx);
+    let tab = active(&h, cx);
+    (h, tab)
+}
+
+/// What the page of `tab` was granted.
+fn granted(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> Vec<Capability> {
+    h.update(cx, |w, _| {
+        let grants = w.tabs().tab(tab).unwrap().grants();
+        grants.into_iter().map(|(ask, _)| ask.cap).collect()
+    })
+}
+
 /// Two rows of two squares, the first of them with the least of the room both ways and its page asking
 /// for `asks`; and their tabs. That page has a field, with the caret in it.
 async fn asked_in_a_corner(cx: &mut TestAppContext, asks: &[Capability]) -> (Harness, Vec<TabKey>) {
     let server = scripted::Server::default();
     let h = open(cx, Rc::new(server.clone()));
-    let asks = asks
-        .iter()
-        .fold(CapabilityMask::EMPTY, |all, ask| all.with(*ask));
-    fixture::serve(&server, "/draft", "/draft", asks);
+    fixture::serve(&server, "/draft", "/draft", asking(asks));
     go(&h, cx, "/draft");
     h.ready(cx).await;
     drawn(&h, cx);
@@ -440,6 +494,135 @@ async fn the_next_prompt_begins_anew(cx: &mut TestAppContext) {
         assert_eq!(s.find("prompt-deny").focused(), Some(true));
     });
     assert!(in_sight(&h, cx, corner, "prompt-deny"));
+}
+
+#[gpui_kit::test]
+async fn a_press_on_one_request_does_not_answer_the_next(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    for key in [false, true] {
+        let (h, tab) = one_that_asks(cx, &server, &[Capability::FilePickerRead]).await;
+        let (asked, id) = (
+            label(&h, cx, tab, "prompt"),
+            ANSWERS[if key { 0 } else { 2 }],
+        );
+        let button = at(&h, cx, tab, id).unwrap();
+        let view = h.view.clone();
+        match key {
+            true => h.frame(cx, |w, cx| {
+                view.update(cx, |b, cx| b.focus_prompt(w, cx));
+                w.key_down("enter", false, cx);
+            }),
+            false => mouse(&h, cx, button.center(), MouseButton::Left, true),
+        }
+        // Meanwhile the page goes to another one of its site, which asks for something else in the same
+        // place.
+        let clipboard = asking(&[Capability::ClipboardRead]);
+        fixture::serve_page(&server, "/two", "/draft", clipboard);
+        go(&h, cx, "/two");
+        h.ready(cx).await;
+        let next = label(&h, cx, tab, "prompt");
+        assert_ne!(next, asked);
+        assert_eq!(at(&h, cx, tab, id), Some(button));
+        match key {
+            true => {
+                in_square(&h, cx, tab, |s, _| {
+                    assert_eq!(s.find(id).focused(), Some(true));
+                });
+                h.frame(cx, |w, cx| w.key_up("enter", cx));
+            }
+            false => mouse(&h, cx, button.center(), MouseButton::Left, false),
+        }
+        assert!(granted(&h, cx, tab).is_empty(), "nobody has read it yet");
+        assert!(at(&h, cx, tab, "prompt").is_some(), "nor refused it");
+        assert_eq!(label(&h, cx, tab, "prompt"), next);
+        // A press that begins on it answers it.
+        press_at(&h, cx, button.center());
+        assert!(at(&h, cx, tab, "prompt").is_none());
+        assert_eq!(granted(&h, cx, tab).is_empty(), key);
+    }
+}
+
+#[gpui_kit::test]
+async fn a_double_click_answers_one_request(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let asks = [Capability::ClipboardRead, Capability::FilePickerRead];
+    for id in ANSWERS {
+        let (h, tab) = one_that_asks(cx, &server, &asks).await;
+        let button = at(&h, cx, tab, id).unwrap().center();
+        double_click_at(&h, cx, button);
+        let grants = granted(&h, cx, tab).len();
+        assert_eq!(grants, usize::from(id != ANSWERS[0]), "{id}");
+        assert!(at(&h, cx, tab, "prompt").is_some(), "{id}: one is left");
+        // One more click is meant for that.
+        press_at(&h, cx, button);
+        assert!(at(&h, cx, tab, "prompt").is_none(), "{id}");
+        assert_eq!(granted(&h, cx, tab).len(), 2 * grants, "{id}");
+    }
+}
+
+#[gpui_kit::test]
+async fn an_answer_is_for_the_request_that_shows(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let asks = [Capability::ClipboardRead, Capability::FilePickerRead];
+    let (h, tab) = one_that_asks(cx, &server, &asks).await;
+    let first = label(&h, cx, tab, "prompt");
+    let button = at(&h, cx, tab, "prompt-allow-session").unwrap().center();
+    let view = h.view.clone();
+    h.frame(cx, |w, cx| {
+        // It is answered in another way, and before the next one is drawn comes the click.
+        view.update(cx, |b, cx| {
+            b.answer_prompt(rweb_runtime::caps::Answer::Deny, cx)
+        });
+        click_at(w, button, 1, cx);
+    });
+    assert!(granted(&h, cx, tab).is_empty());
+    assert_ne!(label(&h, cx, tab, "prompt"), first, "the next one waits");
+}
+
+#[gpui_kit::test]
+async fn a_click_on_what_was_granted_takes_that_away_and_nothing_else(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let asks = [
+        Capability::ClipboardRead,
+        Capability::FilePickerRead,
+        Capability::ClipboardWrite,
+    ];
+    let (h, tab) = one_that_asks(cx, &server, &asks).await;
+    for _ in 0..3 {
+        push(&h, cx, tab, "prompt-allow-session");
+    }
+    let all = granted(&h, cx, tab);
+    assert_eq!(all.len(), 3);
+    // The second one of a double click finds the next pill where the first one was.
+    let first = at(&h, cx, tab, "pill-0").unwrap().center();
+    double_click_at(&h, cx, first);
+    assert_eq!(granted(&h, cx, tab), all[1..]);
+    // The first of these goes while the button of the mouse is down on it: what takes its place was not
+    // pressed.
+    let first = at(&h, cx, tab, "pill-0").unwrap().center();
+    mouse(&h, cx, first, MouseButton::Left, true);
+    h.update(cx, |w, cx| w.revoke_pill(0, cx));
+    drawn(&h, cx);
+    mouse(&h, cx, first, MouseButton::Left, false);
+    assert_eq!(granted(&h, cx, tab), all[2..]);
+    // Also when no frame was drawn since.
+    fixture::serve_page(&server, "/two", "/draft", asking(&asks));
+    go(&h, cx, "/two");
+    h.ready(cx).await;
+    while at(&h, cx, tab, "prompt").is_some() {
+        push(&h, cx, tab, "prompt-allow-session");
+    }
+    let all = granted(&h, cx, tab);
+    assert_eq!(all.len(), 3, "{all:?}");
+    let first = at(&h, cx, tab, "pill-0").unwrap().center();
+    let view = h.view.clone();
+    h.frame(cx, |w, cx| {
+        view.update(cx, |b, cx| b.revoke_pill(0, cx));
+        click_at(w, first, 1, cx);
+    });
+    assert_eq!(granted(&h, cx, tab), all[1..]);
+    push(&h, cx, tab, "pill-1");
+    assert_eq!(granted(&h, cx, tab), all[1..2]);
 }
 
 #[gpui_kit::test]

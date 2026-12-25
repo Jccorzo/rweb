@@ -7,8 +7,8 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::Input;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, Div, FontWeight, Point, SharedString, TestSupportExt as _, Window, canvas,
-    div, px, relative, rgba,
+    AnyElement, ClickEvent, Context, Div, FontWeight, Point, SharedString, TestSupportExt as _,
+    Window, canvas, div, px, relative, rgba,
 };
 use rweb_3d::gpui::{ModelSource, Scene3dView};
 use rweb_runtime::TabId;
@@ -17,7 +17,7 @@ use rweb_runtime::tab::TabError;
 use rweb_webview::surface::SurfaceBounds;
 
 use super::theme::{
-    Colors, HEADER_PX, Icon, chrome_button, icon, of_chrome, on_paper, sign_button,
+    Colors, HEADER_PX, Icon, chrome_button, goes_on, icon, of_chrome, on_paper, sign_button,
 };
 use super::{BrowserWindow, TabModels, images, page, scroll};
 use crate::address::{Address, Security};
@@ -612,6 +612,7 @@ impl BrowserWindow {
                 });
             }
         }
+        let asked = prompt.id;
         let [deny, page, session] = ui.prompt_focus.clone();
         let answers = [
             ("prompt-deny", "Deny", Answer::Deny, deny),
@@ -632,48 +633,61 @@ impl BrowserWindow {
             chrome_button(button, says, says, colors)
                 .track_focus(&focus)
                 .border_color(colors.line_strong)
-                .on_click(cx.listener(move |this, _, window, cx| {
+                .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
+                    // The first click of a double click may have answered another request, or have been
+                    // for the page, where this one is now.
+                    if goes_on(click) {
+                        return;
+                    }
                     // Who answers with the keyboard goes on where they were in the page.
-                    this.refocus |= focus.is_focused(window);
-                    this.answer_prompt_of(id, answer, cx);
+                    let has_keyboard = focus.is_focused(window);
+                    this.refocus |= this.answer(asked, answer, cx) && has_keyboard;
                 }))
         });
         let text = SharedString::from(prompt.to_string());
         // The answers are beside the text where that has room for all of them, and else below it.
         let beside = width >= ANSWERS_PX + PROMPT_LETTER_PX * text.chars().count() as f32;
+        let row = div()
+            .id("prompt")
+            .test_support()
+            .aria_label(text.clone())
+            .on_any_mouse_down(cx.listener(|w, _, window, cx| w.chrome_pressed(window, cx)))
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&ui.prompt_scroll)
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .content_start()
+            .items_center()
+            .gap(px(6.))
+            .px(px(10.))
+            .py(px(6.))
+            .bg(colors.raised)
+            .border_b_1()
+            .border_color(colors.line_strong)
+            .text_size(px(13.))
+            // [`FIRST_ANSWER`] is behind it.
+            .child(
+                div()
+                    .id("prompt-text")
+                    .test_support()
+                    .map(|d| match beside {
+                        true => d.mr(px(8.)),
+                        false => d.w_full(),
+                    })
+                    .child(text),
+            )
+            .children(answers);
         Some(
+            // GPUI knows a button by its id and by those of what it is in. So the buttons of another
+            // request are others, and a press that began on one of these does not end on them.
             div()
-                .id("prompt")
-                .test_support()
-                .aria_label(text.clone())
-                .on_any_mouse_down(cx.listener(|w, _, window, cx| w.chrome_pressed(window, cx)))
+                .id(("asked", asked.0))
                 .min_h_0()
-                .overflow_y_scroll()
-                .track_scroll(&ui.prompt_scroll)
                 .flex()
-                .flex_row()
-                .flex_wrap()
-                .content_start()
-                .items_center()
-                .gap(px(6.))
-                .px(px(10.))
-                .py(px(6.))
-                .bg(colors.raised)
-                .border_b_1()
-                .border_color(colors.line_strong)
-                .text_size(px(13.))
-                // [`FIRST_ANSWER`] is behind it.
-                .child(
-                    div()
-                        .id("prompt-text")
-                        .test_support()
-                        .map(|d| match beside {
-                            true => d.mr(px(8.)),
-                            false => d.w_full(),
-                        })
-                        .child(text),
-                )
-                .children(answers)
+                .flex_col()
+                .child(row)
                 .into_any_element(),
         )
     }
@@ -697,21 +711,29 @@ impl BrowserWindow {
     /// The permissions the page of tab `id` has, if there are any: each goes with a click.
     pub(super) fn render_grants(&self, id: TabKey, cx: &mut Context<Self>) -> Option<AnyElement> {
         let colors = self.colors();
-        let grants = self.tabs.tab(id)?.grants();
+        let tab = self.tabs.tab(id)?;
+        let grants = tab.grants();
         if grants.is_empty() {
             return None;
         }
-        let pills = grants.iter().enumerate().map(|(i, (ask, scope))| {
+        let origin = SharedString::from(tab.page_context()?.origin.clone());
+        let pills = grants.into_iter().enumerate().map(|(i, (ask, scope))| {
             let label = format!("Can {ask} ({scope:?}) — revoke");
+            // What it is about, wherever it stands: another one that takes its place was not pressed.
+            let about = SharedString::from(format!("{origin} can {ask}"));
+            let origin = origin.clone();
             let pill = SharedString::from(format!("pill-{i}"));
-            chrome_button(pill, label.clone(), label, colors)
-                .flex_initial()
-                .max_w_full()
+            let pill = chrome_button(pill, label.clone(), label, colors)
                 .rounded(px(11.))
                 .bg(colors.raised)
                 .border_color(colors.line)
                 .text_size(px(11.))
-                .on_click(cx.listener(move |this, _, _, cx| this.revoke_pill_of(id, i, cx)))
+                .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
+                    if !goes_on(click) {
+                        this.revoke(&origin, &ask, cx);
+                    }
+                }));
+            div().id(about).flex_initial().max_w_full().child(pill)
         });
         Some(gives_way(
             div()

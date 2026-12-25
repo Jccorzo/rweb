@@ -922,11 +922,15 @@ dropped, and an answer to it is ignored.
   A page's elements are laid out inside the page area and clipped to it, and their styles have
   no positioning, so a page cannot draw over the prompt or draw something that looks like it
   in its place.
+- An answer is for the request it was given to. A press of a button that begins on one request does
+  nothing when another one has its place by the time it is let go, and neither does the second click of a
+  double click: nobody has read that one yet.
 - It names the origin and what is asked: "http://app.test wants to read your clipboard".
 - **Allow on this page** lasts until the tab leaves the page. **Allow until quit** lasts for the
   origin until the browser exits. **Deny** makes the page's call return an error for the rest of the page's life.
 - Each granted permission shows as a pill under the URL bar. Clicking a pill revokes it at once:
-  the token the page holds stops working and its next call fails.
+  the token the page holds stops working and its next call fails. The second click of a double click
+  revokes nothing more, though another pill may be there by then.
 - Nothing is persisted: grants live in memory.
 
 Clipboard reads and writes go through the window's clipboard; the file picker is the platform's

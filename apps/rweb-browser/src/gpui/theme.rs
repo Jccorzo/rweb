@@ -8,7 +8,7 @@
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    BorderStyle, Bounds, ElementId, Hsla, PathBuilder, Pixels, Rgba, SharedString,
+    BorderStyle, Bounds, ClickEvent, ElementId, Hsla, PathBuilder, Pixels, Rgba, SharedString,
     TestSupportExt as _, Window, canvas, div, outline, point, px, rgba, size,
 };
 
@@ -124,6 +124,13 @@ where
         .on_any_mouse_down(|_, window, _| window.prevent_default())
         .border_1()
         .cursor_pointer()
+}
+
+/// Whether `click` goes on with the one before it, as the second one of a double click does. A button
+/// whose first click puts another one in its place has that one do nothing for the second: nobody has
+/// read it yet.
+pub(super) fn goes_on(click: &ClickEvent) -> bool {
+    click.click_count() > 1
 }
 
 /// The colours of what the browser itself says in the place of a page: dark on paper in both looks, as

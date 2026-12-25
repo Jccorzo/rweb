@@ -942,7 +942,8 @@ Nothing is on crates.io; every crate has `publish = false`.
     come is a line along its edge, and what went wrong stands where the path was;
   - what a page asks for can be read and answered however small its square is: the page area gives way
     to it, and then it scrolls. "Deny" is the first answer. `BrowserWindow::focus_prompt` brings the
-    keyboard to it;
+    keyboard to it. A click answers the request it was made on: one that began on another request, and the
+    second one of a double click, answer nothing. It is the same with the pills that take a permission away;
   - the text of a document is a column of at most 820 pixels in the browser, 760 before.
 - `apps/rweb-browser`: the model of searches and AI services, without a window yet (`docs/BROWSER.md`,
   "Search and AI services"; `docs/SECURITY.md`, "AI services"):
