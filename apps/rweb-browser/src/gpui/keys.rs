@@ -419,7 +419,7 @@ fn unnamed_keys() -> impl Iterator<Item = &'static str> {
 }
 
 /// Whether the user pressed `keys`.
-fn is_pressed(keys: &str, pressed: &Keystroke, cx: &App) -> bool {
+pub(super) fn is_pressed(keys: &str, pressed: &Keystroke, cx: &App) -> bool {
     keystroke(keys, cx).is_some_and(|k| k.key == pressed.key && k.modifiers == pressed.modifiers)
 }
 
@@ -731,6 +731,7 @@ impl BrowserWindow {
             || (escapes && (self.close_first(window, cx) || self.leave_chrome(window, cx)))
             || self.key_in_overlay(k, window, cx)
             || self.overlay_key(k, window, cx)
+            || self.key_in_bar(k, window, cx)
             || self.tab_to_prompt(k, window, cx)
     }
 
