@@ -272,12 +272,13 @@ A paragraph or heading of an interactive page is laid out by the same code, with
 laid out, and the GPUI element `gpui::TextView` draws it with the size, font and colour of the
 text around it (`gpui::HEADING_SCALE` for a heading's level). An embedder lays elements over a
 run, one per line the run is on: the browser's links. There is no selection in it, and it searches
-nothing by itself: `TextView::marks` marks what the embedder found, as byte ranges of the whole text and
-the number of the current one, in the colors of a document's matches. The marks are behind the text and
-over the backgrounds of inline code and what was laid over the runs, and change nothing of the layout; a
-range that goes past the end of the text marks nothing. `TextView::on_current` tells where the current
-one is in the window (its first rectangle), before each frame is painted, for an embedder that scrolls
-to it.
+nothing by itself: `TextView::marks` marks what the embedder found, as byte ranges of the whole text in
+their order and the number of the current one, in the colors of a document's matches. The marks are behind
+the text and over the backgrounds of inline code and what was laid over the runs, and change nothing of
+the layout; a range that goes past the end of the text marks nothing. `TextView::on_placed` tells before
+each frame is painted how the text is laid out and where it is in the window, for an embedder that
+scrolls to a part of it: `TextLayout::rects` says where that is, and `TextLayout::line_below` which line
+is the first from some height on. Of the text and its marks only the lines in view are painted.
 
 ## Known limits
 

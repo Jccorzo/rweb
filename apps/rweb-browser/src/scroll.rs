@@ -42,6 +42,9 @@ pub const LINE: Lu = Lu::whole_px(24);
 /// How much of what is around an element that got the focus is brought into view with it.
 const AROUND: Lu = Lu::whole_px(8);
 
+/// How far a place in the window may be off: a frame draws at whole pixels.
+const ROUNDED: Lu = Lu::whole_px(1);
+
 /// What scrolls: the page, or a scroll container in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum AreaId {
@@ -607,23 +610,31 @@ impl Scrolls {
         moved
     }
 
-    /// Which of `texts` is the first from where the reader is; each is where the last frame drew it,
-    /// with the areas it is in, the innermost first. It is the first the reader has not scrolled past
-    /// in one of its areas: a text ends above the view of that area then, or before it from side to
-    /// side. When they are past every one it is the first of all.
-    pub fn first_ahead<'a>(
-        &self,
-        texts: impl IntoIterator<Item = (Rect, &'a [AreaId])>,
-    ) -> Option<usize> {
-        let mut texts = texts.into_iter().peekable();
-        texts.peek()?;
-        let past = |(at, within): (Rect, &[AreaId])| {
-            within.iter().any(|area| {
-                self.area(*area)
-                    .is_some_and(|a| along(at, a.axis).1 <= along(a.view, a.axis).0)
-            })
-        };
-        Some(texts.position(|text| !past(text)).unwrap_or(0))
+    /// Whether all of what the last frame drew at `rect`, inside the areas `within`, shows in each of
+    /// them.
+    pub fn shows(&self, rect: Rect, within: &[AreaId]) -> bool {
+        within.iter().filter_map(|a| self.area(*a)).all(|a| {
+            let ((from, to), (first, last)) = (along(rect, a.axis), along(a.view, a.axis));
+            from >= first - ROUNDED && to <= last + ROUNDED
+        })
+    }
+
+    /// From which height in the window on the lines of a text are ahead of the reader, which the last
+    /// frame drew at `rect` inside the areas `within`. One they have scrolled past begins above the view
+    /// of one of these. `None` when they are past all of the text: it ends above such a view, or before
+    /// it from side to side.
+    pub fn ahead(&self, rect: Rect, within: &[AreaId]) -> Option<Lu> {
+        let mut from = rect.y;
+        for a in within.iter().filter_map(|a| self.area(*a)) {
+            let (first, _) = along(a.view, a.axis);
+            if along(rect, a.axis).1 <= first {
+                return None;
+            }
+            if a.axis == Axis::Vertical {
+                from = from.max(first - ROUNDED);
+            }
+        }
+        Some(from)
     }
 
     /// The thumb of `area`'s scroll bar: where it begins and how long it is, in the area's view
@@ -1217,8 +1228,9 @@ mod tests {
         assert_eq!(s.offset(AreaId::Node(id(9))), px(0));
     }
 
-    #[test]
-    fn the_first_text_from_where_the_reader_is_is_one_not_scrolled_past() {
+    /// A page area at (0, 50) with 300 pixels to see, and in it a container that scrolls up and down, at
+    /// 100 with 100 pixels, and one from side to side, at (10, 220) with 200.
+    fn areas() -> (Scrolls, AreaId, AreaId) {
         let mut s = Scrolls::new();
         let ops = "create 2 scroll fallback=box\nset 2 max_height=100px\ninsert 1 0 2\n\
                    create 3 scroll fallback=box\nset 3 scroll_axis=horizontal\ninsert 1 1 3\n";
@@ -1227,31 +1239,46 @@ mod tests {
         s.laid(AreaId::Page, rect(0, 50, 400, 300), px(1000));
         s.laid(up, rect(10, 100, 200, 100), px(500));
         s.laid(side, rect(10, 220, 200, 50), px(500));
+        (s, up, side)
+    }
+
+    #[test]
+    fn the_lines_ahead_of_the_reader_begin_in_the_view_or_below() {
+        let (s, up, side) = areas();
         let page = [AreaId::Page];
-        let (in_up, in_side) = ([up, AreaId::Page], [side, AreaId::Page]);
-        let first = |texts: &[(Rect, &[AreaId])]| s.first_ahead(texts.iter().copied());
-        assert_eq!(first(&[]), None);
-
-        // Above the view; ending where that begins; begun above it and still being read; below it.
-        let above = (rect(10, -40, 50, 20), &page[..]);
-        let ends = (rect(10, 30, 50, 20), &page[..]);
-        let read = (rect(10, 31, 50, 20), &page[..]);
-        let below = (rect(10, 5000, 50, 20), &page[..]);
-        assert_eq!(first(&[above, ends, read, below]), Some(2));
-        assert_eq!(first(&[above, below, read]), Some(1), "the first in order");
-        // The reader is past each of them: round to the first.
-        assert_eq!(first(&[above, ends]), Some(0));
-
-        // In a container too, where that is in view itself, and before one from side to side.
-        let gone = (rect(10, 70, 50, 20), &in_up[..]);
-        let here = (rect(10, 110, 50, 20), &in_up[..]);
-        assert_eq!(first(&[gone, here]), Some(1));
-        let gone = (rect(-60, 230, 60, 20), &in_side[..]);
-        let here = (rect(-60, 230, 80, 20), &in_side[..]);
-        assert_eq!(first(&[gone, here, read]), Some(1));
+        // Above the view, and ending where that begins.
+        assert_eq!(s.ahead(rect(10, -40, 50, 20), &page), None);
+        assert_eq!(s.ahead(rect(10, 30, 50, 20), &page), None);
+        // Begun above it: from where the view begins, but for what is lost in rounding.
+        let view = px(50) - ROUNDED;
+        assert_eq!(s.ahead(rect(10, 31, 50, 200), &page), Some(view));
+        assert_eq!(s.ahead(rect(10, 50, 50, 20), &page), Some(px(50)));
+        assert_eq!(s.ahead(rect(10, 5000, 50, 20), &page), Some(px(5000)));
+        // In a container too, where that is in view itself.
+        let within = [up, AreaId::Page];
+        assert_eq!(s.ahead(rect(10, 70, 50, 20), &within), None);
+        let view = px(100) - ROUNDED;
+        assert_eq!(s.ahead(rect(10, 70, 50, 200), &within), Some(view));
         // The page went past one that its container has not come to yet.
-        let both = (rect(10, 20, 50, 20), &in_up[..]);
-        assert_eq!(first(&[both, below]), Some(1));
+        assert_eq!(s.ahead(rect(10, 20, 50, 20), &within), None);
+        // One that is cut from side to side begins where it does.
+        let within = [side, AreaId::Page];
+        assert_eq!(s.ahead(rect(-60, 230, 60, 20), &within), None);
+        assert_eq!(s.ahead(rect(-60, 230, 80, 20), &within), Some(px(230)));
+    }
+
+    #[test]
+    fn what_shows_does_so_in_every_area_it_is_in() {
+        let (s, up, side) = areas();
+        let page = [AreaId::Page];
+        assert!(s.shows(rect(10, 50, 50, 20), &page));
+        assert!(s.shows(rect(10, 330, 50, 20), &page));
+        assert!(!s.shows(rect(10, 45, 50, 20), &page));
+        assert!(!s.shows(rect(10, 335, 50, 20), &page));
+        assert!(!s.shows(rect(10, 45, 50, 400), &page));
+        assert!(!s.shows(rect(10, 190, 50, 20), &[up, AreaId::Page]));
+        assert!(s.shows(rect(10, 230, 50, 20), &[side, AreaId::Page]));
+        assert!(!s.shows(rect(190, 230, 50, 20), &[side, AreaId::Page]));
     }
 
     #[test]

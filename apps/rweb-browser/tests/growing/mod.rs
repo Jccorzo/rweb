@@ -242,3 +242,43 @@ async fn going_back_to_an_article_waits_for_the_place_it_was_left_at(cx: &mut Te
         }
     }
 }
+
+/// Who goes to a match while the place an article was left at has not come yet is there from then on,
+/// also where that match was in view already.
+#[gpui_kit::test]
+async fn the_rest_of_an_article_leaves_the_reader_at_the_match_gone_to(cx: &mut TestAppContext) {
+    use rweb_runtime::limits::MemoryLimits;
+    let server = scripted::Server::default();
+    // No page but the one shown is kept: going back loads it again.
+    let limits = RuntimeLimits::DEFAULT.with_memory(MemoryLimits::new(1, 64 << 20));
+    let h = open_limited(cx, Rc::new(server.clone()), limits);
+    let parts = scripted::content_parts("/long", &article(), &[40]);
+    server.answer("/long", scripted::Answer::frames(&parts.concat()));
+    go(&h, cx, "/long");
+    h.ready(cx).await;
+    let top = rweb_flow::fenwick::ScrollAlign::Top;
+    flow(&h, cx, |d| {
+        d.flow_mut().reveal(1500, Lu::ZERO, Lu::ZERO, top)
+    });
+    drawn(&h, cx);
+    server.answer("/b", scripted::Answer::frames(&doc_bytes("/b", "B")));
+    h.update(cx, |w, cx| w.click_link("/b", cx));
+    h.ready(cx).await;
+    let (answer, pipe) = scripted::Answer::fed();
+    server.answer("/long", answer);
+    h.update(cx, |w, cx| w.back(cx));
+    pipe.push(&parts[0]);
+    pipe.push(&parts[1]);
+    arrived(&h, cx, 40).await;
+    h.press(cx, "secondary-f", 1);
+    h.types(cx, "box 2:");
+    assert_eq!(h.found(cx), (1, Some(0)));
+    let seen = drawn(&h, cx).1;
+    assert!(seen.contains(&2));
+    for part in &parts[2..] {
+        pipe.push(part);
+    }
+    h.ready(cx).await;
+    assert_eq!(h.found(cx), (1, Some(0)));
+    assert_eq!(drawn(&h, cx).1, seen);
+}

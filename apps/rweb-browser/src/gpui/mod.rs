@@ -123,7 +123,7 @@ use crate::bsp::StageLayout;
 use crate::desks::{DockEdge, StageMove};
 use crate::devtools::{Devtools, DevtoolsEvent, bytes_text};
 use crate::embedder::BrowserEmbedder;
-use crate::find::PageMatch;
+use crate::find::PageFind;
 use crate::scroll::Key;
 use crate::tab::{BrowserTab, Revision, Slot};
 use crate::tabs::Tabs;
@@ -323,10 +323,8 @@ struct TabUi {
     /// The place in the document gone back to that has not arrived yet: it is scrolled to once it
     /// has, unless the user scrolls before. Moved by [`TabUi::show_document`].
     awaited: Option<ScrollAnchor>,
-    /// What find found in the interactive page shown, as it marks it there ([`TabUi::mark`]).
-    marks: Vec<PageMatch>,
-    /// Which of the marks is the current match.
-    at_mark: Option<usize>,
+    /// What find found in the interactive page shown, as it is marked there, and where it is in that.
+    find: PageFind,
     /// The focus of its elements.
     focus: scroll::PageFocus,
     /// What the last frame drew of its dialogs, popovers and menus.
@@ -355,7 +353,7 @@ impl TabUi {
         self.images.clear();
         self.focus.clear();
         self.scrolls = None;
-        self.unmark();
+        self.find = PageFind::default();
         self.awaited = None;
         self.overs.begin();
         self.tips.take();
@@ -386,6 +384,8 @@ impl TabUi {
                 PageOutput::Scene(_) | PageOutput::Element(_) => return,
             }
             if new_page.is_some() {
+                // No match of the page before is one of this, though both may have the same block.
+                d.find_to(None, cx);
                 d.flow_mut().scroll_to(Lu::ZERO);
             } else if d.flow().scroll_offset() != Lu::ZERO {
                 *awaited = None;
@@ -465,6 +465,8 @@ pub struct BrowserWindow {
     embedder: Rc<BrowserEmbedder>,
     picker: Rc<dyn FilePicker>,
     find_input: Entity<InputState>,
+    /// Where find goes once the frame is drawn that says where things are ([`BrowserWindow::go`]).
+    find_goes: Vec<find::Goes>,
     devtools: Devtools,
     look: Look,
     /// The window's root.
@@ -548,6 +550,7 @@ impl BrowserWindow {
             embedder,
             picker,
             find_input,
+            find_goes: Vec::new(),
             devtools: Devtools::Closed,
             look: Look::default(),
             focus: cx.focus_handle(),
@@ -842,8 +845,7 @@ impl BrowserWindow {
                     links: page::LinksInView::default(),
                     scrolls: None,
                     awaited: None,
-                    marks: Vec::new(),
-                    at_mark: None,
+                    find: PageFind::default(),
                     focus: scroll::PageFocus::default(),
                     overs: overlay::Overs::default(),
                     tips: overlay::SharedTips::default(),

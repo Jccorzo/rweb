@@ -944,7 +944,8 @@ Nothing is on crates.io; every crate has `publish = false`.
     square, or that it was not searched, as an HTML page or a 3D scene. The row says which hit of how many
     is the current one, and how many pages were left out. Enter goes from match to match through all of
     them. While the user types only the active
-    square scrolls. `BrowserWindow::find_text`, `find_step` and `close_find` do the same for a program.
+    square scrolls, and a word is found where its first letters were. `BrowserWindow::find_text`,
+    `find_step` and `close_find` do the same for a program.
     The row is left out where a prompt could not be answered beside it (`Tabs::find_gives_way`);
   - what is found in an interactive page is marked in its texts and moves nothing there. A match gone to
     comes into view through every container it is in, and stays the current one while the page changes
@@ -955,7 +956,7 @@ Nothing is on crates.io; every crate has `publish = false`.
     for them;
   - `find::search_text` searches one text as a document is searched;
   - `gpui::TextView::marks` marks parts of a text outside a document as matches, and
-    `TextView::on_current` tells where the current one is;
+    `TextView::on_placed` tells how the text is laid out and where it is in the window;
   - `DocumentFlow::end_drag` ends a drag whose release the view does not hear, since it is not drawn any
     more: the selection stays, and no link is followed;
   - `DocumentFlowEvent::LinkClicked` has `split`: the link was clicked with the middle button, which did

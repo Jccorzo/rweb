@@ -69,7 +69,7 @@ use super::images::{Look, PageImages};
 use super::marks::{Marks, Words};
 use super::overlay::{Layer, Overs, Said, SharedTips, Tipped, Told, Where};
 use super::scroll::{Area, Around, PageFocus, PageScrolls, to_px};
-use crate::find::PageMatch;
+use crate::find::PageFind;
 use crate::page::{
     BoxStyle, Draw, Flow, Justify, PageFrame, RunLooks, StateLooks, columns, draw, item_mark, runs,
     text_under,
@@ -415,8 +415,8 @@ pub(super) struct Drawn<'a> {
     pub(super) tips: &'a SharedTips,
     /// The node whose tooltip shows, if it has one.
     pub(super) tip: Option<NodeId>,
-    /// What find found in it, and which of that is the current match, while find is open.
-    pub(super) found: Option<(&'a [PageMatch], Option<usize>)>,
+    /// What find found in it, and where it is in that, while find is open.
+    pub(super) found: Option<&'a PageFind>,
 }
 
 /// A page's elements.
@@ -456,7 +456,7 @@ pub(super) fn element(
             .filter(|(_, o)| o.kind != OverlayKind::Dialog)
             .flat_map(|(_, o)| [o.anchor, o.opener])
             .collect(),
-        marks: (drawn.found).map(|(matches, current)| Marks::new(matches, current, drawn.scrolls)),
+        marks: (drawn.found).map(|found| Marks::new(found, drawn.scrolls)),
     };
     if let Some(root) = tree.root() {
         page.node(tree, root, &mut out);

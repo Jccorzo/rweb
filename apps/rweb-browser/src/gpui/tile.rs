@@ -116,6 +116,8 @@ impl BrowserWindow {
         let new_page = ui.shown != shown && continued.is_none();
         if let Some(moved) = &continued {
             ui.inputs.follow(moved);
+            // Any of its nodes may be another one now, whatever its number.
+            ui.find.go_to(None);
             if let Some(scrolls) = &ui.scrolls {
                 scrolls.restarted();
             }
@@ -224,7 +226,7 @@ impl BrowserWindow {
                     overs: &ui.overs,
                     tips: &ui.tips,
                     tip,
-                    found: finding.then_some((&ui.marks[..], ui.at_mark)),
+                    found: finding.then_some(&ui.find),
                 };
                 let around = scroll::Around {
                     scrolls: scrolls.clone(),

@@ -21,7 +21,7 @@ use rweb_browser::desks::{
 };
 use rweb_browser::embedder::BrowserEmbedder;
 use rweb_browser::find::{
-    NotSearched, STAGE_FIND, Searched, StageFind, StageFindEvent, StageSearch, find_in_page,
+    NotSearched, STAGE_FIND, Searched, StageFind, StageFindEvent, StageSearch, StepTo, find_in_page,
 };
 use rweb_browser::flight::FlightDir;
 use rweb_browser::tab::{BrowserTab, PageOutput, PageView, Slot};
@@ -599,10 +599,20 @@ fn a_find_goes_through_every_square_on_screen() {
     assert_eq!(tabs.find_label(), "3 hits · 2 squares");
     assert_eq!(tabs.found_in(4).unwrap().matches, 1);
     // The next match is in the active square, until one was gone to.
-    assert_eq!(tabs.find_step(true), Some((4, 0)));
+    assert_eq!(tabs.find_step(true), Some((4, StepTo::FromHere)));
     go(&mut tabs, StageMove::Focus(2));
-    assert_eq!(tabs.find_step(true), Some((2, 0)));
-    assert_eq!(tabs.find_step(false), Some((2, 1)));
+    assert_eq!(tabs.find_step(false), Some((2, StepTo::FromHere)));
+    let mut gone_to = late.clone();
+    gone_to.revision = tabs.tab(2).unwrap().revision();
+    tabs.apply_find(StageFindEvent::Summary {
+        search: gone_to,
+        searched: Searched::Found(FindSummary {
+            matches: 2,
+            current: Some(0),
+        }),
+    });
+    assert_eq!(tabs.find_step(true), Some((2, StepTo::Match(1))));
+    assert_eq!(tabs.find_step(false), Some((4, StepTo::Match(0))));
 
     // One that comes on the screen is searched, one that goes does not count.
     let pull = StageMove::PullToStage {

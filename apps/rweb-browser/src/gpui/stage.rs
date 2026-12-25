@@ -232,6 +232,7 @@ impl BrowserWindow {
         }
         // What the pages show now is searched before the browser's rows say what was found.
         self.search_stage(cx);
+        self.go_after_frame(window, cx);
         let squares: Vec<AnyElement> = pages
             .into_iter()
             .map(|(id, place, page)| self.render_square(id, place, page, window, cx))

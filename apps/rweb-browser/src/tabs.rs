@@ -25,7 +25,7 @@ use crate::ahead::{Ahead, MayGo, NotAhead};
 use crate::bsp::TileRect;
 use crate::desks::{ContextRefused, Desks, StageEffect, StageMove, StageRefused};
 use crate::embedder::BrowserEmbedder;
-use crate::find::{Searched, StageFind, StageFindEvent, StageHits, StageSearch};
+use crate::find::{Searched, StageFind, StageFindEvent, StageHits, StageSearch, StepTo};
 use crate::flight::{FlightDir, flights};
 use crate::tab::{BrowserTab, LoadState, Nav, Revision, Slot};
 use crate::web::{TabKey, WebProfile, WebSurfaces};
@@ -243,7 +243,7 @@ impl Tabs {
 
     /// The match the find through the stage goes to next, or before that when not `forward`, and
     /// the square it is in ([`StageFind::step`]).
-    pub fn find_step(&self, forward: bool) -> Option<(TabKey, usize)> {
+    pub fn find_step(&self, forward: bool) -> Option<(TabKey, StepTo)> {
         let active = self.desks.current().active();
         self.find.step(forward, active, &self.shown())
     }

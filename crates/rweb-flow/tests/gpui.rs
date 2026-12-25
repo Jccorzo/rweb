@@ -984,7 +984,7 @@ struct Marked {
     /// Where each mark starts and ends.
     marks: Vec<(u32, u32)>,
     current: Option<usize>,
-    /// Where the text was told that the current mark is.
+    /// Where the current mark is, by where the text said to be.
     told: std::rc::Rc<std::cell::RefCell<Vec<Bounds<Pixels>>>>,
 }
 
@@ -995,6 +995,8 @@ impl Render for Marked {
         use gpui_kit::TestSupportExt as _;
         use rweb_flow::flat::style::{CODE, LINK};
         let told = self.told.clone();
+        let current = self.current.and_then(|c| self.marks.get(c)).copied();
+        let to_px = |l: Lu| px(l.to_px());
         let runs = [("One ", 0), ("code", CODE), ("\n", 0), ("link", LINK)];
         let text = TextView::new(&self.views, None, runs)
             .over(3, |_, s| {
@@ -1002,7 +1004,13 @@ impl Render for Marked {
                 red.into_any_element()
             })
             .marks(self.marks.iter().map(|m| m.0..m.1), self.current)
-            .on_current(move |at, _, _| told.borrow_mut().push(at));
+            .on_placed(move |text, at, _, _| {
+                let first = current.and_then(|(from, to)| text.rects(from..to).first().copied());
+                told.borrow_mut().extend(first.map(|r| {
+                    let place = at + point(to_px(r.x), to_px(r.y));
+                    Bounds::new(place, size(to_px(r.w), to_px(r.h)))
+                }));
+            });
         let text = div().id("text").test_support().child(text);
         div().p(px(20.)).flex().child(text)
     }
