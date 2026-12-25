@@ -190,22 +190,39 @@ cluster boundary (positions are snapped when made).
     on character boundaries of the original text (a query cannot match half of the two
     characters `İ` lowercases to).
   The folded copies of a block's text are made on first use and kept with the index.
+- The description of an image is not searched, as it is in no passage (`Flow::selected_passage`): the
+  image is drawn over it, so a match there is one that nobody sees. It is not before the image is there
+  either, so that nothing changes with that. Its caption is searched.
+- At most `find::MAX_MATCHES` matches are kept, the first there are: one letter can be found more often
+  than there is any use for, and who wrote the document decides how often. `find::search_text` searches
+  one text by the same rules, for a caller whose texts are no document.
 - State: `Finder` holds `Idle`, `Pending { ticket, shown }` (the previous matches stay
   highlighted), or `Ready { query, options, document, matches, current }`. Each query bumps a
   generation; `search(index, ticket)` is a pure function that can run anywhere; `apply` takes
   only the newest ticket's results for the current document and reports anything else as
   `Stale`. A query that extends the previous one (same mode, same document) only re-checks the
-  previous match starts. Results come without a current match: going to one is a step of its own.
+  previous match starts, unless there may be more of them than were kept, or the query goes on inside of
+  one character of the text (`i` is no match of `İ`, and `i̇` is one). Results come without a current
+  match: going to one is a step of its own.
 - `Flow::mark_find` marks the matches of a query and does nothing else: none is the current one, and
   nothing scrolls. For the query it has already it only answers its summary, and the current match and
   the place stay. An empty query clears.
-- `Flow::find_from_here` goes to the first match at or after the block at the top of the view, or else
-  to the first of all; `Flow::find_to` goes to a match by its number, and with `None`, or a number there
-  is no match for, none is the current one and nothing scrolls. `Flow::find` marks and goes to the first
-  from here. Next and previous wrap. Going to a match centers it (`Flow::reveal`).
+- `Flow::find_from_here` goes to the first match from where the reader is, for who types a query. While
+  the last match gone to is in view that is the place it begins at, whatever query it was one of, also
+  when the query was cleared since (`Finder::place`): so a word is found where its first letters were, and
+  typing never walks back. Else it is the first line that is in view, all of it, also in the middle of a
+  long text: a match above it is one the reader has passed. After the last match comes the first of all.
+  A match in view already scrolls nothing; any other is centered (`Flow::reveal`). `Flow::find` marks and
+  goes to the first from here.
+- `Flow::find_to` goes to a match by its number and centers it. With `None`, or a number there is no match
+  for, none is the current one, nothing scrolls, and there is no place to go on from.
+- Next and previous wrap, and center too. While no match is the current one they go from the reader's
+  place, the first line in view: to the first match from there, and to the one before that.
 - Matches are highlighted with the theme's `find_match` and `find_current` colors. From back to front a
-  block is painted as: its backgrounds, those of inline code, the matches, the selection, the text with
-  its underlines.
+  text is painted as: the backgrounds of inline code, the matches, the current one, the selection, the
+  text with its underlines. So the current match is seen whole where others overlap it. What a frame does
+  for them is about the lines in view, however long the text is and however much was found, and nothing is
+  marked where the text of a cell is cut.
 
 ## The GPUI element
 

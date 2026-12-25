@@ -953,6 +953,7 @@ Nothing is on crates.io; every crate has `publish = false`.
   - `Flow` and `DocumentFlow`: `mark_find` marks what is found and scrolls nothing, `find_from_here` goes to
     the first match from where the reader is, and `find_to` to one by its number. The view sends no event
     for them;
+  - `find::search_text` searches one text as a document is searched;
   - `gpui::TextView::marks` marks parts of a text outside a document as matches, and
     `TextView::on_current` tells where the current one is;
   - `DocumentFlow::end_drag` ends a drag whose release the view does not hear, since it is not drawn any
@@ -998,7 +999,15 @@ Nothing is on crates.io; every crate has `publish = false`.
   is searched for, and `Tabs::found_in` and `Tabs::find_label` what was found.
 - `rweb-flow`: a new document while a find is active keeps the current match, when its block stayed, and
   the place: `set_document` scrolled to a match. `Finder::apply` takes no block to start from and leaves
-  no match current, and `TextLayout::paint` takes the marks to paint behind the text.
+  no match current, and `TextLayout::paint` takes the matches to mark behind the text, and what of its
+  height to paint.
+- `rweb-flow`: find goes on from the match it is at while that is in view, and else from the first line in
+  view: with every letter typed it scrolled back by half a view, and in a long block to its beginning. The
+  next match is from there too while none is the current one; it was the first of the document.
+  `Finder::first_from` takes a `DocPos`.
+- `rweb-flow`: at most `find::MAX_MATCHES` matches are kept, and the descriptions of images are not
+  searched. A frame marks what is in view, not all that was found or selected in a long block, the current
+  match over those that overlap it, and nothing where a cell's text is cut.
 - `apps/rweb-browser`: a document's images are fetched and drawn; they were boxes with their
   description. `rweb-runtime`: `transport::asset_url` takes paths as long as a navigation's.
 - `rweb-view`: `html::attrs` takes the tree and a node id; a producer sends the fallback a

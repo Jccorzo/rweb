@@ -424,7 +424,10 @@ fn a_find_that_answers_its_caller_sends_no_event(cx: &mut TestAppContext) {
     let events = |cx: &mut TestAppContext| cx.read(|cx| handle.read(cx).unwrap().events.clone());
     assert_eq!(events(cx), []);
     // The view's own do send theirs.
-    let own: Find = |v, cx| v.find("the", FindOptions::default(), cx);
+    let own: Find = |v, cx| {
+        v.flow_mut().scroll_to(Lu::ZERO);
+        v.find("the", FindOptions::default(), cx)
+    };
     assert_eq!(does(cx, own), (Some(0), true));
     let sent = events(cx);
     assert!(

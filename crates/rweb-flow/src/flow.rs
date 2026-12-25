@@ -39,7 +39,14 @@
 //! Marking and going to a match are two things. [`Flow::mark_find`] marks every match of a query and
 //! leaves the reader where they are; [`Flow::find_from_here`] and [`Flow::find_to`] make one of them
 //! the current match and bring it into view. [`Flow::find`] does both.
+//!
+//! Who types a query goes on from the match they are at, so a word is found where its first letters
+//! were: from there while it is in view, and else from the reader's place. That is the first line all
+//! of which is in view, also in the middle of a long text: a match above it is one the reader has
+//! passed. What is in view already is gone to without scrolling. While no match is the current one, the
+//! next and the previous are so from the reader's place too.
 
+use core::ops::Range;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -58,7 +65,7 @@ use crate::selection::{
     DocPos, Granularity, Selection, SelectionRange, copy_markdown, copy_text, passage_text,
 };
 use crate::shaper::{CacheStats, ShapeCache, Shaper};
-use crate::theme::{Color, Theme};
+use crate::theme::{Color, Colors, Theme};
 use crate::units::{Lu, Rect};
 
 /// Receives what to paint, in viewport coordinates (origin at the view's top-left).
@@ -568,7 +575,6 @@ impl<S: Shaper> Flow<S> {
         let scroll = self.virt.scroll_offset();
         let cx = self.column_x();
         let selection = self.selection.non_empty();
-        let matches = self.finder.matches();
         let current = self.finder.current();
         for b in self.visible_blocks() {
             let Some(layout) = self.layouts.get(&b) else {
@@ -580,27 +586,23 @@ impl<S: Shaper> Flow<S> {
                 stats.quads += 1;
                 painter.quad(r.offset(cx, top), *c);
             }
-            // Find highlights, then the selection, behind the text.
-            let mut marks = Vec::new();
-            let first = matches.partition_point(|m| m.block < b);
-            for (i, m) in matches[first..]
-                .iter()
-                .enumerate()
-                .take_while(|(_, m)| m.block == b)
-            {
-                let color = self.theme.colors.found(current == Some(first + i));
-                let rects = block_rects(layout, m.range.clone());
-                marks.extend(rects.into_iter().map(|r| (r, color)));
-            }
-            if let Some(sel) = selection {
-                let len = self.index.blocks[b].text.len() as u32;
-                if let Some(r) = sel.block_range(b, len) {
-                    let color = self.theme.colors.selection;
-                    let rects = block_rects(layout, r);
-                    marks.extend(rects.into_iter().map(|r| (r, color)));
-                }
-            }
-            paint_paras(&layout.paras, &marks, cx, top, vh, painter, &mut stats);
+            let len = self.index.blocks[b].text.len() as u32;
+            let of_block = self.finder.matches_in(b);
+            let marks = Marks {
+                current: current.and_then(|c| c.checked_sub(of_block.start)),
+                found: &self.finder.matches()[of_block],
+                selected: selection.and_then(|s| s.block_range(b, len)),
+                colors: &self.theme.colors,
+            };
+            paint_paras(
+                &layout.paras,
+                &marks,
+                cx,
+                top,
+                Lu::ZERO..vh,
+                painter,
+                &mut stats,
+            );
             for (r, src) in &layout.images {
                 painter.image(r.offset(cx, top), src);
             }
@@ -810,7 +812,7 @@ impl<S: Shaper> Flow<S> {
     }
 
     /// Takes search results; results for an older ticket or document are [`Stale`]. The
-    /// current match is the first from the top of the viewport, scrolled into view.
+    /// current match is the first from where the reader is ([`Flow::find_from_here`]).
     pub fn apply_find(&mut self, results: FindResults) -> Result<FindSummary, Stale> {
         if results.document != self.generation {
             return Err(Stale);
@@ -819,7 +821,8 @@ impl<S: Shaper> Flow<S> {
         Ok(self.find_from_here())
     }
 
-    /// Searches for `query` now and jumps to the first match from the top of the viewport.
+    /// Searches for `query` now and goes to the first match from where the reader is
+    /// ([`Flow::find_from_here`]).
     pub fn find(&mut self, query: &str, options: FindOptions) -> FindSummary {
         self.search_now(query, options);
         self.find_from_here()
@@ -844,11 +847,56 @@ impl<S: Shaper> Flow<S> {
         self.find_summary()
     }
 
-    /// Goes to the first match at or after the block at the top of the viewport, or else to the
-    /// first of all: it is the current one, scrolled into view.
+    /// Goes to the first match from where the reader is: it is the current one, and comes into view.
+    /// They are at the last match gone to while that is in view, whatever query it was one of, and the
+    /// first is the one that begins there or after it. Else they are at the first line that is in view,
+    /// all of it. After the last match comes the first of all. One in view already scrolls nothing.
     pub fn find_from_here(&mut self) -> FindSummary {
-        let first = self.finder.first_from(self.virt.anchor().block);
-        self.find_to(first)
+        let at = self.finder.place().filter(|at| self.is_in_view(*at));
+        let to = match at {
+            Some(at) => self.finder.first_from(at),
+            None => self.first_ahead(),
+        };
+        if let Some(to) = to {
+            self.finder.go_to(Some(to));
+            if !self.finder.place().is_some_and(|at| self.is_in_view(at)) {
+                self.scroll_to_current_match();
+            }
+        }
+        self.find_summary()
+    }
+
+    /// The first match on the first line that is in view, all of it, or below; else the first of all.
+    fn first_ahead(&mut self) -> Option<usize> {
+        let ScrollAnchor { block, offset } = self.virt.anchor();
+        let of_block = self.finder.matches_in(block);
+        if !of_block.is_empty() {
+            let layout = self.layout(block);
+            // The cells of a row are beside each other: each text has a first line of its own.
+            for p in layout.paras.iter().filter(|p| p.segment.is_some()) {
+                let Some(line) = line_below(p, offset) else {
+                    continue;
+                };
+                let (from, to) = (p.base + line.bytes.start, p.base + p.shaped.text_len);
+                let first = self.finder.first_from(DocPos::new(block, from));
+                let start = first.and_then(|n| self.finder.matches().get(n));
+                let start = start.filter(|m| m.block == block).map(|m| m.range.start);
+                if start.is_some_and(|start| (from..=to).contains(&start)) {
+                    return first;
+                }
+            }
+        }
+        self.finder.first_from(DocPos::new(block + 1, 0))
+    }
+
+    /// Whether the line `at` is on is in view, all of it. Nothing is laid out for a place far from it.
+    fn is_in_view(&mut self, at: DocPos) -> bool {
+        if !self.visible_blocks().contains(&at.block) {
+            return false;
+        }
+        let (y, height) = self.line_at(at);
+        let top = self.virt.block_top(at.block) + y - self.virt.scroll_offset();
+        top >= Lu::ZERO && top + height <= self.virt.viewport_height()
     }
 
     /// Goes to match `to`: it is the current one, scrolled into view. With `None`, or when there is
@@ -868,15 +916,26 @@ impl<S: Shaper> Flow<S> {
         }
     }
 
-    /// The next match (wrapping), scrolled into view.
+    /// The next match (wrapping), scrolled into view. While none is the current one it is the first
+    /// from the reader's place on, which is the first line in view.
     pub fn find_next(&mut self) -> FindSummary {
-        self.finder.step(true);
+        if self.finder.current().is_some() {
+            self.finder.step(true);
+        } else {
+            let first = self.first_ahead();
+            self.finder.go_to(first);
+        }
         self.scroll_to_current_match();
         self.find_summary()
     }
 
-    /// The previous match (wrapping), scrolled into view.
+    /// The previous match (wrapping), scrolled into view. While none is the current one it is the last
+    /// above the first line in view.
     pub fn find_previous(&mut self) -> FindSummary {
+        if self.finder.current().is_none() {
+            let first = self.first_ahead();
+            self.finder.go_to(first);
+        }
         self.finder.step(false);
         self.scroll_to_current_match();
         self.find_summary()
@@ -903,23 +962,25 @@ impl<S: Shaper> Flow<S> {
     }
 
     fn scroll_to_current_match(&mut self) {
-        let Some(m) = self.current_match().cloned() else {
+        let Some(at) = self.current_match().map(FindMatch::start) else {
             return;
         };
-        let layout = self.layout(m.block);
-        let (y, h) = layout
-            .paras
-            .iter()
-            .filter(|p| p.segment.is_some())
-            .find(|p| {
-                let seg = p.base..p.base + p.shaped.text_len;
-                seg.contains(&m.range.start) || seg.end == m.range.start
-            })
-            .map_or((Lu::ZERO, layout.height), |p| {
-                let l = &p.lines.lines[p.lines.line_of_offset(m.range.start - p.base)];
-                (p.y + l.top, l.height)
-            });
-        self.reveal(m.block, y, h, ScrollAlign::Center);
+        let (y, h) = self.line_at(at);
+        self.reveal(at.block, y, h, ScrollAlign::Center);
+    }
+
+    /// Where the line with the letter at `at` begins in its block, and how high it is.
+    fn line_at(&mut self, at: DocPos) -> (Lu, Lu) {
+        let layout = self.layout(at.block);
+        let mut texts = layout.paras.iter().filter(|p| p.segment.is_some());
+        let of_text = texts.find(|p| (p.base..=p.base + p.shaped.text_len).contains(&at.offset));
+        of_text.map_or((Lu::ZERO, layout.height), |p| {
+            // Where a line ends the letter there is the first of the next one.
+            let lines = &p.lines.lines;
+            let line = lines.partition_point(|l| l.bytes.end <= at.offset - p.base);
+            let l = &lines[line.min(lines.len() - 1)];
+            (p.y + l.top, l.height)
+        })
     }
 
     /// Scrolls so that `height` at `y` in `block` is in view, aligned by `align`. Blocks that
@@ -949,51 +1010,146 @@ impl<S: Shaper> Flow<S> {
 }
 
 /// Rectangles (block coordinates) covering bytes `range` of a block's text.
-pub(crate) fn block_rects(layout: &BlockLayout, range: core::ops::Range<u32>) -> Vec<Rect> {
+pub(crate) fn block_rects(layout: &BlockLayout, range: Range<u32>) -> Vec<Rect> {
+    let texts = layout.paras.iter();
+    texts
+        .flat_map(|p| rects_on(p, 0..p.lines.lines.len(), &range))
+        .collect()
+}
+
+/// Rectangles (block coordinates) covering what `lines` of `p` have of bytes `range` of its block's
+/// text, as far as that is painted.
+fn rects_on(p: &ParaBox, lines: Range<usize>, range: &Range<u32>) -> Vec<Rect> {
     let mut out = Vec::new();
-    for p in &layout.paras {
-        if p.segment.is_none() {
-            continue;
+    if p.segment.is_none() {
+        return out;
+    }
+    let seg = p.base..p.base + p.shaped.text_len;
+    let a = range.start.max(seg.start);
+    let b = range.end.min(seg.end);
+    if a > b || (a == b && !(seg.is_empty() && range.contains(&seg.start))) {
+        return out;
+    }
+    let (a, b) = (a - p.base, b - p.base);
+    // The lines are in the order of the text.
+    let all = &p.lines.lines;
+    let first = lines.start.max(all.partition_point(|l| l.bytes.end < a));
+    for (li, l) in all.iter().enumerate().take(lines.end).skip(first) {
+        if l.bytes.start > b || (l.bytes.start == b && b != a) {
+            break;
         }
-        let seg = p.base..p.base + p.shaped.text_len;
-        let a = range.start.max(seg.start);
-        let b = range.end.min(seg.end);
-        if a > b || (a == b && !(seg.is_empty() && range.contains(&seg.start))) {
-            continue;
+        let ranges = p.lines.x_ranges(&p.shaped, li, a..b);
+        if ranges.is_empty()
+            && l.glyphs.is_empty()
+            && a <= l.bytes.start
+            && b >= l.bytes.end
+            && range.end > p.base + l.bytes.end
+        {
+            // An empty line inside the range: a sliver, so it shows as selected.
+            out.extend(rect_on(p, li, (Lu::ZERO, l.height / 4)));
         }
-        let (a, b) = (a - p.base, b - p.base);
-        for (li, l) in p.lines.lines.iter().enumerate() {
-            if l.bytes.end < a || l.bytes.start > b || (l.bytes.start == b && b != a) {
-                continue;
-            }
-            let lx = p.x + p.line_x(li);
-            let ranges = p.lines.x_ranges(&p.shaped, li, a..b);
-            if ranges.is_empty() {
-                if l.glyphs.is_empty()
-                    && a <= l.bytes.start
-                    && b >= l.bytes.end
-                    && range.end > p.base + l.bytes.end
-                {
-                    // An empty line inside the range: a sliver, so it shows as selected.
-                    out.push(Rect::new(lx, p.y + l.top, l.height / 4, l.height));
-                }
-                continue;
-            }
-            for (x0, x1) in ranges {
-                out.push(Rect::new(lx + x0, p.y + l.top, x1 - x0, l.height));
-            }
-        }
+        out.extend(ranges.into_iter().filter_map(|x| rect_on(p, li, x)));
     }
     out
 }
 
-/// The lines of `p` that are in a viewport `vh` high when its block is at `top`.
-fn lines_in_view(p: &ParaBox, top: Lu, vh: Lu) -> impl Iterator<Item = (usize, &Line)> {
-    let lines = p.lines.lines.iter().enumerate();
-    lines.filter(move |(_, l)| {
-        let ly = top + p.y + l.top;
-        ly + l.height > Lu::ZERO && ly < vh
-    })
+/// What is painted of line `li` of `p` between two places on it (block coordinates): in a cell too
+/// narrow for its text that is cut.
+fn rect_on(p: &ParaBox, li: usize, (from, to): (Lu, Lu)) -> Option<Rect> {
+    let l = &p.lines.lines[li];
+    let x = p.x + p.line_x(li);
+    let (mut from, mut to) = (x + from, x + to);
+    if let Some(clip) = p.clip {
+        (from, to) = (from.max(clip.x), to.min(clip.right()));
+    }
+    (from < to).then(|| Rect::new(from, p.y + l.top, to - from, l.height))
+}
+
+/// The lines of `p` that have something between the heights `view` of its block.
+fn lines_in(p: &ParaBox, view: Range<Lu>) -> Range<usize> {
+    // They are one below the other.
+    let lines = &p.lines.lines;
+    let from = lines.partition_point(|l| p.y + l.top + l.height <= view.start);
+    from..from.max(lines.partition_point(|l| p.y + l.top < view.end))
+}
+
+/// The first line of `p` that begins at height `y` of its block or below.
+pub(crate) fn line_below(p: &ParaBox, y: Lu) -> Option<&Line> {
+    let lines = &p.lines.lines;
+    lines.get(lines.partition_point(|l| p.y + l.top < y))
+}
+
+/// A part of a block's text that is marked.
+pub(crate) trait Marked {
+    /// Its bytes in the text.
+    fn bytes(&self) -> &Range<u32>;
+}
+
+impl Marked for FindMatch {
+    fn bytes(&self) -> &Range<u32> {
+        &self.range
+    }
+}
+
+impl Marked for Range<u32> {
+    fn bytes(&self) -> &Range<u32> {
+        self
+    }
+}
+
+/// What is marked behind the text of a block.
+pub(crate) struct Marks<'a, M> {
+    /// The matches in it. They begin and end in the order they are in.
+    pub(crate) found: &'a [M],
+    /// Which of them is the current one.
+    pub(crate) current: Option<usize>,
+    /// The bytes selected.
+    pub(crate) selected: Option<Range<u32>>,
+    /// Their colours.
+    pub(crate) colors: &'a Colors,
+}
+
+impl<M: Marked> Marks<'_, M> {
+    /// The rectangles (block coordinates) of what `lines` of `p` have of it, from back to front: the
+    /// matches but the current one, that one, which is seen whole where others overlap it, and the
+    /// selection. The matches of a line are found by one walk over its glyphs, whatever their number.
+    fn on(&self, p: &ParaBox, lines: Range<usize>) -> Vec<(Rect, Color)> {
+        let mut out = Vec::new();
+        if p.segment.is_none() {
+            return out;
+        }
+        let of_text = p.base..p.base + p.shaped.text_len;
+        let from = self
+            .found
+            .partition_point(|m| m.bytes().end <= of_text.start);
+        if self
+            .found
+            .get(from)
+            .is_some_and(|m| m.bytes().start < of_text.end)
+        {
+            let is_other = |glyph: Range<u32>| {
+                let (from, to) = (p.base + glyph.start, p.base + glyph.end);
+                let first = self.found.partition_point(|m| m.bytes().end <= from);
+                let mut meet = (self.found[first..].iter().enumerate())
+                    .take_while(|(_, m)| m.bytes().start < to);
+                meet.any(|(n, _)| self.current != Some(first + n))
+            };
+            for li in lines.clone() {
+                let marked = p.lines.x_ranges_where(&p.shaped, li, is_other);
+                let marked = marked.into_iter().filter_map(|x| rect_on(p, li, x));
+                out.extend(marked.map(|r| (r, self.colors.find_match)));
+            }
+        }
+        let current = self.current.and_then(|c| self.found.get(c)).map(M::bytes);
+        for (range, color) in [
+            (current, self.colors.find_current),
+            (self.selected.as_ref(), self.colors.selection),
+        ] {
+            let rects = range.map(|range| rects_on(p, lines.clone(), range));
+            out.extend(rects.into_iter().flatten().map(|r| (r, color)));
+        }
+        out
+    }
 }
 
 /// The parts of line `li` of `p` that its paint runs picked by `wanted` cover (block coordinates).
@@ -1020,48 +1176,59 @@ fn run_rects(p: &ParaBox, li: usize, wanted: impl Fn(&PaintRun) -> bool) -> Vec<
     out
 }
 
-/// Paints paragraphs and what is behind their text, from back to front: the backgrounds of inline
-/// code, `marks` (block coordinates), and the text with its lines. A mark on code shows, though the
-/// background of code lets nothing through.
-pub(crate) fn paint_paras(
+/// Paints what is in `view` (from its top to its bottom, where the paragraphs' block is at `cx` and
+/// `top`) of paragraphs and of what is behind their text, from back to front: the backgrounds of inline
+/// code, `marks`, and the text with its lines. A mark on code shows, though the background of code lets
+/// nothing through.
+pub(crate) fn paint_paras<M: Marked>(
     paras: &[ParaBox],
-    marks: &[(Rect, Color)],
+    marks: &Marks<'_, M>,
     cx: Lu,
     top: Lu,
-    vh: Lu,
+    view: Range<Lu>,
     painter: &mut dyn Painter,
     stats: &mut PaintStats,
 ) {
-    for p in paras {
-        for (li, _) in lines_in_view(p, top, vh) {
+    let view = view.start - top..view.end - top;
+    let seen: Vec<(&ParaBox, Range<usize>)> = (paras.iter())
+        .map(|p| (p, lines_in(p, view.clone())))
+        .filter(|(_, lines)| !lines.is_empty())
+        .collect();
+    let mut quad = |r: Rect, color: Color| {
+        painter.quad(r.offset(cx, top), color);
+        stats.quads += 1;
+    };
+    for (p, lines) in &seen {
+        for li in lines.clone() {
             for (run, r) in run_rects(p, li, |run| run.background.is_some()) {
                 if let Some(bg) = run.background {
-                    painter.quad(r.offset(cx, top), bg);
-                    stats.quads += 1;
+                    quad(r, bg);
                 }
             }
         }
     }
-    for (r, c) in marks {
-        painter.quad(r.offset(cx, top), *c);
-        stats.quads += 1;
+    for (p, lines) in &seen {
+        for (r, color) in marks.on(p, lines.clone()) {
+            quad(r, color);
+        }
     }
-    for p in paras {
-        paint_para(p, cx, top, vh, painter, stats);
+    for (p, lines) in seen {
+        paint_para(p, cx, top, lines, painter, stats);
     }
 }
 
-/// Paints a paragraph's text, underlined and struck through where it is.
+/// Paints `lines` of a paragraph's text, underlined and struck through where it is.
 fn paint_para(
     p: &ParaBox,
     cx: Lu,
     top: Lu,
-    vh: Lu,
+    lines: Range<usize>,
     painter: &mut dyn Painter,
     stats: &mut PaintStats,
 ) {
     let clip = p.clip.map(|c| c.offset(cx, top));
-    for (li, l) in lines_in_view(p, top, vh) {
+    for li in lines {
+        let l = &p.lines.lines[li];
         stats.lines += 1;
         let lx = cx + p.x + p.line_x(li);
         let baseline = top + p.y + l.top + l.baseline;

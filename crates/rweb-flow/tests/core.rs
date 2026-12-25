@@ -773,6 +773,84 @@ fn a_growing_query_refines_the_previous_matches() {
     }
 }
 
+/// The one letter whose lowercase is two characters is no match of the first of them alone: a query that
+/// goes on with the second finds it as one typed at once does.
+#[test]
+fn a_query_that_grows_into_a_letter_finds_it() {
+    let options = FindOptions {
+        case: CaseMode::UnicodeInsensitive,
+    };
+    let doc = Document::new().block(DocBlock::text("\u{130}stanbul, istanbul, i\u{307}"));
+    let mut typed = flow(doc.clone(), 600, 400);
+    assert_eq!(typed.mark_find("i", options).matches, 2);
+    typed.mark_find("i\u{307}", options);
+    let mut at_once = flow(doc, 600, 400);
+    assert_eq!(at_once.mark_find("i\u{307}", options).matches, 2);
+    assert_eq!(typed.finder().matches(), at_once.finder().matches());
+    // It is the only one.
+    let longer = ('\0'..=char::MAX).filter(|c| c.to_lowercase().count() > 1);
+    assert_eq!(longer.collect::<String>(), "\u{130}");
+}
+
+/// The description of an image is no text the reader sees while the image shows, so it is searched
+/// neither then nor before.
+#[test]
+fn the_descriptions_of_images_are_not_searched() {
+    let image = ImageBlock::new("/i.png", "an order in a picture").caption("the order it shows");
+    let quote = DocBlock::quote([
+        DocBlock::text("before"),
+        DocBlock::Image(image),
+        DocBlock::text("order"),
+    ]);
+    let doc = Document::new()
+        .block(DocBlock::text("one order"))
+        .block(quote);
+    let mut f = flow(doc, 600, 400);
+    for (query, matches) in [
+        ("o", 6),
+        ("order", 3),
+        ("picture", 0),
+        ("picture\nthe", 0),
+        ("before\n", 1),
+        ("before\na", 0),
+    ] {
+        assert_eq!(
+            f.mark_find(query, FindOptions::default()).matches,
+            matches,
+            "{query}"
+        );
+    }
+    // Nor as the query grows, nor once the pixels are here.
+    f.set_image_size("/i.png", Lu::whole_px(300), Lu::whole_px(100));
+    assert_eq!(f.find("order", FindOptions::default()).matches, 3);
+}
+
+#[test]
+fn no_more_than_so_many_matches_are_kept() {
+    use rweb_flow::find::MAX_MATCHES;
+    let block = |n: usize| DocBlock::text("e".repeat(n));
+    let doc = Document::new()
+        .block(block(MAX_MATCHES - 5))
+        .block(block(20));
+    let mut f = flow(doc.clone(), 600, 400);
+    let options = FindOptions::default();
+    // The first there are.
+    assert_eq!(f.mark_find("e", options).matches, MAX_MATCHES);
+    let last = f.finder().matches().last().unwrap();
+    assert_eq!((last.block, last.range.clone()), (1, 4..5));
+    // More of the document brings none, and another document as many.
+    f.append(vec![block(9)]);
+    assert_eq!(f.find_summary().matches, MAX_MATCHES);
+    f.set_document(doc.block(block(7)));
+    assert_eq!(f.find_summary().matches, MAX_MATCHES);
+    // A longer query is not looked for only among those.
+    let mut doc = Document::new().block(block(MAX_MATCHES + 1));
+    doc = doc.block(DocBlock::text("each"));
+    let mut f = flow(doc, 600, 400);
+    f.mark_find("e", options);
+    assert_eq!(f.mark_find("ea", options).matches, 1);
+}
+
 #[test]
 fn stale_find_results_are_dropped() {
     let doc = Document::new().block(DocBlock::text("card theme card"));
@@ -866,7 +944,16 @@ fn marking_matches_leaves_the_reader_where_they_are() {
     assert!(r.quads.iter().any(|(_, c)| *c == colors.find_match));
     assert!(r.quads.iter().all(|(_, c)| *c != colors.find_current));
     // The first from here is gone to only when that is asked for.
+    // It is one further on than those of the block the view begins in that are above it.
     let first = whole.iter().position(|m| m.block >= here.0.block).unwrap();
+    let above = |f: &mut Flow<_>, m: &FindMatch| {
+        let end = DocPos::new(m.block, m.range.end);
+        f.range_rects(SelectionRange::new(m.start(), end))[0].y < here.1
+    };
+    let first = first
+        + (whole[first..].iter())
+            .take_while(|m| above(&mut f, m))
+            .count();
     assert!(first > 0);
     assert_eq!(f.find_from_here().current, Some(first));
     assert!(f.visible_blocks().contains(&whole[first].block));
@@ -921,6 +1008,153 @@ fn a_match_gone_to_is_the_current_one_and_comes_into_view() {
     assert_eq!(f.mark_find("line 9", options).matches, 11);
     assert!(f.apply_find(late).is_err());
     assert_eq!(f.find_summary().current, None);
+}
+
+/// Who types a word is where its first letters are, and stays there.
+#[test]
+fn typing_goes_on_from_the_match_gone_to() {
+    let lines = (0..200).map(|i| DocBlock::text(format!("a row, number {i}")));
+    let mut f = flow(Document::new().blocks(lines), 600, 400);
+    f.scroll_to(Lu::whole_px(3_000));
+    f.prepare();
+    let options = FindOptions::default();
+    let place = f.anchor();
+    let at = |f: &mut Flow<_>, query: &str| {
+        let s = f.find(query, options);
+        f.prepare();
+        assert!(s.current.is_some(), "{query}");
+        (f.current_match().unwrap().block, f.anchor())
+    };
+    let first = f.visible_blocks().start + 1;
+    // The first letter's match is in view: nothing scrolls, for it or for those after it, nor when
+    // letters go.
+    for query in ["r", "ro", "row", "row, n", "row,", "r", "number"] {
+        assert_eq!(at(&mut f, query), (first, place), "{query}");
+    }
+    // What is found further on is gone to, and typing goes on from there.
+    let far = at(&mut f, "row, number 15");
+    assert_eq!(far.0, 150);
+    assert_ne!(far.1, place);
+    for query in ["row, number 1", "row", "w", "row, number 150"] {
+        assert_eq!(at(&mut f, query), far, "{query}");
+    }
+    // Also with nothing found in between, and when find was closed meanwhile.
+    assert_eq!(f.find("rows", options).current, None);
+    assert_eq!(at(&mut f, "row"), far);
+    f.clear_find();
+    assert_eq!(at(&mut f, "row"), far);
+    // It goes along with its block when others come before that.
+    f.clear_find();
+    let mut longer = f.document().clone();
+    longer.blocks.splice(0..0, [DocBlock::text("a row more")]);
+    f.set_document(longer);
+    f.prepare();
+    assert_eq!(at(&mut f, "row").0, far.0 + 1);
+    let mut shorter = f.document().clone();
+    shorter.blocks.remove(0);
+    f.set_document(shorter);
+    f.prepare();
+    // Once the reader has scrolled it out of view it is from where they are.
+    f.scroll_to(Lu::whole_px(3_000));
+    f.prepare();
+    assert_eq!(at(&mut f, "row, n"), (first, place));
+    // And with the match let go of, also once its query is another one.
+    f.find_to(Some(150));
+    f.prepare();
+    f.mark_find("ro", options);
+    f.find_to(None);
+    let top = f.visible_blocks().start;
+    assert!((top..149).contains(&at(&mut f, "row").0));
+    f.find_to(Some(first + 3));
+    f.prepare();
+    let near = f.anchor();
+    f.find_to(None);
+    let top = f.visible_blocks().start;
+    let s = f.find("row, ", options);
+    assert!(
+        s.current < Some(first + 3) && s.current >= Some(top),
+        "{s:?}"
+    );
+    assert_eq!(f.anchor(), near);
+}
+
+/// The reader's place is a line, also in the middle of a text of a thousand.
+#[test]
+fn a_match_above_the_view_is_one_the_reader_has_passed() {
+    let lines: String = (0..1000).map(|n| format!("line {n}\n")).collect();
+    let cells = |n: usize| [format!("line {n} ").repeat(30), format!("line {n}")];
+    let table = TableBlock::new(["one", "two"]).row(cells(1)).row(cells(2));
+    let doc = Document::new()
+        .block(CodeBlock::new(lines).into())
+        .block(DocBlock::text("line by line. ".repeat(400)))
+        .block(table.into())
+        .block(DocBlock::text("line"));
+    let mut f = flow(doc, 600, 200);
+    let options = FindOptions::default();
+    let in_view = |f: &mut Flow<_>| {
+        let m = f.current_match().cloned().expect("a current match");
+        let (from, to) = (
+            DocPos::new(m.block, m.range.start),
+            DocPos::new(m.block, m.range.end),
+        );
+        let at = f.range_rects(SelectionRange::new(from, to))[0];
+        let top = at.y - f.scroll_offset();
+        top >= Lu::ZERO && top + at.h <= f.viewport_height()
+    };
+    for y in [10_000, 15_000] {
+        f.scroll_to(Lu::whole_px(y));
+        f.prepare();
+        let place = f.anchor();
+        f.find_to(None);
+        let n = f.find("line", options).current.unwrap();
+        assert_eq!(f.anchor(), place, "it is in view");
+        assert!(in_view(&mut f), "{y}");
+        // It is the first there: the one before it is above the view.
+        f.find_to(Some(n - 1));
+        assert!(f.scroll_offset() < Lu::whole_px(y), "{y}");
+    }
+    // In a row of cells each has lines of its own.
+    let top = f.virtualizer().block_top(2);
+    f.layout(2);
+    f.scroll_to(top + Lu::whole_px(130));
+    f.prepare();
+    let place = f.anchor();
+    assert_eq!(place.block, 2);
+    f.find_to(None);
+    f.find("line 1", options);
+    assert_eq!(f.anchor(), place);
+    assert!(in_view(&mut f));
+    // The short one beside it, at the top of the row, is passed.
+    f.find("line 1", options);
+    let beside = f.index().blocks[2].text.find("line 1\n").unwrap();
+    assert!((f.current_match().unwrap().range.start as usize) < beside);
+    // Past every one it is the first of all.
+    f.scroll_to(f.virtualizer().max_scroll());
+    f.prepare();
+    f.find_to(None);
+    assert_eq!(f.find("line 0", options).current, Some(0));
+}
+
+/// While there is no current match the next and the one before are so from where the reader is.
+#[test]
+fn the_next_match_without_a_current_one_is_from_where_the_reader_is() {
+    let lines = (0..200).map(|i| DocBlock::text(format!("row {i}")));
+    let mut f = flow(Document::new().blocks(lines), 600, 400);
+    f.mark_find("row", FindOptions::default());
+    f.scroll_to(Lu::whole_px(3_000));
+    f.prepare();
+    let first = f.visible_blocks().start + 1;
+    assert!(first > 50);
+    assert_eq!(f.find_next().current, Some(first));
+    assert_eq!(f.find_next().current, Some(first + 1));
+    f.find_to(None);
+    f.scroll_to(Lu::whole_px(3_000));
+    f.prepare();
+    assert_eq!(f.find_previous().current, Some(first - 1));
+    // Round, at the top.
+    f.find_to(None);
+    f.scroll_to(Lu::ZERO);
+    assert_eq!(f.find_previous().current, Some(199));
 }
 
 #[test]
@@ -1031,32 +1265,156 @@ fn marks_are_painted_behind_the_text() {
     f.select_all();
     let mut painted = Layers::default();
     f.paint(&mut painted);
-    let marks = [c.code_background, c.find_current, c.find_match, c.selection];
+    let marks = [c.code_background, c.find_match, c.find_current, c.selection];
     assert_eq!(painted.behind(), [&marks[..], &[c.link]].concat());
     // In a text outside a document the marks are the caller's, in bytes of the whole text.
     let runs = [("This", LINK), (" ", 0), ("order", CODE), (" and that", 0)];
     let text = StyledText::new(None, runs);
     let mut flow = TextFlow::new(harfrust_shaper());
     let l = flow.layout(&text, &theme, None);
-    let painted = |l: &TextLayout, marks: &[(std::ops::Range<u32>, Color)]| {
+    let painted = |l: &TextLayout, found: &[std::ops::Range<u32>], current| {
         let mut painted = Layers::default();
-        let quads = l.paint(marks, &mut painted).quads;
+        let quads = l.paint(found, current, c, LINES, &mut painted).quads;
         assert_eq!(quads, painted.0.iter().flatten().count());
         painted
     };
-    let marks = [(5..10, c.find_current), (3..6, c.find_match)];
-    let expected = [c.code_background, c.find_current, c.find_match, c.link];
-    assert_eq!(painted(&l, &marks).behind(), expected);
+    let expected = [c.code_background, c.find_match, c.find_current, c.link];
+    let marked = painted(&l, &[3..6, 5..10], Some(1));
+    assert_eq!(marked.behind(), expected);
     // A range that goes past the end marks nothing, nor does an empty one or one turned round.
     let end = text.text().len() as u32;
     let turned = std::ops::Range { start: 9, end: 6 };
     for none in [end - 1..end + 1, end..end + 9, 900..u32::MAX, 4..4, turned] {
-        let marked = painted(&l, &[(none.clone(), c.find_match)]).0;
-        assert_eq!(marked, painted(&l, &[]).0, "{none:?}");
+        for current in [None, Some(0)] {
+            let marked = painted(&l, core::slice::from_ref(&none), current).0;
+            assert_eq!(marked, painted(&l, &[], None).0, "{none:?}");
+        }
     }
     let nothing = flow.layout(&StyledText::new(None, []), &theme, None);
-    assert_eq!(painted(&nothing, &[(0..4, c.find_match)]).0, []);
+    assert_eq!(painted(&nothing, &[0..4, 1..5], None).0, []);
 }
+
+/// The colours of matches in `theme`'s, and those of a selection.
+fn mark_colors() -> [Color; 3] {
+    let c = Theme::default().colors;
+    [c.find_match, c.find_current, c.selection]
+}
+
+/// What a frame does for matches and for the selection is about the lines in view, however long the text
+/// is that these are in.
+#[test]
+fn only_what_is_in_view_is_marked() {
+    let lines = "tea e e e e e\n".repeat(2_000);
+    let cell = "tea e ".repeat(2_000);
+    let table = TableBlock::new(["one", "two"]).row([cell.as_str(), "e"]);
+    let docs = [
+        DocBlock::Code(CodeBlock::new(lines.clone())),
+        DocBlock::text(cell.clone()),
+        DocBlock::Table(table),
+    ];
+    let line = Theme::default().line_height(Theme::default().body_size);
+    for block in docs {
+        let mut f = flow(Document::new().block(block), 600, 400);
+        f.mark_find("e", FindOptions::default());
+        f.select_all();
+        for y in [0, 9_000] {
+            f.scroll_to(Lu::whole_px(y));
+            f.prepare();
+            let mut r = Recorder::default();
+            f.paint(&mut r);
+            let marks = r.quads.iter().filter(|(_, c)| mark_colors().contains(c));
+            let marks: Vec<Rect> = marks.map(|(r, _)| *r).collect();
+            assert!(!marks.is_empty());
+            let out = marks
+                .iter()
+                .filter(|r| r.bottom() < -line || r.y > Lu::whole_px(400) + line);
+            assert_eq!(out.count(), 0, "of {}", marks.len());
+        }
+    }
+}
+
+/// The same in a text outside a document, whose lines are where its caller says.
+#[test]
+fn a_text_paints_what_is_in_view() {
+    let theme = Theme::default();
+    let line = theme.line_height(theme.body_size);
+    let text = StyledText::new(None, [("tea e\n".repeat(100).as_str(), 0)]);
+    let layout = TextFlow::new(harfrust_shaper()).layout(&text, &theme, None);
+    let found: Vec<_> = (text.text().match_indices('e'))
+        .map(|(at, _)| at as u32..at as u32 + 1)
+        .collect();
+    let painted = |from: i64, to: i64| {
+        let (mut r, view) = (Recorder::default(), line * from..line * to);
+        let stats = layout.paint(&found, Some(2), &theme.colors, view, &mut r);
+        (stats.lines, r.quads.len(), r.glyphs)
+    };
+    assert_eq!(painted(0, 2), (2, 4, 10));
+    assert_eq!(painted(50, 53), (3, 6, 15));
+    // Below the view, and above it.
+    assert_eq!((painted(-9, 0), painted(200, 300)), ((0, 0, 0), (0, 0, 0)));
+    // Where its lines begin.
+    assert_eq!(layout.line_below(Lu::ZERO), Some((0, Lu::ZERO)));
+    assert_eq!(layout.line_below(line * 2 - Lu(1)), Some((12, line * 2)));
+    assert_eq!(layout.line_below(line * 2 + Lu(1)), Some((18, line * 3)));
+    assert_eq!(layout.line_below(line * 200), None);
+}
+
+/// A mark is where letters are: also in a table wider than the column, whose text is cut there.
+#[test]
+fn nothing_is_marked_where_the_text_is_cut() {
+    let cells = |s: &str| {
+        (0..8)
+            .map(|n| format!("{s}orderorder{n}"))
+            .collect::<Vec<_>>()
+    };
+    let table = TableBlock::new(cells("H")).row(cells("c"));
+    let mut f = flow(Document::new().block(table.into()), 400, 400);
+    let s = f.find("order", FindOptions::default());
+    assert_eq!(s.matches, 32);
+    f.select_all();
+    let mut r = Recorder::default();
+    f.paint(&mut r);
+    let right = f.column_x() + f.column_width();
+    for color in mark_colors() {
+        let marks: Vec<_> = r.quads.iter().filter(|(_, c)| *c == color).collect();
+        assert!(!marks.is_empty(), "{color:?}");
+        let out = marks
+            .iter()
+            .find(|(r, _)| r.right() > right || r.w <= Lu::ZERO);
+        assert_eq!(out, None, "right of {right:?}");
+    }
+}
+
+/// The current match is seen whole, also where others lie over a part of it.
+#[test]
+fn the_current_match_is_painted_over_the_others() {
+    let [found, current, _] = mark_colors();
+    let theme = Theme::default();
+    let marked = |quads: Vec<(Rect, Color)>| {
+        let at = quads.iter().position(|(_, c)| *c == current);
+        let at = at.expect("it is marked");
+        assert!(quads.iter().any(|(_, c)| *c == found));
+        assert!(quads[at..].iter().all(|(_, c)| *c != found), "{quads:?}");
+        quads[at].0.w
+    };
+    let doc = Document::new().block(DocBlock::text("total 1000000"));
+    let mut f = flow(doc, 600, 400);
+    assert_eq!(f.mark_find("000", FindOptions::default()).matches, 4);
+    f.find_to(Some(1));
+    let mut r = Recorder::default();
+    f.paint(&mut r);
+    let whole = marked(r.quads);
+    // In a text outside a document as well.
+    let text = StyledText::new(None, [("total 1000000", 0)]);
+    let layout = TextFlow::new(harfrust_shaper()).layout(&text, &theme, None);
+    let found = [7..10, 8..11, 9..12, 10..13];
+    let mut r = Recorder::default();
+    layout.paint(&found, Some(1), &theme.colors, LINES, &mut r);
+    assert_eq!(marked(r.quads), whole);
+}
+
+/// All lines of a text.
+const LINES: std::ops::Range<Lu> = Lu::ZERO..Lu::MAX;
 
 #[test]
 fn the_visible_links_are_listed_once_in_order_without_images_or_far_blocks() {
@@ -1169,7 +1527,7 @@ fn a_text_says_where_its_runs_are_and_how_wide_it_is() {
     // It paints its glyphs, and the link's line under them; again from the caches.
     let l = f.layout(&text, &theme, Some(Lu(adv * 6).ceil_px()));
     let mut r = Recorder::default();
-    assert_eq!(l.paint(&[], &mut r).lines, 2);
+    assert_eq!(l.paint(&[], None, &theme.colors, LINES, &mut r).lines, 2);
     assert_eq!(r.glyphs, 10);
     assert!(r.quads.iter().all(|(_, c)| *c == theme.colors.link));
     assert_eq!(r.quads.len(), 2);

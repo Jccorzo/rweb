@@ -97,8 +97,9 @@ impl TextView {
         self
     }
 
-    /// Marks `ranges` (bytes of the whole text, its runs joined) in the colours of a document's
-    /// find matches, the one at `current` as the current match. They are painted behind the text,
+    /// Marks `ranges` (bytes of the whole text, its runs joined, in the order they are in) in the
+    /// colours of a document's find matches, the one at `current` as the current match. They are painted
+    /// behind the text,
     /// over the background of code in it and over what [`TextView::over`] lays, and move nothing.
     /// A range that goes past the text's end marks nothing.
     #[must_use]
@@ -267,14 +268,14 @@ impl Element for TextView {
             .0
             .borrow_mut()
             .layout(&self.text, theme, Some(width));
-        let marks: Vec<(Range<u32>, Color)> = (self.marks.iter().enumerate())
-            .map(|(i, range)| (range.clone(), theme.colors.found(self.current == Some(i))))
-            .collect();
+        // What is out of view is not worked out, however long the text is.
+        let seen = window.content_mask().bounds;
+        let view = lu(seen.top() - bounds.top())..lu(seen.bottom() - bounds.top());
         let mut painter = GpuiPainter {
             window,
             origin: bounds.origin,
             images: &HashMap::new(),
         };
-        l.paint(&marks, &mut painter);
+        l.paint(&self.marks, self.current, &theme.colors, view, &mut painter);
     }
 }

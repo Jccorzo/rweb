@@ -492,7 +492,7 @@ impl DocumentFlow {
         }
     }
 
-    /// Searches for `query` and jumps to the first match from the top of the view.
+    /// Searches for `query` and goes to the first match from where the reader is ([`Flow::find`]).
     pub fn find(
         &mut self,
         query: &str,
@@ -505,7 +505,7 @@ impl DocumentFlow {
         s
     }
 
-    /// Goes to the next match.
+    /// Goes to the next match ([`Flow::find_next`]).
     pub fn find_next(&mut self, cx: &mut Context<Self>) -> FindSummary {
         let s = self.flow.find_next();
         cx.emit(DocumentFlowEvent::FindUpdated(s));
@@ -513,7 +513,7 @@ impl DocumentFlow {
         s
     }
 
-    /// Goes to the previous match.
+    /// Goes to the previous match ([`Flow::find_previous`]).
     pub fn find_previous(&mut self, cx: &mut Context<Self>) -> FindSummary {
         let s = self.flow.find_previous();
         cx.emit(DocumentFlowEvent::FindUpdated(s));
@@ -532,8 +532,7 @@ impl DocumentFlow {
         self.find_unsent(cx, |flow| flow.mark_find(query, options))
     }
 
-    /// Goes to the first match from the top of the view ([`Flow::find_from_here`]). No event is
-    /// sent.
+    /// Goes to the first match from where the reader is ([`Flow::find_from_here`]). No event is sent.
     pub fn find_from_here(&mut self, cx: &mut Context<Self>) -> FindSummary {
         self.find_unsent(cx, Flow::find_from_here)
     }
