@@ -55,7 +55,8 @@
 //! ([`WebSurfaces::place_many`]); web views move only when it or the display's scale changed. On
 //! macOS the web views are WebKit views of this window ([`NativeWebViews`], given with
 //! [`BrowserWindow::with_native_web_views`]): the service task builds each one waiting for the
-//! window, and clicking the browser's own chrome takes the keyboard focus back from them.
+//! window, and clicking the browser's own chrome takes the keyboard focus back from them. So does an
+//! overlay, which gives it back when it closes.
 //! Under a web view the window draws a placeholder naming the page (what shows while an
 //! overlay hides it). Without a backend the page area says the page is HTML and this build
 //! cannot show it. A blocked page says why.
@@ -66,7 +67,8 @@
 //! sheet of shortcuts) is drawn from the window's root over all the squares, and there is at most one.
 //! It has the keyboard from its first frame until it is closed: Tab stays in it, no page hears a key,
 //! and nothing a page does takes the focus from it. A click beside it closes it and does nothing else.
-//! Then the active square has the focus where it had it, and an address that was being typed goes on.
+//! Then what had the keyboard has it again: something in the page or the web view of the active square, the
+//! field of find, an answer to a prompt, or an address that was being typed.
 //! A command closes it too, before it does anything.
 //!
 //! A web view is a native view above everything the window draws, so all of them are hidden while
@@ -171,7 +173,7 @@ pub use keys::{
     Reload, ReopenTab, ScrollBack, ScrollOn, SelectAll, Stop, ToggleDevtools, ToggleEngineInfo,
     ToggleMenu, ToggleShortcuts, init, menus, shortcut, shortcuts,
 };
-use overlays::Rows;
+use overlays::{Held, Rows};
 use smoke::Smoke;
 pub use smoke::SmokeReport;
 pub use theme::Look;
@@ -523,6 +525,8 @@ pub struct BrowserWindow {
     overlay: Option<Overlay>,
     /// What holds all of that overlay. Another one has another.
     overlay_focus: FocusHandle,
+    /// What had the keyboard when it opened, where that is not known of the active square.
+    held: Option<Held>,
     /// What lay over the squares is gone and they moved: no web view is in its place before the next
     /// frame ([`BrowserWindow::uncover`]).
     unplaced: bool,
@@ -617,6 +621,7 @@ impl BrowserWindow {
             pointer: gestures::Pointer::default(),
             overlay: None,
             overlay_focus: cx.focus_handle(),
+            held: None,
             unplaced: false,
             rows: Rows::default(),
             waits: None,
@@ -967,12 +972,9 @@ impl BrowserWindow {
     }
 
     /// The pointer was pressed on a row of the browser's, and on nothing in it that takes the focus:
-    /// that stays where it is. An address being typed is left, as by a press anywhere beside it.
-    fn chrome_pressed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// that stays where it is.
+    fn chrome_pressed(&mut self, window: &mut Window, _: &mut Context<Self>) {
         window.prevent_default();
-        if (self.ui.values()).any(|ui| has_focus(&ui.url, window, cx)) {
-            self.take_focus(&self.focus.clone(), window, cx);
-        }
     }
 
     // --- URL bar --------------------------------------------------------------------------
@@ -985,6 +987,7 @@ impl BrowserWindow {
     fn focus_url_of(&mut self, id: TabKey, window: &mut Window, cx: &mut Context<Self>) {
         self.release_native_focus();
         self.set_overlay(None, cx);
+        self.focus_is_placed();
         let (Some(tab), Some(ui)) = (self.tabs.tab_mut(id), self.ui.get(&id)) else {
             return;
         };
@@ -1030,21 +1033,9 @@ impl BrowserWindow {
                 self.submit_in(id, &text, cx);
                 self.take_focus(&self.focus.clone(), window, cx);
             }
-            InputEvent::Blur => {
-                // A blur is reported after the fact: when the bar has the focus again by now
-                // (a new tab focuses it right after a shortcut moved the focus away), it is
-                // not the user leaving the bar. Nor is it when the tab left the screen, or when
-                // an overlay has the focus: the user goes on typing once that closes.
-                if !has_focus(state, window, cx)
-                    && self.overlay.is_none()
-                    && self.tabs.desks().is_on_screen(id)
-                    && let Some(tab) = self.tabs.tab_mut(id)
-                    && tab.typing().is_text()
-                {
-                    tab.type_event(TypingEvent::Escape);
-                }
-            }
-            InputEvent::Focus => {}
+            // The user may go on typing when the field has the focus again. What ends that is a key
+            // ([`BrowserWindow::close_first`]) or a press beside it ([`gestures`]).
+            InputEvent::Blur | InputEvent::Focus => {}
         }
         cx.notify();
     }
@@ -1058,8 +1049,7 @@ impl BrowserWindow {
         self.find.apply(FindEvent::Open);
         self.end_composition(window, cx);
         self.find_input.update(cx, |s, cx| s.focus(window, cx));
-        // Its field has the focus now, and not the square that an overlay left it to.
-        self.refocus = false;
+        self.focus_is_placed();
         cx.notify();
     }
 
@@ -1137,15 +1127,6 @@ impl BrowserWindow {
         let document = self.front().and_then(|id| self.document_of(id)).cloned();
         if let Some(doc) = document {
             doc.update(cx, |d, cx| d.copy(cx));
-        }
-    }
-
-    /// Cut, paste or select all with the window's root focused: on an HTML page whose web view
-    /// has the keyboard focus the key goes on (unhandled) to the platform, whose Edit menu
-    /// sends it to the web view; a Rust page has nothing to cut or paste into here.
-    fn edit_key(&mut self, action: &dyn Action, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.edit_behind_overlay(action, window, cx) {
-            cx.propagate();
         }
     }
 
@@ -1295,20 +1276,18 @@ impl Render for BrowserWindow {
                 })
             }))
             .on_action(cx.listener(|this, a: &OnStage, window, cx| this.on_stage(a.0, window, cx)))
-            .on_action(cx.listener(|this, a: &CopySelection, window, cx| {
-                if !this.edit_behind_overlay(a, window, cx) {
-                    this.copy_selection(cx)
-                }
-            }))
-            .on_action(cx.listener(|this, a: &Cut, window, cx| this.edit_key(a, window, cx)))
-            .on_action(cx.listener(|this, a: &Paste, window, cx| this.edit_key(a, window, cx)))
-            .on_action(cx.listener(|this, a: &SelectAll, window, cx| this.edit_key(a, window, cx)))
+            .on_action(cx.listener(|this, a: &CopySelection, window, cx| this.edit(a, window, cx)))
+            .on_action(cx.listener(|this, a: &Cut, window, cx| this.edit(a, window, cx)))
+            .on_action(cx.listener(|this, a: &Paste, window, cx| this.edit(a, window, cx)))
+            .on_action(cx.listener(|this, a: &SelectAll, window, cx| this.edit(a, window, cx)))
             // What opens an overlay takes the place of the one that is open, or closes it.
             .on_action(cx.listener(|this, _: &ToggleEngineInfo, _, cx| this.toggle_engine_info(cx)))
-            .on_action(
-                cx.listener(|this, _: &ToggleMenu, _, cx| this.toggle_overlay(Overlay::Menu, cx)),
-            )
+            .on_action(cx.listener(|this, _: &ToggleMenu, _, cx| {
+                this.adopt_native_focus(cx);
+                this.toggle_overlay(Overlay::Menu, cx)
+            }))
             .on_action(cx.listener(|this, _: &ToggleShortcuts, _, cx| {
+                this.adopt_native_focus(cx);
                 this.toggle_overlay(Overlay::Shortcuts, cx)
             }))
             .on_action(cx.listener(|this, _: &ScrollLineUp, window, cx| {

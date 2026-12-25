@@ -15,17 +15,20 @@ use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, AnyElement, App, Context, FocusHandle, FontWeight, ScrollHandle, SharedString,
-    TestSupportExt as _, Window, anchored, div, point, px,
+    Anchor, AnyElement, App, Context, FocusHandle, Focusable as _, FontWeight, ScrollHandle,
+    SharedString, TestSupportExt as _, Window, anchored, div, point, px,
 };
+use rweb_runtime::caps::PromptId;
 
 use super::BrowserWindow;
 use super::keys::{COMMANDS, Command, PLAIN_KEYS, PlainKey, keystroke};
 use super::stage::window_rect;
 use super::theme::{BAR_PX, HEADER_PX, of_chrome};
 use crate::desks::DockEdge;
+use crate::find::FindBar;
 use crate::layers::Overlay;
 use crate::scroll::Key;
+use crate::tab::Slot;
 use crate::web::TabKey;
 
 /// How far an overlay is from the left edge and the header of its square, and from an edge of the window that it would
@@ -60,6 +63,30 @@ const INSET_PX: f32 = 10.0;
 
 /// The most columns the sheet has.
 const MOST_COLUMNS: usize = 3;
+
+/// What had the keyboard when the first overlay opened, and has it again once none is open, where that is
+/// nothing a page shows and no address: of those the square knows by itself ([`BrowserWindow::give_focus`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Held {
+    /// The field of find.
+    Find,
+    /// One of the answers to what a page asks for.
+    Answer {
+        /// The tab of the page.
+        tab: TabKey,
+        /// What it asks for. Another question in its place was not read yet.
+        prompt: PromptId,
+        /// Which answer.
+        button: usize,
+    },
+    /// The web view of a tab.
+    Web {
+        /// The tab.
+        tab: TabKey,
+        /// The item of the Edit menu it is sent once it has the keyboard.
+        edit: Option<&'static str>,
+    },
+}
 
 /// A line of the menu or of the sheet.
 #[derive(Clone, Copy)]
@@ -187,6 +214,9 @@ impl BrowserWindow {
     /// ([`BrowserWindow::settle_focus`]).
     pub(super) fn set_overlay(&mut self, open: Option<Overlay>, cx: &mut Context<Self>) {
         if self.overlay != open {
+            if self.overlay.is_none() {
+                self.held = self.held.or_else(|| self.holds_keyboard(cx));
+            }
             self.overlay = open;
             self.rows = Rows::default();
             self.sync_overlays();
@@ -201,6 +231,90 @@ impl BrowserWindow {
             }
         }
         cx.notify();
+    }
+
+    /// What has the keyboard now of what [`Held`] names. The press on the button that opens an overlay
+    /// took it from a web view.
+    fn holds_keyboard(&mut self, cx: &App) -> Option<Held> {
+        let tab = self.front()?;
+        let web = self.pointer.web.take();
+        if self.native_focus().or(web) == Some(tab) {
+            return Some(Held::Web { tab, edit: None });
+        }
+        let seen = self.seen.as_ref()?;
+        if *seen == self.find_input.focus_handle(cx) {
+            return Some(Held::Find);
+        }
+        let button = self
+            .ui
+            .get(&tab)?
+            .prompt_focus
+            .iter()
+            .position(|f| f == seen)?;
+        let prompt = self.tabs.tab(tab)?.prompt()?.id;
+        Some(Held::Answer {
+            tab,
+            prompt,
+            button,
+        })
+    }
+
+    /// What gets the focus in the active square `id` for what an overlay took it from, while that is there.
+    pub(super) fn held_in(&self, id: TabKey, cx: &App) -> Option<FocusHandle> {
+        match self.held? {
+            Held::Find if matches!(self.find, FindBar::Open { .. }) => {
+                Some(self.find_input.focus_handle(cx))
+            }
+            Held::Answer {
+                tab,
+                prompt,
+                button,
+            } if tab == id => {
+                let asks = self.tabs.tab(id)?.prompt().is_some_and(|p| p.id == prompt);
+                let answers = &self.ui.get(&id)?.prompt_focus;
+                asks.then(|| answers[button].clone())
+            }
+            // The window has no part in what that does with it.
+            Held::Web { tab, .. } if tab == id => Some(self.free_focus()),
+            _ => None,
+        }
+    }
+
+    /// Whether the active square is an HTML page that an overlay took the keyboard from.
+    pub(super) fn returns_to_web(&self) -> bool {
+        let front = self.front();
+        matches!(self.held, Some(Held::Web { tab, .. }) if Some(tab) == front)
+    }
+
+    /// The focus is where it is to be: nothing that waited for it, or had it before an overlay, gets it
+    /// after this.
+    pub(super) fn focus_is_placed(&mut self) {
+        self.refocus = false;
+        self.held = None;
+    }
+
+    /// Once no overlay is open and the web views show, the one that had the keyboard has it again, and what
+    /// was chosen for it from the overlay is sent to it. Whatever else had it was given it before
+    /// ([`BrowserWindow::held_in`]).
+    pub(super) fn web_view_has_it_again(&mut self, cx: &mut Context<Self>) {
+        if self.overlay.is_some() {
+            return;
+        }
+        let is_there = self.returns_to_web();
+        let Some(Held::Web { tab, edit }) = self.held.take().filter(|_| is_there) else {
+            return;
+        };
+        let Some(Slot::Web(page)) = self.tabs.tab(tab).map(|tab| tab.slot()) else {
+            return;
+        };
+        let focused = self.tabs.web().with_surface(page.surface, |s| s.focus());
+        if let (Some(Ok(())), Some(edit), Some(native)) = (focused, edit, self.native.clone()) {
+            // The platform sends it through the application's menu, which comes back to the window.
+            cx.spawn(async move |_, _| {
+                native.edit(edit);
+            })
+            .detach();
+        }
     }
 
     /// The field of the open overlay, which has the focus first. One without has it as a whole.

@@ -9,7 +9,8 @@
 //! then, and the release, the window's last child hears ([`ears`]), wherever that is and before anything
 //! else: a fast hand is gone from the element before the next frame, and the element may be gone too. It
 //! hears the two buttons of the mouse that go back and forward as well, which are for the square they are
-//! pressed on, whatever it draws there.
+//! pressed on, whatever it draws there. And a press ends the typing of an address, unless what it is on
+//! says otherwise: the field itself, and the buttons that open an overlay.
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -78,6 +79,12 @@ pub(super) struct Pointer {
     last: Option<(Twice, u64)>,
     /// The press on the button that closes a tab came right after one on something else.
     stray: bool,
+    /// The tabs whose address is typed no more after the press under way, if that is beside it.
+    leaves: Vec<TabKey>,
+    /// The tab whose web view had the keyboard until that press.
+    pub(super) web: Option<TabKey>,
+    /// That press is on a button that opens an overlay, which gives the keyboard back when it closes.
+    opens: bool,
 }
 
 impl Pointer {
@@ -187,6 +194,9 @@ impl BrowserWindow {
         }
         // The bar is not dragged by a pill on it.
         cx.stop_propagation();
+        if let Handle::Address(tab) = handle {
+            self.address_pressed(*tab);
+        }
         if event.button != MouseButton::Left {
             return;
         }
@@ -254,6 +264,13 @@ impl BrowserWindow {
         cx: &mut Context<Self>,
     ) {
         self.pointer.presses += 1;
+        if self.overlay.is_none() {
+            self.pointer.leaves = self.typed_on_screen();
+            self.pointer.web = self.native_focus();
+            self.pointer.opens = false;
+            // What it is on says first whether it leaves them.
+            cx.defer_in(window, |w, _, cx| w.leave_what_was_typed(cx));
+        }
         if event.button == MouseButton::Left {
             self.pointer.dragged = false;
             // The release of what was pressed before was lost.
@@ -262,6 +279,39 @@ impl BrowserWindow {
         self.pressed(window, cx);
         if let MouseButton::Navigate(direction) = event.button {
             self.history_pressed(direction, at(event.position), window, cx);
+        }
+    }
+
+    /// The tabs on screen whose address the user types.
+    fn typed_on_screen(&self) -> Vec<TabKey> {
+        let types = |id: &TabKey| {
+            let tab = self.tabs.tab(*id);
+            tab.is_some_and(|tab| tab.typing().is_text())
+        };
+        let on_screen = self.tabs.desks().on_screen();
+        on_screen.into_iter().filter(types).collect()
+    }
+
+    /// The address of tab `id` was pressed: the user goes on typing it.
+    pub(super) fn address_pressed(&mut self, id: TabKey) {
+        self.pointer.leaves.retain(|tab| *tab != id);
+    }
+
+    /// A button that opens an overlay was pressed: the user goes on typing after it, in whatever they do.
+    pub(super) fn opener_pressed(&mut self) {
+        self.pointer.opens = true;
+    }
+
+    /// The press under way was heard by all that it is on. The typing of an address that is not among that
+    /// ends, and a web view that had the keyboard does not have it back.
+    fn leave_what_was_typed(&mut self, cx: &mut Context<Self>) {
+        if self.pointer.opens {
+            return;
+        }
+        self.pointer.web = None;
+        for id in std::mem::take(&mut self.pointer.leaves) {
+            self.end_typing(id);
+            cx.notify();
         }
     }
 

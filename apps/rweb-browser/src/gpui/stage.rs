@@ -129,7 +129,7 @@ impl BrowserWindow {
     }
 
     /// The tab whose web view has the keyboard focus, as far as that is known.
-    fn native_focus(&self) -> Option<TabKey> {
+    pub(super) fn native_focus(&self) -> Option<TabKey> {
         let generation = self.native.as_ref()?.focused()?;
         self.tabs.tab_of_surface(generation)
     }
@@ -346,9 +346,10 @@ impl BrowserWindow {
 
     /// Every page area has its place in the frame that is made: the web views show there, if nothing lies
     /// over the squares.
-    fn pages_are_placed(&mut self) {
+    fn pages_are_placed(&mut self, cx: &mut Context<Self>) {
         self.unplaced = false;
         self.sync_overlays();
+        self.web_view_has_it_again(cx);
     }
 
     /// Any button of the pointer was pressed on what the window draws, after the square it is on
@@ -364,12 +365,13 @@ impl BrowserWindow {
     }
 }
 
-/// Draws nothing and, behind all the squares, has the window told in each frame when they are placed.
+/// Draws nothing. As a child of the window that comes after the squares, it tells the window in each frame
+/// that they are placed.
 pub(super) fn when_placed(cx: &mut Context<BrowserWindow>) -> impl IntoElement + use<> {
     let view = cx.weak_entity();
     canvas(
         move |_, _, cx| {
-            let _ = view.update(cx, |w, _| w.pages_are_placed());
+            let _ = view.update(cx, |w, cx| w.pages_are_placed(cx));
         },
         |_, (), _, _| (),
     )

@@ -111,9 +111,11 @@ async fn escape_closes_one_thing_at_a_time(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
     let (h, tabs) = squares(cx, &server, &["/layers", "/draft"]).await;
     let [one, two] = tabs[..] else { panic!() };
-    // A dialog of the page, find, and an overlay over both.
-    click(&h, cx, one, "ask");
+    // Find, a dialog of the page that has the focus, and an overlay over both.
+    h.update(cx, |w, cx| w.apply_stage(StageMove::Focus(one), cx))
+        .unwrap();
     h.press(cx, "secondary-f", 1);
+    click(&h, cx, one, "ask");
     toggle(&h, cx);
     let open = |h: &Harness, cx: &mut TestAppContext| {
         let dialog = draws(h, cx, one, "sheet");

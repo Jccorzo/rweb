@@ -46,7 +46,7 @@ fn toggle_list(h: &Harness, cx: &mut TestAppContext, (action, id): List) -> bool
     is_drawn(h, cx, id)
 }
 
-fn is_drawn(h: &Harness, cx: &mut TestAppContext, id: &str) -> bool {
+pub(super) fn is_drawn(h: &Harness, cx: &mut TestAppContext, id: &str) -> bool {
     drawn(h, cx);
     let id = SharedString::from(id.to_owned());
     h.frame(cx, |w, _| w.try_find(id).is_some())
@@ -99,7 +99,7 @@ fn row_with_focus(h: &Harness, cx: &mut TestAppContext) -> Option<String> {
 }
 
 /// Clicks the row of the command that is called `title`.
-fn click_row(h: &Harness, cx: &mut TestAppContext, title: &str) {
+pub(super) fn click_row(h: &Harness, cx: &mut TestAppContext, title: &str) {
     drawn(h, cx);
     h.frame(cx, |w, cx| w.click(row(title), cx));
     drawn(h, cx);
@@ -118,7 +118,7 @@ fn says(command: &Command, cx: &mut TestAppContext) -> String {
 }
 
 /// The commands that are offered now.
-fn offered(h: &Harness, cx: &mut TestAppContext) -> Vec<&'static Command> {
+pub(super) fn offered(h: &Harness, cx: &mut TestAppContext) -> Vec<&'static Command> {
     let mut all: Vec<&Command> = COMMANDS.iter().collect();
     let view = h.view.clone();
     h.frame(cx, |w, cx| {
@@ -417,6 +417,68 @@ async fn a_row_acts_on_the_field_the_caret_was_in(cx: &mut TestAppContext) {
     assert_eq!(in_field(&h, cx, &field).0, text);
 }
 
+/// An item of the application's menus comes with no key, and a text field has actions of its own for these.
+#[gpui_kit::test]
+async fn an_edit_item_is_for_the_field_with_the_focus(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft"]).await;
+    let one = tabs[0];
+    let item = |h: &Harness, cx: &mut TestAppContext, title: &str| {
+        act(h, cx, (called(title).action)());
+    };
+    let copied = |cx: &mut TestAppContext| cx.read_from_clipboard().and_then(|c| c.text());
+    click(&h, cx, one, "draft");
+    let in_page = field_with_focus(&h, cx);
+    let edited = |h: &Harness, cx: &mut TestAppContext, field: &Entity<InputState>| {
+        let was = in_field(h, cx, field).0;
+        cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
+        // Nothing is selected: the field passes it on, and there it ends.
+        h.press(cx, "end", 1);
+        item(h, cx, "Copy");
+        assert_eq!(copied(cx).as_deref(), Some("before"));
+        item(h, cx, "Select All");
+        assert_eq!(in_field(h, cx, field).2, 0..was.len());
+        item(h, cx, "Copy");
+        assert_eq!(copied(cx).as_ref(), Some(&was));
+        item(h, cx, "Cut");
+        assert_eq!(in_field(h, cx, field).0, "");
+        for _ in 0..2 {
+            item(h, cx, "Paste");
+        }
+        assert_eq!(in_field(h, cx, field).0, format!("{was}{was}"));
+    };
+    edited(&h, cx, &in_page);
+    h.until(cx, "the page to hear of it", |w, _| {
+        text_in(w, one, "held") == "firstfirst"
+    })
+    .await;
+    h.press(cx, "secondary-l", 1);
+    let address = field_with_focus(&h, cx);
+    edited(&h, cx, &address);
+    h.press(cx, "escape", 1);
+    h.press(cx, "secondary-f", 1);
+    cx.write_to_clipboard(ClipboardItem::new_string("ab".into()));
+    item(&h, cx, "Paste");
+    let query = h.update(cx, |w, _| match w.find_bar() {
+        FindBar::Open { query, .. } => query.clone(),
+        FindBar::Closed => panic!("find is open"),
+    });
+    assert_eq!(query, "ab");
+    h.press(cx, "escape", 1);
+    assert_eq!(in_field(&h, cx, &in_page).0, "firstfirst");
+
+    // A document has a selection too.
+    server.answer("/long", scripted::Answer::frames(&long_document("/long")));
+    beside(&h, cx, "/long").await;
+    item(&h, cx, "Select All");
+    item(&h, cx, "Copy");
+    assert!(copied(cx).unwrap().contains("number 299"));
+    for title in ["Cut", "Paste"] {
+        item(&h, cx, title);
+    }
+    assert!(copied(cx).unwrap().contains("number 299"));
+}
+
 #[gpui_kit::test]
 async fn only_what_can_be_edited_offers_the_edit_commands(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
@@ -561,6 +623,7 @@ async fn an_item_of_the_menus_is_for_the_web_view_with_the_keyboard(cx: &mut Tes
         "Wider",
         "Developer Tools",
         "Page Engine",
+        "Keyboard Shortcuts",
         "Dock Square or Bring Back",
     ] {
         assert_eq!(active(&h, cx), two, "{title}");

@@ -942,13 +942,16 @@ Nothing is on crates.io; every crate has `publish = false`.
     keyboard to it;
   - the text of a document is a column of at most 820 pixels in the browser, 760 before;
   - the engine popover is an overlay of the window's (`layers::Overlay`), below its square's header: it has
-    the keyboard while it is open, a click beside it closes it, and then the focus and an address being
-    typed are as they were. Escape closes one thing at a time, also with the focus in a document;
+    the keyboard while it is open, a click beside it closes it, and then what had the keyboard has it again:
+    a page, find, an answer to a prompt, an address being typed, a web view. Escape closes one thing at a
+    time, also with the focus in a document;
+  - an address is typed until Enter, Escape or a press beside it, whatever a key or a command did meanwhile;
   - the browser's commands are one list (`gpui::COMMANDS`; `docs/BROWSER.md`, "Commands"), of which the
     application's menus, a menu and a sheet of shortcuts (`secondary-?`) are made: new are those that dock,
     spread, move, resize and lock squares, those of the desks and of the bar's edge, and the one that goes
     to what a page asks for. `secondary-d`, `secondary-1` to `-9` and `secondary-alt` with an arrow are keys
-    of the browser's now. Find and devtools are in the menu, and have no button in a header any more;
+    of the browser's now. Find and devtools are in the menu, and have no button in a header any more. Cut,
+    copy, paste and select all of the application's menus work in the browser's text fields too;
   - the keys other browsers have. `ctrl-tab` and `ctrl-shift-tab`, or `ctrl-pagedown` and `ctrl-pageup`, go
     along the bar and round at its end, and a docked tab takes the place of the active square
     (`Desks::to_step`). `f5` reloads and `f12` is for devtools, beside the keys they had.

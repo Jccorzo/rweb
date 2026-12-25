@@ -727,8 +727,8 @@ On macOS:
   browser's own key handling before the page's; the window takes them from the page when its
   own URL bar or find field was focused before the click into the page, and sends the edit keys
   (`secondary-c`, `-x`, `-v`, `-a`) on to the page. The application's menus offer the
-  same commands ([Commands](#commands)). A web view that cannot be made shows the page as not
-  shown, and reload tries again.
+  same commands ([Commands](#commands)). An overlay takes the keyboard from a web view and gives it back
+  when it closes. A web view that cannot be made shows the page as not shown, and reload tries again.
 - The web page cannot open windows (the tab judges the address instead), ask for permissions
   (refused) or download files (cancelled).
 
@@ -742,8 +742,8 @@ of the window and has the keyboard from the moment it opens:
   and none takes the focus, whether it loads, opens a dialog or goes.
 - Escape closes it, and so does a click beside it, which does nothing else: no page hears of it, and
   no other square becomes the active one. A tooltip goes when it opens.
-- Then the focus is where it was in the active square. An address that was being typed is still there
-  and goes on; only a press elsewhere or Escape ends that.
+- Then the keyboard is where it was: in the page, or the web view, of the active square, in the field of
+  find, on an answer to what the page asks for, or in an address, which is typed on.
 - A [command](#commands) closes it and gives the focus back before it does anything, whether it comes by
   its key, by a row of the overlay or from the application's menus. So it does what it does with none
   open. One that cannot be done now does nothing, and the overlay stays. A key that opens an overlay
@@ -866,14 +866,16 @@ closed, web views shown and hidden, timers set, a search result loaded.
   same wherever its square goes, in the bar and behind another desk.
 - **A press** with any button of the mouse makes its square the active one, and then does what it does
   there. Whatever it is on, a menu open in another square closes. One on a row or a button of the
-  browser's, on a gutter or beside the squares leaves the focus where it is in the square, and only ends
-  the typing of an address. A button
-  in a header acts for its own square, also when the keyboard comes to it from another one.
+  browser's, on the devtools drawer, on a gutter or beside the squares leaves the focus where it is in the
+  square. A button in a header acts for its own square, also when the keyboard comes to it from another one.
+- **An address** is typed until Enter or Escape, until the pointer is pressed beside it, in whatever square on
+  screen or part of the window that is, or until Tab goes on from it into its page. Only the button of the
+  menu and the engine's badge can be pressed meanwhile: what they open can be of use for it. It is there
+  again, half typed, when a key, a command or a move of the stage left its square and the user comes back.
 - **The keyboard** is the active square's. Tab goes from the last control of a square into the next one,
   which is then the active one. When a square becomes active, or the active one is on screen again, the
-  focus goes to where it was in it: a control, a field with its caret, the document. The page does not
-  scroll for that, and stays where it was read. An address half typed is there again when the square was
-  left with a key or a move of the stage; a press elsewhere ends the typing. A dialog that opened in a
+  focus goes to where it was in it: a control, a field with its caret, the document, an address half typed.
+  The page does not scroll for that, and stays where it was read. A dialog that opened in a
   square that is not active stays in it and gets the focus when the square is made active, unless the
   user goes to something in it themselves. Text that an input method was composing stands as it is when
   the field loses the focus.
@@ -1088,10 +1090,10 @@ offers nothing that would be refused. These have no key of their own:
 | Page Engine | The engine popover of the active square |
 | Invert Light and Dark | The browser's own rows are light on black, or black on light. Pages stay as they are |
 
-Cut, copy, paste and select all are for what the caret was in, or the selection of a document. From a row
-of an overlay their key is sent to that, since a text field does these by itself. An HTML page gets them
-from the application's Edit menu and by their keys, not from a row: the web view gave the keyboard up
-when the overlay opened.
+Cut, copy, paste and select all are for the text field that the caret is in, or was in when an overlay
+opened, and for the selection of a document. By their keys, from the application's Edit menu and from a row
+they do the same. In an HTML page the platform does them; from a row, once the web view has the keyboard
+again. Nobody can ask such a page whether it has a use for them, so there they are always offered.
 
 ## Shortcuts
 
