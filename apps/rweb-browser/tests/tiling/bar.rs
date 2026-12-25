@@ -4,9 +4,10 @@
 //! does, and what it says of tabs that are not on screen. And what moves: the squares on the stage and
 //! the tabs between it and the bar, on a clock that the tests turn.
 
-use gpui_kit::{Modifiers, ModifiersChangedEvent, ScrollDelta, point};
+use gpui_kit::{Hsla, Modifiers, ModifiersChangedEvent, Quad, ScrollDelta, point, rgba};
 use rweb_browser::bsp::{STAGE_PAD_PX, TileRect};
 use rweb_browser::desks::{DockEdge, MobileStageMode};
+use rweb_browser::gpui::Look;
 use rweb_webview::scripted::ScriptedSurface;
 
 use super::*;
@@ -2628,6 +2629,140 @@ async fn nothing_moves_any_more_for_a_tab_that_was_closed(cx: &mut TestAppContex
         assert!(!is_moving(&h, cx), "after {ms}");
         assert_eq!(asks_for_a_frame(&h, cx).0, 0, "after {ms}");
     }
+}
+
+/// The colours that boxes are painted with at a point of the window, their border or their ground: from the
+/// last one down to the first that lets nothing through.
+fn colors_at(w: &gpui_kit::Window, quads: &[Quad], (x, y): (f32, f32)) -> Vec<Hsla> {
+    let at = point(px(x), px(y)).scale(w.scale_factor());
+    let mut colors = Vec::new();
+    for q in quads.iter().rev() {
+        if !q.bounds.contains(&at) || !q.content_mask.bounds.contains(&at) {
+            continue;
+        }
+        let (from, to) = (at - q.bounds.origin, q.bounds.bottom_right() - at);
+        let within = from.x.min(to.x).min(from.y).min(to.y);
+        let color = match within < q.border_widths.left {
+            true => Some(q.border_color),
+            false => q.background.as_solid(),
+        };
+        colors.extend(color.filter(|color| color.a > 0.));
+        if color.is_some_and(|color| color.a == 1.) {
+            break;
+        }
+    }
+    colors
+}
+
+/// Checks what is painted of the square of `tab` where neither its page nor its header is by now. Right of
+/// the page, and over the paper it has at that side, there is its `ground`: beside its first line, and beside
+/// its middle. Beside the header there is what that stands on. How many places there were: also left of the
+/// header while the border is not there yet.
+fn beside_page(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    tab: TabKey,
+    ground: [Hsla; 2],
+    case: &str,
+) -> usize {
+    let at = square(h, cx, tab).unwrap();
+    h.frame(cx, |w, _| {
+        let quads = w.painted_quads();
+        let border = border_of(w, tab);
+        let (page, header) = {
+            let square = w.within(("square", tab));
+            let bounds = |id: &'static str| tile(square.find(id).bounds());
+            (bounds("page"), bounds("header"))
+        };
+        let color = |x, y| {
+            let colors = colors_at(w, &quads, (x, y));
+            *colors.last().expect("a colour")
+        };
+        let chrome = color(header.x + 2., header.y + header.h - 3.);
+        let (end, last) = (page.x + page.w, at.x + at.w - 12.);
+        let mut places = 0;
+        for x in [end - 1., end + 2., last] {
+            if (end - 1. ..=last).contains(&x) {
+                let beside = [page.y + 14., page.y + page.h / 2.].map(|y| color(x, y));
+                assert_eq!(beside, ground, "{case} at {x}");
+                assert_eq!(color(x, header.y + 10.), chrome, "{case} at {x}");
+                places += 1;
+            }
+        }
+        let left = at.x + border + 0.25;
+        if left < page.x {
+            assert_eq!(color(left, header.y + 10.), chrome, "{case} at {left}");
+            places += 1;
+        }
+        places
+    })
+}
+
+#[gpui_kit::test]
+async fn what_is_beside_a_page_on_its_way_is_as_the_page_is(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/tall"]).await;
+    let tall = tabs[0];
+    // Two whose root has a background: one of more lines than a window shows, and one of a single line.
+    let mut open = Vec::new();
+    for (path, lines) in [("/dark", 80), ("/short", 1)] {
+        let mut ops = "create 1 box\nset 1 background=#336699ff\nroot 1".to_owned();
+        for n in 0..lines {
+            let (line, text) = (2 * n + 2, 2 * n + 3);
+            ops += &format!("\ncreate {line} box\ninsert 1 {n} {line}");
+            ops += &format!("\ncreate {text} text\ntext {text} \"Line\"\ninsert {line} 0 {text}");
+        }
+        let page = crate::blocks::module(path, &ops);
+        let stream = fixture::stream_of(&page, path, CapabilityMask::EMPTY);
+        server.answer(path, scripted::Answer::frames(&stream));
+        fixture::serve_bytes(&server, &page);
+        open.push(beside(&h, cx, path).await);
+    }
+    let (dark, short) = (open[0], open[1]);
+    let (blue, white) = (rgba(0x3366_99ff).into(), rgba(0xffff_ffff).into());
+    for look in [Look::Dark, Look::Light] {
+        h.update(cx, |w, cx| w.set_look(look, cx));
+        for (tab, other, ground) in [
+            (dark, tall, [blue, blue]),
+            (short, tall, [blue, white]),
+            (tall, dark, [white, white]),
+        ] {
+            // It gets smaller.
+            stage(&h, cx, StageMove::Solo(tab));
+            begin(&h, cx, pull(other));
+            let mut places = 0;
+            for ms in [0, 20, 40, 60] {
+                turn(&h, cx, ms);
+                let case = format!("{look:?}, {tab} after {ms}");
+                places += beside_page(&h, cx, tab, ground, &case);
+            }
+            assert!(places > 4, "{places}");
+            // It gets its border again while it still gets larger.
+            rest(&h, cx);
+            split(&h, cx, &[], 0.3);
+            begin(&h, cx, StageMove::Solo(tab));
+            turn(&h, cx, 60);
+            h.update(cx, |w, cx| {
+                let path = Vec::new();
+                w.apply_stage(pull(other), cx).unwrap();
+                w.apply_stage(StageMove::Resize { path, ratio: 0.7 }, cx)
+                    .unwrap();
+            });
+            h.frame(cx, |_, _| ());
+            let (is, goes) = (square(&h, cx, tab).unwrap(), goes_to(&h, cx, tab));
+            assert!(is.w < goes.w, "{is:?}, {goes:?}");
+            let case = format!("{look:?}, {tab} as it turns");
+            assert_eq!(beside_page(&h, cx, tab, ground, &case), 1);
+        }
+    }
+}
+
+/// How wide the border of the square of `tab` is: none while its corners are not round.
+fn border_of(w: &mut gpui_kit::Window, tab: TabKey) -> f32 {
+    let at = w.find(("square", tab)).bounds();
+    let scale = w.scale_factor();
+    let found = boxes_at(w, at).into_iter().next();
+    found.map_or(0., |q| q.border_widths.left.0 / scale)
 }
 
 #[gpui_kit::test]

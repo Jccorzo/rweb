@@ -30,7 +30,7 @@ use super::BrowserWindow;
 use super::theme::{
     BAR_PX, Colors, DEVTOOLS_PX, HEADER_PX, INK, PAGE_TEXT_PX, PAPER, RAIL_PX, on_paper,
 };
-use super::tile::page_area_reporter;
+use super::tile::{PAGE_PAD_PX, page_area_reporter};
 use crate::bsp::{StageFrameMode, StageLayout, TILE_BORDER_PX, TILE_RADIUS_PX, TileRect};
 use crate::desks::{StageEffect, StageMove, StageRefused};
 use crate::flight::{FlightDir, Flyer, StageMotion, TileLook};
@@ -450,6 +450,43 @@ impl BrowserWindow {
             .into_any_element()
     }
 
+    /// The ground of the page of tab `id`, where it has one of its own ([`crate::tab::PageOutput::ground`]). A
+    /// scene has it once it was drawn. One that says none may still paint all it is on: then it is what it
+    /// painted in the corner its square gives way at.
+    fn ground_of(&self, id: TabKey, cx: &App) -> Option<Rgba> {
+        let ui = self.ui.get(&id)?;
+        let Some((_, scene)) = &ui.scene else {
+            return ui.ground.map(rgba);
+        };
+        let [.., b, g, r, a] = *scene.read(cx).image()?.as_bytes(0)? else {
+            return None;
+        };
+        Some(rgba(ui.ground.unwrap_or(u32::from_be_bytes([r, g, b, a]))))
+    }
+
+    /// What there is beside the page of tab `id` where its square is larger than that, on its way: the page
+    /// as if it went on, without what is on it. That is its ground, and paper around that as far as an
+    /// interactive page has some. `within` the page area it goes on over the paper at that one's right.
+    fn beside_page(&self, id: TabKey, within: bool, cx: &App) -> Option<impl IntoElement + use<>> {
+        let ground = self.ground_of(id, cx)?;
+        let page = self.ui.get(&id).and_then(|ui| ui.scrolls.clone());
+        let beside = canvas(
+            |_, _, _| (),
+            move |all, (), window, _| {
+                // By what this frame laid out: the page was before this is painted.
+                let part = page.map_or(all, |page| {
+                    let (pad, (top, bottom)) = (px(PAGE_PAD_PX), page.page_span());
+                    let end = if within { px(0.) } else { pad };
+                    let from = point(all.left() + pad, top + pad);
+                    let to = point(all.right() - end, bottom - pad);
+                    Bounds::from_corners(from, to).intersect(&all)
+                });
+                window.paint_quad(fill(part, ground));
+            },
+        );
+        Some(beside.absolute().top_0().left_0().size_full())
+    }
+
     /// The square of tab `id`: the rows of the browser about it, and its `page`. Its id never says how the
     /// squares lie, so that what GPUI keeps of a page by its id stays when the stage changes.
     fn render_square(
@@ -475,6 +512,7 @@ impl BrowserWindow {
             let web = self.tabs.web().clone();
             page_area_reporter(web, tab.web_key(), active)
         });
+        let wider = matches!(place, Place::Framed { at, to, .. } if at.rect.w > to.rect.w);
         let page = div()
             .id("page")
             .test_support()
@@ -488,6 +526,7 @@ impl BrowserWindow {
             .bg(rgba(PAPER))
             .text_color(rgba(INK))
             .text_size(px(PAGE_TEXT_PX))
+            .children(wider.then(|| self.beside_page(id, true, cx)).flatten())
             .child(page)
             .children(web)
             .children(self.render_engine_info(id, cx));
@@ -524,9 +563,14 @@ impl BrowserWindow {
                     .absolute()
                     .inset(inset)
                     .overflow_hidden()
-                    // What the column leaves of a square that is still larger looks as if it went on.
+                    // What the column leaves of a square on its way looks as if it went on.
                     .bg(rgba(PAPER))
-                    .children((at.rect.w > to.rect.w).then(|| header_ground(colors)))
+                    .children(
+                        (at != to)
+                            .then(|| self.beside_page(id, false, cx))
+                            .flatten(),
+                    )
+                    .children((at != to).then(|| header_ground(colors)))
                     .child(column);
                 let line = match active {
                     true => colors.line_strong,
@@ -721,8 +765,9 @@ fn header_ground(colors: Colors) -> impl IntoElement {
 }
 
 /// The ground of the stage: a dot every [`DOTS_PX`] pixels, but none under one of the `squares` on it or
-/// near one. The dots are what is left of lines across it between bands of its own colour that go down:
-/// that takes a box for each line and band, and not one for each dot.
+/// near one, nor beside its corners, where [`frame`] leaves some of the ground. The dots are what is
+/// left of lines across it between bands of its own colour that go down: that takes a box for each line
+/// and band, and not one for each dot.
 fn ground(squares: Vec<TileRect>, colors: Colors) -> impl IntoElement {
     canvas(
         |_, _, _| (),

@@ -310,6 +310,8 @@ struct TabUi {
     document: Entity<DocumentFlow>,
     scene: Option<(TabId, Entity<Scene3dView>)>,
     shown: Option<(TabId, PageId)>,
+    /// The ground the page says it has ([`crate::tab::PageOutput::ground`]), as last drawn.
+    ground: Option<u32>,
     /// The text fields of the interactive page shown.
     inputs: page::PageInputs,
     /// The images of the page shown.
@@ -852,6 +854,7 @@ impl BrowserWindow {
                     document,
                     scene: None,
                     shown: None,
+                    ground: None,
                     inputs: page::PageInputs::default(),
                     images: images::PageImages::default(),
                     texts: TextViews::new(window),
