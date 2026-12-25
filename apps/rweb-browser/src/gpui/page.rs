@@ -541,8 +541,9 @@ impl Page<'_> {
                 self.node(tree, c, out);
             }
         };
-        // Nearly all of them are drawn by functions of their own, so that this one, which calls itself for
-        // each level of a page, stays small on the stack.
+        // It calls itself for each level of a page, and the page says how many there are. A stack that is
+        // full ends the browser, with nothing left to say why. So every kind that takes more than a few
+        // words is drawn by a function of its own, whose room is not held while the levels below are drawn.
         match draw(n) {
             Draw::Runs(style, heading) => {
                 let d = self.text(tree, n, id, &style, heading);
