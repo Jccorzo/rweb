@@ -533,9 +533,16 @@ impl BrowserWindow {
                 cx.stop_propagation();
             }
         });
+        // The user may have been where the system's settings are. Not every system tells of a change.
+        let activation = cx.observe_window_activation(window, |_, window, cx| {
+            if window.is_window_active() {
+                gpui_kit::base::apply_system_reduce_motion(cx);
+            }
+        });
         let subscriptions = vec![
             cx.subscribe_in(&find_input, window, Self::on_find_event),
             keys,
+            activation,
         ];
         // Answers of pages driven by their server are bounded by the window's timer.
         let executor = cx.background_executor().clone();
