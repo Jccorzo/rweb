@@ -904,8 +904,9 @@ Nothing is on crates.io; every crate has `publish = false`.
   - `flight`: the curve a tab flies along between the bar and the stage, and the spring that takes a
     square to its place, computed from the caller's times;
   - `find`: `StageFind`, one query for every square on screen, which counts what was found in what they
-    show now (`BrowserTab::revision` says when that may have changed), and `find_in_page`, which
-    searches what an interactive page shows (`PageFrame::shown_texts`);
+    show now (`BrowserTab::revision` says when that may have changed) and says which match is next
+    through all of them (`Tabs::find_step`), and `find_in_page`, which searches what an interactive page
+    shows (`PageFrame::shown_texts`);
   - `ahead`: `Tabs::may_go` works for a link of any square on screen, and `MayGo::InView` is for a link
     that is only in view, in the active tab alone;
   - `BrowserTab::read_link` and `BrowserTab::open_link`: a link of one tab's page, opened in another
@@ -929,7 +930,26 @@ Nothing is on crates.io; every crate has `publish = false`.
   - what a page asks for can be read and answered however small its square is: the page area gives way
     to it, and then it scrolls. "Deny" is the first answer. `BrowserWindow::focus_prompt` brings the
     keyboard to it;
-  - the text of a document is a column of at most 820 pixels in the browser, 760 before.
+  - the text of a document is a column of at most 820 pixels in the browser, 760 before;
+  - find goes through every document and every interactive page on the stage (`docs/BROWSER.md`, "Find and
+    copy"). Its row is the window's, below the tab strip; each header says how much was found in its
+    square, and enter goes from match to match through all of them. While the user types only the active
+    square scrolls. `BrowserWindow::find_text`, `find_step` and `close_find` do the same for a program;
+  - what is found in an interactive page is marked in its texts and moves nothing there. A match gone to
+    comes into view through every container it is in, and stays the current one while the page changes
+    around it.
+- `rweb-flow`, for an embedder that shows several documents, or none:
+  - `Flow` and `DocumentFlow`: `mark_find` marks what is found and scrolls nothing, `find_from_here` goes to
+    the first match from where the reader is, and `find_to` to one by its number. The view sends no event
+    for them;
+  - `gpui::TextView::marks` marks parts of a text outside a document as matches, and
+    `TextView::on_current` tells where the current one is;
+  - `DocumentFlow::end_drag` ends a drag whose release the view does not hear, since it is not drawn any
+    more: the selection stays, and no link is followed;
+  - `DocumentFlowEvent::LinkClicked` has `split`: the link was clicked with the middle button, which did
+    nothing before, or with command held (control elsewhere). The browser follows both in the same tab;
+  - `selected_passage` of `Flow` and `DocumentFlow`: the words that are selected, without the descriptions
+    of images that are copied with them.
 - `apps/rweb-browser`: the model of searches and AI services, without a window yet (`docs/BROWSER.md`,
   "Search and AI services"; `docs/SECURITY.md`, "AI services"):
   - `providers`: Kagi, Google, DuckDuckGo and a search of the user's own; Claude, Gemini, ChatGPT and a
@@ -959,6 +979,13 @@ Nothing is on crates.io; every crate has `publish = false`.
   is still there too if the tab was left with a key; a press elsewhere ends the typing, as before.
 - `apps/rweb-browser`: the menu of a text field in a page, or of the find field, keeps its keys on Linux:
   the arrows and escape did nothing in it.
+- `apps/rweb-browser`: find finds letters whatever their case, and stays open when a page, a tab or a desk
+  gives way to another, until the user closes it. Opened again, it searches for what its field holds.
+  `BrowserWindow::find_bar`, `find::FindBar` and `find::FindEvent` are gone: `Tabs::stage_find` says what
+  is searched for, and `Tabs::found_in` and `Tabs::find_label` what was found.
+- `rweb-flow`: a new document while a find is active keeps the current match, when its block stayed, and
+  the place: `set_document` scrolled to a match. `Finder::apply` takes no block to start from and leaves
+  no match current, and `TextLayout::paint` takes the marks to paint behind the text.
 - `apps/rweb-browser`: a document's images are fetched and drawn; they were boxes with their
   description. `rweb-runtime`: `transport::asset_url` takes paths as long as a navigation's.
 - `rweb-view`: `html::attrs` takes the tree and a node id; a producer sends the fallback a
@@ -1161,8 +1188,10 @@ Nothing is on crates.io; every crate has `publish = false`.
 
 ### Fixed
 
-- `apps/rweb-browser`: what find marked goes with its bar also when the tab goes to another page or another
-  tab becomes the active one. The marks stayed, and the tab's next document had them too.
+- `apps/rweb-browser`: what find marked goes from every page when find closes. The marks stayed in a tab
+  that was not the active one any more.
+- `rweb-flow`: a match and a selection show in the inline code of a document. The background of the code
+  hid them.
 - `apps/rweb-wasm-shell`: an answer of a page's server that holds many outputs no longer keeps the
   browser's tab from drawing and from hearing the user until all of it is shown: each turn of it is a
   task of its own there too, also in a tab behind another. A page that is left in between takes no more

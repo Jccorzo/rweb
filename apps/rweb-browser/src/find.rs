@@ -4,7 +4,8 @@
 //! In a document the matching, highlighting and scrolling are the document view's
 //! (`rweb_flow`'s find). The view tree of an interactive page is searched here ([`find_in_page`]),
 //! by the same rules as a document: a match is within one text the page shows, over the runs of a
-//! paragraph. An HTML page and a scene are not searched.
+//! paragraph. The window marks what is found in it, and scrolls to it. An HTML page and a scene are not
+//! searched.
 //!
 //! What was found in a square is kept with what the square showed then ([`Revision`]). Whether
 //! that still counts is not kept but seen when it is read, by what the squares on screen show at
