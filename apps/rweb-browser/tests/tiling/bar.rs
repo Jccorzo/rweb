@@ -659,3 +659,23 @@ async fn a_button_of_a_header_acts_for_its_own_square(cx: &mut TestAppContext) {
     press(&h, cx, "dock");
     assert_eq!(on_screen(&h, cx), [two]);
 }
+
+#[gpui_kit::test]
+async fn the_text_of_a_document_is_a_column_in_a_wide_square(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    server.answer("/long", scripted::Answer::frames(&long_document("/long")));
+    go(&h, cx, "/long");
+    h.ready(cx).await;
+    let column = |h: &Harness, cx: &mut TestAppContext| {
+        drawn(h, cx);
+        h.update(cx, |w, cx| {
+            let document = w.document_view().unwrap().read(cx);
+            document.flow().column_width().floor_px()
+        })
+    };
+    resize(&h, cx, 1400., 700.);
+    assert_eq!(column(&h, cx), 820);
+    resize(&h, cx, 600., 700.);
+    assert!(column(&h, cx) < 600);
+}

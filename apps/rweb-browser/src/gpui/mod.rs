@@ -783,7 +783,13 @@ impl BrowserWindow {
             let typed = cx.subscribe_in(&url, window, move |this, url, ev, window, cx| {
                 this.on_url_event(id, url, ev, window, cx)
             });
-            let document = cx.new(|cx| DocumentFlow::new(window, cx));
+            let document = cx.new(|cx| {
+                let theme = rweb_flow::Theme {
+                    max_content_width: Some(Lu::whole_px(theme::TEXT_COLUMN_PX)),
+                    ..Default::default()
+                };
+                DocumentFlow::with_theme(theme, window, cx)
+            });
             let read = cx.subscribe(
                 &document,
                 move |this, _, ev: &DocumentFlowEvent, cx| match ev {

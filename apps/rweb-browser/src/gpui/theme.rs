@@ -24,6 +24,9 @@ pub(super) const FRAME_PX: f32 = 1.0;
 /// How high the devtools drawer is where there is room for it, in pixels.
 pub(super) const DEVTOOLS_PX: f32 = 300.0;
 
+/// How wide the column of a document's text is at most, in pixels.
+pub(super) const TEXT_COLUMN_PX: i64 = 820;
+
 /// How large the text of a page is that says nothing of it, in pixels.
 pub(super) const PAGE_TEXT_PX: f32 = 14.0;
 
