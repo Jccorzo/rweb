@@ -124,6 +124,9 @@ pub(super) struct Question {
     chips: RefCell<HashMap<Option<TabKey>, FocusHandle>>,
     /// Which of them had it when they were drawn last.
     chip_seen: Cell<Option<usize>>,
+    /// What has it while one of the buttons does that stop the answer: the one here, and the one in the
+    /// header.
+    stops: [FocusHandle; 2],
     _events: Subscription,
 }
 
@@ -250,12 +253,24 @@ impl BrowserWindow {
     }
 
     /// Opens another conversation with the service of the one in tab `id`, which takes no more questions
-    /// ([`crate::tabs::Tabs::start_another`]).
-    fn start_another(&mut self, id: TabKey, cx: &mut Context<Self>) {
+    /// ([`crate::tabs::Tabs::start_another`]). What is typed for that one goes over to it.
+    fn start_another(&mut self, id: TabKey, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_composition(window, cx);
         let before = self.before();
         let launched = self.tabs.start_another(id);
-        if let Err(why) = self.opened(launched, before, cx) {
-            self.say(id, why, cx);
+        let opened = match self.opened(launched, before, cx) {
+            Ok(opened) => opened,
+            Err(why) => return self.say(id, why, cx),
+        };
+        let question = self.ui.get(&id).and_then(|ui| ui.question.as_ref());
+        let field = question.map(|question| question.field.clone());
+        let typed = field.map(|field| {
+            let typed = field.read(cx).value();
+            field.update(cx, |field, cx| field.set_value("", window, cx));
+            typed
+        });
+        if let Some(work) = opened.first().and_then(|another| self.work_of(*another)) {
+            work.typed = typed;
         }
     }
 
@@ -396,15 +411,17 @@ impl BrowserWindow {
     // --- The field of the next question ----------------------------------------------------------
 
     /// Makes the field of the next question for each tab that shows a conversation, and drops that of one
-    /// that does not any more.
+    /// that does not any more. Who has the focus on what stops an answer goes on in the field once there is
+    /// nothing to stop.
     pub(super) fn ensure_questions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut goes_on = None;
         for (id, ui) in &mut self.ui {
             let id = *id;
             let conversation = self.tabs.tab(id).and_then(BrowserTab::conversation);
-            if conversation.is_none() {
+            let Some(conversation) = conversation else {
                 ui.question = None;
                 continue;
-            }
+            };
             let hint = self.tabs.hint(id, &self.tabs.chips(id, &ui.unread));
             if let Some(question) = &ui.question {
                 question.field.update(cx, |field, cx| {
@@ -412,8 +429,22 @@ impl BrowserWindow {
                         field.set_placeholder(hint, window, cx);
                     }
                 });
+                let is_on_stop = question.stops.iter().any(|stop| stop.is_focused(window));
+                if is_on_stop && conversation.exchange().streaming().is_none() {
+                    goes_on = Some(question.field.focus_handle(cx));
+                }
             } else {
                 let field = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
+                let typed = self.work.get_mut(&id).and_then(|work| work.typed.take());
+                if let Some(typed) = typed {
+                    field.update(cx, |field, cx| {
+                        field.set_value(typed, window, cx);
+                        let end = field.text().len();
+                        field.set_selected_range(end..end, cx);
+                    });
+                }
+                let stop = || cx.focus_handle().tab_index(1).tab_stop(true);
+                let stops = [stop(), stop()];
                 let events = cx.subscribe_in(&field, window, move |this, field, ev, window, cx| {
                     this.on_question_event(id, field, ev, window, cx)
                 });
@@ -422,10 +453,21 @@ impl BrowserWindow {
                     scroll: ScrollHandle::new(),
                     chips: RefCell::default(),
                     chip_seen: Cell::default(),
+                    stops,
                     _events: events,
                 });
             }
         }
+        if let Some(field) = goes_on {
+            self.take_focus(&field, window, cx);
+        }
+    }
+
+    /// What has the focus while the button in the header of tab `id` does that stops its answer.
+    pub(super) fn stop_focus(&self, id: TabKey) -> Option<FocusHandle> {
+        let question = self.ui.get(&id)?.question.as_ref()?;
+        let [_, of_header] = &question.stops;
+        Some(of_header.clone())
     }
 
     /// An event of the field of the next question in tab `id`.
@@ -541,11 +583,11 @@ impl BrowserWindow {
                 ))
             }))
             .children(answering.then(|| {
-                chrome_button("stop-answer", "Stop", "Stop the answer", colors).on_click(
-                    cx.listener(move |this, event, window, cx| {
+                chrome_button("stop-answer", "Stop", "Stop the answer", colors)
+                    .track_focus(&question.stops[0])
+                    .on_click(cx.listener(move |this, event, window, cx| {
                         this.stop_pressed(id, event, window, cx)
-                    }),
-                )
+                    }))
             }))
             .children(goes_no_further.then(|| self.start_another_button(id, name, cx)))
             .children(self.compare_button(id, width, cx));
@@ -651,7 +693,7 @@ impl BrowserWindow {
         let says = format!("Start another conversation with {name}");
         chrome_button("start-another", "Start another", says, colors)
             .border_color(colors.line_strong)
-            .on_click(cx.listener(move |this, _, _, cx| this.start_another(id, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.start_another(id, window, cx)))
     }
 
     /// The user pressed the chip of the passage that waits below the conversation of tab `id`: it is out,
@@ -894,8 +936,7 @@ impl BrowserWindow {
         };
         let pill = match offer {
             Offer::Locked => {
-                let shield = div().flex_none().child(icon(Icon::Shield { on: true }));
-                let says = part(div()).gap(px(6.)).child(shield).child(OFF_LIMITS);
+                let says = part(div()).gap(px(6.)).child(shield()).child(OFF_LIMITS);
                 pill.aria_label(OFF_LIMITS).child(says)
             }
             Offer::Passage { ask, search } => {
@@ -1056,6 +1097,11 @@ impl ChipLook {
     }
 }
 
+/// The sign of what is locked.
+fn shield() -> impl IntoElement {
+    div().flex_none().child(icon(Icon::Shield { on: true }))
+}
+
 /// Text in a chip, which is cut where it has no room.
 fn part(id: &'static str, text: String) -> impl Styled + IntoElement + use<> {
     let text = SharedString::from(text);
@@ -1108,7 +1154,7 @@ fn render_chip(
         .chip(("chip", square).into(), widest, label, goes)
         .children(goes.then_some("✓"))
         .children(is_off.then_some("+"))
-        .children((chip.state == ChipState::Locked).then(|| icon(Icon::Shield { on: true })))
+        .children((chip.state == ChipState::Locked).then(shield))
         .child(part("chip-title", chip.title))
         .children(look.host(chip.host))
         .children(state.map(|state| look.state(state)));
@@ -1153,9 +1199,9 @@ fn render_passage(
     let label = format!("{what}{is}. Press to take it out. From {from}: “{text}”");
     let element = look
         .chip("chip-passage".into(), CHIP_SAYS_PX, label, goes)
-        .children((!goes).then(|| icon(Icon::Shield { on: true })))
+        .children((!goes).then(shield))
         .child(part("chip-title", format!("“{text}”")))
-        .children(look.host(Some(from)))
+        .children(look.host(passage.host().map(shown_title)))
         .children(state.map(|state| look.state(state.to_owned())))
         .child("×");
     let colors = look.colors;

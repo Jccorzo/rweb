@@ -290,6 +290,7 @@ impl BrowserWindow {
         let beside_active = id != self.active_id() && self.tabs.desks().on_screen().len() > 1;
         let stop = loading.then(|| {
             sign_button("stop", "✕", "Stop", colors)
+                .when_some(self.stop_focus(id), |stop, focus| stop.track_focus(&focus))
                 .on_click(cx.listener(move |this, event, window, cx| {
                     this.stop_pressed(id, event, window, cx)
                 }))
