@@ -7,6 +7,12 @@
 //! that is new is an entry in it, with a listener for its action in the window's `render`. However a
 //! command comes, one that cannot be done now does nothing, and one that can closes the overlay that is
 //! open and gives the active square the focus before it does anything ([`BrowserWindow::command`]).
+//!
+//! Most of the keys are on the vocabulary's list of those a page may not have
+//! ([`rweb_view::vocab::RESERVED_KEYS`]), from which they are bound. The others are ones a page cannot name
+//! at all: with `alt`, a function key, control with Tab or with a key that scrolls. These are taken before
+//! anything else hears of a key ([`BrowserWindow::key_taken`]). They are bound too, for a platform's menus
+//! show the first key that is bound to what an item does.
 
 use std::rc::Rc;
 
@@ -40,6 +46,8 @@ actions!(
         NewTab,
         /// Closes the active tab.
         CloseTab,
+        /// Opens the tab that was closed last again.
+        ReopenTab,
         /// Reloads the page.
         Reload,
         /// Stops the load.
@@ -233,6 +241,11 @@ pub const COMMANDS: &[Command] = &{
         // The user closes what they see. A tab in the bar has a button of its own for it.
         command(Tabs, "Close Tab", &["secondary-w"], || Box::new(CloseTab)).with_button()
             .when(|w, _, _| w.front().is_some()),
+        command(Tabs, "Reopen Closed Tab", &["secondary-shift-t"], || Box::new(ReopenTab))
+            .when(|w, _, _| !w.tabs.closed().is_empty()),
+        // Control on every platform, where web browsers have these.
+        on_stage!(Tabs, "Next Tab", &["ctrl-tab", "ctrl-pagedown"], Does::NextTab),
+        on_stage!(Tabs, "Previous Tab", &["ctrl-shift-tab", "ctrl-pageup"], Does::PreviousTab),
         command(Address, "Open Location", &["secondary-l"], || Box::new(FocusUrl)).with_button(),
         command(Edit, "Cut", &["secondary-x"], || Box::new(Cut)).when(|w, _, cx| w.returns_to_field(cx)),
         command(Edit, "Copy", &["secondary-c"], || Box::new(CopySelection))
@@ -241,14 +254,14 @@ pub const COMMANDS: &[Command] = &{
         command(Edit, "Select All", &["secondary-a"], || Box::new(SelectAll))
             .when(|w, _, cx| w.returns_to_text(cx)),
         command(Find, "Find", &["secondary-f"], || Box::new(super::Find)),
-        command(Load, "Reload", &["secondary-r"], || Box::new(Reload)).with_button()
+        command(Load, "Reload", &["secondary-r", "f5"], || Box::new(Reload)).with_button()
             .when(|w, _, _| w.active().address().is_some()),
         command(Load, "Stop", &["secondary-."], || Box::new(Stop)).with_button()
             .when(|w, _, _| w.is_loading()),
         command(About, "Go to the Permission Prompt", &[], || Box::new(GoToPrompt))
             .when(|w, _, _| w.asks()),
         command(About, "Page Engine", &[], || Box::new(ToggleEngineInfo)).with_button(),
-        command(About, "Developer Tools", &["secondary-alt-i"], || Box::new(ToggleDevtools)),
+        command(About, "Developer Tools", &["secondary-alt-i", "f12"], || Box::new(ToggleDevtools)),
         command(Browser, "Keyboard Shortcuts", &["secondary-?"], || Box::new(ToggleShortcuts)),
         command(Browser, "Invert Light and Dark", &[], || Box::new(InvertLook)),
         on_stage!(Bar, "Bar at Top", &[], Does::BarAt(DockEdge::Top)),
@@ -322,6 +335,8 @@ pub const PLAIN_KEYS: &[PlainKey] = &[
     plain("secondary-alt-right", "Go to the square on the right", || go_to(SplitSide::Right)),
     plain("secondary-alt-up", "Go to the square above", || go_to(SplitSide::Top)),
     plain("secondary-alt-down", "Go to the square below", || go_to(SplitSide::Bottom)),
+    // A double click on a header.
+    plain("secondary-alt-enter", "This square alone, and back", || Box::new(OnStage(StageCommand::AloneOrSpread))),
     plain("escape", "Close what is open", || Box::new(Dismiss)),
     // An interactive page's: a document has its own, bound to the same keys.
     plain("up", "Scroll up by a line", || Box::new(ScrollLineUp)),
@@ -370,6 +385,18 @@ pub(super) fn keystroke(keys: &str, cx: &App) -> Option<Keystroke> {
     Keystroke::parse_with_os(keys, cx.platform_info().os).ok()
 }
 
+/// Whether `keys` are on the vocabulary's list of those a page may not have.
+fn is_reserved(keys: &str) -> bool {
+    let mut reserved = rweb_view::vocab::RESERVED_KEYS.iter();
+    reserved.any(|(reserved, _)| *reserved == keys)
+}
+
+/// The keys of the browser's that are not, for a page cannot name them, in the order of [`shortcuts`].
+fn unnamed_keys() -> impl Iterator<Item = &'static str> {
+    let all = shortcuts().map(|(keys, _)| keys);
+    all.filter(|keys| !is_reserved(keys))
+}
+
 /// Whether the user pressed `keys`.
 fn is_pressed(keys: &str, pressed: &Keystroke, cx: &App) -> bool {
     keystroke(keys, cx).is_some_and(|k| k.key == pressed.key && k.modifiers == pressed.modifiers)
@@ -394,12 +421,15 @@ pub fn init(cx: &mut App) {
     let context = KeyBindingContextPredicate::parse(KEY_CONTEXT)
         .ok()
         .map(Rc::new);
-    let bindings: Vec<KeyBinding> = rweb_view::vocab::RESERVED_KEYS
+    let reserved = rweb_view::vocab::RESERVED_KEYS
         .iter()
-        .filter_map(|(keys, _)| {
+        .map(|(keys, _)| *keys);
+    let bindings: Vec<KeyBinding> = reserved
+        .chain(unnamed_keys())
+        .filter_map(|keys| {
             let action = shortcut(keys)?;
             // Quitting is the application's, whatever window is open.
-            let context = context.clone().filter(|_| *keys != QUIT);
+            let context = context.clone().filter(|_| keys != QUIT);
             KeyBinding::load(keys, action, context, false, None, cx).ok()
         })
         .collect();
@@ -602,31 +632,26 @@ impl BrowserWindow {
         let k = &event.keystroke;
         let escapes = k.key == "escape" && !k.modifiers.modified();
         self.key_of_web_view(k, window, cx)
+            || self.key_taken(k, window, cx)
             // While something is dragged there are its own way out and the commands, and nothing is typed.
             || (self.drag.is_moving() && !escapes && !k.modifiers.secondary(cx))
-            || self.key_to_square(k, window, cx)
             || (escapes && self.close_first(window, cx))
             || self.key_in_overlay(k, window, cx)
             || self.overlay_key(k, window, cx)
     }
 
-    /// Key `k` was pressed: whether it is one that goes to the square on a side of the active one. It is
-    /// taken here, also where there is no square on that side, for a text field binds two of them on some
-    /// platforms.
-    fn key_to_square(
-        &mut self,
-        k: &Keystroke,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(key) = PLAIN_KEYS.iter().find(|key| is_pressed(key.keys, k, cx)) else {
+    /// Key `k` was pressed: whether it is one of the browser's that no page can name, which does what it
+    /// does. It is taken here, also where nothing comes of it, so that it means the same wherever the focus
+    /// is: a text field binds two of the arrows with `alt` on some platforms.
+    fn key_taken(&mut self, k: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let keys = unnamed_keys().find(|keys| is_pressed(keys, k, cx));
+        let Some(action) = keys.and_then(shortcut) else {
             return false;
         };
-        let action = (key.action)();
-        let Some(OnStage(command)) = action.as_any().downcast_ref() else {
-            return false;
-        };
-        self.on_stage(*command, window, cx);
+        match action.as_any().downcast_ref() {
+            Some(OnStage(command)) => self.on_stage(*command, window, cx),
+            None => window.dispatch_action(action, cx),
+        }
         true
     }
 
@@ -1343,9 +1368,11 @@ mod tests {
             assert!(drags(cx), "{keys}");
             assert_eq!(typed(cx), "", "{keys}");
         }
-        press(cx, "secondary-alt-i");
-        assert!(view.update(cx, |w, _| w.devtools.is_open()));
-        assert!(drags(cx));
+        for (keys, there) in [("secondary-alt-i", true), ("f12", false)] {
+            press(cx, keys);
+            assert_eq!(view.update(cx, |w, _| w.devtools.is_open()), there);
+            assert!(drags(cx));
+        }
         press(cx, "escape");
         assert!(!drags(cx));
         press(cx, "a");

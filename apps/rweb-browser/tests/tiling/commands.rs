@@ -3,11 +3,13 @@
 
 use gpui_kit::base::active_focus_trap;
 use gpui_kit::test::TestQueryExt as _;
-use gpui_kit::{Action, Keystroke, MenuItem, OsAction, SharedString};
+use gpui_kit::{
+    Action, KeyBinding, KeyBindingContextPredicate, Keystroke, MenuItem, OsAction, SharedString,
+};
 use rweb_browser::desks::{Desks, DockEdge, MobileStageMode};
 use rweb_browser::gpui::{
-    COMMANDS, Command, Look, OnStage, PLAIN_KEYS, ToggleMenu, ToggleShortcuts, menus, shortcut,
-    shortcuts,
+    COMMANDS, Command, Look, NewTab, OnStage, PLAIN_KEYS, ToggleMenu, ToggleShortcuts, init, menus,
+    shortcut, shortcuts,
 };
 
 use super::bar::{ANSWERS, tab_on_to};
@@ -203,7 +205,10 @@ fn the_application_s_menus_are_every_command() {
         titles[..5],
         [
             ("rweb", "Quit rweb"),
-            ("File", "New Tab, Close Tab, -, Open Location"),
+            (
+                "File",
+                "New Tab, Close Tab, Reopen Closed Tab, Next Tab, Previous Tab, -, Open Location"
+            ),
             ("Edit", "Cut, Copy, Paste, Select All, -, Find"),
             (
                 "View",
@@ -246,19 +251,57 @@ async fn the_menu_and_the_sheet_show_the_commands_of_the_list(cx: &mut TestAppCo
     shows(&h, cx);
     stage(&h, cx, StageMove::DockToBar(tabs[1]));
     shows(&h, cx);
-    // The keys that are no commands are there to read.
+    // Every key of a command is there to read, and those that are no commands.
     assert!(toggle_list(&h, cx, LISTS[1]));
-    let id = "key-go-to-the-square-on-the-left";
-    let label = h.frame(cx, |w, _| w.find(id).label().map(str::to_owned));
-    let keys = if cfg!(target_os = "macos") {
-        "⌥⌘←"
-    } else {
-        "Ctrl+Alt+Left"
-    };
-    assert_eq!(
-        label,
-        Some(format!("Go to the square on the left ({keys})"))
-    );
+    let mac = cfg!(target_os = "macos");
+    for (id, title, keys) in [
+        (
+            "key-go-to-the-square-on-the-left",
+            "Go to the square on the left",
+            if mac { "⌥⌘←" } else { "Ctrl+Alt+Left" },
+        ),
+        (
+            "key-this-square-alone,-and-back",
+            "This square alone, and back",
+            if mac { "⌥⌘⏎" } else { "Ctrl+Alt+Enter" },
+        ),
+        (
+            "command-reload",
+            "Reload",
+            if mac { "⌘R or F5" } else { "Ctrl+R or F5" },
+        ),
+        (
+            "command-next-tab",
+            "Next Tab",
+            if mac {
+                "⌃⇥ or ⌃⇟"
+            } else {
+                "Ctrl+Tab or Ctrl+Page Down"
+            },
+        ),
+    ] {
+        let label = h.frame(cx, |w, _| w.find(id).label().map(str::to_owned));
+        assert_eq!(label, Some(format!("{title} ({keys})")));
+    }
+}
+
+/// A platform that draws the application's menus shows the first key that is bound to what an item does.
+#[gpui_kit::test]
+fn the_first_key_of_a_command_is_the_one_its_item_shows(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        init(cx);
+        let os = cx.platform_info().os;
+        let bound = cx.key_bindings();
+        let bound = bound.borrow();
+        for command in COMMANDS {
+            let action = (command.action)();
+            let mut keys = bound.bindings_for_action(&*action);
+            let shown = keys.next().map(|b| b.keystrokes()[0].inner().clone());
+            let first = command.keys.first();
+            let first = first.map(|keys| Keystroke::parse_with_os(keys, os).unwrap());
+            assert_eq!(shown, first, "{}", command.title);
+        }
+    });
 }
 
 #[gpui_kit::test]
@@ -624,6 +667,371 @@ async fn the_arrows_go_to_the_square_on_that_side(cx: &mut TestAppContext) {
         h.press(cx, keys, 1);
         assert_eq!(active(&h, cx), c, "{keys}");
     }
+}
+
+/// Where the focus can be that has a use for keys: a text field of a page, a dialog that keeps Tab, a
+/// document, the find field and the address. A window with a square for each of the first three, a tab in
+/// the bar after them, and what brings the focus there.
+struct Places {
+    h: Harness,
+    server: scripted::Server,
+    tabs: Vec<TabKey>,
+}
+
+/// Each of them, with the path of its page and the square it is in.
+const PLACES: [(&str, &str, usize); 5] = [
+    ("a field", "/draft", 0),
+    ("a dialog", "/layers", 1),
+    ("a document", "/long", 2),
+    ("find", "/long", 2),
+    ("an address", "/draft", 0),
+];
+
+impl Places {
+    async fn new(cx: &mut TestAppContext) -> Self {
+        let server = scripted::Server::default();
+        let (h, mut tabs) = squares(cx, &server, &["/draft", "/layers"]).await;
+        server.answer("/long", scripted::Answer::frames(&long_document("/long")));
+        tabs.push(beside(&h, cx, "/long").await);
+        fixture::serve_page(&server, "/tall", "/tall", CapabilityMask::EMPTY);
+        tabs.push(beside(&h, cx, "/tall").await);
+        stage(&h, cx, StageMove::DockToBar(tabs[3]));
+        click(&h, cx, tabs[1], "ask");
+        Self { h, server, tabs }
+    }
+
+    /// Brings the focus to `place`, which has it in its tab: that.
+    fn go(&self, cx: &mut TestAppContext, (what, _, at): (&str, &str, usize)) -> TabKey {
+        let (h, tab) = (&self.h, self.tabs[at]);
+        stage(h, cx, StageMove::Focus(tab));
+        match what {
+            "a field" => {
+                click(h, cx, tab, "draft");
+                h.press(cx, "end", 1);
+            }
+            "a dialog" => {}
+            "a document" => {
+                let words = in_square(h, cx, tab, |s, _| s.find("page").bounds()).center();
+                press_at(h, cx, words);
+            }
+            "find" => {
+                h.press(cx, "secondary-f", 1);
+                h.types(cx, "number");
+            }
+            // It may be half typed from the last time.
+            _ => {
+                h.press(cx, "escape", 1);
+                h.press(cx, "secondary-l", 1);
+                h.types(cx, "x");
+            }
+        }
+        assert!(self.is_there(cx, what), "{what}");
+        tab
+    }
+
+    /// Whether it still has the focus and holds what it held.
+    fn is_there(&self, cx: &mut TestAppContext, what: &str) -> bool {
+        let (h, tabs) = (&self.h, &self.tabs);
+        let holds = |cx: &mut TestAppContext, text: &str| {
+            let field = field_with_focus(h, cx);
+            in_field(h, cx, &field).0 == text
+        };
+        match what {
+            "a field" => holds(cx, "first") && focused(h, cx, tabs[0], "draft"),
+            "a dialog" => focused(h, cx, tabs[1], "name"),
+            "a document" => {
+                let view = h.update(cx, |w, _| w.document_of(tabs[2]).cloned());
+                h.frame(cx, |w, cx| {
+                    use gpui_kit::Focusable as _;
+                    view.unwrap().focus_handle(cx).is_focused(w)
+                })
+            }
+            "find" => finds(h, cx),
+            _ => typing(h, cx, tabs[0]) && holds(cx, "http://app.test/draftx"),
+        }
+    }
+}
+
+/// Where the squares are and the gutters between them, whichever tab each is of.
+fn arranged(h: &Harness, cx: &mut TestAppContext) -> String {
+    drawn(h, cx);
+    let layout = h.update(cx, |w, _| w.stage_layout().clone());
+    let mut squares: Vec<String> = layout.rects.values().map(|r| format!("{r:?}")).collect();
+    squares.sort();
+    format!("{squares:?} {:?}", layout.gutters)
+}
+
+#[gpui_kit::test]
+async fn control_and_tab_go_along_the_bar_wherever_the_focus_is(cx: &mut TestAppContext) {
+    let places = Places::new(cx).await;
+    let (h, tabs) = (&places.h, &places.tabs);
+    let ways = [
+        ("ctrl-tab", "ctrl-shift-tab"),
+        ("ctrl-pagedown", "ctrl-pageup"),
+    ];
+    for place in PLACES {
+        for (next, previous) in ways {
+            for (there, back, to) in [(next, previous, 1), (previous, next, 3)] {
+                let (what, _, at) = place;
+                let from = places.go(cx, place);
+                let to = tabs[(at + to) % tabs.len()];
+                let was = desks(h, cx);
+                let lies = arranged(h, cx);
+                assert!(is_taken(h, cx, there), "{there} from {what}");
+                drawn(h, cx);
+                assert_eq!(active(h, cx), to, "{there} from {what}");
+                assert_eq!(arranged(h, cx), lies);
+                // A docked one is where that one was, and that one is in the bar.
+                let on_screen = desks(h, cx).on_screen();
+                let docked = !was.is_on_screen(to);
+                let expected = was.on_screen().into_iter();
+                let expected = expected.map(|t| if docked && t == from { to } else { t });
+                assert!(expected.eq(on_screen), "{there} from {what}");
+                h.press(cx, back, 1);
+                assert_eq!(desks(h, cx).on_screen(), was.on_screen());
+                assert_eq!(active(h, cx), from, "{back} to {what}");
+                // Find is for the active square, and closes when that is another one.
+                if what != "an address" || docked {
+                    assert_eq!(places.is_there(cx, what), what != "find", "{what}");
+                }
+            }
+        }
+        h.press(cx, "escape", usize::from(place.0 == "an address"));
+    }
+    assert_eq!(text(h, cx, tabs[0], "held"), "first");
+}
+
+/// A text field binds some of these on some platforms. What it would do with one here is to open a tab.
+#[gpui_kit::test]
+async fn no_field_has_a_key_that_is_the_browser_s_and_no_page_can_name(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft", "/tall"]).await;
+    let [one, two] = tabs[..] else { panic!() };
+    let press = |cx: &mut TestAppContext, keys: &str| {
+        stage(&h, cx, StageMove::Focus(one));
+        assert!(focused(&h, cx, one, "draft"));
+        h.press(cx, keys, 1);
+        active(&h, cx)
+    };
+    click(&h, cx, one, "draft");
+    let all = [
+        "ctrl-tab",
+        "ctrl-pageup",
+        "secondary-alt-right",
+        "f12",
+        "secondary-alt-enter",
+    ];
+    cx.update(|cx| {
+        let field = KeyBindingContextPredicate::parse("Input").ok().map(Rc::new);
+        let own = |keys: &str, cx: &App| {
+            let binding = KeyBinding::load(keys, Box::new(NewTab), field.clone(), false, None, cx);
+            binding.expect("a key")
+        };
+        let all: Vec<KeyBinding> = all.iter().map(|keys| own(keys, cx)).collect();
+        cx.bind_keys(all);
+        cx.bind_keys([own("ctrl-shift-1", cx)]);
+    });
+    for (keys, to) in all.into_iter().zip([two, two, two, one, one]) {
+        assert_eq!(press(cx, keys), to, "{keys}");
+        assert_eq!(desks(&h, cx).current().len(), 2, "{keys}");
+    }
+    let new = press(cx, "ctrl-shift-1");
+    assert!(new != one && new != two, "it has the keys that are not");
+}
+
+/// A key held down comes again and again, with a frame between or without.
+#[gpui_kit::test]
+async fn a_key_held_down_goes_on_along_the_bar(cx: &mut TestAppContext) {
+    use gpui_kit::KeyDownEvent;
+    let server = scripted::Server::default();
+    let paths = ["/draft", "/tall", "/layers", "/links", "/counter"];
+    let (h, tabs) = squares(cx, &server, &paths).await;
+    // The fifth square took the place of the first.
+    assert_eq!(desks(&h, cx).on_screen().len(), 4);
+    stage(&h, cx, StageMove::Focus(tabs[1]));
+    let lies = arranged(&h, cx);
+    let hold = |h: &Harness, cx: &mut TestAppContext, times: usize| {
+        let held = cx.update_window(h.window, |_, w, cx| {
+            for n in 0..times {
+                let event = KeyDownEvent {
+                    keystroke: Keystroke::parse("ctrl-tab").unwrap(),
+                    is_held: n > 0,
+                    prefer_character_input: false,
+                };
+                w.dispatch_event(event.to_platform_input(), cx);
+            }
+        });
+        held.expect("the window is open");
+        drawn(h, cx);
+    };
+    let mut at = 1;
+    for times in [1, 4, 7] {
+        hold(&h, cx, times);
+        at = (at + times) % tabs.len();
+        assert_eq!(active(&h, cx), tabs[at], "after {times}");
+        assert_eq!(arranged(&h, cx), lies);
+    }
+    // With an empty stage the next one comes alone; in a narrow window it is the one that shows.
+    while let Some(tab) = desks(&h, cx).on_screen().first() {
+        stage(&h, cx, StageMove::DockToBar(*tab));
+    }
+    let next = (tabs.iter().position(|t| *t == active(&h, cx)).unwrap() + 1) % tabs.len();
+    hold(&h, cx, 1);
+    assert_eq!(desks(&h, cx).on_screen(), [tabs[next]]);
+    stage(&h, cx, StageMove::Spread);
+    resize(&h, cx, 500., 700.);
+    for n in 1..=tabs.len() {
+        hold(&h, cx, 1);
+        assert_eq!(desks(&h, cx).on_screen(), [tabs[(next + n) % tabs.len()]]);
+    }
+}
+
+#[gpui_kit::test]
+async fn a_step_along_the_bar_closes_an_overlay_as_every_command_does(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft"]).await;
+    for list in LISTS {
+        // There is no other tab: nothing comes of it.
+        assert!(toggle_list(&h, cx, list));
+        for keys in [
+            "ctrl-tab",
+            "ctrl-pageup",
+            "secondary-shift-t",
+            "secondary-alt-enter",
+        ] {
+            h.press(cx, keys, 1);
+            assert!(in_overlay(&h, cx), "{keys}");
+        }
+        h.press(cx, "escape", 1);
+    }
+    fixture::serve_page(&server, "/tall", "/tall", CapabilityMask::EMPTY);
+    let two = beside(&h, cx, "/tall").await;
+    for list in LISTS {
+        for (keys, to) in [("ctrl-tab", tabs[0]), ("ctrl-pagedown", two)] {
+            assert!(toggle_list(&h, cx, list));
+            h.press(cx, keys, 1);
+            assert!(!in_overlay(&h, cx), "{keys}");
+            assert_eq!(active(&h, cx), to, "{keys}");
+        }
+        assert!(toggle_list(&h, cx, list));
+        let row = says(called("Previous Tab"), cx);
+        assert!(rows(&h, cx).contains(&row));
+        click_row(&h, cx, "Previous Tab");
+        assert_eq!(active(&h, cx), tabs[0]);
+        h.press(cx, "ctrl-tab", 1);
+    }
+}
+
+#[gpui_kit::test]
+async fn the_keys_that_have_a_function_work_wherever_the_focus_is(cx: &mut TestAppContext) {
+    let places = Places::new(cx).await;
+    let h = &places.h;
+    let devtools = |cx: &mut TestAppContext| h.update(cx, |w, _| w.devtools().is_open());
+    for place in PLACES {
+        let (what, path, _) = place;
+        let tab = places.go(cx, place);
+        for there in [true, false] {
+            assert!(is_taken(h, cx, "f12"), "{what}");
+            assert_eq!(devtools(cx), there, "{what}");
+            assert!(places.is_there(cx, what), "{what}");
+        }
+        match path {
+            "/long" => {
+                let page = scripted::Answer::frames(&long_document(path));
+                places.server.answer(path, page);
+            }
+            _ => fixture::serve_page(&places.server, path, path, CapabilityMask::EMPTY),
+        }
+        let asked = places.server.requests_to(path);
+        assert!(is_taken(h, cx, "f5"), "{what}");
+        assert_eq!(places.server.requests_to(path), asked + 1, "{what}");
+        h.ready(cx).await;
+        assert_eq!(active(h, cx), tab);
+        if what == "a dialog" {
+            // It was the page's.
+            assert!(!draws(h, cx, tab, "sheet"));
+        }
+    }
+    // A key that none of them has a use for goes on.
+    assert!(!is_taken(h, cx, "f6") && !is_taken(h, cx, "shift-f5"));
+}
+
+#[gpui_kit::test]
+async fn control_alt_and_enter_is_for_one_square_alone_and_all_of_them(cx: &mut TestAppContext) {
+    let places = Places::new(cx).await;
+    let (h, tabs) = (&places.h, &places.tabs);
+    for place in PLACES {
+        let (what, _, _) = place;
+        let tab = places.go(cx, place);
+        assert!(is_taken(h, cx, "secondary-alt-enter"), "{what}");
+        drawn(h, cx);
+        assert_eq!(desks(h, cx).on_screen(), [tab], "{what}");
+        assert!(places.is_there(cx, what), "{what}");
+        h.press(cx, "secondary-alt-enter", 1);
+        let shown = desks(h, cx);
+        assert_eq!(shown.on_screen().len(), 4, "{what}");
+        assert_eq!(active(h, cx), tab, "{what}");
+        assert!(places.is_there(cx, what), "{what}");
+        h.press(
+            cx,
+            "escape",
+            usize::from(what == "an address" || what == "find"),
+        );
+        stage(h, cx, StageMove::DockToBar(tabs[3]));
+    }
+    assert_eq!(
+        text(h, cx, tabs[0], "held"),
+        "first",
+        "no Enter was the field's"
+    );
+    // Of a page that has the key without `alt` for itself.
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/tall", "/keys"]).await;
+    let told = text(&h, cx, tabs[1], "told");
+    h.press(cx, "secondary-alt-enter", 1);
+    assert_eq!(desks(&h, cx).on_screen(), [tabs[1]]);
+    h.press(cx, "secondary-enter", 1);
+    h.until(cx, "its own key", |w, _| {
+        text_in(w, tabs[1], "told") != told
+    })
+    .await;
+    assert_eq!(desks(&h, cx).on_screen(), [tabs[1]]);
+    // An empty stage has no active square.
+    stage(&h, cx, StageMove::DockToBar(tabs[1]));
+    h.press(cx, "secondary-alt-enter", 1);
+    assert!(desks(&h, cx).on_screen().is_empty());
+}
+
+/// A web view has the keyboard, and the window has its own focus in a field of its own or in none: the
+/// key is for the page the user sees and types to.
+#[gpui_kit::test]
+async fn the_keys_everybody_knows_work_from_a_web_view(cx: &mut TestAppContext) {
+    let (h, views) = html_squares(cx).await;
+    let [(one, first), (two, _)] = views;
+    let native = native(&h, cx);
+    let of_first = generation(&h, cx, one);
+    for types in [false, true] {
+        stage(&h, cx, StageMove::Focus(two));
+        if types {
+            h.press(cx, "secondary-l", 1);
+        }
+        for (keys, to) in [("ctrl-tab", two), ("ctrl-pageup", two)] {
+            native.generation.set(of_first);
+            h.press(cx, keys, 1);
+            assert_eq!(active(&h, cx), to, "{keys}: from the one with the keyboard");
+            assert_eq!(native.generation.get(), None);
+        }
+        native.generation.set(of_first);
+        h.press(cx, "f12", 1);
+        assert_eq!(active(&h, cx), one);
+        assert!(h.update(cx, |w, _| w.devtools().is_open()));
+        h.press(cx, "f12", 1);
+        native.generation.set(of_first);
+        h.press(cx, "secondary-alt-enter", 1);
+        assert_eq!(desks(&h, cx).on_screen(), [one]);
+        h.press(cx, "secondary-alt-enter", 1);
+    }
+    assert!(!first.is_closed());
 }
 
 /// A window whose stage is empty, and the tab that is in its bar: a page that was gone to from another

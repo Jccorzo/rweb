@@ -7,13 +7,15 @@
 //!
 //! An element that something is dragged by hears the press alone ([`grabs`]). Where the pointer goes
 //! then, and the release, the window's last child hears ([`ears`]), wherever that is and before anything
-//! else: a fast hand is gone from the element before the next frame, and the element may be gone too.
+//! else: a fast hand is gone from the element before the next frame, and the element may be gone too. It
+//! hears the two buttons of the mouse that go back and forward as well, which are for the square they are
+//! pressed on, whatever it draws there.
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, Context, DispatchPhase, HitboxBehavior, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba, SharedString, TestSupportExt as _, Window,
-    anchored, canvas, div, point, px, rgba,
+    MouseMoveEvent, MouseUpEvent, NavigationDirection, Pixels, Point, Rgba, SharedString,
+    TestSupportExt as _, Window, anchored, canvas, div, point, px, rgba,
 };
 
 use super::BrowserWindow;
@@ -22,6 +24,7 @@ use super::theme::{INK, PAPER, on_paper};
 use crate::bsp::{DropAction, Gutter, SplitAxis, TileRect};
 use crate::desks::StageMove;
 use crate::drag::{Grab, Ground, Over, Press, Released, StageDrag};
+use crate::tab::{BrowserTab, Nav};
 use crate::web::TabKey;
 
 /// How far the card of a dragged tab is from the pointer, in pixels: what is under the pointer can be
@@ -241,6 +244,37 @@ impl BrowserWindow {
             self.give_up_drag(cx);
         }
         self.pressed(window, cx);
+        if let MouseButton::Navigate(direction) = event.button {
+            self.history_pressed(direction, at(event.position), window, cx);
+        }
+    }
+
+    /// The button of the mouse that goes back or forward was pressed `at` a point: the square there goes,
+    /// which is the active one by now. Beside the squares it is for none, nor under an overlay or while
+    /// something is dragged.
+    fn history_pressed(
+        &mut self,
+        direction: NavigationDirection,
+        at: (f32, f32),
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.overlay.is_some() || self.drag.is_moving() {
+            return;
+        }
+        let squares = self.layout_now(window).rects;
+        let on = squares.iter().find(|(_, square)| square.contains(at));
+        let Some((id, tab)) = on.and_then(|(id, _)| Some((*id, self.tabs.tab(*id)?))) else {
+            return;
+        };
+        let history = tab.history();
+        let (can_go, go): (bool, fn(&mut BrowserTab) -> Option<Nav>) = match direction {
+            NavigationDirection::Back => (history.can_go_back(), BrowserTab::back),
+            NavigationDirection::Forward => (history.can_go_forward(), BrowserTab::forward),
+        };
+        if can_go {
+            self.navigate_with(id, cx, go);
+        }
     }
 
     /// The pointer went somewhere, before anything else hears of it: whether it dragged something there,

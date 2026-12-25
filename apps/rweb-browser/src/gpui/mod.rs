@@ -33,6 +33,10 @@
 //! what was pressed is not under the pointer any more, or not there. While something is dragged no page
 //! hears of the pointer.
 //!
+//! Of a tab that is closed the window keeps its history, for the user to have it again
+//! ([`crate::closed`]). [`BrowserWindow::apply_stage`] notes where its page is scrolled to before that goes,
+//! whatever closes it, and loads the page of one that comes back.
+//!
 //! # Runs and redraws
 //!
 //! A navigation runs as one task per tab; starting another drops (cancels) it. While it runs
@@ -88,9 +92,10 @@
 //!
 //! The shortcuts are bound from the one list of keys a page may not bind
 //! ([`rweb_view::vocab::RESERVED_KEYS`]), so an interactive page's own keys (`docs/VIEW.md`,
-//! section 17) are never one of them. Those that go to the square on a side hold `alt`, which no key
-//! of a page does, and are taken before any binding: a text field binds two of them on some platforms.
-//! A page's key counts only while the page has the focus, and does what a click on its node does.
+//! section 17) are never one of them. The browser's keys that are not on it are ones no page can name (one
+//! with `alt`, a function key, control with Tab or with a key that scrolls), and are taken before any
+//! binding: a text field binds two of them on some platforms. A page's key counts only while the page
+//! has the focus, and does what a click on its node does.
 //!
 //! While something is dragged, Escape gives that up, the commands work, and no other key does anything.
 //!
@@ -162,8 +167,8 @@ use crate::web::{TabKey, WebSurfaces};
 pub use keys::{
     Back, COMMANDS, CloseTab, Command, CopySelection, Cut, Dismiss, Find, FocusUrl, Forward,
     GoToPrompt, Group, InvertLook, KEY_CONTEXT, NewTab, OnStage, PLAIN_KEYS, Paste, PlainKey, Quit,
-    Reload, ScrollBack, ScrollOn, SelectAll, Stop, ToggleDevtools, ToggleEngineInfo, ToggleMenu,
-    ToggleShortcuts, init, menus, shortcut, shortcuts,
+    Reload, ReopenTab, ScrollBack, ScrollOn, SelectAll, Stop, ToggleDevtools, ToggleEngineInfo,
+    ToggleMenu, ToggleShortcuts, init, menus, shortcut, shortcuts,
 };
 use overlays::Rows;
 use smoke::Smoke;
@@ -388,12 +393,14 @@ impl TabUi {
 
     /// Shows the document `output` is in the document view, or adds what is new of the one it shows:
     /// then what the user does in it goes on. A `new_page` starts at its top, or at `restore` once
-    /// that much of it is here (all there will be, when it is not `growing`).
+    /// that much of it is here (all there will be, when it is not `growing`). The page area is `size`
+    /// pixels wide and high.
     fn show_document(
         &mut self,
         output: PageOutput,
         new_page: Option<Option<ScrollAnchor>>,
         growing: bool,
+        size: (f32, f32),
         cx: &mut App,
     ) {
         if let Some(restore) = new_page {
@@ -401,6 +408,10 @@ impl TabUi {
         }
         let awaited = &mut self.awaited;
         self.document.update(cx, |d, cx| {
+            if d.flow().viewport_height() == Lu::ZERO {
+                // One that was never drawn does not know how long its lines are, and a place is in them.
+                d.flow_mut().set_viewport(Lu::px(size.0), Lu::px(size.1));
+            }
             match output {
                 PageOutput::Document(doc) => {
                     d.set_document(doc, cx);
@@ -920,6 +931,16 @@ impl BrowserWindow {
         self.close_find(cx);
     }
 
+    /// Opens the tab that was closed last again, if there is one: where it was, with its history, and
+    /// loading the page it showed.
+    pub fn reopen_tab(&mut self, cx: &mut Context<Self>) {
+        self.set_overlay(None, cx);
+        if let Some(mv) = self.tabs.to_reopen() {
+            // Its desk is there: none ever goes.
+            let _ = self.apply_stage(mv, cx);
+        }
+    }
+
     /// Makes tab `index` active, alone on the stage unless it is a square there already.
     pub fn select_tab(&mut self, index: usize, cx: &mut Context<Self>) {
         self.set_overlay(None, cx);
@@ -1227,6 +1248,9 @@ impl Render for BrowserWindow {
                 this.command(a, window, cx, |this, window, cx| {
                     this.close_tab_of(this.active_id(), window, cx)
                 })
+            }))
+            .on_action(cx.listener(|this, a: &ReopenTab, window, cx| {
+                this.command(a, window, cx, |this, _, cx| this.reopen_tab(cx))
             }))
             .on_action(cx.listener(|this, a: &Reload, window, cx| {
                 this.page_command(a, window, cx, |this, _, cx| this.reload(cx))
