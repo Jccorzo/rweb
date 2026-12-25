@@ -1,0 +1,459 @@
+//! The bar: the desks, the tabs of the one in front, and what brings them on the stage. It is above or
+//! below the stage, or beside it as a rail ([`crate::desks::Desks::bar_edge`]).
+//!
+//! What a page chose of all that is here is its title, and that is an element of its own: the shield
+//! of a locked tab, the dot of one that waits and the button that closes it are others beside it, so no
+//! title can draw one.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    AnyElement, Bounds, BoxShadow, ClickEvent, Context, Hsla, Pixels, Rgba, ScrollHandle,
+    SharedString, TestSupportExt as _, Window, canvas, div, px, rgba,
+};
+
+use super::BrowserWindow;
+use super::theme::{BAR_PX, Colors, Icon, RAIL_PX, chrome_button, icon, of_chrome, sign_button};
+use crate::bsp::TileRect;
+use crate::desks::{DockEdge, MobileStageMode, StageMove};
+use crate::tabs::Meanwhile;
+use crate::web::TabKey;
+
+/// How high a pill is, and how wide at most in a bar, in pixels. In a rail it is as wide as that.
+const PILL_PX: f32 = 28.0;
+const PILL_WIDE_PX: f32 = 190.0;
+
+/// How much of its ground a pill has whose square is on screen and is not the active one, and with the
+/// pointer on it.
+const BESIDE_ACTIVE: f32 = 0.62;
+const POINTED_AT: f32 = 0.8;
+
+/// The group of a pill: what is on it can show while the pointer is anywhere on it.
+const PILL: &str = "pill";
+
+/// Where the bar and its pills are in the window, as last drawn. A pill can be out of sight, where the
+/// row of them is scrolled away from it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BarPlaces {
+    /// The bar.
+    pub bar: TileRect,
+    /// The pill of each tab of the desk in front that was drawn.
+    pub pills: BTreeMap<TabKey, TileRect>,
+}
+
+/// What the row of pills was last scrolled for. It is again when one of these changes, and else the user
+/// scrolls it as they like.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct InSight {
+    active: TabKey,
+    /// The tab whose pill, or the button on it, the keyboard has.
+    held: Option<TabKey>,
+    /// Where the bar is, so where the row is and how long.
+    bar: TileRect,
+}
+
+/// How a pill looks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PillLook {
+    /// Its tab is not on screen.
+    Docked,
+    /// Its tab is a square on screen, and another one is active.
+    OnScreen,
+    /// Its tab is the active one, on screen.
+    Active,
+}
+
+impl BrowserWindow {
+    /// Where the bar and its pills are in the window, as last drawn.
+    pub fn bar_places(&self) -> BarPlaces {
+        self.places.borrow().clone()
+    }
+
+    /// The bar at its edge, which [`BrowserWindow::bar_and_room`] has the room for. Its length is all that
+    /// the pills can take of it: what else there is stays in sight, and they scroll.
+    pub(super) fn render_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let colors = self.colors();
+        let desks = self.tabs.desks();
+        let edge = desks.bar_edge();
+        let tabs: Vec<TabKey> = desks.current().tabs().collect();
+        self.places
+            .borrow_mut()
+            .pills
+            .retain(|tab, _| tabs.contains(tab));
+        self.bring_pill_into_sight(&tabs, window, cx);
+        let pills: Vec<AnyElement> = tabs
+            .iter()
+            .filter_map(|tab| self.render_pill(*tab, edge.is_side(), cx))
+            .collect();
+        let row = div()
+            .id("pills")
+            .test_support()
+            .track_scroll(&self.bar_scroll)
+            .flex()
+            .gap(px(6.))
+            .children(pills);
+        let line = div().absolute().bg(colors.line);
+        let bar = div()
+            .id("bar")
+            .test_support()
+            .on_any_mouse_down(cx.listener(|w, _, window, cx| w.chrome_pressed(window, cx)))
+            .relative()
+            .flex_none()
+            .flex()
+            .gap(px(8.))
+            .bg(colors.chrome)
+            .text_size(px(12.));
+        let (bar, row, line) = match edge.is_side() {
+            true => (
+                bar.w(px(RAIL_PX))
+                    .h_full()
+                    .flex_col()
+                    .items_start()
+                    .p(px(8.)),
+                row.w_full()
+                    .min_h_0()
+                    .flex_col()
+                    .overflow_y_scroll()
+                    .p(px(2.)),
+                line.top_0().bottom_0().w(px(1.)),
+            ),
+            false => (
+                bar.w_full()
+                    .h(px(BAR_PX))
+                    .flex_row()
+                    .items_center()
+                    .px(px(8.)),
+                row.min_w_0().flex_row().overflow_x_scroll().p(px(2.)),
+                line.left_0().right_0().h(px(1.)),
+            ),
+        };
+        // Between the bar and the stage.
+        let line = match edge {
+            DockEdge::Top => line.bottom_0(),
+            DockEdge::Bottom => line.top_0(),
+            DockEdge::Left => line.right_0(),
+            DockEdge::Right => line.left_0(),
+        };
+        let new_tab = sign_button("new-tab", "+", "New tab", colors)
+            .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx)));
+        bar.child(self.render_desks(cx))
+            .child(row)
+            .child(new_tab)
+            .child(div().flex_1())
+            .children(self.one_or_two_button(cx))
+            .children(self.spread_button(cx))
+            .child(line)
+            .child(noted(&self.places, 0., |places, bar| places.bar = bar))
+            .into_any_element()
+    }
+
+    /// Scrolls the row of pills to the one the keyboard came to, or to that of the active tab when that is
+    /// another one than before or the bar changed: once, so that who scrolls on after that can.
+    fn bring_pill_into_sight(
+        &mut self,
+        tabs: &[TabKey],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let held = tabs.iter().copied().find(|tab| {
+            let ui = self.ui.get(tab);
+            ui.is_some_and(|ui| ui.pill_focus.iter().any(|focus| focus.is_focused(window)))
+        });
+        let now = InSight {
+            active: self.active_id(),
+            held,
+            bar: self.bar_and_room(window).0,
+        };
+        let before = self.in_sight.replace(now);
+        if before == Some(now) {
+            return;
+        }
+        let came_to = held.filter(|_| before.is_none_or(|before| before.held != held));
+        let wanted = came_to.unwrap_or(now.active);
+        if let Some(at) = tabs.iter().position(|tab| *tab == wanted) {
+            into_sight(&self.bar_scroll, at, window, cx);
+        }
+    }
+
+    /// The desks, each a dot, the one in front a longer one. One where a page waits for a permission has a
+    /// ring.
+    fn render_desks(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let colors = self.colors();
+        let front = self.tabs.desks().current_index();
+        let dots = (0..self.tabs.desks().all().len()).map(|desk| {
+            let asks = self.tabs.asks_on(desk);
+            let name = format!("Desk {}", desk + 1);
+            let label = match asks {
+                true => format!("{name}: a page there waits for a permission"),
+                false => name,
+            };
+            let dot = div()
+                .id("desk-dot")
+                .test_support()
+                .h(px(6.))
+                .w(px(if desk == front { 16. } else { 6. }))
+                .rounded_full()
+                .bg(match desk == front {
+                    true => colors.text,
+                    false => colors.line_strong,
+                });
+            let ring = div()
+                .id("desk-ring")
+                .test_support()
+                .flex_none()
+                .p(px(2.))
+                .rounded_full()
+                .border_1()
+                .border_color(if asks { colors.text } else { rgba(0) })
+                .child(dot);
+            let button = div()
+                .id(("desk", desk))
+                .test_support()
+                .aria_label(SharedString::from(label))
+                .aria_selected(desk == front);
+            of_chrome(button, colors)
+                .h(px(24.))
+                .px(px(2.))
+                .flex()
+                .flex_none()
+                .items_center()
+                .rounded(px(5.))
+                .hover(move |s| s.bg(colors.line))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let _ = this.apply_stage(StageMove::SwitchDesk(desk), cx);
+                }))
+                .child(ring)
+        });
+        div()
+            .flex()
+            .flex_row()
+            .flex_none()
+            .items_center()
+            .children(dots.collect::<Vec<_>>())
+    }
+
+    /// The pill of tab `id`: what it shows, and whether it is on screen.
+    fn render_pill(&self, id: TabKey, rail: bool, cx: &Context<Self>) -> Option<AnyElement> {
+        let desks = self.tabs.desks();
+        let (tab, ui) = (self.tabs.tab(id)?, self.ui.get(&id)?);
+        let active = id == self.active_id();
+        let look = match desks.is_on_screen(id) {
+            true if active => PillLook::Active,
+            true => PillLook::OnScreen,
+            false => PillLook::Docked,
+        };
+        let colors = self.colors();
+        // A pill whose tab is on screen has the colour of the text for its ground, and on that the colours
+        // of the other look.
+        let inverted = self.look.inverted().colors();
+        let written = match look {
+            PillLook::Docked => colors,
+            PillLook::OnScreen | PillLook::Active => inverted,
+        };
+        let title = SharedString::from(tab.title());
+        let [pill, close] = ui.pill_focus.clone();
+        let close = sign_button(("pill-close", id), "×", "Close tab", written)
+            .track_focus(&close)
+            .size(px(18.))
+            .rounded_full()
+            .when(!active, |d| {
+                d.opacity(0.)
+                    .group_hover(PILL, |s| s.opacity(1.))
+                    .focus_visible(move |s| s.opacity(1.).border_color(written.text))
+            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.close_tab_of(id, window, cx);
+            }));
+        let element = div()
+            .id(("pill", id))
+            .test_support()
+            .aria_label(title.clone())
+            .aria_selected(look != PillLook::Docked)
+            .group(PILL);
+        let element = of_chrome(element, colors)
+            .track_focus(&pill)
+            .focus_visible(move |s| s.border_color(colors.text).shadow(ring(colors)))
+            .relative()
+            .flex_none()
+            .h(px(PILL_PX))
+            // The column of a rail makes it as wide as itself.
+            .when(!rail, |d| d.max_w(px(PILL_WIDE_PX)))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(5.))
+            .pl(px(11.))
+            .pr(px(4.))
+            .rounded_full();
+        let element = match look {
+            PillLook::Docked => element
+                .border_color(colors.line)
+                .hover(move |s| s.bg(colors.line)),
+            PillLook::OnScreen => {
+                let ground = move |a| Rgba { a, ..colors.text };
+                element
+                    .bg(ground(BESIDE_ACTIVE))
+                    .hover(move |s| s.bg(ground(POINTED_AT)))
+            }
+            PillLook::Active => element.bg(colors.text),
+        };
+        let element = element
+            .text_color(written.text)
+            .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
+                this.show_tab(id, click.modifiers().secondary(cx), cx)
+            }))
+            .on_aux_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
+                if click.is_middle_click() {
+                    this.close_tab_of(id, window, cx);
+                }
+            }))
+            .children(desks.is_locked(id).then(locked_sign))
+            .children(self.tabs.meanwhile(id).map(|what| dot(what, colors)))
+            .child(
+                div()
+                    .id("pill-title")
+                    .test_support()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(title),
+            )
+            .child(close)
+            .child(noted(&self.places, 1., move |places, pill| {
+                places.pills.insert(id, pill);
+            }));
+        Some(element.into_any_element())
+    }
+
+    /// Shows tab `id`, as a click on its pill does ([`crate::desks::Desks::to_show`]), or `beside` what is
+    /// on the stage.
+    fn show_tab(&mut self, id: TabKey, beside: bool, cx: &mut Context<Self>) {
+        self.set_overlay(None, cx);
+        let desks = self.tabs.desks();
+        let mv = match beside {
+            true => desks.to_show_beside(id),
+            false => desks.to_show(id),
+        };
+        // The tab may have gone under a press: then there is nothing to do.
+        let _ = self.apply_stage(mv, cx);
+    }
+
+    /// In a narrow window, what shows two squares of several instead of one, or one instead of two. It
+    /// says which.
+    fn one_or_two_button(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let mv = self.tabs.desks().one_or_two()?;
+        let (text, says) = match mv {
+            StageMove::SetMobileMode(MobileStageMode::TwoUpSplit) => {
+                ("50/50", "Show two squares, one above the other")
+            }
+            _ => ("1-Up", "Show one square"),
+        };
+        let button = chrome_button("mobile-mode", text, says, self.colors());
+        let button = button.on_click(cx.listener(|this, _, _, cx| {
+            if let Some(mv) = this.tabs.desks().one_or_two() {
+                let _ = this.apply_stage(mv, cx);
+            }
+        }));
+        Some(button.into_any_element())
+    }
+
+    /// What brings the tabs in the bar on the stage, or gives the active square all of it, where either
+    /// would do something.
+    fn spread_button(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let (sign, says) = match self.tabs.desks().spread_or_solo()? {
+            StageMove::Spread => (
+                Icon::Spread,
+                "Spread: bring the tabs in the bar on the stage",
+            ),
+            _ => (Icon::Alone, "Show the active square alone"),
+        };
+        let button = sign_button("spread", icon(sign), says, self.colors());
+        let button = button.on_click(cx.listener(|this, _, _, cx| {
+            if let Some(mv) = this.tabs.desks().spread_or_solo() {
+                let _ = this.apply_stage(mv, cx);
+            }
+        }));
+        Some(button.into_any_element())
+    }
+}
+
+/// Before the title of a tab nothing of which goes to a service.
+fn locked_sign() -> impl IntoElement {
+    div()
+        .id("pill-lock")
+        .test_support()
+        .aria_label("Locked")
+        .flex_none()
+        .child(icon(Icon::Shield { on: true }))
+}
+
+/// Before the title of a tab that is not on screen, while something goes on there.
+fn dot(what: Meanwhile, colors: Colors) -> impl IntoElement {
+    let (says, color) = match what {
+        Meanwhile::Asks => ("Waits for a permission", colors.text),
+        Meanwhile::Loads => ("Loading", colors.line_strong),
+    };
+    div()
+        .id("pill-dot")
+        .test_support()
+        .aria_label(says)
+        .flex_none()
+        .size(px(6.))
+        .rounded_full()
+        .bg(color)
+}
+
+/// The line around a pill the keyboard has, at some distance: on the ground of one that is on screen
+/// it could not be told from that.
+fn ring(colors: Colors) -> Vec<BoxShadow> {
+    let line = |color: Rgba, by: f32| {
+        BoxShadow::new(px(0.), px(0.), Hsla::from(color)).spread_radius(px(by))
+    };
+    vec![line(colors.text, 2.), line(colors.chrome, 1.)]
+}
+
+/// Has `note` told on every frame where the element is that this is a child of, whose border is `border`
+/// pixels wide.
+fn noted<F>(places: &Rc<RefCell<BarPlaces>>, border: f32, note: F) -> impl IntoElement + use<F>
+where
+    F: Fn(&mut BarPlaces, TileRect) + 'static,
+{
+    let places = places.clone();
+    canvas(
+        move |at: Bounds<Pixels>, _, _| {
+            let at = TileRect::new(
+                f32::from(at.origin.x),
+                f32::from(at.origin.y),
+                f32::from(at.size.width),
+                f32::from(at.size.height),
+            );
+            note(&mut places.borrow_mut(), at);
+        },
+        |_, (), _, _| (),
+    )
+    .absolute()
+    .top(px(-border))
+    .bottom(px(-border))
+    .left(px(-border))
+    .right(px(-border))
+}
+
+/// Scrolls what `scroll` is of as far as its child `item` needs to be seen. How much room there is is known
+/// of the last frame, which this one may not be like: so it is done again after it.
+fn into_sight(
+    scroll: &ScrollHandle,
+    item: usize,
+    window: &mut Window,
+    cx: &mut Context<BrowserWindow>,
+) {
+    scroll.scroll_to_item(item);
+    let scroll = scroll.clone();
+    cx.on_next_frame(window, move |_, _, cx| {
+        scroll.scroll_to_item(item);
+        cx.notify();
+    });
+}

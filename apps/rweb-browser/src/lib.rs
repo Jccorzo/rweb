@@ -30,6 +30,7 @@ pub mod embedder;
 pub mod find;
 pub mod flight;
 pub mod guest;
+pub mod header;
 pub mod history;
 pub mod kept;
 pub mod layers;
