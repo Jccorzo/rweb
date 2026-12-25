@@ -1210,10 +1210,9 @@ fn render_passage(
     cx: &mut Context<BrowserWindow>,
 ) -> AnyElement {
     let goes = state == ChipState::Goes;
-    let state = match state {
-        ChipState::Goes => passage.is_cut().then_some("cut"),
-        ChipState::Locked => Some("locked"),
-        _ => Some("its page is off"),
+    let state = match goes {
+        true => passage.is_cut().then_some("cut"),
+        false => Some("locked"),
     };
     let what = match passage.is_cut() {
         true => "The start of the passage you selected",

@@ -52,8 +52,8 @@ pub enum Had {
     /// What was said in the conversation with this first question. So it is with its square.
     Conversation(String),
     /// A passage of the page at this host and path, or of what was said in a conversation, when the text of
-    /// that is not among these. Its square is locked or left out now. (While it is not the passage is no
-    /// more than what the conversation shows.)
+    /// that is not among these. Its square is locked now. (While it is not the passage is no more than what
+    /// the conversation shows, whatever goes of the square.)
     Passage(String),
 }
 
@@ -129,7 +129,7 @@ impl Tabs {
         lacks_key: bool,
     ) -> Result<Goes, AskRefused> {
         // What of the squares beside it does not go keeps no question back.
-        let conversation = self.takes(reader, std::iter::empty())?;
+        let conversation = self.takes(reader)?;
         let go = chips.iter().filter(|chip| chip.state == ChipState::Goes);
         let now: BTreeSet<Piece> = go.map(|chip| self.shows(chip.tab)).collect();
         let waiting = conversation.waiting().flat_map(|prompt| &prompt.sources);
@@ -144,8 +144,9 @@ impl Tabs {
                 false => Had::Page(source.title.clone()),
             };
             had.extend(prompt.sources.iter().filter(is_away).map(name));
+            let is_locked = |square: &TabKey| self.desks.is_locked(*square);
             let passage = prompt.passage.iter();
-            let passage = passage.filter(|passage| self.is_kept_back(reader, &passage.squares));
+            let passage = passage.filter(|passage| passage.squares.iter().any(is_locked));
             had.extend(passage.map(|passage| Had::Passage(passage.title.clone())));
         }
         let mut all = Vec::new();

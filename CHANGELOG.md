@@ -964,7 +964,8 @@ Nothing is on crates.io; every crate has `publish = false`.
     page that was there then, and no conversation that was told of another. For a service on this computer the
     squares go unless they are left out;
   - "Ask Claude…" at a selected text sends nothing: the passage waits over the field of a conversation, goes
-    with the next question, and can be taken out;
+    with the next question, and can be taken out. Selecting it picks it, for every service: it goes though the
+    chip of its page is off, and only a lock keeps it back;
   - the line below the field is made of the same count as the request, and names the pages a service has from
     before.
 - `apps/rweb-browser`: the model of searches and AI services, without a window yet (`docs/BROWSER.md`,

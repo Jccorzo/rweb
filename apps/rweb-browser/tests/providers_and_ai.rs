@@ -1610,11 +1610,11 @@ fn what_is_said_to_go_to_a_service_on_this_computer_is_what_goes() {
     // After one that no answer came to, while an answer is on its way, and once a square is left out.
     let said = line.asks(&mut w, "Two?", Stopped("So"));
     assert_eq!((said.squares, said.had.len()), (2, 0));
-    // A passage of that one does not go either.
+    // A passage of that one goes all the same.
     w.waits(tab, coats, "of the coat");
     w.leave_out(tab, coats);
     let said = line.asks(&mut w, "Three?", Answered);
-    assert_eq!(said.passage, None);
+    assert_eq!(said.passage, Some(Extent::Whole));
     let had_coats = Had::Page(of_coats);
     assert_eq!((said.squares, said.had), (1, vec![had_coats.clone()]));
     w.go(StageMove::DockToBar(hats));
@@ -1642,8 +1642,12 @@ fn a_passage_that_a_service_has_is_named_once_its_square_is_locked() {
         w.waits(talk, of, passage);
         w.follow_up(talk, "", "So it is.");
     }
-    // It is what the conversation shows, and the user selected it for that.
+    // It is what the conversation shows, and the user selected it for that, whatever goes of the page.
     assert_eq!(had(&w), []);
+    for _ in 0..2 {
+        w.leave_out(talk, hats);
+        assert_eq!(had(&w), []);
+    }
     w.go(StageMove::DockToBar(hats));
     assert_eq!(had(&w), []);
     w.go(StageMove::ToggleLock(hats));
@@ -2437,11 +2441,20 @@ fn the_same_question_takes_its_passage_and_no_other_square() {
     let mut consensus = Consensus::default();
     assert!(consensus.open(&w.tabs.ai_squares()));
 
-    // There is none while the conversation leaves out the square of the passage, or that is locked. It
-    // may be closed.
+    // The conversation may leave out the square of the passage: that goes, and nothing else of it, and the
+    // new one leaves it out too.
     w.leave_out(second, hats);
-    assert_eq!(w.tabs.same_question(second), None);
+    let same = w.tabs.same_question(second).unwrap();
+    let claude = w.ai(ProviderId::Claude);
+    let beside = w.tabs.open_ai_beside(Some(second), claude).unwrap().opens[0].0;
+    let before = w.service.asked().len();
+    let _ = w.tabs.ask(beside, same, &Keys).unwrap();
+    let left_out = &w.tabs.desks().current().meta(beside).unwrap().muted_context;
+    assert!(left_out.contains(&hats));
+    assert_eq!(w.service.asked().len(), before, "nobody sent it");
+    w.go(StageMove::Close(beside));
     w.leave_out(second, hats);
+    // There is none while that is locked. It may be closed.
     w.go(StageMove::ToggleLock(hats));
     assert_eq!(w.tabs.same_question(second), None);
     w.go(StageMove::ToggleLock(hats));
@@ -2453,29 +2466,97 @@ fn the_same_question_takes_its_passage_and_no_other_square() {
 }
 
 #[test]
-fn a_passage_goes_to_no_conversation_that_leaves_its_square_out() {
+fn a_passage_goes_whatever_goes_of_its_square() {
+    // The conversation is with a service on this computer and leaves the page out, or over the internet and
+    // the user did not pick the page.
+    for away in [false, true] {
+        let mut w = if away { Asking::away() } else { Asking::new() };
+        let hats = w.page("/hats", "a felt hat keeps the rain out");
+        let told = w.talk(ProviderId::Local);
+        w.follow_up(told, "What is it?", "It is made of felt.");
+        let talk = w.talk(ProviderId::ChatGpt);
+        if !away {
+            w.press(talk, hats);
+        }
+        let off = [ChipState::Muted, ChipState::Unpicked][usize::from(away)];
+        assert_eq!(w.state(talk, hats), off);
+        // One of the page, and one of what another conversation says that was told of it. It waits, it is
+        // said to go, and it goes, though no key was there at first; and nothing else of the two does.
+        for (of, quote) in [(hats, "a felt hat"), (told, "made of felt")] {
+            w.waits(talk, of, quote);
+            assert_eq!(w.waiting(talk), Some((quote, ChipState::Goes)));
+            let chips = w.tabs.chips(talk, &[]);
+            assert_eq!(w.tabs.hint(talk, &chips), "Explain this passage");
+            let goes = w.tabs.goes(talk, &chips, false).unwrap();
+            assert_eq!((goes.passage, goes.squares), (Some(Extent::Whole), 0));
+            let no_key = w.tabs.follow_up(talk, "", &NoKeys);
+            assert!(matches!(no_key, Err(AskRefused::Unconfigured(_))));
+            let before = w.service.asked().len();
+            let ask = w.tabs.retry(talk, &Keys).unwrap();
+            w.hear(talk, ask, "So it is.");
+            let sent = w.sent_since(before);
+            assert!(sent.contains(quote), "{sent}");
+            assert!(
+                !sent.contains("rain") && !sent.contains("It is made"),
+                "{sent}"
+            );
+        }
+        // A button at a selection there offers this conversation, with the other one in the bar.
+        w.go(StageMove::DockToBar(told));
+        let place = w.tabs.ask_place(hats, &w.registry);
+        assert_eq!(place, Some((Some(talk), ProviderId::ChatGpt)));
+        // Asked of another service it goes along, where the page goes as little as here.
+        let same = w.tabs.same_question(talk).unwrap();
+        assert_eq!(same.passage.as_ref().unwrap().text, "a felt hat");
+        let claude = w.ai(ProviderId::Claude);
+        let beside = w.tabs.open_ai_beside(Some(talk), claude).unwrap().opens[0].0;
+        let before = w.service.asked().len();
+        w.ask(beside, same, "It is a hat.");
+        let sent = w.sent_since(before);
+        assert!(
+            sent.contains("a felt hat") && !sent.contains("rain"),
+            "{sent}"
+        );
+        // Only a lock keeps it back, and it is the page that is locked and not the passage.
+        w.go(StageMove::ToggleLock(hats));
+        assert_eq!(w.tabs.same_question(talk), None);
+        assert_eq!(w.tabs.ask_place(hats, &w.registry), None);
+    }
+}
+
+#[test]
+fn answers_about_a_passage_are_compared_though_its_page_is_left_out() {
     let mut w = Asking::new();
-    let hats = w.page("/hats", "a felt hat");
-    let told = w.talk(ProviderId::Local);
+    let hats = w.page("/hats", "a felt hat keeps the rain out");
     let prompt = w.passage(hats, "a felt hat");
-    w.ask(told, prompt.clone(), "It is made of felt.");
-    let talk = w.talk(ProviderId::ChatGpt);
-    w.leave_out(talk, hats);
+    let [first, second] = [ProviderId::Local, ProviderId::ChatGpt].map(|id| {
+        let tab = w.talk(id);
+        w.press(tab, hats);
+        assert_eq!(w.state(tab, hats), ChipState::Muted);
+        w.ask(tab, prompt.clone(), "It is made of felt.");
+        tab
+    });
+    let asks = |w: &Asking| {
+        let (service, mut consensus) = (w.ai(ProviderId::Local), Consensus::default());
+        w.tabs.ask_to_compare(&mut consensus, service, &Keys)
+    };
     let before = w.service.asked().len();
-    // Neither one of the page, nor one of what another conversation says of it.
-    let of_answer = w.passage(told, "made of felt");
-    for prompt in [prompt, of_answer.clone()] {
-        let refused = w.tabs.ask(talk, prompt, &Keys).unwrap_err();
-        assert_eq!(refused, AskRefused::Locked);
-    }
-    for source in [hats, told] {
-        let (place, _) = w.tabs.ask_place(source, &w.registry).unwrap();
-        assert_ne!(place, Some(talk));
-    }
-    assert_eq!(w.service.asked().len(), before);
-    w.leave_out(talk, hats);
-    w.ask(talk, of_answer, "Felt is wool.");
-    assert!(w.sent_since(before).contains("made of felt"));
+    let ask = asks(&w).expect("only a passage of it went");
+    w.service.says(200, CHAT_END);
+    let mut stream = ask.send(&*w.net);
+    while block_on(stream.next()).is_some() {}
+    let sent = w.sent_since(before);
+    assert!(
+        sent.contains("a felt hat") && !sent.contains("rain"),
+        "{sent}"
+    );
+    // Once one of them was told of the page itself, the other leaves that out.
+    w.press(second, hats);
+    w.leave_out(second, first);
+    w.follow_up(second, "And the rest?", "It keeps the rain out.");
+    assert!(asks(&w).is_none());
+    w.press(first, hats);
+    assert!(asks(&w).is_some());
 }
 
 #[test]
@@ -2565,18 +2646,18 @@ fn a_passage_that_waits_goes_nowhere_while_its_square_is_locked() {
     w.go(StageMove::Close(bank));
     assert_eq!(w.waiting(talk).unwrap().1, ChipState::Locked);
 
-    // So it is while the user has the conversation leave the square out.
+    // A lock that is put on once the question waits with it keeps both back.
     let mut w = Asking::new();
     let bank = w.page("/bank", "Balance 4711 EUR");
     let talk = w.talk(ProviderId::ChatGpt);
-    w.waits(talk, bank, "Balance 4711");
     assert_eq!(w.press(talk, bank), ChipState::Muted);
-    assert_eq!(w.waiting(talk).unwrap().1, ChipState::Muted);
-    w.follow_up(talk, "What does it say?", "I cannot say.");
-    assert!(!w.sent_since(0).contains("4711"));
-    w.press(talk, bank);
-    w.follow_up(talk, "", "A balance.");
-    assert!(w.sent_since(1).contains("Balance 4711"));
+    w.waits(talk, bank, "Balance 4711");
+    let no_key = w.tabs.follow_up(talk, "", &NoKeys);
+    assert!(matches!(no_key, Err(AskRefused::Unconfigured(_))));
+    w.go(StageMove::ToggleLock(bank));
+    assert_eq!(w.tabs.retry(talk, &Keys).unwrap_err(), AskRefused::Locked);
+    w.go(StageMove::ToggleLock(bank));
+    assert!(w.tabs.retry(talk, &Keys).is_ok());
 }
 
 #[test]
@@ -2651,10 +2732,10 @@ fn a_selection_goes_to_the_conversation_beside_it_or_to_a_new_one() {
     assert_eq!(place(&w, page), to_first);
     // Of a conversation, another one.
     assert_eq!(place(&w, first), to_second);
-    // Not one that leaves the square out, that is locked, that waits with something it may not send
-    // now, or that is full.
+    // Also one that leaves the square out: of that a passage goes all the same. Not one that is locked,
+    // that waits with something it may not send now, or that is full.
     w.leave_out(first, page);
-    assert_eq!(place(&w, page), to_second);
+    assert_eq!(place(&w, page), to_first);
     w.leave_out(first, page);
     w.go(StageMove::ToggleLock(first));
     assert_eq!(place(&w, page), to_second);
@@ -2703,13 +2784,12 @@ fn a_selection_goes_to_the_conversation_beside_it_or_to_a_new_one() {
     let prompt = w.passage(other, "a long coat");
     w.ask(opened.opens[0].0, prompt, "It is a coat.");
     assert!(w.sent_since(0).contains("a long coat"));
-    // A conversation that leaves out since what it was told of has none to go to: a new one would
-    // leave that out as well.
+    // So does one of a conversation that leaves out since what it was told of, and with it the new one.
     let told = opened.opens[0].0;
     w.go(StageMove::Solo(told));
     assert_eq!(place(&w, told), anew);
     w.leave_out(told, other);
-    assert_eq!(place(&w, told), None);
+    assert_eq!(place(&w, told), anew);
 }
 
 #[test]
@@ -2863,11 +2943,17 @@ fn what_of_a_square_is_offered_elsewhere_is_what_goes() {
     assert_ne!(opened.opens[0].0, talk);
     let refused = w.tabs.go_elsewhere(talk, &same(Local), &w.registry);
     assert_eq!(refused, Err(NotLaunched::NotThere), "it was asked that");
-    // Not while the conversation leaves the square of the passage out.
+    // Also while the conversation leaves out the square of the passage, but not once that is locked.
     w.leave_out(talk, hats);
-    assert_eq!(offers(&w, talk), beside);
+    assert_eq!(offers(&w, talk), all);
+    let (_, asks) = w
+        .tabs
+        .go_elsewhere(talk, &same(Gemini), &w.registry)
+        .unwrap();
+    assert_eq!(asks.as_ref(), Some(&prompt));
+    w.go(StageMove::ToggleLock(hats));
     let refused = w.tabs.go_elsewhere(talk, &same(Claude), &w.registry);
-    assert_eq!(refused, Err(NotLaunched::NotThere));
+    assert_eq!(refused, Err(NotLaunched::Locked));
     assert_eq!(offers(&w, 99), []);
 }
 
