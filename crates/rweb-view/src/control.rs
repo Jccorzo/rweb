@@ -2280,8 +2280,8 @@ fn submitter_in(tree: &Tree, form: NodeId) -> Option<NodeId> {
 /// | `timer` | always: it is about no node, and the page knows which of its timers run |
 ///
 /// A submit comes back with every named control the form has in `tree`, in order, under the name
-/// it has there: in the state the event gives it, or, where it gives none, one with a lower
-/// count or one the control cannot be in, the state the tree holds.
+/// it has there: in the state the event gives it (the last one, if it gives several), or, where it
+/// gives none, one with a lower count or one the control cannot be in, the state the tree holds.
 pub fn taken(tree: &Tree, event: Event) -> Option<Event> {
     let Some(node) = event.node() else {
         return Some(event);
