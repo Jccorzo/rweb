@@ -4,7 +4,7 @@
 use gpui_kit::{KeyDownEvent, Keystroke, Modifiers, ScrollDelta, point};
 use rweb::doc::{DocBlock, Document, InlineSpan};
 use rweb_browser::ai::{AiConversation, AiError, AiExchange};
-use rweb_browser::gpui::{AskSelection, CompareAnswers, Look, SearchSelection, ToggleMenu};
+use rweb_browser::gpui::{AskSelection, CompareAnswers, Look, Reload, SearchSelection, ToggleMenu};
 use rweb_browser::providers::{
     ComposerInput, Endpoint, ProviderId, ProviderKind, ProviderRegistry, ProviderSpec, Secret,
     SecretLookup, vars,
@@ -749,6 +749,59 @@ async fn a_service_that_is_offline_says_so_and_is_asked_again(cx: &mut TestAppCo
     h.press(cx, "secondary-r", 1);
     assert_eq!(service.asked().len(), 2);
     assert_eq!(label(&h, cx, tab, "question-refused"), None);
+}
+
+#[gpui_kit::test]
+async fn a_reload_leaves_an_answer_that_was_cut_at_its_longest(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
+    let (tab, part) = answered(&h, cx, &service, "All of it?", &paragraphs(0..3)).await;
+    let offered = |h: &Harness, cx: &mut TestAppContext| {
+        let reload = called("Reload");
+        h.update(cx, |w, cx| (reload.offered)(w, cx))
+    };
+    let at_its_longest =
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n";
+    part.send(at_its_longest);
+    stands(&h, cx, tab, Standing::AtItsLongest).await;
+    // By the key, by its row in the sheet of shortcuts, by an item of the application's menus and by
+    // whoever has the window do it. The header has nothing that stands for it.
+    let there = said(&h, cx, tab);
+    assert!(there.contains("number 2 "));
+    assert!(!offered(&h, cx));
+    assert_eq!(label(&h, cx, tab, "reload"), None);
+    h.press(cx, "secondary-r", 1);
+    h.press(cx, "secondary-?", 1);
+    h.frame(cx, |w, cx| {
+        w.within("shortcuts").click("command-reload", cx)
+    });
+    h.press(cx, "escape", 1);
+    act(&h, cx, Box::new(Reload));
+    h.update(cx, |w, cx| w.reload(cx));
+    drawn(&h, cx);
+    assert_eq!(service.asked().len(), 1);
+    assert_eq!(said(&h, cx, tab), there);
+    // The button beside the words that say so asks again.
+    let part = service.answers(200);
+    click_row(&h, cx, tab, "ask-again");
+    part.send(&chat("In short"));
+    shows(&h, cx, tab, "In short").await;
+    assert!(!said(&h, cx, tab).contains("number"));
+    // One that the user stopped is asked for again by the key and by the header.
+    for button in [false, true] {
+        h.press(cx, "secondary-.", 1);
+        stands(&h, cx, tab, Standing::Stopped).await;
+        assert!(offered(&h, cx));
+        let part = service.answers(200);
+        match button {
+            true => click_row(&h, cx, tab, "reload"),
+            false => h.press(cx, "secondary-r", 1),
+        }
+        let says = ["Shorter", "As short as can be"][usize::from(button)];
+        part.send(&chat(says));
+        shows(&h, cx, tab, says).await;
+    }
+    assert_eq!(service.asked().len(), 4);
 }
 
 #[gpui_kit::test]

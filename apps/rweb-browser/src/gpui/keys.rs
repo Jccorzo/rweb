@@ -587,11 +587,11 @@ impl BrowserWindow {
         tab.is_some_and(BrowserTab::is_busy)
     }
 
-    /// Whether the page of the active tab can be loaded again, or its service asked again.
+    /// Whether the page of the active tab can be loaded again, or its service asked again by that.
     fn can_reload(&self, _: &App) -> bool {
         let tab = self.active();
         match tab.conversation() {
-            Some(conversation) => conversation.can_retry(),
+            Some(conversation) => conversation.can_reload(),
             None => tab.address().is_some(),
         }
     }

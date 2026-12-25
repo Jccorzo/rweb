@@ -375,7 +375,7 @@ impl BrowserWindow {
         ]
     }
 
-    /// What loads the page again, or asks a service again: only where that can be done.
+    /// What loads the page again, or asks a service again: only where a reload does that.
     fn reload_button(
         &self,
         id: TabKey,
@@ -387,7 +387,7 @@ impl BrowserWindow {
             let again = sign_button("reload", "↻", "Ask again", colors).on_click(cx.listener(
                 move |this, event, window, cx| this.again_pressed(id, event, window, cx),
             ));
-            return (conversation.can_retry()).then(|| again.into_any_element());
+            return (conversation.can_reload()).then(|| again.into_any_element());
         }
         let reload = sign_button("reload", "↻", "Reload", colors).on_click(
             cx.listener(move |this, _, _, cx| this.navigate_with(id, cx, BrowserTab::reload)),
