@@ -106,6 +106,7 @@
 
 mod gestures;
 mod images;
+mod keeping;
 mod keys;
 mod overlay;
 mod overlays;
@@ -159,6 +160,7 @@ use crate::tabs::Tabs;
 use crate::urlbar::{Typing, TypingEvent};
 use crate::web::{TabKey, WebSurfaces};
 
+pub use keeping::window_options;
 pub use keys::{
     Back, COMMANDS, CloseTab, Command, CopySelection, Cut, Dismiss, Find, FocusUrl, Forward,
     GoToPrompt, Group, InvertLook, KEY_CONTEXT, NewTab, OnStage, PLAIN_KEYS, Paste, PlainKey, Quit,
@@ -521,6 +523,8 @@ pub struct BrowserWindow {
     bar_scroll: ScrollHandle,
     /// What it was last scrolled for.
     in_sight: Option<topbar::InSight>,
+    /// What it keeps from one run to the next, if anything ([`BrowserWindow::with_file`]).
+    keeping: Option<keeping::Keeping>,
     smoke: Option<Smoke>,
     handle: AnyWindowHandle,
     _service: Task<()>,
@@ -600,6 +604,7 @@ impl BrowserWindow {
             places: Rc::default(),
             bar_scroll: ScrollHandle::new(),
             in_sight: None,
+            keeping: None,
             smoke: None,
             handle: window.window_handle(),
             _service: service,
@@ -1181,6 +1186,7 @@ impl Render for BrowserWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_ui(window, cx);
         self.fit(window, cx);
+        self.watch_window(window, cx);
         self.over_ground(window, |drag, ground| drag.look_again(ground));
         self.settle_focus(window, cx);
         let colors = self.colors();

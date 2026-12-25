@@ -6,6 +6,7 @@ mod commands;
 mod find;
 mod focus;
 mod gestures;
+mod keeping;
 mod pointer;
 mod rooms;
 mod web_views;

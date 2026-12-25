@@ -542,6 +542,11 @@ impl Desks {
         }
     }
 
+    /// The edge the user moved it to, whether or not the window has room for it there now.
+    pub fn chosen_edge(&self) -> DockEdge {
+        self.edge
+    }
+
     /// The squares on screen, from left to right and from top to bottom. See the module
     /// documentation.
     pub fn on_screen(&self) -> Vec<TabKey> {

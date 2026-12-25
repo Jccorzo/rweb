@@ -44,6 +44,7 @@ pub mod tabs;
 pub mod tip;
 pub mod urlbar;
 pub mod web;
+pub mod window_file;
 
 #[cfg(feature = "gpui")]
 pub mod gpui;
