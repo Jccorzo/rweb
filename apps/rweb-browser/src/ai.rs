@@ -750,6 +750,21 @@ impl AiConversation {
         self.exchange.streaming().is_none() && is_asked && !is_answered
     }
 
+    /// Whether a reload does that: the key that loads a page again, and whatever else stands for it. Not
+    /// when it would drop an answer that was cut at its longest, by its service or by the browser. That is a
+    /// long text, which the user may be reading and which does not come back, and they reload out of habit.
+    /// To drop it is offered beside the words that say how it stands ([`Act::TryAgain`]).
+    pub fn can_reload(&self) -> bool {
+        let is_at_its_longest = matches!(
+            self.turns.last(),
+            Some(AiTurn::Answer {
+                ending: Ending::Length | Ending::TooLong,
+                ..
+            })
+        );
+        self.can_retry() && !is_at_its_longest
+    }
+
     /// Asks the last question again, when it has no whole answer ([`AiConversation::can_retry`]). What
     /// there is of one goes, once the question is asked: when it cannot be, nothing changes that the user
     /// could read. `locked` as in [`AiConversation::ask`].
@@ -1489,6 +1504,50 @@ mod tests {
         let mut c = talk(ProviderId::Claude);
         let _ = c.ask(AiPrompt::new("a"), &NONE, &|_| false).unwrap_err();
         assert!(c.can_retry(), "once there is a key");
+    }
+
+    #[test]
+    fn a_reload_asks_again_unless_that_drops_an_answer_cut_at_its_longest() {
+        let mut c = talk(ProviderId::ChatGpt);
+        assert!(!c.can_reload(), "nothing was asked");
+        let failed = |generation| AiEvent::Failed {
+            generation,
+            error: AiError::Cut,
+        };
+        let ended = |generation, ending| AiEvent::Ended { generation, ending };
+        type Ends<'a> = &'a dyn Fn(u64) -> AiEvent;
+        let ends: [(Ends<'_>, [bool; 2]); 5] = [
+            (&|_| AiEvent::Stopped, [true, true]),
+            (&failed, [true, true]),
+            (&|n| ended(n, Ending::Length), [true, false]),
+            (&|n| ended(n, Ending::TooLong), [true, false]),
+            (&|n| ended(n, Ending::Whole), [false, false]),
+        ];
+        for (ends, can) in ends {
+            let n = c.ask(AiPrompt::new("a"), &KEY, &|_| false).unwrap();
+            let n = n.generation();
+            c.apply(text(n, "half"));
+            assert!(!c.can_reload(), "it is on its way");
+            c.apply(ends(n));
+            assert_eq!([c.can_retry(), c.can_reload()], can, "{:?}", c.standing());
+            if can == [true, false] {
+                // Nor once it was tried again and could not be: the answer is still there.
+                let refused = c.retry(&NONE, &|_| false).unwrap_err();
+                assert!(matches!(refused, AskRefused::Unconfigured(_)));
+                assert!(matches!(c.standing(), Standing::NoKey(_)));
+                assert_eq!([c.can_retry(), c.can_reload()], can);
+            }
+        }
+        // One before the last question stays whatever comes of that.
+        let n = c.ask(AiPrompt::new("a"), &KEY, &|_| false).unwrap();
+        c.apply(text(n.generation(), "all there is"));
+        c.apply(ended(n.generation(), Ending::Length));
+        let n = c.ask(AiPrompt::new("b"), &KEY, &|_| false).unwrap();
+        c.apply(failed(n.generation()));
+        assert!(c.can_reload());
+        let kept = c.turns().len();
+        assert!(c.retry(&KEY, &|_| false).is_ok());
+        assert_eq!(c.turns().len(), kept);
     }
 
     #[test]

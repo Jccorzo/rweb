@@ -1007,6 +1007,10 @@ then, whether the user stopped it, it broke off, or it was cut at the longest th
 keeps; a whole answer is never dropped. When the question cannot be asked, for its key or for a square that
 was locked or left out since, what there is stays.
 
+`secondary-r`, its command and the button in the header do the same, except for an answer that was cut at the
+longest (`can_reload`): there they do nothing, and the button is not there. That is a long text which does not
+come back, and a reload is a habit. "Try again" beside the words that say so drops it.
+
 - An answer is read as Markdown: headings, lists, tables, code, quotations and links to addresses the
   browser opens. HTML in it is text, and an image is a link, never loaded
   ([`SECURITY.md`](SECURITY.md#ai-services)).
@@ -1215,7 +1219,7 @@ does in the active tab.
 | `secondary-t` | [The composer](#the-composer): search, ask, or open an address |
 | `secondary-k` | The same, where the page with the focus did not bind it |
 | `secondary-w` | Close tab |
-| `secondary-r` | Reload (retry after a failure) |
+| `secondary-r` | Reload (retry after a failure). In a conversation [ask again](#conversations-and-answers), unless that drops an answer cut at its longest |
 | `secondary-.` | Stop |
 | `secondary-[`, `alt-left` | Back |
 | `secondary-]`, `alt-right` | Forward |
