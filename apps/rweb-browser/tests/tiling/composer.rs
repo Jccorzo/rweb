@@ -1195,6 +1195,66 @@ async fn the_address_is_selected_as_its_field_opens(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn the_first_press_on_an_address_selects_it_and_the_next_ones_place_the_caret(
+    cx: &mut TestAppContext,
+) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/tall", "/draft"]).await;
+    let field = |h: &Harness, cx: &mut TestAppContext| {
+        let field = field_with_focus(h, cx);
+        in_field(h, cx, &field)
+    };
+    // Presses in the open field of `tab`, `right` of where its text begins: where the caret is then.
+    let press_in = |h: &Harness, cx: &mut TestAppContext, tab, right: f32| {
+        let at = in_square(h, cx, tab, |s, _| s.find("url-editing").bounds());
+        press_at(h, cx, point(at.left() + px(12. + right), at.center().y));
+        let (text, composed, selected) = field(h, cx);
+        assert!(
+            composed.is_none() && selected.is_empty(),
+            "{text}: {selected:?}"
+        );
+        (text, selected.start)
+    };
+    for (tab, path) in tabs.iter().copied().zip(["/tall", "/draft"]) {
+        // In the header of the other square: it is the active one with that, and its address is selected.
+        assert_ne!(active(&h, cx), tab);
+        let at = in_square(&h, cx, tab, |s, _| s.find("url").bounds());
+        press_at(&h, cx, at.center());
+        let url = format!("{ORIGIN}{path}");
+        assert_eq!(active(&h, cx), tab);
+        assert_eq!(field(&h, cx), (url.clone(), None, 0..url.len()));
+        // The second press in the field is one in a text: nothing is selected any more, and what is typed
+        // goes in where it was.
+        let (_, near) = press_in(&h, cx, tab, 30.);
+        let (_, far) = press_in(&h, cx, tab, 90.);
+        assert!(0 < near && near < far && far < url.len(), "{near} {far}");
+        h.types(cx, "x");
+        let with_x = format!("{}x{}", &url[..far], &url[far..]);
+        assert_eq!(field(&h, cx), (with_x, None, far + 1..far + 1));
+        h.press(cx, "escape", 1);
+        assert!(!typing(&h, cx, tab));
+        // So is one on another word of an address that is half typed, and of one that did not open.
+        for enter in [false, true] {
+            let words = "http://shop.test/a one two";
+            address(&h, cx, words);
+            if enter {
+                h.press(cx, "enter", 1);
+                assert!(line(&h, cx, tab).unwrap().contains("not an address"));
+            }
+            assert_eq!(field(&h, cx), (words.to_owned(), None, 26..26));
+            let (text, at) = press_in(&h, cx, tab, 60.);
+            assert_eq!(text, words);
+            assert!(0 < at && at < 20, "{at}");
+            h.types(cx, "y");
+            let with_y = format!("{}y{}", &words[..at], &words[at..]);
+            assert_eq!(field(&h, cx), (with_y, None, at + 1..at + 1));
+            h.press(cx, "escape", 1);
+        }
+        assert!(!typing(&h, cx, tab));
+    }
+}
+
+#[gpui_kit::test]
 async fn an_empty_tab_asks_for_an_address_as_the_user_comes_to_it(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
     // Not at the start of a window that is given an address.
