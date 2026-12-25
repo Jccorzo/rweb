@@ -3,11 +3,11 @@
 
 use gpui_kit::{KeyDownEvent, Keystroke, Modifiers, ScrollDelta, point};
 use rweb::doc::{DocBlock, Document, InlineSpan};
-use rweb_browser::ai::{AiConversation, AiError, AiExchange, Standing};
+use rweb_browser::ai::{AiConversation, AiError, AiExchange};
 use rweb_browser::gpui::{AskSelection, Look, SearchSelection, ToggleMenu};
 use rweb_browser::providers::{
-    ComposerInput, Endpoint, NoKey, ProviderId, ProviderKind, ProviderRegistry, ProviderSpec,
-    Secret, SecretLookup,
+    ComposerInput, Endpoint, ProviderId, ProviderKind, ProviderRegistry, ProviderSpec, Secret,
+    SecretLookup,
 };
 use rweb_browser::tab::Slot;
 use rweb_browser::tabs::{Meanwhile, Place};
@@ -22,7 +22,7 @@ use crate::service::{CHAT_END, KEY, Keys, NoKeys, Part, Service, chat};
 
 use super::bar::tab_to;
 use super::commands::{act, called, resize};
-use super::talk::stands;
+use super::talk::{NoKey, Standing, stands};
 
 use super::*;
 

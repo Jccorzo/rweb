@@ -2,7 +2,8 @@
 //! port: the browser's words are beside the document and not in it, and what a service says of an error is
 //! in the developer tools alone.
 
-use rweb_browser::ai::Standing;
+pub(super) use rweb_browser::ai::Standing;
+pub(super) use rweb_browser::providers::NoKey;
 use rweb_browser::providers::ProviderId;
 use rweb_flow::selection::{DocPos, Granularity};
 
