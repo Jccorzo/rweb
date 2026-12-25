@@ -3,11 +3,11 @@
 
 use gpui_kit::{KeyDownEvent, Keystroke, Modifiers, ScrollDelta, point};
 use rweb::doc::{DocBlock, Document, InlineSpan};
-use rweb_browser::ai::{AiConversation, AiError, AiExchange};
+use rweb_browser::ai::{AiConversation, AiError, AiExchange, Standing};
 use rweb_browser::gpui::{AskSelection, Look, SearchSelection, ToggleMenu};
 use rweb_browser::providers::{
-    ComposerInput, Endpoint, ProviderId, ProviderKind, ProviderRegistry, ProviderSpec, Secret,
-    SecretLookup,
+    ComposerInput, Endpoint, NoKey, ProviderId, ProviderKind, ProviderRegistry, ProviderSpec,
+    Secret, SecretLookup,
 };
 use rweb_browser::tab::Slot;
 use rweb_browser::tabs::{Meanwhile, Place};
@@ -22,12 +22,13 @@ use crate::service::{CHAT_END, KEY, Keys, NoKeys, Part, Service, chat};
 
 use super::bar::tab_to;
 use super::commands::{act, called, resize};
+use super::talk::stands;
 
 use super::*;
 
 /// [`Keys`], once the user has set them.
 #[derive(Default)]
-struct Later(Cell<bool>);
+pub(super) struct Later(pub(super) Cell<bool>);
 
 impl SecretLookup for Later {
     fn secret(&self, name: &str) -> Option<Secret> {
@@ -48,7 +49,12 @@ pub(super) fn window_with(
 }
 
 /// Asks `question` of `services`, as the user does who chose these.
-fn launch(h: &Harness, cx: &mut TestAppContext, question: &str, services: &[ProviderId]) {
+pub(super) fn launch(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    question: &str,
+    services: &[ProviderId],
+) {
     let launch = match ComposerInput::parse(question, services) {
         Ok(ComposerInput::Launch(launch)) => launch,
         other => panic!("{other:?}"),
@@ -68,7 +74,7 @@ pub(super) fn talk(h: &Harness, cx: &mut TestAppContext, service: ProviderId) ->
 
 /// Asks `question` of the service on this computer in a square of its own: the conversation, once the
 /// service said `first`, and the rest of the answer.
-async fn answered(
+pub(super) async fn answered(
     h: &Harness,
     cx: &mut TestAppContext,
     service: &Service,
@@ -90,7 +96,7 @@ async fn answered(
 }
 
 /// Types `question` into the field that has the focus, and presses enter.
-fn ask(h: &Harness, cx: &mut TestAppContext, question: &str) {
+pub(super) fn ask(h: &Harness, cx: &mut TestAppContext, question: &str) {
     h.types(cx, question);
     h.press(cx, "enter", 1);
 }
@@ -126,7 +132,12 @@ pub(super) async fn shows(h: &Harness, cx: &mut TestAppContext, tab: TabKey, tex
 }
 
 /// The label of element `id` of the square of `tab`, if it is drawn.
-fn label(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'static str) -> Option<String> {
+pub(super) fn label(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    tab: TabKey,
+    id: &'static str,
+) -> Option<String> {
     in_square(h, cx, tab, |s, _| {
         let found = s.try_find(id)?;
         Some(found.label().unwrap_or_default().to_owned())
@@ -134,7 +145,7 @@ fn label(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'static str) ->
 }
 
 /// Clicks element `id` of the browser's in the square of `tab`.
-fn click_row(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'static str) {
+pub(super) fn click_row(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'static str) {
     in_square(h, cx, tab, |s, cx| s.click(id, cx));
     drawn(h, cx);
 }
@@ -181,7 +192,7 @@ async fn a_question_to_three_opens_three_squares_and_docks_the_others(cx: &mut T
     for (tab, id) in squares.iter().zip(asked) {
         let with = h.update(cx, |w, _| conversation(w, *tab).provider());
         assert_eq!(with, id);
-        shows(&h, cx, *tab, "the service answered 500").await;
+        stands(&h, cx, *tab, Standing::Error).await;
         assert!(said(&h, cx, *tab).starts_with("When is high tide?\n"));
         let badge = format!("Conversation with {}, an AI service", id.name());
         assert_eq!(label(&h, cx, *tab, "engine-badge"), Some(badge));
@@ -224,7 +235,8 @@ async fn a_question_to_three_opens_three_squares_and_docks_the_others(cx: &mut T
     shows(&h, cx, answer, "At noon.").await;
     assert_eq!(service.asked().len(), 4);
     assert_eq!(h.update(cx, |w, _| w.tabs().len()), 7);
-    assert!(said(&h, cx, tab).contains("answered 500"), "it is kept");
+    let kept = h.update(cx, |w, _| conversation(w, tab).standing());
+    assert_eq!(kept, Standing::Error);
 }
 
 #[gpui_kit::test]
@@ -302,8 +314,9 @@ async fn without_a_key_the_square_says_which_one_is_missing(cx: &mut TestAppCont
     // The other one goes on.
     part.send(&chat("At noon."));
     shows(&h, cx, local, "At noon.").await;
-    let missing = "When?\nChatGPT needs a key: set OPENAI_API_KEY.";
-    assert_eq!(said(&h, cx, cloud), missing);
+    let missing = Standing::NoKey(NoKey::NotSet("OPENAI_API_KEY"));
+    stands(&h, cx, cloud, missing).await;
+    assert_eq!(said(&h, cx, cloud), "When?\nChatGPT");
     assert_eq!(service.asked().len(), 1);
     // What can be done there is to ask again, and nothing can be stopped.
     let offers = |h: &Harness, cx: &mut TestAppContext, tab| {
@@ -314,16 +327,13 @@ async fn without_a_key_the_square_says_which_one_is_missing(cx: &mut TestAppCont
     assert_eq!(label(&h, cx, cloud, "reload").as_deref(), Some("Ask again"));
     assert_eq!(offers(&h, cx, local), [false, false, true, true]);
     click_row(&h, cx, cloud, "ask-again");
-    assert_eq!(said(&h, cx, cloud), missing);
+    stands(&h, cx, cloud, missing).await;
     assert_eq!(service.asked().len(), 1);
     // Another question waits with it, and is in the conversation and not in the field any more.
     ask(&h, cx, "Where?");
-    let waits = "When?\nWhere?\nWith: When?\nChatGPT needs a key";
-    assert!(
-        said(&h, cx, cloud).starts_with(waits),
-        "{}",
-        said(&h, cx, cloud)
-    );
+    let waits = "When?\nChatGPT, no answer\n\nWhere?\nChatGPT, with 1 square";
+    assert_eq!(said(&h, cx, cloud), waits);
+    stands(&h, cx, cloud, missing).await;
     let field = field_with_focus(&h, cx);
     assert_eq!(in_field(&h, cx, &field).0, "");
     // Once there is a key both are asked, by either button.
@@ -366,11 +376,12 @@ async fn an_answer_is_drawn_as_it_comes_and_the_reader_s_place_holds(cx: &mut Te
     let part = service.answers(200);
     let asked = blocks(cx);
     ask(&h, cx, "And then?");
-    assert_eq!(blocks(cx), asked + 1);
+    // Its rule, its words and who answers it.
+    assert_eq!(blocks(cx), asked + 3);
     assert!(in_view(cx, asked) && place_in(&h, cx, tab).block < asked);
     let field = field_with_focus(&h, cx);
     assert_eq!(in_field(&h, cx, &field).0, "", "it was sent");
-    let heading = ScrollAnchor {
+    let rule = ScrollAnchor {
         block: asked,
         offset: Lu::ZERO,
     };
@@ -379,10 +390,10 @@ async fn an_answer_is_drawn_as_it_comes_and_the_reader_s_place_holds(cx: &mut Te
     assert!(in_view(cx, asked) && in_view(cx, asked + 3));
     part.send(&chat(&paragraphs(203..260)));
     shows(&h, cx, tab, "number 259 ").await;
-    assert_eq!(place_in(&h, cx, tab), heading);
+    assert_eq!(place_in(&h, cx, tab), rule);
     part.send(&chat(&paragraphs(260..300)));
     shows(&h, cx, tab, "number 299 ").await;
-    assert_eq!(place_in(&h, cx, tab), heading);
+    assert_eq!(place_in(&h, cx, tab), rule);
 
     // Wherever the reader goes, they stay: with find open, whose match is elsewhere, at the very end,
     // and in the last paragraph while it grows. So does what they selected.
@@ -499,7 +510,7 @@ async fn a_conversation_is_drawn_anew_only_when_it_moved(cx: &mut TestAppContext
     let text = view.read_with(cx, |d, _| {
         let flow = d.flow();
         let left = f32::from(px(flow.column_x().floor_px() as f32));
-        let top = flow.virtualizer().block_top(1).floor_px() as f32;
+        let top = flow.virtualizer().block_top(2).floor_px() as f32;
         at + point(px(left + 1.), px(top + 12.))
     });
     mouse(&h, cx, text, MouseButton::Left, true);
@@ -577,12 +588,14 @@ async fn closing_a_square_ends_its_request(cx: &mut TestAppContext) {
                 part.0.closed().await;
                 next.send(&chat("At the pier"));
                 shows(w, cx, tab, "At the pier").await;
-                assert!(said(w, cx, tab).contains("At noon\nStopped here.\nWhere?"));
+                let stopped = "When?\nChatGPT, stopped by you\nAt noon\n\nWhere?";
+                assert!(said(w, cx, tab).starts_with(stopped));
             }
             "another question without a key" => {
                 keys.0.set(false);
                 ask(w, cx, "Where?");
-                assert!(said(w, cx, tab).contains("needs a key"));
+                let missing = NoKey::NotSet("OPENAI_API_KEY");
+                stands(w, cx, tab, Standing::NoKey(missing)).await;
             }
             "secondary-." => w.press(cx, way, 1),
             "an answer too long to keep" => {
@@ -613,9 +626,10 @@ async fn closing_a_square_ends_its_request(cx: &mut TestAppContext) {
         let Some(w) = &h else { continue };
         if way.contains("stop") || way == "secondary-." {
             assert!(!answering(w, cx, tab));
-            assert_eq!(said(w, cx, tab), "When?\nAt noon\nStopped here.");
+            assert_eq!(said(w, cx, tab), "When?\nChatGPT\nAt noon");
+            stands(w, cx, tab, Standing::Stopped).await;
             assert_eq!(label(w, cx, tab, "stop"), None);
-            assert_eq!(label(w, cx, tab, "reload"), None, "it has its answer");
+            assert!(label(w, cx, tab, "ask-again").is_some(), "it is not whole");
         }
         if way == "an address" {
             w.ready(cx).await;
@@ -678,7 +692,7 @@ async fn a_service_that_is_offline_says_so_and_is_asked_again(cx: &mut TestAppCo
     launch(&h, cx, "When?", &[ProviderId::Local]);
     let tab = active(&h, cx);
     for again in ["ask-again", "reload", "secondary-r"] {
-        shows(&h, cx, tab, "No answer: the service was not reached").await;
+        stands(&h, cx, tab, Standing::NobodyThere).await;
         assert!(!answering(&h, cx, tab));
         let failed = |w: &BrowserWindow| match conversation(w, tab).exchange() {
             AiExchange::Failed {
@@ -708,13 +722,14 @@ async fn a_service_that_is_offline_says_so_and_is_asked_again(cx: &mut TestAppCo
     service.says(503, "{}");
     launch(&h, cx, "When?", &[ProviderId::ChatGpt]);
     let tab = active(&h, cx);
-    shows(&h, cx, tab, "No answer: the service answered 503").await;
+    stands(&h, cx, tab, Standing::Busy).await;
     service.says(200, &format!("{}{CHAT_END}", chat("At noon.")));
     click_row(&h, cx, tab, "ask-again");
     h.until(cx, "its answer", |w, _| !w.active().answering())
         .await;
     drawn(&h, cx);
-    assert_eq!(said(&h, cx, tab), "When?\nAt noon.");
+    assert_eq!(said(&h, cx, tab), "When?\nChatGPT\nAt noon.");
+    assert_eq!(label(&h, cx, tab, "answer-stands"), None);
     for id in ["reload", "ask-again", "stop", "stop-answer"] {
         assert_eq!(label(&h, cx, tab, id), None, "{id}");
     }
@@ -750,14 +765,17 @@ async fn no_key_is_in_what_the_window_holds(cx: &mut TestAppContext) {
     assert!(held.contains("With … at noon") && !held.contains(KEY));
     part.send(CHAT_END);
     h.until(cx, "its end", |w, _| !w.active().answering()).await;
-    for status in [401, 400] {
+    for (status, says) in [
+        (401, "the service did not take the key in OPENAI_API_KEY"),
+        (400, "the service answered 400: the key … is no key"),
+    ] {
         let message = format!("the key {KEY} is no key");
         let error = serde_json::json!({ "error": { "message": message } });
         service.says(status, &error.to_string());
         ask(&h, cx, "Where?");
         h.until(cx, "its end", |w, _| !w.active().answering()).await;
         let held = holds(&h, cx, tab);
-        assert!(held.contains("No answer: ") && !held.contains(KEY));
+        assert!(held.contains(says) && !held.contains(KEY));
     }
     assert!(service.asked().iter().all(|asked| asked.holds_the_key()));
     assert_eq!(service.asked().len(), 3);
@@ -1064,7 +1082,7 @@ async fn a_page_and_a_conversation_leave_nothing_to_each_other(cx: &mut TestAppC
     h.types(cx, "And");
     let field = field_with_focus(&h, cx);
     assert_eq!(in_field(&h, cx, &field).0, "And");
-    assert_eq!(said(&h, cx, tab), "When?\nAt noon");
+    assert_eq!(said(&h, cx, tab), "When?\nLocal\nAt noon");
     assert_eq!(selected(cx), "");
     assert_eq!(place_in(&h, cx, tab), ScrollAnchor::default());
 
@@ -2442,7 +2460,8 @@ async fn a_locked_square_goes_nowhere(cx: &mut TestAppContext) {
     assert!(sent.contains("Balance 4711 EUR") && sent.contains("bank-4711"));
     let waits = talk(&h, cx, ProviderId::ChatGpt);
     ask(&h, cx, "How much?");
-    assert!(said(&h, cx, waits).contains("needs a key"));
+    let missing = NoKey::NotSet("OPENAI_API_KEY");
+    stands(&h, cx, waits, Standing::NoKey(missing)).await;
     keys.0.set(true);
     select(&h, cx, bank, "4711 EUR");
     let before = service.asked().len();
@@ -2534,7 +2553,7 @@ async fn a_locked_square_goes_nowhere(cx: &mut TestAppContext) {
     let body = &service.asked()[before].body;
     let last = body["messages"].as_array().unwrap().last().unwrap()["content"].clone();
     assert_eq!(last, "What is that?");
-    shows(&h, cx, another, "What is that?\nNothing.").await;
+    shows(&h, cx, another, "What is that?\nChatGPT\nNothing.").await;
 
     // The one that was told of it goes on with its own service, which has all of that.
     let sent = asks(&h, cx, &service, told, "And in USD?", "I cannot say.").await;
@@ -2567,7 +2586,7 @@ async fn what_an_address_asks_for_goes_to_no_service(cx: &mut TestAppContext) {
     service.says(500, "{}");
     click_row(&h, cx, first, "question");
     ask(&h, cx, "And now?");
-    shows(&h, cx, first, "answered 500").await;
+    stands(&h, cx, first, Standing::Error).await;
     service.says(200, &format!("{}{CHAT_END}", chat("Still 12.")));
     click_row(&h, cx, first, "ask-again");
     shows(&h, cx, first, "Still 12.").await;
@@ -2618,7 +2637,7 @@ async fn who_stops_or_asks_again_with_the_keyboard_goes_on_in_the_field(cx: &mut
         launch(&h, cx, "When?", &[ProviderId::Local]);
         let tab = active(&h, cx);
         if fails {
-            shows(&h, cx, tab, "answered 500").await;
+            stands(&h, cx, tab, Standing::Error).await;
             parts.push(service.answers(200));
         } else {
             parts.last().unwrap().send(&chat("At noon"));

@@ -3360,6 +3360,41 @@ mod tests {
     }
 
     #[test]
+    fn the_developer_tools_say_what_a_service_says_of_an_error() {
+        use crate::devtools::Snapshot;
+        let mut tab = Net::default().tab();
+        assert_eq!(Snapshot::of(&tab).error, None);
+        assert!(tab.begin_conversation(service(ProviderId::Local)));
+        let mut fails = |error: AiError| {
+            let generation = ask(&mut tab, "When?");
+            assert_eq!(Snapshot::of(&tab).error, None, "it is asked");
+            let conversation = tab.conversation_mut().unwrap();
+            conversation.apply(AiEvent::Failed { generation, error });
+            Snapshot::of(&tab).error.expect("it failed")
+        };
+        let said = |what: &str| AiError::Status {
+            status: 429,
+            message: Some(what.to_owned()),
+        };
+        // Which service it was, its status and its message, on one line.
+        assert_eq!(
+            fails(said("Slow\n down")),
+            "127.0.0.1:11434: the service answered 429: Slow down"
+        );
+        assert_eq!(
+            fails(AiError::Network("offline".into())),
+            "127.0.0.1:11434: the service was not reached: offline"
+        );
+        // However long.
+        let long = fails(said(&"é".repeat(5000)));
+        assert!(long.len() < 1100 && long.ends_with("é…"), "{}", long.len());
+        // One the user stopped has no error.
+        ask(&mut tab, "When?");
+        tab.stop();
+        assert_eq!(Snapshot::of(&tab).error, None);
+    }
+
+    #[test]
     fn a_conversation_begins_only_in_an_empty_tab() {
         let net = Net::default();
         let begin = |tab: &mut BrowserTab| tab.begin_conversation(service(ProviderId::Local));

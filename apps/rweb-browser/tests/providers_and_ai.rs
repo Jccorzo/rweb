@@ -83,7 +83,7 @@ fn an_answer_arrives_as_the_service_writes_it() {
     let read = c.to_document();
     assert_eq!(read.title.as_deref(), Some("When is high tide?"));
     assert_eq!(
-        read.blocks[1],
+        read.blocks[2],
         DocBlock::paragraph([
             InlineSpan::text("At "),
             InlineSpan::strong("noon"),

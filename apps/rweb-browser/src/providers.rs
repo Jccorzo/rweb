@@ -229,6 +229,14 @@ impl Endpoint {
         &self.url
     }
 
+    /// Its host, with the port when that is not the scheme's own.
+    pub fn authority(&self) -> &str {
+        let after = self.url.split_once("://").map(|(_, after)| after);
+        after
+            .and_then(|after| after.split('/').next())
+            .unwrap_or("")
+    }
+
     /// Whether it is on this computer.
     pub fn is_loopback(&self) -> bool {
         self.loopback
@@ -504,17 +512,14 @@ impl AiService {
         way_of(self.stays_here())
     }
 
-    /// The key it is asked with, as `secrets` has it, and none for a service that takes none. Without
-    /// the key it needs: what the user has to do, to be read after the service's name.
-    pub(crate) fn find_key(&self, secrets: &dyn SecretLookup) -> Result<Option<Secret>, String> {
+    /// The key it is asked with, as `secrets` has it, and none for a service that takes none.
+    pub(crate) fn find_key(&self, secrets: &dyn SecretLookup) -> Result<Option<Secret>, NoKey> {
         let Some(name) = self.key else {
             return Ok(None);
         };
         match secrets.secret(name) {
-            None => Err(format!("needs a key: set {name}")),
-            Some(key) if key.text().is_none() => {
-                Err(format!("needs a key: what {name} holds is not one"))
-            }
+            None => Err(NoKey::NotSet(name)),
+            Some(key) if key.text().is_none() => Err(NoKey::NotOne(name)),
             Some(key) => Ok(Some(key)),
         }
     }
@@ -522,7 +527,26 @@ impl AiService {
     /// What the user has to do before it can be asked, if it needs a key that `secrets` does not have.
     /// Nothing of a key that is there is kept.
     pub fn lacks(&self, secrets: &dyn SecretLookup) -> Option<String> {
-        self.find_key(secrets).err()
+        self.find_key(secrets).err().map(|lacks| lacks.to_string())
+    }
+}
+
+/// Why a service that needs a key cannot be asked, with the name the key is looked up by. As text: what the
+/// user has to do, to be read after the service's name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoKey {
+    /// There is none.
+    NotSet(&'static str),
+    /// What is there is no key a request can carry.
+    NotOne(&'static str),
+}
+
+impl fmt::Display for NoKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotSet(name) => write!(f, "needs a key: set {name}"),
+            Self::NotOne(name) => write!(f, "needs a key: what {name} holds is not one"),
+        }
     }
 }
 
