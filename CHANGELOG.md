@@ -949,6 +949,15 @@ Nothing is on crates.io; every crate has `publish = false`.
     spread, move, resize and lock squares, those of the desks and of the bar's edge, and the one that goes
     to what a page asks for. `secondary-d`, `secondary-1` to `-9` and `secondary-alt` with an arrow are keys
     of the browser's now. Find and devtools are in the menu, and have no button in a header any more.
+- `apps/rweb-browser`: the icon of a site stands before the title in the pills of its tabs
+  (`docs/BROWSER.md`, "The stage in the window"; `docs/SECURITY.md`, "Links and images of a page").
+  `/favicon.ico` of the page's own origin is asked for after a page came and shows, once for all its tabs,
+  and what came of it is held in memory only. For an HTML page it goes without the Rust engine's cookies. An
+  ICO, a PNG or a JPEG is read, within bounds; one that could not be told from its pill lies on a plate.
+  `site_icon` has the rules, and `BrowserWindow::with_site_icons` turns it on. The shield of a locked tab and
+  the dot of one that waits stand after the title now, where no icon of a site does.
+- `rweb-runtime`: `Runtime::fetcher` and `transport::fetch_asset_with`, for what an embedder asks an origin
+  for itself, with its cookies or without.
 - `examples/orders`: an icon of its own at `/favicon.ico`, a parcel, made in code.
 - `apps/rweb-browser`: the model of searches and AI services, without a window yet (`docs/BROWSER.md`,
   "Search and AI services"; `docs/SECURITY.md`, "AI services"):

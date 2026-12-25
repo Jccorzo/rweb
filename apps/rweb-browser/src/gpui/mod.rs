@@ -112,6 +112,7 @@ mod overlays;
 pub mod page;
 mod run;
 mod scroll;
+mod site_icons;
 mod smoke;
 mod stage;
 mod theme;
@@ -522,6 +523,8 @@ pub struct BrowserWindow {
     /// What it was last scrolled for.
     in_sight: Option<topbar::InSight>,
     smoke: Option<Smoke>,
+    /// The icons of the sites in the pills ([`BrowserWindow::with_site_icons`]).
+    site_icons: site_icons::Icons,
     handle: AnyWindowHandle,
     _service: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -601,6 +604,7 @@ impl BrowserWindow {
             bar_scroll: ScrollHandle::new(),
             in_sight: None,
             smoke: None,
+            site_icons: site_icons::Icons::default(),
             handle: window.window_handle(),
             _service: service,
             _subscriptions: subscriptions,
@@ -1186,6 +1190,7 @@ impl Render for BrowserWindow {
         let colors = self.colors();
         let edge = self.tabs.desks().bar_edge();
         let stage = self.render_stage(window, cx);
+        self.sync_site_icons(window, cx);
         let bar = self.render_bar(window, cx);
         let rest = div()
             .flex_1()

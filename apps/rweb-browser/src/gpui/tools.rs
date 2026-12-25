@@ -103,6 +103,7 @@ impl BrowserWindow {
         if let Some(ui) = self.ui.get(&self.active_id()) {
             stats.extend(ui.images.failures());
         }
+        stats.extend(self.no_site_icon(self.active_id()));
         let mut diagnostics: Vec<String> = s.error.iter().cloned().collect();
         diagnostics.extend(s.diagnostics.iter().map(|d| d.to_string()));
         let lines = |id: &'static str, label: &'static str, items: Vec<String>| {

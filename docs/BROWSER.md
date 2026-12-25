@@ -810,8 +810,21 @@ closed, web views shown and hidden, timers set, a search result loaded.
   one the keyboard comes to is too.
 - **What a tab waits for** shows on its pill while it is not on screen: a bright dot when its page asks for a
   permission, a faint one while it loads (`Tabs::meanwhile`). The request waits, and nothing is granted.
-  The dot of a desk has a ring while a page there asks (`Tabs::asks_on`). A locked tab has a shield. These
-  are drawn by the browser after the title, which is the one thing on a pill that a page chooses.
+  The dot of a desk has a ring while a page there asks (`Tabs::asks_on`). A locked tab has a shield. The
+  browser draws these after the title. The title, and the icon before it, are all on a pill that a page or
+  its site chooses.
+- **The icon of a site** (module `site_icon`) stands before the title, 16 pixels a side, once it is there.
+  There is room for it from the start, and where a site has none, so that no title moves. The browser asks
+  for `/favicon.ico` on the page's own origin when a page of it came and shows, after the images and models
+  of that page, and once for every origin, however many tabs show it. An answer is waited for as long as a
+  tab is at the origin. What came of it is held in memory, and never on a disk: for at most 64 origins, of
+  which those no tab shows go first. Where there was none it is asked for again when the user has a page of
+  the origin loaded again. ICO, PNG and JPEG are read, told by the bytes: at most 256 KiB and 256 by 256
+  pixels, and of an ICO the smallest picture of 32 by 32 or more, or else the largest. Anything else is no
+  icon, and the developer tools say why. An icon as dark or as bright as its pill lies on a plate of the
+  opposite colour; on the grey pill of a square beside the active one, that is only an icon with hardly any
+  colour. Only a window made `BrowserWindow::with_site_icons` asks, as the browser's own is, and never in a
+  smoke run.
 - **Dragging** (module `drag`). A tab is dragged by its pill, and a square by its header too, where there is
   no button on it; by the address as well, which a click opens. A card with the tab's title goes with the
   pointer, the square it is stays where it was, faint, and a mark shows where on the stage the tab will be
@@ -1005,7 +1018,8 @@ and grants the page nothing:
   pages fetched ahead from the page shown and how each stands (`fetching`, `held` with its
   size, `used`, `dropped` with why, `declined`), or `fetch ahead: off`; `connect ahead: off`
   when that is off; and each image of the page that cannot be shown, with why (`image /logo.svg:
-  not shown: …`), and how many more a document names than load.
+  not shown: …`), and how many more a document names than load; and why the site has no icon (`icon
+  /favicon.ico: not shown: …`).
 - **Console.** What the page's guest logged, oldest first, with a count of the lines dropped to
   keep the tab's console within its bound.
 - **Network.** Each request, its answer (status, and whether it came on a connection that was
@@ -1182,7 +1196,8 @@ through GPUI's key dispatch and the application menu with the web view holding t
 
 ## Not built
 
-Bookmarks and settings are not built. Web views on Windows and Linux are not built. The window does
+Bookmarks and settings are not built. Web views on Windows and Linux are not built. An icon that an HTML
+page names in its head is not read, only the one at `/favicon.ico`, and an SVG is not one. The window does
 not offer the [search and AI services](#search-and-ai-services) yet. Their keys are read from the
 environment only (`EnvSecrets`), not from the operating system's key store: `SecretLookup` is where
 another place would go.

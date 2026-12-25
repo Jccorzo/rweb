@@ -171,6 +171,12 @@ impl PageImages {
         })
     }
 
+    /// Whether one is on its way.
+    pub(super) fn are_coming(&self) -> bool {
+        let mut states = self.images.values();
+        states.any(|state| matches!(state, State::Loading(_)))
+    }
+
     /// A line for each image that cannot be shown, saying why, and one for those over
     /// [`MAX_IMAGES`] (for devtools).
     pub(super) fn failures(&self) -> Vec<String> {

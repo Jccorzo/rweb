@@ -1,9 +1,10 @@
 //! The bar: the desks, the tabs of the one in front, what brings them on the stage, and the menu. It is
 //! above or below the stage, or beside it as a rail ([`crate::desks::Desks::bar_edge`]).
 //!
-//! What a page chose of all that is here is its title, and that is an element of its own: the shield
-//! of a locked tab, the dot of one that waits and the button that closes it are others after it, so no
-//! title can draw one.
+//! What a page or its site chose of all that is here is a title and the icon before it, and each is an
+//! element of its own. The shield of a locked tab, the dot of one that waits and the button that closes it
+//! are others, after the title: so no title can draw one, and an icon that looks like one is where none
+//! of them ever is.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -30,7 +31,7 @@ const PILL_WIDE_PX: f32 = 190.0;
 
 /// How much of its ground a pill has whose square is on screen and is not the active one, and with the
 /// pointer on it.
-const BESIDE_ACTIVE: f32 = 0.62;
+pub(super) const BESIDE_ACTIVE: f32 = 0.62;
 const POINTED_AT: f32 = 0.8;
 
 /// The group of a pill: what is on it can show while the pointer is anywhere on it.
@@ -314,6 +315,7 @@ impl BrowserWindow {
                     this.close_tab_of(id, window, cx);
                 }
             }))
+            .children(self.room_for_icon(id))
             .child(
                 div()
                     .id("pill-title")

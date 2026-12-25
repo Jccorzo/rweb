@@ -284,6 +284,20 @@ and the HTML writer cannot be given one.
   not one. **An ordinary browser loads an `<img>` from wherever the page says**: there, a page can
   tell another site what it likes in an image's URL without asking the user, as any web page can. A
   site that does not want its pages to sets `img-src` in its policy.
+- **The icon of a site is a request too**, which the rweb browser makes by itself: `/favicon.ico` of the
+  origin whose page the user is at. No page can name another place for it, so it tells no other site
+  anything. For a page that the Rust engine shows it goes with the user's cookies, as for an image. For an
+  HTML page, whose cookies are its web view's, it carries none, and none of the answer's are kept. An origin
+  is asked once for all its tabs, and again only when the user has a page of one that had no icon loaded
+  again, or comes back to one that had not answered or whose icon had to make room for others. The request
+  ends when no tab is at the origin any more, so a site that answers slowly hears nothing of the user once
+  they left it. The icon is never written to a disk, where a site could know a visitor again by it. It is
+  read as a stranger's file: at most 256 KiB and 256 by 256 pixels, with a limit on the memory of the
+  decoder, away from the window's thread, and whatever is wrong with it is no icon. A site chooses its icon,
+  as it does its title, so one can look like another site's: it stands beside the title in the bar only,
+  never in the header with the address, in a prompt or in the badge that says which engine shows a page. It
+  can look like a sign of the browser's as well, the shield of a locked tab or the dot of one that waits:
+  those stand after the title, where no icon does. No AI service is given it.
 
 ## What a page declares
 
