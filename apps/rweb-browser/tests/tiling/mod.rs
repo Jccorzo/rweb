@@ -5,6 +5,7 @@ mod bar;
 mod find;
 mod focus;
 mod gestures;
+mod pointer;
 mod rooms;
 mod web_views;
 

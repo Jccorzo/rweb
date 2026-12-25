@@ -38,6 +38,7 @@ impl BrowserWindow {
                 self.overlay_focus = cx.focus_handle();
                 self.release_native_focus();
                 self.tip_sent_away(cx);
+                self.give_up_drag(cx);
             } else {
                 self.refocus = true;
             }
