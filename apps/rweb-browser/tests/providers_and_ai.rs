@@ -905,6 +905,7 @@ fn is_shut(w: &mut Asking, tab: TabKey) {
     assert!(w.tabs.is_off_limits(tab));
     let refused = w.tabs.passage(tab, unread);
     assert_eq!(refused, Err(ContextRefused::SquareLocked));
+    assert!(!w.tabs.has_passage(tab, unread));
     let refused = w.tabs.search_passage(tab, unread, &w.registry);
     assert_eq!(refused, Err(NotLaunched::Locked));
     assert_eq!(w.tabs.ask_place(tab, &w.registry), None);
@@ -1005,14 +1006,15 @@ fn chips_read_no_text() {
     let other = w.talk(ProviderId::ChatGpt);
     let chips = w.tabs.chips(talk, &[]);
     let host = w.site.origin.strip_prefix("http://").unwrap();
-    let chip = |tab, title: String, host: Option<&str>| Chip {
+    // The title of the page is its address, which says the host.
+    let chip = |tab, title: String| Chip {
         tab,
         title,
-        host: host.map(str::to_owned),
+        host: None,
         state: ChipState::Goes,
     };
-    let of_page = chip(page, format!("{host}/hats?all=1"), Some(host));
-    assert_eq!(chips, [of_page, chip(other, "ChatGPT".into(), None)]);
+    let of_page = chip(page, format!("{host}/hats?all=1"));
+    assert_eq!(chips, [of_page, chip(other, "ChatGPT".into())]);
     // Whose chip it is is not among them, and one that is not on screen reads nothing.
     assert!(
         w.tabs
@@ -1086,6 +1088,21 @@ fn chips_read_no_text() {
             .as_ref()
             .is_some_and(|host| w.site.origin.ends_with(host))
     );
+    // Also when that looks like another address, but not when it is no more than its own.
+    let site = w.site.origin.strip_prefix("http://").unwrap().to_owned();
+    for (title, says_it) in [
+        (format!("{site}.bank.test/login"), false),
+        (format!("https://{site}/"), false),
+        (format!("{site}/login"), true),
+        (site.clone(), true),
+    ] {
+        surface.set_title(&title);
+        assert!(w.tabs.serve_web().is_empty());
+        let chips = w.tabs.chips(talk, &[]);
+        let of_html = chips.into_iter().find(|chip| chip.tab == html).unwrap();
+        assert_eq!(of_html.host, (!says_it).then(|| site.clone()), "{title}");
+        assert_eq!(of_html.title, title);
+    }
     // The next question goes without them, and says of which there was nothing to read.
     let mut unread = w.follow_up(talk, "What is open?", "Nothing.");
     unread.sort();
@@ -1107,7 +1124,7 @@ fn a_square_without_text_is_said_to_have_none_until_it_shows_something_else() {
     let of = |w: &Asking| {
         let chips = w.tabs.chips(talk, &unread);
         let state = chips.iter().find(|c| c.tab == page).unwrap().state;
-        (state, w.tabs.goes(talk, &chips).squares)
+        (state, w.tabs.goes(talk, &chips).unwrap().squares)
     };
     assert_eq!(of(&w), (ChipState::NoText, 0));
     // Left out and locked it says so.
@@ -1130,47 +1147,63 @@ fn what_is_said_to_go_with_a_question_is_what_goes() {
     let mut w = Asking::new();
     let goes = |w: &Asking, tab| {
         let goes = w.tabs.goes(tab, &w.tabs.chips(tab, &[]));
-        (goes.questions, goes.squares)
+        goes.map(|goes| (goes.questions, goes.squares))
     };
     let hats = w.page("/hats", "a felt hat");
     let coats = w.page("/coats", "a long coat");
     let talk = w.talk(ProviderId::ChatGpt);
-    assert_eq!(goes(&w, talk), (1, 2));
+    assert_eq!(goes(&w, talk), Ok((1, 2)));
     // How often each is in the last request.
     let sent = |w: &Asking| {
         let sent = w.sent_since(w.service.asked().len() - 1);
         ["a felt hat", "a long coat", "Which?", "And?"].map(|part| sent.matches(part).count())
     };
     w.leave_out(talk, coats);
-    assert_eq!(goes(&w, talk), (1, 1));
+    assert_eq!(goes(&w, talk), Ok((1, 1)));
     // One that waits for a key goes with the next, with what it was asked with; no square counts twice.
     let no_key = w.tabs.follow_up(talk, "Which?", &NoKeys);
     assert!(matches!(no_key, Err(AskRefused::Unconfigured(_))));
-    assert_eq!(goes(&w, talk), (2, 1));
+    assert_eq!(goes(&w, talk), Ok((2, 1)));
     w.go(StageMove::DockToBar(hats));
-    assert_eq!(goes(&w, talk), (2, 1), "it was read then");
+    assert_eq!(goes(&w, talk), Ok((2, 1)), "it was read then");
+    // While a square of that one is kept from the service nothing goes at all.
+    w.leave_out(talk, hats);
+    assert_eq!(goes(&w, talk), Err(AskRefused::Locked));
+    w.leave_out(talk, hats);
+    w.go(StageMove::ToggleLock(hats));
+    assert_eq!(goes(&w, talk), Err(AskRefused::Locked));
+    w.go(StageMove::ToggleLock(hats));
     w.leave_out(talk, coats);
-    assert_eq!(goes(&w, talk), (2, 2));
+    assert_eq!(goes(&w, talk), Ok((2, 2)));
     let (ask, _) = w.tabs.follow_up(talk, "And?", &Keys).unwrap();
     // While they are on their way there is nothing that waits.
-    assert_eq!(goes(&w, talk), (1, 1));
+    assert_eq!(goes(&w, talk), Ok((1, 1)));
     w.hear(talk, ask, "The hat.");
     assert_eq!(sent(&w), [1, 1, 1, 1]);
-    assert_eq!(goes(&w, talk), (1, 1));
+    assert_eq!(goes(&w, talk), Ok((1, 1)));
     // One that failed may never have got there.
     w.leave_out(talk, coats);
-    assert_eq!(goes(&w, talk), (1, 0));
+    assert_eq!(goes(&w, talk), Ok((1, 0)));
     let ask = w.tabs.ask(talk, w.passage(coats, "a long coat"), &Keys);
     assert_eq!(ask.unwrap_err(), AskRefused::Locked);
     w.leave_out(talk, coats);
     let ask = w.tabs.ask(talk, w.passage(coats, "a long coat"), &Keys);
     let generation = ask.unwrap().generation();
     w.go(StageMove::DockToBar(coats));
-    assert_eq!(goes(&w, talk), (1, 0));
+    assert_eq!(goes(&w, talk), Ok((1, 0)));
     let error = AiError::Empty;
     w.tabs
         .apply_answer(talk, AiEvent::Failed { generation, error });
-    assert_eq!(goes(&w, talk), (2, 1));
+    assert_eq!(goes(&w, talk), Ok((2, 1)));
+    // Nobody asks in a page, nor in a conversation that is full.
+    assert_eq!(goes(&w, coats), Err(AskRefused::NoConversation));
+    while let Ok(ask) = w.tabs.ask(talk, AiPrompt::new("And?"), &Keys) {
+        let (generation, text) = (ask.generation(), "So.".to_owned());
+        let event = AiEvent::Text { generation, text };
+        assert!(w.tabs.apply_answer(talk, event));
+        w.tabs.stop_answer(talk);
+    }
+    assert_eq!(goes(&w, talk), Err(AskRefused::Full));
 }
 
 #[test]
@@ -1499,6 +1532,11 @@ fn a_selection_goes_to_the_conversation_beside_it_or_to_a_new_one() {
     assert_eq!(place(&w, other), Some((Some(third), ProviderId::Local)));
     w.go(StageMove::DockToBar(third));
     assert_eq!(place(&w, other), anew);
+
+    // It is a passage neither when it is a letter nor when it is not on screen.
+    let is_passage = |tab, quote: &str| w.tabs.has_passage(tab, || quote.to_owned());
+    assert!(is_passage(other, "a long coat") && !is_passage(other, "a"));
+    assert!(!w.tabs.has_passage(third, unread));
 
     // What the button names is what the question goes to.
     let (tab, service) = place(&w, other).unwrap();
