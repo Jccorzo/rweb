@@ -12,7 +12,7 @@ use gpui_kit::{
 use rweb::doc::{DocBlock, Document, InlineSpan};
 use rweb_flow::find::FindOptions;
 use rweb_flow::flow::{BlockHeight, Painter};
-use rweb_flow::gpui::{DocumentFlow, DocumentFlowEvent, TextView, TextViews};
+use rweb_flow::gpui::{DocumentFlow, DocumentFlowEvent, DragState, TextView, TextViews};
 use rweb_flow::paragraph::Glyph;
 use rweb_flow::selection::{DocPos, SelectionRange};
 use rweb_flow::testing::article;
@@ -259,6 +259,92 @@ fn dragging_past_the_bottom_scrolls_and_extends(cx: &mut TestAppContext) {
         view.read_with(cx, |v, _| v.flow().scroll_offset()),
         scrolled
     );
+}
+
+#[gpui_kit::test]
+fn a_drag_that_is_ended_follows_no_link_and_scrolls_no_more(cx: &mut TestAppContext) {
+    let mut doc = article(5_000);
+    let link = InlineSpan::link("/card", "the card");
+    doc.blocks
+        .insert(0, DocBlock::paragraph([InlineSpan::text("See "), link]));
+    let (handle, view) = open(cx, doc);
+    let press = |cx: &mut TestAppContext, at: Point<Pixels>, to: Point<Pixels>| {
+        cx.update_window(any(handle), |_, window, cx| {
+            let down = MouseDownEvent {
+                button: MouseButton::Left,
+                position: at,
+                modifiers: Default::default(),
+                click_count: 1,
+                first_mouse: false,
+            };
+            window.dispatch_event(down.to_platform_input(), cx);
+            if to != at {
+                let moved = MouseMoveEvent {
+                    position: to,
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: Default::default(),
+                };
+                window.dispatch_event(moved.to_platform_input(), cx);
+            }
+            for _ in 0..3 {
+                window.render_frame(cx);
+            }
+        })
+        .unwrap();
+    };
+    let release = |cx: &mut TestAppContext, at: Point<Pixels>| {
+        cx.update_window(any(handle), |_, window, cx| {
+            let up = MouseUpEvent {
+                button: MouseButton::Left,
+                position: at,
+                modifiers: Default::default(),
+                click_count: 1,
+            };
+            window.dispatch_event(up.to_platform_input(), cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+    };
+    // Pressed on a link: the release that comes after the end is no click on it.
+    let on_link = SelectionRange::new(DocPos::new(0, 5), DocPos::new(0, 8));
+    let on_link = point_of(cx, &view, on_link);
+    press(cx, on_link, on_link);
+    assert!(view.read_with(cx, |v, _| matches!(
+        v.drag_state(),
+        DragState::PressedLink { .. }
+    )));
+    view.update(cx, |v, cx| v.end_drag(cx));
+    release(cx, on_link);
+    let events = cx.read(|cx| handle.read(cx).unwrap().events.clone());
+    assert!(
+        !(events.iter()).any(|e| matches!(e, DocumentFlowEvent::LinkClicked { .. })),
+        "{events:?}"
+    );
+    // Selecting past the bottom edge, which scrolls with every frame.
+    let past = point(px(200.), px(H + 40.));
+    press(cx, point(px(200.), px(100.)), past);
+    let at = |cx: &mut TestAppContext| {
+        view.read_with(cx, |v, _| {
+            (v.flow().scroll_offset(), v.flow().selection().range())
+        })
+    };
+    let before = at(cx);
+    assert!(before.0 > Lu::ZERO && before.1.is_some_and(|r| !r.is_collapsed()));
+    view.update(cx, |v, cx| v.end_drag(cx));
+    cx.update_window(any(handle), |_, window, cx| {
+        // The button is still held, and moves: that selects nothing more either.
+        let moved = MouseMoveEvent {
+            position: past - point(px(60.), px(0.)),
+            pressed_button: Some(MouseButton::Left),
+            modifiers: Default::default(),
+        };
+        window.dispatch_event(moved.to_platform_input(), cx);
+        for _ in 0..5 {
+            window.render_frame(cx);
+        }
+    })
+    .unwrap();
+    assert_eq!(at(cx), before);
 }
 
 #[gpui_kit::test]

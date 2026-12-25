@@ -206,7 +206,9 @@ cluster boundary (positions are snapped when made).
   scrolls; the cursor is an I-beam over text and a hand over links.
 - Pointer state is one enum, `DragState`: `Idle`, `PressedLink { href, origin }` (a release is
   a click; moving four pixels turns it into a selection), `Selecting { pointer }`. The element
-  captures the pointer while a button is held.
+  captures the pointer while a button is held. A release is heard only while the element is drawn: an
+  embedder that stops drawing it calls `DocumentFlow::end_drag`, which leaves the selection as it is,
+  follows no link and ends the autoscroll.
 - A link click emits `DocumentFlowEvent::LinkClicked { href }`. The view never navigates;
   `TabView` re-emits it as `TabViewEvent::LinkClicked`, and the embedder decides.
 - Find: `DocumentFlow::find`, `find_next`, `find_previous`, `clear_find` and the matching

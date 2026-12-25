@@ -596,6 +596,17 @@ impl DocumentFlow {
         }
     }
 
+    /// Ends what the pointer is doing, as if its button had been released where no release counts:
+    /// the selection stays as it is, no link is followed, and nothing scrolls by itself any more.
+    /// For an embedder that stops drawing the view while a button is held: the release is heard
+    /// only while the view is drawn.
+    pub fn end_drag(&mut self, cx: &mut Context<Self>) {
+        if self.drag != DragState::Idle {
+            self.drag = DragState::Idle;
+            cx.notify();
+        }
+    }
+
     /// The targets of the links in view, each once, in document order, at most `max`.
     pub fn visible_links(&self, max: usize) -> Vec<String> {
         self.flow.visible_links(max)
