@@ -931,7 +931,8 @@ the window is low, what is below the field scrolls and the field stays.
 ### The address field
 
 A click on the address, `secondary-l` and Enter on it open the field with all of the address selected, so
-that what is typed takes its place; `secondary-l` again selects what is typed. An empty tab opens its field
+that what is typed takes its place; `secondary-l` again selects what is typed. A press in the open field is
+one in a text: it places the caret, and nothing is selected any more. An empty tab opens its field
 by itself when it becomes the active one, unless the composer opens over it, and once that is closed.
 
 What is typed there is an address, a search or a question, as `ComposerInput::parse` says with the user's
