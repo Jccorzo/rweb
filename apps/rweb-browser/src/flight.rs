@@ -6,7 +6,7 @@
 //! where something is at a time is computed from when it began, so it does not depend on how often
 //! anybody looked.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use crate::bsp::{StageLayout, TileRect};
@@ -476,6 +476,23 @@ impl StageMotion {
         (gone < 1.0).then_some(1.0 - gone)
     }
 
+    /// The squares that lie over another one, or under one, at `now`. In their places none do; on the way
+    /// there they may cross. The square of a tab in the air is not drawn, so it is over none.
+    pub fn crossing(&self, now: Duration) -> BTreeSet<TabKey> {
+        let drawn = self.squares.iter();
+        let drawn = drawn.filter(|(tab, _)| !self.flights.contains_key(tab));
+        let drawn: Vec<_> = drawn.map(|(tab, s)| (*tab, s.at(now).rect)).collect();
+        let mut crossing = BTreeSet::new();
+        for (n, (one, at)) in drawn.iter().enumerate() {
+            for (other, there) in &drawn[n + 1..] {
+                if at.common(*there).is_some() {
+                    crossing.extend([*one, *other]);
+                }
+            }
+        }
+        crossing
+    }
+
     /// Whether anything still moves at `now`, or the pill that caught a card still stands out: then another
     /// frame is due.
     pub fn is_moving(&self, now: Duration) -> bool {
@@ -845,6 +862,45 @@ mod tests {
         let before = drawn(&motion, 2, ms(1100));
         motion.pill_is_at(2, went(300.0));
         assert_eq!(drawn(&motion, 2, ms(1100)), before);
+    }
+
+    #[test]
+    fn squares_that_change_places_cross_on_their_way() {
+        let room = TileRect::new(200.0, 0.0, 1000.0, 800.0);
+        let mode = StageFrameMode::FramedTiles;
+        let go = |motion: &mut StageMotion, keys: &[TabKey], flyers: &[Flyer], now| {
+            let layout = BspNode::balanced(keys).unwrap().layout(room, mode);
+            let radius = mode.radius();
+            motion.settle(&layout, radius, false, flyers, DockEdge::Left, now);
+        };
+        let mut motion = StageMotion::default();
+        // The first two are beside each other, and the third is below the second.
+        go(&mut motion, &[1, 2, 3], &[], ms(0));
+        assert_eq!(motion.crossing(ms(0)), BTreeSet::new());
+        go(&mut motion, &[1, 3, 2], &[], ms(1000));
+        let crossed = |motion: &StageMotion, from: u64| {
+            let all = (from..from + 1000).map(|t| motion.crossing(ms(t)));
+            all.fold(BTreeSet::new(), |all, now| &all | &now)
+        };
+        // Those two change places, and the first stays where it is.
+        assert_eq!(motion.crossing(ms(1000)), BTreeSet::new(), "not yet");
+        assert_eq!(motion.crossing(ms(1080)), BTreeSet::from([2, 3]));
+        assert_eq!(crossed(&motion, 1000), BTreeSet::from([2, 3]));
+        assert_eq!(motion.crossing(ms(1900)), BTreeSet::new(), "there");
+        // One that makes room for a card is not under that.
+        let comes = Flyer {
+            tab: 4,
+            direction: FlightDir::ToStage,
+            pill: pill(DockEdge::Left),
+        };
+        go(&mut motion, &[1], &[], ms(2000));
+        go(&mut motion, &[1, 4], &[comes], ms(3000));
+        assert_eq!(crossed(&motion, 3000), BTreeSet::new());
+        // It is under one that is opened beside it.
+        go(&mut motion, &[1], &[], ms(5000));
+        go(&mut motion, &[1, 5], &[], ms(6000));
+        assert_eq!(motion.crossing(ms(6000)), BTreeSet::from([1, 5]));
+        assert_eq!(motion.crossing(ms(6900)), BTreeSet::new());
     }
 
     #[test]

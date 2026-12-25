@@ -12,6 +12,13 @@ use super::*;
 pub(super) async fn html_squares(
     cx: &mut TestAppContext,
 ) -> (Harness, [(TabKey, ScriptedSurface); 2]) {
+    html_tabs(cx).await
+}
+
+/// The same with `N` squares, the last one active.
+pub(super) async fn html_tabs<const N: usize>(
+    cx: &mut TestAppContext,
+) -> (Harness, [(TabKey, ScriptedSurface); N]) {
     let server = scripted::Server::default();
     let factory = ScriptedFactory::new();
     let maker = factory.clone();
@@ -27,7 +34,7 @@ pub(super) async fn html_squares(
         },
     );
     let mut open = Vec::new();
-    for path in ["/1", "/2"] {
+    for path in (1..=N).map(|n| format!("/{n}")) {
         if !open.is_empty() {
             stage(&h, cx, StageMove::Open { beside: None });
         }

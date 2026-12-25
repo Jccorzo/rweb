@@ -7,6 +7,7 @@
 use gpui_kit::{Modifiers, ModifiersChangedEvent, ScrollDelta, point};
 use rweb_browser::bsp::{STAGE_PAD_PX, TileRect};
 use rweb_browser::desks::{DockEdge, MobileStageMode};
+use rweb_webview::scripted::ScriptedSurface;
 
 use super::*;
 
@@ -2459,6 +2460,82 @@ async fn a_click_where_squares_cross_counts_in_the_upper_one(cx: &mut TestAppCon
         }
     }
     assert!(clicked > 2, "{clicked}");
+}
+
+/// Where web view `view` is, whether it shows or not.
+fn is_at(view: &ScriptedSurface) -> TileRect {
+    let at = view.bounds();
+    let [x, y, w, h] = [at.x, at.y, at.width, at.height].map(|v| v as f32);
+    TileRect::new(x, y, w, h)
+}
+
+/// Whether web view `view` shows just as it should: with square `n` of `squares`, in it, and only while that
+/// is over no other and under none. What the elements say is rounded to pixels. One whose square has only
+/// room for its header is as wide or as high as nothing.
+fn shows_in_its_square(view: &ScriptedSurface, squares: &[Option<TileRect>], n: usize) -> bool {
+    let Some(at) = squares[n] else {
+        return !view.is_visible();
+    };
+    let grown =
+        |at: TileRect, by: f32| TileRect::new(at.x - by, at.y - by, at.w + 2. * by, at.h + 2. * by);
+    let crosses = |by: f32| {
+        let others = squares.iter().enumerate().filter(|(other, _)| *other != n);
+        let mut others = others.filter_map(|(_, there)| *there);
+        others.any(|there| grown(at, by).common(there).is_some())
+    };
+    let page = is_at(view);
+    let is_inside = page.w == 0. || page.h == 0. || page.common(grown(at, 1.)) == Some(page);
+    match view.is_visible() {
+        true => !crosses(-1.) && is_inside,
+        false => crosses(1.),
+    }
+}
+
+#[gpui_kit::test]
+async fn a_web_view_hides_while_its_square_crosses_another(cx: &mut TestAppContext) {
+    let (h, views) = super::web_views::html_tabs::<4>(cx).await;
+    let tabs: Vec<TabKey> = views.iter().map(|(tab, _)| *tab).collect();
+    let swap = StageMove::PullToStage {
+        tab: tabs[3],
+        drop: Some((tabs[0], DropAction::Swap)),
+        ratio: None,
+    };
+    // Makes a move, and says whether any web view hid for it whose square was drawn.
+    let watch = |cx: &mut TestAppContext, mv: StageMove| {
+        begin(&h, cx, mv.clone());
+        let mut hid = false;
+        for ms in [0, 20, 20, 20, 20, 20, 50, 50, 100, 100] {
+            turn(&h, cx, ms);
+            let shown: Vec<_> = tabs.iter().map(|tab| square(&h, cx, *tab)).collect();
+            for (n, (tab, view)) in views.iter().enumerate() {
+                let case = format!("{mv:?}: {tab} of {shown:?}");
+                assert!(shows_in_its_square(view, &shown, n), "{case}");
+                hid |= shown[n].is_some() && !view.is_visible();
+            }
+        }
+        rest(&h, cx);
+        // Once they are apart each is where its page is.
+        for tab in on_screen(&h, cx) {
+            let (_, view) = views.iter().find(|(t, _)| *t == tab).unwrap();
+            let page = in_square(&h, cx, tab, |s, _| tile(s.find("page").bounds()));
+            assert!(view.is_visible(), "{mv:?}: {tab}");
+            assert!(same(is_at(view), page), "{mv:?}: {tab}");
+        }
+        hid
+    };
+    assert!(watch(cx, swap));
+    assert!(
+        !watch(cx, StageMove::DockToBar(tabs[3])),
+        "none is in its way"
+    );
+    assert!(watch(cx, StageMove::Spread));
+    // In a narrow window that shows two of them, one goes up while the next one is there at once.
+    resize(&h, cx, 700., 700.);
+    let two_up = StageMove::SetMobileMode(MobileStageMode::TwoUpSplit);
+    stage(&h, cx, two_up);
+    let focus = tabs.iter().map(|tab| StageMove::Focus(*tab));
+    let hid: Vec<bool> = focus.map(|mv| watch(cx, mv)).collect();
+    assert!(hid.contains(&true), "{hid:?}");
 }
 
 #[gpui_kit::test]

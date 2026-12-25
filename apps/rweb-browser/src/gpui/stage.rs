@@ -287,6 +287,13 @@ impl BrowserWindow {
         for tab in self.flying() {
             self.motion.pill_is_at(tab, self.pill_place(tab));
         }
+        // A web view is above all that the window draws, so where squares cross it would be over the header
+        // of another one, or a prompt there.
+        let crossing = self.motion.crossing(now);
+        for tab in self.tabs.desks().on_screen() {
+            let waits = crossing.contains(&tab) || self.in_the_air(tab);
+            self.tabs.hold_web_view(tab, waits);
+        }
     }
 
     /// How square `id` is drawn at `now`, and how it will be when it is in its place; `None` while its tab
