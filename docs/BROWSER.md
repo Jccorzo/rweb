@@ -544,10 +544,16 @@ always does, and changes while you look.
 
 From the top of the window, where one tab shows. Where a [stage](#desks-and-the-stage) has several
 squares on screen, each has its own header, prompts, notice and page area, the active one has the
-find bar, and the tab strip and the devtools drawer are the window's.
+find bar, and the bar and the devtools drawer are the window's.
 
-1. **Tab strip.** One entry per tab with its host and path (an HTML page's own title), a close
-   button, and `+`. Closing the last tab leaves one empty tab.
+1. **Bar.** The desks, a dot each, the one in front a longer one; then the tabs of that desk, a pill
+   each, with the host and path (an HTML page's own title) and a button that closes it; and `+`. The
+   pill of a tab on screen is filled, that of the active one most, and that of a docked tab is an
+   outline. A click on it shows the tab ([below](#the-stage-in-the-window)), and one with the middle button closes it.
+   Closing the last tab leaves one empty tab. At the end of the bar is a button that brings the docked
+   tabs on the stage, or gives the active square all of it; before it, in a narrow window with several
+   squares on its stage, one that shows two of them or one. The bar is above the stage, and a program can
+   put it below, or beside it as a rail.
 2. **Header.** One row, as high whatever it shows. Back, forward and reload, which show while the
    pointer is on the header or the keyboard has them, and stop in the place of reload while something
    loads; the URL bar; find and devtools; the lock (nothing of a locked page goes to a service); a
@@ -710,8 +716,9 @@ On macOS:
 Several pages can show at once, as squares on a stage. What follows is the model of it, without a
 window; what the window makes of it is [further down](#the-stage-in-the-window). The
 buttons in the header of a square show it alone, bring the tabs in the bar beside it and put it in the
-bar. **Nothing else in the window's chrome moves a square yet**; a program does it with
-`BrowserWindow::apply_stage`.
+bar, and a click on a tab in the bar brings it on the stage. **Nothing can be dragged yet**, and what has
+no button is a program's to do, with `BrowserWindow::apply_stage`: where a square goes, how much room it
+has, the edge the bar is at, another desk than the first three.
 
 A window has desks, three at first and at most nine, one of them in front. A desk has its own tabs,
 in the bar's order, and its own stage. Some of its tabs are squares on the stage, at most four; the
@@ -766,11 +773,23 @@ screen, on whatever desk it is.
 closed, web views shown and hidden, timers set, a search result loaded.
 
 - **Drawing.** Every tab on screen is one square, with its header, its prompts and its page. One alone
-  fills the window below the tab strip, as [Chrome](#chrome) says. Several are framed, where
-  `Desks::layout` says. That is worked out from the window's size and not measured, so the first frame
-  after a move is right; the tab strip has a fixed height, and titles that do not fit are cut. The
-  devtools drawer takes at most half of what the strip leaves, so that in a short window too the
-  headers and prompts are there.
+  fills all that the bar leaves of the window, as [Chrome](#chrome) says. Several are framed, where
+  `Desks::layout` says (`BrowserWindow::stage_layout` in the window). That is worked out from the window's
+  size and not measured, so the first frame after a move is right. The devtools drawer is below the stage
+  and takes at most half of what the bar leaves, so that in a short window too the headers and prompts
+  are there.
+- **The bar** has a fixed height, or a fixed width as a rail (`Desks::bar_edge` says at which edge it is).
+  Its pills are as wide as their titles, up to a limit, and as the rail; a title that does not fit is cut.
+  Where there are more than fit they scroll, and the rest of the bar stays in sight. The pill of the
+  active tab is scrolled into sight when another tab becomes the active one and when the bar changes, and
+  one the keyboard comes to is too.
+- **A click on a pill** makes its square the active one. A docked tab comes in the place of the one square
+  there is, or beside several (`Desks::to_show`); with command (control on Linux) held it comes beside in
+  any case. A click on a dot brings that desk to the front, with its squares and what was active on it.
+- **What a tab waits for** shows on its pill while it is not on screen: a bright dot when its page asks for a
+  permission, a faint one while it loads (`Tabs::meanwhile`). The request waits, and nothing is granted.
+  The dot of a desk has a ring while a page there asks (`Tabs::asks_on`). A locked tab has a shield. These
+  are drawn by the browser beside the title, which is the one thing on a pill that a page chooses.
 - **A page stays.** What belongs to a page (where it is scrolled to, its selection, the text and the
   caret in its fields, its menus, the camera of a scene, what its code holds) is the tab's. It is the
   same wherever its square goes, in the bar and behind another desk.
