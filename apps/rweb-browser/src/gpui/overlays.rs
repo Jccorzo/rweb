@@ -15,8 +15,8 @@ use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, AnyElement, App, Context, FocusHandle, FontWeight, ScrollHandle, SharedString,
-    TestSupportExt as _, Window, anchored, div, point, px,
+    Anchor, AnyElement, App, Context, FocusHandle, Focusable as _, FontWeight, ScrollHandle,
+    SharedString, TestSupportExt as _, Window, anchored, div, point, px,
 };
 
 use super::BrowserWindow;
@@ -33,7 +33,7 @@ const BELOW_HEADER_PX: f32 = super::theme::HEADER_PX + MARGIN_PX;
 
 /// How far an overlay is from the left edge of its square, and from an edge of the window that it would
 /// go over, in pixels.
-const MARGIN_PX: f32 = 8.0;
+pub(super) const MARGIN_PX: f32 = 8.0;
 
 /// How wide what an overlay says in words is at most, in pixels.
 const MOST_PX: f32 = 520.0;
@@ -188,6 +188,7 @@ impl BrowserWindow {
         if self.overlay != open {
             self.overlay = open;
             self.rows = Rows::default();
+            self.composer = None;
             self.sync_overlays();
             if open.is_some() {
                 // What had the focus in the one before is in none any more.
@@ -202,9 +203,13 @@ impl BrowserWindow {
     }
 
     /// The field of the open overlay, which has the focus first. One without has it as a whole.
-    pub(super) fn overlay_field(&self, _: &App) -> Option<FocusHandle> {
+    pub(super) fn overlay_field(&self, cx: &App) -> Option<FocusHandle> {
         match self.overlay? {
-            Overlay::Engine(_) | Overlay::Menu | Overlay::Shortcuts | Overlay::Composer => None,
+            Overlay::Engine(_) | Overlay::Menu | Overlay::Shortcuts => None,
+            Overlay::Composer => {
+                let composer = self.composer.as_ref();
+                composer.map(|composer| composer.field().focus_handle(cx))
+            }
         }
     }
 
@@ -219,8 +224,7 @@ impl BrowserWindow {
             Overlay::Engine(tab) => self.render_engine_info(tab, window, cx),
             Overlay::Menu => Some(self.render_menu(window, cx)),
             Overlay::Shortcuts => Some(self.render_shortcuts(window, cx)),
-            // Nothing opens it.
-            Overlay::Composer => None,
+            Overlay::Composer => self.render_composer(window, cx),
         };
         let held = div()
             .size_full()

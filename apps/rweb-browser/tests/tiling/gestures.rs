@@ -473,10 +473,17 @@ async fn a_command_that_goes_to_a_field_or_another_tab_closes_the_overlay(cx: &m
         in_field(h, cx, &field).0
     };
     assert_eq!(typed(&h, cx), "http://app.test/drafta");
-    closed_by(&h, cx, "secondary-t");
-    assert_eq!(typed(&h, cx), "a");
+    h.new_tab(cx);
     closed_by(&h, cx, "secondary-w");
     assert_eq!(active(&h, cx), tabs[0]);
+    // The composer takes its place.
+    toggle(&h, cx);
+    assert!(popover(&h, cx));
+    h.press(cx, "secondary-t", 1);
+    h.types(cx, "a");
+    assert!(!h.update(cx, |w, _| w.engine_info_open()));
+    assert_eq!(typed(&h, cx), "a");
+    leave_composer(&h, cx);
 }
 
 #[gpui_kit::test]
