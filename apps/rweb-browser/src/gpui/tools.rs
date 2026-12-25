@@ -71,7 +71,11 @@ impl BrowserWindow {
         self.below_header(id, popover, window)
     }
 
-    pub(super) fn render_devtools(&self, window: &Window) -> Option<AnyElement> {
+    pub(super) fn render_devtools(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         if !self.devtools.is_open() {
             return None;
         }
@@ -124,6 +128,7 @@ impl BrowserWindow {
             div()
                 .id("devtools")
                 .test_support()
+                .on_any_mouse_down(cx.listener(|w, _, window, cx| w.chrome_pressed(window, cx)))
                 .map(|d| match self.is_framed() {
                     true => d.flex_none().h(px(self.drawer_px(window))),
                     // It gives way to the rows of the one square.

@@ -16,6 +16,7 @@
 
 use std::rc::Rc;
 
+use gpui_kit::component::input;
 use gpui_kit::{
     Action, App, Context, EntityInputHandler as _, FocusHandle, Focusable as _, KeyBinding,
     KeyBindingContextPredicate, KeyContext, KeyDownEvent, Keystroke, KeystrokeEvent, Menu,
@@ -27,6 +28,7 @@ use rweb_flow::gpui::{
 use rweb_view::behaviour;
 use rweb_view::overlay::{OverlayKey, OverlayKind};
 
+use super::overlays::Held;
 use super::{BrowserWindow, Follow, TabUi, has_focus, page};
 use crate::bsp::SplitSide;
 use crate::commands::StageCommand;
@@ -351,6 +353,16 @@ pub const PLAIN_KEYS: &[PlainKey] = &[
     plain("secondary-down", "Scroll to the end", || Box::new(ScrollToBottom)),
 ];
 
+/// The keys that undo with a second press what they did with the first. One that is held down is pressed
+/// once, or what it does would come and go with every repetition.
+const THERE_AND_BACK: [&str; 5] = [
+    "secondary-d",
+    "secondary-?",
+    "secondary-alt-i",
+    "f12",
+    "secondary-alt-enter",
+];
+
 /// Every key the browser takes, with what it does.
 pub fn shortcuts() -> impl Iterator<Item = (&'static str, &'static str)> {
     let of_commands = COMMANDS
@@ -400,6 +412,32 @@ fn unnamed_keys() -> impl Iterator<Item = &'static str> {
 /// Whether the user pressed `keys`.
 fn is_pressed(keys: &str, pressed: &Keystroke, cx: &App) -> bool {
     keystroke(keys, cx).is_some_and(|k| k.key == pressed.key && k.modifiers == pressed.modifiers)
+}
+
+/// Whether `pressed` is a key of a command.
+fn is_of_command(pressed: &Keystroke, cx: &App) -> bool {
+    let mut keys = COMMANDS.iter().flat_map(|c| c.keys);
+    keys.any(|keys| is_pressed(keys, pressed, cx))
+}
+
+/// How `pressed` scrolls the lines of a menu or of the sheet, if it does: as it does a page, but for the
+/// two keys that go from one row to the next there.
+fn scrolls_lines(pressed: &Keystroke, cx: &App) -> Option<Key> {
+    let mut plain = PLAIN_KEYS.iter();
+    let action = plain.find(|key| is_pressed(key.keys, pressed, cx))?.action;
+    let action = action();
+    let scrolls: [(&dyn Action, Key); 6] = [
+        (&ScrollPageUp, Key::PageUp),
+        (&ScrollBack, Key::PageUp),
+        (&ScrollPageDown, Key::PageDown),
+        (&ScrollOn, Key::PageDown),
+        (&ScrollToTop, Key::Start),
+        (&ScrollToBottom, Key::End),
+    ];
+    let scrolls = scrolls
+        .into_iter()
+        .find(|(does, _)| does.partial_eq(&*action));
+    scrolls.map(|(_, key)| key)
 }
 
 /// The edit command a keystroke names (the title of its item in the Edit menu), for keys
@@ -497,8 +535,10 @@ impl BrowserWindow {
         // An item of the application's menus comes with no key, by which that would be known.
         self.adopt_native_focus(cx);
         if Command::of(action).is_some_and(|c| (c.offered)(self, window, cx)) {
-            self.leave_overlay(window, cx);
-            act(self, window, cx);
+            self.uncover(|w| {
+                w.leave_overlay(window, cx);
+                act(w, window, cx);
+            });
         }
     }
 
@@ -533,8 +573,10 @@ impl BrowserWindow {
     ) {
         self.adopt_native_focus(cx);
         if let Some(mv) = self.stage_move(command, window) {
-            self.leave_overlay(window, cx);
-            let _ = self.apply_stage(mv, cx);
+            self.uncover(|w| {
+                w.leave_overlay(window, cx);
+                let _ = w.apply_stage(mv, cx);
+            });
         }
     }
 
@@ -544,27 +586,70 @@ impl BrowserWindow {
         command.to_move(self.tabs.desks(), &self.layout_now(window).rects)
     }
 
-    /// The edit command of `action` came to the browser: whether that was because an overlay is open. If
-    /// it can be done it closes that, as every command does, and its key is sent again: a text field
-    /// does these by actions of its own.
-    pub(super) fn edit_behind_overlay(
+    /// The edit command of `action` came to the browser: from the application's menus, from a row of an
+    /// overlay, or by its key when nothing with the focus took that. An overlay that is open closes first,
+    /// as for every command, and what has the focus then is edited.
+    pub(super) fn edit(
         &mut self,
         action: &dyn Action,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) {
         if self.overlay.is_none() {
-            return false;
+            return self.edit_focused(action, window, cx);
         }
-        self.command(action, window, cx, |_, window, cx| {
-            let keys = Command::of(action).and_then(|c| c.keys.first());
-            if let Some(key) = keys.and_then(|keys| keystroke(keys, cx)) {
-                window.defer(cx, move |window, cx| {
-                    window.dispatch_keystroke(key, cx);
-                });
-            }
+        self.command(action, window, cx, |w, window, cx| {
+            w.edit_focused(action, window, cx)
         });
-        true
+    }
+
+    /// Does the edit command of `action` where the focus is: in a text field by an action of the component
+    /// library's, which does not come back here when the field passes it on; in the document that has it; or
+    /// in the web view that gets the keyboard back. For one that has the keyboard it is the platform's, as
+    /// is what nobody here has a use for.
+    fn edit_focused(&mut self, action: &dyn Action, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Held::Web { edit, .. }) = &mut self.held {
+            *edit = Command::of(action).map(|c| c.title);
+            return;
+        }
+        if self.edit_goes_to_web_view() {
+            return cx.propagate();
+        }
+        let focused = window.focused(cx);
+        if focused.is_some_and(|focused| self.is_field(&focused, cx)) {
+            let own: [(&dyn Action, Box<dyn Action>); 4] = [
+                (&Cut, Box::new(input::Cut)),
+                (&CopySelection, Box::new(input::Copy)),
+                (&Paste, Box::new(input::Paste)),
+                (&SelectAll, Box::new(input::SelectAll)),
+            ];
+            let own = own.into_iter().find(|(edit, _)| edit.partial_eq(action));
+            if let Some((_, own)) = own {
+                window.dispatch_action(own, cx);
+            }
+            return;
+        }
+        let action = action.as_any();
+        if action.is::<CopySelection>() {
+            return self.copy_selection(cx);
+        }
+        // With the focus nowhere it is for the document that the user sees, as copying is.
+        let ui = self.front().and_then(|id| self.ui.get(&id));
+        let document = ui
+            .filter(|ui| ui.shows_document())
+            .map(|ui| ui.document.clone());
+        let document = document
+            .filter(|d| self.focus_is_free(window) || d.focus_handle(cx).is_focused(window));
+        match document.filter(|_| action.is::<SelectAll>()) {
+            Some(document) => document.update(cx, |d, cx| d.select_all(cx)),
+            None => cx.propagate(),
+        }
+    }
+
+    /// Whether `handle` is that of a text field, of a page or of the browser's.
+    fn is_field(&self, handle: &FocusHandle, cx: &App) -> bool {
+        let in_tab = |ui: &TabUi| ui.url.focus_handle(cx) == *handle || ui.inputs.has(handle, cx);
+        self.find_input.focus_handle(cx) == *handle || self.ui.values().any(in_tab)
     }
 
     /// Closes the overlay that is open and gives the focus back there and then, for what comes next to
@@ -595,23 +680,21 @@ impl BrowserWindow {
         tab.is_some_and(|tab| tab.prompt().is_some())
     }
 
-    /// Whether what gets the focus in the active square when it comes back is a text field.
+    /// Whether what gets the focus in the active square when it comes back is a text field, or an HTML
+    /// page: that may have one.
     fn returns_to_field(&self, cx: &App) -> bool {
-        self.returns_to(cx, |ui, to| {
-            ui.url.focus_handle(cx) == *to || ui.inputs.has(to, cx)
-        })
+        let to = self.returns_to(cx);
+        self.returns_to_web() || to.is_some_and(|to| self.is_field(&to, cx))
     }
 
-    /// Whether it is one, or a document: something that text can be copied from.
+    /// Whether it is one of these, or a document: something that text can be copied from.
     fn returns_to_text(&self, cx: &App) -> bool {
-        let to_document = |ui: &TabUi, to: &FocusHandle| ui.document.focus_handle(cx) == *to;
-        self.returns_to_field(cx) || self.returns_to(cx, to_document)
+        let document = self.document_view().map(|d| d.focus_handle(cx));
+        self.returns_to_field(cx) || document.is_some() && document == self.returns_to(cx)
     }
 
-    fn returns_to(&self, cx: &App, is: impl Fn(&TabUi, &FocusHandle) -> bool) -> bool {
-        let id = self.front();
-        let to = id.and_then(|id| Some((self.ui.get(&id)?, self.place_of_focus(id, cx)?)));
-        to.is_some_and(|(ui, to)| is(ui, &to))
+    fn returns_to(&self, cx: &App) -> Option<FocusHandle> {
+        self.place_of_focus(self.front()?, cx)
     }
 }
 
@@ -631,13 +714,44 @@ impl BrowserWindow {
         }
         let k = &event.keystroke;
         let escapes = k.key == "escape" && !k.modifiers.modified();
-        self.key_of_web_view(k, window, cx)
+        self.key_there_and_back(k, cx)
+            || self.key_of_web_view(k, window, cx)
             || self.key_taken(k, window, cx)
             // While something is dragged there are its own way out and the commands, and nothing is typed.
-            || (self.drag.is_moving() && !escapes && !k.modifiers.secondary(cx))
+            || (self.drag.is_moving() && !escapes && !is_of_command(k, cx))
             || (escapes && self.close_first(window, cx))
             || self.key_in_overlay(k, window, cx)
             || self.overlay_key(k, window, cx)
+    }
+
+    /// Key `k` was pressed: whether it is one of [`THERE_AND_BACK`]. What it does waits for the event, which
+    /// comes right after this and says whether the key is held ([`BrowserWindow::key_down`]).
+    fn key_there_and_back(&mut self, k: &Keystroke, cx: &App) -> bool {
+        let keys = THERE_AND_BACK.iter().find(|keys| is_pressed(keys, k, cx));
+        self.waits = keys.and_then(|keys| shortcut(keys));
+        self.waits.is_some()
+    }
+
+    /// A key went down in the window, before anything in it hears of that: does what waited for it unless
+    /// the key was down before, or what the page bound it to. Not every platform says of a press that it is
+    /// a repetition: there it is one until some key is released. On macOS, which says so, no release of a
+    /// key is told while command is held.
+    pub(super) fn key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = &event.keystroke.key;
+        let is_new = !event.is_held && self.down.as_ref() != Some(key);
+        if !cfg!(target_os = "macos") {
+            self.down = Some(key.clone());
+        }
+        match self.waits.take() {
+            Some(action) if is_new => window.dispatch_action(action, cx),
+            Some(_) => {}
+            None => self.page_key(event, window, cx),
+        }
     }
 
     /// Key `k` was pressed: whether it is one of the browser's that no page can name, which does what it
@@ -676,13 +790,19 @@ impl BrowserWindow {
             Some(Layer::Drag) => self.give_up_drag(cx),
             Some(Layer::Overlay(_)) => self.set_overlay(None, cx),
             Some(Layer::Find) => self.close_find(cx),
-            Some(Layer::Address) => {
-                self.tabs.active_mut().type_event(TypingEvent::Escape);
-                self.take_focus(&self.focus.clone(), window, cx);
-            }
+            Some(Layer::Address) => self.end_typing(self.active_id()),
         }
         cx.notify();
         true
+    }
+
+    /// The user does not type the address of tab `id` any more. Its field is drawn no more, and if that had
+    /// the focus the next frame gives it to something else ([`BrowserWindow::bring_focus_back`]).
+    pub(super) fn end_typing(&mut self, id: TabKey) {
+        let tab = self.tabs.tab_mut(id);
+        if let Some(tab) = tab.filter(|tab| tab.typing().is_text()) {
+            tab.type_event(TypingEvent::Escape);
+        }
     }
 
     /// Key `k` was pressed while an overlay may be open: whether it scrolled the lines of a menu or of the
@@ -691,7 +811,13 @@ impl BrowserWindow {
     /// ([`BrowserWindow::render_overlay`]).
     fn key_in_overlay(&self, k: &Keystroke, window: &mut Window, cx: &mut App) -> bool {
         let has_lines = matches!(self.overlay, Some(Overlay::Menu | Overlay::Shortcuts));
-        if has_lines && !k.modifiers.modified() && self.rows.scroll(&k.key) {
+        // Space presses the row that has the focus.
+        let presses = k.key == "space" && !k.modifiers.modified() && self.rows.have_focus(window);
+        if has_lines
+            && !presses
+            && let Some(key) = scrolls_lines(k, cx)
+        {
+            self.rows.scroll(key);
             window.refresh();
             return true;
         }
@@ -772,7 +898,7 @@ impl BrowserWindow {
     // counts as what had the focus in the page: that is what gets it back.
 
     /// What has the focus while nothing else does.
-    fn free_focus(&self) -> FocusHandle {
+    pub(super) fn free_focus(&self) -> FocusHandle {
         let several = self.tabs.desks().on_screen().len() > 1;
         let square = self.front().filter(|_| several);
         let square = square.and_then(|id| self.ui.get(&id));
@@ -795,6 +921,8 @@ impl BrowserWindow {
                 && let Some(focused) = ui.focused(window, cx)
             {
                 ui.had_focus = Some(focused);
+                // Tab went on from its address into the page.
+                self.end_typing(*id);
             }
         }
         if self.is_in_menu(window) {
@@ -901,9 +1029,9 @@ impl BrowserWindow {
         }
     }
 
-    /// Gives the focus to square `id`, the active one: to the field of its address while the user
-    /// types in it, else to what had it there last, else to its document, else to what stands for
-    /// the square.
+    /// Gives the focus to square `id`, the active one: to what an overlay took it from beside the page,
+    /// else to the field of its address while the user types in it, else to what had it there last, else
+    /// to its document, else to what stands for the square.
     pub(super) fn give_focus(&mut self, id: TabKey, window: &mut Window, cx: &mut Context<Self>) {
         self.refocus = false;
         let Some(to) = self.place_of_focus(id, cx) else {
@@ -919,7 +1047,9 @@ impl BrowserWindow {
     fn place_of_focus(&self, id: TabKey, cx: &App) -> Option<FocusHandle> {
         let (tab, ui) = (self.tabs.tab(id)?, self.ui.get(&id)?);
         let had = ui.had_focus.as_ref().filter(|had| ui.holds(had, cx));
-        Some(if tab.typing().is_text() {
+        Some(if let Some(held) = self.held_in(id, cx) {
+            held
+        } else if tab.typing().is_text() {
             ui.url.focus_handle(cx)
         } else if let Some(had) = had {
             had.clone()
@@ -1011,12 +1141,7 @@ impl BrowserWindow {
     /// A key pressed in the window: when the page has the focus and bound it, its node is
     /// activated as a click activates it, and the key goes no further. One held down does so
     /// once.
-    pub(super) fn page_key(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn page_key(&mut self, event: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) {
         // The page has the keys while the focus is in it, or nowhere: not while it is in a field
         // or a button of the browser's.
         let id = self.active_id();
@@ -1342,6 +1467,7 @@ mod tests {
         };
         let drags = |cx: &mut TestAppContext| view.update(cx, |w, _| w.drag.is_moving());
         press(cx, "secondary-l");
+        press(cx, "a");
         // Its only square is dragged about.
         view.update(cx, |w, _| {
             let desks = w.tabs.desks().clone();
@@ -1363,10 +1489,20 @@ mod tests {
         let typed = |cx: &mut TestAppContext| {
             view.update(cx, |w, cx| w.ui[&w.active_id()].url.read(cx).value())
         };
-        for keys in ["a", "enter", "tab", "alt-left", "shift-escape"] {
+        for keys in [
+            "a",
+            "enter",
+            "tab",
+            "alt-left",
+            "shift-escape",
+            "backspace",
+            "secondary-backspace",
+            "secondary-z",
+            "secondary-enter",
+        ] {
             press(cx, keys);
             assert!(drags(cx), "{keys}");
-            assert_eq!(typed(cx), "", "{keys}");
+            assert_eq!(typed(cx), "a", "{keys}");
         }
         for (keys, there) in [("secondary-alt-i", true), ("f12", false)] {
             press(cx, keys);
@@ -1376,6 +1512,8 @@ mod tests {
         press(cx, "escape");
         assert!(!drags(cx));
         press(cx, "a");
-        assert_eq!(typed(cx), "a");
+        assert_eq!(typed(cx), "aa");
+        press(cx, "secondary-z");
+        assert_ne!(typed(cx), "aa");
     }
 }
