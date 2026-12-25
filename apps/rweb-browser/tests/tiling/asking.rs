@@ -1296,6 +1296,8 @@ async fn a_result_opens_beside_its_search_and_the_next_one_in_the_same_square(
     stage(&h, cx, StageMove::ToggleLock(search));
 
     // More results are no result: they open here, and that leaves what was searched.
+    stage(&h, cx, StageMove::Focus(search));
+    h.update(cx, |w, cx| w.find_text("tides", cx));
     results("/find?q=tides&page=2", "More of tides");
     let more = format!("{}/find?q=tides&page=2", service.origin);
     let at = words(&h, cx, search, &more).center();
@@ -1434,7 +1436,14 @@ async fn an_answer_s_link_opens_only_by_a_click_and_shows_its_address(cx: &mut T
     let was = height(&h, cx);
     for (name, leads) in [("the pier", "https://pier.test/a?b=1"), ("our site", &long)] {
         let at = words(&h, cx, tab, name).center();
+        drawn(&h, cx);
+        let mut notes = pin!(cx.notifications(&h.view));
         rest_on(&h, cx, at);
+        let told = std::future::poll_fn(|cx| {
+            let told = notes.as_mut().poll_next(cx).is_ready();
+            Poll::Ready(told)
+        });
+        assert!(told.await, "the window draws what it leads to");
         cx.executor().advance_clock(Duration::from_secs(10));
         cx.run_until_parked();
         // The whole of it, before anything goes there, and nothing moves for it.
@@ -1607,6 +1616,7 @@ async fn a_square_that_is_taken_in_again_goes(cx: &mut TestAppContext) {
     ask(&h, cx, "How much?");
     click_chip(&h, cx, first, bank);
     let refused = |h: &Harness, cx: &mut TestAppContext| label(h, cx, first, "question-refused");
+    ask(&h, cx, "And?");
     assert!(refused(&h, cx).is_some());
     // By the keyboard, as any button of the browser's.
     tab_to(&h, cx, first, ("chip", bank));
@@ -1739,6 +1749,8 @@ async fn the_field_of_a_question_can_be_reached_in_the_smallest_square(cx: &mut 
     let last = pages[2];
     let in_sight = |h: &Harness, cx: &mut TestAppContext| {
         let (row, all) = chips(h, cx);
+        let (square, _) = places(h, cx);
+        assert!(row.bottom() <= square.bottom(), "{row:?} {square:?}");
         all[2].top() >= row.top() && all[2].bottom() <= row.bottom()
     };
     assert!(!in_sight(&h, cx));
@@ -1920,6 +1932,74 @@ async fn a_selection_is_asked_about_beside_its_page(cx: &mut TestAppContext) {
     assert_eq!(service.asked().len(), before + 1);
 }
 
+/// Presses the left button at `at` and lets it go, on what the last frame drew: without another one since
+/// `meanwhile` was done.
+fn press_after(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    at: Point<Pixels>,
+    meanwhile: impl FnOnce(&mut BrowserWindow, &mut Context<BrowserWindow>),
+) {
+    let view = h.view.clone();
+    // All in one turn: a frame is drawn between two.
+    let pressed = cx.update_window(h.window, |_, w, cx| {
+        view.update(cx, meanwhile);
+        let down = MouseDownEvent {
+            button: MouseButton::Left,
+            position: at,
+            click_count: 1,
+            ..Default::default()
+        };
+        w.dispatch_event(down.to_platform_input(), cx);
+        let up = MouseUpEvent {
+            button: MouseButton::Left,
+            position: at,
+            click_count: 1,
+            ..Default::default()
+        };
+        w.dispatch_event(up.to_platform_input(), cx);
+    });
+    pressed.expect("the window is open");
+    drawn(h, cx);
+}
+
+#[gpui_kit::test]
+async fn no_other_service_is_asked_than_the_button_named(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(Keys));
+    resize(&h, cx, 1400., 900.);
+    let page = document(&h, cx, &server, "/a", &["Above.", "A felt hat"]).await;
+    // The first conversation is answering, so the button names the service of the other one.
+    let first = talk(&h, cx, ProviderId::ChatGpt);
+    let part = service.answers(200);
+    ask(&h, cx, "When?");
+    part.send(&chat("At noon"));
+    shows(&h, cx, first, "At noon").await;
+    let second = talk(&h, cx, ProviderId::Local);
+    select(&h, cx, page, "A felt hat");
+    assert_eq!(offered(&h, cx, page), BOTH);
+    let at = in_square(&h, cx, page, |s, _| s.find("offer-ask").bounds().center());
+    // That answer ends before the press, and no frame says so.
+    let asked = service.asked().len();
+    press_after(&h, cx, at, |w, cx| {
+        for (tab, stop) in [(first, true), (page, false)] {
+            w.apply_stage(StageMove::Focus(tab), cx).expect("a square");
+            if stop {
+                w.stop(cx);
+            }
+        }
+    });
+    assert_eq!(service.asked().len(), asked);
+    for tab in [first, second] {
+        assert!(!said(&h, cx, tab).contains("Explain the passage"));
+    }
+    // Now one does, and that one is asked.
+    assert_eq!(offered(&h, cx, page), ["Ask ChatGPT beside", "Search"]);
+    service.says(200, &format!("{}{CHAT_END}", chat("Of wool.")));
+    click_row(&h, cx, page, "offer-ask");
+    shows(&h, cx, first, "Of wool.").await;
+}
+
 #[gpui_kit::test]
 async fn what_is_no_passage_is_not_offered(cx: &mut TestAppContext) {
     let (service, server) = (Service::start(), scripted::Server::default());
@@ -2025,34 +2105,14 @@ async fn a_locked_page_offers_no_ask(cx: &mut TestAppContext) {
     // One put on between the frame that shows them and the press holds: no frame says it, and nothing of
     // it goes anywhere.
     for button in ["offer-ask", "offer-search"] {
-        let view = h.view.clone();
-        drawn(&h, cx);
-        h.frame(cx, |w, cx| {
-            let at = w.within(("square", page)).find(button).bounds().center();
-            view.update(cx, |w, cx| w.apply_stage(StageMove::ToggleLock(page), cx))
-                .unwrap();
-            for down in [true, false] {
-                let event = match down {
-                    true => MouseDownEvent {
-                        button: MouseButton::Left,
-                        position: at,
-                        click_count: 1,
-                        ..Default::default()
-                    }
-                    .to_platform_input(),
-                    false => MouseUpEvent {
-                        button: MouseButton::Left,
-                        position: at,
-                        click_count: 1,
-                        ..Default::default()
-                    }
-                    .to_platform_input(),
-                };
-                w.dispatch_event(event, cx);
-            }
+        let at = in_square(&h, cx, page, |s, _| s.find(button).bounds().center());
+        press_after(&h, cx, at, |w, cx| {
+            let locked = w.apply_stage(StageMove::ToggleLock(page), cx);
+            locked.expect("a move that is made");
         });
         assert_eq!(offered(&h, cx, page), LOCKED, "{button}");
         assert_eq!(on_screen(&h, cx), [page], "{button}");
+        assert_eq!(notice_of(&h, cx, page), None, "{button}");
         stage(&h, cx, lock.clone());
         assert_eq!(offered(&h, cx, page), BOTH);
     }

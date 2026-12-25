@@ -567,9 +567,9 @@ impl BrowserWindow {
 
     // --- A selected passage ----------------------------------------------------------------------
 
-    /// What is offered for the selection in the document of tab `id`, if anything is.
+    /// What is offered for the selection in the document that tab `id` shows, if anything is.
     fn offer(&self, id: TabKey, cx: &App) -> Option<Offer> {
-        let ui = self.ui.get(&id).filter(|ui| ui.shows_document())?;
+        let ui = self.ui.get(&id)?;
         let document = ui.document.read(cx);
         let is_still = *document.drag_state() == DragState::Idle && !self.drag.is_moving();
         document.flow().selection().non_empty()?;
