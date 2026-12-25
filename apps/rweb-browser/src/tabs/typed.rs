@@ -45,8 +45,8 @@ impl Tabs {
         }
     }
 
-    /// What Enter does with `typed` at `place`: "Opens https://shop.test/, in a new square", "Asks Claude,
-    /// over the internet". Why it does nothing, when a service it is for cannot be asked.
+    /// What Enter does with `typed` at `place`: "Opens `https://shop.test/`, in a new square", "Asks
+    /// Claude, over the internet". Why it does nothing, when a service it is for cannot be asked.
     pub fn says(
         &self,
         typed: &ComposerInput,
