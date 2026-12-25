@@ -487,7 +487,7 @@ fn a_way_that_leads_nowhere_is_not_to_be_tried_again() {
     app.answer("/ftp", Reply::redirect(302, "ftp://shop.test/x"));
     app.answer("/there", Reply::redirect(302, &other.url("/back")));
     other.answer("/back", Reply::redirect(302, &app.url("/there")));
-    let way = "The way to it leads to no page that this browser opens.";
+    let way = "The site sends this browser on, but never to a page it can open.";
     for (path, sentence) in [
         ("/round", way),
         ("/http", way),

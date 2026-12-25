@@ -215,13 +215,13 @@ impl Trouble {
             // Nothing is offered that leads around it.
             FetchErrorKind::Certificate => Self::new(
                 format!("The connection to {host} is not secure"),
-                format!("The site could not prove that it is {host}. Nothing was sent."),
+                format!("The site could not prove that it is {host}. Nothing was sent to it."),
             )
             .for_good(),
             FetchErrorKind::Unreadable => Self::no_page(address),
             FetchErrorKind::Redirect => Self::new(
                 NOT_OPENED,
-                "The way to it leads to no page that this browser opens.",
+                "The site sends this browser on, but never to a page it can open.",
             )
             .for_good(),
             // `Other`, and any kind that these words do not know.
@@ -552,7 +552,7 @@ mod tests {
                 "https://localhost:18398/x",
                 FetchErrorKind::Certificate,
                 "The connection to localhost:18398 is not secure",
-                "The site could not prove that it is localhost:18398. Nothing was sent.",
+                "The site could not prove that it is localhost:18398. Nothing was sent to it.",
                 false,
             ),
             (
@@ -574,7 +574,7 @@ mod tests {
                 "127.0.0.1:18311/slow/a",
                 FetchErrorKind::Redirect,
                 "This page was not opened",
-                "The way to it leads to no page that this browser opens.",
+                "The site sends this browser on, but never to a page it can open.",
                 false,
             ),
             (

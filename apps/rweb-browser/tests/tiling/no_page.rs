@@ -622,7 +622,7 @@ async fn a_request_that_failed_says_what_there_is_to_do(cx: &mut TestAppContext)
             ORIGIN,
             "/pay",
             "The connection to bank.test is not secure. The site could not prove that it is bank.test. \
-             Nothing was sent.",
+             Nothing was sent to it.",
             "https://bank.test/x",
             false,
         ),
