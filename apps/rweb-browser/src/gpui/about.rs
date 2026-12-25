@@ -22,6 +22,7 @@ use super::theme::HEADER_PX;
 use super::{BrowserWindow, TabUi};
 use crate::about::{About, Act, leads_to};
 use crate::address::Address;
+use crate::around::Part;
 use crate::desks::{DockEdge, StageMove};
 use crate::layers::Overlay;
 use crate::tab::{BrowserTab, Slot};
@@ -105,7 +106,8 @@ impl BrowserWindow {
     }
 
     /// The user asked with a key for the menu of what has the keyboard: a tab in the bar, else the page of
-    /// the active square, or the link in it that has the focus. There is none while an overlay is open.
+    /// the active square, or the link in it that has the focus. Nothing else in the bar has one, and there is
+    /// none while an overlay is open.
     pub(super) fn ask_about_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.overlay.is_some() {
             return;
@@ -120,6 +122,9 @@ impl BrowserWindow {
                 _ => pill.y + pill.h,
             };
             return self.show_about(about, point(px(pill.x), px(y)), cx);
+        }
+        if self.part_with_focus(window, cx) == Part::Bar {
+            return;
         }
         let Some(id) = self.front() else { return };
         if self.shows_web(id) {
@@ -195,37 +200,48 @@ impl BrowserWindow {
     }
 
     /// Does `act` with what the open menu is about, whichever tab is active by now, and closes the menu first,
-    /// as a command closes the overlay it came from.
+    /// as a command closes the overlay it came from. If the keyboard was on a tab in the bar it stays there,
+    /// unless `act` shows a tab.
     pub(super) fn act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
         let Some(about) = self.about().cloned() else {
             return;
         };
         self.uncover(|w| {
             w.leave_overlay(window, cx);
-            let id = about.tab();
-            match act {
-                Act::Back => w.navigate_with(id, cx, BrowserTab::back),
-                Act::Forward => w.navigate_with(id, cx, BrowserTab::forward),
-                Act::Reload => w.navigate_with(id, cx, BrowserTab::reload),
-                Act::Copy => {
-                    if let Some(document) = w.document_of(id).cloned() {
-                        document.update(cx, |d, cx| d.copy(cx));
-                    }
+            let shows = matches!(act, Act::ShowBeside | Act::ShowOnly);
+            match (&about, w.pill_with_focus(window)) {
+                (About::Tab(_), Some(pill)) if !shows => {
+                    w.stay_in_bar(pill, window, cx, |w, cx| w.do_act(act, &about, cx));
                 }
-                Act::CopyAddress => w.copy_url(id, cx, |tab| tab.address().cloned()),
-                Act::CopyLink => w.copy_url(id, cx, |tab| leads_to(&about, tab)),
-                Act::OpenBeside | Act::OpenInBar => {
-                    if let About::Link { tab, href } = &about {
-                        w.open_link(*tab, href, act == Act::OpenInBar, cx);
-                    }
-                }
-                _ => {
-                    if let Some(mv) = act.to_move(id, w.tabs.desks()) {
-                        let _ = w.apply_stage(mv, cx);
-                    }
-                }
+                _ => w.do_act(act, &about, cx),
             }
         });
+    }
+
+    fn do_act(&mut self, act: Act, about: &About, cx: &mut Context<Self>) {
+        let id = about.tab();
+        match act {
+            Act::Back => self.navigate_with(id, cx, BrowserTab::back),
+            Act::Forward => self.navigate_with(id, cx, BrowserTab::forward),
+            Act::Reload => self.navigate_with(id, cx, BrowserTab::reload),
+            Act::Copy => {
+                if let Some(document) = self.document_of(id).cloned() {
+                    document.update(cx, |d, cx| d.copy(cx));
+                }
+            }
+            Act::CopyAddress => self.copy_url(id, cx, |tab| tab.address().cloned()),
+            Act::CopyLink => self.copy_url(id, cx, |tab| leads_to(about, tab)),
+            Act::OpenBeside | Act::OpenInBar => {
+                if let About::Link { tab, href } = about {
+                    self.open_link(*tab, href, act == Act::OpenInBar, cx);
+                }
+            }
+            _ => {
+                if let Some(mv) = act.to_move(id, self.tabs.desks()) {
+                    let _ = self.apply_stage(mv, cx);
+                }
+            }
+        }
     }
 
     /// Copies the address that `of` says of tab `id`, whole.

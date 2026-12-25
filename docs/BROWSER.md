@@ -754,7 +754,8 @@ and has the keyboard from the moment it opens:
 - What it is about takes it along: the popover goes with its square, the menu of a tab with the tab, that of
   a page or a link with the square, or when another page takes the place of that one.
 - Then the keyboard is where it was: in the page, or the web view, of the active square, in the field of
-  find, on an answer to what the page asks for, or in an address, which is typed on.
+  find, on an answer to what the page asks for, on a tab or a button of the browser's, or in an address, which
+  is typed on.
 - A [command](#commands) closes it and gives the focus back before it does anything, whether it comes by
   its key, by a row of the overlay or from the application's menus. So it does what it does with none
   open. One that cannot be done now does nothing, and the overlay stays. A key that opens an overlay
@@ -965,7 +966,9 @@ closed, web views shown and hidden, timers set, a search result loaded.
 - **In the bar** the arrows, Home and End go along the desks, and along the tabs, round at both ends. Tab
   stops at one of each: where the keyboard was last, or else at the one in front. Enter brings the desk to the
   front, or shows the tab as a click on it does, and with `secondary` beside the squares. Delete closes the
-  tab and goes to the next one; on macOS the key that deletes before the caret does too.
+  tab and goes to the next one; on macOS the key that deletes before the caret does too. `shift-f10` opens the
+  [menu](#the-menus-of-the-right-button) of the tab, and the keyboard is on the tab again after that, or on the
+  next one if a row took it away; a row that shows the tab gives it to the page.
 
 ## Search and AI services
 
@@ -1209,7 +1212,8 @@ again. Nobody can ask such a page whether it has a use for them, so there they a
 ### The menus of the right button
 
 The right button opens the menu of what it is pressed on, and `shift-f10` that of what has the keyboard: a tab
-in the bar, else the page of the active square, or the link in it that has the focus. It stands where the
+in the bar, else the page of the active square, or the link in it that has the focus. On a button in a header
+it is that of the page below it, and on a desk or a button in the bar there is none. It stands where the
 pointer is, or right below what has the keyboard, and stays inside the window. Which rows it has and what
 each does is the module `about`; each acts on what was pressed, also when another square is the active one by
 then:

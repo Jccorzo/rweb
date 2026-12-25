@@ -8,7 +8,7 @@ use super::BrowserWindow;
 use super::keys::is_pressed;
 use super::overlays::Held;
 use crate::around::{Part, Step, after_one_went};
-use crate::desks::MAX_DESKS;
+use crate::desks::{MAX_DESKS, StageMove};
 use crate::tab::Slot;
 use crate::web::TabKey;
 
@@ -37,7 +37,7 @@ impl BrowserWindow {
 
     /// The part of the window that has the focus. While nothing has it, it is the page's: that has the
     /// keys then.
-    fn part_with_focus(&self, window: &Window, cx: &App) -> Part {
+    pub(super) fn part_with_focus(&self, window: &Window, cx: &App) -> Part {
         let ui = self.front().and_then(|id| self.ui.get(&id));
         let in_page = ui.is_some_and(|ui| ui.focused(window, cx).is_some());
         if in_page || self.focus_is_free(window) || self.edit_goes_to_web_view() {
@@ -200,25 +200,51 @@ impl BrowserWindow {
             self.show_tab(id, true, cx);
             return true;
         }
-        let tabs = |w: &Self| w.tabs.desks().current().tabs().collect::<Vec<TabKey>>();
-        let all = tabs(self);
-        let at = all.iter().position(|tab| *tab == id).unwrap_or_default();
-        let to = if let Some(step) = step {
-            all[step.from(at, all.len())]
+        if let Some(step) = step {
+            let desk = self.tabs.desks().current();
+            let all: Vec<TabKey> = desk.tabs().collect();
+            let at = desk.index_of(id).unwrap_or_default();
+            self.focus_pill(all[step.from(at, all.len())], window, cx);
         } else if deletes(k) {
-            self.close_tab_of(id, window, cx);
-            // The keyboard stays in the bar, whatever is on the stage now.
-            self.focus_is_placed();
-            // There is one always.
-            let left = tabs(self);
-            left[after_one_went(at, left.len())]
+            self.stay_in_bar(id, window, cx, |w, cx| {
+                let _ = w.apply_stage(StageMove::Close(id), cx);
+            });
         } else {
             return false;
-        };
-        if let Some(ui) = self.ui.get(&to) {
-            self.take_focus(&ui.pill_focus.clone(), window, cx);
         }
         true
+    }
+
+    fn focus_pill(&mut self, id: TabKey, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ui) = self.ui.get(&id) {
+            self.take_focus(&ui.pill_focus.clone(), window, cx);
+        }
+    }
+
+    /// Does `act` with tab `id`, whose pill has the focus. The keyboard stays in the bar, whatever is on the
+    /// stage after that: at the pill, or, if that tab is gone from the bar, at the next one.
+    pub(super) fn stay_in_bar(
+        &mut self,
+        id: TabKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        act: impl FnOnce(&mut Self, &mut Context<Self>),
+    ) {
+        let at = self.tabs.desks().current().index_of(id);
+        act(self, cx);
+        let desk = self.tabs.desks().current();
+        let to = match desk.index_of(id) {
+            Some(_) => id,
+            None => {
+                // There is one always.
+                let left: Vec<TabKey> = desk.tabs().collect();
+                left[after_one_went(at.unwrap_or_default(), left.len())]
+            }
+        };
+        self.focus_is_placed();
+        // That tab may be a new one.
+        self.ensure_ui(window, cx);
+        self.focus_pill(to, window, cx);
     }
 }
 

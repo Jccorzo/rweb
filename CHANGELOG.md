@@ -951,7 +951,7 @@ Nothing is on crates.io; every crate has `publish = false`.
   - the text of a document is a column of at most 820 pixels in the browser, 760 before;
   - the engine popover is an overlay of the window's (`layers::Overlay`), below its square's header: it has
     the keyboard while it is open, a click beside it closes it, and then what had the keyboard has it again:
-    a page, find, an answer to a prompt, an address being typed, a web view. Escape closes one thing at a
+    a page, find, an answer to a prompt, an address being typed, a web view, a tab in the bar, a button. Escape closes one thing at a
     time, also with the focus in a document;
   - an address is typed until Enter, Escape or a press beside it, whatever a key or a command did meanwhile;
   - a document has the keyboard as soon as it is there and nothing else has, so the keys that scroll do that
