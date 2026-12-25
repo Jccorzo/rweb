@@ -32,7 +32,7 @@ impl SecretLookup for NoSecrets {
 /// The services the user can ask, and what it takes to ask one. It holds no key, only where they are
 /// looked up, and has no `Debug`, for that may know them.
 pub(super) struct Services {
-    registry: ProviderRegistry,
+    pub(super) registry: ProviderRegistry,
     secrets: Rc<dyn SecretLookup>,
     /// The network of the AI services, once one was asked.
     net: OnceCell<Rc<dyn Fetcher>>,
@@ -121,7 +121,7 @@ impl BrowserWindow {
     /// Has the window follow what a query, an address or a conversation opened, from what was `before`,
     /// and gives the active square the focus. What has an address loads; the tabs of the conversations,
     /// which are empty, are what it returns.
-    fn opened(
+    pub(super) fn opened(
         &mut self,
         launched: Result<Launched, NotLaunched>,
         before: Before,

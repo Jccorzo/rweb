@@ -1266,10 +1266,22 @@ impl BrowserWindow {
         href: &str,
         cx: &mut Context<Self>,
     ) {
+        self.page_link_clicked(id, node, href, false, cx);
+    }
+
+    /// The same, beside its square with `split`.
+    pub(super) fn page_link_clicked(
+        &mut self,
+        id: TabKey,
+        node: rweb_view::NodeId,
+        href: &str,
+        split: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.page_with_open(id).is_some() {
             self.act_page(id, rweb_view::Action::Activate(node), cx);
         }
-        self.follow_link(id, href, cx);
+        self.follow(id, href, split, cx);
     }
 }
 
