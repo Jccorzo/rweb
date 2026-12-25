@@ -201,13 +201,15 @@ async fn what_went_wrong_stands_where_the_path_was(cx: &mut TestAppContext) {
     let tab = tabs[1];
     let host = at(&h, cx, tab, "url-host").unwrap();
     assert!(at(&h, cx, tab, "url-path").is_some());
-    let address = format!("ftp://{}", "never-heard-of".repeat(40));
-    let error = h.update(cx, |w, cx| {
-        w.submit(&address, cx);
-        match w.active().url_bar() {
-            rweb_browser::urlbar::UrlBar::Failed { error } => error,
-            bar => panic!("{bar:?}"),
-        }
+    let nowhere = format!("/{}", "never-heard-of".repeat(40));
+    go(&h, cx, &nowhere);
+    h.until(cx, "the load to fail", |w, _| {
+        matches!(w.active().load_state(), LoadState::Failed { .. })
+    })
+    .await;
+    let error = h.update(cx, |w, _| match w.active().url_bar() {
+        rweb_browser::urlbar::UrlBar::Failed { error } => error,
+        bar => panic!("{bar:?}"),
     });
     // All of it for who cannot see it, and on the line as much as there is room for.
     assert!(error.len() > 100, "{error}");
@@ -218,7 +220,6 @@ async fn what_went_wrong_stands_where_the_path_was(cx: &mut TestAppContext) {
     let lock = at(&h, cx, tab, "lock").unwrap();
     assert!(line.left() >= host.right() && line.right() < lock.left());
     assert!(line.size.width > px(40.) && line.size.height < px(24.));
-    assert!(at(&h, cx, tab, "retry").is_none(), "nothing to try again");
 }
 
 #[gpui_kit::test]
@@ -594,10 +595,10 @@ async fn the_buttons_of_a_header_do_what_they_say(cx: &mut TestAppContext) {
     };
     for push in [by_mouse, by_keyboard] {
         stage(&h, cx, StageMove::Focus(two));
-        assert!(label(&h, cx, one, "lock").starts_with("Lock this page"));
+        assert_eq!(label(&h, cx, one, "lock"), "Lock Square");
         push(&h, cx, one, "lock");
         assert!(is_locked(&h, cx, one) && !is_locked(&h, cx, two));
-        assert_eq!(label(&h, cx, one, "lock"), "Unlock this page");
+        assert_eq!(label(&h, cx, one, "lock"), "Unlock Square");
         push(&h, cx, one, "lock");
         assert!(!is_locked(&h, cx, one));
 
@@ -965,6 +966,7 @@ async fn each_desk_keeps_its_own_squares(cx: &mut TestAppContext) {
 
     // A desk that was never in front has an empty tab.
     click_on(&h, cx, ("desk", 1usize));
+    leave_composer(&h, cx);
     assert_eq!(selected(&h, cx), [false, true, false]);
     let empty = active(&h, cx);
     assert_eq!(on_screen(&h, cx), [empty]);
@@ -1197,7 +1199,7 @@ async fn the_button_at_the_end_of_the_bar_spreads_the_tabs_or_shows_one_alone(
     let (h, tabs) = squares(cx, &server, &["/draft"]).await;
     let one = tabs[0];
     assert!(!bar_has(&h, cx, "spread"), "there is nothing to spread");
-    click_on(&h, cx, "new-tab");
+    h.new_tab(cx);
     let two = active(&h, cx);
     assert_eq!(on_screen(&h, cx), [two]);
     assert!(is_typing(&h, cx, two));
@@ -1269,6 +1271,7 @@ async fn what_a_page_waits_for_shows_in_the_bar(cx: &mut TestAppContext) {
     assert_eq!(dot(&h, cx, other), None);
     // From another desk that desk does.
     click_on(&h, cx, ("desk", 1usize));
+    leave_composer(&h, cx);
     assert_eq!(
         desk(&h, cx, 0),
         "Desk 1: a page there waits for a permission"

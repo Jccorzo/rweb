@@ -14,7 +14,8 @@
 //! square, from the top: its header, with as much as its width has room for ([`crate::header`]):
 //! back, forward, reload or stop, the engine's badge, the security state, the address with the host
 //! in bold, find and devtools, and what is done with the square (the lock, alone or spread, into
-//! the bar); the permission prompt; the granted-permission pills; the notice line; the find bar, in
+//! the bar); while the user types an address, what Enter does with it; the permission prompt; the
+//! granted-permission pills; the notice line; the find bar, in
 //! the active one; the page area. Where a square is low the page area gives way to those rows, then
 //! the pills and the notice do, and the prompt scrolls in what is left. The chrome is drawn by the
 //! browser only. The page area comes after it and clips what the page draws, its open dialogs,
@@ -53,6 +54,11 @@
 //!
 //! # Conversations
 //!
+//! The user asks web searches and AI services in the composer ([`BrowserWindow::open_composer`]), an overlay
+//! with a text field, and in the address field of a square. Both say who gets what is typed, by the function
+//! that Enter goes by ([`Tabs::says`]), and nobody is asked anything before that. The popover of a badge
+//! offers what of its square can go to another service ([`Tabs::elsewhere`]).
+//!
 //! A tab can show a conversation with an AI service in place of a page ([`BrowserWindow::launch`]). The
 //! tab's `DocumentFlow` draws it as a document, and a footer below that has the field of the next
 //! question and says who gets what. Its header names the service and the first question: it has no
@@ -77,10 +83,11 @@
 //! # Overlays
 //!
 //! An overlay of the browser's ([`Overlay`]: the engine popover of the URL bar's badge, the menu, the
-//! sheet of shortcuts) is drawn from the window's root over all the squares, and there is at most one.
-//! It has the keyboard from its first frame until it is closed: Tab stays in it, no page hears a key,
-//! and nothing a page does takes the focus from it. A click beside it closes it and does nothing else.
-//! Then the active square has the focus where it had it, and an address that was being typed goes on.
+//! sheet of shortcuts, the composer) is drawn from the window's root over all the squares, and there is
+//! at most one. It has the keyboard from its first frame until it is closed: Tab stays in it, no page
+//! hears a key, and nothing a page does takes the focus from it. A click beside it closes it and does
+//! nothing else. Then the active square has the focus where it had it, and an address that was being
+//! typed goes on.
 //! A command closes it too, before it does anything.
 //!
 //! A web view is a native view above everything the window draws, so all of them are hidden while
@@ -107,7 +114,9 @@
 //! ([`rweb_view::vocab::RESERVED_KEYS`]), so an interactive page's own keys (`docs/VIEW.md`,
 //! section 17) are never one of them. Those that go to the square on a side hold `alt`, which no key
 //! of a page does, and are taken before any binding: a text field binds two of them on some platforms.
-//! A page's key counts only while the page has the focus, and does what a click on its node does.
+//! A page's key counts only while the page has the focus, and does what a click on its node does. One key
+//! of the browser's is on no such list, `secondary-k` for the composer: it is not bound, and the browser
+//! takes it only after the page did not.
 //!
 //! While something is dragged, Escape gives that up, the commands work, and no other key does anything.
 //!
@@ -123,6 +132,7 @@
 mod asking;
 mod comparison;
 mod composer;
+mod elsewhere;
 mod images;
 mod keys;
 mod overlay;
@@ -132,10 +142,12 @@ mod run;
 mod scroll;
 mod smoke;
 mod stage;
+mod stops;
 mod theme;
 mod tile;
 mod tools;
 mod topbar;
+mod typed;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -146,8 +158,8 @@ use crate::tab::PageOutput;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Action, AnyElement, AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable as _,
-    PathPromptOptions, Pixels, Point, ScrollHandle, SharedString, Subscription, Task,
+    Action, AnyElement, AnyWindowHandle, App, Context, Entity, EntityInputHandler, FocusHandle,
+    Focusable, PathPromptOptions, Pixels, Point, ScrollHandle, SharedString, Subscription, Task,
     TestSupportExt as _, Window, div, px,
 };
 use rweb_3d::gpui::{FetchFuture, ModelSource, Scene3dOptions, Scene3dView};
@@ -175,21 +187,23 @@ use crate::layers::{Overlay, covers};
 use crate::scroll::Key;
 use crate::tab::{BrowserTab, Revision, Slot};
 use crate::tabs::Tabs;
-use crate::urlbar::{Typing, TypingEvent};
+use crate::urlbar::TypingEvent;
 use crate::web::{TabKey, WebSurfaces};
 
 use asking::{Question, Talk};
 use comparison::Comparison;
-use composer::Services;
+use composer::{Composer, Services};
 pub use keys::{
     AskSelection, Back, COMMANDS, CloseTab, Command, CompareAnswers, CopySelection, Cut, Dismiss,
     Find, FocusUrl, Forward, Group, InvertLook, KEY_CONTEXT, NewTab, OnStage, PLAIN_KEYS, Paste,
-    PlainKey, Quit, Reload, ScrollBack, ScrollOn, SearchSelection, SelectAll, Stop, ToggleDevtools,
-    ToggleEngineInfo, ToggleMenu, ToggleShortcuts, init, menus, shortcut, shortcuts,
+    PlainKey, Quit, Reload, ScrollBack, ScrollOn, SearchOrAsk, SearchSelection, SelectAll, Stop,
+    ToggleDevtools, ToggleEngineInfo, ToggleMenu, ToggleShortcuts, init, menus, shortcut,
+    shortcuts,
 };
 use overlays::Rows;
 use smoke::Smoke;
 pub use smoke::SmokeReport;
+use stops::Stops;
 pub use theme::Look;
 use theme::{Colors, chrome_button};
 pub use topbar::BarPlaces;
@@ -564,6 +578,11 @@ pub struct BrowserWindow {
     in_sight: Option<topbar::InSight>,
     /// The rows of the menu or of the sheet of shortcuts, while that is open.
     rows: Rows,
+    /// What the keyboard goes through in what the engine badge says, while that is open.
+    stops: Stops,
+    /// What is in the composer, from the first frame that shows it, and while something is typed in it
+    /// that the user left.
+    composer: Option<Composer>,
     smoke: Option<Smoke>,
     handle: AnyWindowHandle,
     _service: Task<()>,
@@ -646,6 +665,8 @@ impl BrowserWindow {
             bar_scroll: ScrollHandle::new(),
             in_sight: None,
             rows: Rows::default(),
+            stops: Stops::default(),
+            composer: None,
             smoke: None,
             handle: window.window_handle(),
             _service: service,
@@ -834,13 +855,14 @@ impl BrowserWindow {
         self.ui.get(&id).map(|u| &u.document)
     }
 
-    /// The one-line text field with the keyboard focus, of a page, of an address or of a question: what
-    /// an input method writes in.
+    /// The one-line text field with the keyboard focus, of a page, of an address or of a question: what an
+    /// input method writes in.
     #[cfg(feature = "gpui-test")]
     pub fn field_with_focus(&self, window: &Window, cx: &App) -> Option<Entity<InputState>> {
         let of_page = |ui: &TabUi| ui.inputs.line_with_focus(window, cx);
         let questions = self.ui.values().filter_map(|ui| ui.question.as_ref());
-        let mut fields = (self.ui.values().map(|ui| &ui.url)).chain(questions.map(|q| &q.field));
+        let addresses = self.ui.values().map(|ui| &ui.url);
+        let mut fields = addresses.chain(questions.map(|q| &q.field));
         let of_browser = fields.find(|field| has_focus(field, window, cx)).cloned();
         self.ui.values().find_map(of_page).or(of_browser)
     }
@@ -1003,7 +1025,8 @@ impl BrowserWindow {
 
     // --- URL bar --------------------------------------------------------------------------
 
-    /// Focuses the URL bar, starting from the page's address.
+    /// Focuses the URL bar, starting from the page's address or from what is typed there: all of it is
+    /// selected, so that what is typed next takes its place.
     pub fn focus_url(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_url_of(self.active_id(), window, cx);
     }
@@ -1018,15 +1041,14 @@ impl BrowserWindow {
         tab.type_event(TypingEvent::Focus {
             current: current.clone(),
         });
-        let text = match tab.typing() {
-            Typing::Text { text } => text.clone(),
-            _ => current,
-        };
+        let text = tab.typing().text().map_or(current, str::to_owned);
         let url = ui.url.clone();
+        self.services.look_up_again();
         self.end_composition(window, cx);
         url.update(cx, |s, cx| {
             s.set_value(text, window, cx);
             s.focus(window, cx);
+            s.select_all(window, cx);
         });
         cx.notify();
     }
@@ -1051,11 +1073,7 @@ impl BrowserWindow {
                     tab.type_event(TypingEvent::Edit(text));
                 }
             }
-            InputEvent::PressEnter { .. } => {
-                let text = state.read(cx).value().to_string();
-                self.submit_in(id, &text, cx);
-                self.take_focus(&self.focus.clone(), window, cx);
-            }
+            InputEvent::PressEnter { .. } => self.enter_address(id, state, window, cx),
             InputEvent::Blur => {
                 // A blur is reported after the fact: when the bar has the focus again by now
                 // (a new tab focuses it right after a shortcut moved the focus away), it is
@@ -1234,13 +1252,25 @@ impl BrowserWindow {
 }
 
 /// Whether the focus is in the text field `field`.
-fn has_focus(field: &Entity<InputState>, window: &Window, cx: &App) -> bool {
+fn has_focus<F: Focusable>(field: &Entity<F>, window: &Window, cx: &App) -> bool {
     field.focus_handle(cx).is_focused(window)
+}
+
+/// Whether an input method is composing in the text field `field`: then Enter is its own.
+fn is_composing<F: EntityInputHandler>(
+    field: &Entity<F>,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    field.update(cx, |field, cx| {
+        field.marked_text_range(window, cx).is_some()
+    })
 }
 
 impl Render for BrowserWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_ui(window, cx);
+        self.ensure_composer(window, cx);
         self.fit(window, cx);
         self.look_at_answers();
         self.settle_comparison(window, cx);
@@ -1283,6 +1313,9 @@ impl Render for BrowserWindow {
             .bg(colors.chrome)
             .text_color(colors.text)
             .text_size(px(14.))
+            .on_action(
+                cx.listener(|this, _: &SearchOrAsk, window, cx| this.search_or_ask(window, cx)),
+            )
             .on_action(cx.listener(|this, a: &NewTab, window, cx| {
                 this.command(a, window, cx, Self::new_tab)
             }))
@@ -1368,7 +1401,9 @@ impl Render for BrowserWindow {
                 this.scroll_key(Key::End, false, window, cx)
             }))
             .capture_key_down(cx.listener(|this, event, window, cx| {
-                this.page_key(event, window, cx);
+                if !this.page_key(event, window, cx) {
+                    this.key_after_page(event, window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
                 if !this.close_first(window, cx) {

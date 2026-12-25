@@ -123,7 +123,7 @@ use rweb_runtime::nav::{NavTarget, parse_url};
 use rweb_runtime::tab::{Growth, HeldRuns, NoGuest, TabError, TabState, View};
 use rweb_runtime::transport::LocalFuture;
 use rweb_runtime::{Diagnostic, PageId, Runtime, TabContext, TabHandle, TabId};
-use rweb_view::behaviour::Keystroke;
+use rweb_view::behaviour::{Keystroke, Shortcut};
 use rweb_view::{Action, ControlValue, NodeId, RowRange, Tree};
 use rweb_webview::surface::{Frame, NavigationRequest, SurfaceEvent};
 use rweb_webview::{
@@ -981,13 +981,16 @@ impl BrowserTab {
         self.typing.apply(event);
     }
 
-    /// Opens what the user typed: a navigation, or `None` (and the bar shows why) when the
-    /// address is refused.
+    /// Opens the address the user typed: a navigation, or `None` when it is refused. It is still in the
+    /// bar then, with why.
     pub fn submit(&mut self, text: &str) -> Option<Nav> {
         match Address::parse(text) {
             Ok(address) => Some(self.go(address, How::Push, Start::user(Undo::Discard))),
             Err(refused) => {
-                self.typing.apply(TypingEvent::Refused(refused.0));
+                self.typing.apply(TypingEvent::Refused {
+                    text: text.to_owned(),
+                    error: refused.to_string(),
+                });
                 None
             }
         }
@@ -2250,6 +2253,16 @@ impl BrowserTab {
         }
     }
 
+    /// Whether the page last drawn bound key `stroke`, whatever of it can be used now.
+    pub fn binds(&self, stroke: &Keystroke<'_>) -> bool {
+        self.drawn_tree().is_some_and(|tree| {
+            let mut keys = tree
+                .walk()
+                .filter_map(|(_, node, _)| node.props().shortcut());
+            keys.any(|keys| Shortcut::parse(keys).is_ok_and(|bound| bound.is(stroke)))
+        })
+    }
+
     fn page_element<R>(&self, id: &str, read: impl Fn(NodeId, &rweb_view::Node) -> R) -> Option<R> {
         let tree = self.drawn_tree()?;
         tree.walk()
@@ -3194,7 +3207,7 @@ fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
 
 /// `raw` as the browser's own rows can show it: see [`BrowserTab::title`]. White space of any kind,
 /// the end of a line too, is one space.
-fn shown_title(raw: &str) -> String {
+pub(crate) fn shown_title(raw: &str) -> String {
     let shows = raw.chars().filter(|c| !is_unseen(*c));
     let shows: String = shows
         .map(|c| if c.is_control() { ' ' } else { c })
@@ -3291,7 +3304,10 @@ mod tests {
         let mut tab = net.tab();
         // What the empty tab was told, and what was typed in it, is over.
         tab.set_notice("said before".into());
-        tab.type_event(TypingEvent::Refused("no address".into()));
+        tab.type_event(TypingEvent::Refused {
+            text: "file://a".into(),
+            error: "no address".into(),
+        });
         assert!(tab.begin_conversation(service(ProviderId::Claude)));
         assert_eq!((tab.notice(), tab.url_bar()), (None, UrlBar::Idle));
 

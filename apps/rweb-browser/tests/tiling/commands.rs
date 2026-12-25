@@ -199,7 +199,7 @@ fn the_application_s_menus_are_every_command() {
         titles[..5],
         [
             ("rweb", "Quit rweb"),
-            ("File", "New Tab, Close Tab, -, Open Location"),
+            ("File", "Search or Ask, New Tab, Close Tab, -, Open Address"),
             (
                 "Edit",
                 "Cut, Copy, Paste, Select All, -, Ask About the Selection, Search for the Selection, -, Find"
@@ -347,12 +347,12 @@ async fn a_row_acts_on_the_field_the_caret_was_in(cx: &mut TestAppContext) {
     assert_eq!(query, "ab");
     h.press(cx, "escape", 1);
     assert!(toggle_list(&h, cx, sheet));
-    click_row(&h, cx, "Open Location");
+    click_row(&h, cx, "Open Address");
     assert!(typing(&h, cx, one));
     h.types(cx, "c");
     let address = field_with_focus(&h, cx);
     let typed = in_field(&h, cx, &address).0;
-    assert_eq!(typed, "http://app.test/draftc");
+    assert_eq!(typed, "c");
     // The address being typed is what is edited then.
     assert!(toggle_list(&h, cx, LISTS[0]));
     click_row(&h, cx, "Select All");
@@ -447,7 +447,7 @@ async fn the_shortcuts_reach_the_browser_from_a_field_a_dialog_and_a_web_view(
     sheet_and_desk(&h, cx, "an address");
     assert!(typing(&h, cx, field));
     let address = field_with_focus(&h, cx);
-    assert_eq!(in_field(&h, cx, &address).0, "http://app.test/draftx");
+    assert_eq!(in_field(&h, cx, &address).0, "x");
     left_and_back(&h, cx, one, "an address");
 
     h.press(cx, "secondary-f", 1);
@@ -670,11 +670,11 @@ async fn a_command_for_a_page_brings_the_tab_of_an_empty_stage_on_it_first(
         empties(&h, cx);
     }
     h.press(cx, "secondary-l", 1);
-    shows(&h, cx, "Open Location");
+    shows(&h, cx, "Open Address");
     assert!(typing(&h, cx, one));
     h.types(cx, "x");
     let field = field_with_focus(&h, cx);
-    assert_eq!(in_field(&h, cx, &field).0, "http://app.test/tallx");
+    assert_eq!(in_field(&h, cx, &field).0, "x");
     h.press(cx, "escape", 1);
     empties(&h, cx);
     h.press(cx, "secondary-f", 1);
@@ -694,7 +694,7 @@ async fn a_command_for_a_page_brings_the_tab_of_an_empty_stage_on_it_first(
     h.press(cx, "escape", 1);
     empties(&h, cx);
     assert!(toggle_list(&h, cx, LISTS[1]));
-    click_row(&h, cx, "Open Location");
+    click_row(&h, cx, "Open Address");
     shows(&h, cx, "its row");
     assert!(typing(&h, cx, one) && !in_overlay(&h, cx));
 }
@@ -743,10 +743,14 @@ fn walk(h: &Harness, cx: &mut TestAppContext, from: &str) {
         if is_offered && !command.button {
             assert!(toggle_list(h, cx, LISTS[0]));
             click_row(h, cx, command.title);
-            assert!(!in_overlay(h, cx));
         } else {
             act(h, cx, action);
         }
+        // What is left on a desk that was empty is the composer.
+        if h.update(cx, |w, _| w.composer_open()) {
+            leave_composer(h, cx);
+        }
+        assert!(!in_overlay(h, cx));
         let done = desks(h, cx) != was;
         assert_eq!(done, is_offered, "{} from {from}", command.title);
     }
@@ -821,6 +825,8 @@ async fn a_command_closes_the_overlay_that_is_open(cx: &mut TestAppContext) {
         open(&h, cx, n);
         h.press(cx, "secondary-2", 1);
         assert_eq!(desks(&h, cx).current_index(), 1);
+        // It is empty, and the composer is there in its place.
+        leave_composer(&h, cx);
         assert!(!in_overlay(&h, cx));
         open(&h, cx, n);
         h.press(cx, "secondary-1", 1);

@@ -117,6 +117,19 @@ fn open_made(
     with: impl FnOnce(Runtime) -> Runtime,
     made: impl FnOnce(BrowserWindow, Rc<BrowserEmbedder>) -> BrowserWindow + 'static,
 ) -> Harness {
+    open_begun(cx, fetcher, limits, with, made, |_, _, _| ())
+}
+
+/// [`open_made`], and before its first frame it does what `begins` has it do.
+fn open_begun(
+    cx: &mut TestAppContext,
+    fetcher: Rc<dyn Fetcher>,
+    limits: RuntimeLimits,
+    with: impl FnOnce(Runtime) -> Runtime,
+    made: impl FnOnce(BrowserWindow, Rc<BrowserEmbedder>) -> BrowserWindow + 'static,
+    begins: impl FnOnce(&mut BrowserWindow, &mut gpui_kit::Window, &mut Context<BrowserWindow>)
+    + 'static,
+) -> Harness {
     cx.executor().allow_parking();
     let embedder = Rc::new(BrowserEmbedder::new());
     let runtime = rweb_browser::runtime(fetcher, embedder.clone(), limits, None).with_guest_engine(
@@ -140,7 +153,9 @@ fn open_made(
                     gpu: false,
                     ..Scene3dOptions::default()
                 };
-                made(w.with_scene_options(without_gpu), embedder)
+                let mut w = made(w.with_scene_options(without_gpu), embedder);
+                begins(&mut w, window, cx);
+                w
             })
         })
         .expect("the window opens")
@@ -258,6 +273,13 @@ impl Harness {
         for _ in 0..times {
             self.frame(cx, |w, cx| w.press(key, cx));
         }
+        self.frame(cx, |_, _| ());
+    }
+
+    /// Opens an empty tab, as its row in the menu does.
+    fn new_tab(&self, cx: &mut TestAppContext) {
+        let new_tab = Box::new(rweb_browser::gpui::NewTab);
+        self.frame(cx, |w, cx| w.dispatch_action(new_tab, cx));
         self.frame(cx, |_, _| ());
     }
 
@@ -1526,7 +1548,7 @@ async fn turn_the_field_off(cx: &mut TestAppContext, on: On) {
     h.update(cx, |w, cx| w.open_address(&origin, "/counter", cx));
     h.ready(cx).await;
     h.press(cx, "secondary-t", 1);
-    assert_eq!(h.update(cx, |w, _| w.tabs().len()), 2);
+    assert!(h.update(cx, |w, _| w.composer_open()));
 }
 
 #[gpui_kit::test]
@@ -1573,6 +1595,10 @@ async fn shortcuts_drive_the_chrome(cx: &mut TestAppContext) {
     h.ready(cx).await;
 
     h.frame(cx, |w, cx| w.press("secondary-t", cx));
+    assert!(h.update(cx, |w, _| w.composer_open()));
+    h.frame(cx, |w, cx| w.press("escape", cx));
+    assert!(!h.update(cx, |w, _| w.composer_open()));
+    h.new_tab(cx);
     assert_eq!(h.update(cx, |w, _| w.tabs().len()), 2);
     // The new tab starts in the URL bar; escape leaves it.
     let typing = h.update(cx, |w, _| w.active().typing().is_text());
@@ -1640,17 +1666,18 @@ async fn the_keyboard_focus_never_stays_in_a_field_that_is_not_drawn(cx: &mut Te
 
     // A new tab focuses its URL bar; closing it while typing there leaves the first tab, whose
     // bar is not being edited: the shortcuts still work.
-    h.frame(cx, |w, cx| w.press("secondary-t", cx));
+    h.new_tab(cx);
     h.frame(cx, |w, cx| w.press("secondary-w", cx));
     assert_eq!(h.update(cx, |w, _| w.tabs().len()), 1);
     h.frame(cx, |w, cx| w.press("secondary-t", cx));
-    assert_eq!(
-        h.update(cx, |w, _| w.tabs().len()),
-        2,
+    assert!(
+        h.update(cx, |w, _| w.composer_open()),
         "a shortcut after closing a tab from its URL bar"
     );
+    // The composer's field is not drawn either once it is closed.
+    h.frame(cx, |w, cx| w.press("escape", cx));
     h.frame(cx, |w, cx| w.press("secondary-w", cx));
-    assert_eq!(h.update(cx, |w, _| w.tabs().len()), 1);
+    assert!(h.update(cx, |w, _| w.active().address().is_none()));
 }
 
 #[gpui_kit::test]
@@ -1671,22 +1698,21 @@ async fn shortcuts_reach_the_browser_while_a_web_view_has_the_keyboard_focus(
     .unwrap();
 
     // GPUI's focus is in the URL bar when the web view takes the keyboard focus (a click in
-    // the page): command-T still opens a tab, and the new tab's bar is being edited.
+    // the page): command-T still opens the composer, and its field has the focus.
     h.frame(cx, |w, cx| w.press("secondary-l", cx));
     assert!(!native.focused.get(), "the URL bar takes the focus back");
     h.frame(cx, |_, _| {});
     native.focused.set(true);
     h.frame(cx, |w, cx| w.press("secondary-t", cx));
     h.frame(cx, |_, _| {});
-    assert_eq!(h.update(cx, |w, _| w.tabs().len()), 2);
-    assert!(
-        h.update(cx, |w, _| w.active().typing().is_text()),
-        "the new tab's URL bar is being edited"
-    );
-    // The new tab hides the web view (here: by hand).
-    native.focused.set(false);
-    h.frame(cx, |w, cx| w.press("secondary-w", cx));
-    assert_eq!(h.update(cx, |w, _| w.tabs().len()), 1);
+    assert!(h.update(cx, |w, _| w.composer_open()));
+    assert!(!native.focused.get(), "it takes the focus back too");
+    let field = h.update(cx, |w, _| w.composer_field()).expect("it is open");
+    let focus = cx.update(|cx| gpui_kit::Focusable::focus_handle(&field, cx));
+    let has_it = h.frame(cx, |w, _| focus.is_focused(w));
+    assert!(has_it, "what is typed next is typed in it");
+    h.frame(cx, |w, cx| w.press("escape", cx));
+    assert!(!h.update(cx, |w, _| w.composer_open()));
 
     // An edit key goes on to the web view.
     h.frame(cx, |w, cx| w.press("secondary-l", cx));
@@ -2076,7 +2102,7 @@ async fn a_page_changes_in_the_window_with_nothing_done_in_it(cx: &mut TestAppCo
     ));
 
     // Behind another tab it is left as it is; in front again it shows what it missed.
-    h.press(cx, "secondary-t", 1);
+    h.new_tab(cx);
     clock.advance(Duration::from_secs(1));
     rweb_example_orders::db::move_parcel(id);
     h.press(cx, "secondary-w", 1);
@@ -3231,7 +3257,7 @@ async fn a_key_of_the_page_clicks_its_node_while_the_page_has_the_focus(cx: &mut
     h.types(cx, "bx");
     let bar = h.update(cx, |w, _| w.active().url_bar());
     assert!(
-        matches!(&bar, rweb_browser::urlbar::UrlBar::Editing { text } if text.ends_with("/keysbx")),
+        matches!(&bar, rweb_browser::urlbar::UrlBar::Editing { text } if text == "bx"),
         "{bar:?}"
     );
     h.press(cx, "escape", 1);
@@ -3298,6 +3324,12 @@ fn every_key_the_browser_binds_is_one_a_page_may_not() {
     }
     // Those that are not bound from it are taken before a page hears of them, and no page can name one.
     for (keys, does) in rweb_browser::gpui::shortcuts() {
+        if keys == "secondary-k" {
+            // But for this one, by which many pages have the user look for something: it is not bound, and
+            // is the browser's only when the page with the focus did not bind it.
+            assert!(rweb_view::behaviour::Shortcut::parse(keys).is_ok());
+            continue;
+        }
         let refused = rweb_view::behaviour::Shortcut::parse(keys).expect_err(does);
         let holds_alt = keys.contains("alt-") && refused == ShortcutError::Malformed;
         assert!(

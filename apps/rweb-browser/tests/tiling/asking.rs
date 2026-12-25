@@ -37,7 +37,7 @@ impl SecretLookup for Later {
 }
 
 /// A window whose pages come from `server`, with the services of `registry` and `keys`.
-fn window_with(
+pub(super) fn window_with(
     cx: &mut TestAppContext,
     server: &scripted::Server,
     registry: ProviderRegistry,
@@ -60,14 +60,14 @@ fn launch(h: &Harness, cx: &mut TestAppContext, question: &str, services: &[Prov
 }
 
 /// Opens an empty conversation with `service` beside the active square.
-fn talk(h: &Harness, cx: &mut TestAppContext, service: ProviderId) -> TabKey {
+pub(super) fn talk(h: &Harness, cx: &mut TestAppContext, service: ProviderId) -> TabKey {
     let opened = h.update(cx, |w, cx| w.open_ai_beside(None, service, cx));
     opened.expect("it opens");
     drawn(h, cx);
     active(h, cx)
 }
 
-/// Asks `question` of the service on this machine in a square of its own: the conversation, once the
+/// Asks `question` of the service on this computer in a square of its own: the conversation, once the
 /// service said `first`, and the rest of the answer.
 async fn answered(
     h: &Harness,
@@ -96,7 +96,7 @@ fn ask(h: &Harness, cx: &mut TestAppContext, question: &str) {
     h.press(cx, "enter", 1);
 }
 
-fn conversation(w: &BrowserWindow, tab: TabKey) -> &AiConversation {
+pub(super) fn conversation(w: &BrowserWindow, tab: TabKey) -> &AiConversation {
     let tab = w.tabs().tab(tab).expect("a tab");
     tab.conversation().expect("a conversation")
 }
@@ -115,12 +115,12 @@ fn said_in(w: &BrowserWindow, tab: TabKey, cx: &App) -> String {
         .join("\n")
 }
 
-fn said(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> String {
+pub(super) fn said(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> String {
     h.update(cx, |w, cx| said_in(w, tab, cx))
 }
 
 /// Waits until the document view of `tab` has `text`.
-async fn shows(h: &Harness, cx: &mut TestAppContext, tab: TabKey, text: &str) {
+pub(super) async fn shows(h: &Harness, cx: &mut TestAppContext, tab: TabKey, text: &str) {
     let what = format!("{text} to show");
     h.until(cx, &what, |w, cx| said_in(w, tab, cx).contains(text))
         .await;
@@ -667,7 +667,7 @@ async fn an_answer_goes_on_on_another_desk(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn a_service_that_is_offline_says_so_and_is_asked_again(cx: &mut TestAppContext) {
     let (service, server) = (Service::start(), scripted::Server::default());
-    // Nobody is there where the one on this machine is to be.
+    // Nobody is there where the one on this computer is to be.
     let nowhere = Service::start().origin;
     let kind = ProviderKind::LocalAi {
         endpoint: Endpoint::parse(&format!("{nowhere}/v1/chat/completions")).unwrap(),
@@ -1002,7 +1002,7 @@ async fn the_header_of_a_conversation_names_its_service_and_its_question(cx: &mu
     let of_a_page = ["back", "forward", "reload", "security"];
     for (id, way) in [
         (ProviderId::Claude, "over the internet"),
-        (ProviderId::Local, "on this machine"),
+        (ProviderId::Local, "on this computer"),
     ] {
         let tab = talk(&h, cx, id);
         for id in of_a_page {
@@ -3041,8 +3041,13 @@ async fn locking_a_square_ends_a_comparison_under_way(cx: &mut TestAppContext) {
         }
     }
 
-    // Stopped, the browser's own is what is left; so it is with Escape, which closes that too.
-    for (button, key) in [(Some("stop-comparing"), None), (None, Some("escape"))] {
+    // Stopped, the browser's own is what is left; so it is with Escape, which closes that too, and with
+    // the composer, which takes its place.
+    for (button, key) in [
+        (Some("stop-comparing"), None),
+        (None, Some("escape")),
+        (None, Some("secondary-t")),
+    ] {
         click_below(&h, cx, "compare");
         let part = service.answers(200);
         has_compared(&h, cx, &service, &part).await;
@@ -3058,6 +3063,10 @@ async fn locking_a_square_ends_a_comparison_under_way(cx: &mut TestAppContext) {
         assert_eq!(is_open, key.is_none());
         if is_open {
             click_below(&h, cx, "comparison-close");
+        }
+        if h.update(cx, |w, _| w.composer_open()) {
+            assert_eq!(key, Some("secondary-t"));
+            h.press(cx, "escape", 1);
         }
     }
 

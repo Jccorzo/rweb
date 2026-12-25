@@ -37,6 +37,7 @@ enum Place {
 
 /// The stage before a move, to tell what the move changed.
 pub(super) struct Before {
+    desk: usize,
     on_screen: Vec<TabKey>,
     front: Option<TabKey>,
 }
@@ -50,14 +51,24 @@ impl BrowserWindow {
         cx: &mut Context<Self>,
     ) -> Result<(), StageRefused> {
         let before = self.before();
+        let desk = before.desk;
+        let by_itself = mv.opens_by_itself();
         let effects = self.tabs.apply(mv)?;
+        let opened = effects.iter().any(|e| matches!(e, StageEffect::Opened(_)));
         self.carry_out(effects, before, cx);
+        // The user is asked what is to be there, on a desk they come to that has nothing but an empty tab,
+        // and when they closed the last one. A smoke run has its URLs.
+        let comes = desk != self.tabs.desks().current_index() || by_itself && opened;
+        if comes && self.tabs.has_nothing() && self.smoke.is_none() {
+            self.open_composer(cx);
+        }
         Ok(())
     }
 
     /// The stage as it is, for [`BrowserWindow::carry_out`] after a move of it.
     pub(super) fn before(&self) -> Before {
         Before {
+            desk: self.tabs.desks().current_index(),
             on_screen: self.tabs.desks().on_screen(),
             front: self.front(),
         }
@@ -284,6 +295,7 @@ impl BrowserWindow {
             .flex()
             .flex_col()
             .children(self.render_header(id, width, cx))
+            .children(self.render_typed(id, cx))
             .children(prompt)
             .children(self.render_grants(id, cx))
             .children(self.render_notice(id, cx))

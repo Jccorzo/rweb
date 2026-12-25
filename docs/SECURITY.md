@@ -468,6 +468,8 @@ guest module or web view takes part.
 
 - A key is looked up when a request is made (`SecretLookup`; the process's environment by default)
   and goes in one header of that request, never in a URL or a body. It is not stored anywhere else.
+  The composer, the address field and the popover of a badge look it up too, to say whether there is one,
+  and keep nothing of it.
 - It goes to the address of its own service only. An address is `https`, or plain `http` to a loopback
   host; there is no way to make one that is neither (`Endpoint`), and the native fetcher refuses it
   again. A redirect is not followed, to another origin or within the same: it is an error.
@@ -496,7 +498,13 @@ guest module or web view takes part.
 - Of a page's address the query and the fragment stay here: they can hold what signs the user in.
 - The rest of an open square that is not left out goes to the service that is asked, also what only
   this user may see. The service that compares answers gets those answers. The one asked when the
-  user names none is on this machine.
+  user names none is on this computer.
+- Of a locked square, and of a conversation that was told of one, nothing goes from its badge either: not
+  the words of a search to another search, nor a question to another service (`Tabs::go_elsewhere`).
+- What is typed in the composer or in the address field goes to nobody before Enter: no suggestions are
+  asked for, and a connection is made ahead only for what is an address, never for a word that is looked
+  for. Text that begins with a scheme goes to no search unless the user says so, for the rest of a URL can
+  hold what signs the user in.
 
 **What comes back** is as little trusted as a page.
 
