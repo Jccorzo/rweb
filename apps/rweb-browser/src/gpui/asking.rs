@@ -38,6 +38,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::time::Duration;
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
@@ -92,10 +93,12 @@ const MAX_MEASURED_BYTES: usize = 8 * 1024;
 pub(super) struct Talk {
     /// How far it had come ([`crate::tab::Revision`]).
     at: u64,
-    /// The block that is the heading of its last question.
+    /// The block its last question begins with.
     question: Option<usize>,
-    /// The view is on its way to that heading: there was not enough below it yet to have it at the top.
+    /// The view is on its way to that block: there was not enough below it yet to have it at the top.
     on_its_way: bool,
+    /// Where its reader was left.
+    left_at: ScrollAnchor,
 }
 
 /// The field for the next question of a conversation, and what the chips below it are drawn with.
@@ -161,9 +164,18 @@ impl TabUi {
             let (document, question) = conversation.drawn();
             let flow = d.flow();
             let is_at_end = flow.scroll_offset() >= flow.virtualizer().max_scroll();
-            let goes_on = drawn.on_its_way && is_at_end;
-            let to = question.filter(|_| goes_on || question != drawn.question);
             let place = flow.anchor();
+            // What is below the view may have taken room from it since, or given it some.
+            let stayed = is_at_end || place == drawn.left_at;
+            let goes_on = drawn.on_its_way && stayed;
+            let to = question.filter(|_| goes_on || question != drawn.question);
+            if let Some(question) = question.filter(|_| question != drawn.question) {
+                // What a new question changes before it goes first. Of both at once the view would take all
+                // that is between them for new, and what is selected there would not be any more.
+                let mut before = document.clone();
+                before.blocks.truncate(question);
+                d.set_document(before, cx);
+            }
             d.set_document(document, cx);
             let flow = d.flow_mut();
             let anchor = to.map_or(place, |block| ScrollAnchor {
@@ -178,6 +190,7 @@ impl TabUi {
                 at,
                 question,
                 on_its_way: to.is_some_and(is_above),
+                left_at: flow.anchor(),
             });
         });
     }
@@ -449,6 +462,12 @@ impl BrowserWindow {
         let goes = self.tabs.goes(id, &chips);
         let who = who_gets_what(conversation.service(), &goes);
         let answering = conversation.exchange().streaming().is_some();
+        let typed = !question.field.read(cx).value().trim().is_empty();
+        // That it is full is said below, with what can be done about it.
+        let stands = Some(conversation.standing());
+        let stands = stands.filter(|stands| *stands != ai::Standing::Full);
+        let stands =
+            stands.and_then(|stands| stands.says(conversation.service(), Duration::ZERO, typed));
         let work = self.work.get(&id);
         // What it says of every question holds until it takes one again, and what it said of the last one
         // until the user types.
@@ -554,6 +573,7 @@ impl BrowserWindow {
                     }
                 }))
                 .child(row)
+                .children(stands.map(|says| line("answer-stands", says).text_color(colors.text)))
                 .children(
                     refused.map(|why| {
                         line("question-refused", why.to_string()).text_color(colors.error)

@@ -9,6 +9,7 @@ mod find;
 mod focus;
 mod gestures;
 mod rooms;
+mod talk;
 mod web_views;
 
 use std::ops::Range;

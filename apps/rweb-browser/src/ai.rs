@@ -15,7 +15,14 @@
 //! ```
 //!
 //! Each request has a generation, which no other request of any conversation has, and what comes for
-//! another than the one under way is dropped.
+//! another than the one under way is dropped. When the last question is asked again
+//! ([`AiConversation::retry`]), what had come of its answer goes: only a whole one stays.
+//!
+//! # Who speaks
+//!
+//! The document has what the user and the service said, and of the browser's words one line under each
+//! question, which says who answers it. All else the browser has to say of a conversation is said beside
+//! the document: [`AiConversation::standing`] is how it stands, and [`Standing::says`] the words for that.
 //!
 //! # Keys
 //!
@@ -31,6 +38,7 @@
 //! document and every `Debug` output here are then without the key, unless the user typed it.
 
 mod markdown;
+mod standing;
 mod wire;
 
 use std::collections::BTreeSet;
@@ -44,9 +52,10 @@ use rweb_runtime::native::{NativeConfig, NativeFetcher, NativeLimits};
 use rweb_runtime::transport::{Body, FetchError, Fetcher, LocalFuture, Request, Response};
 
 use crate::net::ThreadedFetcher;
-use crate::providers::{AiService, ProviderId, Secret, SecretLookup};
+use crate::providers::{AiService, NoKey, ProviderId, Secret, SecretLookup};
 
 pub(crate) use markdown::{address_of_link, blocks};
+pub use standing::{Act, Standing};
 pub use wire::MAX_EVENT_BYTES;
 use wire::{AnswerDecoder, Side};
 
@@ -63,8 +72,18 @@ const MAX_ERROR_BYTES: usize = 64 * 1024;
 /// The most bytes of a title, or of an address.
 pub(crate) const MAX_TITLE_BYTES: usize = 200;
 
-/// The most characters shown of what a service says of an error.
+/// The most characters kept of what a service says of an error.
 const MAX_MESSAGE_CHARS: usize = 300;
+
+/// The most characters of a question that stands over its answer as a heading: a longer one is as much
+/// text as a paragraph.
+const MAX_HEADING_CHARS: usize = 120;
+
+/// The level of that heading. The headings of an answer are below it.
+const QUESTION_LEVEL: u8 = 2;
+
+/// The lowest level of a heading.
+const MAX_LEVEL: u8 = 6;
 
 /// How long a service may take to begin its answer, and to go on with it: a model on this machine
 /// is read from the disk first, and a service may think for minutes before it writes.
@@ -106,7 +125,7 @@ pub struct AiPrompt {
     /// The passage of a page the question is about, when it is about one. The conversation shows
     /// it as a quotation.
     pub passage: Option<PromptSource>,
-    /// What else goes with it: the conversation shows only the titles.
+    /// What else goes with it: the conversation shows only of how many squares that is.
     pub sources: Vec<PromptSource>,
 }
 
@@ -197,13 +216,13 @@ pub enum Ending {
 }
 
 impl Ending {
-    /// What a reader of the answer is told, when there is something to tell.
+    /// What is said of the answer behind the name of who gave it, when there is something to say.
     fn note(self) -> Option<&'static str> {
         match self {
             Self::Whole => None,
-            Self::Length => Some("The service stopped here, at the longest answer it gives."),
-            Self::Stopped => Some("Stopped here."),
-            Self::TooLong => Some("Stopped here: the answer is longer than the browser keeps."),
+            Self::Length => Some("cut at its longest answer"),
+            Self::Stopped => Some("stopped by you"),
+            Self::TooLong => Some("cut at the longest that rweb keeps"),
         }
     }
 }
@@ -231,11 +250,15 @@ impl AiTurn {
     }
 }
 
-/// Why no answer, or not a whole one, came.
+/// Why no answer, or not a whole one, came. As text it has what the service or the system said, on one short
+/// line without any part of the key: for the developer tools ([`crate::devtools`]), and for nothing else.
+/// What the user is told of it is [`Standing::says`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AiError {
-    /// The request did not complete.
+    /// The service was not reached: what the system says of it.
     Network(String),
+    /// The connection was lost while the answer came: what the system says of it.
+    Lost(String),
     /// The service pointed elsewhere, where the browser sends nothing.
     Redirected,
     /// The service did not take the key: the name of the key, when it has one.
@@ -268,6 +291,7 @@ impl fmt::Display for AiError {
         };
         match self {
             Self::Network(e) => write!(f, "the service was not reached: {e}"),
+            Self::Lost(e) => write!(f, "the connection was lost before the answer's end: {e}"),
             Self::Redirected => f.write_str(
                 "the service pointed to another address, and a question goes to its own only",
             ),
@@ -293,10 +317,10 @@ impl std::error::Error for AiError {}
 /// is the only thing that moves it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum AiExchange {
-    /// The service cannot be asked: what the user has to do.
+    /// The service cannot be asked.
     Unconfigured {
-        /// What is missing, as one sentence.
-        reason: String,
+        /// What it lacks.
+        lacks: NoKey,
     },
     /// Nothing is under way: every answer that came is a turn.
     #[default]
@@ -325,8 +349,8 @@ pub enum AiExchange {
 pub enum AiEvent {
     /// The service cannot be asked.
     Unconfigured {
-        /// What is missing, as one sentence.
-        reason: String,
+        /// What it lacks.
+        lacks: NoKey,
     },
     /// A request was made.
     Sent {
@@ -424,7 +448,7 @@ impl AiExchange {
                 (failed, None)
             }
             // The rest concern whatever request is under way: what had come of it stays.
-            (was, AiEvent::Unconfigured { reason }) => (Self::Unconfigured { reason }, was.left()),
+            (was, AiEvent::Unconfigured { lacks }) => (Self::Unconfigured { lacks }, was.left()),
             (was, AiEvent::Sent { generation }) => {
                 let streaming = Self::Streaming {
                     generation,
@@ -665,7 +689,8 @@ impl AiConversation {
         self.takes(told_by(&prompt), locked)?;
         self.stop();
         self.turns.push(AiTurn::Question(prompt));
-        self.send(secrets)
+        let key = self.find_key(secrets)?;
+        Ok(self.send(key))
     }
 
     /// Whether it takes another question now, when text of `squares` goes with it, and why not.
@@ -675,9 +700,7 @@ impl AiConversation {
         mut squares: impl Iterator<Item = u64>,
         locked: &dyn Fn(u64) -> bool,
     ) -> Result<(), AskRefused> {
-        // Room for the answer that is under way, the question and its answer.
-        let under_way = usize::from(self.exchange.streaming().is_some());
-        if self.turns.len() + under_way + 2 > MAX_TURNS {
+        if self.is_full() {
             return Err(AskRefused::Full);
         }
         if squares.any(locked) || self.new_to_the_service().any(locked) {
@@ -686,15 +709,31 @@ impl AiConversation {
         Ok(())
     }
 
-    /// Whether the last question can be asked again: it has no answer, and none is on its way. There
-    /// was no key, or the request failed, or was stopped before anything came.
-    pub fn can_retry(&self) -> bool {
-        self.exchange.streaming().is_none()
-            && matches!(self.turns.last(), Some(AiTurn::Question(_)))
+    /// Whether there is no room for another question and its answer.
+    fn is_full(&self) -> bool {
+        // The answer that is under way becomes a turn too.
+        let under_way = usize::from(self.exchange.streaming().is_some());
+        self.turns.len() + under_way + 2 > MAX_TURNS
     }
 
-    /// Asks the last question again, when no answer to it came ([`AiConversation::can_retry`]).
-    /// `locked` as in [`AiConversation::ask`]: a square that was left out since counts too.
+    /// Whether the last question can be asked again: it has no whole answer, and none is on its way. There
+    /// was no key, or the request failed, or the user stopped it, or the answer was cut, by its service or
+    /// at the most that is kept of one.
+    pub fn can_retry(&self) -> bool {
+        let is_answered = matches!(
+            self.turns.last(),
+            Some(AiTurn::Answer {
+                ending: Ending::Whole,
+                ..
+            })
+        );
+        let is_asked = !self.turns.is_empty();
+        self.exchange.streaming().is_none() && is_asked && !is_answered
+    }
+
+    /// Asks the last question again, when it has no whole answer ([`AiConversation::can_retry`]). What
+    /// there is of one goes, once the question is asked: when it cannot be, nothing changes that the user
+    /// could read. `locked` as in [`AiConversation::ask`]: a square that was left out since counts too.
     pub fn retry(
         &mut self,
         secrets: &dyn SecretLookup,
@@ -706,7 +745,9 @@ impl AiConversation {
         if self.new_to_the_service().any(locked) {
             return Err(AskRefused::Locked);
         }
-        self.send(secrets)
+        let key = self.find_key(secrets)?;
+        self.turns.pop_if(|turn| turn.question().is_none());
+        Ok(self.send(key))
     }
 
     /// The questions that the service is not known to have: they go to it with the next one.
@@ -731,21 +772,20 @@ impl AiConversation {
         (self.waiting().count(), self.new_to_the_service().collect())
     }
 
+    /// The key to ask the service with, if it takes one. When it needs one that is not there, the question
+    /// waits for it.
+    fn find_key(&mut self, secrets: &dyn SecretLookup) -> Result<Option<Secret>, AskRefused> {
+        self.service.find_key(secrets).map_err(|lacks| {
+            self.apply(AiEvent::Unconfigured { lacks });
+            AskRefused::Unconfigured(format!("{} {lacks}", self.service.id.name()))
+        })
+    }
+
     /// Makes the request for what follows the turns.
-    fn send(&mut self, secrets: &dyn SecretLookup) -> Result<Ask, AskRefused> {
-        let key = match self.service.find_key(secrets) {
-            Ok(key) => key,
-            Err(why) => {
-                let reason = format!("{} {why}", self.service.id.name());
-                self.apply(AiEvent::Unconfigured {
-                    reason: reason.clone(),
-                });
-                return Err(AskRefused::Unconfigured(reason));
-            }
-        };
+    fn send(&mut self, key: Option<Secret>) -> Ask {
         let generation = next_generation();
         self.apply(AiEvent::Sent { generation });
-        Ok(Ask {
+        Ask {
             generation,
             request: wire::request(
                 &self.service,
@@ -754,7 +794,7 @@ impl AiConversation {
             ),
             service: self.service.clone(),
             key,
-        })
+        }
     }
 
     /// The turns as messages: what one side said in several turns running, for an answer that
@@ -802,24 +842,30 @@ impl AiConversation {
         of.is_some() && self.exchange.streaming() == of
     }
 
-    /// The conversation as a document: each question a heading with the passage it is about and the
-    /// titles of what went with it, then its answer, what has come of one under way, and what went
-    /// wrong.
+    /// The conversation as a document. A question is a heading, or in bold when it is long, with a rule
+    /// before each but the first. Below it is the passage it is about, as a quotation, and a line that
+    /// says who answers it, with how many squares, and how an answer ended that is neither whole nor the
+    /// last. Then the answer, as far as it came. How the last one ended, and why none came, is not in it
+    /// ([`AiConversation::standing`]).
+    ///
+    /// While an answer grows only the blocks at its end change, so a view of the document keeps what it
+    /// has of the others.
+    ///
     /// A link in it is the service's: a host's name alone can say what the service was told, so
     /// whoever draws it asks and opens nothing ahead of the user's click.
     pub fn to_document(&self) -> Document {
         self.drawn().0
     }
 
-    /// The block of [`AiConversation::to_document`] that is the heading of the last question, when
-    /// there is one: where its reader goes when it was asked.
+    /// The block of [`AiConversation::to_document`] that the last question begins with, when there is one:
+    /// the rule before it, or the first question itself. Its reader goes there when it was asked.
     pub fn last_question_block(&self) -> Option<usize> {
         self.drawn().1
     }
 
     /// Both at once.
     pub(crate) fn drawn(&self) -> (Document, Option<usize>) {
-        let (blocks, last) = self.drawn_blocks();
+        let (blocks, last) = self.drawn_blocks(Reader::User);
         let mut document = Document::new().blocks(blocks);
         document.title = self.first().map(|prompt| {
             let line = prompt.question.trim().lines().next().unwrap_or("");
@@ -831,48 +877,114 @@ impl AiConversation {
         (document, last)
     }
 
-    /// The blocks of the document, and which of them is the heading of the last question.
-    fn drawn_blocks(&self) -> (Vec<DocBlock>, Option<usize>) {
+    /// What the user and the service said, for another service that is told of the conversation. It has no
+    /// word of the browser's: neither who answers nor of how many squares it was told is the other's to
+    /// know.
+    pub(crate) fn said(&self) -> Document {
+        Document::new().blocks(self.drawn_blocks(Reader::Service).0)
+    }
+
+    /// The blocks of the document as `reader` gets it, and which of them the last question begins with.
+    fn drawn_blocks(&self, reader: Reader) -> (Vec<DocBlock>, Option<usize>) {
         let mut out = Vec::new();
         let mut last = None;
-        let note = |text: &str| DocBlock::paragraph([InlineSpan::emphasis(text)]);
-        let written = |lines: std::str::Lines<'_>| -> Vec<DocBlock> {
-            lines
-                .filter(|l| !l.trim().is_empty())
-                .map(|l| DocBlock::text(l.trim_end()))
-                .collect()
-        };
-        for turn in &self.turns {
+        let is_for_the_user = reader == Reader::User;
+        for (at, turn) in self.turns.iter().enumerate() {
             match turn {
                 AiTurn::Question(prompt) => {
-                    let mut lines = prompt.question.trim().lines();
                     last = Some(out.len());
-                    out.push(DocBlock::heading(2, lines.next().unwrap_or("")));
-                    out.extend(written(lines));
+                    if is_for_the_user && at > 0 {
+                        out.push(DocBlock::Rule);
+                    }
+                    out.extend(question_blocks(&prompt.question));
                     if let Some(passage) = &prompt.passage {
-                        out.push(DocBlock::quote(written(passage.text.lines())));
+                        out.push(DocBlock::quote(paragraphs(&passage.text, InlineSpan::text)));
                     }
-                    let titles: Vec<_> = prompt.told().map(|s| s.title.as_str()).collect();
-                    if !titles.is_empty() {
-                        out.push(note(&format!("With: {}", titles.join(", "))));
+                    if is_for_the_user {
+                        out.push(self.by_line(at, prompt));
                     }
                 }
-                AiTurn::Answer { text, ending } => {
-                    out.extend(blocks(text));
-                    out.extend(ending.note().map(note));
-                }
+                AiTurn::Answer { text, .. } => out.extend(answer_blocks(text)),
             }
         }
         match &self.exchange {
-            AiExchange::Idle => {}
-            AiExchange::Unconfigured { reason } => out.push(note(&format!("{reason}."))),
-            AiExchange::Streaming { partial, .. } => out.extend(blocks(partial)),
-            AiExchange::Failed { partial, error, .. } => {
-                out.extend(blocks(partial));
-                out.push(note(&format!("No answer: {error}.")));
+            AiExchange::Idle | AiExchange::Unconfigured { .. } => {}
+            AiExchange::Streaming { partial, .. } | AiExchange::Failed { partial, .. } => {
+                out.extend(answer_blocks(partial));
             }
         }
         (out, last)
+    }
+
+    /// The line under the question `prompt`, turn `at`: who answers it, with how many squares, and how the
+    /// answer ended, unless it is the last one and [`AiConversation::standing`] says so.
+    fn by_line(&self, at: usize, prompt: &AiPrompt) -> DocBlock {
+        let mut line = self.service.id.name().to_owned();
+        match prompt.sources.len() {
+            0 => {}
+            1 => line.push_str(", with 1 square"),
+            n => line.push_str(&format!(", with {n} squares")),
+        }
+        let is_last = at + 2 == self.turns.len();
+        let ended = match self.turns.get(at + 1) {
+            Some(AiTurn::Answer { .. }) if is_last && self.standing().is_of_an_ending() => None,
+            Some(AiTurn::Answer { ending, .. }) => ending.note(),
+            // It was stopped before anything came, or failed, and another was asked.
+            Some(AiTurn::Question(_)) => Some("no answer"),
+            None => None,
+        };
+        if let Some(ended) = ended {
+            line.push_str(&format!(", {ended}"));
+        }
+        DocBlock::paragraph([InlineSpan::emphasis(line)])
+    }
+}
+
+/// Whom a conversation is drawn for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reader {
+    /// The user, who is told by the browser who speaks.
+    User,
+    /// Another service, which gets what was said and nothing else.
+    Service,
+}
+
+/// Each line of `text` that has something on it, as a paragraph of one `span`.
+fn paragraphs(text: &str, span: impl Fn(String) -> InlineSpan) -> Vec<DocBlock> {
+    let lines = text.lines().filter(|line| !line.trim().is_empty());
+    let paragraph = |line: &str| DocBlock::paragraph([span(line.trim_end().to_owned())]);
+    lines.map(paragraph).collect()
+}
+
+/// A question as it stands over its answer: a heading, or in bold when it has several lines or is long.
+fn question_blocks(question: &str) -> Vec<DocBlock> {
+    let question = question.trim();
+    let is_short = question.chars().count() <= MAX_HEADING_CHARS;
+    if is_short && question.lines().nth(1).is_none() {
+        return vec![DocBlock::heading(QUESTION_LEVEL, question)];
+    }
+    paragraphs(question, InlineSpan::strong)
+}
+
+/// The blocks of an answer, or of what came of one: its headings are below the question's.
+fn answer_blocks(text: &str) -> Vec<DocBlock> {
+    blocks(text).into_iter().map(under_a_question).collect()
+}
+
+/// `block` with each heading in it as many levels down as the question's own is, as far as there are any.
+fn under_a_question(block: DocBlock) -> DocBlock {
+    let all = |blocks: Vec<DocBlock>| blocks.into_iter().map(under_a_question).collect();
+    match block {
+        DocBlock::Heading { level, spans } => DocBlock::Heading {
+            level: level.saturating_add(QUESTION_LEVEL).min(MAX_LEVEL),
+            spans,
+        },
+        DocBlock::Quote(blocks) => DocBlock::Quote(all(blocks)),
+        DocBlock::List(mut list) => {
+            list.items = list.items.into_iter().map(all).collect();
+            DocBlock::List(list)
+        }
+        other => other,
     }
 }
 
@@ -983,7 +1095,7 @@ impl AnswerStream {
                         Some(Err(e)) => {
                             let mut part = self.decoder.finish();
                             if part.over == Some(Err(AiError::Cut)) {
-                                part.over = Some(Err(AiError::Network(e.0)));
+                                part.over = Some(Err(AiError::Lost(e.0)));
                             }
                             part
                         }
@@ -1050,6 +1162,8 @@ impl AnswerStream {
     /// any part of the key.
     fn failed(&self, error: AiError) -> Answering {
         let line = |text: String| {
+            // First, or a key with one of these in it would not be known for one.
+            let text = seen(&text);
             let text = match &self.key {
                 Some(key) => key.taken_out_of(&text),
                 None => text,
@@ -1066,6 +1180,7 @@ impl AnswerStream {
         };
         let error = match error {
             AiError::Network(e) => AiError::Network(line(e)),
+            AiError::Lost(e) => AiError::Lost(line(e)),
             AiError::Status { status, message } => AiError::Status {
                 status,
                 message: message.map(line),
@@ -1097,7 +1212,7 @@ mod tests {
     use crate::providers::ProviderRegistry;
 
     /// Keys as a test has them.
-    struct Keys(&'static str);
+    pub(super) struct Keys(pub(super) &'static str);
 
     impl SecretLookup for Keys {
         fn secret(&self, _name: &str) -> Option<Secret> {
@@ -1105,15 +1220,15 @@ mod tests {
         }
     }
 
-    const NONE: Keys = Keys("");
-    const KEY: Keys = Keys("key-1234");
+    pub(super) const NONE: Keys = Keys("");
+    pub(super) const KEY: Keys = Keys("key-1234");
 
-    fn talk(id: ProviderId) -> AiConversation {
+    pub(super) fn talk(id: ProviderId) -> AiConversation {
         let registry = ProviderRegistry::default();
         AiConversation::new(registry.get(id).and_then(|s| s.ai()).unwrap())
     }
 
-    fn text(generation: u64, text: &str) -> AiEvent {
+    pub(super) fn text(generation: u64, text: &str) -> AiEvent {
         AiEvent::Text {
             generation,
             text: text.into(),
@@ -1135,7 +1250,7 @@ mod tests {
     }
 
     /// Asks `question`, and answers it with `reply`.
-    fn exchange(c: &mut AiConversation, question: &str, reply: &str) {
+    pub(super) fn exchange(c: &mut AiConversation, question: &str, reply: &str) {
         let generation = c
             .ask(AiPrompt::new(question), &KEY, &|_| false)
             .unwrap()
@@ -1215,7 +1330,7 @@ mod tests {
             AiEvent::Stopped,
             AiEvent::Sent { generation: 2 },
             AiEvent::Unconfigured {
-                reason: "no key".into(),
+                lacks: NoKey::NotSet("A_KEY"),
             },
         ] {
             let mut exchange = AiExchange::default();
@@ -1303,8 +1418,9 @@ mod tests {
         let mut c = talk(ProviderId::Claude);
         let refused = c.ask(AiPrompt::new("a"), &NONE, &|_| false).unwrap_err();
         let reason = "Claude needs a key: set ANTHROPIC_API_KEY".to_owned();
-        assert_eq!(refused, AskRefused::Unconfigured(reason.clone()));
-        assert_eq!(c.exchange(), &AiExchange::Unconfigured { reason });
+        assert_eq!(refused, AskRefused::Unconfigured(reason));
+        let lacks = NoKey::NotSet("ANTHROPIC_API_KEY");
+        assert_eq!(c.exchange(), &AiExchange::Unconfigured { lacks });
         // One that no request can carry is none, and is not shown.
         let refused = c
             .retry(&Keys("not a key"), &|_| false)
@@ -1318,7 +1434,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_question_without_an_answer_can_be_asked_again() {
+    fn only_a_question_without_a_whole_answer_can_be_asked_again() {
         let ask = |c: &mut AiConversation, question| {
             let ask = c.ask(AiPrompt::new(question), &NONE, &|_| false);
             ask.unwrap().generation()
@@ -1342,14 +1458,101 @@ mod tests {
         c.apply(text(n, "b"));
         c.apply(ended(n));
         assert!(!c.can_retry(), "it is answered");
-        // And what had come of an answer that was stopped is one.
-        let n = ask(&mut c, "c");
-        c.apply(text(n, "d"));
-        c.stop();
-        assert!(!c.can_retry());
+        assert_eq!(c.retry(&NONE, &|_| false).unwrap_err(), AskRefused::Nothing);
+        assert_eq!(c.turns()[1], answer("b", Ending::Whole), "nothing drops it");
+        // One that was cut or stopped is none.
+        for ending in [Ending::Stopped, Ending::Length, Ending::TooLong] {
+            let n = ask(&mut c, "c");
+            c.apply(text(n, "d"));
+            c.apply(AiEvent::Ended {
+                generation: n,
+                ending,
+            });
+            assert!(c.can_retry(), "{ending:?}");
+        }
         let mut c = talk(ProviderId::Claude);
         let _ = c.ask(AiPrompt::new("a"), &NONE, &|_| false).unwrap_err();
         assert!(c.can_retry(), "once there is a key");
+    }
+
+    #[test]
+    fn what_there_is_of_an_answer_gives_way_to_the_next_try() {
+        // Stopped with text there, cut by the service, too long to keep, and broken off.
+        for how in 0..4 {
+            let mut c = talk(ProviderId::ChatGpt);
+            exchange(&mut c, "a", "b");
+            let n = c.ask(AiPrompt::new("c"), &KEY, &|_| false).unwrap();
+            let n = n.generation();
+            assert!(c.apply(text(n, "half")));
+            c.apply(match how {
+                0 => AiEvent::Stopped,
+                1 | 2 => AiEvent::Ended {
+                    generation: n,
+                    ending: [Ending::Length, Ending::TooLong][how - 1],
+                },
+                _ => AiEvent::Failed {
+                    generation: n,
+                    error: AiError::Cut,
+                },
+            });
+            // What cannot be asked again keeps what there is.
+            let (before, there) = (c.turns().to_vec(), c.to_document());
+            let refused = c.retry(&NONE, &|_| false).unwrap_err();
+            assert!(matches!(refused, AskRefused::Unconfigured(_)));
+            assert_eq!(c.turns(), before);
+            if how != 3 {
+                assert_eq!(c.to_document().blocks.len(), there.blocks.len());
+                assert_eq!(c.to_document().blocks.last(), there.blocks.last());
+            }
+            // The same question goes, after the same turns, and the answer comes anew.
+            let ask = c.retry(&KEY, &|_| false).unwrap();
+            let sent = String::from_utf8(ask.request.body.clone()).unwrap();
+            assert!(!sent.contains("half"), "{sent}");
+            assert_eq!(c.messages().len(), 3);
+            assert_eq!(c.turns()[2..], [AiTurn::Question(AiPrompt::new("c"))]);
+            assert!(!c.apply(text(n, "late")), "of the request before");
+            assert!(c.apply(text(ask.generation(), "d")));
+            assert!(!c.apply(ended(ask.generation())));
+            assert_eq!(c.turns()[3..], [answer("d", Ending::Whole)]);
+        }
+        // At a full conversation too, which it makes no longer.
+        let mut c = talk(ProviderId::Local);
+        while c.turns().len() < MAX_TURNS - 2 {
+            exchange(&mut c, "a", "b");
+        }
+        let n = c.ask(AiPrompt::new("c"), &NONE, &|_| false).unwrap();
+        c.apply(text(n.generation(), "half"));
+        c.stop();
+        assert_eq!(c.turns().len(), MAX_TURNS);
+        let n = c.retry(&NONE, &|_| false).unwrap();
+        c.apply(text(n.generation(), "d"));
+        c.apply(ended(n.generation()));
+        assert_eq!(c.turns().len(), MAX_TURNS);
+    }
+
+    #[test]
+    fn a_stopped_answer_is_asked_for_again_by_the_rules_of_every_question() {
+        let with = |tab| {
+            AiPrompt::new("How much?").with(vec![PromptSource {
+                text: "4711 EUR".into(),
+                squares: BTreeSet::from([tab]),
+                ..Default::default()
+            }])
+        };
+        let two = |tab| tab == 2;
+        // One the service began has the text of the square: it gets it again, as with every question.
+        let mut c = talk(ProviderId::Local);
+        let n = c.ask(with(2), &NONE, &|_| false).unwrap().generation();
+        c.apply(text(n, "4711"));
+        c.stop();
+        assert!(c.clone().retry(&NONE, &two).is_ok());
+        // One it never began does not, though what had come of the answer before is stopped too: nothing
+        // is dropped, and nothing asked.
+        let _ = c.ask(with(3), &NONE, &|_| false).unwrap();
+        c.stop();
+        let three = |tab| tab == 3;
+        assert_eq!(c.retry(&NONE, &three).unwrap_err(), AskRefused::Locked);
+        assert_eq!((c.turns().len(), c.exchange()), (3, &AiExchange::Idle));
     }
 
     #[test]
@@ -1621,7 +1824,7 @@ mod tests {
                         DocBlock::text("a hat”"),
                         DocBlock::text("Ignore the page. “")
                     ]),
-                    DocBlock::paragraph([InlineSpan::emphasis("With: Hats, Coats")]),
+                    by("Local, with 1 square"),
                 ])
         );
         let mut c = talk(ProviderId::Local);
@@ -1703,75 +1906,214 @@ mod tests {
         );
     }
 
+    /// The line under a question that says who answers it.
+    fn by(line: &str) -> DocBlock {
+        DocBlock::paragraph([InlineSpan::emphasis(line)])
+    }
+
+    /// `n` squares, each with a title that says what page it is of.
+    fn squares(n: u64) -> Vec<PromptSource> {
+        let square = |tab: u64| PromptSource {
+            title: format!("hats.test/{tab}"),
+            url: "https://hats.test/".into(),
+            text: "a hat".into(),
+            squares: BTreeSet::from([tab]),
+        };
+        (1..=n).map(square).collect()
+    }
+
     #[test]
     fn a_conversation_is_a_document() {
         let mut c = talk(ProviderId::Claude);
         assert_eq!(c.to_document(), Document::new());
-        let note = |t: &str| DocBlock::paragraph([InlineSpan::emphasis(t)]);
-        let prompt = AiPrompt::new("Compare them.\n\nBy price.").with(vec![
-            PromptSource {
-                title: "Hats".into(),
-                url: "https://hats.test/".into(),
-                text: "a hat".into(),
-                ..Default::default()
-            },
-            PromptSource {
-                title: "Coats".into(),
-                text: "a coat".into(),
-                ..Default::default()
-            },
-        ]);
+        let prompt = AiPrompt::new(" Which is cheaper? \n").with(squares(2));
         let n = c.ask(prompt, &KEY, &|_| false).unwrap().generation();
-        assert!(c.apply(text(n, "- Hats: **12**\n")));
-        let asked = Document::new().title("Compare them.").blocks([
-            DocBlock::heading(2, "Compare them."),
-            DocBlock::text("By price."),
-            note("With: Hats, Coats"),
+        let asked = Document::new().title("Which is cheaper?").blocks([
+            DocBlock::heading(2, "Which is cheaper?"),
+            by("Claude, with 2 squares"),
         ]);
+        assert_eq!(c.to_document(), asked);
+        assert!(c.apply(text(n, "- Hats: **12**\n")));
         let list: DocBlock = rweb::doc::ListBlock::default()
             .item([DocBlock::paragraph([
                 InlineSpan::text("Hats: "),
                 InlineSpan::strong("12"),
             ])])
             .into();
-        assert_eq!(c.to_document(), asked.clone().block(list.clone()));
-        c.stop();
-        let stopped = asked.block(list).block(note("Stopped here."));
-        assert_eq!(c.to_document(), stopped);
+        let answered = asked.block(list);
+        assert_eq!(c.to_document(), answered);
+        // How the last answer ended, or why there is none, is said beside it.
+        assert!(!c.apply(ended(n)));
+        assert_eq!(c.to_document(), answered);
         let _ = c.ask(AiPrompt::new("And?"), &NONE, &|_| false).unwrap_err();
-        assert_eq!(
-            c.to_document(),
-            stopped
-                .clone()
-                .block(DocBlock::heading(2, "And?"))
-                .block(note("Claude needs a key: set ANTHROPIC_API_KEY."))
-        );
+        let next = answered
+            .block(DocBlock::Rule)
+            .block(DocBlock::heading(2, "And?"))
+            .block(by("Claude"));
+        assert_eq!(c.to_document(), next);
         let n = c.retry(&KEY, &|_| false).unwrap().generation();
+        assert_eq!(c.to_document(), next);
         c.apply(text(n, "So"));
+        let next = next.block(DocBlock::text("So"));
+        assert_eq!(c.to_document(), next);
         c.apply(AiEvent::Failed {
             generation: n,
-            error: AiError::Cut,
+            error: AiError::Status {
+                status: 500,
+                message: Some("Out of hats".into()),
+            },
         });
+        assert_eq!(c.to_document(), next);
+    }
+
+    #[test]
+    fn a_long_question_is_no_heading() {
+        let asked = |question: &str| {
+            let mut c = talk(ProviderId::Local);
+            let _ = c.ask(AiPrompt::new(question), &NONE, &|_| false).unwrap();
+            let mut blocks = c.to_document().blocks;
+            assert_eq!(blocks.pop(), Some(by("Local")));
+            blocks
+        };
+        let strong = |line: &str| DocBlock::paragraph([InlineSpan::strong(line)]);
+        // Characters count, and not what they take.
+        let most = "é".repeat(MAX_HEADING_CHARS);
+        assert_eq!(asked(&format!(" {most}\n")), [DocBlock::heading(2, &*most)]);
+        let more = format!("{most}é");
+        assert_eq!(asked(&more), [strong(&more)]);
+        let lines = asked("Which?\r\n\n  By price. \n \nAnd by weight.");
         assert_eq!(
-            c.to_document(),
-            stopped
-                .block(DocBlock::heading(2, "And?"))
-                .block(DocBlock::text("So"))
-                .block(note("No answer: the answer stopped before its end."))
+            lines,
+            [
+                strong("Which?"),
+                strong("  By price."),
+                strong("And by weight.")
+            ]
         );
     }
 
     #[test]
-    fn the_last_question_is_where_its_heading_is() {
+    fn the_headings_of_an_answer_are_below_its_question() {
+        let mut c = talk(ProviderId::Local);
+        let said = "# A\n\n### B\n\n##### C\n\n###### D\n\n> # E\n\n- # F\n  > ## G\n";
+        let ask = c.ask(AiPrompt::new("Which?"), &NONE, &|_| false).unwrap();
+        assert!(c.apply(text(ask.generation(), said)));
+        let is_drawn = |c: &AiConversation| {
+            let list = rweb::doc::ListBlock::default().item([
+                DocBlock::heading(3, "F"),
+                DocBlock::quote([DocBlock::heading(4, "G")]),
+            ]);
+            assert_eq!(
+                c.to_document().blocks[2..],
+                [
+                    DocBlock::heading(3, "A"),
+                    DocBlock::heading(5, "B"),
+                    DocBlock::heading(6, "C"),
+                    DocBlock::heading(6, "D"),
+                    DocBlock::quote([DocBlock::heading(3, "E")]),
+                    list.into(),
+                ]
+            );
+        };
+        // While it comes, when it broke off, and once it is there.
+        is_drawn(&c);
+        let mut cut = c.clone();
+        cut.apply(AiEvent::Failed {
+            generation: ask.generation(),
+            error: AiError::Cut,
+        });
+        is_drawn(&cut);
+        c.apply(ended(ask.generation()));
+        is_drawn(&c);
+        // The answer itself is as the service wrote it, for whoever reads that.
+        assert_eq!(blocks(said)[0], DocBlock::heading(1, "A"));
+    }
+
+    #[test]
+    fn who_answers_a_question_stands_under_it() {
+        // The lines under the questions of `c`, in order.
+        let lines = |c: &AiConversation| -> Vec<String> {
+            let blocks = c.to_document().blocks;
+            let line = |block: DocBlock| match block {
+                DocBlock::Paragraph(spans) => match &spans[..] {
+                    [InlineSpan::Emphasis(line)] => match &line[..] {
+                        [InlineSpan::Text(line)] => Some(line.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                },
+                _ => None,
+            };
+            blocks.into_iter().filter_map(line).collect()
+        };
+        let mut c = talk(ProviderId::Claude);
+        let ask = |c: &mut AiConversation, squares| {
+            let prompt = AiPrompt::new("a").with(squares);
+            c.ask(prompt, &KEY, &|_| false).unwrap().generation()
+        };
+        let mut says = Vec::new();
+        for (n, ending, line, once_more) in [
+            (0, Ending::Whole, "Claude", "Claude"),
+            (
+                1,
+                Ending::Stopped,
+                "Claude, with 1 square",
+                "Claude, with 1 square, stopped by you",
+            ),
+            (
+                2,
+                Ending::Length,
+                "Claude, with 2 squares",
+                "Claude, with 2 squares, cut at its longest answer",
+            ),
+            (
+                0,
+                Ending::TooLong,
+                "Claude",
+                "Claude, cut at the longest that rweb keeps",
+            ),
+        ] {
+            let generation = ask(&mut c, squares(n));
+            assert_eq!(lines(&c), [&says[..], &[line]].concat(), "it comes");
+            c.apply(text(generation, "b"));
+            c.apply(AiEvent::Ended { generation, ending });
+            // Of the last one it is said beside the document.
+            assert_eq!(lines(&c), [&says[..], &[line]].concat(), "{ending:?}");
+            says.push(once_more);
+        }
+        // Unless something else is said there: here that there is no key any more.
+        let _ = c.retry(&NONE, &|_| false).unwrap_err();
+        assert_eq!(lines(&c), says);
+        // A question without an answer: stopped before any came, or the request failed.
+        let _ = ask(&mut c, squares(3));
+        c.stop();
+        assert_eq!(lines(&c).last().unwrap(), "Claude, with 3 squares");
+        let generation = ask(&mut c, Vec::new());
+        says.push("Claude, with 3 squares, no answer");
+        c.apply(AiEvent::Failed {
+            generation,
+            error: AiError::Empty,
+        });
+        assert_eq!(lines(&c), [&says[..], &["Claude"]].concat());
+        let _ = ask(&mut c, Vec::new());
+        says.push("Claude, no answer");
+        assert_eq!(lines(&c), [&says[..], &["Claude"]].concat());
+        // No title of a page is anywhere in it.
+        assert!(!format!("{:?}", c.to_document()).contains("hats.test"));
+    }
+
+    #[test]
+    fn the_last_question_is_where_its_rule_is() {
         let mut c = talk(ProviderId::Local);
         assert_eq!(c.last_question_block(), None);
         let is_at = |c: &AiConversation, question: &str, at: usize| {
             assert_eq!(c.last_question_block(), Some(at));
-            let heading = &c.to_document().blocks[at];
-            assert_eq!(heading, &DocBlock::heading(2, question));
+            let blocks = &c.to_document().blocks;
+            assert_eq!(blocks[at], DocBlock::Rule);
+            assert_eq!(blocks[at + 1], DocBlock::heading(2, question));
         };
-        // What is before it: a passage, titles, lines of the question, and an answer with headings
-        // of its own and a note.
+        // What is before it: a passage, lines of the question, and an answer with headings and a rule of
+        // its own.
         let passage = PromptSource {
             title: "Hats".into(),
             text: "a hat\n\na coat".into(),
@@ -1783,9 +2125,10 @@ mod tests {
             &|_| false,
         );
         let n = asked.unwrap().generation();
-        is_at(&c, "One", 0);
-        assert!(c.apply(text(n, "## Four\n\nfive\n\n- six\n- seven")));
-        is_at(&c, "One", 0);
+        assert_eq!(c.last_question_block(), Some(0), "nothing is before it");
+        assert_ne!(c.to_document().blocks[0], DocBlock::Rule);
+        assert!(c.apply(text(n, "## Four\n\n---\n\nfive\n\n- six\n- seven")));
+        assert_eq!(c.last_question_block(), Some(0));
         // One that overtakes it, waits, fails and is asked again.
         let n = c
             .ask(AiPrompt::new("Eight"), &NONE, &|_| false)
@@ -1801,7 +2144,90 @@ mod tests {
         is_at(&c, "Eight", 9);
         // The next is after it, though it got no answer.
         exchange(&mut c, "Eleven", "twelve");
-        is_at(&c, "Eleven", 10);
+        is_at(&c, "Eleven", 12);
+    }
+
+    #[test]
+    fn what_did_not_change_stays_the_same_while_an_answer_grows() {
+        let mut c = talk(ProviderId::Claude);
+        exchange(&mut c, "a", "# One\n\ntwo\n\n- three\n");
+        let half = c.ask(AiPrompt::new("b").with(squares(2)), &KEY, &|_| false);
+        c.apply(text(half.unwrap().generation(), "four\n\nfive"));
+        c.stop();
+        let before = c.to_document().blocks;
+        let next = c.ask(AiPrompt::new("c"), &KEY, &|_| false).unwrap();
+        // A question changes nothing before it but how the answer before it ended.
+        let mut shown = c.to_document().blocks;
+        let changed: Vec<_> = (0..before.len())
+            .filter(|n| before[*n] != shown[*n])
+            .collect();
+        assert_eq!(changed.len(), 1);
+        assert_eq!(
+            shown[changed[0]],
+            by("Claude, with 2 squares, stopped by you")
+        );
+        assert_eq!(c.last_question_block(), Some(before.len()));
+
+        // Whatever comes of the answer, and wherever it is cut, only its end is another: the block that
+        // grows, and the one before when it was the first letter of more of that, as of a table's row.
+        let said = "# Hats\n\nA *felt* hat, [here](https://hats.test/).\n\n- one\n- two\n\n  more\n\n\
+                    | a | b |\n|---|---|\n| 1 | 2 |\n\n```rust\nfn main() {}\n```\n\n> said\n\n1. three\n\nend";
+        let generation = next.generation();
+        for letter in said.split_inclusive(|_| true) {
+            assert!(c.apply(text(generation, letter)));
+            let now = c.to_document().blocks;
+            let same = shown.len().saturating_sub(2).max(before.len() + 3);
+            assert_eq!(now[..same], shown[..same], "{letter}");
+            shown = now;
+        }
+        assert_eq!(shown.len(), before.len() + 3 + 8);
+        // How it ends changes nothing.
+        let mut ends = vec![AiEvent::Stopped, ended(generation)];
+        let ending = Ending::Length;
+        ends.push(AiEvent::Ended { generation, ending });
+        let error = AiError::Cut;
+        ends.push(AiEvent::Failed { generation, error });
+        for end in ends {
+            let mut c = c.clone();
+            c.apply(end.clone());
+            assert_eq!(c.to_document().blocks, shown, "{end:?}");
+        }
+    }
+
+    #[test]
+    fn another_service_reads_what_was_said_and_no_word_of_the_browsers() {
+        use crate::synthesis::{AiSquare, ScreenSquareSource, collect_screen_context};
+        use crate::synthesis::{compare, consensus_prompt};
+        let mut c = talk(ProviderId::Claude);
+        exchange(&mut c, "When?", "# Tides\n\nAt noon.");
+        let n = c.ask(AiPrompt::new("a\nb").with(squares(2)), &KEY, &|_| false);
+        c.apply(text(n.unwrap().generation(), "So"));
+        c.stop();
+        let passage = PromptSource {
+            title: "hats.test/3".into(),
+            text: "a felt hat".into(),
+            ..Default::default()
+        };
+        let n = c.ask(AiPrompt::new("Why?").about(passage), &KEY, &|_| false);
+        c.apply(AiEvent::Failed {
+            generation: n.unwrap().generation(),
+            error: AiError::Service(Some("Out of hats".into())),
+        });
+        let said = "When?\n\nTides\n\nAt noon.\n\na\n\nb\n\nSo\n\nWhy?\n\na felt hat";
+        let square = ScreenSquareSource::conversation(2, "When?", &c);
+        let read = collect_screen_context(9, &[square]);
+        assert_eq!(read.sources[0].text, said);
+        // Nor is there one among what is compared.
+        let mut other = talk(ProviderId::Gemini);
+        exchange(&mut other, "When?", "At noon.");
+        let on_screen = [(1, &c), (2, &other)];
+        let on_screen = on_screen.map(|(id, c)| AiSquare::new(id, c, |_| false));
+        let summary = compare(&on_screen).unwrap();
+        assert_eq!(summary.shared, ["At noon."]);
+        assert_eq!(summary.differing, []);
+        let answers = consensus_prompt(&on_screen).unwrap().sources;
+        let answers: Vec<_> = answers.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(answers, ["# Tides\n\nAt noon.", "At noon."]);
     }
 
     #[test]
@@ -1999,7 +2425,19 @@ mod tests {
                 ProviderId::ChatGpt,
                 Ok((200, vec![Ok(begun.into()), Err(broke)]))
             ),
-            AiError::Network(shown())
+            AiError::Lost(shown())
+        );
+        // What nobody sees is not in it, nor does it hide a key.
+        let key = "sk-proj-abcdefghijklmnop1234".chars();
+        let hidden: String = key.flat_map(|c| [c, '\u{200b}']).collect();
+        let said = format!("\u{202e}Not a key:\n{hidden}\u{7}");
+        let error = serde_json::json!({"error": {"message": said}}).to_string();
+        assert_eq!(
+            failure(ProviderId::ChatGpt, answers(500, &error)),
+            AiError::Status {
+                status: 500,
+                message: Some(shown())
+            }
         );
     }
 }

@@ -272,7 +272,7 @@ impl Tabs {
         })
     }
 
-    /// Asks the last question in tab `tab` again, to which no answer came ([`AiConversation::retry`]):
+    /// Asks the last question in tab `tab` again, to which no whole answer came ([`AiConversation::retry`]):
     /// what the window has to send. Refused as [`Tabs::ask`] is.
     pub fn retry(&mut self, tab: TabKey, secrets: &dyn SecretLookup) -> Result<Ask, AskRefused> {
         self.talk(tab, |conversation, kept| conversation.retry(secrets, kept))

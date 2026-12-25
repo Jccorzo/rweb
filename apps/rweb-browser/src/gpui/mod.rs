@@ -60,8 +60,8 @@
 //!
 //! A tab can show a conversation with an AI service in place of a page ([`BrowserWindow::launch`]). The
 //! tab's `DocumentFlow` draws it as a document, and a footer below that has the field of the next
-//! question and says who gets what. Its header names the service and the first question: it has no
-//! address and no history. Each question is a request of its own, which goes on in the bar and behind
+//! question, says how the last one stands ([`crate::ai::Standing`]) and who gets what. Its header names
+//! the service and the first question: it has no address and no history. Each question is a request of its own, which goes on in the bar and behind
 //! another desk, and ends with what wanted it. A window that asks nothing has no network for this.
 //!
 //! The text of the squares beside it goes with a question typed there, but for those the user locked or
