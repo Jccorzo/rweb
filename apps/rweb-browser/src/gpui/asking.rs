@@ -62,7 +62,7 @@ use crate::bsp::TileRect;
 use crate::desks::StageMove;
 use crate::offer;
 use crate::providers::{AiService, ProviderId};
-use crate::synthesis::ContextRefused;
+use crate::synthesis::{ContextRefused, Selected};
 use crate::tab::BrowserTab;
 use crate::tabs::{Chip, ChipState, Goes, NotLaunched};
 use crate::web::TabKey;
@@ -83,8 +83,8 @@ const CHIP_GAP_PX: f32 = 4.0;
 /// How high all of the chips are at most: two rows of them. More of them scroll.
 const CHIPS_PX: f32 = 2.0 * CHIP_PX + CHIP_GAP_PX;
 
-/// The most bytes of a selection that is looked at to see whether it is a passage: one that is longer is
-/// none, whatever of it shows.
+/// The most bytes of a selection that is read to see what can be done with it. Of a longer one that is
+/// known, for nobody looks for that much, and it would be read in each frame.
 const MAX_MEASURED_BYTES: usize = 8 * 1024;
 
 /// The conversation in a tab's document view, as it was drawn there last.
@@ -591,22 +591,24 @@ impl BrowserWindow {
         if self.tabs.is_off_limits(id) {
             return Some(Offer::Locked);
         }
-        self.has_passage(id, cx).then(|| Offer::Passage {
-            ask: self.asks_at(id).map(|(_, service)| service),
-            search: self.services.registry.search(),
-        })
+        let selected = self.selected(id, cx);
+        let ask = self.asks_at(id).map(|(_, service)| service);
+        let ask = ask.filter(|_| selected.can_be_asked_about());
+        let search = selected.can_be_looked_for();
+        let search = search.then(|| self.services.registry.search());
+        (ask.is_some() || search.is_some()).then_some(Offer::Passage { ask, search })
     }
 
-    /// Whether a passage is selected in the document that tab `id` shows, which can go to a service. The
-    /// models have it read ([`crate::tabs::Tabs::has_passage`]).
-    fn has_passage(&self, id: TabKey, cx: &App) -> bool {
+    /// What can be done with what is selected in the document that tab `id` shows. The models have it read
+    /// ([`crate::tabs::Tabs::selected`]).
+    fn selected(&self, id: TabKey, cx: &App) -> Selected {
         let ui = self.ui.get(&id).filter(|ui| ui.shows_document());
         let flow = ui.map(|ui| ui.document.read(cx).flow());
         let range = flow.and_then(|flow| flow.selection().non_empty());
         let (Some(flow), Some(range)) = (flow, range) else {
-            return false;
+            return Selected::TooShort;
         };
-        self.tabs.has_passage(id, || {
+        self.tabs.selected(id, || {
             let blocks = flow.index().blocks.iter().enumerate();
             let blocks = blocks.take(range.end().block + 1).skip(range.start().block);
             let mut length = 0;
@@ -614,10 +616,10 @@ impl BrowserWindow {
                 let part = range.block_range(block, flat.text.len() as u32);
                 length += part.map_or(0, |part| part.len());
                 if length > MAX_MEASURED_BYTES {
-                    return String::new();
+                    return None;
                 }
             }
-            flow.selected_passage()
+            Some(flow.selected_passage())
         })
     }
 
@@ -630,12 +632,14 @@ impl BrowserWindow {
     /// Whether the user can ask about what is selected in the active square.
     pub(super) fn can_ask_selection(&self, cx: &App) -> bool {
         let id = self.front();
-        id.is_some_and(|id| self.has_passage(id, cx) && self.asks_at(id).is_some())
+        let can = |id| self.selected(id, cx).can_be_asked_about() && self.asks_at(id).is_some();
+        id.is_some_and(can)
     }
 
     /// Whether they can look for it.
     pub(super) fn can_search_selection(&self, cx: &App) -> bool {
-        self.front().is_some_and(|id| self.has_passage(id, cx))
+        let can = |id| self.selected(id, cx).can_be_looked_for();
+        self.front().is_some_and(can)
     }
 
     /// Asks an AI service about the passage selected in the active square, in the conversation beside it
@@ -668,7 +672,7 @@ impl BrowserWindow {
         };
         let quote = || document.read(cx).selected_passage();
         let prompt = match self.tabs.passage(id, quote) {
-            Ok(prompt) => prompt,
+            Ok(passage) => passage.asked(""),
             // As above.
             Err(ContextRefused::SquareLocked) => return,
             Err(why) => return self.say(id, why.to_string(), cx),
@@ -785,7 +789,7 @@ impl BrowserWindow {
                         cx.listener(move |this, _, _, cx| this.ask_about(id, Some(service), cx)),
                     )
                 }))
-                .child({
+                .children(search.map(|search| {
                     let says = match search {
                         // The user's own has no name but that.
                         ProviderId::Custom => search.name().to_owned(),
@@ -793,7 +797,7 @@ impl BrowserWindow {
                     };
                     chrome_button("offer-search", says.clone(), says, colors)
                         .on_click(cx.listener(move |this, _, _, cx| this.search_for(id, cx)))
-                }),
+                })),
         };
         row.into_any_element()
     }
@@ -811,8 +815,8 @@ enum Offer {
     Passage {
         /// To ask this service about it, if one can be asked.
         ask: Option<ProviderId>,
-        /// To look for it with this search.
-        search: ProviderId,
+        /// To look for it with this search, unless it is too long for one.
+        search: Option<ProviderId>,
     },
 }
 
