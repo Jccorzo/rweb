@@ -453,10 +453,11 @@ its hash, its build identity and its size.
 
 A module holds what its pages reach, and what every page needs: the SDK's runtime, the view's
 producer and its tree with the rules of `docs/VIEW.md`, and an allocator. What sends the rows of
-lists as uses of templates comes with `rweb::ui::list`. The words for what is wrong with an input or
-a render (`rweb::guest::GuestFault`) are in no module: a guest gives up with a number, and they are
-made where a fault is shown. `tools/rweb-guest-build/tests/size.rs` holds the modules of the
-workspace to a bound.
+lists as uses of templates comes with `rweb::ui::list`. No module holds what puts its faults into
+words (`rweb::guest::GuestFault`): a guest gives up with a number, and the words are made where a
+fault is shown. A page that takes props or calls a server function does bring the words of the
+errors of what decodes them. `tools/rweb-guest-build/tests/size.rs` holds each module of the
+workspace to a bound of its own.
 
 The SDK's guest needs the start record's `route` and `params` fields and gives up without
 them; a missing `origin`, `grants` or `input` reads as empty.

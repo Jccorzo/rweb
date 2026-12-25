@@ -205,7 +205,7 @@ impl fmt::Debug for GuestPageDef {
 /// Why a guest gives up (its export returns [`GuestFault::code`]).
 ///
 /// Its words are made when it is shown, which a guest never does: a module that sends the code
-/// alone holds none of them.
+/// alone does not hold what makes them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GuestFault {
     /// The input does not decode, or is not what the call expects.
