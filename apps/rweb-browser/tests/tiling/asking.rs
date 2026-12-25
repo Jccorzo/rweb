@@ -3062,6 +3062,52 @@ async fn a_passage_goes_though_the_chip_of_its_page_is_off(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+async fn several_lines_about_a_passage_stop_an_answer_and_go_without_its_page(
+    cx: &mut TestAppContext,
+) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
+    resize(&h, cx, 1400., 900.);
+    let says = ["A felt hat keeps the rain out.", "It costs 4711."];
+    let page = document(&h, cx, &server, "/hats", &says).await;
+    let (tab, _part) = answered(&h, cx, &service, "When?", "At noon").await;
+    click_chip(&h, cx, tab, page);
+    assert!(chip(&h, cx, tab, page).unwrap().starts_with("Does not go"));
+    // While it answers a passage goes elsewhere.
+    click_row(&h, cx, tab, "stop-answer");
+    select(&h, cx, page, "A felt hat");
+    click_row(&h, cx, page, "offer-ask");
+    let part = service.answers(200);
+    click_row(&h, cx, tab, "ask-again");
+    part.send(&chat("At six"));
+    shows(&h, cx, tab, "At six").await;
+    // The empty field asks about it already, whatever goes of the page.
+    let says = label(&h, cx, tab, "answer-stands").unwrap();
+    let enter = "Local is answering… Enter stops this answer and asks the next question.";
+    assert_eq!(says, enter);
+    let field = field_with_focus(&h, cx);
+    h.types(cx, "Is it warm,");
+    h.press(cx, "shift-enter", 1);
+    h.types(cx, "and dry?");
+    let of = "The passage you selected. Press to take it out. From ";
+    assert!(waits(&h, cx, tab).unwrap().starts_with(of));
+    assert_eq!(service.asked().len(), 2);
+    let sent = asks(&h, cx, &service, tab, "", "Both.").await;
+    part.0.closed().await;
+    assert!(sent.contains("Is it warm,\\nand dry?"), "{sent}");
+    assert!(sent.contains("A felt hat"), "{sent}");
+    assert!(!sent.contains("rain") && !sent.contains("4711"), "{sent}");
+    // It went, and the field is as it was. The conversation says that no square went.
+    assert_eq!(waits(&h, cx, tab), None);
+    assert_eq!(in_field(&h, cx, &field).0, "");
+    let there = said(&h, cx, tab);
+    assert!(
+        there.ends_with("Is it warm,\nand dry?\nA felt hat\nLocal\nBoth."),
+        "{there}"
+    );
+}
+
+#[gpui_kit::test]
 async fn a_long_passage_is_cut_and_not_looked_for(cx: &mut TestAppContext) {
     let (service, server) = (Service::start(), scripted::Server::default());
     let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));

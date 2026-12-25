@@ -997,7 +997,7 @@ changes, but not of each second.
 | It stands | What is said | What can be done |
 |---|---|---|
 | nothing has come yet | "Waiting for Claude…", after 5 seconds with the seconds | Stop |
-| the answer comes | "Claude is answering…", and with text in the field what Enter does | Stop |
+| the answer comes | "Claude is answering…", and what Enter does when it would ask something: with text in the field, or a passage that waits | Stop |
 | the user stopped it | "You stopped this answer." | Try again |
 | the service was not reached | whether to look at the connection or, for a service on this computer, where nothing answers | Try again |
 | the key is missing, or is none | the variable to set, and that nothing was sent | |
@@ -1250,7 +1250,7 @@ does in the active tab.
 | `secondary-t` | [The composer](#the-composer): search, ask, or open an address |
 | `secondary-k` | The same, where the page with the focus did not bind it |
 | `secondary-w` | Close tab |
-| `secondary-r` | Reload (retry after a failure). In a conversation [ask again](#conversations-and-answers), unless that drops an answer cut at its longest |
+| `secondary-r` | Reload (retry after a failure). In a conversation [try again](#conversations-and-answers), unless that drops an answer cut at its longest |
 | `secondary-.` | Stop |
 | `secondary-[`, `alt-left` | Back |
 | `secondary-]`, `alt-right` | Forward |
