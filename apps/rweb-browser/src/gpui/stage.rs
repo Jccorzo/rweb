@@ -15,7 +15,9 @@ use gpui_kit::{
 
 use super::BrowserWindow;
 use super::gestures::DRAGGED_OPACITY;
-use super::theme::{BAR_PX, DEVTOOLS_PX, FRAME_PX, HEADER_PX, INK, PAGE_TEXT_PX, PAPER, RAIL_PX};
+use super::theme::{
+    BAR_PX, DEVTOOLS_PX, FIND_PX, FRAME_PX, HEADER_PX, INK, PAGE_TEXT_PX, PAPER, RAIL_PX,
+};
 use super::tile::page_area_reporter;
 use crate::bsp::{StageFrameMode, StageLayout, TileRect};
 use crate::desks::{DockEdge, StageEffect, StageMove, StageRefused};
@@ -54,7 +56,7 @@ impl BrowserWindow {
     ) -> Result<(), StageRefused> {
         if let StageMove::Close(tab) = &mv {
             // Its history is kept, to have the tab again.
-            self.note_place(*tab, cx);
+            self.before_leaving(*tab, cx);
         }
         let before = Before {
             on_screen: self.tabs.desks().on_screen(),
@@ -105,7 +107,6 @@ impl BrowserWindow {
         }
         let front = self.front();
         if front != before.front {
-            self.close_find(cx);
             self.refocus = true;
             if front.is_none() || self.native_focus() != front {
                 self.release_native_focus();
@@ -161,15 +162,22 @@ impl BrowserWindow {
         self.tabs.desks().frame_mode(self.drag.pulls()) == StageFrameMode::FramedTiles
     }
 
-    /// Where the bar is in the window, at its edge ([`crate::desks::Desks::bar_edge`]), and the room it
-    /// leaves to the stage and to what is below that.
+    /// Where the bar is in the window, at its edge ([`crate::desks::Desks::bar_edge`]), and the room that
+    /// it, and the find row while find is open, leave to the stage and to what is below that.
     pub(super) fn bar_and_room(&self, window: &Window) -> (TileRect, TileRect) {
-        bar_at(window_rect(window), self.tabs.desks().bar_edge())
+        let (bar, rest) = bar_at(window_rect(window), self.tabs.desks().bar_edge());
+        let row = if self.find_is_open() {
+            FIND_PX.min(rest.h)
+        } else {
+            0.0
+        };
+        let room = TileRect::new(rest.x, rest.y + row, rest.w, rest.h - row);
+        (bar, room)
     }
 
     /// How high the devtools drawer is while the squares are framed: it gives way in a short window,
-    /// so that half of what the bar leaves is the squares', whose toolbars and prompts are the user's
-    /// to reach.
+    /// so that half of what the rows above leave is the squares', whose toolbars and prompts are the
+    /// user's to reach.
     pub(super) fn drawer_px(&self, window: &Window) -> f32 {
         if self.devtools.is_open() {
             DEVTOOLS_PX.min(self.bar_and_room(window).1.h / 2.0)
@@ -178,8 +186,8 @@ impl BrowserWindow {
         }
     }
 
-    /// Where the stage is in the window while the squares are framed: all of it but the bar and the
-    /// devtools drawer.
+    /// Where the stage is in the window while the squares are framed: all of it but the bar, the find
+    /// row and the devtools drawer.
     pub(super) fn stage_rect(&self, window: &Window) -> TileRect {
         let (_, room) = self.bar_and_room(window);
         let h = (room.h - self.drawer_px(window)).max(0.0);
@@ -226,7 +234,7 @@ impl BrowserWindow {
         self.layout = self.layout_now(window);
         // How high the stage can be at all, which the one square on it can not be more than.
         let most = px(self.bar_and_room(window).1.h);
-        let mut squares = Vec::new();
+        let mut pages = Vec::new();
         for id in self.tabs.desks().on_screen() {
             if let Some(rect) = self.layout.rects.get(&id) {
                 let at = TileRect::new(rect.x - stage.x, rect.y - stage.y, rect.w, rect.h);
@@ -234,9 +242,15 @@ impl BrowserWindow {
                     true => Place::Framed(at),
                     false => Place::Alone { width: at.w, most },
                 };
-                squares.push(self.render_square(id, place, window, cx));
+                pages.push((id, place, self.render_page(id, window, cx)));
             }
         }
+        // What the pages show now is searched before the browser's rows say what was found.
+        self.search_stage(cx);
+        let squares: Vec<AnyElement> = pages
+            .into_iter()
+            .map(|(id, place, page)| self.render_square(id, place, page, window, cx))
+            .collect();
         div()
             .id("stage")
             .test_support()
@@ -255,24 +269,23 @@ impl BrowserWindow {
             .into_any_element()
     }
 
-    /// The square of tab `id`: the rows of the browser about it, and its page. Its id never says how the
+    /// The square of tab `id`: the rows of the browser about it, and its `page`. Its id never says how the
     /// squares lie, so that what GPUI keeps of a page by its id stays when the stage changes.
     fn render_square(
         &mut self,
         id: TabKey,
         place: Place,
+        page: AnyElement,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let colors = self.colors();
         let active = id == self.active_id();
-        let page = self.render_page(id, window, cx);
         let width = match place {
             Place::Framed(at) => at.w - 2.0 * FRAME_PX,
             Place::Alone { width, .. } => width,
         };
         let prompt = self.render_prompt(id, width, window, cx);
-        let find = active.then(|| self.render_find(cx)).flatten();
         let focus = self.ui.get(&id);
         let focus = focus.map(|ui| (ui.square_focus.clone(), ui.page_focus.clone()));
         let (square, area) = focus.unzip();
@@ -303,7 +316,6 @@ impl BrowserWindow {
             .children(prompt)
             .children(self.render_grants(id, cx))
             .children(self.render_notice(id, cx))
-            .children(find)
             .child(
                 div()
                     .id("page")

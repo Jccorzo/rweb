@@ -13,10 +13,7 @@ use super::*;
 
 /// What is looked for.
 fn query(h: &Harness, cx: &mut TestAppContext) -> String {
-    h.update(cx, |w, _| match w.find_bar() {
-        FindBar::Open { query, .. } => query.clone(),
-        FindBar::Closed => panic!("find is open"),
-    })
+    super::find::query(h, cx).expect("find is open")
 }
 
 /// Which of cut, copy, paste and select all are offered.

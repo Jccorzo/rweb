@@ -461,7 +461,8 @@ document's are, whether the page runs as a guest or on its server.
 - **Text.** A paragraph or heading is one text, laid out with the document view's shaping, line
   breaking and painting (`FLOW.md`): a word is broken over lines where a document's is, across
   its styles. White space is as in HTML. A heading takes a size from its level, relative to the text
-  around it, unless the page sets one. The text of a page cannot be selected or found.
+  around it, unless the page sets one. The text of a page can be found ([Find and copy](#find-and-copy)),
+  not selected.
 - **Links.** A click on a link, or Enter or Space on one with the focus, is followed by the browser
   as a document's link is, by the same call (`BrowserTab::follow_link`): the same checks, the same
   place in the history, another site as another site. The page is told nothing, not even that there
@@ -543,8 +544,8 @@ always does, and changes while you look.
 ## Chrome
 
 From the top of the window, where one tab shows. Where a [stage](#desks-and-the-stage) has several
-squares on screen, each has its own header, prompts, notice and page area, the active one has the
-find bar, and the bar and the devtools drawer are the window's.
+squares on screen, each has its own header, prompts, notice and page area, and the bar, the find row and
+the devtools drawer are the window's.
 
 1. **Bar.** The desks, a dot each, the one in front a longer one; then the tabs of that desk, a pill
    each, with the host and path (an HTML page's own title) and a button that closes it; and `+`. The
@@ -556,15 +557,20 @@ find bar, and the bar and the devtools drawer are the window's.
    stage or puts it back as it was, or gives the active square all of it; and `···`, which opens the [menu](#commands). The bar is
    above the stage at first. The user drags it below that or beside it, as a rail, or has a command put it
    there.
-2. **Header.** One row, as high whatever it shows. Back, forward and reload, which show while the
+2. **Find row**, while find is open, which only the user closes: a field, what was found, previous,
+   next and close. It is above the stage, and beside the bar where that is a rail. See
+   [Find and copy](#find-and-copy).
+3. **Header.** One row, as high whatever it shows. Back, forward and reload, which show while the
    pointer is on the header or the keyboard has them, and stop in the place of reload while something
-   loads; the URL bar; the lock (nothing of a locked page goes to a service); a
+   loads; the URL bar; while find is open, how much it found in this square (`3 hits`, or `2 of 3`, or
+   that it was `not searched`); the lock (nothing of a locked page goes to a service); a
    button that shows this square alone, or, when it is alone, puts the stage back as it was before or
    brings the tabs in the bar beside it; and one that puts the square in the bar. Of several squares the active one has the header that is easiest to
    read. In a narrow one parts are left out, one after the other (`rweb_browser::header::HeaderRoom`):
    the button for the bar, that for the square alone, the path, back, forward and reload, the security
-   state. The badge, the host as far as it goes, and the lock are always there.
-3. **URL bar.** Shows which engine shows the page (a badge, `Rust` or `HTML`), the security
+   state. What find found takes its room from the path, and is left out with it. The badge, the host as
+   far as it goes, and the lock are always there.
+4. **URL bar.** Shows which engine shows the page (a badge, `Rust` or `HTML`), the security
    state (`https`, or `dev http` for plain HTTP to loopback), the host in bold and the path
    after it. The badge is derived from the tab each time it is drawn. Clicking it opens a
    popover naming the engine (`Rust page, shown by the Rust engine` or `HTML page, shown by the
@@ -580,13 +586,11 @@ find bar, and the bar and the devtools drawer are the window's.
      a line along the header's lower edge that says how far it has come.
    - `Failed { error }`: why the load failed or the page was blocked, on one line in the place of the
      path, with Retry where there is room.
-4. **Permission prompt and pills** (see below).
-5. **Notice line.** Says that the site was updated and the page loaded again, or that the page
+5. **Permission prompt and pills** (see below).
+6. **Notice line.** Says that the site was updated and the page loaded again, or that the page
    is out of date (see [Guest pages](#guest-pages), Stale); why a page's module did not run;
    that an address opened in the system browser; that an HTML page's navigation or frame was
    not allowed.
-6. **Find bar**, while open. It closes when the tab goes to another page or another tab becomes the
-   active one, and what it marked in the page goes with it.
 7. **Page area.** Documents scroll, their text in a column of at most 820 pixels; interactive pages are laid out in the area's flow, and scroll
    when they are taller ([Scrolling](#scrolling)); scenes fill it. An interactive page's renders arrive as view batches (a snapshot, then patches),
    which the tab applies to its tree (`rweb_runtime::view::ViewReader`) within the format's
@@ -651,13 +655,15 @@ browser's (`rweb_browser::scroll::Scrolls`): the page is not told, and cannot as
   where the view is while there is more than it shows; it cannot be dragged.
 - **The focus.** What gets the focus with the keyboard is brought into view, by the least it takes;
   so is a text field typed in after it was scrolled away. What the pointer pressed stays under it.
+- **Find.** A match gone to is brought into view in the same way, once: whoever scrolls away from it is
+  left there.
 - **Scroll containers** (`docs/VIEW.md`, section 16) scroll what is in them, up and down or from
   side to side. The wheel moves the innermost one under the pointer that scrolls its way and is
   not at its end, so at its end the next turn moves what is around it. The keys above do the same
   from what has the focus outwards; they move only what scrolls up and down. A container that
   holds more than it shows, and shows nothing that takes the focus, takes it itself, so it can be
-  reached and scrolled with the keyboard, Space included. The focus is brought into view in every
-  container around it. Where a container is scrolled to is not kept in the history.
+  reached and scrolled with the keyboard, Space included. The focus, or a match, is brought into view in
+  every container around it. Where a container is scrolled to is not kept in the history.
 - **History.** The place is kept when the page is left, and restored when the user goes back or
   forward to it, in its history entry, as a document's is. Any other visit begins at the top. In a
   page with long lists the place is a row and not a number of pixels.
@@ -708,7 +714,7 @@ tab comes back. The rules are in [`WEBVIEW.md`](WEBVIEW.md#in-the-browser).
 On macOS:
 
 - The window tells each web view where its tab's page area is on every frame, and moves it only
-  when the area or the display's scale changed: window resizes, a square's new size, the find bar,
+  when the area or the display's scale changed: window resizes, a square's new size, the find row,
   prompts and the devtools drawer change the area, never cover it. What is clipped of an area does
   not count.
 - Nothing is drawn over a page area but an [overlay](#overlays) of the browser's, and what the user drags,
@@ -837,11 +843,11 @@ screen, on whatever desk it is.
 closed, web views shown and hidden, timers set, a search result loaded.
 
 - **Drawing.** Every tab on screen is one square, with its header, its prompts and its page. One alone
-  fills all that the bar leaves of the window, as [Chrome](#chrome) says. Several are framed, where
+  fills all that the bar and the find row leave of the window, as [Chrome](#chrome) says. Several are framed, where
   `Desks::layout` says (`BrowserWindow::stage_layout` in the window). That is worked out from the window's
-  size and not measured, so the first frame after a move is right. The devtools drawer is below the stage
-  and takes at most half of what the bar leaves, so that in a short window too the headers and prompts
-  are there.
+  size and not measured, so the first frame after a move is right. The find row is above the stage and
+  has a fixed height. The devtools drawer is below it and takes at most half of what these leave, so that
+  in a short window too the headers and prompts are there.
 - **The bar** has a fixed height, or a fixed width as a rail (`Desks::bar_edge` says at which edge it is).
   Its pills are as wide as their titles, up to a limit, and as the rail; a title that does not fit is cut.
   Where there are more than fit they scroll, and the rest of the bar stays in sight. The pill of the
@@ -902,7 +908,8 @@ closed, web views shown and hidden, timers set, a search result loaded.
   The page does not scroll for that, and stays where it was read. A dialog that opened in a
   square that is not active stays in it and gets the focus when the square is made active, unless the
   user goes to something in it themselves. Text that an input method was composing stands as it is when
-  the field loses the focus.
+  the field loses the focus. While the user types in the find row no move of the stage takes the focus
+  from it.
 - **From the keyboard.** `secondary-alt` and an arrow go to the square on that side of the active one, and
   `secondary-alt-enter` shows it alone and then puts the stage back, as a double click on its header does.
   `secondary-d` docks the active one of several squares; beside one alone, or on an empty stage, it brings
@@ -1026,23 +1033,50 @@ open dialog (one file, at most 4 MiB, as text).
 
 ## Find and copy
 
-`secondary-f` opens find for documents. Matches are counted as you type; enter and shift-enter
-(or the arrow buttons) go to the next and previous match, the first being the one nearest where
-you are reading. `secondary-c` copies the document's selection.
+`secondary-c` copies the selection of a document. `secondary-f` opens find, or gives its field the focus
+when it is open. What the field holds from before is selected, and is searched for at once when find
+opens.
 
-For a [stage](#desks-and-the-stage) there is one query for every square on screen (`Tabs::stage_find`,
-moved by `Tabs::apply_find`; the window has no bar for it yet), which finds characters whatever their
-case. Documents are searched by the document view, and interactive pages by `find::find_in_page`: in
-the texts the page shows, a paragraph's as one, and not in what is closed or what the user typed.
-HTML pages and scenes are not searched.
+There is one query for every square on the [stage](#desks-and-the-stage). It is looked for in each
+document and each interactive page on screen, whatever the case of the letters, and all that is found is
+marked.
 
-`Tabs::to_search` says which squares are still to be searched: those not searched for the query
-yet, and those where what shows may have changed since (another page, more of a page that comes in
-parts, an interactive page that drew, a part of it that was opened). The window answers each with
-what it found, or with `None` for a square that shows nothing it can search. That square counts for
-nothing, and is not asked for again until it changes. `Tabs::found_in` and `Tabs::find_label` count
-what was found in what the squares show now; a search that ends when its query, its square or its
-page is gone counts for nothing.
+- **What was found.** The find row says `3 of 7` where one square is on screen, or `7 hits` while none
+  is the current one; with several squares it says `3 of 7 hits · 2 squares`, counted through them in
+  their order. Each header says it of its own square: `2 of 3` where the current hit is, on a ground of
+  its own, and `3 hits` elsewhere. Without a hit (`No hits`) the buttons for the next and the previous
+  one do nothing.
+- **What was not searched.** Find sees neither into an HTML page nor into a 3D scene. The header of such a
+  square says `not searched`, and the row adds how many there are, `2 web pages not searched`, so that
+  nobody takes them for pages without a hit. Where nothing else is on screen it says `This page cannot be
+  searched.` A tab without a page is none that was left out.
+- **While the user types** the active square goes to its first match from where they are reading, or to
+  the first of all when there is none from there on. No other square scrolls.
+- **Enter and shift-enter** in the field, or the buttons of the row, go to the next and the previous
+  match, through the squares in their order and round. The square it is in scrolls to it, the active one
+  stays the active one, and the focus stays in the field. There is one current match on the whole stage: a
+  document's own keys for the next and the previous one (`secondary-g`, `secondary-shift-g`) move the
+  same.
+- **It stays open** until the user closes it, with escape or the button of its row. What comes on the
+  stage meanwhile is searched too: another page, another tab, another desk, more of a page that comes in
+  parts, an interactive page that changed. The current match stays that while it is still in the page, in
+  the same place of its text, and nothing scrolls for a page that changed. What find marked goes when it
+  closes, in every tab, and the focus goes back to where it was in the active square if the field had it.
+
+In an interactive page find looks through the texts the page shows: each paragraph, heading and block of
+code as one, each text that is by itself, the options of a select or of a group of radio buttons, and the
+description of a picture that has no source. Not in what is closed, what the user typed or what stands
+for an image that does not show; of a long list, in the rows that are there. The marks are drawn behind
+the text in a document's colours and move nothing on the page. The page is not told of any of it, but is
+asked for the rows of a long list that find scrolls to, as for any others.
+
+The model of it needs no window. `Tabs::stage_find` is the query with what was found, moved by
+`Tabs::apply_find`; `find::find_in_page` searches a page. `Tabs::to_search` says which squares are still
+to be searched: those not searched for the query yet, and those where what shows may have changed since.
+The window answers each with what it found, or with `None` for a square that shows nothing it can search,
+which is not asked for again until it changes. `Tabs::found_in` and `Tabs::find_label` count what was
+found in what the squares show now, and `Tabs::find_step` says which match is next; a search that ends
+when its query, its square or its page is gone counts for nothing.
 
 ## Devtools
 
@@ -1141,7 +1175,8 @@ to a page, or to its URL bar, it does in the active tab.
 | `secondary-[`, `alt-left` | Back |
 | `secondary-]`, `alt-right` | Forward |
 | `secondary-l` | Focus the URL bar |
-| `secondary-f` | Find in page |
+| `secondary-f` | Find in every page on the stage |
+| `enter`, `shift-enter` | While typing in the find row: the next match, the previous one |
 | `secondary-alt-i`, `f12` | Devtools |
 | `secondary-?` | The sheet of shortcuts |
 | `secondary-d` | Put the active one of several squares in the bar; beside one alone, bring back the tab put away last, to where it stood |

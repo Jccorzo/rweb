@@ -22,7 +22,7 @@ use core::cmp::Ordering;
 
 use rweb::doc::{DocBlock, Document};
 
-use crate::flat::{DocIndex, SegmentKind, clip_block, plain_text_of};
+use crate::flat::{DocIndex, SegmentKind, clip_block, moved_block, plain_text_of};
 use crate::units::Lu;
 
 /// A position in a document: a block and a byte offset into its text, on a grapheme boundary.
@@ -200,24 +200,22 @@ impl Selection {
         let Self::Active { range, unit, .. } = self else {
             return;
         };
-        let touches = |p: DocPos| old.contains(&p.block);
-        if touches(range.anchor)
-            || touches(range.focus)
-            || touches(unit.anchor)
-            || touches(unit.focus)
-        {
-            *self = Self::None;
-            return;
-        }
-        let shift = |p: &mut DocPos| {
-            if p.block >= old.end {
-                p.block = p.block - old.len() + new_len;
+        let ends = [
+            &mut range.anchor,
+            &mut range.focus,
+            &mut unit.anchor,
+            &mut unit.focus,
+        ];
+        let mut stays = true;
+        for p in ends {
+            match moved_block(p.block, &old, new_len) {
+                Some(block) => p.block = block,
+                None => stays = false,
             }
-        };
-        shift(&mut range.anchor);
-        shift(&mut range.focus);
-        shift(&mut unit.anchor);
-        shift(&mut unit.focus);
+        }
+        if !stays {
+            *self = Self::None;
+        }
     }
 }
 

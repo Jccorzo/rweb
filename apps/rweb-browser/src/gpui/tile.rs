@@ -53,6 +53,8 @@ impl BrowserWindow {
             return div().into_any_element();
         };
         let view = tab.render_after(drawn);
+        // Drawing may have changed it.
+        let revision = tab.revision();
         // The page's context: a running guest's, or the runtime tab's.
         let runtime_ctx = tab.page_context();
         if tab.has_tasks() {
@@ -66,6 +68,7 @@ impl BrowserWindow {
         let (Some(tab), Some(ui)) = (self.tabs.tab(id), self.ui.get_mut(&id)) else {
             return div().into_any_element();
         };
+        ui.drawn = Some(revision);
         let (page, output, banner) = match view {
             PageView::Blank => {
                 ui.scene = None;
@@ -188,6 +191,9 @@ impl BrowserWindow {
                 // goes before what had it.
                 self.focus_asked(id, window, cx);
                 self.sync_focus(id, &frame, window, cx);
+                // What is found in it is marked as its texts are drawn.
+                self.search_page(id, &frame, cx);
+                let finding = self.find_is_open();
                 let (Some(tab), Some(ui)) = (self.tabs.tab(id), self.ui.get_mut(&id)) else {
                     return div().into_any_element();
                 };
@@ -198,6 +204,7 @@ impl BrowserWindow {
                     .scrolls
                     .get_or_insert_with(|| scroll::PageScrolls::new(restore));
                 scrolls.sync(&frame);
+                scrolls.finding(finding);
                 let focused = ui.inputs.focused(window, cx);
                 let focused = focused.or_else(|| ui.focus.node(window, cx));
                 let focus_shows = window.last_input_was_keyboard();
@@ -219,6 +226,7 @@ impl BrowserWindow {
                     overs: &ui.overs,
                     tips: &ui.tips,
                     tip,
+                    found: finding.then_some((&ui.marks[..], ui.at_mark)),
                 };
                 let around = scroll::Around {
                     scrolls: scrolls.clone(),
@@ -512,6 +520,8 @@ impl BrowserWindow {
         let colors = self.colors();
         let desks = self.tabs.desks();
         let mut buttons = Vec::new();
+        // The path gives way to how much find found here.
+        buttons.extend(self.render_hits(id).filter(|_| room.has(HeaderPart::Path)));
         let locked = desks.is_locked(id);
         let says = match locked {
             true => "Unlock this page",

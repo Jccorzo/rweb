@@ -29,14 +29,19 @@
 //! mode, same document), the ticket carries the old matches and [`search`] only re-checks their
 //! starts: every occurrence of the longer query starts where the shorter one occurred.
 //!
-//! A document that grows at its end keeps what was found in it: [`Finder::grow`] adds the matches
-//! of the new blocks. A query that was still pending then has a new ticket, over all of it.
+//! Results come without a current match: whoever goes to one says which ([`Finder::go_to`],
+//! [`Finder::step`]), so matches can also be marked and nothing more.
+//!
+//! A document that changes is searched again. One that grows at its end keeps what was found in it:
+//! [`Finder::grow`] adds the matches of the new blocks. After any other change ([`Finder::remap`]) the
+//! current match is the same one if its block stayed, and none otherwise. A query that was still
+//! pending then has a new ticket, over all of the document.
 
 use core::ops::Range;
 
 use memchr::memmem;
 
-use crate::flat::{DocIndex, FlatBlock};
+use crate::flat::{DocIndex, FlatBlock, moved_block};
 
 /// What counts as the same text. See the module documentation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -117,7 +122,7 @@ pub enum FindState {
         document: u64,
         /// The matches, in document order.
         matches: Vec<FindMatch>,
-        /// The current match.
+        /// The current match: none until one is gone to.
         current: Option<usize>,
     },
 }
@@ -142,6 +147,11 @@ impl Finder {
     /// The state.
     pub fn state(&self) -> &FindState {
         &self.state
+    }
+
+    /// Changes with every query that is started or cleared.
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// The matches shown (the pending query's predecessor's while it runs).
@@ -217,26 +227,20 @@ impl Finder {
     }
 
     /// Takes the results of the newest ticket; results of any other are [`Stale`] and change
-    /// nothing. The current match starts at the first match at or after `from` (a block, for
-    /// "the first match from the top of the viewport").
-    pub fn apply(&mut self, results: FindResults, from: usize) -> Result<(), Stale> {
+    /// nothing. None of the matches is the current one.
+    pub fn apply(&mut self, results: FindResults) -> Result<(), Stale> {
         let FindState::Pending { ticket, .. } = &self.state else {
             return Err(Stale);
         };
         if results.generation != self.generation || ticket.generation != results.generation {
             return Err(Stale);
         }
-        let current = if results.matches.is_empty() {
-            None
-        } else {
-            Some(results.matches.partition_point(|m| m.block < from) % results.matches.len())
-        };
         self.state = FindState::Ready {
             query: ticket.query.clone(),
             options: ticket.options,
             document: results.document,
             matches: results.matches,
-            current,
+            current: None,
         };
         Ok(())
     }
@@ -262,6 +266,65 @@ impl Finder {
                 let (query, options) = (ticket.query.clone(), ticket.options);
                 self.begin(&query, options, document)
             }
+        }
+    }
+
+    /// The document changed: blocks `old` were replaced by `new_len` others, `index` is what it has
+    /// now, and `document` is its new generation. A query with its matches is searched for again, and
+    /// its current match stays the same one; there is none if its block was one of those replaced. For
+    /// a query whose results are pending, the ticket to run in its place.
+    pub fn remap(
+        &mut self,
+        index: &DocIndex,
+        old: Range<usize>,
+        new_len: usize,
+        document: u64,
+    ) -> Option<FindTicket> {
+        match &mut self.state {
+            FindState::Idle => None,
+            FindState::Ready {
+                query,
+                options,
+                document: searched,
+                matches,
+                current,
+            } => {
+                let kept = current.take().and_then(|c| {
+                    let m = matches.get(c)?;
+                    let block = moved_block(m.block, &old, new_len)?;
+                    Some((block, m.range.start))
+                });
+                matches.clear();
+                search_blocks(index, 0, query, options.case, matches);
+                *current = kept.and_then(|at| {
+                    let found = matches.binary_search_by_key(&at, |m| (m.block, m.range.start));
+                    found.ok()
+                });
+                *searched = document;
+                None
+            }
+            FindState::Pending { ticket, .. } => {
+                let (query, options) = (ticket.query.clone(), ticket.options);
+                self.begin(&query, options, document)
+            }
+        }
+    }
+
+    /// The first match at or after block `from`, or else the first of all.
+    pub fn first_from(&self, from: usize) -> Option<usize> {
+        let matches = self.matches();
+        let at = matches.partition_point(|m| m.block < from);
+        (!matches.is_empty()).then(|| at % matches.len())
+    }
+
+    /// Makes match `to` the current one: none is with `None`, or when there is no such match. While
+    /// results are pending there is none to go to.
+    pub fn go_to(&mut self, to: Option<usize>) {
+        if let FindState::Ready {
+            matches, current, ..
+        } = &mut self.state
+        {
+            *current = to.filter(|n| *n < matches.len());
         }
     }
 

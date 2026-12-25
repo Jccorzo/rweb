@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::rc::Rc;
 
 use gpui_kit::{
@@ -37,9 +38,13 @@ const CODE_SCALE: f32 = 0.875;
 /// covers (0 for the first: a part on two lines has two) and that rectangle's size.
 type Over = Box<dyn Fn(usize, gpui_kit::Size<Pixels>) -> AnyElement>;
 
+/// What is told where the current mark is, in the window.
+type OnCurrent = Box<dyn Fn(Bounds<Pixels>, &mut Window, &mut App)>;
+
 /// A paragraph or heading as one element: its text takes the font, size, line height and
 /// colour of the element around it, wraps to its width as one flow, and is as high as its
-/// lines. An element may be laid over a run (a link's, say), wherever the run's text lands.
+/// lines. An element may be laid over a run (a link's, say), wherever the run's text lands, and
+/// parts of the text may be marked, as a document marks what was found in it.
 /// The element has no role of its own for assistive technology: the one around it says what it
 /// is.
 pub struct TextView {
@@ -48,6 +53,9 @@ pub struct TextView {
     heading: Option<u8>,
     sized: bool,
     over: Vec<(usize, Over)>,
+    marks: Vec<Range<u32>>,
+    current: Option<usize>,
+    on_current: Option<OnCurrent>,
 }
 
 impl TextView {
@@ -64,6 +72,9 @@ impl TextView {
             heading,
             sized: false,
             over: Vec::new(),
+            marks: Vec::new(),
+            current: None,
+            on_current: None,
         }
     }
 
@@ -83,6 +94,33 @@ impl TextView {
         over: impl Fn(usize, gpui_kit::Size<Pixels>) -> AnyElement + 'static,
     ) -> Self {
         self.over.push((run, Box::new(over)));
+        self
+    }
+
+    /// Marks `ranges` (bytes of the whole text, its runs joined) in the colours of a document's
+    /// find matches, the one at `current` as the current match. They are painted behind the text,
+    /// over the background of code in it and over what [`TextView::over`] lays, and move nothing.
+    /// A range that goes past the text's end marks nothing.
+    #[must_use]
+    pub fn marks(
+        mut self,
+        ranges: impl IntoIterator<Item = Range<u32>>,
+        current: Option<usize>,
+    ) -> Self {
+        self.marks = ranges.into_iter().collect();
+        self.current = current;
+        self
+    }
+
+    /// Tells `on_current` where the current one of the [`marks`](TextView::marks) is, for whoever
+    /// scrolls to it: with each frame before anything is painted, its first rectangle in the window.
+    /// Nothing is told while no mark is the current one.
+    #[must_use]
+    pub fn on_current(
+        mut self,
+        on_current: impl Fn(Bounds<Pixels>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_current = Some(Box::new(on_current));
         self
     }
 
@@ -177,7 +215,9 @@ impl Element for TextView {
         window: &mut Window,
         cx: &mut App,
     ) -> Vec<AnyElement> {
-        if self.over.is_empty() {
+        let current = self.current.and_then(|c| self.marks.get(c)).cloned();
+        let told = self.on_current.as_ref().zip(current);
+        if self.over.is_empty() && told.is_none() {
             return Vec::new();
         }
         let l = self
@@ -198,6 +238,12 @@ impl Element for TextView {
                 );
                 out.push(el);
             }
+        }
+        if let Some((on_current, range)) = told
+            && let Some(r) = l.rects(range).first()
+        {
+            let at = bounds.origin + point(to_px(r.x), to_px(r.y));
+            on_current(Bounds::new(at, size(to_px(r.w), to_px(r.h))), window, cx);
         }
         out
     }
@@ -221,10 +267,14 @@ impl Element for TextView {
             .0
             .borrow_mut()
             .layout(&self.text, theme, Some(width));
-        l.paint(&mut GpuiPainter {
+        let marks: Vec<(Range<u32>, Color)> = (self.marks.iter().enumerate())
+            .map(|(i, range)| (range.clone(), theme.colors.found(self.current == Some(i))))
+            .collect();
+        let mut painter = GpuiPainter {
             window,
             origin: bounds.origin,
             images: &HashMap::new(),
-        });
+        };
+        l.paint(&marks, &mut painter);
     }
 }
