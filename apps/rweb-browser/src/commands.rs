@@ -25,13 +25,16 @@ pub enum StageCommand {
     NextTab,
     /// Goes to the tab before it, and before the first one to the last.
     PreviousTab,
-    /// Docks the active square, or brings a tab back from the bar.
+    /// Docks the active one of several squares, or brings the tab back that was put in the bar last.
     DockOrPull,
+    /// Brings that tab back, however many squares there are.
+    BringBackLast,
     /// Docks all other squares.
     Alone,
-    /// Brings tabs from the bar while there is room for them.
+    /// Puts the stage back as it was before one square had it alone, or brings tabs from the bar while
+    /// there is room for them.
     Spread,
-    /// Docks all other squares, or, when there is none, brings tabs from the bar.
+    /// Docks all other squares, or, when there is none, does what `Spread` does.
     AloneOrSpread,
     /// Spreads the squares evenly.
     Balance,
@@ -87,6 +90,7 @@ impl StageCommand {
             Self::NextTab => desks.to_step(true),
             Self::PreviousTab => desks.to_step(false),
             Self::DockOrPull => desks.dock_or_pull(),
+            Self::BringBackLast => desks.bring_back_last(),
             Self::Alone => square.map(StageMove::Solo),
             Self::Spread => Some(StageMove::Spread),
             Self::AloneOrSpread => desks.solo_or_spread(square?),
@@ -122,9 +126,9 @@ mod tests {
     use super::*;
 
     use StageCommand::{
-        AddDesk, Alone, AloneOrSpread, Balance, BarAt, Carry, DockOrPull, GoTo, Lock, Narrower,
-        NextSquare, NextTab, OneSquare, PreviousTab, Shorter, ShowDesk, Spread, Taller, TwoSquares,
-        Unlock, Wider,
+        AddDesk, Alone, AloneOrSpread, Balance, BarAt, BringBackLast, Carry, DockOrPull, GoTo,
+        Lock, Narrower, NextSquare, NextTab, OneSquare, PreviousTab, Shorter, ShowDesk, Spread,
+        Taller, TwoSquares, Unlock, Wider,
     };
 
     const SIDES: [SplitSide; 4] = [
@@ -146,7 +150,8 @@ mod tests {
         let mut all = vec![NextSquare];
         all.extend(SIDES.map(GoTo));
         all.extend([NextTab, PreviousTab]);
-        all.extend([DockOrPull, Alone, Spread, AloneOrSpread, Balance]);
+        all.extend([DockOrPull, BringBackLast]);
+        all.extend([Alone, Spread, AloneOrSpread, Balance]);
         all.extend(SIDES.map(Carry));
         all.extend([Wider, Narrower, Taller, Shorter, Lock, Unlock]);
         all.extend((0..4).map(ShowDesk));
@@ -193,21 +198,23 @@ mod tests {
         let bar = [DockEdge::Left, DockEdge::Bottom, DockEdge::Right].map(BarAt);
         let with = |own: &[StageCommand]| [own, &elsewhere, &bar].concat();
 
-        // One square, and nothing in the bar.
+        // One square, and nothing in the bar: no command puts it there.
         let mut desks = squares(1);
-        assert_eq!(offered(&desks), with(&[DockOrPull, Lock]));
-        // It is in the bar.
-        go(&mut desks, DockOrPull);
+        assert_eq!(offered(&desks), with(&[Lock]));
+        // It is in the bar all the same.
+        let dock = StageMove::DockToBar(active(&desks));
+        desks.apply(dock).unwrap();
         assert!(desks.on_screen().is_empty());
         let along = [NextTab, PreviousTab];
-        let own = [&along[..], &[DockOrPull, Spread]].concat();
+        let back = [DockOrPull, BringBackLast];
+        let own = [&along[..], &back, &[Spread]].concat();
         assert_eq!(offered(&desks), with(&own));
         go(&mut desks, DockOrPull);
         assert_eq!(desks.on_screen(), [active(&desks)]);
         go(&mut desks, Lock);
-        assert_eq!(offered(&desks), with(&[DockOrPull, Unlock]));
+        assert_eq!(offered(&desks), with(&[Unlock]));
         go(&mut desks, Unlock);
-        assert_eq!(offered(&desks), with(&[DockOrPull, Lock]));
+        assert_eq!(offered(&desks), with(&[Lock]));
 
         // Four, two and two: the first can go down and to the right, and is moved the same ways.
         let mut desks = squares(4);
@@ -227,20 +234,20 @@ mod tests {
         go(&mut desks, Balance);
         assert_eq!(offered(&desks), with(&own));
         go(&mut desks, Alone);
-        let own = [&along[..], &[DockOrPull, Spread, AloneOrSpread, Lock]].concat();
+        let own = [&along[..], &back, &[Spread, AloneOrSpread, Lock]].concat();
         assert_eq!(offered(&desks), with(&own));
         go(&mut desks, Spread);
         assert_eq!(desks.on_screen().len(), 4);
 
         // Another desk is in front, and then there are as many as can be.
         go(&mut desks, ShowDesk(2));
-        let own = [DockOrPull, Lock, ShowDesk(0), ShowDesk(1), AddDesk];
+        let own = [Lock, ShowDesk(0), ShowDesk(1), AddDesk];
         assert_eq!(offered(&desks), [&own[..], &bar].concat());
         while to_move(&desks, AddDesk).is_some() {
             go(&mut desks, AddDesk);
         }
         assert_eq!(desks.current_index(), 8);
-        let mut own = vec![DockOrPull, Lock];
+        let mut own = vec![Lock];
         own.extend((0..4).map(ShowDesk));
         own.extend(bar);
         assert_eq!(offered(&desks), own);
@@ -334,6 +341,30 @@ mod tests {
             desks.apply(mv).unwrap();
         }
         assert_eq!(to_move(&desks, AloneOrSpread), None);
+    }
+
+    #[test]
+    fn one_key_docks_the_active_square_and_brings_it_back() {
+        let mut desks = squares(4);
+        go(&mut desks, Wider);
+        let stage = |desks: &Desks| desks.current().tree().cloned();
+        let as_it_was = stage(&desks);
+        // Down to one, which stays, and what was docked last is what comes back.
+        let first = active(&desks);
+        for _ in 0..3 {
+            go(&mut desks, DockOrPull);
+        }
+        let last = active(&desks);
+        assert_eq!(desks.on_screen(), [last]);
+        go(&mut desks, DockOrPull);
+        assert_eq!(desks.on_screen().len(), 2);
+        go(&mut desks, DockOrPull);
+        assert_eq!(desks.on_screen(), [last]);
+        for _ in 0..3 {
+            go(&mut desks, BringBackLast);
+        }
+        assert_eq!((stage(&desks), active(&desks)), (as_it_was, first));
+        assert_eq!(to_move(&desks, BringBackLast), None, "the bar is empty");
     }
 
     #[test]
