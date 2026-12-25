@@ -1532,14 +1532,15 @@ async fn a_tab_that_flies_is_a_card_until_it_lands(cx: &mut TestAppContext) {
     for width in [1000., 700.] {
         resize(&h, cx, width, 700.);
         for moves in &moves {
-            for lands in [false, true] {
-                for mv in moves {
-                    // The stage may be so already.
-                    let _ = h.update(cx, |w, cx| w.apply_stage(mv.clone(), cx));
-                    if lands {
-                        h.frame(cx, |_, _| ());
-                        turn(&h, cx, 150);
-                    }
+            for at_a_time in [moves.len(), 1] {
+                for moves in moves.chunks(at_a_time) {
+                    h.update(cx, |w, cx| {
+                        for mv in moves {
+                            // The stage may be so already.
+                            let _ = w.apply_stage(mv.clone(), cx);
+                        }
+                    });
+                    turn(&h, cx, 150);
                 }
                 rest(&h, cx);
                 let shown = on_screen(&h, cx);
@@ -1599,6 +1600,16 @@ async fn going_from_one_tab_to_another_does_not_fly(cx: &mut TestAppContext) {
     // Nor does the one that comes for a page that was closed.
     begin(&h, cx, StageMove::Close(one));
     assert_eq!((card(&h, cx, two), square(&h, cx, two)), (None, Some(all)));
+    // One that is closed in the air is gone.
+    let three = open_tabs(&h, cx, 1)[0];
+    stage(&h, cx, StageMove::Spread);
+    begin(&h, cx, StageMove::DockToBar(three));
+    turn(&h, cx, 100);
+    assert!(card(&h, cx, three).is_some());
+    begin(&h, cx, StageMove::Close(three));
+    assert_eq!(card(&h, cx, three), None);
+    rest(&h, cx);
+    assert_eq!(square(&h, cx, two), Some(all));
 }
 
 #[gpui_kit::test]
@@ -1608,19 +1619,23 @@ async fn a_flight_does_not_go_on_over_another_desk(cx: &mut TestAppContext) {
     for mv in [StageMove::DockToBar(*one), pull(*one)] {
         for drawn_before in [true, false] {
             let there = mv == pull(*one);
-            match drawn_before {
-                true => {
-                    begin(&h, cx, mv.clone());
-                    turn(&h, cx, 100);
-                    assert!(card(&h, cx, *one).is_some());
-                }
-                false => h.update(cx, |w, cx| w.apply_stage(mv.clone(), cx)).unwrap(),
+            let (away, back) = (StageMove::SwitchDesk(1), StageMove::SwitchDesk(0));
+            if drawn_before {
+                begin(&h, cx, mv.clone());
+                turn(&h, cx, 100);
+                assert!(card(&h, cx, *one).is_some());
+                begin(&h, cx, away);
+                assert_eq!(card(&h, cx, *one), None, "{mv:?}");
+                assert!(!is_moving(&h, cx));
+                begin(&h, cx, back);
+            } else {
+                h.update(cx, |w, cx| {
+                    for mv in [mv.clone(), away, back] {
+                        w.apply_stage(mv, cx).unwrap();
+                    }
+                });
             }
-            begin(&h, cx, StageMove::SwitchDesk(1));
-            assert_eq!(card(&h, cx, *one), None, "{mv:?}");
-            assert!(!is_moving(&h, cx));
             // Back there it is where it went to, and its web view is not hidden for a flight.
-            begin(&h, cx, StageMove::SwitchDesk(0));
             assert_eq!(card(&h, cx, *one), None, "{mv:?}");
             assert!(!is_moving(&h, cx));
             assert_eq!(square(&h, cx, *one).is_some(), there);
@@ -1682,7 +1697,11 @@ async fn with_reduced_motion_everything_is_there_at_once(cx: &mut TestAppContext
         StageMove::Spread,
     ];
     for mv in moves {
-        begin(&h, cx, mv.clone());
+        h.update(cx, |w, cx| {
+            w.apply_stage(mv.clone(), cx).unwrap();
+            assert!(!w.is_moving(cx), "{mv:?}");
+        });
+        h.frame(cx, |_, _| ());
         is_there(&h, cx, &format!("{mv:?}"));
     }
     assert_eq!(asks_for_a_frame(&h, cx).0, 0);
@@ -1744,34 +1763,38 @@ async fn a_card_flies_to_the_end_of_the_row_its_pill_is_beyond(cx: &mut TestAppC
 
 #[gpui_kit::test]
 async fn a_menu_of_a_page_stays_open_while_its_square_grows(cx: &mut TestAppContext) {
-    let server = scripted::Server::default();
-    let (h, tabs) = squares(cx, &server, &["/layers", "/draft"]).await;
-    let one = tabs[0];
-    split(&h, cx, &[], 0.3);
-    click(&h, cx, one, "ask");
+    let paths = ["/orders/1/shipping"; 2];
+    let (h, tabs, _server) = example_squares(cx, &paths).await;
+    let [one, two] = tabs[..] else { panic!() };
+    let beside = |side, ratio| StageMove::PullToStage {
+        tab: one,
+        drop: Some((two, DropAction::Split(side))),
+        ratio: Some(ratio),
+    };
+    resize(&h, cx, 800., 700.);
+    stage(&h, cx, beside(SplitSide::Top, 0.3));
     click(&h, cx, one, "more");
-    assert!(draws(&h, cx, one, "choices"));
-    // The dialog is in the middle of the page as large as that will be, so what the menu is beside is
-    // out of sight at first.
-    begin(&h, cx, StageMove::Solo(one));
     let shows = |h: &Harness, cx: &mut TestAppContext, id: &'static str| {
         h.frame(cx, |w, _| {
             let mut square = w.within(("square", one));
-            let page = square.find("page").bounds();
-            let found = square.within("page").try_find(id);
-            found.is_some_and(|e| page.contains(&e.bounds().center()) && e.visible())
+            let page = square.within("page");
+            page.try_find(id).is_some_and(|e| e.visible())
         })
     };
-    assert!(!shows(&h, cx, "choices"), "there is no place for it yet");
-    for _ in 0..4 {
+    assert!(shows(&h, cx, "more") && shows(&h, cx, "choices"));
+    // The square gets narrow and high. In the page as narrow as that the words above the menu need more
+    // lines, so what it is beside is further down than the square goes at first.
+    begin(&h, cx, beside(SplitSide::Left, 0.18));
+    let mut without = 0;
+    while !shows(&h, cx, "more") {
+        assert!(!shows(&h, cx, "choices"), "it has no place");
+        without += 1;
         turn(&h, cx, 10);
-        cx.run_until_parked();
     }
+    assert!(without > 1, "{without}");
+    assert!(shows(&h, cx, "choices"));
     rest(&h, cx);
-    assert!(shows(&h, cx, "sheet") && shows(&h, cx, "choices"));
-    // Once nothing moves one whose anchor is not there closes, as before.
-    h.press(cx, "escape", 1);
-    assert!(!draws(&h, cx, one, "choices") && draws(&h, cx, one, "sheet"));
+    assert!(shows(&h, cx, "choices"));
 }
 
 #[gpui_kit::test]
@@ -1792,9 +1815,11 @@ async fn a_page_is_laid_out_once_for_a_move_and_as_large_as_it_will_be(cx: &mut 
     let laid = |h: &Harness, cx: &mut TestAppContext, tab: TabKey| {
         h.frame(cx, |w, _| {
             let square = w.within(("square", tab));
+            let has = |id: &'static str| square.try_find(id).is_some();
             (
                 square.find("page").bounds().size,
                 square.find("header").bounds().size,
+                ["find", "dock", "solo", "url-path", "reload"].map(has),
             )
         })
     };
@@ -1947,6 +1972,15 @@ async fn a_shortcut_works_while_the_active_square_is_in_the_air(cx: &mut TestApp
     rest(&h, cx);
     assert_eq!(active(&h, cx), one);
     assert!(focused(&h, cx, one, "field"));
+    // Tab backwards comes to what is last in the window: a button of the browser's.
+    in_the_air(&h, cx);
+    let has_it = |h: &Harness, cx: &mut TestAppContext| h.frame(cx, |w, cx| w.focused(cx));
+    let window = has_it(&h, cx);
+    h.press(cx, "shift-tab", 1);
+    let button = has_it(&h, cx);
+    assert!(button.is_some() && button != window);
+    rest(&h, cx);
+    assert_eq!((has_it(&h, cx), active(&h, cx)), (button, two));
     in_the_air(&h, cx);
     h.press(cx, "secondary-f", 1);
     h.types(cx, "ab");
@@ -1968,6 +2002,48 @@ async fn a_shortcut_works_while_the_active_square_is_in_the_air(cx: &mut TestApp
     rest(&h, cx);
     h.types(cx, ".com");
     assert!(in_field(&h, cx, &typed).0.ends_with("example.com"));
+}
+
+#[gpui_kit::test]
+async fn no_key_does_anything_in_a_page_that_is_in_the_air(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/keys", "/tall"]).await;
+    let [keys, tall] = tabs[..] else { panic!() };
+    let state = |h: &Harness, cx: &mut TestAppContext| {
+        let down = h.update(cx, |w, _| w.page_scroll_of(tall).unwrap());
+        (text(h, cx, keys, "told"), down.offset.floor_px())
+    };
+    for alone in [false, true] {
+        if alone {
+            stage(&h, cx, StageMove::DockToBar(keys));
+            stage(&h, cx, StageMove::DockToBar(tall));
+        }
+        // One that the page has for itself, and one that scrolls it.
+        for (tab, key) in [(keys, "b"), (tall, "pagedown")] {
+            let is_on_stage = on_screen(&h, cx).contains(&tab);
+            if is_on_stage {
+                stage(&h, cx, StageMove::DockToBar(tab));
+            }
+            let was = state(&h, cx);
+            begin(&h, cx, pull(tab));
+            for _ in 0..3 {
+                turn(&h, cx, 100);
+                h.press(cx, key, 1);
+                cx.run_until_parked();
+                assert_eq!(state(&h, cx), was, "{key}, alone: {alone}");
+            }
+            rest(&h, cx);
+            h.press(cx, key, 1);
+            h.until(cx, "what the key does", |w, _| {
+                let down = w.page_scroll_of(tall).unwrap().offset.floor_px();
+                (text_in(w, keys, "told"), down) != was
+            })
+            .await;
+            if alone {
+                stage(&h, cx, StageMove::DockToBar(tab));
+            }
+        }
+    }
 }
 
 #[gpui_kit::test]
@@ -2018,6 +2094,14 @@ async fn a_half_typed_address_survives_the_flight_of_its_square(cx: &mut TestApp
                 }
             }
         }
+        // And there and back before a frame is drawn: the field hears of it only then.
+        rest(&h, cx);
+        h.update(cx, |w, cx| {
+            w.apply_stage(StageMove::DockToBar(two), cx).unwrap();
+            w.apply_stage(pull(two), cx).unwrap();
+        });
+        turn(&h, cx, 100);
+        assert!(card(&h, cx, two).is_some() && is_typing(&h, cx, two));
         rest(&h, cx);
         assert_eq!(field_with_focus(&h, cx), field);
         assert_eq!(in_field(&h, cx, &field).0, typed);
@@ -2175,28 +2259,33 @@ async fn the_ground_of_the_stage_has_dots_where_no_square_is(cx: &mut TestAppCon
     let one = tabs[0];
     stage(&h, cx, StageMove::Spread);
     begin(&h, cx, StageMove::Solo(one));
-    turn(&h, cx, 60);
-    let (_, quads) = ground(&h, cx);
-    let at = square(&h, cx, one).unwrap();
-    let near = TileRect::new(at.x - 6., at.y - 6., at.w + 12., at.h + 12.);
-    let (mut shown, mut covered) = (0, 0);
-    let mut x = stage_at.x + first.0 + 0.5;
-    while x < stage_at.x + stage_at.w - 11. {
-        let mut y = stage_at.y + first.1 + 0.5;
-        while y < stage_at.y + stage_at.h - 11. {
-            let is_near = near.contains((x, y));
-            let dot = color_at(&quads, x, y).is_some_and(|a| a < 0.2);
-            if is_near {
-                assert!(!dot, "{x}, {y} of {at:?}");
-                covered += 1;
-            } else {
-                shown += usize::from(dot);
+    let (mut shown, mut covered, mut beside) = (0, 0, 0);
+    for _ in 0..8 {
+        turn(&h, cx, 20);
+        let (_, quads) = ground(&h, cx);
+        let at = square(&h, cx, one).unwrap();
+        let near = TileRect::new(at.x - 6., at.y - 6., at.w + 12., at.h + 12.);
+        let mut x = stage_at.x + first.0 + 0.5;
+        while x < stage_at.x + stage_at.w - 11. {
+            let mut y = stage_at.y + first.1 + 0.5;
+            while y < stage_at.y + stage_at.h - 11. {
+                let dot = color_at(&quads, x, y).is_some_and(|a| a < 0.2);
+                if near.contains((x, y)) {
+                    assert!(!dot, "{x}, {y} of {at:?}");
+                    covered += 1;
+                    beside += usize::from(!at.contains((x, y)));
+                } else {
+                    shown += usize::from(dot);
+                }
+                y += 20.;
             }
-            y += 20.;
+            x += 20.;
         }
-        x += 20.;
     }
-    assert!(shown > 100 && covered > 1000, "{shown}, {covered}");
+    assert!(
+        shown > 1000 && covered > 1000 && beside > 50,
+        "{shown}, {covered}, {beside}"
+    );
     // And none in one that is alone.
     rest(&h, cx);
     let (stage_at, quads) = ground(&h, cx);

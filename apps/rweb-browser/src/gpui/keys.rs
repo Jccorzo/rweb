@@ -341,10 +341,11 @@ impl BrowserWindow {
         let mut fields = self.ui.iter();
         if let Some((id, _)) = fields.find(|(_, ui)| has_focus(&ui.url, window, cx)) {
             let typing = self.tabs.tab(*id).is_some_and(|t| t.typing().is_text());
-            return !typing || !self.is_drawn(*id);
+            return !typing || !self.tabs.desks().is_on_screen(*id);
         }
         if has_focus(&self.find_input, window, cx) {
-            return !matches!(self.find, FindBar::Open { .. }) || !self.is_drawn(self.active_id());
+            return !matches!(self.find, FindBar::Open { .. })
+                || !self.tabs.desks().is_on_screen(self.active_id());
         }
         // All that is in the window is in its key context, and what the last frame did not draw in
         // none. What was given the focus since is drawn by the next one.
@@ -361,8 +362,9 @@ impl BrowserWindow {
     fn square_with_focus(&self, window: &Window, cx: &App) -> Option<TabKey> {
         let mut on_screen = self.tabs.desks().on_screen().into_iter();
         on_screen.find(|id| {
-            let ui = self.ui.get(id).filter(|_| !self.in_the_air(*id));
-            ui.is_some_and(|ui| ui.focused(window, cx).is_some() || has_focus(&ui.url, window, cx))
+            self.ui.get(id).is_some_and(|ui| {
+                ui.focused(window, cx).is_some() || has_focus(&ui.url, window, cx)
+            })
         })
     }
 
