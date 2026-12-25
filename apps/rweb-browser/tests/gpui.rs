@@ -2793,12 +2793,18 @@ async fn the_page_about_an_order_is_driven_by_its_server(cx: &mut TestAppContext
 /// The stream of a page of the scripted server that is driven by it: a button, and the text
 /// `shown`, which says 0.
 fn driven_page(path: &str) -> Vec<u8> {
-    use rweb_protocol::frame::{Frame, FrameEncoder, StreamFlags};
-    use rweb_protocol::payload::{RouteHeader, ServerPage};
-    use rweb_protocol::server_page::PageToken;
     let view = "create 1 box\ncreate 3 box\nset 3 key=\"go\" clickable=true\ninsert 1 0 3\n\
                 create 4 text\ntext 4 \"Go\"\ninsert 3 0 4\n\
                 create 5 text\nset 5 key=\"shown\"\ntext 5 \"0\"\ninsert 1 1 5\nroot 1";
+    interactive_page(path, view)
+}
+
+/// The stream of a page of the scripted server that is driven by it and shows what the operations
+/// `view` make.
+fn interactive_page(path: &str, view: &str) -> Vec<u8> {
+    use rweb_protocol::frame::{Frame, FrameEncoder, StreamFlags};
+    use rweb_protocol::payload::{RouteHeader, ServerPage};
+    use rweb_protocol::server_page::PageToken;
     let view = rweb_view::encode(&rweb_view::parse_ops(view).unwrap());
     let mut stream = FrameEncoder::new(StreamFlags::NONE);
     for frame in [
@@ -2821,9 +2827,14 @@ fn driven_page(path: &str) -> Vec<u8> {
 
 /// An answer of a page's server of five outputs, which show 1 to 5.
 fn long_answer() -> Vec<u8> {
+    answer_of((1..=5).map(|n| format!("text 5 \"{n}\"")))
+}
+
+/// An answer of a page's server with an output for each of `patches`, which are operations.
+fn answer_of(patches: impl IntoIterator<Item = String>) -> Vec<u8> {
     let mut answer = Vec::new();
-    for n in 1..=5 {
-        let ops = rweb_view::parse_ops(&format!("text 5 \"{n}\"")).unwrap();
+    for ops in patches {
+        let ops = rweb_view::parse_ops(&ops).unwrap();
         let ops = rweb_view::encode(&ops);
         let output = Output {
             batch: Some((BatchKind::Patch, ops)),

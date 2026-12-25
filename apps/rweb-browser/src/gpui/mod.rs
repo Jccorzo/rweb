@@ -53,7 +53,7 @@
 //! A web view is a native view above everything the window draws, so all of them are hidden while
 //! the window draws anything over a page area: the engine popover of the URL bar's badge is the
 //! one such overlay, and [`BrowserWindow::overlays`] counts it for
-//! [`WebSurfaces::set_overlays`]. The permission prompt, the notice line, the find bar and the
+//! [`WebSurfaces::set_overlays`]. The permission prompt, the notice line, the find row and the
 //! devtools drawer are rows beside the page area (they make it smaller, the web view follows),
 //! and the context menus of the text fields and the file dialog are native windows, which
 //! AppKit puts above the web view itself.
@@ -80,6 +80,7 @@
 mod find;
 mod images;
 mod keys;
+mod marks;
 mod overlay;
 pub mod page;
 mod run;
@@ -118,6 +119,7 @@ use crate::ahead::MayGo;
 use crate::desks::StageMove;
 use crate::devtools::{Devtools, DevtoolsEvent, bytes_text};
 use crate::embedder::BrowserEmbedder;
+use crate::find::PageMatch;
 use crate::scroll::Key;
 use crate::tab::{BrowserTab, Revision, Slot};
 use crate::tabs::Tabs;
@@ -314,6 +316,10 @@ struct TabUi {
     /// The place in the document gone back to that has not arrived yet: it is scrolled to once it
     /// has, unless the user scrolls before. Moved by [`TabUi::show_document`].
     awaited: Option<ScrollAnchor>,
+    /// What find found in the interactive page shown, as it marks it there ([`TabUi::mark`]).
+    marks: Vec<PageMatch>,
+    /// Which of the marks is the current match.
+    at_mark: Option<usize>,
     /// The focus of its elements.
     focus: scroll::PageFocus,
     /// What the last frame drew of its dialogs, popovers and menus.
@@ -342,6 +348,7 @@ impl TabUi {
         self.images.clear();
         self.focus.clear();
         self.scrolls = None;
+        self.unmark();
         self.awaited = None;
         self.overs.begin();
         self.tips.take();
@@ -815,6 +822,8 @@ impl BrowserWindow {
                     links: page::LinksInView::default(),
                     scrolls: None,
                     awaited: None,
+                    marks: Vec::new(),
+                    at_mark: None,
                     focus: scroll::PageFocus::default(),
                     overs: overlay::Overs::default(),
                     tips: overlay::SharedTips::default(),

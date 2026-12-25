@@ -189,6 +189,9 @@ impl BrowserWindow {
                 // goes before what had it.
                 self.focus_asked(id, window, cx);
                 self.sync_focus(id, &frame, window, cx);
+                // What is found in it is marked as its texts are drawn.
+                self.search_page(id, &frame, cx);
+                let finding = self.find_is_open();
                 let (Some(tab), Some(ui)) = (self.tabs.tab(id), self.ui.get_mut(&id)) else {
                     return div().into_any_element();
                 };
@@ -199,6 +202,7 @@ impl BrowserWindow {
                     .scrolls
                     .get_or_insert_with(|| scroll::PageScrolls::new(restore));
                 scrolls.sync(&frame);
+                scrolls.finding(finding);
                 let focused = ui.inputs.focused(window, cx);
                 let focused = focused.or_else(|| ui.focus.node(window, cx));
                 let focus_shows = window.last_input_was_keyboard();
@@ -220,6 +224,7 @@ impl BrowserWindow {
                     overs: &ui.overs,
                     tips: &ui.tips,
                     tip,
+                    found: finding.then_some((&ui.marks[..], ui.at_mark)),
                 };
                 let around = scroll::Around {
                     scrolls: scrolls.clone(),

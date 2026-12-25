@@ -7,6 +7,10 @@
 //! Only the user closes it. All that is found is marked, and what scrolls is one square at a time:
 //! the active one to its first match while the user types, and the one a step goes to. In that
 //! square is the current match, the only one there is ([`BrowserWindow::searched`]).
+//!
+//! A document keeps its own matches. Those of an interactive page are the window's (`TabUi::marks`):
+//! they are searched for before the page's elements are made, which show them (`marks.rs`), and where
+//! they are is known of the last frame (`scroll.rs`).
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
@@ -14,10 +18,45 @@ use gpui_kit::{AnyElement, Context, Entity, SharedString, TestSupportExt as _, W
 use rweb_flow::flow::FindSummary;
 use rweb_flow::gpui::DocumentFlow;
 
-use super::BrowserWindow;
 use super::theme::{FIND_PX, chrome_button, on_paper};
+use super::{BrowserWindow, TabUi};
 use crate::find::{STAGE_FIND, StageFindEvent, StageSearch, find_in_page, hits};
+use crate::page::PageFrame;
 use crate::web::TabKey;
+
+/// Where find goes in a page.
+#[derive(Clone, Copy)]
+enum Goes {
+    /// To the first match from where the reader is.
+    FromHere,
+    /// To this one of its matches.
+    To(usize),
+}
+
+impl TabUi {
+    /// Marks what is found of `query` in `page`, the interactive one the tab shows: the one place its
+    /// marks come from. The current match stays that where it is still found in the same place, and
+    /// else there is none.
+    fn mark(&mut self, page: &PageFrame, query: &str) {
+        let current = self.at_mark.and_then(|n| self.marks.get(n)).cloned();
+        self.marks = find_in_page(page, query);
+        self.at_mark = current.and_then(|c| self.marks.iter().position(|m| *m == c));
+    }
+
+    /// Takes the marks out of the interactive page shown.
+    pub(super) fn unmark(&mut self) {
+        self.marks.clear();
+        self.at_mark = None;
+    }
+
+    /// How much is marked in the interactive page shown.
+    fn marked(&self) -> FindSummary {
+        FindSummary {
+            matches: self.marks.len(),
+            current: self.at_mark,
+        }
+    }
+}
 
 impl BrowserWindow {
     /// Whether find is open.
@@ -44,6 +83,10 @@ impl BrowserWindow {
     /// Searches every square on the stage for `query`, and has the active one go to its first match
     /// from where the reader is. No other one scrolls. Opens find if it is closed.
     pub fn find_text(&mut self, query: &str, cx: &mut Context<Self>) {
+        if self.tabs.stage_find().query() != Some(query) {
+            // Those of another query are no match of this one, also where no square shows them now.
+            self.ui.values_mut().for_each(TabUi::unmark);
+        }
         self.tabs.apply_find(StageFindEvent::Open);
         self.tabs
             .apply_find(StageFindEvent::Query(query.to_owned()));
@@ -52,7 +95,7 @@ impl BrowserWindow {
         } else {
             self.search_stage(cx);
             if let Some(id) = self.front() {
-                self.go_to_match(id, DocumentFlow::find_from_here, cx);
+                self.go_to_match(id, Goes::FromHere, cx);
             }
         }
         cx.notify();
@@ -62,7 +105,7 @@ impl BrowserWindow {
     /// stays that, and the focus where it is.
     pub fn find_step(&mut self, forward: bool, cx: &mut Context<Self>) {
         if let Some((tab, n)) = self.tabs.find_step(forward) {
-            self.go_to_match(tab, |d, cx| d.find_to(Some(n), cx), cx);
+            self.go_to_match(tab, Goes::To(n), cx);
         }
         cx.notify();
     }
@@ -75,8 +118,9 @@ impl BrowserWindow {
         cx.notify();
     }
 
-    fn unmark(&self, cx: &mut Context<Self>) {
-        for ui in self.ui.values() {
+    fn unmark(&mut self, cx: &mut Context<Self>) {
+        for ui in self.ui.values_mut() {
+            ui.unmark();
             if ui.document.read(cx).flow().finder().query().is_some() {
                 ui.document.update(cx, |d, cx| d.clear_find(cx));
             }
@@ -91,42 +135,78 @@ impl BrowserWindow {
             let Some(ui) = ui.filter(|ui| ui.drawn == Some(search.revision)) else {
                 continue;
             };
-            let summary = if ui.shows_document() {
+            if ui.shows_document() {
                 let mark = |d: &mut DocumentFlow, cx: &mut Context<DocumentFlow>| {
                     d.mark_find(&search.query, STAGE_FIND, cx)
                 };
-                Some(ui.document.update(cx, mark))
+                let summary = ui.document.update(cx, mark);
+                self.searched(search, Some(summary), cx);
+            } else if let Some(page) = self.interactive_page(search.tab) {
+                self.search_page(search.tab, &page, cx);
             } else {
                 // An HTML page, a scene and an empty tab have nothing to search.
-                let page = self.interactive_page(search.tab);
-                page.map(|page| FindSummary {
-                    matches: find_in_page(&page, &search.query).len(),
-                    current: None,
-                })
-            };
-            self.searched(search, summary, cx);
+                self.searched(search, None, cx);
+            }
         }
     }
 
-    /// Has the document of tab `id` go to one of its matches, as `go` does.
-    fn go_to_match(
-        &mut self,
-        id: TabKey,
-        go: impl FnOnce(&mut DocumentFlow, &mut Context<DocumentFlow>) -> FindSummary,
-        cx: &mut Context<Self>,
-    ) {
+    /// Searches `page`, the interactive one tab `id` shows now, if it is still to be searched, and
+    /// marks what is found in it. The frame that draws the page does so before it makes its elements.
+    pub(super) fn search_page(&mut self, id: TabKey, page: &PageFrame, cx: &mut Context<Self>) {
+        let search = self.tabs.to_search().into_iter().find(|s| s.tab == id);
+        let (Some(search), Some(ui)) = (search, self.ui.get_mut(&id)) else {
+            return;
+        };
+        ui.mark(page, &search.query);
+        let summary = ui.marked();
+        self.searched(search, Some(summary), cx);
+    }
+
+    /// A frame noted where the texts of the interactive page of tab `id` are, which find waited for to
+    /// go to its first match from where the reader is.
+    pub(super) fn find_from_here(&mut self, id: TabKey, cx: &mut Context<Self>) {
+        self.go_to_match(id, Goes::FromHere, cx);
+        cx.notify();
+    }
+
+    /// Goes to a match in the page of tab `id`: it is the current one, and comes into view.
+    fn go_to_match(&mut self, id: TabKey, goes: Goes, cx: &mut Context<Self>) {
         let query = self.tabs.stage_find().query();
         let query = query.unwrap_or_default().to_owned();
-        let Some(ui) = self.ui.get(&id).filter(|ui| ui.shows_document()) else {
+        let changed = self.tabs.to_search().iter().any(|s| s.tab == id);
+        let Some(ui) = self.ui.get_mut(&id) else {
             return;
         };
         let Some(revision) = ui.drawn else { return };
-        let summary = ui.document.update(cx, |d, cx| {
-            // Marked already, unless its page changed and is not drawn yet: then this is about what
-            // the user still sees.
-            d.mark_find(&query, STAGE_FIND, cx);
-            go(d, cx)
-        });
+        let summary = if ui.shows_document() {
+            ui.document.update(cx, |d, cx| {
+                // Marked already, unless its page changed and is not drawn yet: then this is about
+                // what the user still sees.
+                d.mark_find(&query, STAGE_FIND, cx);
+                match goes {
+                    Goes::FromHere => d.find_from_here(cx),
+                    Goes::To(n) => d.find_to(Some(n), cx),
+                }
+            })
+        } else if let Some(page) = &ui.scrolls {
+            let to = match goes {
+                Goes::FromHere if changed || !page.knows_texts() => {
+                    // The page changed and is not drawn yet, or find was closed until now: the next
+                    // frame tells where the reader is.
+                    page.go_from_here();
+                    return;
+                }
+                Goes::FromHere => page.first_ahead(&ui.marks),
+                Goes::To(n) => Some(n),
+            };
+            ui.at_mark = to.filter(|n| *n < ui.marks.len());
+            if ui.at_mark.is_some() {
+                page.go_to_current();
+            }
+            ui.marked()
+        } else {
+            return;
+        };
         let search = StageSearch {
             tab: id,
             query,
@@ -167,7 +247,8 @@ impl BrowserWindow {
         cx: &mut Context<Self>,
     ) {
         if summary.is_some_and(|s| s.current.is_some()) {
-            for (_, ui) in self.ui.iter().filter(|(id, _)| **id != search.tab) {
+            for (_, ui) in self.ui.iter_mut().filter(|(id, _)| **id != search.tab) {
+                ui.at_mark = None;
                 if ui.document.read(cx).flow().finder().current().is_some() {
                     ui.document.update(cx, |d, cx| d.find_to(None, cx));
                 }
