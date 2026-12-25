@@ -116,6 +116,17 @@ impl TileRect {
         x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
     }
 
+    /// The same moved no further than it takes to lie in `room`, and cut where that is smaller.
+    pub fn kept_in(self, room: Self) -> Self {
+        let fit = |at: f32, length: f32, from: f32, all: f32| {
+            let length = length.min(all).max(0.0);
+            (at.min(from + (all - length)).max(from), length)
+        };
+        let (x, w) = fit(self.x, self.w, room.x, room.w);
+        let (y, h) = fit(self.y, self.h, room.y, room.h);
+        Self::new(x, y, w, h)
+    }
+
     /// Its half on `side`: what a square dropped there would take.
     pub fn half(&self, side: SplitSide) -> Self {
         let (first, _, second) = self.split(side.axis(), 0.5, 0.0);
@@ -582,6 +593,23 @@ mod tests {
 
     fn leaf(tab: TabKey) -> BspNode {
         BspNode::Leaf(tab)
+    }
+
+    #[test]
+    fn a_rectangle_is_kept_in_a_room() {
+        let room = TileRect::new(100.0, 10.0, 300.0, 30.0);
+        let kept = |x, y, w, h| {
+            let kept = TileRect::new(x, y, w, h).kept_in(room);
+            [kept.x, kept.y, kept.w, kept.h]
+        };
+        assert_eq!(kept(150.0, 11.0, 80.0, 28.0), [150.0, 11.0, 80.0, 28.0]);
+        // Beyond an end of it, or partly.
+        assert_eq!(kept(-500.0, 11.0, 80.0, 28.0), [100.0, 11.0, 80.0, 28.0]);
+        assert_eq!(kept(390.0, 60.0, 80.0, 28.0), [320.0, 12.0, 80.0, 28.0]);
+        // Larger than it.
+        assert_eq!(kept(50.0, 0.0, 400.0, 90.0), [100.0, 10.0, 300.0, 30.0]);
+        let nowhere = TileRect::new(5.0, 5.0, 9.0, 9.0).kept_in(TileRect::default());
+        assert_eq!(nowhere, TileRect::default());
     }
 
     /// Every tree of one to four squares that splits can make, with different ratios.
