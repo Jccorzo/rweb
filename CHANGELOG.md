@@ -967,7 +967,10 @@ Nothing is on crates.io; every crate has `publish = false`.
     with the next question, and can be taken out. Selecting it picks it, for every service: it goes though the
     chip of its page is off, and only a lock keeps it back;
   - the line below the field is made of the same count as the request, and names the pages a service has from
-    before.
+    before;
+  - a service over the internet that is to compare answers gets what an answer from this computer quotes: the
+    line beside its button names the pages that can be (`Tabs::to_compare`), and the press sends that or
+    nothing. Two answers of one service have a number each (`synthesis::Answerer`).
 - `apps/rweb-browser`: the model of searches and AI services, without a window yet (`docs/BROWSER.md`,
   "Search and AI services"; `docs/SECURITY.md`, "AI services"):
   - `providers`: Kagi, Google, DuckDuckGo and a search of the user's own; Claude, Gemini, ChatGPT and a

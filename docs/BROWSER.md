@@ -1082,8 +1082,15 @@ and as many negations are one. It knows what is said alike, not what means the s
 compares them; when that fails, the browser's own comparison stands in for it and says why.
 
 Two answers of one service are told apart by a number, in the order of their squares: "Local 1" and "Local 2"
-(`Answerer`), in what is shown of them and to the service that compares them. The numbers are of all that were
-asked the same, so they stay when another one answers.
+(`Answerer`), in what is shown of them, in the line on what goes and to the service that compares them. The
+numbers are of all that were asked the same, so they stay when another one answers.
+
+Beside the button that has a service compare the answers is what that gets (`ToCompare::says`): "It gets the
+question and the 2 answers, over the internet. The answer of Local can quote shop.test/orders." The second
+sentence is there when the service is over the internet and an answer was told of something that the user did
+not pick to go there. It names up to three pages, by host and path, or conversations, and how many more there
+are. All of it shows, on as many lines as it takes, and the press sends what it says or nothing
+([`SECURITY.md`](SECURITY.md#ai-services)).
 
 The tests ask services on a loopback port that speak each format. No request has been made to the
 real ones.

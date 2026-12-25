@@ -672,6 +672,12 @@ impl AiConversation {
         }
     }
 
+    /// What went with the question that [`AiConversation::answer_to_query`] answers: nothing else can be in
+    /// that answer, and what the conversation was told of later is not.
+    pub(crate) fn told_for_query(&self) -> impl Iterator<Item = &PromptSource> {
+        self.first().into_iter().flat_map(AiPrompt::told)
+    }
+
     /// The ids of the tabs whose text went with its questions. The questions show some of it and
     /// the answers can say any of it, so whatever keeps one of these squares from a service keeps
     /// this conversation from it too ([`crate::synthesis`]).

@@ -509,8 +509,14 @@ guest module or web view takes part.
   goes with it. Only a lock keeps it back.
 - What a service was told stays in its conversation, and it gets that again with each question. A line below
   the field says so, with the page, when nothing of that goes along any more.
-- The service that compares answers gets those answers, which can say what a page said, and the passage they
-  are about. The user reads that, and where it goes, before they press.
+- The service that compares answers gets those answers and the passage they are about, if any. An answer can
+  say what a page said that its service was told of, and a service on this computer is told of pages the user
+  did not pick. So where the comparing service is over the internet, the line beside its button names those
+  pages and conversations, three at the most and how many more: "The answer of Local can quote
+  shop.test/orders." (`Tabs::to_compare`). What counts is what went with the question that is answered, also
+  as a passage or through another conversation; not named is what the user picked for a conversation over the
+  internet that is compared too. The press on the button is the pick. It sends what the line says or nothing:
+  when another answer or another page is among that by then, nobody is asked (`Tabs::ask_to_compare`).
 - Of a locked square, and of a conversation that was told of one, nothing goes from its badge either: not
   the words of a search to another search, nor a question to another service (`Tabs::go_elsewhere`).
 - What is typed in the composer or in the address field goes to nobody before Enter: no suggestions are

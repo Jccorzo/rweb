@@ -4,6 +4,7 @@
 use gpui_kit::{KeyDownEvent, Keystroke, Modifiers, ScrollDelta, point};
 use rweb::doc::{DocBlock, Document, InlineSpan};
 use rweb_browser::ai::{AiConversation, AiError, AiExchange};
+use rweb_browser::desks::MobileStageMode;
 use rweb_browser::gpui::{AskSelection, CompareAnswers, Look, Reload, SearchSelection, ToggleMenu};
 use rweb_browser::providers::{
     ComposerInput, Endpoint, ProviderId, ProviderKind, ProviderRegistry, ProviderSpec, Secret,
@@ -52,13 +53,36 @@ pub(super) fn window_with(
 /// A window whose pages come from `server`, with the services of `service` as they are over the internet, but
 /// for the one on this computer ([`Service::registry_away`]).
 fn window_away(cx: &mut TestAppContext, server: &scripted::Server, service: &Service) -> Harness {
+    window_away_with(cx, server, service, service.registry_away())
+}
+
+/// The same with the services of `registry`, which are those of `service`.
+fn window_away_with(
+    cx: &mut TestAppContext,
+    server: &scripted::Server,
+    service: &Service,
+    registry: ProviderRegistry,
+) -> Harness {
     let pages = Rc::new(server.clone());
-    let (registry, net) = (service.registry_away(), service.network());
+    let net = service.network();
     let with = move |w: BrowserWindow, _| {
         let w = w.with_services(registry, Rc::new(Keys));
         w.with_ai_network(net)
     };
     open_made(cx, pages, RuntimeLimits::DEFAULT, |rt| rt, with)
+}
+
+/// The AI services of `registry`, of which the user has Claude for what they name none for.
+fn with_claude(registry: &ProviderRegistry) -> ProviderRegistry {
+    let mut with = ProviderRegistry::configured(&|name| match name {
+        vars::AI => Some("Claude".into()),
+        _ => None,
+    })
+    .unwrap();
+    for id in [ProviderId::Claude, ProviderId::ChatGpt, ProviderId::Local] {
+        with.set(registry.get(id).unwrap().clone());
+    }
+    with
 }
 
 /// Asks `question` of `services`, as the user does who chose these.
@@ -3165,7 +3189,16 @@ async fn answers(
 /// Has the answer in `tab`, which `part` is, be `answer`, whichever service it is.
 async fn ends(h: &Harness, cx: &mut TestAppContext, tab: TabKey, part: Part, answer: &str) {
     let of = h.update(cx, |w, _| conversation(w, tab).provider());
-    part.send(&match of {
+    part.send(&whole(of, answer));
+    h.until(cx, "the answer", |w, _| {
+        conversation(w, tab).answer_to_query().is_some()
+    })
+    .await;
+}
+
+/// The whole answer `answer` as service `of` sends it.
+fn whole(of: ProviderId, answer: &str) -> String {
+    match of {
         ProviderId::Claude => {
             let delta = |kind: &str, what: serde_json::Value| {
                 let event = serde_json::json!({"type": kind, "index": 0, "delta": what});
@@ -3180,11 +3213,7 @@ async fn ends(h: &Harness, cx: &mut TestAppContext, tab: TabKey, part: Part, ans
             )
         }
         _ => format!("{}{CHAT_END}", chat(answer)),
-    });
-    h.until(cx, "the answer", |w, _| {
-        conversation(w, tab).answer_to_query().is_some()
-    })
-    .await;
+    }
 }
 
 /// What element `id` of the comparison says, if it is drawn.
@@ -3376,16 +3405,9 @@ async fn two_answers_are_compared_here_and_by_a_service_only_when_asked(cx: &mut
 async fn a_service_without_a_key_compares_nothing_and_says_which_one_is_missing(
     cx: &mut TestAppContext,
 ) {
-    use ProviderId::{Claude, Local};
+    use ProviderId::Local;
     let (service, server) = (Service::start(), scripted::Server::default());
-    let mut registry = ProviderRegistry::configured(&|name| match name {
-        vars::AI => Some("Claude".into()),
-        _ => None,
-    })
-    .unwrap();
-    for id in [Claude, Local] {
-        registry.set(service.registry().get(id).unwrap().clone());
-    }
+    let registry = with_claude(&service.registry());
     let h = window_with(cx, &server, registry, Rc::new(NoKeys));
     let page = document(&h, cx, &server, "/hats", &["Above.", "A felt hat"]).await;
     // Both are about a passage, which goes along.
@@ -3624,6 +3646,152 @@ async fn a_service_compares_what_the_user_was_told_it_gets(cx: &mut TestAppConte
     click_below(&h, cx, "compare");
     let goes = below(&h, cx, "comparison-goes").unwrap();
     assert!(goes.contains("the 2 answers"), "{goes}");
+}
+
+#[gpui_kit::test]
+async fn the_comparison_names_what_an_answer_can_quote(cx: &mut TestAppContext) {
+    use ProviderId::{ChatGpt, Claude, Local};
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let registry = with_claude(&service.registry_away());
+    let h = window_away_with(cx, &server, &service, registry);
+    resize(&h, cx, 1400., 900.);
+    let host = ORIGIN.trim_start_matches("http://");
+    // The service on this computer was told of the page unasked.
+    let orders = document(&h, cx, &server, "/orders", &["Order 4711 is on its way"]).await;
+    let here = talk(&h, cx, Local);
+    asks(&h, cx, &service, here, TIDE, "It is at noon. Bring a hat.").await;
+    let says = "It is at noon. Leave early.";
+    let there = answers(&h, cx, &service, ChatGpt, TIDE, says).await;
+    let goes = |h: &Harness, cx: &mut TestAppContext| below(h, cx, "comparison-goes").unwrap();
+    click_below(&h, cx, "compare");
+    let gets = "It gets the question and the 2 answers, over the internet.";
+    let quotes = format!("{gets} The answer of Local can quote {host}/orders.");
+    assert_eq!(goes(&h, cx), quotes);
+    // All of it is there to read, on as many lines as it takes, and the button with it. A narrow window
+    // shows two squares when it is told to.
+    let compares_at = |h: &Harness, cx: &mut TestAppContext, width, height| {
+        resize(h, cx, width, height);
+        if h.update(cx, |w, _| w.tabs().desks().is_narrow()) {
+            stage(h, cx, StageMove::SetMobileMode(MobileStageMode::TwoUpSplit));
+        }
+        if !matches!(state(h, cx), ConsensusState::Open { .. }) {
+            act(h, cx, Box::new(CompareAnswers));
+        }
+    };
+    let mut high = Vec::new();
+    for (width, height) in [(1400., 900.), (700., 500.), (400., 500.), (330., 900.)] {
+        compares_at(&h, cx, width, height);
+        assert_eq!(goes(&h, cx), quotes);
+        h.frame(cx, |w, _| {
+            let all = w.find("comparison").bounds();
+            let line = w.find("comparison-goes").bounds();
+            let ask = w.find("ask-to-compare").bounds();
+            for part in [line, ask] {
+                assert!(part.left() >= all.left() && part.right() <= all.right());
+                assert!(
+                    part.top() >= all.top() && part.bottom() <= all.bottom(),
+                    "{width}"
+                );
+            }
+            assert!(!line.intersects(&ask), "{width}: {line:?} {ask:?}");
+            high.push(f32::from(line.size.height));
+        });
+    }
+    // One line, two, and three: it is cut nowhere.
+    assert!(
+        high[1] > high[0] * 1.5 && high[2] > high[1] && high[3] > high[1],
+        "{high:?}"
+    );
+    // Where the window is lower than that takes, the line comes first, and the button once it was scrolled
+    // past or the keyboard went there.
+    compares_at(&h, cx, 330., 240.);
+    let is_in_sight = |h: &Harness, cx: &mut TestAppContext, id: &'static str| {
+        drawn(h, cx);
+        h.frame(cx, |w, _| {
+            let (row, at) = (w.find("comparison-who").bounds(), w.find(id).bounds());
+            at.top() >= row.top() && at.top() + px(16.) <= row.bottom()
+        })
+    };
+    let wheel = |h: &Harness, cx: &mut TestAppContext, by: f32| {
+        let delta = ScrollDelta::Pixels(point(px(0.), px(by)));
+        h.frame(cx, |w, cx| {
+            w.within("comparison").scroll("comparison-who", delta, cx)
+        });
+    };
+    let line_and_button = ["comparison-goes", "ask-to-compare"];
+    let sees =
+        |h: &Harness, cx: &mut TestAppContext| line_and_button.map(|id| is_in_sight(h, cx, id));
+    assert_eq!(sees(&h, cx), [true, false]);
+    wheel(&h, cx, -200.);
+    assert_eq!(sees(&h, cx), [false, true]);
+    wheel(&h, cx, 200.);
+    assert_eq!(sees(&h, cx), [true, false]);
+    for _ in 0..80 {
+        if sees(&h, cx)[1] {
+            break;
+        }
+        h.press(cx, "tab", 1);
+    }
+    assert!(focused_below(&h, cx, "ask-to-compare"));
+    compares_at(&h, cx, 1400., 900.);
+
+    // Picked for the one over the internet it is nothing to name.
+    click_chip(&h, cx, there, orders);
+    assert_eq!(goes(&h, cx), gets);
+    // One that was told of a page nobody picked is back between the frame that says so and the press.
+    let bank = document(&h, cx, &server, "/bank", &["Balance 8150 EUR"]).await;
+    let third = talk(&h, cx, Local);
+    asks(&h, cx, &service, third, TIDE, "Nobody knows.").await;
+    stage(&h, cx, StageMove::DockToBar(bank));
+    stage(&h, cx, StageMove::DockToBar(third));
+    let back = StageMove::PullToStage {
+        tab: third,
+        drop: None,
+        ratio: None,
+    };
+    click_below(&h, cx, "compare");
+    assert_eq!(goes(&h, cx), gets);
+    let at = h.frame(cx, |w, _| w.find("ask-to-compare").bounds().center());
+    let asked = service.asked().len();
+    press_after(&h, cx, at, |w, cx| {
+        w.apply_stage(back, cx).expect("a move that is made");
+    });
+    drawn(&h, cx);
+    assert_eq!(service.asked().len(), asked);
+    assert!(!matches!(state(&h, cx), ConsensusState::Loading { .. }));
+    click_below(&h, cx, "compare");
+    let now = format!(
+        "It gets the question and the 3 answers, over the internet. The answer of Local 2 can quote \
+         the conversation “{TIDE}” and {host}/bank."
+    );
+    assert_eq!(goes(&h, cx), now);
+
+    // They pick it with the press on what says so. The answers go, and the pages do not.
+    let part = service.answers(200);
+    click_below(&h, cx, "ask-to-compare");
+    part.send(&whole(
+        Claude,
+        "## Different\n- Local 2: nobody knows\n- Local: who?\n",
+    ));
+    h.until(cx, "the comparison", |w, _| {
+        w.consensus()
+            .to_read()
+            .is_some_and(|read| read.by == ComparedBy::Provider(Claude))
+    })
+    .await;
+    let sent = sent_since(&service, asked);
+    for part in [
+        "Bring a hat.",
+        "Leave early.",
+        "Nobody knows.",
+        "Local 1",
+        "Local 2",
+    ] {
+        assert!(sent.contains(part), "{part}: {sent}");
+    }
+    assert!(!sent.contains("4711") && !sent.contains("8150"), "{sent}");
+    let differs = entries(&h, cx, "differs");
+    assert_eq!(differs[1..], ["Local 2: nobody knows", "Local: who?"]);
 }
 
 #[gpui_kit::test]

@@ -23,6 +23,9 @@
 //!   ([`Tabs::ask`]).
 //! - A service that is told of a square gets its address without the query, its text, and as its title
 //!   the host and the path, or the first question of a conversation: never what a page calls itself.
+//! - One that compares answers gets what these say, and with that what the pages said that they were told
+//!   of. Where it is over the internet the user reads which of these they did not pick
+//!   ([`Tabs::to_compare`]), and it is asked for what they read and nothing else.
 //!
 //! The lock keeps a square from everybody else. In a conversation that is locked itself the user goes
 //! on asking: its own service said and heard all that is in it, and gets their question, with the other
@@ -32,7 +35,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use super::{Moved, Tabs};
-use crate::address::Address;
+use crate::address::{Address, host_and_path};
 use crate::ai::{
     AiConversation, AiEvent, AiPrompt, Ask, AskRefused, Passage, Piece, one_line, seen,
 };
@@ -43,8 +46,8 @@ use crate::providers::{
     ProviderClass, ProviderId, ProviderLaunch, ProviderRegistry, SecretLookup,
 };
 use crate::synthesis::{
-    self, AiSquare, Consensus, ContextRefused, MAX_SEARCHED_CHARS, ScreenSquareSource, Selected,
-    collect_screen_context, select_passage,
+    self, ContextRefused, MAX_SEARCHED_CHARS, ScreenSquareSource, Selected, collect_screen_context,
+    select_passage,
 };
 use crate::tab::{BrowserTab, Nav, PageView, Revision};
 use crate::web::TabKey;
@@ -181,19 +184,9 @@ pub struct Chip {
     pub had: bool,
 }
 
-/// What goes to a service that is asked to compare the answers on screen ([`Tabs::ask_to_compare`]),
-/// beside the question they are to.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ToCompare {
-    /// The tabs of the conversations whose answers it gets: two at the least.
-    pub answers: Vec<TabKey>,
-    /// Whether it gets a passage: the one the question is about.
-    pub passage: bool,
-}
-
 /// Whether the user has square `reader` leave out `square`, wherever the two are and also when that one
 /// was closed. That is of its text as a whole, and of no passage they select there.
-fn leaves_out(desks: &Desks, reader: TabKey, square: TabKey) -> bool {
+pub(super) fn leaves_out(desks: &Desks, reader: TabKey, square: TabKey) -> bool {
     let reader = desks.all().iter().find_map(|desk| desk.meta(reader));
     reader.is_some_and(|meta| meta.muted_context.contains(&square))
 }
@@ -238,9 +231,9 @@ impl Tabs {
             let service = || conversation.provider().name();
             return conversation.query().unwrap_or_else(service).to_owned();
         }
-        page.shown_address().map_or_else(String::new, |address| {
-            let path = address.path.split(['?', '#']).next().unwrap_or("");
-            format!("{}{path}", address.host())
+        let address = page.shown_address();
+        address.map_or_else(String::new, |address| {
+            host_and_path(&address.url()).to_owned()
         })
     }
 
@@ -912,58 +905,5 @@ impl Tabs {
             moved.effects.push(StageEffect::Navigate { tab, link });
         }
         Ok(Followed::Moved(moved))
-    }
-
-    // --- Several answers -----------------------------------------------------------------------
-
-    /// The conversations on screen, to compare their answers ([`Consensus`]). One that is off limits is
-    /// compared with none.
-    pub fn ai_squares(&self) -> Vec<AiSquare<'_>> {
-        let on_screen = self.desks.on_screen().into_iter();
-        let squares = on_screen.filter_map(|tab| {
-            let conversation = self.tab(tab)?.conversation()?;
-            let locked = |square| self.desks.is_locked(square);
-            Some(AiSquare::new(tab, conversation, locked))
-        });
-        squares.collect()
-    }
-
-    /// What a service gets that is asked to compare the answers on screen: `None` while no two of the
-    /// conversations that were asked the same have answered.
-    pub fn to_compare(&self) -> Option<ToCompare> {
-        let squares = self.ai_squares();
-        let answers = synthesis::compared(&squares);
-        let first = self.tab(*answers.first()?)?.conversation()?.first()?;
-        Some(ToCompare {
-            passage: first.passage.is_some(),
-            answers,
-        })
-    }
-
-    /// Asks `service` to compare the answers on screen: what the window has to send
-    /// ([`Consensus::ask`]). The user has just these answers go to it, so it does not matter that one of
-    /// the conversations leaves out another of them. What does is a square that any of them was told of
-    /// and that is locked, or left out by any of them, for an answer can say what it held: then the
-    /// service is not asked, and the browser's own comparison says so. One of which they were told no more
-    /// than a passage is not left out with that: the user selected it for them.
-    pub fn ask_to_compare(
-        &self,
-        consensus: &mut Consensus,
-        service: AiService,
-        secrets: &dyn SecretLookup,
-    ) -> Option<Ask> {
-        let squares = self.ai_squares();
-        let compared = synthesis::compared(&squares);
-        let told = compared.iter().filter_map(|tab| self.tab(*tab));
-        let told = told.filter_map(BrowserTab::conversation);
-        let whole: BTreeSet<TabKey> = told.flat_map(AiConversation::squares_told_whole).collect();
-        let left_out = |square| {
-            let mut compared = compared.iter();
-            whole.contains(&square) && compared.any(|tab| leaves_out(&self.desks, *tab, square))
-        };
-        let kept = |square| {
-            self.desks.is_locked(square) || (!compared.contains(&square) && left_out(square))
-        };
-        consensus.ask(&squares, service, secrets, &kept)
     }
 }
