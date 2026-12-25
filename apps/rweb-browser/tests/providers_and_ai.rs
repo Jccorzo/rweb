@@ -16,7 +16,7 @@ use rweb::scene::{Camera3d, Scene3dDesc};
 use rweb_browser::address::Address;
 use rweb_browser::ai::{
     self, AiConversation, AiError, AiEvent, AiExchange, AiPrompt, AiTurn, AnswerStream, Ask,
-    AskRefused, Ending,
+    AskRefused, Ending, Piece,
 };
 use rweb_browser::desks::{MAX_DESKS, StageEffect, StageMove, StageRefused};
 use rweb_browser::flight::FlightDir;
@@ -691,7 +691,20 @@ impl Asking {
 
     /// Presses the chip of `square` below the conversation of `reader`: how it stands then.
     fn press(&mut self, reader: TabKey, square: TabKey) -> ChipState {
-        self.tabs.press_chip(reader, square);
+        self.press_drawn(reader, square, |_| {})
+    }
+
+    /// Presses the chip of `square` as it was before `meanwhile` was done: how it stands then.
+    fn press_drawn(
+        &mut self,
+        reader: TabKey,
+        square: TabKey,
+        meanwhile: impl FnOnce(&mut Self),
+    ) -> ChipState {
+        let chips = self.tabs.chips(reader, &[]);
+        let chip = chips.into_iter().find(|c| c.tab == square).unwrap();
+        meanwhile(self);
+        self.tabs.press_chip(reader, &chip);
         self.state(reader, square)
     }
 
@@ -1233,16 +1246,18 @@ fn chips_read_no_text() {
     let chips = w.tabs.chips(talk, &[]);
     let host = w.site.origin.strip_prefix("http://").unwrap();
     // The title of the page is its address, which says the host.
-    let chip = |tab, title: String| Chip {
-        tab,
+    let chip = |of: Piece, title: String| Chip {
+        tab: of.square(),
+        of,
         title,
         host: None,
         state: ChipState::Goes,
         had: false,
     };
-    let of_page = chip(page, format!("{host}/hats?all=1"));
+    let of_page = Piece::page(page, w.site.url("/hats?all=1"));
+    let of_page = chip(of_page, format!("{host}/hats?all=1"));
     // A conversation in which nothing was asked has nothing to go along.
-    let mut empty = chip(other, "ChatGPT".into());
+    let mut empty = chip(Piece::conversation(other), "ChatGPT".into());
     empty.state = ChipState::NoText;
     assert_eq!(chips, [of_page, empty]);
     // Whose chip it is is not among them, and one that is not on screen reads nothing.
@@ -1864,8 +1879,12 @@ fn a_press_on_a_chip_has_its_square_go_or_not() {
     let hats = w.page("/hats", "a felt hat");
     let here = w.talk(ProviderId::Local);
     // For a service on this computer it leaves the square out, and takes it in again.
+    // Two presses on the same are one.
     for state in [ChipState::Muted, ChipState::Goes, ChipState::Muted] {
-        assert_eq!(w.press(here, hats), state);
+        let twice = |w: &mut Asking| {
+            w.press(here, hats);
+        };
+        assert_eq!(w.press_drawn(here, hats, twice), state);
     }
     // One that is opened beside that leaves it out as well, until it is pressed there.
     let away = w.ai(ProviderId::ChatGpt);
@@ -1880,13 +1899,20 @@ fn a_press_on_a_chip_has_its_square_go_or_not() {
     // It is of nothing where nobody asks, or that is not there.
     let before = w.tabs.desks().clone();
     assert_eq!(w.tabs.chips(hats, &[]), []);
-    for (reader, square) in [(hats, here), (99, hats), (here, 99), (here, here)] {
-        w.tabs.press_chip(reader, square);
+    let chip = w.tabs.chips(here, &[]).remove(0);
+    for (reader, tab) in [(hats, here), (99, hats), (here, 99), (here, here)] {
+        let chip = Chip {
+            tab,
+            ..chip.clone()
+        };
+        w.tabs.press_chip(reader, &chip);
     }
     assert_eq!(w.tabs.desks(), &before);
     let docked = w.page("/coats", "a long coat");
+    let chips = w.tabs.chips(away, &[]);
     w.go(StageMove::DockToBar(docked));
-    w.tabs.press_chip(away, docked);
+    let of_it = chips.iter().find(|chip| chip.tab == docked).unwrap();
+    w.tabs.press_chip(away, of_it);
     w.pull(docked);
     assert_eq!(w.state(away, docked), ChipState::Unpicked);
 }
@@ -1924,6 +1950,24 @@ fn a_pick_is_of_the_page_that_was_there() {
     drop(hold);
     settle(w.tabs.tab_mut(page).unwrap(), nav);
     assert_eq!(w.state(talk, page), ChipState::Unpicked);
+    // A press is for what the chip named, and not for a page that came since that was drawn: neither to
+    // pick that, nor to have it go when the other one is taken out.
+    let comes =
+        |path: &'static str, text: &'static str| move |w: &mut Asking| w.go_to(page, path, text);
+    let state = w.press_drawn(talk, page, comes("/news", "nothing new"));
+    assert_eq!(state, ChipState::Unpicked);
+    w.go_to(page, "/hats?all=1", "a felt hat");
+    assert_eq!(w.state(talk, page), ChipState::Goes, "it is what was named");
+    let state = w.press_drawn(talk, page, comes("/bank", "Balance 4711 EUR"));
+    assert_eq!(state, ChipState::Unpicked);
+    w.go_to(page, "/hats?all=1", "a felt hat");
+    assert_eq!(w.state(talk, page), ChipState::Unpicked, "it was taken out");
+    // Two presses on the same are one.
+    let twice = |w: &mut Asking| {
+        w.press(talk, page);
+    };
+    assert_eq!(w.press_drawn(talk, page, twice), ChipState::Goes);
+    w.go_to(page, "/bank", "Balance 4711 EUR");
     // Taking the square out takes out every page of it.
     assert_eq!(w.press(talk, page), ChipState::Goes);
     assert_eq!(w.press(talk, page), ChipState::Unpicked);
