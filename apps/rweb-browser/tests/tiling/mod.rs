@@ -6,6 +6,7 @@ mod commands;
 mod find;
 mod focus;
 mod gestures;
+mod icons;
 mod keeping;
 mod pointer;
 mod quitting;

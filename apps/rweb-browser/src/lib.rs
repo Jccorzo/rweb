@@ -39,6 +39,7 @@ pub mod page;
 pub mod providers;
 pub mod quitting;
 pub mod scroll;
+pub mod site_icon;
 pub mod synthesis;
 pub mod tab;
 pub mod tabs;

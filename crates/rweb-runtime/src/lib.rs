@@ -267,6 +267,12 @@ impl Runtime {
         self.shared.connect_ahead.set(on);
     }
 
+    /// The network: the fetcher the runtime was made over, for what an embedder asks an origin for
+    /// itself.
+    pub fn fetcher(&self) -> &Rc<dyn Fetcher> {
+        &self.shared.fetcher
+    }
+
     /// Whether connections are opened ahead of a navigation.
     pub fn connects_ahead(&self) -> bool {
         self.shared.connect_ahead.get()

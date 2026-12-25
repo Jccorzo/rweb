@@ -865,8 +865,22 @@ pub fn asset_url(origin: &str, src: &str) -> Result<String, String> {
 }
 
 /// Fetches asset `src` from `origin` (see [`asset_url`]): a `GET`, `200` only, at most
-/// `limit` bytes.
+/// `limit` bytes, with the cookies of the origin, as what a page of it shows is asked for.
 pub async fn fetch_asset(
+    fetcher: &dyn Fetcher,
+    origin: &str,
+    src: &str,
+    limit: usize,
+    stats: &TransferStats,
+) -> Result<Vec<u8>, LoadError> {
+    let cookies = Credentials::Include(SiteContext::SameSite);
+    fetch_asset_with(cookies, fetcher, origin, src, limit, stats).await
+}
+
+/// [`fetch_asset`], with `credentials`: for an embedder that asks an origin for something where the
+/// runtime shows no page of it.
+pub async fn fetch_asset_with(
+    credentials: Credentials,
     fetcher: &dyn Fetcher,
     origin: &str,
     src: &str,
@@ -881,7 +895,7 @@ pub async fn fetch_asset(
             url: url.clone(),
             headers: Vec::new(),
             body: Vec::new(),
-            credentials: Credentials::Include(SiteContext::SameSite),
+            credentials,
             idempotent: false,
         })
         .await
@@ -1487,6 +1501,17 @@ mod tests {
             requests[2].credentials,
             Credentials::Navigation(SiteContext::SameSite)
         );
+    }
+
+    #[test]
+    fn an_asset_is_asked_for_without_cookies_when_the_embedder_says_so() {
+        let fetcher = CannedFetcher::default();
+        let stats = TransferStats::default();
+        fetcher.answer("http://o/i.png", Canned::full(200, "image/png", b"i"));
+        let (none, of) = (Credentials::Omit, "http://o");
+        let asset = fetch_asset_with(none, &fetcher, of, "/i.png", 16, &stats);
+        assert_eq!(block_on(asset).unwrap(), b"i");
+        assert_eq!(fetcher.requests.borrow()[0].credentials, none);
     }
 
     #[test]

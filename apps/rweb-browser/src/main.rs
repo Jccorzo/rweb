@@ -134,6 +134,9 @@ fn main() {
                 if let Some(file) = file {
                     w = w.with_file(file, window, cx);
                 }
+                if !smoke_run {
+                    w = w.with_site_icons();
+                }
                 match (&first, smoke_run) {
                     (Some(_), true) => {
                         let report: rweb_browser::gpui::SmokeReport = Box::new(|line| {

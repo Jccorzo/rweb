@@ -7122,6 +7122,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "image",
  "postcard",
  "pulldown-cmark",
  "rweb-3d",

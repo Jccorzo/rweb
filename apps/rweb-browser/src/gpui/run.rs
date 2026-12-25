@@ -169,7 +169,9 @@ impl BrowserWindow {
         f: impl FnOnce(&mut BrowserTab) -> Option<Nav>,
     ) {
         self.before_leaving(id, cx);
+        let was_at = self.place_of(id);
         if let Some(nav) = self.tabs.tab_mut(id).and_then(f) {
+            self.site_icon_after_navigation(id, was_at);
             self.run_nav(id, nav, cx);
         }
         cx.notify();

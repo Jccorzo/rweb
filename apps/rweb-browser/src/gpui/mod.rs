@@ -115,6 +115,7 @@ pub mod page;
 mod quitting;
 mod run;
 mod scroll;
+mod site_icons;
 mod smoke;
 mod stage;
 mod theme;
@@ -529,6 +530,8 @@ pub struct BrowserWindow {
     keeping: Option<keeping::Keeping>,
     quitting: quitting::Quitting,
     smoke: Option<Smoke>,
+    /// The icons of the sites in the pills ([`BrowserWindow::with_site_icons`]).
+    site_icons: site_icons::Icons,
     handle: AnyWindowHandle,
     _service: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -610,6 +613,7 @@ impl BrowserWindow {
             keeping: None,
             quitting: quitting::Quitting::new(window, cx),
             smoke: None,
+            site_icons: site_icons::Icons::default(),
             handle: window.window_handle(),
             _service: service,
             _subscriptions: subscriptions,
@@ -1196,6 +1200,7 @@ impl Render for BrowserWindow {
         let colors = self.colors();
         let edge = self.tabs.desks().bar_edge();
         let stage = self.render_stage(window, cx);
+        self.sync_site_icons(window, cx);
         let bar = self.render_bar(window, cx);
         let rest = div()
             .flex_1()
