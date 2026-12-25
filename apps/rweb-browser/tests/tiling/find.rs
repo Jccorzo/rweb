@@ -114,7 +114,10 @@ async fn what_another_square_does_leaves_the_bar_alone(cx: &mut TestAppContext) 
     server.answer("/b", scripted::Answer::frames(&words("/b", "order", 7)));
     h.update(cx, |w, cx| {
         w.document_of(two).cloned().unwrap().update(cx, |_, cx| {
-            cx.emit(DocumentFlowEvent::LinkClicked { href: "/b".into() })
+            cx.emit(DocumentFlowEvent::LinkClicked {
+                href: "/b".into(),
+                split: false,
+            })
         })
     });
     h.until(cx, "the other's next page", |w, _| {

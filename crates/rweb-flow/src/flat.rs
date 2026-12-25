@@ -790,8 +790,18 @@ pub fn clip_block(block: &DocBlock, range: Range<u32>) -> Option<DocBlock> {
 /// The plain text of `range` of a flat block: segment texts, table cells separated by tabs
 /// within a row, other segments by newlines.
 pub fn plain_text(block: &FlatBlock, range: Range<u32>, out: &mut String) {
+    plain_text_of(block, range, |_| true, out);
+}
+
+/// The same of the segments whose kind `take` takes, as if the others were not there.
+pub(crate) fn plain_text_of(
+    block: &FlatBlock,
+    range: Range<u32>,
+    take: impl Fn(SegmentKind) -> bool,
+    out: &mut String,
+) {
     let mut prev: Option<&Segment> = None;
-    for seg in &block.segments {
+    for seg in block.segments.iter().filter(|s| take(s.kind)) {
         let (s, e) = (seg.range.start, seg.range.end);
         let inside = if s == e {
             s >= range.start && s < range.end

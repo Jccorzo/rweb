@@ -159,7 +159,9 @@ cluster boundary (positions are snapped when made).
   whole units and always keeps the first unit selected.
 - Copy walks the model, not the screen, so blocks that were never laid out copy the same:
   - plain text: blocks separated by a blank line, segments by a newline, table cells in a row
-    by a tab, no list markers;
+    by a tab, no list markers. `Flow::selected_passage` is the same without the descriptions of
+    images, which show only in the place of one that is not there: the words a user sees selected, for
+    an embedder that quotes them;
   - Markdown: each block cut to the selected range (containers kept, list numbering continued
     from the first kept item, a table's header kept whole when only body rows are selected, an
     image or rule kept whole) and rendered by the SDK's Markdown renderer, the same code the
@@ -205,10 +207,14 @@ cluster boundary (positions are snapped when made).
 - Mouse: click, double click (word), triple click (paragraph), shift-click extends; the wheel
   scrolls; the cursor is an I-beam over text and a hand over links.
 - Pointer state is one enum, `DragState`: `Idle`, `PressedLink { href, origin }` (a release is
-  a click; moving four pixels turns it into a selection), `Selecting { pointer }`. The element
-  captures the pointer while a button is held.
-- A link click emits `DocumentFlowEvent::LinkClicked { href }`. The view never navigates;
-  `TabView` re-emits it as `TabViewEvent::LinkClicked`, and the embedder decides.
+  a click; moving four pixels turns it into a selection), `Selecting { pointer }` and, for the middle
+  button, `PressedMiddle { href }` (a release on the same link is a click; nothing is selected). The
+  element captures the pointer while the left button is held. A release is heard only while the
+  element is drawn: an embedder that stops drawing it calls `DocumentFlow::end_drag`, which leaves the
+  selection as it is, follows no link and ends the autoscroll.
+- A link click emits `DocumentFlowEvent::LinkClicked { href, split }`. The view never navigates:
+  the embedder decides. `split` says that the user wants the link beside the page: it was clicked with
+  the middle button or with the secondary key held.
 - Find: `DocumentFlow::find`, `find_next`, `find_previous`, `clear_find` and the matching
   actions; each emits `DocumentFlowEvent::FindUpdated(FindSummary { matches, current })` for a
   find bar.
