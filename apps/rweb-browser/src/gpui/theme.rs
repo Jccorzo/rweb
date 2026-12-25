@@ -16,7 +16,7 @@ use gpui_kit::{
 pub(super) const BAR_PX: f32 = 40.0;
 
 /// How wide it is while it is a rail left or right of the stage, in pixels.
-pub(super) const RAIL_PX: f32 = 210.0;
+pub(super) const RAIL_PX: f32 = crate::desks::RAIL_PX;
 
 /// How high the header of a square is, in pixels.
 pub(super) const HEADER_PX: f32 = 34.0;

@@ -500,6 +500,23 @@ impl BspNode {
         }
     }
 
+    /// The tree of two squares side by side with `incoming` as a third column at the right edge, a third
+    /// of the room wide. `None` for any other tree.
+    pub fn with_third_column(&self, incoming: TabKey) -> Option<Self> {
+        let Self::Split { axis, a, b, .. } = self else {
+            return None;
+        };
+        let (Self::Leaf(_), Self::Leaf(_), SplitAxis::Row) = (&**a, &**b, axis) else {
+            return None;
+        };
+        self.insert_beside(&self.leaves(), incoming, SplitSide::Right, 2.0 / 3.0)
+    }
+
+    /// Three columns, each a third of the room wide.
+    pub fn columns([a, b, c]: [TabKey; 3]) -> Option<Self> {
+        Self::balanced(&[a, b])?.with_third_column(c)
+    }
+
     /// The side of square `target` another goes on when nobody says which: across the split
     /// `target` is in, so that squares opened one after the other do not become slivers, and on the
     /// right of one alone.
@@ -858,6 +875,33 @@ mod tests {
                 [500.0, 300.0, 500.0, 300.0]
             ]
         );
+    }
+
+    #[test]
+    fn three_columns_are_as_wide_as_each_other() {
+        let stage = TileRect::new(0.0, 0.0, 2140.0, 1000.0);
+        let columns = BspNode::columns([3, 1, 2]).unwrap();
+        assert_eq!(columns.leaves(), [3, 1, 2]);
+        let rects = columns.layout(stage, FramedTiles).rects;
+        for rect in rects.values() {
+            // To half a gutter, for the first two share theirs.
+            assert!((rect.w - 700.0).abs() <= 5.0, "{rects:?}");
+            assert_eq!(rect.h, 980.0);
+        }
+        // The two that were there share what is left as they did.
+        let two = BspNode::split(SplitAxis::Row, 0.3, leaf(1), leaf(2));
+        let three = two.with_third_column(3).unwrap();
+        let rects = three.layout(stage, SoloBleed).rects;
+        let widths = [1, 2, 3].map(|tab| rects[&tab].w / stage.w);
+        for (width, share) in widths.into_iter().zip([0.2, 0.7 * 2.0 / 3.0, 1.0 / 3.0]) {
+            assert!((width - share).abs() < 1e-5, "{widths:?}");
+        }
+        assert_eq!(BspNode::columns([1, 2, 1]), None);
+        // Neither beside one, nor beside two one above the other, nor as a fourth.
+        let above = BspNode::split(SplitAxis::Col, 0.5, leaf(1), leaf(2));
+        for tree in [leaf(1), above, three] {
+            assert_eq!(tree.with_third_column(9), None, "{tree:?}");
+        }
     }
 
     #[test]
