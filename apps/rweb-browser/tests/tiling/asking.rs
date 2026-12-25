@@ -1561,13 +1561,71 @@ async fn a_question_that_waits_is_all_in_sight(cx: &mut TestAppContext) {
     h.types(cx, "Why?");
     assert!(place_of(&h, cx, tab, "standing").size.height > px(32.));
     at_its_end(&h, cx);
-    // When the strip goes before the question is at the top nothing comes down. Nor does it when more is
-    // expected of what came last than there is.
-    let reads = place_in(&h, cx, tab);
-    let narrow = "ill ".repeat(15);
-    part.send(&format!("{}{CHAT_END}", chat(&format!("\n\n{narrow}"))));
+    let view = h.update(cx, |w, _| w.document_of(tab).cloned()).unwrap();
+    let top = |h: &Harness, cx: &mut TestAppContext| {
+        drawn(h, cx);
+        view.read_with(cx, |d, _| d.flow().scroll_offset().to_px())
+    };
+    let was = top(&h, cx);
+    part.send(&chat("\n\nSo wait"));
+    shows(&h, cx, tab, "So wait").await;
+    at_its_end(&h, cx);
+    let reads = top(&h, cx);
+    assert!(reads > was, "the question goes on to the top");
+    // When the strip goes before it is there nothing comes down.
+    part.send(CHAT_END);
     stands(&h, cx, tab, Standing::Settled).await;
-    assert_eq!(place_in(&h, cx, tab), reads);
+    let high = |h: &Harness, cx: &mut TestAppContext| {
+        let page = place_of(h, cx, tab, "page").size.height;
+        (view_of(h, cx, tab), f32::from(page))
+    };
+    let ((view, below), page) = high(&h, cx);
+    assert!(
+        (below - view).abs() < 1. && view + 40. < page,
+        "{view} of {page}"
+    );
+    assert_eq!(top(&h, cx), reads);
+
+    // What comes with that, as when the square was in the bar meanwhile, has the room of the strip first.
+    // Only what it lacks then goes up. More can be expected of what came than there is.
+    let short = "é".repeat(30);
+    let long = "It goes on. ".repeat(8);
+    for (word, comes, goes_up) in [
+        ("Well", &short, false),
+        ("Up a bit", &short, false),
+        ("Hold on", &long, true),
+    ] {
+        let part = service.answers(200);
+        h.press(cx, "enter", 1);
+        part.send(&chat(word));
+        shows(&h, cx, tab, word).await;
+        h.types(cx, "Why?");
+        at_its_end(&h, cx);
+        if word == "Up a bit" {
+            wheel(&h, cx, tab, -5.);
+        }
+        let (reads, had) = (top(&h, cx), high(&h, cx).1);
+        stage(&h, cx, StageMove::DockToBar(tab));
+        part.send(&format!("{}{CHAT_END}", chat(&format!("\n\n{comes}"))));
+        h.until(cx, "its end", |w, _| {
+            conversation(w, tab).standing() == Standing::Settled
+        })
+        .await;
+        let back = StageMove::PullToStage {
+            tab,
+            drop: None,
+            ratio: None,
+        };
+        stage(&h, cx, back);
+        let ((view, below), page) = high(&h, cx);
+        let (up, room) = (top(&h, cx) - reads, page - had);
+        assert!(room > 40., "a strip of two lines is gone: {room}");
+        assert!((below - view).abs() < 1., "{below} in {view}");
+        match goes_up {
+            true => assert!(view == page && up > 0., "{view} of {page}"),
+            false => assert!(view < page && up == 0., "{up} of {room}"),
+        }
+    }
 }
 
 #[gpui_kit::test]

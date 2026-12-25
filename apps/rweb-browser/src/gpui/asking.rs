@@ -225,13 +225,10 @@ impl TabUi {
             }
             d.set_document(document, cx);
             let flow = d.flow_mut();
-            let anchor = to.map_or(place, |block| ScrollAnchor {
-                block,
-                offset: Lu::ZERO,
-            });
-            // Also where nothing goes anywhere: an open find goes to its match again with each document,
-            // and one that got longer may be taken for a shorter one until it is laid out.
-            flow.reveal(anchor.block, anchor.offset, Lu::ZERO, ScrollAlign::Top);
+            // An open find goes to its match again with each document, and one that got longer may be taken for
+            // a shorter one until it is laid out. How far the view goes to the question is for the frame to
+            // say, which knows how high it is by then ([`Reading`]).
+            flow.reveal(place.block, place.offset, Lu::ZERO, ScrollAlign::Top);
             self.talk = Some(Talk {
                 at,
                 question,
