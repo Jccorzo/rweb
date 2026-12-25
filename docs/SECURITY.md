@@ -504,6 +504,9 @@ guest module or web view takes part.
   see.
 - To a service on this computer the text of each open square goes that is not left out. The one asked when
   the user names none is such a service.
+- A passage the user selected and asks about is picked by that, for every service and by itself: it goes
+  though the chip of its page is off, over the internet or on this computer, and nothing else of the page
+  goes with it. Only a lock keeps it back.
 - What a service was told stays in its conversation, and it gets that again with each question. A line below
   the field says so, with the page, when nothing of that goes along any more.
 - The service that compares answers gets those answers, which can say what a page said, and the passage they

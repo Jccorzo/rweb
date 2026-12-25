@@ -2319,6 +2319,49 @@ async fn a_passage_waits_until_the_user_asks(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn a_passage_goes_though_the_chip_of_its_page_is_off(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    // On this computer, where the page goes unless it is left out.
+    let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
+    resize(&h, cx, 1400., 900.);
+    let says = ["Above.", "A felt hat keeps the rain out.", "It costs 4711."];
+    let page = document(&h, cx, &server, "/hats", &says).await;
+    let tab = talk(&h, cx, ProviderId::Local);
+    click_chip(&h, cx, tab, page);
+    assert!(chip(&h, cx, tab, page).unwrap().starts_with("Does not go"));
+    let waits_and_goes = |h: &Harness, cx: &mut TestAppContext, quote: &str| {
+        assert_eq!(active(h, cx), tab);
+        assert_eq!(waits(h, cx, tab), passage("/hats", quote));
+        assert_eq!(hint(h, cx, tab), "Explain this passage");
+        assert!(goes(h, cx, tab).ends_with(" and the passage you selected"));
+    };
+    // By the button at the selection, and by the command.
+    select(&h, cx, page, "A felt hat");
+    assert_eq!(offered(&h, cx, page), ["Ask Local…", "Search"]);
+    click_row(&h, cx, page, "offer-ask");
+    waits_and_goes(&h, cx, "A felt hat");
+    select(&h, cx, page, "keeps the rain out");
+    assert_eq!(commands_offered(&h, cx), [true, true]);
+    act(&h, cx, Box::new(AskSelection));
+    waits_and_goes(&h, cx, "keeps the rain out");
+    // Its question fails, and goes with it when it is asked again.
+    service.says(503, "{}");
+    h.press(cx, "enter", 1);
+    stands(&h, cx, tab, Standing::Busy).await;
+    service.says(200, &format!("{}{CHAT_END}", chat("It is a hat.")));
+    h.press(cx, "secondary-r", 1);
+    shows(&h, cx, tab, "It is a hat.").await;
+    for asked in service.asked() {
+        let sent = asked.body.to_string();
+        assert!(sent.contains("keeps the rain out"), "{sent}");
+        assert!(!sent.contains("4711") && !sent.contains("felt"), "{sent}");
+    }
+    assert_eq!(service.asked().len(), 2);
+    assert!(chip(&h, cx, tab, page).unwrap().starts_with("Does not go"));
+    assert_eq!(label(&h, cx, tab, "question-had"), None);
+}
+
+#[gpui_kit::test]
 async fn a_long_passage_is_cut_and_not_looked_for(cx: &mut TestAppContext) {
     let (service, server) = (Service::start(), scripted::Server::default());
     let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));

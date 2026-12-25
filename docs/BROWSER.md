@@ -1047,11 +1047,14 @@ whether its text goes along (`Tabs::chips`). A press has it go, or not any more 
 
 Taking a square out holds for a question that waits with its text, for a key or after a failure: neither
 that question nor a later one is asked then, until the square goes again or another conversation is started.
+It does not hold for a passage, which the user picked by selecting it.
 
 **A passage.** "Ask Claude…" at a selected text sends nothing. The passage waits as a chip over the field of
 the conversation beside it, or of a new one, with the caret in the field (`Tabs::have_wait`). Enter asks about
 it: what the user typed, or, in the empty field, "Explain this passage", which is what that says then. It
-goes with that one question, and the page around it does not for that. A press on the chip takes it out. While
+goes with that one question, and the page around it does not for that. The chip of the page and that of the
+passage have nothing to do with each other, for a service on this computer as for one over the internet: with
+the page's off the passage goes, and nothing else of the page. A press on its own chip takes it out. Only while
 its square is locked, or one its conversation was told of, it goes nowhere. It has 1024 bytes at most; a
 longer one is cut and ends with an ellipsis. "Search DuckDuckGo" beside it does look for the text at once, one
 of up to 280 characters.

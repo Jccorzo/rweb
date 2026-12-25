@@ -128,13 +128,26 @@ impl AiConversation {
             })
     }
 
-    /// Whether [`AiConversation::may_be_told`] holds for `prompt`, and for the questions that go to the
-    /// service with it because it is not known to have them. A passage need not be picked: the user
-    /// selected it to be asked about. Of a text that does not say what it is of it does not hold.
-    pub(crate) fn may_be_asked(&self, own: u64, prompt: Option<&AiPrompt>) -> bool {
+    /// Whether what goes whole with `prompt` may, and with the questions that go to the service with it
+    /// because it is not known to have them. Of each text it is said what that is of, the user picked it as
+    /// far as that is needed ([`AiConversation::may_be_told`]), and it has nothing of a square that they
+    /// have this conversation leave out, which `left_out` says of a tab's id.
+    ///
+    /// A passage is no such text. The user selected it to be asked about, which picks it by itself: what
+    /// they say of its square is of the rest of that. Only a lock keeps it back, as it does everything
+    /// ([`AiConversation::ask`]).
+    pub(crate) fn may_be_asked(
+        &self,
+        own: u64,
+        prompt: Option<&AiPrompt>,
+        left_out: &dyn Fn(u64) -> bool,
+    ) -> bool {
         let questions = self.waiting().chain(prompt);
         let mut sources = questions.flat_map(|prompt| &prompt.sources);
-        sources.all(|source| source.is_known() && self.may_be_told(own, &source.told))
+        sources.all(|source| {
+            let is_left_out = source.squares.iter().copied().any(left_out);
+            !is_left_out && source.is_known() && self.may_be_told(own, &source.told)
+        })
     }
 
     fn passages(&self) -> impl Iterator<Item = &PromptSource> {

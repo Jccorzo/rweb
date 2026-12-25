@@ -679,15 +679,20 @@ impl AiConversation {
         self.questions().flat_map(told_by).collect()
     }
 
+    /// Those of them of which more went than a passage that the user selected.
+    pub(crate) fn squares_told_whole(&self) -> impl Iterator<Item = u64> + '_ {
+        let sources = self.questions().flat_map(|prompt| &prompt.sources);
+        sources.flat_map(|source| &source.squares).copied()
+    }
+
     /// Asks `prompt`, with everything said before. A request under way is stopped. Without a key
     /// the service needs, the question is kept ([`AiConversation::retry`]) and
     /// [`AiExchange::Unconfigured`] says what is missing.
     ///
     /// `locked` says of a tab's id whether the user locked it
-    /// ([`Desks::is_locked`](crate::desks::Desks::is_locked)), or had this conversation leave it out
-    /// ([`TabMeta::muted_context`](crate::desks::TabMeta::muted_context)), which counts as much here.
-    /// It is asked of tabs that were closed too. Text of one that is does not go to the service,
-    /// unless it had it before.
+    /// ([`Desks::is_locked`](crate::desks::Desks::is_locked)). It is asked of tabs that were closed too.
+    /// Text of one that is does not go to the service, unless it had it before. What of the others goes the
+    /// user says square by square, and [`Tabs::ask`](crate::tabs::Tabs::ask) looks at that.
     pub fn ask(
         &mut self,
         prompt: AiPrompt,
@@ -747,7 +752,7 @@ impl AiConversation {
 
     /// Asks the last question again, when it has no whole answer ([`AiConversation::can_retry`]). What
     /// there is of one goes, once the question is asked: when it cannot be, nothing changes that the user
-    /// could read. `locked` as in [`AiConversation::ask`]: a square that was left out since counts too.
+    /// could read. `locked` as in [`AiConversation::ask`].
     pub fn retry(
         &mut self,
         secrets: &dyn SecretLookup,
@@ -1619,8 +1624,13 @@ mod tests {
     #[test]
     fn a_square_left_out_since_does_not_go_with_a_question_that_waits() {
         // The conversation is square 1. It is told of square 2 itself, or of another conversation,
-        // square 3, that was told of it.
-        for told_of in [vec![2], vec![2, 3]] {
+        // square 3, that was told of it; or of a passage of either.
+        for (told_of, whole) in [
+            (vec![2], true),
+            (vec![2, 3], true),
+            (vec![2], false),
+            (vec![2, 3], false),
+        ] {
             let mut desks = Desks::new();
             for _ in 0..2 {
                 desks.apply(StageMove::Open { beside: None }).unwrap();
@@ -1629,41 +1639,41 @@ mod tests {
                 reader: 1,
                 square: 2,
             };
-            let left_out = |desks: &Desks, tab| {
-                let mine = desks.current().meta(1).unwrap();
-                desks.is_locked(tab) || mine.muted_context.contains(&tab)
-            };
             let about = || {
-                AiPrompt::new("How much?").with(vec![PromptSource {
+                let of = PromptSource {
                     text: "4711 EUR".into(),
                     squares: told_of.iter().copied().collect(),
+                    told: told_of.iter().map(|tab| Piece::page(*tab, "")).collect(),
+                    of: None,
                     ..Default::default()
-                }])
+                };
+                let prompt = AiPrompt::new("How much?");
+                match whole {
+                    true => prompt.with(vec![of]),
+                    false => prompt.about(of),
+                }
             };
-            let mut c = talk(ProviderId::Claude);
-            let no_key = c.ask(about(), &NONE, &|tab| left_out(&desks, tab));
-            assert!(matches!(no_key, Err(AskRefused::Unconfigured(_))));
-            let refuses = |c: &mut AiConversation, desks: &Desks| {
-                let now = |tab| left_out(desks, tab);
-                let refused = c.retry(&KEY, &now).unwrap_err();
-                assert_eq!(refused, AskRefused::Locked);
-                assert!(refused.to_string().contains("locked or left out now"));
-                let next = c.ask(AiPrompt::new("And?"), &KEY, &now);
-                assert_eq!(next.unwrap_err(), AskRefused::Locked);
-                let new = c.ask(about(), &KEY, &now);
-                assert_eq!(new.unwrap_err(), AskRefused::Locked);
-                assert_eq!(c.turns().len(), 1);
+            // Its service is on this computer: nothing has to be picked for it.
+            let mut c = talk(ProviderId::Local);
+            let _ = c.ask(about(), &NONE, &|_| false).unwrap();
+            c.stop();
+            let goes = |c: &AiConversation, desks: &Desks| {
+                let mine = desks.current().meta(1).unwrap();
+                let left_out = |tab| mine.muted_context.contains(&tab);
+                let asked = [None, Some(AiPrompt::new("And?")), Some(about())];
+                asked.map(|prompt| c.may_be_asked(1, prompt.as_ref(), &left_out))
             };
+            assert_eq!(goes(&c, &desks), [true; 3]);
             desks.apply(toggle.clone()).unwrap();
-            refuses(&mut c, &desks);
+            assert_eq!(goes(&c, &desks), [!whole; 3], "{told_of:?}");
             // Given back it goes. Closed while it is left out it does not, though it is gone.
             desks.apply(toggle.clone()).unwrap();
-            assert!(c.clone().retry(&KEY, &|tab| left_out(&desks, tab)).is_ok());
+            assert_eq!(goes(&c, &desks), [true; 3]);
             desks.apply(toggle).unwrap();
             desks.apply(StageMove::Close(2)).unwrap();
-            refuses(&mut c, &desks);
+            assert_eq!(goes(&c, &desks), [!whole; 3], "{told_of:?}");
             // What is left out here is not locked: another conversation may be told of it.
-            assert!(c.retry(&KEY, &|tab| desks.is_locked(tab)).is_ok());
+            assert!(c.retry(&NONE, &|tab| desks.is_locked(tab)).is_ok());
         }
     }
 
