@@ -15,7 +15,10 @@ use gpui_kit::{
 /// How high the bar is while it is above or below the stage, in pixels.
 pub(super) const BAR_PX: f32 = 40.0;
 
-/// How wide it is while it is a rail left or right of the stage, in pixels.
+/// How high the find row is, in pixels.
+pub(super) const FIND_PX: f32 = 36.0;
+
+/// How wide the bar is while it is a rail left or right of the stage, in pixels.
 pub(super) const RAIL_PX: f32 = crate::desks::RAIL_PX;
 
 /// How high the header of a square is, in pixels.

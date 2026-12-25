@@ -7,6 +7,7 @@ use gpui_kit::{Modifiers, ScrollDelta, point};
 use rweb_browser::bsp::{STAGE_PAD_PX, TileRect};
 use rweb_browser::desks::DockEdge;
 
+use super::find::query;
 use super::*;
 
 /// The parts of a header that can be told by their ids, from the left.
@@ -147,6 +148,46 @@ async fn a_header_is_there_however_small_the_square(cx: &mut TestAppContext) {
         resize(&h, cx, width, 700.);
         assert!(at(&h, cx, small, "dock").is_some());
         assert_eq!(at(&h, cx, small, "header").unwrap().size.width, px(width));
+    }
+}
+
+#[gpui_kit::test]
+async fn the_path_gives_way_to_how_much_was_found(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    let path = "/orders/of/this/week/and/of/all/the/weeks/before/it";
+    server.answer(path, scripted::Answer::frames(&long_document(path)));
+    go(&h, cx, path);
+    h.ready(cx).await;
+    let one = active(&h, cx);
+    fixture::serve(&server, "/tall", "/tall", CapabilityMask::EMPTY);
+    beside(&h, cx, "/tall").await;
+    // Half of the window, the least that has a path, and less than that.
+    for (ratio, has_path) in [(0.5, true), (0.41, true), (0.36, false), (0.18, false)] {
+        split(&h, cx, &[], ratio);
+        let always = |h: &Harness, cx: &mut TestAppContext| {
+            ["engine-badge", "url-host", "lock"].map(|id| at(h, cx, one, id).unwrap())
+        };
+        let before = always(&h, cx);
+        let path = at(&h, cx, one, "url-path");
+        assert_eq!(path.is_some(), has_path, "{ratio}");
+        assert!(at(&h, cx, one, "hits").is_none());
+        h.update(cx, |w, cx| w.find_text("number", cx));
+        // The badge, the host and the lock stay as they are.
+        for (was, is) in before.iter().zip(always(&h, cx)) {
+            assert!((is.left() - was.left()).abs() < px(1.), "{ratio}");
+            assert!((is.size.width - was.size.width).abs() < px(1.), "{ratio}");
+        }
+        let hits = at(&h, cx, one, "hits");
+        assert_eq!(hits.is_some(), has_path, "{ratio}");
+        if let Some((hits, was)) = hits.zip(path) {
+            assert_eq!(label(&h, cx, one, "hits"), "300 hits");
+            let path = at(&h, cx, one, "url-path").unwrap();
+            assert!(path.size.width < was.size.width, "{ratio}");
+            assert!(path.right() <= hits.left(), "{ratio}");
+            assert!(hits.right() <= before[2].left(), "{ratio}");
+        }
+        h.update(cx, |w, cx| w.close_find(cx));
     }
 }
 
@@ -482,11 +523,20 @@ async fn a_prompt_can_be_answered_in_a_window_too_low_for_it(cx: &mut TestAppCon
     h.frame(cx, |w, cx| {
         view.update(cx, |b, cx| b.toggle_devtools(w, cx))
     });
-    resize(&h, cx, 500., 115.);
-    h.frame(cx, |w, _| {
-        assert!(w.find("stage").bounds().bottom() <= px(115.));
-        assert!(w.find("prompt").bounds().bottom() <= px(115.));
-    });
+    // The find row takes its height from what there is for it.
+    for (height, finding) in [(151., true), (115., false)] {
+        resize(&h, cx, 500., height);
+        h.update(cx, |w, cx| match finding {
+            true => w.find_text("", cx),
+            false => w.close_find(cx),
+        });
+        drawn(&h, cx);
+        h.frame(cx, |w, _| {
+            assert_eq!(w.try_find("find-bar").is_some(), finding);
+            assert!(w.find("stage").bounds().bottom() <= px(height));
+            assert!(w.find("prompt").bounds().bottom() <= px(height));
+        });
+    }
     assert!(!in_sight(&h, cx, tab, ANSWERS[2]));
     h.frame(cx, |w, cx| view.update(cx, |b, cx| b.focus_prompt(w, cx)));
     h.press(cx, "tab", 2);
@@ -527,12 +577,6 @@ async fn a_button_of_the_chrome_leaves_the_focus_where_it_was(cx: &mut TestAppCo
 
     // In the find field too.
     h.press(cx, "secondary-f", 1);
-    let query = |h: &Harness, cx: &mut TestAppContext| {
-        h.update(cx, |w, _| match w.find_bar() {
-            FindBar::Open { query, .. } => Some(query.clone()),
-            FindBar::Closed => None,
-        })
-    };
     h.types(cx, "a");
     push(&h, cx, tab, "lock");
     h.toggle_devtools(cx);
@@ -797,13 +841,22 @@ async fn the_stage_is_where_the_window_says_it_is(cx: &mut TestAppContext) {
             let worked_out = TileRect::new(left, top, right - left, bottom - top);
             let stage = tile(w.find("stage").bounds());
             assert!(same(stage, worked_out), "{case}: {stage:?}, {worked_out:?}");
-            // The bar has one edge of the window, the drawer the lower part of the rest.
+            // The bar has one edge of the window, the find row the upper part of the rest and the
+            // drawer the lower one.
             let window = TileRect::new(0., 0., width, height);
             let bar = tile(w.find("bar").bounds());
             let below = w.try_find("devtools").map(|d| tile(d.bounds()));
             assert_eq!(below.is_some(), drawer, "{case}");
             let below = below.unwrap_or(TileRect::new(stage.x, stage.y + stage.h, stage.w, 0.));
-            let room = TileRect::new(stage.x, stage.y, stage.w, stage.h + below.h);
+            let row = w.try_find("find-bar").map(|f| tile(f.bounds()));
+            assert_eq!(row.is_some(), find, "{case}");
+            let row = row.unwrap_or(TileRect::new(stage.x, stage.y, stage.w, 0.));
+            assert!(same(
+                row,
+                TileRect::new(stage.x, stage.y - row.h, stage.w, row.h)
+            ));
+            assert_eq!(row.h, if find { 36. } else { 0. }, "{case}");
+            let room = TileRect::new(stage.x, row.y, stage.w, row.h + stage.h + below.h);
             assert!(same(
                 below,
                 TileRect {

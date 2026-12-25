@@ -21,7 +21,9 @@ use rweb_browser::desks::{
     ContextRefused, MobileStageMode, NARROW_PX, StageEffect, StageMove, StageRefused,
 };
 use rweb_browser::embedder::BrowserEmbedder;
-use rweb_browser::find::{STAGE_FIND, StageFind, StageFindEvent, StageSearch, find_in_page};
+use rweb_browser::find::{
+    NotSearched, STAGE_FIND, Searched, StageFind, StageFindEvent, StageSearch, find_in_page,
+};
 use rweb_browser::flight::FlightDir;
 use rweb_browser::tab::{BrowserTab, PageOutput, PageView, Slot};
 use rweb_browser::tabs::{Meanwhile, Tabs};
@@ -681,13 +683,22 @@ fn searched(tabs: &mut Tabs, search: StageSearch) -> StageFindEvent {
             };
             Some(search_in(&DocIndex::new(&d.blocks), &ticket).matches.len())
         }
-        _ => None,
+        PageView::Web { .. } => None,
+        _ => {
+            return StageFindEvent::Summary {
+                search,
+                searched: Searched::NoPage,
+            };
+        }
     };
-    let summary = matches.map(|matches| FindSummary {
-        matches,
-        current: None,
+    let left_out = Searched::LeftOut(NotSearched::HtmlPage);
+    let searched = matches.map_or(left_out, |matches| {
+        Searched::Found(FindSummary {
+            matches,
+            current: None,
+        })
     });
-    StageFindEvent::Summary { search, summary }
+    StageFindEvent::Summary { search, searched }
 }
 
 /// Searches every square that is still to be searched; the squares, in order.
@@ -745,6 +756,11 @@ fn a_find_goes_through_every_square_on_screen() {
     assert_eq!(search_all(&mut tabs), tabs.desks().on_screen());
     assert_eq!(tabs.find_label(), "3 hits · 2 squares");
     assert_eq!(tabs.found_in(4).unwrap().matches, 1);
+    // The next match is in the active square, until one was gone to.
+    assert_eq!(tabs.find_step(true), Some((4, 0)));
+    go(&mut tabs, StageMove::Focus(2));
+    assert_eq!(tabs.find_step(true), Some((2, 0)));
+    assert_eq!(tabs.find_step(false), Some((2, 1)));
 
     // One that comes on the screen is searched, one that goes does not count.
     let pull = StageMove::PullToStage {
@@ -763,7 +779,7 @@ fn a_find_goes_through_every_square_on_screen() {
     // A narrow window shows the active one alone.
     go(&mut tabs, StageMove::Focus(4));
     go(&mut tabs, StageMove::Resized(NARROW_PX));
-    assert_eq!(tabs.find_label(), "1 hit · 1 square");
+    assert_eq!(tabs.find_label(), "1 hit");
     go(
         &mut tabs,
         StageMove::SetMobileMode(MobileStageMode::TwoUpSplit),
@@ -815,7 +831,7 @@ fn a_square_that_shows_another_page_is_searched_again() {
     open(&mut tabs, "/two");
     let event = StageFindEvent::Summary {
         search: late,
-        summary: twice,
+        searched: Searched::Found(twice.unwrap()),
     };
     for _ in 0..2 {
         assert_eq!((tabs.found_in(2), to_search(&tabs)), (None, vec![2]));
@@ -839,7 +855,7 @@ fn a_square_that_shows_another_page_is_searched_again() {
     go(&mut tabs, StageMove::Solo(2));
     assert_eq!(
         (tabs.find_label(), to_search(&tabs)),
-        (String::new(), vec![])
+        ("This page cannot be searched.".into(), vec![])
     );
     // It has no links to read either, and says that rather than that nothing is open.
     let why = tabs.active_mut().read_link("/one").unwrap_err();
@@ -869,7 +885,7 @@ fn a_page_that_comes_in_parts_is_searched_as_it_comes() {
     let doc = (0..3).fold(doc, |doc, _| doc.block(DocBlock::text("a part")));
     let parts = support::content_parts("/doc", &doc, &[1]);
     let (mut nav, pipe) = open(&mut tabs, "/doc");
-    for (part, found) in [(0, ""), (1, "1 hit · 1 square"), (2, "3 hits · 1 square")] {
+    for (part, found) in [(0, "No page to search."), (1, "1 hit"), (2, "3 hits")] {
         pipe.push(&parts[part]);
         assert!(support::poll_on(&mut nav.future).is_none());
         assert_eq!(label(&mut tabs), found);
@@ -887,7 +903,7 @@ fn a_page_that_comes_in_parts_is_searched_as_it_comes() {
     label(&mut tabs);
     pipe.push(&page.frame);
     assert!(support::poll_on(&mut nav.future).is_none());
-    assert_eq!(label(&mut tabs), "1 hit · 1 square");
+    assert_eq!(label(&mut tabs), "1 hit");
 }
 
 #[test]
@@ -902,18 +918,18 @@ fn an_interactive_page_is_searched_again_when_it_changes() {
     fixture::drive(tabs.active_mut(), nav);
     find(&mut tabs, "box");
     assert_eq!(search_all(&mut tabs), [1]);
-    assert_eq!(tabs.find_label(), "1 hit · 1 square");
+    assert_eq!(tabs.find_label(), "1 hit");
     // It draws what it was told.
     assert!(fixture::click(tabs.active_mut(), "box").is_none());
     assert_eq!(search_all(&mut tabs), [1]);
-    assert_eq!(tabs.find_label(), "2 hits · 1 square");
+    assert_eq!(tabs.find_label(), "2 hits");
     // The user opens a part of it, which it is not told.
     find(&mut tabs, "more");
     assert_eq!(search_all(&mut tabs), [1]);
-    assert_eq!(tabs.find_label(), "1 hit · 1 square");
+    assert_eq!(tabs.find_label(), "1 hit");
     assert!(fixture::click(tabs.active_mut(), "open").is_none());
     assert_eq!(search_all(&mut tabs), [1]);
-    assert_eq!(tabs.find_label(), "2 hits · 1 square");
+    assert_eq!(tabs.find_label(), "2 hits");
 }
 
 #[test]

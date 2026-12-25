@@ -4,17 +4,17 @@
 
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Context, Entity, Focusable as _, InputEvent as _,
+    AnyWindowHandle, AppContext as _, Bounds, Context, Entity, Focusable as _, InputEvent as _,
     IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement as _, Pixels, Point, Render, ScrollDelta, ScrollEvent, Styled as _,
     TestAppContext, TouchPhase, Window, WindowHandle, div, point, px, size,
 };
 use rweb::doc::{DocBlock, Document, InlineSpan};
 use rweb_flow::find::FindOptions;
-use rweb_flow::flow::{BlockHeight, Painter};
+use rweb_flow::flow::{BlockHeight, FindSummary, Painter};
 use rweb_flow::gpui::{DocumentFlow, DocumentFlowEvent, DragState, TextView, TextViews};
 use rweb_flow::paragraph::Glyph;
-use rweb_flow::selection::{DocPos, SelectionRange};
+use rweb_flow::selection::{DocPos, Granularity, SelectionRange};
 use rweb_flow::testing::article;
 use rweb_flow::theme::{Color, Theme};
 use rweb_flow::units::{Lu, Rect};
@@ -22,11 +22,13 @@ use rweb_flow::units::{Lu, Rect};
 struct Harness {
     view: Entity<DocumentFlow>,
     events: Vec<DocumentFlowEvent>,
+    /// How much of the window is around the view.
+    around: Pixels,
 }
 
 impl Render for Harness {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().child(self.view.clone())
+        div().size_full().p(self.around).child(self.view.clone())
     }
 }
 
@@ -49,6 +51,7 @@ fn open(cx: &mut TestAppContext, doc: Document) -> (WindowHandle<Harness>, Entit
         Harness {
             view,
             events: Vec::new(),
+            around: px(0.),
         }
     });
     let view = cx.read(|cx| handle.read(cx).unwrap().view.clone());
@@ -385,6 +388,52 @@ fn find_jumps_to_a_far_match_and_highlights_it(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_find_that_answers_its_caller_sends_no_event(cx: &mut TestAppContext) {
+    let (handle, view) = open(cx, article(5_000));
+    let told = std::rc::Rc::<std::cell::Cell<u32>>::default();
+    let count = told.clone();
+    cx.update(|cx| {
+        let counted = cx.observe(&view, move |_, _| count.set(count.get() + 1));
+        counted.detach();
+    });
+    // What the view does, and whether it asks for a frame.
+    type Find = fn(&mut DocumentFlow, &mut Context<DocumentFlow>) -> FindSummary;
+    let does = |cx: &mut TestAppContext, find: Find| {
+        told.set(0);
+        let s = view.update(cx, find);
+        (s.current, told.get() > 0)
+    };
+    let mark: Find = |v, cx| v.mark_find("the", FindOptions::default(), cx);
+    assert_eq!(does(cx, mark), (None, true));
+    assert!(view.read_with(cx, |v, _| v.flow().find_summary().matches) > 4);
+    assert_eq!(does(cx, mark), (None, false), "it has that query");
+    assert_eq!(does(cx, |v, cx| v.find_from_here(cx)), (Some(0), true));
+    assert_eq!(does(cx, mark), (Some(0), false));
+    let fourth: Find = |v, cx| v.find_to(Some(3), cx);
+    assert_eq!(does(cx, fourth), (Some(3), true));
+    assert_eq!(does(cx, fourth), (Some(3), false), "it is there");
+    // Scrolled away from it: the match is the same, and it comes into view again.
+    view.update(cx, |v, cx| v.scroll_by(Lu::whole_px(2_000), cx));
+    assert_eq!(does(cx, fourth), (Some(3), true));
+    let none: Find = |v, cx| v.find_to(None, cx);
+    assert_eq!(does(cx, none), (None, true));
+    assert_eq!(does(cx, none), (None, false));
+    let clear: Find = |v, cx| v.mark_find("", FindOptions::default(), cx);
+    assert_eq!(does(cx, clear), (None, true));
+    assert_eq!(does(cx, clear), (None, false));
+    let events = |cx: &mut TestAppContext| cx.read(|cx| handle.read(cx).unwrap().events.clone());
+    assert_eq!(events(cx), []);
+    // The view's own do send theirs.
+    let own: Find = |v, cx| v.find("the", FindOptions::default(), cx);
+    assert_eq!(does(cx, own), (Some(0), true));
+    let sent = events(cx);
+    assert!(
+        matches!(sent[..], [DocumentFlowEvent::FindUpdated(s)] if s.current == Some(0)),
+        "{sent:?}"
+    );
+}
+
+#[gpui_kit::test]
 fn clicking_a_link_emits_it(cx: &mut TestAppContext) {
     let doc = Document::new().block(DocBlock::paragraph([
         InlineSpan::text("See "),
@@ -520,6 +569,121 @@ fn the_middle_button_and_the_modifier_open_a_link_beside(cx: &mut TestAppContext
     view.read_with(cx, |v, _| {
         assert!(matches!(v.drag_state(), DragState::Selecting { .. }))
     });
+}
+
+#[gpui_kit::test]
+fn a_menu_is_asked_for_where_the_user_is_and_the_selection_stays(cx: &mut TestAppContext) {
+    let mut doc = article(5_000);
+    let see = [
+        InlineSpan::text("See "),
+        InlineSpan::link("/card", "the card"),
+        InlineSpan::text(" now."),
+    ];
+    doc.blocks.insert(0, DocBlock::paragraph(see));
+    let (handle, view) = open(cx, doc);
+    let at = |cx: &mut TestAppContext, from: u32| {
+        let range = SelectionRange::new(DocPos::new(0, from), DocPos::new(0, from + 2));
+        point_of(cx, &view, range)
+    };
+    let (plain, card) = (at(cx, 0), at(cx, 5));
+    let asked = |cx: &mut TestAppContext| {
+        let events = handle.update(cx, |h, _, _| std::mem::take(&mut h.events));
+        let changed = |e: &DocumentFlowEvent| matches!(e, DocumentFlowEvent::SelectionChanged);
+        let events = events.unwrap();
+        assert!(!events.iter().any(changed), "{events:?}");
+        let asked = events.into_iter().filter_map(|e| match e {
+            DocumentFlowEvent::MenuAsked { position, link } => Some((position, link)),
+            _ => None,
+        });
+        asked.collect::<Vec<_>>()
+    };
+    let right = |cx: &mut TestAppContext, position| {
+        cx.update_window(any(handle), |_, window, cx| {
+            let button = MouseButton::Right;
+            let down = MouseDownEvent {
+                button,
+                position,
+                ..Default::default()
+            };
+            let up = MouseUpEvent {
+                button,
+                position,
+                ..Default::default()
+            };
+            for event in [down.to_platform_input(), up.to_platform_input()] {
+                window.dispatch_event(event, cx);
+                window.render_frame(cx);
+            }
+        })
+        .unwrap();
+        asked(cx)
+    };
+    let key = |cx: &mut TestAppContext| {
+        cx.update_window(any(handle), |_, w, cx| w.press("shift-f10", cx))
+            .unwrap();
+        asked(cx)
+    };
+    // The pointer: on a link and beside one. It selects nothing.
+    assert_eq!(right(cx, card), [(card, Some("/card".into()))]);
+    assert_eq!(right(cx, plain), [(plain, None)]);
+    let selected = |cx: &mut TestAppContext| view.read_with(cx, |v, _| v.selected_text());
+    assert_eq!(selected(cx), "");
+    // The key without a selection: at the top of the text.
+    let left = view.read_with(cx, |v, _| px(v.flow().column_x().to_px()));
+    assert_eq!(key(cx), [(point(left, px(0.)), None)]);
+
+    // With one, below the line it was extended to. It stays, pressed in it or beside it.
+    view.update(cx, |v, _| {
+        let f = v.flow_mut();
+        f.begin_selection(DocPos::new(0, 0), Granularity::Character);
+        f.extend_selection(DocPos::new(0, 3));
+    });
+    assert_eq!(right(cx, plain), [(plain, None)]);
+    assert_eq!(right(cx, card), [(card, Some("/card".into()))]);
+    assert_eq!(selected(cx), "See");
+    let below = view.update(cx, |v, _| {
+        let f = v.flow_mut();
+        let line = f.range_rects(SelectionRange::new(DocPos::new(0, 0), DocPos::new(0, 3)))[0];
+        point(
+            px((f.column_x() + line.x).to_px()),
+            px((line.bottom() - f.scroll_offset()).to_px()),
+        )
+    });
+    assert_eq!(key(cx), [(below, None)]);
+    // Scrolled away: at the edge of the view it is beyond.
+    view.update(cx, |v, cx| v.scroll_by(Lu::whole_px(900), cx));
+    frame(cx, handle);
+    assert_eq!(key(cx), [(point(below.x, px(0.)), None)]);
+    assert_eq!(selected(cx), "See");
+
+    // The place is one in the window, wherever the view is in that.
+    view.update(cx, |v, cx| {
+        v.flow_mut().scroll_to(Lu::ZERO);
+        cx.notify();
+    });
+    let around = px(30.);
+    handle
+        .update(cx, |h, _, cx| (h.around = around, cx.notify()))
+        .unwrap();
+    frame(cx, handle);
+    let left = view.read_with(cx, |v, _| px(v.flow().column_x().to_px()));
+    assert_eq!(key(cx), [(point(around + left, around + below.y), None)]);
+    let plain = at(cx, 0) + point(around, around);
+    assert_eq!(right(cx, plain), [(plain, None)]);
+
+    // While the left button selects the right one asks for nothing.
+    cx.update_window(any(handle), |_, window, cx| {
+        let down = MouseDownEvent {
+            button: MouseButton::Left,
+            position: plain,
+            click_count: 1,
+            ..Default::default()
+        };
+        window.dispatch_event(down.to_platform_input(), cx);
+    })
+    .unwrap();
+    handle.update(cx, |h, _, _| h.events.clear()).unwrap();
+    assert_eq!(right(cx, plain), []);
 }
 
 #[gpui_kit::test]
@@ -780,4 +944,115 @@ fn a_text_wraps_in_its_column_and_its_link_is_where_its_words_are(cx: &mut TestA
     })
     .unwrap();
     assert_eq!(clicks.get(), 2);
+}
+
+/// A text on two lines, code and a red box over a link in it, with what is marked in it.
+struct Marked {
+    views: TextViews,
+    /// Where each mark starts and ends.
+    marks: Vec<(u32, u32)>,
+    current: Option<usize>,
+    /// Where the text was told that the current mark is.
+    told: std::rc::Rc<std::cell::RefCell<Vec<Bounds<Pixels>>>>,
+}
+
+const RED: u32 = 0xff0000ff;
+
+impl Render for Marked {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        use gpui_kit::{InteractiveElement as _, TestSupportExt as _};
+        use rweb_flow::flat::style::{CODE, LINK};
+        let told = self.told.clone();
+        let runs = [("One ", 0), ("code", CODE), ("\n", 0), ("link", LINK)];
+        let text = TextView::new(&self.views, None, runs)
+            .over(3, |_, s| {
+                let red = div().w(s.width).h(s.height).bg(gpui_kit::rgba(RED));
+                red.into_any_element()
+            })
+            .marks(self.marks.iter().map(|m| m.0..m.1), self.current)
+            .on_current(move |at, _, _| told.borrow_mut().push(at));
+        let text = div().id("text").test_support().child(text);
+        div().p(px(20.)).flex().child(text)
+    }
+}
+
+#[gpui_kit::test]
+fn a_text_shows_its_marks_and_says_where_the_current_one_is(cx: &mut TestAppContext) {
+    let told = std::rc::Rc::<std::cell::RefCell<Vec<Bounds<Pixels>>>>::default();
+    let t = told.clone();
+    let handle = cx.open_window(size(px(W), px(H)), move |window, _| Marked {
+        views: TextViews::new(window),
+        marks: Vec::new(),
+        current: None,
+        told: t,
+    });
+    let any: AnyWindowHandle = handle.into();
+    let colors = Theme::default().colors;
+    // Where the text is, its boxes from back to front, and where the current mark was said to be.
+    let draw = |cx: &mut TestAppContext, marks: &[(u32, u32)], current| {
+        let marks = marks.to_vec();
+        let set = handle.update(cx, |m, _, cx| {
+            (m.marks, m.current) = (marks, current);
+            cx.notify();
+        });
+        set.unwrap();
+        cx.update_window(any, |_, w, cx| {
+            told.borrow_mut().clear();
+            w.render_frame(cx);
+            let scale = w.scale_factor();
+            let quads: Vec<_> = (w.painted_quads().into_iter())
+                .filter_map(|q| Some((q.background.as_solid()?, q.bounds)))
+                .collect();
+            let last = told.borrow().last().map(|at| at.scale(scale));
+            (w.find("text").bounds(), quads, last)
+        })
+        .unwrap()
+    };
+    let hsla = |c: Color| gpui_kit::Hsla::from(gpui_kit::rgba(c.0));
+    let of = |quads: &[(gpui_kit::Hsla, _)]| quads.iter().map(|(c, _)| *c).collect::<Vec<_>>();
+    let (unmarked, quads, at) = draw(cx, &[], Some(0));
+    let (red, code) = (gpui_kit::rgba(RED).into(), hsla(colors.code_background));
+    let (current, other) = (hsla(colors.find_current), hsla(colors.find_match));
+    let line = hsla(colors.link);
+    assert_eq!((of(&quads), at), (vec![red, code, line], None));
+    // From the code on the first line over the end of it, and the link: over the backgrounds and
+    // what lies over the text, and nothing moves.
+    let marks = [(4, 9), (9, 13)];
+    let (marked, quads, at) = draw(cx, &marks, Some(1));
+    assert_eq!(marked, unmarked);
+    assert_eq!(of(&quads), [red, code, other, current, line]);
+    let bounds = |c| quads.iter().find(|q| q.0 == c).unwrap().1;
+    assert_eq!(
+        (bounds(code), bounds(red)),
+        (bounds(other), bounds(current))
+    );
+    // It is told in the window, whatever the text is in (boxes are drawn at whole pixels).
+    let is_at = |at: Option<Bounds<gpui_kit::ScaledPixels>>, drawn: Bounds<_>| {
+        let at = at.unwrap();
+        let near = |a: Point<gpui_kit::ScaledPixels>, b: Point<_>| {
+            (a.x - b.x).0.abs() <= 1. && (a.y - b.y).0.abs() <= 1.
+        };
+        assert!(near(at.origin, drawn.origin), "{at:?} {drawn:?}");
+        assert!(
+            near(at.bottom_right(), drawn.bottom_right()),
+            "{at:?} {drawn:?}"
+        );
+    };
+    is_at(at, bounds(current));
+    assert!(bounds(current).top() > bounds(other).top());
+    // One on two lines is where it begins.
+    let (_, quads, at) = draw(cx, &[(0, 13)], Some(0));
+    let first = quads.iter().find(|q| q.0 == current).unwrap().1;
+    assert_eq!(of(&quads).iter().filter(|c| **c == current).count(), 2);
+    is_at(at, first);
+    // Nothing is told without a current mark, or of one that the text does not have.
+    for current in [None, Some(2)] {
+        let (_, quads, at) = draw(cx, &marks, current);
+        let expected = [red, code, other, other, line];
+        assert_eq!((of(&quads), at), (expected.to_vec(), None));
+    }
+    for past in [(10, 14), (40, 50)] {
+        let (_, quads, at) = draw(cx, &[past], Some(0));
+        assert_eq!((of(&quads), at), (vec![red, code, line], None), "{past:?}");
+    }
 }

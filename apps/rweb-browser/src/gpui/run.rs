@@ -204,26 +204,14 @@ impl BrowserWindow {
         cx.notify();
     }
 
-    /// Records where the tab's page is scrolled to before it navigates away.
-    pub(super) fn before_leaving(&mut self, id: u64, cx: &mut Context<Self>) {
-        if self.note_place(id, cx) && id == self.active_id() {
-            self.close_find(cx);
-        }
-    }
-
-    /// Records in the history of tab `id` where the page it shows is scrolled to: whether it shows one.
-    pub(super) fn note_place(&mut self, id: TabKey, cx: &Context<Self>) -> bool {
-        let Some(ui) = self.ui.get(&id) else {
-            return false;
-        };
-        let Some((_, page)) = ui.shown else {
-            return false;
-        };
+    /// Records where the page of tab `id` is scrolled to before the tab leaves it, or is closed.
+    pub(super) fn before_leaving(&mut self, id: TabKey, cx: &Context<Self>) {
+        let Some(ui) = self.ui.get(&id) else { return };
+        let Some((_, page)) = ui.shown else { return };
         let anchor = ui.anchor(cx);
         if let Some(tab) = self.tabs.tab_mut(id) {
             tab.note_scroll(page, anchor);
         }
-        true
     }
 
     /// Tells the servers of pages they drove that those pages went (best effort: nothing

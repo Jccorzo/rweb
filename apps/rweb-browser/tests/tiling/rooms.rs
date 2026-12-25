@@ -9,6 +9,15 @@ fn resize(h: &Harness, cx: &mut TestAppContext, width: f32, height: f32) {
     drawn(h, cx);
 }
 
+/// Opens or closes find.
+fn finding(h: &Harness, cx: &mut TestAppContext, open: bool) {
+    match open {
+        true => h.update(cx, |w, cx| w.find_text("", cx)),
+        false => h.update(cx, |w, cx| w.close_find(cx)),
+    }
+    drawn(h, cx);
+}
+
 /// Opens or closes the devtools drawer.
 fn drawer(h: &Harness, cx: &mut TestAppContext) {
     let view = h.view.clone();
@@ -43,8 +52,12 @@ async fn squares_fill_the_room_between_the_bar_and_the_drawer(cx: &mut TestAppCo
     let server = scripted::Server::default();
     let (h, tabs) = squares(cx, &server, &["/draft", "/tall"]).await;
     let mut heights = Vec::new();
-    for (height, open) in [(700., false), (700., true), (330., true), (90., true)] {
-        resize(&h, cx, 1000., height);
+    let sizes = [(700., false), (700., true), (330., true), (90., true)];
+    let sizes = [false, true].map(|row| sizes.map(|(height, open)| (height, open, row)));
+    for (height, open, row) in sizes.into_iter().flatten() {
+        // The find row takes its height, and leaves the rest as it is without it.
+        resize(&h, cx, 1000., height + if row { 36. } else { 0. });
+        finding(&h, cx, row);
         if h.update(cx, |w, _| w.devtools().is_open()) != open {
             drawer(&h, cx);
         }
@@ -52,6 +65,17 @@ async fn squares_fill_the_room_between_the_bar_and_the_drawer(cx: &mut TestAppCo
             let window = w.bounds().size;
             let stage = w.find("stage").bounds();
             assert!(pill(w, tabs[0]).bounds().bottom() <= stage.top());
+            // The find row is between the bar and the stage, over all of the window's width.
+            let find = w.try_find("find-bar").map(|f| f.bounds());
+            assert_eq!(find.is_some(), row);
+            if let Some(find) = find {
+                assert_eq!(
+                    (find.bottom(), find.size.width),
+                    (stage.top(), window.width)
+                );
+                assert_eq!(find.top(), px(40.), "right below the bar");
+                assert_eq!(find.size.height, px(36.));
+            }
             let below = w.try_find("devtools").map(|d| d.bounds());
             assert_eq!(below.is_some(), open);
             assert_eq!(stage.bottom(), below.map_or(stage.bottom(), |d| d.top()));
@@ -69,6 +93,11 @@ async fn squares_fill_the_room_between_the_bar_and_the_drawer(cx: &mut TestAppCo
                     assert!(square.find("url").visible() && square.find("page").visible());
                 }
             }
+            if let Some(drawer) = below.filter(|_| height < 700.) {
+                // Half of what is left is the squares'.
+                let more = drawer.size.height - stage.size.height;
+                assert!(more.abs() <= px(1.), "{more:?} at {height}");
+            }
             heights.push((bottom, window, below.map(|d| d.size.height)));
         });
     }
@@ -78,6 +107,51 @@ async fn squares_fill_the_room_between_the_bar_and_the_drawer(cx: &mut TestAppCo
         "all of it where there is room"
     );
     assert!(heights[2].2 < Some(px(150.)));
+    for (without, with) in heights[..4].iter().zip(&heights[4..]) {
+        assert_eq!(with.2, without.2);
+    }
+}
+
+/// The field stays where it is while it is typed in, whatever is found, and gives way in a window that is
+/// too narrow for the row: its buttons are there to press.
+#[gpui_kit::test]
+async fn the_find_row_is_at_the_end_and_can_be_closed_in_any_window(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, _) = squares(cx, &server, &["/draft"]).await;
+    let mut fields = Vec::new();
+    for width in [1000., 420., 240.] {
+        resize(&h, cx, width, 700.);
+        let mut there = Vec::new();
+        for query in ["", "nothing of the kind", "a"] {
+            h.update(cx, |w, cx| w.find_text(query, cx));
+            drawn(&h, cx);
+            there.push(h.frame(cx, |w, _| {
+                let row = w.find("find-bar").bounds();
+                let mut from = w.find("find-field").bounds().right();
+                for id in ["find-previous", "find-next", "find-close"] {
+                    let button = w.find(id).bounds();
+                    assert!(button.left() >= from, "{id} at {width}");
+                    from = button.right();
+                }
+                assert!(
+                    from <= row.right() && row.right() - from < px(10.),
+                    "{width}"
+                );
+                let said = w.find("find-count").bounds();
+                assert!(said.left() >= row.left(), "{width}");
+                assert!(said.right() <= w.find("find-field").bounds().left());
+                w.find("find-field").bounds()
+            }));
+        }
+        assert!(there.iter().all(|at| *at == there[0]), "{there:?}");
+        fields.push(there[0].size.width);
+    }
+    assert_eq!(fields[..2], [px(240.); 2]);
+    assert!(fields[2] >= px(60.) && fields[2] < px(240.), "{fields:?}");
+    // The smallest one can still be closed with the pointer.
+    h.frame(cx, |w, cx| w.click("find-close", cx));
+    drawn(&h, cx);
+    assert!(h.frame(cx, |w, _| w.try_find("find-bar").is_none()));
 }
 
 /// The rows above a page keep their height, and the drawer gives way: what is asked can be answered.
@@ -90,16 +164,21 @@ async fn the_drawer_leaves_the_toolbar_and_the_prompt_of_a_page_in_sight(cx: &mu
     go(&h, cx, "/p");
     h.ready(cx).await;
     drawer(&h, cx);
-    for height in [700., 600., 420., 380., 360., 340.] {
-        resize(&h, cx, 1000., height);
-        h.frame(cx, |w, _| {
-            for id in ["url", "lock", "prompt", "prompt-allow-page"] {
-                let found = w.find(id);
-                assert!(found.visible(), "{id} in a window {height} high");
-                let drawer = w.find("devtools").bounds();
-                assert!(found.bounds().bottom() <= drawer.top(), "{id} at {height}");
-            }
-        });
+    for row in [true, false] {
+        finding(&h, cx, row);
+        for height in [700., 600., 420., 380., 360., 340.] {
+            resize(&h, cx, 1000., height + if row { 36. } else { 0. });
+            h.frame(cx, |w, _| {
+                let find = w.try_find("find-bar").map(|f| f.bounds().size.height);
+                assert_eq!(find, row.then_some(px(36.)));
+                for id in ["url", "lock", "prompt", "prompt-allow-page"] {
+                    let found = w.find(id);
+                    assert!(found.visible(), "{id} in a window {height} high");
+                    let drawer = w.find("devtools").bounds();
+                    assert!(found.bounds().bottom() <= drawer.top(), "{id} at {height}");
+                }
+            });
+        }
     }
     // A long page does not push the drawer out.
     for path in ["/tall", "/long"] {

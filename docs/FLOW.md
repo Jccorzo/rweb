@@ -66,8 +66,9 @@ common prefix and suffix keep their text index, exact heights and retained layou
 blocks in between are flattened, estimated and (when visible) laid out again. Since shaping is
 cached by paragraph content, a re-laid-out block reuses the shaping of its unchanged
 paragraphs. The selection survives when it is outside the replaced blocks and is cleared
-otherwise; an active find query runs again on the new document. Setting the same document
-again does nothing.
+otherwise. An active find query runs again on the new document: the current match stays the match it
+was when its block is one that stayed, and there is none otherwise, so a document that changes never
+scrolls to a match. Setting the same document again does nothing.
 
 `Flow::append` is for a document that is still arriving. It touches nothing of the blocks that are
 there: they are not hashed, flattened or laid out again, so a document that comes in many parts costs
@@ -76,6 +77,9 @@ index and estimates. The scroll position is an anchor in a block that stays, so 
 selection stays, and one being dragged can go on into the new blocks. An active find query runs again
 over the whole index: the current match stays the match it was, and a query that had found nothing has
 no current match until the user steps to one, so text that arrives never scrolls the page.
+
+A query whose results are still to come when the document changes either way (`Flow::begin_find` without
+its `apply_find`) is answered then, over the new document, and goes to its first match as it would have.
 
 ## The shaping cache
 
@@ -191,10 +195,17 @@ cluster boundary (positions are snapped when made).
   generation; `search(index, ticket)` is a pure function that can run anywhere; `apply` takes
   only the newest ticket's results for the current document and reports anything else as
   `Stale`. A query that extends the previous one (same mode, same document) only re-checks the
-  previous match starts.
-- Next and previous wrap; a new query's current match is the first at or after the block at
-  the top of the view; jumping centers the match (`Flow::reveal`). Matches are highlighted with
-  the theme's `find_match` and `find_current` colors.
+  previous match starts. Results come without a current match: going to one is a step of its own.
+- `Flow::mark_find` marks the matches of a query and does nothing else: none is the current one, and
+  nothing scrolls. For the query it has already it only answers its summary, and the current match and
+  the place stay. An empty query clears.
+- `Flow::find_from_here` goes to the first match at or after the block at the top of the view, or else
+  to the first of all; `Flow::find_to` goes to a match by its number, and with `None`, or a number there
+  is no match for, none is the current one and nothing scrolls. `Flow::find` marks and goes to the first
+  from here. Next and previous wrap. Going to a match centers it (`Flow::reveal`).
+- Matches are highlighted with the theme's `find_match` and `find_current` colors. From back to front a
+  block is painted as: its backgrounds, those of inline code, the matches, the selection, the text with
+  its underlines.
 
 ## The GPUI element
 
@@ -215,9 +226,16 @@ cluster boundary (positions are snapped when made).
 - A link click emits `DocumentFlowEvent::LinkClicked { href, split }`. The view never navigates:
   the embedder decides. `split` says that the user wants the link beside the page: it was clicked with
   the middle button or with the secondary key held.
+- The right button, or `shift-f10` with the focus in the view, emits
+  `DocumentFlowEvent::MenuAsked { position, link }`. The view draws no menu: `position` is where one is to
+  open in the window (the pointer; for the key, below the line the selection was extended to, or at the
+  top of the text in view), and `link` the target of the link under the pointer. The selection stays as
+  it is, wherever the button was pressed.
 - Find: `DocumentFlow::find`, `find_next`, `find_previous`, `clear_find` and the matching
   actions; each emits `DocumentFlowEvent::FindUpdated(FindSummary { matches, current })` for a
-  find bar.
+  find bar. An embedder whose find goes through more than one document drives it with `mark_find`,
+  `find_from_here` and `find_to`: they answer the summary to their caller, ask for a frame only when
+  they changed something, and emit nothing.
 - Images are never fetched by the view: `image_sources` says which the document shows, and
   `set_images` gives it those the embedder has. Until it has one (`set_image(src, image)`), an
   image is a placeholder box of `theme.image_placeholder_height` with its description; after,
@@ -235,7 +253,13 @@ A paragraph or heading of an interactive page is laid out by the same code, with
 `text::TextFlow` shapes it, breaks its lines and says where each run is on them, keeping what it
 laid out, and the GPUI element `gpui::TextView` draws it with the size, font and colour of the
 text around it (`gpui::HEADING_SCALE` for a heading's level). An embedder lays elements over a
-run, one per line the run is on: the browser's links. There is no selection and no find in it.
+run, one per line the run is on: the browser's links. There is no selection in it, and it searches
+nothing by itself: `TextView::marks` marks what the embedder found, as byte ranges of the whole text and
+the number of the current one, in the colors of a document's matches. The marks are behind the text and
+over the backgrounds of inline code and what was laid over the runs, and change nothing of the layout; a
+range that goes past the end of the text marks nothing. `TextView::on_current` tells where the current
+one is in the window (its first rectangle), before each frame is painted, for an embedder that scrolls
+to it.
 
 ## Known limits
 

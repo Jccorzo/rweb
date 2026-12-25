@@ -25,7 +25,6 @@ use super::keys::{COMMANDS, Command, PLAIN_KEYS, PlainKey, keystroke};
 use super::stage::window_rect;
 use super::theme::{BAR_PX, HEADER_PX, of_chrome};
 use crate::desks::DockEdge;
-use crate::find::FindBar;
 use crate::layers::Overlay;
 use crate::scroll::Key;
 use crate::tab::Slot;
@@ -262,9 +261,7 @@ impl BrowserWindow {
     /// What gets the focus in the active square `id` for what an overlay took it from, while that is there.
     pub(super) fn held_in(&self, id: TabKey, cx: &App) -> Option<FocusHandle> {
         match self.held? {
-            Held::Find if matches!(self.find, FindBar::Open { .. }) => {
-                Some(self.find_input.focus_handle(cx))
-            }
+            Held::Find if self.find_is_open() => Some(self.find_input.focus_handle(cx)),
             Held::Answer {
                 tab,
                 prompt,

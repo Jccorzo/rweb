@@ -607,6 +607,25 @@ impl Scrolls {
         moved
     }
 
+    /// Which of `texts` is the first from where the reader is; each is where the last frame drew it,
+    /// with the areas it is in, the innermost first. It is the first the reader has not scrolled past
+    /// in one of its areas: a text ends above the view of that area then, or before it from side to
+    /// side. When they are past every one it is the first of all.
+    pub fn first_ahead<'a>(
+        &self,
+        texts: impl IntoIterator<Item = (Rect, &'a [AreaId])>,
+    ) -> Option<usize> {
+        let mut texts = texts.into_iter().peekable();
+        texts.peek()?;
+        let past = |(at, within): (Rect, &[AreaId])| {
+            within.iter().any(|area| {
+                self.area(*area)
+                    .is_some_and(|a| along(at, a.axis).1 <= along(a.view, a.axis).0)
+            })
+        };
+        Some(texts.position(|text| !past(text)).unwrap_or(0))
+    }
+
     /// The thumb of `area`'s scroll bar: where it begins and how long it is, in the area's view
     /// along its axis. `None` when all of its content shows.
     pub fn thumb(&self, area: AreaId) -> Option<(Lu, Lu)> {
@@ -1196,6 +1215,43 @@ mod tests {
         s.sync(&tree(&again.replace("horizontal", "vertical")), &NONE, true);
         s.laid(AreaId::Node(id(9)), rect(10, 60, 200, 50), px(300));
         assert_eq!(s.offset(AreaId::Node(id(9))), px(0));
+    }
+
+    #[test]
+    fn the_first_text_from_where_the_reader_is_is_one_not_scrolled_past() {
+        let mut s = Scrolls::new();
+        let ops = "create 2 scroll fallback=box\nset 2 max_height=100px\ninsert 1 0 2\n\
+                   create 3 scroll fallback=box\nset 3 scroll_axis=horizontal\ninsert 1 1 3\n";
+        s.sync(&tree(ops), &NONE, true);
+        let (up, side) = (AreaId::Node(id(2)), AreaId::Node(id(3)));
+        s.laid(AreaId::Page, rect(0, 50, 400, 300), px(1000));
+        s.laid(up, rect(10, 100, 200, 100), px(500));
+        s.laid(side, rect(10, 220, 200, 50), px(500));
+        let page = [AreaId::Page];
+        let (in_up, in_side) = ([up, AreaId::Page], [side, AreaId::Page]);
+        let first = |texts: &[(Rect, &[AreaId])]| s.first_ahead(texts.iter().copied());
+        assert_eq!(first(&[]), None);
+
+        // Above the view; ending where that begins; begun above it and still being read; below it.
+        let above = (rect(10, -40, 50, 20), &page[..]);
+        let ends = (rect(10, 30, 50, 20), &page[..]);
+        let read = (rect(10, 31, 50, 20), &page[..]);
+        let below = (rect(10, 5000, 50, 20), &page[..]);
+        assert_eq!(first(&[above, ends, read, below]), Some(2));
+        assert_eq!(first(&[above, below, read]), Some(1), "the first in order");
+        // The reader is past each of them: round to the first.
+        assert_eq!(first(&[above, ends]), Some(0));
+
+        // In a container too, where that is in view itself, and before one from side to side.
+        let gone = (rect(10, 70, 50, 20), &in_up[..]);
+        let here = (rect(10, 110, 50, 20), &in_up[..]);
+        assert_eq!(first(&[gone, here]), Some(1));
+        let gone = (rect(-60, 230, 60, 20), &in_side[..]);
+        let here = (rect(-60, 230, 80, 20), &in_side[..]);
+        assert_eq!(first(&[gone, here, read]), Some(1));
+        // The page went past one that its container has not come to yet.
+        let both = (rect(10, 20, 50, 20), &in_up[..]);
+        assert_eq!(first(&[both, below]), Some(1));
     }
 
     #[test]

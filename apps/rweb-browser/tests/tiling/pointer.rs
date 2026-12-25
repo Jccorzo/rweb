@@ -12,6 +12,7 @@ use rweb_webview::scripted::Call;
 
 use super::bar::tab_on_to;
 use super::commands::{act, called};
+use super::gestures::finds;
 use super::web_views::html_squares;
 use super::*;
 
@@ -1569,14 +1570,8 @@ async fn the_mouse_goes_back_and_forward_in_the_square_it_is_on(cx: &mut TestApp
 
     // There is nowhere to go: nothing at all, but that its square is the active one.
     h.press(cx, "secondary-f", 1);
-    let find = |h: &Harness, cx: &mut TestAppContext| {
-        h.update(cx, |w, _| matches!(w.find_bar(), FindBar::Open { .. }))
-    };
     history_button(&h, cx, page, false);
-    assert_eq!((active(&h, cx), find(&h, cx)), (one, false));
-    h.press(cx, "secondary-f", 1);
-    history_button(&h, cx, page, false);
-    assert!(find(&h, cx), "it is not left");
+    assert_eq!((active(&h, cx), finds(&h, cx)), (one, true));
     assert_eq!(paths(&h, cx), "/2 /4 /5");
     h.press(cx, "escape", 1);
 

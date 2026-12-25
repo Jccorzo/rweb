@@ -32,13 +32,6 @@ fn drawn(h: &Harness, cx: &mut TestAppContext) -> (usize, Vec<usize>) {
     })
 }
 
-fn find(h: &Harness, cx: &mut TestAppContext) -> (usize, Option<usize>) {
-    h.update(cx, |w, _| match w.find_bar() {
-        FindBar::Open { summary, .. } => (summary.matches, summary.current),
-        FindBar::Closed => panic!("find is open"),
-    })
-}
-
 fn flow<R>(
     h: &Harness,
     cx: &mut TestAppContext,
@@ -120,7 +113,7 @@ async fn the_place_the_matches_and_the_selection_hold_while_an_article_grows(
 
     // A match of the first part, a selection from its last block, and a scroll away from both.
     h.update(cx, |w, cx| w.find_text("Parcel", cx));
-    assert_eq!(find(&h, cx), (1, Some(0)));
+    assert_eq!(h.found(cx), (1, Some(0)));
     flow(&h, cx, |d| {
         let f = d.flow_mut();
         f.begin_selection(DocPos::new(119, 0), Granularity::Character);
@@ -134,7 +127,7 @@ async fn the_place_the_matches_and_the_selection_hold_while_an_article_grows(
     arrived(&h, cx, 700).await;
     assert_eq!(drawn(&h, cx), (700, seen.clone()), "nothing moved");
     assert_eq!(flow(&h, cx, |d| d.flow().anchor()), place);
-    assert_eq!(find(&h, cx), (7, Some(0)), "and the match is the same one");
+    assert_eq!(h.found(cx), (7, Some(0)), "and the match is the same one");
 
     // The selection goes on over the end of the first part.
     let copied = flow(&h, cx, |d| {
@@ -148,7 +141,7 @@ async fn the_place_the_matches_and_the_selection_hold_while_an_article_grows(
 
     // So does find: the next match is in the second part.
     h.frame(cx, |w, cx| w.click("find-next", cx));
-    assert_eq!(find(&h, cx), (7, Some(1)));
+    assert_eq!(h.found(cx), (7, Some(1)));
     let (_, seen) = drawn(&h, cx);
     assert!(seen.contains(&150), "{seen:?}");
 
@@ -158,7 +151,7 @@ async fn the_place_the_matches_and_the_selection_hold_while_an_article_grows(
     h.ready(cx).await;
     assert_eq!(drawn(&h, cx), (BLOCKS, seen));
     assert_eq!(flow(&h, cx, |d| d.flow().anchor()), place);
-    assert_eq!(find(&h, cx), (BLOCKS / 100, Some(1)));
+    assert_eq!(h.found(cx), (BLOCKS / 100, Some(1)));
 }
 
 #[gpui_kit::test]

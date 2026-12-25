@@ -14,6 +14,7 @@ use rweb_browser::gpui::{
 };
 
 use super::bar::{ANSWERS, tab_on_to};
+use super::find::query;
 use super::gestures::{finds, in_overlay, popover, press_at_once, toggle, typing};
 use super::web_views::{generation, html_squares, native};
 use super::*;
@@ -397,11 +398,7 @@ async fn a_row_acts_on_the_field_the_caret_was_in(cx: &mut TestAppContext) {
     click_row(&h, cx, "Find");
     assert!(finds(&h, cx) && !in_overlay(&h, cx));
     h.types(cx, "ab");
-    let query = h.update(cx, |w, _| match w.find_bar() {
-        FindBar::Open { query, .. } => query.clone(),
-        FindBar::Closed => panic!("find is open"),
-    });
-    assert_eq!(query, "ab");
+    assert_eq!(query(&h, cx).as_deref(), Some("ab"));
     h.press(cx, "escape", 1);
     assert!(toggle_list(&h, cx, sheet));
     click_row(&h, cx, "Open Location");
@@ -459,11 +456,7 @@ async fn an_edit_item_is_for_the_field_with_the_focus(cx: &mut TestAppContext) {
     h.press(cx, "secondary-f", 1);
     cx.write_to_clipboard(ClipboardItem::new_string("ab".into()));
     item(&h, cx, "Paste");
-    let query = h.update(cx, |w, _| match w.find_bar() {
-        FindBar::Open { query, .. } => query.clone(),
-        FindBar::Closed => panic!("find is open"),
-    });
-    assert_eq!(query, "ab");
+    assert_eq!(query(&h, cx).as_deref(), Some("ab"));
     h.press(cx, "escape", 1);
     assert_eq!(in_field(&h, cx, &in_page).0, "firstfirst");
 
@@ -866,13 +859,13 @@ async fn control_and_tab_go_along_the_bar_wherever_the_focus_is(cx: &mut TestApp
                 h.press(cx, back, 1);
                 assert_eq!(desks(h, cx).on_screen(), was.on_screen());
                 assert_eq!(active(h, cx), from, "{back} to {what}");
-                // Find is for the active square, and closes when that is another one.
                 if what != "an address" || docked {
-                    assert_eq!(places.is_there(cx, what), what != "find", "{what}");
+                    assert!(places.is_there(cx, what), "{what}");
                 }
             }
         }
-        h.press(cx, "escape", usize::from(place.0 == "an address"));
+        let is_open = ["an address", "find"].contains(&place.0);
+        h.press(cx, "escape", usize::from(is_open));
     }
     assert_eq!(text(h, cx, tabs[0], "held"), "first");
 }
@@ -1226,11 +1219,11 @@ async fn a_command_for_a_page_brings_the_tab_of_an_empty_stage_on_it_first(
     shows(&h, cx, "Find");
     assert!(finds(&h, cx));
     h.types(cx, "x");
-    let query = h.update(cx, |w, _| match w.find_bar() {
-        FindBar::Open { query, .. } => query.clone(),
-        FindBar::Closed => String::new(),
-    });
-    assert_eq!(query, "x", "its field has the focus");
+    assert_eq!(
+        query(&h, cx).as_deref(),
+        Some("x"),
+        "its field has the focus"
+    );
     empties(&h, cx);
     act(&h, cx, (called("Page Engine").action)());
     shows(&h, cx, "Page Engine");
