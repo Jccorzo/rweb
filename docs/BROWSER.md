@@ -582,7 +582,7 @@ find bar, and the bar and the devtools drawer are the window's.
      a line along the header's lower edge that says how far it has come.
    - `Failed { error }`: why the load failed or the page was blocked, on one line in the place of the
      path, with Retry where there is room. It has only what the host leaves it, and is not there where a path
-     would not be; a tab that has no address yet has it in the place of that. What the site's own server said
+     would not be, but where the user typed an address that is refused, which it says at any width. What the site's own server said
      of its failure is not in it (`BrowserTab::trouble`): the page area has that.
 4. **Permission prompt and pills** (see below).
 5. **Notice line.** Says that the site was updated and the page loaded again, or that the page
