@@ -752,8 +752,9 @@ of the window and has the keyboard from the moment it opens:
 The engine popover is below the header of its square, and inside the window however small that is. The
 menu is beside its button, which is the last one of the bar at whatever edge that is, and leaves the
 button in sight. The sheet is in the middle of the window, in up to three columns. Where the window is too
-small for all their lines they scroll: with the wheel, with the keys that scroll a page, and by themselves
-to the row that a key goes to.
+small for all their lines they scroll: with the wheel, by themselves to the row that a key goes to, and with
+the keys that scroll a page, but for Up and Down, which go from row to row, and Space while a row has the
+focus, which it presses.
 
 ## Desks and the stage
 
@@ -1126,6 +1127,11 @@ to a page, or to its URL bar, it does in the active tab.
 
 The keys that scroll are a page's after what has the focus: a text field keeps every one of them,
 and `space` presses a focused button, disclosure, checkbox or link, and a box that is clicked.
+
+On a keyboard where a digit needs Shift, the key of a desk needs it too. A key that a second press undoes
+(`secondary-d`, `secondary-?`, `secondary-alt-i`, `f12`, `secondary-alt-enter`) is one press however long it
+is held down; the others go on, as `ctrl-tab` along the bar. While something is dragged, `escape`, the keys
+of commands and those that go to another square do what they do, and no other key does anything.
 
 They are bound from the vocabulary's list of keys no page may bind (`docs/VIEW.md`, section 12), so a
 page that names one of them for itself is refused when it is read. Some are not in it, for a page can
