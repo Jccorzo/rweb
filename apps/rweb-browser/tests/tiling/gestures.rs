@@ -9,13 +9,13 @@ use super::web_views::{generation, html_squares, native};
 use super::*;
 
 /// Opens or closes the engine popover of the active square, as its command does.
-fn toggle(h: &Harness, cx: &mut TestAppContext) {
+pub(super) fn toggle(h: &Harness, cx: &mut TestAppContext) {
     h.update(cx, |w, cx| w.toggle_engine_info(cx));
 }
 
 /// Whether the engine popover is open. The window's own count of what covers the stage says the same,
 /// and the last frame drew one if it is.
-fn popover(h: &Harness, cx: &mut TestAppContext) -> bool {
+pub(super) fn popover(h: &Harness, cx: &mut TestAppContext) -> bool {
     drawn(h, cx);
     let open = h.update(cx, |w, _| (w.engine_info_open(), w.overlays()));
     let shown = h.frame(cx, |w, _| w.try_find("engine-info").is_some());
@@ -24,23 +24,23 @@ fn popover(h: &Harness, cx: &mut TestAppContext) -> bool {
 }
 
 /// Whether the focus is in an overlay of the browser's now, with no further frame to bring it there.
-fn in_overlay(h: &Harness, cx: &mut TestAppContext) -> bool {
+pub(super) fn in_overlay(h: &Harness, cx: &mut TestAppContext) -> bool {
     let held = cx.update_window(h.window, |_, w, cx| active_focus_trap(w, cx).is_some());
     held.expect("the window is open")
 }
 
 /// Whether the address of `tab` is being typed.
-fn typing(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> bool {
+pub(super) fn typing(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> bool {
     h.update(cx, |w, _| w.tabs().tab(tab).unwrap().typing().is_text())
 }
 
 /// Whether find is open.
-fn finds(h: &Harness, cx: &mut TestAppContext) -> bool {
+pub(super) fn finds(h: &Harness, cx: &mut TestAppContext) -> bool {
     h.update(cx, |w, _| matches!(w.find_bar(), FindBar::Open { .. }))
 }
 
 /// Presses `key` with no frame but the one that was due anyway before it.
-fn press_at_once(h: &Harness, cx: &mut TestAppContext, key: &str) {
+pub(super) fn press_at_once(h: &Harness, cx: &mut TestAppContext, key: &str) {
     let pressed = cx.update_window(h.window, |_, w, cx| {
         let key = Keystroke::parse_with_os(key, cx.platform_info().os);
         w.dispatch_keystroke(key.expect("a key"), cx);
