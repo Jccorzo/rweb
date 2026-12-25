@@ -189,6 +189,11 @@ impl BrowserWindow {
             PageOutput::Element(frame) => {
                 ui.inputs.sync(&frame, id, window, cx);
                 ui.focus.sync(frame.tree(), cx);
+                // Without these it would count as a document, and that be given the focus.
+                let scrolls = ui
+                    .scrolls
+                    .get_or_insert_with(|| scroll::PageScrolls::new(restore))
+                    .clone();
                 // What of it is gone has no handle any more, and what the page wants the focus for
                 // goes before what had it.
                 self.focus_asked(id, window, cx);
@@ -202,9 +207,6 @@ impl BrowserWindow {
                 let sources = page::image_sources(frame.tree());
                 // Its tree holds no more than may load.
                 ui.images.sync(&sources, 0, id, tab, window, cx);
-                let scrolls = ui
-                    .scrolls
-                    .get_or_insert_with(|| scroll::PageScrolls::new(restore));
                 scrolls.sync(&frame);
                 scrolls.finding(finding);
                 let focused = ui.inputs.focused(window, cx);
@@ -221,7 +223,7 @@ impl BrowserWindow {
                     images: &ui.images,
                     texts: &ui.texts,
                     links: &ui.links,
-                    scrolls,
+                    scrolls: &scrolls,
                     focus: &ui.focus,
                     focused,
                     focus_shows,
@@ -300,6 +302,7 @@ impl BrowserWindow {
         let stop = loading.then(|| {
             sign_button("stop", "✕", "Stop", colors)
                 .on_click(cx.listener(move |this, _, _, cx| this.stop_in(id, cx)))
+                .tab_index(self.stop_in_header(id))
                 .into_any_element()
         });
         // What stops a load stands where a reload does, and in a header without room for that behind
@@ -351,6 +354,13 @@ impl BrowserWindow {
         Some(header.into_any_element())
     }
 
+    /// Which index of Tab the buttons in the header of tab `id` have: that of all that is the browser's, which
+    /// comes after the pages, or that of its address while this is typed, for they stand beside it.
+    fn stop_in_header(&self, id: TabKey) -> isize {
+        let typing = self.tabs.tab(id).is_some_and(|tab| tab.typing().is_text());
+        if typing { 0 } else { 1 }
+    }
+
     /// Back and forward, in a header with room for them. They are always there for the keyboard and for
     /// who cannot see them, and show while the pointer is on the header.
     fn history_arrows(
@@ -371,10 +381,10 @@ impl BrowserWindow {
         let forward = sign_button("forward", "›", "Forward", colors).on_click(
             cx.listener(move |this, _, _, cx| this.navigate_with(id, cx, BrowserTab::forward)),
         );
-        vec![
-            on_hover(back, history.can_go_back(), colors).into_any_element(),
-            on_hover(forward, history.can_go_forward(), colors).into_any_element(),
-        ]
+        let stop = self.stop_in_header(id);
+        let back = on_hover(back, history.can_go_back(), colors).tab_index(stop);
+        let forward = on_hover(forward, history.can_go_forward(), colors).tab_index(stop);
+        vec![back.into_any_element(), forward.into_any_element()]
     }
 
     fn reload_button(&self, id: TabKey, cx: &Context<Self>) -> AnyElement {
@@ -382,7 +392,8 @@ impl BrowserWindow {
         let reload = sign_button("reload", "↻", "Reload", colors).on_click(
             cx.listener(move |this, _, _, cx| this.navigate_with(id, cx, BrowserTab::reload)),
         );
-        on_hover(reload, true, colors).into_any_element()
+        let reload = on_hover(reload, true, colors);
+        reload.tab_index(self.stop_in_header(id)).into_any_element()
     }
 
     /// Which engine shows the page: what is known of it opens with it.
@@ -397,6 +408,7 @@ impl BrowserWindow {
         let about = format!("About This Page: {}", badge.description());
         Some(
             chrome_button("engine-badge", badge.label(), about, colors)
+                .tab_index(self.stop_in_header(id))
                 .px(px(5.))
                 .py_0()
                 .text_size(px(11.))
@@ -491,7 +503,9 @@ impl BrowserWindow {
             .id("url")
             .test_support()
             .aria_label(SharedString::from(full));
+        let focus = self.ui.get(&id).map(|ui| ui.address_focus.clone());
         let chip = grabs(of_chrome(chip, colors), Handle::Address(id), cx)
+            .when_some(focus, |d, focus| d.track_focus(&focus))
             .flex_initial()
             .min_w_0()
             .overflow_hidden()
@@ -526,6 +540,7 @@ impl BrowserWindow {
     fn square_buttons(&self, id: TabKey, room: HeaderRoom, cx: &Context<Self>) -> Vec<AnyElement> {
         let colors = self.colors();
         let desks = self.tabs.desks();
+        let stop = self.stop_in_header(id);
         let mut buttons = Vec::new();
         // The path gives way to how much find found here.
         buttons.extend(self.render_hits(id).filter(|_| room.has(HeaderPart::Path)));
@@ -541,7 +556,7 @@ impl BrowserWindow {
                 // The stage may have changed under a press: then there is nothing to do.
                 let _ = this.apply_stage(StageMove::ToggleLock(id), cx);
             }));
-        buttons.push(lock.into_any_element());
+        buttons.push(lock.tab_index(stop).into_any_element());
         if let Some(mv) = desks
             .solo_or_spread(id)
             .filter(|_| room.has(HeaderPart::Solo))
@@ -557,7 +572,7 @@ impl BrowserWindow {
                     }
                 },
             ));
-            buttons.push(solo.into_any_element());
+            buttons.push(solo.tab_index(stop).into_any_element());
         }
         if room.has(HeaderPart::Dock) {
             let to_the_bar = match desks.bar_edge() {
@@ -570,7 +585,7 @@ impl BrowserWindow {
             let dock = dock.on_click(cx.listener(move |this, _, _, cx| {
                 let _ = this.apply_stage(StageMove::DockToBar(id), cx);
             }));
-            buttons.push(dock.into_any_element());
+            buttons.push(dock.tab_index(stop).into_any_element());
         }
         buttons
     }
@@ -600,6 +615,9 @@ impl BrowserWindow {
                 window.focus(&ui.prompt_focus[0], cx);
                 button = Some(0);
             }
+        }
+        if button.is_some() {
+            ui.prompt_reached = Some(prompt.id);
         }
         let seen = Some((prompt.id, button));
         if ui.prompt_seen != seen {

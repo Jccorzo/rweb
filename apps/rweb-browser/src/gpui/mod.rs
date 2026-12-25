@@ -105,15 +105,22 @@
 //!
 //! Escape closes one thing at a time, before anything that has the focus hears of it
 //! ([`crate::layers::Open::first`] says which): what is dragged is given up, the overlay closes, what the
-//! page with the focus has open, find, an address being typed. With nothing open it goes on to what has
-//! the focus.
+//! page with the focus has open, find, an address being typed. With nothing open it gives the page the
+//! keyboard back from a button of the browser's, and else goes on to what has the focus.
+//!
+//! A document has the focus as soon as it is there and nothing else has. F6 goes from there round the parts
+//! of the window ([`crate::around::Part`]), and in the bar the arrows go along the desks and along the tabs,
+//! of each of which Tab stops at one. The square with the focus is the active one, also while a button in its
+//! header has it, so a command is for that.
 //!
 //! While a dialog, popover or menu of the page is open and the page has the focus, the keys that do
 //! something in one (section 18) do that first, before any shortcut: what they do is
 //! [`rweb_view::Controls::overlay_key`]'s to say. The window's own shortcuts all hold command or
-//! control, and none of those keys does, so the way out of a page is always there.
+//! control, or are function keys, and none of those keys does or is, so the way out of a page is always
+//! there.
 
 mod about;
+mod around;
 mod find;
 mod gestures;
 mod images;
@@ -139,8 +146,8 @@ use crate::tab::PageOutput;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Action, AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable as _, PathPromptOptions,
-    ScrollHandle, Subscription, Task, Window, div, px,
+    Action, AnyElement, AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable as _,
+    PathPromptOptions, ScrollHandle, Subscription, Task, Window, div, px,
 };
 use rweb_3d::gpui::{FetchFuture, ModelSource, Scene3dOptions, Scene3dView};
 use rweb_flow::fenwick::{ScrollAlign, ScrollAnchor};
@@ -172,9 +179,10 @@ use crate::web::{TabKey, WebSurfaces};
 
 pub use keys::{
     AskAbout, Back, COMMANDS, CloseTab, Command, CopySelection, Cut, Dismiss, Find, FocusUrl,
-    Forward, GoToPrompt, Group, KEY_CONTEXT, NewTab, OnStage, PLAIN_KEYS, Paste, PlainKey, Quit,
-    Reload, ReopenTab, ScrollBack, ScrollOn, SelectAll, SetLook, Stop, ToggleDevtools,
-    ToggleEngineInfo, ToggleMenu, ToggleShortcuts, init, menus, shortcut, shortcuts,
+    Forward, GoToPrompt, Group, KEY_CONTEXT, NewTab, NextPart, OnStage, PLAIN_KEYS, Paste,
+    PlainKey, PreviousPart, Quit, Reload, ReopenTab, ScrollBack, ScrollOn, SelectAll, SetLook,
+    Stop, ToggleDevtools, ToggleEngineInfo, ToggleMenu, ToggleShortcuts, init, menus, shortcut,
+    shortcuts,
 };
 use overlays::{Held, Rows};
 use smoke::Smoke;
@@ -339,14 +347,18 @@ struct TabUi {
     had_focus: Option<FocusHandle>,
     /// The field of its address, with the caret and what is half typed.
     url: Entity<InputState>,
+    /// Its address while that is not being typed.
+    address_focus: FocusHandle,
     /// The answers to what its page asks for, "Deny" first.
     prompt_focus: [FocusHandle; 3],
     /// How far what it asks for is scrolled, where there is little room for that.
     prompt_scroll: ScrollHandle,
     /// What it asked for when it was last drawn, and which of the answers had the focus.
     prompt_seen: Option<(PromptId, Option<usize>)>,
-    /// Its pill in the bar, and the button on that which closes it.
-    pill_focus: [FocusHandle; 2],
+    /// The last of what it asked for of which an answer had the focus.
+    prompt_reached: Option<PromptId>,
+    /// Its pill in the bar.
+    pill_focus: FocusHandle,
     document: Entity<DocumentFlow>,
     scene: Option<(TabId, Entity<Scene3dView>)>,
     /// What the tab showed when its page was last drawn: what a find in what is drawn is of.
@@ -513,6 +525,8 @@ pub struct BrowserWindow {
     embedder: Rc<BrowserEmbedder>,
     picker: Rc<dyn FilePicker>,
     find_input: Entity<InputState>,
+    /// The row of find, with that field and the buttons beside it.
+    find_focus: FocusHandle,
     devtools: Devtools,
     look: Look,
     /// The window's root.
@@ -521,6 +535,8 @@ pub struct BrowserWindow {
     refocus: bool,
     /// What had the focus when the last frame was made.
     seen: Option<FocusHandle>,
+    /// That was a button beside the field of find.
+    seen_in_find: bool,
     scene_options: Scene3dOptions,
     cookies: Option<CookieJar>,
     native: Option<Rc<dyn NativeWebViews>>,
@@ -554,6 +570,8 @@ pub struct BrowserWindow {
     bar_scroll: ScrollHandle,
     /// What it was last scrolled for.
     in_sight: Option<topbar::InSight>,
+    /// Where Tab stops in the bar.
+    stops: around::BarStops,
     smoke: Option<Smoke>,
     handle: AnyWindowHandle,
     _service: Task<()>,
@@ -616,11 +634,13 @@ impl BrowserWindow {
             embedder,
             picker,
             find_input,
+            find_focus: cx.focus_handle(),
             devtools: Devtools::Closed,
             look: Look::default(),
             focus: cx.focus_handle(),
             refocus: false,
             seen: None,
+            seen_in_find: false,
             scene_options: Scene3dOptions::default(),
             cookies: None,
             native: None,
@@ -638,6 +658,7 @@ impl BrowserWindow {
             places: Rc::default(),
             bar_scroll: ScrollHandle::new(),
             in_sight: None,
+            stops: around::BarStops::new(cx),
             smoke: None,
             handle: window.window_handle(),
             _service: service,
@@ -908,10 +929,12 @@ impl BrowserWindow {
                     page_focus: cx.focus_handle().tab_stop(false),
                     had_focus: None,
                     url,
+                    address_focus: cx.focus_handle().tab_index(1).tab_stop(true),
                     prompt_focus: [(); 3].map(|()| cx.focus_handle().tab_index(1).tab_stop(true)),
                     prompt_scroll: ScrollHandle::new(),
                     prompt_seen: None,
-                    pill_focus: [(); 2].map(|()| cx.focus_handle().tab_index(1).tab_stop(true)),
+                    prompt_reached: None,
+                    pill_focus: cx.focus_handle().tab_index(1),
                     document,
                     scene: None,
                     drawn: None,
@@ -1083,7 +1106,6 @@ impl Render for BrowserWindow {
         self.fit(window, cx);
         self.over_ground(window, |drag, ground| drag.look_again(ground));
         self.settle_focus(window, cx);
-        let colors = self.colors();
         let edge = self.tabs.desks().bar_edge();
         let stage = self.render_stage(window, cx);
         let bar = self.render_bar(window, cx);
@@ -1104,9 +1126,27 @@ impl Render for BrowserWindow {
         let overlay = self.render_overlay(window, cx);
         // What this frame leaves out may be what has the focus.
         self.seen = window.focused(cx);
+        self.seen_in_find = self.find_focus.contains_focused(window, cx);
         if !self.focus.is_focused(window) {
             cx.on_next_frame(window, |this, window, cx| this.bring_focus_back(window, cx));
         }
+        self.render_root(edge, parts, overlay, window, cx)
+    }
+}
+
+impl BrowserWindow {
+    /// All of the window: the bar and the rest as `parts` in their order, what lies over them, and what the
+    /// window hears. It is a function of its own for the stack: a page is made deep inside of
+    /// `render`, and all that is chained here would lie below that.
+    fn render_root(
+        &mut self,
+        edge: DockEdge,
+        parts: [AnyElement; 2],
+        overlay: Option<AnyElement>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let colors = self.colors();
         div()
             .id("browser")
             .key_context(KEY_CONTEXT)
@@ -1176,6 +1216,12 @@ impl Render for BrowserWindow {
                 this.adopt_native_focus(cx);
                 this.toggle_overlay(Overlay::Shortcuts, cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &NextPart, window, cx| this.go_round(true, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &PreviousPart, window, cx| this.go_round(false, window, cx)),
+            )
             .on_action(cx.listener(|this, _: &ScrollLineUp, window, cx| {
                 this.scroll_key(Key::LineUp, false, window, cx)
             }))

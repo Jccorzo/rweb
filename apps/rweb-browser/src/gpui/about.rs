@@ -110,11 +110,9 @@ impl BrowserWindow {
         if self.overlay.is_some() {
             return;
         }
-        let mut pills = self.ui.iter();
-        let pill = pills.find(|(_, ui)| ui.pill_focus.iter().any(|f| f.is_focused(window)));
-        if let Some((tab, _)) = pill {
-            let about = About::Tab(*tab);
-            let pill = self.bar_places().pills.get(tab).copied();
+        if let Some(tab) = self.pill_with_focus(window) {
+            let about = About::Tab(tab);
+            let pill = self.bar_places().pills.get(&tab).copied();
             let pill = pill.unwrap_or_default();
             // Beside the pill, and not over it where the bar is below the stage.
             let y = match self.tabs.desks().bar_edge() {

@@ -551,6 +551,7 @@ the devtools drawer are the window's.
    each, with the host and path (an HTML page's own title) and a button that closes it; and `+`. The
    pill of a tab on screen is filled, that of the active one most, and that of a docked tab is an
    outline. A click on it shows the tab ([below](#the-stage-in-the-window)), and one with the middle button closes it.
+   [From the keyboard](#the-keyboard-in-the-window) the desks are one stop of Tab, and the tabs another.
    Closing the last tab leaves one empty tab, and a closed tab [can be had again](#closed-tabs).
    At the end of the bar are, in a narrow window with several
    squares on its stage, a button that shows two of them or one; one that brings the docked tabs on the
@@ -558,8 +559,8 @@ the devtools drawer are the window's.
    above the stage at first. The user drags it below that or beside it, as a rail, or has a command put it
    there.
 2. **Find row**, while find is open, which only the user closes: a field, what was found, previous,
-   next and close. It is above the stage, and beside the bar where that is a rail. See
-   [Find and copy](#find-and-copy).
+   next and close. Tab goes from the field to the buttons beside it, and then into the squares. The row is
+   above the stage, and beside the bar where that is a rail. See [Find and copy](#find-and-copy).
 3. **Header.** One row, as high whatever it shows. Back, forward and reload, which show while the
    pointer is on the header or the keyboard has them, and stop in the place of reload while something
    loads; the URL bar; while find is open, how much it found in this square (`3 hits`, or `2 of 3`, or
@@ -916,11 +917,14 @@ closed, web views shown and hidden, timers set, a search result loaded.
   browser's, on the devtools drawer, on a gutter or beside the squares leaves the focus where it is in the
   square. A button in a header acts for its own square, also when the keyboard comes to it from another one.
 - **An address** is typed until Enter or Escape, until the pointer is pressed beside it, in whatever square on
-  screen or part of the window that is, or until Tab goes on from it into its page. Only the button of the
+  screen or part of the window that is, or until a key goes on from it into its page: Tab does, over the
+  buttons beside it in the header. Only the button of the
   menu and the engine's badge can be pressed meanwhile: what they open can be of use for it. It is there
   again, half typed, when a key, a command or a move of the stage left its square and the user comes back.
 - **The keyboard** is the active square's. Tab goes from the last control of a square into the next one,
-  which is then the active one. When a square becomes active, or the active one is on screen again, the
+  which is then the active one, as is one with the keyboard on something of the browser's in it: a button of
+  its header, an answer to what its page asks for. So a command is for the square where the user is. When a
+  square becomes active, or the active one is on screen again, the
   focus goes to where it was in it: a control, a field with its caret, the document, an address half typed.
   The page does not scroll for that, and stays where it was read. A dialog that opened in a
   square that is not active stays in it and gets the focus when the square is made active, unless the
@@ -937,9 +941,30 @@ closed, web views shown and hidden, timers set, a search result loaded.
   pointer does with squares and with the bar is a [command](#commands): the active square moves to a side,
   or grows and gives way there, has the stage alone, the squares are spread evenly, or the bar goes to an
   edge. Enter on a pill does what a click on it does.
+- **The short ways** of the keyboard are [below](#the-keyboard-in-the-window).
 - **An empty stage** has no active square: the active tab is one in the bar, which nobody sees. No key
   scrolls its page or copies from it, closes it or stops its load. A command for a page (reload, back,
   forward, the address, find, the engine popover) brings it on the stage first.
+
+### The keyboard in the window
+
+- **A document** has the keyboard as soon as it is there, while nothing else has: after the start with an
+  address, after one was typed or given up, in a new tab, and also when it comes late. So the keys that
+  scroll do that at once, and `secondary-a` selects all of it. It takes the focus from nothing that has it, not
+  from an address that is being typed or a button, and not under an overlay. Tab goes on from it to the
+  next square, or to what is the browser's.
+- **`f6`** goes to the next part of the window, and round: from the page to "Deny" of what it asks for, to
+  the address, to the field of find while that is open, to the active tab in the bar, and to the page
+  again, where the focus was. `shift-f6` goes the other way. It is there wherever the focus is, also in a
+  dialog of a page that keeps Tab, but for a web view, which has every key without `secondary` for itself.
+  What is beside one of these counts with it. As a command does it closes an overlay first. The order is that
+  of `rweb_browser::around::Part`.
+- **Escape** on a button of the browser's gives the keyboard back to the page, once nothing is open that it
+  closes. On an answer to what a page asks for it answers nothing.
+- **In the bar** the arrows, Home and End go along the desks, and along the tabs, round at both ends. Tab
+  stops at one of each: where the keyboard was last, or else at the one in front. Enter brings the desk to the
+  front, or shows the tab as a click on it does, and with `secondary` beside the squares. Delete closes the
+  tab and goes to the next one; on macOS the key that deletes before the caret does too.
 
 ## Search and AI services
 
@@ -1033,8 +1058,10 @@ dropped, and an answer to it is ignored.
 - The prompt is drawn by the browser in the chrome, below the header of the square whose page asks and
   above its page area. It can be read and answered however small the square is: the page area gives way
   to it, then the pills and the notice do, and then it scrolls. Tab goes from **Deny** to the other two,
-  and what it goes to is scrolled into sight. After an answer from the keyboard the focus is back where
-  it was in the page, also when the page asks for something else then.
+  and what it goes to is scrolled into sight. A prompt that comes moves no focus, and Tab goes from a control
+  of the page where it went without one. Only while nothing has the focus does the next Tab go to **Deny**,
+  once for each question; `f6` goes there too, and Escape back without an answer. After an answer from the
+  keyboard the focus is back where it was in the page, also when the page asks for something else then.
   A page's elements are laid out inside the page area and clipped to it, and their styles have
   no positioning, so a page cannot draw over the prompt or draw something that looks like it
   in its place.
@@ -1228,10 +1255,12 @@ to a page, or to its URL bar, it does in the active tab.
 | `secondary-alt-left`, `-right`, `-up`, `-down` | The square on that side is the active one |
 | `secondary-alt-enter` | The active square alone, or, when it is alone, the stage as it was before, or the tabs in the bar beside it |
 | `secondary-1` to `secondary-9` | Desk 1 to 9, where there is one |
+| `f6`, `shift-f6` | The next [part of the window](#the-keyboard-in-the-window), the one before it |
+| the arrows, `home`, `end`, `enter`, `secondary-enter`, `delete` on a tab in the bar | Go along the tabs, show the tab, show it beside the squares, close it |
 | `secondary-c` | Copy |
 | `secondary-x`, `secondary-v`, `secondary-a` | Cut, paste, select all, in a web page (macOS) |
 | `secondary-q` | Quit (macOS) |
-| `escape` | Close what is open, one thing at a time: what is dragged is given up, then an overlay of the browser's closes, a dialog, popover or menu of the page with the focus, find, the address being typed |
+| `escape` | Close what is open, one thing at a time: what is dragged is given up, then an overlay of the browser's closes, a dialog, popover or menu of the page with the focus, find, the address being typed. Then, on a button of the browser's, back to the page |
 | `up`, `down` | Scroll the page by a line |
 | `pageup`, `pagedown`, `shift-space`, `space` | Scroll the page by the height of the view, less two lines |
 | `home`, `end`, `secondary-up`, `secondary-down` | Scroll to the beginning, to the end |
@@ -1248,7 +1277,7 @@ They are bound from the vocabulary's list of keys no page may bind (`docs/VIEW.m
 page that names one of them for itself is refused when it is read. Some are not in it, for a page can
 name none of them: those with `alt`, a function key, and `ctrl` with Tab or a key that scrolls. The
 window takes these before anything else hears of a key, so they do the same in a text field, in a dialog
-that keeps Tab and while something is dragged. A key of the browser's that does nothing now, as that of
+that keeps Tab and, but for `f6`, while something is dragged. A key of the browser's that does nothing now, as that of
 a desk that is not there, reaches no page either. The keys an interactive page may bind (section 17
 there) count while the focus is in the page or nowhere in the window, not while it is in the URL bar, in
 find or on a button of the browser's.
