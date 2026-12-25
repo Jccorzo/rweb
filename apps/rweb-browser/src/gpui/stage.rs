@@ -210,10 +210,12 @@ impl BrowserWindow {
     /// Has everything on the stage go where it belongs by now: once per frame, with all that was sent off
     /// since the last one, and before anything asks which squares are drawn. What is another stage (the
     /// window was resized, the drawer opened, the bar is elsewhere) is no move of the squares: they are
-    /// in their places on it at once. So is everything while the user wants nothing to move.
+    /// in their places on it at once, and so is what was in the air. So is everything while the user wants
+    /// nothing to move.
     pub(super) fn settle_stage(&mut self, now: Duration, window: &Window, cx: &App) {
-        let still = cx.reduce_motion();
-        if still || self.stage_was.is_none() {
+        let stage = self.stage_rect(window);
+        let at_once = self.stage_was.replace(stage) != Some(stage) || cx.reduce_motion();
+        if at_once {
             for tab in self.flying() {
                 self.set_down(tab);
                 self.landed(tab, window);
@@ -226,8 +228,6 @@ impl BrowserWindow {
                 self.landed(tab, window);
             }
         }
-        let stage = self.stage_rect(window);
-        let at_once = self.stage_was.replace(stage) != Some(stage) || still;
         let desks = self.tabs.desks();
         self.layout = desks.layout(stage, false);
         // One whose square does not show any more by now does not fly, and no web view waits for that:
@@ -241,6 +241,10 @@ impl BrowserWindow {
             desks.bar_edge(),
             now,
         );
+        // The row of pills may be scrolled since a card left for one.
+        for tab in self.flying() {
+            self.motion.pill_is_at(tab, self.pill_place(tab));
+        }
     }
 
     /// How square `id` is drawn at `now`, and how it will be when it is in its place; `None` while its tab

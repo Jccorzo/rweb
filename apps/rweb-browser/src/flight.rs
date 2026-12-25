@@ -149,6 +149,16 @@ impl BezierFlight {
         }
     }
 
+    /// Has it end at `to` instead. It goes on along the curve it would have been on had it gone there from
+    /// the beginning, so the further it is, the more of that is seen at once: this is for an end that is
+    /// moved a little, or as the flight begins.
+    fn end_at(&mut self, to: FlightPose) {
+        let ((x0, y0), (x1, y1)) = (self.to.rect.center(), to.rect.center());
+        let (x, y) = self.control;
+        self.control = (x + (x1 - x0) / 2.0, y + (y1 - y0) / 2.0);
+        self.to = to;
+    }
+
     /// Which way it goes.
     pub fn direction(&self) -> FlightDir {
         self.direction
@@ -434,6 +444,16 @@ impl StageMotion {
             .into_iter()
             .map(|(tab, flight)| (tab, flight.direction))
             .collect()
+    }
+
+    /// The pill of `tab` is at `pill` by now: a card that flies there ends on it, wherever the row of them
+    /// was scrolled to since it left. One that flies to the stage goes on as it does.
+    pub fn pill_is_at(&mut self, tab: TabKey, pill: TileRect) {
+        if let Some(flight) = self.flights.get_mut(&tab)
+            && flight.direction == FlightDir::ToBar
+        {
+            flight.end_at(FlightPose::at_pill(pill));
+        }
     }
 
     /// Takes `tab` out of the air before its flight is over, if it is there: nothing waits for its card
@@ -781,6 +801,50 @@ mod tests {
         assert!(motion.pulse(1, ms(2400)).is_some());
         stage(&mut motion, &[1], &[], ms(2400));
         assert_eq!(motion.pulse(1, ms(2400)), None);
+    }
+
+    #[test]
+    fn a_card_ends_on_its_pill_wherever_that_went_meanwhile() {
+        let edge = DockEdge::Left;
+        let mut motion = StageMotion::default();
+        stage(&mut motion, &[1, 2], &[], ms(0));
+        stage(&mut motion, &[1], &[(2, FlightDir::ToBar)], ms(0));
+        // The row is scrolled as the card leaves, and a little later on.
+        let went = |by| TileRect {
+            y: pill(edge).y + by,
+            ..pill(edge)
+        };
+        let begins = drawn(&motion, 2, ms(0));
+        motion.pill_is_at(2, went(300.0));
+        assert_eq!(drawn(&motion, 2, ms(0)), begins);
+        let before = drawn(&motion, 2, ms(200));
+        motion.pill_is_at(2, went(310.0));
+        let after = drawn(&motion, 2, ms(200));
+        assert!(
+            (after.rect.y - before.rect.y).abs() <= 10.0,
+            "no further than that"
+        );
+        assert_eq!(drawn(&motion, 2, ms(380)), FlightPose::at_pill(went(310.0)));
+        // It is as if it had been sent there.
+        let flight = |end| {
+            let from = FlightPose::at_square(SQUARE);
+            BezierFlight::new(
+                from,
+                FlightPose::at_pill(end),
+                edge,
+                FlightDir::ToBar,
+                ms(0),
+            )
+        };
+        let mut moved = flight(pill(edge));
+        moved.end_at(FlightPose::at_pill(went(-90.0)));
+        assert_eq!(moved, flight(went(-90.0)));
+        // One that comes from there goes where it goes.
+        assert_eq!(motion.land(ms(380)), [(2, FlightDir::ToBar)]);
+        stage(&mut motion, &[1, 2], &[(2, FlightDir::ToStage)], ms(1000));
+        let before = drawn(&motion, 2, ms(1100));
+        motion.pill_is_at(2, went(300.0));
+        assert_eq!(drawn(&motion, 2, ms(1100)), before);
     }
 
     #[test]

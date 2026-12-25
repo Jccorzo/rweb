@@ -1941,20 +1941,20 @@ async fn a_shortcut_works_while_the_active_square_is_in_the_air(cx: &mut TestApp
         if alone {
             stage(&h, cx, StageMove::DockToBar(one));
         }
-        stage(&h, cx, StageMove::DockToBar(two));
-        begin(&h, cx, pull(two));
-        for ms in [0, 100, 100, 100] {
+        for ms in [0, 100, 300] {
+            stage(&h, cx, StageMove::DockToBar(two));
+            begin(&h, cx, pull(two));
             turn(&h, cx, ms);
+            // One that changes nothing on the stage leaves the tab in the air.
+            h.press(cx, "secondary-c", 1);
+            assert!(card(&h, cx, two).is_some());
             let was = drawer(&h, cx);
             h.press(cx, "secondary-alt-i", 1);
             assert_ne!(drawer(&h, cx), was, "alone: {alone}");
-            // What is typed goes to nothing that is not to be seen.
-            h.types(cx, "x");
-            assert!(card(&h, cx, two).is_some());
+            rest(&h, cx);
+            assert_eq!(field_with_focus(&h, cx), field, "alone: {alone}");
+            assert_eq!(in_field(&h, cx, &field).0, "first");
         }
-        rest(&h, cx);
-        assert_eq!(field_with_focus(&h, cx), field, "alone: {alone}");
-        assert_eq!(in_field(&h, cx, &field).0, "first");
     }
     stage(&h, cx, StageMove::Spread);
 
@@ -1972,15 +1972,15 @@ async fn a_shortcut_works_while_the_active_square_is_in_the_air(cx: &mut TestApp
     rest(&h, cx);
     assert_eq!(active(&h, cx), one);
     assert!(focused(&h, cx, one, "field"));
-    // Tab backwards comes to what is last in the window: a button of the browser's.
-    in_the_air(&h, cx);
+    // To a pill, as a screen reader does it: with no key.
     let has_it = |h: &Harness, cx: &mut TestAppContext| h.frame(cx, |w, cx| w.focused(cx));
-    let window = has_it(&h, cx);
-    h.press(cx, "shift-tab", 1);
-    let button = has_it(&h, cx);
-    assert!(button.is_some() && button != window);
+    tab_on_to(&h, cx, ("pill", one));
+    let button = has_it(&h, cx).expect("the pill");
+    in_the_air(&h, cx);
+    assert_ne!(has_it(&h, cx).as_ref(), Some(&button));
+    h.frame(cx, |w, cx| w.focus(&button, cx));
     rest(&h, cx);
-    assert_eq!((has_it(&h, cx), active(&h, cx)), (button, two));
+    assert_eq!((has_it(&h, cx), active(&h, cx)), (Some(button), two));
     in_the_air(&h, cx);
     h.press(cx, "secondary-f", 1);
     h.types(cx, "ab");
@@ -2227,6 +2227,78 @@ async fn a_tab_called_back_before_its_card_landed_is_there_at_once(cx: &mut Test
 }
 
 #[gpui_kit::test]
+async fn what_is_in_the_air_is_there_at_once_on_another_stage(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/tall", "/draft"]).await;
+    let [one, two] = tabs[..] else { panic!() };
+    click(&h, cx, two, "draft");
+    let field = field_with_focus(&h, cx);
+    let view = h.view.clone();
+    for what in ["narrow", "low", "left", "bottom", "drawer", "still"] {
+        for comes in [true, false] {
+            let case = format!("{what}, comes: {comes}");
+            resize(&h, cx, 1000., 700.);
+            stage(&h, cx, StageMove::SetDockEdge(DockEdge::Top));
+            if on_screen(&h, cx).contains(&two) == comes {
+                let first = if comes {
+                    StageMove::DockToBar(two)
+                } else {
+                    pull(two)
+                };
+                stage(&h, cx, first);
+            }
+            begin(
+                &h,
+                cx,
+                if comes {
+                    pull(two)
+                } else {
+                    StageMove::DockToBar(two)
+                },
+            );
+            turn(&h, cx, 100);
+            assert!(card(&h, cx, two).is_some(), "{case}");
+            match what {
+                "narrow" => cx.simulate_window_resize(h.window, size(px(600.), px(700.))),
+                "low" => cx.simulate_window_resize(h.window, size(px(1000.), px(400.))),
+                // The same stage, for a user who wants nothing to move from now on.
+                "still" => cx.update(|cx| cx.set_reduce_motion(true)),
+                "drawer" => h.frame(cx, |w, cx| {
+                    view.update(cx, |b, cx| b.toggle_devtools(w, cx))
+                }),
+                edge => {
+                    let edge = match edge {
+                        "left" => DockEdge::Left,
+                        _ => DockEdge::Bottom,
+                    };
+                    h.update(cx, |w, cx| w.apply_stage(StageMove::SetDockEdge(edge), cx))
+                        .unwrap();
+                }
+            }
+            h.frame(cx, |_, _| ());
+            assert_eq!(card(&h, cx, two), None, "{case}");
+            assert!(!is_moving(&h, cx), "{case}");
+            assert_eq!(caught(&h, cx, two), 0., "{case}");
+            for tab in on_screen(&h, cx) {
+                let (is, goes) = (square(&h, cx, tab).unwrap(), goes_to(&h, cx, tab));
+                assert!(same(is, goes), "{case}: {is:?}, {goes:?}");
+            }
+            if comes {
+                assert_eq!(field_with_focus(&h, cx), field, "{case}");
+            } else {
+                assert_eq!(on_screen(&h, cx), [one], "{case}");
+            }
+            cx.update(|cx| cx.set_reduce_motion(false));
+            if what == "drawer" {
+                h.frame(cx, |w, cx| {
+                    view.update(cx, |b, cx| b.toggle_devtools(w, cx))
+                });
+            }
+        }
+    }
+}
+
+#[gpui_kit::test]
 async fn nothing_moves_any_more_for_a_tab_that_was_closed(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
     let (h, tabs) = squares(cx, &server, &["/tall"]).await;
@@ -2243,6 +2315,46 @@ async fn nothing_moves_any_more_for_a_tab_that_was_closed(cx: &mut TestAppContex
         turn(&h, cx, 100);
         assert!(!is_moving(&h, cx), "after {ms}");
         assert_eq!(asks_for_a_frame(&h, cx).0, 0, "after {ms}");
+    }
+}
+
+#[gpui_kit::test]
+async fn cards_land_on_their_own_pills_when_the_row_is_scrolled_for_another(
+    cx: &mut TestAppContext,
+) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft"]).await;
+    let more = open_tabs(&h, cx, 13);
+    let next = |h: &Harness, cx: &mut TestAppContext| {
+        h.frame(cx, |w, cx| w.simulate_next_frame(cx));
+        cx.run_until_parked();
+        drawn(h, cx);
+    };
+    for edge in EDGES {
+        stage(&h, cx, StageMove::SetDockEdge(edge));
+        // Low enough for a rail to scroll too.
+        resize(&h, cx, 1000., 330.);
+        stage(&h, cx, StageMove::Solo(more[0]));
+        for tab in &more[1..4] {
+            stage(&h, cx, pull(*tab));
+        }
+        next(&h, cx);
+        // The new tab is the last in the row, which goes there.
+        h.frame(cx, |w, cx| w.click("new-tab", cx));
+        next(&h, cx);
+        turn(&h, cx, 379);
+        let places = h.update(cx, |w, _| w.bar_places().pills);
+        let row = h.frame(cx, |w, _| tile(w.find("pills").bounds()));
+        for tab in &more[..4] {
+            let (card, pill) = (card(&h, cx, *tab).unwrap(), places[tab]);
+            assert!(row.common(pill).is_none(), "{edge:?}: out of sight by now");
+            let end = pill.kept_in(row);
+            assert!(same(card, end), "{edge:?}: {card:?}, {end:?}");
+        }
+        rest(&h, cx);
+        let new = active(&h, cx);
+        stage(&h, cx, StageMove::Close(new));
+        assert_eq!(h.update(cx, |w, _| w.tabs().len()), tabs.len() + more.len());
     }
 }
 
