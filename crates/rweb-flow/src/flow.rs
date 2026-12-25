@@ -46,7 +46,8 @@
 //! [`Flow::step_link`] takes the keyboard from link to link ([`crate::links`]) in the order of the
 //! document, and brings each into view. Which one it is at is one value, that link or none, and has
 //! nothing to do with the selection: neither changes the other. It goes with
-//! [`Flow::leave_link`], when there is no further link that way, and when its block does.
+//! [`Flow::leave_link`], when there is no further link that way, and when its block does. It stays while
+//! something else has the keyboard, and [`Flow::come_back`] is for when that comes back.
 
 use core::cmp::Ordering;
 use std::collections::HashMap;
@@ -602,13 +603,18 @@ impl<S: Shaper> Flow<S> {
             // Behind the text: the link the keyboard is at, find highlights, then the selection.
             let mut marks = Vec::new();
             if let Some(link) = link.filter(|link| link.block == b) {
+                // The page: beyond its edge there is nothing to scroll to, so there the ring is on the
+                // ground and not around it.
+                let height = self.virt.content_height();
+                let page = Rect::new(-cx, -self.virt.block_top(b), self.viewport_width, height);
                 // Every ring first: what of one is within the link, where its lines touch, is
                 // covered by the ground of the other line.
                 let rects = block_rects(layout, link.range.clone());
+                let ring = |r: &Rect| r.grown(LINK_RING).within(page);
+                let ground = |r: &Rect| r.within(ring(r).grown(-LINK_RING));
                 let colors = &self.theme.colors;
-                let ring = |r: &Rect| (r.grown(LINK_RING), colors.link_ring);
-                marks.extend(rects.iter().map(ring));
-                marks.extend(rects.into_iter().map(|r| (r, colors.link_ground)));
+                marks.extend(rects.iter().map(|r| (ring(r), colors.link_ring)));
+                marks.extend(rects.iter().map(|r| (ground(r), colors.link_ground)));
             }
             let first = matches.partition_point(|m| m.block < b);
             for (i, m) in matches[first..]
@@ -844,6 +850,28 @@ impl<S: Shaper> Flow<S> {
         self.link.take().is_some()
     }
 
+    /// The keyboard comes back to the document after something else had it. It is at the link it was at
+    /// while that is in view, at least in part. Else the reader has gone on to another place meanwhile,
+    /// and it is at none.
+    pub fn come_back(&mut self) {
+        if let Some(at) = self.link.take() {
+            self.prepare();
+            self.link = self.links_in_view().into_iter().find(|link| *link == at);
+        }
+    }
+
+    /// The same for a key that goes through what takes the keyboard, and comes from before the document
+    /// (`forward`) or from after it: from no link it goes on to one, as [`Flow::step_link`] does and with
+    /// its answer.
+    pub fn come_to_link(&mut self, forward: bool) -> bool {
+        self.come_back();
+        if self.link.is_none() {
+            return self.step_link(forward);
+        }
+        self.scroll_to_link();
+        true
+    }
+
     /// The links in view, at least in part, in order (call [`Flow::prepare`] first).
     pub fn links_in_view(&self) -> Vec<DocLink> {
         let links = self.links_by_view();
@@ -878,7 +906,8 @@ impl<S: Shaper> Flow<S> {
     /// The links of the blocks in the viewport in order, each with where its lines are: above the
     /// view (`Less`), in it at least in part, or below it (`Greater`).
     fn links_by_view(&self) -> impl DoubleEndedIterator<Item = (DocLink, Ordering)> {
-        let (scroll, vh) = (self.scroll_offset(), self.viewport_height());
+        // Of a view with no height at all, the line it begins with: a link gone to is always in view.
+        let (scroll, vh) = (self.scroll_offset(), self.viewport_height().max(Lu(1)));
         let blocks = self.visible_blocks().filter_map(move |block| {
             let layout = self.layouts.get(&block)?;
             Some((block, layout, self.virt.block_top(block) - scroll))

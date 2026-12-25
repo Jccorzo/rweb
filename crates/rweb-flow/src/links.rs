@@ -2,8 +2,9 @@
 //!
 //! A link is where its text is, a [`DocLink`]: a block and a byte range of the block's flattened
 //! text ([`crate::flat`]). All that is of one link and stands together in a segment is one, whatever
-//! its styles: a link with a bold word in it is one place to go to. A link whose text is nothing but
-//! white space is none, for there is nothing to see or to say of it.
+//! its styles: a link with a bold word in it is one place to go to. White space it begins or ends with
+//! is not of it: where a line is wrapped there, a space alone would be on the line before. A link whose
+//! text is nothing else is none, for there is nothing to see or to say of it.
 //!
 //! The next link from a place is looked for block by block and ends at the first one. A block without
 //! links is passed over without a look at its text, and none is laid out for it.
@@ -40,14 +41,12 @@ impl FlatBlock {
                 _ => found.push((link, bytes)),
             }
         }
-        let found = found.into_iter().map(|(_, bytes)| bytes);
-        found
-            .filter(|r| {
-                !self.text[r.start as usize..r.end as usize]
-                    .trim()
-                    .is_empty()
-            })
-            .collect()
+        let found = found.into_iter().map(|(_, bytes)| {
+            let text = &self.text[bytes.start as usize..bytes.end as usize];
+            let start = bytes.end - text.trim_start().len() as u32;
+            start..start + text.trim().len() as u32
+        });
+        found.filter(|bytes| !bytes.is_empty()).collect()
     }
 
     /// The first link that begins at byte `offset` or after it.

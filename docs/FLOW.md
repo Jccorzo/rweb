@@ -214,7 +214,8 @@ cluster boundary (positions are snapped when made).
 
 - A link is where its text is (`links::DocLink`): a block and a byte range of its flat text. All that
   is of one link and stands together in a segment is one, whatever its styles, so a link with a bold
-  word in it is one place to go to. A link whose text is nothing but white space is none.
+  word in it is one place to go to. White space it begins or ends with is not of it, and a link whose
+  text is nothing else is none.
 - `Flow::step_link(forward)` takes the keyboard to the next link, or to the one before, in document
   order. From no link it begins with the first that is in view, at least in part, going back with the
   last; with none in view, with the nearest beyond it that way. In view is what the link's own lines
@@ -224,11 +225,16 @@ cluster boundary (positions are snapped when made).
 - The link comes into view by the least it takes, with half a line of room around it as far as the view
   has that. One that is in view with its room moves nothing.
 - State: the link, or none. It has nothing to do with the selection, and neither changes the other.
-  `Flow::leave_link` ends it, `Flow::keyboard_link_target` says where it leads.
+  `Flow::leave_link` ends it, `Flow::keyboard_link_target` says where it leads. It stays when something
+  else has the keyboard. When that comes back, `Flow::come_back` keeps the link while it is in view, and
+  else there is none: the reader has gone on to another place meanwhile. `Flow::come_to_link(forward)`
+  goes on to one then, as `step_link` does.
 - `Flow::paint` shows it while the view has the keyboard's focus, which its caller says: a ring 2 px
   wide around each of its lines (`Colors::link_ring`) and a ground in that (`Colors::link_ground`), all
   rings before all grounds. So where two lines of a link touch there is no ring between them, and the
-  text is over all of it.
+  text is over all of it. Where the page has no room around the text, above its first line, the ring is on
+  the ground. Where the text of a table is cut off (see [Known limits](#known-limits)), so are the ring
+  and the ground, and the marks of find and of the selection.
 
 ## The GPUI element
 
@@ -244,13 +250,17 @@ cluster boundary (positions are snapped when made).
   takes the focus. `enter` is for the link the keyboard is at, else for the next match, and without a
   query for what is around the view, as are the other keys for matches; `secondary-enter` is only for a
   link.
+- `init` binds each of them once, however often it is called.
 - The view is a stop of Tab. A Tab that brings it the focus goes on to the first link in view, and with
-  shift to the last, so the keyboard is never in the view without a sign of it where there are links. A
-  view that got the focus in another way begins with the next key. The link keeps its ring when it is
-  followed, for the page may stay, and is remembered while something else has the focus. A press of the
-  pointer in the view and `escape` end it, and so does an embedder that shows another page in the view
-  (`DocumentFlow::leave_link`). `DocumentFlow::keyboard_link_target` is for one that shows where it
-  leads.
+  shift to the last, or to the link that had the ring before while that is in view
+  (`Flow::come_to_link`). It is scrolled into view, so the reader sees where the keyboard is. Only where
+  there is no link that way, as for shift-Tab with every link below the view, the view has the focus
+  without a ring, for its other keys, and the next Tab goes on. Where the focus comes back in another way
+  the link that had the ring has it still while it is in view, and else the next key begins with what is.
+- The link keeps its ring when it is followed, for the page may stay. A key held down follows it once, and
+  again only when it is pressed anew. A press of the pointer in the view and `escape` end the ring, and so
+  does an embedder that shows another page in the view (`DocumentFlow::leave_link`).
+  `DocumentFlow::keyboard_link_target` is for one that shows where it leads.
 - Mouse: click, double click (word), triple click (paragraph), shift-click extends; the wheel
   scrolls; the cursor is an I-beam over text and a hand over links.
 - Pointer state is one enum, `DragState`: `Idle`, `PressedLink { href, origin }` (a release is

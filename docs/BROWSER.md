@@ -150,8 +150,10 @@ server comes as the server's error alone (`500`), which the error page shows.
 Tab and shift-Tab go through the links of a document in the order of its text, beginning with the first
 one in view, and going back with the last (`FLOW.md`, "Links with the keyboard"). Each is scrolled into
 sight and has the ring that what has the focus in an interactive page has, and Enter follows it as a
-click does. After the last link, and before the first, Tab goes on to the browser's buttons or into the
-next square. Another page begins without a ring.
+click does, once however long it is held. After the last link, and before the first, Tab goes on to the
+browser's buttons or into the next square. When the focus comes back to the document, the link that had the
+ring has it still while it is in view. Else Tab goes to one near what is: what find found, or where the
+user scrolled to. Another page begins without a ring.
 
 A scene comes in the form any language can write ([`SCENE.md`](SCENE.md)) from a server that writes
 it, in Rust or in TypeScript, and as the encoding of the Rust SDK's type from any other; a scene that

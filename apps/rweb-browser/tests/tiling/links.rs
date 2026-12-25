@@ -2,6 +2,7 @@
 //! buttons and into the next square, and Enter follows the one with the ring.
 
 use gpui_kit::Focusable as _;
+use gpui_kit::test::TestEventExt as _;
 
 use super::*;
 
@@ -135,6 +136,73 @@ async fn enter_opens_the_link_with_the_ring_in_the_same_tab(cx: &mut TestAppCont
     h.press(cx, "alt-left", 1);
     h.ready(cx).await;
     assert_eq!(title(&h, cx, tab).as_deref(), Some("/one"));
+}
+
+#[gpui_kit::test]
+async fn enter_held_down_at_a_link_opens_it_once(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    serve_articles(&server, &["/one"], &["/slow"]);
+    // A page that takes its time, so that the link stays where it is.
+    let (answer, _pipe) = scripted::Answer::fed();
+    server.answer("/slow", answer);
+    go(&h, cx, "/one");
+    h.ready(cx).await;
+    let tab = active(&h, cx);
+    h.press(cx, "tab", 1);
+    assert_eq!(ringed(&h, cx, tab).as_deref(), Some("/slow"));
+    for is_held in [false, true, true, true] {
+        h.frame(cx, |w, cx| w.key_down("enter", is_held, cx));
+        cx.run_until_parked();
+    }
+    assert_eq!(server.requests_to("/slow"), 1);
+    // Another press asks once more.
+    h.frame(cx, |w, cx| w.key_up("enter", cx));
+    h.press(cx, "enter", 1);
+    cx.run_until_parked();
+    assert_eq!(server.requests_to("/slow"), 2);
+}
+
+#[gpui_kit::test]
+async fn tab_goes_on_from_what_was_found_and_not_from_a_link_far_away(cx: &mut TestAppContext) {
+    use rweb::data::PageData;
+    use rweb::doc::{DocBlock, Document, InlineSpan};
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    let line = |n: usize| match n {
+        0 | 1 | 61 => DocBlock::paragraph([InlineSpan::link(format!("/{n}"), format!("Link {n}"))]),
+        60 => DocBlock::text("What is searched for"),
+        _ => DocBlock::text(format!("Line {n}")),
+    };
+    let doc = Document::new().title("Long").blocks((0..120).map(line));
+    let page = scripted::data_page("/long", &PageData::Document(doc));
+    server.answer("/long", scripted::Answer::frames(&page));
+    go(&h, cx, "/long");
+    h.ready(cx).await;
+    let tab = active(&h, cx);
+    let place = |cx: &mut TestAppContext| {
+        h.update(cx, |w, cx| {
+            w.document_of(tab).unwrap().read(cx).flow().scroll_offset()
+        })
+    };
+    // Through the buttons of the row into the document, or back to it when the row closes. The first link
+    // of all is there still, but the reader is not.
+    for closes in [false, true] {
+        h.press(cx, "tab", 1);
+        assert_eq!(ringed(&h, cx, tab).as_deref(), Some("/0"));
+        h.press(cx, "secondary-f", 1);
+        h.types(cx, "searched");
+        assert_eq!(h.found(cx), (1, Some(0)));
+        let found = place(cx);
+        if closes {
+            h.press(cx, "escape", 1);
+            assert_eq!(ringed(&h, cx, tab), None);
+        }
+        press_to(&h, cx, "tab", tab, "/61");
+        assert_eq!(place(cx), found);
+        press_in(&h, cx, tab);
+        h.press(cx, "home", 1);
+    }
 }
 
 #[gpui_kit::test]

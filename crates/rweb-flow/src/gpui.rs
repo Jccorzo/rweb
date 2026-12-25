@@ -9,7 +9,7 @@
 //!
 //! Embedders:
 //!
-//! - call [`init`] once to bind the keys (scrolling, copy, select all, find next/previous, links);
+//! - call [`init`] to bind the keys (scrolling, copy, select all, find next/previous, links);
 //! - give it documents with [`DocumentFlow::set_document`] (unchanged blocks keep their
 //!   layout), and with [`DocumentFlow::append`] the blocks of one that is still arriving;
 //! - drive find with [`DocumentFlow::find`] and the `FindNext` / `FindPrevious` / `ClearFind`
@@ -26,10 +26,12 @@
 //! # Links with the keyboard
 //!
 //! The view is a stop of Tab. A Tab that comes to it goes on to the first link in view, and with
-//! shift to the last; the next ones go from link to link ([`Flow::step_link`]), and Enter follows the
-//! one with the ring. A key that does nothing here goes on to whatever else it means: Tab after the
-//! last link, and before the first with shift, to the next thing in the window that takes the focus;
-//! Enter without a ring to the next find match, and without a query past the view.
+//! shift to the last, or back to the link that had the ring while that is in view
+//! ([`Flow::come_to_link`]). The next ones go from link to link ([`Flow::step_link`]), and Enter follows
+//! the one with the ring, once each time it is pressed. A key that does nothing here goes on to
+//! whatever else it means: Tab after the last link, and before the first with shift, to the next thing
+//! in the window that takes the focus; Enter without a ring to the next find match, and without a query
+//! past the view.
 //!
 //! # Assistive technology
 //!
@@ -269,7 +271,8 @@ actions!(
 pub const KEY_CONTEXT: &str = "DocumentFlow";
 
 /// Binds the view's keys in its key context. `secondary` is the command key on macOS and
-/// control elsewhere.
+/// control elsewhere. Those that are bound already are not again: of two for Tab the second would
+/// begin again with the first link where the first lets the key go on.
 pub fn init(cx: &mut App) {
     let bindings: [(&str, Box<dyn Action>); 22] = [
         ("up", Box::new(ScrollLineUp)),
@@ -299,12 +302,19 @@ pub fn init(cx: &mut App) {
     let context = KeyBindingContextPredicate::parse(KEY_CONTEXT)
         .ok()
         .map(Rc::new);
+    let keymap = cx.key_bindings();
+    let is_new = |new: &KeyBinding| {
+        let keymap = keymap.borrow();
+        let mut there = keymap.bindings_for_action(new.action());
+        !there.any(|b| b.keystrokes() == new.keystrokes() && b.predicate() == new.predicate())
+    };
     let bindings: Vec<KeyBinding> = bindings
         .into_iter()
         .filter_map(|(keys, action)| {
             // `secondary` resolves against the host OS, so these use `load`.
             KeyBinding::load(keys, action, context.clone(), false, None, cx).ok()
         })
+        .filter(is_new)
         .collect();
     cx.bind_keys(bindings);
 }
@@ -372,7 +382,10 @@ pub struct DocumentFlow {
     /// The sources of the document's images, each once, in its order.
     sources: Vec<String>,
     autoscroll: AutoscrollParams,
-    _tabs: Subscription,
+    /// A link was followed with a key that has not gone up since. While it is held it comes again and
+    /// again, and not every system says so: it follows no other link until it is pressed anew.
+    followed: bool,
+    _subscriptions: [Subscription; 3],
 }
 
 impl EventEmitter<DocumentFlowEvent> for DocumentFlow {}
@@ -394,15 +407,23 @@ impl DocumentFlow {
 
     /// An empty view with `theme`.
     pub fn with_theme(theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle().tab_stop(true);
+        let subscriptions = [
+            cx.observe_keystrokes(Self::key_done),
+            cx.on_focus(&focus, window, |this, _, _| this.flow.come_back()),
+            // That the key goes up is told to what has the focus then.
+            cx.on_blur(&focus, window, |this, _, _| this.followed = false),
+        ];
         Self {
             flow: Flow::new(GpuiShaper::new(window), theme),
-            focus: cx.focus_handle().tab_stop(true),
+            focus,
             drag: DragState::Idle,
             hovered: None,
             images: HashMap::new(),
             sources: Vec::new(),
             autoscroll: AutoscrollParams::default(),
-            _tabs: cx.observe_keystrokes(Self::tabbed),
+            followed: false,
+            _subscriptions: subscriptions,
         }
     }
 
@@ -616,34 +637,37 @@ impl DocumentFlow {
     }
 
     /// Follows the link the keyboard is at, beside the page if `split`. It stays at that link, for the
-    /// page may stay. The key goes on when there is none.
+    /// page may stay. The key goes on when there is none, and does nothing more while it is held.
     fn open_link(&mut self, split: bool, cx: &mut Context<Self>) {
-        match self.flow.keyboard_link_target() {
-            Some(href) => {
-                let href = href.to_owned();
-                cx.emit(DocumentFlowEvent::LinkClicked { href, split });
-            }
-            None => cx.propagate(),
+        let Some(href) = self.flow.keyboard_link_target().map(str::to_owned) else {
+            return cx.propagate();
+        };
+        if !self.followed {
+            cx.emit(DocumentFlowEvent::LinkClicked { href, split });
         }
     }
 
-    /// A key was pressed in a window, and what it does is done. If it was Tab, and it brought the
-    /// focus here, it goes on to the first link in view, or with shift to the last. One that went from
-    /// link to link is at one.
-    fn tabbed(&mut self, event: &KeystrokeEvent, window: &mut Window, cx: &mut Context<Self>) {
+    /// A key was pressed in a window, and what it does is done. One that followed a link here is down from
+    /// now on. A Tab that brought the focus here goes on to a link ([`Flow::come_to_link`]); to one that
+    /// went from link to link that does nothing, for its link is in view.
+    fn key_done(&mut self, event: &KeystrokeEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let action = event.action.as_ref();
+        let Some(action) = action.filter(|_| self.focus.is_focused(window)) else {
+            return;
+        };
+        let was = |other: &dyn Action| action.partial_eq(other);
+        if was(&OpenLink) || was(&OpenLinkBeside) {
+            self.followed = true;
+        }
         let key = &event.keystroke;
-        let back = key.modifiers.shift;
+        let shift = key.modifiers.shift;
         let only_shift = Modifiers {
-            shift: back,
+            shift,
             ..Default::default()
         };
-        if key.key == "tab"
-            && key.modifiers == only_shift
-            && event.action.is_some()
-            && self.focus.is_focused(window)
-            && self.flow.keyboard_link().is_none()
-        {
-            self.step_link(!back, cx);
+        if key.key == "tab" && key.modifiers == only_shift {
+            self.flow.come_to_link(!shift);
+            cx.notify();
         }
     }
 
@@ -834,6 +858,9 @@ impl Render for DocumentFlow {
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
             .size_full()
+            .capture_key_up(cx.listener(|this, _, _, _| this.followed = false))
+            // macOS does not tell that a key goes up while command is held.
+            .on_modifiers_changed(cx.listener(|this, _, _, _| this.followed = false))
             .on_action(cx.listener(|this, _: &ScrollLineUp, _, cx| {
                 let s = this.flow.line_step();
                 this.scroll_by(-s, cx);
@@ -1234,6 +1261,8 @@ mod tests {
     use super::*;
     use crate::testing::harfrust_shaper;
 
+    /// The nodes only: a window of the toolkit's tests never has assistive technology connected, so no
+    /// test sees them in its tree, which of them is the active descendant there, or a click on one.
     #[test]
     fn assistive_technology_is_told_of_the_links_in_view() {
         use accesskit::Role;
