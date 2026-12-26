@@ -62,8 +62,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, BoxShadow, Context, ElementId, Entity, EntityInputHandler as _, FocusHandle,
     Focusable as _, FontWeight, MouseButton, ObjectFit, Pixels, Role, SharedString,
-    StyleRefinement, Subscription, TestSupportExt as _, WeakEntity, Window, canvas, div, img, px,
-    rgba,
+    StyleRefinement, Subscription, TestSupportExt as _, WeakEntity, Window, canvas, div, img,
+    point, px, rgba,
 };
 use rweb_flow::flat::style as text_style;
 use rweb_flow::gpui::{TextView, TextViews};
@@ -89,6 +89,9 @@ use crate::scroll::{AreaId, Axis};
 use crate::text_size::TextSize;
 
 use super::BrowserWindow;
+
+/// The room the toolkit leaves between the caret and the right end of a field.
+const CARET_ROOM_PX: f32 = 10.;
 
 /// The lines of a text's tables, quotes and rules, unless their boxes set a color.
 const LINE: u32 = 0xd4d4_d8ff;
@@ -123,6 +126,8 @@ enum Field {
 struct Held {
     field: Field,
     node: Rc<Cell<NodeId>>,
+    /// The caret was in view when the text got another size, and is to be once the field is laid out at that.
+    follows: bool,
     _events: Subscription,
 }
 
@@ -226,6 +231,7 @@ impl PageInputs {
                 Held {
                     field,
                     node,
+                    follows: false,
                     _events: events,
                 }
             });
@@ -238,11 +244,26 @@ impl PageInputs {
                         s.set_validator(move |t, _| t.chars().count() <= max, cx);
                     });
                     sync_state!(s, given, window, cx);
+                    let has_focus = s.focus_handle(cx).is_focused(window);
+                    if by != 1.0 {
+                        let caret = caret_in(s.read(cx)).filter(|_| has_focus);
+                        held.follows = caret.is_some();
+                        let along = s.read(cx).scroll_offset().x;
+                        let along = match caret {
+                            Some(caret) => caret - (caret - along) * by,
+                            None => along * by,
+                        };
+                        s.update(cx, |s, cx| s.set_scroll_offset(point(along, px(0.)), cx));
+                    } else if std::mem::take(&mut held.follows) {
+                        // With more room around it, the field can be less wide than it was.
+                        s.update(cx, |s, cx| reveal_caret(s, cx));
+                    }
                 }
                 Field::Lines(s) => {
                     sync_state!(s, given, window, cx);
                     // The field is scrolled by a number of pixels, and would show other lines at another size.
-                    // One with the focus has its caret in view by itself.
+                    // Where its lines break elsewhere then, that is near the place and not it. One with the
+                    // focus has its caret in view by itself.
                     if by != 1.0 && !s.read(cx).focus_handle(cx).is_focused(window) {
                         s.update(cx, |s, cx| s.set_scroll_offset(s.scroll_offset() * by, cx));
                     }
@@ -357,6 +378,26 @@ fn common_prefix(a: &str, b: &str) -> usize {
         .zip(b.chars())
         .find(|((_, x), y)| x != y)
         .map_or(a.len().min(b.len()), |((i, _), _)| i)
+}
+
+/// How far from the left of a field of one line its caret is, if it is in view.
+fn caret_in(field: &InputState) -> Option<Pixels> {
+    let (bounds, at) = (field.input_bounds(), field.cursor());
+    let caret = field.range_to_bounds(&(at..at))?.left() - bounds.left();
+    (caret >= px(0.) && caret <= bounds.size.width).then_some(caret)
+}
+
+/// Scrolls a field of one line to its caret, where that is past the right end of it.
+fn reveal_caret(field: &mut InputState, cx: &mut Context<InputState>) {
+    let (bounds, at) = (field.input_bounds(), field.cursor());
+    let Some(caret) = field.range_to_bounds(&(at..at)) else {
+        return;
+    };
+    let past = caret.left() + px(CARET_ROOM_PX) - bounds.right();
+    if past > px(0.) {
+        let along = field.scroll_offset().x - past;
+        field.set_scroll_offset(point(along, px(0.)), cx);
+    }
 }
 
 /// Whether node `n` is a text input, and whether it holds several lines.

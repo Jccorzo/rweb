@@ -1066,6 +1066,67 @@ async fn the_room_around_the_text_of_a_field_goes_with_the_size(cx: &mut TestApp
     }
 }
 
+/// The caret at the end of a text that is longer than its field stays where it is in that, and a field nobody is
+/// writing in begins with the same letter.
+#[gpui_kit::test]
+async fn a_field_is_as_far_along_a_long_line_at_every_size(cx: &mut TestAppContext) {
+    let (h, _, tab) = open_page(cx, &everything(false)).await;
+    resize(&h, cx, 1000., 1900.);
+    click(&h, cx, tab, "name");
+    let long = "0123456789".repeat(20);
+    h.types(cx, &long);
+    drawn(&h, cx);
+    let field = field_with_focus(&h, cx);
+    // From the left of the field: where a letter begins, and how wide the field is.
+    let at = |cx: &mut TestAppContext, letter: usize| {
+        field.read_with(cx, |field, _| {
+            let (all, letter) = (
+                field.input_bounds(),
+                field.range_to_bounds(&(letter..letter)),
+            );
+            (
+                letter.expect("a letter").left() - all.left(),
+                all.size.width,
+            )
+        })
+    };
+    let end = long.len();
+    let (was, wide) = at(cx, end);
+    assert!(was > wide - px(20.) && was <= wide, "{was:?} of {wide:?}");
+    for percent in [125, 200, 100] {
+        set(&h, cx, tab, percent);
+        let (is, wide) = at(cx, end);
+        assert!(
+            is >= wide - px(20.) && is <= wide,
+            "{percent}: {is:?} of {wide:?}"
+        );
+    }
+    // In the middle of the text the caret has room to both sides.
+    for _ in 0..70 {
+        h.press(cx, "left", 1);
+    }
+    drawn(&h, cx);
+    let (was, _) = at(cx, end - 70);
+    for percent in [150, 200, 100, 50, 125] {
+        set(&h, cx, tab, percent);
+        let (is, wide) = at(cx, end - 70);
+        assert!(is >= px(0.) && is <= wide, "{percent}: {is:?} of {wide:?}");
+        // All of the text has room at half its size, so nothing of it is scrolled then, nor right after.
+        if ![50, 125].contains(&percent) {
+            assert!((is - was).abs() <= px(2.), "{percent}: {is:?}, {was:?}");
+        }
+    }
+    h.frame(cx, |w, cx| w.blur(cx));
+    drawn(&h, cx);
+    let first = |cx: &mut TestAppContext| (0..end).find(|n| at(cx, *n).0 >= px(0.));
+    let was = first(cx);
+    assert!(was > Some(0));
+    for percent in [125, 200, 100] {
+        set(&h, cx, tab, percent);
+        assert_eq!(first(cx), was, "{percent}");
+    }
+}
+
 /// A field of several lines that nobody is writing in shows the same of its text.
 #[gpui_kit::test]
 async fn a_field_of_several_lines_is_as_far_down_at_every_size(cx: &mut TestAppContext) {

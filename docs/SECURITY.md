@@ -324,9 +324,9 @@ The browser carries these out, and a page gains nothing by them it could not hav
 - **No key is taken from the browser.** What a page may bind is a short list, and the keys the browser and
   web browsers use are on another, in the vocabulary; a batch that names one of those is refused whole.
   The browser binds its own shortcuts from the same list, and those that are not on it are keys no page
-  can name: a function key, one with `alt`, control with Tab or with a key that scrolls. A key
-  counts only while the focus is in the page, so what is typed in the URL bar or in find never reaches it,
-  and what is typed in a text input is text.
+  can name: a function key, one with `alt`, plus, minus and equals, control with Tab or with a key that
+  scrolls. A key counts only while the focus is in the page, so what is typed in the URL bar or in find never
+  reaches it, and what is typed in a text input is text.
 - **A look moves nothing.** A state's style is colors and an opacity, of the node's own box. The ring
   that shows the focus stays the browser's.
 - **The declared is bounded**: styles of states, disclosures and keys in a tree, and the longest quiet

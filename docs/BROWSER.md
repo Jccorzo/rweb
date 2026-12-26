@@ -649,22 +649,23 @@ the comparison and the devtools drawer are the window's.
    come first, then what a page had a say in, such as an address, without line ends or characters that turn
    text round, at most three lines of all of it (`rweb_browser::tab::said_in_a_row`).
 9. **Page area.** An empty tab has a button there that opens [the composer](#the-composer). Documents scroll,
-   their text in a column of at most 820 pixels, and so do conversations, each with the [field of its next
-   question](#reading-a-conversation-and-asking-on) below it; interactive pages are laid out in the area's
-   flow, and scroll when they are taller ([Scrolling](#scrolling)); scenes fill it. An interactive page's
-   renders arrive as view batches (a snapshot, then patches), which the tab applies to its tree
-   (`rweb_runtime::view::ViewReader`) within the format's limits; the window draws that tree, each node as one
-   function of its properties says (`page::draw`: a box with its `BoxStyle`, text, or, for an element the
-   browser does not know and has no fallback for, its children in its place; a property it does not know is
-   ignored; the controls as [Page controls](#page-controls) says). A click sends the clicked node's id back to
-   the page. A batch the tree refuses never changes what shows: the last good frame stays, with a row above it
-   saying so, and the tab reads as failed until a render draws again; a page past a limit on its first frame
-   shows the error page. While the page has failed since it last showed, the last good version stays with a
-   row above it saying what failed, also when that is a stream of another protocol major, which is refused at
-   its header (`PROTOCOL.md` section 6). Where there is no page, the browser says why in plain words ([Where
-   there is no page](#where-there-is-no-page)). An HTML page shows in a web view placed exactly over the area
-   (on macOS; elsewhere a page saying this build cannot show it); under the web view, and while it is hidden,
-   the area names the page's title and address.
+   their text in a column of at most 820 pixels at 100 percent ([The size of text](#the-size-of-text)), and so
+   do conversations, each with the [field of its next question](#reading-a-conversation-and-asking-on) below
+   it; interactive pages are laid out in the area's flow, and scroll when they are taller
+   ([Scrolling](#scrolling)); scenes fill it. An interactive page's renders arrive as view batches (a
+   snapshot, then patches), which the tab applies to its tree (`rweb_runtime::view::ViewReader`) within the
+   format's limits; the window draws that tree, each node as one function of its properties says
+   (`page::draw`: a box with its `BoxStyle`, text, or, for an element the browser does not know and has no
+   fallback for, its children in its place; a property it does not know is ignored; the controls as [Page
+   controls](#page-controls) says). A click sends the clicked node's id back to the page. A batch the tree
+   refuses never changes what shows: the last good frame stays, with a row above it saying so, and the tab
+   reads as failed until a render draws again; a page past a limit on its first frame shows the error page.
+   While the page has failed since it last showed, the last good version stays with a row above it saying what
+   failed, also when that is a stream of another protocol major, which is refused at its header (`PROTOCOL.md`
+   section 6). Where there is no page, the browser says why in plain words ([Where there is no
+   page](#where-there-is-no-page)). An HTML page shows in a web view placed exactly over the area (on macOS;
+   elsewhere a page saying this build cannot show it); under the web view, and while it is hidden, the area
+   names the page's title and address.
 10. **Comparison**, while several squares were asked the same: a strip, or, once it was opened, a panel with
     [what they answered](#comparing-answers).
 11. **Devtools drawer**, while open. It takes at most half of what the bar leaves of the window, and less
@@ -799,7 +800,7 @@ host leaves none, the button is left out, and the command does the same.
   tab later, for a reload or after it slept, is so from its first page on. Not every platform has web views
   that can do that ([`WEBVIEW.md`](WEBVIEW.md#per-platform)): there the three commands are shown and cannot be
   done now, and the header has no button. The tab keeps its size for the next page.
-- **A document**, and what is said in [a conversation](#conversations-and-answers), has all its text, the room
+- **A document**, and what is said in [a conversation](#a-conversation), has all its text, the room
   around that and the column it stands in at the size (`FLOW.md`, "Another size of the text"). Its images have
   the size they have, up to the width of the column.
 - **An interactive page** is the same page, larger or smaller, whether it runs as a guest or on its server:
@@ -809,7 +810,8 @@ host leaves none, the button is left out, and the command does the same.
   window. Of the toolkit's controls a few lengths are in pixels and stay: the line around a field
   and its corners, and the switch, of which the nearest of its three sizes is taken. The corners of a checkbox are as round at every
   size, so it gets no smaller than at 80 percent: it would be a circle then, as a radio button is. A field of
-  several lines that nobody is writing in is as far into its text as it was.
+  several lines that nobody is writing in is as far into its text as it was; where its lines break elsewhere
+  at the size, it is near that.
 - **A scene** stays as it is. What the browser says over it goes with the size. So does all that it says
   [where there is no page](#where-there-is-no-page).
 - **The reader stays where they are.** The first line in view begins at the same height at the other size, or
@@ -826,8 +828,9 @@ host leaves none, the button is left out, and the command does the same.
 - **The history** keeps the size with the place in a page ([Scrolling](#scrolling)): a page that is gone
   back to at another size begins with the line it was left at, or with that part of the picture.
 
-The browser's own rows, menus and fields stay as they are, and a wheel, an arrow key and the bar at the side
-of a page move it as far as ever. Nothing of the size is written to a file. `BrowserTab::text_size` says it,
+The browser's own rows, menus and fields stay as they are, and so does the bar at the side of a page. An arrow
+key and a wheel that turns by lines move an interactive page as far as ever, and a document or a conversation
+by a line of its text, at its size. Nothing of the size is written to a file. `BrowserTab::text_size` says it,
 and `BrowserTab::set_text_size` and `set_text_percent` change it, of which the last refuses what is none of
 the steps. A window's pages are drawn by `BrowserWindow::text_size`, and `BrowserWindow::set_text_size` is
 the way to change that of one.
