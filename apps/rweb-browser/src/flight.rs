@@ -31,6 +31,10 @@ const OMEGA: f32 = 22.0;
 /// How near a square has to be to its place to be there, in pixels.
 const AT_REST_PX: f32 = 0.5;
 
+/// How far apart the moments are at which it is looked whether squares will cross. In that time one goes
+/// less far than a page is wide that anybody could read.
+const LOOKS_AHEAD: Duration = Duration::from_millis(8);
+
 /// Which way a tab flies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FlightDir {
@@ -476,21 +480,29 @@ impl StageMotion {
         (gone < 1.0).then_some(1.0 - gone)
     }
 
-    /// The squares that lie over another one, or under one, at `now`. In their places none do; on the way
-    /// there they may cross. The square of a tab in the air is not drawn, so it is over none.
+    /// The squares that lie over another one, or under one, at `now` or later on their way. In their places
+    /// none do; on the way there they may cross. The square of a tab in the air is not drawn, so it is over
+    /// none.
     pub fn crossing(&self, now: Duration) -> BTreeSet<TabKey> {
         let drawn = self.squares.iter();
         let drawn = drawn.filter(|(tab, _)| !self.flights.contains_key(tab));
-        let drawn: Vec<_> = drawn.map(|(tab, s)| (*tab, s.at(now).rect)).collect();
+        let drawn: Vec<_> = drawn.collect();
         let mut crossing = BTreeSet::new();
-        for (n, (one, at)) in drawn.iter().enumerate() {
-            for (other, there) in &drawn[n + 1..] {
-                if at.common(*there).is_some() {
-                    crossing.extend([*one, *other]);
+        let mut then = now;
+        loop {
+            let at: Vec<_> = drawn.iter().map(|(_, s)| s.at(then).rect).collect();
+            for (n, one) in at.iter().enumerate() {
+                for (other, there) in at.iter().enumerate().skip(n + 1) {
+                    if one.common(*there).is_some() {
+                        crossing.extend([*drawn[n].0, *drawn[other].0]);
+                    }
                 }
             }
+            if crossing.len() == drawn.len() || drawn.iter().all(|(_, s)| s.is_at_rest(then)) {
+                return crossing;
+            }
+            then += LOOKS_AHEAD;
         }
-        crossing
     }
 
     /// Whether anything still moves at `now`, or the pill that caught a card still stands out: then another
@@ -882,8 +894,13 @@ mod tests {
             let all = (from..from + 1000).map(|t| motion.crossing(ms(t)));
             all.fold(BTreeSet::new(), |all, now| &all | &now)
         };
-        // Those two change places, and the first stays where it is.
-        assert_eq!(motion.crossing(ms(1000)), BTreeSet::new(), "not yet");
+        // Those two change places, and the first stays where it is. It is known as they set off.
+        let apart = |motion: &StageMotion, at| {
+            let [two, three] = [2, 3].map(|tab| motion.square(tab, at).unwrap().rect);
+            two.common(three).is_none()
+        };
+        assert!(apart(&motion, ms(1000)) && !apart(&motion, ms(1080)));
+        assert_eq!(motion.crossing(ms(1000)), BTreeSet::from([2, 3]));
         assert_eq!(motion.crossing(ms(1080)), BTreeSet::from([2, 3]));
         assert_eq!(crossed(&motion, 1000), BTreeSet::from([2, 3]));
         assert_eq!(motion.crossing(ms(1900)), BTreeSet::new(), "there");

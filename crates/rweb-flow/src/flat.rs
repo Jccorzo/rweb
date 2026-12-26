@@ -206,18 +206,8 @@ impl FlatBlock {
     /// The text with every character replaced by its lowercase mapping, and for each byte of
     /// that the offset of the character it came from; made on first use.
     pub fn unicode_folded(&self) -> (&str, &[u32]) {
-        let (s, m) = self.unicode_folded.get_or_init(|| {
-            let mut s = String::with_capacity(self.text.len());
-            let mut map = Vec::with_capacity(self.text.len());
-            for (i, c) in self.text.char_indices() {
-                for lc in c.to_lowercase() {
-                    let before = s.len();
-                    s.push(lc);
-                    map.extend(core::iter::repeat_n(i as u32, s.len() - before));
-                }
-            }
-            (s, map)
-        });
+        let folded = || unicode_folded(&self.text);
+        let (s, m) = self.unicode_folded.get_or_init(folded);
         (s, m)
     }
 
@@ -323,6 +313,31 @@ impl FlatBlock {
         }
         None
     }
+}
+
+/// `text` with every character replaced by its lowercase mapping, and for each byte of that the offset
+/// of the character it came from.
+pub(crate) fn unicode_folded(text: &str) -> (String, Vec<u32>) {
+    let mut s = String::with_capacity(text.len());
+    let mut map = Vec::with_capacity(text.len());
+    let mut at = 0;
+    // Most of nearly any text is ASCII, whose lowercase is as long: that is taken as one piece, up to the
+    // next other character.
+    for part in text.split_inclusive(|c: char| !c.is_ascii()) {
+        let other = part.chars().next_back().filter(|c| !c.is_ascii());
+        let end = at + part.len() - other.map_or(0, char::len_utf8);
+        let before = s.len();
+        s.push_str(&text[at..end]);
+        s[before..].make_ascii_lowercase();
+        map.extend(at as u32..end as u32);
+        for lc in other.into_iter().flat_map(char::to_lowercase) {
+            let before = s.len();
+            s.push(lc);
+            map.extend(core::iter::repeat_n(end as u32, s.len() - before));
+        }
+        at += part.len();
+    }
+    (s, map)
 }
 
 fn table_columns(t: &TableBlock) -> u32 {
@@ -504,6 +519,18 @@ impl Flattener {
             }
             DocBlock::Rule => {}
         }
+    }
+}
+
+/// Where block `block` of a document is after an edit that replaced blocks `old` with `new_len`
+/// others: `None` if it was one of those.
+pub(crate) fn moved_block(block: usize, old: &Range<usize>, new_len: usize) -> Option<usize> {
+    if block < old.start {
+        Some(block)
+    } else if block >= old.end {
+        Some(block - old.len() + new_len)
+    } else {
+        None
     }
 }
 
@@ -790,8 +817,18 @@ pub fn clip_block(block: &DocBlock, range: Range<u32>) -> Option<DocBlock> {
 /// The plain text of `range` of a flat block: segment texts, table cells separated by tabs
 /// within a row, other segments by newlines.
 pub fn plain_text(block: &FlatBlock, range: Range<u32>, out: &mut String) {
+    plain_text_of(block, range, |_| true, out);
+}
+
+/// The same of the segments whose kind `take` takes, as if the others were not there.
+pub(crate) fn plain_text_of(
+    block: &FlatBlock,
+    range: Range<u32>,
+    take: impl Fn(SegmentKind) -> bool,
+    out: &mut String,
+) {
     let mut prev: Option<&Segment> = None;
-    for seg in &block.segments {
+    for seg in block.segments.iter().filter(|s| take(s.kind)) {
         let (s, e) = (seg.range.start, seg.range.end);
         let inside = if s == e {
             s >= range.start && s < range.end

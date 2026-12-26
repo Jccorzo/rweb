@@ -5,7 +5,9 @@
 //! transfer log, memory and GPU use against the limits, the diagnostics, what the page
 //! printed, what was fetched ahead) and the cookies the profile's jar holds for the page's
 //! host (names and attributes; never the value of an `HttpOnly` cookie). A page's code is not
-//! there to show: the browser holds none (an interactive page runs as its guest module).
+//! there to show: the browser holds none (an interactive page runs as its guest module). Of a
+//! conversation with an AI service they show what the service or the system said when no whole
+//! answer came, which is said nowhere else.
 //!
 //! The drawer's state is one value ([`Devtools`]) moved by one function
 //! ([`Devtools::apply`]):
@@ -24,7 +26,11 @@ use rweb_runtime::guest::ModuleHash;
 use rweb_runtime::module_state::ModuleState;
 use rweb_runtime::transport::{TransferEvent, TransferKind};
 
+use crate::ai::{AiConversation, AiExchange, shortened};
 use crate::tab::BrowserTab;
+
+/// The longest line on why a question has no whole answer, in bytes.
+const MAX_FAILURE_BYTES: usize = 1024;
 
 /// The drawer. See the module documentation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -73,7 +79,8 @@ pub struct Snapshot {
     pub memory: (usize, usize, usize),
     /// GPU bytes the tab holds, the origin's whole use, and its budget.
     pub gpu: (u64, u64, u64),
-    /// The page's error, if the tab is failed or showing a banner.
+    /// The page's error, if the tab is failed or showing a banner. Of a conversation, why its last
+    /// question has no whole answer: `api.example.com: the service answered 429: Slow down`.
     pub error: Option<String>,
     /// Diagnostics from events and tasks.
     pub diagnostics: Vec<Diagnostic>,
@@ -192,6 +199,17 @@ fn utc_text(seconds: u64) -> String {
     )
 }
 
+/// Why the last question of `conversation` has no whole answer, when its request failed: which service was
+/// asked, and what it or the system said, on one line. The key was taken out of that when it came
+/// ([`crate::ai::AnswerStream`]).
+fn failure(conversation: &AiConversation) -> Option<String> {
+    let AiExchange::Failed { error, .. } = conversation.exchange() else {
+        return None;
+    };
+    let host = conversation.service().endpoint.authority();
+    Some(shortened(&format!("{host}: {error}"), MAX_FAILURE_BYTES))
+}
+
 impl Snapshot {
     /// What devtools show for `tab` now.
     pub fn of(tab: &BrowserTab) -> Self {
@@ -207,6 +225,7 @@ impl Snapshot {
         let ahead = tab.ahead();
         let Some(t) = tab.runtime_tab() else {
             return Self {
+                error: tab.conversation().and_then(failure),
                 diagnostics: tab.diagnostics().to_vec(),
                 engine,
                 producer,

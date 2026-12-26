@@ -196,6 +196,29 @@ pub(crate) fn has_box(kind: NodeKind) -> bool {
     )
 }
 
+/// Nodes by what they are called: their key, or their name in a form.
+#[derive(Default)]
+pub(crate) struct Names<'a>(HashMap<&'a str, Option<NodeId>>);
+
+impl<'a> Names<'a> {
+    /// `id` is called `name`; whether no other was.
+    pub(crate) fn add(&mut self, name: &'a str, id: NodeId) -> bool {
+        let first = !self.0.contains_key(name);
+        self.0.insert(name, first.then_some(id));
+        first
+    }
+
+    /// The node called `name`: `Some(None)` when several are.
+    pub(crate) fn get(&self, name: &str) -> Option<Option<NodeId>> {
+        self.0.get(name).copied()
+    }
+
+    /// How many names there are.
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
+}
+
 /// The nodes of a tree that others name.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Named {
@@ -211,36 +234,40 @@ pub(crate) struct Named {
 pub(crate) fn resolve(tree: &Tree) -> Result<Named, ErrorKind> {
     let mut named: Vec<(NodeId, &str)> = Vec::new();
     let mut overlays: Vec<(NodeId, OverlayKind)> = Vec::new();
-    let mut keyed: HashMap<&str, Vec<NodeId>> = HashMap::new();
+    let mut keyed = Names::default();
     for (id, node, _) in tree.walk() {
         if let Some(key) = node.props().key() {
-            keyed.entry(key).or_default().push(id);
+            keyed.add(key, id);
         }
         if node.kind() == NodeKind::Known(Element::Disclosure) {
             named.push((id, node.props().toggles().unwrap_or("")));
         }
         overlays.extend(OverlayKind::of(node.kind()).map(|kind| (id, kind)));
     }
-    let toggles = resolve_toggles(tree, named, &keyed)
+    let (toggles, openers) = resolve_toggles(tree, named, &keyed)
         .map_err(|(node, why)| ErrorKind::BadToggle { node, why })?;
-    let overlays = crate::overlay::resolve(tree, &overlays, &toggles, &keyed)
+    let overlays = crate::overlay::resolve(tree, &overlays, &toggles, &openers, &keyed)
         .map_err(|(node, why)| ErrorKind::BadOverlay { node, why })?;
     Ok(Named { toggles, overlays })
 }
 
-/// The node each disclosure of `tree`, `named` with the key it names, toggles.
+/// Nodes by a node each of them is about.
+type ByNode = BTreeMap<NodeId, NodeId>;
+
+/// The node each disclosure of `tree`, `named` with the key it names, toggles; and the disclosure
+/// of each such node.
 fn resolve_toggles(
     tree: &Tree,
     named: Vec<(NodeId, &str)>,
-    keyed: &HashMap<&str, Vec<NodeId>>,
-) -> Result<BTreeMap<NodeId, NodeId>, (NodeId, ToggleError)> {
-    let mut out = BTreeMap::new();
-    let mut taken = BTreeSet::new();
+    keyed: &Names<'_>,
+) -> Result<(ByNode, ByNode), (NodeId, ToggleError)> {
+    let mut toggles = ByNode::new();
+    let mut openers = ByNode::new();
     for (id, key) in named {
-        let target = match keyed.get(key).map(Vec::as_slice) {
+        let target = match keyed.get(key) {
             None => return Err((id, ToggleError::Missing)),
-            Some([one]) => *one,
-            Some(_) => return Err((id, ToggleError::Ambiguous)),
+            Some(Some(one)) => one,
+            Some(None) => return Err((id, ToggleError::Ambiguous)),
         };
         if !tree.get(target).is_some_and(|n| has_box(n.kind())) {
             return Err((id, ToggleError::NoBox));
@@ -248,12 +275,12 @@ fn resolve_toggles(
         if within(tree, id, |n| n == target) {
             return Err((id, ToggleError::Around));
         }
-        if !taken.insert(target) {
+        if openers.insert(target, id).is_some() {
             return Err((id, ToggleError::Shared));
         }
-        out.insert(id, target);
+        toggles.insert(id, target);
     }
-    Ok(out)
+    Ok((toggles, openers))
 }
 
 /// The nodes of `tree` as [`Tree::walk`] gives them, each with whether it shows: neither it nor

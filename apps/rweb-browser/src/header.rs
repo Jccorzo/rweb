@@ -76,9 +76,17 @@ pub const INSET_PX: f32 = 10.0;
 /// How much of a header is left with nothing on it at least, where there is room for that, in pixels.
 pub const HANDLE_PX: f32 = 34.0;
 
+/// The same where the room is short for what is said there: a host that is a little too long for it, or how much
+/// find found.
+pub const LEAST_HANDLE_PX: f32 = HANDLE_PX / 2.0;
+
 /// How wide the badge of the engine is at most, and a host of a few letters with the room around it, in pixels.
 const BADGE_PX: f32 = 42.0;
 const HOST_PX: f32 = 44.0;
+
+/// How wide what is around the words of an address is, in pixels: the paddings and the gaps beside what says how
+/// the page came, and beside the host.
+pub const ADDRESS_PX: f32 = 24.0;
 
 /// How wide what is in every header is, in pixels: the badge, the host, what is left with nothing on it, and
 /// the lock.

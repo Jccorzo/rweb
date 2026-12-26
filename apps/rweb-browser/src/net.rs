@@ -32,7 +32,7 @@ use futures_core::Stream;
 use rweb_runtime::cookies::CookieJar;
 use rweb_runtime::native::{NativeConfig, NativeFetcher};
 use rweb_runtime::transport::{
-    Body, FetchError, Fetcher, LocalFuture, NotConnected, Request, Response,
+    Body, FetchError, FetchErrorKind, Fetcher, LocalFuture, NotConnected, Request, Response,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -166,17 +166,22 @@ impl Stream for ChannelBody {
     }
 }
 
+/// There is no network thread to ask any more, as `message` says.
+fn no_thread(message: &str) -> FetchError {
+    FetchError::new(FetchErrorKind::Other, message)
+}
+
 impl Fetcher for ThreadedFetcher {
     fn fetch(&self, request: Request) -> LocalFuture<Result<Response, FetchError>> {
         let (tx, rx) = oneshot::channel();
         let queued = self.jobs.send(Job::Fetch { request, head: tx });
         Box::pin(async move {
             if queued.is_err() {
-                return Err(FetchError("the network thread has stopped".into()));
+                return Err(no_thread("the network thread has stopped"));
             }
             let head = rx
                 .await
-                .map_err(|_| FetchError("the network thread dropped the request".into()))??;
+                .map_err(|_| no_thread("the network thread dropped the request"))??;
             let body: Body = Box::pin(ChannelBody(head.body));
             Ok(Response {
                 reused: head.reused,
@@ -195,7 +200,7 @@ impl Fetcher for ThreadedFetcher {
             opened: tx,
         });
         Box::pin(async move {
-            let stopped = || NotConnected::Failed(FetchError("the network thread stopped".into()));
+            let stopped = || NotConnected::Failed(no_thread("the network thread stopped"));
             queued.map_err(|_| stopped())?;
             rx.await.map_err(|_| stopped())?
         })
@@ -249,7 +254,7 @@ mod tests {
             let (n, produced) = (self.chunks, self.produced.clone());
             Box::pin(async move {
                 if request.url.ends_with("/fail") {
-                    return Err(FetchError("refused".into()));
+                    return Err(FetchError::new(FetchErrorKind::Refused, "refused"));
                 }
                 let state = RefCell::new(0);
                 let url = request.url.clone();
@@ -343,7 +348,7 @@ mod tests {
             b"http://127.0.0.1:1/a".repeat(3)
         );
         let err = block_on(f.fetch(get("http://127.0.0.1:1/fail"))).unwrap_err();
-        assert_eq!(err.0, "refused");
+        assert_eq!(err, FetchError::new(FetchErrorKind::Refused, "refused"));
     }
 
     #[test]
@@ -397,8 +402,9 @@ mod tests {
     fn the_native_fetcher_refuses_plain_http_off_loopback() {
         let f = ThreadedFetcher::native(NativeConfig::default(), CookieJar::default()).unwrap();
         let err = block_on(f.fetch(get("http://example.com/"))).unwrap_err();
+        let says = err.to_string();
         assert!(
-            err.0.contains("plain HTTP") || err.0.contains("http"),
+            says.contains("plain HTTP") || says.contains("http"),
             "{err}"
         );
     }

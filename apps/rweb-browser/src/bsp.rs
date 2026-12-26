@@ -358,24 +358,71 @@ impl BspNode {
         side: SplitSide,
         ratio: f32,
     ) -> Option<Self> {
+        self.insert_beside(&[target], incoming, side, ratio)
+    }
+
+    /// The same beside several squares: the smallest part of the tree that has all of `beside` is
+    /// split, whatever else is in it.
+    pub fn insert_beside(
+        &self,
+        beside: &[TabKey],
+        incoming: TabKey,
+        side: SplitSide,
+        ratio: f32,
+    ) -> Option<Self> {
         let leaves = self.leaves();
         if leaves.len() >= MAX_STAGE_TILES
             || leaves.contains(&incoming)
-            || !leaves.contains(&target)
+            || beside.is_empty()
+            || !beside.iter().all(|tab| leaves.contains(tab))
         {
             return None;
         }
-        Some(self.map(&|tab| {
-            if tab != target {
-                return Self::Leaf(tab);
+        Some(self.split_part(beside, incoming, side, ratio))
+    }
+
+    fn split_part(&self, part: &[TabKey], incoming: TabKey, side: SplitSide, ratio: f32) -> Self {
+        if let Self::Split {
+            axis,
+            ratio: held,
+            a,
+            b,
+        } = self
+        {
+            let has_all = |half: &Self| part.iter().all(|tab| half.contains(*tab));
+            let within = |half: &Self| half.split_part(part, incoming, side, ratio);
+            if has_all(a) {
+                return Self::split(*axis, *held, within(a), (**b).clone());
             }
-            let (a, b) = if side.is_first() {
-                (incoming, target)
-            } else {
-                (target, incoming)
-            };
-            Self::split(side.axis(), ratio, Self::Leaf(a), Self::Leaf(b))
-        }))
+            if has_all(b) {
+                return Self::split(*axis, *held, (**a).clone(), within(b));
+            }
+        }
+        let (a, b) = if side.is_first() {
+            (Self::Leaf(incoming), self.clone())
+        } else {
+            (self.clone(), Self::Leaf(incoming))
+        };
+        Self::split(side.axis(), ratio, a, b)
+    }
+
+    /// Where square `tab` stands, as [`BspNode::insert_beside`] takes it: the squares of the other half
+    /// of its split, its side of them, and how much of the room the first half has. `None` for a square
+    /// alone.
+    pub fn place_of(&self, tab: TabKey) -> Option<(Vec<TabKey>, SplitSide, f32)> {
+        let Self::Split { axis, ratio, a, b } = self else {
+            return None;
+        };
+        let (half, other, side) = match (a.contains(tab), axis) {
+            (true, SplitAxis::Row) => (a, b, SplitSide::Left),
+            (true, SplitAxis::Col) => (a, b, SplitSide::Top),
+            (false, SplitAxis::Row) => (b, a, SplitSide::Right),
+            (false, SplitAxis::Col) => (b, a, SplitSide::Bottom),
+        };
+        match &**half {
+            Self::Leaf(t) => (*t == tab).then(|| (other.leaves(), side, *ratio)),
+            half => half.place_of(tab),
+        }
     }
 
     /// The tree without square `target`, whose room goes to the other half of its split. `None`
@@ -470,6 +517,23 @@ impl BspNode {
             4 => Some(col(row(leaf(0), leaf(1)), row(leaf(2), leaf(3)))),
             _ => None,
         }
+    }
+
+    /// The tree of two squares side by side with `incoming` as a third column at the right edge, a third
+    /// of the room wide. `None` for any other tree.
+    pub fn with_third_column(&self, incoming: TabKey) -> Option<Self> {
+        let Self::Split { axis, a, b, .. } = self else {
+            return None;
+        };
+        let (Self::Leaf(_), Self::Leaf(_), SplitAxis::Row) = (&**a, &**b, axis) else {
+            return None;
+        };
+        self.insert_beside(&self.leaves(), incoming, SplitSide::Right, 2.0 / 3.0)
+    }
+
+    /// Three columns, each a third of the room wide.
+    pub fn columns([a, b, c]: [TabKey; 3]) -> Option<Self> {
+        Self::balanced(&[a, b])?.with_third_column(c)
     }
 
     /// The side of square `target` another goes on when nobody says which: across the split
@@ -753,6 +817,31 @@ mod tests {
     }
 
     #[test]
+    fn a_square_taken_out_goes_back_to_the_place_it_had() {
+        for tree in every_tree() {
+            for tab in tree.leaves() {
+                let place = tree.place_of(tab);
+                let Some(without) = tree.remove(tab) else {
+                    assert_eq!(place, None, "one alone");
+                    continue;
+                };
+                let (beside, side, ratio) = place.unwrap();
+                let back = without.insert_beside(&beside, tab, side, ratio);
+                assert_eq!(back.as_ref(), Some(&tree), "{tab}");
+            }
+            assert_eq!(tree.place_of(99), None);
+        }
+        // Beside two that do not make up a half: beside all that is between them.
+        let three = BspNode::balanced(&[1, 2, 3]).unwrap();
+        let tree = three.insert_beside(&[1, 3], 4, Bottom, 0.8);
+        let below = BspNode::split(SplitAxis::Col, 0.8, three.clone(), leaf(4));
+        assert_eq!(tree, Some(below));
+        for beside in [&[][..], &[1, 5]] {
+            assert_eq!(three.insert_beside(beside, 4, Bottom, 0.5), None);
+        }
+    }
+
+    #[test]
     fn a_square_taken_out_leaves_its_room_to_the_other_half() {
         let tree = BspNode::balanced(&[1, 2, 3]).unwrap();
         let right = BspNode::split(SplitAxis::Col, 0.5, leaf(2), leaf(3));
@@ -838,6 +927,33 @@ mod tests {
                 [500.0, 300.0, 500.0, 300.0]
             ]
         );
+    }
+
+    #[test]
+    fn three_columns_are_as_wide_as_each_other() {
+        let stage = TileRect::new(0.0, 0.0, 2140.0, 1000.0);
+        let columns = BspNode::columns([3, 1, 2]).unwrap();
+        assert_eq!(columns.leaves(), [3, 1, 2]);
+        let rects = columns.layout(stage, FramedTiles).rects;
+        for rect in rects.values() {
+            // To half a gutter, for the first two share theirs.
+            assert!((rect.w - 700.0).abs() <= 5.0, "{rects:?}");
+            assert_eq!(rect.h, 980.0);
+        }
+        // The two that were there share what is left as they did.
+        let two = BspNode::split(SplitAxis::Row, 0.3, leaf(1), leaf(2));
+        let three = two.with_third_column(3).unwrap();
+        let rects = three.layout(stage, SoloBleed).rects;
+        let widths = [1, 2, 3].map(|tab| rects[&tab].w / stage.w);
+        for (width, share) in widths.into_iter().zip([0.2, 0.7 * 2.0 / 3.0, 1.0 / 3.0]) {
+            assert!((width - share).abs() < 1e-5, "{widths:?}");
+        }
+        assert_eq!(BspNode::columns([1, 2, 1]), None);
+        // Neither beside one, nor beside two one above the other, nor as a fourth.
+        let above = BspNode::split(SplitAxis::Col, 0.5, leaf(1), leaf(2));
+        for tree in [leaf(1), above, three] {
+            assert_eq!(tree.with_third_column(9), None, "{tree:?}");
+        }
     }
 
     #[test]

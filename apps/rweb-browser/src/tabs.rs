@@ -6,13 +6,26 @@
 //! surfaces follow: a page is made for a tab that was opened, closed with one that was closed, and
 //! hidden exactly while its tab is not on screen ([`BrowserTab::set_hidden`]); and the window's
 //! [`WebSurfaces`] are told which tabs are on screen, whose surfaces their pool shows, hiding (or
-//! hibernating) the others. The find through the stage ([`StageFind`]) is asked with what the
+//! hibernating) the others. Of a page that is closed what it takes to have its tab again is kept
+//! ([`crate::closed`]). The find through the stage ([`StageFind`]) is asked with what the
 //! squares on screen show at the time, so it follows by itself.
 //!
 //! What the other methods say of tabs by index is of the desk in front, in its bar's order; a
 //! navigation or an answer that comes later finds its tab by id, on whatever desk it is
 //! ([`Tabs::tab`], [`Tabs::tab_mut`]). [`Tabs::new_tab`] and [`Tabs::select`] show one tab at a
 //! time, as a window without a stage does.
+//!
+//! What asks a search or an AI service something, and what opens a tab for an answer, a result or a
+//! link, is in a part of its own (`asking`), with the one rule on what no service is told
+//! ([`Tabs::is_off_limits`]). What of a square can be had elsewhere is in another (`elsewhere`), what
+//! Enter does where the user types in a third (`typed`), and what goes to a service that compares answers
+//! in a fourth (`comparing`).
+
+mod asking;
+mod comparing;
+mod elsewhere;
+mod goes;
+mod typed;
 
 use std::rc::Rc;
 
@@ -20,14 +33,23 @@ use rweb_flow::flow::FindSummary;
 use rweb_runtime::Runtime;
 use rweb_webview::surface::SurfaceGeneration;
 
-use crate::address::Address;
 use crate::ahead::{Ahead, MayGo, NotAhead};
+use crate::ai::AiExchange;
+use crate::bsp::TileRect;
+use crate::closed::{ClosedTab, ClosedTabs};
 use crate::desks::{ContextRefused, Desks, StageEffect, StageMove, StageRefused};
 use crate::embedder::BrowserEmbedder;
-use crate::find::{StageFind, StageFindEvent, StageSearch};
+use crate::find::{Searched, StageFind, StageFindEvent, StageHits, StageSearch, StepTo};
 use crate::flight::{FlightDir, flights};
+use crate::providers::{ComposerInput, ComposerRefused};
 use crate::tab::{BrowserTab, LoadState, Nav, Revision, Slot};
 use crate::web::{TabKey, WebProfile, WebSurfaces};
+
+pub use asking::{Chip, ChipState, Followed, Launched, NotLaunched, Place};
+pub use comparing::{Quotable, Quotes, ToCompare};
+pub use elsewhere::{Elsewhere, Offer};
+pub use goes::{Extent, Goes, Had};
+pub use typed::{Opens, says_instead};
 
 /// What came of a move ([`Tabs::apply_flying`]).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -36,6 +58,8 @@ pub struct Moved {
     pub effects: Vec<StageEffect>,
     /// The tabs that fly for it, and which way ([`flights`]).
     pub flights: Vec<(TabKey, FlightDir)>,
+    /// Whether another desk is in front now.
+    pub to_desk: bool,
 }
 
 impl Moved {
@@ -43,7 +67,7 @@ impl Moved {
     pub fn still(effects: Vec<StageEffect>) -> Self {
         Self {
             effects,
-            flights: Vec::new(),
+            ..Self::default()
         }
     }
 }
@@ -53,9 +77,9 @@ impl Moved {
 pub enum Meanwhile {
     /// Its page asks for a permission, and waits until the user answers.
     Asks,
-    /// Its page did not load, or its program ended.
+    /// Its page did not load, or its program ended, or the service of its conversation failed.
     Failed,
-    /// Its page loads.
+    /// Its page loads, or the service of its conversation answers.
     Loads,
     /// A page came since it was on screen.
     Done,
@@ -70,6 +94,7 @@ pub struct Tabs {
     desks: Desks,
     /// The tabs' pages: of each desk, in its bar's order.
     pages: Vec<Vec<BrowserTab>>,
+    closed: ClosedTabs,
     find: StageFind,
 }
 
@@ -91,6 +116,7 @@ impl Tabs {
         let t = Self {
             pages: pages.collect(),
             desks,
+            closed: ClosedTabs::default(),
             find: StageFind::Closed,
             runtime,
             web,
@@ -127,7 +153,12 @@ impl Tabs {
     /// window is what it returns, in order: what a tab has to load, for one. A move that is refused
     /// changes nothing. Every tab is in its new place at once ([`Tabs::apply_flying`]).
     pub fn apply(&mut self, mv: StageMove) -> Result<Vec<StageEffect>, StageRefused> {
-        self.make(mv, None).map(|moved| moved.effects)
+        self.apply_at_once(mv).map(|moved| moved.effects)
+    }
+
+    /// The same, with all that came of the move. Nothing flies.
+    pub fn apply_at_once(&mut self, mv: StageMove) -> Result<Moved, StageRefused> {
+        self.make(mv, None)
     }
 
     /// The same for a window that draws the tabs flying between the bar and the stage: which do is
@@ -143,8 +174,8 @@ impl Tabs {
         self.hold_web_view(tab, false);
     }
 
-    /// Whether the web view of tab `tab` waits though the tab is on screen: its square is not drawn, or it is
-    /// drawn over another one or under one ([`crate::flight::StageMotion::crossing`]). One that waited shows
+    /// Whether the web view of tab `tab` waits though the tab is on screen: its square is not drawn, or it
+    /// crosses another one on its way ([`crate::flight::StageMotion::crossing`]). One that waited shows
     /// when the window places it next ([`WebSurfaces::set_in_flight`]).
     pub fn hold_web_view(&self, tab: TabKey, waits: bool) {
         if let Some(page) = self.tab(tab) {
@@ -156,21 +187,54 @@ impl Tabs {
     /// tab with it.
     fn make(&mut self, mv: StageMove, dropped: Option<bool>) -> Result<Moved, StageRefused> {
         let (before, from) = (self.desks.on_screen(), self.desks.current_index());
-        let effects = self.desks.apply(mv)?;
+        // A tab comes back as it was closed, with its lock, or not at all.
+        if matches!(mv, StageMove::Reopen { .. }) && self.to_reopen().as_ref() != Some(&mv) {
+            return Err(StageRefused::NothingToReopen);
+        }
+        // Where a link leads can say what its square held: a conversation can have been told of a page that
+        // is locked, and is not locked itself.
+        let off_limits =
+            matches!(&mv, StageMove::OpenLink { from, .. } if self.is_off_limits(*from));
+        let mut effects = self.desks.apply(mv)?;
+        let opened = effects.iter().find_map(|effect| match effect {
+            StageEffect::Opened(tab) | StageEffect::OpenedInBar(tab) => Some(*tab),
+            _ => None,
+        });
+        if let Some(tab) = opened.filter(|tab| off_limits && !self.desks.is_locked(*tab)) {
+            // It is locked before anything loads there.
+            effects.extend(self.desks.apply(StageMove::ToggleLock(tab))?);
+        }
         self.pages.resize_with(self.desks.all().len(), Vec::new);
-        let pages = &mut self.pages[self.desks.current_index()];
+        let desk = self.desks.current_index();
+        let new = || BrowserTab::with_web(self.runtime.clone(), self.web.clone());
         for effect in &effects {
+            let pages = &mut self.pages[desk];
             match effect {
-                StageEffect::Opened(_) => {
-                    let page = BrowserTab::with_web(self.runtime.clone(), self.web.clone());
-                    pages.push(page);
+                StageEffect::Opened(_) | StageEffect::OpenedInBar(_) => pages.push(new()),
+                StageEffect::MovedToDesk { index, desk, .. } => {
+                    let page = pages.remove(*index);
+                    self.pages[*desk].push(page);
                 }
-                StageEffect::Closed { index, .. } => pages.remove(*index).close(),
+                StageEffect::Reopened { index, .. } => {
+                    let history = self.closed.take().map(|tab| tab.history);
+                    pages.insert(*index, new().with_history(history.unwrap_or_default()));
+                }
+                StageEffect::Closed { tab, index } => {
+                    let mut page = pages.remove(*index);
+                    page.close();
+                    self.closed.keep(ClosedTab {
+                        history: page.history().without_pages(),
+                        locked: self.desks.is_locked(*tab),
+                        desk: Some(desk),
+                        index: *index,
+                    });
+                }
                 _ => {}
             }
         }
         let shown = self.desks.on_screen();
         let mut moved = Moved::still(effects);
+        moved.to_desk = desk != from;
         if let Some(dropped) = dropped {
             moved.flights = flights(&moved.effects, &before, &shown, dropped);
         }
@@ -201,13 +265,16 @@ impl Tabs {
         if !matches!(&self.pages[from][..], [tab] if tab.is_empty()) {
             return;
         }
-        for tab in self.desks.remove(from).into_iter().flatten() {
-            effects.push(StageEffect::Closed { tab, index: 0 });
-            self.pages
-                .remove(from)
-                .iter_mut()
-                .for_each(BrowserTab::close);
-        }
+        let Some(gone) = self.desks.remove(from) else {
+            return;
+        };
+        effects.extend(
+            gone.into_iter()
+                .map(|tab| StageEffect::Closed { tab, index: 0 }),
+        );
+        let mut pages = self.pages.remove(from);
+        pages.iter_mut().for_each(BrowserTab::close);
+        self.closed.desk_gone(from);
     }
 
     /// The squares on screen, and what each shows: what the find through the stage is asked with.
@@ -232,7 +299,7 @@ impl Tabs {
 
     /// The searches the window still has to make for the find through the stage: of each square on
     /// screen that was not searched for the query since what it shows may have changed. It answers
-    /// each with [`StageFindEvent::Summary`], also where nothing can be searched.
+    /// each with [`StageFindEvent::Summary`], also where there is nothing to search.
     pub fn to_search(&self) -> Vec<StageSearch> {
         self.find.to_search(&self.shown())
     }
@@ -242,9 +309,38 @@ impl Tabs {
         self.find.found_in(tab, &self.shown())
     }
 
-    /// What the find through the stage found in all of it ([`StageFind::total_label`]).
+    /// What came of searching square `tab` as it is now, once it was ([`StageFind::searched`]).
+    pub fn searched(&self, tab: TabKey) -> Option<Searched> {
+        self.find.searched(tab, &self.shown())
+    }
+
+    /// What the find through the stage found in all of it ([`StageFind::total`]).
+    pub fn find_total(&self) -> Option<StageHits> {
+        self.find.total(&self.shown())
+    }
+
+    /// The same in words; nothing while there is nothing to say.
     pub fn find_label(&self) -> String {
-        self.find.total_label(&self.shown())
+        self.find_total().map(|t| t.to_string()).unwrap_or_default()
+    }
+
+    /// Whether the find row gives its height up to a page that asks for something: where one of the
+    /// squares is `least` high, with which its prompt can be answered, on the stage `without` the row and
+    /// not on the one `with` it. In a square that is too low either way the row would give way for nothing.
+    pub fn find_gives_way(&self, with: TileRect, without: TileRect, least: f32) -> bool {
+        let [with, without] = [with, without].map(|stage| self.desks.layout(stage, false).rects);
+        let mut asks = without.into_iter().filter(|(id, _)| {
+            let tab = self.tab(*id);
+            tab.is_some_and(|tab| tab.prompt().is_some())
+        });
+        asks.any(|(id, rect)| rect.h >= least && with.get(&id).is_none_or(|rect| rect.h < least))
+    }
+
+    /// The match the find through the stage goes to next, or before that when not `forward`, and
+    /// the square it is in ([`StageFind::step`]).
+    pub fn find_step(&self, forward: bool) -> Option<(TabKey, StepTo)> {
+        let active = self.desks.current().active();
+        self.find.step(forward, active, &self.shown())
     }
 
     /// Opens an empty tab after the others and makes it active, alone on the stage; its index.
@@ -295,13 +391,30 @@ impl Tabs {
         navs
     }
 
-    /// Closes tab `index` (its runtime tab and everything it held go). If it was active, the next
+    /// Closes tab `index` (its runtime tab and everything it held go, but for what it takes to have it
+    /// again, [`Tabs::to_reopen`]). If it was active, the next
     /// square on the stage is, and with no other square there the tab to its right, else the one
     /// before ([`StageMove::Close`]); the last tab closed leaves an empty one. Returns whether
     /// `index` was a tab.
     pub fn close(&mut self, index: usize) -> bool {
         let tab = self.id(index);
         tab.is_some_and(|tab| self.apply(StageMove::Close(tab)).is_ok())
+    }
+
+    /// The tabs that were closed, and can be had again.
+    pub fn closed(&self) -> &ClosedTabs {
+        &self.closed
+    }
+
+    /// The move that opens the tab closed last again where it was, if there is one: on the desk in front
+    /// when its own is gone. Its page is loaded then ([`StageEffect::Reopened`]).
+    pub fn to_reopen(&self) -> Option<StageMove> {
+        let tab = self.closed.last()?;
+        Some(StageMove::Reopen {
+            desk: tab.desk.unwrap_or(self.desks.current_index()),
+            index: tab.index,
+            locked: tab.locked,
+        })
     }
 
     /// Makes tab `index` active, alone on the stage unless it is a square already; whether it
@@ -366,7 +479,7 @@ impl Tabs {
     pub fn titles(&self) -> Vec<(TabKey, String)> {
         let tabs = self.desks.current().tabs();
         let tabs: Vec<_> = tabs.filter_map(|tab| Some((tab, self.tab(tab)?))).collect();
-        let titles = tabs.iter().map(|(_, page)| (page.title(), page.address()));
+        let titles = tabs.iter().map(|(_, page)| (page.title(), page.asked()));
         let mut titles: Vec<_> = titles.collect();
         crate::title::told_apart(&mut titles);
         let titles = titles.into_iter().map(|(title, _)| title);
@@ -380,13 +493,20 @@ impl Tabs {
         if tab.prompt().is_some() {
             return Some(Meanwhile::Asks);
         }
+        if tab.is_busy() {
+            return Some(Meanwhile::Loads);
+        }
         match tab.load_state() {
             LoadState::Failed { .. } | LoadState::Crashed { .. } | LoadState::Blocked { .. } => {
                 Some(Meanwhile::Failed)
             }
-            LoadState::Loading { .. } => Some(Meanwhile::Loads),
+            LoadState::Conversation => {
+                let exchange = tab.conversation()?.exchange();
+                let failed = matches!(exchange, AiExchange::Failed { .. });
+                failed.then_some(Meanwhile::Failed)
+            }
             LoadState::Ready { .. } => tab.has_news().then_some(Meanwhile::Done),
-            LoadState::Blank => None,
+            _ => None,
         }
     }
 
@@ -430,7 +550,14 @@ impl Tabs {
     pub fn may_go(&self, to: MayGo<'_>) -> Result<Ahead, NotAhead> {
         match to {
             MayGo::Typed(text) => {
-                let address = Address::parse(text).map_err(|e| NotAhead::NoAddress(e.0))?;
+                let address = match ComposerInput::parse(text, &[]) {
+                    Ok(ComposerInput::Open(address)) => address,
+                    // Nobody is told of a query before it is asked.
+                    Ok(ComposerInput::Launch(_)) | Err(ComposerRefused::NoProvider) => {
+                        return Err(NotAhead::NoAddress("it is a query".to_owned()));
+                    }
+                    Err(why) => return Err(NotAhead::NoAddress(why.to_string())),
+                };
                 let shown = |tab: &BrowserTab| tab.history().has_shown(&address.origin);
                 if !self.pages.iter().flatten().any(shown) {
                     return Err(NotAhead::NeverShown);
@@ -438,9 +565,9 @@ impl Tabs {
                 let opening = self.runtime.connect_ahead(&address.origin);
                 Ok(Ahead::Connection(opening))
             }
-            MayGo::Link { tab, href } => self.on_screen(tab)?.may_follow(href),
+            MayGo::Link { tab, href } => self.links_of(tab)?.may_follow(href),
             MayGo::InView { tab, href } => {
-                let page = self.on_screen(tab)?;
+                let page = self.links_of(tab)?;
                 if self.desks.current().active() != Some(tab) {
                     return Err(NotAhead::NotActive);
                 }
@@ -450,9 +577,13 @@ impl Tabs {
         }
     }
 
-    /// Tab `tab`, if it is a square on screen: only from there does the user go anywhere.
-    fn on_screen(&self, tab: TabKey) -> Result<&BrowserTab, NotAhead> {
+    /// Tab `tab`, if something may be done ahead of its links: a square on screen, for only from there
+    /// does the user go anywhere, that shows no conversation.
+    fn links_of(&self, tab: TabKey) -> Result<&BrowserTab, NotAhead> {
         let page = self.tab(tab).ok_or(NotAhead::NotShowing)?;
+        if page.conversation().is_some() {
+            return Err(NotAhead::OfAnAnswer);
+        }
         if self.desks.is_on_screen(tab) {
             Ok(page)
         } else {
@@ -500,18 +631,43 @@ mod tests {
         ) -> rweb_runtime::transport::LocalFuture<
             Result<rweb_runtime::transport::Response, rweb_runtime::transport::FetchError>,
         > {
-            Box::pin(async { Err(rweb_runtime::transport::FetchError("offline".into())) })
+            let kind = rweb_runtime::transport::FetchErrorKind::Other;
+            let offline = rweb_runtime::transport::FetchError::new(kind, "offline");
+            Box::pin(async { Err(offline) })
         }
+    }
+
+    fn tabs() -> Tabs {
+        Tabs::new(Rc::new(Runtime::new(
+            Rc::new(NoNet),
+            Rc::new(DefaultEmbedder),
+            RuntimeLimits::DEFAULT,
+        )))
+    }
+
+    #[test]
+    fn a_closed_tab_whose_desk_is_gone_comes_back_on_the_one_in_front() {
+        let mut t = tabs();
+        t.apply(StageMove::SwitchDesk(1)).unwrap();
+        let mut history = crate::history::History::new();
+        history.push(crate::address::Address::parse("https://a.test/kept").unwrap());
+        t.closed.keep(ClosedTab {
+            history: history.clone(),
+            locked: true,
+            desk: Some(2),
+            index: 4,
+        });
+        t.closed.desk_gone(2);
+        t.apply(t.to_reopen().unwrap()).unwrap();
+        let tab = t.desks().current().active().unwrap();
+        assert_eq!(t.desks().find(tab), Some((1, 1)));
+        assert_eq!(*t.active().history(), history);
+        assert!(t.desks().is_locked(tab) && t.closed().is_empty());
     }
 
     #[test]
     fn open_select_and_close() {
-        let rt = Rc::new(Runtime::new(
-            Rc::new(NoNet),
-            Rc::new(DefaultEmbedder),
-            RuntimeLimits::DEFAULT,
-        ));
-        let mut t = Tabs::new(rt);
+        let mut t = tabs();
         assert_eq!((t.len(), t.active_index()), (1, 0));
         assert_eq!(t.new_tab(), 1);
         assert_eq!(t.new_tab(), 2);

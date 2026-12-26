@@ -11,7 +11,7 @@ of each mechanism are in the document named with it.
 | The wire | every byte from the network | the decoders | `rweb-protocol`'s frame decoder, the runtime's transport limits ([`PROTOCOL.md`](PROTOCOL.md)) |
 | Capabilities | a page | the user's clipboard, files, other origins | grants minted per page, the grant table, prompts ([`RUNTIME.md`](RUNTIME.md#capabilities), [`BROWSER.md`](BROWSER.md#permissions)) |
 | The GPU | WGSL and glTF files a page's scene names | the driver, other tabs' memory | the shader gate, the glTF loader, per-origin quotas ([`THREE_D.md`](THREE_D.md)) |
-| The disk | kept guest module bytes | other origins' pages | verification on load, partitions per origin |
+| The disk | kept guest module bytes, the file of how the window was left | other origins' pages, the browser's start | verification on load, partitions per origin; the bounds that file is read within |
 | Cookies | `Set-Cookie` headers, a page | other hosts' cookies, `HttpOnly` values | the storage and matching rules, the jar outside the page's reach ([`RUNTIME.md`](RUNTIME.md#cookies)) |
 | The HTML fallback (web views on macOS) | HTML pages, their navigations, a web view's cookie store | Rust-only origins, the Rust engine's cookie jar | the fallback policy, the navigation rule, the cookie bridge rules, the browser's tab router ([`WEBVIEW.md`](WEBVIEW.md)) |
 | Server-driven pages, the browser's side | what a server answers to a page's events | the runtime, the embedder | the checks every guest's output meets ([`RUNTIME.md`](RUNTIME.md#server-driven-pages)) |
@@ -58,6 +58,13 @@ ordinary browser (below, and [`WEB.md`](WEB.md)).
   from source (`v1/<partition>/<hh>/<hash>` and their temporary files), looking at no more than
   4096 entries each time it starts and leaving anything else in the tree alone; nothing reads
   them.
+- **How the window was left.** The browser's data folder has one file of its own (`window.json`,
+  [`BROWSER.md`](BROWSER.md#storage)): light or dark, the edge of the bar, the size of the window and
+  whether it was maximized. It says nothing of what was open, nor does a new one that a browser which was
+  stopped as it wrote left beside it. On Unix only the user can read them, or the folder the browser makes
+  for them. No page can write the file, but other programs of the user's can, so it is read as anything may
+  stand in it: only a regular file, at most 64 KiB, each field one of a few values or a whole number in its
+  range, and nothing in it runs or names another file. At worst the window opens with a wrong look or size.
 - **What a page request says about the modules held.** On each full load of a page, the
   browser tells the page's origin which of that origin's own guest modules it holds
   (`X-Rweb-Guests`: the first 8 bytes of each module's hash, at most 16). Nothing about other
@@ -290,6 +297,20 @@ and the HTML writer cannot be given one.
   not one. **An ordinary browser loads an `<img>` from wherever the page says**: there, a page can
   tell another site what it likes in an image's URL without asking the user, as any web page can. A
   site that does not want its pages to sets `img-src` in its policy.
+- **The icon of a site is a request too**, which the rweb browser makes by itself: `/favicon.ico` of the
+  origin whose page the user is at. No page can name another place for it, so it tells no other site
+  anything. For a page that the Rust engine shows it goes with the user's cookies, as for an image. For an
+  HTML page, whose cookies are its web view's, it carries none, and none of the answer's are kept. An origin
+  is asked once for all its tabs, and again only when the user has a page of one that had no icon loaded
+  again, or comes back to one that had not answered or whose icon had to make room for others. The request
+  ends when no tab is at the origin any more, so a site that answers slowly hears nothing of the user once
+  they left it. The icon is never written to a disk, where a site could know a visitor again by it. It is
+  read as a stranger's file: at most 256 KiB and 256 by 256 pixels, with a limit on the memory of the
+  decoder, away from the window's thread, and whatever is wrong with it is no icon. A site chooses its icon,
+  as it does its title, so one can look like another site's: it stands beside the title in the bar only,
+  never in the header with the address, in a prompt or in the badge that says which engine shows a page. It
+  can look like a sign of the browser's as well, the shield of a locked tab or the dot of one that waits:
+  those stand after the title, where no icon does. No AI service is given it.
 
 ## What a page declares
 
@@ -302,9 +323,10 @@ The browser carries these out, and a page gains nothing by them it could not hav
   it hears only of a disclosure that asks, as of a checkbox.
 - **No key is taken from the browser.** What a page may bind is a short list, and the keys the browser and
   web browsers use are on another, in the vocabulary; a batch that names one of those is refused whole.
-  The browser binds its own shortcuts from the same list. A key counts only while the focus is in the
-  page, so what is typed in the URL bar or in find never reaches it, and what is typed in a text input is
-  text.
+  The browser binds its own shortcuts from the same list, and those that are not on it are keys no page
+  can name: a function key, one with `alt`, control with Tab or with a key that scrolls. A key
+  counts only while the focus is in the page, so what is typed in the URL bar or in find never reaches it,
+  and what is typed in a text input is text.
 - **A look moves nothing.** A state's style is colors and an opacity, of the node's own box. The ring
   that shows the focus stays the browser's.
 - **The declared is bounded**: styles of states, disclosures and keys in a tree, and the longest quiet
@@ -476,14 +498,16 @@ guest module or web view takes part.
 
 - A key is looked up when a request is made (`SecretLookup`; the process's environment by default)
   and goes in one header of that request, never in a URL or a body. It is not stored anywhere else.
+  The composer, the address field and the popover of a badge look it up too, to say whether there is one,
+  and keep nothing of it.
 - It goes to the address of its own service only. An address is `https`, or plain `http` to a loopback
   host; there is no way to make one that is neither (`Endpoint`), and the native fetcher refuses it
   again. A redirect is not followed, to another origin or within the same: it is an error.
 - The requests go through a fetcher with no cookie jar, on connections of their own.
 - No `Debug` output, error, document or devtools entry holds a key. A service can repeat a part of a
   key it did not take, with any status and also in the stream of an answer. So what it says with a
-  401 is not shown at all, and of any other error, which is shown on one short line, a word with four
-  characters of the key running is left out.
+  401 is not kept at all, and of any other error a word with four characters of the key running is left
+  out, after the characters that nobody sees.
 - A guest module cannot read it: it has no access to the host's environment.
 
 **What goes to a service.**
@@ -502,9 +526,33 @@ guest module or web view takes part.
   does not draw (what is closed, what stands for an image) is not read. What it draws where the user
   does not look, or in the colour of what is behind it, is.
 - Of a page's address the query and the fragment stay here: they can hold what signs the user in.
-- The rest of an open square that is not left out goes to the service that is asked, also what only
-  this user may see. The service that compares answers gets those answers. The one asked when the
-  user names none is on this machine.
+- Over the internet nothing of an open page goes that the user did not pick for that conversation: whole,
+  with its chip, or a passage of it, which they selected and asked about. The rule is applied when a square
+  is read and again when the request is made (`Tabs::ask`), and goes by the address the request goes to. A
+  pick is of the page that was there, and not of what the square shows later. A conversation that was told
+  of a page that is not picked does not go either. What is picked goes whole, also what only this user may
+  see.
+- To a service on this computer the text of each open square goes that is not left out. The one asked when
+  the user names none is such a service.
+- A passage the user selected and asks about is picked by that, for every service and by itself: it goes
+  though the chip of its page is off, over the internet or on this computer, and nothing else of the page
+  goes with it. Only a lock keeps it back.
+- What a service was told stays in its conversation, and it gets that again with each question. A line below
+  the field says so, with the page, when nothing of that goes along any more.
+- The service that compares answers gets those answers and the passage they are about, if any. An answer can
+  say what a page said that its service was told of, and a service on this computer is told of pages the user
+  did not pick. So where the comparing service is over the internet, the line beside its button names those
+  pages and conversations, three at the most and how many more: "The answer of Local can quote
+  shop.test/orders." (`Tabs::to_compare`). What counts is what went with the question that is answered, also
+  as a passage or through another conversation; not named is what the user picked for a conversation over the
+  internet that is compared too. The press on the button is the pick. It sends what the line says or nothing:
+  when another answer or another page is among that by then, nobody is asked (`Tabs::ask_to_compare`).
+- Of a locked square, and of a conversation that was told of one, nothing goes from its badge either: not
+  the words of a search to another search, nor a question to another service (`Tabs::go_elsewhere`).
+- What is typed in the composer or in the address field goes to nobody before Enter: no suggestions are
+  asked for, and a connection is made ahead only for what is an address, never for a word that is looked
+  for. Text that begins with a scheme goes to no search unless the user says so, for the rest of a URL can
+  hold what signs the user in.
 
 **What comes back** is as little trusted as a page.
 
@@ -518,6 +566,10 @@ guest module or web view takes part.
   text. Even the name of a link's host can say something, so nothing may be fetched or connected
   ahead for a link of an answer, which is for the window to keep.
 - An answer is read within bounds: one event, one answer, how deep its Markdown nests.
+- What a service says of an error is on one short line in the developer tools of its tab. What the user is
+  told beside a conversation is in the browser's own words, which go by the kind of the error
+  (`Standing::says`), so no service can put a sentence there. In the document the browser says only who
+  answers a question: the headings of an answer are below those of the questions.
 
 ## The HTML fallback
 
@@ -658,7 +710,11 @@ check that nothing the page wrote becomes markup.
 - **The host**: a compromised machine, driver bugs below the shader gate, or a malicious
   embedder. The embedder is trusted.
 - **Persistence**: grants, cookies and the key-value store are in memory only. The kept guest
-  modules on disk hold public code (what servers sent) and are not encrypted at rest.
+  modules on disk hold public code (what servers sent) and are not encrypted at rest. Nor is the file of
+  how the window was left, which names no page. Of the last ten tabs closed the window keeps, in memory
+  only, the addresses they went to and where each page was scrolled: whoever is at the browser can have
+  them again. Nothing else reads that, and nothing of a page that ran is in it. A tab that was locked
+  comes back locked, before anything of it loads.
 - **Server-only code an interactive page reaches**: nothing analyses the app's code. Anything a
   page's code reaches (a constant, a helper, a table) is compiled into the guest module, and a
   guest crate that turns the app's `ssr` feature on, directly or through another dependency,

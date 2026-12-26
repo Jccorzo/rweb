@@ -202,8 +202,16 @@ fn declared(div: &Div, p: &mut Props) {
 /// nodes. A URL a page may not use is refused.
 pub fn describe(root: &Div, limits: &Limits) -> Result<Desc, RenderError> {
     let mut budget = Budget::new(limits);
-    let mut handlers = Vec::new();
-    describe_div(root, 1, &mut budget, &mut handlers)
+    describe_div(root, 1, &mut budget, &mut Found::default())
+}
+
+/// What describing a page finds in it besides its [`Desc`].
+#[derive(Default)]
+struct Found {
+    /// The handlers of each node, in document order.
+    handlers: Vec<Option<Handlers>>,
+    /// What its lists have the producer do.
+    shorten_rows: Option<fn(&mut Producer, u32)>,
 }
 
 /// An element whose content is text (a text input's value, an option's label, a run, an
@@ -223,10 +231,11 @@ fn describe_div(
     div: &Div,
     depth: usize,
     budget: &mut Budget,
-    handlers: &mut Vec<Option<Handlers>>,
+    found: &mut Found,
 ) -> Result<Desc, RenderError> {
     budget.node(depth).map_err(RenderError::OverBudget)?;
-    handlers.push(Handlers::of(div));
+    found.handlers.push(Handlers::of(div));
+    found.shorten_rows = found.shorten_rows.or(div.shorten_rows);
     let mut props = element_props(
         div.kind(),
         div.styles(),
@@ -247,10 +256,10 @@ fn describe_div(
         }
         let mut children = Vec::with_capacity(div.child_elements().len());
         for c in div.child_elements() {
-            children.push(describe_child(c, depth, budget, handlers)?);
+            children.push(describe_child(c, depth, budget, found)?);
         }
         if let Some(rest) = div.rest() {
-            children.push(describe_div(&rest, depth + 1, budget, handlers)?);
+            children.push(describe_div(&rest, depth + 1, budget, found)?);
         }
         return Ok(Desc {
             kind,
@@ -260,7 +269,7 @@ fn describe_div(
     }
     let mut children = Vec::with_capacity(div.child_elements().len());
     for c in div.child_elements() {
-        children.push(describe_child(c, depth, budget, handlers)?);
+        children.push(describe_child(c, depth, budget, found)?);
     }
     Ok(Desc::boxed(props, children))
 }
@@ -269,13 +278,13 @@ fn describe_child(
     c: &AnyElement,
     depth: usize,
     budget: &mut Budget,
-    handlers: &mut Vec<Option<Handlers>>,
+    found: &mut Found,
 ) -> Result<Desc, RenderError> {
     Ok(match c {
-        AnyElement::Div(d) => describe_div(d, depth + 1, budget, handlers)?,
+        AnyElement::Div(d) => describe_div(d, depth + 1, budget, found)?,
         AnyElement::Text(t) => {
             budget.node(depth + 1).map_err(RenderError::OverBudget)?;
-            handlers.push(None);
+            found.handlers.push(None);
             Desc::text(t.clone())
         }
     })
@@ -345,6 +354,8 @@ impl std::error::Error for ClickError {}
 /// the tree last produced.
 pub struct NativeView {
     producer: Producer,
+    /// The vocabulary level of its reader.
+    level: u32,
     handlers: HashMap<NodeId, Handlers>,
     limits: Limits,
 }
@@ -370,7 +381,8 @@ impl NativeView {
     /// otherwise.
     pub fn for_level(limits: Limits, level: u32) -> Self {
         Self {
-            producer: Producer::for_level(limits, level),
+            producer: Producer::new(limits),
+            level,
             handlers: HashMap::new(),
             limits,
         }
@@ -380,14 +392,17 @@ impl NativeView {
     /// changes.
     pub fn render(&mut self, root: &Div) -> Result<Produced, RenderError> {
         let mut budget = Budget::new(&self.limits);
-        let mut handlers = Vec::new();
-        let desc = describe_div(root, 1, &mut budget, &mut handlers)?;
+        let mut found = Found::default();
+        let desc = describe_div(root, 1, &mut budget, &mut found)?;
+        if let Some(shorten_rows) = found.shorten_rows {
+            shorten_rows(&mut self.producer, self.level);
+        }
         let produced = self.producer.render(&desc).map_err(RenderError::Produce)?;
         self.handlers = self
             .producer
             .tree()
             .walk()
-            .zip(handlers)
+            .zip(found.handlers)
             .filter_map(|((id, _, _), h)| h.map(|h| (id, h)))
             .collect();
         Ok(produced)
@@ -1143,6 +1158,28 @@ mod tests {
                     )
                     .on_viewport(move |e, _, _| set.set(*e)),
             )
+    }
+
+    #[test]
+    fn a_page_that_gets_its_list_late_sends_its_rows_as_one_told_of_them_at_once() {
+        use rweb_view::{Op, template};
+        let limits = Limits::DEFAULT;
+        let list = long_list(100, Rc::new(Cell::new(ViewportEvent::start(20))));
+        for level in [0, template::LEVEL - 1, template::LEVEL] {
+            let mut page = NativeView::for_level(limits, level);
+            let mut told = Producer::for_level(limits, level);
+            for drawn in [v_flex().child("Loading"), list.clone(), v_flex()] {
+                let sent = page.render(&drawn).unwrap();
+                let desc = describe(&drawn, &limits).unwrap();
+                assert_eq!(sent, told.render(&desc).unwrap(), "level {level}");
+                let templates = sent
+                    .ops
+                    .iter()
+                    .any(|op| matches!(op, Op::Template { .. } | Op::UseTemplate(_)));
+                let rows = drawn.child_elements().len() > 1;
+                assert_eq!(templates, rows && level == template::LEVEL, "level {level}");
+            }
+        }
     }
 
     #[test]

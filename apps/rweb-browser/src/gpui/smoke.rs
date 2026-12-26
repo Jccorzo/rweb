@@ -9,7 +9,7 @@ use super::BrowserWindow;
 use crate::ahead::MayGo;
 use crate::cli::{SmokeLine, SmokeLoads, SmokeNext, SmokeRun};
 use crate::tab::LoadState;
-use crate::urlbar::UrlBar;
+use crate::urlbar::Typing;
 
 /// Where a smoke run's lines go, one per URL in order (the binary prints each and exits after
 /// the one whose `next` is [`SmokeNext::Exit`]).
@@ -79,8 +79,8 @@ impl BrowserWindow {
             self.submit(&url, cx);
         }
         if self.tabs.active().address().is_none() {
-            let error = match self.tabs.active().url_bar() {
-                UrlBar::Failed { error } => error,
+            let error = match self.tabs.active().typing() {
+                Typing::Refused { error, .. } => error.clone(),
                 other => format!("{other:?}"),
             };
             self.smoke_settled(index, Err(error), cx);
@@ -194,10 +194,11 @@ impl BrowserWindow {
             .detach();
         }
         let failure = match self.tabs.active().load_state() {
-            LoadState::Loading { .. } | LoadState::Blank => return,
+            LoadState::Loading { .. } | LoadState::Blank | LoadState::Conversation => return,
             LoadState::Ready { .. } => None,
             LoadState::Failed { error, .. } => Some(error.to_string()),
             LoadState::Crashed { reason, .. } => Some(reason),
+            LoadState::Stopped { .. } => Some("the load was stopped".to_owned()),
             LoadState::Blocked { url, reason, .. } => Some(format!("{url}: {reason}")),
         };
         if let Some(reason) = failure {

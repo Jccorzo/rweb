@@ -1,14 +1,15 @@
-//! The bar: the desks, the tabs of the one in front, and what brings them on the stage. It is above or
-//! below the stage, or beside it as a rail ([`crate::desks::Desks::bar_edge`]).
+//! The bar: the desks, the tabs of the one in front, what brings them on the stage, and the menu. It is
+//! above or below the stage, or beside it as a rail ([`crate::desks::Desks::bar_edge`]).
 //!
 //! What a site chose of all that is here is the title of its page and the icon before that, and each is an
-//! element of its own in a place of its own. The shield of a locked tab and the sign of one that waits stand
-//! behind the title, before the button that closes the tab, so no title and no icon can pass for one. To who
-//! cannot see it a pill is called by the title alone, and what the signs mean is its description.
+//! element of its own in a place of its own. The shield of a locked tab, the sign of one that waits and the
+//! button that closes it are others, behind the title: so no title can draw one, and an icon that looks like one
+//! is where none of them ever is. To who cannot see it a pill is called by the title alone, and what the signs
+//! mean is its description.
 //!
 //! In a bar all pills have one width: as much as there is room for, within bounds. Only where the least does
 //! not fit does the row of them scroll. It is one stop of Tab, and has keys of its own
-//! ([`crate::desks::RowKey`]).
+//! ([`BrowserWindow::key_in_bar`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -16,18 +17,19 @@ use std::time::Duration;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AccessibleAction, AnyElement, App, Bounds, BoxShadow, ClickEvent, Context, FontWeight, Hsla,
-    KeyDownEvent, MouseButton, Orientation, Pixels, Point, Rgba, Role, ScrollHandle, SharedString,
-    TestSupportExt as _, Window, canvas, div, fill, linear_color_stop, linear_gradient, point, px,
-    rgba, size,
+    Orientation, Pixels, Point, Rgba, Role, ScrollHandle, SharedString, TestSupportExt as _,
+    Window, canvas, div, fill, linear_color_stop, linear_gradient, point, px, rgba, size,
 };
 
 use super::BrowserWindow;
+use super::gestures::{Handle, grabs};
 use super::theme::{
     BAR_PX, Colors, Icon, RAIL_PX, chrome_button, does, icon, of_chrome, plain_sign, sign_button,
 };
 use crate::bsp::TileRect;
-use crate::desks::{DockEdge, MobileStageMode, RowKey, StageMove};
+use crate::desks::{DockEdge, MobileStageMode, StageMove};
 use crate::header::BUTTON_PX;
+use crate::layers::Overlay;
 use crate::tabs::Meanwhile;
 use crate::web::TabKey;
 
@@ -49,14 +51,14 @@ const ROW_PAD_PX: f32 = 2.0;
 const FADE_PX: f32 = 24.0;
 
 /// How large the place of a site's icon is, in pixels.
-const ICON_PX: f32 = 16.0;
+pub(super) const ICON_PX: f32 = 16.0;
 
 /// How far off adding up leaves a place in the row, in pixels: less than the user may scroll at a time.
 const ROUNDING_PX: f32 = 0.1;
 
 /// How much of its ground a pill has whose square is on screen and is not the active one, and with the
 /// pointer on it.
-const BESIDE_ACTIVE: f32 = 0.62;
+pub(super) const BESIDE_ACTIVE: f32 = 0.62;
 const POINTED_AT: f32 = 0.8;
 
 /// The group of a pill: what is on it can show while the pointer is anywhere on it.
@@ -147,7 +149,7 @@ impl BrowserWindow {
         let desks = self.tabs.desks();
         let edge = desks.bar_edge();
         let tabs: Vec<TabKey> = desks.current().tabs().collect();
-        let stop = self.stop_of_row(&tabs, window);
+        let stop = self.stop_of_tabs(window);
         self.keep_in_sight(stop, &tabs, window, cx);
         let far = self.far_pills(&tabs, stop, edge.is_side());
         let was = std::mem::replace(
@@ -206,10 +208,7 @@ impl BrowserWindow {
             .p(px(ROW_PAD_PX))
             .children(pills);
         let line = div().absolute().bg(colors.line);
-        let bar = div()
-            .id("bar")
-            .test_support()
-            .on_any_mouse_down(cx.listener(|w, _, window, cx| w.chrome_pressed(window, cx)))
+        let bar = grabs(div().id("bar").test_support(), Handle::Bar, cx)
             .on_hover(cx.listener(|w, is_on_it: &bool, _, cx| {
                 w.is_on_bar = *is_on_it;
                 if !is_on_it && w.pill_held.take().is_some() {
@@ -262,14 +261,15 @@ impl BrowserWindow {
             DockEdge::Left => line.right_0(),
             DockEdge::Right => line.left_0(),
         };
-        let new_tab = sign_button("new-tab", "+", "New Tab", colors)
-            .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx)));
-        bar.child(self.render_desks(cx))
+        let new_tab = sign_button("new-tab", "+", "Search or ask", colors)
+            .on_click(cx.listener(|this, _, _, cx| this.open_composer(cx)));
+        bar.child(self.render_desks(window, cx))
             .child(row)
             .child(new_tab)
             .child(div().flex_1())
             .children(self.one_or_two_button(cx))
             .children(self.spread_button(cx))
+            .child(self.menu_button(cx))
             .child(line)
             .child(self.note_places(far, is_narrow))
             .into_any_element()
@@ -431,17 +431,6 @@ impl BrowserWindow {
         }
     }
 
-    /// The tab of `tabs` whose pill Tab goes to, the one of the row: the one the keyboard is on, or else
-    /// the active one. The keys of the row go on from there ([`BrowserWindow::pill_key`]).
-    fn stop_of_row(&self, tabs: &[TabKey], window: &Window) -> TabKey {
-        let has_keyboard = |tab: &TabKey| {
-            let ui = self.ui.get(tab);
-            ui.is_some_and(|ui| ui.pill_focus.is_focused(window))
-        };
-        let held = tabs.iter().copied().find(has_keyboard);
-        held.unwrap_or(self.active_id())
-    }
-
     /// Scrolls the row of the pills of `tabs` to that of `tab` when it was another one before or the bar
     /// changed. As long as it is in sight it stays so, whatever grows in the row or comes behind it. One
     /// that the user scrolled away is left there.
@@ -461,7 +450,7 @@ impl BrowserWindow {
             tabs: tabs.len(),
             bar: self.bar_and_room(window).0,
             behind: [
-                self.one_or_two().map(|(_, text, _)| text),
+                self.one_or_two().map(|(_, says)| says),
                 self.tabs.desks().spread_or_solo().map(|_| "a sign"),
             ],
         };
@@ -485,44 +474,9 @@ impl BrowserWindow {
         }
     }
 
-    /// Key `event` was pressed while the pill of tab `id` has the keyboard: what is one of the row's
-    /// ([`RowKey`]) goes on to another pill, or closes the tab.
-    fn pill_key(
-        &mut self,
-        id: TabKey,
-        event: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let desks = self.tabs.desks();
-        let k = &event.keystroke;
-        let key = RowKey::named(&k.key, desks.bar_edge()).filter(|_| !k.modifiers.modified());
-        let Some(key) = key else { return };
-        cx.stop_propagation();
-        let mut to = desks.current().after_key(key, id);
-        // Also where that is the one it is on, and the user scrolled away from it.
-        self.in_sight = None;
-        if key == RowKey::Close {
-            if event.is_held {
-                // One tab for one press.
-                return;
-            }
-            self.close_tab_of(id, window, cx);
-            // After the last one there is an empty one.
-            to = to.or(Some(self.active_id()));
-        }
-        let to = to.and_then(|to| self.ui.get(&to));
-        if let Some(pill) = to.map(|ui| ui.pill_focus.clone()) {
-            // This is later than what a move of the stage wanted the focus for.
-            self.refocus = false;
-            self.take_focus(&pill, window, cx);
-            cx.notify();
-        }
-    }
-
     /// The desks, each a dot, the one in front a longer one. One where a page waits for a permission has a
     /// ring.
-    fn render_desks(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn render_desks(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
         let colors = self.colors();
         let front = self.tabs.desks().current_index();
         let dots = (0..self.tabs.desks().all().len()).map(|desk| {
@@ -555,6 +509,7 @@ impl BrowserWindow {
                 .aria_label(SharedString::from(label))
                 .aria_selected(desk == front);
             of_chrome(button, colors)
+                .track_focus(&self.focus_of_desk(desk, window))
                 .size(px(24.))
                 .flex()
                 .flex_none()
@@ -591,6 +546,21 @@ impl BrowserWindow {
         pill.unwrap_or(last).kept_in(row)
     }
 
+    fn pill_look(&self, id: TabKey) -> PillLook {
+        match self.tabs.desks().is_on_screen(id) {
+            true if id == self.active_id() => PillLook::Active,
+            true => PillLook::OnScreen,
+            false => PillLook::Docked,
+        }
+    }
+
+    /// What is under the icon of tab `id`: the ground of its pill as it is without the pointer.
+    pub(super) fn ground_of_pill(&self, id: TabKey) -> Rgba {
+        let colors = self.colors();
+        let ground = pill_ground(self.pill_look(id), false, colors);
+        ground.map_or(colors.chrome, |ground| colors.chrome.blend(ground))
+    }
+
     /// The pill that `shows` a tab, and is `told` to who cannot see it: also whether the tab is on screen, and
     /// at `now` whether the pill just caught its card. Tab goes to it if it is the `stop` of the row. One that
     /// `is_narrow` has no room for everything.
@@ -605,14 +575,9 @@ impl BrowserWindow {
         window: &Window,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        let desks = self.tabs.desks();
         let (id, title) = (shows.tab, shows.title.clone());
         let ui = self.ui.get(&id)?;
-        let look = match desks.is_on_screen(id) {
-            true if id == self.active_id() => PillLook::Active,
-            true => PillLook::OnScreen,
-            false => PillLook::Docked,
-        };
+        let look = self.pill_look(id);
         let colors = self.colors();
         // A pill whose tab is on screen has the colour of the text for its ground, and on that the colours
         // of the other look.
@@ -634,16 +599,9 @@ impl BrowserWindow {
             .aria_description(title.clone())
             .group("pill-close")
             .rounded_full()
-            // The keyboard closes a tab from its pill.
+            // A key closes the tab with the focus on the pill ([`BrowserWindow::key_in_bar`]).
             .tab_stop(false)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    // It is no press of the pill: that would show the tab if it were let go beside this.
-                    this.chrome_pressed(window, cx);
-                    cx.stop_propagation();
-                }),
-            )
+            .on_any_mouse_down(cx.listener(move |this, event, _, _| this.close_pressed(id, event)))
             .when(look != PillLook::Active && !has_keyboard, |d| {
                 d.opacity(0.).group_hover(PILL, |s| s.opacity(1.))
             })
@@ -655,17 +613,14 @@ impl BrowserWindow {
             });
         let close = does(
             close,
-            cx.listener(move |this, _, window, cx| {
-                this.hold_pills();
-                this.close_tab_of(id, window, cx);
+            cx.listener(move |this, click: &ClickEvent, window, cx| {
+                if this.closes(click) {
+                    this.hold_pills();
+                    this.close_tab_of(id, window, cx);
+                }
             }),
         );
-        let element = told
-            .group(PILL)
-            .on_key_down(cx.listener(move |this, event, window, cx| {
-                this.pill_key(id, event, window, cx);
-            }));
-        let element = of_chrome(element, colors)
+        let element = grabs(of_chrome(told.group(PILL), colors), Handle::Pill(id), cx)
             .track_focus(&ui.pill_focus.clone().tab_stop(stop))
             .focus_visible(move |s| s.border_color(colors.text).shadow(ring(colors)))
             .relative()
@@ -702,8 +657,11 @@ impl BrowserWindow {
                     cx.notify();
                 }
             }))
+            // One with the pointer is told from a drag first ([`super::gestures`]).
             .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
-                this.show_tab(id, click.modifiers().secondary(cx), cx)
+                if click.is_keyboard() {
+                    this.show_tab(id, false, cx)
+                }
             }))
             .on_aux_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
                 if click.is_middle_click() {
@@ -711,7 +669,7 @@ impl BrowserWindow {
                     this.close_tab_of(id, window, cx);
                 }
             }))
-            .children(self.icon_place(id, docked, colors))
+            .children(self.site_place(id, docked, colors))
             .child(title)
             .children(self.pill_sign(shows, colors))
             .child(close)
@@ -719,20 +677,17 @@ impl BrowserWindow {
         Some(element.into_any_element())
     }
 
-    /// Whose page tab `id` shows, before its title: the icon its site gives it, or the first letter of its host.
-    /// A tab without a page has none. No sign of the browser's ever stands here: what does is a site's to
-    /// choose.
-    fn icon_place(&self, id: TabKey, docked: bool, colors: Colors) -> Option<AnyElement> {
-        let host = self.tabs.tab(id)?.address()?.host();
+    /// Whose page tab `id` shows, before its title: the icon its site gives it ([`super::site_icons`]), or the
+    /// first letter of its host while there is none. A tab without a page has nothing there, nor a conversation.
+    /// No sign of the browser's ever stands here: what does is a site's to choose.
+    fn site_place(&self, id: TabKey, docked: bool, colors: Colors) -> Option<AnyElement> {
+        let host = self.tabs.tab(id)?.asked()?.host();
         let host = host.strip_prefix("www.").unwrap_or(host);
         let letter = || {
-            let letter: SharedString = host
-                .chars()
-                .take(1)
-                .flat_map(char::to_uppercase)
-                .collect::<String>()
-                .into();
-            div()
+            let letter = host.chars().take(1).flat_map(char::to_uppercase);
+            let letter = div()
+                .id("pill-letter")
+                .test_support()
                 .size_full()
                 .flex()
                 .items_center()
@@ -741,17 +696,17 @@ impl BrowserWindow {
                 .bg(colors.line)
                 .text_size(px(10.))
                 .font_weight(FontWeight::BOLD)
-                .child(letter)
-                .into_any_element()
+                .child(SharedString::from(letter.collect::<String>()));
+            letter.into_any_element()
         };
         let place = div()
-            .id("pill-icon")
+            .id("pill-place")
             .test_support()
             .flex_none()
-            .size(px(ICON_PX));
-        let place = place.when(docked, |d| d.opacity(0.75));
-        let icon = self.site_icon(id).unwrap_or_else(letter);
-        Some(place.child(icon).into_any_element())
+            .size(px(ICON_PX))
+            .when(docked, |d| d.opacity(0.75));
+        let sign = self.site_icon(id).unwrap_or_else(letter);
+        Some(place.child(sign).into_any_element())
     }
 
     /// The browser's signs on the pill that `shows` a tab, behind its title: the shield of one nothing of which
@@ -791,8 +746,8 @@ impl BrowserWindow {
 
     /// Shows tab `id`, as a click on its pill does ([`crate::desks::Desks::to_show`]), or `beside` what is
     /// on the stage.
-    fn show_tab(&mut self, id: TabKey, beside: bool, cx: &mut Context<Self>) {
-        self.set_engine_info(None, cx);
+    pub(super) fn show_tab(&mut self, id: TabKey, beside: bool, cx: &mut Context<Self>) {
+        self.set_overlay(None, cx);
         // Its pill may have been scrolled away, and still be the last that was to be in sight.
         self.in_sight = None;
         let desks = self.tabs.desks();
@@ -805,38 +760,42 @@ impl BrowserWindow {
     }
 
     /// In a narrow window, the move that shows two squares of several instead of one, or one instead of
-    /// two, and what its button shows and says.
-    fn one_or_two(&self) -> Option<(StageMove, &'static str, &'static str)> {
+    /// two, and what its button says.
+    fn one_or_two(&self) -> Option<(StageMove, &'static str)> {
         let mv = self.tabs.desks().one_or_two()?;
-        let (text, says) = match mv {
-            StageMove::SetMobileMode(MobileStageMode::TwoUpSplit) => {
-                ("50/50", "Show two squares, one above the other")
-            }
-            _ => ("1-Up", "Show one square"),
+        let says = match mv {
+            StageMove::SetMobileMode(MobileStageMode::TwoUpSplit) => "2 Squares",
+            _ => "1 Square",
         };
-        Some((mv, text, says))
+        Some((mv, says))
     }
 
     fn one_or_two_button(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let (_, text, says) = self.one_or_two()?;
-        let button = chrome_button("mobile-mode", text, says, self.colors());
+        let (_, says) = self.one_or_two()?;
+        let button = chrome_button("mobile-mode", says, says, self.colors());
         let button = button.on_click(cx.listener(|this, _, _, cx| {
-            if let Some((mv, ..)) = this.one_or_two() {
+            if let Some((mv, _)) = this.one_or_two() {
                 let _ = this.apply_stage(mv, cx);
             }
         }));
         Some(button.into_any_element())
     }
 
-    /// What brings the tabs in the bar on the stage, or gives the active square all of it, where either
-    /// would do something.
+    /// What a button says that has several squares on the stage ([`StageMove::Spread`]): how many it goes
+    /// back to, if the stage before is remembered.
+    pub(super) fn spread_says(&self) -> SharedString {
+        match self.tabs.desks().current().before() {
+            Some(before) => format!("Back to your {} squares", before.leaves().len()).into(),
+            None => "Show Tabs Side by Side".into(),
+        }
+    }
+
+    /// What puts the stage back or brings the tabs in the bar on it, or gives the active square all of it,
+    /// where one of these would do something.
     fn spread_button(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let (sign, says) = match self.tabs.desks().spread_or_solo()? {
-            StageMove::Spread => (
-                Icon::Spread,
-                "Spread: bring the tabs in the bar on the stage",
-            ),
-            _ => (Icon::Alone, "Show the active square alone"),
+            StageMove::Spread => (Icon::Spread, self.spread_says()),
+            _ => (Icon::Alone, "Show Only This Square".into()),
         };
         let button = sign_button("spread", icon(sign), says, self.colors());
         let button = button.on_click(cx.listener(|this, _, _, cx| {
@@ -845,6 +804,14 @@ impl BrowserWindow {
             }
         }));
         Some(button.into_any_element())
+    }
+
+    /// Opens the menu, and closes it. It is the last one at every edge, where the menu stands beside it
+    /// ([`BrowserWindow::menu_place`]).
+    fn menu_button(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        sign_button("menu-button", "···", "Menu", self.colors())
+            .on_any_mouse_down(cx.listener(|this, _, _, _| this.opener_pressed()))
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_overlay(Overlay::Menu, cx)))
     }
 }
 
@@ -902,7 +869,7 @@ fn fades(scroll: ScrollHandle, colors: Colors) -> impl IntoElement {
 
 /// The line around a pill the keyboard has, at some distance: on the ground of one that is on screen
 /// it could not be told from that.
-fn ring(colors: Colors) -> Vec<BoxShadow> {
+pub(super) fn ring(colors: Colors) -> Vec<BoxShadow> {
     let line = |color: Rgba, by: f32| {
         BoxShadow::new(px(0.), px(0.), Hsla::from(color)).spread_radius(px(by))
     };

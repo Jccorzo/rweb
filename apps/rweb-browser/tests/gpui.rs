@@ -24,6 +24,7 @@ mod growing;
 mod node;
 mod overlays;
 mod scrolling;
+mod service;
 mod tiling;
 use scripted as support;
 
@@ -42,7 +43,7 @@ use gpui_kit::{
 };
 use rweb_3d::gpui::Scene3dOptions;
 use rweb_browser::embedder::BrowserEmbedder;
-use rweb_browser::find::FindBar;
+use rweb_browser::find::{StageFind, TYPING_RESTS};
 use rweb_browser::gpui::{BrowserWindow, FilePicker, NativeWebViews};
 use rweb_browser::net::ThreadedFetcher;
 use rweb_browser::tab::PageOutput;
@@ -116,6 +117,19 @@ fn open_made(
     with: impl FnOnce(Runtime) -> Runtime,
     made: impl FnOnce(BrowserWindow, Rc<BrowserEmbedder>) -> BrowserWindow + 'static,
 ) -> Harness {
+    open_begun(cx, fetcher, limits, with, made, |_, _, _| ())
+}
+
+/// [`open_made`], and before its first frame it does what `begins` has it do.
+fn open_begun(
+    cx: &mut TestAppContext,
+    fetcher: Rc<dyn Fetcher>,
+    limits: RuntimeLimits,
+    with: impl FnOnce(Runtime) -> Runtime,
+    made: impl FnOnce(BrowserWindow, Rc<BrowserEmbedder>) -> BrowserWindow + 'static,
+    begins: impl FnOnce(&mut BrowserWindow, &mut gpui_kit::Window, &mut Context<BrowserWindow>)
+    + 'static,
+) -> Harness {
     cx.executor().allow_parking();
     let embedder = Rc::new(BrowserEmbedder::new());
     let runtime = rweb_browser::runtime(fetcher, embedder.clone(), limits, None).with_guest_engine(
@@ -139,7 +153,9 @@ fn open_made(
                     gpu: false,
                     ..Scene3dOptions::default()
                 };
-                made(w.with_scene_options(without_gpu), embedder)
+                let mut w = made(w.with_scene_options(without_gpu), embedder);
+                begins(&mut w, window, cx);
+                w
             })
         })
         .expect("the window opens")
@@ -238,14 +254,6 @@ impl Harness {
         }
     }
 
-    /// Shows or hides Developer Tools.
-    fn toggle_devtools(&self, cx: &mut TestAppContext) {
-        let view = self.view.clone();
-        self.frame(cx, |w, cx| {
-            view.update(cx, |b, cx| b.toggle_devtools(w, cx))
-        });
-    }
-
     /// Leaves what pages ask for in sight for as long as it takes until an answer to it counts.
     fn read_prompts(&self, cx: &mut TestAppContext) {
         self.frame(cx, |_, _| ());
@@ -276,6 +284,18 @@ impl Harness {
         self.frame(cx, |_, _| ());
     }
 
+    /// Shows the devtools drawer, or hides it: a command of the menu, with a key of its own.
+    fn toggle_devtools(&self, cx: &mut TestAppContext) {
+        self.press(cx, "secondary-alt-i", 1);
+    }
+
+    /// Opens an empty tab, as its row in the menu does.
+    fn new_tab(&self, cx: &mut TestAppContext) {
+        let new_tab = Box::new(rweb_browser::gpui::NewTab);
+        self.frame(cx, |w, cx| w.dispatch_action(new_tab, cx));
+        self.frame(cx, |_, _| ());
+    }
+
     async fn ready(&self, cx: &mut TestAppContext) {
         self.until(cx, "the page to load", |w, _| {
             matches!(
@@ -286,6 +306,15 @@ impl Harness {
         .await;
         let state = self.update(cx, |w, _| w.active().load_state());
         assert!(matches!(state, LoadState::Ready { .. }), "{state:?}");
+    }
+
+    /// What find found in the page of the active tab: how many matches, and which is the current one.
+    fn found(&self, cx: &mut TestAppContext) -> (usize, Option<usize>) {
+        self.update(cx, |w, _| {
+            let tab = w.tabs().desks().current().active().expect("a tab");
+            let found = w.tabs().found_in(tab).expect("a page that was searched");
+            (found.matches, found.current)
+        })
     }
 
     fn document_title(&self, cx: &mut TestAppContext) -> String {
@@ -406,23 +435,23 @@ async fn browse_find_and_devtools_against_the_example(cx: &mut TestAppContext) {
     // Find in the handbook: a count, then the next match.
     h.update(cx, |w, cx| w.find_text("order", cx));
     // The first match is the one at the reader's place (the restored scroll), not the top.
-    let (matches, current) = h.update(cx, |w, _| match w.find_bar() {
-        FindBar::Open { summary, .. } => (summary.matches, summary.current),
-        FindBar::Closed => panic!("find is open"),
-    });
+    let (matches, current) = h.found(cx);
     let current = current.expect("a current match");
     assert!(matches > 1, "{matches}");
     h.frame(cx, |w, cx| w.click("find-next", cx));
-    let label = h.update(cx, |w, _| w.find_bar().label());
+    let label = h.update(cx, |w, _| w.tabs().find_label());
     assert_eq!(
         label,
         format!("{} of {matches}", (current + 1) % matches + 1)
     );
+    // Who cannot see it is told once nobody types.
+    cx.executor().advance_clock(TYPING_RESTS);
     h.frame(cx, |w, cx| {
         assert_eq!(w.find("find-count").label(), Some(&*label));
         w.click("find-close", cx);
     });
-    assert_eq!(h.update(cx, |w, _| w.find_bar().clone()), FindBar::Closed);
+    let find = h.update(cx, |w, _| w.tabs().stage_find().clone());
+    assert_eq!(find, StageFind::Closed);
 
     // Devtools on a document page: it came as its content, drawn from its data.
     h.update(cx, |w, cx| w.submit(&format!("{origin}/orders/3"), cx));
@@ -1322,10 +1351,15 @@ async fn a_failed_page_shows_why_and_retry_recovers(cx: &mut TestAppContext) {
     })
     .await;
     h.frame(cx, |w, _| {
-        // The header has only a word for it, and the page area what the server said.
+        // The header has two words for it, the page area the rest, and nothing between them says it again.
         assert_eq!(w.find("security").label(), Some("Not loaded"));
         assert!(w.try_find("strip").is_none());
         let error = w.find("page-error").label().unwrap_or("").to_owned();
+        assert!(error.contains("app.test"), "{error}");
+    });
+    h.frame(cx, |w, cx| w.click("page-details", cx));
+    h.frame(cx, |w, _| {
+        let error = w.find("page-details-text").label().unwrap_or("").to_owned();
         assert!(error.contains("500") || error.contains("down"), "{error}");
     });
     server.answer("/x", scripted::Answer::frames(&doc_bytes("/x", "Back up")));
@@ -1341,7 +1375,7 @@ async fn a_failed_page_shows_why_and_retry_recovers(cx: &mut TestAppContext) {
 async fn a_slow_response_after_another_navigation_is_dropped(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
     let h = open(cx, Rc::new(server.clone()));
-    let (answer, pipe) = scripted::Answer::fed();
+    let (answer, pipe) = scripted::Answer::awaited();
     server.answer("/slow", answer);
     server.answer(
         "/fast",
@@ -1545,7 +1579,7 @@ async fn turn_the_field_off(cx: &mut TestAppContext, on: On) {
     h.update(cx, |w, cx| w.open_address(&origin, "/counter", cx));
     h.ready(cx).await;
     h.press(cx, "secondary-t", 1);
-    assert_eq!(h.update(cx, |w, _| w.tabs().len()), 2);
+    assert!(h.update(cx, |w, _| w.composer_open()));
 }
 
 #[gpui_kit::test]
@@ -1592,6 +1626,10 @@ async fn shortcuts_drive_the_chrome(cx: &mut TestAppContext) {
     h.ready(cx).await;
 
     h.frame(cx, |w, cx| w.press("secondary-t", cx));
+    assert!(h.update(cx, |w, _| w.composer_open()));
+    h.frame(cx, |w, cx| w.press("escape", cx));
+    assert!(!h.update(cx, |w, _| w.composer_open()));
+    h.new_tab(cx);
     assert_eq!(h.update(cx, |w, _| w.tabs().len()), 2);
     // The new tab starts in the URL bar; escape leaves it.
     let typing = h.update(cx, |w, _| w.active().typing().is_text());
@@ -1619,10 +1657,8 @@ async fn shortcuts_drive_the_chrome(cx: &mut TestAppContext) {
     assert!(!h.update(cx, |w, _| w.devtools().is_open()));
 
     h.frame(cx, |w, cx| w.press("secondary-f", cx));
-    assert!(matches!(
-        h.update(cx, |w, _| w.find_bar().clone()),
-        FindBar::Open { .. }
-    ));
+    let query = h.update(cx, |w, _| w.tabs().stage_find().query().map(str::to_owned));
+    assert_eq!(query.as_deref(), Some(""), "find is open");
 }
 
 /// Native web views that stand for a backend's: whether one has the keyboard focus is set by
@@ -1659,17 +1695,18 @@ async fn the_keyboard_focus_never_stays_in_a_field_that_is_not_drawn(cx: &mut Te
 
     // A new tab focuses its URL bar; closing it while typing there leaves the first tab, whose
     // bar is not being edited: the shortcuts still work.
-    h.frame(cx, |w, cx| w.press("secondary-t", cx));
+    h.new_tab(cx);
     h.frame(cx, |w, cx| w.press("secondary-w", cx));
     assert_eq!(h.update(cx, |w, _| w.tabs().len()), 1);
     h.frame(cx, |w, cx| w.press("secondary-t", cx));
-    assert_eq!(
-        h.update(cx, |w, _| w.tabs().len()),
-        2,
+    assert!(
+        h.update(cx, |w, _| w.composer_open()),
         "a shortcut after closing a tab from its URL bar"
     );
+    // The composer's field is not drawn either once it is closed.
+    h.frame(cx, |w, cx| w.press("escape", cx));
     h.frame(cx, |w, cx| w.press("secondary-w", cx));
-    assert_eq!(h.update(cx, |w, _| w.tabs().len()), 1);
+    assert!(h.update(cx, |w, _| w.active().address().is_none()));
 }
 
 #[gpui_kit::test]
@@ -1690,22 +1727,21 @@ async fn shortcuts_reach_the_browser_while_a_web_view_has_the_keyboard_focus(
     .unwrap();
 
     // GPUI's focus is in the URL bar when the web view takes the keyboard focus (a click in
-    // the page): command-T still opens a tab, and the new tab's bar is being edited.
+    // the page): command-T still opens the composer, and its field has the focus.
     h.frame(cx, |w, cx| w.press("secondary-l", cx));
     assert!(!native.focused.get(), "the URL bar takes the focus back");
     h.frame(cx, |_, _| {});
     native.focused.set(true);
     h.frame(cx, |w, cx| w.press("secondary-t", cx));
     h.frame(cx, |_, _| {});
-    assert_eq!(h.update(cx, |w, _| w.tabs().len()), 2);
-    assert!(
-        h.update(cx, |w, _| w.active().typing().is_text()),
-        "the new tab's URL bar is being edited"
-    );
-    // The new tab hides the web view (here: by hand).
-    native.focused.set(false);
-    h.frame(cx, |w, cx| w.press("secondary-w", cx));
-    assert_eq!(h.update(cx, |w, _| w.tabs().len()), 1);
+    assert!(h.update(cx, |w, _| w.composer_open()));
+    assert!(!native.focused.get(), "it takes the focus back too");
+    let field = h.update(cx, |w, _| w.composer_field()).expect("it is open");
+    let focus = cx.update(|cx| gpui_kit::Focusable::focus_handle(&field, cx));
+    let has_it = h.frame(cx, |w, _| focus.is_focused(w));
+    assert!(has_it, "what is typed next is typed in it");
+    h.frame(cx, |w, cx| w.press("escape", cx));
+    assert!(!h.update(cx, |w, _| w.composer_open()));
 
     // An edit key goes on to the web view.
     h.frame(cx, |w, cx| w.press("secondary-l", cx));
@@ -2095,7 +2131,7 @@ async fn a_page_changes_in_the_window_with_nothing_done_in_it(cx: &mut TestAppCo
     ));
 
     // Behind another tab it is left as it is; in front again it shows what it missed.
-    h.press(cx, "secondary-t", 1);
+    h.new_tab(cx);
     clock.advance(Duration::from_secs(1));
     rweb_example_orders::db::move_parcel(id);
     h.press(cx, "secondary-w", 1);
@@ -2808,12 +2844,18 @@ async fn the_page_about_an_order_is_driven_by_its_server(cx: &mut TestAppContext
 /// The stream of a page of the scripted server that is driven by it: a button, and the text
 /// `shown`, which says 0.
 fn driven_page(path: &str) -> Vec<u8> {
-    use rweb_protocol::frame::{Frame, FrameEncoder, StreamFlags};
-    use rweb_protocol::payload::{RouteHeader, ServerPage};
-    use rweb_protocol::server_page::PageToken;
     let view = "create 1 box\ncreate 3 box\nset 3 key=\"go\" clickable=true\ninsert 1 0 3\n\
                 create 4 text\ntext 4 \"Go\"\ninsert 3 0 4\n\
                 create 5 text\nset 5 key=\"shown\"\ntext 5 \"0\"\ninsert 1 1 5\nroot 1";
+    interactive_page(path, view)
+}
+
+/// The stream of a page of the scripted server that is driven by it and shows what the operations
+/// `view` make.
+fn interactive_page(path: &str, view: &str) -> Vec<u8> {
+    use rweb_protocol::frame::{Frame, FrameEncoder, StreamFlags};
+    use rweb_protocol::payload::{RouteHeader, ServerPage};
+    use rweb_protocol::server_page::PageToken;
     let view = rweb_view::encode(&rweb_view::parse_ops(view).unwrap());
     let mut stream = FrameEncoder::new(StreamFlags::NONE);
     for frame in [
@@ -2836,9 +2878,14 @@ fn driven_page(path: &str) -> Vec<u8> {
 
 /// An answer of a page's server of five outputs, which show 1 to 5.
 fn long_answer() -> Vec<u8> {
+    answer_of((1..=5).map(|n| format!("text 5 \"{n}\"")))
+}
+
+/// An answer of a page's server with an output for each of `patches`, which are operations.
+fn answer_of(patches: impl IntoIterator<Item = String>) -> Vec<u8> {
     let mut answer = Vec::new();
-    for n in 1..=5 {
-        let ops = rweb_view::parse_ops(&format!("text 5 \"{n}\"")).unwrap();
+    for ops in patches {
+        let ops = rweb_view::parse_ops(&ops).unwrap();
         let ops = rweb_view::encode(&ops);
         let output = Output {
             batch: Some((BatchKind::Patch, ops)),
@@ -3250,7 +3297,7 @@ async fn a_key_of_the_page_clicks_its_node_while_the_page_has_the_focus(cx: &mut
     h.types(cx, "bx");
     let bar = h.update(cx, |w, _| w.active().url_bar());
     assert!(
-        matches!(&bar, rweb_browser::urlbar::UrlBar::Editing { text } if text.ends_with("/keysbx")),
+        matches!(&bar, rweb_browser::urlbar::UrlBar::Editing { text } if text == "bx"),
         "{bar:?}"
     );
     h.press(cx, "escape", 1);
@@ -3284,7 +3331,7 @@ async fn a_key_of_the_page_clicks_its_node_while_the_page_has_the_focus(cx: &mut
 
 #[test]
 fn every_key_the_browser_binds_is_one_a_page_may_not() {
-    use rweb_view::behaviour::KeyOwner;
+    use rweb_view::behaviour::{KeyOwner, ShortcutError};
     let scrolls = [
         "up",
         "down",
@@ -3297,14 +3344,66 @@ fn every_key_the_browser_binds_is_one_a_page_may_not() {
         "secondary-up",
         "secondary-down",
     ];
+    // What the other web browsers do something with, and this one too.
+    let web = ["?", "d", "shift-d", "shift-t"].map(|key| format!("secondary-{key}"));
+    let desks = (1..=9).map(|n| format!("secondary-{n}"));
+    let web: Vec<String> = web.into_iter().chain(desks).collect();
     // They are bound from this list, so one that is not on it would do nothing.
     let reserved = rweb_view::vocab::RESERVED_KEYS;
     for keys in scrolls {
         assert!(reserved.contains(&(keys, KeyOwner::Page)), "{keys}");
     }
+    for keys in &web {
+        assert!(reserved.contains(&(keys, KeyOwner::Web)), "{keys}");
+    }
     for (keys, owner) in reserved {
         let bound = rweb_browser::gpui::shortcut(keys).is_some();
-        let its = owner == KeyOwner::Browser || scrolls.contains(&keys);
+        let its =
+            owner == KeyOwner::Browser || scrolls.contains(&keys) || web.iter().any(|k| k == keys);
         assert_eq!(bound, its, "{keys}");
     }
+    // The others are taken before a page hears of them, and no page can name one: not as it is written
+    // here, nor where control is what `secondary` stands for.
+    let unnamed = [
+        "ctrl-tab",
+        "ctrl-pagedown",
+        "ctrl-shift-tab",
+        "ctrl-pageup",
+        "f5",
+        "f12",
+        "secondary-alt-left",
+        "secondary-alt-right",
+        "secondary-alt-up",
+        "secondary-alt-down",
+        "secondary-alt-enter",
+        "f6",
+        "shift-f6",
+        "shift-f10",
+    ];
+    let parse = rweb_view::behaviour::Shortcut::parse;
+    let mut others = Vec::new();
+    for (keys, does) in rweb_browser::gpui::shortcuts() {
+        if keys == "secondary-k" {
+            // But for this one, by which many pages have the user look for something: it is not bound, and
+            // is the browser's only when the page with the focus did not bind it.
+            assert!(parse(keys).is_ok());
+            continue;
+        }
+        match parse(keys).expect_err(does) {
+            ShortcutError::Reserved(_) => assert!(reserved.iter().any(|(k, _)| *k == keys)),
+            ShortcutError::Malformed => others.push(keys),
+        }
+        let as_secondary = keys.replace("ctrl-", "secondary-");
+        assert!(parse(&as_secondary).is_err(), "{keys}");
+    }
+    assert_eq!(others, unnamed);
+    // A page can have the one with Enter without `alt`, and that is another key.
+    let enter = parse("secondary-enter").expect("a key of a page's");
+    let pressed = |other| rweb_view::behaviour::Keystroke {
+        key: "enter",
+        secondary: true,
+        shift: false,
+        other,
+    };
+    assert!(enter.is(&pressed(false)) && !enter.is(&pressed(true)));
 }

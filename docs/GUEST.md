@@ -451,6 +451,14 @@ of its own (`docs/SERVER.md`, section 5, "Several guest modules"), as `examples/
 <crate>` builds it with the `guest` profile (size-optimized, LTO, `panic = "abort"`) and prints
 its hash, its build identity and its size.
 
+A module holds what its pages reach, and what every page needs: the SDK's runtime, the view's
+producer and its tree with the rules of `docs/VIEW.md`, and an allocator. What sends the rows of
+lists as uses of templates comes with `rweb::ui::list`. No module holds what puts its faults into
+words (`rweb::guest::GuestFault`): a guest gives up with a number, and the words are made where a
+fault is shown. A page that takes props or calls a server function does bring the words of the
+errors of what decodes them. `tools/rweb-guest-build/tests/size.rs` holds each module of the
+workspace to a bound of its own.
+
 The SDK's guest needs the start record's `route` and `params` fields and gives up without
 them; a missing `origin`, `grants` or `input` reads as empty.
 

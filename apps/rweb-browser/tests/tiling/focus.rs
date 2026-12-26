@@ -20,13 +20,13 @@ fn typing(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> bool {
 }
 
 /// How far the page of `tab` is scrolled, in pixels.
-fn down(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> i64 {
+pub(super) fn down(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> i64 {
     let anchor = h.update(cx, |w, _| w.page_scroll_of(tab));
     anchor.expect("a page shows").offset.floor_px()
 }
 
 /// Turns the wheel over the page of `tab`.
-fn read_on(h: &Harness, cx: &mut TestAppContext, tab: TabKey, by: f32) {
+pub(super) fn read_on(h: &Harness, cx: &mut TestAppContext, tab: TabKey, by: f32) {
     in_square(h, cx, tab, |s, cx| {
         s.scroll("page", ScrollDelta::Pixels(point(px(0.), px(-by))), cx)
     });
@@ -239,7 +239,7 @@ async fn a_page_stays_where_it_was_read_when_the_focus_comes_back_to_it(cx: &mut
     read_on(&h, cx, one, 900.);
     h.press(cx, "secondary-l", 1);
     h.press(cx, "escape", 1);
-    h.press(cx, "secondary-t", 1);
+    h.new_tab(cx);
     assert_ne!(active(&h, cx), one);
     h.press(cx, "secondary-w", 1);
     assert_eq!((active(&h, cx), down(&h, cx, one)), (one, 900));
@@ -247,7 +247,7 @@ async fn a_page_stays_where_it_was_read_when_the_focus_comes_back_to_it(cx: &mut
     // And with a press that is drawn before it is let go.
     let plus = h.frame(cx, |w, _| w.find("new-tab").bounds()).center();
     press_at(&h, cx, plus);
-    h.press(cx, "secondary-w", 1);
+    leave_composer(&h, cx);
     assert_eq!((active(&h, cx), down(&h, cx, one)), (one, 900));
 
     // From another square, and typing brings the field into view again.
@@ -321,6 +321,8 @@ async fn the_only_square_has_its_focus_again_when_it_is_back_from_the_bar(cx: &m
     // While the stage is empty the window has the keys.
     stage(&h, cx, StageMove::DockToBar(one));
     h.press(cx, "secondary-t", 1);
+    leave_composer(&h, cx);
+    h.new_tab(cx);
     assert_ne!(active(&h, cx), one);
 }
 
@@ -439,20 +441,24 @@ async fn what_the_user_does_last_has_the_focus_not_what_waited_for_it(cx: &mut T
 }
 
 #[gpui_kit::test]
-async fn the_engine_popover_of_a_square_leaves_the_keys_to_the_other(cx: &mut TestAppContext) {
+async fn the_engine_popover_of_a_square_has_the_keys_of_the_others_too(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
     let (h, tabs) = squares(cx, &server, &["/layers"; 2]).await;
     let [one, two] = tabs[..] else { panic!() };
     stage(&h, cx, StageMove::Focus(one));
     h.update(cx, |w, cx| w.toggle_engine_info(cx));
-    click(&h, cx, two, "ask");
     let popover = |h: &Harness, cx: &mut TestAppContext| h.update(cx, |w, _| w.engine_info_open());
+    // The other square is made the active one, and its page opens a dialog.
+    stage(&h, cx, StageMove::Focus(two));
+    h.update(cx, |w, cx| w.click_active_page("ask", cx));
+    assert!(draws(&h, cx, two, "sheet"));
     assert!(popover(&h, cx), "it is open in its own square");
-    assert!(focused(&h, cx, two, "name"));
+    assert!(!focused(&h, cx, two, "name"));
     h.press(cx, "escape", 1);
-    assert!(!draws(&h, cx, two, "sheet") && popover(&h, cx));
+    assert!(draws(&h, cx, two, "sheet") && !popover(&h, cx));
+    assert!(focused(&h, cx, two, "name"), "the dialog has them next");
     h.press(cx, "escape", 1);
-    assert!(!popover(&h, cx));
+    assert!(!draws(&h, cx, two, "sheet"));
     // It goes when its square leaves the screen.
     h.update(cx, |w, cx| w.toggle_engine_info(cx));
     assert!(popover(&h, cx));

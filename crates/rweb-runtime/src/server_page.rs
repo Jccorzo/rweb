@@ -60,7 +60,8 @@ impl Runtime {
     }
 
     /// Sets the embedder's timer: answers of pages driven by their server are bounded by
-    /// [`crate::RuntimeLimits::server_answer_time`] with it, from the next request on.
+    /// [`crate::RuntimeLimits::server_answer_time`] with it, from the next request on, and what a
+    /// server says with the status of a page that is not there is waited for a second.
     pub fn set_timer(&self, timer: Timer) {
         *self.shared.timer.borrow_mut() = Some(timer);
     }
@@ -100,7 +101,7 @@ impl ServerLink for ContextLink {
         stats.add_request(&request.url);
         let answer = self.0.shared.fetcher.fetch(request);
         Box::pin(async move {
-            let response = answer.await.map_err(|e| e.0)?;
+            let response = answer.await.map_err(|e| e.to_string())?;
             stats.add_answer(&response);
             Ok(ServerAnswer {
                 status: response.status,
@@ -153,7 +154,7 @@ impl AnswerBody for Counted {
                     self.stats.add_body_bytes(bytes.len());
                     Ok(bytes)
                 }
-                Err(e) => Err(e.0),
+                Err(e) => Err(e.to_string()),
             })
         })
     }

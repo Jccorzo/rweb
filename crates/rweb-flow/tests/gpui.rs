@@ -2,19 +2,22 @@
 
 #![cfg(feature = "gpui-test")]
 
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Context, Entity, Focusable as _, InputEvent as _,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _,
-    Pixels, Point, Render, ScrollDelta, ScrollEvent, Styled as _, TestAppContext, TouchPhase,
-    Window, WindowHandle, div, point, px, size,
+    AnyWindowHandle, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable as _,
+    InputEvent as _, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, Modifiers,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point,
+    Render, ScrollDelta, ScrollEvent, Styled as _, TestAppContext, TouchPhase, Window,
+    WindowBounds, WindowHandle, WindowOptions, div, point, px, size,
 };
 use rweb::doc::{DocBlock, Document, InlineSpan};
 use rweb_flow::find::FindOptions;
-use rweb_flow::flow::{BlockHeight, Painter};
-use rweb_flow::gpui::{DocumentFlow, DocumentFlowEvent, TextView, TextViews};
+use rweb_flow::flow::{BlockHeight, FindSummary, Painter};
+use rweb_flow::gpui::{
+    DocumentFlow, DocumentFlowEvent, DragState, OpenLink, TextView, TextViews, init as bind_keys,
+};
 use rweb_flow::paragraph::Glyph;
-use rweb_flow::selection::{DocPos, SelectionRange};
+use rweb_flow::selection::{DocPos, Granularity, SelectionRange};
 use rweb_flow::testing::article;
 use rweb_flow::theme::{Color, Theme};
 use rweb_flow::units::{Lu, Rect};
@@ -22,11 +25,19 @@ use rweb_flow::units::{Lu, Rect};
 struct Harness {
     view: Entity<DocumentFlow>,
     events: Vec<DocumentFlowEvent>,
+    /// How much of the window is around the view.
+    around: Pixels,
+    /// How many keys the view let go on to what is around it.
+    keys: usize,
 }
 
 impl Render for Harness {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().child(self.view.clone())
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .p(self.around)
+            .on_key_down(cx.listener(|h, _, _, _| h.keys += 1))
+            .child(self.view.clone())
     }
 }
 
@@ -34,7 +45,7 @@ const W: f32 = 800.;
 const H: f32 = 600.;
 
 fn open(cx: &mut TestAppContext, doc: Document) -> (WindowHandle<Harness>, Entity<DocumentFlow>) {
-    cx.update(rweb_flow::gpui::init);
+    cx.update(bind_keys);
     let handle = cx.open_window(size(px(W), px(H)), |window, cx| {
         let view = cx.new(|cx| DocumentFlow::new(window, cx));
         view.update(cx, |v, cx| {
@@ -49,6 +60,8 @@ fn open(cx: &mut TestAppContext, doc: Document) -> (WindowHandle<Harness>, Entit
         Harness {
             view,
             events: Vec::new(),
+            around: px(0.),
+            keys: 0,
         }
     });
     let view = cx.read(|cx| handle.read(cx).unwrap().view.clone());
@@ -262,6 +275,92 @@ fn dragging_past_the_bottom_scrolls_and_extends(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_drag_that_is_ended_follows_no_link_and_scrolls_no_more(cx: &mut TestAppContext) {
+    let mut doc = article(5_000);
+    let link = InlineSpan::link("/card", "the card");
+    doc.blocks
+        .insert(0, DocBlock::paragraph([InlineSpan::text("See "), link]));
+    let (handle, view) = open(cx, doc);
+    let press = |cx: &mut TestAppContext, at: Point<Pixels>, to: Point<Pixels>| {
+        cx.update_window(any(handle), |_, window, cx| {
+            let down = MouseDownEvent {
+                button: MouseButton::Left,
+                position: at,
+                modifiers: Default::default(),
+                click_count: 1,
+                first_mouse: false,
+            };
+            window.dispatch_event(down.to_platform_input(), cx);
+            if to != at {
+                let moved = MouseMoveEvent {
+                    position: to,
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: Default::default(),
+                };
+                window.dispatch_event(moved.to_platform_input(), cx);
+            }
+            for _ in 0..3 {
+                window.render_frame(cx);
+            }
+        })
+        .unwrap();
+    };
+    let release = |cx: &mut TestAppContext, at: Point<Pixels>| {
+        cx.update_window(any(handle), |_, window, cx| {
+            let up = MouseUpEvent {
+                button: MouseButton::Left,
+                position: at,
+                modifiers: Default::default(),
+                click_count: 1,
+            };
+            window.dispatch_event(up.to_platform_input(), cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+    };
+    // Pressed on a link: the release that comes after the end is no click on it.
+    let on_link = SelectionRange::new(DocPos::new(0, 5), DocPos::new(0, 8));
+    let on_link = point_of(cx, &view, on_link);
+    press(cx, on_link, on_link);
+    assert!(view.read_with(cx, |v, _| matches!(
+        v.drag_state(),
+        DragState::PressedLink { .. }
+    )));
+    view.update(cx, |v, cx| v.end_drag(cx));
+    release(cx, on_link);
+    let events = cx.read(|cx| handle.read(cx).unwrap().events.clone());
+    assert!(
+        !(events.iter()).any(|e| matches!(e, DocumentFlowEvent::LinkClicked { .. })),
+        "{events:?}"
+    );
+    // Selecting past the bottom edge, which scrolls with every frame.
+    let past = point(px(200.), px(H + 40.));
+    press(cx, point(px(200.), px(100.)), past);
+    let at = |cx: &mut TestAppContext| {
+        view.read_with(cx, |v, _| {
+            (v.flow().scroll_offset(), v.flow().selection().range())
+        })
+    };
+    let before = at(cx);
+    assert!(before.0 > Lu::ZERO && before.1.is_some_and(|r| !r.is_collapsed()));
+    view.update(cx, |v, cx| v.end_drag(cx));
+    cx.update_window(any(handle), |_, window, cx| {
+        // The button is still held, and moves: that selects nothing more either.
+        let moved = MouseMoveEvent {
+            position: past - point(px(60.), px(0.)),
+            pressed_button: Some(MouseButton::Left),
+            modifiers: Default::default(),
+        };
+        window.dispatch_event(moved.to_platform_input(), cx);
+        for _ in 0..5 {
+            window.render_frame(cx);
+        }
+    })
+    .unwrap();
+    assert_eq!(at(cx), before);
+}
+
+#[gpui_kit::test]
 fn find_jumps_to_a_far_match_and_highlights_it(cx: &mut TestAppContext) {
     let mut doc = article(25_000);
     doc.blocks.push(DocBlock::text("the last needle"));
@@ -276,7 +375,7 @@ fn find_jumps_to_a_far_match_and_highlights_it(cx: &mut TestAppContext) {
         let m = f.current_match().unwrap().clone();
         assert!(f.visible_blocks().contains(&m.block));
         let mut r = Recorder::default();
-        f.paint(&mut r);
+        f.paint(&mut r, false);
         let current = Theme::default().colors.find_current;
         let hl: Vec<Rect> =
             r.0.iter()
@@ -299,6 +398,55 @@ fn find_jumps_to_a_far_match_and_highlights_it(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_find_that_answers_its_caller_sends_no_event(cx: &mut TestAppContext) {
+    let (handle, view) = open(cx, article(5_000));
+    let told = std::rc::Rc::<std::cell::Cell<u32>>::default();
+    let count = told.clone();
+    cx.update(|cx| {
+        let counted = cx.observe(&view, move |_, _| count.set(count.get() + 1));
+        counted.detach();
+    });
+    // What the view does, and whether it asks for a frame.
+    type Find = fn(&mut DocumentFlow, &mut Context<DocumentFlow>) -> FindSummary;
+    let does = |cx: &mut TestAppContext, find: Find| {
+        told.set(0);
+        let s = view.update(cx, find);
+        (s.current, told.get() > 0)
+    };
+    let mark: Find = |v, cx| v.mark_find("the", FindOptions::default(), cx);
+    assert_eq!(does(cx, mark), (None, true));
+    assert!(view.read_with(cx, |v, _| v.flow().find_summary().matches) > 4);
+    assert_eq!(does(cx, mark), (None, false), "it has that query");
+    assert_eq!(does(cx, |v, cx| v.find_from_here(cx)), (Some(0), true));
+    assert_eq!(does(cx, mark), (Some(0), false));
+    let fourth: Find = |v, cx| v.find_to(Some(3), cx);
+    assert_eq!(does(cx, fourth), (Some(3), true));
+    assert_eq!(does(cx, fourth), (Some(3), false), "it is there");
+    // Scrolled away from it: the match is the same, and it comes into view again.
+    view.update(cx, |v, cx| v.scroll_by(Lu::whole_px(2_000), cx));
+    assert_eq!(does(cx, fourth), (Some(3), true));
+    let none: Find = |v, cx| v.find_to(None, cx);
+    assert_eq!(does(cx, none), (None, true));
+    assert_eq!(does(cx, none), (None, false));
+    let clear: Find = |v, cx| v.mark_find("", FindOptions::default(), cx);
+    assert_eq!(does(cx, clear), (None, true));
+    assert_eq!(does(cx, clear), (None, false));
+    let events = |cx: &mut TestAppContext| cx.read(|cx| handle.read(cx).unwrap().events.clone());
+    assert_eq!(events(cx), []);
+    // The view's own do send theirs.
+    let own: Find = |v, cx| {
+        v.flow_mut().scroll_to(Lu::ZERO);
+        v.find("the", FindOptions::default(), cx)
+    };
+    assert_eq!(does(cx, own), (Some(0), true));
+    let sent = events(cx);
+    assert!(
+        matches!(sent[..], [DocumentFlowEvent::FindUpdated(s)] if s.current == Some(0)),
+        "{sent:?}"
+    );
+}
+
+#[gpui_kit::test]
 fn clicking_a_link_emits_it(cx: &mut TestAppContext) {
     let doc = Document::new().block(DocBlock::paragraph([
         InlineSpan::text("See "),
@@ -316,7 +464,8 @@ fn clicking_a_link_emits_it(cx: &mut TestAppContext) {
     let events = cx.read(|cx| handle.read(cx).unwrap().events.clone());
     assert!(
         events.contains(&DocumentFlowEvent::LinkClicked {
-            href: "https://example.com/card".into()
+            href: "https://example.com/card".into(),
+            split: false,
         }),
         "{events:?}"
     );
@@ -340,6 +489,214 @@ fn clicking_a_link_emits_it(cx: &mut TestAppContext) {
             .count()
     });
     assert_eq!(links, 1);
+}
+
+#[gpui_kit::test]
+fn the_middle_button_and_the_modifier_open_a_link_beside(cx: &mut TestAppContext) {
+    let doc = Document::new()
+        .block(DocBlock::paragraph([
+            InlineSpan::text("See "),
+            InlineSpan::link("/card", "the card"),
+            InlineSpan::text(" and "),
+            InlineSpan::link("/theme", "the theme"),
+        ]))
+        .block(DocBlock::text("The theme ships tomorrow."));
+    let (handle, view) = open(cx, doc);
+    let at = |cx: &mut TestAppContext, block: usize, offset: u32| {
+        let (from, to) = (DocPos::new(block, offset), DocPos::new(block, offset + 2));
+        point_of(cx, &view, SelectionRange::new(from, to))
+    };
+    let (card, theme, plain) = (at(cx, 0, 5), at(cx, 0, 19), at(cx, 1, 4));
+    let secondary = cx.update(|cx| Modifiers::secondary_key(cx));
+    // Presses `button` at `from`, moves to `to` and releases it there: the links clicked.
+    let click = |cx: &mut TestAppContext, button, modifiers, from, to| {
+        cx.update_window(any(handle), |_, window, cx| {
+            let down = MouseDownEvent {
+                button,
+                position: from,
+                modifiers,
+                click_count: 1,
+                first_mouse: false,
+            };
+            let moved = MouseMoveEvent {
+                position: to,
+                pressed_button: Some(button),
+                modifiers,
+            };
+            let up = MouseUpEvent {
+                button,
+                position: to,
+                modifiers,
+                click_count: 1,
+            };
+            for event in [
+                down.to_platform_input(),
+                moved.to_platform_input(),
+                up.to_platform_input(),
+            ] {
+                window.dispatch_event(event, cx);
+                window.render_frame(cx);
+            }
+        })
+        .unwrap();
+        let events = handle.update(cx, |h, _, _| std::mem::take(&mut h.events));
+        let clicked = events.unwrap().into_iter().filter_map(|e| match e {
+            DocumentFlowEvent::LinkClicked { href, split } => Some((href, split)),
+            _ => None,
+        });
+        clicked.collect::<Vec<_>>()
+    };
+    use MouseButton::{Left, Middle, Right};
+    let none = Modifiers::default();
+    let beside = [("/card".to_owned(), true)];
+    let card_too = card + point(px(9.), px(0.));
+    assert_eq!(click(cx, Left, none, card, card), [("/card".into(), false)]);
+    assert_eq!(click(cx, Left, secondary, card, card), beside);
+    assert_eq!(click(cx, Middle, none, card, card), beside);
+    assert_eq!(click(cx, Middle, none, card, card_too), beside);
+    // Released elsewhere, pressed beside a link, or with the button that opens menus.
+    assert_eq!(click(cx, Middle, none, card, theme), []);
+    assert_eq!(click(cx, Middle, none, card, plain), []);
+    assert_eq!(click(cx, Middle, none, plain, card), []);
+    assert_eq!(click(cx, Right, none, card, card), []);
+    // It selects nothing, and leaves a selection as it is, also one that is being made.
+    let selected = |cx: &mut TestAppContext| view.read_with(cx, |v, _| v.selected_text());
+    assert_eq!(selected(cx), "");
+    view.update(cx, |v, cx| v.select_all(cx));
+    let all = selected(cx);
+    click(cx, Middle, none, plain, card);
+    assert_eq!(selected(cx), all);
+    cx.update_window(any(handle), |_, window, cx| {
+        let down = MouseDownEvent {
+            button: Left,
+            position: plain,
+            modifiers: none,
+            click_count: 2,
+            first_mouse: false,
+        };
+        window.dispatch_event(down.to_platform_input(), cx);
+    })
+    .unwrap();
+    assert_eq!(click(cx, Middle, none, card, card), []);
+    assert_eq!(selected(cx), "theme");
+    view.read_with(cx, |v, _| {
+        assert!(matches!(v.drag_state(), DragState::Selecting { .. }))
+    });
+}
+
+#[gpui_kit::test]
+fn a_menu_is_asked_for_where_the_user_is_and_the_selection_stays(cx: &mut TestAppContext) {
+    let mut doc = article(5_000);
+    let see = [
+        InlineSpan::text("See "),
+        InlineSpan::link("/card", "the card"),
+        InlineSpan::text(" now."),
+    ];
+    doc.blocks.insert(0, DocBlock::paragraph(see));
+    let (handle, view) = open(cx, doc);
+    let at = |cx: &mut TestAppContext, from: u32| {
+        let range = SelectionRange::new(DocPos::new(0, from), DocPos::new(0, from + 2));
+        point_of(cx, &view, range)
+    };
+    let (plain, card) = (at(cx, 0), at(cx, 5));
+    let asked = |cx: &mut TestAppContext| {
+        let events = handle.update(cx, |h, _, _| std::mem::take(&mut h.events));
+        let changed = |e: &DocumentFlowEvent| matches!(e, DocumentFlowEvent::SelectionChanged);
+        let events = events.unwrap();
+        assert!(!events.iter().any(changed), "{events:?}");
+        let asked = events.into_iter().filter_map(|e| match e {
+            DocumentFlowEvent::MenuAsked { position, link } => Some((position, link)),
+            _ => None,
+        });
+        asked.collect::<Vec<_>>()
+    };
+    let right = |cx: &mut TestAppContext, position| {
+        cx.update_window(any(handle), |_, window, cx| {
+            let button = MouseButton::Right;
+            let down = MouseDownEvent {
+                button,
+                position,
+                ..Default::default()
+            };
+            let up = MouseUpEvent {
+                button,
+                position,
+                ..Default::default()
+            };
+            for event in [down.to_platform_input(), up.to_platform_input()] {
+                window.dispatch_event(event, cx);
+                window.render_frame(cx);
+            }
+        })
+        .unwrap();
+        asked(cx)
+    };
+    let key = |cx: &mut TestAppContext| {
+        cx.update_window(any(handle), |_, w, cx| w.press("shift-f10", cx))
+            .unwrap();
+        asked(cx)
+    };
+    // The pointer: on a link and beside one. It selects nothing.
+    assert_eq!(right(cx, card), [(card, Some("/card".into()))]);
+    assert_eq!(right(cx, plain), [(plain, None)]);
+    let selected = |cx: &mut TestAppContext| view.read_with(cx, |v, _| v.selected_text());
+    assert_eq!(selected(cx), "");
+    // The key without a selection: at the top of the text.
+    let left = view.read_with(cx, |v, _| px(v.flow().column_x().to_px()));
+    assert_eq!(key(cx), [(point(left, px(0.)), None)]);
+
+    // With one, below the line it was extended to. It stays, pressed in it or beside it.
+    view.update(cx, |v, _| {
+        let f = v.flow_mut();
+        f.begin_selection(DocPos::new(0, 0), Granularity::Character);
+        f.extend_selection(DocPos::new(0, 3));
+    });
+    assert_eq!(right(cx, plain), [(plain, None)]);
+    assert_eq!(right(cx, card), [(card, Some("/card".into()))]);
+    assert_eq!(selected(cx), "See");
+    let below = view.update(cx, |v, _| {
+        let f = v.flow_mut();
+        let line = f.range_rects(SelectionRange::new(DocPos::new(0, 0), DocPos::new(0, 3)))[0];
+        point(
+            px((f.column_x() + line.x).to_px()),
+            px((line.bottom() - f.scroll_offset()).to_px()),
+        )
+    });
+    assert_eq!(key(cx), [(below, None)]);
+    // Scrolled away: at the edge of the view it is beyond.
+    view.update(cx, |v, cx| v.scroll_by(Lu::whole_px(900), cx));
+    frame(cx, handle);
+    assert_eq!(key(cx), [(point(below.x, px(0.)), None)]);
+    assert_eq!(selected(cx), "See");
+
+    // The place is one in the window, wherever the view is in that.
+    view.update(cx, |v, cx| {
+        v.flow_mut().scroll_to(Lu::ZERO);
+        cx.notify();
+    });
+    let around = px(30.);
+    handle
+        .update(cx, |h, _, cx| (h.around = around, cx.notify()))
+        .unwrap();
+    frame(cx, handle);
+    let left = view.read_with(cx, |v, _| px(v.flow().column_x().to_px()));
+    assert_eq!(key(cx), [(point(around + left, around + below.y), None)]);
+    let plain = at(cx, 0) + point(around, around);
+    assert_eq!(right(cx, plain), [(plain, None)]);
+
+    // While the left button selects the right one asks for nothing.
+    cx.update_window(any(handle), |_, window, cx| {
+        let down = MouseDownEvent {
+            button: MouseButton::Left,
+            position: plain,
+            click_count: 1,
+            ..Default::default()
+        };
+        window.dispatch_event(down.to_platform_input(), cx);
+    })
+    .unwrap();
+    handle.update(cx, |h, _, _| h.events.clear()).unwrap();
+    assert_eq!(right(cx, plain), []);
 }
 
 #[gpui_kit::test]
@@ -485,6 +842,656 @@ fn keys_scroll_select_and_copy_markdown(cx: &mut TestAppContext) {
     assert!(view.read_with(cx, |v, _| v.flow().selection().range().is_none()));
 }
 
+/// Escape takes the selection away, and is for who shows the view where there is none.
+#[gpui_kit::test]
+fn escape_goes_on_where_nothing_is_selected(cx: &mut TestAppContext) {
+    let (handle, view) = open(cx, article(5_000));
+    let mut escape = |selected: Option<(u32, u32)>| {
+        view.update(cx, |v, _| {
+            let flow = v.flow_mut();
+            flow.clear_selection();
+            if let Some((from, to)) = selected {
+                flow.begin_selection(DocPos::new(1, from), Granularity::Character);
+                flow.extend_selection(DocPos::new(1, to));
+            }
+        });
+        let before = handle.read_with(cx, |h, _| h.keys).unwrap();
+        cx.update_window(any(handle), |_, window, cx| window.press("escape", cx))
+            .unwrap();
+        assert_eq!(view.read_with(cx, |v, _| v.flow().selected_text()), "");
+        handle.read_with(cx, |h, _| h.keys).unwrap() - before
+    };
+    // Nor is anything where the user only clicked.
+    let on = [None, Some((3, 9)), Some((3, 3))].map(&mut escape);
+    assert_eq!(on, [1, 0, 1]);
+}
+
+// --- Links with the keyboard -----------------------------------------------------------------
+
+gpui_kit::actions!(
+    around_the_view,
+    [
+        /// Gives the view the focus.
+        ShowView,
+    ]
+);
+
+/// The view with something before and after it that takes the focus, in a window of the toolkit, which
+/// has a Tab of its own; and the keys that went on from all of that. How often the view asked to be
+/// drawn again is counted.
+struct Between {
+    view: Entity<DocumentFlow>,
+    stops: [FocusHandle; 2],
+    events: Vec<DocumentFlowEvent>,
+    went_on: Vec<String>,
+    asked: usize,
+    height: Pixels,
+}
+
+impl Render for Between {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let stop = |n: usize| {
+            let stop = div().id(("stop", n)).track_focus(&self.stops[n]);
+            stop.size(px(10.))
+        };
+        div()
+            .size_full()
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                let with = &ev.keystroke.modifiers;
+                let secondary = if with.secondary(cx) { "secondary-" } else { "" };
+                let shift = if with.shift { "shift-" } else { "" };
+                let key = &ev.keystroke.key;
+                this.went_on.push(format!("{secondary}{shift}{key}"));
+            }))
+            .on_action(cx.listener(|this, _: &ShowView, window, cx| {
+                window.focus(&this.view.read(cx).focus_handle(cx), cx);
+            }))
+            .child(stop(0))
+            .child(div().h(self.height).child(self.view.clone()))
+            .child(stop(1))
+    }
+}
+
+struct Keys {
+    window: AnyWindowHandle,
+    between: Entity<Between>,
+    view: Entity<DocumentFlow>,
+}
+
+/// What has the focus.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Has {
+    Before,
+    View,
+    After,
+}
+
+impl Keys {
+    /// A window with `doc`, the focus on what is before it.
+    fn open(cx: &mut TestAppContext, doc: Document) -> Self {
+        let (window, between) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            bind_keys(cx);
+            cx.bind_keys([KeyBinding::new("ctrl-tab", ShowView, None)]);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: Point::default(),
+                    size: size(px(W), px(H)),
+                })),
+                ..Default::default()
+            };
+            let opened = gpui_kit::open_window(options, cx, |window, cx| {
+                let view = cx.new(|cx| DocumentFlow::new(window, cx));
+                view.update(cx, |v, cx| v.set_document(doc, cx));
+                cx.new(|cx| {
+                    let events =
+                        |b: &mut Between, _, ev: &DocumentFlowEvent, _: &mut Context<_>| {
+                            b.events.push(ev.clone());
+                        };
+                    cx.subscribe(&view, events).detach();
+                    cx.observe(&view, |b, _, _| b.asked += 1).detach();
+                    Between {
+                        view,
+                        stops: [(); 2].map(|()| cx.focus_handle().tab_stop(true)),
+                        events: Vec::new(),
+                        went_on: Vec::new(),
+                        asked: 0,
+                        height: px(400.),
+                    }
+                })
+            });
+            opened.expect("the window opens")
+        });
+        let view = between.read_with(cx, |b, _| b.view.clone());
+        let keys = Self {
+            window,
+            between,
+            view,
+        };
+        keys.frame(cx, |w, _| w.activate_window());
+        cx.run_until_parked();
+        keys.focus(cx, Has::Before);
+        keys
+    }
+
+    /// Draws a frame, runs `f` on the window, and draws what came of it.
+    fn frame<R>(
+        &self,
+        cx: &mut TestAppContext,
+        f: impl FnOnce(&mut Window, &mut gpui_kit::App) -> R,
+    ) -> R {
+        let done = cx.update_window(self.window, |_, w, cx| {
+            w.render_frame(cx);
+            let done = f(w, cx);
+            w.render_frame(cx);
+            done
+        });
+        done.expect("the window is open")
+    }
+
+    fn focus(&self, cx: &mut TestAppContext, on: Has) {
+        let to = self.between.read_with(cx, |b, cx| match on {
+            Has::Before => b.stops[0].clone(),
+            Has::View => b.view.read(cx).focus_handle(cx),
+            Has::After => b.stops[1].clone(),
+        });
+        self.frame(cx, |w, cx| w.focus(&to, cx));
+    }
+
+    /// What has the focus once `key` was pressed, and where the link the keyboard is at leads.
+    fn press(&self, cx: &mut TestAppContext, key: &str) -> (Has, Option<String>) {
+        let (between, view) = (self.between.clone(), self.view.clone());
+        self.frame(cx, |w, cx| {
+            w.press(key, cx);
+            let stops = &between.read(cx).stops;
+            let has = match () {
+                () if stops[0].is_focused(w) => Has::Before,
+                () if stops[1].is_focused(w) => Has::After,
+                () => Has::View,
+            };
+            let view = view.read(cx);
+            assert_eq!(view.focus_handle(cx).is_focused(w), has == Has::View);
+            (has, view.keyboard_link_target().map(str::to_owned))
+        })
+    }
+
+    /// What the view told since this was asked last, and the keys that went on from it.
+    fn told(&self, cx: &mut TestAppContext) -> (Vec<DocumentFlowEvent>, Vec<String>) {
+        self.between.update(cx, |b, _| {
+            (
+                std::mem::take(&mut b.events),
+                std::mem::take(&mut b.went_on),
+            )
+        })
+    }
+
+    /// Presses the keys, and whether the view asked to be drawn again, which it may do more than once.
+    fn draws(&self, cx: &mut TestAppContext, key: &str) -> bool {
+        let asked = |cx: &mut TestAppContext| self.between.read_with(cx, |b, _| b.asked);
+        let before = asked(cx);
+        self.press(cx, key);
+        asked(cx) > before
+    }
+
+    fn scroll(&self, cx: &mut TestAppContext, lines: i64) {
+        (self.view).update(cx, |v, cx| v.scroll_by(Lu::whole_px(38 * lines), cx));
+    }
+
+    /// The rings and the grounds a frame shows.
+    fn rings(&self, cx: &mut TestAppContext) -> [usize; 2] {
+        let colors = Theme::default().colors;
+        self.frame(cx, |w, cx| {
+            w.render_frame(cx);
+            let quads = w.painted_quads();
+            [colors.link_ring, colors.link_ground].map(|c| {
+                let c = gpui_kit::Hsla::from(gpui_kit::rgba(c.0));
+                let of_it = quads.iter().filter(|q| q.background.as_solid() == Some(c));
+                of_it.count()
+            })
+        })
+    }
+}
+
+fn link_line(href: &str) -> DocBlock {
+    let spans = [InlineSpan::text("Go to "), InlineSpan::link(href, "this")];
+    DocBlock::paragraph(spans)
+}
+
+/// Three links at the top, one far below, and one at the end.
+fn with_links() -> Document {
+    let lines = (0..60).map(|n| match n {
+        1..4 | 40 | 59 => link_line(&format!("/{n}")),
+        _ => DocBlock::text(format!("Line {n}")),
+    });
+    Document::new().blocks(lines)
+}
+
+fn clicked(href: &str, split: bool) -> DocumentFlowEvent {
+    let href = href.to_owned();
+    DocumentFlowEvent::LinkClicked { href, split }
+}
+
+#[gpui_kit::test]
+fn tab_goes_from_link_to_link_and_then_on(cx: &mut TestAppContext) {
+    let keys = Keys::open(cx, with_links());
+    let at = |has: Has, link: &str| (has, Some(link.to_owned()));
+    let scrolled = |cx: &mut TestAppContext| {
+        (keys.view).read_with(cx, |v, _| v.flow().scroll_offset() > Lu::ZERO)
+    };
+    // It comes to the view with the first link in view, and goes on to what is after the view.
+    for link in ["/1", "/2", "/3"] {
+        assert_eq!(keys.press(cx, "tab"), at(Has::View, link));
+        assert!(!scrolled(cx));
+    }
+    assert_eq!(keys.press(cx, "tab"), at(Has::View, "/40"));
+    assert!(scrolled(cx));
+    assert_eq!(keys.press(cx, "tab"), at(Has::View, "/59"));
+    assert_eq!(keys.press(cx, "tab"), (Has::After, None));
+    // And back again, from the last one in view.
+    for link in ["/59", "/40", "/3", "/2", "/1"] {
+        assert_eq!(keys.press(cx, "shift-tab"), at(Has::View, link));
+    }
+    assert_eq!(keys.press(cx, "shift-tab"), (Has::Before, None));
+    // In view is what the reader scrolled to: here nothing with a link.
+    let lines =
+        |v: &mut DocumentFlow, cx: &mut Context<_>, n: i64| v.scroll_by(Lu::whole_px(38 * n), cx);
+    keys.view.update(cx, |v, cx| lines(v, cx, 10));
+    assert_eq!(keys.press(cx, "tab"), at(Has::View, "/40"));
+    // A view that got the focus in another way begins with the next key.
+    for (key, link) in [("tab", "/1"), ("shift-tab", "/3")] {
+        keys.view.update(cx, |v, cx| {
+            v.leave_link(cx);
+            lines(v, cx, -60);
+        });
+        keys.focus(cx, Has::Before);
+        keys.focus(cx, Has::View);
+        assert_eq!(
+            keys.view
+                .read_with(cx, |v, _| v.flow().keyboard_link().cloned()),
+            None
+        );
+        assert_eq!(keys.press(cx, key), at(Has::View, link));
+    }
+    keys.view.update(cx, |v, cx| v.leave_link(cx));
+    keys.focus(cx, Has::Before);
+    assert_eq!(keys.press(cx, "ctrl-tab"), (Has::View, None));
+    // And one that shift-tab comes to with the last in view, wherever its first is.
+    keys.view.update(cx, |v, cx| v.leave_link(cx));
+    keys.focus(cx, Has::After);
+    assert_eq!(keys.press(cx, "shift-tab"), at(Has::View, "/3"));
+    // None of this is anybody's business but the view's, and it took every key it did something for.
+    assert_eq!(keys.told(cx), (vec![], vec![]));
+    // A document without links is a stop like any other, for its other keys.
+    keys.view.update(cx, |v, cx| {
+        v.set_document(Document::new().block(DocBlock::text("No link.")), cx)
+    });
+    keys.focus(cx, Has::Before);
+    for key in ["tab", "shift-tab"] {
+        assert_eq!(
+            keys.press(cx, key).0,
+            if key == "tab" { Has::View } else { Has::Before }
+        );
+    }
+    keys.focus(cx, Has::View);
+    assert_eq!(keys.press(cx, "tab"), (Has::After, None));
+}
+
+#[gpui_kit::test]
+fn a_tab_that_comes_back_to_the_view_shows_where_the_keyboard_is(cx: &mut TestAppContext) {
+    let keys = Keys::open(cx, with_links());
+    for (key, from) in [("tab", Has::Before), ("shift-tab", Has::After)] {
+        keys.view.update(cx, |v, cx| v.leave_link(cx));
+        keys.scroll(cx, -60);
+        keys.focus(cx, Has::Before);
+        assert_eq!(keys.press(cx, "tab"), (Has::View, Some("/1".into())));
+        // Something else takes the focus, and the reader goes on to another place meanwhile: with the
+        // wheel, or to what they searched for.
+        keys.focus(cx, from);
+        keys.scroll(cx, 30);
+        assert_eq!(keys.press(cx, key), (Has::View, Some("/40".into())));
+        assert_eq!(keys.rings(cx), [1, 1], "{key}");
+    }
+    // The same when the focus comes back in another way: a link that is out of sight is none for Enter,
+    // and the next Tab stays where the reader is.
+    keys.focus(cx, Has::Before);
+    keys.scroll(cx, -60);
+    keys.focus(cx, Has::View);
+    assert_eq!(keys.press(cx, "enter"), (Has::View, None));
+    assert_eq!(keys.told(cx), (vec![], vec!["enter".to_owned()]));
+    keys.scroll(cx, 30);
+    assert_eq!(keys.press(cx, "tab"), (Has::View, Some("/40".into())));
+    // Where every link is the other way there is nothing to show: it has the focus, and the next key
+    // goes on.
+    let lines = (0..60).map(|n| match n {
+        20 | 40 => link_line(&format!("/{n}")),
+        _ => DocBlock::text(format!("Line {n}")),
+    });
+    let keys = Keys::open(cx, Document::new().blocks(lines));
+    keys.focus(cx, Has::After);
+    assert_eq!(keys.press(cx, "shift-tab"), (Has::View, None));
+    assert_eq!(keys.press(cx, "shift-tab"), (Has::Before, None));
+    keys.scroll(cx, 60);
+    assert_eq!(keys.press(cx, "tab"), (Has::View, None));
+    assert_eq!(keys.press(cx, "tab"), (Has::After, None));
+    // A view with no room to show anything has none in view either, and the keyboard goes through it.
+    keys.between.update(cx, |b, cx| {
+        b.height = px(0.);
+        cx.notify();
+    });
+    keys.scroll(cx, -60);
+    keys.focus(cx, Has::Before);
+    for (key, link) in [
+        ("tab", "/20"),
+        ("tab", "/40"),
+        ("shift-tab", "/20"),
+        ("tab", "/40"),
+    ] {
+        assert_eq!(keys.press(cx, key), (Has::View, Some(link.into())));
+    }
+    assert_eq!(keys.press(cx, "tab"), (Has::After, None));
+}
+
+#[gpui_kit::test]
+fn a_step_asks_for_a_frame_and_a_key_that_does_nothing_does_not(cx: &mut TestAppContext) {
+    let keys = Keys::open(cx, with_links());
+    keys.focus(cx, Has::View);
+    // To the first link, to the next, and away from it.
+    assert!(!keys.draws(cx, "secondary-enter"));
+    assert!(keys.draws(cx, "tab"));
+    assert!(keys.draws(cx, "tab"));
+    assert!(!keys.draws(cx, "secondary-enter"));
+    assert!(keys.draws(cx, "shift-tab"));
+    assert_eq!(keys.press(cx, "shift-tab"), (Has::Before, None));
+    let leaves = |cx: &mut TestAppContext| {
+        let asked = |cx: &mut TestAppContext| keys.between.read_with(cx, |b, _| b.asked);
+        let before = asked(cx);
+        keys.view.update(cx, |v, cx| v.leave_link(cx));
+        asked(cx) - before
+    };
+    assert_eq!(leaves(cx), 0);
+    keys.press(cx, "tab");
+    assert_eq!(leaves(cx), 1);
+    // Past the last one it asks for the frame without a ring.
+    let doc = Document::new().block(link_line("/only"));
+    keys.view.update(cx, |v, cx| v.set_document(doc, cx));
+    keys.focus(cx, Has::View);
+    assert_eq!(keys.press(cx, "tab").1.as_deref(), Some("/only"));
+    assert!(keys.draws(cx, "tab"));
+}
+
+#[gpui_kit::test]
+fn keys_that_are_bound_twice_do_what_they_do_once(cx: &mut TestAppContext) {
+    let keys = Keys::open(cx, with_links());
+    cx.update(bind_keys);
+    keys.scroll(cx, 60);
+    assert_eq!(keys.press(cx, "tab"), (Has::View, Some("/59".into())));
+    // The last link lets the key go on, and it does not begin again with the first in view.
+    assert_eq!(keys.press(cx, "tab"), (Has::After, None));
+    // Keys that somebody cleared are bound again.
+    cx.update(|cx| {
+        cx.clear_key_bindings();
+        bind_keys(cx);
+    });
+    keys.focus(cx, Has::View);
+    assert_eq!(keys.press(cx, "tab"), (Has::View, Some("/59".into())));
+}
+
+#[gpui_kit::test]
+fn a_tab_that_nothing_takes_leaves_the_view_without_a_ring(cx: &mut TestAppContext) {
+    // A window with nothing but the view, and no Tab of its own.
+    let (handle, view) = open(
+        cx,
+        Document::new().blocks([link_line("/one"), link_line("/two")]),
+    );
+    let mut press = |key: &str| {
+        cx.update_window(any(handle), |_, w, cx| w.press(key, cx))
+            .unwrap();
+        view.read_with(cx, |v, _| v.keyboard_link_target().map(str::to_owned))
+    };
+    for _ in 0..2 {
+        assert_eq!(press("tab").as_deref(), Some("/one"));
+        assert_eq!(press("tab").as_deref(), Some("/two"));
+        assert_eq!(press("tab"), None);
+    }
+    assert_eq!(press("shift-tab").as_deref(), Some("/two"));
+}
+
+#[gpui_kit::test]
+fn the_ring_shows_while_the_view_has_the_focus(cx: &mut TestAppContext) {
+    let keys = Keys::open(cx, with_links());
+    assert_eq!(keys.rings(cx), [0, 0]);
+    keys.press(cx, "tab");
+    assert_eq!(keys.press(cx, "tab").1.as_deref(), Some("/2"));
+    assert_eq!(keys.rings(cx), [1, 1]);
+    // It is what has the focus that assistive technology is told is the document.
+    let document = keys.frame(cx, |w, _| w.find("document-flow"));
+    assert_eq!(document.role(), Some(gpui_kit::Role::Document));
+    assert_eq!(document.focused(), Some(true));
+    // Something else takes the focus: the keyboard is at that link still, when it is back.
+    keys.focus(cx, Has::After);
+    assert_eq!(keys.rings(cx), [0, 0]);
+    let link = |cx: &mut TestAppContext| {
+        (keys.view).read_with(cx, |v, _| v.keyboard_link_target().map(str::to_owned))
+    };
+    assert_eq!(link(cx).as_deref(), Some("/2"));
+    keys.focus(cx, Has::View);
+    assert_eq!(keys.rings(cx), [1, 1]);
+    // Also with Tab.
+    keys.focus(cx, Has::Before);
+    assert_eq!(keys.press(cx, "tab"), (Has::View, Some("/2".into())));
+    assert_eq!(keys.press(cx, "tab"), (Has::View, Some("/3".into())));
+}
+
+#[gpui_kit::test]
+fn enter_follows_the_link_with_the_ring_else_goes_to_the_next_match(cx: &mut TestAppContext) {
+    let keys = Keys::open(cx, with_links());
+    // Nothing to do for the view: each of the keys goes on.
+    keys.focus(cx, Has::View);
+    let idle = [
+        "enter",
+        "shift-enter",
+        "secondary-enter",
+        "secondary-g",
+        "secondary-shift-g",
+    ];
+    for key in idle {
+        assert_eq!(keys.press(cx, key), (Has::View, None));
+        assert_eq!(keys.told(cx), (vec![], vec![key.to_owned()]));
+    }
+    // A link has the ring: it is followed, and keeps it.
+    let two = || (Has::View, Some("/2".to_owned()));
+    keys.press(cx, "tab");
+    assert_eq!(keys.press(cx, "tab"), two());
+    assert_eq!(keys.press(cx, "enter"), two());
+    assert_eq!(keys.told(cx), (vec![clicked("/2", false)], vec![]));
+    assert_eq!(keys.press(cx, "secondary-enter"), two());
+    assert_eq!(keys.told(cx), (vec![clicked("/2", true)], vec![]));
+    // The same while something is searched for.
+    let find = FindOptions::default();
+    keys.view.update(cx, |v, cx| v.mark_find("Line", find, cx));
+    let current = |cx: &mut TestAppContext| {
+        keys.view
+            .read_with(cx, |v, _| v.flow().find_summary().current)
+    };
+    assert_eq!(keys.press(cx, "enter"), two());
+    assert_eq!(keys.told(cx), (vec![clicked("/2", false)], vec![]));
+    assert_eq!(current(cx), None);
+    // And without a ring Enter is for the matches.
+    keys.view.update(cx, |v, cx| v.leave_link(cx));
+    for (key, match_) in [
+        ("enter", 0),
+        ("enter", 1),
+        ("shift-enter", 0),
+        ("secondary-g", 1),
+    ] {
+        assert_eq!(keys.press(cx, key), (Has::View, None));
+        assert_eq!(current(cx), Some(match_), "{key}");
+        let (events, went_on) = keys.told(cx);
+        assert!(
+            matches!(events[..], [DocumentFlowEvent::FindUpdated(_)]),
+            "{events:?}"
+        );
+        assert!(went_on.is_empty(), "{went_on:?}");
+    }
+    keys.press(cx, "secondary-enter");
+    assert_eq!(keys.told(cx), (vec![], vec!["secondary-enter".to_owned()]));
+}
+
+#[gpui_kit::test]
+fn a_link_is_followed_once_while_its_key_is_down(cx: &mut TestAppContext) {
+    let keys = Keys::open(cx, with_links());
+    // Each time it comes, `held` says whether the system tells that it is held: not all do.
+    let hold = |cx: &mut TestAppContext, key: &str, held: bool| {
+        keys.frame(cx, |w, cx| {
+            w.key_down(key, false, cx);
+            for _ in 0..3 {
+                w.key_down(key, held, cx);
+            }
+        });
+        keys.told(cx)
+    };
+    let release = |cx: &mut TestAppContext, key: &str| keys.frame(cx, |w, cx| w.key_up(key, cx));
+    keys.press(cx, "tab");
+    for (key, split) in [("enter", false), ("secondary-enter", true)] {
+        for held in [true, false] {
+            assert_eq!(hold(cx, key, held), (vec![clicked("/1", split)], vec![]));
+            release(cx, key);
+        }
+    }
+    // Where the key goes up unheard: macOS does not tell it while command is held, and what else takes
+    // the focus hears of it.
+    assert_eq!(hold(cx, "secondary-enter", true).0, [clicked("/1", true)]);
+    keys.frame(cx, |w, cx| w.change_modifiers(Modifiers::shift(), cx));
+    keys.frame(cx, |w, cx| w.change_modifiers(Modifiers::default(), cx));
+    assert_eq!(hold(cx, "enter", true).0, [clicked("/1", false)]);
+    keys.focus(cx, Has::After);
+    release(cx, "enter");
+    keys.focus(cx, Has::View);
+    assert_eq!(hold(cx, "enter", true).0, [clicked("/1", false)]);
+    release(cx, "enter");
+    // Without a key, as from a menu, each time counts.
+    for _ in 0..2 {
+        keys.frame(cx, |w, cx| w.dispatch_action(Box::new(OpenLink), cx));
+        assert_eq!(keys.told(cx).0, [clicked("/1", false)]);
+    }
+    // For the next match it goes on.
+    keys.view.update(cx, |v, cx| {
+        v.leave_link(cx);
+        v.mark_find("Line", FindOptions::default(), cx);
+    });
+    hold(cx, "enter", true);
+    let found = keys.view.read_with(cx, |v, _| v.flow().find_summary());
+    assert_eq!(found.current, Some(3));
+}
+
+#[gpui_kit::test]
+fn a_press_and_escape_take_the_ring_away_and_nothing_else_does(cx: &mut TestAppContext) {
+    let keys = Keys::open(cx, with_links());
+    // On the text of line 6, which is no link, 10 px below the top of the window.
+    let plain = point(px(W / 2.), px(10. + 38. * 6. + 12.));
+    keys.view.update(cx, |v, cx| v.select_all(cx));
+    keys.told(cx);
+    let press = |cx: &mut TestAppContext, button| {
+        keys.frame(cx, |w, cx| {
+            let down = MouseDownEvent {
+                button,
+                position: plain,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            };
+            w.dispatch_event(down.to_platform_input(), cx);
+            let up = MouseUpEvent {
+                button,
+                position: plain,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+            };
+            w.dispatch_event(up.to_platform_input(), cx);
+        });
+        keys.view
+            .read_with(cx, |v, _| v.flow().keyboard_link().is_some())
+    };
+    for button in [MouseButton::Right, MouseButton::Middle, MouseButton::Left] {
+        // Going to a link says nothing of the selection, and is not told.
+        let selected = keys.view.read_with(cx, |v, _| v.selected_text());
+        assert!(selected.ends_with("Go to this"));
+        keys.focus(cx, Has::View);
+        assert_eq!(keys.press(cx, "tab").1.as_deref(), Some("/1"));
+        assert_eq!(keys.told(cx), (vec![], vec![]));
+        assert_eq!(keys.view.read_with(cx, |v, _| v.selected_text()), selected);
+        assert!(!press(cx, button), "{button:?}");
+        // Only the right one is told: it asks for a menu.
+        let (told, _) = keys.told(cx);
+        let menu = |e: &DocumentFlowEvent| matches!(e, DocumentFlowEvent::MenuAsked { .. });
+        let menus = told.iter().filter(|e| menu(e)).count();
+        assert_eq!(menus, usize::from(button == MouseButton::Right), "{told:?}");
+    }
+    assert_eq!(keys.press(cx, "tab").1.as_deref(), Some("/1"));
+    // Keys that scroll and select leave it where it is.
+    for key in ["down", "pagedown", "home", "secondary-a", "secondary-c"] {
+        assert_eq!(keys.press(cx, key).1.as_deref(), Some("/1"), "{key}");
+    }
+    assert_eq!(keys.press(cx, "escape"), (Has::View, None));
+    assert_eq!(keys.rings(cx), [0, 0]);
+    assert_eq!(keys.view.read_with(cx, |v, _| v.selected_text()), "");
+    // It takes the ring away also where nothing is selected, and without either it is for who is around.
+    assert_eq!(keys.press(cx, "tab").1.as_deref(), Some("/1"));
+    keys.told(cx);
+    assert_eq!(keys.press(cx, "escape"), (Has::View, None));
+    assert_eq!(keys.told(cx), (vec![], vec![]));
+    keys.press(cx, "escape");
+    assert_eq!(keys.told(cx), (vec![], vec!["escape".to_owned()]));
+}
+
+/// The key for a menu is about the link with the ring, whatever is selected, and the menu opens below its
+/// last line.
+#[gpui_kit::test]
+fn a_menu_asked_for_with_the_key_is_about_the_link_with_the_ring(cx: &mut TestAppContext) {
+    let long = "a link of so many words that it goes on ".repeat(8);
+    let spans = [InlineSpan::text("Go to "), InlineSpan::link("/long", &long)];
+    let doc = Document::new().blocks([link_line("/one"), DocBlock::paragraph(spans)]);
+    let keys = Keys::open(cx, doc);
+    keys.view.update(cx, |v, _| {
+        let flow = v.flow_mut();
+        flow.begin_selection(DocPos::new(0, 0), Granularity::Character);
+        flow.extend_selection(DocPos::new(0, 3));
+    });
+    let mut menus = Vec::new();
+    for (key, link) in [("tab", "/one"), ("tab", "/long")] {
+        assert_eq!(keys.press(cx, key).1.as_deref(), Some(link));
+        assert_eq!(keys.press(cx, "shift-f10").1.as_deref(), Some(link));
+        // Where the ground of its last line ends, on the left.
+        let ground = gpui_kit::Hsla::from(gpui_kit::rgba(Theme::default().colors.link_ground.0));
+        let corner = keys.frame(cx, |w, _| {
+            let scale = w.scale_factor();
+            let quads = w.painted_quads();
+            let mut lines = quads
+                .iter()
+                .filter(|q| q.background.as_solid() == Some(ground));
+            let last = lines.next_back().expect("it has the ring").bounds;
+            last.bottom_left().map(|at| px(at.as_f32() / scale))
+        });
+        let (told, _) = keys.told(cx);
+        let [DocumentFlowEvent::MenuAsked { position, link: of }] = &told[..] else {
+            panic!("{told:?}");
+        };
+        assert_eq!(of.as_deref(), Some(link));
+        assert!(
+            (position.x - corner.x).abs() < px(1.),
+            "{position:?}, {corner:?}"
+        );
+        assert!(
+            (position.y - corner.y).abs() < px(1.),
+            "{position:?}, {corner:?}"
+        );
+        menus.push(*position);
+    }
+    // The long one begins where the short one does, and its last line at the column's left.
+    assert!(menus[1].x < menus[0].x && menus[1].y > menus[0].y + px(60.));
+    assert_eq!(keys.view.read_with(cx, |v, _| v.selected_text()), "Go ");
+}
+
 // --- A text outside a document ---------------------------------------------------------------
 
 /// A paragraph `width` wide in a column, its link covered by a box that counts its clicks.
@@ -496,9 +1503,7 @@ struct Texts {
 
 impl Render for Texts {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        use gpui_kit::{
-            InteractiveElement as _, StatefulInteractiveElement as _, TestSupportExt as _,
-        };
+        use gpui_kit::{StatefulInteractiveElement as _, TestSupportExt as _};
         use rweb_flow::flat::style::{LINK, STRONG};
         let clicks = self.clicks.clone();
         let boxed = |id: &'static str, t: TextView| div().id(id).test_support().child(t);
@@ -600,4 +1605,123 @@ fn a_text_wraps_in_its_column_and_its_link_is_where_its_words_are(cx: &mut TestA
     })
     .unwrap();
     assert_eq!(clicks.get(), 2);
+}
+
+/// A text on two lines, code and a red box over a link in it, with what is marked in it.
+struct Marked {
+    views: TextViews,
+    /// Where each mark starts and ends.
+    marks: Vec<(u32, u32)>,
+    current: Option<usize>,
+    /// Where the current mark is, by where the text said to be.
+    told: std::rc::Rc<std::cell::RefCell<Vec<Bounds<Pixels>>>>,
+}
+
+const RED: u32 = 0xff0000ff;
+
+impl Render for Marked {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        use gpui_kit::TestSupportExt as _;
+        use rweb_flow::flat::style::{CODE, LINK};
+        let told = self.told.clone();
+        let current = self.current.and_then(|c| self.marks.get(c)).copied();
+        let to_px = |l: Lu| px(l.to_px());
+        let runs = [("One ", 0), ("code", CODE), ("\n", 0), ("link", LINK)];
+        let text = TextView::new(&self.views, None, runs)
+            .over(3, |_, s| {
+                let red = div().w(s.width).h(s.height).bg(gpui_kit::rgba(RED));
+                red.into_any_element()
+            })
+            .marks(self.marks.iter().map(|m| m.0..m.1), self.current)
+            .on_placed(move |text, at, _, _| {
+                let first = current.and_then(|(from, to)| text.rects(from..to).first().copied());
+                told.borrow_mut().extend(first.map(|r| {
+                    let place = at + point(to_px(r.x), to_px(r.y));
+                    Bounds::new(place, size(to_px(r.w), to_px(r.h)))
+                }));
+            });
+        let text = div().id("text").test_support().child(text);
+        div().p(px(20.)).flex().child(text)
+    }
+}
+
+#[gpui_kit::test]
+fn a_text_shows_its_marks_and_says_where_the_current_one_is(cx: &mut TestAppContext) {
+    let told = std::rc::Rc::<std::cell::RefCell<Vec<Bounds<Pixels>>>>::default();
+    let t = told.clone();
+    let handle = cx.open_window(size(px(W), px(H)), move |window, _| Marked {
+        views: TextViews::new(window),
+        marks: Vec::new(),
+        current: None,
+        told: t,
+    });
+    let any: AnyWindowHandle = handle.into();
+    let colors = Theme::default().colors;
+    // Where the text is, its boxes from back to front, and where the current mark was said to be.
+    let draw = |cx: &mut TestAppContext, marks: &[(u32, u32)], current| {
+        let marks = marks.to_vec();
+        let set = handle.update(cx, |m, _, cx| {
+            (m.marks, m.current) = (marks, current);
+            cx.notify();
+        });
+        set.unwrap();
+        cx.update_window(any, |_, w, cx| {
+            told.borrow_mut().clear();
+            w.render_frame(cx);
+            let scale = w.scale_factor();
+            let quads: Vec<_> = (w.painted_quads().into_iter())
+                .filter_map(|q| Some((q.background.as_solid()?, q.bounds)))
+                .collect();
+            let last = told.borrow().last().map(|at| at.scale(scale));
+            (w.find("text").bounds(), quads, last)
+        })
+        .unwrap()
+    };
+    let hsla = |c: Color| gpui_kit::Hsla::from(gpui_kit::rgba(c.0));
+    let of = |quads: &[(gpui_kit::Hsla, _)]| quads.iter().map(|(c, _)| *c).collect::<Vec<_>>();
+    let (unmarked, quads, at) = draw(cx, &[], Some(0));
+    let (red, code) = (gpui_kit::rgba(RED).into(), hsla(colors.code_background));
+    let (current, other) = (hsla(colors.find_current), hsla(colors.find_match));
+    let line = hsla(colors.link);
+    assert_eq!((of(&quads), at), (vec![red, code, line], None));
+    // From the code on the first line over the end of it, and the link: over the backgrounds and
+    // what lies over the text, and nothing moves.
+    let marks = [(4, 9), (9, 13)];
+    let (marked, quads, at) = draw(cx, &marks, Some(1));
+    assert_eq!(marked, unmarked);
+    assert_eq!(of(&quads), [red, code, other, current, line]);
+    let bounds = |c| quads.iter().find(|q| q.0 == c).unwrap().1;
+    assert_eq!(
+        (bounds(code), bounds(red)),
+        (bounds(other), bounds(current))
+    );
+    // It is told in the window, whatever the text is in (boxes are drawn at whole pixels).
+    let is_at = |at: Option<Bounds<gpui_kit::ScaledPixels>>, drawn: Bounds<_>| {
+        let at = at.unwrap();
+        let near = |a: Point<gpui_kit::ScaledPixels>, b: Point<_>| {
+            (a.x - b.x).0.abs() <= 1. && (a.y - b.y).0.abs() <= 1.
+        };
+        assert!(near(at.origin, drawn.origin), "{at:?} {drawn:?}");
+        assert!(
+            near(at.bottom_right(), drawn.bottom_right()),
+            "{at:?} {drawn:?}"
+        );
+    };
+    is_at(at, bounds(current));
+    assert!(bounds(current).top() > bounds(other).top());
+    // One on two lines is where it begins.
+    let (_, quads, at) = draw(cx, &[(0, 13)], Some(0));
+    let first = quads.iter().find(|q| q.0 == current).unwrap().1;
+    assert_eq!(of(&quads).iter().filter(|c| **c == current).count(), 2);
+    is_at(at, first);
+    // Nothing is told without a current mark, or of one that the text does not have.
+    for current in [None, Some(2)] {
+        let (_, quads, at) = draw(cx, &marks, current);
+        let expected = [red, code, other, other, line];
+        assert_eq!((of(&quads), at), (expected.to_vec(), None));
+    }
+    for past in [(10, 14), (40, 50)] {
+        let (_, quads, at) = draw(cx, &[past], Some(0));
+        assert_eq!((of(&quads), at), (vec![red, code, line], None), "{past:?}");
+    }
 }

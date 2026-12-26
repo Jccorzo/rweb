@@ -507,6 +507,9 @@ pub(super) enum Said {
     Modal,
     /// It is not there, with all that is in it.
     Hidden,
+    /// What it says is read out when it is something else, wherever the user is: its label, and its value,
+    /// which macOS takes.
+    Live,
 }
 
 /// An element, as it is, with more said of it to assistive technology.
@@ -539,6 +542,7 @@ impl<E: Element> Element for Told<E> {
         match self.said {
             Said::Modal => Some(Role::Dialog),
             Said::Hidden => Some(Role::Group),
+            Said::Live => Some(Role::Status),
         }
     }
 
@@ -547,6 +551,7 @@ impl<E: Element> Element for Told<E> {
         match self.said {
             Said::Modal => node.set_modal(),
             Said::Hidden => node.set_hidden(),
+            Said::Live => node.set_live(accesskit::Live::Polite),
         }
     }
 

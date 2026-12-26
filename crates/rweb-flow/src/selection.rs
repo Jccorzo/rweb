@@ -22,7 +22,7 @@ use core::cmp::Ordering;
 
 use rweb::doc::{DocBlock, Document};
 
-use crate::flat::{DocIndex, clip_block, plain_text};
+use crate::flat::{DocIndex, SegmentKind, clip_block, moved_block, plain_text_of};
 use crate::units::Lu;
 
 /// A position in a document: a block and a byte offset into its text, on a grapheme boundary.
@@ -200,24 +200,22 @@ impl Selection {
         let Self::Active { range, unit, .. } = self else {
             return;
         };
-        let touches = |p: DocPos| old.contains(&p.block);
-        if touches(range.anchor)
-            || touches(range.focus)
-            || touches(unit.anchor)
-            || touches(unit.focus)
-        {
-            *self = Self::None;
-            return;
-        }
-        let shift = |p: &mut DocPos| {
-            if p.block >= old.end {
-                p.block = p.block - old.len() + new_len;
+        let ends = [
+            &mut range.anchor,
+            &mut range.focus,
+            &mut unit.anchor,
+            &mut unit.focus,
+        ];
+        let mut stays = true;
+        for p in ends {
+            match moved_block(p.block, &old, new_len) {
+                Some(block) => p.block = block,
+                None => stays = false,
             }
-        };
-        shift(&mut range.anchor);
-        shift(&mut range.focus);
-        shift(&mut unit.anchor);
-        shift(&mut unit.focus);
+        }
+        if !stays {
+            *self = Self::None;
+        }
     }
 }
 
@@ -252,6 +250,19 @@ fn unit_at(index: &DocIndex, pos: DocPos, granularity: Granularity) -> Selection
 
 /// The plain text of `range`. See the module documentation.
 pub fn copy_text(index: &DocIndex, range: SelectionRange) -> String {
+    text_of(index, range, |_| true)
+}
+
+/// The words of `range`: its plain text without the descriptions of images, which show only in the
+/// place of one that is not there. Empty when that is all it covers.
+pub fn passage_text(index: &DocIndex, range: SelectionRange) -> String {
+    text_of(index, range, |kind| {
+        !matches!(kind, SegmentKind::ImageAlt { .. })
+    })
+}
+
+/// The plain text of the segments of `range` whose kind `take` takes.
+fn text_of(index: &DocIndex, range: SelectionRange, take: impl Fn(SegmentKind) -> bool) -> String {
     let mut out = String::new();
     let (s, e) = (range.start(), range.end());
     let blocks = index.blocks.iter().enumerate();
@@ -261,7 +272,7 @@ pub fn copy_text(index: &DocIndex, range: SelectionRange) -> String {
         };
         let before = out.len();
         let mut piece = String::new();
-        plain_text(block, r, &mut piece);
+        plain_text_of(block, r, &take, &mut piece);
         if piece.is_empty() {
             continue;
         }

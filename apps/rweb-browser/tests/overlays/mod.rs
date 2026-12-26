@@ -500,7 +500,7 @@ async fn what_shows_over_a_page_stays_beside_the_browser_s_own_controls(cx: &mut
         near(after.top(), before.top() - px(20.)),
         "{after:?} {before:?}"
     );
-    toggle(&h, cx);
+    h.toggle_devtools(cx);
     h.frame(cx, |w, _| assert!(w.try_find("devtools-stats").is_none()));
     assert_eq!(open_now(&h, cx), ["must"], "the page heard of none of it");
 }

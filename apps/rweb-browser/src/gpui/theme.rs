@@ -15,16 +15,24 @@ use gpui_kit::{
     size,
 };
 
+use crate::bsp::TILE_BORDER_PX;
 use crate::header::{BUTTON_PX, INSET_PX};
 
 /// How high the bar is while it is above or below the stage, in pixels.
 pub(super) const BAR_PX: f32 = 40.0;
 
-/// How wide it is while it is a rail left or right of the stage, in pixels.
-pub(super) const RAIL_PX: f32 = 210.0;
+/// How high the find row is, in pixels.
+pub(super) const FIND_PX: f32 = 36.0;
+
+/// How wide the bar is while it is a rail left or right of the stage, in pixels.
+pub(super) const RAIL_PX: f32 = crate::desks::RAIL_PX;
 
 /// How high the header of a square is, in pixels.
 pub(super) const HEADER_PX: f32 = 34.0;
+
+/// How high a square is at least for what its page asks to be answered there, in pixels: below its header
+/// an answer shows whole.
+pub(super) const ASKING_PX: f32 = HEADER_PX + 2.0 * TILE_BORDER_PX + 26.0;
 
 /// How high the devtools drawer is where there is room for it, in pixels.
 pub(super) const DEVTOOLS_PX: f32 = 300.0;
@@ -157,6 +165,15 @@ where
         .on_any_mouse_down(|_, window, _| window.prevent_default())
         .border_1()
         .cursor_pointer()
+}
+
+/// Has `line` be what it `says` in words to who cannot see it. Without a role nobody is told of it, and a label
+/// is called what its value is.
+pub(super) fn told<E: StatefulInteractiveElement>(line: E, says: impl Into<SharedString>) -> E {
+    let says = says.into();
+    line.role(Role::Label)
+        .aria_label(says.clone())
+        .aria_value(says)
 }
 
 /// Has `button` do what it `does` for assistive technology too, wherever it is. GPUI presses it for that with

@@ -190,7 +190,7 @@ async fn before_a_title_stands_whose_page_it_is(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
     let h = open(cx, Rc::new(server.clone()));
     let tab = active(&h, cx);
-    let icon = |h: &Harness, cx: &mut TestAppContext| on(h, cx, tab, "pill-icon");
+    let icon = |h: &Harness, cx: &mut TestAppContext| on(h, cx, tab, "pill-place");
     assert_eq!(icon(&h, cx), None, "a blank tab is nobody's");
     for (origin, letter) in [
         ("https://www.shop.test", "S"),

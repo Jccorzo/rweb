@@ -237,7 +237,7 @@ impl Site {
                     async move {
                         let mut b = hyper::Response::builder().status(reply.status);
                         for (n, v) in &reply.headers {
-                            b = b.header(n, v);
+                            b = b.header(n, v.as_bytes());
                         }
                         Ok::<_, std::convert::Infallible>(
                             b.body(axum::body::Body::from(reply.body)).unwrap(),
@@ -269,6 +269,18 @@ impl Site {
     /// Answers `path` with the same `reply` every time.
     pub fn answer(&self, path: &str, reply: Reply) {
         self.route(path, move |_| reply.clone());
+    }
+
+    /// Answers `path` with `reply` when what this returns is dropped, and not before: an answer from this
+    /// computer can be there as soon as it is asked for.
+    pub fn answer_later(&self, path: &str, reply: Reply) -> std::sync::mpsc::Sender<()> {
+        let (hold, held) = std::sync::mpsc::channel();
+        let held = Mutex::new(held);
+        self.route(path, move |_| {
+            let _ = held.lock().unwrap().recv();
+            reply.clone()
+        });
+        hold
     }
 
     /// `origin` + `target`.

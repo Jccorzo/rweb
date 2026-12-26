@@ -46,6 +46,8 @@ futures-core.workspace = true
 # Markdown, which the document view draws.
 serde_json.workspace = true
 pulldown-cmark.workspace = true
+# The icons of the sites in the tabs: an ICO holds pictures as PNG or as BMP.
+image = { workspace = true, features = ["ico"] }
 tokio = { workspace = true, features = ["rt", "net", "time", "sync", "macros"] }
 gpui-kit = { workspace = true, optional = true }
 

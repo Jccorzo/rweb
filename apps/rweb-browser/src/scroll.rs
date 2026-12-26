@@ -42,6 +42,9 @@ pub const LINE: Lu = Lu::whole_px(24);
 /// How much of what is around an element that got the focus is brought into view with it.
 const AROUND: Lu = Lu::whole_px(8);
 
+/// How far a place in the window may be off: a frame draws at whole pixels.
+const ROUNDED: Lu = Lu::whole_px(1);
+
 /// What scrolls: the page, or a scroll container in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum AreaId {
@@ -605,6 +608,33 @@ impl Scrolls {
             };
         }
         moved
+    }
+
+    /// Whether all of what the last frame drew at `rect`, inside the areas `within`, shows in each of
+    /// them.
+    pub fn shows(&self, rect: Rect, within: &[AreaId]) -> bool {
+        within.iter().filter_map(|a| self.area(*a)).all(|a| {
+            let ((from, to), (first, last)) = (along(rect, a.axis), along(a.view, a.axis));
+            from >= first - ROUNDED && to <= last + ROUNDED
+        })
+    }
+
+    /// From which height in the window on the lines of a text are ahead of the reader, which the last
+    /// frame drew at `rect` inside the areas `within`. One they have scrolled past begins above the view
+    /// of one of these. `None` when they are past all of the text: it ends above such a view, or before
+    /// it from side to side.
+    pub fn ahead(&self, rect: Rect, within: &[AreaId]) -> Option<Lu> {
+        let mut from = rect.y;
+        for a in within.iter().filter_map(|a| self.area(*a)) {
+            let (first, _) = along(a.view, a.axis);
+            if along(rect, a.axis).1 <= first {
+                return None;
+            }
+            if a.axis == Axis::Vertical {
+                from = from.max(first - ROUNDED);
+            }
+        }
+        Some(from)
     }
 
     /// Where the content of the page is in the window by the last layout, from its top to its bottom, however
@@ -1215,6 +1245,59 @@ mod tests {
         s.sync(&tree(&again.replace("horizontal", "vertical")), &NONE, true);
         s.laid(AreaId::Node(id(9)), rect(10, 60, 200, 50), px(300));
         assert_eq!(s.offset(AreaId::Node(id(9))), px(0));
+    }
+
+    /// A page area at (0, 50) with 300 pixels to see, and in it a container that scrolls up and down, at
+    /// 100 with 100 pixels, and one from side to side, at (10, 220) with 200.
+    fn areas() -> (Scrolls, AreaId, AreaId) {
+        let mut s = Scrolls::new();
+        let ops = "create 2 scroll fallback=box\nset 2 max_height=100px\ninsert 1 0 2\n\
+                   create 3 scroll fallback=box\nset 3 scroll_axis=horizontal\ninsert 1 1 3\n";
+        s.sync(&tree(ops), &NONE, true);
+        let (up, side) = (AreaId::Node(id(2)), AreaId::Node(id(3)));
+        s.laid(AreaId::Page, rect(0, 50, 400, 300), px(1000));
+        s.laid(up, rect(10, 100, 200, 100), px(500));
+        s.laid(side, rect(10, 220, 200, 50), px(500));
+        (s, up, side)
+    }
+
+    #[test]
+    fn the_lines_ahead_of_the_reader_begin_in_the_view_or_below() {
+        let (s, up, side) = areas();
+        let page = [AreaId::Page];
+        // Above the view, and ending where that begins.
+        assert_eq!(s.ahead(rect(10, -40, 50, 20), &page), None);
+        assert_eq!(s.ahead(rect(10, 30, 50, 20), &page), None);
+        // Begun above it: from where the view begins, but for what is lost in rounding.
+        let view = px(50) - ROUNDED;
+        assert_eq!(s.ahead(rect(10, 31, 50, 200), &page), Some(view));
+        assert_eq!(s.ahead(rect(10, 50, 50, 20), &page), Some(px(50)));
+        assert_eq!(s.ahead(rect(10, 5000, 50, 20), &page), Some(px(5000)));
+        // In a container too, where that is in view itself.
+        let within = [up, AreaId::Page];
+        assert_eq!(s.ahead(rect(10, 70, 50, 20), &within), None);
+        let view = px(100) - ROUNDED;
+        assert_eq!(s.ahead(rect(10, 70, 50, 200), &within), Some(view));
+        // The page went past one that its container has not come to yet.
+        assert_eq!(s.ahead(rect(10, 20, 50, 20), &within), None);
+        // One that is cut from side to side begins where it does.
+        let within = [side, AreaId::Page];
+        assert_eq!(s.ahead(rect(-60, 230, 60, 20), &within), None);
+        assert_eq!(s.ahead(rect(-60, 230, 80, 20), &within), Some(px(230)));
+    }
+
+    #[test]
+    fn what_shows_does_so_in_every_area_it_is_in() {
+        let (s, up, side) = areas();
+        let page = [AreaId::Page];
+        assert!(s.shows(rect(10, 50, 50, 20), &page));
+        assert!(s.shows(rect(10, 330, 50, 20), &page));
+        assert!(!s.shows(rect(10, 45, 50, 20), &page));
+        assert!(!s.shows(rect(10, 335, 50, 20), &page));
+        assert!(!s.shows(rect(10, 45, 50, 400), &page));
+        assert!(!s.shows(rect(10, 190, 50, 20), &[up, AreaId::Page]));
+        assert!(s.shows(rect(10, 230, 50, 20), &[side, AreaId::Page]));
+        assert!(!s.shows(rect(190, 230, 50, 20), &[side, AreaId::Page]));
     }
 
     #[test]

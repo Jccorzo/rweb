@@ -17,14 +17,18 @@
 //!
 //! A paragraph or heading is one text of the document engine ([`TextView`]): its runs wrap as
 //! one flow. A link in it, or a box that is one, is the browser's: a click or Enter follows it
-//! as a document's link is followed (`BrowserWindow::follow_link`), the pointer resting on it
-//! fetches it ahead, and the page is sent nothing. An image has its box from its first frame,
-//! and shows in it its pixels or, when it cannot, the text that stands for it.
+//! as a document's link is followed (`BrowserWindow::follow`), the pointer resting on it
+//! fetches it ahead, the right button opens its menu (`about.rs`), and the page is sent nothing. An
+//! image has its box from its first frame, and shows in it its pixels or, when it cannot, the text that
+//! stands for it.
 //!
 //! A scroll container is a box around an `Area`, and a long list the rows it holds with empty
 //! room between them for the others, so each is at its place among all the list has
 //! ([`crate::scroll`]). What the list says of the rows it does not hold is drawn only when
 //! nobody answers for them.
+//!
+//! While find is open every text the page shows ([`PageFrame::shown_texts`]) has the marks of what was
+//! found in it, all through one function (`Page::shown_text`).
 //!
 //! What can be clicked can be reached with Tab, in tree order, and pressed with Enter or
 //! Space; disabled controls are skipped.
@@ -50,8 +54,8 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, BoxShadow, Context, ElementId, Entity, EntityInputHandler as _, FocusHandle,
-    Focusable as _, FontWeight, ObjectFit, Role, SharedString, StyleRefinement, Subscription,
-    TestSupportExt as _, WeakEntity, Window, canvas, div, img, px, rgba,
+    Focusable as _, FontWeight, MouseButton, ObjectFit, Role, SharedString, StyleRefinement,
+    Subscription, TestSupportExt as _, WeakEntity, Window, canvas, div, img, px, rgba,
 };
 use rweb_flow::flat::style as text_style;
 use rweb_flow::gpui::{TextView, TextViews};
@@ -63,8 +67,10 @@ use rweb_view::vocab::{Side, SideAlign, TextAlign};
 use rweb_view::{Action, ControlValue, Node, NodeId, Tree};
 
 use super::images::{Look, PageImages};
+use super::marks::{Marks, Words};
 use super::overlay::{Layer, Overs, Said, SharedTips, Tipped, Told, Where};
 use super::scroll::{Area, Around, PageFocus, PageScrolls, to_px};
+use crate::find::PageFind;
 use crate::page::{
     BoxStyle, Draw, Flow, Justify, PageFrame, RunLooks, StateLooks, columns, draw, item_mark, runs,
     text_under,
@@ -410,6 +416,8 @@ pub(super) struct Drawn<'a> {
     pub(super) tips: &'a SharedTips,
     /// The node whose tooltip shows, if it has one.
     pub(super) tip: Option<NodeId>,
+    /// What find found in it, and where it is in that, while find is open.
+    pub(super) found: Option<&'a PageFind>,
 }
 
 /// A page's elements.
@@ -449,6 +457,7 @@ pub(super) fn element(
             .filter(|(_, o)| o.kind != OverlayKind::Dialog)
             .flat_map(|(_, o)| [o.anchor, o.opener])
             .collect(),
+        marks: (drawn.found).map(|found| Marks::new(found, drawn.scrolls)),
     };
     if let Some(root) = tree.root() {
         page.node(tree, root, &mut out);
@@ -485,6 +494,8 @@ struct Page<'a> {
     modal: Option<NodeId>,
     /// What the popovers and menus that are open are beside, and what opened them.
     noted: BTreeSet<NodeId>,
+    /// What find marks, while it is open.
+    marks: Option<Marks<'a>>,
 }
 
 impl Page<'_> {
@@ -522,6 +533,29 @@ impl Page<'_> {
         }
     }
 
+    /// The text field `field`, which has a menu of its own: the right button opens none of the page there.
+    /// It is a function of its own for the stack, as those that draw the blocks of a text.
+    fn with_own_menu(&self, field: AnyElement) -> gpui_kit::Div {
+        let tab = self.tab;
+        let pressed = self
+            .cx
+            .listener(move |w, _, _, _| w.right_pressed_on(tab, None));
+        div()
+            .flex_1()
+            .min_w_0()
+            .on_mouse_down(MouseButton::Right, pressed)
+            .child(field)
+    }
+
+    /// The text of node `id`, which the page shows. Each that [`PageFrame::shown_texts`] tells of is
+    /// drawn through here and no other text is, so what is counted is what is marked.
+    fn shown_text(&self, id: NodeId, words: Words) -> AnyElement {
+        match &self.marks {
+            Some(marks) => marks.on(id, words),
+            None => words.element(),
+        }
+    }
+
     fn around(&self) -> Around {
         Around {
             scrolls: self.drawn.scrolls.clone(),
@@ -536,13 +570,14 @@ impl Page<'_> {
             return;
         }
         let looks = StateLooks::of(n);
-        let tab = self.tab;
-        let cx = self.cx;
         let children = |out: &mut Vec<AnyElement>| {
             for &c in n.children() {
                 self.node(tree, c, out);
             }
         };
+        // It calls itself for each level of a page, and the page says how many there are. A stack that is
+        // full ends the browser, with nothing left to say why. So every kind that takes more than a few
+        // words is drawn by a function of its own, whose room is not held while the levels below are drawn.
         match draw(n) {
             Draw::Runs(style, heading) => {
                 let d = self.text(tree, n, id, &style, heading);
@@ -551,67 +586,19 @@ impl Page<'_> {
             Draw::Link { style, href } => {
                 let mut kids = Vec::with_capacity(n.children().len());
                 children(&mut kids);
-                let name = match n.props().label() {
-                    Some(label) => label.to_owned(),
-                    None => text_under(tree, id),
-                };
-                let d = styled(div(), &style)
-                    .relative()
-                    .id(element_id(n, id))
-                    .test_support()
-                    .children(kids);
-                let d = in_states(self.focus(n, id).on(keyed(d, n), true), &looks, false);
-                out.push(self.link(tree, id, href, name).on(d).into_any_element());
+                out.push(self.link_box(tree, n, id, &style, href, kids));
             }
             Draw::Image {
                 style,
                 src,
-                size: (width, height),
+                size,
                 alt,
-            } => {
-                let name = n.props().label().unwrap_or(alt);
-                let mut d = styled(div(), &style)
-                    .id(element_id(n, id))
-                    .test_support()
-                    .flex_none()
-                    .w(px(width as f32))
-                    .max_w_full()
-                    .h(px(height as f32))
-                    .overflow_hidden();
-                if !name.is_empty() {
-                    d = d
-                        .role(Role::Image)
-                        .aria_label(SharedString::from(name.to_owned()));
-                }
-                let d = in_states(d, &looks, false);
-                out.push(match self.drawn.images.look(src) {
-                    Look::Coming => d.into_any_element(),
-                    Look::Pixels(image) => d
-                        .child(
-                            img(image)
-                                .object_fit(ObjectFit::Contain)
-                                .size_full()
-                                .id("rweb-pixels")
-                                .test_support(),
-                        )
-                        .into_any_element(),
-                    Look::Alt => d
-                        .child(
-                            div()
-                                .id("rweb-alt")
-                                .test_support()
-                                .child(SharedString::from(alt.to_owned())),
-                        )
-                        .into_any_element(),
-                });
-            }
+            } => out.push(self.image(n, id, &style, src, size, alt)),
             Draw::Text(t) => out.push(
                 div()
-                    .child(SharedString::from(t.to_owned()))
+                    .child(self.shown_text(id, Words::plain(t)))
                     .into_any_element(),
             ),
-            // The blocks of a text are drawn by functions of their own, so that this one, which
-            // calls itself for each level of a page, stays small on the stack.
             Draw::Picture { style, src, alt } => out.push(self.picture(n, id, &style, src, alt)),
             Draw::Code(style, code) => out.push(self.code_block(n, id, &style, code)),
             Draw::Items { style, start } => out.push(self.items(tree, n, id, &style, start)),
@@ -642,77 +629,16 @@ impl Page<'_> {
             } => {
                 let mut kids = Vec::with_capacity(n.children().len());
                 children(&mut kids);
-                let mut d = self.button(tree, n, id, &style, disabled || pending, kids);
-                if pending {
-                    // Busy: shown so, and it takes no click.
-                    d = d.child(div().pl(px(6.)).child("…"));
-                }
-                out.push(d.into_any_element());
+                out.push(self.button_box(tree, n, id, &style, (disabled, pending), kids));
             }
             Draw::Disclosure { style, disabled } => {
                 let mut kids = Vec::with_capacity(n.children().len());
                 children(&mut kids);
-                let open = self.frame.shown(id) == Some(ControlValue::Checked(true));
-                let d = self.button(tree, n, id, &style, disabled, kids);
-                out.push(d.aria_expanded(open).into_any_element());
+                out.push(self.disclosure(tree, n, id, &style, disabled, kids));
             }
             Draw::Input {
                 style, required, ..
-            } => {
-                // What assistive technology calls it: the mark beside it says the same.
-                let name = n.props().label().map(|label| {
-                    SharedString::from(if required {
-                        format!("{label}, required")
-                    } else {
-                        label.to_owned()
-                    })
-                });
-                let held = self.drawn.inputs.fields.get(&id);
-                let field: AnyElement = match held.map(|held| &held.field) {
-                    Some(Field::Line(s)) => match name {
-                        Some(name) => Input::new(s).aria_label(name).into_any_element(),
-                        None => Input::new(s).into_any_element(),
-                    },
-                    Some(Field::Lines(s)) => {
-                        let t = Textarea::new(s).h(px(72.));
-                        let t = match name {
-                            Some(name) => t.aria_label(name),
-                            None => t,
-                        };
-                        // Tab leaves the field, as it leaves any control: the text field's
-                        // own answer is to type one.
-                        div()
-                            .capture_action(|_: &IndentInline, window, cx| {
-                                cx.stop_propagation();
-                                window.focus_next(cx);
-                            })
-                            .capture_action(|_: &OutdentInline, window, cx| {
-                                cx.stop_propagation();
-                                window.focus_prev(cx);
-                            })
-                            .child(t)
-                            .into_any_element()
-                    }
-                    // Not made yet (the frame before the fields are synced): its text.
-                    None => div()
-                        .child(SharedString::from(n.text().unwrap_or("").to_owned()))
-                        .into_any_element(),
-                };
-                let mut d = styled(div(), &style)
-                    .id(element_id(n, id))
-                    .test_support()
-                    .flex()
-                    .flex_row()
-                    .gap(px(4.))
-                    .child(div().flex_1().min_w_0().child(field));
-                if required {
-                    d = d.child(div().text_color(rgba(crate::page::ALERT_TEXT)).child("*"));
-                }
-                // The focus is the field's in it, and a text input always shows it.
-                let focused = self.frame.controls().focus().node() == Some(id);
-                let d = lay_if(self.focus(n, id).noted(d), focused, &looks.focus);
-                out.push(in_states(d, &looks, false).into_any_element());
-            }
+            } => out.push(self.input(n, id, &style, required)),
             Draw::Check {
                 style,
                 switch,
@@ -720,159 +646,13 @@ impl Page<'_> {
             } => {
                 let mut kids = Vec::with_capacity(n.children().len());
                 children(&mut kids);
-                let checked = matches!(self.frame.shown(id), Some(ControlValue::Checked(true)));
-                if item(tree, id).is_some() {
-                    out.push(self.check_item(n, id, &style, checked, disabled, kids));
-                    return;
-                }
-                let mark = ElementId::NamedInteger("rweb-check".into(), u64::from(id.get()));
-                let name = SharedString::from(match n.props().label() {
-                    Some(label) => label.to_owned(),
-                    None => text_under(tree, id),
-                });
-                // The mark takes the focus and the keys; a click on it is not also one on the
-                // row around it.
-                let flip = cx.listener(move |this, _: &bool, _, cx| {
-                    cx.stop_propagation();
-                    this.click_page(tab, id, cx);
-                });
-                let mark: AnyElement = if switch {
-                    Switch::new(mark)
-                        .checked(checked)
-                        .disabled(disabled)
-                        .accessibility_label(name)
-                        .on_click(flip)
-                        .into_any_element()
-                } else {
-                    Checkbox::new(mark)
-                        .checked(checked)
-                        .disabled(disabled)
-                        .accessibility_label(name)
-                        .on_click(flip)
-                        .into_any_element()
-                };
-                let mut d = styled(div(), &style)
-                    .id(element_id(n, id))
-                    .test_support()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(self.focus(n, id).around(mark))
-                    .children(kids);
-                if !disabled {
-                    d = d
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| this.click_page(tab, id, cx)));
-                }
-                let d = lay_if(d, self.focus_shows_in(tree, id), &looks.focus);
-                out.push(in_states(d, &looks, false).into_any_element());
+                out.push(self.check(tree, n, id, &style, (switch, disabled), kids));
             }
             Draw::List {
                 style,
                 select,
                 disabled,
-            } => {
-                let chosen = match self.frame.shown(id) {
-                    Some(ControlValue::Chosen(c)) => c,
-                    _ => None,
-                };
-                let mut rows = Vec::with_capacity(n.children().len());
-                for &c in n.children() {
-                    let Some(o) = tree.get(c) else { continue };
-                    let Draw::Option {
-                        label,
-                        value,
-                        disabled: off,
-                    } = draw(o)
-                    else {
-                        continue;
-                    };
-                    let on = chosen.as_deref() == Some(value);
-                    let off = off || disabled;
-                    let label = SharedString::from(label.to_owned());
-                    let mut row = div()
-                        .id(ElementId::NamedInteger(
-                            "rweb-option".into(),
-                            u64::from(c.get()),
-                        ))
-                        .test_support()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.))
-                        .px(px(6.))
-                        .py(px(2.));
-                    let choose =
-                        move |this: &mut BrowserWindow,
-                              value: &str,
-                              cx: &mut Context<BrowserWindow>| {
-                            let action = Action::Choose {
-                                node: id,
-                                value: value.to_owned(),
-                            };
-                            this.act_page(tab, action, cx);
-                        };
-                    row = if select {
-                        let row = row
-                            .role(Role::ListBoxOption)
-                            .aria_label(label.clone())
-                            .aria_selected(on)
-                            .child(label);
-                        let row = if on { row.bg(rgba(0xd6e4_ffff)) } else { row };
-                        if off {
-                            row
-                        } else {
-                            self.focus(o, c).on(row, true)
-                        }
-                    } else {
-                        let mark = ElementId::NamedInteger("rweb-radio".into(), u64::from(c.get()));
-                        let mut mark = Radio::new(mark)
-                            .checked(on)
-                            .disabled(off)
-                            .accessibility_label(label.clone());
-                        if !off {
-                            let value = value.to_owned();
-                            mark = mark.on_click(cx.listener(move |this, _: &bool, _, cx| {
-                                cx.stop_propagation();
-                                choose(this, &value, cx);
-                            }));
-                        }
-                        row.child(self.focus(o, c).around(mark)).child(label)
-                    };
-                    if off {
-                        row = row.opacity(0.55);
-                    } else {
-                        let value = value.to_owned();
-                        row = row
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| choose(this, &value, cx)));
-                    }
-                    rows.push(row.into_any_element());
-                }
-                let mut d = styled(div(), &style)
-                    .id(element_id(n, id))
-                    .test_support()
-                    .role(if select {
-                        Role::ListBox
-                    } else {
-                        Role::RadioGroup
-                    })
-                    .flex()
-                    .flex_col();
-                if select {
-                    d = d
-                        .border(px(1.))
-                        .rounded(px(4.))
-                        .border_color(rgba(0x8a8a_8aff));
-                }
-                if let Some(label) = n.props().label() {
-                    d = d.aria_label(SharedString::from(label.to_owned()));
-                }
-                let shows = select && self.focus_shows_in(tree, id);
-                let d = lay_if(d.children(rows), shows, &looks.focus);
-                out.push(in_states(d, &looks, false).into_any_element());
-            }
+            } => out.push(self.list(tree, n, id, &style, (select, disabled))),
             Draw::Scroll {
                 style,
                 content,
@@ -899,10 +679,346 @@ impl Page<'_> {
             // Drawn by their list; an option elsewhere cannot be in a tree.
             Draw::Option { label, .. } => out.push(
                 div()
-                    .child(SharedString::from(label.to_owned()))
+                    .child(self.shown_text(id, Words::plain(label)))
                     .into_any_element(),
             ),
         }
+    }
+
+    /// Link `id` that is a box around `kids`.
+    fn link_box(
+        &self,
+        tree: &Tree,
+        n: &Node,
+        id: NodeId,
+        style: &BoxStyle,
+        href: &str,
+        kids: Vec<AnyElement>,
+    ) -> AnyElement {
+        let name = match n.props().label() {
+            Some(label) => label.to_owned(),
+            None => text_under(tree, id),
+        };
+        let d = styled(div(), style)
+            .relative()
+            .id(element_id(n, id))
+            .test_support()
+            .children(kids);
+        let d = in_states(
+            self.focus(n, id).on(keyed(d, n), true),
+            &StateLooks::of(n),
+            false,
+        );
+        self.link(tree, id, href, name).on(d).into_any_element()
+    }
+
+    /// Image `id`: its box, and in it its pixels, or the text that stands for it.
+    fn image(
+        &self,
+        n: &Node,
+        id: NodeId,
+        style: &BoxStyle,
+        src: &str,
+        (width, height): (u32, u32),
+        alt: &str,
+    ) -> AnyElement {
+        let name = n.props().label().unwrap_or(alt);
+        let mut d = styled(div(), style)
+            .id(element_id(n, id))
+            .test_support()
+            .flex_none()
+            .w(px(width as f32))
+            .max_w_full()
+            .h(px(height as f32))
+            .overflow_hidden();
+        if !name.is_empty() {
+            d = d
+                .role(Role::Image)
+                .aria_label(SharedString::from(name.to_owned()));
+        }
+        let d = in_states(d, &StateLooks::of(n), false);
+        match self.drawn.images.look(src) {
+            Look::Coming => d.into_any_element(),
+            Look::Pixels(image) => d
+                .child(
+                    img(image)
+                        .object_fit(ObjectFit::Contain)
+                        .size_full()
+                        .id("rweb-pixels")
+                        .test_support(),
+                )
+                .into_any_element(),
+            Look::Alt => d
+                .child(
+                    div()
+                        .id("rweb-alt")
+                        .test_support()
+                        .child(SharedString::from(alt.to_owned())),
+                )
+                .into_any_element(),
+        }
+    }
+
+    /// Button `id`, which holds `kids`. While it is `pending` it says so, and takes no click.
+    fn button_box(
+        &self,
+        tree: &Tree,
+        n: &Node,
+        id: NodeId,
+        style: &BoxStyle,
+        (disabled, pending): (bool, bool),
+        kids: Vec<AnyElement>,
+    ) -> AnyElement {
+        let mut d = self.button(tree, n, id, style, disabled || pending, kids);
+        if pending {
+            // Busy: shown so, and it takes no click.
+            d = d.child(div().pl(px(6.)).child("…"));
+        }
+        d.into_any_element()
+    }
+
+    /// The button of disclosure `id`, which says whether what it opens is open.
+    fn disclosure(
+        &self,
+        tree: &Tree,
+        n: &Node,
+        id: NodeId,
+        style: &BoxStyle,
+        disabled: bool,
+        kids: Vec<AnyElement>,
+    ) -> AnyElement {
+        let open = self.frame.shown(id) == Some(ControlValue::Checked(true));
+        let d = self.button(tree, n, id, style, disabled, kids);
+        d.aria_expanded(open).into_any_element()
+    }
+
+    /// Text input `id`: its field, and a mark when it has to be filled in.
+    fn input(&self, n: &Node, id: NodeId, style: &BoxStyle, required: bool) -> AnyElement {
+        let looks = StateLooks::of(n);
+        // What assistive technology calls it: the mark beside it says the same.
+        let name = n.props().label().map(|label| {
+            SharedString::from(if required {
+                format!("{label}, required")
+            } else {
+                label.to_owned()
+            })
+        });
+        let held = self.drawn.inputs.fields.get(&id);
+        let field: AnyElement = match held.map(|held| &held.field) {
+            Some(Field::Line(s)) => match name {
+                Some(name) => Input::new(s).aria_label(name).into_any_element(),
+                None => Input::new(s).into_any_element(),
+            },
+            Some(Field::Lines(s)) => {
+                let t = Textarea::new(s).h(px(72.));
+                let t = match name {
+                    Some(name) => t.aria_label(name),
+                    None => t,
+                };
+                // Tab leaves the field, as it leaves any control: the text field's
+                // own answer is to type one.
+                div()
+                    .capture_action(|_: &IndentInline, window, cx| {
+                        cx.stop_propagation();
+                        window.focus_next(cx);
+                    })
+                    .capture_action(|_: &OutdentInline, window, cx| {
+                        cx.stop_propagation();
+                        window.focus_prev(cx);
+                    })
+                    .child(t)
+                    .into_any_element()
+            }
+            // Not made yet (the frame before the fields are synced): its text.
+            None => div()
+                .child(SharedString::from(n.text().unwrap_or("").to_owned()))
+                .into_any_element(),
+        };
+        let mut d = styled(div(), style)
+            .id(element_id(n, id))
+            .test_support()
+            .flex()
+            .flex_row()
+            .gap(px(4.))
+            .child(self.with_own_menu(field));
+        if required {
+            d = d.child(div().text_color(rgba(crate::page::ALERT_TEXT)).child("*"));
+        }
+        // The focus is the field's in it, and a text input always shows it.
+        let focused = self.frame.controls().focus().node() == Some(id);
+        let d = lay_if(self.focus(n, id).noted(d), focused, &looks.focus);
+        in_states(d, &looks, false).into_any_element()
+    }
+
+    /// Checkbox or `switch` `id`, with `kids` beside its mark.
+    fn check(
+        &self,
+        tree: &Tree,
+        n: &Node,
+        id: NodeId,
+        style: &BoxStyle,
+        (switch, disabled): (bool, bool),
+        kids: Vec<AnyElement>,
+    ) -> AnyElement {
+        let (tab, cx) = (self.tab, self.cx);
+        let looks = StateLooks::of(n);
+        let checked = matches!(self.frame.shown(id), Some(ControlValue::Checked(true)));
+        if item(tree, id).is_some() {
+            return self.check_item(n, id, style, checked, disabled, kids);
+        }
+        let mark = ElementId::NamedInteger("rweb-check".into(), u64::from(id.get()));
+        let name = SharedString::from(match n.props().label() {
+            Some(label) => label.to_owned(),
+            None => text_under(tree, id),
+        });
+        // The mark takes the focus and the keys; a click on it is not also one on the
+        // row around it.
+        let flip = cx.listener(move |this, _: &bool, _, cx| {
+            cx.stop_propagation();
+            this.click_page(tab, id, cx);
+        });
+        let mark: AnyElement = if switch {
+            Switch::new(mark)
+                .checked(checked)
+                .disabled(disabled)
+                .accessibility_label(name)
+                .on_click(flip)
+                .into_any_element()
+        } else {
+            Checkbox::new(mark)
+                .checked(checked)
+                .disabled(disabled)
+                .accessibility_label(name)
+                .on_click(flip)
+                .into_any_element()
+        };
+        let mut d = styled(div(), style)
+            .id(element_id(n, id))
+            .test_support()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.))
+            .child(self.focus(n, id).around(mark))
+            .children(kids);
+        if !disabled {
+            d = d
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| this.click_page(tab, id, cx)));
+        }
+        let d = lay_if(d, self.focus_shows_in(tree, id), &looks.focus);
+        in_states(d, &looks, false).into_any_element()
+    }
+
+    /// The options of list `id`: rows to choose one of when it is a `select`, else radio buttons.
+    fn list(
+        &self,
+        tree: &Tree,
+        n: &Node,
+        id: NodeId,
+        style: &BoxStyle,
+        (select, disabled): (bool, bool),
+    ) -> AnyElement {
+        let (tab, cx) = (self.tab, self.cx);
+        let looks = StateLooks::of(n);
+        let chosen = match self.frame.shown(id) {
+            Some(ControlValue::Chosen(c)) => c,
+            _ => None,
+        };
+        let mut rows = Vec::with_capacity(n.children().len());
+        for &c in n.children() {
+            let Some(o) = tree.get(c) else { continue };
+            let Draw::Option {
+                label,
+                value,
+                disabled: off,
+            } = draw(o)
+            else {
+                continue;
+            };
+            let on = chosen.as_deref() == Some(value);
+            let off = off || disabled;
+            let words = self.shown_text(c, Words::plain(label));
+            let label = SharedString::from(label.to_owned());
+            let mut row = div()
+                .id(ElementId::NamedInteger(
+                    "rweb-option".into(),
+                    u64::from(c.get()),
+                ))
+                .test_support()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.))
+                .px(px(6.))
+                .py(px(2.));
+            let choose =
+                move |this: &mut BrowserWindow, value: &str, cx: &mut Context<BrowserWindow>| {
+                    let action = Action::Choose {
+                        node: id,
+                        value: value.to_owned(),
+                    };
+                    this.act_page(tab, action, cx);
+                };
+            row = if select {
+                let row = row
+                    .role(Role::ListBoxOption)
+                    .aria_label(label)
+                    .aria_selected(on)
+                    .child(words);
+                let row = if on { row.bg(rgba(0xd6e4_ffff)) } else { row };
+                if off {
+                    row
+                } else {
+                    self.focus(o, c).on(row, true)
+                }
+            } else {
+                let mark = ElementId::NamedInteger("rweb-radio".into(), u64::from(c.get()));
+                let mut mark = Radio::new(mark)
+                    .checked(on)
+                    .disabled(off)
+                    .accessibility_label(label);
+                if !off {
+                    let value = value.to_owned();
+                    mark = mark.on_click(cx.listener(move |this, _: &bool, _, cx| {
+                        cx.stop_propagation();
+                        choose(this, &value, cx);
+                    }));
+                }
+                row.child(self.focus(o, c).around(mark)).child(words)
+            };
+            if off {
+                row = row.opacity(0.55);
+            } else {
+                let value = value.to_owned();
+                row = row
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| choose(this, &value, cx)));
+            }
+            rows.push(row.into_any_element());
+        }
+        let mut d = styled(div(), style)
+            .id(element_id(n, id))
+            .test_support()
+            .role(if select {
+                Role::ListBox
+            } else {
+                Role::RadioGroup
+            })
+            .flex()
+            .flex_col();
+        if select {
+            d = d
+                .border(px(1.))
+                .rounded(px(4.))
+                .border_color(rgba(0x8a8a_8aff));
+        }
+        if let Some(label) = n.props().label() {
+            d = d.aria_label(SharedString::from(label.to_owned()));
+        }
+        let shows = select && self.focus_shows_in(tree, id);
+        let d = lay_if(d.children(rows), shows, &looks.focus);
+        in_states(d, &looks, false).into_any_element()
     }
 }
 
@@ -936,20 +1052,31 @@ impl Link {
             .child(self.links.note(&self.href))
     }
 
-    /// `d` as a part of the link under the pointer: a click follows it, and resting on it
-    /// fetches it ahead.
+    /// `d` as a part of the link under the pointer: a click follows it, beside its square when the
+    /// secondary key is held or it is the middle button's, and resting on it fetches it ahead.
     fn pointer<E>(&self, d: E) -> E
     where
         E: StatefulInteractiveElement + ParentElement + Styled,
     {
         let (tab, node) = (self.tab, self.node);
         let (window, href) = (self.window.clone(), self.href.clone());
+        let follow = move |split: bool, cx: &mut App| {
+            // A clickable box around it is not clicked.
+            cx.stop_propagation();
+            let _ = window.update(cx, |w, cx| w.page_link_clicked(tab, node, &href, split, cx));
+        };
+        let beside = follow.clone();
         let (hovered, rests_on) = (self.window.clone(), self.href.clone());
+        let (asked, about) = (self.window.clone(), self.href.clone());
         d.cursor_pointer()
-            .on_click(move |_, _, cx| {
-                // A clickable box around it is not clicked.
-                cx.stop_propagation();
-                let _ = window.update(cx, |w, cx| w.follow_page_link(tab, node, &href, cx));
+            .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+                let _ = asked.update(cx, |w, _| w.right_pressed_on(tab, Some(&about)));
+            })
+            .on_click(move |event, _, cx| follow(event.modifiers().secondary(cx), cx))
+            .on_aux_click(move |event, _, cx| {
+                if event.is_middle_click() {
+                    beside(true, cx);
+                }
             })
             .on_hover(move |over, _, cx| {
                 let _ = hovered.update(cx, |w, cx| {
@@ -1232,7 +1359,7 @@ impl Page<'_> {
             Some(level) => d.role(Role::Heading).aria_level(usize::from(level)),
             None => d.role(Role::Paragraph),
         }
-        .child(view)
+        .child(self.shown_text(id, Words::Styled(view)))
     }
 
     /// Picture `id`: its pixels, or its text as long as they are not there.
@@ -1259,15 +1386,17 @@ impl Page<'_> {
             Some(Look::Pixels(image)) => d
                 .child(img(image).max_w_full().id("rweb-pixels").test_support())
                 .into_any_element(),
-            // Its room is not known: its text has it until its bytes are there.
-            Some(Look::Coming | Look::Alt) | None => d
-                .child(
-                    div()
-                        .id("rweb-alt")
-                        .test_support()
-                        .child(SharedString::from(alt.to_owned())),
-                )
-                .into_any_element(),
+            // Its room is not known: its text has it until its bytes are there. That of a picture that
+            // has no bytes to come is a text of the page.
+            look @ (Some(Look::Coming | Look::Alt) | None) => {
+                let alt = Words::plain(alt);
+                let alt = match look {
+                    Some(_) => alt.element(),
+                    None => self.shown_text(id, alt),
+                };
+                d.child(div().id("rweb-alt").test_support().child(alt))
+                    .into_any_element()
+            }
         }
     }
 
@@ -1287,7 +1416,8 @@ impl Page<'_> {
         if style.background.is_none() {
             d = d.bg(rgba(0xf4f4_f5ff));
         }
-        in_states(d.child(view), &StateLooks::of(n), false).into_any_element()
+        let words = self.shown_text(id, Words::Styled(view));
+        in_states(d.child(words), &StateLooks::of(n), false).into_any_element()
     }
 
     /// Item list `id`, counted from `start` or with bullets.

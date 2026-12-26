@@ -2,15 +2,16 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::rc::Rc;
 
 use gpui_kit::{
     AnyElement, App, AvailableSpace, Bounds, Element, ElementId, FontStyle, GlobalElementId, Hsla,
-    InspectorElementId, IntoElement, LayoutId, Pixels, Rgba, Style, Window, point, px, size,
+    InspectorElementId, IntoElement, LayoutId, Pixels, Point, Rgba, Style, Window, point, px, size,
 };
 
 use super::{GpuiPainter, GpuiShaper, lu, to_px};
-use crate::text::{StyledText, TextFlow};
+use crate::text::{StyledText, TextFlow, TextLayout};
 use crate::theme::{Color, Theme};
 use crate::units::Lu;
 
@@ -37,9 +38,13 @@ const CODE_SCALE: f32 = 0.875;
 /// covers (0 for the first: a part on two lines has two) and that rectangle's size.
 type Over = Box<dyn Fn(usize, gpui_kit::Size<Pixels>) -> AnyElement>;
 
+/// What is told how the text is laid out, and where its top left is in the window.
+type OnPlaced = Box<dyn Fn(&TextLayout, Point<Pixels>, &mut Window, &mut App)>;
+
 /// A paragraph or heading as one element: its text takes the font, size, line height and
 /// colour of the element around it, wraps to its width as one flow, and is as high as its
-/// lines. An element may be laid over a run (a link's, say), wherever the run's text lands.
+/// lines. An element may be laid over a run (a link's, say), wherever the run's text lands, and
+/// parts of the text may be marked, as a document marks what was found in it.
 /// The element has no role of its own for assistive technology: the one around it says what it
 /// is.
 pub struct TextView {
@@ -48,6 +53,9 @@ pub struct TextView {
     heading: Option<u8>,
     sized: bool,
     over: Vec<(usize, Over)>,
+    marks: Vec<Range<u32>>,
+    current: Option<usize>,
+    on_placed: Option<OnPlaced>,
 }
 
 impl TextView {
@@ -64,6 +72,9 @@ impl TextView {
             heading,
             sized: false,
             over: Vec::new(),
+            marks: Vec::new(),
+            current: None,
+            on_placed: None,
         }
     }
 
@@ -83,6 +94,33 @@ impl TextView {
         over: impl Fn(usize, gpui_kit::Size<Pixels>) -> AnyElement + 'static,
     ) -> Self {
         self.over.push((run, Box::new(over)));
+        self
+    }
+
+    /// Marks `ranges` (bytes of the whole text, its runs joined) in the colours of a document's find
+    /// matches, the one at `current` as the current match. They begin in the order they are in, and end in
+    /// it too: they may overlap, but none lies within another. They are painted behind the text, over the
+    /// background of code in it and over what [`TextView::over`] lays, and move nothing. A range that goes
+    /// past the text's end marks nothing.
+    #[must_use]
+    pub fn marks(
+        mut self,
+        ranges: impl IntoIterator<Item = Range<u32>>,
+        current: Option<usize>,
+    ) -> Self {
+        self.marks = ranges.into_iter().collect();
+        self.current = current;
+        self
+    }
+
+    /// Tells `on_placed` where the text is, with each frame before anything is painted: how it is laid
+    /// out, and where its top left is in the window. So who scrolls to a part of it knows where that is.
+    #[must_use]
+    pub fn on_placed(
+        mut self,
+        on_placed: impl Fn(&TextLayout, Point<Pixels>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_placed = Some(Box::new(on_placed));
         self
     }
 
@@ -177,7 +215,7 @@ impl Element for TextView {
         window: &mut Window,
         cx: &mut App,
     ) -> Vec<AnyElement> {
-        if self.over.is_empty() {
+        if self.over.is_empty() && self.on_placed.is_none() {
             return Vec::new();
         }
         let l = self
@@ -198,6 +236,9 @@ impl Element for TextView {
                 );
                 out.push(el);
             }
+        }
+        if let Some(on_placed) = &self.on_placed {
+            on_placed(&l, bounds.origin, window, cx);
         }
         out
     }
@@ -221,10 +262,14 @@ impl Element for TextView {
             .0
             .borrow_mut()
             .layout(&self.text, theme, Some(width));
-        l.paint(&mut GpuiPainter {
+        // What is out of view is not worked out, however long the text is.
+        let seen = window.content_mask().bounds;
+        let view = lu(seen.top() - bounds.top())..lu(seen.bottom() - bounds.top());
+        let mut painter = GpuiPainter {
             window,
             origin: bounds.origin,
             images: &HashMap::new(),
-        });
+        };
+        l.paint(&self.marks, self.current, &theme.colors, view, &mut painter);
     }
 }

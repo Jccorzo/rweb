@@ -5,15 +5,17 @@
 //!
 //! ```text
 //!   Typing:  Off ── focus ──▶ Text{text} ── edit ──▶ Text{text}
-//!             ▲                 │  │
-//!             │◀─ escape/blur ──┘  └─ submit ─▶ Off (accepted) or Refused{error}
-//!             │◀──────── focus/navigation ─────────────────────────┘
+//!             ▲                 │     │ ▲
+//!             │◀─ escape/blur ──┤     │ └───────── edit ──────────┐
+//!             │◀─ navigation ───┘     └── enter, refused ─▶ Refused{text, error}
+//!             │◀──────────── escape/blur/navigation ──────────────┘
 //!
-//!   UrlBar = Editing{text}  while typing (a load in the background does not replace it)
-//!          | Failed{error}  for a refused address, or a load that failed or crashed
+//!   UrlBar = Editing{text}  while typing (a load in the background does not replace it), also
+//!                           when what was typed was refused: it is all still there
+//!          | Failed         for a load that failed or crashed
 //!          | Loading{progress} while the page loads (fetching → code → props, or an HTML
 //!                           page loading in a web surface)
-//!          | Idle           otherwise: the page's address, origin first
+//!          | Idle           otherwise: the page's address, origin first (a conversation has none)
 //! ```
 //!
 //! Because the bar is derived, it cannot disagree with the tab: there is no "loading" flag to
@@ -21,11 +23,57 @@
 
 use crate::address::Security;
 use crate::history::Engine;
+use crate::providers::ProviderId;
 use crate::tab::LoadState;
 
-/// The URL bar's engine badge: which engine shows the page. Derived from the tab's slot (see
-/// [`crate::tab::BrowserTab::engine_badge`]), the same slot its load state is derived from, so
-/// the badge cannot disagree with the page: there is no copy to keep in step.
+/// The URL bar's badge: what shows in the tab. Derived from the tab's slot (see
+/// [`crate::tab::BrowserTab::badge`]), the same slot its load state is derived from, so the badge
+/// cannot disagree with the page: there is no copy to keep in step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Badge {
+    /// A page, by the engine that shows it.
+    Engine(EngineBadge),
+    /// A conversation, by the AI service it is with.
+    Service(ProviderId),
+}
+
+impl Badge {
+    /// What the badge says.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Engine(engine) => engine.label(),
+            Self::Service(service) => service.name(),
+        }
+    }
+
+    /// The same on a tab that `is_reached` or not: until something answered it is only a page.
+    pub fn shown(self, is_reached: bool) -> &'static str {
+        match self {
+            Self::Engine(engine) => engine.shown(is_reached),
+            Self::Service(service) => service.name(),
+        }
+    }
+
+    /// What it means, for its popover and screen readers.
+    pub fn description(self) -> String {
+        match self {
+            Self::Engine(engine) => engine.description().to_owned(),
+            Self::Service(service) => {
+                format!("Conversation with {}, an AI service", service.name())
+            }
+        }
+    }
+
+    /// What it means on a tab that `is_reached` or not ([`EngineBadge::meaning`]).
+    pub fn meaning(self, is_reached: bool) -> String {
+        match self {
+            Self::Engine(engine) => engine.meaning(is_reached).to_owned(),
+            Self::Service(_) => self.description(),
+        }
+    }
+}
+
+/// Which engine shows a page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EngineBadge {
     /// A Rust page: rweb frames, run by the runtime.
@@ -51,7 +99,7 @@ impl EngineBadge {
         }
     }
 
-    /// The same on a tab that `is_reached` or not: until something answered it is only a page.
+    /// The same on a tab that `is_reached` or not ([`Badge::shown`]).
     pub fn shown(self, is_reached: bool) -> &'static str {
         if is_reached { self.label() } else { "Page" }
     }
@@ -69,8 +117,8 @@ impl EngineBadge {
     pub fn meaning(self, is_reached: bool) -> &'static str {
         match self {
             _ if is_reached => self.description(),
-            Self::Rust => "No page yet: the Rust engine is asked first",
-            Self::Html => "No page yet: the system web view is asked for it",
+            // Which one is asked is the developer tools' to say.
+            Self::Rust | Self::Html => "No page yet",
         }
     }
 }
@@ -85,22 +133,12 @@ pub enum Label {
         /// Whether its page came over it. Until then this is only how it would be.
         came: bool,
     },
-    /// No page came from it, or it ended.
+    /// No page came from it, or not all of one, or it ended, in a word or two
+    /// ([`crate::trouble::in_a_word`]).
     Failed(&'static str),
 }
 
 impl Label {
-    /// The word for a load that brought no page, or a page that ended; `None` for any other. The one place
-    /// that chooses it.
-    pub fn of_failure(load: &LoadState) -> Option<&'static str> {
-        match load {
-            LoadState::Failed { .. } | LoadState::Crashed { .. } | LoadState::Blocked { .. } => {
-                Some("Not loaded")
-            }
-            LoadState::Blank | LoadState::Loading { .. } | LoadState::Ready { .. } => None,
-        }
-    }
-
     /// What it says.
     pub fn says(self) -> &'static str {
         match self {
@@ -115,6 +153,8 @@ impl Label {
 pub enum Progress {
     /// The request is out; nothing has come back yet.
     Fetching,
+    /// The server has answered; nothing of the page has come yet.
+    Answered,
     /// The route header is in; the page is on its way: an interactive page's first frame and
     /// input, or a document or scene page's data.
     Page,
@@ -135,6 +175,7 @@ impl Progress {
     pub fn percent(self) -> u8 {
         match self {
             Self::Fetching => 20,
+            Self::Answered => 35,
             Self::Page => 50,
             Self::Rest => 55,
             Self::WebPage => 60,
@@ -148,7 +189,7 @@ impl Progress {
     pub fn label(self) -> &'static str {
         match self {
             Self::Fetching => "connecting",
-            Self::Page => "loading the page",
+            Self::Answered | Self::Page => "loading the page",
             Self::Rest => "loading the rest of the page",
             Self::WebPage => "loading the HTML page",
             Self::GuestModule => "loading the page's module",
@@ -173,42 +214,30 @@ pub enum UrlBar {
         /// How far it has come.
         progress: Progress,
     },
-    /// The typed address was refused, or the load failed: why, with a retry.
-    Failed {
-        /// Why.
-        error: String,
-    },
+    /// The load failed ([`Label`] says how).
+    Failed,
 }
 
 impl UrlBar {
     /// What the bar shows, given what the user is doing and how the load stands.
     pub fn of(typing: &Typing, load: &LoadState) -> Self {
         match typing {
-            Typing::Text { text } => Self::Editing { text: text.clone() },
-            Typing::Refused { error } => Self::Failed {
-                error: error.clone(),
-            },
+            Typing::Text { text } | Typing::Refused { text, .. } => {
+                Self::Editing { text: text.clone() }
+            }
             Typing::Off => match load {
                 LoadState::Loading { progress, .. } => Self::Loading {
                     progress: *progress,
                 },
-                LoadState::Failed { error, .. } => Self::Failed {
-                    error: error.to_string(),
-                },
-                LoadState::Crashed { reason, .. } => Self::Failed {
-                    error: reason.clone(),
-                },
-                LoadState::Blocked { reason, .. } => Self::Failed {
-                    error: reason.to_string(),
-                },
-                LoadState::Blank | LoadState::Ready { .. } => Self::Idle,
+                LoadState::Failed { .. }
+                | LoadState::Crashed { .. }
+                | LoadState::Blocked { .. } => Self::Failed,
+                LoadState::Blank
+                | LoadState::Conversation
+                | LoadState::Stopped { .. }
+                | LoadState::Ready { .. } => Self::Idle,
             },
         }
-    }
-
-    /// Whether the bar offers a retry (a load failed or crashed; not a refused address).
-    pub fn offers_retry(&self, typing: &Typing) -> bool {
-        matches!(self, Self::Failed { .. }) && matches!(typing, Typing::Off)
     }
 }
 
@@ -223,8 +252,11 @@ pub enum Typing {
         /// What they typed so far.
         text: String,
     },
-    /// They submitted an address the browser refuses; shown until they type or navigate.
+    /// They pressed Enter and nothing came of it: they go on from what they typed. Why is shown until
+    /// they do.
     Refused {
+        /// What they typed.
+        text: String,
         /// Why.
         error: String,
     },
@@ -245,26 +277,38 @@ pub enum TypingEvent {
     /// The user submitted and the address was accepted, or the tab navigated by other means
     /// (a link, back, a page's `Navigator`).
     Navigated,
-    /// The user submitted an address the browser refuses.
-    Refused(String),
+    /// The user submitted something that nothing came of.
+    Refused {
+        /// What they typed.
+        text: String,
+        /// Why.
+        error: String,
+    },
 }
 
 impl Typing {
+    /// What the user typed so far, while they are typing.
+    pub fn text(&self) -> Option<&str> {
+        match self {
+            Self::Off => None,
+            Self::Text { text } | Self::Refused { text, .. } => Some(text),
+        }
+    }
+
     /// Whether the user is typing.
     pub fn is_text(&self) -> bool {
-        matches!(self, Self::Text { .. })
+        self.text().is_some()
     }
 
     /// The transition function: the only place the bar's own state changes.
     pub fn apply(&mut self, event: TypingEvent) {
         use TypingEvent as E;
         let next = match (std::mem::take(self), event) {
-            (Self::Text { text }, E::Focus { .. }) => Self::Text { text },
-            (_, E::Focus { current }) => Self::Text { text: current },
-            (Self::Text { .. }, E::Edit(text)) => Self::Text { text },
+            (Self::Off, E::Focus { current }) => Self::Text { text: current },
+            (Self::Text { .. } | Self::Refused { .. }, E::Edit(text)) => Self::Text { text },
             (Self::Text { .. } | Self::Refused { .. }, E::Escape) => Self::Off,
             (_, E::Navigated) => Self::Off,
-            (_, E::Refused(error)) => Self::Refused { error },
+            (_, E::Refused { text, error }) => Self::Refused { text, error },
             (s, _) => s,
         };
         *self = next;
@@ -274,9 +318,10 @@ impl Typing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::address::Address;
-    use rweb_runtime::Diagnostic;
     use rweb_runtime::tab::TabError;
+    use rweb_runtime::transport::{FetchError, FetchErrorKind, LoadError};
 
     fn addr() -> Address {
         Address::parse("https://a.test/x").unwrap()
@@ -290,7 +335,10 @@ mod tests {
         };
         let failed = LoadState::Failed {
             address: addr(),
-            error: TabError::Load(Diagnostic::general("x", "no route")),
+            error: TabError::Load {
+                path: "/x".into(),
+                error: LoadError::Fetch(FetchError::new(FetchErrorKind::Other, "no route")),
+            },
             last_good: false,
         };
         let mut t = Typing::default();
@@ -302,8 +350,7 @@ mod tests {
             }
         );
         let bar = UrlBar::of(&t, &failed);
-        assert!(matches!(&bar, UrlBar::Failed { error } if error.contains("no route")));
-        assert!(bar.offers_retry(&t));
+        assert_eq!(bar, UrlBar::Failed);
 
         // Typing wins over the load; focusing again keeps what was typed.
         t.apply(TypingEvent::Focus {
@@ -319,17 +366,35 @@ mod tests {
                 text: "b.test".into()
             }
         );
-        t.apply(TypingEvent::Refused("plain HTTP".into()));
-        let bar = UrlBar::of(&t, &LoadState::Blank);
-        assert_eq!(
-            bar,
-            UrlBar::Failed {
-                error: "plain HTTP".into()
-            }
-        );
-        assert!(!bar.offers_retry(&t), "a refused address is not retried");
-        t.apply(TypingEvent::Escape);
-        assert_eq!(t, Typing::Off);
+        // What is refused stays, also when the field is focused again, until the user goes on.
+        let refused = Typing::Refused {
+            text: "file://b".into(),
+            error: "no file".into(),
+        };
+        for next in [
+            TypingEvent::Edit("b.test".into()),
+            TypingEvent::Escape,
+            TypingEvent::Navigated,
+        ] {
+            t.apply(TypingEvent::Refused {
+                text: "file://b".into(),
+                error: "no file".into(),
+            });
+            t.apply(TypingEvent::Focus {
+                current: "https://a.test/x".into(),
+            });
+            assert_eq!(t, refused);
+            assert!(t.is_text());
+            assert_eq!(
+                UrlBar::of(&t, &failed),
+                UrlBar::Editing {
+                    text: "file://b".into()
+                }
+            );
+            let edited = matches!(next, TypingEvent::Edit(_)).then_some("b.test");
+            t.apply(next);
+            assert_eq!(t.text(), edited);
+        }
 
         t.apply(TypingEvent::Focus {
             current: "u".into(),
@@ -354,5 +419,15 @@ mod tests {
             assert!(badge.meaning(false).starts_with("No page yet"));
         }
         assert!(Progress::Page.percent() > Progress::Fetching.percent());
+    }
+
+    #[test]
+    fn the_badge_names_the_service_of_a_conversation() {
+        let badge = Badge::Service(ProviderId::ChatGpt);
+        assert_eq!(badge.label(), "ChatGPT");
+        assert!(badge.description().contains("ChatGPT"));
+        let page = Badge::Engine(EngineBadge::Html);
+        assert_eq!(page.label(), EngineBadge::Html.label());
+        assert_eq!(page.description(), EngineBadge::Html.description());
     }
 }

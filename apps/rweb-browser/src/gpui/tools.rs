@@ -8,87 +8,99 @@ use gpui_kit::{
 };
 
 use super::BrowserWindow;
+use super::stops::Parts;
 use super::theme::{ROW_INSET_PX, ROW_TEXT_PX, sign_button, word_button};
 use crate::address::{Address, Security};
 use crate::devtools::{Snapshot, bytes_text};
-use crate::urlbar::EngineBadge;
+use crate::urlbar::{Badge, EngineBadge};
 use crate::web::TabKey;
 
 impl BrowserWindow {
-    /// The engine popover of tab `id`, while it is open: which engine shows the page and under
-    /// which policy. Drawn over the page area (an overlay: see [`BrowserWindow::overlays`]).
+    /// The engine popover of tab `id`: which engine shows the page and under which policy, and below that
+    /// what of it can go to another service ([`BrowserWindow::add_elsewhere`]).
     pub(super) fn render_engine_info(
-        &self,
+        &mut self,
         id: TabKey,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if self.engine_info != Some(id) {
-            return None;
-        }
         let tab = self.tabs.tab(id)?;
-        let badge = tab.engine_badge();
+        let badge = tab.badge();
         let (what, more) = match badge.filter(|_| tab.is_reached()) {
-            Some(EngineBadge::Rust) => (
-                "Made for rweb",
+            Some(Badge::Engine(EngineBadge::Rust)) => (
+                "Made for rweb".to_owned(),
                 "rweb draws this page itself. It is not HTML.",
             ),
-            Some(EngineBadge::Html) => ("Web page", "Shown by the web view of your system."),
-            None => ("No page yet", "No page came from this address."),
+            Some(Badge::Engine(EngineBadge::Html)) => (
+                "Web page".to_owned(),
+                "Shown by the web view of your system.",
+            ),
+            Some(service) => (
+                service.description(),
+                "The browser draws it, and not the service.",
+            ),
+            None => ("No page yet".to_owned(), "No page came from this address."),
         };
-        let connection = tab.address().filter(|_| tab.is_reached());
+        let connection = tab.asked().filter(|_| tab.is_reached());
         let connection = connection.map(|address| match address.security() {
             Security::Https => "Connection: https, checked",
             Security::LoopbackHttp => "Connection: this computer only",
         });
-        let says = [Some(what), Some(more), connection].into_iter().flatten();
-        let says = says.collect::<Vec<_>>().join("\n");
+        let says = [Some(&*what), Some(more), connection].into_iter().flatten();
+        let label = SharedString::from(says.collect::<Vec<_>>().join("\n"));
         let colors = self.colors();
-        let inspector =
-            cfg!(debug_assertions) && badge == Some(EngineBadge::Html) && self.native.is_some();
-        let inspector = inspector.then(|| {
-            word_button("open-web-inspector", "Open web inspector", colors)
-                .on_click(cx.listener(move |this, _, _, cx| this.open_web_inspector_of(id, cx)))
-        });
-        let close = sign_button("engine-info-close", "×", "Close", colors)
-            .on_click(cx.listener(|this, _, _, cx| this.set_engine_info(None, cx)));
-        Some(
-            div()
-                .id("engine-info")
-                .test_support()
-                .role(Role::Dialog)
-                .aria_label(SharedString::from(says))
-                .absolute()
-                .top(px(4.))
-                .left(px(ROW_INSET_PX))
-                .max_w(px(360.))
-                .flex()
-                .flex_col()
-                .items_start()
-                .gap(px(6.))
-                .p(px(ROW_INSET_PX))
-                .rounded(px(8.))
-                .border_1()
-                .border_color(colors.line_strong)
-                .bg(colors.raised)
-                .text_color(colors.text)
-                .on_any_mouse_down(cx.listener(|w, _, window, cx| w.chrome_pressed(window, cx)))
-                .text_size(px(ROW_TEXT_PX))
-                .occlude()
-                .child(div().absolute().top(px(4.)).right(px(4.)).child(close))
-                // The button is beside it.
-                .child(div().mr(px(28.)).font_weight(FontWeight::BOLD).child(what))
-                .child(more)
-                .children(connection)
-                .children(inspector)
-                .into_any_element(),
-        )
+        let inspector = cfg!(debug_assertions)
+            && badge == Some(Badge::Engine(EngineBadge::Html))
+            && self.native.is_some();
+        let mut parts = Parts::default();
+        let [inspect, close] = ["open-web-inspector", "engine-info-close"].map(SharedString::from);
+        let closes = sign_button(close.clone(), "×", "Close", colors)
+            .track_focus(&self.stops.focus(&close, cx))
+            .on_click(cx.listener(|this, _, _, cx| this.set_overlay(None, cx)));
+        // What closes it is at the end of the first line, in the corner of all of it.
+        let first = div().flex_none().w_full().flex().flex_row().items_start();
+        let words = div().flex_1().min_w_0().font_weight(FontWeight::BOLD);
+        let first = first.child(words.child(SharedString::from(what)));
+        parts.push(first.child(closes), &[close]);
+        parts.push(div().flex_none().child(more), &[]);
+        if let Some(says) = connection {
+            parts.push(div().flex_none().child(says), &[]);
+        }
+        if inspector {
+            let button = word_button(inspect.clone(), "Open web inspector", colors)
+                .track_focus(&self.stops.focus(&inspect, cx))
+                .on_click(cx.listener(move |this, _, _, cx| this.open_web_inspector_of(id, cx)));
+            parts.push(div().flex_none().child(button), &[inspect]);
+        }
+        self.add_elsewhere(id, &mut parts, cx);
+        let parts = self.stops.of(parts, window);
+        let popover = div()
+            .id("engine-info")
+            .test_support()
+            .role(Role::Dialog)
+            .aria_label(label)
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .p(px(ROW_INSET_PX))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(colors.line_strong)
+            .bg(colors.raised)
+            .text_color(colors.text)
+            .text_size(px(ROW_TEXT_PX))
+            .overflow_y_scroll()
+            .track_scroll(&self.stops.scroll)
+            .occlude()
+            .children(parts);
+        self.below_header(id, popover, window)
     }
 
     pub(super) fn render_devtools(
         &self,
         now: Duration,
         window: &Window,
-        cx: &Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if !self.devtools.is_open() {
             return None;
@@ -121,6 +133,7 @@ impl BrowserWindow {
         if let Some(ui) = self.ui.get(&self.active_id()) {
             stats.extend(ui.images.failures());
         }
+        stats.extend(self.no_site_icon(self.active_id()));
         let mut diagnostics: Vec<String> = s.error.iter().cloned().collect();
         diagnostics.extend(s.diagnostics.iter().map(|d| d.to_string()));
         let colors = self.colors();
@@ -170,7 +183,7 @@ impl BrowserWindow {
             })
             .children(columns);
         // Which page all of it is about.
-        let address = self.tabs.active().address();
+        let address = self.tabs.active().asked();
         let host = address.map_or("No page", Address::host).to_owned();
         let path = address.map(|address| {
             let path = div()

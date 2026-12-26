@@ -442,8 +442,9 @@ batch left (exactly what a reader that applied every batch holds).
 - **Rows of long lists** go shorter to a reader that knows templates: `Producer::for_level` is told
   the vocabulary level of the reader, and from 7 on sends rows that are alike as uses of templates
   (section 20). Written out, every batch is the one described here, operation for operation and id
-  for id. `Producer::new` sends no templates, to any reader. The TypeScript producer is told the level
-  the same way (`new Producer(limits, level)`).
+  for id. `Producer::new` sends no templates, to any reader; it can be told the level later, before the
+  first batch that creates a row (`Producer::shorten_rows`), which is the same. The TypeScript producer
+  is told the level the same way (`new Producer(limits, level)`).
 - A render that would break a limit or a rule fails with nothing changed; the ids it would have
   used stay free.
 - **Resync.** A reader that refused a batch no longer follows the producer. `Producer::resync`

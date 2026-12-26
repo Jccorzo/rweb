@@ -332,8 +332,8 @@ gets the place of that one and shows at once.
   `text/html` or `application/xhtml+xml` (nothing of its body read, its `Set-Cookie` headers
   kept out of the jar) is decided by the policy as an HTML answer: shown in a surface of the
   window's pool, opened in the system browser (the tab stays where it was: the runtime shows its
-  last good page again, or the page before is loaded again), or blocked (the tab shows the
-  address and the reason; no surface is made). Any other media type is the error page as
+  last good page again, or the page before is loaded again), or blocked (the tab says why, with
+  the address below `Details`; no surface is made). Any other media type is the error page as
   before. Without a backend, a page the policy would show is a distinct state: the page is
   HTML and this build cannot show it.
 - **Redirects.** The network thread follows same-origin redirects; the page is kept under the
@@ -369,10 +369,11 @@ gets the place of that one and shows at once.
   one); web views move only when their area or the display's scale changed (`Placement`, one for
   the page area and one for each tab placed on its own). On macOS it builds pending web views on
   its service turn, takes the keyboard focus back from a web view when its own chrome is clicked
-  or focused, and keeps its shortcuts working while a web view has the focus: they go to the tab of
-  that one (`NativeWebViews::focused`, `Tabs::tab_of_surface`). The engine popover of the URL bar's
-  badge is the one overlay the window draws over a page area; while it is open,
-  `WebSurfaces::set_overlays` hides the web views, and the window's placeholder (title and
+  or focused, gives it back (`WebSurface::focus`) when an overlay that took it closes, and keeps its
+  shortcuts working while a web view has the focus: they go to the tab of
+  that one (`NativeWebViews::focused`, `Tabs::tab_of_surface`). The window draws two things over page
+  areas: an overlay of its own (the engine popover of the URL bar's badge, the menu, the sheet of
+  shortcuts), and a tab, a square or the bar while the user drags it. Meanwhile `WebSurfaces::set_overlays` hides the web views, and the window's placeholder (title and
   address, no image of the page) shows in their place. See `docs/BROWSER.md`.
 - **The command line** sets the policy for the process (`--web-policy`, `--primary-origin`,
   `--allow-html`, `--rust-only`, `--rust-origin`, `--unlisted-html`, `--web-ephemeral`; see

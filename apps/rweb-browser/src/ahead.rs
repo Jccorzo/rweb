@@ -14,6 +14,10 @@
 //! active tab alone, so that a stage of several pages does not fetch for all of them at once. A tab
 //! that is not on screen does nothing ahead.
 //!
+//! Nothing is done ahead of a link in an answer of an AI service. It is the service's, and the name
+//! of its host alone can say what the service was told: looking that up would tell it before the user
+//! clicked.
+//!
 //! A connection opened ahead carries the handshake and nothing else, and the runtime's switch,
 //! the fetcher's bounds and its pool decide whether one is opened at all (see
 //! [`rweb_runtime::transport::NotConnected`]).
@@ -85,6 +89,8 @@ pub enum NotAhead {
     NotActive,
     /// The tab shows no page of the Rust engine.
     NotShowing,
+    /// The link is in an answer of an AI service.
+    OfAnAnswer,
     /// The link does not resolve (why).
     BadLink(String),
     /// The policy does not let the link go there in this browser.
@@ -101,6 +107,9 @@ impl fmt::Display for NotAhead {
             Self::Hidden => f.write_str("the tab is hidden"),
             Self::NotActive => f.write_str("the link is only in view, and its tab is not active"),
             Self::NotShowing => f.write_str("the tab shows no page"),
+            Self::OfAnAnswer => f.write_str(
+                "the link is of an answer: only the user's click asks its host anything",
+            ),
             Self::BadLink(why) => write!(f, "the link does not resolve: {why}"),
             Self::NotAllowed => f.write_str("the policy does not let the link go there"),
             Self::NotFetched(why) => why.fmt(f),

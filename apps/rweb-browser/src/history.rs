@@ -170,14 +170,6 @@ impl History {
         }
     }
 
-    /// The load of the current entry is sent on to `address`, on another origin: from now on the entry is of
-    /// that. What showed it before was of the address before.
-    pub fn sent_on(&mut self, address: Address) {
-        if let Some(c) = self.cursor {
-            self.entries[c] = Entry::new(address);
-        }
-    }
-
     /// Removes the current entry (one just pushed for a navigation that went elsewhere: out
     /// of the browser); the one before becomes current.
     pub fn discard_current(&mut self) {
@@ -188,6 +180,18 @@ impl History {
             0 => Some(0),
             c => Some(c - 1),
         };
+    }
+
+    /// What is left of it when its tab is closed: the pages that showed the entries are gone, and where
+    /// each was scrolled to stays.
+    pub fn without_pages(&self) -> Self {
+        let mut left = self.clone();
+        for entry in &mut left.entries {
+            if let Shown::Rust { page, .. } = &mut entry.shown {
+                *page = None;
+            }
+        }
+        left
     }
 
     /// Whether an entry on `origin` was shown: the user was there (an address that is loading
@@ -363,6 +367,34 @@ mod tests {
         h.shown_by(TabId(2), PageId(4));
         assert_eq!(h.current().unwrap().engine(), Some(Engine::Rust));
         assert_eq!(h.current().unwrap().web_scroll(), Scroll::default());
+    }
+
+    #[test]
+    fn without_its_pages_it_has_the_place_in_each() {
+        let mut h = History::new();
+        let anchor = ScrollAnchor {
+            block: 3,
+            offset: Lu::whole_px(7),
+        };
+        h.push(a("/doc"));
+        h.shown_by(TabId(1), PageId(1));
+        h.note_scroll(TabId(1), PageId(1), anchor);
+        h.push(a("/html"));
+        h.shown_on_web();
+        let offset = Scroll { x: 0.0, y: 300.0 };
+        h.note_web_scroll(offset);
+        h.push(a("/never-came"));
+        h.go(-1);
+        let mut left = h.without_pages();
+        assert_eq!((left.cursor(), left.entries().len()), (Some(1), 3));
+        assert_eq!(left.current().unwrap().web_scroll(), offset);
+        assert_eq!(left.go(1).unwrap().engine(), None);
+        let doc = left.go(-2).unwrap();
+        assert_eq!((doc.scroll(), doc.page()), (Some(anchor), None));
+        assert_eq!(doc.engine(), Some(Engine::Rust));
+        // The page of another tab takes the place over when it shows the entry.
+        left.shown_by(TabId(2), PageId(1));
+        assert_eq!(left.current().unwrap().scroll(), Some(anchor));
     }
 
     #[test]

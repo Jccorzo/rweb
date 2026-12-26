@@ -2,8 +2,9 @@
 //!
 //! Every tab, square and desk moves through [`BrowserWindow::apply_stage`]. It needs no window: what
 //! does is made by the next frame. Where the squares go is worked out from the window's size and
-//! never measured, so the first frame after a move is right. The bar has its room at its edge first
-//! ([`BrowserWindow::bar_and_room`]), and nothing else takes it from the window.
+//! never measured, so the first frame after a move is right, and what is dragged is told what it is over
+//! before there is one. The bar has its room at its edge first ([`BrowserWindow::bar_and_room`]), and
+//! nothing else takes it from the window.
 //!
 //! What moves is [`StageMotion`]'s, by the one time each frame is drawn for ([`BrowserWindow::clock`]).
 //! A square on its way is drawn where it is by then, and what is in it as large as it will be once it
@@ -28,14 +29,19 @@ use gpui_kit::{
 };
 
 use super::BrowserWindow;
+use super::about::asks;
+use super::gestures::{DRAGGED_OPACITY, GOING_OPACITY};
 use super::scroll::PageScrolls;
 use super::theme::{
-    BAR_PX, Colors, DEVTOOLS_PX, HEADER_PX, INK, PAGE_TEXT_PX, PAPER, RAIL_PX, on_paper,
+    ASKING_PX, BAR_PX, Colors, DEVTOOLS_PX, FIND_PX, HEADER_PX, INK, PAGE_TEXT_PX, PAPER, RAIL_PX,
+    on_paper,
 };
 use super::tile::{PAGE_PAD_PX, page_area_reporter};
+use super::typed::LINE_PX as TYPED_PX;
 use crate::bsp::{StageFrameMode, StageLayout, TILE_BORDER_PX, TILE_RADIUS_PX, TileRect};
-use crate::desks::{StageEffect, StageMove, StageRefused};
+use crate::desks::{DockEdge, StageEffect, StageMove, StageRefused};
 use crate::flight::{FlightDir, Flyer, StageMotion, TileLook};
+use crate::tab::BrowserTab;
 use crate::tabs::Moved;
 use crate::web::TabKey;
 
@@ -68,8 +74,7 @@ enum Place {
 }
 
 /// The stage before a move, to tell what the move changed.
-struct Before {
-    desk: usize,
+pub(super) struct Before {
     on_screen: Vec<TabKey>,
     front: Option<TabKey>,
 }
@@ -102,22 +107,44 @@ impl BrowserWindow {
         dropped: bool,
         cx: &mut Context<Self>,
     ) -> Result<(), StageRefused> {
-        let before = Before {
-            desk: self.tabs.desks().current_index(),
-            on_screen: self.tabs.desks().on_screen(),
-            front: self.front(),
-        };
+        if let StageMove::Close(tab) = &mv {
+            // Its history is kept, to have the tab again.
+            self.before_leaving(*tab, cx);
+        }
+        let before = self.before();
+        let by_itself = mv.opens_by_itself();
         let moved = match cx.reduce_motion() {
-            true => Moved::still(self.tabs.apply(mv)?),
+            true => self.tabs.apply_at_once(mv)?,
             false => self.tabs.apply_flying(mv, dropped)?,
         };
+        let mut effects = moved.effects.iter();
+        let opened = effects.any(|e| matches!(e, StageEffect::Opened(_)));
+        let comes = moved.to_desk;
         self.carry_out(moved, before, cx);
+        // The user is asked what is to be there, on a desk they come to that has nothing but an empty tab,
+        // and when they closed the last one. Not while they drag a tab there, which is what is to be there,
+        // nor while find is open: the keyboard is in its row, or was put elsewhere by them. An overlay that is
+        // there is not taken away for it. A smoke run has its URLs.
+        let comes = comes || by_itself && opened;
+        let is_open = self.find_is_open() || self.overlay.is_some();
+        let is_free = !self.drag.is_moving() && !is_open && self.smoke.is_none();
+        if comes && is_free && self.tabs.has_nothing() {
+            self.open_composer(cx);
+        }
         Ok(())
     }
 
+    /// The stage as it is, for [`BrowserWindow::carry_out`] after a move of it.
+    pub(super) fn before(&self) -> Before {
+        Before {
+            on_screen: self.tabs.desks().on_screen(),
+            front: self.front(),
+        }
+    }
+
     /// What is left to the window of a move that was made.
-    fn carry_out(&mut self, moved: Moved, before: Before, cx: &mut Context<Self>) {
-        if self.tabs.desks().current_index() != before.desk {
+    pub(super) fn carry_out(&mut self, moved: Moved, before: Before, cx: &mut Context<Self>) {
+        if moved.to_desk {
             // What moved is not on the stage in front, and nothing goes on over that. No web view is hidden
             // for a flight any more either: those of the tabs on screen are all that can be.
             self.flyers.clear();
@@ -141,32 +168,50 @@ impl BrowserWindow {
                 StageEffect::Navigate { tab, link } => {
                     self.navigate_with(tab, cx, |t| Some(t.open_link(link)));
                 }
+                StageEffect::Reopened { tab, .. } => {
+                    self.navigate_with(tab, cx, BrowserTab::reopen);
+                }
                 StageEffect::Opened(_)
+                | StageEffect::OpenedInBar(_)
+                | StageEffect::MovedToDesk { .. }
                 | StageEffect::FlyToStage(_)
                 | StageEffect::FlyToBar(_)
                 | StageEffect::AutoDocked(_)
                 | StageEffect::LockChanged { .. } => {}
             }
         }
+        self.drag.desk_changed(self.tabs.desks().current());
         let on_screen = self.tabs.desks().on_screen();
         let came = on_screen.iter().filter(|t| !before.on_screen.contains(t));
         let went = before.on_screen.iter().filter(|t| !on_screen.contains(t));
+        for ui in went.clone().filter_map(|tab| self.ui.get(tab)) {
+            // Its document, or its scene, hears no release while it is not drawn.
+            ui.document.update(cx, |d, cx| d.end_drag(cx));
+            if let Some((_, scene)) = &ui.scene {
+                scene.update(cx, |s, cx| s.end_drag(cx));
+            }
+        }
         let changed: Vec<TabKey> = came.chain(went).copied().collect();
         for tab in changed {
             // The timers of a page wait while its tab is not on screen, and go on once it is.
             self.await_due(tab, cx);
+            // A document hears a button let go only while it is drawn.
+            if let Some(ui) = self.ui.get(&tab) {
+                ui.document.update(cx, |d, cx| d.end_drag(cx));
+            }
         }
         let front = self.front();
         if front != before.front {
-            self.close_find(cx);
             self.refocus = true;
             if front.is_none() || self.native_focus() != front {
                 self.release_native_focus();
             }
         }
-        if self.engine_info.is_some_and(|t| !on_screen.contains(&t)) {
-            self.engine_info = None;
+        let desks = self.tabs.desks();
+        if self.overlay.as_ref().is_some_and(|o| !o.is_there(desks)) {
+            self.set_overlay(None, cx);
         }
+        self.look_at_answers();
         self.sync_overlays();
         cx.notify();
     }
@@ -268,14 +313,15 @@ impl BrowserWindow {
             }
         }
         let desks = self.tabs.desks();
-        self.layout = desks.layout(stage, false);
+        self.layout = desks.layout(stage, self.drag.pulls());
         // One whose square does not show any more by now does not fly, and no web view waits for that:
         // it is not on screen.
         let flyers = std::mem::take(&mut self.flyers);
         self.motion.settle(
             &self.layout,
-            desks.frame_mode(false).radius(),
-            at_once,
+            self.frame_mode().radius(),
+            // What the user drags a gutter from is where the squares are.
+            at_once || self.drag.resizes(),
             &flyers,
             desks.bar_edge(),
             now,
@@ -294,7 +340,9 @@ impl BrowserWindow {
             let (at, to) = self.look_of(tab, now)?;
             (at == to).then_some((tab, at.rect))
         };
-        let rest = on_screen.into_iter().filter_map(rests).collect();
+        // Under an overlay nothing of them is in sight.
+        let on_screen = on_screen.into_iter().filter(|_| self.overlay.is_none());
+        let rest = on_screen.filter_map(rests).collect();
         self.note_prompts(now, &rest);
     }
 
@@ -313,13 +361,13 @@ impl BrowserWindow {
         }
         let to = TileLook {
             rect: *self.layout.rects.get(&id)?,
-            radius: self.tabs.desks().frame_mode(false).radius(),
+            radius: self.frame_mode().radius(),
         };
         Some((self.motion.square(id, now)?, to))
     }
 
     /// The tab whose web view has the keyboard focus, as far as that is known.
-    fn native_focus(&self) -> Option<TabKey> {
+    pub(super) fn native_focus(&self) -> Option<TabKey> {
         let generation = self.native.as_ref()?.focused()?;
         self.tabs.tab_of_surface(generation)
     }
@@ -346,40 +394,82 @@ impl BrowserWindow {
         }
     }
 
+    /// Whether the squares on screen have frames where they go to, or the one there is goes from edge to
+    /// edge.
+    pub(super) fn has_frames(&self) -> bool {
+        self.frame_mode() == StageFrameMode::FramedTiles
+    }
+
+    /// How the squares on screen are framed, with one alone in a frame too while something is pulled over the
+    /// stage.
+    fn frame_mode(&self) -> StageFrameMode {
+        self.tabs.desks().frame_mode(self.drag.pulls())
+    }
+
     /// Whether the squares on screen are drawn with frames at `now`, where they are worked out to be. Else
     /// the one there is goes from edge to edge, and is as high as its rows need. It has a frame too on its
     /// way there.
     pub(super) fn is_framed(&self, now: Duration) -> bool {
-        let desks = self.tabs.desks();
         let there = |id| self.look_of(id, now).is_some_and(|(at, to)| at == to);
-        desks.frame_mode(false) == StageFrameMode::FramedTiles
-            || !desks.on_screen().into_iter().all(there)
+        self.has_frames() || !self.tabs.desks().on_screen().into_iter().all(there)
     }
 
-    /// Where the bar is in the window, at its edge ([`crate::desks::Desks::bar_edge`]), and the room it
-    /// leaves to the stage and to what is below that.
+    /// Where the bar is in the window, at its edge ([`crate::desks::Desks::bar_edge`]), and the room that
+    /// it, and the row of find while that has one, leave to the stage and to what is below that.
     pub(super) fn bar_and_room(&self, window: &Window) -> (TileRect, TileRect) {
-        let edge = self.tabs.desks().bar_edge();
-        let bar = if edge.is_side() { RAIL_PX } else { BAR_PX };
-        edge.cut(window_rect(window), bar)
+        let (bar, rest) = self.bar_and_rest(window);
+        let room = match self.find_has_row(window) {
+            true => below_find(rest),
+            false => rest,
+        };
+        (bar, room)
     }
 
-    /// How high the devtools drawer is: it gives way in a short window, so that half of what the bar
-    /// leaves is the squares', whose headers and prompts are the user's to reach. The rows of a square
-    /// that is alone take more of it still where they are higher than that half.
+    /// Where the bar is in the window, and all of the rest.
+    fn bar_and_rest(&self, window: &Window) -> (TileRect, TileRect) {
+        bar_at(window_rect(window), self.tabs.desks().bar_edge())
+    }
+
+    /// Whether find has its row: while it is open, but where that takes from a page that asks for
+    /// something the room to be answered in ([`crate::tabs::Tabs::find_gives_way`]).
+    pub(super) fn find_has_row(&self, window: &Window) -> bool {
+        if !self.find_is_open() {
+            return false;
+        }
+        let (_, rest) = self.bar_and_rest(window);
+        // The drawer gives way to the prompt of one square alone.
+        let stage = |room: TileRect| match self.has_frames() {
+            true => self.above_drawer(room),
+            false => room,
+        };
+        let (with, without) = (stage(below_find(rest)), stage(rest));
+        !self.tabs.find_gives_way(with, without, ASKING_PX)
+    }
+
+    /// How high the devtools drawer is: it gives way in a short window, and to the comparison, so that half
+    /// of what the rows above leave is the squares', whose headers and prompts are the user's to reach. The
+    /// rows of a square that is alone take more of it still where they are higher than that half.
     pub(super) fn drawer_px(&self, window: &Window) -> f32 {
+        self.drawer_in(self.bar_and_room(window).1)
+    }
+
+    fn drawer_in(&self, room: TileRect) -> f32 {
         if self.devtools.is_open() {
-            DEVTOOLS_PX.min(self.bar_and_room(window).1.h / 2.0)
+            DEVTOOLS_PX.min(room.h / 2.0 - self.comparison_in(room))
         } else {
             0.0
         }
     }
 
-    /// Where the stage is in the window: all of it but the bar and the devtools drawer
-    /// ([`BrowserWindow::drawer_px`]).
-    fn stage_rect(&self, window: &Window) -> TileRect {
-        let (_, room) = self.bar_and_room(window);
-        let h = (room.h - self.drawer_px(window)).max(0.0);
+    /// Where the stage is in the window: all of it but the bar, the find row, the comparison and the devtools
+    /// drawer ([`BrowserWindow::drawer_px`]).
+    pub(super) fn stage_rect(&self, window: &Window) -> TileRect {
+        self.above_drawer(self.bar_and_room(window).1)
+    }
+
+    fn above_drawer(&self, room: TileRect) -> TileRect {
+        let below = self.comparison_in(room) + self.drawer_in(room);
+        let h = (room.h - below).max(0.0);
         TileRect { h, ..room }
     }
 
@@ -389,6 +479,24 @@ impl BrowserWindow {
     /// need more than half of what the bar leaves: then the drawer gives way to them.
     pub fn stage_layout(&self) -> &StageLayout {
         &self.layout
+    }
+
+    /// Where in the window the squares on screen and the gutters between them go to now.
+    pub(super) fn layout_now(&self, window: &Window) -> StageLayout {
+        let stage = self.stage_rect(window);
+        self.tabs.desks().layout(stage, self.drag.pulls())
+    }
+
+    /// Where in the window the square of tab `id` goes to, while it is on screen.
+    pub(super) fn square_rect(&self, id: TabKey, window: &Window) -> Option<TileRect> {
+        self.layout_now(window).rects.get(&id).copied()
+    }
+
+    /// How wide and high the page area of tab `id` is in this frame, with nothing but the header above it.
+    pub(super) fn page_size(&self, id: TabKey) -> (f32, f32) {
+        let square = self.layout.rects.get(&id).copied().unwrap_or_default();
+        let frame = 2.0 * border_px(self.frame_mode().radius());
+        (square.w - frame, (square.h - frame - HEADER_PX).max(0.0))
     }
 
     /// The pages of the squares that are drawn at `now`.
@@ -407,6 +515,10 @@ impl BrowserWindow {
                 pages.push((id, self.render_page(id, window, cx)));
             }
         }
+        // What the pages show now is searched before the browser's rows say what was found.
+        self.search_stage(cx);
+        self.go_after_frame(window, cx);
+        self.await_look(cx);
         pages
     }
 
@@ -446,12 +558,7 @@ impl BrowserWindow {
         div()
             .id("stage")
             .test_support()
-            .on_any_mouse_down(cx.listener(|w, _, window, cx| {
-                // Beside the squares, for what is pressed in one has the focus by now, or left it.
-                if !window.default_prevented() {
-                    w.chrome_pressed(window, cx);
-                }
-            }))
+            .on_any_mouse_down(cx.listener(Self::ground_pressed))
             .bg(colors.stage)
             .relative()
             .flex_1()
@@ -466,6 +573,8 @@ impl BrowserWindow {
                 // where the window is.
                 false => d.flex().flex_col().max_h(most),
             })
+            // They are beside the squares, but where one crosses them on its way.
+            .children(self.render_gutters(stage, cx))
             .children(squares)
             .into_any_element()
     }
@@ -523,12 +632,17 @@ impl BrowserWindow {
         };
         let wider = matches!(place, Place::Framed { at, to, .. } if at.rect.w > to.rect.w);
         let mut rows = self.rows_above(id, (width, height), window, cx);
+        // Before the page, for what is told of the conversation there.
+        let footer = self.render_footer(id, width, window, cx);
         rows.push(self.page_area(id, page, wider, cx));
+        rows.extend(footer);
         let focus = self.ui.get(&id).map(|ui| ui.square_focus.clone());
         let square = div()
             .id(("square", id))
             .test_support()
-            .when_some(focus, |d, focus| d.track_focus(&focus));
+            .when_some(focus, |d, focus| d.track_focus(&focus))
+            .when(self.is_dragged(id), |d| d.opacity(DRAGGED_OPACITY))
+            .when(self.is_going(id), |d| d.opacity(GOING_OPACITY));
         let square = match place {
             Place::Alone { most, .. } => square
                 .relative()
@@ -593,10 +707,13 @@ impl BrowserWindow {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let header = self.render_header(id, width, cx);
-        let prompt = self.render_prompt(id, (width, height - HEADER_PX), window, cx);
-        let mut rows = vec![header, prompt, self.render_strip(id, cx)];
-        rows.extend([self.render_grants(id, cx), self.render_notice(id, cx)]);
-        rows.extend((id == self.active_id()).then(|| self.render_find(cx)));
+        // What Enter does with an address that is typed stands right below that.
+        let typed = self.render_typed(id, cx);
+        let left = height - HEADER_PX - typed.as_ref().map_or(0.0, |_| TYPED_PX);
+        let prompt = self.render_prompt(id, (width, left), window, cx);
+        let mut rows = vec![header, typed, prompt];
+        rows.extend([self.render_trouble(id, cx), self.render_grants(id, cx)]);
+        rows.push(self.render_notice(id, cx));
         rows.into_iter().flatten().collect()
     }
 
@@ -630,7 +747,7 @@ impl BrowserWindow {
             .children(wider.then(|| self.beside_page_within(id, cx)).flatten())
             .child(page)
             .children(web)
-            .children(self.render_engine_info(id, cx))
+            .children(self.asks_for(id).then(|| asks(id, cx)))
             .into_any_element()
     }
 
@@ -653,7 +770,7 @@ impl BrowserWindow {
         let colors = on_paper();
         let card = |id: TabKey| {
             let (pose, tab) = (self.motion.flight(id, now)?, self.tabs.tab(id)?);
-            let badge = tab.engine_badge().map(|badge| {
+            let badge = tab.badge().map(|badge| {
                 div()
                     .flex_none()
                     .px(px(5.))
@@ -719,20 +836,44 @@ impl BrowserWindow {
         }
     }
 
+    /// Every page area has its place in the frame that is made: the web views show there, if nothing lies
+    /// over the squares.
+    fn pages_are_placed(&mut self, cx: &mut Context<Self>) {
+        self.unplaced = false;
+        self.sync_overlays();
+        self.web_view_has_it_again(cx);
+    }
+
     /// Any button of the pointer was pressed on what the window draws, after the square it is on
     /// heard of it. That is outside of every web view (AppKit gives clicks on a web view to the web
     /// view): the keyboard focus comes back.
     pub(super) fn pressed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.release_native_focus();
         self.tip_sent_away(cx);
-        self.page_pressed(window, cx);
+        // One on an overlay is outside of nothing that a page has open.
+        if self.overlay.is_none() {
+            self.page_pressed(window, cx);
+        }
     }
+}
+
+/// Draws nothing. As a child of the window that comes after the squares, it tells the window in each frame
+/// that they are placed.
+pub(super) fn when_placed(cx: &mut Context<BrowserWindow>) -> impl IntoElement + use<> {
+    let view = cx.weak_entity();
+    canvas(
+        move |_, _, cx| {
+            let _ = view.update(cx, |w, cx| w.pages_are_placed(cx));
+        },
+        |_, (), _, _| (),
+    )
+    .absolute()
 }
 
 /// Lies over all of the element it is the last child of, takes no room and nothing of the pointer
 /// from what is under it, and has `heard` hear of every press there before that does: also on a
 /// dialog, a menu or a popover of a page, whose element keeps presses from those around it.
-pub(super) fn presses<F>(cx: &mut Context<BrowserWindow>, heard: F) -> impl IntoElement + use<F>
+fn presses<F>(cx: &mut Context<BrowserWindow>, heard: F) -> impl IntoElement + use<F>
 where
     F: Fn(&mut BrowserWindow, &mut Window, &mut Context<BrowserWindow>) + 'static,
 {
@@ -751,6 +892,17 @@ where
     .top_0()
     .left_0()
     .size_full()
+}
+
+/// Where the bar is in the window `all` at `edge`, a row or a rail at a side, and the room it leaves.
+pub(super) fn bar_at(all: TileRect, edge: DockEdge) -> (TileRect, TileRect) {
+    edge.cut(all, if edge.is_side() { RAIL_PX } else { BAR_PX })
+}
+
+/// What the find row, at the top of `rest`, leaves of it.
+fn below_find(rest: TileRect) -> TileRect {
+    let row = FIND_PX.min(rest.h);
+    TileRect::new(rest.x, rest.y + row, rest.w, rest.h - row)
 }
 
 /// How wide the border of a square is whose corners have this `radius`: it comes and goes with them.
@@ -878,7 +1030,7 @@ fn empty_stage(colors: Colors) -> AnyElement {
 
 /// Where in the window its content is: all of it, or what is inside the shadow and the frame where
 /// the window draws those itself.
-fn window_rect(window: &Window) -> TileRect {
+pub(super) fn window_rect(window: &Window) -> TileRect {
     let size = window.viewport_size();
     let insets = window_paddings(window);
     let tiling = match window.window_decorations() {
