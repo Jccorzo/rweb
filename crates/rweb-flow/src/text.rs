@@ -180,9 +180,10 @@ impl TextLayout {
     }
 
     /// Paints what is between the heights `view` of it, its top left at the painter's origin, with
-    /// `found` (bytes of the text, in the order they are in) marked in `colors` as a document's matches
-    /// are, the one at `current` as the current match: behind the text and over the background of its
-    /// code. A range that goes past the text's end marks nothing.
+    /// `found` (bytes of the text) marked in `colors` as a document's matches are, the one at `current` as
+    /// the current match: behind the text and over the background of its code. They begin in the order they
+    /// are in, and end in it too: none lies within another. A range that goes past the text's end marks
+    /// nothing.
     pub fn paint(
         &self,
         found: &[Range<u32>],

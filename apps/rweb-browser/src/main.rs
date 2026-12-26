@@ -5,12 +5,13 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui_kit::{AppContext as _, Bounds, WindowBounds, WindowOptions, px, size};
-use rweb_browser::cli::{Command, SmokeLoads, SmokeNext, SmokeOutcome, USAGE, cache_dir};
+use gpui_kit::AppContext as _;
+use rweb_browser::cli::{Command, SmokeLoads, SmokeNext, SmokeOutcome, USAGE, cache_dir, data_dir};
 use rweb_browser::embedder::BrowserEmbedder;
-use rweb_browser::gpui::{BrowserWindow, PlatformFilePicker};
+use rweb_browser::gpui::{BrowserWindow, PlatformFilePicker, window_options};
 use rweb_browser::net::ThreadedFetcher;
 use rweb_browser::web::WebSurfaces;
+use rweb_browser::window_file::{self, WindowFile, complain};
 use rweb_runtime::RuntimeLimits;
 use rweb_runtime::cookies::CookieJar;
 use rweb_runtime::native::NativeConfig;
@@ -87,6 +88,12 @@ fn main() {
             std::process::exit(1);
         }
     };
+    // What the window keeps from one run to the next. A smoke run is as a first one, and leaves nothing.
+    let file = (!smoke_run).then(data_dir).flatten().map(|folder| {
+        let (file, complaint) = WindowFile::open(folder.join(window_file::FILE));
+        complain(complaint);
+        file
+    });
     gpui_kit::application().run(move |cx| {
         rweb_browser::gpui::init(cx);
         let embedder = Rc::new(BrowserEmbedder::new());
@@ -101,14 +108,8 @@ fn main() {
         // One guest engine for the process, shared by every tab: interactive pages run only as
         // guests.
         let runtime = Rc::new(runtime.with_guest_engine(engine));
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(px(1100.), px(800.)),
-                cx,
-            ))),
-            ..Default::default()
-        };
+        let kept = file.as_ref().map(WindowFile::kept).unwrap_or_default();
+        let options = window_options(&kept, cx);
         let first = url.clone();
         let opened = gpui_kit::open_window(options, cx, move |window, cx| {
             cx.new(|cx| {
@@ -129,6 +130,12 @@ fn main() {
                 #[cfg(target_os = "macos")]
                 {
                     w = w.with_native_web_views(Rc::new(native), window, cx);
+                }
+                if let Some(file) = file {
+                    w = w.with_file(file, window, cx);
+                }
+                if !smoke_run {
+                    w = w.with_site_icons();
                 }
                 match (&first, smoke_run) {
                     (Some(_), true) => {

@@ -48,6 +48,7 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::time::Duration;
 
+use rweb_view::Producer;
 use rweb_view::vocab::State;
 pub use rweb_view::vocab::{Side, SideAlign};
 
@@ -553,6 +554,10 @@ pub struct Div {
     on_change: Option<ChangeHandler>,
     on_submit: Option<SubmitHandler>,
     on_viewport: Option<ViewportHandler>,
+    /// What a list has the producer of its page's batches do, at the reader's level
+    /// ([`Producer::shorten_rows`]). It comes with the list, so the module of pages that have none
+    /// does not hold it.
+    pub(crate) shorten_rows: Option<fn(&mut Producer, u32)>,
 }
 
 impl fmt::Debug for Div {
@@ -762,6 +767,7 @@ pub fn scroll() -> Div {
 pub fn list(total: u32, row_height: u32) -> Div {
     let mut d = control(Kind::List, "div");
     d.control.rows = Some((total, row_height));
+    d.shorten_rows = Some(Producer::shorten_rows);
     d
 }
 

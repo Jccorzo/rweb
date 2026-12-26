@@ -497,6 +497,15 @@ impl BrowserWindow {
             | Overlay::Shortcuts
             | Overlay::Context { .. }
             | Overlay::Composer => None,
+            Overlay::Quit => Some(self.quitting.cancel().clone()),
+        }
+    }
+
+    /// The user clicked beside the open overlay, with any button: it closes. The second click of two is
+    /// where the first was, which opened the overlay then.
+    fn clicked_beside(&mut self, click: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if click.click_count() == 1 {
+            self.set_overlay(None, cx);
         }
     }
 
@@ -514,6 +523,7 @@ impl BrowserWindow {
             Overlay::Context { about, at } => Some(self.render_about(&about, at, window, cx)),
             // Nothing opens it.
             Overlay::Composer => None,
+            Overlay::Quit => Some(self.render_quit(window, cx)),
         };
         let held = div()
             .size_full()
@@ -526,8 +536,8 @@ impl BrowserWindow {
             .left_0()
             .size_full()
             .occlude()
-            .on_click(cx.listener(|this, _, _, cx| this.set_overlay(None, cx)))
-            .on_aux_click(cx.listener(|this, _, _, cx| this.set_overlay(None, cx)))
+            .on_click(cx.listener(Self::clicked_beside))
+            .on_aux_click(cx.listener(Self::clicked_beside))
             .child(held);
         Some(backdrop.into_any_element())
     }

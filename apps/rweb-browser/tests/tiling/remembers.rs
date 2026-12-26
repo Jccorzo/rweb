@@ -39,6 +39,7 @@ impl Left {
 
     /// The stage is as it was, and the pages are.
     fn is_there(&self, h: &Harness, cx: &mut TestAppContext, after: &str) {
+        rest(h, cx);
         assert_eq!(layout(h, cx), self.layout, "{after}");
         assert_eq!(active(h, cx), self.tabs[1], "{after}");
         assert_eq!(down(h, cx, self.tabs[0]), 900, "{after}");
@@ -190,6 +191,7 @@ async fn the_only_page_is_put_away_by_its_button_alone(cx: &mut TestAppContext) 
         push(&h, cx, tabs[0], "dock");
         assert!(on_stage(&h, cx).is_empty());
         h.press(cx, keys, 1);
+        rest(&h, cx);
         assert_eq!(on_stage(&h, cx), tabs, "{keys}");
         assert!(focused(&h, cx, tabs[0], "draft"));
     }

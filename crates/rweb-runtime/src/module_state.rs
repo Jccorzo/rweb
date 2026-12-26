@@ -58,7 +58,7 @@ use crate::guest::{
     self, GuestEngine, GuestModule, ModuleFetchError, ModuleFrom, ModuleHash, StopReason,
     VerifiedModule,
 };
-use crate::transport::{LocalFuture, TransferStats};
+use crate::transport::{FetchError, FetchErrorKind, LocalFuture, TransferStats};
 
 /// The most modules known that are ready or failed, of every origin together: the one asked for
 /// longest ago goes first.
@@ -439,9 +439,10 @@ impl Work {
     /// What it comes to for the run's pages when nothing carries it on.
     fn given_up(&self) -> Move {
         match self {
-            Self::Fetch(..) => Move::NotFetched(ModuleFetchError::Fetch(
-                "the request was given up".to_owned(),
-            )),
+            Self::Fetch(..) => Move::NotFetched(ModuleFetchError::Fetch(FetchError::new(
+                FetchErrorKind::Other,
+                "the request was given up",
+            ))),
             Self::Compile(_) => Move::Compiled(Err(StopReason::Engine(
                 "the compile was given up".to_owned(),
             ))),

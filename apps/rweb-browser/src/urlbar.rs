@@ -57,6 +57,16 @@ impl EngineBadge {
             Self::Html => "HTML page, shown by the system web view",
         }
     }
+
+    /// What it means on a tab that `is_reached` or not ([`crate::tab::BrowserTab::is_reached`]): before
+    /// that there is no page, and it only says which engine is asked for one.
+    pub fn meaning(self, is_reached: bool) -> &'static str {
+        match self {
+            _ if is_reached => self.description(),
+            Self::Rust => "No page yet: the Rust engine is asked first",
+            Self::Html => "No page yet: the system web view is asked for it",
+        }
+    }
 }
 
 /// How far a page load has come, from the runtime tab's states.
@@ -64,6 +74,8 @@ impl EngineBadge {
 pub enum Progress {
     /// The request is out; nothing has come back yet.
     Fetching,
+    /// The server has answered; nothing of the page has come yet.
+    Answered,
     /// The route header is in; the page is on its way: an interactive page's first frame and
     /// input, or a document or scene page's data.
     Page,
@@ -84,6 +96,7 @@ impl Progress {
     pub fn percent(self) -> u8 {
         match self {
             Self::Fetching => 20,
+            Self::Answered => 35,
             Self::Page => 50,
             Self::Rest => 55,
             Self::WebPage => 60,
@@ -97,7 +110,7 @@ impl Progress {
     pub fn label(self) -> &'static str {
         match self {
             Self::Fetching => "connecting",
-            Self::Page => "loading the page",
+            Self::Answered | Self::Page => "loading the page",
             Self::Rest => "loading the rest of the page",
             Self::WebPage => "loading the HTML page",
             Self::GuestModule => "loading the page's module",
@@ -122,7 +135,7 @@ pub enum UrlBar {
         /// How far it has come.
         progress: Progress,
     },
-    /// The typed address was refused, or the load failed: why, with a retry.
+    /// The typed address was refused, or the load failed.
     Failed {
         /// Why.
         error: String,
@@ -150,14 +163,11 @@ impl UrlBar {
                 LoadState::Blocked { reason, .. } => Self::Failed {
                     error: sentence(&reason.to_string()),
                 },
-                LoadState::Blank | LoadState::Ready { .. } => Self::Idle,
+                LoadState::Blank | LoadState::Stopped { .. } | LoadState::Ready { .. } => {
+                    Self::Idle
+                }
             },
         }
-    }
-
-    /// Whether the bar offers a retry (a load failed or crashed; not a refused address).
-    pub fn offers_retry(&self, typing: &Typing) -> bool {
-        matches!(self, Self::Failed { .. }) && matches!(typing, Typing::Off)
     }
 }
 
@@ -261,8 +271,8 @@ mod tests {
         }
     }
     use crate::address::Address;
-    use rweb_runtime::Diagnostic;
     use rweb_runtime::tab::TabError;
+    use rweb_runtime::transport::{FetchError, FetchErrorKind, LoadError};
 
     fn addr() -> Address {
         Address::parse("https://a.test/x").unwrap()
@@ -276,7 +286,10 @@ mod tests {
         };
         let failed = LoadState::Failed {
             address: addr(),
-            error: TabError::Load(Diagnostic::general("x", "no route")),
+            error: TabError::Load {
+                path: "/x".into(),
+                error: LoadError::Fetch(FetchError::new(FetchErrorKind::Other, "no route")),
+            },
             last_good: false,
         };
         let mut t = Typing::default();
@@ -289,7 +302,6 @@ mod tests {
         );
         let bar = UrlBar::of(&t, &failed);
         assert!(matches!(&bar, UrlBar::Failed { error } if error.contains("no route")));
-        assert!(bar.offers_retry(&t));
 
         // Typing wins over the load; focusing again keeps what was typed.
         t.apply(TypingEvent::Focus {
@@ -313,7 +325,6 @@ mod tests {
                 error: "plain HTTP".into()
             }
         );
-        assert!(!bar.offers_retry(&t), "a refused address is not retried");
         t.apply(TypingEvent::Escape);
         assert_eq!(t, Typing::Off);
 
@@ -335,6 +346,10 @@ mod tests {
         assert_eq!(EngineBadge::of(Some(Engine::Web)), Some(EngineBadge::Html));
         assert_eq!(EngineBadge::Html.label(), "HTML");
         assert!(EngineBadge::Html.description().contains("web view"));
+        for badge in [EngineBadge::Rust, EngineBadge::Html] {
+            assert_eq!(badge.meaning(true), badge.description());
+            assert!(badge.meaning(false).starts_with("No page yet"));
+        }
         assert!(Progress::Page.percent() > Progress::Fetching.percent());
     }
 }

@@ -41,10 +41,12 @@ pub(super) fn finds(h: &Harness, cx: &mut TestAppContext) -> bool {
 }
 
 /// Presses `key` with no frame but the one that was due anyway before it.
-pub(super) fn press_at_once(h: &Harness, cx: &mut TestAppContext, key: &str) {
+pub(super) fn press_at_once(h: &Harness, cx: &mut TestAppContext, name: &str) {
+    use gpui_kit::test::TestEventExt as _;
     let pressed = cx.update_window(h.window, |_, w, cx| {
-        let key = Keystroke::parse_with_os(key, cx.platform_info().os);
+        let key = Keystroke::parse_with_os(name, cx.platform_info().os);
         w.dispatch_keystroke(key.expect("a key"), cx);
+        w.key_up(name, cx);
     });
     pressed.expect("the window is open");
 }

@@ -53,6 +53,8 @@ struct State {
     boxes: Vec<(NodeId, Hitbox)>,
     /// The disclosures of what is open.
     openers: Vec<(NodeId, Hitbox)>,
+    /// The square is on its way to another size ([`Overs::moves`]).
+    moving: bool,
 }
 
 /// What the last frame drew of what is open. Cheap to clone: every clone is the same one.
@@ -66,6 +68,13 @@ impl Overs {
         state.before = std::mem::take(&mut state.anchors);
         state.boxes.clear();
         state.openers.clear();
+    }
+
+    /// Whether the square of the page is on its way to another size in the frame that begins. It shows
+    /// less of the page then than it will, so what is beside something out of sight stays open, and is
+    /// only not drawn.
+    pub(super) fn moves(&self, moving: bool) {
+        self.0.borrow_mut().moving = moving;
     }
 
     /// What of the page is under the pointer, as far as what is open goes: a disclosure that opened
@@ -366,6 +375,9 @@ impl Layer {
             Ok(anchor) => !anchor.seen,
             Err(again) => again,
         };
+        if gone && self.overs.0.borrow().moving {
+            return None;
+        }
         if gone || anchor.is_err() {
             window.defer(cx, move |_, cx| {
                 let _ = browser.update(cx, |w, cx| {
@@ -495,6 +507,9 @@ pub(super) enum Said {
     Modal,
     /// It is not there, with all that is in it.
     Hidden,
+    /// What it says is read out when it is something else, wherever the user is: its label, and its value,
+    /// which macOS takes.
+    Live,
 }
 
 /// An element, as it is, with more said of it to assistive technology.
@@ -527,6 +542,7 @@ impl<E: Element> Element for Told<E> {
         match self.said {
             Said::Modal => Some(Role::Dialog),
             Said::Hidden => Some(Role::Group),
+            Said::Live => Some(Role::Status),
         }
     }
 
@@ -535,6 +551,7 @@ impl<E: Element> Element for Told<E> {
         match self.said {
             Said::Modal => node.set_modal(),
             Said::Hidden => node.set_hidden(),
+            Said::Live => node.set_live(accesskit::Live::Polite),
         }
     }
 

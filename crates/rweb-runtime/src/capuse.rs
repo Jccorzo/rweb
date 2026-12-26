@@ -83,14 +83,14 @@ impl CapOp {
     }
 
     /// The cross-origin `GET` of `url`, with the other origin it reaches (or why its URL is
-    /// refused: not an URL, or plain HTTP to another machine).
+    /// refused: not an URL, or plain HTTP to another computer).
     pub(crate) fn cross_get(url: String) -> Self {
         let origin = crate::nav::parse_url(&url)
             .map_err(|e| e.to_string())
             .and_then(|u| {
                 if u.scheme == "http" && !u.is_loopback() {
                     Err(format!(
-                        "`{url}` is plain HTTP; cross-origin requests need https (or http to this machine)"
+                        "`{url}` is plain HTTP; cross-origin requests need https (or http to this computer)"
                     ))
                 } else {
                     Ok(u.origin())
@@ -295,7 +295,7 @@ async fn http_get(
         })
         .await;
     match response {
-        Err(e) => Err(CapFailure::Failed(e.0)),
+        Err(e) => Err(CapFailure::Failed(e.to_string())),
         Ok(mut r) if r.status == 200 => {
             match read_body(
                 &mut r.body,

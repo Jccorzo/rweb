@@ -800,6 +800,18 @@ fn every_node_is_in_the_tree_after_a_batch() {
 }
 
 #[test]
+fn of_the_nodes_left_outside_the_tree_the_smallest_is_named() {
+    // Made in no order of their ids, the smallest neither first nor last, and so many that it is
+    // not come upon by chance.
+    let left = (0..256).map(|n| 100 + (n * 37 + 5) % 256);
+    let batch: Vec<String> = left.map(|n| format!("create {n} box")).collect();
+    assert_eq!(
+        kind(patch(&batch.join("\n"))),
+        ErrorKind::Unattached(id(100))
+    );
+}
+
+#[test]
 fn moves_keep_ids_within_and_across_parents() {
     let t = patch("insert 3 0 2\ninsert 1 0 4").unwrap();
     assert_eq!(

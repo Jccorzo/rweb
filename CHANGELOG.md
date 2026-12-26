@@ -926,7 +926,8 @@ Nothing is on crates.io; every crate has `publish = false`.
     says which square a drop on a full stage would send to the bar;
   - `BrowserWindow::apply_stage` makes a move, and pages, web views, timers and the keyboard focus
     follow. A page stays as it is wherever its square goes, a field with its caret and a menu too;
-  - a press makes its square the active one, and Tab goes from one square into the next;
+  - a press makes its square the active one, and Tab goes from one square into the next, and then through
+    the browser's own buttons;
   - each web view shows in its own square. `NativeWebViews::focused` says which one has the keyboard, and
     a shortcut goes to its tab (`Tabs::tab_of_surface`);
   - a tab is hidden exactly while it is not on screen, and a narrow window moves what it shows only when
@@ -942,12 +943,22 @@ Nothing is on crates.io; every crate has `publish = false`.
     docked tabs on it or show the active square alone, in a narrow window show two squares or one, and open
     the menu.
     `BrowserWindow::stage_layout` and `bar_places` say where the squares, the bar and its pills are;
+  - what changes its place is seen to go there: squares on a spring, with round corners and a border that
+    says which is active, and tabs as cards between their pills and their squares. A page is laid out once
+    for it, its web view is hidden while its tab flies or its square crosses another, and the keyboard is
+    where it was when it landed. A key pressed meanwhile is for the page that was called, unless it is a
+    shortcut of the browser's, and a click for nothing that something lies over. Nothing moves where the
+    system is set to less motion, and no frame is drawn for motion while nothing moves
+    (`BrowserWindow::is_moving`);
   - a header is one row, as high whatever it shows, with as much as its width has room for
-    (`header::HeaderRoom`): the badge, the host and the lock are in every one. How far a load has come
-    is a line along its edge, and what went wrong stands where the path was;
+    (`header::HeaderRoom`): the badge, the host and the lock are in every one, and the buttons that put
+    the square in the bar or show it alone stay longer than back, forward and reload. How far a load has
+    come is a line along its edge, and what went wrong stands where the path was, in the room the host
+    leaves it;
   - what a page asks for can be read and answered however small its square is: the page area gives way
     to it, and then it scrolls. "Deny" is the first answer. `BrowserWindow::focus_prompt` brings the
-    keyboard to it;
+    keyboard to it. A click answers the request it was made on: one that began on another request, and the
+    second one of a double click, answer nothing. It is the same with the pills that take a permission away;
   - the text of a document is a column of at most 820 pixels in the browser, 760 before;
   - the engine popover is an overlay of the window's (`layers::Overlay`), below its square's header: it has
     the keyboard while it is open, a click beside it closes it, and then what had the keyboard has it again:
@@ -985,7 +996,8 @@ Nothing is on crates.io; every crate has `publish = false`.
   - find goes through every document and every interactive page on the stage (`docs/BROWSER.md`, "Find and
     copy"). Its row is the window's, above the stage; each header says how much was found in its
     square, or that it was not searched, as an HTML page or a 3D scene. The row says which hit of how many
-    is the current one, and how many pages were left out. Enter goes from match to match through all of
+    is the current one, and how many pages were left out, and a screen reader is told so once the user has
+    stopped typing. Enter goes from match to match through all of
     them. While the user types only the active
     square scrolls, and a word is found where its first letters were. `BrowserWindow::find_text`,
     `find_step` and `close_find` do the same for a program.
@@ -993,6 +1005,39 @@ Nothing is on crates.io; every crate has `publish = false`.
   - what is found in an interactive page is marked in its texts and moves nothing there. A match gone to
     comes into view through every container it is in, and stays the current one while the page changes
     around it.
+  - the window opens as it was left: light or dark, with the bar at its edge, as large as it was and
+    maximized if it was (`window_file`, `BrowserWindow::with_file`, `gpui::window_options`; `docs/BROWSER.md`,
+    "Storage"). It can be no smaller than 440 by 300 pixels;
+  - it asks before it quits while more than one tab holds something, by its command and by the frame around
+    the window (`docs/BROWSER.md`, "Quitting").
+- `apps/rweb-browser`: the icon of a site stands before the title in the pills of its tabs
+  (`docs/BROWSER.md`, "The stage in the window"; `docs/SECURITY.md`, "Links and images of a page").
+  `/favicon.ico` of the page's own origin is asked for after a page came and shows, once for all its tabs,
+  and what came of it is held in memory only. For an HTML page it goes without the Rust engine's cookies. An
+  ICO, a PNG or a JPEG is read, within bounds; one that could not be told from its pill lies on a plate.
+  `site_icon` has the rules, and `BrowserWindow::with_site_icons` turns it on. The shield of a locked tab and
+  the dot of one that waits stand after the title now, where no icon of a site does.
+- `rweb-runtime`: `Runtime::fetcher` and `transport::fetch_asset_with`, for what an embedder asks an origin
+  for itself, with its cookies or without.
+- `examples/orders`: an icon of its own at `/favicon.ico`, a parcel, made in code.
+- `apps/rweb-browser`: where there is no page the browser says why in plain words (`docs/BROWSER.md`, "Where
+  there is no page"), which `rweb_browser::trouble` chooses for every kind of failure:
+  - a load with nothing to show says after a second what it waits for, and after ten without an answer that
+    there is none yet, with a button that stops it. A piece runs along the line of its header until the server
+    answers (`urlbar::Progress::Answered`), about ten times a second, and stands where the system asks for
+    less motion;
+  - a load that was stopped with no page to show is `LoadState::Stopped` and `PageView::Stopped`: the page
+    area says so, with Try again and Back. It was an empty tab;
+  - a failure has a title and one sentence, chosen by its type: that nothing is running at an address, that
+    there is no site of a name, that an answer took too long, that a connection is not secure, that a page
+    does not exist, that a page needs a newer browser. What the server said of it is quoted, and the text of
+    the error opens below a line, `Details`. Try again is there only where it can help;
+  - the header says of such a load only `Not loaded`, or another word or two (`trouble::in_a_word`), in the
+    place of the path. `UrlBar::offers_retry` and `HeaderPart::Tools` are gone with the button it had;
+  - a load that is redirected to another site, or answered with an HTML page, is never shown as one that
+    failed on the way;
+  - `BrowserTab::wait` says how long a load has run, by the runtime's clock, and whether anything came back,
+    and `BrowserTab::asked` which address was asked last, where a redirect led to another origin.
 - `rweb-flow`, for an embedder that shows several documents, or none:
   - `Flow` and `DocumentFlow`: `mark_find` marks what is found and scrolls nothing, `find_from_here` goes to
     the first match from where the reader is, and `find_to` to one by its number. The view sends no event
@@ -1041,6 +1086,29 @@ Nothing is on crates.io; every crate has `publish = false`.
 - `rweb-server`: what fails in a page it drives is told to the client as `the page failed on its
   server`, while the page starts and after, and what failed goes to the log. The message held the
   error's text.
+- `apps/rweb-browser`: a host that does not fit in the URL bar is cut at its beginning, not at its end,
+  which says whose site it is.
+- `apps/rweb-browser`: the notice line and the URL bar say of a server that failed only that it did, and
+  with which status. Its message was there too, at any length; the error page and devtools have it.
+  A notice is at most three lines and begins with the browser's words, not with an address.
+- `apps/rweb-browser`: `https` has the colour of a connection that is protected only once something came
+  back from the site, and until then the badge says that there is no page yet (`EngineBadge::meaning`).
+- `apps/rweb-browser`: the second click of a double click on reload does not stop the load any more.
+- `apps/rweb-browser`: the row of tabs is one stop of Tab, with keys of its own from there (`around::Step`).
+  Every tab was one, and the button that closes it another.
+- `apps/rweb-browser`: the browser's own buttons, tabs, prompts and notices have roles, so assistive
+  technology is told of them, and presses the right one also where that is scrolled out of sight. It was not
+  told of any.
+- `apps/rweb-browser`: the pill of the active tab stays in sight when its title grows or a button comes
+  behind the row of tabs.
+- `apps/rweb-browser`: close tab does nothing while the stage is empty. It closed a tab in the bar.
+- `apps/rweb-browser`: an address half typed is kept when Tab goes on to a button of the browser's.
+- `apps/rweb-browser`: a dialog that opens while a button of the browser's has the keyboard focus gets it,
+  and so Escape closes it.
+- `apps/rweb-browser`: a press between the squares or on the devtools drawer leaves the focus where it is,
+  and one on the button that closes a tab does not count as one on the tab.
+- `apps/rweb-browser`: `BrowserWindow::stage_layout` says the right height of one square alone in a short
+  window with the devtools drawer open: the drawer takes no more than half of the room there either.
 - `apps/rweb-browser`: a press on a page's dialog closes a menu that is open in it, as a press on the
   page closes one that is open there.
 - `apps/rweb-browser`: going back to a tab gives the keyboard focus to what had it there, such as a
@@ -1055,6 +1123,30 @@ Nothing is on crates.io; every crate has `publish = false`.
   gives way to another, until the user closes it. Opened again, it searches for what its field holds.
   `BrowserWindow::find_bar`, `find::FindBar` and `find::FindEvent` are gone: `Tabs::stage_find` says what
   is searched for, and `Tabs::found_in` and `Tabs::find_label` what was found.
+- `apps/rweb-browser`: `rweb_browser::tab::error_heading` is gone: `trouble::Trouble` has the title of an error,
+  the rest of what is said of it, and whether trying again can help. An address or a service that is refused
+  is told apart from "this computer", which was "this machine". A guest that did not run failed at one of two
+  more steps: `GuestStep::Newer` where the page needs a newer browser, as `guest::check_offer` says, and
+  `GuestStep::Request` where the request for its module did not complete.
+- `rweb-runtime`: a request that failed has a kind, so that nobody has to read its text:
+  - `transport::FetchError` is made with `FetchError::new(kind, message)` and has `kind()`; it was a tuple
+    of its text, which `to_string()` still is. `FetchErrorKind` is `Refused`, `NameUnknown`, `TimedOut`,
+    `Certificate`, `Unreadable`, `Redirect` or `Other`; a fetcher that cannot tell says `Other`. What the
+    native fetcher means by each is in `docs/RUNTIME.md`;
+  - `LoadError::Fetch` and `guest::ModuleFetchError::Fetch` hold that error, and not its text.
+    `LoadError::Status` has the message of a server that answers a page that does not exist with a
+    `SERVER_ERROR` frame, which was not read. A tab waits for it a second at most, by the embedder's timer;
+  - `tab::TabError::Load` has the path and the `LoadError`; it was a diagnostic with their text, and reads the
+    same. `TabError::Server` has the path as well;
+  - `tab::NoGuest` has `Newer` and `Refused`, for an embedder that does not run the module a page came with,
+    and is no longer `Copy`;
+  - `TabState::Fetching` says whether the server has answered (`TabEvent::Answered`), before anything of the
+    page is there;
+  - `TabState::Held` has no `last_good`: a data page left for an interactive one does not come back while the
+    page after that loads, nor when that load is stopped or fails;
+  - where a host has several addresses, one that this computer has no way to does not hide that another refused
+    the connection;
+  - what is said of a target that may not be opened names "this computer", which was "this machine".
 - `rweb-flow`: a new document while a find is active keeps the current match, when its block stayed, and
   the place: `set_document` scrolled to a match. `Finder::apply` takes no block to start from and leaves
   no match current, and `TextLayout::paint` takes the matches to mark behind the text, and what of its
@@ -1062,8 +1154,9 @@ Nothing is on crates.io; every crate has `publish = false`.
 - `rweb-flow`: find goes on from the match it is at while that is in view, and else from the first line in
   view: with every letter typed it scrolled back by half a view, and in a long block to its beginning. The
   next match is from there too while none is the current one; it was the first of the document.
-  `Finder::first_from` takes a `DocPos`.
-- `rweb-flow`: at most `find::MAX_MATCHES` matches are kept, and the descriptions of images are not
+  `Finder::first_from` takes a `DocPos`, and answers with none after the last match.
+- `rweb-flow`: at most `find::MAX_MATCHES` matches are kept, and `find::may_be_more` says whether there may
+  be others: then who types past the last one stays where they are. The descriptions of images are not
   searched. A frame marks what is in view, not all that was found or selected in a long block, the current
   match over those that overlap it, and nothing where a cell's text is cut.
 - `rweb-flow`: escape in a document view where nothing is selected goes on to what is around the view. In
@@ -1090,7 +1183,7 @@ Nothing is on crates.io; every crate has `publish = false`.
   `X-Rweb-Data`, `X-Rweb-Mode: code` and `/_rweb/sym/` are retired, never reused; a stream of
   another major is refused at its header, and the browser shows a page saying whether the site
   or the browser is out of date (`VersionSkew`, `TabError::Version`,
-  `rweb_browser::tab::error_heading`). The server is built from the manifest, the native
+  `rweb_browser::trouble`). The server is built from the manifest, the native
   pages and server functions and the guest module (`AppBundle::new(manifest)`; the projector,
   the slicer, the source sets and the build step are gone), a schema hash is the function's
   name and the module's hash (`rweb_server::build::schema_hash`), and a stale call gets a short
@@ -1273,9 +1366,18 @@ Nothing is on crates.io; every crate has `publish = false`.
   runtime holds, in the page's stream and at the module's address, and compiles what it found.
 - `rweb-guest`: the engine keeps the compiled modules that were asked for last. It dropped the one it
   had compiled first, however often that was used.
+- `rweb-sdk`, `rweb-view` and `rweb-protocol`: a guest module is smaller, so it is there and compiled
+  sooner; its pages send what they sent, byte for byte. It no longer holds what puts its faults into
+  words, what writes a template out, or, when its pages have no list, what makes templates of rows
+  (`docs/GUEST.md`, section 8). `GuestFault::BadInput` has an `InputFault` and `GuestFault::Render` a
+  `RenderError` in place of text; shown, they say the same. `Producer::shorten_rows` tells a producer
+  the level of its reader after it was made.
 
 ### Fixed
 
+- `rweb-protocol`: a URL whose host is longer than a name can be (253 bytes, 63 between two dots) is refused.
+  A page could have the browser ask about a site with a name of thousands of letters, which put the answers
+  far below the question.
 - `apps/rweb-browser`: what find marked goes from every page when find closes. The marks stayed in a tab
   that was not the active one any more.
 - `rweb-flow`: a match and a selection show in the inline code of a document. The background of the code

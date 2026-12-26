@@ -215,6 +215,32 @@ async fn the_page_about_an_order_is_text_links_and_a_picture_with_no_script() {
     assert!(png.starts_with(b"\x89PNG"));
 }
 
+/// The site has an icon of its own, where every browser asks for one.
+#[tokio::test]
+async fn the_site_has_an_icon() {
+    let req = Request::get("/favicon.ico").body(Body::empty()).unwrap();
+    let res = rweb_example_orders::router(&server())
+        .oneshot(req)
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()["content-type"], "image/x-icon");
+    // A browser asks for it once a day at most.
+    assert_eq!(res.headers()["cache-control"], "public, max-age=86400");
+    let ico = res.into_body().collect().await.unwrap().to_bytes();
+    assert!(ico.len() < 4096, "{}", ico.len());
+    // One of 16 pixels a side and one of 32, each where the directory says, and nothing else.
+    assert!(ico.starts_with(&[0, 0, 1, 0, 2, 0]));
+    let mut at = 6 + 2 * 16;
+    for (entry, side) in ico[6..].as_chunks::<16>().0.iter().zip([16u8, 32]) {
+        assert_eq!(entry[..2], [side; 2]);
+        let number = |i: usize| u32::from_le_bytes(entry[i..i + 4].try_into().unwrap()) as usize;
+        assert_eq!(number(12), at);
+        at += number(8);
+    }
+    assert_eq!(at, ico.len());
+}
+
 /// The archive with no script is its first rows, how many there are in all, and a way to the
 /// others: it does not look as if they were all, and every order can be reached.
 #[tokio::test]

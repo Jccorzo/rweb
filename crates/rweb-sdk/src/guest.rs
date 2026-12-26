@@ -49,7 +49,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
 
 use rweb_protocol::{Capability, RpcName, SchemaHash};
-use rweb_view::guest::{Command, Input, Output, Request, Response, decode_input};
+use rweb_view::guest::{Command, GuestError, Input, Output, Request, Response, decode_input};
 use rweb_view::vocab::Outcome;
 use rweb_view::waiting::Places;
 use rweb_view::{BatchKind, Event, Limits, encode};
@@ -58,7 +58,7 @@ use serde::de::DeserializeOwned;
 use crate::caps::{__runtime_only, CapabilityValue};
 use crate::rpc::{RpcError, RpcFuture, RpcRequest, RpcTransport};
 use crate::ui::{App, Div, LocalTask, Window};
-use crate::view::{ClickError, NativeView};
+use crate::view::{ClickError, NativeView, RenderError};
 use crate::watch::Waits;
 
 /// What an rweb app's guest expects in the start record's input bytes (postcard): the page's
@@ -203,10 +203,13 @@ impl fmt::Debug for GuestPageDef {
 }
 
 /// Why a guest gives up (its export returns [`GuestFault::code`]).
+///
+/// Its words are made when it is shown, which a guest never does: a module that sends the code
+/// alone does not hold what makes them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GuestFault {
     /// The input does not decode, or is not what the call expects.
-    BadInput(String),
+    BadInput(InputFault),
     /// Called out of order (input before start, start twice).
     OutOfOrder,
     /// The start record names a route this guest does not expose.
@@ -214,7 +217,7 @@ pub enum GuestFault {
     /// The page cannot be given its arguments.
     Page(PageError),
     /// A render cannot be drawn.
-    Render(String),
+    Render(RenderError),
     /// Renders kept asking for more renders within one call.
     RenderLoop,
     /// The start record lacks a field this guest needs (its name).
@@ -252,13 +255,39 @@ impl fmt::Display for GuestFault {
 
 impl std::error::Error for GuestFault {}
 
+/// What is wrong with the input of a call ([`GuestFault::BadInput`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InputFault {
+    /// Its records do not decode.
+    Records(GuestError),
+    /// The start call holds something else than one start record.
+    NoStart,
+    /// The start record's input is no [`PageInput`].
+    PageInput(postcard::Error),
+    /// Its events do not decode, or are past a bound.
+    Events(rweb_view::Error),
+}
+
+impl fmt::Display for InputFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Records(e) => e.fmt(f),
+            Self::NoStart => f.write_str("the start call holds one start record"),
+            Self::PageInput(e) => write!(f, "the page input: {e}"),
+            Self::Events(e) => write!(f, "the events: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for InputFault {}
+
 /// Why a page's first frame could not be rendered on the server ([`first_frame`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FirstFrameError {
     /// The page cannot be given its arguments.
     Page(PageError),
     /// Its render cannot be drawn.
-    Render(crate::view::RenderError),
+    Render(RenderError),
 }
 
 impl fmt::Display for FirstFrameError {
@@ -605,11 +634,9 @@ impl GuestRuntime {
         if self.page.is_some() {
             return Err(GuestFault::OutOfOrder);
         }
-        let records = decode_input(input).map_err(|e| GuestFault::BadInput(e.to_string()))?;
+        let records = decode(input)?;
         let [Input::Start(start)] = records.as_slice() else {
-            return Err(GuestFault::BadInput(
-                "the start call holds one start record".into(),
-            ));
+            return Err(GuestFault::BadInput(InputFault::NoStart));
         };
         // What this guest needs: the route and its parameters. The rest may be missing (an
         // empty origin, no grants, no input); fields it does not know were skipped.
@@ -631,7 +658,7 @@ impl GuestRuntime {
             PageInput::default()
         } else {
             postcard::from_bytes(input)
-                .map_err(|e| GuestFault::BadInput(format!("the page input: {e}")))?
+                .map_err(|e| GuestFault::BadInput(InputFault::PageInput(e)))?
         };
         let rpc: Rc<dyn RpcTransport> = Rc::new(GuestRpc {
             schemas: page_input.schemas.into_iter().collect(),
@@ -669,7 +696,7 @@ impl GuestRuntime {
     /// they are after they waited together, [`rweb_view::waiting`]), runs the tasks they wake, and
     /// renders if anything asked for it. Returns the call's output.
     pub fn input(&mut self, input: &[u8]) -> Result<Vec<u8>, GuestFault> {
-        let records = decode_input(input).map_err(|e| GuestFault::BadInput(e.to_string()))?;
+        let records = decode(input)?;
         let page = self.page.as_mut().ok_or(GuestFault::OutOfOrder)?;
         // Click handlers make requests and calls too.
         let _installed = Installed::new(page.requests.clone(), page.rpc.clone());
@@ -677,7 +704,7 @@ impl GuestRuntime {
         // Events that do not decode, or are past a bound, are not what a host sends: going on
         // without them would tell the user that what they did was taken.
         let bad = |e: ClickError| match e {
-            ClickError::Events(e) => Err(GuestFault::BadInput(format!("the events: {e}"))),
+            ClickError::Events(e) => Err(GuestFault::BadInput(InputFault::Events(e))),
             // A click that raced a render (its node is gone) runs nothing.
             _ => Ok(()),
         };
@@ -752,10 +779,7 @@ impl GuestRuntime {
             }
             let root = (page.render)(&page.args, &mut page.window, &mut page.app)
                 .map_err(GuestFault::Page)?;
-            let produced = page
-                .view
-                .render(&root)
-                .map_err(|e| GuestFault::Render(e.to_string()))?;
+            let produced = page.view.render(&root).map_err(GuestFault::Render)?;
             batch = Some((produced.kind, encode(&produced.ops)));
             page.drive();
         }
@@ -763,6 +787,11 @@ impl GuestRuntime {
         let requests = std::mem::take(&mut *page.requests.outgoing.borrow_mut());
         Ok(Output { batch, requests }.encode())
     }
+}
+
+/// The records of a call's input.
+fn decode(input: &[u8]) -> Result<Vec<Input>, GuestFault> {
+    decode_input(input).map_err(|e| GuestFault::BadInput(InputFault::Records(e)))
 }
 
 impl Page {

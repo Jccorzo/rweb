@@ -173,7 +173,7 @@ use rweb_runtime::guest::{
 pub use rweb_runtime::module_state::Awaiting;
 use rweb_runtime::module_state::{ModuleError, ModuleStep, Wanted};
 use rweb_runtime::tab::FirstFrame;
-use rweb_runtime::transport::LocalFuture;
+use rweb_runtime::transport::{FetchErrorKind, LocalFuture};
 use rweb_runtime::{PageId, Runtime, TabContext, TabId};
 use rweb_view::control::submitter;
 use rweb_view::guest::CONTRACT;
@@ -184,7 +184,11 @@ use rweb_view::{Action, BatchKind, ControlError, Controls, Left, Limits, NodeId,
 pub enum GuestStep {
     /// The announcement asks for what this browser does not offer, or came without input.
     Offer,
-    /// The module could not be fetched.
+    /// It asks for what a newer browser than this one offers.
+    Newer,
+    /// The request for the module did not complete, for this kind of reason.
+    Request(FetchErrorKind),
+    /// The module could not be fetched: its address answered with something else.
     Fetch,
     /// Its bytes do not match the announced hash or size.
     Verify,
@@ -202,8 +206,8 @@ impl GuestStep {
     /// What it says in a sentence ("the module could not be …").
     pub fn label(self) -> &'static str {
         match self {
-            Self::Offer => "used",
-            Self::Fetch => "fetched",
+            Self::Offer | Self::Newer => "used",
+            Self::Request(_) | Self::Fetch => "fetched",
             Self::Verify => "verified",
             Self::Compile => "compiled",
             Self::Start => "started",
@@ -216,7 +220,7 @@ impl GuestStep {
 /// sentence every reader shows (see the module documentation).
 pub fn failure_notice(step: GuestStep, reason: &str) -> String {
     match step {
-        GuestStep::Offer => {
+        GuestStep::Offer | GuestStep::Newer => {
             format!("This page cannot run here: {reason}. It does not respond to input.")
         }
         GuestStep::Load => format!("This page could not be loaded: {reason}."),
@@ -762,7 +766,7 @@ impl GuestCell {
                     // Also a run that failed while it was prepared: the page shows why.
                     (_, GuestMove::Bind(_)) => r.bound.is_none(),
                     (_, GuestMove::Fail { step, .. }) => match (&r.run, step) {
-                        (_, GuestStep::Offer) => before_page,
+                        (_, GuestStep::Offer | GuestStep::Newer) => before_page,
                         (_, GuestStep::Interrupted) => before_page || not_started,
                         // Whatever the run was doing: its page never came.
                         (_, GuestStep::Load) => r.bound.is_none(),
@@ -770,7 +774,7 @@ impl GuestCell {
                         // the fetch from the module's address fails a run.
                         (
                             GuestRun::Fetching(Awaiting::Address),
-                            GuestStep::Fetch | GuestStep::Verify,
+                            GuestStep::Request(_) | GuestStep::Fetch | GuestStep::Verify,
                         ) => true,
                         (GuestRun::Compiling(_), GuestStep::Compile) => true,
                         (GuestRun::Page(..), GuestStep::Compile | GuestStep::Start) => true,
@@ -1592,26 +1596,34 @@ fn failed_step(p: &GuestPage) -> GuestStep {
     }
 }
 
-/// Whether this browser can run a module announced with `offer`; why not, if it cannot.
-pub fn check_offer(offer: &Offer, max_module_bytes: usize) -> Result<(), String> {
+/// Whether this browser can run a module announced with `offer`; why not, if it cannot, and whether a
+/// newer one could ([`GuestStep::Newer`], or [`GuestStep::Offer`]).
+pub fn check_offer(offer: &Offer, max_module_bytes: usize) -> Result<(), (GuestStep, String)> {
     if offer.contract != CONTRACT {
-        return Err(format!(
+        let step = match offer.contract > CONTRACT {
+            true => GuestStep::Newer,
+            false => GuestStep::Offer,
+        };
+        let why = format!(
             "the module follows guest contract {}, and this browser reads contract {CONTRACT}",
             offer.contract
-        ));
+        );
+        return Err((step, why));
     }
     if offer.level > rweb_view::vocab::LEVEL {
-        return Err(format!(
+        let why = format!(
             "the module needs vocabulary level {}, and this browser has level {}",
             offer.level,
             rweb_view::vocab::LEVEL
-        ));
+        );
+        return Err((GuestStep::Newer, why));
     }
     if offer.size as usize > max_module_bytes {
-        return Err(format!(
+        let why = format!(
             "the module is {} bytes, over the {max_module_bytes}-byte limit",
             offer.size
-        ));
+        );
+        return Err((GuestStep::Offer, why));
     }
     Ok(())
 }
@@ -1696,14 +1708,9 @@ pub(crate) async fn prepare(
         return;
     }
     let max = runtime.limits().guest.max_module_bytes;
-    if let Err(reason) = check_offer(&offer, max) {
-        cell.borrow_mut().advance(
-            epoch,
-            GuestMove::Fail {
-                step: GuestStep::Offer,
-                reason,
-            },
-        );
+    if let Err((step, reason)) = check_offer(&offer, max) {
+        cell.borrow_mut()
+            .advance(epoch, GuestMove::Fail { step, reason });
         return;
     }
     let run = Rc::downgrade(&cell);
@@ -1743,6 +1750,7 @@ pub(crate) async fn prepare(
         Some(Err(e)) => GuestMove::Fail {
             step: match &e {
                 ModuleError::Fetch(ModuleFetchError::Verify(_)) => GuestStep::Verify,
+                ModuleError::Fetch(ModuleFetchError::Fetch(e)) => GuestStep::Request(e.kind()),
                 ModuleError::Compile(_) => GuestStep::Compile,
                 _ => GuestStep::Fetch,
             },

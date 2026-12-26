@@ -81,51 +81,51 @@ impl RowTemplates {
 
     /// The batch `ops`, with the rows it creates as uses of templates where that is shorter, after
     /// the templates it declares for them: see the module documentation.
-    pub(crate) fn shorten(&mut self, ops: Vec<Op>, limits: &Limits) -> Vec<Op> {
+    pub(crate) fn shorten(&mut self, mut ops: Vec<Op>, limits: &Limits) -> Vec<Op> {
         let before = self.0.len();
-        let mut uses = Vec::new();
+        // A use takes the place of its row's first operation, and the row's others are dropped once
+        // all rows were looked at.
+        let mut stays = vec![true; ops.len()];
         let mut look: Vec<Range<usize>> = std::iter::once(0..ops.len()).collect();
         while !look.is_empty() {
-            let mut plain = Vec::new();
-            for (shape, rows) in kinds(&ops, look, limits) {
-                self.send(shape, rows, limits, &mut uses, &mut plain);
+            let (rows, kinds) = rows(&ops, look, limits);
+            let mut uses = Vec::new();
+            for (shape, rows) in kinds {
+                self.send(shape, rows, limits, &mut uses);
             }
-            // Past the operation that makes the row itself.
-            look = plain
+            for (place, instead) in uses {
+                stays[place.start + 1..place.end].fill(false);
+                ops[place.start] = instead;
+            }
+            // The rows that are plain still, past the operation that makes the row itself.
+            look = rows
                 .into_iter()
+                .filter(|row| !matches!(ops[row.start], Op::UseTemplate(_)))
                 .map(|row| row.start + 1..row.end)
                 .collect();
-            look.sort_unstable_by_key(|row| row.start);
         }
-        if uses.is_empty() {
+        let mut stays = stays.into_iter();
+        ops.retain(|_| stays.next().unwrap_or(true));
+        if self.0.len() == before {
             return ops;
         }
-        uses.sort_unstable_by_key(|(place, _)| place.start);
         let declares = self.0[before..].iter().map(|declared| Op::Template {
             id: declared.id,
             template: declared.template.clone(),
         });
         let mut out: Vec<Op> = declares.collect();
-        let (mut ops, mut at) = (ops.into_iter(), 0);
-        for (place, instead) in uses {
-            out.extend(ops.by_ref().take(place.start - at));
-            out.push(instead);
-            ops.by_ref().take(place.len()).for_each(drop);
-            at = place.end;
-        }
-        out.extend(ops);
+        out.append(&mut ops);
         out
     }
 
-    /// Decides how `rows`, all of the kind `shape`, are sent: each goes into `uses`, with where it
-    /// was, or its place into `plain`.
+    /// Decides how `rows`, all of the kind `shape`, are sent: one that is a use of a template goes
+    /// into `uses`, with where it was.
     fn send(
         &mut self,
         shape: Vec<u32>,
         rows: Vec<Row<'_>>,
         limits: &Limits,
         uses: &mut Vec<(Range<usize>, Op)>,
-        plain: &mut Vec<Range<usize>>,
     ) {
         let known: Vec<&Declared> = self.0.iter().filter(|d| d.shape == shape).collect();
         let mut left = Vec::new();
@@ -144,17 +144,13 @@ impl RowTemplates {
         }
         let last = known.last().map(|d| &d.template);
         let new = self.new_template(&shape, &left, last, limits);
-        let places = left.into_iter().map(|row| row.ops);
-        match new {
-            Some((id, template, as_uses)) => {
-                self.0.push(Declared {
-                    id,
-                    shape,
-                    template,
-                });
-                uses.extend(places.zip(as_uses));
-            }
-            None => plain.extend(places),
+        if let Some((id, template, as_uses)) = new {
+            self.0.push(Declared {
+                id,
+                shape,
+                template,
+            });
+            uses.extend(left.into_iter().map(|row| row.ops).zip(as_uses));
         }
     }
 
@@ -201,30 +197,42 @@ impl Row<'_> {
     }
 }
 
-/// The rows created in the places `look` of `ops`, but for those another of them holds, by their
-/// kinds, in the order of the first of each. The places are in the order of the batch.
-fn kinds<'a>(
+/// The rows of a kind, and which it is ([`Flat::shape`]).
+type Kind<'a> = (Vec<u32>, Vec<Row<'a>>);
+
+/// The rows created in the places `look` of `ops`, but for those another of them holds: the places
+/// of all, and the rows by their kinds, in the order of the first of each. The places are in the
+/// order of the batch, here as there.
+fn rows<'a>(
     ops: &'a [Op],
     look: Vec<Range<usize>>,
     limits: &Limits,
-) -> Vec<(Vec<u32>, Vec<Row<'a>>)> {
-    let mut kinds: BTreeMap<Vec<u32>, Vec<Row<'a>>> = BTreeMap::new();
+) -> (Vec<Range<usize>>, Vec<Kind<'a>>) {
+    let mut places = Vec::new();
+    let mut kinds: Vec<Kind<'a>> = Vec::new();
+    let mut known: BTreeMap<Vec<u32>, usize> = BTreeMap::new();
     for place in look {
         let mut at = place.start;
         while at < place.end {
             at = match row(&ops[..place.end], at, limits) {
                 Some((shape, row)) => {
                     let end = row.ops.end;
-                    kinds.entry(shape).or_default().push(row);
+                    places.push(row.ops.clone());
+                    let kind = *known.entry(shape).or_insert_with(|| {
+                        kinds.push(Kind::default());
+                        kinds.len() - 1
+                    });
+                    kinds[kind].1.push(row);
                     end
                 }
                 None => at + 1,
             };
         }
     }
-    let mut kinds: Vec<_> = kinds.into_iter().collect();
-    kinds.sort_unstable_by_key(|(_, rows)| rows.first().map(|row| row.ops.start));
-    kinds
+    for (shape, kind) in known {
+        kinds[kind].0 = shape;
+    }
+    (places, kinds)
 }
 
 /// The row that starts with the operation `at` of `ops`, and its kind. `None` when none does, or

@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{BuildHasher, Hasher, RandomState};
 
-use crate::behaviour::Named;
+use crate::behaviour::{Named, Names};
 use crate::control::Write;
 use crate::error::{Error, ErrorKind};
 use crate::limits::Limits;
@@ -303,6 +303,9 @@ impl Tree {
     }
 
     /// Node `id`.
+    // Every place that looks a node up calls this and not the map, whose own `get` is copied into
+    // each of its callers: there are so many that it makes a WebAssembly module larger, and nothing
+    // faster.
     pub fn get(&self, id: NodeId) -> Option<&Node> {
         self.nodes.get(&id)
     }
@@ -393,6 +396,19 @@ impl Tree {
         self.commit(BatchKind::Patch, plain, limits).map(|_| ())
     }
 
+    /// Applies `ops`, a batch of `kind` that the tree's own producer made, checked as any other. A
+    /// producer's batch is plain until it goes out ([`crate::Producer::for_level`]), so nothing here
+    /// knows how to write out the use of a template.
+    pub(crate) fn apply_own(
+        &mut self,
+        kind: BatchKind,
+        ops: &[Op],
+        limits: &Limits,
+    ) -> Result<(), Error> {
+        let plain = Plain::of_plain(ops, encoded_len(ops, limits)?);
+        self.change(kind, &plain, limits).map(|_| ())
+    }
+
     /// The templates a batch of `kind` may use besides those it declares.
     fn known(&self, kind: BatchKind) -> &Templates {
         match kind {
@@ -419,25 +435,7 @@ impl Tree {
         ops: &'a [Op],
         limits: &Limits,
     ) -> Result<Plain<'a>, Error> {
-        let total: usize = ops.iter().map(Op::encoded_len).sum();
-        if total > limits.max_batch_bytes {
-            return Err(Error {
-                offset: 0,
-                kind: ErrorKind::BatchTooLarge {
-                    bytes: total,
-                    limit: limits.max_batch_bytes,
-                },
-            });
-        }
-        if ops.len() > limits.max_ops {
-            let offset = ops[..limits.max_ops].iter().map(Op::encoded_len).sum();
-            return Err(Error {
-                offset,
-                kind: ErrorKind::TooManyOps {
-                    limit: limits.max_ops,
-                },
-            });
-        }
+        let total = encoded_len(ops, limits)?;
         Plain::of_ops(self.known(kind), ops, total, limits)
     }
 
@@ -464,17 +462,27 @@ impl Tree {
         plain: Plain<'a>,
         limits: &Limits,
     ) -> Result<(Cow<'a, [Op]>, Vec<NodeId>), Error> {
-        let removed = match kind {
-            BatchKind::Snapshot => {
-                let mut fresh = Self::new();
-                let removed = fresh.apply(true, &plain, limits)?;
-                *self = fresh;
-                removed
-            }
-            BatchKind::Patch => self.apply(false, &plain, limits)?,
-        };
+        let removed = self.change(kind, &plain, limits)?;
         self.templates.extend(plain.declared);
         Ok((plain.ops, removed))
+    }
+
+    /// Applies the operations of `plain`, and gives what they removed.
+    fn change(
+        &mut self,
+        kind: BatchKind,
+        plain: &Plain<'_>,
+        limits: &Limits,
+    ) -> Result<Vec<NodeId>, Error> {
+        match kind {
+            BatchKind::Snapshot => {
+                let mut fresh = Self::new();
+                let removed = fresh.apply(true, plain, limits)?;
+                *self = fresh;
+                Ok(removed)
+            }
+            BatchKind::Patch => self.apply(false, plain, limits),
+        }
     }
 
     fn apply(
@@ -520,7 +528,7 @@ impl Tree {
         // (node, its parent and index)
         let mut stack: Vec<(NodeId, Option<(NodeId, u32)>)> = vec![(root, None)];
         while let Some((id, at)) = stack.pop() {
-            let Some(node) = self.nodes.get(&id) else {
+            let Some(node) = self.get(id) else {
                 continue;
             };
             push_node_ops(&mut ops, id, node.kind, &node.props, node.text());
@@ -574,6 +582,30 @@ impl Tree {
         }
         out
     }
+}
+
+/// How many bytes the batch `ops` takes, within the bounds on a batch.
+fn encoded_len(ops: &[Op], limits: &Limits) -> Result<usize, Error> {
+    let total: usize = ops.iter().map(Op::encoded_len).sum();
+    if total > limits.max_batch_bytes {
+        return Err(Error {
+            offset: 0,
+            kind: ErrorKind::BatchTooLarge {
+                bytes: total,
+                limit: limits.max_batch_bytes,
+            },
+        });
+    }
+    if ops.len() > limits.max_ops {
+        let offset = ops[..limits.max_ops].iter().map(Op::encoded_len).sum();
+        return Err(Error {
+            offset,
+            kind: ErrorKind::TooManyOps {
+                limit: limits.max_ops,
+            },
+        });
+    }
+    Ok(total)
 }
 
 /// Appends the operations that make node `id` (not where it goes).
@@ -635,7 +667,7 @@ impl<'a> Iterator for Walk<'a> {
     fn next(&mut self) -> Option<Self::Item> {
         loop {
             let (id, depth) = self.stack.pop()?;
-            let Some(node) = self.tree.nodes.get(&id) else {
+            let Some(node) = self.tree.get(id) else {
                 continue;
             };
             for c in node.children().iter().rev() {
@@ -652,16 +684,16 @@ struct Batch<'t> {
     limits: &'t Limits,
     /// The state before the batch of every node it touched (`None`: it did not exist). Not
     /// kept for a snapshot, whose tree is dropped on refusal.
-    backup: Option<HashMap<NodeId, Option<Node>>>,
+    backup: Option<Backup>,
     root_before: Option<NodeId>,
     bytes_before: usize,
     images_before: usize,
     declared_before: Declared,
     /// Ids removed in this batch: they may not be created again.
-    gone: HashSet<NodeId>,
+    gone: HashSet<NodeId, Ids>,
     /// Live nodes without a parent that are not the root. Empty before the batch (every node
     /// is reachable then), so only nodes the batch touched can be here.
-    detached: BTreeSet<NodeId>,
+    detached: HashSet<NodeId, Ids>,
     /// Nodes inserted or made root: their subtrees get the depth check at the end.
     placed: Vec<NodeId>,
     /// Nodes whose `name` the batch set: their forms get the check on names at the end.
@@ -694,19 +726,36 @@ struct Batch<'t> {
 /// batches do.
 const PASSED: usize = 1 << 20;
 
+/// Nodes as they were.
+#[derive(Default)]
+struct Backup {
+    of: HashSet<NodeId, Ids>,
+    /// Each once; `None` where there was none.
+    nodes: Vec<(NodeId, Option<Node>)>,
+}
+
+impl Backup {
+    /// Keeps node `id`, which is `as_it_is`, unless it was kept already.
+    fn keep(&mut self, id: NodeId, as_it_is: impl FnOnce() -> Option<Node>) {
+        if self.of.insert(id) {
+            self.nodes.push((id, as_it_is()));
+        }
+    }
+}
+
 impl<'t> Batch<'t> {
     /// A batch for `tree`, which is empty when it is `fresh`.
     fn new(tree: &'t mut Tree, fresh: bool, limits: &'t Limits) -> Self {
         Self {
-            backup: (!fresh).then(HashMap::new),
+            backup: (!fresh).then(Backup::default),
             root_before: tree.root,
             bytes_before: tree.bytes,
             images_before: tree.images,
             declared_before: tree.declared,
             tree,
             limits,
-            gone: HashSet::new(),
-            detached: BTreeSet::new(),
+            gone: HashSet::default(),
+            detached: HashSet::default(),
             placed: Vec::new(),
             named: Vec::new(),
             changed: Vec::new(),
@@ -725,14 +774,12 @@ impl Batch<'_> {
     /// Keeps the state of `id` before its first change in this batch.
     fn touch(&mut self, id: NodeId) {
         if let Some(backup) = &mut self.backup {
-            backup
-                .entry(id)
-                .or_insert_with(|| self.tree.nodes.get(&id).cloned());
+            backup.keep(id, || self.tree.get(id).cloned());
         }
     }
 
     fn node(&self, id: NodeId) -> Result<&Node, ErrorKind> {
-        self.tree.nodes.get(&id).ok_or(ErrorKind::NoSuchNode(id))
+        self.tree.get(id).ok_or(ErrorKind::NoSuchNode(id))
     }
 
     fn node_mut(&mut self, id: NodeId) -> Result<&mut Node, ErrorKind> {
@@ -753,7 +800,7 @@ impl Batch<'_> {
             declared_before,
             ..
         } = self;
-        for (id, old) in backup.into_iter().flatten() {
+        for (id, old) in backup.into_iter().flat_map(|b| b.nodes) {
             match old {
                 Some(node) => {
                     tree.nodes.insert(id, node);
@@ -779,7 +826,7 @@ impl Batch<'_> {
                 if *element == 0 {
                     return Err(ErrorKind::ZeroElement);
                 }
-                if self.tree.nodes.contains_key(id) {
+                if self.tree.get(*id).is_some() {
                     return Err(ErrorKind::IdInUse(*id));
                 }
                 if self.gone.contains(id) {
@@ -1114,7 +1161,7 @@ impl Batch<'_> {
             self.gone.insert(n);
             self.removed.push(n);
             if let Some(backup) = &mut self.backup {
-                backup.entry(n).or_insert(Some(node));
+                backup.keep(n, || Some(node));
             }
         }
         Ok(())
@@ -1122,7 +1169,7 @@ impl Batch<'_> {
 
     /// The checks on the whole batch's result.
     fn finish(&mut self) -> Result<(), ErrorKind> {
-        if let Some(id) = self.detached.iter().next() {
+        if let Some(id) = self.detached.iter().min() {
             return Err(ErrorKind::Unattached(*id));
         }
         let limits = self.limits;
@@ -1164,21 +1211,21 @@ impl Batch<'_> {
                         limit: limits.max_depth,
                     });
                 }
-                if let Some(node) = self.tree.nodes.get(&n) {
+                if let Some(node) = self.tree.get(n) {
                     stack.extend(node.children().iter().map(|c| (*c, d + 1)));
                 }
             }
             return Ok(());
         }
         // Otherwise each placed subtree, each node looked at once.
-        let mut seen = HashSet::new();
+        let mut seen: HashSet<NodeId, Ids> = HashSet::default();
         for &p in &self.placed {
-            if seen.contains(&p) || !self.tree.nodes.contains_key(&p) {
+            if seen.contains(&p) || self.tree.get(p).is_none() {
                 continue;
             }
             let mut depth = 1;
             let mut cur = p;
-            while let Some(up) = self.tree.nodes.get(&cur).and_then(|n| n.parent) {
+            while let Some(up) = self.tree.get(cur).and_then(|n| n.parent) {
                 depth += 1;
                 if depth > limits.max_depth {
                     return Err(ErrorKind::TooDeep {
@@ -1197,7 +1244,7 @@ impl Batch<'_> {
                     });
                 }
                 seen.insert(n);
-                if let Some(node) = self.tree.nodes.get(&n) {
+                if let Some(node) = self.tree.get(n) {
                     for c in node.children() {
                         if !seen.contains(c) {
                             stack.push((*c, d + 1));
@@ -1213,12 +1260,12 @@ impl Batch<'_> {
 /// What walks down from several nodes have looked at already, since one may be in another. A walk
 /// from one node meets each node below it once, so nothing is kept for it: that is every check of
 /// a snapshot.
-struct Seen(Option<HashSet<NodeId>>);
+struct Seen(Option<HashSet<NodeId, Ids>>);
 
 impl Seen {
     /// For walks from each of `tops`.
     fn from(tops: &[NodeId]) -> Self {
-        Self((tops.len() > 1).then(HashSet::new))
+        Self((tops.len() > 1).then(HashSet::default))
     }
 
     fn contains(&self, id: NodeId) -> bool {
@@ -1372,14 +1419,14 @@ impl Batch<'_> {
         }
         let mut seen = Seen::from(&tops);
         for &top in &tops {
-            if !tree.nodes.contains_key(&top) || seen.contains(top) {
+            if tree.get(top).is_none() || seen.contains(top) {
                 continue;
             }
             // Up: the form, list or label this part is in.
-            let mut cur = tree.nodes.get(&top).and_then(|n| n.parent);
+            let mut cur = tree.get(top).and_then(|n| n.parent);
             let mut first = true;
             while let Some(id) = cur {
-                let Some(n) = tree.nodes.get(&id) else { break };
+                let Some(n) = tree.get(id) else { break };
                 if n.kind == NodeKind::Known(Element::Form) {
                     forms.insert(id);
                 }
@@ -1395,7 +1442,7 @@ impl Batch<'_> {
                 if !seen.insert(id) {
                     continue;
                 }
-                let Some(n) = tree.nodes.get(&id) else {
+                let Some(n) = tree.get(id) else {
                     continue;
                 };
                 if n.kind == NodeKind::Known(Element::Form) {
@@ -1407,7 +1454,7 @@ impl Batch<'_> {
                 if n.kind == NodeKind::Known(Element::Option) {
                     let in_list = n
                         .parent
-                        .and_then(|p| tree.nodes.get(&p))
+                        .and_then(|p| tree.get(p))
                         .is_some_and(|p| is_list(p.kind));
                     if !in_list {
                         return Err(ErrorKind::Misplaced(id));
@@ -1417,11 +1464,11 @@ impl Batch<'_> {
             }
         }
         for &list in &lists {
-            let Some(n) = tree.nodes.get(&list) else {
+            let Some(n) = tree.get(list) else {
                 continue;
             };
             for &c in n.children() {
-                if tree.nodes.get(&c).map(|c| c.kind) != Some(NodeKind::Known(Element::Option)) {
+                if tree.get(c).map(|c| c.kind) != Some(NodeKind::Known(Element::Option)) {
                     return Err(ErrorKind::Misplaced(c));
                 }
             }
@@ -1441,7 +1488,7 @@ impl Batch<'_> {
                 if !seen.insert(id) {
                     continue;
                 }
-                let Some(n) = tree.nodes.get(&id) else {
+                let Some(n) = tree.get(id) else {
                     continue;
                 };
                 if is_control(n.kind)
@@ -1452,7 +1499,7 @@ impl Batch<'_> {
                 {
                     let mut up = n.parent;
                     while let Some(p) = up {
-                        let Some(pn) = tree.nodes.get(&p) else { break };
+                        let Some(pn) = tree.get(p) else { break };
                         if is_label(pn.kind) {
                             return Err(ErrorKind::Misplaced(id));
                         }
@@ -1478,10 +1525,10 @@ impl Batch<'_> {
     /// what it draws instead. When the placed subtrees are most of the tree (a snapshot), the
     /// whole tree is checked once. Iterative.
     fn check_text(&self) -> Result<(), ErrorKind> {
-        let nodes = &self.tree.nodes;
+        let tree = &*self.tree;
         let limits = self.limits;
         let mut tops: Vec<NodeId> = Vec::new();
-        if self.placed.len().saturating_mul(limits.max_depth) >= nodes.len()
+        if self.placed.len().saturating_mul(limits.max_depth) >= tree.len()
             && !self.placed.is_empty()
         {
             tops.extend(self.tree.root);
@@ -1493,7 +1540,7 @@ impl Batch<'_> {
             if seen.contains(top) {
                 continue;
             }
-            let Some(node) = nodes.get(&top) else {
+            let Some(node) = tree.get(top) else {
                 continue;
             };
             // Up: what this part is in.
@@ -1501,7 +1548,7 @@ impl Batch<'_> {
             let (mut in_link, mut in_label) = (false, false);
             let mut cur = node.parent;
             while let Some(id) = cur {
-                let Some(n) = nodes.get(&id) else { break };
+                let Some(n) = tree.get(id) else { break };
                 if parent.is_none() {
                     parent = Some(id);
                     if holds_runs(n.kind.drawn()) && n.children().len() > limits.max_runs {
@@ -1516,12 +1563,12 @@ impl Batch<'_> {
                 cur = n.parent;
             }
             let in_runs = parent
-                .and_then(|p| nodes.get(&p))
+                .and_then(|p| tree.get(p))
                 .is_some_and(|p| holds_runs(p.kind.drawn()));
             // Down: everything in it.
             let mut stack = vec![(top, in_runs, in_link, in_label)];
             while let Some((id, in_runs, in_link, in_label)) = stack.pop() {
-                let Some(n) = nodes.get(&id) else { continue };
+                let Some(n) = tree.get(id) else { continue };
                 if !seen.insert(id) {
                     continue;
                 }
@@ -1629,14 +1676,13 @@ impl Batch<'_> {
 /// The named controls of `form` have different names, within the limit, and no form is
 /// inside it.
 fn check_form(tree: &Tree, form: NodeId, limits: &Limits) -> Result<(), ErrorKind> {
-    let mut names: HashSet<&str> = HashSet::new();
+    let mut names = Names::default();
     let mut stack: Vec<NodeId> = tree
-        .nodes
-        .get(&form)
+        .get(form)
         .map(|n| n.children().iter().rev().copied().collect())
         .unwrap_or_default();
     while let Some(id) = stack.pop() {
-        let Some(n) = tree.nodes.get(&id) else {
+        let Some(n) = tree.get(id) else {
             continue;
         };
         if n.kind == NodeKind::Known(Element::Form) {
@@ -1645,7 +1691,7 @@ fn check_form(tree: &Tree, form: NodeId, limits: &Limits) -> Result<(), ErrorKin
         if is_control(n.kind)
             && let Some(name) = n.props.name()
         {
-            if !names.insert(name) {
+            if !names.add(name, id) {
                 return Err(ErrorKind::DuplicateName { node: id, form });
             }
             if names.len() > limits.max_form_controls {
@@ -1675,12 +1721,12 @@ impl Batch<'_> {
     /// instead. When the placed subtrees are most of the tree (a snapshot), the whole tree is
     /// checked once. Iterative.
     fn check_lists(&self) -> Result<(), ErrorKind> {
-        let nodes = &self.tree.nodes;
+        let tree = &*self.tree;
         let limits = self.limits;
-        let draws = |id: NodeId| nodes.get(&id).and_then(|n| n.kind.drawn());
+        let draws = |id: NodeId| tree.get(id).and_then(|n| n.kind.drawn());
         let mut lists: BTreeSet<NodeId> = BTreeSet::new();
         let mut tops: Vec<NodeId> = Vec::new();
-        if self.placed.len().saturating_mul(limits.max_depth) >= nodes.len()
+        if self.placed.len().saturating_mul(limits.max_depth) >= tree.len()
             && !self.placed.is_empty()
         {
             tops.extend(self.tree.root);
@@ -1691,7 +1737,7 @@ impl Batch<'_> {
                 match draws(id) {
                     Some(Element::List) => lists.insert(id),
                     Some(Element::Row) => {
-                        lists.extend(nodes.get(&id).and_then(|n| n.parent));
+                        lists.extend(tree.get(id).and_then(|n| n.parent));
                         true
                     }
                     _ => true,
@@ -1700,23 +1746,23 @@ impl Batch<'_> {
         }
         let mut seen = Seen::from(&tops);
         for &top in &tops {
-            if seen.contains(top) || !nodes.contains_key(&top) {
+            if seen.contains(top) || tree.get(top).is_none() {
                 continue;
             }
             // Up: how many lists this part is in, and whether it is right in one.
             let mut depth = 0;
-            let parent = nodes.get(&top).and_then(|n| n.parent);
+            let parent = tree.get(top).and_then(|n| n.parent);
             let mut cur = parent;
             while let Some(id) = cur {
                 depth += usize::from(draws(id) == Some(Element::List));
-                cur = nodes.get(&id).and_then(|n| n.parent);
+                cur = tree.get(id).and_then(|n| n.parent);
             }
             let list = parent.filter(|p| draws(*p) == Some(Element::List));
             lists.extend(list);
             // Down: everything in it.
             let mut stack = vec![(top, list.is_some(), depth)];
             while let Some((id, in_list, depth)) = stack.pop() {
-                let Some(n) = nodes.get(&id) else { continue };
+                let Some(n) = tree.get(id) else { continue };
                 if !seen.insert(id) {
                     continue;
                 }
@@ -1750,7 +1796,7 @@ impl Batch<'_> {
 /// not hold all its rows must have; and its height, within [`Limits::max_list_height`]. Nothing
 /// here is counted up to a declared number.
 fn check_list(tree: &Tree, id: NodeId, limits: &Limits) -> Result<(), ErrorKind> {
-    let Some(list) = tree.nodes.get(&id) else {
+    let Some(list) = tree.get(id) else {
         return Ok(());
     };
     let total = list.props.total_rows().unwrap_or(0);
@@ -1766,7 +1812,7 @@ fn check_list(tree: &Tree, id: NodeId, limits: &Limits) -> Result<(), ErrorKind>
     let mut held = 0;
     let mut rest = false;
     for &child in list.children() {
-        let Some(n) = tree.nodes.get(&child) else {
+        let Some(n) = tree.get(child) else {
             continue;
         };
         match n.kind.drawn() {
@@ -1871,12 +1917,12 @@ impl Batch<'_> {
     /// When the placed subtrees are most of the tree (a snapshot), the whole tree is checked once.
     /// Iterative.
     fn check_blocks(&self) -> Result<(), ErrorKind> {
-        let nodes = &self.tree.nodes;
+        let tree = &*self.tree;
         let limits = self.limits;
-        let draws = |id: NodeId| nodes.get(&id).and_then(|n| n.kind.drawn());
+        let draws = |id: NodeId| tree.get(id).and_then(|n| n.kind.drawn());
         let mut tables: BTreeSet<NodeId> = BTreeSet::new();
         let mut tops: Vec<NodeId> = Vec::new();
-        if self.placed.len().saturating_mul(limits.max_depth) >= nodes.len()
+        if self.placed.len().saturating_mul(limits.max_depth) >= tree.len()
             && !self.placed.is_empty()
         {
             tops.extend(self.tree.root);
@@ -1885,7 +1931,7 @@ impl Batch<'_> {
         }
         // A table one of whose rows says something else of itself, or that got a row.
         for id in self.headed.iter().chain(&self.placed) {
-            if let Some(parent) = nodes.get(id).and_then(|n| n.parent)
+            if let Some(parent) = tree.get(*id).and_then(|n| n.parent)
                 && let Some(Element::Table | Element::TableRow) = draws(parent)
             {
                 tables.insert(parent);
@@ -1893,23 +1939,23 @@ impl Batch<'_> {
         }
         let mut seen = Seen::from(&tops);
         for &top in &tops {
-            if seen.contains(top) || !nodes.contains_key(&top) {
+            if seen.contains(top) || tree.get(top).is_none() {
                 continue;
             }
             // Up: what this part is in.
-            let parent = nodes.get(&top).and_then(|n| n.parent);
+            let parent = tree.get(top).and_then(|n| n.parent);
             let (mut depth, mut in_article) = (0, false);
             let mut cur = parent;
             while let Some(id) = cur {
                 let element = draws(id);
                 depth += usize::from(nests(element));
                 in_article |= element == Some(Element::Article);
-                cur = nodes.get(&id).and_then(|n| n.parent);
+                cur = tree.get(id).and_then(|n| n.parent);
             }
             // Down: everything in it.
             let mut stack = vec![(top, parent.map(draws), depth, in_article)];
             while let Some((id, parent, depth, in_article)) = stack.pop() {
-                let Some(n) = nodes.get(&id) else { continue };
+                let Some(n) = tree.get(id) else { continue };
                 if !seen.insert(id) {
                     continue;
                 }
@@ -1951,7 +1997,7 @@ impl Batch<'_> {
 /// What table or row `id` holds: a table at most [`Limits::max_table_rows`] rows, of which only the
 /// first may be its header; a row at most [`Limits::max_table_columns`] cells.
 fn check_table(tree: &Tree, id: NodeId, limits: &Limits) -> Result<(), ErrorKind> {
-    let Some(node) = tree.nodes.get(&id) else {
+    let Some(node) = tree.get(id) else {
         return Ok(());
     };
     let held = node.children().len();

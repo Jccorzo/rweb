@@ -320,12 +320,22 @@ impl FlatBlock {
 pub(crate) fn unicode_folded(text: &str) -> (String, Vec<u32>) {
     let mut s = String::with_capacity(text.len());
     let mut map = Vec::with_capacity(text.len());
-    for (i, c) in text.char_indices() {
-        for lc in c.to_lowercase() {
+    let mut at = 0;
+    // Most of nearly any text is ASCII, whose lowercase is as long: that is taken as one piece, up to the
+    // next other character.
+    for part in text.split_inclusive(|c: char| !c.is_ascii()) {
+        let other = part.chars().next_back().filter(|c| !c.is_ascii());
+        let end = at + part.len() - other.map_or(0, char::len_utf8);
+        let before = s.len();
+        s.push_str(&text[at..end]);
+        s[before..].make_ascii_lowercase();
+        map.extend(at as u32..end as u32);
+        for lc in other.into_iter().flat_map(char::to_lowercase) {
             let before = s.len();
             s.push(lc);
-            map.extend(core::iter::repeat_n(i as u32, s.len() - before));
+            map.extend(core::iter::repeat_n(end as u32, s.len() - before));
         }
+        at += part.len();
     }
     (s, map)
 }

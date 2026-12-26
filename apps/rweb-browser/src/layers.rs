@@ -29,6 +29,8 @@ pub enum Overlay {
     },
     /// The field for a search or a question.
     Composer,
+    /// Whether to quit, with what is open in the tabs.
+    Quit,
 }
 
 impl Overlay {
@@ -37,7 +39,7 @@ impl Overlay {
         match self {
             Self::Engine(tab) => desks.is_on_screen(*tab),
             Self::Context { about, .. } => about.is_there(desks),
-            Self::Menu | Self::Shortcuts | Self::Composer => true,
+            Self::Menu | Self::Shortcuts | Self::Composer | Self::Quit => true,
         }
     }
 }
@@ -107,7 +109,7 @@ mod tests {
     use crate::desks::{Desks, StageMove};
     use crate::drag::{Grab, Ground, Press};
 
-    fn overlays() -> [Overlay; 5] {
+    fn overlays() -> [Overlay; 6] {
         let about = About::Page(1);
         [
             Overlay::Engine(1),
@@ -115,6 +117,7 @@ mod tests {
             Overlay::Shortcuts,
             Overlay::Context { about, at: (0, 0) },
             Overlay::Composer,
+            Overlay::Quit,
         ]
     }
 
@@ -188,7 +191,12 @@ mod tests {
             let mut desks = desks.clone();
             desks.apply(mv).unwrap();
             assert_eq!(there(&desks, 1), [false, false, false, pill]);
-            for overlay in [Overlay::Menu, Overlay::Shortcuts, Overlay::Composer] {
+            for overlay in [
+                Overlay::Menu,
+                Overlay::Shortcuts,
+                Overlay::Composer,
+                Overlay::Quit,
+            ] {
                 assert!(overlay.is_there(&desks));
             }
         }

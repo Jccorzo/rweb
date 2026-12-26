@@ -231,13 +231,24 @@ impl Element for Marked {
 /// Where a part of a text is, is said by its glyphs: each covers the bytes from its own to that of the
 /// next one in the text, which it is drawn before or after. So it comes right where a text is read from
 /// right to left, and where one glyph is several letters. What is asked of a frame is about the lines in
-/// view, however long the text is.
+/// view, however long the text is; only of one broken into lines are all glyphs looked through once where
+/// those in view do not say it ([`Seen::starts`]).
 struct Lines {
     /// Those the text has of its own, each broken where it is too long.
     laid: Vec<Arc<WrappedLineLayout>>,
     bounds: Bounds<Pixels>,
     height: Pixels,
     align: TextAlign,
+}
+
+/// One of the lines the text has of its own, as far as it is seen.
+struct Seen<'a> {
+    of: &'a WrappedLineLayout,
+    /// The byte of the text it begins with.
+    from: usize,
+    top: Pixels,
+    /// Which of its parts.
+    parts: Range<usize>,
 }
 
 /// One line as it is seen.
@@ -252,27 +263,27 @@ struct Line<'a> {
 
 impl Lines {
     /// Those with something between the heights `view` of the window.
-    fn between(&self, view: Range<Pixels>) -> impl Iterator<Item = Line<'_>> {
+    fn between(&self, view: Range<Pixels>) -> impl Iterator<Item = Seen<'_>> {
         let (mut top, mut from) = (self.bounds.top(), 0);
-        self.laid.iter().flat_map(move |of| {
+        self.laid.iter().map(move |of| {
             let (first, line) = (top, from);
             let parts = of.wrap_boundaries.len() + 1;
             top += self.height * parts;
             from += of.len() + 1;
             let part = |y: Pixels| ((y - first) / self.height).max(0.);
-            let seen = part(view.start) as usize..(part(view.end).ceil() as usize).min(parts);
-            seen.map(move |part| Line {
+            Seen {
                 of,
-                part,
                 from: line,
-                top: first + self.height * part,
-            })
+                top: first,
+                parts: part(view.start) as usize..(part(view.end).ceil() as usize).min(parts),
+            }
         })
     }
 
     /// The first byte of the first line that begins at height `y` of the window or below.
     fn first_below(&self, y: Pixels) -> Option<usize> {
-        let mut lines = self.between(y..self.bounds.bottom() + self.height);
+        let seen = self.between(y..self.bounds.bottom() + self.height);
+        let mut lines = seen.flat_map(|seen| seen.lines(self.height));
         let line = lines.find(|line| line.top >= y)?;
         let first = line.glyphs().map(|g| g.index).min();
         Some(line.from + first.unwrap_or(0))
@@ -296,15 +307,18 @@ impl Lines {
             let before = glyphs.filter(|(_, index)| from + index <= range.start);
             let (at, _) = before.max_by_key(|(_, index)| *index)?;
             let part = of.wrap_boundaries.partition_point(|b| *b <= at);
-            let line = Line {
+            let seen = Seen {
                 of,
-                part,
                 from,
-                top: top + self.height * part,
+                top,
+                parts: part..part + 1,
             };
+            let starts = seen.starts();
             let is_in = |glyph: Range<usize>| glyph.start < range.end && range.start < glyph.end;
-            let first = line.covered(self, is_in).into_iter().next();
-            return first.map(|x| self.on(&line, x));
+            return seen.lines(self.height).next().and_then(|line| {
+                let first = line.covered(self, &starts, is_in).into_iter().next();
+                first.map(|x| self.on(&line, x))
+            });
         }
         None
     }
@@ -318,15 +332,18 @@ impl Lines {
         current: Option<usize>,
     ) -> [Vec<Bounds<Pixels>>; 2] {
         let mut out = [Vec::new(), Vec::new()];
-        for line in self.between(view) {
-            for (of_current, out) in [false, true].into_iter().zip(&mut out) {
-                let covered = line.covered(self, |glyph| {
-                    let first = ranges.partition_point(|r| r.end <= glyph.start);
-                    let mut met = (ranges[first..].iter().enumerate())
-                        .take_while(|(_, r)| r.start < glyph.end);
-                    met.any(|(n, _)| (Some(first + n) == current) == of_current)
-                });
-                out.extend(covered.into_iter().map(|x| self.on(&line, x)));
+        for seen in self.between(view) {
+            let starts = seen.starts();
+            for line in seen.lines(self.height) {
+                for (of_current, out) in [false, true].into_iter().zip(&mut out) {
+                    let covered = line.covered(self, &starts, |glyph| {
+                        let first = ranges.partition_point(|r| r.end <= glyph.start);
+                        let mut met = (ranges[first..].iter().enumerate())
+                            .take_while(|(_, r)| r.start < glyph.end);
+                        met.any(|(n, _)| (Some(first + n) == current) == of_current)
+                    });
+                    out.extend(covered.into_iter().map(|x| self.on(&line, x)));
+                }
             }
         }
         out
@@ -334,6 +351,61 @@ impl Lines {
 
     fn on(&self, line: &Line<'_>, x: Range<Pixels>) -> Bounds<Pixels> {
         Bounds::new(point(x.start, line.top), size(x.end - x.start, self.height))
+    }
+}
+
+impl<'a> Seen<'a> {
+    /// The parts seen, where a line is `height` high.
+    fn lines(&self, height: Pixels) -> impl Iterator<Item = Line<'a>> + use<'a> {
+        let (of, from, top) = (self.of, self.from, self.top);
+        self.parts.clone().map(move |part| Line {
+            of,
+            part,
+            from,
+            top: top + height * part,
+        })
+    }
+
+    /// The bytes that glyphs begin with, in the order of the text: those of the parts seen, and of each the
+    /// next one in the text, up to which it covers that.
+    fn starts(&self) -> Vec<usize> {
+        if self.parts.is_empty() {
+            return Vec::new();
+        }
+        // What a glyph covers can end with one on the line before or after.
+        let last = self.of.wrap_boundaries.len();
+        let around = self.parts.start.saturating_sub(1)..=self.parts.end.min(last);
+        let line = |part| Line {
+            of: self.of,
+            part,
+            from: self.from,
+            top: self.top,
+        };
+        let glyphs = around.flat_map(|part| line(part).glyphs());
+        let mut starts: Vec<usize> = glyphs.map(|g| g.index).collect();
+        // Letters of one byte that are read from left to right follow each other, up to a line that is not in
+        // view or to the end of the text: then these are all. Else it can end with one on any line, for a
+        // text that is read both ways is broken in the order it is seen in.
+        let ends = |at: &usize| self.parts.end <= last || at + 1 == self.of.len();
+        let follow =
+            starts.last().is_some_and(ends) && starts.windows(2).all(|two| two[1] == two[0] + 1);
+        if let (Some(from), Some(to)) = (starts.iter().min(), starts.iter().max())
+            && last > 0
+            && !follow
+        {
+            let (from, to, mut next) = (*from, *to, None::<usize>);
+            starts.clear();
+            for glyph in self.of.runs().iter().flat_map(|run| &run.glyphs) {
+                match glyph.index {
+                    at if at > to => next = Some(next.map_or(at, |next| next.min(at))),
+                    at if at >= from => starts.push(at),
+                    _ => {}
+                }
+            }
+            starts.extend(next);
+        }
+        starts.sort_unstable();
+        starts
     }
 }
 
@@ -369,19 +441,20 @@ impl<'a> Line<'a> {
     }
 
     /// From where to where in the window it has glyphs that `wanted` says it of, which is asked with the
-    /// bytes of the text a glyph covers; from the left, and those next to each other as one.
-    fn covered(&self, lines: &Lines, wanted: impl Fn(Range<usize>) -> bool) -> Vec<Range<Pixels>> {
+    /// bytes of the text a glyph covers: up to the next of those `starts` ([`Seen::starts`]). From the left,
+    /// and those next to each other as one.
+    fn covered(
+        &self,
+        lines: &Lines,
+        starts: &[usize],
+        wanted: impl Fn(Range<usize>) -> bool,
+    ) -> Vec<Range<Pixels>> {
         let mut glyphs: Vec<&ShapedGlyph> = self.glyphs().collect();
-        // What a glyph covers can end with one on the line before or after.
         let before = self.part.checked_sub(1).and_then(|part| {
             let line = Line { part, ..*self };
             line.glyphs().next_back()
         });
         let after = self.next().map(|at| self.glyph(at));
-        let mut starts: Vec<usize> = (glyphs.iter().copied().chain(before).chain(after))
-            .map(|g| g.index)
-            .collect();
-        starts.sort_unstable();
         // Without the breaks, for a line can have one glyph.
         let mut all = self.of.runs().iter().flat_map(|run| &run.glyphs);
         let ends = all.next().zip(all.next_back());
@@ -558,6 +631,14 @@ mod tests {
         let turned = lines(vec![line(8, &[6, 4, 2, 0], &[2])], TextAlign::Left);
         let expected = [vec![(100., 110., 1.)], vec![(110., 120., 0.)]];
         assert_eq!(marks(&turned, ALL, &[2..4, 4..6], Some(1)), expected);
+        assert_eq!(
+            turned.begins(&(4..6)).map(|b| at(&b)),
+            Some((110., 120., 0.))
+        );
+        assert_eq!(
+            turned.begins(&(2..6)).map(|b| at(&b)),
+            Some((100., 110., 1.))
+        );
         // Or has its glyphs from the right, the third of them an accent on the second.
         let from_right = |breaks: &[usize]| {
             let mut line = line(8, &[0, 2, 4, 6], breaks);
@@ -590,6 +671,41 @@ mod tests {
             right.begins(&(7..8)).map(|b| at(&b)),
             Some((190., 200., 2.))
         );
+    }
+
+    /// Where the direction of a text turns, what comes next in it can be on any of the lines it is broken
+    /// into, in view or not: they are broken in the order they are seen in.
+    #[test]
+    fn a_match_from_right_to_left_marks_nothing_of_the_words_before_it() {
+        let marks = |len: usize, glyphs: &[usize], breaks: &[usize], range: Range<usize>| {
+            let of = lines(vec![line(len, glyphs, breaks)], TextAlign::Left);
+            let ranges = std::slice::from_ref(&range);
+            let in_view = |view: Range<f32>| {
+                let [others, _] = of.marks(px(view.start)..px(view.end), ranges, None);
+                others
+            };
+            // Each line has the same marks when it is all there is in view.
+            let all = in_view(0.0..10_000.);
+            let one = |n| in_view(1001. + 20. * n as f32..1019. + 20. * n as f32);
+            assert_eq!((0..=breaks.len()).flat_map(one).collect::<Vec<_>>(), all);
+            assert_eq!(of.begins(&range), all.first().copied(), "{range:?}");
+            all.iter().map(at).collect::<Vec<_>>()
+        };
+        // `ab `, a word of three letters at 3, 5 and 7, a space at 9, a word at 10, 12 and 14, and ` c`.
+        let words = [0, 1, 2, 14, 12, 10, 9, 7, 5, 3, 16, 17];
+        // The first word is on the second line, and the last one on the first.
+        assert_eq!(marks(18, &words, &[7], 3..9), [(100., 130., 1.)]);
+        assert_eq!(marks(18, &words, &[7], 10..16), [(130., 160., 0.)]);
+        assert_eq!(marks(18, &words, &[7], 2..3), [(120., 130., 0.)]);
+        assert_eq!(marks(18, &words, &[7], 16..17), [(130., 140., 1.)]);
+        // The next letter is two lines further on, and two lines back.
+        assert_eq!(marks(18, &words, &[3, 7], 3..4), [(120., 130., 2.)]);
+        assert_eq!(marks(18, &words, &[3, 7], 2..3), [(120., 130., 0.)]);
+        assert_eq!(marks(18, &words, &[3, 7, 10], 14..16), [(100., 110., 1.)]);
+        assert_eq!(marks(18, &words, &[3, 7, 10], 16..17), [(100., 110., 3.)]);
+        // `ab` before two letters in a text from right to left: the last line is its beginning.
+        assert_eq!(marks(6, &[4, 2, 0, 1], &[2, 3], 4..6), [(100., 110., 0.)]);
+        assert_eq!(marks(6, &[4, 2, 0, 1], &[2, 3], 1..2), [(100., 110., 2.)]);
     }
 
     /// Nothing is worked out for the lines out of view, however many there are.

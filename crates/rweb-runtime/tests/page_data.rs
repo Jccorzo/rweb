@@ -4,7 +4,10 @@
 
 mod support;
 
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::task::Poll;
+use std::time::Duration;
 
 use rweb::data::PageData;
 use rweb::doc::{DocBlock, Document};
@@ -15,8 +18,11 @@ use rweb_protocol::http::{self, Representation, RequestMode};
 use rweb_protocol::payload::{RouteHeader, ServerError};
 use rweb_protocol::{CapabilityMask, Frame, FrameEncoder};
 use rweb_runtime::guest::{GuestEngine, StopReason, VerifiedModule};
-use rweb_runtime::tab::{TabError, View};
-use rweb_runtime::transport::{LocalFuture, ahead_request, page_request};
+use rweb_runtime::tab::{TabError, TabState, View};
+use rweb_runtime::transport::{
+    FetchError, FetchErrorKind, Fetcher, LoadError, LocalFuture, Request, Response, TransferStats,
+    ahead_request, page_request,
+};
 use rweb_runtime::{DefaultEmbedder, Runtime, RuntimeLimits, TabHandle};
 use support::*;
 
@@ -391,6 +397,7 @@ fn a_failed_load_or_bad_data_fails_the_navigation() {
     assert_eq!(
         t.render_view_error(),
         Some(TabError::Server {
+            path: "/orders/99".into(),
             status: 404,
             message: "there is no order 99".into()
         })
@@ -398,12 +405,295 @@ fn a_failed_load_or_bad_data_fails_the_navigation() {
     for path in ["/orders/5", "/orders/6"] {
         run(t.navigate(path));
         assert!(
-            matches!(t.render_view_error(), Some(TabError::Load(_))),
+            matches!(
+                t.render_view_error(),
+                Some(TabError::Load {
+                    error: LoadError::Frames(_),
+                    ..
+                })
+            ),
             "{path}: {:?}",
             t.render_view_error()
         );
     }
     assert_eq!(t.state_name(), "failed");
+}
+
+/// Every request to it is refused.
+struct Refuses;
+
+impl Fetcher for Refuses {
+    fn fetch(&self, _: Request) -> LocalFuture<Result<Response, FetchError>> {
+        let refused = FetchError::new(FetchErrorKind::Refused, "nobody listens");
+        Box::pin(std::future::ready(Err(refused)))
+    }
+}
+
+/// Who tells the user why there is no page goes by the types in the tab's error; its text is the one of
+/// what happened.
+#[test]
+fn a_tab_s_error_keeps_what_kind_of_failure_it_was() {
+    let server = Server::default();
+    let mut gone = Answer::frames(&says(404, "there is no order 7"));
+    gone.status = 404;
+    server.answer("/orders/7", gone);
+    server.answer("/orders/8", Answer::full(503, "text/plain", b"later"));
+    let served = runtime(&server);
+    let limits = RuntimeLimits::DEFAULT;
+    let refused = Runtime::new(Rc::new(Refuses), Rc::new(DefaultEmbedder), limits);
+    let status = |status, path: &str, message: Option<&str>| LoadError::Status {
+        status,
+        url: format!("{ORIGIN}{path}"),
+        message: message.map(str::to_owned),
+    };
+    let nobody = FetchError::new(FetchErrorKind::Refused, "nobody listens");
+    for (rt, path, error, text) in [
+        (
+            &served,
+            "/orders/7",
+            status(404, "/orders/7", Some("there is no order 7")),
+            "the page did not load: /orders/7: http://app.test/orders/7 answered 404",
+        ),
+        (
+            &served,
+            "/orders/8",
+            status(503, "/orders/8", None),
+            "the page did not load: /orders/8: http://app.test/orders/8 answered 503",
+        ),
+        (
+            &refused,
+            "/orders/9",
+            LoadError::Fetch(nobody),
+            "the page did not load: /orders/9: the request failed: nobody listens",
+        ),
+    ] {
+        let t = tab(rt);
+        run(t.navigate(path));
+        let shown = t.render_view_error().unwrap();
+        assert_eq!(shown.to_string(), text);
+        let path = path.to_owned();
+        assert_eq!(shown, TabError::Load { path, error });
+    }
+}
+
+/// `status` in the place of a page, with what the server says of it, in frames.
+fn says(status: u16, message: &str) -> Vec<u8> {
+    let mut enc = FrameEncoder::new(StreamFlags::NONE);
+    let message = message.to_owned();
+    enc.push(&Frame::ServerError(ServerError { status, message }))
+        .unwrap();
+    enc.finish().unwrap()
+}
+
+/// What the server says with the status of the load that failed in `t`, if that came.
+fn said_of(t: &TabHandle) -> Option<String> {
+    match t.render_view_error() {
+        Some(TabError::Load {
+            error: LoadError::Status { message, .. },
+            ..
+        }) => message,
+        other => panic!("not a status: {other:?}"),
+    }
+}
+
+#[test]
+fn a_tab_knows_that_its_server_answered_before_anything_of_the_page_is_here() {
+    let server = Server::default();
+    let rt = runtime(&server);
+    let t = tab(&rt);
+    let answered = || match t.borrow().state() {
+        TabState::Fetching { answered, .. } => *answered,
+        other => panic!("{other:?}"),
+    };
+    let (answer, nothing) = Answer::awaited();
+    server.answer("/a", answer);
+    let mut nav = Box::pin(t.navigate("/a"));
+    assert!(poll_once(&mut nav).is_none());
+    assert!(!answered());
+    drop((nav, nothing));
+
+    let (answer, _body) = Answer::fed();
+    server.answer("/a", answer);
+    let mut nav = Box::pin(t.navigate("/a"));
+    assert!(!answered(), "that was another load");
+    let moves = t.borrow().moves();
+    assert!(poll_once(&mut nav).is_none());
+    assert!(answered() && t.borrow().moves() > moves);
+}
+
+/// A page that is not there is known by its status: what the server says of it is waited for, but not
+/// for long.
+#[test]
+fn a_status_ends_the_load_though_what_the_server_says_of_it_does_not_come() {
+    let server = Server::default();
+    let stalled = || {
+        let (mut gone, pipe) = Answer::fed();
+        gone.status = 404;
+        server.answer("/orders/7", gone);
+        pipe
+    };
+    // Without a timer it is not waited for at all.
+    let _pipe = stalled();
+    let rt = runtime(&server);
+    let t = tab(&rt);
+    assert!(poll_once(&mut Box::pin(t.navigate("/orders/7"))).is_some());
+    assert_eq!(said_of(&t), None);
+
+    let (asked, over) = (Rc::new(RefCell::new(Vec::new())), Rc::new(Cell::new(false)));
+    let (log, ends) = (asked.clone(), over.clone());
+    rt.set_timer(Rc::new(move |after| {
+        log.borrow_mut().push(after);
+        let ends = ends.clone();
+        Box::pin(std::future::poll_fn(move |_| match ends.get() {
+            true => Poll::Ready(()),
+            false => Poll::Pending,
+        }))
+    }));
+    let pipe = stalled();
+    let mut nav = Box::pin(t.navigate("/orders/7"));
+    assert!(poll_once(&mut nav).is_none());
+    assert_eq!(*asked.borrow(), [Duration::from_secs(1)]);
+    pipe.push(&says(404, "there is no order 7"));
+    assert!(poll_once(&mut nav).is_some());
+    assert_eq!(said_of(&t).as_deref(), Some("there is no order 7"));
+
+    let _pipe = stalled();
+    let mut nav = Box::pin(t.navigate("/orders/7"));
+    assert!(poll_once(&mut nav).is_none());
+    over.set(true);
+    assert!(poll_once(&mut nav).is_some());
+    assert_eq!(said_of(&t), None);
+}
+
+/// Nobody hears what a server says of a page that was only fetched ahead.
+#[test]
+fn a_fetch_ahead_ends_with_a_status() {
+    let server = Server::default();
+    server.answer(
+        "/a",
+        Answer::frames(&data_page("/a", &PageData::Document(doc("A")))),
+    );
+    let (mut gone, pipe) = Answer::fed();
+    gone.status = 404;
+    server.answer("/gone", gone);
+    let rt = runtime(&server).with_clock(Rc::new(|| Duration::ZERO));
+    rt.set_timer(Rc::new(|_| Box::pin(std::future::pending())));
+    rt.set_fetch_ahead(true);
+    let t = tab(&rt);
+    run(t.navigate("/a"));
+    let ahead = t.fetch_ahead("/gone").unwrap();
+    run(ahead);
+    assert!(!pipe.wanted(), "the rest of it is dropped");
+}
+
+/// Answers with the first bytes of a page and then fails, as when no more of it came in time.
+struct Dries(Vec<u8>);
+
+struct Then(std::vec::IntoIter<Result<Vec<u8>, FetchError>>);
+
+impl futures_core::Stream for Then {
+    type Item = Result<Vec<u8>, FetchError>;
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> Poll<Option<Self::Item>> {
+        Poll::Ready(self.0.next())
+    }
+}
+
+impl Fetcher for Dries {
+    fn fetch(&self, request: Request) -> LocalFuture<Result<Response, FetchError>> {
+        let dry = FetchError::new(FetchErrorKind::TimedOut, "no more came");
+        let body = vec![Ok(self.0.clone()), Err(dry)].into_iter();
+        Box::pin(std::future::ready(Ok(Response {
+            reused: None,
+            url: request.url,
+            status: 200,
+            headers: vec![("content-type".into(), http::MEDIA_FRAME.into())],
+            body: Box::pin(Then(body)),
+        })))
+    }
+}
+
+fn dries(page: Vec<u8>) -> TabHandle {
+    let limits = RuntimeLimits::DEFAULT;
+    let rt = Runtime::new(Rc::new(Dries(page)), Rc::new(DefaultEmbedder), limits);
+    let t = tab(&rt);
+    run(t.navigate("/long"));
+    t
+}
+
+#[test]
+fn a_tab_s_error_keeps_the_kind_of_a_failure_that_came_after_the_answer_began() {
+    let (head, _) = data_stream("/long", None);
+    let error = dries(head).render_view_error().unwrap();
+    let TabError::Load {
+        error: LoadError::Fetch(e),
+        ..
+    } = &error
+    else {
+        panic!("{error:?}")
+    };
+    assert_eq!(e.kind(), FetchErrorKind::TimedOut);
+    assert_eq!(
+        error.to_string(),
+        "the page did not load: /long: the request failed: no more came"
+    );
+}
+
+/// So does what kept a guest module from coming.
+#[test]
+fn a_module_that_stops_coming_keeps_the_kind_of_that_failure() {
+    use rweb_runtime::guest::{ModuleFetchError, ModuleHash, fetch_module};
+    let limits = RuntimeLimits::DEFAULT.guest;
+    let stats = TransferStats::default();
+    let fetch = |fetcher: &dyn Fetcher, size| {
+        let hash = ModuleHash::of(b"module");
+        run(fetch_module(fetcher, ORIGIN, hash, size, &limits, &stats))
+    };
+    for (fetcher, size, kind, text) in [
+        (
+            &Refuses as &dyn Fetcher,
+            6,
+            FetchErrorKind::Refused,
+            "the module could not be fetched: nobody listens",
+        ),
+        (
+            &Dries(b"mod".to_vec()),
+            6,
+            FetchErrorKind::TimedOut,
+            "the module could not be fetched: the request failed: no more came",
+        ),
+        // More of it than was announced.
+        (
+            &Dries(b"mod".to_vec()),
+            2,
+            FetchErrorKind::Unreadable,
+            "the module could not be fetched: a guest module is larger than 2 bytes",
+        ),
+    ] {
+        let error = fetch(fetcher, size).unwrap_err();
+        assert_eq!(error.to_string(), text);
+        let ModuleFetchError::Fetch(e) = error else {
+            panic!("{error:?}")
+        };
+        assert_eq!(e.kind(), kind, "{text}");
+    }
+}
+
+/// Why a page that was arriving in parts was cut names the path once, and what failed.
+#[test]
+fn what_cut_a_page_says_what_failed() {
+    let page = ["two", "three"]
+        .into_iter()
+        .fold(doc("Long"), |d, text| d.block(DocBlock::text(text)));
+    let parts = content_parts("/long", &page, &[2]);
+    let cut = dries(parts[..2].concat());
+    let View::Page { banner, .. } = cut.view() else {
+        panic!("{:?}", cut.view())
+    };
+    let why = "/long: the request failed: no more came";
+    assert_eq!(banner, Some(TabError::Cut(why.to_owned())));
 }
 
 /// A small extension for these tests: the error a tab's view shows, if any.

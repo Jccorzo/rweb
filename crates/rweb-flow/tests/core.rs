@@ -1175,6 +1175,165 @@ fn a_match_above_the_view_is_one_the_reader_has_passed() {
     assert_eq!(f.find("line 0", options).current, Some(0));
 }
 
+/// In a text higher than the view what is above the view or below it is out of view, though its block is
+/// in it.
+#[test]
+fn what_is_out_of_view_of_a_long_text_is_not_where_the_reader_is() {
+    let lines: String = (0..1000).map(|n| format!("line {n}\n")).collect();
+    let mut f = flow(
+        Document::new().block(CodeBlock::new(lines).into()),
+        600,
+        200,
+    );
+    let options = FindOptions::default();
+    let line = |f: &Flow<_>| {
+        let m = f.current_match().unwrap();
+        let before = &f.index().blocks[0].text[..m.range.start as usize];
+        before.matches('\n').count()
+    };
+    // Found further down in the same text it comes into view.
+    f.find("line 500", options);
+    assert_eq!(line(&f), 500);
+    let down = f.scroll_offset();
+    assert!(down > Lu::whole_px(5_000), "{down:?}");
+    // The reader goes on, down and up: the match is not where they are any more.
+    for y in [15_000, 2_000] {
+        f.find_to(Some(0));
+        f.find("line 500", options);
+        f.scroll_to(Lu::whole_px(y));
+        f.prepare();
+        let place = f.anchor();
+        f.find("line", options);
+        assert_eq!(f.anchor(), place, "{y}");
+        // It is the first line in view, or the one after that where the first is cut.
+        let first = (Lu::whole_px(y).0 / f.theme().line_height(f.theme().code_size).0) as usize;
+        assert!((first - 1..first + 3).contains(&line(&f)), "{y}");
+    }
+}
+
+/// Who types a word stays where its first letters are, also in a view that is lower than a line.
+#[test]
+fn typing_in_a_view_lower_than_a_line_goes_nowhere() {
+    let rows = (0..50).map(|n| DocBlock::heading(1, format!("Order {n}")));
+    let doc = Document::new().blocks(rows);
+    let options = FindOptions {
+        case: CaseMode::UnicodeInsensitive,
+    };
+    for height in [0, 20, 40, 400] {
+        let mut f = flow(doc.clone(), 600, height);
+        let at = ["o", "or", "ord", "orde", "order"].map(|query| {
+            let at = f.find(query, options).current;
+            f.prepare();
+            at
+        });
+        assert_eq!(at, [Some(0); 5], "{height}");
+        // Not where another line is all that is seen.
+        f.scroll_to(f.virtualizer().block_top(20) + Lu::whole_px(5));
+        f.prepare();
+        assert!(f.find("o", options).current > Some(10), "{height}");
+    }
+}
+
+/// A line of which less is out of view than can be seen is in view.
+#[test]
+fn a_line_cut_by_a_part_of_a_pixel_is_in_view() {
+    let rows = (0..100).map(|n| DocBlock::text(format!("row {n}")));
+    let mut f = flow(Document::new().blocks(rows), 600, 400);
+    f.prepare();
+    let top = f.virtualizer().block_top(20);
+    let mut first = |by: Lu| {
+        f.find_to(None);
+        f.scroll_to(top + by);
+        f.prepare();
+        let at = f.find("row", FindOptions::default()).current;
+        assert_eq!(f.scroll_offset(), top + by, "nothing scrolls");
+        // Nor does it go on from there.
+        assert_eq!(f.find("ro", FindOptions::default()).current, at);
+        at
+    };
+    assert_eq!(first(Lu::ZERO), Some(20));
+    assert_eq!(first(Lu(1)), Some(20));
+    assert_eq!(first(Lu::whole_px(3)), Some(21));
+}
+
+/// Who types where as many matches as are kept are all before them stays there, for the next one may be one
+/// that is not kept. The next and the previous go to one that is.
+#[test]
+fn typing_after_all_matches_that_are_kept_goes_nowhere() {
+    use rweb_flow::find::MAX_MATCHES;
+    let row = |n: usize| {
+        let birds = ["seven swans", "some ducks"][usize::from(!n.is_multiple_of(20))];
+        DocBlock::text(format!("row {n}: {birds}"))
+    };
+    let before = DocBlock::text("s ".repeat(MAX_MATCHES));
+    let doc = Document::new().block(before).blocks((1..400).map(row));
+    let options = FindOptions::default();
+    let mut f = flow(doc, 600, 400);
+    f.scroll_to(f.virtualizer().block_top(200));
+    f.prepare();
+    let place = f.anchor();
+    let mut typed = |query: &str| {
+        let current = f.find(query, options).current;
+        f.prepare();
+        let at = current.map(|_| f.current_match().unwrap().block);
+        (at, f.anchor())
+    };
+    assert_eq!(typed("s"), (None, place), "nothing scrolls");
+    // With the next letter it is found from there on, and stays that when one goes.
+    let swans = typed("se");
+    assert!((200..=220).contains(&swans.0.unwrap()), "{swans:?}");
+    assert_eq!(typed("s"), (None, swans.1));
+    for query in ["se", "sev", "seven"] {
+        assert_eq!(typed(query), swans, "{query}");
+    }
+    // Where all of them are known it is after the last one, and round.
+    f.scroll_to(f.virtualizer().max_scroll());
+    f.prepare();
+    let s = f.find("seven", options);
+    assert!(s.matches < 20 && s.current == Some(0), "{s:?}");
+    // The next and the previous go round among those that are kept.
+    let end = |f: &mut Flow<_>| {
+        f.find_to(None);
+        f.scroll_to(f.virtualizer().max_scroll());
+        f.prepare();
+    };
+    end(&mut f);
+    let s = f.find("s", options);
+    assert_eq!((s.matches, s.current), (MAX_MATCHES, None));
+    assert_eq!(f.find_next().current, Some(0));
+    end(&mut f);
+    assert_eq!(f.find_previous().current, Some(MAX_MATCHES - 1));
+}
+
+/// Where typing goes on from is where the last match gone to is, and nowhere once that was let go of.
+#[test]
+fn an_older_match_is_no_place_to_go_on_from() {
+    let doc = Document::new().blocks((0..20).map(|n| DocBlock::text(format!("row {n}"))));
+    let mut f = flow(doc.clone(), 600, 400);
+    let options = FindOptions::default();
+    f.mark_find("row", options);
+    f.find_to(Some(3));
+    // Let go of while what is found for another query is still to come.
+    let ticket = f.begin_find("ro", options).unwrap();
+    assert_eq!(f.finder().place(), Some(DocPos::new(3, 0)));
+    f.find_to(None);
+    assert_eq!(f.finder().place(), None);
+    let found = search(f.index(), &ticket);
+    assert_eq!(f.apply_find(found).unwrap().current, Some(0));
+    // The one that is stepped to takes its place, also when that goes with its block.
+    let index = DocIndex::new(&doc.blocks);
+    let mut finder = Finder::new();
+    for (query, to) in [("row", Some(3)), ("ro", None)] {
+        let ticket = finder.begin(query, options, 1).unwrap();
+        finder.apply(search(&index, &ticket)).unwrap();
+        to.into_iter().for_each(|to| finder.go_to(Some(to)));
+    }
+    assert_eq!(finder.place(), Some(DocPos::new(3, 0)));
+    assert_eq!(finder.step(true), Some(0));
+    finder.remap(&index, 0..1, 1, 2);
+    assert_eq!((finder.current(), finder.place()), (None, None));
+}
+
 /// While there is no current match the next and the one before are so from where the reader is.
 #[test]
 fn the_next_match_without_a_current_one_is_from_where_the_reader_is() {

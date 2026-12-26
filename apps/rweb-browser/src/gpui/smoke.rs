@@ -198,6 +198,7 @@ impl BrowserWindow {
             LoadState::Ready { .. } => None,
             LoadState::Failed { error, .. } => Some(error.to_string()),
             LoadState::Crashed { reason, .. } => Some(reason),
+            LoadState::Stopped { .. } => Some("the load was stopped".to_owned()),
             LoadState::Blocked { url, reason, .. } => Some(format!("{url}: {reason}")),
         };
         if let Some(reason) = failure {

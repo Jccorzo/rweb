@@ -40,13 +40,17 @@ pub mod layers;
 pub mod net;
 pub mod page;
 pub mod providers;
+pub mod quitting;
 pub mod scroll;
+pub mod site_icon;
 pub mod synthesis;
 pub mod tab;
 pub mod tabs;
 pub mod tip;
+pub mod trouble;
 pub mod urlbar;
 pub mod web;
+pub mod window_file;
 
 #[cfg(feature = "gpui")]
 pub mod gpui;

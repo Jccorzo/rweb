@@ -26,7 +26,8 @@
 //!
 //! A failed load keeps the last data page that loaded (the view shows it with a banner); with
 //! no such page the view is an error page. A page held for its guest is shown by the embedder,
-//! not by the tab's view.
+//! not by the tab's view, and takes the place of the last data page: that one is not shown again
+//! while the page after it loads, nor when that load is stopped or fails.
 //!
 //! # A page that arrives in parts
 //!
@@ -60,7 +61,9 @@ use rweb_protocol::{Capability, RoutePattern};
 use crate::context::{PageId, Shared, TabContext, TabId};
 use crate::diag::Diagnostic;
 use crate::memory::{self, MemoryUse, Pressure};
-use crate::transport::{LoadError, LocalFuture, StreamItem, TransferStats, open_page};
+use crate::transport::{
+    LoadError, LocalFuture, StreamItem, TransferStats, answer_to, page_in, page_request,
+};
 
 /// A navigation's id: the latest one is the only one whose events count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -69,13 +72,21 @@ pub struct NavId(pub u64);
 /// Why a page is not showing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TabError {
-    /// The network, the server or the stream failed.
-    Load(Diagnostic),
+    /// The network, the server or the stream failed. What of that the tab has an error of its own for
+    /// (`Version`, `NotFrames`, `Redirected`) is not in it.
+    Load {
+        /// The path that was loaded.
+        path: String,
+        /// What came of it.
+        error: LoadError,
+    },
     /// The site's server and this client speak different majors of the protocol: the one that
     /// is out of date says which. Nothing of the page was shown.
     Version(VersionSkew),
     /// The server said the page failed (a status and its message).
     Server {
+        /// The path that was loaded (where the fetcher's redirects ended).
+        path: String,
         /// The status.
         status: u16,
         /// The message.
@@ -116,7 +127,7 @@ pub enum TabError {
 }
 
 /// Why an interactive page cannot run as a guest.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NoGuest {
     /// The server offered no guest module for the page, does not drive it, and sent no first
     /// frame to show in its place.
@@ -124,6 +135,10 @@ pub enum NoGuest {
     /// The server announced the page's guest module, and the runtime has no guest engine to
     /// run it on ([`crate::Runtime::with_guest_engine`]).
     NoEngine,
+    /// What the server announced is made for a newer embedder than this one, as that says it.
+    Newer(String),
+    /// The embedder does not run what the server announced, for any other reason, as it says it.
+    Refused(String),
 }
 
 impl fmt::Display for NoGuest {
@@ -131,6 +146,7 @@ impl fmt::Display for NoGuest {
         match self {
             Self::NotOffered => f.write_str("the server offered no module for this page"),
             Self::NoEngine => f.write_str("this browser has no engine to run the page's module"),
+            Self::Newer(why) | Self::Refused(why) => f.write_str(why),
         }
     }
 }
@@ -138,9 +154,11 @@ impl fmt::Display for NoGuest {
 impl fmt::Display for TabError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Load(d) => write!(f, "the page did not load: {d}"),
+            Self::Load { path, error } => write!(f, "the page did not load: {path}: {error}"),
             Self::Version(skew) => skew.fmt(f),
-            Self::Server { status, message } => {
+            Self::Server {
+                status, message, ..
+            } => {
                 write!(f, "the server failed ({status}): {message}")
             }
             Self::Guest(d) => write!(f, "the page failed: {d}"),
@@ -186,6 +204,8 @@ pub enum TabState {
         path: String,
         /// The last data page, shown meanwhile.
         last_good: Option<PageId>,
+        /// Whether its server has answered: the head of the answer is here.
+        answered: bool,
     },
     /// An interactive page's route header is in, after its guest module's announcement: its
     /// first frame and its input are on their way.
@@ -215,8 +235,6 @@ pub enum TabState {
         page: PageId,
         /// What the stream brought.
         held: Box<HeldPage>,
-        /// The last data page.
-        last_good: Option<PageId>,
     },
     /// A data page is shown.
     Ready {
@@ -296,9 +314,9 @@ impl TabState {
             Self::Fetching { last_good, .. }
             | Self::AwaitingInput { last_good, .. }
             | Self::AwaitingData { last_good, .. }
-            | Self::Held { last_good, .. }
             | Self::Failed { last_good, .. } => *last_good,
-            Self::Idle | Self::Closed => None,
+            // The held page took its place: what the user left then is not what is left now.
+            Self::Held { .. } | Self::Idle | Self::Closed => None,
         }
     }
 }
@@ -426,6 +444,11 @@ pub enum TabEvent {
         nav: NavId,
         /// The path.
         path: String,
+    },
+    /// The head of the answer arrived: its status and headers.
+    Answered {
+        /// The navigation.
+        nav: NavId,
     },
     /// An interactive page's route header arrived, after its guest module's announcement.
     Header {
@@ -929,6 +952,7 @@ impl TabInstance {
                         nav,
                         path,
                         last_good,
+                        answered: false,
                     },
                     Applied::Yes,
                 )
@@ -938,6 +962,24 @@ impl TabInstance {
                     nav,
                     path,
                     last_good,
+                    ..
+                },
+                TabEvent::Answered { nav: n },
+            ) if n == nav => (
+                S::Fetching {
+                    nav,
+                    path,
+                    last_good,
+                    answered: true,
+                },
+                Applied::Yes,
+            ),
+            (
+                S::Fetching {
+                    nav,
+                    path,
+                    last_good,
+                    ..
                 },
                 TabEvent::Header { nav: n },
             ) if n == nav => (
@@ -953,6 +995,7 @@ impl TabInstance {
                     nav,
                     path,
                     last_good,
+                    ..
                 },
                 TabEvent::DataHeader { nav: n },
             ) if n == nav => (
@@ -996,7 +1039,7 @@ impl TabInstance {
                 self.cut(
                     page,
                     match error {
-                        TabError::Load(d) => d.to_string(),
+                        TabError::Load { path, error } => format!("{path}: {error}"),
                         e => e.to_string(),
                     },
                 );
@@ -1011,19 +1054,10 @@ impl TabInstance {
                 self.cut(page, "the load was stopped".to_owned());
                 (S::Ready { page }, Applied::Yes)
             }
-            (S::AwaitingInput { nav, last_good, .. }, TabEvent::Held { nav: n, page, held })
-                if n == nav =>
-            {
+            (S::AwaitingInput { nav, .. }, TabEvent::Held { nav: n, page, held }) if n == nav => {
                 // An entry without a kept page: going back to it loads it again.
                 self.record_history_entry(held.path.clone(), None);
-                (
-                    S::Held {
-                        page,
-                        held,
-                        last_good,
-                    },
-                    Applied::Yes,
-                )
+                (S::Held { page, held }, Applied::Yes)
             }
             (
                 S::Fetching { nav, last_good, .. }
@@ -1191,12 +1225,6 @@ impl TabInstance {
                 dropped = true;
             }
         }
-        if let TabState::Held { last_good, .. } | TabState::Failed { last_good, .. } =
-            &mut self.state
-            && *last_good != shown
-        {
-            *last_good = None;
-        }
         self.drop_unreachable_pages();
         if dropped {
             self.trimmed += 1;
@@ -1231,7 +1259,20 @@ pub async fn yield_now() {
 fn load_error(path: &str, e: LoadError) -> TabError {
     match e {
         LoadError::Version(skew) => TabError::Version(skew),
-        e => TabError::Load(Diagnostic::general(path, e.to_string())),
+        LoadError::NotFrames { url, content_type } => TabError::NotFrames { url, content_type },
+        LoadError::Redirect {
+            url,
+            status,
+            location,
+        } => TabError::Redirected {
+            url,
+            status,
+            location,
+        },
+        error => TabError::Load {
+            path: path.to_owned(),
+            error,
+        },
     }
 }
 
@@ -1561,31 +1602,19 @@ impl TabHandle {
         // An embedder that runs guests lists the origin's modules it holds, so a stream carries
         // a page's module only to one that lacks it.
         let held = runs_guests.then(|| shared.modules.borrow().held(&ctx.origin));
-        let mut stream = open_page(
-            &*shared.fetcher,
-            &ctx.origin,
-            path,
-            RequestMode::Full,
-            held.as_ref(),
-            site,
-            &limits,
-            &ctx.stats,
-        )
-        .await
-        .map_err(|e| match e {
-            LoadError::NotFrames { url, content_type } => TabError::NotFrames { url, content_type },
-            LoadError::Redirect {
-                url,
-                status,
-                location,
-            } => TabError::Redirected {
-                url,
-                status,
-                location,
-            },
-            e => load_error(path, e),
-        })?;
-        // Where the redirects the fetcher followed ended (`open_page` checked the origin).
+        let request = page_request(&ctx.origin, path, RequestMode::Full, held.as_ref(), site);
+        let response = answer_to(&*shared.fetcher, &ctx.origin, request, &ctx.stats)
+            .await
+            .map_err(|e| load_error(path, e))?;
+        self.borrow_mut().apply(TabEvent::Answered { nav });
+        let mut stream = match page_in(response, &limits, &ctx.stats) {
+            Ok(stream) => stream,
+            Err(no_page) => {
+                let timer = shared.timer.borrow().clone();
+                return Err(load_error(path, no_page.said(timer).await));
+            }
+        };
+        // Where the redirects the fetcher followed ended (`answer_to` checked the origin).
         let landed =
             crate::nav::parse_url(stream.url()).map_or_else(|_| path.to_owned(), |u| u.path);
         let path = landed.as_str();
@@ -1680,6 +1709,7 @@ impl TabHandle {
                 }
                 Some(StreamItem::ServerError(e)) => {
                     return Err(TabError::Server {
+                        path: path.to_owned(),
                         status: e.status,
                         message: e.message,
                     });
@@ -1781,6 +1811,7 @@ impl TabHandle {
                 }
                 Some(StreamItem::ServerError(e)) => {
                     return Err(TabError::Server {
+                        path: path.to_owned(),
                         status: e.status,
                         message: e.message,
                     });
