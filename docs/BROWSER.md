@@ -924,8 +924,9 @@ be done (`StageRefused`), and then nothing changed. The window keeps no second c
   `Desks::would_dock` says which square a move would dock. No page is closed for it, and it is as it was
   when it comes back.
 - **What the stage was before.** When one of several squares gets the stage alone (`StageMove::Solo`), or a
-  new tab does (`StageMove::OpenGroup`), the desk remembers the stage: how it was split, with its sizes, and
-  which square was active (`Desk::before`). `StageMove::Spread` puts exactly that back, and the square that
+  new tab does (`StageMove::OpenGroup`), the desk remembers the stage: how it was split, with its sizes,
+  which square was active and which ones a narrow window showed (`Desk::before`). `StageMove::Spread` puts
+  exactly that back, and the square that
   was alone goes to the bar if it was not one of them. Closing the only square puts it back too, so a new
   tab that is closed again leaves the stage as it was. It is remembered while there is one square,
   whichever that is, or none, and forgotten once the user has several there again some other way. A tab
