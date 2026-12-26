@@ -5278,3 +5278,34 @@ async fn another_conversation_has_the_caret_though_find_is_open(cx: &mut TestApp
     assert_eq!(in_field(&h, cx, &field).0, "And now?");
     assert_eq!(query(&h, cx).as_deref(), Some(""));
 }
+
+#[gpui_kit::test]
+async fn a_conversation_that_gets_less_room_after_its_answer_stays_where_it_is(
+    cx: &mut TestAppContext,
+) {
+    use ProviderId::Local;
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(Keys));
+    resize(&h, cx, 1000., 900.);
+    let tab = answers(&h, cx, &service, Local, "Hello?", &paragraphs(0..7)).await;
+    asks(&h, cx, &service, tab, "And?", &paragraphs(20..24)).await;
+    // All of it just fits, so that the last question cannot be at the top. The user reads from there.
+    let top = ScrollAnchor::default();
+    assert_eq!(place_in(&h, cx, tab), top);
+    let view = h.update(cx, |w, _| w.document_of(tab).cloned()).unwrap();
+    let text = view.read_with(cx, |d, _| d.flow().content_height().to_px());
+    let page = in_square(&h, cx, tab, |s, _| s.find("page").bounds());
+    let height = 900. - (f32::from(page.size.height) - text) + 4.;
+    resize(&h, cx, 1000., height);
+    assert_eq!(place_in(&h, cx, tab), top);
+    // There is less room by what they type, for the window is lower, and for the devtools.
+    for _ in 0..5 {
+        h.types(cx, "a");
+        h.press(cx, "shift-enter", 1);
+        assert_eq!(place_in(&h, cx, tab), top, "what is typed");
+    }
+    resize(&h, cx, 1000., height - 200.);
+    assert_eq!(place_in(&h, cx, tab), top, "a lower window");
+    h.press(cx, "secondary-alt-i", 1);
+    assert_eq!(place_in(&h, cx, tab), top, "the devtools");
+}

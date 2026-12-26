@@ -138,6 +138,8 @@ pub(super) struct Talk {
     question: Option<usize>,
     /// The view is on its way to that block: there was not enough below it yet to have it at the top.
     on_its_way: bool,
+    /// How far the conversation had come when the view went on that way last.
+    went_at: Option<u64>,
     /// Where its reader was when it was laid out last.
     left_at: ScrollAnchor,
     /// How large its square was then.
@@ -242,6 +244,7 @@ impl TabUi {
                 at,
                 question,
                 on_its_way: to.is_some(),
+                went_at: drawn.went_at,
                 left_at: flow.anchor(),
                 square: drawn.square,
             });
@@ -1062,9 +1065,16 @@ impl BrowserWindow {
             return div().into_any_element();
         };
         let document = ui.document.clone();
+        let tab = self.tabs.tab(id);
+        let is_over = !tab.is_some_and(BrowserTab::answering);
+        let conversation = tab.and_then(BrowserTab::conversation);
+        let comes = conversation.is_some_and(|c| c.standing() == Standing::Answering);
         let (mut to, mut is_new) = (None, true);
         if let Some(talk) = &mut ui.talk {
-            to = talk.question.filter(|_| talk.on_its_way);
+            // Once the answer is over the view goes as far as that leads, and there it stays, whatever room it
+            // has after that.
+            let has_more = talk.went_at.replace(talk.at) != Some(talk.at);
+            to = (talk.question).filter(|_| talk.on_its_way && (has_more || !is_over));
             is_new = std::mem::replace(&mut talk.square, square) != square;
         }
         let reading = Reading {
@@ -1075,8 +1085,6 @@ impl BrowserWindow {
             document: document.clone(),
             view: self.with_offer(id, document.clone(), cx),
         };
-        let conversation = self.tabs.tab(id).and_then(BrowserTab::conversation);
-        let comes = conversation.is_some_and(|c| c.standing() == Standing::Answering);
         let (w, h) = offer::MARK_PX;
         let mark = div().id("answer-goes-on").test_support();
         // On paper, as the page is.

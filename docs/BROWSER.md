@@ -1134,7 +1134,7 @@ begins with nothing picked. What is typed goes over to it, and a passage that wa
 ### Reading a conversation and asking on
 
 **What is read keeps its place.** A new question goes to the top of the view as soon as there is enough
-below it, unless the user scrolls meanwhile. Nothing else moves the text: not an answer that comes, and not
+below it, unless the user scrolls meanwhile. Once its answer is over it stays where it came to. Nothing else moves the text: not an answer that comes, and not
 what comes and goes below the conversation. When the strip goes, its room stays empty for who reads the end,
 until they scroll or the square changes its size. While an answer comes a mark stands behind its last word.
 It is drawn over the document and is not in its text, so nobody copies it; it does not blink, and the window
