@@ -259,6 +259,21 @@ fn an_error_says_what_the_service_said_and_never_the_key() {
 }
 
 #[test]
+fn a_key_that_a_service_writes_so_that_it_does_not_look_like_one_goes_to_no_other() {
+    let (a, b) = KEY.split_at(7);
+    for written in [format!("{a}\u{200b}{b}"), format!("{a}**{b}**")] {
+        let mut w = Asking::new();
+        let first = w.talk(ProviderId::ChatGpt);
+        let answer = format!("It is {written}.");
+        w.ask(first, AiPrompt::new("What did I send?"), &answer);
+        let second = w.talk(ProviderId::Local);
+        w.follow_up(second, "What is said there?", "A key.");
+        let sent = w.sent_since(1);
+        assert!(sent.contains("It is …") && !sent.contains(KEY), "{sent}");
+    }
+}
+
+#[test]
 fn a_key_that_a_service_writes_in_its_answer_goes_no_further() {
     let service = Service::start();
     let net = ai::network().unwrap();

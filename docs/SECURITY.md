@@ -491,8 +491,10 @@ module or web view takes part.
 - The requests go through a fetcher with no cookie jar, on connections of their own.
 - No `Debug` output, error, document or devtools entry holds a key. A service can write the key it got, or a
   part of one it did not take, so it is taken out before anything else has the text. In an answer an
-  ellipsis stands for each place where all of the key is, and what came last waits while the key can begin
-  with it; a part of the key stays, for it could be of any word. What a service says with a 401 is not kept
+  ellipsis stands for each place where all of the key is, also with characters between its own that nobody
+  sees or that only set it in another type, and what came last waits while the key can begin with it. A part
+  of the key stays, for it could be of any word, and so does one that a service writes in another form, as
+  backwards or in Base64: the browser cannot know it for the key. What a service says with a 401 is not kept
   at all, and of any other error a word with four characters of the key running is left out, after the
   characters that nobody sees.
 - A guest module cannot read it: it has no access to the host's environment.

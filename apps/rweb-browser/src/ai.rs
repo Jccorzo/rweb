@@ -33,8 +33,9 @@
 //!
 //! A service can write the key it got, and what it writes is kept, drawn and told to other services.
 //! So [`AnswerStream`] takes the key out before anything else has the text: an ellipsis stands for
-//! each place in an answer where all of the key is, and in an error for each word that has a part of
-//! it. (A part of it in an answer stays, for it could be of any word.) What the conversation holds, its
+//! each place in an answer where all of the key is, also with characters between its own that are not drawn,
+//! and in an error for each word that has a part of it. (A part of it in an answer stays, for it could be of
+//! any word, and one that is written in another form, as backwards, is not known for it.) What the conversation holds, its
 //! document and every `Debug` output here are then without the key, unless the user typed it.
 
 mod markdown;
@@ -1219,15 +1220,17 @@ impl AnswerStream {
     /// ellipsis for each place where all of the key is. Its end is held back while the key can begin
     /// with it, unless the answer is over.
     fn without_key(&mut self, text: &str, over: bool) -> String {
-        let Some(key) = self.key.as_ref().and_then(Secret::text) else {
+        let Some(key) = &self.key else {
             return text.to_owned();
         };
         self.held.push_str(text);
-        let mut told = std::mem::take(&mut self.held).replace(key, "…");
-        if !over {
-            let begins = |n: &usize| key.get(..*n).is_some_and(|start| told.ends_with(start));
-            let begun = (1..key.len()).rev().find(begins).unwrap_or(0);
-            self.held = told.split_off(told.len() - begun);
+        let (mut told, held) = key.cut_out_of(&self.held);
+        // What is longer than an answer can be is none, whatever it begins with.
+        if over || held.len() > MAX_TURN_BYTES {
+            told.push_str(held);
+            self.held.clear();
+        } else {
+            self.held = held.to_owned();
         }
         told
     }
@@ -2501,6 +2504,30 @@ mod tests {
                 assert_eq!(last(&letters, cut), kept, "{said}");
             }
         }
+        // So it is with something between its characters that nobody sees, or that sets it in another type.
+        for (said, kept) in [
+            ("It is key\u{200b}-12\u{2060}\u{200d}34.", "It is …."),
+            ("It is key-**12**34, `key-1234`", "It is …, `…`"),
+            ("It is **key-1234**", "It is **…**"),
+            ("It is *key*\\-_12_34", "It is *…"),
+            ("a **key**, 12", "a **key**, 12"),
+            ("a key-12**", "a key-12**"),
+        ] {
+            let last = |parts: &[&str], cut| has_of(one, parts, cut).pop().unwrap();
+            let letters: Vec<_> = said.split_inclusive(|_| true).collect();
+            for cut in [false, true] {
+                assert_eq!(last(&[said], cut), kept);
+                assert_eq!(last(&letters, cut), kept, "{said}");
+            }
+        }
+        // Nobody makes the browser keep more for that than an answer can be.
+        let more = "\u{200b}".repeat(MAX_TURN_BYTES / 3);
+        let kept = has_of(one, &["key", &more, "is told"], true);
+        assert_eq!(
+            kept.len(),
+            3,
+            "it is told before the last part, and then the end"
+        );
         // Only what the key can begin with waits, and no longer than for what comes next.
         assert_eq!(
             has_of(one, &["a mon", "k", "ey", " is", " key-12", "35"], false),

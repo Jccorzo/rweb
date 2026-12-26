@@ -20,7 +20,7 @@ use std::fmt;
 use rweb_runtime::nav::parse_url;
 
 use crate::address::{Address, Refused};
-use crate::ai::{one_line, seen};
+use crate::ai::{is_joiner, is_unseen, one_line, seen};
 
 /// The most services one query goes to.
 pub const MAX_LAUNCH_PROVIDERS: usize = 4;
@@ -1075,6 +1075,44 @@ impl Secret {
         (!self.0.is_empty() && self.0.bytes().all(|b| b.is_ascii_graphic())).then_some(&self.0)
     }
 
+    /// `text` with an ellipsis for each place where all of the key is, and apart from that the end of it that
+    /// the key can begin with. The key is there too when characters stand between its own that nobody sees, or
+    /// that only say how Markdown has them drawn: what is drawn of it, and what is told of it, is the key.
+    pub(crate) fn cut_out_of<'a>(&self, text: &'a str) -> (String, &'a str) {
+        let mut told = String::with_capacity(text.len());
+        let mut left = text;
+        while let Some(first) = left.chars().next() {
+            match self.is_at_the_start_of(left) {
+                Found::Whole(end) => {
+                    told.push('…');
+                    left = &left[end..];
+                }
+                Found::Begun => return (told, left),
+                Found::Nothing => {
+                    told.push(first);
+                    left = &left[first.len_utf8()..];
+                }
+            }
+        }
+        (told, left)
+    }
+
+    fn is_at_the_start_of(&self, text: &str) -> Found {
+        let mut key = self.0.chars().peekable();
+        let is_drawn =
+            |c| !(is_unseen(c) || is_joiner(c) || matches!(c, '*' | '_' | '`' | '~' | '\\'));
+        for (at, c) in text.char_indices() {
+            if key.next_if_eq(&c).is_some() {
+                if key.peek().is_none() {
+                    return Found::Whole(at + c.len_utf8());
+                }
+            } else if at == 0 || is_drawn(c) {
+                return Found::Nothing;
+            }
+        }
+        Found::Begun
+    }
+
     /// `text` with an ellipsis for each word that has a part of the key in it: a service that does
     /// not take a key may write its start and its end.
     pub(crate) fn taken_out_of(&self, text: &str) -> String {
@@ -1095,6 +1133,16 @@ impl Secret {
             })
             .collect()
     }
+}
+
+/// How much of a key a text begins with.
+enum Found {
+    /// All of it, up to this byte of the text.
+    Whole(usize),
+    /// Its start, and there is no more of the text.
+    Begun,
+    /// None of it.
+    Nothing,
 }
 
 impl fmt::Debug for Secret {
