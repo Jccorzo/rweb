@@ -1118,10 +1118,10 @@ browser keeps; a whole answer is never dropped. When the question cannot be aske
 square that was locked or left out since, what there is stays. A question without a key waits in the
 conversation, and goes with `retry` or with the next one once there is a key.
 
-`secondary-r`, its command and the button in the header ask it again too, also where the strip has no button
-for that. They do not when the answer was cut at the longest (`can_reload`), and the button is not there
-then. That is a long text which does not come back, and a reload is a habit. "Try again" beside the words
-that say so drops it.
+`secondary-r`, its command and the button in the header ask it again too, where the strip has "Try again"
+(`Tabs::can_reload`). They do not when the answer was cut at the longest, and the button is not there then.
+That is a long text which does not come back, and a reload is a habit. "Try again" beside the words that say
+so drops it. Without a key, or while a square is kept back, nothing offers it: it would change nothing.
 
 "Start another" (`Tabs::start_another`) opens an empty conversation with the same service beside this one.
 It is told nothing of this one unless the user has that go along, leaves out what this one leaves out, and

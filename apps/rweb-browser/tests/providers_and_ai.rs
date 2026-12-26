@@ -16,7 +16,7 @@ use rweb::scene::{Camera3d, Scene3dDesc};
 use rweb_browser::address::Address;
 use rweb_browser::ai::{
     self, AiConversation, AiError, AiEvent, AiExchange, AiPrompt, AiTurn, AnswerStream, Ask,
-    AskRefused, Ending, Piece,
+    AskRefused, Ending, Piece, Standing,
 };
 use rweb_browser::desks::{MAX_DESKS, StageEffect, StageMove, StageRefused};
 use rweb_browser::flight::FlightDir;
@@ -2371,6 +2371,31 @@ fn what_was_left_out_since_does_not_go_with_a_question_that_waited() {
     let ask = w.tabs.retry(talk, &Keys).unwrap();
     w.hear(talk, ask, "4711 EUR.");
     assert!(w.sent_since(0).contains("Balance 4711 EUR"));
+}
+
+#[test]
+fn a_reload_asks_nothing_that_would_be_refused() {
+    let mut w = Asking::new();
+    let page = w.page("/bank", "Balance 4711 EUR");
+    let talk = w.talk(ProviderId::Local);
+    let (ask, _) = w.tabs.follow_up(talk, "How much?", &Keys).unwrap();
+    let generation = ask.generation();
+    let error = AiError::Cut;
+    w.tabs
+        .apply_answer(talk, AiEvent::Failed { generation, error });
+    let stands = |w: &Asking| (w.tabs.standing(talk, None), w.tabs.can_reload(talk));
+    assert_eq!(stands(&w), (Some(Standing::Cut), true));
+    // It is not known that the service has the page, so its text would go once more.
+    w.go(StageMove::ToggleLock(page));
+    assert_eq!(stands(&w), (Some(Standing::KeptBack), false));
+    assert_eq!(w.tabs.retry(talk, &Keys).unwrap_err(), AskRefused::Locked);
+    w.go(StageMove::ToggleLock(page));
+    assert_eq!(stands(&w), (Some(Standing::Cut), true));
+    w.leave_out(talk, page);
+    assert_eq!(stands(&w), (Some(Standing::KeptBack), false));
+    // Nor is there anything to ask again of what is no conversation.
+    assert_eq!(w.tabs.standing(page, None), None);
+    assert!(!w.tabs.can_reload(page) && !w.tabs.can_reload(99));
 }
 
 #[test]

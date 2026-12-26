@@ -610,7 +610,7 @@ impl BrowserWindow {
         // until the user types.
         let kept = goes.as_ref().err();
         let refused = work.and_then(|work| work.refused.as_ref());
-        let stands = conversation.standing().for_who_asks(kept, refused);
+        let stands = self.tabs.standing(id, refused)?;
         let passage = self.tabs.passage_that_waits(id);
         let typed = !question.field.read(cx).value().trim().is_empty();
         let asks = typed || passage.is_some_and(|(_, state)| state == ChipState::Goes);

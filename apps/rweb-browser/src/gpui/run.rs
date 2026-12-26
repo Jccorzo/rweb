@@ -14,7 +14,6 @@ use rweb_view::behaviour;
 
 use super::BrowserWindow;
 use crate::ahead::MayGo;
-use crate::ai::AiConversation;
 use crate::embedder::ServiceRequest;
 use crate::tab::{BrowserTab, Finished, Nav, Tasks};
 use crate::tabs::{Followed, Launched};
@@ -152,13 +151,12 @@ impl BrowserWindow {
     }
 
     /// Reloads (or retries) the active tab. In a conversation the last question is asked again, where a
-    /// reload does that ([`AiConversation::can_reload`]).
+    /// reload does that ([`Tabs::can_reload`](crate::tabs::Tabs::can_reload)).
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         let id = self.active_id();
-        let conversation = self.tabs.active().conversation();
-        match conversation.map(AiConversation::can_reload) {
-            Some(true) => self.ask_again(id, cx),
-            Some(false) => {}
+        match self.tabs.active().conversation() {
+            Some(_) if self.tabs.can_reload(id) => self.ask_again(id, cx),
+            Some(_) => {}
             None => self.navigate_with(id, cx, BrowserTab::reload),
         }
     }

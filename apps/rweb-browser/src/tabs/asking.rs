@@ -39,7 +39,9 @@ use std::fmt;
 
 use super::{Moved, Tabs};
 use crate::address::{Address, host_and_path};
-use crate::ai::{AiConversation, AiEvent, AiPrompt, Ask, AskRefused, Passage, Piece, seen};
+use crate::ai::{
+    Act, AiConversation, AiEvent, AiPrompt, Ask, AskRefused, Passage, Piece, Standing, seen,
+};
 use crate::bsp::MAX_STAGE_TILES;
 use crate::desks::{Desk, Desks, StageEffect, StageMove, StageRefused};
 use crate::providers::{
@@ -510,6 +512,23 @@ impl Tabs {
             })
         };
         self.beside(reader).into_iter().filter_map(chip).collect()
+    }
+
+    /// How the conversation of tab `tab` stands for who may ask in it, if there is one
+    /// ([`Standing::for_who_asks`]): what is said of it, and what can be done about that. `asked` is why the
+    /// question was not taken that was asked last.
+    pub fn standing(&self, tab: TabKey, asked: Option<&AskRefused>) -> Option<Standing> {
+        let conversation = self.tab(tab)?.conversation()?;
+        let now = self.takes(tab).err();
+        Some(conversation.standing().for_who_asks(now.as_ref(), asked))
+    }
+
+    /// Whether a reload asks the last question in tab `tab` again ([`AiConversation::can_reload`]). Not when
+    /// that would be refused for a square that is locked or left out since.
+    pub fn can_reload(&self, tab: TabKey) -> bool {
+        let conversation = self.tab(tab).and_then(BrowserTab::conversation);
+        let stands = self.standing(tab, None).and_then(Standing::act);
+        stands == Some(Act::TryAgain) && conversation.is_some_and(AiConversation::can_reload)
     }
 
     /// The conversation of tab `tab`, when it takes another question now, and why not.

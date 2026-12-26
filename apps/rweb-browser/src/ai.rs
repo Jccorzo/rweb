@@ -794,10 +794,11 @@ impl AiConversation {
         self.exchange.streaming().is_none() && is_asked && !is_answered
     }
 
-    /// Whether a reload does that: the key that loads a page again, and whatever else stands for it. Not
-    /// when it would drop an answer that was cut at its longest, by its service or by the browser. That is a
+    /// Whether a reload does that: the key that loads a page again, and whatever else stands for it. Only
+    /// where that is what the user is offered beside the words that say how it stands ([`Act::TryAgain`]):
+    /// without a key, or where whoever answers is not the service, to ask again changes nothing. And not when
+    /// it would drop an answer that was cut at its longest, by its service or by the browser. That is a
     /// long text, which the user may be reading and which does not come back, and they reload out of habit.
-    /// To drop it is offered beside the words that say how it stands ([`Act::TryAgain`]).
     pub fn can_reload(&self) -> bool {
         let is_at_its_longest = matches!(
             self.turns.last(),
@@ -806,7 +807,7 @@ impl AiConversation {
                 ..
             })
         );
-        self.can_retry() && !is_at_its_longest
+        self.standing().act() == Some(Act::TryAgain) && !is_at_its_longest
     }
 
     /// Asks the last question again, when it has no whole answer ([`AiConversation::can_retry`]). What
@@ -1593,6 +1594,22 @@ mod tests {
         let n = c.ask(AiPrompt::new("b"), &KEY, &|_| false).unwrap();
         c.apply(failed(n.generation()));
         assert!(c.can_reload());
+        // Where nothing is offered, it is not either: the key is missing, or what answered is not the service.
+        let mut waits = c.clone();
+        let _ = waits
+            .ask(AiPrompt::new("c"), &NONE, &|_| false)
+            .unwrap_err();
+        assert_eq!([waits.can_retry(), waits.can_reload()], [true, false]);
+        let mut proves_nothing = c.clone();
+        let ask = proves_nothing
+            .ask(AiPrompt::new("c"), &KEY, &|_| false)
+            .unwrap();
+        proves_nothing.apply(AiEvent::Failed {
+            generation: ask.generation(),
+            error: AiError::Network(FetchError::new(FetchErrorKind::Certificate, "whose?")),
+        });
+        assert_eq!(proves_nothing.standing(), Standing::NotProven);
+        assert!(!proves_nothing.can_reload());
         let kept = c.turns().len();
         assert!(c.retry(&KEY, &|_| false).is_ok());
         assert_eq!(c.turns().len(), kept);

@@ -590,7 +590,7 @@ impl BrowserWindow {
     fn can_reload(&self, _: &App) -> bool {
         let tab = self.active();
         match tab.conversation() {
-            Some(conversation) => conversation.can_reload(),
+            Some(_) => self.tabs.can_reload(self.active_id()),
             None => tab.address().is_some(),
         }
     }

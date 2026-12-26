@@ -371,16 +371,17 @@ async fn without_a_key_the_square_says_which_one_is_missing(cx: &mut TestAppCont
     stands(&h, cx, cloud, missing).await;
     assert_eq!(said(&h, cx, cloud), "When?\nChatGPT");
     assert_eq!(service.asked().len(), 1);
-    // Nothing can be stopped there. It is offered to ask again where that takes no room, and not beside the
-    // words that say what is missing: that comes only with another start of the browser.
+    // Nothing can be stopped there, and nowhere is it offered to ask again: what is missing comes only with
+    // another start of the browser.
     let offers = |h: &Harness, cx: &mut TestAppContext, tab| {
         let ids = ["reload", "ask-again", "stop", "stop-answer"];
         ids.map(|id| label(h, cx, tab, id).is_some())
     };
-    assert_eq!(offers(&h, cx, cloud), [true, false, false, false]);
-    assert_eq!(label(&h, cx, cloud, "reload").as_deref(), Some("Try again"));
+    assert_eq!(offers(&h, cx, cloud), [false; 4]);
     assert_eq!(offers(&h, cx, local), [false, false, true, true]);
-    click_row(&h, cx, cloud, "reload");
+    stage(&h, cx, StageMove::Focus(cloud));
+    assert!(!h.update(cx, |w, cx| (called("Reload").offered)(w, cx)));
+    h.press(cx, "secondary-r", 1);
     stands(&h, cx, cloud, missing).await;
     assert_eq!(service.asked().len(), 1);
     // Another question waits with it, and is in the conversation and not in the field any more.
@@ -390,10 +391,10 @@ async fn without_a_key_the_square_says_which_one_is_missing(cx: &mut TestAppCont
     stands(&h, cx, cloud, missing).await;
     let field = field_with_focus(&h, cx);
     assert_eq!(in_field(&h, cx, &field).0, "");
-    // Once there is a key both are asked.
+    // Once there is a key both are asked with the next one.
     keys.0.set(true);
     let first = service.answers(200);
-    click_row(&h, cx, cloud, "reload");
+    ask(&h, cx, "How?");
     first.send(&chat("In"));
     shows(&h, cx, cloud, "In").await;
     assert_eq!(offers(&h, cx, cloud), [false, false, true, true]);
@@ -2560,7 +2561,9 @@ async fn a_chip_leaves_a_square_out(cx: &mut TestAppContext) {
     says(&h, cx, first, "Nothing goes to ChatGPT now");
     stands(&h, cx, first, Standing::KeptBack).await;
     keys.0.set(true);
-    click_row(&h, cx, first, "reload");
+    // Nor is it offered to ask that one again.
+    assert_eq!(label(&h, cx, first, "reload"), None);
+    h.press(cx, "secondary-r", 1);
     ask(&h, cx, "And?");
     let field = field_with_focus(&h, cx);
     assert_eq!(in_field(&h, cx, &field).0, "And?", "it was not taken");
@@ -2649,7 +2652,8 @@ async fn a_square_that_is_taken_in_again_goes(cx: &mut TestAppContext) {
     );
     keys.0.set(true);
     let part = service.answers(200);
-    click_row(&h, cx, first, "reload");
+    click_row(&h, cx, first, "question");
+    ask(&h, cx, "How much is it?");
     part.send(&chat("4711 EUR."));
     shows(&h, cx, first, "4711 EUR.").await;
     assert!(sent_since(&service, 0).contains("Balance 4711 EUR"));
@@ -3689,7 +3693,7 @@ async fn a_locked_square_goes_nowhere(cx: &mut TestAppContext) {
         act(&h, cx, Box::new(AskSelection));
         act(&h, cx, Box::new(SearchSelection));
     }
-    click_row(&h, cx, waits, "reload");
+    assert_eq!(label(&h, cx, waits, "reload"), None);
     stage(&h, cx, StageMove::Focus(waits));
     h.press(cx, "secondary-r", 1);
     click_row(&h, cx, waits, "question");

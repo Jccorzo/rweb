@@ -382,12 +382,12 @@ impl BrowserWindow {
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let colors = self.colors();
-        if let Some(conversation) = tab.conversation() {
+        if tab.conversation().is_some() {
             let again =
                 sign_button("reload", "↻", Act::TryAgain.label(), colors).on_click(cx.listener(
                     move |this, event, window, cx| this.again_pressed(id, event, window, cx),
                 ));
-            return (conversation.can_reload()).then(|| again.into_any_element());
+            return (self.tabs.can_reload(id)).then(|| again.into_any_element());
         }
         let reload = sign_button("reload", "↻", "Reload", colors).on_click(
             cx.listener(move |this, _, _, cx| this.navigate_with(id, cx, BrowserTab::reload)),
