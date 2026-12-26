@@ -1,5 +1,8 @@
 //! How much room the squares have: below the bar, above the devtools drawer, in a window of any size.
 
+use gpui_kit::{ScrollDelta, SharedString, point};
+use rweb_browser::desks::DockEdge;
+
 use super::*;
 
 /// Makes the window `width` by `height` and draws what that leaves.
@@ -171,7 +174,7 @@ async fn the_drawer_leaves_the_toolbar_and_the_prompt_of_a_page_in_sight(cx: &mu
             h.frame(cx, |w, _| {
                 let find = w.try_find("find-bar").map(|f| f.bounds().size.height);
                 assert_eq!(find, row.then_some(px(36.)));
-                for id in ["url", "lock", "prompt", "prompt-allow-page"] {
+                for id in ["url", "prompt", "prompt-allow-page"] {
                     let found = w.find(id);
                     assert!(found.visible(), "{id} in a window {height} high");
                     let drawer = w.find("devtools").bounds();
@@ -195,5 +198,103 @@ async fn the_drawer_leaves_the_toolbar_and_the_prompt_of_a_page_in_sight(cx: &mu
                 assert!(height < 700. || drawer.size.height == px(300.));
             });
         }
+    }
+}
+
+/// Its first row says which page all of it is about, and closes it.
+#[gpui_kit::test]
+async fn the_drawer_has_three_columns_where_there_is_room_for_them(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, _) = squares(cx, &server, &["/tall"]).await;
+    drawer(&h, cx);
+    let lists = |h: &Harness, cx: &mut TestAppContext| {
+        drawn(h, cx);
+        h.frame(cx, |w, _| {
+            let ids = ["devtools-stats", "devtools-network", "devtools-console"];
+            ids.map(|id| w.find(id).bounds())
+        })
+    };
+    let [page, network, console] = lists(&h, cx);
+    assert!(page.top() == network.top() && network.top() == console.top());
+    assert!(page.right() < network.left() && network.right() < console.left());
+    let widths = [page, network, console].map(|list| f32::from(list.size.width));
+    assert!(
+        widths.iter().all(|w| (w - widths[0]).abs() < 1.),
+        "{widths:?}"
+    );
+    h.frame(cx, |w, _| {
+        let drawer = w.find("devtools").bounds();
+        let (host, path) = (
+            w.find("devtools-host").bounds(),
+            w.find("devtools-path").bounds(),
+        );
+        let close = w.find("devtools-close").bounds();
+        assert!(host.right() <= path.left() && path.right() < close.left());
+        assert!(close.bottom() - drawer.top() <= px(29.) && page.top() - drawer.top() >= px(28.));
+        // A list with nothing in it says so.
+        let cookies = w
+            .find("devtools-cookies")
+            .label()
+            .unwrap_or_default()
+            .to_owned();
+        assert_eq!(cookies, "Cookies\nNone");
+    });
+    // In a narrow window they are below each other.
+    resize(&h, cx, 739., 700.);
+    let [page, network, console] = lists(&h, cx);
+    assert!(page.bottom() < network.top() && network.bottom() < console.top());
+    assert!(page.left() == network.left() && network.left() == console.left());
+    h.frame(cx, |w, cx| w.click("devtools-close", cx));
+    h.frame(cx, |w, _| assert!(w.try_find("devtools").is_none()));
+}
+
+/// However long a line in them is, the lists of the developer tools are in the drawer. Where they are below
+/// each other they scroll as one.
+#[gpui_kit::test]
+async fn every_list_of_the_drawer_can_be_read(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, _) = squares(cx, &server, &["/draft"]).await;
+    drawer(&h, cx);
+    for (width, height, edge, beside) in [
+        (1000., 700., DockEdge::Top, true),
+        // A rail takes room from it.
+        (1000., 700., DockEdge::Left, true),
+        (900., 700., DockEdge::Right, false),
+        (500., 400., DockEdge::Top, false),
+        (300., 300., DockEdge::Top, false),
+    ] {
+        resize(&h, cx, width, height);
+        stage(&h, cx, StageMove::SetDockEdge(edge));
+        let groups = |h: &Harness, cx: &mut TestAppContext| {
+            let ids = ["", "-stats", "-network", "-cookies", "-diagnostics"];
+            let ids = ids.map(|id| SharedString::from(format!("devtools{id}")));
+            h.frame(cx, |w, _| ids.map(|id| w.find(id).bounds()))
+        };
+        let scroll = |h: &Harness, cx: &mut TestAppContext, by: f32| {
+            let by = ScrollDelta::Pixels(point(px(0.), px(by)));
+            h.frame(cx, |w, cx| w.scroll("devtools-columns", by, cx));
+            drawn(h, cx);
+        };
+        let [all, stats, network, cookies, diagnostics] = groups(&h, cx);
+        for group in [stats, network, cookies, diagnostics] {
+            assert!(
+                group.left() >= all.left() && group.right() <= all.right(),
+                "{width}: {group:?}"
+            );
+        }
+        if beside {
+            assert!(stats.right() < network.left() && stats.top() == network.top());
+            assert!(network.right() < cookies.left());
+            continue;
+        }
+        assert!(stats.top() < all.bottom() && stats.bottom() < network.top());
+        assert!(network.bottom() < cookies.top());
+        scroll(&h, cx, -5000.);
+        let [.., last] = groups(&h, cx);
+        assert!(
+            last.top() >= all.top() && last.bottom() <= all.bottom(),
+            "{width}: {last:?}"
+        );
+        scroll(&h, cx, 5000.);
     }
 }

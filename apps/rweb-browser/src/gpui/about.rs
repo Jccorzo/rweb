@@ -79,10 +79,24 @@ impl BrowserWindow {
     /// The right button is pressed on a link to `href` in the page of tab `id`, or, `None`, on a text field
     /// there, whose menu is its own.
     pub(super) fn right_pressed_on(&mut self, id: TabKey, link: Option<&str>) {
-        self.pointer.asks = link.map(|href| About::Link {
-            tab: id,
-            href: href.to_owned(),
-        });
+        self.pointer.asks = link.map(|href| self.about_link(id, href));
+    }
+
+    /// The link to `href` in the page of tab `id`, as that is now: where it leads is read from there, and
+    /// the page may go while the menu is open.
+    fn about_link(&self, tab: TabKey, href: &str) -> About {
+        let page = self.tabs.tab(tab);
+        let site = page.and_then(BrowserTab::page_context);
+        let leads = page.and_then(|page| page.link_address(href).ok());
+        // One to another site has all of it in it.
+        let leads = leads.filter(|to| site.is_some_and(|site| site.origin == to.origin));
+        let href = match leads {
+            // This would be read as another host.
+            Some(to) if to.path.starts_with("//") => to.url(),
+            Some(to) => to.path,
+            None => href.to_owned(),
+        };
+        About::Link { tab, href }
     }
 
     /// Another page shows in tab `id` than before: the menu of the one before, or of a link in it, closes once
@@ -148,7 +162,7 @@ impl BrowserWindow {
         let page = (square.x + MARGIN_PX, square.y + HEADER_PX + MARGIN_PX);
         let at = below.flatten().unwrap_or(point(px(page.0), px(page.1)));
         let about = match link {
-            Some(href) => About::Link { tab: id, href },
+            Some(href) => self.about_link(id, &href),
             None => About::Page(id),
         };
         self.show_about(about, at, cx);
@@ -229,7 +243,7 @@ impl BrowserWindow {
                     document.update(cx, |d, cx| d.copy(cx));
                 }
             }
-            Act::CopyAddress => self.copy_url(id, cx, |tab| tab.address().cloned()),
+            Act::CopyAddress => self.copy_url(id, cx, |tab| tab.asked().cloned()),
             Act::CopyLink => self.copy_url(id, cx, |tab| leads_to(about, tab)),
             Act::OpenBeside | Act::OpenInBar => {
                 if let About::Link { tab, href } = about {

@@ -93,7 +93,7 @@ fn a_page_is_loaded_again_where_it_was_left_when_its_tab_is_told_to() {
         Holds::Page {
             history,
             now: Some((1, place)),
-            title: None,
+            title: Some(its_own),
         },
         Holds::Page {
             now: None,
@@ -105,8 +105,8 @@ fn a_page_is_loaded_again_where_it_was_left_when_its_tab_is_told_to() {
         panic!("{held:?}");
     };
     assert_eq!(
-        (history, *place),
-        (tabs.tab(1).unwrap().history(), anchor(9))
+        (history, *place, its_own.as_str()),
+        (tabs.tab(1).unwrap().history(), anchor(9), "/2")
     );
     assert_eq!(title, "Orders of today");
     drop((tabs, first));
@@ -153,7 +153,7 @@ fn a_page_is_loaded_again_where_it_was_left_when_its_tab_is_told_to() {
     assert_eq!(tab.title(), "Orders of today");
     view.run_pending();
     assert!(tab.serve_web().is_none());
-    assert!(tab.title().ends_with("/html"), "{}", tab.title());
+    assert!(tab.title().starts_with("html"), "{}", tab.title());
 }
 
 /// A browser that starts with the tabs that `text` says, and what one says of its tabs.
@@ -172,7 +172,7 @@ fn says(tabs: &Tabs) -> String {
 fn left_at(pages: &str) -> String {
     let at = pages.matches("address").count() - 1;
     let tab = format!("{{\"at\":{at},\"pages\":[{pages}]}}");
-    let desks = format!("{{\"active\":0,\"tabs\":[{tab}]}},{{}},{{}}");
+    let desks = format!("{{\"active\":0,\"stage\":0,\"tabs\":[{tab}]}},{{}},{{}}");
     let text = format!("{{\"version\":1,\"desks\":[{desks}]}}");
     to_text(&from_text(text.as_bytes()).unwrap())
 }
@@ -204,7 +204,7 @@ fn a_page_that_leads_to_a_sign_in_is_what_the_tab_was_left_at_over_any_number_of
                 ("Sign in", to.clone())
             );
             assert_eq!(tab.take_scroll_restore(page), None);
-            assert!(tab.title().ends_with("/login") && tab.is_reached());
+            assert!(tab.title() == "Sign in" && tab.is_reached());
             assert_eq!(tab.history().entries().len(), 2, "back is no trap");
             // Wherever that is scrolled to.
             tab.note_scroll(page, anchor(2));
@@ -285,21 +285,27 @@ fn a_page_that_comes_as_the_next_one_after_all_is_there_once() {
     visit(tabs.active_mut(), BrowserTab::reopen);
     // Asked for once more it leads there again, and what was left stays.
     visit(tabs.active_mut(), |t| t.submit(&site.url("/1")));
-    assert_eq!(says(&tabs), left_at(&[one("/1"), one("/login")].join(",")));
+    let there = left_at(&[one("/1"), one("/login")].join(","));
+    assert_eq!(says(&tabs), called(&there, "Sign in"));
     site.answer("/1", Reply::frames(sites::document("/1", "/1", &[])));
     visit(tabs.active_mut(), |t| t.submit(&site.url("/1")));
     let there = ["/login", "/login", "/1"].map(one).join(",");
-    assert_eq!(says(&tabs), left_at(&there));
+    assert_eq!(says(&tabs), called(&left_at(&there), "/1"));
+}
+
+/// `left` with a tab that was called `name`.
+fn called(left: &str, name: &str) -> String {
+    let mut described = from_text(left.as_bytes()).unwrap();
+    if let Holds::Page { title, .. } = &mut described.desks[0].tabs[0].holds {
+        *title = Some(name.to_owned());
+    }
+    to_text(&described)
 }
 
 /// A tab that was left at an HTML page, 300 pixels down, which was called "Orders": how it says so.
 fn left_at_html(url: &str) -> String {
     let left = left_at(&format!(r#"{{"address":"{url}","x":0.0,"y":300.0}}"#));
-    let mut described = from_text(left.as_bytes()).unwrap();
-    if let Holds::Page { title, .. } = &mut described.desks[0].tabs[0].holds {
-        *title = Some("Orders".to_owned());
-    }
-    to_text(&described)
+    called(&left, "Orders")
 }
 
 /// The view of the tab, once it loaded `url` and said what is there is called.
@@ -336,7 +342,7 @@ fn an_html_page_that_leads_elsewhere_keeps_its_address_its_place_and_its_title()
     let (factory, mut tabs) = start();
     let config = factory.last().unwrap().config();
     assert_eq!((config.url, config.scroll), (login.clone(), top));
-    assert!(tabs.active().title().ends_with("/login"));
+    assert!(tabs.active().title().starts_with("login"));
     assert_eq!(says(&tabs), left);
     let view = loads(&factory, tabs.active_mut(), &login, "Sign in");
     view.scroll_to(Scroll { x: 0.0, y: 40.0 });
@@ -380,7 +386,8 @@ fn an_html_page_that_leads_elsewhere_keeps_its_address_its_place_and_its_title()
     assert_eq!(tabs.active().history().current().unwrap().left, None);
 }
 
-/// While the page that was left is asked for once more, the one the site led to can still be there.
+/// While the page that was left is asked for once more, the one the site led to can still be there: the tab is
+/// called as what it shows.
 #[test]
 fn the_page_that_is_still_there_is_not_called_as_the_one_that_was_left() {
     let site = site();
@@ -401,10 +408,11 @@ fn the_page_that_is_still_there_is_not_called_as_the_one_that_was_left() {
     let _held = site.answer_later("/html", Reply::redirect(302, "/login"));
     let tab = tabs.tab_mut(there).unwrap();
     let _nav = tab.reload().unwrap();
-    assert_eq!(tab.title(), "Orders");
+    assert_eq!(tab.title(), "Sign in");
     assert_eq!(shows(tab).1, "Sign in");
+    assert_eq!(tab.kept_title().as_deref(), Some("Orders"));
     let chip = &tabs.chips(talk, &[])[0];
-    assert!(chip.title.ends_with("/login"), "{}", chip.title);
+    assert_eq!(chip.title, "Sign in");
 }
 
 /// What the site led to goes on out of the browser: the tab is where it was, which is what was left.
@@ -461,11 +469,11 @@ fn a_page_is_called_as_it_was_until_it_is_there() {
     let view = factory.last().unwrap();
     view.run_pending();
     assert!(tabs.active_mut().serve_web().is_none());
-    assert!(tabs.active().title().ends_with("/html"));
+    assert!(tabs.active().title().starts_with("html"));
     assert!(!says(&tabs).contains("Orders"));
     // Nor is it called that again when it is loaded once more.
     let _nav = tabs.active_mut().reload().unwrap();
-    assert!(tabs.active().title().ends_with("/html"));
+    assert!(tabs.active().title().starts_with("html"));
 
     // It does not come: the server has none, the user stops it, or nobody is there.
     let (_factory, _browser, mut tabs) = start();
@@ -478,22 +486,16 @@ fn a_page_is_called_as_it_was_until_it_is_there() {
         tabs.active_mut().stop();
         is_called(&tabs, "Orders");
     }
-    // A document came in its place. It has another title, which is no name of the tab's.
-    site.answer(
-        "/html",
-        Reply::frames(sites::document("/html", "Orders", &[])),
-    );
+    // A document came in its place, which calls itself something else.
+    let now = "What is open today";
+    site.answer("/html", Reply::frames(sites::document("/html", now, &[])));
     let nav = tabs.active_mut().reload().unwrap();
     let result = block_on(nav.future);
-    assert_eq!(shows(tabs.active_mut()).1, "Orders");
-    assert!(
-        tabs.active().title().ends_with("/html"),
-        "before its load reported back"
-    );
+    assert_eq!(tabs.active().title(), now, "before its load reported back");
     assert!(tabs.active_mut().finished(nav.generation, result).taken());
-    assert!(!says(&tabs).contains("Orders"));
+    assert!(says(&tabs).contains(now) && !says(&tabs).contains("Orders"));
     let _nav = tabs.active_mut().reload().unwrap();
-    assert!(tabs.active().title().ends_with("/html"));
+    assert_eq!(tabs.active().title(), now);
 }
 
 /// The runtime tab has another page of the same site, which is not the one to load.

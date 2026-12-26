@@ -266,13 +266,13 @@ async fn a_page_that_stopped_shows_the_rows_it_holds_and_says_that_there_are_mor
         )
     })
     .await;
-    // What the user reads is where it was below the banner that says so, and there is no room for
-    // others.
-    let mut rows = full(h, cx, "page").await;
-    let banner = h.frame(cx, |w, _| w.find("page-banner").bounds().size.height);
-    for (_, at) in &mut rows {
-        *at = at.map(|y| y - banner);
-    }
+    // What the user reads is where it was in the page, and there is no room for others. The browser says so
+    // above the page.
+    let rows = full(h, cx, "page").await;
+    h.frame(cx, |w, _| {
+        let rows = [w.try_find("strip"), w.try_find("notice")];
+        assert!(rows.iter().flatten().count() > 0);
+    });
     assert!(stayed(&left, &rows), "{left:?}, {rows:?}");
     assert!(says_more(h, cx));
     let holds = h.update(cx, |w, _| held(w)).len();

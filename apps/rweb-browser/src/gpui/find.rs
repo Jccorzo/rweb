@@ -18,8 +18,8 @@
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, Element, Entity, EntityInputHandler as _, FontWeight, MouseButton, Role,
-    SharedString, Task, TestSupportExt as _, Window, div, px,
+    AnyElement, Context, Element, Entity, EntityInputHandler as _, FontWeight, Role, SharedString,
+    Task, TestSupportExt as _, Window, div, px,
 };
 use rweb_flow::gpui::DocumentFlow;
 
@@ -30,10 +30,9 @@ use super::{BrowserWindow, TabUi, has_focus, is_composing};
 use crate::find::{
     HitsTold, NotSearched, STAGE_FIND, Searched, StageFindEvent, StageSearch, StepTo, TYPING_RESTS,
 };
-use crate::header::{ADDRESS_PX, HANDLE_PX, HeaderPart, HeaderRoom};
+use crate::header::{ADDRESS_PX, HeaderPart, HeaderRoom, LEAST_HANDLE_PX};
 use crate::page::PageFrame;
 use crate::tab::{BrowserTab, Slot};
-use crate::urlbar::UrlBar;
 use crate::web::TabKey;
 
 /// Where find goes.
@@ -466,8 +465,9 @@ impl BrowserWindow {
                         .min_w(px(60.))
                         .text_color(on_paper().text)
                         .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-                        .on_mouse_down(MouseButton::Left, has_the_keyboard_go_to(&self.find_input))
-                        .child(Input::new(&self.find_input)),
+                        .on_any_mouse_down(has_the_keyboard_go_to(&self.find_input))
+                        // So its menu is wherever it is pressed.
+                        .child(Input::new(&self.find_input).py_0()),
                 )
                 .child(step(
                     "find-previous",
@@ -521,23 +521,21 @@ impl BrowserWindow {
         &self,
         id: TabKey,
         tab: &BrowserTab,
-        bar: &UrlBar,
         room: HeaderRoom,
         address: impl IntoIterator<Item = AnyElement>,
     ) -> AnyElement {
-        // What went wrong stands where the path was, and keeps that room.
-        let has_path = room.has(HeaderPart::Path) && !matches!(bar, UrlBar::Failed { .. });
+        let has_path = room.has(HeaderPart::Path);
         // All of the address but the path is as wide as this, which is not seen: its words, and what is
         // around them. By that it is seen what fits beside it.
-        let words = tab.address().map(|address| {
-            let security = address.security().label();
+        let words = tab.asked().zip(tab.label()).map(|(address, label)| {
+            let label = label.says();
             div()
                 .invisible()
                 .h(px(0.))
                 .whitespace_nowrap()
                 .font_weight(FontWeight::BOLD)
-                .pr(px(ADDRESS_PX + HANDLE_PX))
-                .child(format!("{security}{}", address.host()))
+                .pr(px(ADDRESS_PX + LEAST_HANDLE_PX))
+                .child(format!("{label}{}", address.host()))
         });
         let address = div()
             .relative()

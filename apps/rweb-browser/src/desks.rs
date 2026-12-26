@@ -398,13 +398,22 @@ impl Desk {
         })
     }
 
-    /// The docked tab that was put in the bar last, and whether it had the stage alone until then. One that
-    /// was never on the stage was not put there.
-    fn went_last(&self) -> Option<(TabKey, bool)> {
+    /// The docked tab that left the stage last, if it had that alone until then. One that came to the bar
+    /// from another desk since then left another one.
+    fn was_alone(&self) -> Option<TabKey> {
+        let left = self.docked().filter_map(|tab| {
+            let meta = self.meta(tab)?;
+            Some((meta.left, tab, &meta.stood.as_ref()?.tree))
+        });
+        let (_, tab, stood) = left.max_by_key(|(left, ..)| *left)?;
+        (*stood == BspNode::Leaf(tab)).then_some(tab)
+    }
+
+    /// The docked tab that was put in the bar last. One that was never on a stage was not put there.
+    fn went_last(&self) -> Option<TabKey> {
         let tab = self.put_away_last()?;
-        let meta = self.meta(tab).filter(|meta| meta.left > 0)?;
-        let was = meta.stood.as_ref().map(|stood| &stood.tree);
-        Some((tab, was == Some(&BspNode::Leaf(tab))))
+        self.meta(tab).filter(|meta| meta.left > 0)?;
+        Some(tab)
     }
 
     /// Puts docked `tab` on the stage, at `at`, or by itself when the stage is empty: the square
@@ -842,16 +851,22 @@ impl Desks {
         self.edge
     }
 
+    /// How many squares can be on screen.
+    fn most_on_screen(&self) -> usize {
+        match self.mobile {
+            _ if !self.is_narrow() => MAX_STAGE_TILES,
+            MobileStageMode::OneUp => 1,
+            MobileStageMode::TwoUpSplit => 2,
+        }
+    }
+
     /// The squares on screen, from left to right and from top to bottom. See the module
     /// documentation.
     pub fn on_screen(&self) -> Vec<TabKey> {
         let desk = self.current();
         let mut squares = desk.squares();
         if self.is_narrow() {
-            let most = match self.mobile {
-                MobileStageMode::OneUp => 1,
-                MobileStageMode::TwoUpSplit => 2,
-            };
+            let most = self.most_on_screen();
             let at = |tab: Option<TabKey>| squares.iter().position(|t| Some(*t) == tab);
             let active = at(desk.active).unwrap_or(0);
             // From the first one shown before, but for as far as the active one is not among them;
@@ -961,6 +976,15 @@ impl Desks {
         self.current().put_away_last().map(StageMove::BringBack)
     }
 
+    /// What puts the stage back as it was before one square had it alone, or has tabs from the bar come on it
+    /// while more squares can show. A narrow window may show as many as it does: then nothing would be seen
+    /// of those that come.
+    pub fn to_spread(&self) -> Option<StageMove> {
+        let desk = self.current();
+        let is_seen = desk.before().is_some() || self.on_screen().len() < self.most_on_screen();
+        (is_seen && !desk.waiting().is_empty()).then_some(StageMove::Spread)
+    }
+
     /// What a double click on the header of square `tab` does: it has the stage alone, or, when it
     /// has already, the stage is as it was before, or those in the bar come beside it.
     pub fn solo_or_spread(&self, tab: TabKey) -> Option<StageMove> {
@@ -969,18 +993,16 @@ impl Desks {
         if desk.squares() != [tab] {
             return Some(StageMove::Solo(tab));
         }
-        (!desk.waiting().is_empty()).then_some(StageMove::Spread)
+        self.to_spread()
     }
 
-    /// What the bar's button for the whole stage does: the tabs in the bar come on it while there is
-    /// room for one, else the active square has it alone.
+    /// What the bar's button for the whole stage does: the tabs in the bar come on it while more of them
+    /// can show, else the active square has it alone.
     pub fn spread_or_solo(&self) -> Option<StageMove> {
         let desk = self.current();
-        if !desk.waiting().is_empty() {
-            return Some(StageMove::Spread);
-        }
         let several = desk.squares().len() > 1;
-        desk.active().filter(|_| several).map(StageMove::Solo)
+        let solo = desk.active().filter(|_| several).map(StageMove::Solo);
+        self.to_spread().or(solo)
     }
 
     /// What the bar's button of a narrow window does: it shows two squares instead of one, or one
@@ -1417,6 +1439,20 @@ impl Desks {
         self.current_mut().first = shown.and_then(|shown| shown.first().copied());
     }
 
+    /// Takes desk `desk` away, with the tabs it has, one that was added and is not in front; its tabs. The desks
+    /// after it move up. `None`, and nothing changes, for any other.
+    pub fn remove(&mut self, desk: usize) -> Option<Vec<TabKey>> {
+        let is_added = (DEFAULT_DESKS..self.desks.len()).contains(&desk);
+        if !is_added || desk == self.current {
+            return None;
+        }
+        let gone = self.desks.remove(desk);
+        if self.current > desk {
+            self.current -= 1;
+        }
+        Some(gone.tabs().collect())
+    }
+
     fn current_mut(&mut self) -> &mut Desk {
         &mut self.desks[self.current]
     }
@@ -1454,10 +1490,9 @@ impl Desks {
         match next {
             None => self.open_alone(effects),
             Some(next) if out.was_square && desk.tree.is_none() => {
-                let last = desk.went_last();
-                let was_alone = last.is_some_and(|(_, was_alone)| was_alone);
-                if was_alone || !desk.put_back(effects) {
-                    let next = last.map_or(next, |(tab, _)| tab);
+                let was_alone = desk.was_alone();
+                if was_alone.is_some() || !desk.put_back(effects) {
+                    let next = was_alone.or_else(|| desk.went_last()).unwrap_or(next);
                     desk.enter(next, At::beside(None), wide);
                     desk.active = Some(next);
                     effects.push(StageEffect::FlyToStage(next));
@@ -1659,7 +1694,12 @@ mod tests {
 
     /// Desks made of what `desks` are described as are the same, but for their keys, and hold together.
     pub(super) fn are_had_again(desks: &Desks) {
-        let described = desks.described();
+        let mut described = desks.described();
+        for desk in &mut described.desks {
+            // The only tab of a desk can be in the bar once the others were closed, and is not there again.
+            let is_only = desk.tabs.len() == 1;
+            desk.tree = desk.tree.take().or(is_only.then_some(leaf(0)));
+        }
         let mut again = Desks::new();
         let was_in = again.have_again(described.clone(), || 0);
         holds(&again);
@@ -2101,6 +2141,34 @@ mod tests {
         go(&mut desks, StageMove::Solo(2));
         assert_eq!(go(&mut desks, StageMove::Close(4)).len(), 1);
         assert_eq!(on_stage(&desks), [2]);
+    }
+
+    /// What came to the bar from another desk was on no stage of this one.
+    #[test]
+    fn a_tab_from_another_desk_is_none_that_was_alone_here() {
+        for with_two in [false, true] {
+            let mut desks = with_squares(if with_two { 2 } else { 1 });
+            go(&mut desks, StageMove::Solo(1));
+            let before = desks.current().before().cloned();
+            assert_eq!(before.is_some(), with_two);
+            go(&mut desks, StageMove::SwitchDesk(1));
+            go(&mut desks, StageMove::Open { beside: None });
+            let moved = active(&desks);
+            go(&mut desks, StageMove::SwitchDesk(0));
+            go(&mut desks, StageMove::OpenGroup(1));
+            let new = active(&desks);
+            go(&mut desks, StageMove::SwitchDesk(1));
+            let (tab, desk) = (moved, 0);
+            go(&mut desks, StageMove::MoveToDesk { tab, desk });
+            go(&mut desks, StageMove::SwitchDesk(0));
+            assert_eq!(on_stage(&desks), [new]);
+            go(&mut desks, StageMove::Close(new));
+            assert_eq!(on_stage(&desks), [1]);
+            assert_eq!(desks.current().before(), before.as_ref());
+            // Where no other one was alone it is the one put there last.
+            go(&mut desks, StageMove::Close(1));
+            assert_eq!(on_stage(&desks), [moved]);
+        }
     }
 
     #[test]

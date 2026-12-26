@@ -170,6 +170,7 @@ current state does not take is dropped too (`Applied::Dropped`).
   Fetching / AwaitingInput / AwaitingData ── LoadFailed ──▶ Failed
   Fetching / AwaitingInput / AwaitingData ── Cancel ──▶ Ready (the last data page) / Idle
   Failed(NotFrames | Redirected) ── Withdraw ──▶ Ready (the last data page) / Idle
+  Fetching … / Failed ── ShowLast ──▶ Ready (the last data page, where there is one)
   (any) ── OutOfMemory ──▶ Failed (no page)          (any) ── Close ──▶ Closed (drops every event)
 ```
 

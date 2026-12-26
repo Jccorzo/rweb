@@ -137,6 +137,11 @@ impl Entry {
         }
     }
 
+    /// Whether its page was ever shown: not while it loads for the first time, nor when that failed.
+    pub fn was_shown(&self) -> bool {
+        self.shown != Shown::Nothing
+    }
+
     /// The runtime tab and page that showed it, while that page lives.
     pub fn page(&self) -> Option<(TabId, PageId)> {
         match self.shown {
@@ -363,7 +368,7 @@ impl History {
     pub fn has_shown(&self, origin: &str) -> bool {
         self.entries
             .iter()
-            .any(|e| e.address.origin == origin && e.engine().is_some())
+            .any(|e| e.address.origin == origin && e.was_shown())
     }
 
     /// Whether there is an entry before the current one.

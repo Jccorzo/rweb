@@ -12,7 +12,7 @@ use rweb_runtime::caps::{Answer, Ask, PromptId};
 use rweb_runtime::tab::yield_now;
 use rweb_view::behaviour;
 
-use super::BrowserWindow;
+use super::{BrowserWindow, TabUi};
 use crate::ahead::MayGo;
 use crate::ai::AiConversation;
 use crate::embedder::ServiceRequest;
@@ -381,6 +381,15 @@ impl BrowserWindow {
         cx: &mut Context<Self>,
     ) {
         use rweb_view::Action;
+        let composes = |ui: &TabUi| ui.inputs.is_composing(window, cx);
+        if single_line
+            && matches!(ev, InputEvent::PressEnter { .. })
+            && self.ui.get(&id).is_some_and(composes)
+        {
+            // It says that what an input method composes is as it is to be. The page gets that as an edit.
+            self.end_composition(window, cx);
+            return;
+        }
         let action = match ev {
             InputEvent::Change => Action::Edit { node, text },
             // The page bound it: `page_key` has it.

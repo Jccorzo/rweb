@@ -9,7 +9,8 @@ use gpui_kit::{
 
 use super::BrowserWindow;
 use super::stops::Parts;
-use super::theme::chrome_button;
+use super::theme::{ROW_INSET_PX, ROW_TEXT_PX, sign_button, word_button};
+use crate::address::{Address, Security};
 use crate::devtools::{Snapshot, bytes_text};
 use crate::urlbar::{Badge, EngineBadge};
 use crate::web::TabKey;
@@ -25,31 +26,52 @@ impl BrowserWindow {
     ) -> Option<AnyElement> {
         let tab = self.tabs.tab(id)?;
         let badge = tab.badge();
-        let what = badge.map_or("No page".to_owned(), |badge| {
-            badge.meaning(tab.is_reached())
+        let (what, more) = match badge.filter(|_| tab.is_reached()) {
+            Some(Badge::Engine(EngineBadge::Rust)) => (
+                "Made for rweb".to_owned(),
+                "rweb draws this page itself. It is not HTML.",
+            ),
+            Some(Badge::Engine(EngineBadge::Html)) => (
+                "Web page".to_owned(),
+                "Shown by the web view of your system.",
+            ),
+            Some(service) => (
+                service.description(),
+                "The browser draws it, and not the service.",
+            ),
+            None => ("No page yet".to_owned(), "No page came from this address."),
+        };
+        let connection = tab.asked().filter(|_| tab.is_reached());
+        let connection = connection.map(|address| match address.security() {
+            Security::Https => "Connection: https, checked",
+            Security::LoopbackHttp => "Connection: this computer only",
         });
-        let line = Snapshot::of(tab).engine_line();
+        let says = [Some(&*what), Some(more), connection].into_iter().flatten();
+        let label = SharedString::from(says.collect::<Vec<_>>().join("\n"));
         let colors = self.colors();
         let inspector = cfg!(debug_assertions)
             && badge == Some(Badge::Engine(EngineBadge::Html))
             && self.native.is_some();
-        let label = SharedString::from(format!("{what}\n{line}"));
         let mut parts = Parts::default();
-        let what = div().flex_none().font_weight(FontWeight::BOLD).child(what);
-        parts.push(what, &[]);
-        parts.push(div().flex_none().child(SharedString::from(line)), &[]);
         let [inspect, close] = ["open-web-inspector", "engine-info-close"].map(SharedString::from);
-        let inspector = inspector.then(|| {
-            let says = "Open web inspector";
-            chrome_button(inspect.clone(), says, says, colors)
-                .track_focus(&self.stops.focus(&inspect, cx))
-                .on_click(cx.listener(move |this, _, _, cx| this.open_web_inspector_of(id, cx)))
-        });
-        let closes = chrome_button(close.clone(), "Close", "Close", colors)
+        let closes = sign_button(close.clone(), "×", "Close", colors)
             .track_focus(&self.stops.focus(&close, cx))
             .on_click(cx.listener(|this, _, _, cx| this.set_overlay(None, cx)));
-        let row = div().flex_none().flex().flex_row().gap(px(6.));
-        parts.push(row.children(inspector).child(closes), &[inspect, close]);
+        // What closes it is at the end of the first line, in the corner of all of it.
+        let first = div().flex_none().w_full().flex().flex_row().items_start();
+        let words = div().flex_1().min_w_0().font_weight(FontWeight::BOLD);
+        let first = first.child(words.child(SharedString::from(what)));
+        parts.push(first.child(closes), &[close]);
+        parts.push(div().flex_none().child(more), &[]);
+        if let Some(says) = connection {
+            parts.push(div().flex_none().child(says), &[]);
+        }
+        if inspector {
+            let button = word_button(inspect.clone(), "Open web inspector", colors)
+                .track_focus(&self.stops.focus(&inspect, cx))
+                .on_click(cx.listener(move |this, _, _, cx| this.open_web_inspector_of(id, cx)));
+            parts.push(div().flex_none().child(button), &[inspect]);
+        }
         self.add_elsewhere(id, &mut parts, cx);
         let parts = self.stops.of(parts, window);
         let popover = div()
@@ -60,13 +82,13 @@ impl BrowserWindow {
             .flex()
             .flex_col()
             .gap(px(6.))
-            .p(px(10.))
-            .rounded(px(6.))
+            .p(px(ROW_INSET_PX))
+            .rounded(px(8.))
             .border_1()
             .border_color(colors.line_strong)
             .bg(colors.raised)
             .text_color(colors.text)
-            .text_size(px(12.))
+            .text_size(px(ROW_TEXT_PX))
             .overflow_y_scroll()
             .track_scroll(&self.stops.scroll)
             .occlude()
@@ -114,60 +136,108 @@ impl BrowserWindow {
         stats.extend(self.no_site_icon(self.active_id()));
         let mut diagnostics: Vec<String> = s.error.iter().cloned().collect();
         diagnostics.extend(s.diagnostics.iter().map(|d| d.to_string()));
+        let colors = self.colors();
         let lines = |id: &'static str, label: &'static str, items: Vec<String>| {
+            let said = match items.is_empty() {
+                true => vec!["None".to_owned()],
+                false => items,
+            };
             div()
                 .id(id)
                 .test_support()
                 .role(Role::Group)
-                .aria_label(SharedString::from(items.join("\n")))
+                .aria_label(SharedString::from(format!("{label}\n{}", said.join("\n"))))
                 .flex()
                 .flex_col()
-                .text_size(px(11.))
-                .child(div().font_weight(FontWeight::BOLD).child(label))
-                .children(
-                    items
-                        .into_iter()
-                        .map(|l| div().child(SharedString::from(l))),
-                )
+                .child(div().text_color(colors.faint).child(label))
+                .children(said.into_iter().map(|l| div().child(SharedString::from(l))))
         };
+        // Beside each other where there is room for that, and else below each other.
+        let is_wide = self.bar_and_room(window).1.w >= WIDE_PX;
+        let column = |id: &'static str| {
+            let column = div().id(id).flex().flex_col().gap(px(10.)).min_w_0();
+            match is_wide {
+                true => column.flex_1().flex_basis(px(0.)).overflow_y_scroll(),
+                false => column.flex_none().w_full(),
+            }
+        };
+        let columns = [
+            column("devtools-page").child(lines("devtools-stats", "Page and resources", stats)),
+            column("devtools-net").child(lines("devtools-network", "Network", s.transfer_lines())),
+            column("devtools-side")
+                .child(lines("devtools-console", "Console", s.console_lines()))
+                .child(lines("devtools-diagnostics", "Diagnostics", diagnostics))
+                .child(lines("devtools-cookies", "Cookies", s.cookie_lines())),
+        ];
+        let columns = div()
+            .id("devtools-columns")
+            .test_support()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .gap(px(16.))
+            .px(px(ROW_INSET_PX))
+            .pb(px(8.))
+            .map(|d| match is_wide {
+                true => d.flex_row(),
+                false => d.flex_col().overflow_y_scroll(),
+            })
+            .children(columns);
+        // Which page all of it is about.
+        let address = self.tabs.active().asked();
+        let host = address.map_or("No page", Address::host).to_owned();
+        let path = address.map(|address| {
+            let path = div()
+                .id("devtools-path")
+                .test_support()
+                .min_w_0()
+                .truncate();
+            path.text_color(colors.faint)
+                .child(SharedString::from(address.path.clone()))
+        });
+        let close = sign_button("devtools-close", "×", "Close Developer Tools", colors)
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_devtools(window, cx)));
+        let about = div()
+            .flex_none()
+            .h(px(28.))
+            .flex()
+            .flex_row()
+            .items_center()
+            .pl(px(ROW_INSET_PX))
+            .pr(px(4.))
+            .child(
+                div()
+                    .id("devtools-host")
+                    .test_support()
+                    .flex_none()
+                    .font_weight(FontWeight::BOLD)
+                    .child(SharedString::from(host)),
+            )
+            .children(path)
+            .child(div().flex_1())
+            .child(close);
         Some(
             div()
                 .id("devtools")
                 .test_support()
+                .role(Role::Group)
+                .aria_label("Developer Tools")
                 .on_any_mouse_down(cx.listener(|w, _, window, cx| w.chrome_pressed(window, cx)))
                 .h(px(self.drawer_px(window)))
                 // It gives way to the rows of a square that is alone.
                 .when(self.is_framed(now), |d| d.flex_none())
                 .flex()
-                .flex_row()
-                .gap(px(8.))
-                .p(px(8.))
+                .flex_col()
+                .bg(colors.chrome)
                 .border_t_1()
-                .border_color(self.colors().line)
-                .child(
-                    div()
-                        .id("devtools-panels")
-                        .flex_1()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.))
-                        .overflow_y_scroll()
-                        .child(lines("devtools-stats", "Page and resources", stats))
-                        .child(lines("devtools-console", "Console", s.console_lines()))
-                        .child(lines("devtools-network", "Network", s.transfer_lines())),
-                )
-                .child(
-                    div()
-                        .id("devtools-side")
-                        .w(px(360.))
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.))
-                        .overflow_y_scroll()
-                        .child(lines("devtools-cookies", "Cookies", s.cookie_lines()))
-                        .child(lines("devtools-diagnostics", "Diagnostics", diagnostics)),
-                )
+                .border_color(colors.line_strong)
+                .text_size(px(ROW_TEXT_PX))
+                .child(about)
+                .child(columns)
                 .into_any_element(),
         )
     }
 }
+
+/// How wide the drawer is at least with its lists beside each other, in pixels.
+const WIDE_PX: f32 = 740.0;

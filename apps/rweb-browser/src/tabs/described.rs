@@ -189,6 +189,21 @@ impl Tabs {
         // The pages there were are closed with this.
         let desks = there.into_iter().zip(self.desks.all());
         self.pages = desks.map(|(desk, tabs)| number_of(desk, tabs)).collect();
+        // One that was added is gone once it is left with nothing, also when what was on it is left out here.
+        for desk in (0..self.pages.len()).rev() {
+            let is_empty = match &self.pages[desk][..] {
+                [] => true,
+                // The lock of a tab is to know for what has text of it.
+                [tab] => {
+                    let mut keys = self.desks.all()[desk].tabs();
+                    tab.is_empty() && !keys.any(|tab| self.desks.is_locked(tab))
+                }
+                _ => false,
+            };
+            if is_empty && self.desks.remove(desk).is_some() {
+                self.pages.remove(desk);
+            }
+        }
         let squares = |tabs: &[usize]| -> BTreeSet<TabKey> {
             tabs.iter().filter_map(|of| keys.get(of).copied()).collect()
         };
@@ -385,11 +400,11 @@ mod tests {
         let titles: Vec<String> = tabs.ids().map(|id| tab(id).title()).collect();
         let expected = [
             "Local",
-            "a.test/behind",
+            "behind · a.test",
             "New tab",
             "Orders",
             "When is high tide?",
-            "a.test/docked",
+            "docked · a.test",
         ];
         assert_eq!(titles, expected);
         assert!(tabs.desks().is_locked(7) && !tabs.desks().is_locked(5));
@@ -673,6 +688,42 @@ mod tests {
             );
             tabs.apply(StageMove::ToggleLock(ids[0])).unwrap();
         }
+    }
+
+    #[test]
+    fn a_desk_that_was_added_is_not_there_with_nothing_on_it() {
+        let page_tab = || page(went(&[("/1", None)]), None);
+        let with = |holds: Vec<Holds>| {
+            let tree = Some(BspNode::Leaf(0)).filter(|_| !holds.is_empty());
+            DescribedDesk {
+                active: tree.as_ref().map(|_| 0),
+                tree,
+                tabs: holds.into_iter().map(tab).collect(),
+            }
+        };
+        let gone = || talk(ProviderId::DuckDuckGo, "Who?");
+        let desks = |last: Vec<Holds>, front| {
+            // The first three are always there.
+            let mut desks: Vec<_> = (0..3).map(|_| with(vec![Holds::Nothing])).collect();
+            let more = [vec![Holds::Nothing], vec![page_tab()], vec![], vec![gone()]];
+            desks.extend(more.into_iter().chain([last]).map(with));
+            Net::default().started(Described { desks, front })
+        };
+        let tabs = desks(vec![page_tab()], 7);
+        assert_eq!(
+            (tabs.desks().all().len(), tabs.desks().current_index()),
+            (5, 4)
+        );
+        let at = |tabs: &Tabs| tabs.active().address().map(Address::url);
+        assert_eq!(at(&tabs).as_deref(), Some("https://a.test/1"));
+        assert_eq!(tabs.desks().all().iter().map(Desk::len).sum::<usize>(), 5);
+        // The one in front is there, whatever is on it.
+        let tabs = desks(vec![Holds::Nothing], 7);
+        assert_eq!(
+            (tabs.desks().all().len(), tabs.desks().current_index()),
+            (5, 4)
+        );
+        assert!(tabs.has_nothing());
     }
 
     #[test]
@@ -1022,8 +1073,14 @@ mod tests {
                 };
                 let there = to_text(&again.described(&nowhere));
                 let is_whole = described.len() == tabs.ids().count() && locks.is_empty();
+                let mut as_there = described.clone();
+                for desk in &mut as_there.desks {
+                    // The only tab of a desk is on its stage at a start.
+                    let is_only = desk.tabs.len() == 1;
+                    desk.tree = desk.tree.take().or(is_only.then_some(BspNode::Leaf(0)));
+                }
                 assert!(
-                    there == text || !is_whole || is_there_again,
+                    there == to_text(&as_there) || !is_whole || is_there_again,
                     "{seed}: {text}"
                 );
                 let mut starts = std::iter::successors(Some(there), |text| Some(start(text)));

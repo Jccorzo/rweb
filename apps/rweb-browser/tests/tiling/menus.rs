@@ -438,6 +438,53 @@ async fn a_text_page_has_the_same_menus(cx: &mut TestAppContext) {
     mouse(&h, cx, link, MouseButton::Left, false);
 }
 
+/// In a 3D scene the button moves that, and no menu is in the way of it.
+#[gpui_kit::test]
+async fn the_right_button_moves_a_scene(cx: &mut TestAppContext) {
+    use rweb::data::PageData;
+    use rweb::scene::{Camera3d, OrbitControls, Scene3dDesc};
+    let server = scripted::Server::default();
+    let (h, _) = squares(cx, &server, &["/draft"]).await;
+    let camera = Camera3d::perspective(45.0).orbit(OrbitControls::default());
+    let page = PageData::Scene(Box::new(Scene3dDesc::new(camera)));
+    let page = scripted::data_page("/scene", &page);
+    server.answer("/scene", scripted::Answer::frames(&page));
+    let scene = beside(&h, cx, "/scene").await;
+    let view = h.update(cx, |w, _| w.scene_view().cloned()).unwrap();
+    let eye = |cx: &mut TestAppContext| {
+        view.read_with(cx, |s, _| {
+            s.viewport().orbit().expect("it can be moved").eye()
+        })
+    };
+    let still = eye(cx);
+    let at = in_square(&h, cx, scene, |s, _| s.find("page").bounds()).center();
+    mouse(&h, cx, at, MouseButton::Right, true);
+    drawn(&h, cx);
+    assert!(!is_open(&h, cx));
+    let to = at + point(px(60.), px(40.));
+    let moves = MouseMoveEvent {
+        position: to,
+        pressed_button: Some(MouseButton::Right),
+        ..Default::default()
+    };
+    h.frame(cx, |w, cx| w.dispatch_event(moves.to_platform_input(), cx));
+    assert_ne!(eye(cx), still);
+    mouse(&h, cx, to, MouseButton::Right, false);
+    drawn(&h, cx);
+    assert!(!is_open(&h, cx));
+}
+
+/// A tab that was asked for nothing has nothing to load again, nor an address.
+#[gpui_kit::test]
+async fn the_menu_of_an_empty_tab_can_do_nothing(cx: &mut TestAppContext) {
+    let h = open(cx, Rc::new(scripted::Server::default()));
+    let tab = active(&h, cx);
+    on_page(&h, cx, tab);
+    assert!(is_open(&h, cx));
+    let of_page = ["Back", "Forward", "Reload", "Copy Address"];
+    assert_eq!(all_rows(&h, cx), of_page.map(|t| format!("{t}{NOT_NOW}")));
+}
+
 /// On an HTML page the button and the key are the web view's.
 #[gpui_kit::test]
 async fn an_html_page_keeps_its_own_menu(cx: &mut TestAppContext) {
@@ -663,6 +710,36 @@ async fn a_menu_goes_with_the_page_it_is_about(cx: &mut TestAppContext) {
         go(&h, cx, "/links");
         h.ready(cx).await;
         drawn(&h, cx);
+    }
+
+    // That of another site is another page from the start: nothing shows of the one it was.
+    for redirected in [false, true] {
+        for id in ["next", "dot"] {
+            on(&h, cx, links, id);
+            assert!(is_open(&h, cx));
+            let (answer, pipe) = scripted::Answer::fed();
+            let other = "http://localhost:4000";
+            server.answer_url(&format!("{other}/slow"), answer);
+            if redirected {
+                let (mut first, sends_on) = scripted::Answer::awaited();
+                first.status = 302;
+                server.answer("/go", first.header("location", &format!("{other}/slow")));
+                go(&h, cx, "/go");
+                cx.run_until_parked();
+                assert!(is_open(&h, cx), "it is there while the other one loads");
+                sends_on.close();
+            } else {
+                h.update(cx, |w, cx| w.open_address(other, "/slow", cx));
+            }
+            cx.run_until_parked();
+            drawn(&h, cx);
+            assert!(!is_open(&h, cx), "{id}, {redirected}");
+            drop(pipe);
+            fixture::serve_page(&server, "/links", "/links", CapabilityMask::EMPTY);
+            go(&h, cx, "/links");
+            h.ready(cx).await;
+            drawn(&h, cx);
+        }
     }
 }
 

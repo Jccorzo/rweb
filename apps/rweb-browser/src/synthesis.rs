@@ -467,34 +467,30 @@ fn with_names<'a>(squares: Vec<AiSquare<'a>>) -> Vec<(Answerer, AiSquare<'a>)> {
 }
 
 /// The squares of `visible` whose conversations started with the same question, but for its case
-/// and its spaces, about the same passage if about one: the largest such set, the first of two as
-/// large. A locked one is in none.
-fn sharing<'a>(visible: &[AiSquare<'a>]) -> Vec<(Answerer, AiSquare<'a>)> {
-    let asked: Vec<_> = visible
-        .iter()
-        .filter(|s| !s.locked)
-        .filter_map(|s| {
-            let prompt = s.conversation.first()?;
-            let passage = prompt.passage.as_ref().map(|p| &p.text);
-            Some((*s, (one_line(&prompt.question).to_lowercase(), passage)))
-        })
-        .collect();
-    let mut best = Vec::new();
-    for (_, query) in &asked {
-        let same: Vec<_> = asked
-            .iter()
-            .filter(|(_, q)| q == query)
-            .map(|(s, _)| *s)
-            .collect();
-        if same.len() > best.len() {
-            best = same;
+/// and its spaces, about the same passage if about one: each such set of two or more, in the order of
+/// their first ones. A locked one is in none.
+fn alike<'a>(visible: &[AiSquare<'a>]) -> Vec<Vec<(Answerer, AiSquare<'a>)>> {
+    let asked = visible.iter().filter(|s| !s.locked).filter_map(|s| {
+        let prompt = s.conversation.first()?;
+        let passage = prompt.passage.as_ref().map(|p| &p.text);
+        Some((*s, (one_line(&prompt.question).to_lowercase(), passage)))
+    });
+    let mut sets: Vec<(_, Vec<_>)> = Vec::new();
+    for (square, query) in asked {
+        match sets.iter_mut().find(|(of, _)| *of == query) {
+            Some((_, set)) => set.push(square),
+            None => sets.push((query, vec![square])),
         }
     }
-    if best.len() < 2 {
-        Vec::new()
-    } else {
-        with_names(best)
-    }
+    let sets = sets.into_iter().filter(|(_, set)| set.len() > 1);
+    sets.map(|(_, set)| with_names(set)).collect()
+}
+
+/// The largest of these sets, the first of two as large: whose answers are compared.
+fn sharing<'a>(visible: &[AiSquare<'a>]) -> Vec<(Answerer, AiSquare<'a>)> {
+    let sets = alike(visible).into_iter();
+    let largest = sets.reduce(|best, set| if set.len() > best.len() { set } else { best });
+    largest.unwrap_or_default()
 }
 
 /// The squares that answered the question they share, and what: none, or two at the least.
@@ -519,7 +515,7 @@ pub(crate) fn compared(visible: &[AiSquare<'_>]) -> Vec<(Answerer, u64)> {
 /// The conversations of `visible` that were asked the same, whether they have answered or not, whose each is
 /// and the id of its tab: none, or two at the least.
 pub(crate) fn asked_the_same(visible: &[AiSquare<'_>]) -> Vec<(Answerer, u64)> {
-    let same = sharing(visible).into_iter();
+    let same = alike(visible).into_iter().flatten();
     same.map(|(by, s)| (by, s.id)).collect()
 }
 

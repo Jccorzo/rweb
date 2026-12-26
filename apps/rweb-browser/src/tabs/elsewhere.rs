@@ -85,7 +85,7 @@ impl Tabs {
         let Some(shows) = self.tab(tab) else {
             return Elsewhere::Offers(offers);
         };
-        let address = shows.address();
+        let address = shows.asked();
         let search_of = |address: &Address| registry.search_of(address);
         if let Some((search, query)) = address.and_then(search_of) {
             let others = registry.specs().filter(|spec| spec.ai().is_none());

@@ -221,7 +221,7 @@ impl Desks {
     /// no sense is left out: desks after the first [`MAX_DESKS`], tabs after the first [`MAX_DESCRIBED`], a
     /// square that is no tab of its desk or is there twice, the active tab where it is none of the squares,
     /// and what a tab leaves out where that is no other tab. Of more than [`MAX_STAGE_TILES`] squares those
-    /// after them are docked.
+    /// after them are docked. The only tab of a desk is on its stage.
     ///
     /// The bar stays at its edge, and the window as wide as it is. A tab that was locked and goes counts as
     /// closed: what was read of it can still be held ([`Desks::is_locked`]).
@@ -291,6 +291,10 @@ impl Desk {
             Some(key)
         };
         let tree = tree.and_then(|tree| with_leaves(&tree, square));
+        // The only tab of a desk stays where the user sees it.
+        let only = || tabs.first().filter(|_| tabs.len() == 1);
+        let tree = tree.or_else(|| Some(BspNode::Leaf(only()?.0)));
+        let squares = tree.as_ref().map(BspNode::leaves).unwrap_or_default();
         let active = active.and_then(tab_at);
         let active = active.filter(|key| squares.is_empty() || squares.contains(key));
         let active = active.or(squares.first().copied()).or(tab_at(0));
@@ -300,6 +304,7 @@ impl Desk {
             active,
             ..Self::default()
         };
+        let mut squares = squares;
         squares.sort_by_key(|key| Some(*key) == active);
         for key in squares {
             desk.arrive(key);

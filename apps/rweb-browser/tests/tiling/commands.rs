@@ -2,18 +2,19 @@
 //! where it finds the focus, and which are offered.
 
 use gpui_kit::base::active_focus_trap;
-use gpui_kit::test::TestQueryExt as _;
+use gpui_kit::test::{TestEventExt as _, TestQueryExt as _};
 use gpui_kit::{
     Action, KeyBinding, KeyBindingContextPredicate, KeyUpEvent, Keystroke, MenuItem, OsAction,
-    SharedString,
+    SharedString, VisualTestContext,
 };
 use rweb_browser::desks::{Desks, DockEdge, MobileStageMode};
 use rweb_browser::gpui::{
     COMMANDS, Command, Look, NewTab, OnStage, PLAIN_KEYS, ToggleMenu, ToggleShortcuts, init, menus,
     shortcut, shortcuts,
 };
+use rweb_runtime::caps::GrantScope;
 
-use super::bar::{ANSWERS, tab_on_to};
+use super::bar::{ANSWERS, pull, tab_on_to};
 use super::find::query;
 use super::gestures::{finds, in_overlay, popover, press_at_once, toggle, typing};
 use super::web_views::{generation, html_squares, native};
@@ -256,6 +257,14 @@ fn says_now(command: &Command, offered: &[&Command], cx: &mut TestAppContext) ->
     says(command, cx) + if can { "" } else { NOT_NOW }
 }
 
+/// Adds desks until there are `n`, each with a tab in use: one with nothing on it goes when it is left.
+fn add_desks(h: &Harness, cx: &mut TestAppContext, n: usize) {
+    while desks(h, cx).all().len() < n {
+        stage(h, cx, StageMove::AddDesk);
+        stage(h, cx, StageMove::OpenGroup(1));
+    }
+}
+
 /// The menu has the same rows in the same places, whatever can be done now.
 #[gpui_kit::test]
 async fn the_menu_is_a_short_list_with_fixed_places(cx: &mut TestAppContext) {
@@ -309,9 +318,7 @@ async fn the_menu_is_a_short_list_with_fixed_places(cx: &mut TestAppContext) {
     act(&h, cx, (called("Bar at Left").action)());
     stage(&h, cx, StageMove::Close(tabs[1]));
     assert_eq!(has(&h, cx, "Dark Look", &[]), places);
-    while desks(&h, cx).all().len() < 9 {
-        stage(&h, cx, StageMove::AddDesk);
-    }
+    add_desks(&h, cx, 9);
     assert_eq!(has(&h, cx, "Dark Look", &[]), places);
     let marks = |h: &Harness, cx: &mut TestAppContext| {
         assert!(toggle_list(h, cx, LISTS[0]));
@@ -376,9 +383,7 @@ async fn the_sheet_has_every_command_in_its_place(cx: &mut TestAppContext) {
     stage(&h, cx, StageMove::DockToBar(tabs[1]));
     assert_eq!(shows(&h, cx), some_more);
     for more in ["Ctrl+9: one more desk", ""] {
-        while desks(&h, cx).all().len() < if more.is_empty() { 9 } else { 8 } {
-            stage(&h, cx, StageMove::AddDesk);
-        }
+        add_desks(&h, cx, if more.is_empty() { 9 } else { 8 });
         assert_eq!(shows(&h, cx).unwrap_or_default(), more);
     }
     stage(&h, cx, StageMove::SwitchDesk(0));
@@ -1200,6 +1205,87 @@ async fn a_key_that_goes_there_and_back_does_so_once_while_it_is_held(cx: &mut T
     }
 }
 
+/// A key that a page has for itself does what it is for once for each press, and so does the one that opens a
+/// link of a page beside it.
+#[gpui_kit::test]
+async fn a_key_of_a_page_counts_once_while_it_is_held(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/keys", "/links"]).await;
+    let [keys, links] = tabs[..] else { panic!() };
+    let holds = |h: &Harness, cx: &mut TestAppContext, key: &str| {
+        // A platform says of a repetition that it is one, or tells no release before it.
+        for is_held in [
+            false,
+            true,
+            cfg!(target_os = "macos"),
+            cfg!(target_os = "macos"),
+        ] {
+            h.frame(cx, |w, cx| w.key_down(key, is_held, cx));
+            drawn(h, cx);
+        }
+        h.frame(cx, |w, cx| w.key_up(key, cx));
+    };
+    // It hears of one key after the other: once it was told of the last one, it was told all there was.
+    for (key, does, flies) in [
+        ("b", "box ", false),
+        ("secondary-enter", "send ", false),
+        ("b", "box ", true),
+    ] {
+        stage(&h, cx, StageMove::Focus(keys));
+        if flies {
+            // It has the square land first.
+            stage(&h, cx, StageMove::DockToBar(keys));
+            begin(&h, cx, pull(keys));
+            turn(&h, cx, 100);
+        }
+        let was = text(&h, cx, keys, "told");
+        holds(&h, cx, key);
+        h.press(cx, "x", 1);
+        h.until(cx, "the last one", |w, _| {
+            let told = text_in(w, keys, "told");
+            told.len() > was.len() && told.ends_with("mark ")
+        })
+        .await;
+        let now = text(&h, cx, keys, "told");
+        assert_eq!(now, format!("{was}{does}mark "), "{key}, {flies}");
+    }
+    server.answer("/b", scripted::Answer::frames(&long_document("/b")));
+    stage(&h, cx, StageMove::Focus(links));
+    while !focused(&h, cx, links, "next") {
+        h.press(cx, "tab", 1);
+    }
+    holds(&h, cx, "secondary-enter");
+    assert_eq!(desks(&h, cx).current().tabs().count(), 3);
+}
+
+/// Its release is another window's when the user left this one with the key down.
+#[gpui_kit::test]
+async fn a_key_counts_again_after_the_window_was_left_with_it_down(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/keys"]).await;
+    let goes_down = |h: &Harness, cx: &mut TestAppContext, key: &str| {
+        h.frame(cx, |w, cx| w.key_down(key, false, cx));
+        drawn(h, cx);
+    };
+    let leaves_and_comes_back = |h: &Harness, cx: &mut TestAppContext| {
+        VisualTestContext::from_window(h.window, cx).deactivate_window();
+        let back = cx.update_window(h.window, |_, w, _| w.activate_window());
+        back.expect("the window is open");
+        cx.run_until_parked();
+    };
+    for shown in [true, false] {
+        goes_down(&h, cx, "f12");
+        assert_eq!(is_drawn(&h, cx, "devtools"), shown);
+        leaves_and_comes_back(&h, cx);
+    }
+    // One of a page's too.
+    goes_down(&h, cx, "b");
+    leaves_and_comes_back(&h, cx);
+    goes_down(&h, cx, "b");
+    h.until(cx, "both", |w, _| text_in(w, tabs[0], "told") == "box box ")
+        .await;
+}
+
 #[gpui_kit::test]
 async fn a_step_along_the_bar_closes_an_overlay_as_every_command_does(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
@@ -1513,9 +1599,7 @@ async fn what_is_offered_is_done_and_what_is_not_does_nothing(cx: &mut TestAppCo
         walk(&h, cx, "a narrow window");
         resize(&h, cx, 1000., 700.);
     }
-    while desks(&h, cx).all().len() < 9 {
-        stage(&h, cx, StageMove::AddDesk);
-    }
+    add_desks(&h, cx, 9);
     walk(&h, cx, "nine desks");
 }
 
@@ -1965,7 +2049,11 @@ async fn the_prompt_is_reached_while_a_page_keeps_tab(cx: &mut TestAppContext) {
         let offered = offered(h, cx);
         offered.iter().any(|c| c.title == title)
     };
-    for (answers, granted) in [(0, None), (1, Some("Page")), (2, Some("Session"))] {
+    for (answers, granted) in [
+        (0, None),
+        (1, Some(GrantScope::Page)),
+        (2, Some(GrantScope::Session)),
+    ] {
         let server = scripted::Server::default();
         let h = open(cx, Rc::new(server.clone()));
         let clipboard = CapabilityMask::EMPTY.with(Capability::ClipboardRead);
@@ -1999,14 +2087,14 @@ async fn the_prompt_is_reached_while_a_page_keeps_tab(cx: &mut TestAppContext) {
             only[i] = true;
             assert_eq!(answer_with_focus(&h, cx), only);
         }
+        h.read_prompts(cx);
         h.press(cx, "enter", 1);
         assert!(!is_drawn(&h, cx, "prompt") && !is_offered(&h, cx));
-        let pill = in_square(&h, cx, page, |s, _| {
-            let pill = s.try_find("pill-0");
-            pill.map(|p| p.label().unwrap_or_default().to_owned())
-        });
-        assert_eq!(pill.is_some(), granted.is_some());
-        assert!(pill.is_none_or(|pill| pill.contains(granted.unwrap())));
+        let grants = h.update(cx, |w, _| w.tabs().tab(page).unwrap().grants());
+        let scopes: Vec<_> = grants.iter().map(|(_, scope)| *scope).collect();
+        assert_eq!(scopes, Vec::from_iter(granted));
+        let stop = in_square(&h, cx, page, |s, _| s.try_find("pill-0").is_some());
+        assert_eq!(stop, granted.is_some());
         assert!(focused(&h, cx, page, "sheet"), "the dialog has it again");
     }
     // Nobody sees what a tab in the bar asks for.

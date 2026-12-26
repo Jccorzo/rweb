@@ -12,14 +12,14 @@
 //! while find is open, the stage, the comparison of answers and the devtools drawer. On the stage is one
 //! square for each tab on screen ([`crate::desks::Desks::on_screen`]). In a square, from the top: its
 //! header, with as much as its width has room for ([`crate::header`]): back, forward, reload or stop, the
-//! engine's badge, the security state, the address with the host in bold, how much find found in it, and
-//! what is done with the square (the lock, alone or side by side, into the bar); while the user types an
-//! address, what Enter does with it; the permission prompt; the granted-permission pills; the notice line;
-//! the page area; below that of a conversation, the field for the next question. Where a square is low the
-//! page area gives way to those rows, then the pills and the notice do, and the prompt scrolls in what is
-//! left. The chrome is drawn by the browser only. The page area comes after it and clips what the page
-//! draws, its open dialogs, popovers and menus too, and a page's styles have no positioning, so a page
-//! cannot draw over the chrome or imitate a prompt there.
+//! engine's badge, how the page came, the address with the host in bold, how much find found in it, and
+//! what is done with the square (the lock, and of several alone, into the bar, away); while the user types an
+//! address, what Enter does with it; the permission prompt; what went wrong while a page still shows
+//! ([`crate::strip`]); what the page may do; the notice line; the page area; below that of a conversation, the
+//! field for the next question. Where a square is low the page area gives way to those rows, then all but the
+//! prompt do, and that scrolls in what is left, with "Deny" in sight. The chrome is drawn by the browser
+//! only. The page area comes after it and clips what the page draws, its open dialogs, popovers and menus too,
+//! and a page's styles have no positioning, so a page cannot draw over the chrome or imitate a prompt there.
 //!
 //! # The stage
 //!
@@ -198,6 +198,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crate::ai::AskRefused;
+use crate::bsp::TileRect;
 use crate::tab::{PageOutput, PageView};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::*;
@@ -215,6 +216,7 @@ use rweb_flow::gpui::{
 use rweb_flow::units::Lu;
 use rweb_runtime::caps::PromptId;
 use rweb_runtime::cookies::CookieJar;
+use rweb_runtime::tab::TabError;
 use rweb_runtime::transport::LocalFuture;
 use rweb_runtime::{PageId, Runtime, TabContext, TabId};
 use rweb_webview::surface::SurfaceGeneration;
@@ -431,12 +433,15 @@ struct TabUi {
     prompt_scroll: ScrollHandle,
     /// What it asked for when it was last drawn, and which of the answers had the focus.
     prompt_seen: Option<(PromptId, Option<usize>)>,
+    /// What it asks for that is in sight, in a square at which place, and from when on that was
+    /// ([`BrowserWindow::note_prompts`]).
+    prompt_since: Option<(PromptId, TileRect, Duration)>,
+    /// When the pointer was pressed on one of the answers last.
+    prompt_pressed: Duration,
     /// The last of what it asked for of which an answer had the focus.
     prompt_reached: Option<PromptId>,
     /// Its pill in the bar.
     pill_focus: FocusHandle,
-    /// How wide that is in a bar.
-    pill_width: Option<topbar::PillWidth>,
     document: Entity<DocumentFlow>,
     scene: Option<(TabId, Entity<Scene3dView>)>,
     /// What the tab showed when its page was last drawn: what a find in what is drawn is of.
@@ -444,6 +449,10 @@ struct TabUi {
     shown: Option<(TabId, PageId)>,
     /// What stands there where that is no page, by its kind and its navigation.
     instead: Option<(Discriminant<PageView>, u64)>,
+    /// What its pages load in: another one once it went to another site.
+    lives_in: Option<TabId>,
+    /// What went wrong since the page that shows came ([`crate::tab::BrowserTab::strip`]), as last drawn.
+    banner: Option<TabError>,
     /// The ground the page says it has ([`crate::tab::PageOutput::ground`]), as last drawn.
     ground: Option<u32>,
     /// The conversation in the document view, while the tab shows one and no page.
@@ -655,6 +664,9 @@ pub struct BrowserWindow {
     focus: FocusHandle,
     /// The next frame gives the active square the focus ([`BrowserWindow::settle_focus`]).
     refocus: bool,
+    /// The user asked for something that they go on in, and not only for a move of the stage: find gives
+    /// the focus up for that.
+    leaves_find: bool,
     /// What had the focus when the last frame was made.
     seen: Option<FocusHandle>,
     /// That was a button beside the field of find.
@@ -711,6 +723,11 @@ pub struct BrowserWindow {
     desk_focus: [FocusHandle; MAX_DESKS],
     /// The row of pills as the last frame made it.
     row_was: topbar::Row,
+    /// Whether the pointer is on the bar, and on which pill.
+    is_on_bar: bool,
+    pill_pointed: Option<TabKey>,
+    /// How wide the pills stay until it left ([`BrowserWindow::hold_pills`]).
+    pill_held: Option<f32>,
     /// What it keeps from one run to the next, if anything ([`BrowserWindow::with_file`]).
     keeping: Option<keeping::Keeping>,
     /// The same of the desks and tabs ([`BrowserWindow::with_session`]).
@@ -799,6 +816,7 @@ impl BrowserWindow {
             look: Look::default(),
             focus: cx.focus_handle(),
             refocus: false,
+            leaves_find: false,
             seen: None,
             seen_since: None,
             seen_in_find: false,
@@ -825,6 +843,9 @@ impl BrowserWindow {
             in_sight: None,
             desk_focus: [(); MAX_DESKS].map(|()| cx.focus_handle().tab_index(1)),
             row_was: topbar::Row::default(),
+            is_on_bar: false,
+            pill_pointed: None,
+            pill_held: None,
             keeping: None,
             session: None,
             quitting: quitting::Quitting::new(window, cx),
@@ -1118,14 +1139,17 @@ impl BrowserWindow {
                     prompt_focus: [(); 3].map(|()| cx.focus_handle().tab_index(1).tab_stop(true)),
                     prompt_scroll: ScrollHandle::new(),
                     prompt_seen: None,
+                    prompt_since: None,
+                    prompt_pressed: Duration::ZERO,
                     prompt_reached: None,
                     pill_focus: cx.focus_handle().tab_index(1),
-                    pill_width: None,
                     document,
                     scene: None,
                     drawn: None,
                     shown: None,
                     instead: None,
+                    lives_in: None,
+                    banner: None,
                     ground: None,
                     talk: None,
                     question: None,
@@ -1236,7 +1260,7 @@ impl BrowserWindow {
         let (Some(tab), Some(ui)) = (self.tabs.tab_mut(id), self.ui.get(&id)) else {
             return;
         };
-        let current = tab.address().map(|a| a.url()).unwrap_or_default();
+        let current = tab.asked().map(|a| a.url()).unwrap_or_default();
         tab.type_event(TypingEvent::Focus {
             current: current.clone(),
         });

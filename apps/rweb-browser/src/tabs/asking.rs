@@ -31,9 +31,10 @@
 //! on asking: its own service said and heard all that is in it, and gets their question, with the other
 //! squares on screen as ever. No other service gets anything of it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use super::typed::quoted;
 use super::{Moved, Tabs};
 use crate::address::{Address, host_and_path};
 use crate::ai::{
@@ -66,7 +67,8 @@ pub enum Place {
     /// stays, for the user was told something in it, and one with a service begins only in a blank tab.
     /// What has no place there opens beside it.
     Here(TabKey),
-    /// On the first desk that has nothing but a blank tab, or on a new one.
+    /// On the first desk that has nothing but an empty tab, where the user types no address either, or on a
+    /// new one.
     FreshDesk,
 }
 
@@ -165,6 +167,14 @@ pub enum ChipState {
     NoText,
 }
 
+/// The most letters of the last part of a path that tell a page from another in a chip.
+const MAX_APART: usize = 8;
+
+/// So many letters at the beginning of a title, and at the end of a host, are taken to be in sight. What is alike
+/// in these looks alike in a chip.
+const TITLE_SEEN: usize = 12;
+const HOST_SEEN: usize = 10;
+
 /// A square beside a conversation, as the conversation's footer names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Chip {
@@ -175,11 +185,15 @@ pub struct Chip {
     /// Whose conversation it shows, with a number where the same service was asked the same in another
     /// square too: the titles of those are one.
     pub service: Option<Answerer>,
-    /// The title of what it shows ([`BrowserTab::title`]), for the user alone. While another page is on
-    /// its way it names the one that is there.
+    /// The title of what it shows ([`BrowserTab::title`]), for the user alone, and of a page without one the end
+    /// of its path: empty where its host is all there is to say. While another page is on its way it names the
+    /// one that is there. Of a conversation that began with a passage it has the start of that too: the
+    /// browser's own question about one is always the same.
     pub title: String,
-    /// The host of the page it shows, unless the title begins with it as an address does: that of an HTML
-    /// page is whatever the page says.
+    /// What tells a page from another one beside it that would look the same here: the last part of its path,
+    /// behind a slash, or else a number behind a dot.
+    pub apart: Option<String>,
+    /// The host of the page it shows, whatever that calls itself.
     pub host: Option<String>,
     /// What of it goes with a question.
     pub state: ChipState,
@@ -233,8 +247,8 @@ impl Tabs {
         squares
     }
 
-    /// What a service is told that `tab` is called. Never [`BrowserTab::title`]: that has the query of
-    /// the address in it, which can hold what signs the user in, or is what an HTML page says.
+    /// What a service is told that `tab` is called. Never [`BrowserTab::title`]: that is what a page
+    /// calls itself, where it does. Nor the query of its address, which can hold what signs the user in.
     fn told_title(&self, tab: TabKey) -> String {
         let Some(page) = self.tab(tab) else {
             return String::new();
@@ -496,24 +510,60 @@ impl Tabs {
                 ChipState::Goes if unread.contains(&(tab, page.revision())) => ChipState::NoText,
                 state => state,
             };
-            let title = page.content_title();
-            let address = page.shown_address();
-            let host = address.as_ref().map(Address::host).filter(|host| {
-                let behind = title.strip_prefix(host);
-                !behind.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-            });
+            let (mut title, host) = page.content_name();
+            let about = page
+                .conversation()
+                .and_then(|c| c.first()?.passage.as_ref());
+            if let Some(passage) = about {
+                // Whatever was asked about it, that alone does not say which one it is.
+                title = format!("{title} {}", quoted(&passage.text));
+            }
             let of = self.shows(tab);
             Some(Chip {
                 tab,
                 service,
-                host: host.map(str::to_owned),
                 title,
+                apart: None,
+                host,
                 state,
                 had: had.contains(&&of),
                 of,
             })
         };
-        self.beside(reader).into_iter().filter_map(chip).collect()
+        let mut chips: Vec<_> = self.beside(reader).into_iter().filter_map(chip).collect();
+        self.tell_apart(&mut chips);
+        chips
+    }
+
+    /// Has each of the `chips` whose pages have titles and hosts that look the same there say which it is
+    /// ([`Chip::apart`]): the last part of its path where that is short and no two have the same, and else a
+    /// number, in the order of the squares.
+    fn tell_apart(&self, chips: &mut [Chip]) {
+        let end = |chip: &Chip| crate::title::end_of(&self.tab(chip.tab)?.shown_address()?);
+        let mut same: BTreeMap<_, Vec<usize>> = BTreeMap::new();
+        for (index, chip) in chips.iter().enumerate() {
+            let page = self.tab(chip.tab).and_then(BrowserTab::shown_address);
+            if page.is_some() {
+                let title: String = chip.title.chars().take(TITLE_SEEN).collect();
+                let host = chip.host.iter().flat_map(|host| host.chars().rev());
+                let host: String = host.take(HOST_SEEN).collect();
+                same.entry((title, host)).or_default().push(index);
+            }
+        }
+        for same in same.into_values().filter(|same| same.len() > 1) {
+            let ends = same.iter().filter_map(|index| end(&chips[*index]));
+            let ends: Vec<_> = ends
+                .filter(|end| end.chars().count() <= MAX_APART)
+                .collect();
+            let are_all = ends.iter().collect::<BTreeSet<_>>().len() == same.len();
+            let apart: Vec<_> = match are_all {
+                true => ends.iter().map(|end| format!("/{end}")).collect(),
+                false => (1..=same.len()).map(|n| format!("· {n}")).collect(),
+            };
+            for (index, apart) in same.into_iter().zip(apart) {
+                chips[index].apart = Some(apart);
+            }
+        }
     }
 
     /// The conversation of tab `tab`, when it takes another question now, and why not.
@@ -665,7 +715,8 @@ impl Tabs {
         if id.class() != ProviderClass::Web {
             return Err(LaunchRefused::NotOffered(id).into());
         }
-        let address = self.tab(tab).and_then(BrowserTab::address);
+        // As it was offered: where a redirect led.
+        let address = self.tab(tab).and_then(BrowserTab::asked);
         let results = address.and_then(|address| registry.search_of(address));
         let (_, query) = results.ok_or(NotLaunched::NotThere)?;
         // A link of a page can have something in it that the user does not see.
@@ -753,8 +804,10 @@ impl Tabs {
     ) -> Result<Launched, StageRefused> {
         let mut moved = Moved::default();
         if place == Place::FreshDesk {
-            let mut desks = self.desks.all().iter();
-            let fresh = desks.position(|desk| self.is_fresh(desk));
+            let desks = self.desks.all();
+            // Nor one where the user began to type an address.
+            let is_fresh = |n: &usize| self.is_fresh(&desks[*n]) && !self.is_in_use(*n);
+            let fresh = (0..desks.len()).find(is_fresh);
             let to_it = fresh.map_or(StageMove::AddDesk, StageMove::SwitchDesk);
             self.go_on(to_it, &mut moved)?;
         }
@@ -856,7 +909,7 @@ impl Tabs {
 
     /// Makes the next move of several, and adds what comes of it to `moved`: the tabs it opened.
     fn go_on(&mut self, mv: StageMove, moved: &mut Moved) -> Result<Vec<TabKey>, StageRefused> {
-        let next = self.apply_flying(mv)?;
+        let next = self.apply_flying(mv, false)?;
         let opened = next.effects.iter().filter_map(|effect| match effect {
             StageEffect::Opened(tab) => Some(*tab),
             _ => None,
@@ -864,6 +917,7 @@ impl Tabs {
         let opened = opened.collect();
         moved.effects.extend(next.effects);
         moved.flights.extend(next.flights);
+        moved.to_desk |= next.to_desk;
         Ok(opened)
     }
 
@@ -895,7 +949,7 @@ impl Tabs {
         let off_limits = self.is_off_limits(tab);
         let page = self.tab_mut(tab).ok_or("the tab is closed")?;
         let search_at = |address: &Address| registry.search_of(address).map(|(id, _)| id);
-        let search = page.address().and_then(search_at);
+        let search = page.asked().and_then(search_at);
         if search.is_none() && !split && page.conversation().is_none() {
             return page.follow_link(href).map(Followed::Here);
         }

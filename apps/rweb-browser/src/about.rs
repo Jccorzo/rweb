@@ -94,7 +94,8 @@ impl About {
     pub fn acts(&self, desks: &Desks, selected: bool) -> Vec<Vec<Act>> {
         match self {
             Self::Tab(tab) => {
-                let to_stage = match desks.current().is_on_stage(*tab) {
+                // By what the user sees: a narrow window may not show a square.
+                let to_stage = match desks.is_on_screen(*tab) {
                     true => Act::PutInBar,
                     false => Act::ShowBeside,
                 };
@@ -170,7 +171,7 @@ impl Act {
             Self::Back => tab.history().can_go_back(),
             Self::Forward => tab.history().can_go_forward(),
             Self::Reload => tab.can_reload(),
-            Self::CopyAddress => tab.address().is_some(),
+            Self::CopyAddress => tab.asked().is_some(),
             Self::OpenBeside | Self::OpenInBar | Self::CopyLink => leads_to(about, tab).is_some(),
             _ => self.to_move(id, tabs.desks()).is_some(),
         }
@@ -235,6 +236,21 @@ mod tests {
         let expected = "(Put in Bar), (Show Only This)\nLock\nMove to Desk 1, Move to Desk 2, \
                         Move to Desk 3, (Move to Desk 4)\nClose";
         assert_eq!(rows(&desks, only), expected);
+    }
+
+    #[test]
+    fn a_square_that_a_narrow_window_does_not_show_is_one_to_show() {
+        let mut desks = desks();
+        desks.apply(StageMove::Resized(500.0)).unwrap();
+        assert_eq!(desks.on_screen(), [2]);
+        assert!(rows(&desks, 2).starts_with("Put in Bar, "));
+        for tab in [1, 3] {
+            assert!(rows(&desks, tab).starts_with("Show Beside, "), "{tab}");
+            let mut after = desks.clone();
+            let mv = Act::ShowBeside.to_move(tab, &desks).unwrap();
+            after.apply(mv).unwrap();
+            assert_eq!(after.on_screen(), [tab]);
+        }
     }
 
     #[test]

@@ -1,43 +1,57 @@
 //! The bar: the desks, the tabs of the one in front, what brings them on the stage, and the menu. It is
 //! above or below the stage, or beside it as a rail ([`crate::desks::Desks::bar_edge`]).
 //!
-//! What a page or its site chose of all that is here is a title and the icon before it, and each is an
-//! element of its own. The shield of a locked tab, the dot of one that waits and the button that closes it
-//! are others, after the title: so no title can draw one, and an icon that looks like one is where none
-//! of them ever is. To who cannot see it a pill is called by the title alone, and what the signs mean is its
-//! description.
+//! What a site chose of all that is here is the title of its page and the icon before that, and each is an
+//! element of its own in a place of its own. The shield of a locked tab, the sign of one that waits and the
+//! button that closes it are others, behind the title: so no title can draw one, and an icon that looks like one
+//! is where none of them ever is. To who cannot see it a pill is called by the title alone, and what the signs
+//! mean is its description.
 //!
-//! The row of pills is one stop of Tab, and has keys of its own ([`BrowserWindow::key_in_bar`]).
+//! In a bar all pills have one width: as much as there is room for, within bounds. Only where the least does
+//! not fit does the row of them scroll. It is one stop of Tab, and has keys of its own
+//! ([`BrowserWindow::key_in_bar`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AccessibleAction, AnyElement, App, AvailableSpace, Bounds, BoxShadow, ClickEvent, Context,
-    Hsla, Orientation, Pixels, Rgba, Role, ScrollHandle, SharedString, TestSupportExt as _, Window,
-    canvas, div, px, rgba, size,
+    AccessibleAction, AnyElement, App, Bounds, BoxShadow, ClickEvent, Context, FontWeight, Hsla,
+    Orientation, Pixels, Point, Rgba, Role, ScrollHandle, SharedString, TestSupportExt as _,
+    Window, canvas, div, fill, linear_color_stop, linear_gradient, point, px, rgba, size,
 };
 
 use super::BrowserWindow;
 use super::gestures::{Handle, grabs};
 use super::theme::{
-    BAR_PX, Colors, Icon, RAIL_PX, chrome_button, does, icon, of_chrome, sign_button,
+    BAR_PX, Colors, Icon, RAIL_PX, chrome_button, does, icon, of_chrome, plain_sign, sign_button,
 };
 use crate::bsp::TileRect;
 use crate::desks::{DockEdge, MobileStageMode, StageMove};
+use crate::header::BUTTON_PX;
 use crate::layers::Overlay;
 use crate::tabs::Meanwhile;
 use crate::web::TabKey;
 
-/// How high a pill is, and how wide at most in a bar, in pixels. In a rail it is as wide as that.
+/// How high a pill is, and how wide at least and at most in a bar, in pixels. In a rail it is as wide as that.
 const PILL_PX: f32 = 28.0;
-const PILL_WIDE_PX: f32 = 190.0;
+const PILL_LEAST_PX: f32 = 90.0;
+const PILL_MOST_PX: f32 = 190.0;
+
+/// How wide a pill is that has no room for the button that closes a docked tab until the pointer or the keyboard
+/// is on it, in pixels: any that is less wide.
+const PILL_ROOMY_PX: f32 = 110.0;
 
 /// How far the pills are apart, and how much room there is around the row of them for a line around one, in
 /// pixels.
 const ROW_GAP_PX: f32 = 6.0;
 const ROW_PAD_PX: f32 = 2.0;
+
+/// How wide the fade is at an end of the row that hides something, in pixels.
+const FADE_PX: f32 = 24.0;
+
+/// How large the place of a site's icon is, in pixels.
+pub(super) const ICON_PX: f32 = 16.0;
 
 /// How far off adding up leaves a place in the row, in pixels: less than the user may scroll at a time.
 const ROUNDING_PX: f32 = 0.1;
@@ -65,8 +79,9 @@ pub struct BarPlaces {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct InSight {
     tab: TabKey,
-    /// Where in the row it is.
+    /// Where in the row it is, and of how many: how wide a pill is hangs on that.
     at: usize,
+    tabs: usize,
     /// Where the bar is, so where the row is and how long.
     bar: TileRect,
     /// What the buttons behind the row show that are not always there, or not always as wide.
@@ -78,32 +93,18 @@ pub(super) struct InSight {
 pub(super) struct Row {
     /// Whether it is the column of a rail.
     rail: bool,
-    /// Its tabs, and in a bar how wide the pill of each is. In a rail all are as large as each other.
-    pills: Vec<(TabKey, f32)>,
+    /// Which desk its tabs are of.
+    desk: usize,
+    tabs: Vec<TabKey>,
 }
 
-/// What a pill shows, and of which tab. How wide it is hangs on that alone.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct PillShows {
+/// What a pill shows, and of which tab.
+#[derive(Clone, Debug)]
+struct PillShows {
     tab: TabKey,
-    /// Whether it has the room for the icon of a site.
-    has_site: bool,
     title: SharedString,
     is_locked: bool,
     meanwhile: Option<Meanwhile>,
-}
-
-/// What a pill is made on.
-trait Pill: StatefulInteractiveElement + Styled + ParentElement + IntoElement {}
-impl<E: StatefulInteractiveElement + Styled + ParentElement + IntoElement> Pill for E {}
-
-/// How wide the pill of a tab is in a bar, and what that was found for.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct PillWidth {
-    shows: PillShows,
-    /// How many pixels of the screen one of the window's is: it ends at a whole one of those.
-    scale: f32,
-    width: f32,
 }
 
 impl PillShows {
@@ -114,6 +115,10 @@ impl PillShows {
         (!signs.is_empty()).then(|| signs.join(". "))
     }
 }
+
+/// What a pill is made on.
+trait Pill: StatefulInteractiveElement + Styled + ParentElement + IntoElement {}
+impl<E: StatefulInteractiveElement + Styled + ParentElement + IntoElement> Pill for E {}
 
 /// How a pill looks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,20 +152,47 @@ impl BrowserWindow {
         let stop = self.stop_of_tabs(window);
         self.keep_in_sight(stop, &tabs, window, cx);
         let far = self.far_pills(&tabs, stop, edge.is_side());
-        let shows = tabs.iter().filter_map(|tab| self.pill_shows(*tab));
-        let shows: Vec<PillShows> = shows.collect();
-        self.measure_pills(&shows, edge.is_side(), window, cx);
-        let pill = |(shows, (tab, width)): (&PillShows, &(TabKey, f32))| {
-            let told = self.pill_as_told(shows, cx);
-            if far.contains(tab) {
-                let room = told.flex_none().h(px(PILL_PX));
-                let room = room.when(!edge.is_side(), |d| d.w(px(*width)));
-                return Some(room.into_any_element());
-            }
-            self.render_pill(told, shows, *tab == stop, edge.is_side(), now, cx)
+        let was = std::mem::replace(
+            &mut self.row_was,
+            Row {
+                rail: edge.is_side(),
+                desk: self.tabs.desks().current_index(),
+                tabs,
+            },
+        );
+        self.keep_in_place(&was);
+        let held = self.held_width(&was);
+        let is_narrow = self.has_narrow_pills();
+        let pills: Vec<AnyElement> = self
+            .pills()
+            .iter()
+            .enumerate()
+            .filter_map(|(n, shows)| {
+                let told = self.pill_as_told(shows, cx).h(px(PILL_PX));
+                let told = match (edge.is_side(), held) {
+                    // The column of a rail makes it as wide as itself.
+                    (true, _) => told.flex_none(),
+                    (false, Some(width)) => told.flex_none().w(px(width)),
+                    (false, None) => told
+                        .flex_1()
+                        .flex_basis(px(0.))
+                        .min_w(px(PILL_LEAST_PX))
+                        .max_w(px(PILL_MOST_PX)),
+                };
+                match far.contains(&shows.tab) {
+                    true => Some(told.into_any_element()),
+                    false => {
+                        let is_stop = shows.tab == stop;
+                        let is_narrow = is_narrow && !self.has_pointer(n, window);
+                        self.render_pill(told, shows, is_stop, is_narrow, now, window, cx)
+                    }
+                }
+            })
+            .collect();
+        let most = {
+            let count = pills.len() as f32;
+            count * (held.unwrap_or(PILL_MOST_PX) + ROW_GAP_PX) - ROW_GAP_PX + 2.0 * ROW_PAD_PX
         };
-        let pills = shows.iter().zip(&self.row_was.pills).filter_map(pill);
-        let pills: Vec<AnyElement> = pills.collect();
         let row = div()
             .id("pills")
             .test_support()
@@ -173,9 +205,16 @@ impl BrowserWindow {
             .track_scroll(&self.bar_scroll)
             .flex()
             .gap(px(ROW_GAP_PX))
+            .p(px(ROW_PAD_PX))
             .children(pills);
         let line = div().absolute().bg(colors.line);
         let bar = grabs(div().id("bar").test_support(), Handle::Bar, cx)
+            .on_hover(cx.listener(|w, is_on_it: &bool, _, cx| {
+                w.is_on_bar = *is_on_it;
+                if !is_on_it && w.pill_held.take().is_some() {
+                    cx.notify();
+                }
+            }))
             .relative()
             .flex_none()
             .flex()
@@ -193,7 +232,7 @@ impl BrowserWindow {
                     .min_h_0()
                     .flex_col()
                     .overflow_y_scroll()
-                    .p(px(ROW_PAD_PX)),
+                    .into_any_element(),
                 line.top_0().bottom_0().w(px(1.)),
             ),
             false => (
@@ -202,10 +241,16 @@ impl BrowserWindow {
                     .flex_row()
                     .items_center()
                     .px(px(8.)),
-                row.min_w_0()
-                    .flex_row()
-                    .overflow_x_scroll()
-                    .p(px(ROW_PAD_PX)),
+                div()
+                    .relative()
+                    // All the room there is, and no more than the pills take: what is behind them follows them.
+                    .flex_basis(px(0.))
+                    .flex_grow(1000.)
+                    .min_w_0()
+                    .max_w(px(most))
+                    .child(row.w_full().flex_row().overflow_x_scroll())
+                    .child(fades(self.bar_scroll.clone(), colors))
+                    .into_any_element(),
                 line.left_0().right_0().h(px(1.)),
             ),
         };
@@ -226,7 +271,7 @@ impl BrowserWindow {
             .children(self.spread_button(cx))
             .child(self.menu_button(cx))
             .child(line)
-            .child(self.note_places(far))
+            .child(self.note_places(far, is_narrow))
             .into_any_element()
     }
 
@@ -257,20 +302,60 @@ impl BrowserWindow {
         tabs.iter().filter(far).copied().collect()
     }
 
-    /// Notes where the bar this is the last child of is in this frame, and its pills. One that is `far` out
-    /// of sight ([`BrowserWindow::far_pills`]) is not made: there is nothing to see in its place, but that
-    /// has its size, so that the row is as long as with it. If it shows after all, the row was scrolled far
-    /// at once: then the pill is there with the next frame.
-    fn note_places(&self, far: BTreeSet<TabKey>) -> impl IntoElement + use<> {
+    /// Whether the pills of the last frame were too narrow for all that is on one ([`PILL_ROOMY_PX`]).
+    fn has_narrow_pills(&self) -> bool {
+        let places = self.places.borrow();
+        let first = places.pills.values().next();
+        first.is_some_and(|pill| pill.w < PILL_ROOMY_PX)
+    }
+
+    /// Whether the pointer is where pill `n` of the row is, whichever that is by now. GPUI has a pill look as if it
+    /// were pointed at, before it lays that out, only once the pointer was moved there, and not where the pill
+    /// comes to a pointer that rests.
+    fn has_pointer(&self, n: usize, window: &Window) -> bool {
+        let (row, at) = (&self.bar_scroll, window.mouse_position());
+        let pill = row.bounds_for_item(n).map(|pill| pill + row.offset());
+        let is_on_it = pill.is_some_and(|pill| pill.contains(&at));
+        self.is_on_bar && is_on_it && row.bounds().contains(&at)
+    }
+
+    /// How wide the pills are held, if they are ([`BrowserWindow::hold_pills`]), where the row `was` before. A tab
+    /// that comes takes the room it needs, and those of another desk have nothing to do with it.
+    fn held_width(&mut self, was: &Row) -> Option<f32> {
+        let now = &self.row_was;
+        if now.rail || now.desk != was.desk || now.tabs.len() > was.tabs.len() {
+            self.pill_held = None;
+        }
+        self.pill_held
+    }
+
+    /// A tab is about to be closed. With the pointer on the bar the pills stay as wide as they are until it left
+    /// that: then the button that closes the next one comes to where it was pressed.
+    pub(super) fn hold_pills(&mut self) {
+        if self.is_on_bar && !self.row_was.rail {
+            let places = self.places.borrow();
+            self.pill_held = places.pills.values().next().map(|pill| pill.w);
+        }
+    }
+
+    /// Notes where the bar this is the last child of is in this frame, and its pills. One that is `far` out of
+    /// sight ([`BrowserWindow::far_pills`]) is not made: there is nothing to see in its place, but that has its
+    /// size, so that the row is as long as with it. If it shows after all, the row was scrolled far at once:
+    /// then the pill is there with the next frame. So are all as they have to be if they were made as narrow
+    /// ones, or not, and are the other by now.
+    fn note_places(&self, far: BTreeSet<TabKey>, is_narrow: bool) -> impl IntoElement + use<> {
         let (places, scroll) = (self.places.clone(), self.bar_scroll.clone());
-        let row: Vec<TabKey> = self.row_was.pills.iter().map(|(tab, _)| *tab).collect();
+        let row = self.row_was.tabs.clone();
         let note = move |bar: Bounds<Pixels>, window: &mut Window, _: &mut App| {
             let (row_at, offset) = (scroll.bounds(), scroll.offset());
             let at = |(n, tab)| Some((tab, scroll.bounds_for_item(n)? + offset));
             let pills: Vec<_> = row.into_iter().enumerate().filter_map(at).collect();
             let shows =
                 |(tab, at): &(TabKey, Bounds<Pixels>)| far.contains(tab) && at.intersects(&row_at);
-            if pills.iter().any(shows) {
+            let is_now = pills
+                .first()
+                .is_some_and(|(_, at)| at.size.width < px(PILL_ROOMY_PX));
+            if pills.iter().any(shows) || is_now != is_narrow {
                 window.request_animation_frame();
             }
             *places.borrow_mut() = BarPlaces {
@@ -299,98 +384,49 @@ impl BrowserWindow {
         })
     }
 
-    /// What the pill of tab `id` shows of it: nothing before the first frame of the window that has the tab.
-    fn pill_shows(&self, id: TabKey) -> Option<PillShows> {
-        let tab = self.tabs.tab(id).filter(|_| self.ui.contains_key(&id))?;
-        Some(PillShows {
-            tab: id,
-            has_site: self.has_room_for_icon(tab),
-            title: tab.title().into(),
-            is_locked: self.tabs.desks().is_locked(id),
-            meanwhile: self.tabs.meanwhile(id),
-        })
+    /// What the pills of the row show, in its order.
+    fn pills(&self) -> Vec<PillShows> {
+        let titles = self.tabs.titles().into_iter();
+        let shows = titles.map(|(tab, title)| PillShows {
+            tab,
+            title: title.into(),
+            is_locked: self.tabs.desks().is_locked(tab),
+            meanwhile: self.tabs.meanwhile(tab),
+        });
+        shows.collect()
     }
 
-    /// Knows how wide each pill of a row that `shows` these will be in this frame, before the row is laid
-    /// out: also one far out of sight. So the row can be scrolled in this same frame by what it grew before
-    /// what shows of it ([`BrowserWindow::keep_in_place`]).
-    fn measure_pills(
-        &mut self,
-        shows: &[PillShows],
-        rail: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let mut pills = Vec::with_capacity(shows.len());
-        for shows in shows {
-            let width = match rail {
-                true => 0.,
-                false => self.pill_width(shows, window, cx),
-            };
-            pills.push((shows.tab, width));
-        }
-        let was = std::mem::replace(&mut self.row_was, Row { rail, pills });
-        self.keep_in_place(&was);
-    }
-
-    /// How wide the pill is in a bar that `shows` this. It is laid out for that by itself, once for what it
-    /// shows.
-    fn pill_width(
-        &mut self,
-        shows: &PillShows,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> f32 {
-        let scale = window.scale_factor();
-        let known = self
-            .ui
-            .get(&shows.tab)
-            .and_then(|ui| ui.pill_width.as_ref());
-        if let Some(known) = known.filter(|known| known.shows == *shows && known.scale == scale) {
-            return known.width;
-        }
-        let alone = div().id("measured");
-        let Some(mut pill) = self.render_pill(alone, shows, false, false, Duration::ZERO, cx)
-        else {
-            return 0.;
-        };
-        let room = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
-        let width = f32::from(pill.layout_as_root(room, window, cx).width);
-        if let Some(ui) = self.ui.get_mut(&shows.tab) {
-            ui.pill_width = Some(PillWidth {
-                shows: shows.clone(),
-                scale,
-                width,
-            });
-        }
-        width
-    }
-
-    /// Has what shows of the row stay where it is, whatever came, went, or got wider or narrower before that
-    /// since the last frame, which `was` the row then: the row is scrolled by as much. One that shows and is
-    /// closed leaves its place to the next one.
+    /// Has what shows of the row stay where it is, whatever came or went before that since the last frame,
+    /// which `was` the row then: the row is scrolled by as much. One that shows and is closed leaves its place
+    /// to the next one. While the row scrolls all pills are as large as each other, in every frame.
     fn keep_in_place(&self, was: &Row) {
         let (scroll, now) = (&self.bar_scroll, &self.row_was);
+        if was.rail != now.rail {
+            return;
+        }
+        let along = |at: Point<Pixels>| if now.rail { at.y } else { at.x };
+        let begins = |n: usize| Some(along(scroll.bounds_for_item(n)?.origin));
         let mut offset = scroll.offset();
-        let edge = scroll.bounds().left() - px(ROUNDING_PX);
-        let shows = |at: &usize| {
-            let pill = scroll.bounds_for_item(*at);
-            pill.is_some_and(|pill| pill.left() + offset.x >= edge)
-        };
-        let Some(first) = (0..was.pills.len()).find(shows) else {
+        let edge = along(scroll.bounds().origin) - px(ROUNDING_PX);
+        let shows = |n: &usize| begins(*n).is_some_and(|at| at + along(offset) >= edge);
+        let Some(first) = (0..was.tabs.len()).find(shows) else {
             return;
         };
-        let place = |(tab, _): &(TabKey, f32)| now.pills.iter().position(|(t, _)| t == tab);
-        let Some(is) = was.pills[first..].iter().find_map(place) else {
+        let place = |tab: &TabKey| now.tabs.iter().position(|t| t == tab);
+        let Some(is) = was.tabs[first..].iter().find_map(place) else {
             return;
         };
-        let length = |pills: &[(TabKey, f32)]| -> f32 {
-            pills.iter().map(|(_, width)| width + ROW_GAP_PX).sum()
+        // Where the row had none it is as far on as the last ones are apart.
+        let last = was.tabs.len() - 1;
+        let at = |n: usize| {
+            let step = begins(last)? - begins(last.checked_sub(1)?)?;
+            begins(n).or_else(|| Some(begins(last)? + step * (n - last) as f32))
         };
-        let grew = length(&now.pills[..is]) - length(&was.pills[..first]);
-        // Most often it is the same sum, to the last bit.
-        if !was.rail && !now.rail && grew != 0. {
-            offset.x -= px(grew);
+        if let (true, Some(from), Some(to)) = (is != first, at(first), at(is)) {
+            match now.rail {
+                true => offset.y -= to - from,
+                false => offset.x -= to - from,
+            }
             scroll.set_offset(offset);
         }
     }
@@ -411,6 +447,7 @@ impl BrowserWindow {
         let now = InSight {
             tab,
             at,
+            tabs: tabs.len(),
             bar: self.bar_and_room(window).0,
             behind: [
                 self.one_or_two().map(|(_, says)| says),
@@ -449,16 +486,13 @@ impl BrowserWindow {
                 true => format!("{name}: a page there waits for a permission"),
                 false => name,
             };
-            let dot = div()
-                .id("desk-dot")
-                .test_support()
-                .h(px(6.))
-                .w(px(if desk == front { 16. } else { 6. }))
-                .rounded_full()
-                .bg(match desk == front {
-                    true => colors.text,
-                    false => colors.line_strong,
-                });
+            let dot = div().id("desk-dot").test_support().h(px(6.)).rounded_full();
+            // Where it stands is told by the shape: the one in front, one with pages, one without.
+            let dot = match self.tabs.is_in_use(desk) {
+                _ if desk == front => dot.w(px(16.)).bg(colors.text),
+                true => dot.w(px(6.)).bg(colors.faint),
+                false => dot.w(px(6.)).border_1().border_color(colors.line_strong),
+            };
             let ring = div()
                 .id("desk-ring")
                 .test_support()
@@ -476,11 +510,11 @@ impl BrowserWindow {
                 .aria_selected(desk == front);
             of_chrome(button, colors)
                 .track_focus(&self.focus_of_desk(desk, window))
-                .h(px(24.))
-                .px(px(2.))
+                .size(px(24.))
                 .flex()
                 .flex_none()
                 .items_center()
+                .justify_center()
                 .rounded(px(5.))
                 .hover(move |s| s.bg(colors.line))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -497,6 +531,8 @@ impl BrowserWindow {
             .flex_row()
             .flex_none()
             .items_center()
+            // With the gap behind it, and the room around the pills.
+            .mr(px(4.))
             .children(dots.collect::<Vec<_>>())
     }
 
@@ -510,86 +546,117 @@ impl BrowserWindow {
         pill.unwrap_or(last).kept_in(row)
     }
 
-    /// The pill that `shows` a tab, and is `told` to who cannot see it: also whether the tab is on screen,
-    /// and at `now` whether the pill just caught its card. Tab goes to it if it is the `stop` of the row.
+    fn pill_look(&self, id: TabKey) -> PillLook {
+        match self.tabs.desks().is_on_screen(id) {
+            true if id == self.active_id() => PillLook::Active,
+            true => PillLook::OnScreen,
+            false => PillLook::Docked,
+        }
+    }
+
+    /// What is under the icon of tab `id`: the ground of its pill as it is without the pointer.
+    pub(super) fn ground_of_pill(&self, id: TabKey) -> Rgba {
+        let colors = self.colors();
+        let ground = pill_ground(self.pill_look(id), false, colors);
+        ground.map_or(colors.chrome, |ground| colors.chrome.blend(ground))
+    }
+
+    /// The pill that `shows` a tab, and is `told` to who cannot see it: also whether the tab is on screen, and
+    /// at `now` whether the pill just caught its card. Tab goes to it if it is the `stop` of the row. One that
+    /// `is_narrow` has no room for everything.
+    #[expect(clippy::too_many_arguments)]
     fn render_pill(
         &self,
         told: impl Pill,
         shows: &PillShows,
         stop: bool,
-        rail: bool,
+        is_narrow: bool,
         now: Duration,
+        window: &Window,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        let desks = self.tabs.desks();
         let (id, title) = (shows.tab, shows.title.clone());
         let ui = self.ui.get(&id)?;
-        let active = id == self.active_id();
-        let look = match desks.is_on_screen(id) {
-            true if active => PillLook::Active,
-            true => PillLook::OnScreen,
-            false => PillLook::Docked,
-        };
+        let look = self.pill_look(id);
         let colors = self.colors();
         // A pill whose tab is on screen has the colour of the text for its ground, and on that the colours
         // of the other look.
-        let inverted = self.look.inverted().colors();
         let written = match look {
             PillLook::Docked => colors,
-            PillLook::OnScreen | PillLook::Active => inverted,
+            PillLook::OnScreen | PillLook::Active => self.look.inverted().colors(),
         };
-        let pill = ui.pill_focus.clone().tab_stop(stop);
-        let close = sign_button(("pill-close", id), "×", "Close Tab", written)
+        let docked = look == PillLook::Docked;
+        let has_keyboard = ui.pill_focus.is_focused(window);
+        let sign = div()
+            .size(px(18.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .child("×");
+        let sign = sign.group_hover("pill-close", move |s| s.bg(written.line));
+        let close = plain_sign(("pill-close", id), sign, "Close Tab", written)
             .aria_description(title.clone())
+            .group("pill-close")
+            .rounded_full()
             // A key closes the tab with the focus on the pill ([`BrowserWindow::key_in_bar`]).
             .tab_stop(false)
             .on_any_mouse_down(cx.listener(move |this, event, _, _| this.close_pressed(id, event)))
-            .size(px(18.))
-            .rounded_full()
-            .when(!active, |d| {
-                d.opacity(0.)
-                    .group_hover(PILL, |s| s.opacity(1.))
-                    .focus_visible(move |s| s.opacity(1.).border_color(written.text))
+            .when(look != PillLook::Active && !has_keyboard, |d| {
+                d.opacity(0.).group_hover(PILL, |s| s.opacity(1.))
+            })
+            .when(docked && is_narrow && !has_keyboard, |d| {
+                let there = px(BUTTON_PX);
+                d.w(px(0.))
+                    .overflow_hidden()
+                    .group_hover(PILL, move |s| s.w(there))
             });
         let close = does(
             close,
             cx.listener(move |this, click: &ClickEvent, window, cx| {
-                if this.closes(click) {
+                if this.is_meant(click) {
+                    this.hold_pills();
                     this.close_tab_of(id, window, cx);
                 }
             }),
         );
         let element = grabs(of_chrome(told.group(PILL), colors), Handle::Pill(id), cx)
-            .track_focus(&pill)
+            .track_focus(&ui.pill_focus.clone().tab_stop(stop))
             .focus_visible(move |s| s.border_color(colors.text).shadow(ring(colors)))
             .relative()
-            .flex_none()
-            .h(px(PILL_PX))
-            // The column of a rail makes it as wide as itself.
-            .when(!rail, |d| d.max_w(px(PILL_WIDE_PX)))
             .flex()
             .flex_row()
             .items_center()
             .gap(px(5.))
-            .pl(px(11.))
-            .pr(px(4.))
+            .pl(px(6.))
+            .pr(px(1.))
             .rounded_full()
-            // Of its own, for it is measured outside of the bar.
-            .text_size(px(12.));
-        let element = match look {
-            PillLook::Docked => element
-                .border_color(colors.line)
-                .hover(move |s| s.bg(colors.line)),
-            PillLook::OnScreen => {
-                let ground = move |a| Rgba { a, ..colors.text };
-                element
-                    .bg(ground(BESIDE_ACTIVE))
-                    .hover(move |s| s.bg(ground(POINTED_AT)))
-            }
-            PillLook::Active => element.bg(colors.text),
-        };
+            .when_some(pill_ground(look, false, colors), |d, ground| d.bg(ground))
+            .when_some(pill_ground(look, true, colors), |d, ground| {
+                d.hover(move |s| s.bg(ground))
+            })
+            .when(docked, |d| d.border_color(colors.line_strong))
+            .text_color(written.text);
+        // Of one in the bar the pointer or the keyboard makes it easier to read.
+        let title = div()
+            .id("pill-title")
+            .test_support()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .when(docked && !has_keyboard, |d| {
+                d.text_color(colors.faint)
+                    .group_hover(PILL, move |s| s.text_color(colors.text))
+            })
+            .child(title);
         let element = element
-            .text_color(written.text)
+            .on_hover(cx.listener(move |this, is_on_it: &bool, _, cx| {
+                let is = this.pill_pointed == Some(id);
+                if is != *is_on_it {
+                    this.pill_pointed = is_on_it.then_some(id);
+                    cx.notify();
+                }
+            }))
             // One with the pointer is told from a drag first ([`super::gestures`]).
             .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
                 if click.is_keyboard() {
@@ -598,24 +665,83 @@ impl BrowserWindow {
             }))
             .on_aux_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
                 if click.is_middle_click() {
+                    this.hold_pills();
                     this.close_tab_of(id, window, cx);
                 }
             }))
-            .when(shows.has_site, |d| d.child(self.room_for_icon(id)))
-            .child(
-                div()
-                    .id("pill-title")
-                    .test_support()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(title),
-            )
-            .children(shows.is_locked.then(locked_sign))
-            .children(shows.meanwhile.map(|what| dot(what, colors)))
+            .children(self.site_place(id, docked, colors))
+            .child(title)
+            .children(self.pill_sign(shows, colors))
             .child(close)
             .children(self.motion.pulse(id, now).map(|left| caught(left, colors)));
         Some(element.into_any_element())
+    }
+
+    /// Whose page tab `id` shows, before its title: the icon its site gives it ([`super::site_icons`]), or the
+    /// first letter of its host while there is none. A tab without a page has nothing there, nor a conversation.
+    /// No sign of the browser's ever stands here: what does is a site's to choose.
+    fn site_place(&self, id: TabKey, docked: bool, colors: Colors) -> Option<AnyElement> {
+        let host = self.tabs.tab(id)?.asked()?.host();
+        let host = host.strip_prefix("www.").unwrap_or(host);
+        let letter = || {
+            let letter = host.chars().take(1).flat_map(char::to_uppercase);
+            let letter = div()
+                .id("pill-letter")
+                .test_support()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.))
+                .bg(colors.line)
+                .text_size(px(10.))
+                .font_weight(FontWeight::BOLD)
+                .child(SharedString::from(letter.collect::<String>()));
+            letter.into_any_element()
+        };
+        let place = div()
+            .id("pill-place")
+            .test_support()
+            .flex_none()
+            .size(px(ICON_PX))
+            .when(docked, |d| d.opacity(0.75));
+        let sign = self.site_icon(id).unwrap_or_else(letter);
+        Some(place.child(sign).into_any_element())
+    }
+
+    /// The browser's signs on the pill that `shows` a tab, behind its title: the shield of one nothing of which
+    /// goes to a service, and what goes on in one that is not on screen. The pill says so in words.
+    fn pill_sign(&self, shows: &PillShows, colors: Colors) -> Vec<AnyElement> {
+        let lock = || {
+            let lock = div().id("pill-lock").test_support().flex_none();
+            lock.child(icon(Icon::Shield { on: true }))
+                .into_any_element()
+        };
+        let sign = |what| {
+            let sign = div().id("pill-dot").test_support().flex_none();
+            match what {
+                Meanwhile::Asks => sign.size(px(8.)).rounded_full().bg(colors.text),
+                Meanwhile::Failed => sign
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(colors.error)
+                    .child("!"),
+                Meanwhile::Loads => sign
+                    .size(px(8.))
+                    .rounded_full()
+                    .border(px(1.5))
+                    .border_color(colors.faint),
+                Meanwhile::Done => sign.size(px(5.)).rounded_full().bg(colors.faint),
+            }
+            .into_any_element()
+        };
+        let lock = shows.is_locked.then(lock).into_iter();
+        lock.chain(shows.meanwhile.map(sign)).collect()
+    }
+
+    /// Whether the pointer, or the keyboard, is on the pill of tab `id`.
+    pub(super) fn is_pointed_at(&self, id: TabKey, window: &Window) -> bool {
+        let has_keyboard = |ui: &super::TabUi| ui.pill_focus.is_focused(window);
+        self.pill_pointed == Some(id) || self.ui.get(&id).is_some_and(has_keyboard)
     }
 
     /// Shows tab `id`, as a click on its pill does ([`crate::desks::Desks::to_show`]), or `beside` what is
@@ -689,37 +815,56 @@ impl BrowserWindow {
     }
 }
 
-/// After the title of a tab nothing of which goes to a service. Its pill says so in words.
-fn locked_sign() -> impl IntoElement {
-    div()
-        .id("pill-lock")
-        .test_support()
-        .flex_none()
-        .child(icon(Icon::Shield { on: true }))
+/// What a pill has for its ground that looks like `look`, with the pointer on it or not: nothing but that of the
+/// bar while its tab is in the bar. The one place that says so.
+fn pill_ground(look: PillLook, is_pointed_at: bool, colors: Colors) -> Option<Rgba> {
+    let of_text = |a| Rgba { a, ..colors.text };
+    match (look, is_pointed_at) {
+        (PillLook::Docked, false) => None,
+        (PillLook::Docked, true) => Some(colors.line),
+        (PillLook::OnScreen, false) => Some(of_text(BESIDE_ACTIVE)),
+        (PillLook::OnScreen, true) => Some(of_text(POINTED_AT)),
+        (PillLook::Active, _) => Some(colors.text),
+    }
 }
 
 /// What the pill of a tab that is not on screen says of `what` goes on there.
 fn says(what: Meanwhile) -> &'static str {
     match what {
         Meanwhile::Asks => "Waits for a permission",
+        Meanwhile::Failed => "Something went wrong",
         Meanwhile::Loads => "Loading",
+        Meanwhile::Done => "Loaded since you saw it",
     }
 }
 
-/// After the title of a tab that is not on screen, while something goes on there. Its pill says so in
-/// words.
-fn dot(what: Meanwhile, colors: Colors) -> impl IntoElement {
-    let color = match what {
-        Meanwhile::Asks => colors.text,
-        Meanwhile::Loads => colors.line_strong,
+/// What lies over the ends of a row of pills, scrolled with `scroll`, that hide something: they fade into the
+/// bar there.
+fn fades(scroll: ScrollHandle, colors: Colors) -> impl IntoElement {
+    let paint = move |row: Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
+        let (offset, most) = (scroll.offset().x, scroll.max_offset().x);
+        let clear = Rgba {
+            a: 0.,
+            ..colors.chrome
+        };
+        let width = px(FADE_PX).min(row.size.width);
+        let mut fade = |from: Pixels, angle: f32| {
+            let at = Bounds::new(point(from, row.top()), size(width, row.size.height));
+            let [whole, clear] =
+                [(colors.chrome, 0.), (clear, 1.)].map(|(color, at)| linear_color_stop(color, at));
+            window.paint_quad(fill(at, linear_gradient(angle, whole, clear)));
+        };
+        // Nothing is hidden where only the room around the pills is.
+        let around = px(ROW_PAD_PX + 1.);
+        if -offset > around {
+            fade(row.left(), 90.);
+        }
+        if most + offset > around {
+            fade(row.right() - width, 270.);
+        }
     };
-    div()
-        .id("pill-dot")
-        .test_support()
-        .flex_none()
-        .size(px(6.))
-        .rounded_full()
-        .bg(color)
+    let fades = canvas(|_, _, _| (), paint);
+    fades.absolute().top_0().left_0().size_full()
 }
 
 /// The line around a pill the keyboard has, at some distance: on the ground of one that is on screen

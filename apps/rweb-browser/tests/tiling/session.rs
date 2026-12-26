@@ -468,12 +468,14 @@ async fn the_next_window_begins_as_the_last_one_ended(test: &mut TestAppContext)
         block: read_at.block,
         ..place_of(&h, cx, read)
     };
+    for path in ["/first", "/after"] {
+        on.has_long(path);
+    }
     for (keys, to) in [
         ("secondary-[", "/first"),
         ("secondary-]", "/read"),
         ("secondary-]", "/after"),
     ] {
-        on.has_long(to);
         h.press(cx, keys, 1);
         comes(&h, cx, read).await;
         assert_eq!(path(&h, cx, read), to);
@@ -481,7 +483,8 @@ async fn the_next_window_begins_as_the_last_one_ended(test: &mut TestAppContext)
             assert_eq!(place_of(&h, cx, read), read_at);
         }
     }
-    assert_eq!(on.asked(), ["/first", "/read", "/after"]);
+    // The page it began at was still there to go forward to.
+    assert_eq!(on.asked(), ["/first", "/after"]);
     quit(now, h);
 }
 
@@ -558,7 +561,7 @@ async fn a_tab_that_waits_loads_once_whatever_brings_it_on_screen(test: &mut Tes
         let [front, waits] = all_tabs(&h, cx)[..] else {
             panic!()
         };
-        assert_eq!(titled(&h, cx, waits), "localhost:4000/waits");
+        assert_eq!(titled(&h, cx, waits), "waits · localhost:4000");
         pass(cx, WRITE_AFTER * 10);
         drawn(&h, cx);
         assert_eq!(on.asked(), ["/front"], "{what}");
@@ -760,8 +763,9 @@ async fn what_changed_is_written_two_seconds_after_the_first_change(test: &mut T
     drawn(&h, cx);
     pass(cx, WRITE_AFTER * 10);
     assert_eq!(on.folder.text().as_deref(), Some("touched"));
+    // The browser quits: that is written again, for the file is not the one it wrote.
     quit(now, h);
-    assert_eq!(on.folder.text().as_deref(), Some("touched"));
+    assert_eq!(kept_place(&on, 0, 0), Some(unseen));
 }
 
 /// To begin with what is left changes nothing of it: not the file, however it was written.
@@ -876,12 +880,12 @@ async fn a_tab_that_waits_goes_where_a_command_has_it_go(test: &mut TestAppConte
         ),
         ("back", Box::new(Back), "/before"),
     ] {
-        // Nothing is on the stage: the active tab is in the bar.
-        let left = one_desk(std::slice::from_ref(&tab), 0);
+        // Nothing is on the stage: the active tab is in the bar, and another one beside it.
+        let left = one_desk(&[tab.clone(), tab_at("/other", 0)], 0);
         let on = Computer::new(Folder::new(what).with(&left));
         let (mut now, h) = on.run(test);
         let cx = &mut now;
-        let [waits] = all_tabs(&h, cx)[..] else {
+        let [waits, _] = all_tabs(&h, cx)[..] else {
             panic!()
         };
         assert!(self::waits(&h, cx, waits) && !desks(&h, cx).is_on_screen(waits));
@@ -920,7 +924,14 @@ async fn a_page_that_did_not_come_is_where_it_was_left_once_it_does(test: &mut T
             assert_eq!(place_of(&h, cx, tab), at(40, 5));
         }
         quit(now, h);
-        let said = from_text(left.as_bytes()).unwrap();
+        let mut said = from_text(left.as_bytes()).unwrap();
+        if times == 1 {
+            // It came, and says what it is called.
+            let Holds::Page { title, .. } = &mut said.desks[0].tabs[0].holds else {
+                panic!()
+            };
+            *title = Some("Long".to_owned());
+        }
         let kept = on.folder.says().expect("the file");
         assert_eq!(kept.desks[0], said.desks[0], "nothing of it is lost");
     }

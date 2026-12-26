@@ -267,13 +267,15 @@ earlier loses it at its next use.
 
 Elevated capabilities (clipboard read and write, the file picker, requests to other origins) need
 the user's consent. The prompt is chrome, drawn by the browser outside the page area, naming the
-requesting origin and exactly what is asked; a page's elements are clipped to the page area and
+requesting host and exactly what is asked; a page's elements are clipped to the page area and
 cannot be positioned, so a page can neither cover the prompt nor draw a look-alike where it
 sits. Prompts queue rather than replace one another, are dropped with the page that raised them,
 and an answer to a dropped prompt is ignored. A button answers the prompt it was drawn for and no other:
 a press that began on another one, or on the page, and the second click of a double click answer
-nothing. A request that shows can be answered at once, though: a page that asks for something else right
-before the user presses gets the answer that press gives, so what is read is what shows then. Nor does a
+nothing. An answer counts only once the request was in sight for half a second in a square that rests on the
+stage: a page that asks for something else right before the user presses gets no answer from that press. The
+time begins anew when a request takes the place of another, and when its square comes on the stage or gets to
+another place, on its way or at once, as when the window gets another size. "Deny" is in sight wherever there is room for one line of the prompt. Nor does a
 dialog that a page opens take the keyboard from an answer, or from an address that is typed. Requests to other origins are asked per origin;
 navigation and cross-origin requests need `https://` (plain `http://` only to loopback, for
 development).
@@ -345,7 +347,7 @@ an attack that imitates the browser needs, so what they can cover is bounded:
   own, whose frame would make a page's box look like the system's. So everything outside that area
   is the browser's word, and nothing inside it is, as for a page without any of this: a dialog that
   says it is the browser's is a picture of one, in the page. What a server says of its failure shows only
-  there and in devtools. An address or a name that a page chose shows elsewhere after words of the browser's
+  there and in devtools: above a page that still shows the browser has words of its own for it. An address or a name that a page chose shows elsewhere after words of the browser's
   that say what it is, or in a place of its own, on lines the browser cuts.
 - **It has no other place to be.** A page does not say where one goes, only what it is beside. Without
   colors of its own it has the page's default ones, and a dialog dims the page, not the browser.
@@ -594,11 +596,12 @@ guest module or web view takes part.
 - The service that compares answers gets those answers and the passage they are about, if any. An answer can
   say what a page said that its service was told of, and a service on this computer is told of pages the user
   did not pick. So where the comparing service is over the internet, the line beside its button names those
-  pages and conversations, three at the most and how many more: "The answer of Local can quote
-  shop.test/orders." (`Tabs::to_compare`). What counts is what went with the question that is answered, also
-  as a passage or through another conversation; not named is what the user picked for a conversation over the
-  internet that is compared too. The press on the button is the pick. It sends what the line says or nothing:
-  when another answer or another page is among that by then, nobody is asked (`Tabs::ask_to_compare`).
+  pages and conversations, three at the most and how many more, with those that are called the same counted:
+  "The answer of Local can quote shop.test/orders." (`Tabs::to_compare`). What counts is what went with the
+  question that is answered, also as a passage or through another conversation; not named is what the user
+  picked for a conversation over the internet that is compared too. The press on the button is the pick. It
+  sends what the line says or nothing: when another answer or another page is among that by then, nobody is
+  asked (`Tabs::ask_to_compare`).
 - Of a locked square, and of a conversation that was told of one, nothing goes from its badge either: not
   the words of a search to another search, nor a question to another service (`Tabs::go_elsewhere`).
 - A search is told of what was typed, pasted or selected, or stands in the address of other results, only what
