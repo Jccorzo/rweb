@@ -83,7 +83,7 @@ use crate::footer::FooterRow;
 use crate::offer;
 use crate::press::Stood;
 use crate::providers::ProviderId;
-use crate::synthesis::{ContextRefused, Selected};
+use crate::synthesis::{Answerer, ContextRefused, Selected};
 use crate::tab::{BrowserTab, shown_title};
 use crate::tabs::{Chip, ChipState, Has, NotLaunched};
 use crate::web::TabKey;
@@ -116,8 +116,15 @@ const CHIP_WIDE_PX: f32 = 180.0;
 /// How wide it is at most when it says something of its square beside the title, or has a passage in it.
 const CHIP_SAYS_PX: f32 = 280.0;
 
-/// How narrow it gets where several have little room, before they scroll.
+/// How narrow it gets where several have little room, before they scroll: one with no more than a title, and
+/// one that names a service before that. One that says something of its square gets no narrower.
 const CHIP_NARROW_PX: f32 = 72.0;
+const CHIP_NAMES_PX: f32 = 132.0;
+
+/// How much of a title is left when what the browser says beside it has too little room, in pixels, and how
+/// many letters are no longer than that.
+const CHIP_TITLE_PX: f32 = 36.0;
+const CHIP_TITLE_CHARS: usize = 5;
 
 /// How wide a conversation is at the least for its chips to name the host of a page too, in pixels.
 const HOSTS_FROM_PX: f32 = 480.0;
@@ -781,7 +788,11 @@ impl BrowserWindow {
         let passage = passage
             .map(|((passage, state), focus)| render_passage(id, passage, state, focus, &look, cx));
         let squares = chips.into_iter().zip(focus);
-        let squares = squares.map(|(chip, focus)| render_chip(id, chip, focus, &look, cx));
+        let squares = squares.map(|(chip, focus)| {
+            let named = |by| self.consensus().name_of(chip.tab, by);
+            let by = chip.by.map(named);
+            render_chip(id, chip, by, focus, &look, cx)
+        });
         let with_it: Vec<_> = passage.into_iter().chain(squares).collect();
         let with_it = (!with_it.is_empty()).then(|| {
             first(div()).child(
@@ -1262,10 +1273,12 @@ struct ChipLook {
 }
 
 impl ChipLook {
-    /// A chip of the browser's, `widest` pixels wide at most: filled when what it is about goes.
+    /// A chip of the browser's, `widest` pixels wide at most: filled when what it is about goes. Where there
+    /// is little room it gets as narrow as `narrowest`, if that is said, and nothing in it is beside it.
     fn chip(
         &self,
         id: ElementId,
+        narrowest: Option<f32>,
         widest: f32,
         label: String,
         goes: bool,
@@ -1282,7 +1295,11 @@ impl ChipLook {
             .aria_selected(goes)
             .h(px(CHIP_PX))
             .max_w(px(widest.min(self.most)))
-            .min_w(px(CHIP_NARROW_PX))
+            .map(|chip| match narrowest {
+                Some(narrowest) => chip.min_w(px(narrowest)),
+                None => chip.flex_none(),
+            })
+            .overflow_hidden()
             .flex()
             .flex_row()
             .items_center()
@@ -1304,16 +1321,25 @@ impl ChipLook {
             .text_color(colors.faint)
     }
 
-    /// Something the browser says in a chip.
+    /// The title in a chip, or the passage: the first to be cut.
+    fn title(&self, title: String) -> impl IntoElement + use<> {
+        let is_short = title.chars().count() <= CHIP_TITLE_CHARS;
+        let title = part("chip-title", title).flex_shrink(1_000.);
+        title.when(!is_short, |title| title.min_w(px(CHIP_TITLE_PX)))
+    }
+
+    /// Something the browser says in a chip. It is cut where there is no room for it beside what is left of the
+    /// title, and begins with what matters most.
     fn state(&self, says: String) -> impl IntoElement + use<> {
-        part("chip-state", says).flex_none().italic()
+        part("chip-state", says).flex_shrink(1.).italic()
     }
 
     /// The host of what a chip is about, where they are named. It is fainter than the title, whatever is
     /// behind both.
     fn host(&self, host: Option<String>) -> Option<impl IntoElement + use<>> {
         let host = host.filter(|_| self.has_hosts)?;
-        Some(part("chip-host", host).opacity(HOST_OPACITY))
+        let host = part("chip-host", host).flex_shrink(1_000.);
+        Some(host.opacity(HOST_OPACITY))
     }
 }
 
@@ -1335,6 +1361,7 @@ fn part(id: &'static str, text: String) -> impl Styled + IntoElement + use<> {
 fn render_chip(
     reader: TabKey,
     chip: Chip,
+    by: Option<Answerer>,
     focus: FocusHandle,
     look: &ChipLook,
     cx: &mut Context<BrowserWindow>,
@@ -1370,17 +1397,22 @@ fn render_chip(
     let pressed = chip.clone();
     let square = chip.tab;
     let of = chip.host.as_ref().map(|host| format!(", {host}"));
-    let label = format!("{says}: {}{}", chip.title, of.unwrap_or_default());
-    let widest = match state {
-        Some(_) => CHIP_SAYS_PX,
-        None => CHIP_WIDE_PX,
+    // Whose answers they are comes before the question that several can have been asked.
+    let by = by.map(|by| format!("{by}:"));
+    let service = by.as_ref().map(|by| format!("{by} ")).unwrap_or_default();
+    let label = format!("{says}: {service}{}{}", chip.title, of.unwrap_or_default());
+    let (narrowest, widest) = match (&state, &by) {
+        (Some(_), _) => (None, CHIP_SAYS_PX),
+        (None, Some(_)) => (Some(CHIP_NAMES_PX), CHIP_WIDE_PX),
+        (None, None) => (Some(CHIP_NARROW_PX), CHIP_WIDE_PX),
     };
     let element = look
-        .chip(("chip", square).into(), widest, label, goes)
+        .chip(("chip", square).into(), narrowest, widest, label, goes)
         .children(goes.then_some("✓"))
         .children(is_off.then_some("+"))
         .children((chip.state == ChipState::Locked).then(shield))
-        .child(part("chip-title", chip.title))
+        .children(by.map(|by| part("chip-by", by).flex_none()))
+        .child(look.title(chip.title))
         .children(look.host(chip.host))
         .children(state.map(|state| look.state(state)));
     if !goes && !is_off {
@@ -1421,13 +1453,14 @@ fn render_passage(
     let is = state.map_or_else(String::new, |state| format!(", {state}"));
     let from = shown_title(passage.from());
     let label = format!("{what}{is}. Press to take it out. From {from}: “{text}”");
+    let narrowest = state.is_none().then_some(CHIP_NARROW_PX);
     let element = look
-        .chip("chip-passage".into(), CHIP_SAYS_PX, label, goes)
+        .chip("chip-passage".into(), narrowest, CHIP_SAYS_PX, label, goes)
         .children((!goes).then(shield))
-        .child(part("chip-title", format!("“{text}”")))
+        .child(look.title(format!("“{text}”")))
         .children(look.host(passage.host().map(shown_title)))
         .children(state.map(|state| look.state(state.to_owned())))
-        .child("×");
+        .child(div().flex_none().child("×"));
     let colors = look.colors;
     let element = match goes {
         true => element,

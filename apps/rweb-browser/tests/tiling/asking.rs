@@ -2828,7 +2828,7 @@ async fn a_chip_leaves_a_square_out(cx: &mut TestAppContext) {
     h.press(cx, "backspace", 1);
     assert!(h.update(cx, |w, _| conversation(w, second).turns().is_empty()));
     assert_eq!(chip(&h, cx, second, bank), left_out);
-    let of_first = Some("Does not go along: How much?".to_owned());
+    let of_first = Some("Does not go along: ChatGPT: How much?".to_owned());
     assert_eq!(chip(&h, cx, second, first), of_first);
     says(&h, cx, second, "your question and the text of 1 square");
     let sent = asks(&h, cx, &service, second, "What is open?", "A hat.").await;
@@ -2840,7 +2840,7 @@ async fn a_chip_leaves_a_square_out(cx: &mut TestAppContext) {
 
     // Taken in again it stays out with the square it was told of, and there is nothing to click.
     click_chip(&h, cx, second, first);
-    let with_it = "Does not go along, for it was told of a page that does not: How much?";
+    let with_it = "Does not go along, for it was told of a page that does not: ChatGPT: How much?";
     for _ in 0..2 {
         assert_eq!(chip(&h, cx, second, first).as_deref(), Some(with_it));
         click_chip(&h, cx, second, first);
@@ -4009,8 +4009,8 @@ async fn a_locked_square_goes_nowhere(cx: &mut TestAppContext) {
     let mut left = 0;
     for (square, of) in [
         (bank, None),
-        (told, Some("How much?")),
-        (waits, Some("How much?")),
+        (told, Some("Local: How much?")),
+        (waits, Some("ChatGPT: How much?")),
     ] {
         if !on_screen(&h, cx).contains(&square) {
             continue;
@@ -5308,4 +5308,163 @@ async fn a_conversation_that_gets_less_room_after_its_answer_stays_where_it_is(
     assert_eq!(place_in(&h, cx, tab), top, "a lower window");
     h.press(cx, "secondary-alt-i", 1);
     assert_eq!(place_in(&h, cx, tab), top, "the devtools");
+}
+
+/// Checks of each chip in the square of `tab` that nothing in it is beside it, nor cut to nothing. Returns what
+/// each is, for who sees it, from left to right.
+fn chips_in_place(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> Vec<String> {
+    drawn(h, cx);
+    let squares = on_screen(h, cx).into_iter().filter(|square| *square != tab);
+    let ids = squares.map(|square| ElementId::from(("chip", square)));
+    let ids: Vec<_> = [ElementId::from("chip-passage")]
+        .into_iter()
+        .chain(ids)
+        .collect();
+    in_square(h, cx, tab, |s, _| {
+        let there: Vec<_> = ids
+            .iter()
+            .filter(|id| s.try_find((*id).clone()).is_some())
+            .collect();
+        let chip = |id: &ElementId| {
+            let all = s.find(id.clone()).bounds();
+            let within = s.within(id.clone());
+            let mut says = Vec::new();
+            for (part, least) in [("chip-by", 20.), ("chip-title", 30.), ("chip-state", 30.)] {
+                let Some(part) = within.try_find(part) else {
+                    continue;
+                };
+                let (at, text) = (part.bounds(), part.label().unwrap_or_default());
+                assert!(
+                    all.left() <= at.left() && at.right() <= all.right(),
+                    "“{text}” is at {at:?} of {all:?}"
+                );
+                let least = px(least).min(px(text.chars().count() as f32 * 4.));
+                assert!(at.size.width >= least, "“{text}” is at {at:?} of {all:?}");
+                says.push(text.to_owned());
+            }
+            says.join(" ")
+        };
+        there.into_iter().map(chip).collect()
+    })
+}
+
+#[gpui_kit::test]
+async fn what_a_chip_says_stays_in_it_however_narrow_the_square_is(cx: &mut TestAppContext) {
+    use ProviderId::{ChatGpt, Local};
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(Keys));
+    resize(&h, cx, 1400., 900.);
+    let hats = document(
+        &h,
+        cx,
+        &server,
+        "/hats",
+        &["A felt hat keeps the rain out."],
+    )
+    .await;
+    // Both were told of the page, which is off limits after that.
+    let one = talk(&h, cx, ChatGpt);
+    asks(&h, cx, &service, one, "Which hats are there?", "Felt ones.").await;
+    let other = talk(&h, cx, Local);
+    asks(&h, cx, &service, other, "And which shoes?", "None.").await;
+    select(&h, cx, hats, "A felt hat keeps the rain");
+    click_row(&h, cx, hats, "offer-ask");
+    stage(&h, cx, StageMove::ToggleLock(hats));
+    let asked = active(&h, cx);
+    assert_eq!(on_screen(&h, cx).len(), 3);
+    let host = ORIGIN.trim_start_matches("http://");
+    let locked = |by: &str| format!("{host}/hats locked, but {by} has it");
+    for width in [1400., 1000., 800., 660.] {
+        resize(&h, cx, width, 900.);
+        let there = on_screen(&h, cx);
+        for (tab, by) in [(one, "ChatGPT"), (other, "Local")] {
+            if !there.contains(&tab) {
+                continue;
+            }
+            let chips = chips_in_place(&h, cx, tab);
+            assert_eq!(
+                chips.len(),
+                there.len() - 1 + usize::from(tab == asked),
+                "{width}: {chips:?}"
+            );
+            if there.contains(&hats) {
+                assert!(chips.contains(&locked(by)), "{width}: {chips:?}");
+            }
+        }
+    }
+    assert!(on_screen(&h, cx).contains(&one));
+}
+
+#[gpui_kit::test]
+async fn squares_that_were_asked_the_same_are_told_apart(cx: &mut TestAppContext) {
+    use ProviderId::{ChatGpt, Claude, Local};
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_away(cx, &server, &service);
+    resize(&h, cx, 1600., 900.);
+    for _ in 0..3 {
+        service.says(500, "{}");
+    }
+    launch(&h, cx, TIDE, &[Claude, ChatGpt, Local]);
+    drawn(&h, cx);
+    let squares = on_screen(&h, cx);
+    let says = |by: &str| format!("{by}: {TIDE}");
+    let beside = |n: usize| {
+        ["Claude", "ChatGPT", "Local"]
+            .into_iter()
+            .enumerate()
+            .filter(move |(at, _)| *at != n)
+    };
+    for (n, tab) in squares.iter().enumerate() {
+        let named: Vec<_> = beside(n).map(|(_, by)| says(by)).collect();
+        assert_eq!(chips_in_place(&h, cx, *tab), named);
+        for (at, by) in beside(n) {
+            let label = chip(&h, cx, *tab, squares[at]).unwrap();
+            assert!(label.ends_with(&format!(": {}", says(by))), "{label}");
+        }
+    }
+    // Also where a page is beside them and a passage of it waits, and all that has little room.
+    let hats = document(
+        &h,
+        cx,
+        &server,
+        "/hats",
+        &["A felt hat keeps the rain out."],
+    )
+    .await;
+    select(&h, cx, hats, "A felt hat keeps the rain");
+    click_row(&h, cx, hats, "offer-ask");
+    let asked = active(&h, cx);
+    resize(&h, cx, 800., 900.);
+    assert_eq!(on_screen(&h, cx).len(), 4);
+    assert_eq!(chips_in_place(&h, cx, asked).len(), 4);
+    resize(&h, cx, 1600., 900.);
+    for tab in [hats, asked] {
+        stage(&h, cx, StageMove::Close(tab));
+    }
+    // Two of one service have the numbers there and above that the comparison calls them by.
+    stage(&h, cx, StageMove::Close(squares[0]));
+    service.says(500, "{}");
+    launch(&h, cx, TIDE, &[Local]);
+    drawn(&h, cx);
+    let mut both = on_screen(&h, cx);
+    both.retain(|tab| *tab != squares[1]);
+    let (one, two) = (both[0], both[1]);
+    assert_eq!(
+        chips_in_place(&h, cx, squares[1]),
+        ["Local 1", "Local 2"].map(says)
+    );
+    let badge =
+        |h: &Harness, cx: &mut TestAppContext, tab| label(h, cx, tab, "engine-badge").unwrap();
+    assert!(badge(&h, cx, one).contains("Local 1"));
+    assert!(badge(&h, cx, two).contains("Local 2"));
+    assert!(!badge(&h, cx, squares[1]).contains('1'));
+    // Alone again it has none.
+    stage(&h, cx, StageMove::Close(one));
+    assert!(!badge(&h, cx, two).contains('2'));
+    assert_eq!(chips_in_place(&h, cx, squares[1]), [says("Local")]);
+    // One that was asked nothing yet is called by its service, once.
+    let empty = talk(&h, cx, Claude);
+    let label = chip(&h, cx, squares[1], empty).unwrap();
+    assert!(label.ends_with(": Claude"), "{label}");
+    assert_eq!(label.matches("Claude").count(), 1, "{label}");
 }

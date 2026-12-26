@@ -1160,7 +1160,10 @@ A question typed in a conversation can go with the text of the other squares on 
 from the composer, from the address field or from a badge has none of that.
 
 Over the field is a chip for each of these squares, which says whether its text goes along (`Tabs::chips`).
-A press has it go, or not any more (`Tabs::press_chip`).
+A press has it go, or not any more (`Tabs::press_chip`). On that of another conversation its service stands
+before the question, as several can have been asked the same: "ChatGPT: When is high tide?". Where there is
+little room the titles are cut first, and then the chips scroll: what the browser says in one is never beside
+it.
 
 | The chip | What it says of the square |
 |---|---|
@@ -1305,7 +1308,7 @@ on as many lines as it takes, and the press sends what it says or nothing. A pre
 sends nothing either, and the button is not where the one was that opened the panel.
 
 Two answers of one service are told apart by a number, in the order of their squares: "Local 1" and
-"Local 2" (`Answerer`), in what is shown of them, in the line on what goes and to the service that compares
+"Local 2" (`Answerer`), on the badges of these squares and on their chips, in what is shown of them, in the line on what goes and to the service that compares
 them. The numbers are of all that were asked the same, so they stay when another one answers.
 
 The panel takes its room from the squares and lies over none of them: at most two fifths of what the bar and

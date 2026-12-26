@@ -730,7 +730,7 @@ impl BrowserTab {
     /// The URL bar's badge: which engine shows the page, or which service the conversation is with.
     pub fn badge(&self) -> Option<Badge> {
         match self.conversation() {
-            Some(conversation) => Some(Badge::Service(conversation.provider())),
+            Some(conversation) => Some(Badge::Service(conversation.provider().into())),
             None => EngineBadge::of(self.engine()).map(Badge::Engine),
         }
     }
@@ -3539,7 +3539,7 @@ mod tests {
         assert_eq!(tab.load_state().label(), "conversation");
         assert_eq!(tab.state_word(), "conversation");
         assert!(matches!(tab.render(), PageView::Conversation));
-        assert_eq!(tab.badge(), Some(Badge::Service(ProviderId::Claude)));
+        assert_eq!(tab.badge(), Some(Badge::Service(ProviderId::Claude.into())));
         // Its service names it until the first question does, on one line.
         assert_eq!(tab.title(), "Claude");
         let mut tab = talking(&net);
@@ -3657,7 +3657,7 @@ mod tests {
         let _nav = tab.open(at("https://a.test/x"));
         assert!(tab.conversation().is_none() && tab.conversation_mut().is_none());
         assert!(!tab.answering());
-        assert_ne!(tab.badge(), Some(Badge::Service(ProviderId::Local)));
+        assert_ne!(tab.badge(), Some(Badge::Service(ProviderId::Local.into())));
         assert_eq!(tab.title(), "a.test/x");
         assert_ne!(tab.revision(), shown);
         assert_eq!(tab.history().entries().len(), 1);

@@ -1288,6 +1288,7 @@ fn chips_read_no_text() {
     let chip = |of: Piece, title: String| Chip {
         tab: of.square(),
         of,
+        by: None,
         title,
         host: None,
         state: ChipState::Goes,
@@ -1314,6 +1315,11 @@ fn chips_read_no_text() {
     // One that was told of a square is left out, and locked, with it. That is not the same as when the
     // user has it left out itself, which can be taken back there.
     w.follow_up(other, "Which hat?", "The felt one.");
+    let chips = w.tabs.chips(talk, &[]);
+    let of_other = chips.iter().find(|chip| chip.tab == other).unwrap();
+    // Its title is what was asked, which another can have been asked too.
+    let names = (of_other.by, of_other.title.as_str());
+    assert_eq!(names, (Some(ProviderId::ChatGpt), "Which hat?"));
     w.leave_out(talk, page);
     assert_eq!(w.state(talk, page), ChipState::Muted);
     for (left_out, state) in [

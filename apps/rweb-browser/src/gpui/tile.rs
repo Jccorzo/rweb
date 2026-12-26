@@ -27,7 +27,7 @@ use crate::desks::{DockEdge, StageMove};
 use crate::header::{HANDLE_PX, HeaderPart, HeaderRoom};
 use crate::scroll::{AreaId, Axis};
 use crate::tab::{BrowserTab, PageOutput, PageView};
-use crate::urlbar::UrlBar;
+use crate::urlbar::{Badge, UrlBar};
 use crate::web::{TabKey, WebSurfaces};
 
 impl BrowserWindow {
@@ -403,7 +403,10 @@ impl BrowserWindow {
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let colors = self.colors();
-        let badge = tab.badge()?;
+        let badge = match tab.badge()? {
+            Badge::Service(by) => Badge::Service(self.consensus().name_of(id, by.service)),
+            engine => engine,
+        };
         Some(
             chrome_button("engine-badge", badge.label(), badge.description(), colors)
                 .px(px(5.))

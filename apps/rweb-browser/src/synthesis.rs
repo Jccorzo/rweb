@@ -463,6 +463,14 @@ pub struct Answerer {
     pub number: Option<usize>,
 }
 
+impl From<ProviderId> for Answerer {
+    /// The one conversation with `service`.
+    fn from(service: ProviderId) -> Self {
+        let number = None;
+        Self { service, number }
+    }
+}
+
 impl std::fmt::Display for Answerer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.service.name())?;
@@ -1004,9 +1012,9 @@ impl ConsensusState {
 #[derive(Debug, Default)]
 pub struct Consensus {
     state: ConsensusState,
-    /// The squares that share a question, and which of them have answered it whole: while this is
-    /// the same, so are the answers.
-    squares: Vec<(u64, bool)>,
+    /// The squares that share a question, what the answer of each is called, and which of them have answered
+    /// it whole: while this is the same, so are the answers.
+    squares: Vec<(u64, Answerer, bool)>,
     /// The generation of the last request.
     generation: u64,
     /// The service that is comparing them, and the browser's own comparison, for when it fails.
@@ -1031,7 +1039,15 @@ impl Consensus {
 
     /// Whether the conversation of tab `id` is one of those that were asked the same.
     pub fn is_about(&self, id: u64) -> bool {
-        self.squares.iter().any(|(square, _)| *square == id)
+        self.squares.iter().any(|(square, ..)| *square == id)
+    }
+
+    /// What the conversation of tab `id`, which is with `service`, is called: as the comparison calls its
+    /// answer, while it is one of those.
+    pub fn name_of(&self, id: u64, service: ProviderId) -> Answerer {
+        let mut squares = self.squares.iter();
+        let named = squares.find(|(square, ..)| *square == id);
+        named.map_or(service.into(), |(_, by, _)| *by)
     }
 
     /// The service that compares the answers now, if one does.
@@ -1046,7 +1062,7 @@ impl Consensus {
         let sharing = sharing(visible);
         let squares: Vec<_> = sharing
             .iter()
-            .map(|(_, s)| (s.id, s.conversation.answer_to_query().is_some()))
+            .map(|(by, s)| (s.id, *by, s.conversation.answer_to_query().is_some()))
             .collect();
         if squares == self.squares {
             return;
@@ -1056,7 +1072,7 @@ impl Consensus {
             && squares
                 .iter()
                 .zip(&self.squares)
-                .all(|((id, answered), (was, had))| id == was && answered >= had);
+                .all(|((id, _, answered), (was, _, had))| id == was && answered >= had);
         self.squares = squares;
         self.asked = None;
         let anew = match &self.state {
@@ -1779,6 +1795,9 @@ mod tests {
             panic!("{:?}", c.state())
         };
         assert_eq!(named(who), names);
+        // And what their squares are called, which none of the others is.
+        let called = [1, 2, 3, 4].map(|id| c.name_of(id, all[id as usize - 1].provider()));
+        assert_eq!(named(&called), ["Local 1", "Claude", "Local 2", "Local"]);
         let summary = compare(&on_screen(&all)).unwrap();
         assert_eq!(named(&summary.compared), names);
         let says = |summary: &ConsensusSummary| -> Vec<(String, String)> {

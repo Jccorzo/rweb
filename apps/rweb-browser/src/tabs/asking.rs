@@ -176,6 +176,8 @@ pub struct Chip {
     pub tab: TabKey,
     /// What it shows: what the user picks when they press this.
     pub of: Piece,
+    /// The service whose answers it shows. Several can have been asked the same, which is the title of each.
+    pub by: Option<ProviderId>,
     /// The title of what it shows ([`BrowserTab::title`]), for the user alone. While another page is on
     /// its way it names the one that is there.
     pub title: String,
@@ -518,8 +520,11 @@ impl Tabs {
                 !behind.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
             });
             let of = self.shows(tab);
+            // One that was asked nothing is called by its service already.
+            let by = page.conversation().map(AiConversation::provider);
             Some(Chip {
                 tab,
+                by: by.filter(|by| by.name() != title),
                 host: host.map(str::to_owned),
                 title,
                 state,
