@@ -10,13 +10,14 @@ use gpui_kit::{
 use rweb_browser::bsp::TileRect;
 use rweb_browser::desks::{DockEdge, MobileStageMode};
 use rweb_browser::gpui::{COMMANDS, Command, TipDrawn};
+use rweb_browser::providers::ProviderId;
 use rweb_browser::tip::REST;
 use rweb_browser::tips::{AGAIN, HIGH_PX, Tip};
 use rweb_webview::scripted::ScriptedSurface;
 
-use crate::service::{Keys, Service};
+use crate::service::{CHAT_END, Keys, Service, chat};
 
-use super::asking::{answered, window_with};
+use super::asking::{answered, ask, launch, window_with};
 use super::bar::{NOTHING, Written, asks_for_a_frame, resize, untold};
 use super::web_views::html_tabs;
 use super::*;
@@ -908,6 +909,74 @@ async fn a_conversation_has_tips_of_its_own(cx: &mut TestAppContext) {
     // It has no address.
     let tip = rests_on(&h, cx, Tip::Pill(tab));
     assert_eq!((&*tip.says, tip.address), ("When?", None));
+}
+
+/// What the shield of a square says of the lock: to who cannot see it, and in its tip.
+fn lock_says(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> (String, String) {
+    let told = in_square(h, cx, tab, |s, _| {
+        s.find("lock").description().unwrap_or_default().to_owned()
+    });
+    (told, says(h, cx, Tip::Lock(tab)).0)
+}
+
+/// Has `service` answer what `asks` asks it in the active square, or in a new one, with all of `says`.
+async fn answers(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    service: &Service,
+    says: &str,
+    asks: impl FnOnce(&mut TestAppContext),
+) {
+    let asked = service.asked().len();
+    service.says(200, &format!("{}{CHAT_END}", chat(says)));
+    asks(cx);
+    h.until(cx, "the answer", |w, _| {
+        service.asked().len() > asked && !w.active().answering()
+    })
+    .await;
+}
+
+/// Asks once more in the active square: whether "At noon." goes along with that.
+async fn is_told(h: &Harness, cx: &mut TestAppContext, service: &Service) -> bool {
+    answers(h, cx, service, "At sea.", |cx| ask(h, cx, "And then?")).await;
+    let last = format!("{:?}", service.asked().last().unwrap());
+    last.contains("At noon.")
+}
+
+#[gpui_kit::test]
+async fn what_is_said_of_the_lock_is_so(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(Keys));
+    resize(&h, cx, 1400., 700.);
+    serve_document(&server, "/a");
+    go(&h, cx, "/a");
+    h.ready(cx).await;
+    let page = active(&h, cx);
+    let (told, tip) = lock_says(&h, cx, page);
+    assert_eq!(told, "Nothing of a locked square goes to a service");
+    assert!(tip.ends_with("keep this page from AI services"), "{tip}");
+    let asks = |question: &'static str| {
+        let h = &h;
+        move |cx: &mut TestAppContext| launch(h, cx, question, &[ProviderId::Local])
+    };
+    answers(&h, cx, &service, "At noon.", asks("When?")).await;
+    let first = active(&h, cx);
+    let (told, tip) = lock_says(&h, cx, first);
+    let says = "Nothing of a locked conversation goes to another conversation";
+    assert_eq!(told, says);
+    assert!(tip.ends_with("keep this from other conversations"), "{tip}");
+    stage(&h, cx, StageMove::ToggleLock(first));
+    assert_eq!(lock_says(&h, cx, first).0, says);
+    assert!(is_told(&h, cx, &service).await, "its own service has it");
+    for locked in [true, false] {
+        if !locked {
+            stage(&h, cx, StageMove::ToggleLock(first));
+        }
+        answers(&h, cx, &service, "At sea.", asks("And where?")).await;
+        let second = active(&h, cx);
+        assert_eq!(is_told(&h, cx, &service).await, !locked);
+        stage(&h, cx, StageMove::Close(second));
+    }
 }
 
 // --- Where ---------------------------------------------------------------------------------------

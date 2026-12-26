@@ -582,7 +582,8 @@ the devtools drawer are the window's.
    the engine and the URL bar (a conversation has no history, and in the place of reload what asks its service
    again); while find is open, how much it found in this square (`3 hits`, or `2 of 3`, or
    that it was `not searched`); some room with nothing on it; the lock (nothing of a locked page goes to a
-   service); and, of several squares, a button that shows this one alone, one that puts it in the bar and one
+   service, and nothing of a locked conversation to another one: its own service gets it with each question);
+   and, of several squares, a button that shows this one alone, one that puts it in the bar and one
    that closes it. One square alone has the bar for that. Of several squares the active one has the header
    that is easiest to read. In a narrow one parts are left out, one after the other
    (`rweb_browser::header::HeaderRoom`): the button for the bar, that for the square alone, the room, the
@@ -1217,9 +1218,9 @@ closed, web views shown and hidden, timers set, a search result loaded.
 - **For who cannot see it** every stop of Tab that is the browser's has its role and its name, which is the
   title for a document. The desks and the tabs are two lists of tabs, and what a page asks for is an alert
   that says it. A pill is called by the title of its tab alone; that the tab is locked, and what goes on in
-  it, is its description, in the browser's words. A menu is one, with its rows, and what is on or off, as a chip or a service in the composer, is a check box. The
-  list has every tab of the desk, and one can be shown, or an answer given, from there also while it is
-  scrolled out of sight.
+  it, is its description, in the browser's words. A menu is one, with its rows, and what is on or off, as a
+  chip or a service in the composer, is a check box. The list has every tab of the desk, and one can be
+  shown, or an answer given, from there also while it is scrolled out of sight.
 
 ## Search and AI services
 

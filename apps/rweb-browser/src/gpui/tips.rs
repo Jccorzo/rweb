@@ -235,13 +235,10 @@ impl BrowserWindow {
                 tabs => format!("{called} · {tabs} tabs").into(),
             },
             Tip::Lock(tab) => {
-                let of = self.tabs.tab(tab).and_then(|tab| tab.conversation());
-                // The service that a conversation is with gets it with each question, locked or not.
-                let does = match (of.is_some(), desks.is_locked(tab)) {
-                    (false, false) => "keep this page from AI services",
-                    (false, true) => "this page may go to AI services",
-                    (true, false) => "keep this from other conversations",
-                    (true, true) => "this may go to other conversations",
+                let lock = LockSays::of(self.tabs.tab(tab));
+                let does = match desks.is_locked(tab) {
+                    true => lock.unlocks,
+                    false => lock.locks,
                 };
                 format!("{called}: {does}").into()
             }
@@ -302,6 +299,34 @@ impl BrowserWindow {
         let command = command.filter(|command| (command.offered)(self, window, cx));
         let key = command?.keys.first()?;
         Some(written([*key], cx))
+    }
+}
+
+/// What the lock of a square does: in one place, so that who sees its button and who does not are told the same.
+pub(super) struct LockSays {
+    /// For who cannot see the button, whether the square is locked or not.
+    pub(super) told: &'static str,
+    /// What a tip has behind what the button is called while it locks the square, and while it unlocks it.
+    locks: &'static str,
+    unlocks: &'static str,
+}
+
+impl LockSays {
+    /// That of the square of `tab`.
+    pub(super) fn of(tab: Option<&BrowserTab>) -> Self {
+        match tab.and_then(BrowserTab::conversation) {
+            None => Self {
+                told: "Nothing of a locked square goes to a service",
+                locks: "keep this page from AI services",
+                unlocks: "this page may go to AI services",
+            },
+            // The service it is with gets it with each question, locked or not.
+            Some(_) => Self {
+                told: "Nothing of a locked conversation goes to another conversation",
+                locks: "keep this from other conversations",
+                unlocks: "this may go to other conversations",
+            },
+        }
     }
 }
 

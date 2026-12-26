@@ -25,6 +25,7 @@ use super::theme::{
     goes_on, has_the_keyboard_go_to, icon, of_chrome, on_paper, plain_sign, sign_button,
     word_button,
 };
+use super::tips::LockSays;
 use super::{BrowserWindow, TabModels, images, page, scroll};
 use crate::address::{Address, Security};
 use crate::bsp::TileRect;
@@ -612,7 +613,7 @@ impl BrowserWindow {
             false => "Lock Square",
         };
         let lock = sign_button("lock", icon(Icon::Shield { on: locked }), says, colors)
-            .aria_description("Nothing of a locked square goes to a service")
+            .aria_description(LockSays::of(self.tabs.tab(id)).told)
             // That it is locked is to be seen in every square.
             .when(locked, |d| d.text_color(colors.text))
             .on_any_mouse_down(cx.listener(move |this, event, _, _| this.lock_pressed(id, event)))
