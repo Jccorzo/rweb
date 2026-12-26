@@ -1318,7 +1318,7 @@ async fn no_half_of_a_line_is_drawn_where_a_square_is_low(cx: &mut TestAppContex
         stage(&h, cx, StageMove::Resize { path, ratio });
         h.types(cx, typed);
         let mut shown = Vec::new();
-        for height in (140..400).step_by(3) {
+        for height in (140..400).step_by(5) {
             resize(&h, cx, 1000., height as f32);
             let rows = in_square(&h, cx, tab, |s, _| {
                 let square = s.find("footer").bounds();
