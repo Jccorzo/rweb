@@ -549,7 +549,8 @@ module or web view takes part.
 - Text that was read for a question before the square was locked stays in that conversation, and its own
   service gets it again with each later question. A service that is not known to have it does not get it any
   more, as when the question waited for a key or its request failed: neither that question nor a later one
-  is asked then (`AskRefused::Locked`).
+  is asked then (`AskRefused::Locked`). That a service is not known to have it does not say that it has not,
+  and nor does the browser: where a request went out the chip says that the service may have it (`Has`).
 - A passage that waits for a question stays where it waits once its square is locked, and the question goes
   without it.
 - Of a locked square, and of a conversation that was told of one, nothing goes from its badge either: not

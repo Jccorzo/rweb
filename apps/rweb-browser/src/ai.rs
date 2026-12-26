@@ -52,7 +52,9 @@ use std::time::Duration;
 
 use rweb::doc::{DocBlock, Document, InlineSpan};
 use rweb_runtime::native::{NativeConfig, NativeFetcher, NativeLimits};
-use rweb_runtime::transport::{Body, FetchError, Fetcher, LocalFuture, Request, Response};
+use rweb_runtime::transport::{
+    Body, FetchError, FetchErrorKind, Fetcher, LocalFuture, Request, Response,
+};
 
 use crate::net::ThreadedFetcher;
 use crate::providers::{AiService, NoKey, ProviderId, Secret, SecretLookup};
@@ -300,7 +302,7 @@ impl fmt::Display for AiError {
             None => f.write_str(what),
         };
         match self {
-            Self::Network(e) => write!(f, "the service was not reached: {e}"),
+            Self::Network(e) => write!(f, "no answer came: {e}"),
             Self::Lost(e) => write!(f, "the connection was lost before the answer's end: {e}"),
             Self::Redirected => f.write_str(
                 "the service pointed to another address, and a question goes to its own only",
@@ -322,6 +324,20 @@ impl fmt::Display for AiError {
 }
 
 impl std::error::Error for AiError {}
+
+impl AiError {
+    /// Whether it is known that nothing of the request reached the service: there was no connection to it, or
+    /// whoever answered did not prove to be it, which is before anything is sent.
+    fn nothing_was_sent(&self) -> bool {
+        let Self::Network(e) = self else {
+            return false;
+        };
+        matches!(
+            e.kind(),
+            FetchErrorKind::Refused | FetchErrorKind::NameUnknown | FetchErrorKind::Certificate
+        )
+    }
+}
 
 /// The answer to the last question, while there is something to say of it. [`AiExchange::apply`]
 /// is the only thing that moves it.
@@ -628,7 +644,7 @@ impl fmt::Display for AskRefused {
             Self::Full => f.write_str("this conversation is full: start another"),
             Self::Unconfigured(reason) => f.write_str(reason),
             Self::Locked => f.write_str(
-                "a square this was to be told of is locked or left out now: start another conversation",
+                "text of a square that is locked or left out now would go along: start another conversation",
             ),
             Self::NoConversation => f.write_str("the conversation is closed"),
         }
@@ -645,6 +661,9 @@ pub struct AiConversation {
     exchange: AiExchange,
     /// How many of the turns the service is known to have: it answered a request with them.
     had: usize,
+    /// How many it may have: they went out with a request that is over, and it is not known that none of
+    /// that reached it.
+    sent: usize,
     /// What the user picked to go with its questions.
     picked: BTreeSet<Piece>,
     /// What the next question is about, when the user selected it for that.
@@ -659,6 +678,7 @@ impl AiConversation {
             turns: Vec::new(),
             exchange: AiExchange::Idle,
             had: 0,
+            sent: 0,
             picked: BTreeSet::new(),
             passage: None,
         }
@@ -848,6 +868,17 @@ impl AiConversation {
         had.filter_map(AiTurn::question)
     }
 
+    /// The questions that the service may have though it is not known to: a request with them went out, and
+    /// was stopped or failed before a word came, or is under way.
+    pub(crate) fn may_have(&self) -> impl Iterator<Item = &AiPrompt> {
+        let sent = match self.exchange.streaming() {
+            Some(_) => self.turns.len(),
+            None => self.sent,
+        };
+        let turns = self.turns.iter().take(sent).skip(self.had);
+        turns.filter_map(AiTurn::question)
+    }
+
     /// The key to ask the service with, if it takes one. When it needs one that is not there, the question
     /// waits for it.
     fn find_key(&mut self, secrets: &dyn SecretLookup) -> Result<Option<Secret>, AskRefused> {
@@ -914,8 +945,14 @@ impl AiConversation {
         if answers && self.exchange.streaming() == of {
             self.had = self.turns.len();
         }
+        let (was, asked) = (self.exchange.streaming(), self.turns.len());
+        let went = !matches!(&event, AiEvent::Failed { error, .. } if error.nothing_was_sent());
         self.turns.extend(self.exchange.apply(event));
-        of.is_some() && self.exchange.streaming() == of
+        let now = self.exchange.streaming();
+        if was.is_some() && now != was && went {
+            self.sent = asked;
+        }
+        of.is_some() && now == of
     }
 
     /// The conversation as a document. A question is a heading, or in bold when it is long, with a rule
@@ -1284,8 +1321,6 @@ mod tests {
     use std::collections::VecDeque;
     use std::pin::{Pin, pin};
     use std::task::{Context, Poll, Waker};
-
-    use rweb_runtime::transport::FetchErrorKind;
 
     use super::*;
     use crate::desks::{Desks, StageMove};

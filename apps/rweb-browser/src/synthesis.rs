@@ -610,7 +610,13 @@ impl std::fmt::Display for Instead {
                 FetchErrorKind::Unreadable => {
                     write!(f, "{who} answered with something that cannot be read")
                 }
-                _ => write!(f, "{who} was not reached"),
+                FetchErrorKind::Refused | FetchErrorKind::NameUnknown => {
+                    write!(f, "{who} was not reached")
+                }
+                _ => write!(
+                    f,
+                    "{who} was not reached, or the connection to it broke before it answered"
+                ),
             },
             AiError::Lost(_) => write!(f, "{who} was lost in the middle of its answer"),
             AiError::Redirected => {
@@ -1941,6 +1947,14 @@ mod tests {
                 "Claude answered with error 503",
             ),
             (network(FetchErrorKind::Refused), "Claude was not reached"),
+            (
+                network(FetchErrorKind::NameUnknown),
+                "Claude was not reached",
+            ),
+            (
+                network(FetchErrorKind::Other),
+                "Claude was not reached, or the connection to it broke before it answered",
+            ),
             (
                 network(FetchErrorKind::TimedOut),
                 "Claude took too long to answer",

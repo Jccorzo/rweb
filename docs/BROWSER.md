@@ -1104,7 +1104,7 @@ changes, but not of each second.
 | nothing has come yet | "Waiting for Claude…", after 5 seconds with the seconds | Stop |
 | the answer comes | "Claude is answering…", and what Enter does when it would ask something: with text in the field, or a passage that waits | Stop |
 | the user stopped it | "You stopped this answer." | Try again |
-| the request did not complete | what kept it from that (`FetchError::kind`): nothing answers there, no site has the name, it took too long, or the connection broke | Try again |
+| the request did not complete | what kept it from that (`FetchError::kind`): nothing answers there, no site has the name, it took too long, or the connection broke, which can be after the question went there | Try again |
 | whoever answered did not prove to be the site that was asked | that, and that nothing was sent | |
 | the key is missing, or is none | the variable to set, and that nothing was sent | |
 | the service did not take the key, pointed elsewhere, declined, is too busy or had an error | which of these | Try again |
@@ -1199,7 +1199,9 @@ When the service has the text of a page from before of which nothing goes now, b
 left out, not picked any more, in the bar, closed or at another page, a second line names it: "Claude has
 the text of shop.test/orders from before, and gets it again." It names three at most, and how many more
 there are, and a passage once its square is locked. Beside it is "Start another". The chip of such a page
-says it too: "Claude has it", or "locked, but Claude has it".
+says it too: "Claude has it", or "locked, but Claude has it". Of what went with a question that was stopped
+before a word came of it, or that failed, it says "Claude may have it", unless it is known that there was no
+connection to the service.
 
 ### A selected passage
 

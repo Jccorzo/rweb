@@ -2730,6 +2730,16 @@ async fn a_lock_takes_a_page_out_that_was_picked(cx: &mut TestAppContext) {
     assert_eq!(label(&h, cx, another, "question-had"), None);
     assert_eq!(chip(&h, cx, another, bank), says("Locked"));
     has_no_page(&asks(&h, cx, &service, another, "How much?", "I cannot say.").await);
+    // Of what went with a question that was stopped before a word came nobody knows.
+    let lock = StageMove::ToggleLock(bank);
+    stage(&h, cx, lock.clone());
+    click_chip(&h, cx, another, bank);
+    let _part = service.answers(200);
+    ask(&h, cx, "How much?");
+    click_row(&h, cx, another, "stop-answer");
+    stage(&h, cx, lock);
+    let says_so = says("Locked, but ChatGPT may have it");
+    assert_eq!(chip(&h, cx, another, bank), says_so);
 }
 
 #[gpui_kit::test]

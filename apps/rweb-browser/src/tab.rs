@@ -3610,7 +3610,7 @@ mod tests {
                 FetchErrorKind::Other,
                 "offline"
             ))),
-            "127.0.0.1:11434: the service was not reached: offline"
+            "127.0.0.1:11434: no answer came: offline"
         );
         // However long.
         let long = fails(said(&"é".repeat(5000)));

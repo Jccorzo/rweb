@@ -32,8 +32,8 @@ use rweb_browser::synthesis::{
 };
 use rweb_browser::tab::{Nav, PageView};
 use rweb_browser::tabs::{
-    Chip, ChipState, Elsewhere, Extent, Followed, Goes, Had, Launched, Moved, NotLaunched, Offer,
-    Opens, Place, Quotable, Quotes, Tabs, ToCompare, says_instead,
+    Chip, ChipState, Elsewhere, Extent, Followed, Goes, Had, Has, Launched, Moved, NotLaunched,
+    Offer, Opens, Place, Quotable, Quotes, Tabs, ToCompare, says_instead,
 };
 use rweb_browser::web::TabKey;
 use rweb_protocol::frame::StreamFlags;
@@ -1290,7 +1290,7 @@ fn chips_read_no_text() {
         title,
         host: None,
         state: ChipState::Goes,
-        had: false,
+        had: Has::Not,
     };
     let of_page = Piece::page(page, w.site.url("/hats?all=1"));
     let of_page = chip(of_page, format!("{host}/hats?all=1"));
@@ -1569,7 +1569,7 @@ fn what_is_said_to_go_with_a_question_is_what_goes() {
     // Its chip says so too, as long as it shows that.
     let chips = w.tabs.chips(tab, &[]);
     let had: Vec<_> = chips.iter().map(|chip| (chip.tab, chip.had)).collect();
-    assert_eq!(had, [(bank, false), (hats, true)]);
+    assert_eq!(had, [(bank, Has::Not), (hats, Has::Yes)]);
     // What went with a question that was stopped before anything came may not be there either: it goes with
     // the next one, though its square is in the bar.
     w.press(tab, bank);
@@ -1694,6 +1694,64 @@ fn a_passage_that_a_service_has_is_named_once_its_square_is_locked() {
     assert_eq!(had(&w), std::slice::from_ref(&of_page), "once");
     w.go(StageMove::ToggleLock(told));
     assert_eq!(had(&w), [of_page, Had::Passage("When?".into())]);
+}
+
+#[test]
+fn what_a_service_may_have_is_not_said_to_have_stayed_here() {
+    use rweb_runtime::transport::FetchErrorKind::{
+        Certificate, NameUnknown, Other, Refused, TimedOut,
+    };
+    let network = |kind| Some(AiError::Network(FetchError::new(kind, "why")));
+    let status = AiError::Status {
+        status: 500,
+        message: None,
+    };
+    for (error, has) in [
+        // The user stopped it.
+        (None, Has::Maybe),
+        (Some(status), Has::Maybe),
+        (Some(AiError::Cut), Has::Maybe),
+        (network(Other), Has::Maybe),
+        (network(TimedOut), Has::Maybe),
+        // Nothing goes before there is a connection to who proved to be the service.
+        (network(Refused), Has::Not),
+        (network(NameUnknown), Has::Not),
+        (network(Certificate), Has::Not),
+    ] {
+        let mut w = Asking::away();
+        let page = w.page("/bank", "Balance 4711 EUR");
+        let talk = w.talk(ProviderId::ChatGpt);
+        assert_eq!(w.press(talk, page), ChipState::Goes);
+        let had = |w: &Asking| w.tabs.chips(talk, &[])[0].had;
+        // One that waits for a key is still here.
+        w.tabs.follow_up(talk, "How much?", &NoKeys).unwrap_err();
+        assert_eq!(had(&w), Has::Not);
+        let ask = w.tabs.retry(talk, &Keys).unwrap();
+        assert_eq!(had(&w), Has::Maybe, "it is on its way");
+        let generation = ask.generation();
+        match error.clone() {
+            Some(error) => {
+                w.tabs
+                    .apply_answer(talk, AiEvent::Failed { generation, error });
+            }
+            None => w.tabs.stop_answer(talk),
+        }
+        assert_eq!(had(&w), has, "{error:?}");
+        // It is not known to have it, so it does not go there again once it is locked. Nor is it said that it
+        // never did.
+        w.go(StageMove::ToggleLock(page));
+        assert_eq!(had(&w), has);
+        let why = w.tabs.goes(talk, &[], false).unwrap_err();
+        assert_eq!(why, AskRefused::Locked);
+        let says = "Text of a square that is locked or left out now would go along: start another \
+                    conversation.";
+        assert_eq!(why.says(), says);
+        // Once it answers it has it.
+        w.go(StageMove::ToggleLock(page));
+        let ask = w.tabs.retry(talk, &Keys).unwrap();
+        w.hear(talk, ask, "4711 EUR.");
+        assert_eq!(had(&w), Has::Yes);
+    }
 }
 
 #[test]

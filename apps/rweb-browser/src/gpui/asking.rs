@@ -85,7 +85,7 @@ use crate::press::Stood;
 use crate::providers::ProviderId;
 use crate::synthesis::{ContextRefused, Selected};
 use crate::tab::{BrowserTab, shown_title};
-use crate::tabs::{Chip, ChipState, NotLaunched};
+use crate::tabs::{Chip, ChipState, Has, NotLaunched};
 use crate::web::TabKey;
 
 /// How high the footer of a conversation is at the least, in pixels: its field is in it, with the line that is
@@ -1329,23 +1329,27 @@ fn render_chip(
         ChipState::Unpicked | ChipState::Muted => (true, false),
         _ => (false, false),
     };
-    let (says, state) = match chip.state {
-        ChipState::Goes => ("Goes along".to_owned(), None),
-        ChipState::Unpicked | ChipState::Muted if chip.had => (
-            format!("Does not go along, but {name} has it"),
-            Some(format!("{name} has it")),
-        ),
-        ChipState::Unpicked | ChipState::Muted => ("Does not go along".to_owned(), None),
-        ChipState::HoldsUnpicked | ChipState::HoldsMuted => (
+    let has = match chip.had {
+        Has::Not => None,
+        Has::Maybe => Some(format!("{name} may have it")),
+        Has::Yes => Some(format!("{name} has it")),
+    };
+    let (says, state) = match (chip.state, has) {
+        (ChipState::Goes, _) => ("Goes along".to_owned(), None),
+        (ChipState::Unpicked | ChipState::Muted, Some(has)) => {
+            (format!("Does not go along, but {has}"), Some(has))
+        }
+        (ChipState::Unpicked | ChipState::Muted, None) => ("Does not go along".to_owned(), None),
+        (ChipState::HoldsUnpicked | ChipState::HoldsMuted, _) => (
             "Does not go along, for it was told of a page that does not".to_owned(),
             Some("told of a page that is off".to_owned()),
         ),
-        ChipState::Locked if chip.had => (
-            format!("Locked, but {name} has it"),
-            Some(format!("locked, but {name} has it")),
+        (ChipState::Locked, Some(has)) => (
+            format!("Locked, but {has}"),
+            Some(format!("locked, but {has}")),
         ),
-        ChipState::Locked => ("Locked".to_owned(), Some("locked".to_owned())),
-        ChipState::NoText => ("No text to go along".to_owned(), Some("no text".to_owned())),
+        (ChipState::Locked, None) => ("Locked".to_owned(), Some("locked".to_owned())),
+        (ChipState::NoText, _) => ("No text to go along".to_owned(), Some("no text".to_owned())),
     };
     let pressed = chip.clone();
     let square = chip.tab;

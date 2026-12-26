@@ -183,8 +183,20 @@ pub struct Chip {
     pub host: Option<String>,
     /// What of it goes with a question.
     pub state: ChipState,
-    /// The service has the text of what it shows from before, and gets that again with every question.
-    pub had: bool,
+    /// Whether the service has the text of what it shows from before.
+    pub had: Has,
+}
+
+/// Whether a service has a text already.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Has {
+    /// It was not sent there, or did not arrive.
+    Not,
+    /// It went there with a question that was stopped before a word came of it, that failed, or that is under
+    /// way. Nobody knows whether it arrived.
+    Maybe,
+    /// It has, and gets it again with every question.
+    Yes,
 }
 
 /// Whether the user has square `reader` leave out `square`, wherever the two are and also when that one
@@ -487,8 +499,11 @@ impl Tabs {
         let Some(conversation) = conversation else {
             return Vec::new();
         };
-        let had = conversation.had().flat_map(|prompt| &prompt.sources);
-        let had: Vec<&Piece> = had.filter_map(|source| source.of.as_ref()).collect();
+        fn of<'a>(asked: impl Iterator<Item = &'a AiPrompt>) -> Vec<&'a Piece> {
+            let sources = asked.flat_map(|prompt| &prompt.sources);
+            sources.filter_map(|source| source.of.as_ref()).collect()
+        }
+        let (had, may_have) = (of(conversation.had()), of(conversation.may_have()));
         let chip = |tab| {
             let page = self.tab(tab)?;
             let state = match self.stands(reader, tab) {
@@ -507,7 +522,11 @@ impl Tabs {
                 host: host.map(str::to_owned),
                 title,
                 state,
-                had: had.contains(&&of),
+                had: match () {
+                    () if had.contains(&&of) => Has::Yes,
+                    () if may_have.contains(&&of) => Has::Maybe,
+                    () => Has::Not,
+                },
                 of,
             })
         };

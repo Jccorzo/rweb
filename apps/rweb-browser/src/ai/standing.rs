@@ -25,8 +25,9 @@ pub enum Standing {
     Answering,
     /// The user stopped the answer.
     Stopped,
-    /// The service was not reached, and it is not known why.
-    NotReached,
+    /// The connection to the service broke before it answered, or could not be made: which is not known, and so
+    /// not whether it has the question.
+    NoConnection,
     /// Nothing answers where the service is asked.
     NobodyThere,
     /// There is no site of the name the service is asked at, as far as the browser can find out.
@@ -102,12 +103,12 @@ impl Standing {
             }
             Self::Answering => format!("{who} is answering…"),
             Self::Stopped => "You stopped this answer.".to_owned(),
-            Self::NotReached | Self::NoSuchName if stays_here => {
+            Self::NoConnection | Self::NoSuchName if stays_here => {
                 format!("The connection to {at} on this computer broke, or could not be made.")
             }
-            Self::NotReached => {
-                format!("{who} could not be reached. Check that you are online.")
-            }
+            Self::NoConnection => format!(
+                "The connection to {who} broke, or could not be made. It may have your question all the same."
+            ),
             Self::NobodyThere if stays_here => {
                 format!("Nothing answers at {at} on this computer. Start your AI service there.")
             }
@@ -198,7 +199,7 @@ impl Standing {
             Self::Waiting | Self::Answering => Some(Act::Stop),
             Self::Full | Self::KeptBack => Some(Act::StartAnother),
             Self::Stopped
-            | Self::NotReached
+            | Self::NoConnection
             | Self::NobodyThere
             | Self::NoSuchName
             | Self::TookTooLong
@@ -268,7 +269,7 @@ impl AiConversation {
                 FetchErrorKind::Redirect => Standing::PointedElsewhere,
                 FetchErrorKind::Unreadable => Standing::Unreadable,
                 // `Other`, and any kind that these words do not know.
-                _ => Standing::NotReached,
+                _ => Standing::NoConnection,
             },
             AiError::Redirected => Standing::PointedElsewhere,
             AiError::KeyRefused(name) => Standing::KeyRefused(*name),
@@ -397,8 +398,8 @@ mod tests {
         for (why, standing, words) in [
             (
                 network(FetchErrorKind::Other),
-                Standing::NotReached,
-                "Claude could not be reached. Check that you are online.",
+                Standing::NoConnection,
+                "The connection to Claude broke, or could not be made. It may have your question all the same.",
             ),
             (
                 network(FetchErrorKind::Refused),
@@ -516,7 +517,7 @@ mod tests {
             let broke =
                 format!("The connection to {at} on this computer broke, or could not be made.");
             let other = there(id, url, FetchErrorKind::Other);
-            assert_eq!(other, (Standing::NotReached, broke));
+            assert_eq!(other, (Standing::NoConnection, broke));
         }
         for kind in [FetchErrorKind::Refused, FetchErrorKind::Other] {
             let (_, away) = there(Local, "https://ai.test:8080/v1/chat", kind);
