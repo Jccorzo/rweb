@@ -926,10 +926,12 @@ Nothing is on crates.io; every crate has `publish = false`.
     (`WebSurfaces::place_many`);
   - a bar in the place of the tab strip, at any edge of the window (`Desks::bar_edge`), beside the stage as a
     rail, with the desks as dots and the tabs as pills: filled while the tab is on screen, an outline while
-    it is docked. They scroll where there are more than fit. A click on a pill brings its tab in the place
-    of the one square there is or beside several, with command or control held beside in any case. A dot
-    says that the page of a docked tab asks for a permission or loads, a ring that one on that desk asks
-    (`Tabs::meanwhile`, `Tabs::asks_on`). Buttons at its end spread the docked tabs over the stage or
+    it is docked. The pills of a bar all have one width, and scroll where the least does not fit; closing one
+    after the other needs no move of the pointer. A click on a pill brings its tab in the place
+    of the one square there is or beside several, with command or control held beside in any case. Signs of
+    their own say that the page of a docked tab asks for a permission, did not come, loads or came since it was
+    last seen, a ring that one on that desk asks (`Tabs::meanwhile`, `Tabs::asks_on`). A desk beyond the third
+    goes when nothing is left on it. Buttons at its end spread the docked tabs over the stage or
     show the active square alone, and in a narrow window show two squares or one.
     `BrowserWindow::stage_layout` and `bar_places` say where the squares, the bar and its pills are;
   - what changes its place is seen to go there: squares on a spring, with round corners and a border that
@@ -940,14 +942,14 @@ Nothing is on crates.io; every crate has `publish = false`.
     system is set to less motion, and no frame is drawn for motion while nothing moves
     (`BrowserWindow::is_moving`);
   - a header is one row, as high whatever it shows, with as much as its width has room for
-    (`header::HeaderRoom`): the badge, the host and the lock are in every one, and the buttons that put
-    the square in the bar or show it alone stay longer than back, forward and reload. How far a load has
-    come is a line along its edge, and what went wrong stands where the path was, in the room the host
-    leaves it;
+    (`header::HeaderRoom`): the badge, the host and the lock are in every one, and back, forward and reload
+    stay longer than the buttons that put the square in the bar, show it alone or close it, which one square
+    alone does not have. How far a load has come is a line along its edge;
   - what a page asks for can be read and answered however small its square is: the page area gives way
     to it, and then it scrolls. "Deny" is the first answer. `BrowserWindow::focus_prompt` brings the
-    keyboard to it. A click answers the request it was made on: one that began on another request, and the
-    second one of a double click, answer nothing. It is the same with the pills that take a permission away;
+    keyboard to it, and it stays in sight where the rest scrolls. An answer counts for the request it was
+    given to, once that was in sight for half a second in a square that rests. What was granted stands below,
+    each with "Stop allowing";
   - the text of a document is a column of at most 820 pixels in the browser, 760 before.
 - `apps/rweb-browser`: the model of searches and AI services, without a window yet (`docs/BROWSER.md`,
   "Search and AI services"; `docs/SECURITY.md`, "AI services"):
@@ -973,21 +975,33 @@ Nothing is on crates.io; every crate has `publish = false`.
   error's text.
 - `apps/rweb-browser`: a host that does not fit in the URL bar is cut at its beginning, not at its end,
   which says whose site it is.
-- `apps/rweb-browser`: the notice line and the URL bar say of a server that failed only that it did, and
-  with which status. Its message was there too, at any length; the error page and devtools have it.
-  A notice is at most three lines and begins with the browser's words, not with an address.
+- `apps/rweb-browser`: a server's words on its failure stand only where a page would, and in devtools. They
+  were in the URL bar, on the notice line and over a page that still shows too. The header has a word of
+  its own for a page that did not come (`urlbar::Label`), and a row below it says what did not come, why, and
+  what still shows (`strip::Strip`), also after the user stopped a load.
+- `apps/rweb-browser`: reload and "Try again" ask for the address the header shows, also where an older page
+  still shows. They loaded that one.
+- `apps/rweb-browser`: a tab is called by its page's title or its first large heading, and else by the end of
+  its path and its host (`rweb_browser::title`); tabs with the same title are told apart (`Tabs::titles`). It
+  was called by its address, with what stands behind a `?`.
+- `apps/rweb-browser`: find and Developer Tools have no buttons in the header any more, only their keys and
+  the menu. The drawer says which page it is about, and has its lists in columns.
+- `apps/rweb-browser`: the lines, frames and outlines of the browser's own rows can be told from their ground
+  in both looks (3 to 1 at least).
+- `apps/rweb-browser`: a notice is at most three lines and begins with the browser's words, not with an address.
 - `apps/rweb-browser`: `https` has the colour of a connection that is protected only once something came
-  back from the site, and until then the badge says that there is no page yet (`EngineBadge::meaning`).
+  back from the site, and until then the badge says `Page` and that there is none yet
+  (`EngineBadge::shown`, `EngineBadge::meaning`).
 - `apps/rweb-browser`: the second click of a double click on reload does not stop the load any more.
 - `apps/rweb-browser`: the row of tabs is one stop of Tab. The arrows, Home and End go from tab to tab in it,
   and Delete closes the one the keyboard is on (`desks::RowKey`, `Desk::after_key`).
 - `apps/rweb-browser`: the browser's own buttons, tabs, prompts and notices have roles, so assistive
   technology is told of them, and presses the right one also where that is scrolled out of sight. It was not
   told of any.
-- `apps/rweb-browser`: the pill of the active tab stays in sight when its title grows or a button comes
-  behind the row of tabs.
+- `apps/rweb-browser`: the pill of the active tab stays in sight when a button comes behind the row of tabs.
 - `apps/rweb-browser`: close tab does nothing while the stage is empty. It closed a tab in the bar.
-- `apps/rweb-browser`: an address half typed is kept when Tab goes on to a button of the browser's.
+- `apps/rweb-browser`: an address half typed is kept when Tab goes on to a button of the browser's, and while
+  the menu of its field is open, so one can paste from there.
 - `apps/rweb-browser`: a dialog that opens while a button of the browser's has the keyboard focus gets it,
   and so Escape closes it.
 - `apps/rweb-browser`: a press between the squares or on the devtools drawer leaves the focus where it is,
