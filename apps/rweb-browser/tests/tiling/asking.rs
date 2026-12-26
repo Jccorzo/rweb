@@ -2919,6 +2919,64 @@ fn talk_in_another(h: &Harness, cx: &mut TestAppContext, service: ProviderId) ->
 }
 
 #[gpui_kit::test]
+async fn who_gets_what_is_said_however_low_the_square_is(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
+    document(&h, cx, &server, "/bank", &["Balance 4711 EUR"]).await;
+    // How it stands takes a row too.
+    let (tab, _part) = answered(&h, cx, &service, "Hello?", "Yes?").await;
+    click_row(&h, cx, tab, "stop-answer");
+    // Which of the two lines on it is there, and whether the field is.
+    let said = |h: &Harness, cx: &mut TestAppContext| {
+        in_square(h, cx, tab, |s, _| {
+            let whole = s.find("question-goes");
+            let short = s.try_find("question-goes-in-short");
+            let short = short.filter(|short| short.visible());
+            let square = s.find("footer").bounds();
+            if let Some(short) = &short {
+                let (short, field) = (short.bounds(), s.find("question").bounds());
+                assert!(square.contains(&short.origin) && short.bottom() <= square.bottom());
+                assert!(!short.intersects(&field) && field.size.width > px(40.));
+            }
+            let says = short.and_then(|short| short.label().map(str::to_owned));
+            (whole.visible(), says)
+        })
+    };
+    let mut lowest = None;
+    for ratio in [0.18, 0.5, 0.72] {
+        stage(
+            &h,
+            cx,
+            StageMove::Resize {
+                path: vec![],
+                ratio,
+            },
+        );
+        for height in (120..=420).rev().step_by(12) {
+            resize(&h, cx, 1000., height as f32);
+            let short = Some("to Local, with 1 square".to_owned());
+            match said(&h, cx) {
+                (true, None) => {}
+                (false, says) if says == short => lowest = Some((ratio, height)),
+                other => panic!("{ratio} {height}: {other:?}"),
+            }
+        }
+    }
+    assert_eq!(lowest, Some((0.72, 120)));
+    // It is there while something is typed, and is what goes.
+    click_row(&h, cx, tab, "question");
+    h.types(cx, "How are you?");
+    assert!(said(&h, cx).1.is_some());
+    h.press(cx, "secondary-a", 1);
+    let sent = asks(&h, cx, &service, tab, "How are you?", "Well.").await;
+    assert!(sent.contains("4711"), "{sent}");
+    // With nothing that goes there is nothing to say.
+    let page = on_screen(&h, cx)[0];
+    stage(&h, cx, StageMove::ToggleLock(page));
+    assert_eq!(said(&h, cx), (false, Some("to Local".to_owned())));
+}
+
+#[gpui_kit::test]
 async fn the_field_of_a_question_can_be_reached_in_the_smallest_square(cx: &mut TestAppContext) {
     let (service, server) = (Service::start(), scripted::Server::default());
     let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));

@@ -1146,8 +1146,8 @@ and Tab from there through the links to the field again. Who stops an answer or 
 goes on in the field.
 
 **In a low square** the conversation gives way to what is below it, and then the rows of that go, one after
-the other (`rweb_browser::footer`): first what the service has from before, then who gets what, then why a
-question was not taken, then how it stands, where the user can do nothing about that, then the chips, and
+the other (`rweb_browser::footer`): first what the service has from before, then who gets what, which is then
+said in a few words beside the field ("to Claude, with 2 squares"), then why a question was not taken, then how it stands, where the user can do nothing about that, then the chips, and
 last how it stands with the button for it. The field is always there. No row is drawn in part, and the
 keyboard comes to nothing in one that is not drawn. Of how it stands as many lines are there as there is
 room for beside the others.

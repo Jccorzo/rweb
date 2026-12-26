@@ -1773,6 +1773,24 @@ fn what_goes_is_said_in_the_browser_s_words() {
     }
     let here = of(false, None, 0).says(&local);
     assert_eq!(here, "Goes to Local, on this computer: your question.");
+    // Where there is no room for that: who, and what is of another square.
+    for (goes, says) in [
+        (of(true, None, 0), Some("to Claude")),
+        (of(false, None, 1), Some("to Claude, with 1 square")),
+        (
+            of(true, Some(Extent::Start), 2),
+            Some("to Claude, with the passage and 2 squares"),
+        ),
+        (
+            Goes {
+                lacks_key: true,
+                ..of(false, None, 1)
+            },
+            None,
+        ),
+    ] {
+        assert_eq!(goes.says_in_short(&claude).as_deref(), says);
+    }
 
     // What it has from before: where that is, and never what a page calls itself.
     let page = |n: u32| Had::Page(format!("shop.test/{n}"));

@@ -49,6 +49,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
@@ -148,6 +149,8 @@ pub(super) struct Question {
     pub(super) field: Entity<TextareaState>,
     /// How many lines that shows at most.
     lines: Cell<usize>,
+    /// The last frame had room for the line on who gets what.
+    has_goes: Rc<Cell<bool>>,
     /// How far the chips are scrolled, where there is little room for them.
     scroll: ScrollHandle,
     /// What has the focus while a chip does: that of a square, or, with no tab, that of the passage.
@@ -538,6 +541,7 @@ impl BrowserWindow {
                 ui.question = Some(Question {
                     field,
                     lines: Cell::new(FIELD_LINES),
+                    has_goes: Rc::new(Cell::new(true)),
                     scroll: ScrollHandle::new(),
                     chips: RefCell::default(),
                     chip_seen: Cell::default(),
@@ -728,6 +732,8 @@ impl BrowserWindow {
             .py(px(4.))
             .text_size(px(FIELD_TEXT_PX))
             .line_height(px(FIELD_LINE_PX));
+        let in_short = goes.as_ref().ok().filter(|_| !question.has_goes.get());
+        let in_short = in_short.and_then(|goes| goes.says_in_short(service));
         let compare = self.compare_button(id, width, cx);
         let row = |row: Div| row.px(px(FOOTER_PAD_PX)).pb(px(GAP_PX));
         let first = |row: Div| row.px(px(FOOTER_PAD_PX)).pt(px(GAP_PX));
@@ -748,6 +754,12 @@ impl BrowserWindow {
                     .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
                     .child(field),
             )
+            .children(in_short.map(|says| {
+                let says = line("question-goes-in-short", says).text_color(colors.text);
+                let says = says.min_w_0().line_height(px(FIELD_PX / 2.));
+                let beside = div().flex_none().max_w(relative(0.5)).h(px(FIELD_PX));
+                beside.flex().items_center().child(says)
+            }))
             .children(compare.map(|button| {
                 let beside = div().flex_none().h(px(FIELD_PX)).flex().items_center();
                 beside.child(button)
@@ -799,7 +811,8 @@ impl BrowserWindow {
             let why = line("question-refused", why).text_color(colors.error);
             row(div()).child(why)
         });
-        let mut rows = FooterRows::new(px(width));
+        let has_goes = question.has_goes.clone();
+        let mut rows = FooterRows::new(px(width), cx.weak_entity(), has_goes);
         if let Some((of, strip)) = strip {
             rows = rows.row(of, Some(strip));
         }

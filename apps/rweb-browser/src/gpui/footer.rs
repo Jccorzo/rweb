@@ -2,25 +2,42 @@
 //! the frame leaves less room than all of them need. How high each is by itself is known once it is laid out:
 //! what they say takes several lines in a narrow square.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, AvailableSpace, Bounds, Element, ElementId, GlobalElementId,
-    InspectorElementId, LayoutId, Pixels, Style, Window, div, point, px, relative, size,
+    InspectorElementId, LayoutId, Pixels, Style, WeakEntity, Window, div, point, px, relative,
+    size,
 };
 
+use super::BrowserWindow;
 use crate::footer::{FooterRow, heights};
 
 /// See the module documentation.
 pub(super) struct FooterRows {
     width: Pixels,
     rows: Vec<(FooterRow, AnyElement)>,
+    window: WeakEntity<BrowserWindow>,
+    has_goes: Rc<Cell<bool>>,
 }
 
 impl FooterRows {
-    /// Of a footer that is `width` wide.
-    pub(super) fn new(width: Pixels) -> Self {
+    /// Of a footer of `window` that is `width` wide. `has_goes` is whether the last frame had room for the row
+    /// on who gets what: it is set anew, and another frame is drawn when that changed.
+    pub(super) fn new(
+        width: Pixels,
+        window: WeakEntity<BrowserWindow>,
+        has_goes: Rc<Cell<bool>>,
+    ) -> Self {
         let rows = Vec::new();
-        Self { width, rows }
+        Self {
+            width,
+            rows,
+            window,
+            has_goes,
+        }
     }
 
     /// With `row` below the others, if there is one. It is as high as it has room for, and what gives way in it
@@ -91,6 +108,14 @@ impl Element for FooterRows {
     ) -> Vec<f32> {
         let mut at = bounds.origin;
         let heights = heights(whole, bounds.size.height.into());
+        let mut rows = self.rows.iter().zip(&heights);
+        let has_goes = rows.any(|((of, _), high)| *of == FooterRow::Goes && *high > 0.);
+        if self.has_goes.replace(has_goes) != has_goes {
+            let browser = self.window.clone();
+            cx.defer(move |cx| {
+                let _ = browser.update(cx, |_, cx| cx.notify());
+            });
+        }
         for ((_, row), high) in self.rows.iter_mut().zip(&heights) {
             let room = size(self.width.into(), px(*high).into());
             row.prepaint_as_root(at, room, window, cx);
