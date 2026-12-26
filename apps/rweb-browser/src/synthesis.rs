@@ -653,7 +653,7 @@ impl std::fmt::Display for Instead {
                 }
                 _ => write!(
                     f,
-                    "{who} was not reached, or the connection to it broke before it answered"
+                    "The connection to {who} broke, or could not be made. It may have the answers all the same"
                 ),
             },
             AiError::Lost(_) => write!(f, "{who} was lost in the middle of its answer"),
@@ -2096,7 +2096,7 @@ mod tests {
             ),
             (
                 network(FetchErrorKind::Other),
-                "Claude was not reached, or the connection to it broke before it answered",
+                "The connection to Claude broke, or could not be made. It may have the answers all the same",
             ),
             (
                 network(FetchErrorKind::TimedOut),
