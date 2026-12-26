@@ -16,7 +16,7 @@
 //! | The tab is closed | What runs for it goes at once |
 //! | Another question, or the last one again | The next request takes its place, or none does when there is no key for it |
 //! | The user stops the answer | [`BrowserWindow::stop`] |
-//! | An address is opened in the tab | The navigation takes the place of the conversation |
+//! | A program opens an address in the tab ([`BrowserWindow::open_address`]): what the user types opens beside it | The navigation takes the place of the conversation |
 //! | The window goes | Its tasks go with it |
 //! | The answer is over, or past what is kept of one | The conversation takes no more |
 //!
@@ -213,18 +213,13 @@ impl TabUi {
         at: u64,
         cx: &mut App,
     ) {
-        let drawn = self.talk;
-        if drawn.is_none() {
-            // Whatever the view showed was of a page.
-            self.no_page();
-            self.clear_document(cx);
-        }
         let goes_on = self.is_on_its_way(cx);
         if let Some(talk) = self.talk.as_mut().filter(|talk| talk.at == at) {
             talk.on_its_way = goes_on;
             return;
         }
-        let drawn = drawn.unwrap_or_default();
+        // A conversation begins in a tab that showed nothing before.
+        let drawn = self.talk.unwrap_or_default();
         self.document.update(cx, |d, cx| {
             if *d.drag_state() != DragState::Idle {
                 // The user selects in it, or clicks a link: another document would end that. The release
@@ -306,11 +301,7 @@ impl BrowserWindow {
     pub(super) fn ask(&mut self, id: TabKey, prompt: AiPrompt, cx: &mut Context<Self>) -> bool {
         let secrets = self.services.secrets();
         let asked = self.tabs.ask(id, prompt, &*secrets);
-        let taken = self.asked(id, asked, cx);
-        if let Some(ui) = self.ui.get_mut(&id).filter(|_| taken) {
-            ui.unread.clear();
-        }
-        taken
+        self.asked(id, asked, cx)
     }
 
     /// The same for `text`, with the text of the squares beside it ([`crate::tabs::Tabs::follow_up`]).
@@ -1017,8 +1008,8 @@ impl BrowserWindow {
         if let Some(ui) = self.ui.get_mut(&there) {
             ui.had_focus = None;
         }
+        // That square is the active one now, which gets the focus.
         self.leave_find(window, cx);
-        self.refocus = true;
     }
 
     /// Looks for the passage selected in tab `id`.

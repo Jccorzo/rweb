@@ -2,6 +2,7 @@
 //! question, how its answer is drawn, what ends its request, and the field of the next one.
 
 use std::pin::Pin;
+use std::task::Waker;
 
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::{KeyDownEvent, Keystroke, Modifiers, ScrollDelta, ScrollEvent, point};
@@ -5546,5 +5547,131 @@ async fn an_answer_leaves_the_window_its_turns_whatever_its_parts_say(cx: &mut T
         assert_eq!(net.left.get(), 0);
         let (_, _, most) = net.taken.get();
         assert!(most <= 2, "{most} of “{part}” in one turn");
+    }
+}
+
+#[gpui_kit::test]
+async fn what_is_selected_is_asked_about_as_of_no_page_that_came_since(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(Keys));
+    let talk = talk(&h, cx, ProviderId::Local);
+    let hats = document(
+        &h,
+        cx,
+        &server,
+        "/hats",
+        &["A felt hat keeps the rain out."],
+    )
+    .await;
+    server.answer("/bank", lines("/bank", &["Balance 4711 EUR"], &[]));
+    select(&h, cx, hats, "felt hat");
+    assert_eq!(commands_offered(&h, cx), [true, true]);
+    // Another page is there, and no frame has drawn it yet: its document still has the selection.
+    let view = h.view.clone();
+    let asked = cx.update_window(h.window, |_, window, cx| {
+        view.update(cx, |w, cx| {
+            let nav = w.active_mut().follow_link("/bank").unwrap();
+            let (mut load, mut noop) = (nav.future, std::task::Context::from_waker(Waker::noop()));
+            let mut parts = (0..100).map(|_| load.as_mut().poll(&mut noop));
+            let loaded = parts.find_map(|part| match part {
+                Poll::Ready(loaded) => Some(loaded),
+                Poll::Pending => None,
+            });
+            drop(parts);
+            let over = w.active_mut();
+            let _ = over.finished(nav.generation, loaded.expect("the page"));
+            let drawn = w.document_of(hats).unwrap().read(cx).selected_text();
+            assert_eq!(drawn, "felt hat");
+            let offered = ["Ask About the Selection…", "Search for the Selection"];
+            assert!(offered.iter().all(|title| !(called(title).offered)(w, cx)));
+            w.ask_selection(window, cx);
+            w.search_selection(cx);
+        });
+    });
+    asked.expect("the window is open");
+    drawn(&h, cx);
+    assert_eq!(
+        (active(&h, cx), path(&h, cx, hats)),
+        (hats, "/bank".to_owned())
+    );
+    assert_eq!(waits(&h, cx, talk), None);
+    assert_eq!(on_screen(&h, cx).len(), 2);
+}
+
+#[gpui_kit::test]
+async fn without_a_network_for_it_the_square_says_so(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let registry = Service::start().registry();
+    let with = move |w: BrowserWindow, _| {
+        let w = w.with_services(registry, Rc::new(Keys));
+        w.without_ai_network("no thread")
+    };
+    let pages = Rc::new(server.clone());
+    let h = open_made(cx, pages, RuntimeLimits::DEFAULT, |rt| rt, with);
+    launch(&h, cx, "When?", &[ProviderId::Local]);
+    let tab = active(&h, cx);
+    stands(&h, cx, tab, Standing::NoConnection).await;
+    assert!(!h.update(cx, |w, _| w.has_asked()));
+    // It takes another question, which fares the same.
+    ask(&h, cx, "And now?");
+    stands(&h, cx, tab, Standing::NoConnection).await;
+    assert!(said(&h, cx, tab).contains("And now?"));
+}
+
+#[gpui_kit::test]
+async fn the_buttons_for_a_selection_lie_over_none_of_its_lines(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(Keys));
+    resize(&h, cx, 800., 900.);
+    let long = format!("First {}and the last.", "of all of these words ".repeat(20));
+    let says = ["Above.", "Above.", "Above.", &long, "Below."];
+    let page = document(&h, cx, &server, "/hats", &says).await;
+    let first = words(&h, cx, page, "First");
+    let last = words(&h, cx, page, "the last");
+    assert!(
+        last.top() > first.bottom() + first.size.height * 2.,
+        "{first:?} {last:?}"
+    );
+    // Down and up again.
+    for (from, to) in [(first, last), (last, first)] {
+        mouse(&h, cx, from.center(), MouseButton::Left, true);
+        drag_to(&h, cx, to.center());
+        mouse(&h, cx, to.center(), MouseButton::Left, false);
+        let row = in_square(&h, cx, page, |s, _| s.find("offer").bounds());
+        assert!(row.bottom() <= first.top(), "{row:?} is over {first:?}");
+        let below = words(&h, cx, page, "Below.").center();
+        press_at(&h, cx, below);
+        assert_eq!(offered(&h, cx, page), [""; 0]);
+    }
+}
+
+#[gpui_kit::test]
+async fn a_chip_names_the_host_where_there_is_room_for_it(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(Keys));
+    resize(&h, cx, 1200., 900.);
+    let page = document(
+        &h,
+        cx,
+        &server,
+        "/hats",
+        &["A felt hat keeps the rain out."],
+    )
+    .await;
+    select(&h, cx, page, "felt hat");
+    click_row(&h, cx, page, "offer-ask");
+    let talk = active(&h, cx);
+    let host = ORIGIN.trim_start_matches("http://");
+    for (width, named) in [(1200., Some(host)), (800., None)] {
+        resize(&h, cx, width, 900.);
+        let (wide, says) = in_square(&h, cx, talk, |s, _| {
+            let host = s.within("chip-passage").try_find("chip-host");
+            let says = host.map(|host| host.label().unwrap_or_default().to_owned());
+            (s.find("footer").bounds().size.width, says)
+        });
+        assert_eq!(wide > px(480.), named.is_some(), "{wide:?}");
+        assert_eq!(says.as_deref(), named);
+        // Who cannot see it is told in any case.
+        assert!(waits(&h, cx, talk).unwrap().contains(host));
     }
 }

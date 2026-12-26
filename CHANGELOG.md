@@ -1023,13 +1023,16 @@ Nothing is on crates.io; every crate has `publish = false`.
     with, or which engine shows a page. It goes on in the bar and behind another desk;
   - how a conversation stands (`ai::Standing`) is said in the browser's own words, in a strip over the field
     of the next question, with what can be done about it: stop, try again, start another. What a service
-    says of an error is in the developer tools of the tab. A reload asks the last question again when it has
-    no whole answer, unless that drops one that was cut at its longest. The field has several lines;
+    says of an error is in the developer tools of the tab. A reload asks the last question again where that is
+    offered, unless it drops an answer that was cut at its longest. What had come of one that failed stays to
+    be read. The field has several lines;
   - what goes with a question is the user's to say, and a line says it before it goes, made of the same
     count as the request (`Tabs::chips`, `Tabs::goes`). Over the internet nothing of an open page goes
     unless its chip was pressed for that conversation: the page that was there then, and no conversation
     that was told of another. To a service on this computer the squares go unless they are left out. A
-    second line names what a service has from before;
+    second line names what a service has from before, or may have;
+  - a press asks a service only when the user can have seen what it does (`press`): not the second one of a
+    double click, and none that comes as the button does;
   - at a selected passage are two buttons, and two commands do the same. "Ask Claude…" sends nothing: the
     passage waits over the field of a conversation, goes with the next question, and can be taken out.
     Selecting it picks it, for every service: it goes though the chip of its page is off, and only a lock
@@ -1037,12 +1040,14 @@ Nothing is on crates.io; every crate has `publish = false`.
   - a link opens beside its square with the middle button, with command or control held, and with
     `secondary-enter` (`Tabs::follow`). The results of a search open one after the other in one square
     beside it, and a link of an answer beside the conversation, which shows where it leads before the user
-    follows it. What a locked square opens in another one is locked too;
+    follows it. What a locked square opens in another one is locked too, and what was found for a passage is
+    off limits while the square of that is locked. Nothing is fetched ahead for a link in the results of a
+    search (`Tabs::may_go_with`);
   - what several conversations answered to the same question can be compared, in a panel below the squares
     (`BrowserWindow::compare_answers`): by their words, for which nobody is asked, or by a service. Where
     that is over the internet, the line beside its button names the pages that an answer can quote and that
     the user did not pick to go there (`Tabs::to_compare`), and the press sends that or nothing. Two answers
-    of one service have a number each (`synthesis::Answerer`);
+    of one service have a number each (`synthesis::Answerer`), which stands on their squares too;
   - the popover of a badge offers what of its square can go to another service: the words of a search, the
     first question of a conversation, and a conversation beside it (`Tabs::elsewhere`);
   - `synthesis`: what of a square is read for all this: a locked one is not, nor a conversation that was told of
