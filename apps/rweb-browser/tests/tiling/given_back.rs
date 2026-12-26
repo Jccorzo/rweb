@@ -177,6 +177,12 @@ async fn an_answer_has_the_keyboard_again_after_an_overlay(cx: &mut TestAppConte
         h.press(cx, "escape", 1);
         assert_eq!(has_it(&h, cx), second);
     }
+    // One in the place of another.
+    act(&h, cx, Box::new(ToggleMenu));
+    act(&h, cx, Box::new(ToggleShortcuts));
+    act(&h, cx, Box::new(ToggleMenu));
+    h.press(cx, "escape", 1);
+    assert_eq!(has_it(&h, cx), second);
     // Another question comes meanwhile: a key meant for the one before is not for it.
     act(&h, cx, Box::new(ToggleShortcuts));
     fixture::serve_page(&server, "/tall", "/tall", clipboard);
@@ -304,6 +310,24 @@ async fn a_web_view_has_the_keyboard_again_after_an_overlay(cx: &mut TestAppCont
             assert!(!is_focused(second), "{case}");
         }
     }
+}
+
+/// The user went from the address to the page with the pointer, which the window is not told of.
+#[gpui_kit::test]
+async fn a_web_view_has_the_keyboard_again_and_not_the_address_half_typed(cx: &mut TestAppContext) {
+    let (h, views) = html_squares(cx).await;
+    let native = native(&h, cx);
+    let (two, second) = &views[1];
+    h.press(cx, "secondary-l", 1);
+    h.types(cx, "x");
+    native.generation.set(generation(&h, cx, *two));
+    h.press(cx, "secondary-?", 1);
+    assert!(in_overlay(&h, cx) && typing(&h, cx, *two));
+    second.take_calls();
+    h.press(cx, "escape", 1);
+    assert!(second.take_calls().contains(&Call::Focus));
+    // Nothing of the window's has it.
+    assert_eq!(ring(&h, cx), format!("square-{two}"));
 }
 
 /// The edit commands are done by the platform, once the web view has the keyboard again.

@@ -307,6 +307,23 @@ async fn an_overlay_right_after_a_command_gives_the_keyboard_back(cx: &mut TestA
     assert!(query.is_some_and(|query| query.ends_with('a')));
 }
 
+/// One closes and the next one opens before a frame is drawn.
+#[gpui_kit::test]
+async fn an_overlay_right_after_another_gives_the_keyboard_back(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft", "/tall"]).await;
+    ring_on_pill(&h, cx, tabs[0]);
+    h.press(cx, "secondary-?", 1);
+    let next = cx.update_window(h.window, |_, w, cx| {
+        w.dispatch_action(Box::new(ToggleShortcuts), cx);
+        w.dispatch_action(Box::new(ToggleMenu), cx);
+    });
+    next.expect("the window is open");
+    assert!(is_drawn(&h, cx, "menu"));
+    h.press(cx, "escape", 1);
+    assert_eq!(ring_now(&h, cx), pill_id(tabs[0]));
+}
+
 /// A document that loads under an overlay has the keyboard with the frame that closes that: nothing had it
 /// before.
 #[gpui_kit::test]

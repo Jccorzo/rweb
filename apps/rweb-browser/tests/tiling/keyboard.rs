@@ -741,6 +741,17 @@ async fn tab_goes_to_a_prompt_only_while_nothing_has_the_focus(cx: &mut TestAppC
     }
 }
 
+#[gpui_kit::test]
+async fn shift_and_tab_go_to_what_is_last_in_the_window_and_not_to_deny(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    fixture::serve(&server, "/tall", "/tall", asks());
+    go(&h, cx, "/tall");
+    h.ready(cx).await;
+    assert_eq!(ring(&h, cx), "nothing");
+    assert_eq!(rings(&h, cx, ["shift-tab"]), [ANSWERS[2]]);
+}
+
 // --- The bar -------------------------------------------------------------------------------------
 
 #[gpui_kit::test]
@@ -809,6 +820,32 @@ async fn the_desks_are_one_stop_and_the_tabs_another(cx: &mut TestAppContext) {
         h.press(cx, "home", 1);
         ring_on_desk(&h, cx, 0);
         h.press(cx, "escape", 1);
+    }
+}
+
+/// Whatever became of the tab that the keyboard was on last.
+#[gpui_kit::test]
+async fn the_active_tab_is_a_stop_once_the_one_with_the_keyboard_is_gone(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft", "/tall", "/counter"]).await;
+    let [one, two, three] = tabs[..] else {
+        panic!()
+    };
+    let moves = StageMove::MoveToDesk { tab: one, desk: 1 };
+    for (tab, goes) in [(one, moves), (two, StageMove::Close(two))] {
+        ring_on_pill(&h, cx, tab);
+        stage(&h, cx, goes);
+        assert_eq!(active(&h, cx), three);
+        // All the way round.
+        let mut stops = Vec::new();
+        while stops.iter().filter(|at| *at == "new-tab").count() < 2 {
+            h.press(cx, "tab", 1);
+            stops.push(ring(&h, cx));
+            assert!(stops.len() < 80, "{stops:?}");
+        }
+        stops.retain(|at| at.starts_with("pill-"));
+        stops.dedup();
+        assert_eq!(stops, [pill_id(three)]);
     }
 }
 

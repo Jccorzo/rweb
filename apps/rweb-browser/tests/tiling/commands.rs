@@ -5,7 +5,7 @@ use gpui_kit::base::active_focus_trap;
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _};
 use gpui_kit::{
     Action, KeyBinding, KeyBindingContextPredicate, KeyUpEvent, Keystroke, MenuItem, OsAction,
-    SharedString,
+    SharedString, VisualTestContext,
 };
 use rweb_browser::desks::{Desks, DockEdge, MobileStageMode};
 use rweb_browser::gpui::{
@@ -1251,6 +1251,34 @@ async fn a_key_of_a_page_counts_once_while_it_is_held(cx: &mut TestAppContext) {
     }
     holds(&h, cx, "secondary-enter");
     assert_eq!(desks(&h, cx).current().tabs().count(), 3);
+}
+
+/// Its release is another window's when the user left this one with the key down.
+#[gpui_kit::test]
+async fn a_key_counts_again_after_the_window_was_left_with_it_down(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/keys"]).await;
+    let goes_down = |h: &Harness, cx: &mut TestAppContext, key: &str| {
+        h.frame(cx, |w, cx| w.key_down(key, false, cx));
+        drawn(h, cx);
+    };
+    let leaves_and_comes_back = |h: &Harness, cx: &mut TestAppContext| {
+        VisualTestContext::from_window(h.window, cx).deactivate_window();
+        let back = cx.update_window(h.window, |_, w, _| w.activate_window());
+        back.expect("the window is open");
+        cx.run_until_parked();
+    };
+    for shown in [true, false] {
+        goes_down(&h, cx, "f12");
+        assert_eq!(is_drawn(&h, cx, "devtools"), shown);
+        leaves_and_comes_back(&h, cx);
+    }
+    // One of a page's too.
+    goes_down(&h, cx, "b");
+    leaves_and_comes_back(&h, cx);
+    goes_down(&h, cx, "b");
+    h.until(cx, "both", |w, _| text_in(w, tabs[0], "told") == "box box ")
+        .await;
 }
 
 #[gpui_kit::test]
