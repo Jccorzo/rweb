@@ -84,6 +84,24 @@ pub struct PaintRun {
     pub background: Option<Color>,
 }
 
+/// Where the lines under and through a paragraph's text are, as its theme had it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Underline {
+    /// How thick each is.
+    pub width: Lu,
+    /// How far below the baseline the one under it begins.
+    pub offset: Lu,
+}
+
+impl Underline {
+    fn of(theme: &Theme) -> Self {
+        Self {
+            width: theme.underline_width,
+            offset: theme.underline_offset,
+        }
+    }
+}
+
 /// A positioned paragraph.
 #[derive(Clone, Debug)]
 pub struct ParaBox {
@@ -105,6 +123,8 @@ pub struct ParaBox {
     pub lines: Arc<ParagraphLines>,
     /// Paint attributes, by byte range.
     pub paint: Vec<PaintRun>,
+    /// Where the lines under and through its text are.
+    pub underline: Underline,
     /// Painting is clipped to this (block coordinates), if set.
     pub clip: Option<Rect>,
 }
@@ -339,6 +359,7 @@ impl<S: Shaper + ?Sized> LayoutEnv<'_, S> {
             shaped,
             lines,
             paint: st.paint,
+            underline: Underline::of(self.theme),
             clip: None,
         }
     }
@@ -370,6 +391,7 @@ impl<S: Shaper + ?Sized> LayoutEnv<'_, S> {
                 strike: false,
                 background: None,
             }],
+            underline: Underline::of(self.theme),
             clip: None,
         }
     }
@@ -479,7 +501,7 @@ pub fn layout_block<S: Shaper + ?Sized>(
                 let p = env.para(seg, i, &flat.text, indent, y, avail, align, true);
                 y += p.height();
                 if let Some(m) = &seg.marker {
-                    let mw = (theme.list_indent - Lu::whole_px(6)).max(Lu::ZERO);
+                    let mw = (theme.list_indent - theme.marker_gap).max(Lu::ZERO);
                     let mut mp = env.marker(m, indent - theme.list_indent, top, mw);
                     // Align the marker's baseline with the first line's.
                     let first = p.lines.lines.first().map_or(Lu::ZERO, |l| l.baseline);
@@ -642,6 +664,7 @@ fn layout_table<S: Shaper + ?Sized>(
             shaped: s,
             lines,
             paint,
+            underline: Underline::of(theme),
             clip: None,
         });
     }

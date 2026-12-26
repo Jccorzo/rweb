@@ -620,8 +620,9 @@ impl<S: Shaper> Flow<S> {
                 // Every ring first: what of one is within the link, where its lines touch, is
                 // covered by the ground of the other line.
                 let rects = block_rects(layout, link.range.clone());
-                let ring = |r: &Rect| r.grown(LINK_RING).within(page);
-                let ground = |r: &Rect| r.within(ring(r).grown(-LINK_RING));
+                let wide = self.theme.link_ring_width;
+                let ring = |r: &Rect| r.grown(wide).within(page);
+                let ground = |r: &Rect| r.within(ring(r).grown(-wide));
                 let colors = &self.theme.colors;
                 behind.extend(rects.iter().map(|r| (ring(r), colors.link_ring)));
                 behind.extend(rects.iter().map(|r| (ground(r), colors.link_ground)));
@@ -1254,9 +1255,6 @@ fn rect_on(p: &ParaBox, li: usize, (from, to): (Lu, Lu)) -> Option<Rect> {
 /// it. A touchpad scrolls by parts of a pixel.
 const CUT: Lu = Lu::whole_px(1);
 
-/// How far the ring around the link the keyboard is at goes beyond the text's rectangle.
-const LINK_RING: Lu = Lu::whole_px(2);
-
 /// The top of the first line of `p` that has some of bytes `range` of its block's text, and the
 /// bottom of the last (block coordinates).
 fn lines_extent(p: &ParaBox, range: &Range<u32>) -> (Lu, Lu) {
@@ -1447,9 +1445,10 @@ fn paint_para(
         let baseline = top + p.y + l.top + l.baseline;
         for (run, r) in run_rects(p, li, |run| run.underline || run.strike) {
             let r = r.offset(cx, top);
-            let thick = Lu(64);
+            let thick = p.underline.width;
             if run.underline {
-                painter.quad(Rect::new(r.x, baseline + Lu(128), r.w, thick), run.color);
+                let y = baseline + p.underline.offset;
+                painter.quad(Rect::new(r.x, y, r.w, thick), run.color);
                 stats.quads += 1;
             }
             if run.strike {

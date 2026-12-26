@@ -1077,6 +1077,10 @@ Nothing is on crates.io; every crate has `publish = false`.
     keyboard is at, and can click it. The view itself is told as what has the focus: the whole window was;
   - `Flow` and `DocumentFlow`: `step_link`, `leave_link` and `keyboard_link_target`; `Flow::come_back`,
     `come_to_link`, `keyboard_link` and `links_in_view`; the module `links`; `Colors::link_ring` and `link_ground`.
+- `rweb-flow`: a document in larger or smaller text (`docs/FLOW.md`, "Another size of the text").
+  `Theme::scaled` is a theme at another size, with every length of it, the width of the column too.
+  `Theme` has `marker_gap`, `underline_width`, `underline_offset` and `link_ring_width`, which were numbers
+  in the layout and in what paints.
 - `apps/rweb-browser`: what goes with a question to an AI service is the user's to say, and is said before
   it goes (`docs/BROWSER.md`, "What goes with a question"):
   - over the internet nothing of an open page goes unless its chip was pressed for that conversation: the

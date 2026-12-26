@@ -59,6 +59,16 @@ drag, selection rectangles, and jumps. `Flow::reveal` (used by find) scrolls to 
 lays out the blocks that come into view, repeating until none of them is an estimate, so the
 target lands where asked even when the estimates above it were off.
 
+## Another size of the text
+
+`Theme::scaled(num, den)` is a theme at another size: every length of it times `num / den`, the width of
+the column with the rest, so a page in it is the same one, larger or smaller, where the view has the room.
+A line that is there (a rule, the border of a table, the bar of a quotation, the line under a link, the ring
+around one) never gets thinner than a pixel, or than it was if that was less. Scale the theme of the normal
+size each time and not the one shown, and a size that comes back is the one it was. What is no length of the
+theme stays as it is: an image has its own size, up to the width of the column, and the scrollbar is the
+view's.
+
 ## Document updates
 
 `Flow::set_document` compares block content hashes (BLAKE3 over each block's value). The
@@ -251,12 +261,12 @@ cluster boundary (positions are snapped when made).
   else has the keyboard. When that comes back, `Flow::come_back` keeps the link while it is in view, and
   else there is none: the reader has gone on to another place meanwhile. `Flow::come_to_link(forward)`
   goes on to one then, as `step_link` does.
-- `Flow::paint` shows it while the view has the keyboard's focus, which its caller says: a ring 2 px
-  wide around each of its lines (`Colors::link_ring`) and a ground in that (`Colors::link_ground`), all
-  rings before all grounds. So where two lines of a link touch there is no ring between them, and the
-  text is over all of it. Where the page has no room around the text, above its first line, the ring is on
-  the ground. Where the text of a table is cut off (see [Known limits](#known-limits)), so are the ring
-  and the ground, and the marks of find and of the selection.
+- `Flow::paint` shows it while the view has the keyboard's focus, which its caller says: a ring around
+  each of its lines (`Theme::link_ring_width`, `Colors::link_ring`) and a ground in that
+  (`Colors::link_ground`), all rings before all grounds. So where two lines of a link touch there is no ring
+  between them, and the text is over all of it. Where the page has no room around the text, above its first
+  line, the ring is on the ground. Where the text of a table is cut off (see [Known limits](#known-limits)),
+  so are the ring and the ground, and the marks of find and of the selection.
 
 ## The GPUI element
 

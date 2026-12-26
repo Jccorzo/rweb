@@ -2483,3 +2483,54 @@ fn a_document_that_grows_from_nothing_starts_at_the_top() {
     assert_eq!(f.scroll_offset(), Lu::ZERO);
     assert_eq!(f.visible_blocks().start, 0);
 }
+
+// --- Another size ------------------------------------------------------------------------------
+
+/// All that is painted: the rectangles, and where each glyph is and its size.
+#[derive(Default)]
+struct Painted {
+    quads: Vec<(Rect, Color)>,
+    glyphs: Vec<(Lu, Lu, Lu)>,
+}
+
+impl Painter for Painted {
+    fn quad(&mut self, rect: Rect, color: Color) {
+        self.quads.push((rect, color));
+    }
+    fn glyph(&mut self, x: Lu, baseline: Lu, _: &Glyph, size: Lu, _: Color) {
+        self.glyphs.push((x, baseline, size));
+    }
+    fn image(&mut self, _: Rect, _: &str) {}
+}
+
+#[test]
+fn a_document_at_twice_the_size_is_the_same_twice_as_large() {
+    let struck = InlineSpan::Strikethrough(vec![InlineSpan::text("struck")]);
+    let doc = every_kind().block(DocBlock::paragraph([struck]));
+    let painted = |scale: i64| {
+        let mut f = Flow::new(harfrust_shaper(), Theme::default().scaled(scale, 1));
+        f.set_viewport(Lu::whole_px(800) * scale, Lu::whole_px(2000) * scale);
+        f.set_document(doc.clone());
+        assert!(f.step_link(true));
+        f.prepare();
+        let mut painted = Painted::default();
+        f.paint(&mut painted, true);
+        painted
+    };
+    let (one, two) = (painted(1), painted(2));
+    // An advance is a whole number of units at each size, and a column of a table one of pixels: that adds
+    // up along a line. Nothing does from line to line.
+    let across = |a: Lu, b: Lu| (a.0 * 2 - b.0).abs() < 4 * Lu::PER_PX;
+    let down = |a: Lu, b: Lu| (a.0 * 2 - b.0).abs() < 8;
+    assert_eq!(one.quads.len(), two.quads.len());
+    for ((a, color), (b, other)) in one.quads.iter().zip(&two.quads) {
+        assert_eq!(color, other);
+        let is_twice = across(a.x, b.x) && across(a.w, b.w) && down(a.y, b.y) && down(a.h, b.h);
+        assert!(is_twice, "{a:?} {b:?} {color:x?}");
+    }
+    assert_eq!(one.glyphs.len(), two.glyphs.len());
+    for (a, b) in one.glyphs.iter().zip(&two.glyphs) {
+        assert!(across(a.0, b.0) && down(a.1, b.1), "{a:?} {b:?}");
+        assert_eq!(a.2 * 2, b.2);
+    }
+}
