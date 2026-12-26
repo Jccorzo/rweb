@@ -9,6 +9,11 @@
 //! or a web surface and its scroll offset. Going back to a document puts the reader where they
 //! were; going back to an HTML page opens a surface scrolled where it was. Which engine shows
 //! an entry is decided again on every visit (the server may have changed what it serves).
+//!
+//! A clone shares the entries with what it was made of until one of the two changes, so to take one
+//! costs next to nothing, and one taken before says by [`PartialEq`] whether anything was changed since.
+
+use std::sync::Arc;
 
 use rweb_flow::fenwick::ScrollAnchor;
 use rweb_runtime::{PageId, TabId};
@@ -38,6 +43,15 @@ impl Engine {
     }
 }
 
+/// Where a page was scrolled to when it was left.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Place {
+    /// A page of the Rust engine.
+    Document(ScrollAnchor),
+    /// An HTML page.
+    Web(Scroll),
+}
+
 /// What last showed an entry.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Shown {
@@ -55,6 +69,9 @@ pub enum Shown {
         /// Where the page was scrolled to, last seen.
         scroll: Scroll,
     },
+    /// Nothing yet since the browser was started: an earlier run of it showed the page, and left it here.
+    /// Nobody was heard from in this one, so it counts as not shown but for the place.
+    Earlier(Place),
 }
 
 /// One visited address.
@@ -77,7 +94,7 @@ impl Entry {
     /// The engine that last showed it, if one did.
     pub fn engine(&self) -> Option<Engine> {
         match self.shown {
-            Shown::Nothing => None,
+            Shown::Nothing | Shown::Earlier(_) => None,
             Shown::Rust { .. } => Some(Engine::Rust),
             Shown::Web { .. } => Some(Engine::Web),
         }
@@ -95,6 +112,7 @@ impl Entry {
     pub fn scroll(&self) -> Option<ScrollAnchor> {
         match self.shown {
             Shown::Rust { scroll, .. } => scroll,
+            Shown::Earlier(Place::Document(anchor)) => Some(anchor),
             _ => None,
         }
     }
@@ -102,23 +120,70 @@ impl Entry {
     /// Where an HTML page was scrolled to, last seen (zero for the top).
     pub fn web_scroll(&self) -> Scroll {
         match self.shown {
-            Shown::Web { scroll } => scroll,
+            Shown::Web { scroll } | Shown::Earlier(Place::Web(scroll)) => scroll,
             _ => Scroll::default(),
+        }
+    }
+
+    /// Where it was scrolled to, last seen, whatever kind of page it is; `None` when that is not known.
+    pub fn place(&self) -> Option<Place> {
+        match self.shown {
+            Shown::Nothing => None,
+            Shown::Rust { scroll, .. } => scroll.map(Place::Document),
+            Shown::Web { scroll } => Some(Place::Web(scroll)),
+            Shown::Earlier(place) => Some(place),
         }
     }
 }
 
 /// The entries and the current one.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub struct History {
-    entries: Vec<Entry>,
+    entries: Arc<Vec<Entry>>,
     cursor: Option<usize>,
+}
+
+impl PartialEq for History {
+    fn eq(&self, other: &Self) -> bool {
+        let shared = Arc::ptr_eq(&self.entries, &other.entries);
+        self.cursor == other.cursor && (shared || self.entries == other.entries)
+    }
 }
 
 impl History {
     /// An empty history.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The history of a tab an earlier run of the browser left: its `pages`, oldest first, and where each
+    /// was scrolled to. The current one is the one at `cursor`, or the last one when there are not so many.
+    /// Of more than [`MAX_ENTRIES`] those around it are kept.
+    pub fn earlier(
+        pages: impl IntoIterator<Item = (Address, Option<Place>)>,
+        cursor: usize,
+    ) -> Self {
+        let entry = |(address, place): (Address, Option<Place>)| Entry {
+            address,
+            shown: place.map_or(Shown::Nothing, Shown::Earlier),
+        };
+        let mut entries: Vec<Entry> = pages.into_iter().map(entry).collect();
+        let Some(last) = entries.len().checked_sub(1) else {
+            return Self::default();
+        };
+        let cursor = cursor.min(last);
+        let excess = entries.len().saturating_sub(MAX_ENTRIES);
+        let before = excess.min(cursor.saturating_sub(MAX_ENTRIES / 2));
+        entries.drain(..before);
+        entries.truncate(MAX_ENTRIES);
+        Self {
+            entries: Arc::new(entries),
+            cursor: Some(cursor - before),
+        }
+    }
+
+    fn entries_mut(&mut self) -> &mut Vec<Entry> {
+        Arc::make_mut(&mut self.entries)
     }
 
     /// The entries, oldest first.
@@ -139,20 +204,19 @@ impl History {
     /// Adds `address` after the current entry, dropping the entries forward of it.
     pub fn push(&mut self, address: Address) {
         let keep = self.cursor.map_or(0, |c| c + 1);
-        self.entries.truncate(keep);
-        self.entries.push(Entry::new(address));
-        if self.entries.len() > MAX_ENTRIES {
-            let excess = self.entries.len() - MAX_ENTRIES;
-            self.entries.drain(..excess);
-        }
-        self.cursor = Some(self.entries.len() - 1);
+        let entries = self.entries_mut();
+        entries.truncate(keep);
+        entries.push(Entry::new(address));
+        let excess = entries.len().saturating_sub(MAX_ENTRIES);
+        entries.drain(..excess);
+        self.cursor = Some(entries.len() - 1);
     }
 
     /// Replaces the current entry's address (a redirect, a reload of something else), or adds
     /// one if there is none.
     pub fn replace(&mut self, address: Address) {
         match self.cursor {
-            Some(c) => self.entries[c] = Entry::new(address),
+            Some(c) => self.entries_mut()[c] = Entry::new(address),
             None => self.push(address),
         }
     }
@@ -161,7 +225,7 @@ impl History {
     /// ended there): what it shows is kept.
     pub fn landed(&mut self, address: Address) {
         if let Some(c) = self.cursor {
-            self.entries[c].address = address;
+            self.entries_mut()[c].address = address;
         }
     }
 
@@ -169,7 +233,7 @@ impl History {
     /// of the browser); the one before becomes current.
     pub fn discard_current(&mut self) {
         let Some(c) = self.cursor else { return };
-        self.entries.remove(c);
+        self.entries_mut().remove(c);
         self.cursor = match c {
             0 if self.entries.is_empty() => None,
             0 => Some(0),
@@ -181,7 +245,7 @@ impl History {
     /// each was scrolled to stays.
     pub fn without_pages(&self) -> Self {
         let mut left = self.clone();
-        for entry in &mut left.entries {
+        for entry in left.entries_mut() {
             if let Shown::Rust { page, .. } = &mut entry.shown {
                 *page = None;
             }
@@ -190,11 +254,12 @@ impl History {
     }
 
     /// Whether an entry on `origin` was shown: the user was there (an address that is loading
-    /// for the first time, or that failed, was not).
+    /// for the first time, or that failed, was not, nor one only an earlier run of the browser
+    /// showed).
     pub fn has_shown(&self, origin: &str) -> bool {
         self.entries
             .iter()
-            .any(|e| e.address.origin == origin && e.shown != Shown::Nothing)
+            .any(|e| e.address.origin == origin && e.engine().is_some())
     }
 
     /// Whether there is an entry before the current one.
@@ -222,7 +287,7 @@ impl History {
     /// scroll anchor it had is kept).
     pub fn shown_by(&mut self, tab: TabId, page: PageId) {
         if let Some(c) = self.cursor {
-            let e = &mut self.entries[c];
+            let e = &mut self.entries_mut()[c];
             let scroll = e.scroll();
             e.shown = Shown::Rust {
                 page: Some((tab, page)),
@@ -234,22 +299,25 @@ impl History {
     /// Records that the current entry is shown by a web surface (the offset it had is kept).
     pub fn shown_on_web(&mut self) {
         if let Some(c) = self.cursor {
-            let e = &mut self.entries[c];
+            let e = &mut self.entries_mut()[c];
             e.shown = Shown::Web {
                 scroll: e.web_scroll(),
             };
         }
     }
 
+    /// The index of the entry that `page` of runtime tab `tab` shows, if one does.
+    pub fn entry_of(&self, tab: TabId, page: PageId) -> Option<usize> {
+        let shows = |e: &Entry| e.page() == Some((tab, page));
+        self.entries.iter().rposition(shows)
+    }
+
     /// Records the scroll anchor of the document `page` of runtime tab `tab` shows, on the
     /// entry that page shows (if any still does).
     pub fn note_scroll(&mut self, tab: TabId, page: PageId, anchor: ScrollAnchor) {
-        if let Some(e) = self
-            .entries
-            .iter_mut()
-            .rev()
-            .find(|e| e.page() == Some((tab, page)))
-            && let Shown::Rust { scroll, .. } = &mut e.shown
+        if let Some(at) = self.entry_of(tab, page)
+            && self.entries[at].scroll() != Some(anchor)
+            && let Shown::Rust { scroll, .. } = &mut self.entries_mut()[at].shown
         {
             *scroll = Some(anchor);
         }
@@ -258,7 +326,9 @@ impl History {
     /// Records the scroll offset of the HTML page the current entry shows.
     pub fn note_web_scroll(&mut self, offset: Scroll) {
         if let Some(c) = self.cursor
-            && let Shown::Web { scroll } = &mut self.entries[c].shown
+            && let Shown::Web { scroll } = self.entries[c].shown
+            && scroll != offset
+            && let Shown::Web { scroll } = &mut self.entries_mut()[c].shown
         {
             *scroll = offset;
         }
@@ -390,6 +460,81 @@ mod tests {
         // The page of another tab takes the place over when it shows the entry.
         left.shown_by(TabId(2), PageId(1));
         assert_eq!(left.current().unwrap().scroll(), Some(anchor));
+    }
+
+    #[test]
+    fn a_page_an_earlier_run_showed_has_its_place_and_counts_as_not_shown() {
+        let anchor = ScrollAnchor {
+            block: 3,
+            offset: Lu::whole_px(7),
+        };
+        let offset = Scroll { x: 1.0, y: 300.0 };
+        let places = [
+            Some(Place::Document(anchor)),
+            Some(Place::Web(offset)),
+            None,
+        ];
+        let pages = ["/doc", "/html", "/never-came"].map(a);
+        let mut h = History::earlier(pages.into_iter().zip(places), 1);
+        assert_eq!((h.cursor(), h.entries().len()), (Some(1), 3));
+        assert!(!h.has_shown("https://a.test"));
+        assert!(
+            h.entries()
+                .iter()
+                .all(|e| e.engine().is_none() && e.page().is_none())
+        );
+        let kept: Vec<_> = h.entries().iter().map(Entry::place).collect();
+        assert_eq!(kept, places);
+        // What shows it takes the place over, if it is of its kind.
+        h.shown_on_web();
+        assert_eq!(h.current().unwrap().web_scroll(), offset);
+        assert!(h.has_shown("https://a.test"));
+        h.go(-1);
+        h.shown_by(TabId(1), PageId(1));
+        assert_eq!(h.current().unwrap().scroll(), Some(anchor));
+        h.shown_on_web();
+        assert_eq!(h.current().unwrap().web_scroll(), Scroll::default());
+    }
+
+    #[test]
+    fn an_earlier_history_is_bounded_around_its_current_page() {
+        let of = |n: usize, cursor: usize| {
+            let h = History::earlier((0..n).map(|i| (a(&format!("/{i}")), None)), cursor);
+            assert_eq!(h.entries().len(), n.min(MAX_ENTRIES), "{n} {cursor}");
+            h.current().map(|e| e.address.path.clone())
+        };
+        assert_eq!(of(0, 0), None);
+        assert_eq!(of(0, 9), None);
+        for n in [1, 2, MAX_ENTRIES, MAX_ENTRIES + 1, 5 * MAX_ENTRIES] {
+            for cursor in 0..n {
+                assert_eq!(of(n, cursor), Some(format!("/{cursor}")), "{n}");
+            }
+            assert_eq!(of(n, usize::MAX), Some(format!("/{}", n - 1)));
+        }
+    }
+
+    #[test]
+    fn a_clone_is_the_same_until_something_changes() {
+        let mut h = History::new();
+        h.push(a("/1"));
+        h.shown_by(TabId(1), PageId(1));
+        h.note_scroll(TabId(1), PageId(1), ScrollAnchor::default());
+        let before = h.clone();
+        // What says nothing new copies nothing.
+        h.note_scroll(TabId(1), PageId(1), ScrollAnchor::default());
+        h.note_web_scroll(Scroll { x: 0.0, y: 9.0 });
+        assert!(Arc::ptr_eq(&h.entries, &before.entries));
+        h.push(a("/2"));
+        assert_ne!(h, before);
+        assert_eq!(before.entries().len(), 1);
+        h.go(-1);
+        assert_ne!(h, before);
+        // What says the same is the same, whoever made it.
+        let mut again = History::new();
+        again.push(a("/1"));
+        again.shown_by(TabId(1), PageId(1));
+        again.note_scroll(TabId(1), PageId(1), ScrollAnchor::default());
+        assert_eq!(again, before);
     }
 
     #[test]

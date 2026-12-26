@@ -58,6 +58,8 @@
 //! [`MobileStageMode`] shows. What is drawn, whose web view shows, what is fetched ahead for the pointer, what
 //! find looks through and what may be read across squares all follow it.
 
+mod described;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -67,6 +69,8 @@ use crate::bsp::{
 };
 use crate::tab::PageLink;
 use crate::web::TabKey;
+
+pub use described::{Described, DescribedDesk, DescribedTab, MAX_DESCRIBED};
 
 /// How many desks a window starts with.
 pub const DEFAULT_DESKS: usize = 3;

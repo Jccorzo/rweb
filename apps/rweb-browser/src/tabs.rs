@@ -23,6 +23,7 @@
 
 mod asking;
 mod comparing;
+mod described;
 mod elsewhere;
 mod goes;
 mod typed;
@@ -46,6 +47,7 @@ use crate::web::{TabKey, WebProfile, WebSurfaces};
 
 pub use asking::{Chip, ChipState, Followed, Launched, NotLaunched, Place};
 pub use comparing::{Quotable, Quotes, ToCompare};
+pub use described::Holds;
 pub use elsewhere::{Elsewhere, Offer};
 pub use goes::{Extent, Goes, Had};
 pub use typed::{Opens, says_instead};
