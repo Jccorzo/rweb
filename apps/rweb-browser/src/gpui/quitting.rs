@@ -113,6 +113,8 @@ impl BrowserWindow {
                 window.dispatch_action(Box::new(Cancel), cx);
             }
             self.set_overlay(Some(Overlay::Quit), cx);
+            // It says what is there at the next start, and that is of the disk as it is now.
+            self.write_session(cx);
         }
         // Nobody would see it in a window that is put away.
         window.activate_window();

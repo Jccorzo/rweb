@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use rweb_browser::desks::{Described, Desks, DockEdge, NARROW_PX};
-use rweb_browser::gpui::{Back, Reload};
+use rweb_browser::gpui::{Back, Reload, WRITE_AGAIN_AFTER};
 use rweb_browser::providers::{ProviderId, ProviderRegistry, SecretLookup};
 use rweb_browser::session::from_text;
 use rweb_browser::session_file::{FILE, SessionFile};
@@ -1241,11 +1241,97 @@ async fn a_file_that_cannot_be_written_changes_nothing_for_the_window(test: &mut
     on.has_long("/a");
     let tab = visit(&h, cx, "/a").await;
     pass(cx, WRITE_AFTER);
-    // The next change tries again.
+    // The next change tries again, as soon as another one would.
     std::fs::remove_file(&on.folder.0).unwrap();
     stage(&h, cx, StageMove::ToggleLock(tab));
     pass(cx, WRITE_AFTER);
     assert_eq!(on.folder.says().unwrap().len(), 1);
+    quit(now, h);
+}
+
+/// The disk was full for a while, and the user leaves the window as it is.
+#[gpui_kit::test]
+async fn what_could_not_be_written_is_tried_again_by_itself(test: &mut TestAppContext) {
+    let on = Computer::new(Folder::new("again"));
+    let (mut now, h) = on.run(test);
+    let cx = &mut now;
+    leave_composer(&h, cx);
+    on.has_long("/a");
+    visit(&h, cx, "/a").await;
+    std::fs::remove_dir_all(&on.folder.0).unwrap();
+    std::fs::write(&on.folder.0, "").unwrap();
+    pass(cx, WRITE_AFTER);
+    // More than once, if it must.
+    pass(cx, WRITE_AGAIN_AFTER);
+    pass(cx, WRITE_AGAIN_AFTER - Duration::from_millis(1));
+    std::fs::remove_file(&on.folder.0).unwrap();
+    std::fs::create_dir(&on.folder.0).unwrap();
+    cx.run_until_parked();
+    assert_eq!(on.folder.text(), None, "not all the time");
+    pass(cx, Duration::from_millis(1));
+    assert_eq!(on.folder.says().expect("it is written").len(), 1);
+    // That was it.
+    on.folder.write("touched");
+    pass(cx, WRITE_AGAIN_AFTER * 10);
+    assert_eq!(on.folder.text().as_deref(), Some("touched"));
+    quit(now, h);
+}
+
+/// What it says below the question is of the disk as it is then, also for what changed a moment ago.
+#[gpui_kit::test]
+async fn what_is_open_is_written_as_the_question_comes_up(test: &mut TestAppContext) {
+    let left = one_desk(&[tab_at("/a", 0), tab_at("/b", 0)], 1);
+    let on = Computer::new(Folder::new("asks").with(&left));
+    on.has_long("/a");
+    let (mut now, h) = on.run(test);
+    let cx = &mut now;
+    let [a, b] = all_tabs(&h, cx)[..] else {
+        panic!()
+    };
+    comes(&h, cx, a).await;
+    let blocks = |is_blocked: bool| {
+        let _ = std::fs::remove_dir_all(&on.folder.0);
+        let _ = std::fs::remove_file(&on.folder.0);
+        match is_blocked {
+            true => std::fs::write(&on.folder.0, "").unwrap(),
+            false => std::fs::create_dir(&on.folder.0).unwrap(),
+        }
+    };
+    let says = |h: &Harness, cx: &mut TestAppContext| {
+        // As the window has it, with no other reason for a frame.
+        cx.run_until_parked();
+        let there = cx.update_window(h.window, |_, w, _| {
+            w.find("quit").description().map(str::to_owned)
+        });
+        there.unwrap().expect("it says something")
+    };
+    let is_locked = |on: &Computer, tab: usize| on.folder.says().unwrap().desks[0].tabs[tab].locked;
+    const AGAIN: &str = "They open again the next time you start rweb.";
+    const FAILING: &str = "They may not open again: what is open could not be saved.";
+
+    // No time passes in all of this. By its command, and with the window.
+    blocks(false);
+    stage(&h, cx, StageMove::ToggleLock(a));
+    assert_eq!(on.folder.text(), None);
+    h.press(cx, "secondary-q", 1);
+    assert_eq!(says(&h, cx), AGAIN);
+    assert!(is_locked(&on, 0) && !is_locked(&on, 1));
+    h.press(cx, "escape", 1);
+    blocks(true);
+    stage(&h, cx, StageMove::ToggleLock(b));
+    assert!(!close(&h, cx));
+    assert_eq!(says(&h, cx), FAILING);
+    h.press(cx, "escape", 1);
+    // There is room again, and the user asks again.
+    blocks(false);
+    h.press(cx, "secondary-q", 1);
+    assert_eq!(says(&h, cx), AGAIN);
+    assert!(is_locked(&on, 0) && is_locked(&on, 1));
+    // While it asks, what changes is written as it always is.
+    stage(&h, cx, StageMove::ToggleLock(b));
+    h.press(cx, "secondary-q", 1);
+    pass(cx, WRITE_AFTER);
+    assert!(!is_locked(&on, 1));
     quit(now, h);
 }
 

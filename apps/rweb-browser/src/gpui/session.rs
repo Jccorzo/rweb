@@ -6,8 +6,14 @@
 //! it does not have, whatever changes meanwhile. What changed with no frame after it is found when the
 //! browser quits.
 //!
+//! A write that failed is tried again after some time, also when nothing changes: there may be room on the
+//! disk by then. And what is open is written at once as the user is asked whether to quit, for they are told
+//! whether it is there at the next start ([`BrowserWindow::keeps`]), and that is known only then.
+//!
 //! Of the tabs that were left those on screen load at once, and each of the others when a move of the stage
 //! brings it there ([`BrowserWindow::apply_stage`]). A window that was given no file keeps nothing.
+
+use std::time::Duration;
 
 use gpui_kit::{App, Context, Task, Window};
 
@@ -19,13 +25,24 @@ use crate::session_file::SessionFile;
 use crate::tabs::Holds;
 use crate::window_file::{WRITE_AFTER, complain};
 
+/// How long after a write that failed the next one is tried, where nothing changes.
+pub const WRITE_AGAIN_AFTER: Duration = Duration::from_secs(15);
+
 /// What a window has whose tabs are there again at the next start.
 pub(super) struct Session {
     file: SessionFile,
     /// What was open when that was looked at last.
     seen: Described<Holds>,
-    /// The wait for the next write, once something changed.
-    wait: Option<Task<()>>,
+    /// The wait for the next write, while there is one.
+    wait: Option<Wait>,
+}
+
+/// What the file is written after.
+enum Wait {
+    /// Something changed.
+    Changed { _task: Task<()> },
+    /// It could not be written.
+    Failed { _task: Task<()> },
 }
 
 impl BrowserWindow {
@@ -94,22 +111,26 @@ impl BrowserWindow {
         if !self.keep_session(cx) {
             return;
         }
-        let Some(session) = self.session.as_mut().filter(|s| s.wait.is_none()) else {
-            return;
-        };
-        session.wait = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(WRITE_AFTER).await;
-            let _ = this.update(cx, |w, cx| {
-                // It may be something else again since the last frame.
-                w.keep_session(cx);
-                w.write_session(cx);
-            });
-        }));
+        if let Some(session) = &mut self.session
+            && !matches!(session.wait, Some(Wait::Changed { .. }))
+        {
+            let _task = Self::write_after(WRITE_AFTER, cx);
+            session.wait = Some(Wait::Changed { _task });
+        }
     }
 
-    /// Has the file written, away from the window's thread. What the window says of that may be another thing
-    /// then.
-    fn write_session(&mut self, cx: &mut Context<Self>) {
+    fn write_after(time: Duration, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(time).await;
+            let _ = this.update(cx, |w, cx| w.write_session(cx));
+        })
+    }
+
+    /// Has the file written with what is open now, away from the window's thread. What the window says of that
+    /// may be another thing then.
+    pub(super) fn write_session(&mut self, cx: &mut Context<Self>) {
+        // It may be something else again since the last frame.
+        self.keep_session(cx);
         let Some(session) = &mut self.session else {
             return;
         };
@@ -120,11 +141,25 @@ impl BrowserWindow {
             file.is_failing()
         });
         cx.spawn(async move |this, cx| {
-            if written.await != was_failing {
-                let _ = this.update(cx, |_, cx| cx.notify());
-            }
+            let is_failing = written.await;
+            let _ = this.update(cx, |w, cx| {
+                if is_failing {
+                    w.write_session_again(cx);
+                }
+                if is_failing != was_failing {
+                    cx.notify();
+                }
+            });
         })
         .detach();
+    }
+
+    /// Has the file written again in some time, unless it is anyway: it could not be written.
+    fn write_session_again(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = self.session.as_mut().filter(|s| s.wait.is_none()) {
+            let _task = Self::write_after(WRITE_AGAIN_AFTER, cx);
+            session.wait = Some(Wait::Failed { _task });
+        }
     }
 
     /// What it keeps of the tabs there are, as every frame says that asks whether to quit.
