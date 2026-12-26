@@ -52,6 +52,11 @@
 //! there, on the same side of the same squares and with the same share of the room, unless a square is on
 //! the stage that was not then: that may stand in its place.
 //!
+//! # Another window with the same desks
+//!
+//! [`Desks::described`] says what there is without a key, so that it can be kept, and [`Desks::have_again`]
+//! has desks that are what was described, or as near to that as desks can be.
+//!
 //! # What is on screen
 //!
 //! [`Desks::on_screen`]: the squares of the desk in front, and in a narrow window only those its
@@ -1310,10 +1315,14 @@ impl Desks {
         if desk.squares().len() > 1 {
             desk.before = None;
         }
-        // What a narrow window shows now is where the next move starts from.
+        self.note_first();
+        Ok(effects)
+    }
+
+    /// What a narrow window shows now is where the next move starts from.
+    fn note_first(&mut self) {
         let shown = self.is_narrow().then(|| self.on_screen());
         self.current_mut().first = shown.and_then(|shown| shown.first().copied());
-        Ok(effects)
     }
 
     fn current_mut(&mut self) -> &mut Desk {
@@ -1410,7 +1419,7 @@ mod tests {
     const STAGE: TileRect = TileRect::new(0.0, 0.0, 1000.0, 600.0);
 
     /// Makes a move that is made, and checks what always holds after it.
-    fn go(desks: &mut Desks, mv: StageMove) -> Vec<StageEffect> {
+    pub(super) fn go(desks: &mut Desks, mv: StageMove) -> Vec<StageEffect> {
         let name = format!("{mv:?}");
         let effects = desks.apply(mv);
         holds(desks);
@@ -1424,7 +1433,7 @@ mod tests {
     }
 
     /// A desk whose stage has squares 1 to `n`, opened one after the other, the last one active.
-    fn with_squares(n: TabKey) -> Desks {
+    pub(super) fn with_squares(n: TabKey) -> Desks {
         let mut desks = Desks::new();
         for _ in 1..n {
             go(&mut desks, StageMove::Open { beside: None });
@@ -1487,7 +1496,7 @@ mod tests {
         StageMove::MoveToDesk { tab, desk }
     }
 
-    fn reopen(desk: usize, index: usize, locked: bool) -> StageMove {
+    pub(super) fn reopen(desk: usize, index: usize, locked: bool) -> StageMove {
         StageMove::Reopen {
             desk,
             index,
@@ -1508,7 +1517,7 @@ mod tests {
     }
 
     /// What the module documentation says always holds.
-    fn holds(desks: &Desks) {
+    pub(super) fn holds(desks: &Desks) {
         assert!((DEFAULT_DESKS..=MAX_DESKS).contains(&desks.all().len()));
         assert!(!desks.current().is_empty());
         let mut seen = BTreeSet::new();
@@ -1543,6 +1552,26 @@ mod tests {
         assert_eq!(layout.rects.len(), shown.len());
         assert!(shown.iter().all(|t| layout.rects.contains_key(t)));
         assert!(shown.is_empty() || shown.contains(&active(desks)));
+    }
+
+    /// The keys of the tabs, by desk and place.
+    pub(super) fn keys(desks: &Desks) -> Vec<Vec<TabKey>> {
+        desks.all().iter().map(|d| d.tabs().collect()).collect()
+    }
+
+    /// Desks made of what `desks` are described as are the same, but for their keys, and hold together.
+    pub(super) fn are_had_again(desks: &Desks) {
+        let described = desks.described();
+        let mut again = Desks::new();
+        let was_in = again.have_again(described.clone(), || 0);
+        holds(&again);
+        assert_eq!(was_in, keys(desks), "each tab has what was in it");
+        let mut same = again.described();
+        let tabs = same.desks.iter_mut().flat_map(|desk| &mut desk.tabs);
+        for (tab, was_in) in tabs.zip(was_in.into_iter().flatten()) {
+            tab.holds = was_in;
+        }
+        assert_eq!(same, described);
     }
 
     #[test]
@@ -2631,6 +2660,7 @@ mod tests {
                     continue;
                 };
                 holds(&desks);
+                are_had_again(&desks);
                 // It takes long, and what comes next is much like this.
                 if made % 16 == 0 {
                     comes_back(&desks);
