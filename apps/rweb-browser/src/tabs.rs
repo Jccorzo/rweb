@@ -358,10 +358,9 @@ impl Tabs {
     }
 
     /// Closes tab `index` (its runtime tab and everything it held go, but for what it takes to have it
-    /// again, [`Tabs::to_reopen`]). If it was active, the next
-    /// square on the stage is, and with no other square there the tab to its right, else the one
-    /// before ([`StageMove::Close`]); the last tab closed leaves an empty one. Returns whether
-    /// `index` was a tab.
+    /// again, [`Tabs::to_reopen`]). If it was active, the next square on the stage is, and with no other
+    /// square there what was on it before ([`StageMove::Close`]); the last tab closed leaves an empty
+    /// one. Returns whether `index` was a tab.
     pub fn close(&mut self, index: usize) -> bool {
         let tab = self.id(index);
         tab.is_some_and(|tab| self.apply(StageMove::Close(tab)).is_ok())
