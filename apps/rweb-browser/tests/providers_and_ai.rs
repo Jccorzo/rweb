@@ -1179,7 +1179,7 @@ fn is_shut(w: &mut Asking, tab: TabKey) {
     }
     assert_eq!(w.tabs.same_question(tab), None);
     assert_eq!(w.tabs.elsewhere(tab, &w.registry), Elsewhere::Locked);
-    let (query, question) = ("4711".to_owned(), "How much?".to_owned());
+    let (query, question) = ("94711".to_owned(), "How much?".to_owned());
     for offer in [
         Offer::Search {
             with: ProviderId::DuckDuckGo,
@@ -1202,9 +1202,9 @@ fn is_shut(w: &mut Asking, tab: TabKey) {
 fn a_locked_square_is_not_read_by_any_way_in() {
     // What a page says, where it is, and what was looked for have the number in them.
     let mut w = Asking::new();
-    let bank = w.page("/bank-4711", "Balance 4711 EUR");
-    w.has("/find", "Results for 4711", &[]);
-    let results = w.visit("/find?q=4711");
+    let bank = w.page("/bank-94711", "Balance 94711 EUR");
+    w.has("/find", "Results for 94711", &[]);
+    let results = w.visit("/find?q=94711");
     let talk = w.talk(ProviderId::Local);
     w.page("/hats", "a felt hat");
     for tab in [bank, results] {
@@ -1215,18 +1215,18 @@ fn a_locked_square_is_not_read_by_any_way_in() {
     assert_eq!(w.follow_up(talk, "Which hat?", "The felt one."), [0; 0]);
     let sent = w.sent_since(0);
     assert!(sent.contains("a felt hat"), "{sent}");
-    for part in ["4711", "bank", "find"] {
+    for part in ["94711", "bank", "find"] {
         assert!(!sent.contains(part), "{part}: {sent}");
     }
 
     // Conversations that were told of it before it was locked: two that were asked the same, and one
     // whose service never got the question.
     let mut w = Asking::new();
-    let bank = w.page("/bank", "Balance 4711 EUR");
-    let prompt = w.passage(bank, "Balance 4711 EUR");
+    let bank = w.page("/bank", "Balance 94711 EUR");
+    let prompt = w.passage(bank, "Balance 94711 EUR");
     let told = [ProviderId::Local, ProviderId::ChatGpt].map(|id| {
         let tab = w.talk(id);
-        w.ask(tab, prompt.clone(), "It is 4711 EUR.");
+        w.ask(tab, prompt.clone(), "It is 94711 EUR.");
         tab
     });
     let waits = w.talk(ProviderId::Claude);
@@ -1271,7 +1271,7 @@ fn a_locked_square_is_not_read_by_any_way_in() {
     assert_eq!(w.service.asked().len(), before + 1);
     let sent = w.sent_since(before);
     assert!(sent.contains("What is open?"), "{sent}");
-    for part in ["4711", "bank", "How much", "Explain"] {
+    for part in ["94711", "bank", "How much", "Explain"] {
         assert!(!sent.contains(part), "{part}: {sent}");
     }
 }
@@ -1540,7 +1540,7 @@ fn what_is_said_to_go_with_a_question_is_what_goes() {
     use Ends::{Answered, Failed, Stopped};
     let mut w = Asking::away();
     let host = w.site.origin.strip_prefix("http://").unwrap().to_owned();
-    let bank = w.page("/bank?id=1", "Balance 4711 EUR");
+    let bank = w.page("/bank?id=1", "Balance 94711 EUR");
     let hats = w.page("/hats", "a felt hat");
     let tab = w.talk(ProviderId::ChatGpt);
     let page = |path: &str| Had::Page(format!("{host}{path}"));
@@ -1549,7 +1549,7 @@ fn what_is_said_to_go_with_a_question_is_what_goes() {
         notes: Notes::default(),
         texts: vec![
             ("a felt hat", page("/hats")),
-            ("Balance 4711 EUR", page("/bank")),
+            ("Balance 94711 EUR", page("/bank")),
             ("At noon, they say", Had::Conversation("When is it?".into())),
         ],
         answered: String::new(),
@@ -1726,7 +1726,7 @@ fn what_a_service_may_have_is_not_said_to_have_stayed_here() {
         (network(Certificate), Has::Not),
     ] {
         let mut w = Asking::away();
-        let page = w.page("/bank", "Balance 4711 EUR");
+        let page = w.page("/bank", "Balance 94711 EUR");
         let talk = w.talk(ProviderId::ChatGpt);
         assert_eq!(w.press(talk, page), ChipState::Goes);
         let had = |w: &Asking| w.tabs.chips(talk, &[])[0].had;
@@ -1756,7 +1756,7 @@ fn what_a_service_may_have_is_not_said_to_have_stayed_here() {
         // Once it answers it has it.
         w.go(StageMove::ToggleLock(page));
         let ask = w.tabs.retry(talk, &Keys).unwrap();
-        w.hear(talk, ask, "4711 EUR.");
+        w.hear(talk, ask, "94711 EUR.");
         assert_eq!(had(&w), Has::Yes);
     }
 }
@@ -1934,9 +1934,9 @@ fn the_empty_field_says_what_enter_asks() {
 #[test]
 fn nothing_of_a_page_goes_over_the_internet_that_was_not_picked() {
     // What a page says, and where it is.
-    const OF_PAGES: [&str; 4] = ["4711", "/bank", "felt", "/hats"];
+    const OF_PAGES: [&str; 4] = ["94711", "/bank", "felt", "/hats"];
     let mut w = Asking::away();
-    let bank = w.page("/bank", "Balance 4711 EUR");
+    let bank = w.page("/bank", "Balance 94711 EUR");
     let hats = w.page("/hats", "a felt hat");
     let [talk, here] = [ProviderId::ChatGpt, ProviderId::Local].map(|id| {
         let tab = w.talk(id);
@@ -1974,7 +1974,7 @@ fn nothing_of_a_page_goes_over_the_internet_that_was_not_picked() {
 #[test]
 fn what_was_picked_goes_with_each_question_of_that_conversation() {
     let mut w = Asking::away();
-    let bank = w.page("/bank", "Balance 4711 EUR");
+    let bank = w.page("/bank", "Balance 94711 EUR");
     let hats = w.page("/hats", "a felt hat");
     let talk = w.talk(ProviderId::ChatGpt);
     assert_eq!(w.press(talk, hats), ChipState::Goes);
@@ -1983,7 +1983,7 @@ fn what_was_picked_goes_with_each_question_of_that_conversation() {
     let last = |w: &Asking| {
         let asked = w.service.asked().pop().unwrap().body["messages"].clone();
         let last = asked.as_array().unwrap().last().unwrap()["content"].to_string();
-        ["a felt hat", "4711"].map(|part| last.matches(part).count())
+        ["a felt hat", "94711"].map(|part| last.matches(part).count())
     };
     for question in ["Which?", "And?"] {
         w.follow_up(talk, question, "The hat.");
@@ -2068,25 +2068,25 @@ fn a_pick_is_of_the_page_that_was_there() {
     // What the square shows next is another page, also when only what its address asks for is another: its
     // chip has its name, and nobody pressed that.
     for path in ["/hats?all=2", "/bank"] {
-        w.go_to(page, path, "Balance 4711 EUR");
+        w.go_to(page, path, "Balance 94711 EUR");
         assert_eq!(w.state(talk, page), ChipState::Unpicked, "{path}");
         let chips = w.tabs.chips(talk, &[]);
         assert!(chips[0].title.ends_with(path), "{chips:?}");
         w.follow_up(talk, "What is open?", "I cannot say.");
     }
     let sent = w.sent_since(0);
-    assert!(!sent.contains("4711"), "{sent}");
+    assert!(!sent.contains("94711"), "{sent}");
     // While one is on its way it is the one before that is there, that is named, and that goes.
     w.go_to(page, "/hats?all=1", "a felt hat");
     assert_eq!(w.state(talk, page), ChipState::Goes, "that one was picked");
-    let (nav, hold) = w.on_its_way(page, "/bank", "Balance 4711 EUR");
+    let (nav, hold) = w.on_its_way(page, "/bank", "Balance 94711 EUR");
     assert_eq!(w.state(talk, page), ChipState::Goes);
     assert!(w.tabs.chips(talk, &[])[0].title.ends_with("/hats?all=1"));
     let before = w.service.asked().len();
     w.follow_up(talk, "What is open?", "A hat.");
     let sent = w.sent_since(before);
     assert!(
-        sent.contains("a felt hat") && !sent.contains("4711"),
+        sent.contains("a felt hat") && !sent.contains("94711"),
         "{sent}"
     );
     drop(hold);
@@ -2100,7 +2100,7 @@ fn a_pick_is_of_the_page_that_was_there() {
     assert_eq!(state, ChipState::Unpicked);
     w.go_to(page, "/hats?all=1", "a felt hat");
     assert_eq!(w.state(talk, page), ChipState::Goes, "it is what was named");
-    let state = w.press_drawn(talk, page, comes("/bank", "Balance 4711 EUR"));
+    let state = w.press_drawn(talk, page, comes("/bank", "Balance 94711 EUR"));
     assert_eq!(state, ChipState::Unpicked);
     w.go_to(page, "/hats?all=1", "a felt hat");
     assert_eq!(w.state(talk, page), ChipState::Unpicked, "it was taken out");
@@ -2109,7 +2109,7 @@ fn a_pick_is_of_the_page_that_was_there() {
         w.press(talk, page);
     };
     assert_eq!(w.press_drawn(talk, page, twice), ChipState::Goes);
-    w.go_to(page, "/bank", "Balance 4711 EUR");
+    w.go_to(page, "/bank", "Balance 94711 EUR");
     // Taking the square out takes out every page of it.
     assert_eq!(w.press(talk, page), ChipState::Goes);
     assert_eq!(w.press(talk, page), ChipState::Unpicked);
@@ -2120,7 +2120,7 @@ fn a_pick_is_of_the_page_that_was_there() {
 #[test]
 fn a_lock_wins_over_a_pick() {
     let mut w = Asking::away();
-    let bank = w.page("/bank", "Balance 4711 EUR");
+    let bank = w.page("/bank", "Balance 94711 EUR");
     let talk = w.talk(ProviderId::ChatGpt);
     assert_eq!(w.press(talk, bank), ChipState::Goes);
     // Put on after the chip was pressed it takes the page out of the next request.
@@ -2130,7 +2130,7 @@ fn a_lock_wins_over_a_pick() {
     w.follow_up(talk, "How much?", "I cannot say.");
     let sent = w.sent_since(0);
     assert!(sent.contains("How much?"), "{sent}");
-    assert!(!sent.contains("4711") && !sent.contains("bank"), "{sent}");
+    assert!(!sent.contains("94711") && !sent.contains("bank"), "{sent}");
     // Taken off the page goes, as it was picked: a press on what is locked changes nothing.
     w.go(StageMove::ToggleLock(bank));
     assert_eq!(w.state(talk, bank), ChipState::Goes);
@@ -2145,7 +2145,7 @@ fn a_lock_wins_over_a_pick() {
 #[test]
 fn what_is_not_picked_any_more_goes_with_no_question_that_waited() {
     let mut w = Asking::away();
-    let bank = w.page("/bank", "Balance 4711 EUR");
+    let bank = w.page("/bank", "Balance 94711 EUR");
     let talk = w.talk(ProviderId::ChatGpt);
     w.press(talk, bank);
     let no_key = w.tabs.follow_up(talk, "How much?", &NoKeys);
@@ -2176,24 +2176,24 @@ fn what_is_not_picked_any_more_goes_with_no_question_that_waited() {
     w.press(talk, bank);
     refuses(&mut w);
     assert!(w.service.asked().is_empty());
-    w.go_to(bank, "/bank", "Balance 4711 EUR");
+    w.go_to(bank, "/bank", "Balance 94711 EUR");
     w.press(talk, bank);
     let ask = w.tabs.retry(talk, &Keys).unwrap();
-    w.hear(talk, ask, "4711 EUR.");
-    assert!(w.sent_since(0).contains("Balance 4711 EUR"));
+    w.hear(talk, ask, "94711 EUR.");
+    assert!(w.sent_since(0).contains("Balance 94711 EUR"));
     // Its service has that from then on, and gets it with every question.
     w.press(talk, bank);
     w.follow_up(talk, "And?", "Still.");
     let sent = w.sent_since(1);
-    assert_eq!(sent.matches("Balance 4711 EUR").count(), 1, "{sent}");
+    assert_eq!(sent.matches("Balance 94711 EUR").count(), 1, "{sent}");
 }
 
 #[test]
 fn what_a_conversation_was_told_of_goes_only_when_that_is_picked_too() {
     let mut w = Asking::away();
-    let bank = w.page("/bank", "Balance 4711 EUR");
+    let bank = w.page("/bank", "Balance 94711 EUR");
     let here = w.talk(ProviderId::Local);
-    w.follow_up(here, "How much?", "It is 4711 EUR.");
+    w.follow_up(here, "How much?", "It is 94711 EUR.");
     let talk = w.talk(ProviderId::ChatGpt);
     let sent = |w: &mut Asking| {
         let before = w.service.asked().len();
@@ -2205,18 +2205,18 @@ fn what_a_conversation_was_told_of_goes_only_when_that_is_picked_too() {
     for _ in 0..2 {
         assert_eq!(w.press(talk, here), ChipState::HoldsUnpicked);
     }
-    assert!(!sent(&mut w).contains("4711"));
+    assert!(!sent(&mut w).contains("94711"));
     // With the page it can be picked, and goes with it, and not without.
     assert_eq!(w.press(talk, bank), ChipState::Goes);
     assert_eq!(w.state(talk, here), ChipState::Unpicked);
     let of_page = sent(&mut w);
-    assert!(of_page.contains("Balance 4711 EUR") && !of_page.contains("It is 4711 EUR."));
+    assert!(of_page.contains("Balance 94711 EUR") && !of_page.contains("It is 94711 EUR."));
     assert_eq!(w.press(talk, here), ChipState::Goes);
-    assert!(sent(&mut w).contains("It is 4711 EUR."));
+    assert!(sent(&mut w).contains("It is 94711 EUR."));
     assert_eq!(w.press(talk, bank), ChipState::Unpicked);
     assert_eq!(w.state(talk, here), ChipState::HoldsUnpicked);
     let nothing = sent(&mut w);
-    assert!(!nothing.contains("4711"), "{nothing}");
+    assert!(!nothing.contains("94711"), "{nothing}");
     // Of another page of that square, too: it is what the other one was told that counts.
     w.go_to(bank, "/hats", "a felt hat");
     assert_eq!(w.press(talk, bank), ChipState::Goes);
@@ -2227,12 +2227,12 @@ fn what_a_conversation_was_told_of_goes_only_when_that_is_picked_too() {
     w.ask(here, AiPrompt::new("When?"), "At noon.");
     let talk = w.talk(ProviderId::ChatGpt);
     assert_eq!(w.press(talk, here), ChipState::Goes);
-    w.page("/bank", "Balance 4711 EUR");
+    w.page("/bank", "Balance 94711 EUR");
     w.leave_out(here, talk);
-    w.follow_up(here, "How much?", "It is 4711 EUR.");
+    w.follow_up(here, "How much?", "It is 94711 EUR.");
     assert_eq!(w.state(talk, here), ChipState::HoldsUnpicked);
     w.follow_up(talk, "What is open?", "I cannot say.");
-    assert!(!w.sent_since(2).contains("4711"));
+    assert!(!w.sent_since(2).contains("94711"));
 }
 
 #[test]
@@ -2262,8 +2262,8 @@ fn what_a_conversation_said_itself_need_not_be_picked_for_it() {
     // With the page every passage of it is picked, but none of what the square shows next.
     w.press(talk, hats);
     assert_eq!(w.state(talk, here), ChipState::Goes);
-    w.go_to(hats, "/bank", "Balance 4711 EUR");
-    let of_bank = w.passage(hats, "Balance 4711");
+    w.go_to(hats, "/bank", "Balance 94711 EUR");
+    let of_bank = w.passage(hats, "Balance 94711");
     w.ask(here, of_bank, "It is little.");
     assert_eq!(w.state(talk, here), ChipState::HoldsUnpicked);
 }
@@ -2271,9 +2271,9 @@ fn what_a_conversation_said_itself_need_not_be_picked_for_it() {
 #[test]
 fn what_was_not_picked_is_refused_whoever_asks() {
     let mut w = Asking::away();
-    let bank = w.page("/bank", "Balance 4711 EUR");
+    let bank = w.page("/bank", "Balance 94711 EUR");
     let context = |w: &mut Asking| {
-        let text = || "Balance 4711 EUR".to_owned();
+        let text = || "Balance 94711 EUR".to_owned();
         let source = ScreenSquareSource::new(bank, "Bank", w.site.url("/bank"), text);
         collect_screen_context(0, &[source]).sources
     };
@@ -2396,7 +2396,7 @@ fn a_page_that_is_still_there_is_told_with_its_own_address() {
     let is_there = |w: &Asking, drawn| w.tabs.tab(page).unwrap().still_shows(drawn);
     let hats = draws(&mut w);
     // While the next one is on its way, and when it was stopped before it came.
-    let on_its_way = w.on_its_way(page, "/bank", "Balance 4711 EUR");
+    let on_its_way = w.on_its_way(page, "/bank", "Balance 94711 EUR");
     says(&mut w, "a felt hat", "/hats", "/bank");
     assert!(is_there(&w, hats));
     drop(on_its_way);
@@ -2409,7 +2409,7 @@ fn a_page_that_is_still_there_is_told_with_its_own_address() {
         settle(w.tabs.tab_mut(page).unwrap(), nav);
         assert_eq!(w.path(page), to);
         assert!(!is_there(&w, hats));
-        says(&mut w, "4711", "/bank", not);
+        says(&mut w, "94711", "/bank", not);
     }
     // What was fetched ahead shows at once, and is told as where it is.
     w.has("/b", "a straw hat", &["/c"]);
@@ -2435,7 +2435,7 @@ fn a_page_that_is_still_there_is_told_with_its_own_address() {
 #[test]
 fn what_was_left_out_since_does_not_go_with_a_question_that_waited() {
     let mut w = Asking::new();
-    let bank = w.page("/bank", "Balance 4711 EUR");
+    let bank = w.page("/bank", "Balance 94711 EUR");
     let talk = w.talk(ProviderId::ChatGpt);
     let no_key = w.tabs.follow_up(talk, "How much?", &NoKeys);
     assert!(matches!(no_key, Err(AskRefused::Unconfigured(_))));
@@ -2455,7 +2455,7 @@ fn what_was_left_out_since_does_not_go_with_a_question_that_waited() {
     assert!(w.service.asked().is_empty());
     // It counts for this conversation alone, wherever it is; given back, the question goes.
     let mut w = Asking::new();
-    let bank = w.page("/bank", "Balance 4711 EUR");
+    let bank = w.page("/bank", "Balance 94711 EUR");
     let [talk, other] = [ProviderId::ChatGpt, ProviderId::Claude].map(|id| {
         let tab = w.talk(id);
         let no_key = w.tabs.follow_up(tab, "How much?", &NoKeys);
@@ -2469,14 +2469,14 @@ fn what_was_left_out_since_does_not_go_with_a_question_that_waited() {
     w.go(StageMove::SwitchDesk(0));
     w.leave_out(talk, bank);
     let ask = w.tabs.retry(talk, &Keys).unwrap();
-    w.hear(talk, ask, "4711 EUR.");
-    assert!(w.sent_since(0).contains("Balance 4711 EUR"));
+    w.hear(talk, ask, "94711 EUR.");
+    assert!(w.sent_since(0).contains("Balance 94711 EUR"));
 }
 
 #[test]
 fn a_reload_asks_nothing_that_would_be_refused() {
     let mut w = Asking::new();
-    let page = w.page("/bank", "Balance 4711 EUR");
+    let page = w.page("/bank", "Balance 94711 EUR");
     let talk = w.talk(ProviderId::Local);
     let (ask, _) = w.tabs.follow_up(talk, "How much?", &Keys).unwrap();
     let generation = ask.generation();
@@ -2501,9 +2501,9 @@ fn a_reload_asks_nothing_that_would_be_refused() {
 #[test]
 fn another_conversation_leaves_out_what_the_one_before_did() {
     let mut w = Asking::new();
-    let bank = w.page("/bank", "Balance 4711 EUR");
+    let bank = w.page("/bank", "Balance 94711 EUR");
     let talk = w.talk(ProviderId::ChatGpt);
-    w.follow_up(talk, "How much?", "4711 EUR.");
+    w.follow_up(talk, "How much?", "94711 EUR.");
     w.leave_out(talk, bank);
     let before = w.service.asked().len();
     let started = w.tabs.start_another(talk).unwrap();
@@ -2522,7 +2522,7 @@ fn another_conversation_leaves_out_what_the_one_before_did() {
     w.follow_up(another, "What is open?", "Nothing.");
     let sent = w.sent_since(before);
     assert!(
-        !sent.contains("4711") && !sent.contains("How much"),
+        !sent.contains("94711") && !sent.contains("How much"),
         "{sent}"
     );
     // The user can have it take both in again: the one before with the square, which it was told of.
@@ -2533,9 +2533,12 @@ fn another_conversation_leaves_out_what_the_one_before_did() {
         assert_eq!(w.state(another, tab), ChipState::Goes);
     }
     let before = w.service.asked().len();
-    w.follow_up(another, "And now?", "4711 EUR.");
+    w.follow_up(another, "And now?", "94711 EUR.");
     let sent = w.sent_since(before);
-    assert!(sent.contains("4711") && sent.contains("How much"), "{sent}");
+    assert!(
+        sent.contains("94711") && sent.contains("How much"),
+        "{sent}"
+    );
     // Where the one before leaves out nothing, it is all that is left out.
     let third = w.tabs.start_another(another).unwrap().opens[0].0;
     assert_eq!(w.state(third, bank), ChipState::Goes);
@@ -2543,7 +2546,10 @@ fn another_conversation_leaves_out_what_the_one_before_did() {
     let before = w.service.asked().len();
     w.follow_up(third, "What is open?", "Nothing.");
     let sent = w.sent_since(before);
-    assert!(sent.contains("4711") && !sent.contains("And now"), "{sent}");
+    assert!(
+        sent.contains("94711") && !sent.contains("And now"),
+        "{sent}"
+    );
     // So does another service that is opened beside it, but not beside another square.
     let local = w.ai(ProviderId::Local);
     let beside = w.tabs.open_ai_beside(Some(talk), local.clone()).unwrap();
@@ -2775,12 +2781,12 @@ fn a_passage_waits_until_the_user_asks_and_goes_with_that_question() {
 #[test]
 fn a_passage_that_waits_goes_nowhere_while_its_square_is_locked() {
     let mut w = Asking::away();
-    let bank = w.page("/bank", "Balance 4711 EUR");
+    let bank = w.page("/bank", "Balance 94711 EUR");
     let told = w.talk(ProviderId::Local);
-    w.follow_up(told, "How much?", "It is 4711 EUR.");
+    w.follow_up(told, "How much?", "It is 94711 EUR.");
     let talk = w.talk(ProviderId::ChatGpt);
     // One of the page, and one of what another conversation says that was told of it.
-    for (of, passage) in [(bank, "Balance 4711"), (told, "It is 4711")] {
+    for (of, passage) in [(bank, "Balance 94711"), (told, "It is 94711")] {
         w.waits(talk, of, passage);
         assert_eq!(w.waiting(talk), Some((passage, ChipState::Goes)));
         w.go(StageMove::ToggleLock(bank));
@@ -2791,7 +2797,7 @@ fn a_passage_that_waits_goes_nowhere_while_its_square_is_locked() {
         w.follow_up(talk, "What does it say?", "I cannot say.");
         let sent = w.sent_since(before);
         assert!(sent.contains("What does it say?"), "{sent}");
-        assert!(!sent.contains("4711") && !sent.contains("bank"), "{sent}");
+        assert!(!sent.contains("94711") && !sent.contains("bank"), "{sent}");
         // It is there still, for when the lock is off.
         w.go(StageMove::ToggleLock(bank));
         assert_eq!(w.waiting(talk), Some((passage, ChipState::Goes)));
@@ -2803,10 +2809,10 @@ fn a_passage_that_waits_goes_nowhere_while_its_square_is_locked() {
 
     // A lock that is put on once the question waits with it keeps both back.
     let mut w = Asking::new();
-    let bank = w.page("/bank", "Balance 4711 EUR");
+    let bank = w.page("/bank", "Balance 94711 EUR");
     let talk = w.talk(ProviderId::ChatGpt);
     assert_eq!(w.press(talk, bank), ChipState::Muted);
-    w.waits(talk, bank, "Balance 4711");
+    w.waits(talk, bank, "Balance 94711");
     let no_key = w.tabs.follow_up(talk, "", &NoKeys);
     assert!(matches!(no_key, Err(AskRefused::Unconfigured(_))));
     w.go(StageMove::ToggleLock(bank));
@@ -3036,23 +3042,23 @@ fn what_nobody_sees_goes_to_no_search() {
     assert_eq!(goes_to(went), google);
 }
 
-/// The results of a search for "owe the bank 4711" at `path`, which is what the page says too, with a link to
+/// The results of a search for "owe the bank 94711" at `path`, which is what the page says too, with a link to
 /// each of `links`.
 fn has_results(w: &Asking, path: &str, links: &[&str]) {
-    w.has(path, "Results for owe the bank 4711", links);
+    w.has(path, "Results for owe the bank 94711", links);
 }
 
 /// Opens a page, and beside it the results of a search for a passage of it.
 fn looks_for_a_passage(w: &mut Asking) -> (TabKey, TabKey) {
-    let page = w.page("/bank", "I owe the bank 4711 EUR");
-    let quote = || "owe the bank 4711".to_owned();
+    let page = w.page("/bank", "I owe the bank 94711 EUR");
+    let quote = || "owe the bank 94711".to_owned();
     let found = w.tabs.search_passage(page, quote, &w.registry).unwrap();
     (page, w.load(&found))
 }
 
 #[test]
 fn what_was_looked_for_of_a_page_goes_nowhere_once_that_is_locked() {
-    let more = "/find?q=owe%20the%20bank%204711&page=2";
+    let more = "/find?q=owe%20the%20bank%2094711&page=2";
     let mut w = Asking::new();
     has_results(&w, "/find", &[more, "/a"]);
     w.has("/a", "a", &[]);
@@ -3079,7 +3085,7 @@ fn what_was_looked_for_of_a_page_goes_nowhere_once_that_is_locked() {
         assert_eq!(w.state(talk, tab), ChipState::Locked);
     }
     w.follow_up(talk, "What is open?", "Things.");
-    assert!(!w.sent_since(0).contains("4711"), "{}", w.sent_since(0));
+    assert!(!w.sent_since(0).contains("94711"), "{}", w.sent_since(0));
     // Where a link of it leads is locked, as of any other square off limits.
     let opened = w.follow(results, "/a", false);
     assert!(w.tabs.desks().is_locked(opened));
@@ -3091,7 +3097,7 @@ fn what_was_looked_for_of_a_page_goes_nowhere_once_that_is_locked() {
 #[test]
 fn what_was_looked_for_stays_with_the_page_that_has_it() {
     let mut w = Asking::new();
-    let more = "/find?q=owe%20the%20bank%204711&page=2";
+    let more = "/find?q=owe%20the%20bank%2094711&page=2";
     has_results(&w, "/find", &[more]);
     let (page, results) = looks_for_a_passage(&mut w);
     w.go(StageMove::ToggleLock(page));
@@ -3100,8 +3106,8 @@ fn what_was_looked_for_stays_with_the_page_that_has_it() {
     assert_eq!(w.follow(results, more, false), results);
     assert!(is_off_limits(&w));
     // An address that the user types can be of the same search.
-    let last = "/find?q=owe%20the%20bank%204711&page=3";
-    w.go_to(results, last, "Results for owe the bank 4711");
+    let last = "/find?q=owe%20the%20bank%2094711&page=3";
+    w.go_to(results, last, "Results for owe the bank 94711");
     assert!(is_off_limits(&w));
     // The same words at another search, from the badge.
     w.go(StageMove::ToggleLock(page));
@@ -3114,7 +3120,7 @@ fn what_was_looked_for_stays_with_the_page_that_has_it() {
         .tabs
         .search_again(results, ProviderId::Google, &w.registry);
     assert_eq!(w.load(&again.unwrap()), results);
-    assert_eq!(w.path(results), "/look?q=owe%20the%20bank%204711");
+    assert_eq!(w.path(results), "/look?q=owe%20the%20bank%2094711");
     w.go(StageMove::ToggleLock(page));
     assert!(is_off_limits(&w));
     // Another site was only found with them.
@@ -3155,9 +3161,9 @@ fn the_results_of_a_search_for_a_passage_are_picked_with_it() {
     assert_eq!(w.press(talk, results), ChipState::Goes);
     w.follow_up(talk, "What is it about?", "A debt.");
     let sent = w.sent_since(0);
-    assert!(sent.contains("Results for owe the bank 4711"), "{sent}");
+    assert!(sent.contains("Results for owe the bank 94711"), "{sent}");
     assert!(
-        !sent.contains("4711 EUR"),
+        !sent.contains("94711 EUR"),
         "the page itself was not picked: {sent}"
     );
     // What the service was told has something of the page: it goes with that.
@@ -3169,7 +3175,7 @@ fn the_results_of_a_search_for_a_passage_are_picked_with_it() {
     assert_eq!(w.press(talk, results), ChipState::Unpicked);
     w.go(StageMove::Close(results));
     let other = w.talk(Local);
-    let about = w.passage(page, "owe the bank 4711");
+    let about = w.passage(page, "owe the bank 94711");
     w.ask(other, about, "A debt.");
     assert_eq!(w.state(talk, other), ChipState::HoldsUnpicked);
 
@@ -3217,15 +3223,14 @@ fn nothing_is_done_ahead_for_a_link_of_the_results_of_a_search() {
         let refused = [Some(NotAhead::OfResults), Some(NotAhead::OfResults)];
         assert_eq!(ahead(&w, results, href), refused, "{href}");
     }
-    // While another page is on its way the results are still there.
-    let (nav, _hold) = w.on_its_way(results, "/hats", "a felt hat");
-    assert_eq!(ahead(&w, results, links[1])[0], Some(NotAhead::OfResults));
-    drop(nav);
     // Of any other page of the same site it is fetched.
     let page = w.page("/hats", "a felt hat");
     assert_eq!(ahead(&w, page, "/click?to=1")[0], None);
     let typed = w.tabs.may_go_with(MayGo::Typed("tide"), &w.registry);
     assert!(matches!(typed, Err(NotAhead::NoAddress(_))));
+    // While another page is on its way the results are still there. The site answers nothing else meanwhile.
+    let _under_way = w.on_its_way(results, "/coats", "a coat");
+    assert_eq!(ahead(&w, results, links[1])[0], Some(NotAhead::OfResults));
 }
 
 #[test]
@@ -3344,7 +3349,7 @@ fn what_of_a_square_is_offered_elsewhere_is_what_goes() {
 fn what_a_badge_names_goes_over_the_internet_and_nothing_else() {
     let mut w = Asking::away();
     let hats = w.page("/hats", "a felt hat keeps the rain out");
-    w.page("/bank", "Balance 4711 EUR");
+    w.page("/bank", "Balance 94711 EUR");
     // Both were asked with the squares that are open, and one about a passage.
     let [about_it, of_all] = [true, false].map(|has_passage| {
         let tab = w.talk(ProviderId::Local);
@@ -3357,7 +3362,7 @@ fn what_a_badge_names_goes_over_the_internet_and_nothing_else() {
         tab
     });
     let first = w.service.asked()[0].body.to_string();
-    assert!(first.contains("keeps the rain out") && first.contains("4711"));
+    assert!(first.contains("keeps the rain out") && first.contains("94711"));
     for (tab, question, passage) in [
         (about_it, "Explain this passage", true),
         (of_all, "What is open?", false),
@@ -3375,7 +3380,7 @@ fn what_a_badge_names_goes_over_the_internet_and_nothing_else() {
         let sent = w.sent_since(before);
         assert!(sent.contains(question), "{sent}");
         assert_eq!(sent.contains("a felt hat"), passage, "{sent}");
-        for part in ["keeps the rain", "4711", "/bank", "So it is."] {
+        for part in ["keeps the rain", "94711", "/bank", "So it is."] {
             assert!(!sent.contains(part), "{part}: {sent}");
         }
     }
@@ -3477,10 +3482,10 @@ fn what_a_locked_square_opens_is_locked() {
 
     // What a conversation says that was told of a locked square.
     let mut w = Asking::new();
-    let bank = w.page("/bank", "Balance 4711 EUR");
+    let bank = w.page("/bank", "Balance 94711 EUR");
     let talk = w.talk(ProviderId::Local);
-    w.follow_up(talk, "How much?", "4711 EUR.");
-    let to = w.site.url("/bank?of=4711");
+    w.follow_up(talk, "How much?", "94711 EUR.");
+    let to = w.site.url("/bank?of=94711");
     let beside = w.follow(talk, &to, false);
     assert!(!is_locked(&w, beside));
     w.go(StageMove::ToggleLock(bank));
@@ -3767,7 +3772,7 @@ fn what_an_answer_can_quote_is_named_before_it_goes_over_the_internet() {
     use ProviderId::{ChatGpt, Claude, Local};
     let mut w = Asking::away();
     let host = w.site.origin.strip_prefix("http://").unwrap().to_owned();
-    let orders = w.page("/orders?token=T0KEN#two", "Order 4711 is on its way");
+    let orders = w.page("/orders?token=T0KEN#two", "Order 94711 is on its way");
     // The one on this computer was told of the page unasked, and the other one of nothing.
     let here = w.talk(Local);
     w.follow_up(here, "When?", "On Monday.");
@@ -3794,7 +3799,10 @@ fn what_an_answer_can_quote_is_named_before_it_goes_over_the_internet() {
     for part in ["On Monday.", "At noon."] {
         assert!(sent.contains(part), "{sent}");
     }
-    assert!(!sent.contains("4711") && !sent.contains("orders"), "{sent}");
+    assert!(
+        !sent.contains("94711") && !sent.contains("orders"),
+        "{sent}"
+    );
 
     // Picked for the one over the internet it is picked, whether that was told of it or not, and until the
     // user takes it back; at another address, or picked for the one here, it is not.
@@ -3828,12 +3836,15 @@ fn an_answer_can_quote_what_it_was_told_of_before_and_not_what_comes_later() {
     assert_eq!(quotes(&w), named);
     // Asked on with that page in the bar and another one there it answers anew, and that is not compared.
     w.go(StageMove::DockToBar(hats));
-    w.page("/bank", "Balance 4711 EUR");
-    w.follow_up(here, "How much?", "It is 4711 EUR.");
+    w.page("/bank", "Balance 94711 EUR");
+    w.follow_up(here, "How much?", "It is 94711 EUR.");
     assert_eq!(quotes(&w), named);
     let ask = w.compare(&mut Consensus::default(), Claude).unwrap();
     let sent = w.sent_with(ask);
-    assert!(sent.contains("At one.") && !sent.contains("4711"), "{sent}");
+    assert!(
+        sent.contains("At one.") && !sent.contains("94711"),
+        "{sent}"
+    );
 }
 
 #[test]
@@ -3842,9 +3853,9 @@ fn an_answer_can_quote_what_another_conversation_was_told_of() {
     let mut w = Asking::away();
     let host = w.site.origin.strip_prefix("http://").unwrap().to_owned();
     // A page, a conversation that was told of it, one that was told of that, and the answer.
-    let bank = w.page("/bank", "Balance 4711 EUR");
+    let bank = w.page("/bank", "Balance 94711 EUR");
     let first = w.talk(Local);
-    w.follow_up(first, "How much?", "It is 4711 EUR.");
+    w.follow_up(first, "How much?", "It is 94711 EUR.");
     w.go(StageMove::DockToBar(bank));
     let second = w.talk(Local);
     w.follow_up(second, "Is that much?", "It is little.");
@@ -3869,7 +3880,7 @@ fn an_answer_can_quote_what_another_conversation_was_told_of() {
     // What the user picked for the one over the internet is not named: here the page, by a passage of it.
     let of_bank = {
         w.pull(bank);
-        w.tabs.passage(bank, || "Balance 4711".into()).unwrap()
+        w.tabs.passage(bank, || "Balance 94711".into()).unwrap()
     };
     w.go(StageMove::DockToBar(bank));
     w.ask(there, of_bank.asked(""), "It is a balance.");
@@ -3929,7 +3940,7 @@ fn a_passage_counts_as_what_it_is_of_and_is_picked_by_itself() {
 fn a_page_that_joins_since_the_user_read_what_goes_sends_nothing() {
     use ProviderId::{ChatGpt, Claude, Local};
     let mut w = Asking::away();
-    let orders = w.page("/orders", "Order 4711 is on its way");
+    let orders = w.page("/orders", "Order 94711 is on its way");
     let there = w.talk(ChatGpt);
     w.ask(there, AiPrompt::new("When?"), "At noon.");
     w.press(there, orders);
@@ -3950,7 +3961,7 @@ fn a_page_that_joins_since_the_user_read_what_goes_sends_nothing() {
     w.press(there, orders);
     // Another answer comes, that was told of another page.
     w.go(StageMove::DockToBar(orders));
-    w.page("/bank", "Balance 4711 EUR");
+    w.page("/bank", "Balance 94711 EUR");
     let third = w.talk(Local);
     w.follow_up(third, "When?", "Today.");
     let asked = (w.tabs).ask_to_compare(&mut consensus, claude.clone(), &told, &Keys);
@@ -4062,14 +4073,14 @@ fn a_conversation_the_user_locked_goes_on_with_its_own_service() {
     let mut w = Asking::new();
     w.page("/hats", "a felt hat");
     let talk = w.talk(ProviderId::ChatGpt);
-    w.ask(talk, AiPrompt::new("What is 4711?"), "A number.");
+    w.ask(talk, AiPrompt::new("What is 94711?"), "A number.");
     w.go(StageMove::ToggleLock(talk));
     is_shut(&mut w, talk);
     // Its service has all of it, and gets what the user asks next, with what is on screen.
     let before = w.service.asked().len();
     w.follow_up(talk, "Which hat?", "The felt one.");
     let sent = w.sent_since(before);
-    for part in ["What is 4711?", "A number.", "Which hat?", "a felt hat"] {
+    for part in ["What is 94711?", "A number.", "Which hat?", "a felt hat"] {
         assert!(sent.contains(part), "{part}: {sent}");
     }
     // No other gets anything of it.
@@ -4078,13 +4089,13 @@ fn a_conversation_the_user_locked_goes_on_with_its_own_service() {
     w.follow_up(other, "What is open?", "A hat.");
     let sent = w.sent_since(before);
     assert!(
-        sent.contains("a felt hat") && !sent.contains("4711"),
+        sent.contains("a felt hat") && !sent.contains("94711"),
         "{sent}"
     );
     let another = w.tabs.start_another(talk).unwrap().opens[0].0;
     let before = w.service.asked().len();
     w.follow_up(another, "What is open?", "A hat.");
-    assert!(!w.sent_since(before).contains("4711"));
+    assert!(!w.sent_since(before).contains("94711"));
 }
 
 #[test]
@@ -4121,7 +4132,7 @@ fn a_page_that_is_locked_or_left_out_is_not_even_drawn_for_a_question() {
     let talk = w.talk(ProviderId::Local);
     // It is fetched ahead, so it changes hands when it is drawn for the first time after its load:
     // that shows.
-    let bank = PageData::Document(Document::new().block(DocBlock::text("Balance 4711 EUR")));
+    let bank = PageData::Document(Document::new().block(DocBlock::text("Balance 94711 EUR")));
     w.fetches_ahead(page, "/b", &bank);
     let tab = w.tabs.tab_mut(page).unwrap();
     let nav = tab.follow_link("/b").unwrap();
@@ -4137,9 +4148,9 @@ fn a_page_that_is_locked_or_left_out_is_not_even_drawn_for_a_question() {
     w.follow_up(talk, "How much?", "Nothing.");
     let _ = (w.tabs.chips(talk, &[]), w.passage(page, "Balance"));
     assert!(!drawn(&w));
-    assert!(!w.sent_since(0).contains("4711"));
+    assert!(!w.sent_since(0).contains("94711"));
     w.leave_out(talk, page);
-    w.follow_up(talk, "How much?", "4711 EUR.");
+    w.follow_up(talk, "How much?", "94711 EUR.");
     assert!(drawn(&w));
-    assert!(w.sent_since(2).contains("4711"));
+    assert!(w.sent_since(2).contains("94711"));
 }
