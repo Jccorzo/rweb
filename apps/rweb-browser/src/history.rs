@@ -230,7 +230,7 @@ impl History {
     }
 
     /// Which of `len` pages a history keeps that is at the one at `cursor` ([`History::earlier`]).
-    fn around(len: usize, cursor: usize) -> Range<usize> {
+    pub(crate) fn around(len: usize, cursor: usize) -> Range<usize> {
         let excess = len.saturating_sub(MAX_ENTRIES);
         let before = excess.min(cursor.saturating_sub(MAX_ENTRIES / 2));
         before..len.min(before + MAX_ENTRIES)
@@ -530,10 +530,11 @@ mod tests {
         // Shown again by a surface (back to it), the offset stays for it.
         h.shown_on_web();
         assert_eq!(h.current().unwrap().web_scroll(), offset);
-        // The redirects ended elsewhere: the address changes, what showed it stays.
+        // The redirects ended elsewhere: the address changes, what showed it stays, and it is at its top.
         h.landed(Address::parse("https://idp.test/login/form").unwrap());
         assert_eq!(h.current().unwrap().address.path, "/login/form");
         assert_eq!(h.current().unwrap().engine(), Some(Engine::Web));
+        assert_eq!(h.current().unwrap().web_scroll(), Scroll::default());
         // The same address served by the other engine on a later visit.
         h.shown_by(TabId(2), PageId(4));
         assert_eq!(h.current().unwrap().engine(), Some(Engine::Rust));

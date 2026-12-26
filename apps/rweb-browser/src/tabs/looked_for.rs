@@ -5,21 +5,40 @@
 //! off limits with it ([`Tabs::is_off_limits`](super::Tabs::is_off_limits)), also when the user locks it
 //! only later. That goes by what the results are for and not by the tab they opened in: it holds for the
 //! next page of them, for those of another search, and in whatever tab they are.
+//!
+//! An earlier run of the browser can have had a search that is not there any more. Then nobody knows what its
+//! results are for, and what is known is of the page at that very address.
+//!
+//! A window asks for all of it on each frame, for what is worth keeping of its tabs. So which pages have such
+//! text, and of which tabs, is worked out once ([`Whose`]) and again when something it follows from changed.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
 use crate::address::Address;
+use crate::desks::{Desks, TextOf};
+use crate::history::History;
 use crate::providers::{LaunchTarget, ProviderRegistry};
 use crate::web::TabKey;
+
+/// Which of the passages it is, by when it was looked for first.
+type Number = usize;
 
 /// The passages that were looked for, each with the tabs whose text is in it.
 #[derive(Debug, Default)]
 pub(super) struct LookedFor {
-    passages: Vec<(String, BTreeSet<TabKey>)>,
+    /// The tabs of each.
+    of: Vec<BTreeSet<TabKey>>,
+    /// The passages.
+    passages: HashMap<String, Number>,
+    /// The addresses of the results of those of which the passage is not known.
+    addresses: HashMap<Address, Number>,
     /// The searches there are.
     services: Option<ProviderRegistry>,
     /// The sites of these. What is at another one is no result, which is known without a closer look.
     sites: BTreeSet<String>,
+    /// How often any of this was changed.
+    changes: u64,
 }
 
 impl LookedFor {
@@ -30,36 +49,349 @@ impl LookedFor {
         squares: BTreeSet<TabKey>,
         services: &ProviderRegistry,
     ) {
-        if self.services.as_ref() != Some(services) {
-            let results = services.specs().map(|spec| services.target(spec.id(), "a"));
-            self.sites = results
-                .filter_map(|target| match target {
-                    Ok(LaunchTarget::Results(address)) => Some(address.origin),
-                    _ => None,
-                })
-                .collect();
-            self.services = Some(services.clone());
+        self.look_with(services);
+        let next = self.of.len();
+        let number = *self.passages.entry(query).or_insert(next);
+        self.is_of(number, squares);
+    }
+
+    /// The page at each of `results` has text of these tabs, as an earlier run of the browser knew: it is the
+    /// results of a search, of one of `services` if that is still there.
+    pub(super) fn keep_results(
+        &mut self,
+        results: impl IntoIterator<Item = (Address, BTreeSet<TabKey>)>,
+        services: &ProviderRegistry,
+    ) {
+        self.look_with(services);
+        for (address, squares) in results {
+            let next = self.of.len();
+            let number = match self.query_of(&address) {
+                Some(query) => self.passages.entry(query).or_insert(next),
+                None => self.addresses.entry(address).or_insert(next),
+            };
+            let number = *number;
+            self.is_of(number, squares);
         }
-        let mut known = self.passages.iter_mut();
-        match known.find(|(passage, _)| *passage == query) {
-            Some((_, of)) => of.extend(squares),
-            None => self.passages.push((query, squares)),
+    }
+
+    /// Passage `number` has text of `squares`, beside those it is known to have text of.
+    fn is_of(&mut self, number: Number, squares: BTreeSet<TabKey>) {
+        match self.of.get_mut(number) {
+            Some(of) => of.extend(squares),
+            None => self.of.push(squares),
         }
+        self.changes += 1;
+    }
+
+    fn look_with(&mut self, services: &ProviderRegistry) {
+        if self.services.as_ref() == Some(services) {
+            return;
+        }
+        let results = services.specs().map(|spec| services.target(spec.id(), "a"));
+        self.sites = results
+            .filter_map(|target| match target {
+                Ok(LaunchTarget::Results(address)) => Some(address.origin),
+                _ => None,
+            })
+            .collect();
+        self.services = Some(services.clone());
+        self.changes += 1;
+    }
+
+    /// What the page at `address` is the results for, if it is a page of results.
+    fn query_of(&self, address: &Address) -> Option<String> {
+        let search = self.services.as_ref();
+        let search = search.filter(|_| self.sites.contains(&address.origin));
+        search?.search_of(address).map(|(_, query)| query)
     }
 
     /// Whether nothing was looked for yet.
     pub(super) fn is_empty(&self) -> bool {
-        self.passages.is_empty()
+        self.of.is_empty()
+    }
+
+    /// The passages of which the page at `address` has text.
+    fn passages_at(&self, address: &Address) -> impl Iterator<Item = Number> + use<> {
+        let there = self.addresses.get(address);
+        let query = self.query_of(address);
+        let passage = query.and_then(|query| self.passages.get(&query));
+        there.copied().into_iter().chain(passage.copied())
     }
 
     /// The tabs whose text is in the results at `address`.
     pub(super) fn squares(&self, address: &Address) -> impl Iterator<Item = TabKey> + '_ {
-        let search = self.services.as_ref();
-        let search = search.filter(|_| self.sites.contains(&address.origin));
-        let results = search.and_then(|services| services.search_of(address));
-        let query = results.map(|(_, query)| query);
-        let of = self.passages.iter();
-        of.filter(move |(passage, _)| Some(passage) == query.as_ref())
-            .flat_map(|(_, squares)| squares.iter().copied())
+        let passages = self.passages_at(address);
+        passages.flat_map(|number| self.of[number].iter().copied())
+    }
+}
+
+/// Which pages of the tabs have text of which tabs, as it was worked out last. Each part of it goes with what
+/// it follows from, and is worked out again once that is not the same any more.
+#[derive(Debug, Default)]
+pub(super) struct Whose {
+    /// How often what was looked for had been changed.
+    changes: u64,
+    /// Of each tab the history it had, and which of its pages has text of which passage.
+    pages: HashMap<TabKey, (History, Vec<(usize, Number)>)>,
+    /// The tabs there were, and which of them were locked.
+    locks: Vec<(TabKey, bool)>,
+    /// Those that were described, in the order of their numbers.
+    described: Vec<TabKey>,
+    /// The number of each of these.
+    numbers: BTreeMap<TabKey, usize>,
+    /// Of each passage the numbers of the tabs whose text it has, and whether it has text of a locked one
+    /// that has none.
+    of: HashMap<Number, (Arc<Vec<usize>>, bool)>,
+}
+
+impl Whose {
+    /// Has it say what is so for `described`, the tabs that are described in this order, of the tabs there
+    /// are on `desks`.
+    pub(super) fn look(&mut self, looked_for: &LookedFor, desks: &Desks, described: &[TabKey]) {
+        let is_other = self.changes != looked_for.changes;
+        if is_other {
+            self.changes = looked_for.changes;
+            self.pages.clear();
+        }
+        if is_other || self.described != described || !desks.locks().eq(self.locks.iter().copied())
+        {
+            self.locks = desks.locks().collect();
+            self.described = described.to_vec();
+            self.numbers = described.iter().copied().zip(0..).collect();
+            self.pages.retain(|tab, _| self.numbers.contains_key(tab));
+            self.of.clear();
+        }
+    }
+
+    /// The numbers of those of `squares` that are described.
+    pub(super) fn numbers_of(&self, squares: &BTreeSet<TabKey>, desks: &Desks) -> Vec<usize> {
+        numbers_of(squares, &self.numbers, desks).0
+    }
+
+    /// Which pages of `tab`, which has this `history`, have text of which tabs; and whether one has text of a
+    /// locked tab that is not described.
+    pub(super) fn text_in(
+        &mut self,
+        tab: TabKey,
+        history: &History,
+        looked_for: &LookedFor,
+        desks: &Desks,
+    ) -> (Vec<TextOf>, bool) {
+        let Self {
+            pages, numbers, of, ..
+        } = self;
+        let work_out = || {
+            let entries = history.entries().iter().enumerate();
+            let with_text = entries.flat_map(|(page, entry)| {
+                let passages = looked_for.passages_at(entry.kept(None).0);
+                passages.map(move |passage| (page, passage))
+            });
+            (history.clone(), with_text.collect())
+        };
+        let known = pages.entry(tab).or_insert_with(work_out);
+        if !known.0.has_entries_of(history) {
+            *known = work_out();
+        }
+        let mut text_of = Vec::new();
+        let mut is_locked = false;
+        for (page, passage) in &known.1 {
+            let (tabs, locked) = of.entry(*passage).or_insert_with(|| {
+                let (tabs, locked) = numbers_of(&looked_for.of[*passage], numbers, desks);
+                (Arc::new(tabs), locked)
+            });
+            is_locked |= *locked;
+            if !tabs.is_empty() {
+                let (page, tabs) = (*page, tabs.clone());
+                text_of.push(TextOf { page, tabs });
+            }
+        }
+        (text_of, is_locked)
+    }
+}
+
+/// The numbers of those of `squares` that have one, by the key each tab has by now, and whether one is locked
+/// that has none.
+fn numbers_of(
+    squares: &BTreeSet<TabKey>,
+    numbers: &BTreeMap<TabKey, usize>,
+    desks: &Desks,
+) -> (Vec<usize>, bool) {
+    let mut there = BTreeSet::new();
+    let mut is_locked = false;
+    for square in squares {
+        let number = numbers.get(&desks.by_now(*square));
+        is_locked |= number.is_none() && desks.is_locked(*square);
+        there.extend(number);
+    }
+    (there.into_iter().collect(), is_locked)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::desks::StageMove;
+    use crate::providers::vars;
+
+    /// The history of a tab that looked for these, the last of them now.
+    fn searches(services: &ProviderRegistry, all: &[&str]) -> History {
+        let mut history = History::new();
+        for words in all {
+            history.push(results(services, words));
+        }
+        history
+    }
+
+    fn results(services: &ProviderRegistry, words: &str) -> Address {
+        match services.target(services.search(), words).unwrap() {
+            LaunchTarget::Results(address) => address,
+            target => panic!("{target:?}"),
+        }
+    }
+
+    #[test]
+    fn a_page_of_results_is_known_by_what_it_is_for_or_else_by_its_address() {
+        let own =
+            |name: &str| (name == vars::SEARCH_URL).then(|| "https://find.test/?q={q}".into());
+        let own = ProviderRegistry::configured(&own).unwrap();
+        let without = ProviderRegistry::default();
+        let mut looked_for = LookedFor::default();
+        assert!(looked_for.is_empty());
+        looked_for.keep("tide".into(), [1].into(), &without);
+        let known = |looked_for: &LookedFor, address: &Address| -> Vec<TabKey> {
+            looked_for.squares(address).collect()
+        };
+        let [here, there] = [&without, &own].map(|services| results(services, "tide"));
+        let next = Address::parse(&format!("{there}&page=2")).unwrap();
+        assert_eq!(
+            (known(&looked_for, &here), known(&looked_for, &there)),
+            (vec![1], vec![])
+        );
+        // Of a search nobody knows it is that page and no other; of one there is, what it is for.
+        let kept = [(there.clone(), [2].into()), (here.clone(), [3].into())];
+        looked_for.keep_results(kept.clone(), &without);
+        assert_eq!(
+            (known(&looked_for, &here), known(&looked_for, &there)),
+            (vec![1, 3], vec![2])
+        );
+        assert!(known(&looked_for, &next).is_empty());
+        assert!(known(&looked_for, &results(&without, "high tide")).is_empty());
+        let mut looked_for = LookedFor::default();
+        looked_for.keep_results(kept, &own);
+        for address in [here, there, next] {
+            assert_eq!(known(&looked_for, &address), [2, 3], "{address}");
+        }
+    }
+
+    /// A window asks on each frame, and most of the time nothing changed since the last one.
+    #[test]
+    fn whose_text_is_in_a_page_is_worked_out_once_and_again_when_that_can_be_another() {
+        let services = ProviderRegistry::default();
+        let mut desks = Desks::new();
+        for _ in 0..3 {
+            desks.apply(StageMove::Open { beside: None }).unwrap();
+        }
+        let mut looked_for = LookedFor::default();
+        looked_for.keep("tide".into(), [1, 2].into(), &services);
+        let mut histories = [
+            searches(&services, &["tide", "moon"]),
+            searches(&services, &["moon", "tide", "tide"]),
+        ];
+        let mut whose = Whose::default();
+        // What it says of tabs 3 and 4 when those of `described` are, and what it has worked out.
+        let mut look = |looked_for: &LookedFor,
+                        desks: &Desks,
+                        described: &[TabKey],
+                        histories: &[History; 2]| {
+            whose.look(looked_for, desks, described);
+            let mut says = Vec::new();
+            for (tab, history) in [3, 4].into_iter().zip(histories) {
+                let (text_of, is_locked) = whose.text_in(tab, history, looked_for, desks);
+                let pages = text_of.iter().map(|of| (of.page, of.tabs.to_vec()));
+                let worked_out = (
+                    whose.pages[&tab].1.as_ptr() as usize,
+                    text_of.first().map(|of| of.tabs.clone()),
+                );
+                says.push((pages.collect::<Vec<_>>(), is_locked, worked_out));
+            }
+            says
+        };
+        let is_same = |a: &(usize, Option<Arc<Vec<usize>>>),
+                       b: &(usize, Option<Arc<Vec<usize>>>)| {
+            let is_numbered_once = match (&a.1, &b.1) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                _ => false,
+            };
+            (a.0 == b.0, is_numbered_once)
+        };
+        let all = [1, 2, 3, 4];
+        let first = look(&looked_for, &desks, &all, &histories);
+        let both = vec![0, 1];
+        assert_eq!((&first[0].0, first[0].1), (&vec![(0, both.clone())], false));
+        assert_eq!(first[1].0, [(1, both.clone()), (2, both.clone())]);
+        assert!(Arc::ptr_eq(
+            first[0].2.1.as_ref().unwrap(),
+            first[1].2.1.as_ref().unwrap()
+        ));
+        // Another frame, and one after the tab went back.
+        histories[1].go(-1);
+        for _ in 0..2 {
+            let again = look(&looked_for, &desks, &all, &histories);
+            for (first, again) in first.iter().zip(&again) {
+                assert_eq!((&first.0, first.1), (&again.0, again.1));
+                assert_eq!(is_same(&first.2, &again.2), (true, true));
+            }
+        }
+        // One tab goes on: only what is in its history is looked at.
+        histories[0].push(results(&services, "tide"));
+        let on = look(&looked_for, &desks, &all, &histories);
+        assert_eq!(on[0].0, [(0, both.clone()), (2, both.clone())]);
+        assert_eq!(is_same(&first[0].2, &on[0].2), (false, true));
+        assert_eq!(is_same(&first[1].2, &on[1].2), (true, true));
+
+        // Other tabs, or in another order: other numbers, of the same pages.
+        let fewer = look(&looked_for, &desks, &[2, 4, 3], &histories);
+        assert_eq!(
+            (&fewer[1].0, fewer[1].1),
+            (&vec![(1, vec![0]), (2, vec![0])], false)
+        );
+        assert_eq!(is_same(&first[1].2, &fewer[1].2), (true, false));
+        // One that is not described is locked, or is not any more.
+        for is_locked in [true, false] {
+            desks.apply(StageMove::ToggleLock(1)).unwrap();
+            let locked = look(&looked_for, &desks, &[2, 4, 3], &histories);
+            assert_eq!((locked[0].1, locked[1].1), (is_locked, is_locked));
+        }
+        // It was closed, and is there again with another key.
+        desks.apply(StageMove::Close(1)).unwrap();
+        assert_eq!(
+            look(&looked_for, &desks, &[2, 3, 4], &histories)[1].0[0],
+            (1, vec![0])
+        );
+        let back = StageMove::Reopen {
+            was: 1,
+            desk: 0,
+            index: 0,
+            locked: false,
+            leaves_out: BTreeSet::new(),
+        };
+        desks.apply(back).unwrap();
+        assert_eq!(
+            look(&looked_for, &desks, &[5, 2, 3, 4], &histories)[1].0[0],
+            (1, both)
+        );
+
+        // Something else is looked for.
+        looked_for.keep("moon".into(), [4].into(), &services);
+        let moon = look(&looked_for, &desks, &[5, 2, 3, 4], &histories);
+        assert_eq!(moon[1].0[0], (0, vec![3]));
+        looked_for.keep("moon".into(), [2].into(), &services);
+        assert_eq!(
+            look(&looked_for, &desks, &[5, 2, 3, 4], &histories)[1].0[0],
+            (0, vec![1, 3])
+        );
+        // Nothing stays of a tab that is not described.
+        whose.look(&looked_for, &desks, &[2, 4]);
+        assert!(whose.pages.keys().eq(&[4]));
     }
 }
