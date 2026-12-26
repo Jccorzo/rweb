@@ -19,7 +19,7 @@ use gpui_kit::{
 
 use super::theme::{chrome_button, of_document};
 use super::tile::kept_focus;
-use super::{BrowserWindow, TabUi};
+use super::{BrowserWindow, SizeText, TabUi};
 use crate::tab::BrowserTab;
 use crate::text_size::{TextSize, TextStep};
 use crate::web::TabKey;
@@ -68,6 +68,7 @@ impl BrowserWindow {
         let size = said_size(tab)?;
         let focus = kept_focus((id, "text-size".into()), window, cx);
         let focus = focus.tab_index(self.stop_in_header(id));
+        let has_it = focus.clone();
         let colors = self.colors();
         let button = chrome_button("text-size", size.to_string(), size.undoing(), colors)
             .track_focus(&focus)
@@ -78,6 +79,13 @@ impl BrowserWindow {
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.goes_with(&focus, window);
                 this.set_text_size(id, TextSize::NORMAL, cx);
+            }))
+            // It goes with a command that does the same too.
+            .on_action(cx.listener(move |this, a: &SizeText, window, cx| {
+                if this.text_size_after(a.0).is_some_and(TextSize::is_normal) {
+                    this.goes_with(&has_it, window);
+                }
+                cx.propagate();
             }));
         let button = InSight(button.into_any_element());
         Some(button.into_any_element())
