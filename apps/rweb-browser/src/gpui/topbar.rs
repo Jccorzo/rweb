@@ -727,12 +727,14 @@ impl BrowserWindow {
                     .font_weight(FontWeight::BOLD)
                     .text_color(colors.error)
                     .child("!"),
-                Meanwhile::Loads => sign
+                Meanwhile::Loads | Meanwhile::Answers => sign
                     .size(px(8.))
                     .rounded_full()
                     .border(px(1.5))
                     .border_color(colors.faint),
-                Meanwhile::Done => sign.size(px(5.)).rounded_full().bg(colors.faint),
+                Meanwhile::Done | Meanwhile::Answered => {
+                    sign.size(px(5.)).rounded_full().bg(colors.faint)
+                }
             }
             .into_any_element()
         };
@@ -836,7 +838,9 @@ fn says(what: Meanwhile) -> &'static str {
         Meanwhile::Asks => "Waits for a permission",
         Meanwhile::Failed => "Something went wrong",
         Meanwhile::Loads => "Loading",
+        Meanwhile::Answers => "Answering",
         Meanwhile::Done => "Loaded since you saw it",
+        Meanwhile::Answered => "Answered since you saw it",
     }
 }
 

@@ -30,7 +30,7 @@ use rweb_webview::scripted::ScriptedFactory;
 
 use crate::service::{CHAT_END, KEY, Keys, NoKeys, Part, Service, chat};
 
-use super::bar::{click_at, double_click_at, tab_to};
+use super::bar::{click_at, double_click_at, on_pill, tab_to};
 use super::commands::{act, resize, rows};
 use super::find::{marks, query};
 use super::keyboard::ring;
@@ -745,14 +745,35 @@ async fn an_answer_goes_on_on_another_desk(cx: &mut TestAppContext) {
             let tabs = w.tabs();
             (tabs.meanwhile(tab), tabs.desks().is_on_screen(tab))
         });
-        assert_eq!(meanwhile, (!shows).then_some(Meanwhile::Loads), "{away:?}");
+        assert_eq!(
+            meanwhile,
+            (!shows).then_some(Meanwhile::Answers),
+            "{away:?}"
+        );
         stage(&h, cx, back);
         assert!(said(&h, cx, tab).ends_with(&text), "{away:?}");
         assert_eq!(active(&h, cx), tab);
     }
+    // It ends in the bar, which says so until it was on screen, on any desk.
+    let bar = |h: &Harness, cx: &mut TestAppContext| {
+        let says = on_pill(h, cx, tab, "pill-dot");
+        (h.update(cx, |w, _| w.tabs().meanwhile(tab)), says)
+    };
+    stage(&h, cx, StageMove::DockToBar(tab));
+    let answers = (Some(Meanwhile::Answers), Some("Answering".to_owned()));
+    assert_eq!(bar(&h, cx), answers);
     part.send(CHAT_END);
-    h.until(cx, "its end", |w, _| !w.active().answering()).await;
+    h.until(cx, "its end", |w, _| {
+        !w.tabs().tab(tab).unwrap().answering()
+    })
+    .await;
     assert_eq!(service.asked().len(), 1);
+    let says = "Answered since you saw it".to_owned();
+    assert_eq!(bar(&h, cx), (Some(Meanwhile::Answered), Some(says)));
+    for go in [StageMove::Solo(tab), StageMove::DockToBar(tab)] {
+        stage(&h, cx, go);
+        assert_eq!(bar(&h, cx), (None, None));
+    }
 }
 
 #[gpui_kit::test]

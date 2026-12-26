@@ -82,10 +82,14 @@ pub enum Meanwhile {
     Asks,
     /// Its page did not load, or its program ended, or the service of its conversation failed.
     Failed,
-    /// Its page loads, or the service of its conversation answers.
+    /// Its page loads.
     Loads,
+    /// The service of its conversation answers.
+    Answers,
     /// A page came since it was on screen.
     Done,
+    /// An answer came to its end since it was on screen.
+    Answered,
 }
 
 /// The tabs of a window. The desk in front always has one: closing its last tab leaves one empty
@@ -522,6 +526,9 @@ impl Tabs {
         if tab.prompt().is_some() {
             return Some(Meanwhile::Asks);
         }
+        if tab.answering() {
+            return Some(Meanwhile::Answers);
+        }
         if tab.is_busy() {
             return Some(Meanwhile::Loads);
         }
@@ -531,8 +538,10 @@ impl Tabs {
             }
             LoadState::Conversation => {
                 let exchange = tab.conversation()?.exchange();
-                let failed = matches!(exchange, AiExchange::Failed { .. });
-                failed.then_some(Meanwhile::Failed)
+                match exchange {
+                    AiExchange::Failed { .. } => Some(Meanwhile::Failed),
+                    _ => tab.has_news().then_some(Meanwhile::Answered),
+                }
             }
             LoadState::Ready { .. } => tab.has_news().then_some(Meanwhile::Done),
             _ => None,

@@ -1071,11 +1071,11 @@ closed, web views shown and hidden, timers set, a search result loaded.
   little longer for them; assistive technology is told of all.
 - **What goes on in a tab** shows on its pill while it is not on screen, each by a form of its own: a large
   dot when its page asks for a permission, a `!` when its page did not come, a ring while it loads or the
-  service of its conversation answers, and a small dot when it came since it was last seen
-  (`Tabs::meanwhile`). The request waits, and nothing is granted. The dot of a desk has a ring around it while
-  a page there asks (`Tabs::asks_on`). A locked tab has a shield. The browser draws these after the title. The
-  title, and what stands before it, are all on a pill that a page or its site chooses, and no sign of the
-  browser's ever stands there.
+  service of its conversation answers, and a small dot when the page or the answer came since the tab was last
+  seen (`Tabs::meanwhile`). The request waits, and nothing is granted. The dot of a desk has a ring around it
+  while a page there asks (`Tabs::asks_on`). A locked tab has a shield. The browser draws these after the
+  title. The title, and what stands before it, are all on a pill that a page or its site chooses, and no sign
+  of the browser's ever stands there.
 - **The icon of a site** (module `site_icon`) stands before the title, 16 pixels a side, once it is there.
   Until then, and where a site has none, the first letter of its host stands there, so no title moves. The
   browser asks for `/favicon.ico` on the page's own origin when a page of it came and shows, after the images
@@ -1350,10 +1350,10 @@ Stop, and Try again while `secondary-r` [does that](#how-a-conversation-stands).
 
 **Its requests.** Each question is one request, with everything said before: the questions with what went
 with them, and the answers. The answer is drawn as it comes. It goes on when its square is in the bar,
-behind another desk or locked, and its tab in the bar has a dot. It ends when it is stopped, when its tab or
-the window closes, and when another question is asked meanwhile: what had come of the answer stays then, as
-it does when it is stopped. What came of one that failed stays to be read, and is not sent again: the
-service is not told what it had said then. Nothing is asked again by itself.
+behind another desk or locked, and its tab in the bar shows that, and afterwards that it came. It ends when it
+is stopped, when its tab or the window closes, and when another question is asked meanwhile: what had come of
+the answer stays then, as it does when it is stopped. What came of one that failed stays to be read, and is
+not sent again: the service is not told what it had said then. Nothing is asked again by itself.
 
 The requests go over a network thread of their own (`rweb_browser::ai::network`), which starts with the
 first question: the native fetcher and its TLS, as for pages, but with no cookie jar. It waits up to five

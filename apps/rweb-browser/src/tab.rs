@@ -663,8 +663,8 @@ pub struct BrowserTab {
     restarted: bool,
     /// Whether the tab is hidden: it does nothing ahead then.
     hidden: bool,
-    /// How many of its pages came, and how many had when it was hidden or shown last
-    /// ([`BrowserTab::has_news`]).
+    /// How many of its pages came, and how many of them, or of the answers in its conversation, had when it
+    /// was hidden or shown last ([`BrowserTab::has_news`]).
     came: u64,
     seen: u64,
     /// How often the browser itself opened or closed a part of its page ([`Revision`]).
@@ -1525,15 +1525,21 @@ impl BrowserTab {
     /// request with its server.
     pub fn set_hidden(&mut self, hidden: bool) {
         self.hidden = hidden;
-        self.seen = self.came;
+        self.seen = self.how_many_came();
         if let Some(page) = self.guest_page() {
             page.set_shown(!hidden);
         }
     }
 
-    /// Whether a page came while the tab is hidden: the user has not seen it.
+    /// Whether a page, or the rest of an answer, came while the tab is hidden: the user has not seen it.
     pub fn has_news(&self) -> bool {
-        self.hidden && self.came != self.seen
+        self.hidden && self.how_many_came() != self.seen
+    }
+
+    /// How many pages came, or in a conversation how many answers did.
+    fn how_many_came(&self) -> u64 {
+        self.conversation()
+            .map_or(self.came, AiConversation::how_many_came)
     }
 
     /// Whether the tab is hidden ([`BrowserTab::set_hidden`]).

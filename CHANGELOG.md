@@ -940,7 +940,8 @@ Nothing is on crates.io; every crate has `publish = false`.
     after the other needs no move of the pointer, and a double click closes one. A click on a pill brings its
     tab in the place of the active square, with command or control held beside the squares. Signs of their own
     say that the page of a docked tab asks for a permission, did not come, loads or came since it was last
-    seen, a ring that one on that desk asks (`Tabs::meanwhile`, `Tabs::asks_on`). A desk beyond the third goes
+    seen, and the same of the answer in a conversation, a ring that a page on that desk asks
+    (`Tabs::meanwhile`, `Tabs::asks_on`). A desk beyond the third goes
     when nothing is left on it. Buttons at its end put the stage back as it was, bring the docked tabs on it
     or show the active square alone, in a narrow window show two squares or one, and open the menu.
     `BrowserWindow::stage_layout` and `bar_places` say where the squares, the bar and its pills are;

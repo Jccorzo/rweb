@@ -1826,7 +1826,12 @@ pub(super) fn label_on(h: &Harness, cx: &mut TestAppContext, id: impl Into<Eleme
 }
 
 /// What the pill of `tab` says besides its title, if it has the sign `id`.
-fn on_pill(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'static str) -> Option<String> {
+pub(super) fn on_pill(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    tab: TabKey,
+    id: &'static str,
+) -> Option<String> {
     drawn(h, cx);
     h.frame(cx, |w, _| {
         let has = w.within(("pill", tab)).try_find(id).is_some();

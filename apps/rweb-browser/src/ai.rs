@@ -742,6 +742,15 @@ impl AiConversation {
         }
     }
 
+    /// How many answers came to their end, whole or cut at the longest one kept: none that was stopped.
+    pub(crate) fn how_many_came(&self) -> u64 {
+        let came = |turn: &&AiTurn| match turn {
+            AiTurn::Answer { ending, .. } => *ending != Ending::Stopped,
+            AiTurn::Question(_) => false,
+        };
+        self.turns.iter().filter(came).count() as u64
+    }
+
     /// What went with the question that [`AiConversation::answer_to_query`] answers: nothing else can be in
     /// that answer, and what the conversation was told of later is not.
     pub(crate) fn told_for_query(&self) -> impl Iterator<Item = &PromptSource> {
