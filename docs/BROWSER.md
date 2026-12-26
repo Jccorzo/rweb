@@ -580,10 +580,10 @@ the devtools drawer are the window's.
 3. **Header.** One row, as high whatever it shows. Back, forward and reload, with stop in the place of reload
    while something loads: always there, fainter where they lead nowhere, and no stop of Tab then; the badge of
    the engine and the URL bar (a conversation has no history, and in the place of reload what asks its service
-   again); [how large the texts of its page are](#the-size-of-text) where that is not as usual (`125%`),
-   which a press undoes; while find is open, how much it found in this square (`3 hits`, or `2 of 3`, or
-   that it was `not searched`); some room with nothing on it; the lock (nothing of a locked page goes to a
-   service); and, of several squares, a button that shows this one alone, one that puts it in the bar and one
+   again); some room with nothing on it; [how large the texts of its page are](#the-size-of-text) where that is
+   not as usual (`125%`), which a press undoes; while find is open, how much it found in this square (`3 hits`,
+   or `2 of 3`, or that it was `not searched`); the lock (nothing of a locked page goes to a service); and, of
+   several squares, a button that shows this one alone, one that puts it in the bar and one
    that closes it. One square alone has the bar for that. Of several squares the active one has the header
    that is easiest to read. In a narrow one parts are left out, one after the other
    (`rweb_browser::header::HeaderRoom`): the button for the bar, that for the square alone, the room, the
