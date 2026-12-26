@@ -34,6 +34,7 @@ use rweb_browser::net::ThreadedFetcher;
 use rweb_browser::page::PageFrame;
 use rweb_browser::tab::PageOutput;
 use rweb_browser::tab::{BrowserTab, LoadState, Nav, PageView, Producer, Tasks};
+use rweb_browser::urlbar::Label;
 use rweb_guest::WasmtimeEngine;
 use rweb_runtime::RuntimeLimits;
 use rweb_runtime::ahead::AheadLimits;
@@ -1514,15 +1515,9 @@ fn load_fails_after_the_announcement(served: &Served, rest: StreamRest, gated: b
             "{rest:?}: the guest is still on its way: {:?}",
             t.guest_progress()
         );
-        // The notice line and the header say it in the browser's words: what the server has to say
-        // of it is for the page area and for devtools.
-        let said = error.split(": the loader failed").next().unwrap();
-        for row in [t.notice(), t.trouble().as_deref()] {
-            assert!(
-                row.is_some_and(|row| row.contains(said) && !row.contains("the loader")),
-                "{rest:?}: {row:?}, the tab's error: {error}"
-            );
-        }
+        // The page area says it, and nothing beside it does: the header has a word for it.
+        assert_eq!(t.notice(), None, "{rest:?}: {error}");
+        assert_eq!(t.label(), Some(Label::Failed("Not loaded")), "{rest:?}");
         assert!(
             producer_line(t).contains(&error),
             "{rest:?}: devtools: {:?}, the tab's error: {error}",

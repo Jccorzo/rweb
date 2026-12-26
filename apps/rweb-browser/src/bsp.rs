@@ -31,7 +31,7 @@ pub const STAGE_GAP_PX: f32 = 10.0;
 pub const TILE_RADIUS_PX: f32 = 13.0;
 
 /// The border of framed squares, in pixels.
-pub const TILE_BORDER_PX: f32 = 1.5;
+pub const TILE_BORDER_PX: f32 = 2.0;
 
 /// How much of a square, from each of its edges, splits it when something is dropped there. What
 /// is between the edges swaps.
@@ -855,7 +855,7 @@ mod tests {
         }
         let numbers = |m: StageFrameMode| [m.pad(), m.gap(), m.radius(), m.border()];
         assert_eq!(numbers(SoloBleed), [0.0; 4]);
-        assert_eq!(numbers(FramedTiles), [10.0, 10.0, 13.0, 1.5]);
+        assert_eq!(numbers(FramedTiles), [10.0, 10.0, 13.0, 2.0]);
 
         let rect = |tree: &BspNode, mode| tree.layout(STAGE, mode).rects[&1];
         assert_eq!(rect(&leaf(1), SoloBleed), STAGE);

@@ -458,6 +458,41 @@ pub(crate) fn cut(text: &str, max: usize) -> &str {
     &text[..text.floor_char_boundary(max)]
 }
 
+/// Whether nobody sees `c` in a text that has it, but for what it does to the characters about it: it
+/// says where a line may break, how the character before it is drawn or which way the text goes on,
+/// fills the place of a letter, or is a tag.
+///
+/// These are the characters that Unicode has every program show nothing for
+/// (`Default_Ignorable_Code_Point`), and the three that annotate a text between its lines, U+FFF9 to
+/// U+FFFB, which it leaves out of that set for a program that does not know them to show. Not among them are
+///
+/// - U+200C and U+200D, the joiners that some scripts and many signs are written with: without them it is
+///   another text that the user sees;
+/// - the format characters that are drawn, such as the signs around the numbers of some scripts
+///   (U+0600 to U+0605, U+06DD), or that say how hieroglyphs stand together (U+13430 to U+1343F);
+/// - U+FFFC and U+FFFD, which show that something is missing there.
+pub(crate) fn is_unseen(c: char) -> bool {
+    matches!(c,
+        '\u{ad}'
+        | '\u{34f}'
+        | '\u{61c}'
+        | '\u{115f}'..='\u{1160}'
+        | '\u{17b4}'..='\u{17b5}'
+        | '\u{180b}'..='\u{180f}'
+        | '\u{200b}'
+        | '\u{200e}'..='\u{200f}'
+        | '\u{202a}'..='\u{202e}'
+        | '\u{2060}'..='\u{206f}'
+        | '\u{3164}'
+        | '\u{fe00}'..='\u{fe0f}'
+        | '\u{feff}'
+        | '\u{ffa0}'
+        | '\u{fff0}'..='\u{fffb}'
+        | '\u{1bca0}'..='\u{1bca3}'
+        | '\u{1d173}'..='\u{1d17a}'
+        | '\u{e0000}'..='\u{e0fff}')
+}
+
 /// `text` with every run of white space as one space.
 pub(crate) fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")

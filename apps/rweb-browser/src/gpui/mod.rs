@@ -11,11 +11,12 @@
 //! tabs of the one in front, and in the rest, from the top, the stage and the devtools drawer. On
 //! the stage is one square for each tab on screen ([`crate::desks::Desks::on_screen`]). In a
 //! square, from the top: its header, with as much as its width has room for ([`crate::header`]):
-//! back, forward, reload or stop, the engine's badge, the security state, the address with the host
-//! in bold, find and devtools, and what is done with the square (the lock, alone or spread, into
-//! the bar); the permission prompt; the granted-permission pills; the notice line; the find bar, in
-//! the active one; the page area. Where a square is low the page area gives way to those rows, then
-//! the pills and the notice do, and the prompt scrolls in what is left. The chrome is drawn by the
+//! back, forward, reload or stop, the engine's badge, how the page came, the address with the host
+//! in bold, and what is done with the square (the lock, and of several alone, into the bar, away);
+//! the permission prompt; what went wrong while a page still shows ([`crate::strip`]); what the page
+//! may do; the notice line; the find bar, in the active one; the page area. Where a square is low the
+//! page area gives way to those rows, then all but the prompt do, and that scrolls in what is left,
+//! with "Deny" in sight. The chrome is drawn by the
 //! browser only. The page area comes after it and clips what the page draws, its open dialogs,
 //! popovers and menus too, and a page's styles have no positioning, so a page cannot draw over the
 //! chrome or imitate a prompt there.
@@ -88,6 +89,7 @@ mod overlay;
 pub mod page;
 mod run;
 mod scroll;
+mod site_icons;
 mod smoke;
 mod stage;
 mod theme;
@@ -118,6 +120,7 @@ use rweb_flow::gpui::{
 use rweb_flow::units::Lu;
 use rweb_runtime::caps::PromptId;
 use rweb_runtime::cookies::CookieJar;
+use rweb_runtime::tab::TabError;
 use rweb_runtime::transport::LocalFuture;
 use rweb_runtime::{PageId, Runtime, TabContext, TabId};
 use rweb_webview::surface::SurfaceGeneration;
@@ -308,13 +311,17 @@ struct TabUi {
     prompt_scroll: ScrollHandle,
     /// What it asked for when it was last drawn, and which of the answers had the focus.
     prompt_seen: Option<(PromptId, Option<usize>)>,
+    /// What it asks for that is in sight, and from when on that was ([`BrowserWindow::note_prompts`]).
+    prompt_since: Option<(PromptId, Duration)>,
+    /// When the pointer was pressed on one of the answers last.
+    prompt_pressed: Duration,
     /// Its pill in the bar.
     pill_focus: FocusHandle,
-    /// How wide that is in a bar.
-    pill_width: Option<topbar::PillWidth>,
     document: Entity<DocumentFlow>,
     scene: Option<(TabId, Entity<Scene3dView>)>,
     shown: Option<(TabId, PageId)>,
+    /// What went wrong since the page that shows came ([`crate::tab::BrowserTab::strip`]), as last drawn.
+    banner: Option<TabError>,
     /// The ground the page says it has ([`crate::tab::PageOutput::ground`]), as last drawn.
     ground: Option<u32>,
     /// The text fields of the interactive page shown.
@@ -476,7 +483,7 @@ pub struct BrowserWindow {
     refocus: bool,
     /// What had the focus when the last frame was made.
     seen: Option<FocusHandle>,
-    /// The tab whose address the keyboard left half typed for a button of the browser's: that is not
+    /// The tab whose address the focus left half typed for something that gives it back: that is not
     /// left before the focus goes on from there ([`BrowserWindow::settle_typing`]).
     half_typed: Option<TabKey>,
     /// The key that goes through the window now ([`BrowserWindow::key_first`]).
@@ -504,6 +511,11 @@ pub struct BrowserWindow {
     in_sight: Option<topbar::InSight>,
     /// The row of pills as the last frame made it.
     row_was: topbar::Row,
+    /// Whether the pointer is on the bar, and on which pill.
+    is_on_bar: bool,
+    pill_pointed: Option<TabKey>,
+    /// How wide the pills stay until it left ([`BrowserWindow::hold_pills`]).
+    pill_held: Option<f32>,
     /// The tab whose engine popover is open.
     engine_info: Option<TabKey>,
     smoke: Option<Smoke>,
@@ -594,6 +606,9 @@ impl BrowserWindow {
             bar_scroll: ScrollHandle::new(),
             in_sight: None,
             row_was: topbar::Row::default(),
+            is_on_bar: false,
+            pill_pointed: None,
+            pill_held: None,
             engine_info: None,
             smoke: None,
             handle: window.window_handle(),
@@ -872,11 +887,13 @@ impl BrowserWindow {
                     prompt_focus: [(); 3].map(|()| cx.focus_handle().tab_index(1).tab_stop(true)),
                     prompt_scroll: ScrollHandle::new(),
                     prompt_seen: None,
+                    prompt_since: None,
+                    prompt_pressed: Duration::ZERO,
                     pill_focus: cx.focus_handle().tab_index(1),
-                    pill_width: None,
                     document,
                     scene: None,
                     shown: None,
+                    banner: None,
                     ground: None,
                     inputs: page::PageInputs::default(),
                     images: images::PageImages::default(),
@@ -1014,8 +1031,8 @@ impl BrowserWindow {
                 self.submit_in(id, &text, cx);
                 self.take_focus(&self.focus.clone(), window, cx);
             }
-            // A press on one gives it no focus, so it was the keyboard that went there.
-            InputEvent::Blur if self.is_on_button(window, cx) => self.half_typed = Some(id),
+            // A press on a button gives it no focus, so it was the keyboard that went there.
+            InputEvent::Blur if self.is_beside_typing(window, cx) => self.half_typed = Some(id),
             InputEvent::Blur => self.address_left(id, window, cx),
             InputEvent::Focus => {}
         }
@@ -1037,8 +1054,14 @@ impl BrowserWindow {
         }
     }
 
-    /// An address that the keyboard left for a button of the browser's is still being typed, for Tab
-    /// leads back to it. It is left once the focus goes on from there to anything but the field. Only in
+    /// Whether what has the focus gives it back to an address half typed: a button of the browser's, for Tab
+    /// leads back from there, or the menu of the field.
+    fn is_beside_typing(&self, window: &Window, cx: &App) -> bool {
+        self.is_on_button(window, cx) || self.is_in_menu(window)
+    }
+
+    /// An address that the keyboard left for a button of the browser's, or for the menu of its field, is still
+    /// being typed. It is left once the focus goes on from there to anything but the field. Only in
     /// the active square is one typed: one that a tab took along half typed is left where the tab comes back
     /// beside that.
     fn settle_typing(&mut self, window: &Window, cx: &App) {
@@ -1048,7 +1071,7 @@ impl BrowserWindow {
         };
         // The button may have closed the tab, or gone to another page.
         self.half_typed = self.half_typed.filter(is_typed);
-        if !self.is_on_button(window, cx)
+        if !self.is_beside_typing(window, cx)
             && let Some(id) = self.half_typed.take()
         {
             self.address_left(id, window, cx);

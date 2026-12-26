@@ -15,12 +15,12 @@ use std::rc::Rc;
 use rweb::data::PageData;
 use rweb::doc::{DocBlock, Document, InlineSpan};
 use rweb::scene::{Camera3d, Model3d, Scene3dDesc, wire};
-use rweb_browser::address::Address;
+use rweb_browser::address::{Address, Security};
 use rweb_browser::embedder::{BrowserEmbedder, ServiceRequest};
 use rweb_browser::tab::PageOutput;
 use rweb_browser::tab::{BrowserTab, LoadState, Nav, PageView, Slot, error_heading};
 use rweb_browser::tabs::Tabs;
-use rweb_browser::urlbar::{Progress, TypingEvent, UrlBar};
+use rweb_browser::urlbar::{Label, Progress, TypingEvent, UrlBar};
 use rweb_flow::fenwick::ScrollAnchor;
 use rweb_flow::units::Lu;
 use rweb_protocol::frame::{
@@ -157,7 +157,7 @@ fn open_an_address_and_see_the_page() {
     );
     assert_eq!(s.tab.url_bar(), UrlBar::Idle);
     assert_eq!(title(&mut s.tab), "Page A");
-    assert_eq!(s.tab.title(), "app.test/a");
+    assert_eq!(s.tab.title(), "Page A");
 
     // A refused address changes nothing but the bar.
     assert!(s.tab.submit("http://example.com/").is_none());
@@ -402,6 +402,109 @@ fn a_failed_load_shows_why_and_retry_recovers() {
     step(&mut s.tab, |t| t.reload().unwrap());
     assert_eq!(title(&mut s.tab), "Back up");
     assert_eq!(s.tab.url_bar(), UrlBar::Idle);
+}
+
+#[test]
+fn what_did_not_load_over_an_older_page_is_what_reload_asks_for() {
+    // It answered that there is no such page, it did not answer, and the user stopped it.
+    for (case, answer) in [
+        (
+            "404",
+            Some(Answer::full(404, "text/plain", b"no such page")),
+        ),
+        ("no answer", None),
+        ("stopped", Some(Answer::fed().0)),
+    ] {
+        let mut s = setup();
+        for (path, name) in [("/a", "A"), ("/b", "B")] {
+            serve_doc(&s.server, path, name, &[]);
+            step(&mut s.tab, |t| t.open(at(ORIGIN, path)));
+        }
+        let is_stopped = case == "stopped";
+        if let Some(answer) = answer {
+            s.server.answer("/c", answer);
+        }
+        let nav = s.tab.open(at(ORIGIN, "/c"));
+        if is_stopped {
+            let mut load = nav.future;
+            assert!(poll_once(&mut load).is_none());
+            s.tab.stop();
+        } else {
+            drive(&mut s.tab, nav);
+            assert!(s.tab.url_bar().offers_retry(s.tab.typing()), "{case}");
+        }
+        assert_eq!(s.tab.address(), Some(&at(ORIGIN, "/c")), "{case}");
+        // As often as it is asked for.
+        s.server
+            .answer("/c", Answer::full(500, "text/plain", b"down"));
+        step(&mut s.tab, |t| t.reload().unwrap());
+        assert!(s.tab.url_bar().offers_retry(s.tab.typing()), "{case}");
+        serve_doc(&s.server, "/c", "C", &[]);
+        step(&mut s.tab, |t| t.reload().unwrap());
+        assert_eq!(title(&mut s.tab), "C", "{case}");
+        assert_eq!(s.server.requests_to("/c"), 3, "{case}");
+        assert_eq!(s.server.requests_to("/b"), 1, "{case}");
+        // It is in the history as if it had come at first.
+        let asked = requests(&s.server);
+        for (step_to, name) in [(-1, "B"), (-1, "A"), (1, "B"), (1, "C")] {
+            step(&mut s.tab, |t| match step_to {
+                -1 => t.back().unwrap(),
+                _ => t.forward().unwrap(),
+            });
+            assert_eq!(title(&mut s.tab), name, "{case}");
+        }
+        assert!(!s.tab.history().can_go_forward());
+        assert_eq!(requests(&s.server), asked, "{case}: they were kept");
+        // Of one that came, reload is of that one.
+        serve_doc(&s.server, "/c", "C again", &[]);
+        step(&mut s.tab, |t| t.reload().unwrap());
+        assert_eq!(title(&mut s.tab), "C again", "{case}");
+    }
+}
+
+/// What stands before the address is true at any time: how the connection of the page is protected that
+/// shows, how that of one would be that is on its way, or that none came.
+#[test]
+fn the_label_says_how_the_page_came_or_that_none_did() {
+    const SAFE: &str = "https://shop.test";
+    let serve = |server: &Server| {
+        let page = Answer::frames(&doc_bytes("/", "Hats", &[]));
+        server.answer_url(&format!("{SAFE}/"), page);
+    };
+    let of = |security, came| Some(Label::Connection { security, came });
+    let mut s = setup();
+    assert_eq!(s.tab.label(), None, "a blank tab has no address");
+    // On its way.
+    serve(&s.server);
+    let nav = s.tab.open(at(SAFE, "/"));
+    assert_eq!(s.tab.label(), of(Security::Https, false));
+    assert_eq!(s.tab.label().unwrap().says(), "https");
+    // It came, and shows while it is loaded again.
+    drive(&mut s.tab, nav);
+    assert_eq!(s.tab.label(), of(Security::Https, true));
+    serve(&s.server);
+    let nav = s.tab.reload().unwrap();
+    assert_eq!(s.tab.label(), of(Security::Https, true));
+    drive(&mut s.tab, nav);
+    assert_eq!(s.tab.label(), of(Security::Https, true));
+    // Another one, which does not come: not how the page came that still shows.
+    let (answer, body) = Answer::fed();
+    s.server.answer("/a", answer);
+    let nav = s.tab.open(at(ORIGIN, "/a"));
+    assert_eq!(s.tab.label(), of(Security::LoopbackHttp, false));
+    assert_eq!(s.tab.label().unwrap().says(), "dev http");
+    body.close();
+    drive(&mut s.tab, nav);
+    assert_eq!(s.tab.label(), Some(Label::Failed("Not loaded")));
+    assert_eq!(s.tab.label().unwrap().says(), "Not loaded");
+    // It says that no longer once it is asked for again, nor how one came.
+    let (answer, _body) = Answer::fed();
+    s.server.answer("/a", answer);
+    let mut nav = s.tab.reload().unwrap().future;
+    assert!(poll_once(&mut nav).is_none());
+    assert_eq!(s.tab.label(), of(Security::LoopbackHttp, false));
+    s.tab.stop();
+    assert_eq!(s.tab.label(), of(Security::LoopbackHttp, false));
 }
 
 /// The stream of a scene page at `path`, its data in `frame`.

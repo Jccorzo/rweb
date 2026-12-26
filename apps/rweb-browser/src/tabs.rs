@@ -53,8 +53,12 @@ impl Moved {
 pub enum Meanwhile {
     /// Its page asks for a permission, and waits until the user answers.
     Asks,
+    /// Its page did not load, or its program ended.
+    Failed,
     /// Its page loads.
     Loads,
+    /// A page came since it was on screen.
+    Done,
 }
 
 /// The tabs of a window. The desk in front always has one: closing its last tab leaves one empty
@@ -123,14 +127,15 @@ impl Tabs {
     /// window is what it returns, in order: what a tab has to load, for one. A move that is refused
     /// changes nothing. Every tab is in its new place at once ([`Tabs::apply_flying`]).
     pub fn apply(&mut self, mv: StageMove) -> Result<Vec<StageEffect>, StageRefused> {
-        self.make(mv, false).map(|moved| moved.effects)
+        self.make(mv, None).map(|moved| moved.effects)
     }
 
     /// The same for a window that draws the tabs flying between the bar and the stage: which do is
     /// in what it returns. The web view of one that flies to the stage does not show until the window
-    /// says that it [`landed`](Tabs::landed).
-    pub fn apply_flying(&mut self, mv: StageMove) -> Result<Moved, StageRefused> {
-        self.make(mv, true)
+    /// says that it [`landed`](Tabs::landed). The user may have `dropped` a tab where it is now: then it
+    /// flies there also where one page alone takes the place of another.
+    pub fn apply_flying(&mut self, mv: StageMove, dropped: bool) -> Result<Moved, StageRefused> {
+        self.make(mv, Some(dropped))
     }
 
     /// Tab `tab` is where it flew to ([`Tabs::apply_flying`]), or does not fly after all.
@@ -147,9 +152,10 @@ impl Tabs {
         }
     }
 
-    fn make(&mut self, mv: StageMove, flying: bool) -> Result<Moved, StageRefused> {
-        let before = self.desks.on_screen();
-        let dropped = matches!(mv, StageMove::PullToStage { drop: Some(_), .. });
+    /// Makes `mv`. What flies is said to a window that draws that, which says whether the user dropped a
+    /// tab with it.
+    fn make(&mut self, mv: StageMove, dropped: Option<bool>) -> Result<Moved, StageRefused> {
+        let (before, from) = (self.desks.on_screen(), self.desks.current_index());
         let effects = self.desks.apply(mv)?;
         self.pages.resize_with(self.desks.all().len(), Vec::new);
         let pages = &mut self.pages[self.desks.current_index()];
@@ -165,9 +171,10 @@ impl Tabs {
         }
         let shown = self.desks.on_screen();
         let mut moved = Moved::still(effects);
-        if flying {
+        if let Some(dropped) = dropped {
             moved.flights = flights(&moved.effects, &before, &shown, dropped);
         }
+        self.leave(from, &mut moved.effects);
         // Before the surfaces are told that these are on screen, or one shows for a moment.
         for (tab, direction) in &moved.flights {
             if *direction == FlightDir::ToStage
@@ -186,6 +193,21 @@ impl Tabs {
             }
         }
         Ok(moved)
+    }
+
+    /// Desk `from` was in front before a move that had these `effects`. One that was added goes when it is left
+    /// with nothing but an empty tab.
+    fn leave(&mut self, from: usize, effects: &mut Vec<StageEffect>) {
+        if !matches!(&self.pages[from][..], [tab] if tab.is_empty()) {
+            return;
+        }
+        for tab in self.desks.remove(from).into_iter().flatten() {
+            effects.push(StageEffect::Closed { tab, index: 0 });
+            self.pages
+                .remove(from)
+                .iter_mut()
+                .for_each(BrowserTab::close);
+        }
     }
 
     /// The squares on screen, and what each shows: what the find through the stage is asked with.
@@ -339,15 +361,40 @@ impl Tabs {
         self.pages.get_mut(desk)?.get_mut(index)
     }
 
-    /// What goes on in tab `id`, on whatever desk it is, while it is not on screen: what it asks for
-    /// before what it does. A square on screen shows it itself.
+    /// What the tabs of the desk in front are called beside each other, in the bar's order: by their
+    /// titles, and where some are the same by the end of their paths too ([`crate::title::told_apart`]).
+    pub fn titles(&self) -> Vec<(TabKey, String)> {
+        let tabs = self.desks.current().tabs();
+        let tabs: Vec<_> = tabs.filter_map(|tab| Some((tab, self.tab(tab)?))).collect();
+        let titles = tabs.iter().map(|(_, page)| (page.title(), page.address()));
+        let mut titles: Vec<_> = titles.collect();
+        crate::title::told_apart(&mut titles);
+        let titles = titles.into_iter().map(|(title, _)| title);
+        tabs.iter().map(|(tab, _)| *tab).zip(titles).collect()
+    }
+
+    /// What goes on in tab `id`, on whatever desk it is, while it is not on screen: the first of these
+    /// that holds. A square on screen shows it itself.
     pub fn meanwhile(&self, id: TabKey) -> Option<Meanwhile> {
         let tab = self.tab(id).filter(|_| !self.desks.is_on_screen(id))?;
         if tab.prompt().is_some() {
             return Some(Meanwhile::Asks);
         }
-        let loads = matches!(tab.load_state(), LoadState::Loading { .. });
-        loads.then_some(Meanwhile::Loads)
+        match tab.load_state() {
+            LoadState::Failed { .. } | LoadState::Crashed { .. } | LoadState::Blocked { .. } => {
+                Some(Meanwhile::Failed)
+            }
+            LoadState::Loading { .. } => Some(Meanwhile::Loads),
+            LoadState::Ready { .. } => tab.has_news().then_some(Meanwhile::Done),
+            LoadState::Blank => None,
+        }
+    }
+
+    /// Whether a page was opened on desk `desk`: one that was never in front has no tab, and one that was has an
+    /// empty one at least.
+    pub fn is_in_use(&self, desk: usize) -> bool {
+        let pages = self.pages.get(desk).into_iter().flatten();
+        pages.into_iter().any(|tab| !tab.is_empty())
     }
 
     /// Whether a page of a tab on desk `desk` asks for a permission.

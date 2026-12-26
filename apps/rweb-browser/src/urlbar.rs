@@ -19,6 +19,7 @@
 //! Because the bar is derived, it cannot disagree with the tab: there is no "loading" flag to
 //! forget to clear when a load is overtaken, stopped or crashes.
 
+use crate::address::Security;
 use crate::history::Engine;
 use crate::tab::LoadState;
 
@@ -50,6 +51,11 @@ impl EngineBadge {
         }
     }
 
+    /// The same on a tab that `is_reached` or not: until something answered it is only a page.
+    pub fn shown(self, is_reached: bool) -> &'static str {
+        if is_reached { self.label() } else { "Page" }
+    }
+
     /// What it means, for its popover and screen readers.
     pub fn description(self) -> &'static str {
         match self {
@@ -65,6 +71,41 @@ impl EngineBadge {
             _ if is_reached => self.description(),
             Self::Rust => "No page yet: the Rust engine is asked first",
             Self::Html => "No page yet: the system web view is asked for it",
+        }
+    }
+}
+
+/// What a header says of the address it shows, in a place of its own before that.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Label {
+    /// How the connection to it is protected.
+    Connection {
+        /// How.
+        security: Security,
+        /// Whether its page came over it. Until then this is only how it would be.
+        came: bool,
+    },
+    /// No page came from it, or it ended.
+    Failed(&'static str),
+}
+
+impl Label {
+    /// The word for a load that brought no page, or a page that ended; `None` for any other. The one place
+    /// that chooses it.
+    pub fn of_failure(load: &LoadState) -> Option<&'static str> {
+        match load {
+            LoadState::Failed { .. } | LoadState::Crashed { .. } | LoadState::Blocked { .. } => {
+                Some("Not loaded")
+            }
+            LoadState::Blank | LoadState::Loading { .. } | LoadState::Ready { .. } => None,
+        }
+    }
+
+    /// What it says.
+    pub fn says(self) -> &'static str {
+        match self {
+            Self::Connection { security, .. } => security.label(),
+            Self::Failed(word) => word,
         }
     }
 }

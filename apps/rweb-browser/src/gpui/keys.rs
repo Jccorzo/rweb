@@ -15,7 +15,7 @@ use rweb_flow::gpui::{
 use rweb_view::behaviour;
 use rweb_view::overlay::{OverlayKey, OverlayKind};
 
-use super::{BrowserWindow, Follow, TabUi, has_focus, page};
+use super::{BrowserWindow, Follow, TabUi, has_focus, page, theme};
 use crate::desks::StageMove;
 use crate::find::FindBar;
 use crate::page::PageFrame;
@@ -122,6 +122,7 @@ pub const KEY_CONTEXT: &str = "Browser";
 /// is the command key on macOS and control elsewhere.
 pub fn init(cx: &mut App) {
     gpui_kit::init(cx);
+    theme::fields(cx);
     rweb_flow::gpui::init(cx);
     let context = KeyBindingContextPredicate::parse(KEY_CONTEXT)
         .ok()

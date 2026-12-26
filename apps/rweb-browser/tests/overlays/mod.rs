@@ -465,7 +465,7 @@ async fn what_shows_over_a_page_stays_beside_the_browser_s_own_controls(cx: &mut
     // With the drawer below it, the page area is too short for the popover under its anchor: it is
     // moved up until all of it shows.
     let toggle = |h: &Harness, cx: &mut TestAppContext| {
-        h.frame(cx, |w, cx| w.click("devtools-toggle", cx));
+        h.toggle_devtools(cx);
         h.frame(cx, |_, _| ());
     };
     toggle(&h, cx);

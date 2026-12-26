@@ -85,7 +85,7 @@ fn what_an_older_web_view_sent_is_dropped() {
     assert!(woken.config().generation > first.config().generation);
     assert!(tabs.serve_web().is_empty());
     let tab = tabs.active_mut();
-    assert_eq!(tab.title(), format!("localhost:{}/doc", port(&other)));
+    assert_eq!(tab.title(), format!("doc · localhost:{}", port(&other)));
     assert!(matches!(
         tab.slot(),
         Slot::Web(w) if w.phase == WebPhase::Opening
@@ -126,7 +126,7 @@ fn a_title_is_one_line_and_turns_no_text_round() {
         "👩\u{200d}🌾 می\u{200c}خواهم"
     );
     // One of nothing that shows is none.
-    let address = format!("localhost:{}/doc", port(&site));
+    let address = format!("doc · localhost:{}", port(&site));
     assert_eq!(shown("\u{202e} \u{200b}\n"), address);
     let blank = [
         "\u{200d}\u{200c}",
@@ -140,14 +140,15 @@ fn a_title_is_one_line_and_turns_no_text_round() {
     for title in blank {
         assert_eq!(shown(title), address, "{title:?}");
     }
-    assert_eq!(shown("❤\u{fe0f}"), "❤\u{fe0f}");
+    assert_eq!(shown("❤\u{fe0f}"), "❤");
     let long = shown(&"é ".repeat(400));
     assert!(long.len() <= 200 && long.starts_with("é é") && long.ends_with('é'));
     // An address may be long, too.
     let long = format!("/{}", "a".repeat(400));
     tab.stop();
     let _ = tab.submit(&site.url(&long));
-    assert!(tab.title().starts_with("localhost:") && tab.title().len() == 200);
+    let title = tab.title();
+    assert!(title.starts_with("aaa") && title.ends_with(&format!("… · localhost:{}", port(&site))));
 }
 
 fn port(site: &Site) -> &str {

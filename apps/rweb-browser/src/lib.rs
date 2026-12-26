@@ -35,10 +35,12 @@ pub mod net;
 pub mod page;
 pub mod providers;
 pub mod scroll;
+pub mod strip;
 pub mod synthesis;
 pub mod tab;
 pub mod tabs;
 pub mod tip;
+pub mod title;
 pub mod urlbar;
 pub mod web;
 

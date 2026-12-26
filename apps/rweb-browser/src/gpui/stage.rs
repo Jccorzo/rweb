@@ -16,14 +16,15 @@
 //! hears of the pointer: a square on its way keeps presses from the one it crosses, and a card from all
 //! of the stage.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use gpui_kit::component::window_paddings;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, BorderStyle, Bounds, Context, Decorations, DispatchPhase, Div, HitboxBehavior,
-    MouseDownEvent, Pixels, Rgba, TestSupportExt as _, Window, canvas, div, fill, point, px, quad,
-    rgba, size, transparent_black,
+    MouseDownEvent, Pixels, Rgba, Role, TestSupportExt as _, Window, canvas, div, fill, point, px,
+    quad, rgba, size, transparent_black,
 };
 
 use super::BrowserWindow;
@@ -41,7 +42,7 @@ use crate::web::TabKey;
 /// How far the dots of the stage are apart, in pixels.
 const DOTS_PX: f32 = 20.0;
 
-/// How far around a square the stage has no dots, in pixels.
+/// How far around a square its frame paints the ground of the stage over what is beside its corners, in pixels.
 const AROUND_PX: f32 = 6.0;
 
 /// Where a square is on the stage.
@@ -82,6 +83,25 @@ impl BrowserWindow {
         mv: StageMove,
         cx: &mut Context<Self>,
     ) -> Result<(), StageRefused> {
+        self.make_move(mv, false, cx)
+    }
+
+    /// The same for a move that puts a tab where the user drops it with the pointer: one that takes the place
+    /// of the only page is seen to go there from the bar.
+    pub fn apply_dropped(
+        &mut self,
+        mv: StageMove,
+        cx: &mut Context<Self>,
+    ) -> Result<(), StageRefused> {
+        self.make_move(mv, true, cx)
+    }
+
+    fn make_move(
+        &mut self,
+        mv: StageMove,
+        dropped: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<(), StageRefused> {
         let before = Before {
             desk: self.tabs.desks().current_index(),
             on_screen: self.tabs.desks().on_screen(),
@@ -89,7 +109,7 @@ impl BrowserWindow {
         };
         let moved = match cx.reduce_motion() {
             true => Moved::still(self.tabs.apply(mv)?),
-            false => self.tabs.apply_flying(mv)?,
+            false => self.tabs.apply_flying(mv, dropped)?,
         };
         self.carry_out(moved, before, cx);
         Ok(())
@@ -264,13 +284,22 @@ impl BrowserWindow {
         for tab in self.flying() {
             self.motion.pill_is_at(tab, self.pill_place(tab));
         }
-        // A web view is above all that the window draws, so where squares cross it would be over the header
-        // of another one, or a prompt there.
+        let on_screen = self.tabs.desks().on_screen();
         let crossing = self.motion.crossing(now);
-        for tab in self.tabs.desks().on_screen() {
-            let waits = crossing.contains(&tab) || self.in_the_air(tab);
-            self.tabs.hold_web_view(tab, waits);
+        for tab in &on_screen {
+            let shows = self.may_show_web_view(*tab, &crossing);
+            self.tabs.hold_web_view(*tab, !shows);
         }
+        let rests = |tab| self.look_of(tab, now).is_some_and(|(at, to)| at == to);
+        let rest: Vec<TabKey> = on_screen.into_iter().filter(|tab| rests(*tab)).collect();
+        self.note_prompts(now, |tab| rest.contains(&tab));
+    }
+
+    /// Whether the web view of tab `tab`, which is on screen, may show: its square is drawn, and none of those
+    /// that are `crossing`. A web view is above all that the window draws, so there it would be over the header
+    /// of another square, or a prompt.
+    fn may_show_web_view(&self, tab: TabKey, crossing: &BTreeSet<TabKey>) -> bool {
+        !crossing.contains(&tab) && !self.in_the_air(tab)
     }
 
     /// How square `id` is drawn at `now`, and how it will be when it is in its place; `None` while its tab
@@ -394,7 +423,7 @@ impl BrowserWindow {
         let looks = |(id, page): (TabKey, AnyElement)| Some((id, self.look_of(id, now)?, page));
         let drawn: Vec<_> = pages.into_iter().filter_map(looks).collect();
         let moving = drawn.iter().any(|(_, (at, to), _)| at != to);
-        let (mut squares, mut rects) = (Vec::new(), Vec::new());
+        let mut squares = Vec::new();
         for (id, (at, to), page) in drawn {
             let rect = at.rect;
             let rect = TileRect::new(rect.x - stage.x, rect.y - stage.y, rect.w, rect.h);
@@ -409,7 +438,6 @@ impl BrowserWindow {
                     most,
                 },
             };
-            rects.push(rect);
             squares.push(self.render_square(id, place, page, window, cx));
         }
         div()
@@ -425,7 +453,12 @@ impl BrowserWindow {
             .relative()
             .flex_1()
             .map(|d| match framed {
-                true => d.min_h_0().overflow_hidden().child(ground(rects, colors)),
+                true => {
+                    let is_empty = self.tabs.desks().on_screen().is_empty();
+                    let empty = is_empty.then(|| [dots(colors), empty_stage(colors)]);
+                    let empty = empty.into_iter().flatten();
+                    d.min_h_0().overflow_hidden().children(empty)
+                }
                 // Never less high than the rows of the one square, for the drawer gives way to them, but
                 // where the window is.
                 false => d.flex().flex_col().max_h(most),
@@ -477,45 +510,22 @@ impl BrowserWindow {
     ) -> AnyElement {
         let colors = self.colors();
         let active = id == self.active_id();
-        let width = match place {
-            Place::Framed { to, .. } => to.rect.w - 2.0 * border_px(to.radius),
-            Place::Alone { width, .. } => width,
+        let is_pointed_at = self.is_pointed_at(id, window);
+        let (width, height) = match place {
+            Place::Framed { to, .. } => {
+                let frame = 2.0 * border_px(to.radius);
+                (to.rect.w - frame, to.rect.h - frame)
+            }
+            Place::Alone { width, most } => (width, f32::from(most)),
         };
-        let prompt = self.render_prompt(id, width, window, cx);
-        let find = active.then(|| self.render_find(cx)).flatten();
-        let focus = self.ui.get(&id);
-        let focus = focus.map(|ui| (ui.square_focus.clone(), ui.page_focus.clone()));
-        let (square, area) = focus.unzip();
-        let web = self.tabs.tab(id).map(|tab| {
-            let web = self.tabs.web().clone();
-            page_area_reporter(web, tab.web_key(), active)
-        });
         let wider = matches!(place, Place::Framed { at, to, .. } if at.rect.w > to.rect.w);
-        let page = div()
-            .id("page")
-            .test_support()
-            .when_some(area, |d, focus| d.track_focus(&focus))
-            .relative()
-            .flex_1()
-            // Whatever is in it: a long page makes no square higher.
-            .flex_basis(px(0.))
-            .min_h_0()
-            .overflow_hidden()
-            .bg(rgba(PAPER))
-            .text_color(rgba(INK))
-            .text_size(px(PAGE_TEXT_PX))
-            .children(wider.then(|| self.beside_page_within(id, cx)).flatten())
-            .child(page)
-            .children(web)
-            .children(self.render_engine_info(id, cx));
-        let mut rows = vec![self.render_header(id, width, cx), prompt];
-        rows.extend([self.render_grants(id, cx), self.render_notice(id, cx), find]);
-        rows.push(Some(page.into_any_element()));
-        let rows = rows.into_iter().flatten();
+        let mut rows = self.rows_above(id, (width, height), window, cx);
+        rows.push(self.page_area(id, page, wider, cx));
+        let focus = self.ui.get(&id).map(|ui| ui.square_focus.clone());
         let square = div()
             .id(("square", id))
             .test_support()
-            .when_some(square, |d, focus| d.track_focus(&focus));
+            .when_some(focus, |d, focus| d.track_focus(&focus));
         let square = match place {
             Place::Alone { most, .. } => square
                 .relative()
@@ -547,7 +557,8 @@ impl BrowserWindow {
                     .children((at != to).then(|| header_ground(colors)))
                     .child(column);
                 let line = match active {
-                    true => colors.line_strong,
+                    _ if is_pointed_at => colors.text,
+                    true => colors.active,
                     false => colors.line,
                 };
                 square
@@ -566,6 +577,57 @@ impl BrowserWindow {
             .child(presses(cx, move |w, window, cx| {
                 w.square_pressed(id, window, cx)
             }))
+            .into_any_element()
+    }
+
+    /// The browser's rows above the page of tab `id`, in a square `width` pixels wide and `height` high inside of
+    /// its frame: the header first, and then what is to be answered before what is only to be read.
+    fn rows_above(
+        &mut self,
+        id: TabKey,
+        (width, height): (f32, f32),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let header = self.render_header(id, width, cx);
+        let prompt = self.render_prompt(id, (width, height - HEADER_PX), window, cx);
+        let mut rows = vec![header, prompt, self.render_strip(id, cx)];
+        rows.extend([self.render_grants(id, cx), self.render_notice(id, cx)]);
+        rows.extend((id == self.active_id()).then(|| self.render_find(cx)));
+        rows.into_iter().flatten().collect()
+    }
+
+    /// The part of a square below those rows, with the `page` of tab `id`: `wider` than that while the square
+    /// becomes narrower.
+    fn page_area(
+        &self,
+        id: TabKey,
+        page: AnyElement,
+        wider: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let web = self.tabs.tab(id).map(|tab| {
+            let web = self.tabs.web().clone();
+            page_area_reporter(web, tab.web_key(), id == self.active_id())
+        });
+        let focus = self.ui.get(&id).map(|ui| ui.page_focus.clone());
+        div()
+            .id("page")
+            .test_support()
+            .when_some(focus, |d, focus| d.track_focus(&focus))
+            .relative()
+            .flex_1()
+            // Whatever is in it: a long page makes no square higher.
+            .flex_basis(px(0.))
+            .min_h_0()
+            .overflow_hidden()
+            .bg(rgba(PAPER))
+            .text_color(rgba(INK))
+            .text_size(px(PAGE_TEXT_PX))
+            .children(wider.then(|| self.beside_page_within(id, cx)).flatten())
+            .child(page)
+            .children(web)
+            .children(self.render_engine_info(id, cx))
             .into_any_element()
     }
 
@@ -596,7 +658,7 @@ impl BrowserWindow {
                     .border_1()
                     .border_color(colors.line_strong)
                     .text_size(px(11.))
-                    .child(badge.label())
+                    .child(badge.shown(tab.is_reached()))
             });
             let title = div()
                 .id("card-title")
@@ -756,17 +818,16 @@ fn header_ground(colors: Colors) -> impl IntoElement {
         .left_0()
         .w_full()
         .h(px(HEADER_PX))
-        .bg(colors.chrome)
+        .bg(colors.header)
         .border_b_1()
-        .border_color(colors.line)
+        .border_color(colors.line_strong)
 }
 
-/// The ground of the stage: a dot every [`DOTS_PX`] pixels, but none under one of the `squares` on it or
-/// near one, nor beside its corners, where [`frame`] leaves some of the ground. The dots are what is
-/// left of lines across it between bands of its own colour that go down: that takes a box for each line
-/// and band, and not one for each dot.
-fn ground(squares: Vec<TileRect>, colors: Colors) -> impl IntoElement {
-    canvas(
+/// The ground of a stage with nothing on it: a dot every [`DOTS_PX`] pixels. They are what is left of lines
+/// across it between bands of its own colour that go down: that takes a box for each line and band, and not
+/// one for each dot.
+fn dots(colors: Colors) -> AnyElement {
+    let ground = canvas(
         |_, _, _| (),
         move |stage, (), window, _| {
             let (w, h) = (f32::from(stage.size.width), f32::from(stage.size.height));
@@ -787,22 +848,29 @@ fn ground(squares: Vec<TileRect>, colors: Colors) -> impl IntoElement {
                 from = x + 1.0;
             }
             paint(from, 0.0, w - from, h, colors.stage);
-            for TileRect { x, y, w, h } in &squares {
-                let around = 2.0 * AROUND_PX;
-                paint(
-                    x - AROUND_PX,
-                    y - AROUND_PX,
-                    w + around,
-                    h + around,
-                    colors.stage,
-                );
-            }
         },
-    )
-    .absolute()
-    .top_0()
-    .left_0()
-    .size_full()
+    );
+    let ground = ground.absolute().top_0().left_0().size_full();
+    ground.into_any_element()
+}
+
+/// What a stage with nothing on it says.
+fn empty_stage(colors: Colors) -> AnyElement {
+    const SAYS: &str = "No page is open on this desk. Press a tab in the bar to show it.";
+    let says = div().id("stage-empty").test_support().role(Role::Status);
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .p(px(24.))
+        .text_size(px(14.))
+        .text_color(colors.text)
+        .child(says.aria_label(SAYS).child(SAYS))
+        .into_any_element()
 }
 
 /// Where in the window its content is: all of it, or what is inside the shadow and the frame where

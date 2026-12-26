@@ -218,6 +218,11 @@ fn a_refused_batch_keeps_the_last_good_frame_with_a_banner() {
             } => {
                 assert_eq!(lines(&root), good);
                 assert!(banner.to_string().contains("cannot be drawn"), "{banner}");
+                // The browser says so in its own words.
+                let strip = t.strip(Some(&banner)).expect("a row below the header");
+                assert!(strip.says.contains("does not respond"), "{strip:?}");
+                // It came all the same.
+                assert_eq!(t.label().map(|label| label.says()), Some("dev http"));
             }
             other => panic!("not the last good frame with a banner: {other:?}"),
         }

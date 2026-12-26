@@ -376,7 +376,7 @@ impl Snapshot {
     /// The cookies as lines (see [`CookieRow::line`]), or one line saying there are none.
     pub fn cookie_lines(&self) -> Vec<String> {
         if self.cookies.is_empty() {
-            return vec!["(no cookies)".to_owned()];
+            return vec!["None".to_owned()];
         }
         self.cookies.iter().map(CookieRow::line).collect()
     }
@@ -538,7 +538,7 @@ mod tests {
         // Without a page there is no host to list.
         assert_eq!(
             Snapshot::default().with_cookies(&jar).cookie_lines(),
-            ["(no cookies)"]
+            ["None"]
         );
         assert_eq!(utc_text(0), "1970-01-01 00:00:00 UTC");
         assert_eq!(utc_text(951_825_600), "2000-02-29 12:00:00 UTC");
