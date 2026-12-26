@@ -22,7 +22,7 @@ use rweb_webview::scripted::ScriptedFactory;
 
 use crate::service::{CHAT_END, KEY, Keys, NoKeys, Part, Service, chat};
 
-use super::bar::tab_to;
+use super::bar::{click_at, tab_to};
 use super::commands::{act, resize, rows};
 use super::find::{marks, query};
 use super::keyboard::ring;
@@ -3281,6 +3281,48 @@ async fn who_stops_or_asks_again_with_the_keyboard_goes_on_in_the_field(cx: &mut
     assert!(!answering(&h, cx, tab));
 }
 
+/// Clicks where button `id` of square `tab` is, for the `count`th time one after another, and draws what
+/// comes of it: where the button was.
+fn click_on(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    tab: TabKey,
+    id: &'static str,
+    count: usize,
+) -> Point<Pixels> {
+    let at = in_square(h, cx, tab, |s, _| s.find(id).bounds().center());
+    h.frame(cx, |w, cx| click_at(w, at, count, cx));
+    drawn(h, cx);
+    at
+}
+
+#[gpui_kit::test]
+async fn a_double_click_stops_or_asks_again_once(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(Keys));
+    let (tab, part) = answered(&h, cx, &service, "When?", "At noon.\n\n").await;
+    for (stop, again) in [("stop-answer", "ask-again"), ("stop", "reload")] {
+        let was = click_on(&h, cx, tab, stop, 1);
+        assert!(!answering(&h, cx, tab), "{stop}");
+        // The one that asks again is there now, and the second press is upon it.
+        let is = in_square(&h, cx, tab, |s, _| s.find(again).bounds());
+        assert!(is.contains(&was), "{again} takes the place of {stop}");
+        let asked = service.asked().len();
+        click_on(&h, cx, tab, again, 2);
+        assert!(!answering(&h, cx, tab), "{again}");
+        // The other way round it does not stop what the first press asked.
+        let part = service.answers(200);
+        click_on(&h, cx, tab, again, 1);
+        part.send(&chat("At one."));
+        shows(&h, cx, tab, "At one.").await;
+        click_on(&h, cx, tab, stop, 2);
+        assert!(answering(&h, cx, tab), "{stop}");
+        assert_eq!(service.asked().len(), asked + 1);
+        std::mem::forget(part);
+    }
+    drop(part);
+}
+
 // --- The comparison ----------------------------------------------------------------------------------
 
 /// Asks `question` of `id` in a square of its own beside the active one, with the text of no other, and has
@@ -3460,6 +3502,18 @@ async fn two_answers_are_compared_here_and_by_a_service_only_when_asked(cx: &mut
     assert_eq!(ask.as_deref(), Some("Ask Local to compare"));
     let gets = format!("It gets the question and the 2 answers, {way}.");
     assert_eq!(below(&h, cx, "comparison-goes"), Some(gets.clone()));
+    // The button is where the one was that opened this: the second press of a double click there asks nobody,
+    // for the user has not read yet what goes.
+    let click_again = |h: &Harness, cx: &mut TestAppContext, id: &'static str| {
+        h.frame(cx, |w, cx| {
+            let at = w.within("comparison").find(id).bounds().center();
+            click_at(w, at, 2, cx);
+        });
+        drawn(h, cx);
+    };
+    click_again(&h, cx, "ask-to-compare");
+    assert!(matches!(state(&h, cx), ConsensusState::Open { .. }));
+    assert_eq!(service.asked().len(), 2);
     let part = service.answers(200);
     let sent = has_compared(&h, cx, &service, &part).await;
     for part in [TIDE, "Bring a hat.", "Leave early."] {
@@ -3470,6 +3524,7 @@ async fn two_answers_are_compared_here_and_by_a_service_only_when_asked(cx: &mut
     let goes = below(&h, cx, "comparison-goes");
     assert_eq!(goes, Some(format!("Local compares the answers, {way}.")));
     assert_eq!(below(&h, cx, "ask-to-compare"), None);
+    click_again(&h, cx, "stop-comparing");
     assert!(below(&h, cx, "stop-comparing").is_some());
     let said = "## Shared\n- Noon.\n## Different\n- ChatGPT: leave early\n- Nobody says why.\n";
     part.send(&format!("{}{CHAT_END}", chat(said)));

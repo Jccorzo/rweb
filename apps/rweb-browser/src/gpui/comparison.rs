@@ -31,7 +31,7 @@ use gpui_kit::{
 };
 
 use super::BrowserWindow;
-use super::theme::{Colors, chrome_button, told};
+use super::theme::{Colors, chrome_button, goes_on, told};
 use crate::bsp::TileRect;
 use crate::providers::AiService;
 use crate::scroll::LINE;
@@ -468,9 +468,12 @@ impl BrowserWindow {
             let (who, way) = (service.id().name(), service.way());
             let stop = chrome_button("stop-comparing", "Stop", "Stop the comparison", colors)
                 .border_color(colors.line_strong)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.compare_by_words();
-                    cx.notify();
+                .on_click(cx.listener(|this, click, _, cx| {
+                    // The first click of a double click may have asked.
+                    if !goes_on(click) {
+                        this.compare_by_words();
+                        cx.notify();
+                    }
                 }));
             return row
                 .child(goes(service, format!("{who} compares the answers, {way}.")))
@@ -487,7 +490,12 @@ impl BrowserWindow {
         let ask = chrome_button("ask-to-compare", says.clone(), says, colors)
             .track_focus(&self.comparison.ask)
             .border_color(colors.line_strong)
-            .on_click(cx.listener(move |this, _, _, cx| this.ask_to_compare(&told, cx)));
+            .on_click(cx.listener(move |this, click, _, cx| {
+                // The first click of a double click may have opened this, or changed what the line says.
+                if !goes_on(click) {
+                    this.ask_to_compare(&told, cx);
+                }
+            }));
         // What the button's service gets stands behind it, and above it where they are not on one line.
         let row = row.flex_row_reverse();
         row.child(goes(&service, gets))

@@ -59,7 +59,7 @@ use rweb_flow::selection::{DocPos, SelectionRange};
 use rweb_flow::units::{Lu, Rect};
 use rweb_runtime::tab::yield_now;
 
-use super::theme::{Colors, INK, Icon, chrome_button, icon, of_chrome, told};
+use super::theme::{Colors, INK, Icon, chrome_button, goes_on, icon, of_chrome, told};
 use super::topbar::ring;
 use super::{BrowserWindow, TabUi, has_focus};
 use crate::ai::{self, AiConversation, AiError, AiEvent, AiPrompt, Ask, AskRefused, Passage};
@@ -296,7 +296,9 @@ impl BrowserWindow {
         cx.notify();
     }
 
-    /// The button that stops the answer in tab `id` was pressed, or the load of its page.
+    /// The button that stops the answer in tab `id` was pressed, or the load of its page. As for the one
+    /// that asks again, nothing comes of the second click of a double click: the two stand in one place, and
+    /// the first one may have put the other there.
     pub(super) fn stop_pressed(
         &mut self,
         id: TabKey,
@@ -304,6 +306,9 @@ impl BrowserWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if goes_on(event) {
+            return;
+        }
         self.stop_in(id, cx);
         self.go_on_in_field(id, event, window, cx);
     }
@@ -316,6 +321,9 @@ impl BrowserWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if goes_on(event) {
+            return;
+        }
         self.ask_again(id, cx);
         let conversation = self.tabs.tab(id).and_then(BrowserTab::conversation);
         // Else the button is still there.
@@ -712,7 +720,12 @@ impl BrowserWindow {
         let says = format!("Start another conversation with {name}");
         chrome_button("start-another", "Start another", says, colors)
             .border_color(colors.line_strong)
-            .on_click(cx.listener(move |this, _, window, cx| this.start_another(id, window, cx)))
+            .on_click(cx.listener(move |this, click, window, cx| {
+                // The other square makes this one narrower, and the button may be under the pointer again.
+                if !goes_on(click) {
+                    this.start_another(id, window, cx);
+                }
+            }))
     }
 
     /// The user pressed the chip of the passage that waits below the conversation of tab `id`: it is out,

@@ -23,7 +23,7 @@ use gpui_kit::{
 use super::BrowserWindow;
 use super::keys::{Command, SearchOrAsk};
 use super::overlays::written;
-use super::theme::{chrome_button, of_chrome, on_paper};
+use super::theme::{chrome_button, goes_on, of_chrome, on_paper};
 use crate::scroll::{Key, LINE};
 use crate::tab::{BrowserTab, LoadState, PageView};
 use crate::trouble::{PIECE, Trouble, Waiting};
@@ -231,8 +231,11 @@ impl BrowserWindow {
         };
         let mut buttons = Vec::new();
         if trouble.try_again {
-            let go = cx.listener(move |this, _, _, cx| {
-                this.navigate_with(id, cx, BrowserTab::reload);
+            let go = cx.listener(move |this, click, _, cx| {
+                // The first click of a double click may have stopped the load.
+                if !goes_on(click) {
+                    this.navigate_with(id, cx, BrowserTab::reload);
+                }
             });
             let again = button("page-retry", "Try again", first).on_click(go);
             buttons.push(again.into_any_element());

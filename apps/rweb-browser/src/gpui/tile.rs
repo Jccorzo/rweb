@@ -303,10 +303,7 @@ impl BrowserWindow {
         let stop = loading.then(|| {
             sign_button("stop", "✕", "Stop", colors)
                 .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
-                    // The first click of a double click may have started this load, or asked this.
-                    if !goes_on(click) {
-                        this.stop_pressed(id, click, window, cx);
-                    }
+                    this.stop_pressed(id, click, window, cx);
                 }))
                 .tab_index(self.stop_in_header(id))
                 .when_some(self.stop_focus(id), |stop, focus| stop.track_focus(&focus))
