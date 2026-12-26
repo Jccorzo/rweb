@@ -122,6 +122,8 @@ enum Field {
 /// A text input's field, and the node it is of now: what the user does in it goes to that node.
 struct Held {
     field: Field,
+    /// How large its text was when it was last drawn.
+    size: TextSize,
     node: Rc<Cell<NodeId>>,
     _events: Subscription,
 }
@@ -131,8 +133,6 @@ struct Held {
 #[derive(Default)]
 pub(super) struct PageInputs {
     fields: HashMap<NodeId, Held>,
-    /// How large the texts in them are.
-    size: TextSize,
 }
 
 /// What the page says of one text input, as [`sync_state`] gives it to its field.
@@ -178,12 +178,11 @@ impl PageInputs {
         window: &mut Window,
         cx: &mut Context<BrowserWindow>,
     ) {
-        let by = size.factor() / std::mem::replace(&mut self.size, size).factor();
         let tree = frame.tree();
         self.fields.retain(|id, held| {
             tree.get(*id).and_then(text_field) == Some(matches!(held.field, Field::Lines(_)))
         });
-        for (id, n, _) in tree.walk() {
+        for (id, n, _, shown) in rweb_view::behaviour::walk(tree, frame.hidden()) {
             let Draw::Input {
                 multi_line,
                 placeholder,
@@ -225,10 +224,17 @@ impl PageInputs {
                 };
                 Held {
                     field,
+                    size,
                     node,
                     _events: events,
                 }
             });
+            // A field takes an offset over when it is drawn, so one that is hidden waits for that.
+            let was = match shown {
+                true => std::mem::replace(&mut held.size, size),
+                false => size,
+            };
+            let by = size.factor() / was.factor();
             match &held.field {
                 Field::Line(s) => {
                     s.update(cx, |s, cx| {

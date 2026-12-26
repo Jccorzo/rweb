@@ -1147,6 +1147,43 @@ async fn a_field_of_several_lines_is_as_far_down_at_every_size(cx: &mut TestAppC
     }
 }
 
+/// So does one that comes back from behind a closed disclosure, whatever sizes the page had meanwhile.
+#[gpui_kit::test]
+async fn a_field_that_was_hidden_is_as_far_down_as_it_was(cx: &mut TestAppContext) {
+    let mut p = Page::default();
+    let root = p.add(0, "box", "key=\"root\" flow=column gap=7px");
+    let opens = "key=\"opens\" checked=true toggles=\"more\"";
+    let opens = p.add(root, "disclosure", opens);
+    p.text(opens, "text", "", "More");
+    let more = p.add(root, "box", "key=\"more\"");
+    p.add(more, "text_area", "key=\"note\" label=\"Note\"");
+    let (h, _, tab) = open_page(cx, &p).await;
+    click(&h, cx, tab, "note");
+    for n in 0..30 {
+        h.types(cx, &format!("line {n}"));
+        h.press(cx, "enter", 1);
+    }
+    h.frame(cx, |w, cx| w.blur(cx));
+    drawn(&h, cx);
+    let note = node(&h, cx, "note");
+    let field = h.update(cx, |w, _| w.text_area(note)).expect("its field");
+    let down = |cx: &mut TestAppContext| field.read_with(cx, |f, _| f.scroll_offset().y);
+    let was = down(cx);
+    assert!(was < px(-300.), "{was:?}");
+    for sizes in [&[110, 125, 150][..], &[200, 100]] {
+        click(&h, cx, tab, "opens");
+        assert!(!draws(&h, cx, tab, "note"));
+        for percent in sizes {
+            set(&h, cx, tab, *percent);
+        }
+        click(&h, cx, tab, "opens");
+        drawn(&h, cx);
+        let by = f32::from(*sizes.last().unwrap()) / 100.;
+        let is = down(cx);
+        assert!((is - was * by).abs() <= px(2.), "{by}: {is:?} and {was:?}");
+    }
+}
+
 /// A page can say that a text is larger than any number holds that its lines are counted with. It is drawn, as
 /// far as there is anything of that to see.
 #[gpui_kit::test]
