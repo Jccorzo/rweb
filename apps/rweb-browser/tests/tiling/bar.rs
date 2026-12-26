@@ -3073,7 +3073,7 @@ async fn the_shield_is_filled_while_a_page_is_locked(cx: &mut TestAppContext) {
 const RADIUS: f32 = 13.;
 const BORDER: f32 = 1.5;
 
-fn pull(tab: TabKey) -> StageMove {
+pub(super) fn pull(tab: TabKey) -> StageMove {
     StageMove::PullToStage {
         tab,
         drop: None,

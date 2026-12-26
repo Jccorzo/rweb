@@ -2,7 +2,7 @@
 //! where it finds the focus, and which are offered.
 
 use gpui_kit::base::active_focus_trap;
-use gpui_kit::test::TestQueryExt as _;
+use gpui_kit::test::{TestEventExt as _, TestQueryExt as _};
 use gpui_kit::{
     Action, KeyBinding, KeyBindingContextPredicate, KeyUpEvent, Keystroke, MenuItem, OsAction,
     SharedString,
@@ -13,7 +13,7 @@ use rweb_browser::gpui::{
     shortcut, shortcuts,
 };
 
-use super::bar::{ANSWERS, tab_on_to};
+use super::bar::{ANSWERS, pull, tab_on_to};
 use super::find::query;
 use super::gestures::{finds, in_overlay, popover, press_at_once, toggle, typing};
 use super::web_views::{generation, html_squares, native};
@@ -1198,6 +1198,59 @@ async fn a_key_that_goes_there_and_back_does_so_once_while_it_is_held(cx: &mut T
         up(&h, cx);
         last = back;
     }
+}
+
+/// A key that a page has for itself does what it is for once for each press, and so does the one that opens a
+/// link of a page beside it.
+#[gpui_kit::test]
+async fn a_key_of_a_page_counts_once_while_it_is_held(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/keys", "/links"]).await;
+    let [keys, links] = tabs[..] else { panic!() };
+    let holds = |h: &Harness, cx: &mut TestAppContext, key: &str| {
+        // A platform says of a repetition that it is one, or tells no release before it.
+        for is_held in [
+            false,
+            true,
+            cfg!(target_os = "macos"),
+            cfg!(target_os = "macos"),
+        ] {
+            h.frame(cx, |w, cx| w.key_down(key, is_held, cx));
+            drawn(h, cx);
+        }
+        h.frame(cx, |w, cx| w.key_up(key, cx));
+    };
+    // It hears of one key after the other: once it was told of the last one, it was told all there was.
+    for (key, does, flies) in [
+        ("b", "box ", false),
+        ("secondary-enter", "send ", false),
+        ("b", "box ", true),
+    ] {
+        stage(&h, cx, StageMove::Focus(keys));
+        if flies {
+            // It has the square land first.
+            stage(&h, cx, StageMove::DockToBar(keys));
+            begin(&h, cx, pull(keys));
+            turn(&h, cx, 100);
+        }
+        let was = text(&h, cx, keys, "told");
+        holds(&h, cx, key);
+        h.press(cx, "x", 1);
+        h.until(cx, "the last one", |w, _| {
+            let told = text_in(w, keys, "told");
+            told.len() > was.len() && told.ends_with("mark ")
+        })
+        .await;
+        let now = text(&h, cx, keys, "told");
+        assert_eq!(now, format!("{was}{does}mark "), "{key}, {flies}");
+    }
+    server.answer("/b", scripted::Answer::frames(&long_document("/b")));
+    stage(&h, cx, StageMove::Focus(links));
+    while !focused(&h, cx, links, "next") {
+        h.press(cx, "tab", 1);
+    }
+    holds(&h, cx, "secondary-enter");
+    assert_eq!(desks(&h, cx).current().tabs().count(), 3);
 }
 
 #[gpui_kit::test]

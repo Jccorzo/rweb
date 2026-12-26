@@ -594,7 +594,7 @@ pub(super) struct KeyNow {
     /// It was taken before any binding ([`BrowserWindow::key_first`]). GPUI has the first listener of the
     /// window hear of it all the same.
     taken: bool,
-    /// It was held down since before, so nobody pressed it now. The first listener is told so.
+    /// It was held down since before, so nobody pressed it now. The first listener finds that out.
     held: bool,
     /// What it does if it was not, until that listener says ([`BrowserWindow::key_down`]).
     pub(super) waits: Option<Once>,
@@ -878,6 +878,8 @@ impl BrowserWindow {
             let landed = view.update(cx, |w, cx| {
                 let is_pressed = !w.key_now.held;
                 if is_pressed {
+                    // It is this press that comes again, and no repetition of it.
+                    w.down = None;
                     w.call_down(id);
                     w.landed(id, window);
                     cx.notify();
@@ -916,13 +918,13 @@ impl BrowserWindow {
         if !cfg!(target_os = "macos") {
             self.down = Some(key.clone());
         }
+        self.key_now.held = !is_new;
         if !self.key_now.taken {
             if !self.page_key(event, window, cx) {
                 self.key_after_page(event, window, cx);
             }
             return;
         }
-        self.key_now.held = !is_new;
         cx.stop_propagation();
         match self.key_now.waits.take().filter(|_| is_new) {
             Some(Once::Does(action)) => window.dispatch_action(action, cx),
@@ -1446,7 +1448,7 @@ impl BrowserWindow {
             return self.link_key(id, event, window, cx);
         };
         cx.stop_propagation();
-        if event.is_held {
+        if self.key_now.held {
             return true;
         }
         match tab.link_at(node) {
@@ -1499,7 +1501,7 @@ impl BrowserWindow {
             return false;
         };
         cx.stop_propagation();
-        if !event.is_held {
+        if !self.key_now.held {
             self.page_link_clicked(id, node, &href, true, cx);
         }
         true
