@@ -193,11 +193,10 @@ impl Spot {
         (self.node, self.at) == (other.node, other.at)
     }
 
-    /// Whether it is before `other` for who reads the area: a line is before what is none, and else the higher
-    /// one is.
-    fn is_before(&self, other: &Self) -> bool {
-        let order = |spot: &Self| (matches!(spot.at, At::Part(..)), spot.y);
-        order(self) < order(other)
+    /// Which of several is the first for who reads the area, the least: a line is before what is none, and else
+    /// the higher one is.
+    fn order(&self) -> (bool, Lu) {
+        (matches!(self.at, At::Part(..)), self.y)
     }
 }
 
@@ -251,8 +250,8 @@ struct Area {
     /// is in a list that is gone.
     at: Lu,
     /// What its reader is at, by the last frame that drew it: the first line that begins in its view, or else
-    /// the part of a picture that is there.
-    first: Option<Spot>,
+    /// the part of a picture that is there. `true`: the areas around it show that too.
+    first: Option<(bool, Spot)>,
     keeps: Keeps,
     /// How many others it is in.
     depth: usize,
@@ -293,11 +292,19 @@ impl Area {
         (self.content - self.room()).max(Lu::ZERO)
     }
 
-    /// The frame that is made draws `spot` in its view, which may be the first there so far.
-    fn sees(&mut self, spot: Spot) {
-        if self.first.is_none_or(|first| spot.is_before(&first)) {
-            self.first = Some(spot);
+    /// The frame that is made draws `spot` in its view, which may be the first there so far. What is `in_sight`
+    /// in the areas around it is before what is not.
+    fn sees(&mut self, in_sight: bool, spot: Spot) {
+        let order = |(in_sight, spot): (bool, Spot)| (!in_sight, spot.order());
+        let seen = (in_sight, spot);
+        if self.first.is_none_or(|first| order(seen) < order(first)) {
+            self.first = Some(seen);
         }
+    }
+
+    /// What its reader is at.
+    fn reads(&self) -> Option<Spot> {
+        self.first.map(|(_, spot)| spot)
     }
 }
 
@@ -642,7 +649,7 @@ impl Scrolls {
             _ => (self.offset(area) > Lu::ZERO).then_some(Reader {
                 size: Some(self.size),
                 place: a.place,
-                spot: a.first,
+                spot: a.reads(),
             }),
         }
     }
@@ -659,7 +666,7 @@ impl Scrolls {
             return own;
         }
         let a = self.area(area)?;
-        let shared = a.first.filter(is_read).map(|spot| Reader {
+        let shared = a.reads().filter(is_read).map(|spot| Reader {
             size: Some(self.size),
             place: a.place,
             spot: Some(spot),
@@ -741,7 +748,8 @@ impl Scrolls {
 
     /// The frame draws a text of node `node` with these `lines`, or without any a picture, at `rect` inside the
     /// areas `within`, the innermost first, which it drew before. That may be what their readers are at: what
-    /// is first of it where it shows in all of these.
+    /// is first of it where it shows in all of these. A container that is out of sight itself, or of which only
+    /// what is around its texts is not, is as its reader left it: at the first that it shows by itself.
     pub fn drew(
         &mut self,
         node: NodeId,
@@ -751,22 +759,16 @@ impl Scrolls {
     ) {
         let in_all = self.first_in_view(rect, within, lines);
         for (n, id) in within.iter().enumerate() {
-            // One that is out of sight itself is as its reader left it.
-            let first = match self.is_in_sight(*id, &within[n + 1..]) {
-                true => in_all,
-                false => self.first_in_view(rect, &within[..=n], lines),
-            };
+            let alone = || self.first_in_view(rect, &within[..=n], lines);
+            let first = in_all.or_else(alone);
             let area = self.area_mut(*id);
             let Some(area) = area.filter(|a| a.axis == Axis::Vertical) else {
                 continue;
             };
             let top = area.view.y;
             if let Some((at, y)) = first {
-                area.sees(Spot {
-                    node,
-                    at,
-                    y: y - top,
-                });
+                let y = y - top;
+                area.sees(in_all.is_some(), Spot { node, at, y });
             }
             if let Keeps::Held { reader, now, .. } = &mut area.keeps
                 && let Some(spot) = reader.spot.filter(|spot| spot.node == node)
@@ -775,18 +777,6 @@ impl Scrolls {
                 *now = at.map(|at| rect.y + at.start - top);
             }
         }
-    }
-
-    /// Whether anything of `area` shows in all of those `around` it.
-    fn is_in_sight(&self, area: AreaId, around: &[AreaId]) -> bool {
-        let Some(area) = self.area(area) else {
-            return false;
-        };
-        let mut around = around.iter().filter_map(|a| self.area(*a));
-        around.all(|a| {
-            let ((from, to), (first, last)) = (along(area.view, a.axis), along(a.view, a.axis));
-            to > first && from < last
-        })
     }
 
     /// The first of what is drawn at `rect` inside the areas `within` where all of these show it, and where that
@@ -952,10 +942,9 @@ impl Scrolls {
         if let Some(a) = self.area_mut(area) {
             a.keeps = Keeps::Nothing;
             // Until the next frame says it anew.
-            a.first = a.first.map(|spot| Spot {
-                y: spot.y - by,
-                ..spot
-            });
+            if let Some((_, spot)) = &mut a.first {
+                spot.y -= by;
+            }
         }
         moved
     }
@@ -2091,6 +2080,57 @@ mod tests {
     }
 
     #[test]
+    fn a_text_out_of_sight_to_the_side_is_not_what_is_read() {
+        let (mut s, up, side) = areas();
+        s.wheel(&[AreaId::Page], (px(0), px(200)));
+        s.wheel(&[side, up], (px(250), px(20)));
+        s.laid(AreaId::Page, VIEW, px(5_000));
+        s.laid(side, rect(10, 60, 200, 250), px(500));
+        let text = Text::new(300, TextSize::NORMAL);
+        let within = [side, AreaId::Page];
+        // Its first text ends before the view of the strip begins; the second one begins lower.
+        s.drew(id(4), rect(-240, 70, 200, 160), &within, Some(&text));
+        s.drew(id(5), rect(10, 90, 200, 160), &within, Some(&text));
+        // Nor is that of a container there, whose reader is at it all the same.
+        s.laid(up, rect(-240, 60, 200, 100), px(500));
+        let within = [up, side, AreaId::Page];
+        s.drew(id(6), rect(-240, 60, 200, 160), &within, Some(&text));
+        assert_eq!(s.spot(AreaId::Page).unwrap().node, id(5));
+        assert_eq!(s.spot(up).unwrap().node, id(6));
+    }
+
+    #[test]
+    fn a_line_that_begins_below_its_container_is_not_what_is_read() {
+        let (mut s, up, _) = areas();
+        s.wheel(&[AreaId::Page], (px(0), px(200)));
+        s.laid(AreaId::Page, VIEW, px(5_000));
+        // Eight pixels of it are in view, between the beginnings of two lines of its text.
+        s.laid(up, rect(10, -42, 200, 100), px(500));
+        let text = Text::new(300, TextSize::NORMAL);
+        s.drew(
+            id(4),
+            rect(10, -40, 200, 160),
+            &[up, AreaId::Page],
+            Some(&text),
+        );
+        s.drew(id(5), rect(10, 70, 200, 160), &[AreaId::Page], Some(&text));
+        assert_eq!(s.spot(AreaId::Page).unwrap().node, id(5));
+    }
+
+    #[test]
+    fn who_reads_a_container_is_at_what_is_in_sight_of_it() {
+        let (mut s, up, _) = areas();
+        s.wheel(&[up], (px(0), px(20)));
+        // Its first text ends above the page area, of which the other one is in view.
+        s.laid(up, rect(10, 0, 200, 100), px(500));
+        let text = Text::new(300, TextSize::NORMAL);
+        let within = [up, AreaId::Page];
+        s.drew(id(4), rect(10, 0, 200, 40), &within, Some(&text));
+        s.drew(id(5), rect(10, 60, 200, 40), &within, Some(&text));
+        assert_eq!(s.spot(up).unwrap().node, id(5));
+    }
+
+    #[test]
     fn a_container_and_the_page_around_it_both_keep_their_line() {
         let texts = Texts {
             above: 100,
@@ -2303,6 +2343,33 @@ mod tests {
                 assert!(near(now.start, line.y), "{down} at {size}: {now:?}");
             }
             assert!(near(s.offset(boxed), px(333)));
+        }
+    }
+
+    /// Four pixels of a container are in view, between two of its texts: it is at its line, as one that is out of
+    /// sight.
+    #[test]
+    fn a_container_that_shows_no_text_keeps_its_line() {
+        let texts = Texts {
+            above: 100,
+            letters: vec![900, 3, 1_500, 77, 2_000, 800],
+            most: Some(400),
+        };
+        let (page, boxed) = (AreaId::Page, AreaId::Node(id(7)));
+        let mut s = scrolled(&texts, 500);
+        // The end of its view is in the room after a text.
+        let end = texts.layout(at(100)).0[3] - px(20);
+        s.wheel(&[boxed], (px(0), end - px(400)));
+        texts.frame(&mut s, at(100));
+        let line = s.spot(boxed).unwrap();
+        let down = texts.container(at(100)).bottom() - px(4);
+        s.wheel(&[page], (px(0), down - s.offset(page)));
+        texts.frame(&mut s, at(100));
+        assert_eq!(s.spot(boxed), Some(line));
+        for size in there_and_back() {
+            texts.frame(&mut s, size);
+            let (now, _) = in_container(&texts, &s, size, line);
+            assert!(near(now.start, line.y), "{size}: {now:?}");
         }
     }
 
