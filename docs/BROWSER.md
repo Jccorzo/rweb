@@ -753,15 +753,35 @@ host leaves none, the button is left out, and the command does the same.
   at 100. The next result of a search opens in the tab of the last one, which keeps the size it has.
 - **An HTML page** is shown larger or smaller by its web view, pictures and all. A web view that is made for the
   tab later, for a reload or after it slept, is so from its first page on. Not every platform has web views
-  that can do that ([`WEBVIEW.md`](WEBVIEW.md#per-platform)).
-- **Every other page** does not follow the size yet.
-- **While a page does not follow it** the three commands are there and cannot be done now, and the header has no
-  button. The tab keeps its size for the next page.
+  that can do that ([`WEBVIEW.md`](WEBVIEW.md#per-platform)): there the three commands are shown and cannot be
+  done now, and the header has no button. The tab keeps its size for the next page.
+- **A document**, and what is said in [a conversation](#conversations-and-answers), has all its text, the room
+  around that and the column it stands in at the size (`FLOW.md`, "Another size of the text"). Its images have
+  the size they have, up to the width of the column.
+- **An interactive page** is the same page, larger or smaller, whether it runs as a guest or on its server:
+  each length it says of a node, its images and controls, and what the browser adds, the room in a button or
+  a tooltip, its dialogs, popovers and menus. A line that is there stays a pixel thick at the least. The
+  page is told nothing of it. `page::Draw::at` is the one place where its lengths become those of the
+  window. Of the toolkit's controls a few lengths are in pixels and stay: the line around a field, the room
+  above and below the text of one of several lines, and the switch, of which the nearest of its three sizes
+  is taken.
+- **A scene** stays as it is. What the browser says over it goes with the size. So does all that it says
+  [where there is no page](#where-there-is-no-page), and the line over one that is a page's last good version.
+- **The reader stays where they are.** The first line in view begins at the same height at the other size, or
+  the line that has its first letter then, for a long text breaks elsewhere. That is so in a document, in a
+  conversation, whose answer is followed on as it comes, in an interactive page and in every scroll
+  container and dialog of it. What is at its top stays there. Several steps before the next frame are one,
+  and a size that comes back shows what it showed. What is selected, what find found and the hit it is at,
+  the link with the keyboard's ring, and a field with its caret and what is being composed in it are as they
+  were, and nothing scrolls for them.
+- **The history** keeps the size with the place in a page ([Scrolling](#scrolling)): a page that is gone
+  back to at another size begins with the line it was left at.
 
-The browser's own rows, menus and fields stay as they are. Nothing of it is written to a file.
-`BrowserTab::text_size` says it, and `BrowserTab::set_text_size` and `set_text_percent` change it, of which the
-last refuses what is none of the steps. A window's pages are drawn by `BrowserWindow::text_size`, and
-`BrowserWindow::set_text_size` is the way to change that of one.
+The browser's own rows, menus and fields stay as they are, and a wheel, an arrow key and the bar at the side
+of a page move it as far as ever. Nothing of the size is written to a file. `BrowserTab::text_size` says it,
+and `BrowserTab::set_text_size` and `set_text_percent` change it, of which the last refuses what is none of
+the steps. A window's pages are drawn by `BrowserWindow::text_size`, and `BrowserWindow::set_text_size` is
+the way to change that of one.
 
 ### Scrolling
 
@@ -783,7 +803,9 @@ browser's (`rweb_browser::scroll::Scrolls`): the page is not told, and cannot as
   every container around it. Where a container is scrolled to is not kept in the history.
 - **History.** The place is kept when the page is left, and restored when the user goes back or
   forward to it, in its history entry, as a document's is. Any other visit begins at the top. In a
-  page with long lists the place is a row and not a number of pixels.
+  page with long lists the place is a row and not a number of pixels. Its lengths are the page's own, those at
+  100 percent, and the entry has [the size of the text](#the-size-of-text) too, with the line the page began
+  with (`history::LeftAt`): at another size that is where it begins again, if the page still has that text.
 
 **Long lists** (`docs/VIEW.md`, section 16) are drawn as they say: each row at its place, with
 empty room for those that are not there, and the page is asked for rows when one within the height

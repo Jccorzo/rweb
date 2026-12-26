@@ -1057,7 +1057,8 @@ Nothing is on crates.io; every crate has `publish = false`.
     for them;
   - `find::search_text` searches one text as a document is searched;
   - `gpui::TextView::marks` marks parts of a text outside a document as matches, and
-    `TextView::on_placed` tells how the text is laid out and where it is in the window;
+    `TextView::on_placed` tells how the text is laid out and where it is in the window, and
+    `TextView::on_laid` which box it has in the layout a frame asks for (`LaidText`);
   - `DocumentFlow::end_drag` ends a drag whose release the view does not hear, since it is not drawn any
     more: the selection stays, and no link is followed;
   - `DocumentFlowEvent::LinkClicked` has `split`: the link was clicked with the middle button, which did
@@ -1112,12 +1113,20 @@ Nothing is on crates.io; every crate has `publish = false`.
 - `rweb-webview`: `WebSurface::set_zoom` shows a surface's pages larger or smaller, the one it shows and each
   that it goes to, and `WebSurface::can_zoom` says beforehand whether it can (`docs/WEBVIEW.md`, "The seam"). A
   backend that says nothing of them has no zoom. The one for macOS uses the web view's own, from macOS 11 on.
-- `apps/rweb-browser`: the text of a page can be made larger and smaller (`docs/BROWSER.md`, "The size of text"),
-  so far of an HTML page: "Larger Text" (`secondary-=`, `secondary-+`), "Smaller Text" (`secondary--`) and
-  "Normal Size" (`secondary-0`), in ten steps from 50 to 200 percent. `secondary-0` did nothing before. The size is
-  the tab's (`text_size::TextSize`, `BrowserTab::text_size`): it stays wherever the tab goes, a tab opened from it
-  has it too, and a closed one has it again. While it is not 100 percent a button in the header says it and
-  undoes it. `BrowserWindow::set_text_size` does the same for a program.
+- `apps/rweb-browser`: the text of a page can be made larger and smaller (`docs/BROWSER.md`, "The size of
+  text"): "Larger Text" (`secondary-=`, `secondary-+`), "Smaller Text" (`secondary--`) and "Normal Size"
+  (`secondary-0`), in ten steps from 50 to 200 percent. `secondary-0` did nothing before. The size is the
+  tab's (`text_size::TextSize`, `BrowserTab::text_size`): it stays wherever the tab goes, a tab opened from
+  it has it too, and a closed one has it again. While it is not 100 percent a button in the header says it
+  and undoes it. `BrowserWindow::set_text_size` does the same for a program.
+  - Documents, the answers of a conversation, interactive pages with all that is on them, what the browser
+    says in the place of a page and, where the platform's web views can do that, HTML pages follow it. A
+    scene does not.
+  - The reader stays at the line they are at, in the page and in each of its scroll containers, and so do a
+    page that is gone back to and an answer that is followed as it comes. The history has the size with the
+    place in a page (`history::LeftAt`).
+  - `page::Draw::at` and `page::BoxStyle::at` are what a node of an interactive page draws at a size, and
+    `scroll::Scrolls` has the page at one. The size of an image in `page::Draw` is in fractions of a pixel.
 
 ### Changed
 
@@ -1170,6 +1179,8 @@ Nothing is on crates.io; every crate has `publish = false`.
   is told apart from "this computer", which was "this machine". A guest that did not run failed at one of two
   more steps: `GuestStep::Newer` where the page needs a newer browser, as `guest::check_offer` says, and
   `GuestStep::Request` where the request for its module did not complete.
+- `apps/rweb-browser`: the lines of a text of an interactive page are as high on every display: a whole
+  number of pixels at 100 percent. On one with finer pixels some were half a pixel less.
 - `rweb-runtime`: a request that failed has a kind, so that nobody has to read its text:
   - `transport::FetchError` is made with `FetchError::new(kind, message)` and has `kind()`; it was a tuple
     of its text, which `to_string()` still is. `FetchErrorKind` is `Refused`, `NameUnknown`, `TimedOut`,
