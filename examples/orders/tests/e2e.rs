@@ -269,6 +269,8 @@ async fn three_audiences_over_http1_and_http2() {
     // A document page runs nothing: no script, no boot data.
     assert!(!html.contains("<script"), "{html}");
 
+    // The connection takes the next request only once it has seen the end of the answer itself.
+    h1.ready().await.unwrap();
     let t = Instant::now();
     let (parts, md) = collect(
         h1.send_request(socket_get("/orders", MARKDOWN))
