@@ -895,7 +895,8 @@ Several pages can show at once, as squares on a stage. What follows is the model
 window; what the window makes of it is [further down](#the-stage-in-the-window). In the window the
 pointer drags tabs, squares, gutters and the bar, the buttons in the bar and in the header of a square do
 the rest, and there is a [command](#commands) for each of it but one: a square alone goes to the bar, and
-leaves the stage empty, only by its button, by the menu of its pill or dragged there. A program does it with
+leaves the stage empty, only by its button, by the menu of its pill or dragged there, and only while another
+tab is in the bar: the only page of a desk stays where the user sees it. A program does it with
 `BrowserWindow::apply_stage`.
 
 A window has desks, three at first and at most nine, one of them in front. A desk has its own tabs,
@@ -1045,7 +1046,8 @@ closed, web views shown and hidden, timers set, a search result loaded.
   faint meanwhile and says so itself: `Goes to the bar`. Where the tab comes in the very place of that one,
   the one is said below the other, and the card lies over nothing that is said. While a
   tab comes from the bar, a square alone on the stage has a frame, to show where the tab can go. A square
-  whose header is let go of over the bar is docked, and the bar says that. Beside the squares and on a
+  whose header is let go of over the bar is docked, and the bar says that, unless it is the only tab of its
+  desk. Beside the squares and on a
   gutter the nearest square counts, so a tab thrown to the edge of the window goes there. The gutter between
   two squares gives one of them more room, under the pointer. The bar itself goes to any edge of the window,
   taken hold of where nothing is on it: a mark as large as it will be there shows which. A window with no
@@ -1101,9 +1103,8 @@ closed, web views shown and hidden, timers set, a search result loaded.
 - **From the keyboard.** `secondary-alt` and an arrow go to the square on that side of the active one, and
   `secondary-alt-enter` shows it alone and then puts the stage back, as a double click on its header does.
   `secondary-d` docks the active one of several squares; beside one alone, or on an empty stage, it brings
-  back the tab that was put away last, so pressed twice it changes nothing. With nothing in the bar the only
-  page stays. `secondary-shift-d` brings that tab back at any time. `ctrl-tab` goes along the bar to the next
-  tab and round at its end (`Desks::to_step`), and shows each as a click on its pill does, so every tab has
+  back the tab that was put away last, so pressed twice it changes nothing. `secondary-shift-d`
+  brings that tab back at any time. `ctrl-tab` goes along the bar to the next tab and round at its end (`Desks::to_step`), and shows each as a click on its pill does, so every tab has
   its turn. All else that the
   pointer does with squares and with the bar is a [command](#commands): the active square moves to a side,
   or grows and gives way there, has the stage alone, the squares are spread evenly, or the bar goes to an

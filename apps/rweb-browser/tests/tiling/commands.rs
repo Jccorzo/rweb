@@ -1360,8 +1360,7 @@ async fn emptied(cx: &mut TestAppContext, server: &scripted::Server) -> (Harness
     fixture::serve_page(server, "/tall", "/tall", CapabilityMask::EMPTY);
     h.press(cx, "secondary-[", 1);
     h.ready(cx).await;
-    stage(&h, cx, StageMove::DockToBar(tabs[0]));
-    assert!(desks(&h, cx).on_screen().is_empty());
+    empty_stage(&h, cx, tabs[0]);
     (h, tabs[0])
 }
 
@@ -1372,8 +1371,7 @@ async fn a_command_for_a_page_brings_the_tab_of_an_empty_stage_on_it_first(
     let server = scripted::Server::default();
     let (h, one) = emptied(cx, &server).await;
     let empties = |h: &Harness, cx: &mut TestAppContext| {
-        stage(h, cx, StageMove::DockToBar(one));
-        assert!(desks(h, cx).on_screen().is_empty());
+        empty_stage(h, cx, one);
     };
     let shows = |h: &Harness, cx: &mut TestAppContext, what: &str| {
         drawn(h, cx);
@@ -1540,7 +1538,7 @@ async fn a_page_is_gone_to_only_where_there_is_one(cx: &mut TestAppContext) {
                 h.press(cx, keys, 1);
                 assert!(in_overlay(h, cx), "{keys}, {what}");
                 h.press(cx, "escape", 1);
-                stage(h, cx, StageMove::DockToBar(tab));
+                empty_stage(h, cx, tab);
                 h.press(cx, keys, 1);
                 assert!(desks(h, cx).on_screen().is_empty(), "{keys}, {what}");
                 stage(h, cx, StageMove::Spread);
@@ -2021,8 +2019,6 @@ async fn the_prompt_is_reached_while_a_page_keeps_tab(cx: &mut TestAppContext) {
     stage(&h, cx, StageMove::Focus(tabs[0]));
     assert!(!is_offered(&h, cx), "another square does");
     stage(&h, cx, StageMove::Close(tabs[0]));
-    stage(&h, cx, StageMove::DockToBar(asks));
-    assert!(desks(&h, cx).on_screen().is_empty());
-    assert_eq!(active(&h, cx), asks);
+    empty_stage(&h, cx, asks);
     assert!(!is_offered(&h, cx));
 }

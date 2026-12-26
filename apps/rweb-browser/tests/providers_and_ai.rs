@@ -690,6 +690,19 @@ impl Asking {
         self.tabs.apply(mv).unwrap()
     }
 
+    /// Empties the stage of a desk that has one tab, which is in the bar then: another was opened for that,
+    /// and closed there. It is that one tab.
+    fn empty_stage(&mut self) -> TabKey {
+        let tab = self.active();
+        self.go(StageMove::OpenGroup(1));
+        let other = self.active();
+        self.go(StageMove::Solo(tab));
+        self.go(StageMove::DockToBar(tab));
+        self.go(StageMove::Close(other));
+        assert_eq!((self.active(), self.squares()), (tab, vec![]));
+        tab
+    }
+
     /// Presses the chip of `square` below the conversation of `reader`: how it stands then.
     fn press(&mut self, reader: TabKey, square: TabKey) -> ChipState {
         self.press_drawn(reader, square, |_| {})
@@ -883,13 +896,12 @@ fn a_blank_tab_is_used_and_not_left_behind() {
 
     // It is in the bar while the stage is empty: one opens in it there, and several close it.
     let mut w = Asking::new();
-    let blank = w.active();
-    w.go(StageMove::DockToBar(blank));
+    let blank = w.empty_stage();
     let opened = w.type_in("@local high tide", Place::Beside).unwrap();
     assert_eq!(opened.moved.effects, [StageEffect::FlyToStage(blank)]);
     assert_eq!((w.squares(), w.tabs.len()), (vec![blank], 1));
     let mut w = Asking::new();
-    w.go(StageMove::DockToBar(w.active()));
+    w.empty_stage();
     let opened = w.type_in("@local @gpt tide", Place::Beside).unwrap();
     assert_eq!((w.tabs.len(), opened.opens.len()), (2, 2));
 }
@@ -3242,7 +3254,7 @@ fn an_answer_goes_to_its_tab_on_any_desk_and_nowhere_once_closed() {
     let n = ask(&mut w, talk);
     assert!(w.tabs.apply_answer(talk, text(n, "At")));
     // Docked, and while another desk is in front.
-    w.go(StageMove::DockToBar(talk));
+    w.empty_stage();
     assert!(w.tabs.apply_answer(talk, text(n, " noon")));
     w.go(StageMove::SwitchDesk(1));
     assert!(w.tabs.apply_answer(talk, text(n, ".")));

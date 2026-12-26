@@ -500,6 +500,27 @@ async fn the_square_that_goes_for_a_newcomer_says_so(cx: &mut TestAppContext) {
     slowly(&h, cx, &[Release(from, 1)]);
 }
 
+/// The only page of a desk is not dropped in the bar, and nothing says that it would be.
+#[gpui_kit::test]
+async fn the_only_page_stays_where_its_header_is_dropped_on_the_bar(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft"]).await;
+    let (from, to) = (header(&h, cx, tabs[0]), bar(&h, cx));
+    slowly(&h, cx, &held(from, to));
+    assert!(try_bounds(&h, cx, "drag-card").is_some());
+    assert!(try_bounds(&h, cx, "bar-mark").is_none());
+    slowly(&h, cx, &[Release(to, 1)]);
+    assert_eq!(on_stage(&h, cx), tabs);
+    // Another tab in the bar is something to look at.
+    stage(&h, cx, StageMove::Open { beside: None });
+    stage(&h, cx, StageMove::Solo(tabs[0]));
+    let from = header(&h, cx, tabs[0]);
+    slowly(&h, cx, &held(from, to));
+    assert!(try_bounds(&h, cx, "bar-mark").is_some());
+    slowly(&h, cx, &[Release(to, 1)]);
+    assert!(on_stage(&h, cx).is_empty());
+}
+
 /// Two by two, a tab can come in the very place that another one leaves for it: each is said all the same.
 #[gpui_kit::test]
 async fn what_comes_and_what_goes_in_one_place_can_both_be_read(cx: &mut TestAppContext) {
