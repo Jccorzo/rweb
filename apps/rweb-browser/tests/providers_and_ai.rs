@@ -1349,6 +1349,11 @@ fn the_results_for_a_passage_are_locked_with_the_square_it_is_from() {
     assert!(w.sent_since(0).contains("Results for 4711"));
     let all = [results, next, told];
     assert!(all.iter().all(|tab| !w.tabs.is_off_limits(*tab)));
+    let by_another = |w: &Asking| -> Vec<TabKey> {
+        let every = [bank, tide].into_iter().chain(all);
+        every.filter(|tab| w.tabs.is_held_back(*tab)).collect()
+    };
+    assert_eq!(by_another(&w), [0; 0]);
     // A service that is told only what the user picks gets them with their chip.
     let mut away = Asking::away();
     let page = away.page("/bank", "Balance 4711 EUR");
@@ -1362,7 +1367,14 @@ fn the_results_for_a_passage_are_locked_with_the_square_it_is_from() {
     let sent = away.sent_since(0);
     assert!(sent.contains("Results for 4711") && !sent.contains("Balance 4711 EUR\n"));
 
+    // One is not held back by its own lock, and all of them are by that of the square the passage is from.
+    for tab in [results, next] {
+        w.go(StageMove::ToggleLock(tab));
+        assert!(w.tabs.is_off_limits(tab) && !w.tabs.is_held_back(tab));
+        w.go(StageMove::ToggleLock(tab));
+    }
     w.go(StageMove::ToggleLock(bank));
+    assert_eq!(by_another(&w), all);
     for tab in all {
         is_shut(&mut w, tab);
     }

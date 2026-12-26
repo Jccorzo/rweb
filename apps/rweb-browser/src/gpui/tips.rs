@@ -253,6 +253,8 @@ impl BrowserWindow {
                 1 => format!("{called} · 1 tab").into(),
                 tabs => format!("{called} · {tabs} tabs").into(),
             },
+            // Another lock holds it back too: a press changes nothing of what goes.
+            Tip::Lock(tab) if self.tabs.is_held_back(tab) => called,
             Tip::Lock(tab) => {
                 let lock = LockSays::of(self.tabs.tab(tab));
                 let does = match desks.is_locked(tab) {

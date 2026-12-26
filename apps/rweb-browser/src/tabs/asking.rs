@@ -206,6 +206,13 @@ impl Tabs {
         held.any(|square| self.desks.is_locked(square))
     }
 
+    /// Whether tab `tab` is off limits whatever its own lock is: another square is locked whose text can be in
+    /// what it shows. To lock or to unlock `tab` itself changes nothing of that.
+    pub fn is_held_back(&self, tab: TabKey) -> bool {
+        let mut held = self.held_by(tab).into_iter();
+        held.any(|square| square != tab && self.desks.is_locked(square))
+    }
+
     /// The tabs whose text can be in what `tab` shows: its own, those a conversation was told of, and those
     /// a passage is from whose results it has ([`LookedFor`](super::looked_for::LookedFor)).
     fn held_by(&self, tab: TabKey) -> BTreeSet<TabKey> {

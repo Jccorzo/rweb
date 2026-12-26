@@ -1129,6 +1129,33 @@ async fn what_is_said_of_the_lock_is_so(cx: &mut TestAppContext) {
     assert!(!sent.contains("At dusk."), "{sent}");
 }
 
+#[gpui_kit::test]
+async fn the_tip_of_a_shield_promises_nothing_while_another_lock_holds_the_square_back(
+    cx: &mut TestAppContext,
+) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let (h, page, first) = page_and_talk(cx, &server, &service).await;
+    let tip = |cx: &mut TestAppContext| lock_says(&h, cx, first).1;
+    let locks = "Lock Square: send nothing new of this to other conversations";
+    assert_eq!(tip(cx), locks);
+    // The first one was told of the page: whatever its own lock is, nothing of it goes to others now.
+    stage(&h, cx, StageMove::ToggleLock(page));
+    assert_eq!(tip(cx), "Lock Square");
+    stage(&h, cx, StageMove::ToggleLock(first));
+    assert_eq!(tip(cx), "Unlock Square");
+    stage(&h, cx, StageMove::ToggleLock(first));
+    begins(&h, cx, &service).await;
+    let sent = sent_with_one_more(&h, cx, &service, "At sea.").await;
+    assert!(!sent.contains("At noon."), "{sent}");
+    // The lock of the page itself is what does something.
+    let of_page = lock_says(&h, cx, page).1;
+    assert!(of_page.starts_with("Unlock Square: "), "{of_page}");
+    stage(&h, cx, StageMove::ToggleLock(page));
+    assert_eq!(tip(cx), locks);
+    let sent = sent_with_one_more(&h, cx, &service, "At sea.").await;
+    assert!(sent.contains("At noon."), "{sent}");
+}
+
 // --- Where ---------------------------------------------------------------------------------------
 
 /// Goes along all that has a tip now, which are all of `seen` from now on, and looks at where each is.
