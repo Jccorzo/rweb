@@ -359,6 +359,30 @@ fn a_redirect_to_another_origin_goes_there_as_a_cross_site_navigation() {
     assert!(other.seen_at("/land")[1].has_cookie("strict"));
 }
 
+/// A page chooses where its links and its redirects lead, and no name in the DNS is as long as this one: nobody
+/// is asked about it.
+#[test]
+fn a_host_that_is_longer_than_a_name_can_be_is_gone_to_by_no_way() {
+    let site = Site::start("127.0.0.1");
+    let long = format!("https://{}.test/", "a".repeat(64));
+    site.answer("/here", page("/here", "Here"));
+    site.answer("/away", Reply::redirect(302, &long));
+    let factory = ScriptedFactory::new();
+    let browser = Browser::scripted(&factory);
+    let mut tab = browser.tab();
+    visit(&mut tab, |t| t.submit(&site.url("/here")));
+    assert!(tab.follow_link(&long).is_err());
+    assert!(tab.submit(&long).is_none());
+    assert_eq!(title(&mut tab), "Here");
+    let state = visit(&mut tab, |t| t.submit(&site.url("/away")));
+    assert!(
+        matches!(state, LoadState::Failed { .. } | LoadState::Blocked { .. }),
+        "{state:?}"
+    );
+    assert_eq!(tab.address().unwrap().url(), site.url("/away"));
+    assert!(factory.last().is_none(), "and no web view was made for it");
+}
+
 #[test]
 fn redirects_across_origins_are_bounded_and_a_loop_is_refused() {
     let a = Site::start("127.0.0.1");
