@@ -5,7 +5,7 @@ use gpui_kit::component::kbd::Kbd;
 use gpui_kit::test::TestQueryExt as _;
 use gpui_kit::{
     Keystroke, MouseExitEvent, NavigationDirection, PlatformInput, Role, ScrollDelta, ScrollEvent,
-    point,
+    VisualTestContext, point,
 };
 use rweb_browser::bsp::TileRect;
 use rweb_browser::desks::{DockEdge, MobileStageMode};
@@ -467,6 +467,34 @@ async fn a_tip_stays_away_though_another_button_was_in_the_place_of_its_own(
         goes(&h, cx, at);
         waits(&h, cx, REST);
         assert_eq!(shows(&h, cx), Some(reload), "{what}");
+    }
+}
+
+#[gpui_kit::test]
+async fn a_tip_goes_when_another_window_comes_to_the_front(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, [_, two, _]) = two_and_one(cx, &server).await;
+    let reload = Tip::Reload(two);
+    let at = on(&h, cx, reload);
+    for shown in [true, false] {
+        leaves(&h, cx);
+        waits(&h, cx, AGAIN);
+        goes(&h, cx, at);
+        waits(&h, cx, if shown { REST } else { REST / 2 });
+        assert_eq!(shows(&h, cx), shown.then_some(reload));
+        VisualTestContext::from_window(h.window, cx).deactivate_window();
+        waits(&h, cx, REST * 2);
+        assert_eq!(shows(&h, cx), None);
+        // The platform of a test says that the pointer is in the corner then. It never left the button.
+        goes(&h, cx, at);
+        waits(&h, cx, REST * 2);
+        assert_eq!(shows(&h, cx), None, "it had shown: {shown}");
+        cx.update_window(h.window, |_, w, _| w.activate_window())
+            .unwrap();
+        cx.run_until_parked();
+        goes(&h, cx, at);
+        waits(&h, cx, REST * 2);
+        assert_eq!(shows(&h, cx), None, "it had shown: {shown}");
     }
 }
 

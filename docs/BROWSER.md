@@ -650,8 +650,9 @@ Plain HTTP is refused off loopback, in the URL bar and in links and `Navigator.g
 
 A button that shows only a sign, a tab and a desk say what they are while the pointer rests on them: after
 half a second, and at once on the next one while the pointer goes along them. A press, a key, a turn of the
-wheel, an overlay that opens and a drag send the tip away, and it comes back only once the pointer was
-elsewhere. Which one shows is `rweb_browser::tips::ButtonTips`'s to say, and nothing of it moves or fades.
+wheel, an overlay that opens, a drag and another window that comes to the front send the tip away, and it
+comes back only once the pointer was elsewhere. Which one shows is `rweb_browser::tips::ButtonTips`'s to say,
+and nothing of it moves or fades.
 These are not the [tooltips](#page-controls) of a page, which are the page's words and lie over it.
 
 - **What it says** is what the button is called for who cannot see it, and nobody is told of it a second

@@ -728,6 +728,9 @@ impl BrowserWindow {
             w.down = None;
             if window.is_window_active() {
                 gpui_kit::base::apply_system_reduce_motion(cx);
+            } else {
+                // The user is elsewhere, wherever the pointer still is.
+                w.button_tip_sent_away(cx);
             }
         });
         let subscriptions = vec![
