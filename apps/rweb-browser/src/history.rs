@@ -10,8 +10,8 @@
 //! were; going back to an HTML page opens a surface scrolled where it was. Which engine shows
 //! an entry is decided again on every visit (the server may have changed what it serves).
 //!
-//! An entry an earlier run of the browser had keeps what that left it at, address and place, until that page
-//! came in this one ([`Left`]). A site can lead elsewhere from there: whoever is signed in no more gets the
+//! An entry an earlier run of the browser had keeps what that left it at, address, place and title, until that
+//! page came in this one ([`Left`]). A site can lead elsewhere from there: whoever is signed in no more gets the
 //! page to sign in at. The entry is where it led then, for that is what shows, and what is worth keeping of it,
 //! and what is loaded when the user comes back to it, is what it was left at.
 //!
@@ -84,6 +84,8 @@ pub struct Left {
     pub address: Address,
     /// Where the page there was scrolled to, when that is known: it may never have come.
     pub place: Option<Place>,
+    /// What the page there called itself, when that is known: of the current entry alone ([`History::called`]).
+    pub title: Option<String>,
 }
 
 /// One visited address.
@@ -217,6 +219,7 @@ impl History {
             entry.left = Some(Left {
                 address: left,
                 place,
+                title: None,
             });
             entry
         };
@@ -232,6 +235,16 @@ impl History {
             entries: Arc::new(entries),
             cursor: Some(cursor - around.start),
         }
+    }
+
+    /// The same, where the page that an earlier run left the current entry at called itself `title`. That goes
+    /// with the rest of what was left: wherever the entry goes, and until that page came.
+    pub fn called(mut self, title: Option<String>) -> Self {
+        let current = self.cursor.map(|c| &mut self.entries_mut()[c]);
+        if let Some(left) = current.and_then(|entry| entry.left.as_mut()) {
+            left.title = title;
+        }
+        self
     }
 
     /// Which of `len` pages a history keeps that is at the one at `cursor` ([`History::earlier`]).

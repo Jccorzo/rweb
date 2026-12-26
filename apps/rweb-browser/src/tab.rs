@@ -650,9 +650,6 @@ pub struct BrowserTab {
     key: TabKey,
     slot: Slot,
     history: History,
-    /// What the page called itself that an earlier run of the browser left the tab at, until that page is there
-    /// or the tab goes elsewhere.
-    earlier_title: Option<String>,
     generation: u64,
     started: Option<(u64, Start)>,
     /// Where a redirect to another origin led the load of the current entry. The entry takes that
@@ -715,7 +712,6 @@ impl BrowserTab {
             web,
             slot: Slot::Empty,
             history: History::new(),
-            earlier_title: None,
             generation: 0,
             started: None,
             led_to: None,
@@ -739,13 +735,6 @@ impl BrowserTab {
     /// shows nothing until its page is loaded ([`BrowserTab::reopen`]).
     pub fn with_history(mut self, history: History) -> Self {
         self.history = history;
-        self
-    }
-
-    /// The same with the title its page gave itself in an earlier run of the browser
-    /// ([`BrowserTab::kept_title`]). It has that until the page is there.
-    pub fn with_earlier_title(mut self, title: Option<String>) -> Self {
-        self.earlier_title = title;
         self
     }
 
@@ -1020,10 +1009,15 @@ impl BrowserTab {
     /// What the page called itself that an earlier run of the browser left the tab at, as a title is shown, until
     /// that page is there; `None` when it was nothing.
     fn title_to_come(&self) -> Option<String> {
-        let is_to_come = || self.landed_at().is_none() && !self.is_led_elsewhere();
-        let title = self.earlier_title.as_deref();
-        let title = title.filter(|_| self.address().is_some() && is_to_come());
-        title.and_then(can_be_seen)
+        let is_to_come = self.landed_at().is_none() && !self.is_led_elsewhere();
+        self.left_title().filter(|_| is_to_come)
+    }
+
+    /// What the page called itself that an earlier run left the current entry at, as a title is shown, for as
+    /// long as that did not come ([`crate::history::Left`]).
+    fn left_title(&self) -> Option<String> {
+        let left = self.history.current()?.left.as_ref()?;
+        left.title.as_deref().and_then(can_be_seen)
     }
 
     /// The title that goes with what is worth keeping of the current entry ([`Entry::kept`]): what its page
@@ -1031,9 +1025,9 @@ impl BrowserTab {
     /// from what an earlier run left, it is the one that page had.
     pub fn kept_title(&self) -> Option<String> {
         if self.is_led_elsewhere() {
-            return self.earlier_title.as_deref().and_then(can_be_seen);
+            return self.left_title();
         }
-        let shows_it = self.shown_address().as_ref() == self.address();
+        let shows_it = !self.is_ahead() && self.shown_address().as_ref() == self.address();
         let own = || self.own_title().filter(|_| shows_it);
         own().or_else(|| self.title_to_come())
     }
@@ -1054,34 +1048,50 @@ impl BrowserTab {
     /// Where the page is that the newest load of the runtime tab brought; `None` until it did, and when it
     /// failed.
     fn landed_at(&self) -> Option<Address> {
-        let tab = self.runtime_tab()?;
-        let (_, path) = loaded_page(tab)?;
-        Some(Address {
-            origin: tab.context().origin.clone(),
-            path: path?,
-        })
+        let origin = self.runtime_tab()?.context().origin.clone();
+        let path = self.brought()?.1?;
+        Some(Address { origin, path })
     }
 
-    /// Whether that is what the page calls itself, and not what the browser calls it by its address.
-    fn calls_itself(&self) -> bool {
-        self.conversation().is_none() && self.own_title().is_some()
+    /// The page the newest load of the runtime tab brought, with the path it ended at. Not the one before, at
+    /// which the tab is again once the load after it was stopped: that has an entry of its own in the history,
+    /// or had one.
+    fn brought(&self) -> Option<(PageId, Option<String>)> {
+        let tab = self.runtime_tab()?;
+        let (page, path) = loaded_page(tab)?;
+        let is_new = match self.history.entry_of(tab.context().tab, page) {
+            Some(at) => self.history.cursor() == Some(at),
+            // It is of the current entry, before its load reported back.
+            None => self.started.is_some(),
+        };
+        is_new.then_some((page, path))
+    }
+
+    /// Whether what shows is there before its load said where it ended: a first frame, or what was fetched
+    /// ahead. The site can still turn out to have led elsewhere.
+    fn is_ahead(&self) -> bool {
+        let guest = self.guest.borrow();
+        let ahead = guest.data_shown().is_some() || guest.frame_shown().is_some();
+        ahead
+            && self
+                .runtime_tab()
+                .is_some_and(|tab| loaded_page(tab).is_none())
     }
 
     /// The same where the host of the page is said beside it, and that: of a page that does not call itself
     /// anything it is the end of its path, and nothing where the host is all there is to say. What is no page
     /// has no host.
     pub(crate) fn content_name(&self) -> (String, Option<String>) {
-        let title = self.content_title();
         let address = self
             .shown_address()
             .filter(|_| self.conversation().is_none());
         let Some(address) = address else {
-            return (title, None);
+            return (self.content_title(), None);
         };
         let host = address.host().to_owned();
-        let title = match self.calls_itself() {
-            true => Some(title).filter(|title| *title != host),
-            false => crate::title::of_path(&address).and_then(|path| can_be_seen(&path)),
+        let title = match self.called_at(Some(&address)) {
+            Some(title) => Some(title).filter(|title| *title != host),
+            None => crate::title::of_path(&address).and_then(|path| can_be_seen(&path)),
         };
         (title.unwrap_or_default(), Some(host))
     }
@@ -1091,18 +1101,20 @@ impl BrowserTab {
             let question = conversation.began_with().and_then(can_be_seen);
             return question.unwrap_or_else(|| conversation.provider().name().to_owned());
         }
-        if let Some(title) = self.own_title() {
-            return title;
-        }
-        // Not of a page that is still there from before it.
-        let to_come = || self.title_to_come();
-        if let Some(title) = to_come().filter(|_| address == self.address()) {
+        if let Some(title) = self.called_at(address) {
             return title;
         }
         match address {
             Some(a) => shown_title(&crate::title::of_address(a, &shown_host(a.host()))),
             None => "New tab".into(),
         }
+    }
+
+    /// What the page itself is called at `address`, and not by it: what it calls itself, or did in an earlier
+    /// run of the browser where it is to come there. That is not of a page that is still there from before it.
+    fn called_at(&self, address: Option<&Address>) -> Option<String> {
+        let to_come = || self.title_to_come().filter(|_| address == self.address());
+        self.own_title().or_else(to_come)
     }
 
     /// What the page the tab shows calls itself, as it is shown, if it says anything. It is asked once for
@@ -1126,15 +1138,17 @@ impl BrowserTab {
     /// guest draws, or a document.
     fn asked_title(&self) -> Option<String> {
         let tab = self.runtime_tab()?;
-        let guest = self.guest.borrow();
-        if let Some((_, data)) = guest.data_shown() {
-            return crate::title::of_data(&data);
+        // A frame that does not show yet says nothing.
+        if !self.is_to_land() {
+            let guest = self.guest.borrow();
+            if let Some((_, data)) = guest.data_shown() {
+                return crate::title::of_data(&data);
+            }
+            let framed = guest.frame_shown().map(|(_, tree)| tree);
+            if let Some(tree) = framed.or_else(|| guest.frame_inert().map(|(_, tree, _)| tree)) {
+                return crate::title::of_tree(&tree);
+            }
         }
-        let framed = guest.frame_shown().map(|(_, tree)| tree);
-        if let Some(tree) = framed.or_else(|| guest.frame_inert().map(|(_, tree, _)| tree)) {
-            return crate::title::of_tree(&tree);
-        }
-        drop(guest);
         if let Some(page) = self.guest_page() {
             return crate::title::of_tree(&page.tree());
         }
@@ -1814,6 +1828,7 @@ impl BrowserTab {
         }
         self.generation += 1;
         let undecided = self.is_undecided();
+        let brought = self.brought();
         self.started = None;
         // A guest on its way to the page the runtime tab holds fails: the page stays as it
         // shows (its first frame, not interactive) and says so. Stopped before the page was
@@ -1865,6 +1880,14 @@ impl BrowserTab {
             }
             _ => {}
         }
+        // What came of it stays, and nobody reports that any more.
+        if let Some((page, landed)) = brought
+            && !self.is_stopped()
+            && let Some(tab) = self.runtime_tab().cloned()
+            && loaded_page(&tab).is_some_and(|(there, _)| there == page)
+        {
+            self.enter_page(&tab.context(), page, landed);
+        }
     }
 
     /// Starts a navigation to `address`: the one place a navigation begins. It always goes to
@@ -1887,14 +1910,6 @@ impl BrowserTab {
         self.restarted = false;
         if how == How::Push {
             self.history.push(address.clone());
-        }
-        let goes_elsewhere = match how {
-            How::Push => true,
-            How::Traverse(delta) => delta != 0,
-            How::Reload | How::Redirect => false,
-        };
-        if goes_elsewhere {
-            self.earlier_title = None;
         }
         self.led_to = (how == How::Redirect).then(|| address.clone());
         let entry = self.history.current().cloned();
@@ -2163,7 +2178,6 @@ impl BrowserTab {
             });
         }
         self.history.shown_by(ctx.tab, page);
-        self.forget_earlier_title();
     }
 
     /// The Rust engine's answer at `url` was an HTML page: the policy decides.
@@ -2416,9 +2430,7 @@ impl BrowserTab {
                 if let Ok(address) = Address::parse(&url) {
                     if opening == Some(true) {
                         self.history.landed(address);
-                        self.history.came();
                     } else if self.address() != Some(&address) {
-                        self.earlier_title = None;
                         self.history.push(address);
                         self.history.shown_on_web();
                         self.history.came();
@@ -2429,12 +2441,13 @@ impl BrowserTab {
             SurfaceEvent::LoadFinished { .. } => {
                 self.change_web(|w| w.phase = WebPhase::Loaded);
                 self.came += 1;
-                self.forget_earlier_title();
+                self.history.came();
                 None
             }
             SurfaceEvent::TitleChanged { title, .. } => {
+                // It says itself what it is called: what was left there is over.
                 self.change_web(|w| w.title = Some(title.as_str().to_owned()));
-                self.forget_earlier_title();
+                self.history.came();
                 None
             }
             SurfaceEvent::Scrolled { generation, scroll } => {
@@ -2476,14 +2489,6 @@ impl BrowserTab {
                 self.block(address, NotShown::WebViewFailed(error.to_string()));
                 None
             }
-        }
-    }
-
-    /// A page is there and says itself what it is called, or that it has no title: what it was called in an
-    /// earlier run of the browser is over. Unless it is one the site led to from the page of that title.
-    fn forget_earlier_title(&mut self) {
-        if !self.is_led_elsewhere() {
-            self.earlier_title = None;
         }
     }
 
@@ -2543,24 +2548,26 @@ impl BrowserTab {
     /// The index of the history's entry that `page` of the tab's runtime tab shows, if one does: the one
     /// [`BrowserTab::note_scroll`] would note a place for. This one changes nothing.
     pub fn entry_shown(&self, page: PageId) -> Option<usize> {
-        let tab = self.runtime_tab()?;
-        let came = loaded_page(tab).is_some_and(|(loaded, _)| loaded == page);
-        if came {
-            // It is of the current entry, also before its load reported back.
-            return self.history.cursor();
+        let tab = self.runtime_tab()?.context().tab;
+        match self.brought() {
+            Some((brought, _)) if brought == page => self.history.cursor(),
+            _ => self.history.entry_of(tab, page),
         }
-        self.history.entry_of(tab.context().tab, page)
     }
 
     /// The same when where the page is scrolled to is worth keeping with that entry ([`Entry::kept`]): not of
-    /// one the site led to from what an earlier run left.
+    /// one the site led to, from what an earlier run left or while the entry has the address from before that.
     pub(crate) fn entry_to_keep(&self, page: PageId) -> Option<usize> {
         let at = self.entry_shown(page)?;
-        let is_led_elsewhere = match self.history.cursor() {
-            Some(cursor) if cursor == at => self.is_led_elsewhere(),
-            _ => self.history.entries()[at].is_led_elsewhere(),
+        let entry = &self.history.entries()[at];
+        let is_there = match self.history.cursor() {
+            Some(cursor) if cursor == at => {
+                let landed = self.landed_at();
+                !self.is_led_elsewhere() && landed.is_none_or(|landed| landed == entry.address)
+            }
+            _ => !entry.is_led_elsewhere(),
         };
-        (!is_led_elsewhere).then_some(at)
+        is_there.then_some(at)
     }
 
     /// Records where the shown document page is scrolled to, for back and forward. A page may
@@ -2571,8 +2578,8 @@ impl BrowserTab {
             return;
         };
         let ctx = h.context().clone();
-        if let Some((loaded, landed)) = loaded_page(&h)
-            && loaded == page
+        if let Some((brought, landed)) = self.brought()
+            && brought == page
         {
             self.enter_page(&ctx, page, landed);
         }
@@ -4112,8 +4119,8 @@ mod tests {
         let left = |title: Option<&str>| {
             let pages = ["https://a.test/1", "https://a.test/2?q"].map(at);
             let history = History::earlier(pages.map(|page| (page, None)), 1);
-            let tab = net.tab().with_history(history);
-            tab.with_earlier_title(title.map(str::to_owned))
+            net.tab()
+                .with_history(history.called(title.map(str::to_owned)))
         };
         let tab = left(Some(" Orders\n of\u{202e} today"));
         assert!(tab.waits() && tab.holds_something() && !tab.is_busy() && !tab.is_reached());
@@ -4152,7 +4159,21 @@ mod tests {
         let orders = Some("Orders");
         on(BrowserTab::reopen, orders, "2 · a.test");
         on(BrowserTab::reload, orders, "2 · a.test");
-        // Wherever else it goes, the title was that of a page that is gone.
+        // Wherever else it goes, the title was that of another page. It has that again when it is back there.
+        let mut tab = left(Some("Orders"));
+        for (go, title) in [
+            (BrowserTab::back as fn(&mut BrowserTab) -> Option<Nav>, None),
+            (BrowserTab::forward, Some("Orders")),
+        ] {
+            let nav = go(&mut tab).unwrap();
+            let _ = tab.finished(nav.generation, Ok(()));
+            assert_eq!(tab.kept_title().as_deref(), title);
+            assert_eq!(tab.title(), title.unwrap_or("1 · a.test"));
+        }
+        // So has the tab that takes its place once it was closed.
+        let tab = net.tab().again(tab.close_and_keep());
+        assert!(tab.waits());
+        assert_eq!(tab.title(), "Orders");
         on(BrowserTab::back, None, "1 · a.test");
         on(|tab| tab.submit("https://b.test/"), None, "b.test");
         let of = |site: &str| {
@@ -4164,7 +4185,7 @@ mod tests {
         };
         assert_eq!(
             (of("a.test"), of("b.test")),
-            (6, 2),
+            (8, 2),
             "each asked once, for one page"
         );
         // An empty tab waits for nothing, nor does one with a conversation.

@@ -627,3 +627,173 @@ fn the_entry_a_page_is_of_is_known_as_soon_as_the_page_is_there() {
     tab.close();
     assert_eq!(tab.entry_shown(one), None);
 }
+
+/// A load that was stopped leaves the page before it on screen, in the same runtime tab.
+#[test]
+fn a_page_that_was_stopped_has_no_place_of_the_one_that_is_still_there() {
+    let site = site();
+    let browser = Browser::scripted(&ScriptedFactory::new());
+    let mut tabs = browser.tabs();
+    visit(tabs.active_mut(), |t| t.submit(&site.url("/1")));
+    let (one, _) = shows(tabs.active_mut());
+    let page = || Reply::frames(sites::document("/2", "/2", &[]));
+    let held = site.answer_later("/2", page());
+    let nav = tabs.active_mut().submit(&site.url("/2")).unwrap();
+    tabs.active_mut().stop();
+    drop((nav, held));
+    assert_eq!(shows(tabs.active_mut()).0, one);
+    let now = |_| Some((one, anchor(5)));
+    let kept = |tabs: &Tabs| {
+        let described = from_text(to_text(&tabs.described(&now)).as_bytes()).unwrap();
+        let tab = described.tabs().next().unwrap().holds.clone();
+        let Holds::Page { history, title, .. } = tab else {
+            panic!("{tab:?}")
+        };
+        let pages = history.entries().iter();
+        let pages = pages.map(|e| (e.address.path.clone(), e.place()));
+        (pages.collect::<Vec<_>>(), title)
+    };
+    let first = ("/1".to_owned(), Some(Place::Document(anchor(5))));
+    let expected = (vec![first, ("/2".to_owned(), None)], None);
+    assert_eq!(kept(&tabs), expected);
+    // Nor once the window noted where the one that is there was scrolled to, as it does before all that
+    // leaves it. What is loaded again is what was stopped.
+    let tab = tabs.active_mut();
+    tab.note_scroll(one, anchor(5));
+    assert_eq!(tab.entry_shown(one), Some(0));
+    assert_eq!(tab.address().unwrap().path, "/2");
+    assert_eq!(kept(&tabs), expected);
+    site.answer("/2", page());
+    visit(tabs.active_mut(), BrowserTab::reload);
+    let (two, title) = shows(tabs.active_mut());
+    assert_eq!(
+        (title.as_str(), tabs.active().entry_shown(two)),
+        ("/2", Some(1))
+    );
+    assert_eq!(kept(&tabs).1.as_deref(), Some("/2"));
+}
+
+/// The first frame of an interactive page at `/app`, which calls itself `title`.
+fn frame_called(title: &str) -> frames::GuestBytesParts {
+    let ops = format!(
+        "create 1 box\ncreate 2 heading\nset 2 heading_level=1\ncreate 3 text\ntext 3 \"{title}\"\n\
+         insert 2 0 3\ninsert 1 0 2\nroot 1"
+    );
+    let mut tree = Tree::new();
+    tree.apply_snapshot(&encode(&parse_ops(&ops).unwrap()), &Limits::DEFAULT)
+        .unwrap();
+    let page = frames::GuestSpec::page("/app").frame(&tree.snapshot());
+    page.encode()
+}
+
+/// A tab of a browser that runs interactive pages, whose modules are on their way for ever.
+fn tab_with_guests(net: Rc<dyn Fetcher>, server: &frames::Server) -> BrowserTab {
+    let module = rweb_protocol::http::guest_path(&frames::MODULE);
+    for _ in 0..3 {
+        server.answer(&module, frames::Answer::fed().0);
+    }
+    let runtime = Runtime::new(net, Rc::new(DefaultEmbedder), RuntimeLimits::DEFAULT);
+    let engine = rweb_guest::WasmtimeEngine::with_time_held().unwrap();
+    BrowserTab::new(Rc::new(runtime.with_guest_engine(Rc::new(engine))))
+}
+
+fn on_frames(path: &str) -> Address {
+    Address {
+        origin: frames::ORIGIN.into(),
+        path: path.into(),
+    }
+}
+
+/// The first frame of the page to sign in at is there before the browser knows that the site led there.
+#[test]
+fn a_page_that_was_left_does_not_get_the_title_of_the_one_the_site_leads_to() {
+    let page = frame_called("Sign in");
+    let mut title = Some("Report".to_owned());
+    for quits_early in [true, false, true, false] {
+        let server = frames::Server::default();
+        let (answer, pipe) = frames::Answer::fed();
+        server.answer("/login", answer);
+        let tab = tab_with_guests(Rc::new(LedTo(server.clone(), "/login")), &server);
+        let history = rweb_browser::history::History::earlier([(on_frames("/app"), None)], 0);
+        let mut tab = tab.with_history(history.called(title));
+        assert_eq!(tab.title(), "Report");
+        let mut nav = tab.reopen().unwrap();
+        pipe.push(&page.head);
+        pipe.push(&page.frame);
+        assert!(frames::poll_on(&mut nav.future).is_none());
+        // It shows, so the tab is called by it.
+        assert_eq!(tab.title(), "Sign in");
+        assert_eq!(tab.kept_title().as_deref(), Some("Report"));
+        if !quits_early {
+            pipe.push(&page.input);
+            pipe.push(&page.tail);
+            pipe.close();
+            let _ = frames::poll_on(&mut nav.future);
+            assert_eq!(tab.title(), "Sign in");
+        }
+        title = tab.kept_title();
+        assert_eq!(title.as_deref(), Some("Report"));
+    }
+}
+
+/// Back at an interactive page that was scrolled its first frame waits, and the page before it still shows.
+#[test]
+fn a_frame_that_does_not_show_yet_does_not_say_what_the_tab_is_called() {
+    let page = frame_called("Orders");
+    let server = frames::Server::default();
+    let (answer, pipe) = frames::Answer::fed();
+    server.answer("/app", answer);
+    let document = frames::Answer::frames(&sites::document("/doc", "Doc", &[]));
+    server.answer("/doc", document);
+    let mut tab = tab_with_guests(Rc::new(server.clone()), &server);
+    let mut nav = tab.open(on_frames("/app"));
+    for part in [&page.head, &page.frame, &page.input, &page.tail] {
+        pipe.push(part);
+    }
+    pipe.close();
+    let _ = frames::poll_on(&mut nav.future);
+    let PageView::Page { page: app, .. } = tab.render() else {
+        panic!("its first frame")
+    };
+    tab.note_scroll(app, anchor(3));
+    let mut nav = tab.open(on_frames("/doc"));
+    let done = frames::poll_on(&mut nav.future).unwrap();
+    assert!(tab.finished(nav.generation, done).taken());
+    let (answer, pipe) = frames::Answer::fed();
+    server.answer("/app", answer);
+    let mut nav = tab.back().unwrap();
+    pipe.push(&page.head);
+    pipe.push(&page.frame);
+    assert!(frames::poll_on(&mut nav.future).is_none());
+    assert_eq!(shows(&mut tab).1, "Doc");
+    assert_eq!(tab.title(), "Doc");
+    pipe.push(&page.input);
+    let _ = frames::poll_on(&mut nav.future);
+    assert_eq!(tab.title(), "Orders");
+}
+
+/// The user goes on from the page to sign in at, and comes back to what was left.
+#[test]
+fn what_was_left_has_its_title_when_the_user_comes_back_to_it() {
+    let site = site();
+    let login = || Reply::frames(sites::document("/login", "Sign in", &["/2"]));
+    site.answer("/login", login());
+    site.answer("/1", Reply::redirect(302, "/login"));
+    let page = format!(
+        r#"{{"address":"{}","block":9,"offset":64}}"#,
+        site.url("/1")
+    );
+    let left = called(&left_at(&page), "Report");
+    let browser = Browser::scripted(&ScriptedFactory::new());
+    let mut tabs = started(&browser, &left);
+    visit(tabs.active_mut(), BrowserTab::reopen);
+    assert_eq!(says(&tabs), left);
+    visit(tabs.active_mut(), |t| t.follow_link("/2").ok());
+    visit(tabs.active_mut(), BrowserTab::back);
+    let tab = tabs.active();
+    assert_eq!(tab.title(), "Sign in");
+    assert_eq!(tab.kept_title().as_deref(), Some("Report"));
+    let (at, place) = tab.history().current().unwrap().kept(None);
+    assert_eq!(at.url(), site.url("/1"));
+    assert!(matches!(place, Some(Place::Document(at)) if at.block == 9));
+}

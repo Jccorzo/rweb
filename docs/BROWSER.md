@@ -624,7 +624,9 @@ the devtools drawer are the window's.
 
    **Reload**, its key and every "Try again" ask for the address the header shows, also where that did not
    come and an older page still shows. Where a redirect led to another site and its page is not all here, the
-   header shows that site's address (`BrowserTab::asked`), and they go the whole way to it again.
+   header shows that site's address (`BrowserTab::asked`), and they go the whole way to it again. Of a page that
+   an earlier run of the browser left and whose site leads elsewhere now, they ask for the
+   [address that was left](#starting).
 5. **Permission prompt** (see [below](#permissions)).
 6. **What went wrong**, where a page still shows (`rweb_browser::strip::Strip`): what did not come, why, and
    what the user still sees: "Could not open /orders/9999: this page does not exist. You still see /orders."
@@ -982,7 +984,8 @@ Below the question is what becomes of the tabs (`quitting::afterwards`):
 
 - "They open again the next time you start rweb.", as [the next start](#starting) has them, and how many
   conversations lose their answers: "2 conversations lose their answers.". Where some cannot be kept it says
-  how many are: "Only 5 of them open again the next time you start rweb.";
+  how many are: "Only 5 of them open again the next time you start rweb.". A conversation that was told of a
+  locked tab is not: "1 conversation is closed for good: it was told of a locked tab.";
 - "They are closed for good." of a window that keeps nothing: it was started with an address, or while another
   browser had the tabs, or the file with them could not be had or was [left as it is](#storage);
 - "They may not open again: what is open could not be saved." while the file cannot be written. It is written

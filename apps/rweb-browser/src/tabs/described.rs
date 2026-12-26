@@ -65,7 +65,7 @@ impl Tabs {
             let page = pages.next()?;
             let of = page.conversation().map(AiConversation::squares);
             let of = of.unwrap_or_default();
-            if of.iter().any(|tab| self.desks.is_locked(*tab)) {
+            if self.is_one_locked(&of) {
                 return None;
             }
             let holds = match page.conversation() {
@@ -89,6 +89,16 @@ impl Tabs {
         });
         self.say_whose_text(&mut described, &keys, &told_of);
         described
+    }
+
+    /// Whether `conversation`, one of a tab here, was told of a tab the user locked, so that nothing of it is
+    /// kept.
+    pub fn is_told_of_locked(&self, conversation: &AiConversation) -> bool {
+        self.is_one_locked(&conversation.squares())
+    }
+
+    fn is_one_locked(&self, tabs: &BTreeSet<TabKey>) -> bool {
+        tabs.iter().any(|tab| self.desks.is_locked(*tab))
     }
 
     /// Says of each tab that is `described` what of it has text of which tabs ([`Tabs::is_off_limits`]): the
@@ -146,10 +156,7 @@ impl Tabs {
                 history,
                 now,
                 title,
-            } => {
-                let page = blank().with_history(left(&history, now));
-                Some(page.with_earlier_title(title))
-            }
+            } => Some(blank().with_history(left(&history, now).called(title))),
             Holds::Conversation { service, question } => {
                 let service = registry.get(service).and_then(ProviderSpec::ai)?;
                 let mut page = blank();
@@ -366,6 +373,7 @@ mod tests {
             ("/2", Some(Place::Web(Scroll { x: 0.0, y: 812.5 }))),
             ("/3", None),
         ]);
+        let read = read.called(Some("Orders".to_owned()));
         let mut locked = tab(page(went(&[("/docked", None)]), None));
         locked.locked = true;
         let mut asks = tab(talk(ProviderId::Claude, "When is high tide?"));

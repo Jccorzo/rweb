@@ -315,6 +315,12 @@ pub(super) fn tab_at(path: &str, block: usize) -> String {
     format!(r#"{{"pages":[{{"address":"{SITE}{path}","block":{block},"offset":320}}]}}"#)
 }
 
+/// The tab `tab` of a file, whose page calls itself `title`.
+fn with_title(tab: String, title: &str) -> String {
+    let fields = tab.strip_prefix('{').expect("a tab");
+    format!(r#"{{"at":0,"title":"{title}",{fields}"#)
+}
+
 /// The text of a file with one desk that has `tabs`, of which those before `docked` are squares, the first
 /// one active.
 pub(super) fn one_desk(tabs: &[String], docked: usize) -> String {
@@ -939,7 +945,8 @@ async fn a_page_that_did_not_come_is_where_it_was_left_once_it_does(test: &mut T
 
 #[gpui_kit::test]
 async fn a_tab_that_is_closed_while_it_waits_is_had_again(test: &mut TestAppContext) {
-    let left = one_desk(&[tab_at("/front", 0), tab_at("/waits", 40)], 1);
+    let waits = with_title(tab_at("/waits", 40), "Tides of the week");
+    let left = one_desk(&[tab_at("/front", 0), waits], 1);
     let on = Computer::new(Folder::new("closed").with(&left));
     on.has_long("/front");
     let (mut now, h) = on.run(test);
@@ -947,18 +954,68 @@ async fn a_tab_that_is_closed_while_it_waits_is_had_again(test: &mut TestAppCont
     let [_, waits] = all_tabs(&h, cx)[..] else {
         panic!()
     };
+    let title = || Some("Tides of the week".to_owned());
+    assert_eq!(titled(&h, cx, waits), title().unwrap());
     stage(&h, cx, StageMove::Close(waits));
     pass(cx, WRITE_AFTER);
     assert_eq!(on.folder.says().unwrap().len(), 1);
     assert_eq!(on.asked(), ["/front"]);
-    on.has_long("/waits");
+    // Its site does not answer: it is called as it was, also in the file.
     h.press(cx, "secondary-shift-t", 1);
+    settle(&h, cx);
     let back = active(&h, cx);
+    let state = h.update(cx, |w, _| w.active().load_state());
+    assert!(matches!(state, LoadState::Failed { .. }), "{state:?}");
+    assert_eq!(on.asked(), ["/waits"]);
+    assert_eq!(titled(&h, cx, back), title().unwrap());
+    pass(cx, WRITE_AFTER);
+    let kept = |on: &Computer| {
+        let said = on.folder.says().unwrap();
+        let titles = said.tabs().map(|tab| match &tab.holds {
+            Holds::Page { title, .. } => title.clone(),
+            _ => None,
+        });
+        titles.collect::<Vec<_>>()
+    };
+    assert!(kept(&on).contains(&title()), "{:?}", kept(&on));
+    // It comes, and calls itself something else.
+    on.has_long("/waits");
+    h.frame(cx, |w, cx| w.click("page-retry", cx));
     comes(&h, cx, back).await;
     assert_eq!(on.asked(), ["/waits"]);
     assert_eq!(place_of(&h, cx, back), at(40, 5));
     quit(now, h);
-    assert_eq!(on.folder.says().unwrap().len(), 2);
+    assert_eq!(
+        kept(&on),
+        [Some("Long".to_owned()), Some("Long".to_owned())]
+    );
+}
+
+/// What says below a conversation which squares go with a question calls them as the bar does.
+#[gpui_kit::test]
+async fn a_page_that_does_not_come_is_called_the_same_below_a_conversation(
+    test: &mut TestAppContext,
+) {
+    let service = Service::start();
+    let talk = r#"{"service":"local","question":"Why?"}"#.to_owned();
+    let left = one_desk(
+        &[
+            talk,
+            with_title(tab_at("/far/away", 0), "Tides of the week"),
+        ],
+        2,
+    );
+    let on = Computer::asking(Folder::new("called").with(&left), &service);
+    let (mut now, h) = on.run(test);
+    let cx = &mut now;
+    let [talk, page] = all_tabs(&h, cx)[..] else {
+        panic!()
+    };
+    settle(&h, cx);
+    assert_eq!(titled(&h, cx, page), "Tides of the week");
+    let chips = h.update(cx, |w, _| w.tabs().chips(talk, &[]));
+    assert_eq!(chips[0].title, "Tides of the week · localhost:4000");
+    quit(now, h);
 }
 
 #[gpui_kit::test]
@@ -1416,6 +1473,24 @@ async fn the_question_says_whether_the_tabs_open_again(test: &mut TestAppContext
         says(&h, cx),
         format!("{AGAIN} 1 conversation loses its answers.")
     );
+    // Then it is told of the page beside it. When that is locked nothing of it is kept.
+    h.press(cx, "escape", 1);
+    let answer = service.answers(200);
+    ask(&h, cx, "And now?");
+    answer.send(&crate::service::chat("Later."));
+    shows(&h, cx, talk, "Later.").await;
+    h.press(cx, "secondary-q", 1);
+    assert_eq!(
+        says(&h, cx),
+        format!("{AGAIN} 1 conversation loses its answers.")
+    );
+    stage(&h, cx, StageMove::ToggleLock(read));
+    assert_eq!(
+        says(&h, cx),
+        "Only 2 of them open again the next time you start rweb. 1 conversation is closed for good: it was \
+         told of a locked tab."
+    );
+    stage(&h, cx, StageMove::ToggleLock(read));
 
     // It cannot be written any more, which is found while the question is there.
     std::fs::remove_dir_all(&on.folder.0).unwrap();

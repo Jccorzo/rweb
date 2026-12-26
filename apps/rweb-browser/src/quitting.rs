@@ -2,7 +2,6 @@
 //! them. Where they are kept ([`crate::session_file`]) they open again at the next start, but what ran in them
 //! and was typed there is gone all the same, and so are the answers of conversations.
 
-use crate::ai::AiConversation;
 use crate::tab::BrowserTab;
 use crate::tabs::Tabs;
 
@@ -62,16 +61,22 @@ pub fn afterwards(tabs: &Tabs, keeps: Keeps) -> Option<String> {
         Keeps::Kept(n) => format!("Only {n} of them open again"),
     };
     let pages = tabs.ids().filter_map(|id| tabs.tab(id));
-    let talks = pages.filter_map(BrowserTab::conversation);
-    let answers = match talks
-        .filter(|talk| AiConversation::has_answers(talk))
-        .count()
-    {
+    let talks = pages.filter(|tab| tab.holds_something());
+    let talks = talks.filter_map(BrowserTab::conversation);
+    let (gone, kept): (Vec<_>, Vec<_>) = talks.partition(|talk| tabs.is_told_of_locked(talk));
+    let answers = match kept.into_iter().filter(|talk| talk.has_answers()).count() {
         0 => String::new(),
         1 => " 1 conversation loses its answers.".to_owned(),
         n => format!(" {n} conversations lose their answers."),
     };
-    Some(format!("{again} the next time you start rweb.{answers}"))
+    let gone = match gone.len() {
+        0 => String::new(),
+        1 => " 1 conversation is closed for good: it was told of a locked tab.".to_owned(),
+        n => format!(" {n} conversations are closed for good: they were told of a locked tab."),
+    };
+    Some(format!(
+        "{again} the next time you start rweb.{answers}{gone}"
+    ))
 }
 
 #[cfg(test)]
@@ -84,7 +89,7 @@ mod tests {
     use rweb_runtime::{DefaultEmbedder, Fetcher, Runtime, RuntimeLimits};
 
     use crate::address::Address;
-    use crate::ai::{AiError, AiEvent, AiPrompt};
+    use crate::ai::{AiError, AiEvent, AiPrompt, PromptSource};
     use crate::desks::StageMove;
     use crate::providers::{ProviderId, ProviderRegistry, Secret, SecretLookup};
 
@@ -176,6 +181,39 @@ mod tests {
         }
         for keeps in [Keeps::Nothing, Keeps::Kept(0)] {
             assert_eq!(says(&tabs, keeps), "They are closed for good.");
+        }
+        // Those that were told of a tab which is locked do not come back, with an answer or without one.
+        let page = tabs.ids().next().unwrap();
+        let all: Vec<_> = tabs.ids().skip(1).collect();
+        for (told, answers, gone) in [
+            (
+                all[2],
+                " 1 conversation loses its answers.",
+                "1 conversation is closed for good: it was",
+            ),
+            (
+                all[0],
+                " 1 conversation loses its answers.",
+                "2 conversations are closed for good: they were",
+            ),
+            (all[1], "", "3 conversations are closed for good: they were"),
+        ] {
+            let source = PromptSource {
+                text: "What it says.".to_owned(),
+                squares: [page].into(),
+                ..PromptSource::default()
+            };
+            let prompt = AiPrompt::new("And now?").with(vec![source]);
+            let conversation = tabs.tab_mut(told).unwrap().conversation_mut().unwrap();
+            let _ = conversation.ask(prompt, &NoKeys, &|_| false);
+            tabs.apply(StageMove::ToggleLock(page)).unwrap();
+            assert_eq!(
+                says(&tabs, Keeps::Kept(2)),
+                format!(
+                    "Only 2 of them open again the next time you start rweb.{answers} {gone} told of a locked tab."
+                )
+            );
+            tabs.apply(StageMove::ToggleLock(page)).unwrap();
         }
         let failing = "They may not open again: what is open could not be saved.";
         assert_eq!(says(&tabs, Keeps::Failing), failing);
