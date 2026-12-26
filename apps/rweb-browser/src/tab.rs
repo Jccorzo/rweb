@@ -1486,8 +1486,10 @@ impl BrowserTab {
     }
 
     /// Opens a link another tab's page showed ([`BrowserTab::read_link`]), as a new entry. It is a
-    /// navigation that page started, not the user: its cookies are the ones the link would carry.
+    /// navigation that page started, not the user: its cookies are the ones the link would carry. The user
+    /// had the tab go there all the same, so an address half typed in it is not typed on.
     pub fn open_link(&mut self, link: PageLink) -> Nav {
+        self.typing.apply(TypingEvent::Navigated);
         self.go_by(link, Meanwhile::Nothing)
     }
 

@@ -438,6 +438,8 @@ struct TabUi {
     shown: Option<(TabId, PageId)>,
     /// What stands there where that is no page, by its kind and its navigation.
     instead: Option<(Discriminant<PageView>, u64)>,
+    /// What its pages load in: another one once it went to another site.
+    lives_in: Option<TabId>,
     /// The ground the page says it has ([`crate::tab::PageOutput::ground`]), as last drawn.
     ground: Option<u32>,
     /// The conversation in the document view, while the tab shows one and no page.
@@ -630,6 +632,9 @@ pub struct BrowserWindow {
     focus: FocusHandle,
     /// The next frame gives the active square the focus ([`BrowserWindow::settle_focus`]).
     refocus: bool,
+    /// The user asked for something that they go on in, and not only for a move of the stage: find gives
+    /// the focus up for that.
+    leaves_find: bool,
     /// What had the focus when the last frame was made.
     seen: Option<FocusHandle>,
     /// That was a button beside the field of find.
@@ -772,6 +777,7 @@ impl BrowserWindow {
             look: Look::default(),
             focus: cx.focus_handle(),
             refocus: false,
+            leaves_find: false,
             seen: None,
             seen_since: None,
             seen_in_find: false,
@@ -1098,6 +1104,7 @@ impl BrowserWindow {
                     drawn: None,
                     shown: None,
                     instead: None,
+                    lives_in: None,
                     ground: None,
                     talk: None,
                     question: None,

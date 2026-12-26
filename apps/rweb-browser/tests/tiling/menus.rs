@@ -664,6 +664,36 @@ async fn a_menu_goes_with_the_page_it_is_about(cx: &mut TestAppContext) {
         h.ready(cx).await;
         drawn(&h, cx);
     }
+
+    // That of another site is another page from the start: nothing shows of the one it was.
+    for redirected in [false, true] {
+        for id in ["next", "dot"] {
+            on(&h, cx, links, id);
+            assert!(is_open(&h, cx));
+            let (answer, pipe) = scripted::Answer::fed();
+            let other = "http://localhost:4000";
+            server.answer_url(&format!("{other}/slow"), answer);
+            if redirected {
+                let (mut first, sends_on) = scripted::Answer::awaited();
+                first.status = 302;
+                server.answer("/go", first.header("location", &format!("{other}/slow")));
+                go(&h, cx, "/go");
+                cx.run_until_parked();
+                assert!(is_open(&h, cx), "it is there while the other one loads");
+                sends_on.close();
+            } else {
+                h.update(cx, |w, cx| w.open_address(other, "/slow", cx));
+            }
+            cx.run_until_parked();
+            drawn(&h, cx);
+            assert!(!is_open(&h, cx), "{id}, {redirected}");
+            drop(pipe);
+            fixture::serve_page(&server, "/links", "/links", CapabilityMask::EMPTY);
+            go(&h, cx, "/links");
+            h.ready(cx).await;
+            drawn(&h, cx);
+        }
+    }
 }
 
 /// The scripted server, but that it falls over when it is asked for `/falls`.

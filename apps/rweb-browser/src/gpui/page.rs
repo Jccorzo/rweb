@@ -289,6 +289,16 @@ impl PageInputs {
         }
     }
 
+    /// Whether an input method is composing in the field with the focus: then Enter is its own.
+    pub(super) fn is_composing(&self, window: &mut Window, cx: &mut App) -> bool {
+        let focused = self.focused(window, cx).and_then(|id| self.fields.get(&id));
+        match focused.map(|held| &held.field) {
+            Some(Field::Line(s)) => super::is_composing(s, window, cx),
+            Some(Field::Lines(s)) => super::is_composing(s, window, cx),
+            None => false,
+        }
+    }
+
     /// The one-line field with the focus.
     #[cfg(feature = "gpui-test")]
     pub(super) fn line_with_focus(&self, window: &Window, cx: &App) -> Option<Entity<InputState>> {
@@ -538,7 +548,8 @@ impl Page<'_> {
     /// of the page there. That menu is of its text alone, which has the focus once it was pressed. On the
     /// rim about the text the page's opens. The left button has the caret in a line wherever it is pressed.
     /// It is a function of its own for the stack, as those that draw the blocks of a text.
-    fn with_own_menu(&self, id: NodeId, field: AnyElement) -> gpui_kit::Div {
+    /// One that the page has `off` is given no focus.
+    fn with_own_menu(&self, id: NodeId, off: bool, field: AnyElement) -> gpui_kit::Div {
         let tab = self.tab;
         let pressed = self.cx.listener(move |w, _, window, cx| {
             let inputs = w.ui.get(&tab).map(|ui| &ui.inputs);
@@ -556,7 +567,11 @@ impl Page<'_> {
             .flex_1()
             .min_w_0()
             .on_mouse_down(MouseButton::Right, pressed)
-            .on_mouse_down(MouseButton::Left, written_in)
+            .map(|d| match off {
+                // What takes it on a press leaves that when something has prevented it.
+                true => d.capture_any_mouse_down(|_, window, _| window.prevent_default()),
+                false => d.on_mouse_down(MouseButton::Left, written_in),
+            })
             .child(field)
     }
 
@@ -650,8 +665,15 @@ impl Page<'_> {
                 out.push(self.disclosure(tree, n, id, &style, disabled, kids));
             }
             Draw::Input {
-                style, required, ..
-            } => out.push(self.input(n, id, &style, required)),
+                style,
+                required,
+                disabled,
+                read_only,
+                ..
+            } => {
+                let read_only = read_only || !self.frame.is_interactive();
+                out.push(self.input(n, id, &style, required, (disabled, read_only)));
+            }
             Draw::Check {
                 style,
                 switch,
@@ -806,7 +828,14 @@ impl Page<'_> {
     }
 
     /// Text input `id`: its field, and a mark when it has to be filled in.
-    fn input(&self, n: &Node, id: NodeId, style: &BoxStyle, required: bool) -> AnyElement {
+    fn input(
+        &self,
+        n: &Node,
+        id: NodeId,
+        style: &BoxStyle,
+        required: bool,
+        (disabled, read_only): (bool, bool),
+    ) -> AnyElement {
         let looks = StateLooks::of(n);
         // What assistive technology calls it: the mark beside it says the same.
         let name = n.props().label().map(|label| {
@@ -820,14 +849,14 @@ impl Page<'_> {
         let field: AnyElement = match held.map(|held| &held.field) {
             Some(Field::Line(s)) => {
                 // Its text is in the middle of its height all the same, and takes a press on all of that.
-                let line = Input::new(s).py_0();
+                let line = Input::new(s).py_0().readonly(read_only);
                 match name {
                     Some(name) => line.aria_label(name).into_any_element(),
                     None => line.into_any_element(),
                 }
             }
             Some(Field::Lines(s)) => {
-                let t = Textarea::new(s).h(px(72.));
+                let t = Textarea::new(s).h(px(72.)).readonly(read_only);
                 let t = match name {
                     Some(name) => t.aria_label(name),
                     None => t,
@@ -857,7 +886,7 @@ impl Page<'_> {
             .flex()
             .flex_row()
             .gap(px(4.))
-            .child(self.with_own_menu(id, field));
+            .child(self.with_own_menu(id, disabled, field));
         if required {
             d = d.child(div().text_color(rgba(crate::page::ALERT_TEXT)).child("*"));
         }

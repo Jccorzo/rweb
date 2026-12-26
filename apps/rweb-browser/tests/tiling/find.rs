@@ -2537,6 +2537,51 @@ async fn without_its_row_find_keeps_the_keys_from_the_page(cx: &mut TestAppConte
     assert_eq!(super::keyboard::ring(&h, cx), "prompt-deny");
 }
 
+/// What lies over the window has the keys while it is there, and find has them back after it, whether its row
+/// came or went meanwhile: in its field where there is a row, and nowhere else where there is none.
+#[gpui_kit::test]
+async fn find_has_the_keys_after_an_overlay_though_its_row_came_or_went(cx: &mut TestAppContext) {
+    let (h, tabs) = asked_in_a_corner(cx, &[Capability::ClipboardRead]).await;
+    let (corner, tall) = (tabs[0], tabs[3]);
+    let field = h.update(cx, |w, _| w.find_field().clone());
+    let has_row = |h: &Harness, cx: &mut TestAppContext| {
+        drawn(h, cx);
+        h.frame(cx, |w, _| w.try_find("find-bar").is_some())
+    };
+    let draft =
+        |h: &Harness, cx: &mut TestAppContext| h.update(cx, |w, _| text_in(w, corner, "held"));
+    for active in [tall, corner] {
+        let heights = [(420., 700.), (700., 420.), (700., 700.), (420., 420.)];
+        for ((before, after), key) in heights.into_iter().zip(["i", "j", "k", "l"]) {
+            let case = format!("{active}: {before} {after}");
+            resize(&h, cx, 1000., before);
+            stage(&h, cx, StageMove::Focus(active));
+            h.press(cx, "secondary-f", 1);
+            assert_eq!(has_row(&h, cx), before == 700., "{case}");
+            let held = draft(&h, cx);
+            h.press(cx, "secondary-?", 1);
+            resize(&h, cx, 1000., after);
+            drawn(&h, cx);
+            // With no more frames than there are for that: another one can put right what this one left.
+            super::gestures::press_at_once(&h, cx, "escape");
+            cx.run_until_parked();
+            let has_field =
+                cx.update_window(h.window, |_, w, cx| field.focus_handle(cx).is_focused(w));
+            assert_eq!(has_field.unwrap(), after == 700., "{case}");
+            let was = query(&h, cx).unwrap();
+            h.press(cx, key, 1);
+            drawn(&h, cx);
+            assert_eq!(draft(&h, cx), held, "{case}: it went into a page");
+            let now = query(&h, cx).unwrap();
+            assert_eq!(now != was, after == 700., "{case}: {now}");
+            resize(&h, cx, 1000., 700.);
+            h.frame(cx, |w, cx| assert!(field.focus_handle(cx).is_focused(w)));
+            h.press(cx, "escape", 1);
+            assert_eq!(query(&h, cx), None, "{case}");
+        }
+    }
+}
+
 /// A key of its own in a page is no shortcut of who types for find.
 #[gpui_kit::test]
 async fn without_its_row_find_presses_no_button_of_a_page(cx: &mut TestAppContext) {

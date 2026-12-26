@@ -1216,7 +1216,7 @@ async fn the_header_of_a_conversation_names_its_service_and_its_question(cx: &mu
     launch(&h, cx, &long.repeat(3), &[ProviderId::Claude]);
     let tab = active(&h, cx);
     in_square(&h, cx, tab, |s, _| {
-        let (footer, last) = (s.find("footer").bounds(), s.find("dock").bounds());
+        let (footer, last) = (s.find("footer").bounds(), s.find("lock").bounds());
         assert!(last.right() <= footer.right(), "{last:?} in {footer:?}");
     });
     let of_a_page = ["back", "forward", "reload", "security"];
@@ -4302,7 +4302,7 @@ async fn a_conversation_that_was_asked_the_same_has_the_button_too(cx: &mut Test
 // --- Where it meets the rest of the window -----------------------------------------------------------
 
 /// Taking a passage out brings the chip of the first page to where it was. The second click of a double click
-/// picks nothing there, and two on one chip leave it as it was.
+/// does nothing there, whether the page goes along or not, and two on one chip leave it as it was.
 #[gpui_kit::test]
 async fn a_double_click_on_a_passage_picks_no_page(cx: &mut TestAppContext) {
     let (service, server) = (Service::start(), scripted::Server::default());
@@ -4329,6 +4329,31 @@ async fn a_double_click_on_a_passage_picks_no_page(cx: &mut TestAppContext) {
     assert!(is_off(&h, cx), "on and off again");
     click_chip(&h, cx, tab, page);
     assert!(!is_off(&h, cx));
+    // One that goes along goes on doing so; so it does with a service on this computer, which had it unasked.
+    for id in [ProviderId::ChatGpt, ProviderId::Local] {
+        let tab = match id {
+            ProviderId::Local => {
+                stage(&h, cx, StageMove::Close(tab));
+                talk(&h, cx, id)
+            }
+            _ => tab,
+        };
+        let goes = |h: &Harness, cx: &mut TestAppContext| {
+            chip(h, cx, tab, page).unwrap().starts_with("Goes along")
+        };
+        select(&h, cx, page, "A felt hat");
+        click_row(&h, cx, page, "offer-ask");
+        assert!(waits(&h, cx, tab).is_some() && goes(&h, cx), "{id:?}");
+        let of_passage = in_square(&h, cx, tab, |s, _| s.find("chip-passage").bounds());
+        let at = point(of_passage.left() + px(20.), of_passage.center().y);
+        double_click_at(&h, cx, at);
+        assert_eq!(waits(&h, cx, tab), None);
+        let of_page = in_square(&h, cx, tab, |s, _| s.find(("chip", page)).bounds());
+        assert!(of_page.contains(&at) && goes(&h, cx), "{id:?}");
+        // Two on that one: the second does nothing, for by then it is off.
+        double_click_at(&h, cx, at);
+        assert!(!goes(&h, cx), "{id:?}");
+    }
 }
 
 /// Square `tab` lies on paper in both looks, and the words below its conversation are of the chrome.
@@ -4413,8 +4438,233 @@ async fn a_chip_says_whose_conversation_it_is(cx: &mut TestAppContext) {
         );
     }
     let had = label(&h, cx, local, "question-had").unwrap();
-    let title = format!("“{TIDE}” with ChatGPT");
-    assert!(had.contains(&title), "{had}");
+    let says = format!(
+        "Local has 2 conversations “{TIDE}” with ChatGPT from before, and gets them again."
+    );
+    assert_eq!(had, says);
+}
+
+/// Where the chips have no room side by side they are scrolled: what says whose one is, and why it does not
+/// go, is on no other one.
+#[gpui_kit::test]
+async fn no_chip_writes_over_another(cx: &mut TestAppContext) {
+    use ProviderId::{ChatGpt, Claude};
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_away(cx, &server, &service);
+    resize(&h, cx, 1400., 900.);
+    let page = document(
+        &h,
+        cx,
+        &server,
+        "/hats",
+        &["A felt hat keeps the rain out."],
+    )
+    .await;
+    let long = "When is high tide at the pier where the boats are in the summer?";
+    let mut tabs = Vec::new();
+    for _ in 0..2 {
+        let tab = talk(&h, cx, ChatGpt);
+        click_chip(&h, cx, tab, page);
+        asks(&h, cx, &service, tab, long, "At noon.").await;
+        tabs.push(tab);
+    }
+    let claude = talk(&h, cx, Claude);
+    let mut reader = claude;
+    let (mut cut, mut states) = (0, Vec::new());
+    for with_passage in [false, true] {
+        if with_passage {
+            select(&h, cx, page, "A felt hat");
+            click_row(&h, cx, page, "offer-ask");
+            reader = active(&h, cx);
+            assert!(waits(&h, cx, reader).is_some());
+        }
+        let others = [tabs[0], tabs[1], claude].into_iter();
+        let mut chips: Vec<ElementId> = with_passage
+            .then(|| "chip-passage".into())
+            .into_iter()
+            .collect();
+        chips.extend(
+            others
+                .filter(|tab| *tab != reader)
+                .map(|tab| ("chip", tab).into()),
+        );
+        for width in (760..=1400).step_by(80) {
+            resize(&h, cx, width as f32, 700.);
+            in_square(&h, cx, reader, |s, _| {
+                let row = s.find("chips").bounds();
+                let mut end = row.left();
+                for id in &chips {
+                    let all = s.find(id.clone()).bounds();
+                    let case = format!("{width}, {id:?}: {all:?}");
+                    let chip = s.within(id.clone());
+                    let part = |id: &'static str| Some(chip.try_find(id)?.bounds());
+                    let mut last = all.left();
+                    for part in ["chip-service", "chip-title", "chip-state"].map(part) {
+                        let Some(part) = part else { continue };
+                        assert!(part.left() >= last, "{case}: {part:?}");
+                        last = part.right();
+                    }
+                    assert!(last <= all.right(), "{case}: {last:?}");
+                    assert!(all.left() >= end, "{case}: {end:?}");
+                    end = all.right();
+                    // What the browser says is cut only where there is no title left beside it.
+                    if let Some((title, state)) = part("chip-title").zip(part("chip-state")) {
+                        let says = chip
+                            .find("chip-state")
+                            .label()
+                            .unwrap_or_default()
+                            .to_owned();
+                        states.push((title.size.width > px(0.), says, state.size.width));
+                    }
+                }
+                cut += usize::from(end > row.right());
+            });
+        }
+    }
+    let mut cut_ones = 0;
+    for (has_title, says, wide) in &states {
+        let alike = states.iter().filter(|(_, other, _)| other == says);
+        let widest = alike.map(|(.., wide)| *wide).fold(px(0.), Pixels::max);
+        assert!(
+            !has_title || *wide == widest,
+            "{says}: {wide:?}, not {widest:?}"
+        );
+        cut_ones += usize::from(*wide < widest);
+    }
+    assert!((1..states.len()).contains(&cut_ones), "{states:?}");
+    assert!(cut > 2, "{cut}: there was room for all of them");
+}
+
+/// The lines below the field have the height they had only while the pointer is there: a conversation that
+/// leaves the stage says all there is to say when it is back.
+#[gpui_kit::test]
+async fn what_is_below_a_conversation_has_its_room_again_on_the_stage(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_away(cx, &server, &service);
+    resize(&h, cx, 1400., 900.);
+    let page = document(&h, cx, &server, "/hats", &["A felt hat"]).await;
+    let tab = talk(&h, cx, ProviderId::ChatGpt);
+    click_chip(&h, cx, tab, page);
+    asks(&h, cx, &service, tab, "When?", "At noon.").await;
+    let ways: [(&str, StageMove, StageMove); 2] = [
+        (
+            "the bar",
+            StageMove::DockToBar(tab),
+            StageMove::BringBack(tab),
+        ),
+        ("a desk", StageMove::SwitchDesk(1), StageMove::SwitchDesk(0)),
+    ];
+    for (what, there, back) in ways {
+        resize(&h, cx, 1400., 900.);
+        // It goes along again before that, so that the press takes it out.
+        if !chip(&h, cx, tab, page).unwrap().starts_with("Goes along") {
+            click_chip(&h, cx, tab, page);
+            passes(&h, cx, point(px(2.), px(2.)));
+        }
+        let at = in_square(&h, cx, tab, |s, _| s.find(("chip", page)).bounds()).center();
+        passes(&h, cx, at);
+        h.frame(cx, |w, cx| click_at(w, at, 1, cx));
+        stage(&h, cx, there);
+        resize(&h, cx, 760., 600.);
+        stage(&h, cx, back);
+        assert_eq!(on_screen(&h, cx).len(), 2, "{what}");
+        for id in ["question-goes", "question-had"] {
+            assert!(shows_whole(&h, cx, tab, id), "{what}: {id}");
+        }
+    }
+}
+
+/// Who asks about what is selected goes on in the field of the conversation, wherever the keyboard was: in
+/// find, which stays open, or in an address that is half typed there.
+#[gpui_kit::test]
+async fn who_asks_about_a_selection_types_the_question_next(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(Keys));
+    resize(&h, cx, 1400., 900.);
+    let page = document(
+        &h,
+        cx,
+        &server,
+        "/hats",
+        &["A felt hat keeps the rain out."],
+    )
+    .await;
+    let mut talk = None;
+    for with_key in [false, true] {
+        for address in [false, true] {
+            let case = format!("{with_key}, {address}");
+            if let Some(talk) = talk.filter(|_| address) {
+                stage(&h, cx, StageMove::Focus(talk));
+                h.press(cx, "secondary-l", 1);
+                h.types(cx, "ha");
+                h.press(cx, "secondary-alt-left", 1);
+                assert_eq!(active(&h, cx), page, "{case}");
+            }
+            stage(&h, cx, StageMove::Focus(page));
+            select(&h, cx, page, "A felt hat");
+            if !address {
+                h.press(cx, "secondary-f", 1);
+                assert_eq!(query(&h, cx).as_deref(), Some(""), "{case}");
+            }
+            match with_key {
+                true => act(&h, cx, Box::new(AskSelection)),
+                false => click_row(&h, cx, page, "offer-ask"),
+            }
+            rest(&h, cx);
+            let to = active(&h, cx);
+            assert_eq!(*talk.get_or_insert(to), to, "{case}");
+            h.types(cx, "Why?");
+            let field = field_with_focus(&h, cx);
+            assert!(in_field(&h, cx, &field).0.ends_with("Why?"), "{case}");
+            click_row(&h, cx, to, "question");
+            assert_eq!(field_with_focus(&h, cx), field, "{case}");
+            let types = h.update(cx, |w, _| w.tabs().tab(to).unwrap().typing().is_text());
+            assert!(!types, "{case}");
+            if !address {
+                assert_eq!(query(&h, cx).as_deref(), Some(""), "{case}");
+                // It is the user's own word that has them there: find has them back when they ask for it.
+                h.press(cx, "secondary-f", 1);
+                h.press(cx, "escape", 1);
+            }
+        }
+    }
+}
+
+/// A result that opens where the address of another is half typed ends that: the user had that square go.
+#[gpui_kit::test]
+async fn a_result_takes_the_place_of_what_was_typed_over_the_last_one(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
+    let [one, two] = ["one", "two"].map(|n| format!("https://found.test/{n}"));
+    for (to, says) in [(&one, "The first result"), (&two, "The second result")] {
+        let path = to.trim_start_matches("https://found.test");
+        server.answer_url(to, lines(path, &[says], &[]));
+    }
+    server.answer_url(
+        &format!("{}/find?q=tides", service.origin),
+        lines("/find?q=tides", &["Looked for tides"], &[&one, &two]),
+    );
+    launch(&h, cx, "tides", &[ProviderId::Custom]);
+    let search = active(&h, cx);
+    shows(&h, cx, search, "Looked for tides").await;
+    let at = words(&h, cx, search, &one).center();
+    press_at(&h, cx, at);
+    let result = on_screen(&h, cx)[1];
+    shows(&h, cx, result, "The first result").await;
+    stage(&h, cx, StageMove::Focus(result));
+    h.press(cx, "secondary-l", 1);
+    h.types(cx, "ab");
+    h.press(cx, "secondary-alt-left", 1);
+    assert_eq!(active(&h, cx), search);
+    let types = |h: &Harness, cx: &mut TestAppContext| {
+        h.update(cx, |w, _| w.tabs().tab(result).unwrap().typing().is_text())
+    };
+    assert!(types(&h, cx), "it is there while they are elsewhere");
+    h.press(cx, "tab", 2);
+    h.press(cx, "enter", 1);
+    shows(&h, cx, result, "The second result").await;
+    assert!(!types(&h, cx));
+    assert_eq!(path(&h, cx, result), "/two");
 }
 
 /// What a press on a chip changes is said below the field, and takes no room that was the chip's.
@@ -4658,17 +4908,41 @@ async fn a_field_has_the_keyboard_wherever_it_is_pressed(cx: &mut TestAppContext
             _ => field_with_focus(&h, cx),
         };
         let was = in_field(&h, cx, &field).0;
+        let buttons = [MouseButton::Left, MouseButton::Middle, MouseButton::Right];
         for (x, y) in [(0., -1.), (0., 1.), (-1., 0.), (1., 0.)] {
             let rim = all.size / 2. - size(px(1.5), px(1.5));
             let at = all.center() + point(rim.width * x, rim.height * y);
-            press_at(&h, cx, at);
-            h.types(cx, "a");
-            assert_eq!(
-                in_field(&h, cx, &field).0.len(),
-                was.len() + 1,
-                "{id}: {x}, {y}"
-            );
-            h.press(cx, "backspace", 1);
+            for button in buttons {
+                if id == "draft" && button != MouseButton::Left {
+                    // It has the page's menu there.
+                    continue;
+                }
+                click_with(&h, cx, at, button, Modifiers::default());
+                if h.frame(cx, |w, _| w.try_find("popup-menu").is_some()) {
+                    h.press(cx, "escape", 1);
+                }
+                h.types(cx, "a");
+                assert_eq!(
+                    in_field(&h, cx, &field).0.len(),
+                    was.len() + 1,
+                    "{id}: {x}, {y}, {button:?}"
+                );
+                h.press(cx, "backspace", 1);
+            }
+        }
+        // The menu of the field is wherever its text can be, all the way up and down. The platform has one
+        // of its own elsewhere.
+        #[cfg(target_os = "linux")]
+        if matches!(id, "question" | "find-field") {
+            for y in [all.top() + px(3.), all.bottom() - px(3.)] {
+                let at = point(all.center().x, y);
+                click_with(&h, cx, at, MouseButton::Right, Modifiers::default());
+                assert!(
+                    h.frame(cx, |w, _| w.try_find("popup-menu").is_some()),
+                    "{id}: {y:?}"
+                );
+                h.press(cx, "escape", 1);
+            }
         }
     }
 }

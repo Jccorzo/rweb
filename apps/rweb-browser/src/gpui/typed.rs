@@ -123,10 +123,11 @@ impl BrowserWindow {
             .border_b_1()
             .border_color(colors.line)
             // A press on it is none beside the field: what is typed there stays.
-            .on_any_mouse_down(|_, window, cx| {
+            .on_any_mouse_down(cx.listener(move |this, _, window, cx| {
+                this.address_pressed(id);
                 window.prevent_default();
                 cx.stop_propagation();
-            })
+            }))
             .child(
                 line("url-says", says, color)
                     .min_w_0()

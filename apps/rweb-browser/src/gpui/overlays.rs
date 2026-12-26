@@ -429,8 +429,15 @@ impl BrowserWindow {
     }
 
     /// What gets the focus for what an overlay took it from, while that is there. `front` is the active
-    /// square, if one is on the stage.
-    pub(super) fn held_in(&self, front: Option<TabKey>, window: &Window) -> Option<FocusHandle> {
+    /// square, if one is on the stage. Find has it as it does with no overlay: in its field, or, while it
+    /// has no row, where nothing hears of what is typed.
+    pub(super) fn held_in(
+        &self,
+        front: Option<TabKey>,
+        window: &Window,
+        cx: &App,
+    ) -> Option<FocusHandle> {
+        let of_find = [self.find_input.focus_handle(cx), self.find_focus.clone()];
         match self.held.as_ref()? {
             Held::Answer {
                 tab,
@@ -445,6 +452,14 @@ impl BrowserWindow {
             }
             // The window has no part in what that does with it.
             Held::Web { tab, .. } if Some(*tab) == front => Some(self.free_focus()),
+            Held::Place(place) if self.find_is_open() && of_find.contains(place) => {
+                let [field, row] = of_find;
+                Some(if self.find_has_row(window) {
+                    field
+                } else {
+                    row
+                })
+            }
             Held::Place(place) => {
                 // One in another square would have that be the active one.
                 let mut others = self.ui.iter().filter(|(tab, _)| Some(**tab) != front);

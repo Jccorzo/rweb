@@ -389,13 +389,22 @@ impl Desk {
         })
     }
 
-    /// The docked tab that was put in the bar last, and whether it had the stage alone until then. One that
-    /// was never on the stage was not put there.
-    fn went_last(&self) -> Option<(TabKey, bool)> {
+    /// The docked tab that left the stage last, if it had that alone until then. One that came to the bar
+    /// from another desk since then left another one.
+    fn was_alone(&self) -> Option<TabKey> {
+        let left = self.docked().filter_map(|tab| {
+            let meta = self.meta(tab)?;
+            Some((meta.left, tab, &meta.stood.as_ref()?.tree))
+        });
+        let (_, tab, stood) = left.max_by_key(|(left, ..)| *left)?;
+        (*stood == BspNode::Leaf(tab)).then_some(tab)
+    }
+
+    /// The docked tab that was put in the bar last. One that was never on a stage was not put there.
+    fn went_last(&self) -> Option<TabKey> {
         let tab = self.put_away_last()?;
-        let meta = self.meta(tab).filter(|meta| meta.left > 0)?;
-        let was = meta.stood.as_ref().map(|stood| &stood.tree);
-        Some((tab, was == Some(&BspNode::Leaf(tab))))
+        self.meta(tab).filter(|meta| meta.left > 0)?;
+        Some(tab)
     }
 
     /// Puts docked `tab` on the stage, at `at`, or by itself when the stage is empty: the square
@@ -1441,10 +1450,9 @@ impl Desks {
         match next {
             None => self.open_alone(effects),
             Some(next) if out.was_square && desk.tree.is_none() => {
-                let last = desk.went_last();
-                let was_alone = last.is_some_and(|(_, was_alone)| was_alone);
-                if was_alone || !desk.put_back(effects) {
-                    let next = last.map_or(next, |(tab, _)| tab);
+                let was_alone = desk.was_alone();
+                if was_alone.is_some() || !desk.put_back(effects) {
+                    let next = was_alone.or_else(|| desk.went_last()).unwrap_or(next);
                     desk.enter(next, At::beside(None), wide);
                     desk.active = Some(next);
                     effects.push(StageEffect::FlyToStage(next));
@@ -2068,6 +2076,34 @@ mod tests {
         go(&mut desks, StageMove::Solo(2));
         assert_eq!(go(&mut desks, StageMove::Close(4)).len(), 1);
         assert_eq!(on_stage(&desks), [2]);
+    }
+
+    /// What came to the bar from another desk was on no stage of this one.
+    #[test]
+    fn a_tab_from_another_desk_is_none_that_was_alone_here() {
+        for with_two in [false, true] {
+            let mut desks = with_squares(if with_two { 2 } else { 1 });
+            go(&mut desks, StageMove::Solo(1));
+            let before = desks.current().before().cloned();
+            assert_eq!(before.is_some(), with_two);
+            go(&mut desks, StageMove::SwitchDesk(1));
+            go(&mut desks, StageMove::Open { beside: None });
+            let moved = active(&desks);
+            go(&mut desks, StageMove::SwitchDesk(0));
+            go(&mut desks, StageMove::OpenGroup(1));
+            let new = active(&desks);
+            go(&mut desks, StageMove::SwitchDesk(1));
+            let (tab, desk) = (moved, 0);
+            go(&mut desks, StageMove::MoveToDesk { tab, desk });
+            go(&mut desks, StageMove::SwitchDesk(0));
+            assert_eq!(on_stage(&desks), [new]);
+            go(&mut desks, StageMove::Close(new));
+            assert_eq!(on_stage(&desks), [1]);
+            assert_eq!(desks.current().before(), before.as_ref());
+            // Where no other one was alone it is the one put there last.
+            go(&mut desks, StageMove::Close(1));
+            assert_eq!(on_stage(&desks), [moved]);
+        }
     }
 
     #[test]

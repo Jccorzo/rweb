@@ -8,8 +8,8 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::Input;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, ClickEvent, Context, FontWeight, MouseButton, Point, Role, SharedString,
-    TestSupportExt as _, Window, canvas, div, px, rgba,
+    AnyElement, ClickEvent, Context, FontWeight, Point, Role, SharedString, TestSupportExt as _,
+    Window, canvas, div, px, rgba,
 };
 use rweb_3d::gpui::{ModelSource, Scene3dView};
 use rweb_runtime::TabId;
@@ -62,6 +62,7 @@ impl BrowserWindow {
         // Drawing may have changed it.
         let (revision, generation) = (tab.revision(), tab.generation());
         let loads = matches!(tab.load_state(), LoadState::Loading { .. });
+        let lives_in = tab.loads_in();
         // The page's context: a running guest's, or the runtime tab's.
         let runtime_ctx = tab.page_context();
         if tab.has_tasks() {
@@ -77,8 +78,12 @@ impl BrowserWindow {
         // the same as another is told below.
         let instead = (!shows_page).then(|| (discriminant(&view), generation));
         let nothing_yet = loads && matches!(view, PageView::Blank);
-        let ui = self.ui.get_mut(&id).filter(|_| !nothing_yet);
-        if ui.is_some_and(|ui| replace(&mut ui.instead, instead) != instead) {
+        let is_other = self.ui.get_mut(&id).is_some_and(|ui| {
+            // Of one from another site nothing is left, whether something came of it or not.
+            let has_moved = replace(&mut ui.lives_in, lives_in) != lives_in;
+            has_moved || !nothing_yet && replace(&mut ui.instead, instead) != instead
+        });
+        if is_other {
             self.page_gone(id, window, cx);
         }
         let (Some(tab), Some(ui)) = (self.tabs.tab(id), self.ui.get_mut(&id)) else {
@@ -506,7 +511,7 @@ impl BrowserWindow {
                     cx.stop_propagation();
                 }))
                 .when_some(self.ui.get(&id), |d, ui| {
-                    d.on_mouse_down(MouseButton::Left, has_the_keyboard_go_to(&ui.url))
+                    d.on_any_mouse_down(has_the_keyboard_go_to(&ui.url))
                         .child(Input::new(&ui.url).small())
                 });
             return vec![field.into_any_element()];

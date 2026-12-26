@@ -22,13 +22,12 @@
 use std::collections::BTreeSet;
 
 use super::Tabs;
-use super::goes::{listed, listed_first};
-use super::typed::quoted;
+use super::goes::{listed, listed_first, named_conversation, named_page};
 use crate::address::host_and_path;
 use crate::ai::{AiConversation, Ask, Piece, PromptSource};
 use crate::providers::{AiService, SecretLookup};
 use crate::synthesis::{self, AiSquare, Answerer, Consensus};
-use crate::tab::{BrowserTab, shown_title};
+use crate::tab::BrowserTab;
 use crate::web::TabKey;
 
 /// What goes to a service that is asked to compare the answers on screen, beside the question they are to.
@@ -41,6 +40,8 @@ pub struct ToCompare {
     /// What the answers can quote that the user did not pick to go over the internet, when it does now: for
     /// each answer that can quote something of that, in their order.
     pub quotes: Vec<Quotes>,
+    /// All of that together, each thing once. Two that are called the same are in it twice.
+    pub things: Vec<Quotable>,
 }
 
 /// What an answer can quote that nobody picked.
@@ -63,14 +64,32 @@ pub enum Quotable {
 }
 
 impl Quotable {
-    /// What it is called in a line of the browser's.
-    fn says(&self) -> String {
-        match self {
-            Self::Page(at) => shown_title(at),
-            Self::Conversation(Some(question)) => format!("the conversation {}", quoted(question)),
-            Self::Conversation(None) => "a conversation that is closed".to_owned(),
+    /// What it is called in a line of the browser's, or what `count` of them are that are called the same.
+    fn says(&self, count: usize) -> String {
+        match (self, count) {
+            (Self::Page(at), count) => named_page(at, count),
+            (Self::Conversation(Some(question)), count) => named_conversation(question, count),
+            (Self::Conversation(None), 1) => "a conversation that is closed".to_owned(),
+            (Self::Conversation(None), count) => format!("{count} conversations that are closed"),
         }
     }
+}
+
+/// What each thing is called, once ([`Piece::thing`]).
+type Named<'a> = Vec<(Result<&'a str, TabKey>, Quotable)>;
+
+/// Has `thing` among `all`, called `name`: of a conversation that is closed only the one that was told of it
+/// knows the question.
+fn add<'a>(all: &mut Named<'a>, thing: Result<&'a str, TabKey>, name: &Quotable) {
+    match all.iter_mut().find(|(is, _)| *is == thing) {
+        Some((_, known)) if *known == Quotable::Conversation(None) => *known = name.clone(),
+        Some(_) => {}
+        None => all.push((thing, name.clone())),
+    }
+}
+
+fn names(all: Named<'_>) -> Vec<Quotable> {
+    all.into_iter().map(|(_, name)| name).collect()
 }
 
 impl ToCompare {
@@ -89,14 +108,8 @@ impl ToCompare {
             1 => "The answer",
             _ => "The answers",
         };
-        let mut of: Vec<String> = Vec::new();
-        for one in self.quotes.iter().flat_map(|quotes| &quotes.of) {
-            let says = one.says();
-            if !of.contains(&says) {
-                of.push(says);
-            }
-        }
-        let (by, of) = (listed(by.collect()), listed_first(of));
+        let of = listed_first(&self.things, Quotable::says);
+        let by = listed(by.collect());
         format!("{gets} {the_answers} of {by} can quote {of}.")
     }
 }
@@ -135,27 +148,27 @@ impl Tabs {
                 !conversation.takes_unasked() && conversation.may_be_told(*tab, [piece])
             })
         };
-        let quotes = compared.iter().filter_map(|(by, _, conversation)| {
+        let (mut quotes, mut things) = (Vec::new(), Vec::new());
+        for (by, _, conversation) in compared.iter().filter(|_| !service.stays_here()) {
             let mut of = Vec::new();
             for source in conversation.told_for_query() {
                 let told = source.told.iter();
                 // Of results the page says what they are for.
                 let told = told.filter(|piece| !is_picked(piece) && !piece.goes_with_its_page());
-                for one in told.map(|piece| self.quotable(source, piece)) {
-                    if !of.contains(&one) {
-                        of.push(one);
-                    }
+                for piece in told {
+                    let name = self.quotable(source, piece);
+                    add(&mut of, piece.thing(), &name);
+                    add(&mut things, piece.thing(), &name);
                 }
             }
-            (!of.is_empty()).then_some(Quotes { by: *by, of })
-        });
+            let of = names(of);
+            quotes.extend((!of.is_empty()).then_some(Quotes { by: *by, of }));
+        }
         Some(ToCompare {
             answers: compared.iter().map(|(_, tab, _)| *tab).collect(),
             passage: first.first()?.passage.is_some(),
-            quotes: match service.stays_here() {
-                true => Vec::new(),
-                false => quotes.collect(),
-            },
+            quotes,
+            things: names(things),
         })
     }
 

@@ -23,8 +23,8 @@ use gpui_kit::component::window_paddings;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, BorderStyle, Bounds, Context, Decorations, DispatchPhase, Div, HitboxBehavior,
-    MouseDownEvent, Pixels, Rgba, TestSupportExt as _, Window, canvas, div, fill, point, px, quad,
-    rgba, size, transparent_black,
+    MouseDownEvent, Pixels, Rgba, ScrollHandle, TestSupportExt as _, Window, canvas, div, fill,
+    point, px, quad, rgba, size, transparent_black,
 };
 
 use super::BrowserWindow;
@@ -643,6 +643,9 @@ impl BrowserWindow {
         let mut rows = vec![self.render_header(id, width, cx)];
         rows.extend([self.render_typed(id, cx), prompt]);
         rows.extend([self.render_grants(id, cx), self.render_notice(id, cx)]);
+        let question = self.ui.get(&id).and_then(|ui| ui.question.as_ref());
+        let foot = question.filter(|_| footer.is_some());
+        let foot = foot.map(|question| question.foot.clone());
         rows.extend([Some(page.into_any_element()), footer]);
         let rows = rows.into_iter().flatten();
         let square = div()
@@ -680,6 +683,7 @@ impl BrowserWindow {
                     .bg(rgba(PAPER))
                     .children((at != to).then(|| self.beside_page(id, cx)).flatten())
                     .children((at != to).then(|| header_ground(colors)))
+                    .children(foot.filter(|_| at != to).map(|at| foot_ground(at, colors)))
                     .child(column);
                 let line = match active {
                     true => colors.line_strong,
@@ -929,6 +933,22 @@ fn header_ground(colors: Colors) -> impl IntoElement {
         .bg(colors.chrome)
         .border_b_1()
         .border_color(colors.line)
+}
+
+/// What the rows below a conversation stand on, which were drawn at `foot`: the same, and down to the end.
+fn foot_ground(foot: ScrollHandle, colors: Colors) -> impl IntoElement {
+    let ground = canvas(
+        |_, _, _| (),
+        move |all, (), window, _| {
+            // By what this frame laid out: they were before this is painted.
+            let top = foot.bounds().top();
+            let below = Bounds::from_corners(point(all.left(), top), all.bottom_right());
+            let line = Bounds::new(below.origin, size(all.size.width, px(1.)));
+            window.paint_quad(fill(below.intersect(&all), colors.chrome));
+            window.paint_quad(fill(line.intersect(&all), colors.line));
+        },
+    );
+    ground.absolute().top_0().left_0().size_full()
 }
 
 /// The ground of the stage: a dot every [`DOTS_PX`] pixels, but none under one of the `squares` on it or

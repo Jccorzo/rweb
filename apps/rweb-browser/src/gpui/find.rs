@@ -18,8 +18,8 @@
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, Element, Entity, EntityInputHandler as _, FontWeight, MouseButton, Role,
-    SharedString, Task, TestSupportExt as _, Window, div, px,
+    AnyElement, Context, Element, Entity, EntityInputHandler as _, FontWeight, Role, SharedString,
+    Task, TestSupportExt as _, Window, div, px,
 };
 use rweb_flow::gpui::DocumentFlow;
 
@@ -466,8 +466,9 @@ impl BrowserWindow {
                         .min_w(px(60.))
                         .text_color(on_paper().text)
                         .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-                        .on_mouse_down(MouseButton::Left, has_the_keyboard_go_to(&self.find_input))
-                        .child(Input::new(&self.find_input)),
+                        .on_any_mouse_down(has_the_keyboard_go_to(&self.find_input))
+                        // So its menu is wherever it is pressed.
+                        .child(Input::new(&self.find_input).py_0()),
                 )
                 .child(step(
                     "find-previous",

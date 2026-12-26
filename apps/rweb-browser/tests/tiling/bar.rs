@@ -2944,6 +2944,8 @@ async fn a_press_beside_the_pages_leaves_the_caret(cx: &mut TestAppContext) {
         // An address being typed is left there.
         push(&h, cx, tab, "url");
         assert!(is_typing(&h, cx, tab));
+        // What Enter does stands below the address now, and moves what is there.
+        let at = place(&h, cx, what);
         press_at(&h, cx, at);
         assert!(!is_typing(&h, cx, tab), "{what}");
         assert_eq!(into_field(&h, cx), field);
@@ -4484,6 +4486,66 @@ async fn what_is_beside_a_page_on_its_way_is_as_the_page_is(cx: &mut TestAppCont
             let case = format!("{look:?}, {tab} as it turns");
             assert_eq!(beside_page(&h, cx, tab, ground, &case), 1);
         }
+    }
+}
+
+/// So is what is beside the rows below a conversation, and below them: they stand on the chrome, and end only
+/// where the square does.
+#[gpui_kit::test]
+async fn what_is_beside_the_foot_of_a_square_on_its_way_is_as_that_is(cx: &mut TestAppContext) {
+    use rweb_browser::providers::{ProviderId, ProviderRegistry};
+    let server = scripted::Server::default();
+    let keys = Rc::new(crate::service::NoKeys);
+    let h = super::asking::window_with(cx, &server, ProviderRegistry::default(), keys);
+    fixture::serve(&server, "/tall", "/tall", CapabilityMask::EMPTY);
+    go(&h, cx, "/tall");
+    h.ready(cx).await;
+    let tall = active(&h, cx);
+    let talk = super::asking::talk(&h, cx, ProviderId::Local);
+    for (look, chrome) in [(Look::Dark, 0x1010_13ff), (Look::Light, 0xffff_ffff)] {
+        h.update(cx, |w, cx| w.set_look(look, cx));
+        let mut places = 0;
+        for below in [false, true] {
+            stage(&h, cx, StageMove::Solo(talk));
+            let side = if below {
+                SplitSide::Bottom
+            } else {
+                SplitSide::Right
+            };
+            let (tab, drop, ratio) = (tall, Some((talk, DropAction::Split(side))), None);
+            begin(&h, cx, StageMove::PullToStage { tab, drop, ratio });
+            for ms in [0, 20, 40, 60] {
+                turn(&h, cx, ms);
+                let at = square(&h, cx, talk).unwrap();
+                h.frame(cx, |w, _| {
+                    let quads = w.painted_quads();
+                    let foot = tile(w.within(("square", talk)).find("footer").bounds());
+                    let last = |x: f32, y: f32| *colors_at(w, &quads, (x, y)).last().unwrap();
+                    let (end, below) = (foot.x + foot.w, foot.y + foot.h);
+                    let (right, bottom) = (at.x + at.w - 12., at.y + at.h - 12.);
+                    let case = format!("{look:?} after {ms}: {foot:?} in {at:?}");
+                    for (x, y) in [
+                        (end + 2., foot.y + foot.h / 2.),
+                        (right, foot.y + foot.h / 2.),
+                        (foot.x + foot.w / 2., below + 2.),
+                        (foot.x + foot.w / 2., bottom),
+                    ] {
+                        if x > right || y > bottom || (x <= end && y <= below) {
+                            continue;
+                        }
+                        assert_eq!(last(x, y), rgba(chrome).into(), "{case} at {x}, {y}");
+                        places += 1;
+                    }
+                    // The hairline above it goes on too.
+                    if end + 2. < right {
+                        let line = [foot.x + foot.w / 2., end + 2.].map(|x| last(x, foot.y + 0.5));
+                        assert_eq!(line[0], line[1], "{case}");
+                    }
+                });
+            }
+            rest(&h, cx);
+        }
+        assert!(places > 2, "{places}");
     }
 }
 

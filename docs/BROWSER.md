@@ -412,7 +412,8 @@ place, `rweb_view::Controls`, and everything the window draws of a control is re
 
 - **Text inputs** are the window's text fields, one per node, kept while the page changes
   around them. The field owns the caret, the selection, the undo history, scrolling and an
-  input method's uncommitted text; the page is told of committed changes only. A page's write
+  input method's uncommitted text; the page is told of committed changes only, and the Enter that
+  commits one is no Enter of the page's. One that is disabled takes no focus from a press. A page's write
   reaches a field only when it applied and the field does not have the focus. A single-line
   input takes no character past the page's length bound; other text the page's bounds refuse is
   taken back out of the field. A required one has a mark beside it and says so in its name;
@@ -851,7 +852,8 @@ before it [quits](#quitting). It is drawn over all of the window and has the key
   of it, and no other square becomes the active one. A tooltip goes when it opens.
 - What it is about takes it along: the popover goes with its square, the menu of a tab with the tab, that of
   a page or a link with the square, or when something else takes the place of that page: another one, an HTML
-  page, or what is said of a failure. While that is on its way the menu stays.
+  page, or what is said of a failure. While that is on its way the menu stays, unless it is of another site:
+  then the page is gone from the start, and a link of it leads nowhere there.
 - Then the keyboard is where it was: in the page, or the web view, of the active square, in the field of
   find, on an answer to what the page asks for, on a tab or a button of the browser's, or in an address, which
   is typed on.
@@ -936,7 +938,8 @@ be done (`StageRefused`), and then nothing changed. The window keeps no second c
   which square was active and which ones a narrow window showed (`Desk::before`). `StageMove::Spread` puts
   exactly that back, and the square that was alone goes to the bar if it was not one of them. Closing the only
   square puts it back too, unless
-  another one had the stage alone right before that: then this one has it again. So a new tab that is closed
+  another one had the stage alone right before that: then this one has it again, also when a tab of another
+  desk was moved to this one meanwhile. So a new tab that is closed
   again leaves the stage as it was, whatever that was. It is remembered while there is one square,
   whichever that is, or none, and forgotten once the user has several there again some other way. A tab
   that is closed is taken out of it, and one square is no stage to go back to. Without it `Spread` brings
@@ -1106,7 +1109,7 @@ closed, web views shown and hidden, timers set, a search result loaded.
   square that is not active stays in it and gets the focus when the square is made active, unless the
   user goes to something in it themselves. Text that an input method was composing stands as it is when
   the field loses the focus. While the user types in the find row no move of the stage takes the focus
-  from it.
+  from it. What they ask or search for from a selection does: they go on in what that opened.
 - **From the keyboard.** `secondary-alt` and an arrow go to the square on that side of the active one, and
   `secondary-alt-enter` shows it alone and then puts the stage back, as a double click on its header does.
   `secondary-d` docks the active one of several squares; beside one alone, or on an empty stage, it brings
@@ -1376,9 +1379,12 @@ one that was closed while it was locked, unless that was [had again](#closed-tab
 Over the field of the next question in a conversation is a chip for each square beside it, which says
 whether its text goes along (`Tabs::chips`). A press has it go, or not any more (`Tabs::press_chip`). The
 second click of a double click never has it go: the chip can have come there since the first one, as when a
-passage was taken out beside it. The chip of a conversation says before its title which service it is with, by
-the name and number that a [comparison](#several-answers) gives it ("ChatGPT 2: When is high tide?"): several
-that were asked the same have one title.
+passage was taken out beside it. Then it does nothing to one that goes either. The chip of a conversation says
+before its title which service it is with, by the name and number that a [comparison](#several-answers) gives
+it ("ChatGPT 2: When is high tide?"): several that were asked the same have one title. Of one that began with
+a passage it says how that starts too, for the browser's own question about one is always the same. Where the
+chips have no room side by side the row scrolls: what says whose one is, and why it does not go, is there
+before its title.
 
 - **For a service on this computer** the squares go from the start, and a press leaves one out.
 - **Over the internet** none does before the user pressed its chip. That is said by the address the request
@@ -1412,15 +1418,16 @@ of. From the second question on everything said before goes again, with the text
 it. When the service has the text of a page from before of which nothing goes now, because its square is
 locked, left out, not picked any more, in the bar, closed or at another page, a second line names it: "Claude
 has the text of shop.test/orders from before, and gets it again." A conversation is named by its first
-question, and with its service where another one began with the same. The button beside that, "Start another",
-opens a conversation with the same service that is told nothing of this one, and takes what is typed along.
-Without a key it says "Nothing is sent while the key is missing."
+question, and with its service where another one began with the same. Several that are called the same are
+counted: "the text of 2 pages at shop.test/item", for what follows a "?" in an address is not said. The button
+beside that, "Start another", opens a conversation with the same service that is told nothing of this one, and
+takes what is typed along. Without a key it says "Nothing is sent while the key is missing."
 
 All that is below what was said is on the ground of the chrome, also in a square whose document is on paper.
 In a low square its rows go one by one, and each shows whole or not at all: the line that names what a service
 has goes first, then what went wrong, then who gets what, then the chips. The field stays. What a press on a
 chip changes in these lines moves neither the chips nor the field: the lines keep the height they have until
-the pointer has left all of this, or the user types.
+the pointer has left all of this, the user types, or the conversation leaves the stage.
 
 ### Several answers
 
@@ -1438,11 +1445,11 @@ numbers are of all that were asked the same, so they stay when another one answe
 Beside the button that has a service compare the answers is what that gets (`ToCompare::says`): "It gets the
 question and the 2 answers, over the internet. The answer of Local can quote shop.test/orders." The second
 sentence is there when the service is over the internet and an answer was told of something that the user did
-not pick to go there. It names up to three pages, by host and path, or conversations, and how many more there
-are. All of it shows, on as many lines as it takes, and the press sends what it says or nothing
-([`SECURITY.md`](SECURITY.md#ai-services)). The second click of a double click sends nothing: the first one can
-have opened this in the place of the button it was on. In the same way one double click on "Stop" does not ask
-again, nor one on "Try again" stop what it asked.
+not pick to go there. It names up to three pages, by host and path, or conversations, counts those that are
+called the same, and says how many more there are. All of it shows, on as many lines as it takes, and the
+press sends what it says or nothing ([`SECURITY.md`](SECURITY.md#ai-services)). The second click of a double
+click sends nothing: the first one can have opened this in the place of the button it was on. In the same way
+one double click on "Stop" does not ask again, nor one on "Try again" stop what it asked.
 
 The tests ask services on a loopback port that speak each format. No request has been made to the
 real ones.

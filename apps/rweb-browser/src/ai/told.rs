@@ -115,6 +115,13 @@ impl Piece {
         self.square
     }
 
+    /// What tells it, or what it is a passage of, from another thing the user sees: a page at its whole
+    /// address, in however many squares that shows, or the square of a conversation.
+    pub(crate) fn thing(&self) -> Result<&str, u64> {
+        let url = self.page_url().filter(|url| !url.is_empty());
+        url.ok_or(self.square)
+    }
+
     /// The whole address of the page it is, or is a passage of. Nothing for what is of a conversation.
     pub(crate) fn page_url(&self) -> Option<&str> {
         let what = match &self.what {

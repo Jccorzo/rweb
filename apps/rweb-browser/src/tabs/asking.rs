@@ -34,6 +34,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
+use super::typed::quoted;
 use super::{Moved, Tabs};
 use crate::address::{Address, host_and_path};
 use crate::ai::{
@@ -176,7 +177,8 @@ pub struct Chip {
     /// square too: the titles of those are one.
     pub service: Option<Answerer>,
     /// The title of what it shows ([`BrowserTab::title`]), for the user alone. While another page is on
-    /// its way it names the one that is there.
+    /// its way it names the one that is there. Of a conversation that began with a passage it has the start
+    /// of that too: the browser's own question about one is always the same.
     pub title: String,
     /// The host of the page it shows, unless the title begins with it as an address does: that of an HTML
     /// page is whatever the page says.
@@ -496,7 +498,14 @@ impl Tabs {
                 ChipState::Goes if unread.contains(&(tab, page.revision())) => ChipState::NoText,
                 state => state,
             };
-            let title = page.content_title();
+            let mut title = page.content_title();
+            let about = page
+                .conversation()
+                .and_then(|c| c.first()?.passage.as_ref());
+            if let Some(passage) = about {
+                // Whatever was asked about it, that alone does not say which one it is.
+                title = format!("{title} {}", quoted(&passage.text));
+            }
             let address = page.shown_address();
             let host = address.as_ref().map(Address::host).filter(|host| {
                 let behind = title.strip_prefix(host);

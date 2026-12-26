@@ -932,3 +932,37 @@ async fn a_key_goes_round_while_the_active_square_is_in_the_air(cx: &mut TestApp
     assert!(!flies(&h, cx));
     assert_eq!(ring(&h, cx), "url");
 }
+
+/// Enter that ends what an input method composes in a line of a page does no more than that: the page has the
+/// text then, and the next one is its own.
+#[gpui_kit::test]
+async fn enter_ends_what_is_composed_in_a_page(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    fixture::serve(&server, "/keys", "/keys", CapabilityMask::EMPTY);
+    go(&h, cx, "/keys");
+    h.ready(cx).await;
+    let keys = active(&h, cx);
+    for enter in ["enter", "secondary-enter"] {
+        let before = h.update(cx, |w, _| text_in(w, keys, "told"));
+        click(&h, cx, keys, "words");
+        h.press(cx, "end", 1);
+        let field = field_with_focus(&h, cx);
+        let was = in_field(&h, cx, &field).0;
+        h.frame(cx, |w, cx| {
+            TestInput::new(handler(&field), w).compose_text(None, "now", None, cx);
+        });
+        h.press(cx, enter, 1);
+        cx.run_until_parked();
+        let composed = in_field(&h, cx, &field);
+        assert_eq!((composed.0, composed.1), (format!("{was}now"), None));
+        let told = h.update(cx, |w, _| text_in(w, keys, "told"));
+        assert_eq!(told, before, "{enter} is no key of the page's");
+        h.press(cx, "enter", 1);
+        h.until(cx, "the submit", |w, _| {
+            let told = text_in(w, keys, "told");
+            told == format!("{before}submit ")
+        })
+        .await;
+    }
+}

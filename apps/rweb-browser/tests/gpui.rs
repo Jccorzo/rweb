@@ -1564,6 +1564,33 @@ async fn turn_the_field_off(cx: &mut TestAppContext, on: On) {
         .await;
     h.types(cx, "x");
     h.frame(cx, |w, _| assert_eq!(field_text(w, "draft"), "OFF"));
+    // Nor does it take the caret from where that went meanwhile, wherever it is pressed.
+    let all = h.frame(cx, |w, _| w.within("page").find("draft").bounds());
+    let rim = gpui_kit::point(all.center().x, all.top() + px(1.5));
+    for at in [all.center(), rim] {
+        h.press(cx, "secondary-f", 1);
+        h.frame(cx, |w, cx| {
+            let button = gpui_kit::MouseButton::Left;
+            let press = gpui_kit::MouseDownEvent {
+                button,
+                position: at,
+                click_count: 1,
+                ..Default::default()
+            };
+            let release = gpui_kit::MouseUpEvent {
+                button,
+                position: at,
+                click_count: 1,
+                ..Default::default()
+            };
+            w.dispatch_event(gpui_kit::InputEvent::to_platform_input(press), cx);
+            w.dispatch_event(gpui_kit::InputEvent::to_platform_input(release), cx);
+        });
+        h.frame(cx, |w, _| assert!(!field_focused(w, "draft"), "{at:?}"));
+        h.types(cx, "x");
+        h.frame(cx, |w, _| assert_eq!(field_text(w, "draft"), "OFF"));
+        h.press(cx, "escape", 1);
+    }
     // Another page: the field that had the focus is gone, and the window's keys still work.
     h.update(cx, |w, cx| w.open_address(&origin, "/counter", cx));
     h.ready(cx).await;

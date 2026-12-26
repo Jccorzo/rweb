@@ -1096,8 +1096,10 @@ Nothing is on crates.io; every crate has `publish = false`.
   - the results of a search for a selected passage are locked with the square it is from, and a search is told
     only what the user sees of what they typed, pasted or selected;
   - the chip of a conversation names its service, by the number a comparison gives it, and so does the line on
-    what a service has where two conversations began with one question. The rows below the field show whole or
-    not at all, and a press on a chip moves none.
+    what a service has where two conversations began with one question. Of one that began with a passage it says
+    how that starts. What is called the same is counted there ("the text of 2 pages at shop.test/item"), and so
+    it is in the line on what an answer can quote. The rows below the field show whole or not at all, and a
+    press on a chip moves none.
 - `apps/rweb-browser`: the model of searches and AI services, which needs no window (`docs/BROWSER.md`,
   "Search and AI services"; `docs/SECURITY.md`, "AI services"):
   - `providers`: Kagi, Google, DuckDuckGo and a search of the user's own; Claude, Gemini, ChatGPT and a
@@ -1132,7 +1134,10 @@ Nothing is on crates.io; every crate has `publish = false`.
   back from the site, and until then the badge says that there is no page yet (`EngineBadge::meaning`).
 - `apps/rweb-browser`: the second click of a double click on reload does not stop the load any more.
 - `apps/rweb-browser`: a press beside the text of a field, one of the browser's or a line of a page, has the
-  caret in it: it went to a frame that takes no text. A load that is sent on elsewhere, or a page that goes to
+  caret in it, whichever button it is with: it went to a frame that takes no text. A text input that its page
+  disabled takes no caret, and the Enter that ends what an input method composes in one is no Enter of the
+  page's. The menu of a link closes as its page goes to another site: until that had answered it opened the
+  link there. A load that is sent on elsewhere, or a page that goes to
   another one by itself, does not end the typing of an address any more.
 - `apps/rweb-browser`: the row of tabs is one stop of Tab, with keys of its own from there (`around::Step`).
   Every tab was one, and the button that closes it another.
