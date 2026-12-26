@@ -13,6 +13,7 @@ use rweb_webview::scripted::Call;
 use super::commands::{act, called};
 use super::gestures::{finds, in_overlay};
 use super::keyboard::ring_on_pill;
+use super::menus::on_pill;
 use super::web_views::html_squares;
 use super::*;
 
@@ -1468,6 +1469,15 @@ async fn a_web_view_shows_in_its_new_place_after_a_drop(cx: &mut TestAppContext)
     act(&h, cx, (called("Keyboard Shortcuts").action)());
     let row = bounds(&h, cx, "command-move-square-up").center();
     check(cx, "a row", &[Press(row, 1), Release(row, 1)], &both);
+    // A row of the menu of a tab that leaves all the room to one of them.
+    for (tab, id) in [(*two, "about-put-in-bar"), (*one, "about-show-only-this")] {
+        on_pill(&h, cx, tab);
+        let row = bounds(&h, cx, id).center();
+        check(cx, id, &[Press(row, 1), Release(row, 1)], &[first]);
+        assert_eq!(on_stage(&h, cx), [*one]);
+        assert!(!second.is_visible());
+        stage(&h, cx, StageMove::BringBack(*two));
+    }
     // One from the bar beside the one there is.
     stage(&h, cx, StageMove::Solo(*one));
     let from = pill(&h, cx, *two);

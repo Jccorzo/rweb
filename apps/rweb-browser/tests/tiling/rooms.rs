@@ -1,5 +1,8 @@
 //! How much room the squares have: below the bar, above the devtools drawer, in a window of any size.
 
+use gpui_kit::{ScrollDelta, SharedString, point};
+use rweb_browser::desks::DockEdge;
+
 use super::*;
 
 /// Makes the window `width` by `height` and draws what that leaves.
@@ -243,4 +246,55 @@ async fn the_drawer_has_three_columns_where_there_is_room_for_them(cx: &mut Test
     assert!(page.left() == network.left() && network.left() == console.left());
     h.frame(cx, |w, cx| w.click("devtools-close", cx));
     h.frame(cx, |w, _| assert!(w.try_find("devtools").is_none()));
+}
+
+/// However long a line in them is, the lists of the developer tools are in the drawer. Where they are below
+/// each other they scroll as one.
+#[gpui_kit::test]
+async fn every_list_of_the_drawer_can_be_read(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, _) = squares(cx, &server, &["/draft"]).await;
+    drawer(&h, cx);
+    for (width, height, edge, beside) in [
+        (1000., 700., DockEdge::Top, true),
+        // A rail takes room from it.
+        (1000., 700., DockEdge::Left, true),
+        (900., 700., DockEdge::Right, false),
+        (500., 400., DockEdge::Top, false),
+        (300., 300., DockEdge::Top, false),
+    ] {
+        resize(&h, cx, width, height);
+        stage(&h, cx, StageMove::SetDockEdge(edge));
+        let groups = |h: &Harness, cx: &mut TestAppContext| {
+            let ids = ["", "-stats", "-network", "-cookies", "-diagnostics"];
+            let ids = ids.map(|id| SharedString::from(format!("devtools{id}")));
+            h.frame(cx, |w, _| ids.map(|id| w.find(id).bounds()))
+        };
+        let scroll = |h: &Harness, cx: &mut TestAppContext, by: f32| {
+            let by = ScrollDelta::Pixels(point(px(0.), px(by)));
+            h.frame(cx, |w, cx| w.scroll("devtools-columns", by, cx));
+            drawn(h, cx);
+        };
+        let [all, stats, network, cookies, diagnostics] = groups(&h, cx);
+        for group in [stats, network, cookies, diagnostics] {
+            assert!(
+                group.left() >= all.left() && group.right() <= all.right(),
+                "{width}: {group:?}"
+            );
+        }
+        if beside {
+            assert!(stats.right() < network.left() && stats.top() == network.top());
+            assert!(network.right() < cookies.left());
+            continue;
+        }
+        assert!(stats.top() < all.bottom() && stats.bottom() < network.top());
+        assert!(network.bottom() < cookies.top());
+        scroll(&h, cx, -5000.);
+        let [.., last] = groups(&h, cx);
+        assert!(
+            last.top() >= all.top() && last.bottom() <= all.bottom(),
+            "{width}: {last:?}"
+        );
+        scroll(&h, cx, 5000.);
+    }
 }

@@ -5,9 +5,11 @@ use gpui_kit::{Action, point};
 use rweb_browser::gpui::{ToggleEngineInfo, ToggleMenu, ToggleShortcuts};
 use rweb_webview::scripted::Call;
 
-use super::bar::ANSWERS;
+use super::bar::{ANSWERS, pull};
 use super::commands::{act, called, click_row, is_drawn, offered};
 use super::gestures::{finds, in_overlay, press_at_once, typing};
+use super::keyboard::ring;
+use super::menu_keys::ring_now;
 use super::web_views::{generation, html_squares, native};
 use super::*;
 
@@ -75,6 +77,80 @@ async fn find_has_the_keyboard_again_after_an_overlay(cx: &mut TestAppContext) {
     assert_eq!(text(&h, cx, one, "held"), "first", "it heard nothing");
 }
 
+/// A key is for the page then, and for no field of it that the user left.
+#[gpui_kit::test]
+async fn nothing_has_the_keyboard_after_an_overlay_where_nothing_had_it(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/tall", "/keys"]).await;
+    let [other, page] = tabs[..] else { panic!() };
+    let opens: [fn() -> Box<dyn Action>; 3] = [
+        || Box::new(ToggleShortcuts),
+        || Box::new(ToggleMenu),
+        || Box::new(ToggleEngineInfo),
+    ];
+    for alone in [false, true] {
+        if alone {
+            stage(&h, cx, StageMove::Solo(page));
+        }
+        click(&h, cx, page, "words");
+        // An address that is given up leaves the keys to the page.
+        h.press(cx, "secondary-l", 1);
+        h.press(cx, "escape", 1);
+        for (n, open) in opens.iter().enumerate() {
+            let told = text(&h, cx, page, "told");
+            act(&h, cx, open());
+            assert_eq!(edits(&h, cx), [false; 4], "{n}, alone: {alone}");
+            if n == 1 {
+                // One in the place of another.
+                act(&h, cx, Box::new(ToggleShortcuts));
+            }
+            h.press(cx, "escape", 1);
+            assert!(!in_overlay(&h, cx));
+            assert!(!focused(&h, cx, page, "words"), "{n}, alone: {alone}");
+            h.press(cx, "b", 1);
+            h.until(cx, "its key", |w, _| {
+                text_in(w, page, "told") == format!("{told}box ")
+            })
+            .await;
+        }
+        // Where its field was is known all the same.
+        h.press(cx, "f6", 1);
+        h.press(cx, "escape", 1);
+        assert!(focused(&h, cx, page, "words"), "alone: {alone}");
+    }
+    // That holds for its square alone, and not for the one that is active by then.
+    stage(&h, cx, StageMove::Spread);
+    click(&h, cx, other, "field");
+    stage(&h, cx, StageMove::Focus(page));
+    h.press(cx, "secondary-l", 1);
+    h.press(cx, "escape", 1);
+    act(&h, cx, Box::new(ToggleShortcuts));
+    stage(&h, cx, StageMove::Focus(other));
+    h.press(cx, "escape", 1);
+    assert!(focused(&h, cx, other, "field"));
+    // A field has it again that would have had it with the next frame, or once its square landed.
+    click(&h, cx, page, "words");
+    stage(&h, cx, StageMove::Focus(other));
+    h.press(cx, "secondary-l", 1);
+    h.press(cx, "escape", 1);
+    let done = cx.update_window(h.window, |_, w, cx| {
+        w.dispatch_action((called("Next Square").action)(), cx);
+        w.dispatch_action(Box::new(ToggleShortcuts), cx);
+    });
+    done.expect("the window is open");
+    assert!(in_overlay(&h, cx));
+    h.press(cx, "escape", 1);
+    assert!(focused(&h, cx, page, "words"));
+    stage(&h, cx, StageMove::DockToBar(page));
+    begin(&h, cx, pull(page));
+    turn(&h, cx, 100);
+    act(&h, cx, Box::new(ToggleShortcuts));
+    assert!(is_moving(&h, cx) && in_overlay(&h, cx));
+    rest(&h, cx);
+    h.press(cx, "escape", 1);
+    assert!(focused(&h, cx, page, "words"));
+}
+
 #[gpui_kit::test]
 async fn an_answer_has_the_keyboard_again_after_an_overlay(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
@@ -101,6 +177,12 @@ async fn an_answer_has_the_keyboard_again_after_an_overlay(cx: &mut TestAppConte
         h.press(cx, "escape", 1);
         assert_eq!(has_it(&h, cx), second);
     }
+    // One in the place of another.
+    act(&h, cx, Box::new(ToggleMenu));
+    act(&h, cx, Box::new(ToggleShortcuts));
+    act(&h, cx, Box::new(ToggleMenu));
+    h.press(cx, "escape", 1);
+    assert_eq!(has_it(&h, cx), second);
     // Another question comes meanwhile: a key meant for the one before is not for it.
     act(&h, cx, Box::new(ToggleShortcuts));
     fixture::serve_page(&server, "/tall", "/tall", clipboard);
@@ -111,6 +193,54 @@ async fn an_answer_has_the_keyboard_again_after_an_overlay(cx: &mut TestAppConte
     assert_eq!(has_it(&h, cx), [false; 3]);
     h.press(cx, "enter", 1);
     assert!(is_drawn(&h, cx, "prompt"));
+}
+
+/// What takes a permission back, or a notice away, goes with the press of it.
+#[gpui_kit::test]
+async fn the_page_has_the_keyboard_after_a_button_that_goes_with_its_press(
+    cx: &mut TestAppContext,
+) {
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    let clipboard = CapabilityMask::EMPTY.with(Capability::ClipboardRead);
+    fixture::serve(&server, "/draft", "/draft", clipboard);
+    go(&h, cx, "/draft");
+    h.ready(cx).await;
+    let page = active(&h, cx);
+    click(&h, cx, page, "draft");
+    let field = field_with_focus(&h, cx);
+    act(&h, cx, (called("Go to the Permission Prompt").action)());
+    h.press(cx, "tab", 1);
+    h.read_prompts(cx);
+    h.press(cx, "enter", 1);
+    for id in ["pill-0", "notice-dismiss"] {
+        h.update(cx, |w, cx| {
+            w.active_mut().set_notice("The site was updated.".into());
+            cx.notify();
+        });
+        // Not through the page.
+        h.press(cx, "f6", 1);
+        for _ in 0..10 {
+            if ring(&h, cx) == id {
+                break;
+            }
+            h.press(cx, "tab", 1);
+        }
+        assert_eq!(ring(&h, cx), id);
+        h.press(cx, "enter", 1);
+        assert!(!is_drawn(&h, cx, id));
+        assert_eq!(field_with_focus(&h, cx), field, "{id}");
+    }
+    // The pointer leaves the keyboard where it is.
+    h.update(cx, |w, cx| {
+        w.active_mut().set_notice("The site was updated.".into());
+        cx.notify();
+    });
+    h.press(cx, "f6", 1);
+    let at = in_square(&h, cx, page, |s, _| s.find("notice-dismiss").bounds());
+    press_at(&h, cx, at.center());
+    assert!(!is_drawn(&h, cx, "notice-dismiss"));
+    assert_eq!(ring_now(&h, cx), "url");
 }
 
 /// Its page is an HTML one, and the overlay takes the keyboard from its web view.
@@ -181,6 +311,24 @@ async fn a_web_view_has_the_keyboard_again_after_an_overlay(cx: &mut TestAppCont
             assert!(!is_focused(second), "{case}");
         }
     }
+}
+
+/// The user went from the address to the page with the pointer, which the window is not told of.
+#[gpui_kit::test]
+async fn a_web_view_has_the_keyboard_again_and_not_the_address_half_typed(cx: &mut TestAppContext) {
+    let (h, views) = html_squares(cx).await;
+    let native = native(&h, cx);
+    let (two, second) = &views[1];
+    h.press(cx, "secondary-l", 1);
+    h.types(cx, "x");
+    native.generation.set(generation(&h, cx, *two));
+    h.press(cx, "secondary-?", 1);
+    assert!(in_overlay(&h, cx) && typing(&h, cx, *two));
+    second.take_calls();
+    h.press(cx, "escape", 1);
+    assert!(second.take_calls().contains(&Call::Focus));
+    // Nothing of the window's has it.
+    assert_eq!(ring(&h, cx), format!("square-{two}"));
 }
 
 /// The edit commands are done by the platform, once the web view has the keyboard again.

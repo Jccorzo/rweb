@@ -842,16 +842,22 @@ impl Desks {
         self.edge
     }
 
+    /// How many squares can be on screen.
+    fn most_on_screen(&self) -> usize {
+        match self.mobile {
+            _ if !self.is_narrow() => MAX_STAGE_TILES,
+            MobileStageMode::OneUp => 1,
+            MobileStageMode::TwoUpSplit => 2,
+        }
+    }
+
     /// The squares on screen, from left to right and from top to bottom. See the module
     /// documentation.
     pub fn on_screen(&self) -> Vec<TabKey> {
         let desk = self.current();
         let mut squares = desk.squares();
         if self.is_narrow() {
-            let most = match self.mobile {
-                MobileStageMode::OneUp => 1,
-                MobileStageMode::TwoUpSplit => 2,
-            };
+            let most = self.most_on_screen();
             let at = |tab: Option<TabKey>| squares.iter().position(|t| Some(*t) == tab);
             let active = at(desk.active).unwrap_or(0);
             // From the first one shown before, but for as far as the active one is not among them;
@@ -961,6 +967,15 @@ impl Desks {
         self.current().put_away_last().map(StageMove::BringBack)
     }
 
+    /// What puts the stage back as it was before one square had it alone, or has tabs from the bar come on it
+    /// while more squares can show. A narrow window may show as many as it does: then nothing would be seen
+    /// of those that come.
+    pub fn to_spread(&self) -> Option<StageMove> {
+        let desk = self.current();
+        let is_seen = desk.before().is_some() || self.on_screen().len() < self.most_on_screen();
+        (is_seen && !desk.waiting().is_empty()).then_some(StageMove::Spread)
+    }
+
     /// What a double click on the header of square `tab` does: it has the stage alone, or, when it
     /// has already, the stage is as it was before, or those in the bar come beside it.
     pub fn solo_or_spread(&self, tab: TabKey) -> Option<StageMove> {
@@ -969,18 +984,16 @@ impl Desks {
         if desk.squares() != [tab] {
             return Some(StageMove::Solo(tab));
         }
-        (!desk.waiting().is_empty()).then_some(StageMove::Spread)
+        self.to_spread()
     }
 
-    /// What the bar's button for the whole stage does: the tabs in the bar come on it while there is
-    /// room for one, else the active square has it alone.
+    /// What the bar's button for the whole stage does: the tabs in the bar come on it while more of them
+    /// can show, else the active square has it alone.
     pub fn spread_or_solo(&self) -> Option<StageMove> {
         let desk = self.current();
-        if !desk.waiting().is_empty() {
-            return Some(StageMove::Spread);
-        }
         let several = desk.squares().len() > 1;
-        desk.active().filter(|_| several).map(StageMove::Solo)
+        let solo = desk.active().filter(|_| several).map(StageMove::Solo);
+        self.to_spread().or(solo)
     }
 
     /// What the bar's button of a narrow window does: it shows two squares instead of one, or one
