@@ -1522,7 +1522,7 @@ fn load_fails_after_the_announcement(served: &Served, rest: StreamRest, gated: b
             notice.is_some_and(|row| row.contains(said) && !row.contains("the loader")),
             "{rest:?}: {notice:?}, the tab's error: {error}"
         );
-        assert_eq!(t.trouble().as_deref(), Some("Not loaded"), "{rest:?}");
+        assert_eq!(t.trouble(), Some("Not loaded"), "{rest:?}");
         assert!(
             producer_line(t).contains(&error),
             "{rest:?}: devtools: {:?}, the tab's error: {error}",

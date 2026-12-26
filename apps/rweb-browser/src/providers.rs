@@ -9,8 +9,9 @@
 //! [`MAX_LAUNCH_PROVIDERS`] services, named by a prefix (`!g`, `@claude`) or selected before.
 //!
 //! A service in the cloud needs a key. The browser looks it up by name when it makes a request
-//! ([`SecretLookup`]) and keeps it nowhere else: [`Secret`] never shows its text, and an
-//! [`Endpoint`] is HTTPS, or plain HTTP to this machine, so no key leaves in the clear. What sends
+//! ([`SecretLookup`]), and to say beforehand whether there is one ([`AiService::lacks`]), and keeps it
+//! nowhere else: [`Secret`] never shows its text, and an
+//! [`Endpoint`] is HTTPS, or plain HTTP to this computer, so no key leaves in the clear. What sends
 //! it is [`crate::ai`].
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -55,7 +56,7 @@ pub mod models {
     pub const GEMINI: &str = "gemini-flash-latest";
     /// ChatGPT's.
     pub const CHATGPT: &str = "gpt-5.2";
-    /// The model on this machine.
+    /// The model on this computer.
     pub const LOCAL: &str = "llama3.2";
 }
 
@@ -71,9 +72,9 @@ pub mod vars {
     pub const GEMINI_MODEL: &str = "RWEB_GEMINI_MODEL";
     /// ChatGPT's model.
     pub const CHATGPT_MODEL: &str = "RWEB_CHATGPT_MODEL";
-    /// The model on this machine.
+    /// The model on this computer.
     pub const LOCAL_MODEL: &str = "RWEB_LOCAL_MODEL";
-    /// Where the AI service of this machine listens.
+    /// Where the AI service of this computer listens.
     pub const LOCAL_URL: &str = "RWEB_LOCAL_URL";
 }
 
@@ -94,7 +95,7 @@ pub enum ProviderId {
     Gemini,
     /// ChatGPT, by OpenAI.
     ChatGpt,
-    /// An AI service on this machine.
+    /// An AI service on this computer.
     Local,
 }
 
@@ -103,9 +104,9 @@ pub enum ProviderId {
 pub enum ProviderClass {
     /// A web search: its results are a page.
     Web,
-    /// An AI service on another machine, which needs a key.
+    /// An AI service on another computer, which needs a key.
     CloudAi,
-    /// An AI service on this machine.
+    /// An AI service on this computer.
     LocalAi,
 }
 
@@ -133,6 +134,14 @@ impl ProviderId {
             Self::Gemini => "Gemini",
             Self::ChatGpt => "ChatGPT",
             Self::Local => "Local",
+        }
+    }
+
+    /// A web search, as what one searches: "Search DuckDuckGo", and "Search with your own search".
+    pub(crate) fn searched(self) -> &'static str {
+        match self {
+            Self::Custom => "with your own search",
+            _ => self.name(),
         }
     }
 
@@ -190,7 +199,7 @@ impl fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
-/// Where an AI service is: an `https` URL, or an `http` one of this machine. There is no other way
+/// Where an AI service is: an `https` URL, or an `http` one of this computer. There is no other way
 /// to make one than to check it, so a request made to one never carries a key in the clear.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Endpoint {
@@ -220,7 +229,15 @@ impl Endpoint {
         &self.url
     }
 
-    /// Whether it is on this machine.
+    /// Its host, with the port when that is not the scheme's own.
+    pub fn authority(&self) -> &str {
+        let after = self.url.split_once("://").map(|(_, after)| after);
+        after
+            .and_then(|after| after.split('/').next())
+            .unwrap_or("")
+    }
+
+    /// Whether it is on this computer.
     pub fn is_loopback(&self) -> bool {
         self.loopback
     }
@@ -263,6 +280,38 @@ impl SearchTemplate {
     pub fn address(&self, query: &str) -> Result<Address, Refused> {
         Address::parse(&self.0.replace(QUERY_PLACE, &percent_encoded(query)))
     }
+
+    /// Whether what it is asked stays on this computer.
+    fn stays_here(&self) -> bool {
+        let results = Address::parse(&self.0.replace(QUERY_PLACE, ""));
+        results.is_ok_and(|results| parse_url(&results.origin).is_ok_and(|url| url.is_loopback()))
+    }
+
+    /// The query whose results are at `address`: the other way round of [`SearchTemplate::address`].
+    /// What stands before and after the query is the template's; more parameters may follow, which a
+    /// site adds to the links of its results. `None` for any other address, and for no query.
+    fn query_of(&self, address: &Address) -> Option<String> {
+        let own = Address::parse(&self.0).ok()?;
+        let (before, after) = own.path.split_once(QUERY_PLACE)?;
+        if !own.origin.eq_ignore_ascii_case(&address.origin) {
+            return None;
+        }
+        let rest = address.path.strip_prefix(before)?;
+        // A query ends where its parameter does, or in the path where its segment does: the marks of
+        // that are encoded in it.
+        let in_parameter = before.contains('?');
+        let marks: &[char] = if in_parameter { &['&'] } else { &['/', '?'] };
+        let until = |text: &str| text.find(marks).unwrap_or(text.len());
+        let (value, rest) = rest.split_at(until(rest));
+        let (end, after) = after.split_at(until(after));
+        let more = rest.strip_prefix(after)?;
+        let next = if own.path.contains('?') { '&' } else { '?' };
+        if !more.is_empty() && !more.starts_with(next) {
+            return None;
+        }
+        let query = percent_decoded(value.strip_suffix(end)?, in_parameter)?;
+        (!query.is_empty()).then_some(query)
+    }
 }
 
 /// `text` for any part of a URL: every byte but RFC 3986's unreserved characters as `%XX`.
@@ -278,6 +327,25 @@ pub(crate) fn percent_encoded(text: &str) -> String {
     out
 }
 
+/// What `text`, a part of a URL, stands for: every `%XX` as its byte and, in a parameter
+/// (`in_parameter`), every `+` as the space a form writes so. `None` when a `%` has no two digits
+/// after it, or the bytes are not UTF-8.
+fn percent_decoded(text: &str, in_parameter: bool) -> Option<String> {
+    let mut out = Vec::with_capacity(text.len());
+    let mut bytes = text.bytes();
+    while let Some(b) = bytes.next() {
+        out.push(match b {
+            b'%' => {
+                let mut digit = || char::from(bytes.next()?).to_digit(16);
+                u8::try_from(digit()? * 16 + digit()?).ok()?
+            }
+            b'+' if in_parameter => b' ',
+            b => b,
+        });
+    }
+    String::from_utf8(out).ok()
+}
+
 /// How a service is reached.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProviderKind {
@@ -286,7 +354,7 @@ pub enum ProviderKind {
         /// The URL of its results.
         template: SearchTemplate,
     },
-    /// An AI service on another machine.
+    /// An AI service on another computer.
     CloudAi {
         /// Where it is asked.
         endpoint: Endpoint,
@@ -297,7 +365,7 @@ pub enum ProviderKind {
         /// The name its key is looked up by ([`SecretLookup`]).
         api_key_env: &'static str,
     },
-    /// An AI service on this machine, which speaks [`AiWireFormat::OpenAiChat`] and gets no key.
+    /// An AI service on this computer, which speaks [`AiWireFormat::OpenAiChat`] and gets no key.
     LocalAi {
         /// Where it is asked.
         endpoint: Endpoint,
@@ -315,7 +383,7 @@ pub struct ProviderSpec {
 
 impl ProviderSpec {
     /// Service `id`, reached as `kind` says. A service is reached as its
-    /// [`class`](ProviderId::class) says, the one of this machine on this machine, and a model has
+    /// [`class`](ProviderId::class) says, the one of this computer on this computer, and a model has
     /// a name.
     pub fn new(id: ProviderId, kind: ProviderKind) -> Result<Self, ConfigError> {
         let class = match &kind {
@@ -354,6 +422,16 @@ impl ProviderSpec {
         &self.kind
     }
 
+    /// Whether what the user asks it stays on this computer, as they read it before they do.
+    pub fn way(&self) -> &'static str {
+        way_of(match &self.kind {
+            ProviderKind::WebSearch { template } => template.stays_here(),
+            ProviderKind::CloudAi { endpoint, .. } | ProviderKind::LocalAi { endpoint, .. } => {
+                endpoint.is_loopback()
+            }
+        })
+    }
+
     /// What asking it takes, when it is an AI service.
     pub fn ai(&self) -> Option<AiService> {
         let (endpoint, wire, model, key) = match &self.kind {
@@ -378,6 +456,14 @@ impl ProviderSpec {
     }
 }
 
+/// Where what a service is asked goes, as the user reads it.
+fn way_of(stays_here: bool) -> &'static str {
+    match stays_here {
+        true => "on this computer",
+        false => "over the internet",
+    }
+}
+
 fn check_model(model: &str) -> Result<(), ConfigError> {
     if model.is_empty()
         || model.len() > MAX_MODEL_BYTES
@@ -390,7 +476,7 @@ fn check_model(model: &str) -> Result<(), ConfigError> {
     Ok(())
 }
 
-/// An AI service as it is asked, the same for one in the cloud and one on this machine.
+/// An AI service as it is asked, the same for one in the cloud and one on this computer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AiService {
     /// Which service it is.
@@ -416,9 +502,51 @@ impl AiService {
         &self.model
     }
 
-    /// Whether what it is asked stays on this machine.
+    /// Whether what it is asked stays on this computer.
     pub fn stays_here(&self) -> bool {
         self.endpoint.is_loopback()
+    }
+
+    /// The same, as the user reads it before they ask.
+    pub fn way(&self) -> &'static str {
+        way_of(self.stays_here())
+    }
+
+    /// The key it is asked with, as `secrets` has it, and none for a service that takes none.
+    pub(crate) fn find_key(&self, secrets: &dyn SecretLookup) -> Result<Option<Secret>, NoKey> {
+        let Some(name) = self.key else {
+            return Ok(None);
+        };
+        match secrets.secret(name) {
+            None => Err(NoKey::NotSet(name)),
+            Some(key) if key.text().is_none() => Err(NoKey::NotOne(name)),
+            Some(key) => Ok(Some(key)),
+        }
+    }
+
+    /// What the user has to do before it can be asked, if it needs a key that `secrets` does not have.
+    /// Nothing of a key that is there is kept.
+    pub fn lacks(&self, secrets: &dyn SecretLookup) -> Option<String> {
+        self.find_key(secrets).err().map(|lacks| lacks.to_string())
+    }
+}
+
+/// Why a service that needs a key cannot be asked, with the name the key is looked up by. As text: what the
+/// user has to do, to be read after the service's name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoKey {
+    /// There is none.
+    NotSet(&'static str),
+    /// What is there is no key a request can carry.
+    NotOne(&'static str),
+}
+
+impl fmt::Display for NoKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotSet(name) => write!(f, "needs a key: set {name}"),
+            Self::NotOne(name) => write!(f, "needs a key: what {name} holds is not one"),
+        }
     }
 }
 
@@ -554,7 +682,7 @@ impl ProviderRegistry {
     }
 
     /// The AI service asked when the user names none ([`vars::AI`]): unless they chose another,
-    /// the one of this machine, so that nothing leaves it unasked.
+    /// the one of this computer, so that nothing leaves it unasked.
     pub fn ai(&self) -> ProviderId {
         self.ai
     }
@@ -570,6 +698,76 @@ impl ProviderRegistry {
             (_, Some(service)) => Ok(LaunchTarget::Ask(service)),
             (_, None) => Err(LaunchRefused::NotOffered(id)),
         }
+    }
+
+    /// Why `launch` opens nothing, when one of its services cannot be asked: known before it is made.
+    pub fn refusal(&self, launch: &ProviderLaunch) -> Option<LaunchRefused> {
+        let mut services = launch.providers.iter();
+        services.find_map(|id| self.target(*id, &launch.query).err())
+    }
+
+    /// Who gets the query of `launch`, as the user reads it before they ask: "Searches Google and asks
+    /// Claude, over the internet". Of each AI service it says where that goes, and of a search when that
+    /// is on this computer.
+    pub fn who(&self, launch: &ProviderLaunch) -> String {
+        // Those that are asked in the same way stand together, the searches first.
+        let mut groups: Vec<(ProviderClass, &str, Vec<&str>)> = Vec::new();
+        let is_search = |id: &&ProviderId| id.class() == ProviderClass::Web;
+        let (searches, ais): (Vec<&ProviderId>, Vec<_>) =
+            launch.providers.iter().partition(is_search);
+        for id in searches.into_iter().chain(ais) {
+            let way = self.get(*id).map_or("", ProviderSpec::way);
+            let (name, class, way) = match id.class() {
+                ProviderClass::Web => {
+                    let way = if way == way_of(true) { way } else { "" };
+                    (id.searched(), ProviderClass::Web, way)
+                }
+                _ => (id.name(), ProviderClass::CloudAi, way),
+            };
+            match groups.iter_mut().find(|(c, w, _)| (*c, *w) == (class, way)) {
+                Some((_, _, names)) => names.push(name),
+                None => groups.push((class, way, vec![name])),
+            }
+        }
+        let mut says = String::new();
+        let mut before = None;
+        for (class, way, names) in groups {
+            says.push_str(match before {
+                None => "",
+                Some((_, "")) => " and ",
+                Some(_) => ", and ",
+            });
+            if before.is_none_or(|(c, _)| c != class) {
+                says.push_str(match class {
+                    ProviderClass::Web => "searches ",
+                    _ => "asks ",
+                });
+            }
+            if let Some((last, others)) = names.split_last() {
+                if !others.is_empty() {
+                    says.push_str(&format!("{} and ", others.join(", ")));
+                }
+                says.push_str(last);
+            }
+            if !way.is_empty() {
+                says.push_str(&format!(", {way}"));
+            }
+            before = Some((class, way));
+        }
+        match says.get(..1) {
+            Some(first) => format!("{}{}", first.to_uppercase(), &says[1..]),
+            None => says,
+        }
+    }
+
+    /// The web search whose results are at `address`, and the query they are for: what
+    /// [`ProviderRegistry::target`] opened, or another page of the same results. Of two searches it
+    /// could be, the one offered first.
+    pub fn search_of(&self, address: &Address) -> Option<(ProviderId, String)> {
+        self.specs().find_map(|spec| match &spec.kind {
+            ProviderKind::WebSearch { template } => Some((spec.id, template.query_of(address)?)),
+            ProviderKind::CloudAi { .. } | ProviderKind::LocalAi { .. } => None,
+        })
     }
 }
 
@@ -618,6 +816,34 @@ pub struct ProviderLaunch {
 }
 
 impl ProviderLaunch {
+    /// `query`, which is not empty, for `services`.
+    fn of(query: &str, services: &[ProviderId]) -> Result<Self, ComposerRefused> {
+        let mut providers: Vec<ProviderId> = Vec::new();
+        for id in services {
+            if !providers.contains(id) {
+                providers.push(*id);
+            }
+        }
+        if providers.is_empty() {
+            return Err(ComposerRefused::NoProvider);
+        }
+        if providers.len() > MAX_LAUNCH_PROVIDERS {
+            return Err(ComposerRefused::TooManyProviders(providers.len()));
+        }
+        let max = if providers.iter().any(|p| p.class() == ProviderClass::Web) {
+            MAX_SEARCH_QUERY_BYTES
+        } else {
+            MAX_QUERY_BYTES
+        };
+        if query.len() > max {
+            return Err(ComposerRefused::TooLong(max));
+        }
+        Ok(Self {
+            query: query.to_owned(),
+            providers,
+        })
+    }
+
     /// The query, which is not empty.
     pub fn query(&self) -> &str {
         &self.query
@@ -651,6 +877,8 @@ pub enum ComposerRefused {
     TooLong(usize),
     /// It is an address the browser does not open.
     Address(Refused),
+    /// It names the services it goes to, so none can be chosen beside them.
+    Named,
 }
 
 impl fmt::Display for ComposerRefused {
@@ -664,6 +892,9 @@ impl fmt::Display for ComposerRefused {
             ),
             Self::TooLong(max) => write!(f, "the query has at most {max} bytes"),
             Self::Address(e) => e.fmt(f),
+            Self::Named => {
+                f.write_str("what it begins with says who gets it: take that out to choose here")
+            }
         }
     }
 }
@@ -675,60 +906,111 @@ impl ComposerInput {
     ///
     /// Words at its start that are a service's prefix name where the rest goes, whatever is
     /// selected; a word that only looks like one is part of the query. With no prefix, and no more
-    /// than a web search selected, text that reads as an address is one ([`Address::parse`] says
-    /// whether it opens). All else is a query.
+    /// than one service selected, one word that reads as an address is one ([`Address::parse`] says
+    /// whether it opens). So is text that begins with a scheme and goes on after a space, unless an AI
+    /// service is selected: a search is not told a URL by mistake. All else is a query.
     pub fn parse(raw: &str, selected: &[ProviderId]) -> Result<Self, ComposerRefused> {
-        let mut rest = raw.trim();
-        let mut named = Vec::new();
-        while let Some(word) = rest.split_whitespace().next()
-            && let Some(id) = ProviderId::of_prefix(word)
-        {
-            named.push(id);
-            rest = rest[word.len()..].trim_start();
-        }
+        let (named, rest) = named(raw);
         if rest.is_empty() {
             return Err(ComposerRefused::Empty);
         }
-        let searches = match selected {
-            [] => true,
-            [one] => one.class() == ProviderClass::Web,
-            _ => false,
-        };
-        if named.is_empty() && searches && reads_as_address(rest) {
+        if named.is_empty() && is_address(rest, selected) {
             return Address::parse(rest)
                 .map(Self::Open)
                 .map_err(ComposerRefused::Address);
         }
-        let mut providers: Vec<ProviderId> = Vec::new();
-        for id in if named.is_empty() { selected } else { &named } {
-            if !providers.contains(id) {
-                providers.push(*id);
-            }
-        }
-        if providers.is_empty() {
-            return Err(ComposerRefused::NoProvider);
-        }
-        if providers.len() > MAX_LAUNCH_PROVIDERS {
-            return Err(ComposerRefused::TooManyProviders(providers.len()));
-        }
-        let max = if providers.iter().any(|p| p.class() == ProviderClass::Web) {
-            MAX_SEARCH_QUERY_BYTES
-        } else {
-            MAX_QUERY_BYTES
-        };
-        if rest.len() > max {
-            return Err(ComposerRefused::TooLong(max));
-        }
-        Ok(Self::Launch(ProviderLaunch {
-            query: rest.to_owned(),
-            providers,
-        }))
+        let services = if named.is_empty() { selected } else { &named };
+        ProviderLaunch::of(rest, services).map(Self::Launch)
     }
+
+    /// The query that `raw` is for the service in `selected`, when it is an address to
+    /// [`ComposerInput::parse`]: what the user can have in place of that.
+    pub fn instead(raw: &str, selected: &[ProviderId]) -> Option<ProviderLaunch> {
+        let (named, rest) = named(raw);
+        let is_one = named.is_empty() && !rest.is_empty() && is_address(rest, selected);
+        ProviderLaunch::of(rest, selected).ok().filter(|_| is_one)
+    }
+
+    /// The services to show as chosen while `raw` is typed and `selected` are the ones the user chose:
+    /// those that what is typed names, as they get it whatever was chosen.
+    pub fn chosen(raw: &str, selected: &[ProviderId]) -> Vec<ProviderId> {
+        match named(raw) {
+            (named, rest) if !rest.is_empty() && !named.is_empty() => named,
+            _ => selected.to_vec(),
+        }
+    }
+
+    /// The services selected once the user pressed `id`, while `raw` is typed and `selected` are chosen:
+    /// `id` alone, or with `add` beside the others, and without it when it was one of them. One always
+    /// is. Refused when there would be too many, and when what is typed says who gets it: then nothing
+    /// would show of the choice until that is changed.
+    pub fn choose(
+        raw: &str,
+        selected: &[ProviderId],
+        id: ProviderId,
+        add: bool,
+    ) -> Result<Vec<ProviderId>, ComposerRefused> {
+        let (named, rest) = named(raw);
+        if !named.is_empty() && !rest.is_empty() {
+            return Err(ComposerRefused::Named);
+        }
+        if !add {
+            return Ok(vec![id]);
+        }
+        let mut next = selected.to_vec();
+        next.retain(|chosen| *chosen != id);
+        if next.len() == selected.len() || next.is_empty() {
+            next.push(id);
+        }
+        match next.len() {
+            n if n > MAX_LAUNCH_PROVIDERS => Err(ComposerRefused::TooManyProviders(n)),
+            _ => Ok(next),
+        }
+    }
+
+    /// What Enter does with `raw` while `selected` are the services chosen, in two words: "Open",
+    /// "Search", "Ask Claude", "Ask 3".
+    pub fn verb(raw: &str, selected: &[ProviderId]) -> String {
+        let (named, rest) = named(raw);
+        if named.is_empty() && !rest.is_empty() && is_address(rest, selected) {
+            return "Open".to_owned();
+        }
+        let chosen = Self::chosen(raw, selected);
+        let searches = chosen.iter().all(|id| id.class() == ProviderClass::Web);
+        match (&chosen[..], searches) {
+            ([] | [_], true) => "Search".to_owned(),
+            ([one], false) => format!("Ask {}", one.name()),
+            (several, true) => format!("Search {}", several.len()),
+            (several, false) => format!("Ask {}", several.len()),
+        }
+    }
+}
+
+/// The services that words at the start of `raw` name, none twice, and the rest of it.
+fn named(raw: &str) -> (Vec<ProviderId>, &str) {
+    let mut rest = raw.trim();
+    let mut named = Vec::new();
+    while let Some(word) = rest.split_whitespace().next()
+        && let Some(id) = ProviderId::of_prefix(word)
+    {
+        if !named.contains(&id) {
+            named.push(id);
+        }
+        rest = rest[word.len()..].trim_start();
+    }
+    (named, rest)
+}
+
+/// Whether `text`, which names no service, is an address while `selected` are the services chosen.
+fn is_address(text: &str, selected: &[ProviderId]) -> bool {
+    let is_a_word = text.split_whitespace().nth(1).is_none();
+    let search = selected.iter().all(|id| id.class() == ProviderClass::Web);
+    selected.len() <= 1 && (is_a_word || search) && reads_as_address(text)
 }
 
 /// Whether `text` reads as an address, not as something to look for: its first word has a scheme
 /// with `//` (what follows a space may be the rest of a URL, which no search is told), or it is one
-/// word that starts with a host. A host is one of this machine, an IPv4 address (one that starts
+/// word that starts with a host. A host is one of this computer, an IPv4 address (one that starts
 /// with 0 and has no port is a version), a name with a dot whose last part is letters
 /// (`shop.test`, not `1.100`), or, with a port and a slash after it, any name that has a letter
 /// (`printer:631/`, not `john3:16`).
@@ -811,7 +1093,8 @@ impl fmt::Debug for Secret {
     }
 }
 
-/// Where keys are kept. The browser asks for one when it makes a request that needs it.
+/// Where keys are kept. The browser asks for one when it makes a request that needs it, and to tell the
+/// user that it is missing.
 pub trait SecretLookup {
     /// The key called `name` ([`ProviderKind::CloudAi`]'s), if there is one.
     fn secret(&self, name: &str) -> Option<Secret>;
@@ -891,7 +1174,7 @@ mod tests {
     }
 
     #[test]
-    fn an_address_opens_when_no_more_than_a_web_search_is_selected() {
+    fn an_address_opens_when_no_more_than_one_service_is_selected() {
         for (raw, url) in [
             (
                 "https://shop.test/orders?x=1",
@@ -909,15 +1192,20 @@ mod tests {
             ("shop.test:8443", "https://shop.test:8443/"),
             ("xn--bcher-kva.xn--p1ai", "https://xn--bcher-kva.xn--p1ai/"),
         ] {
-            for selected in [&[][..], &[Google]] {
+            for selected in [&[][..], &[Google], &[Claude]] {
                 match ComposerInput::parse(raw, selected) {
                     Ok(ComposerInput::Open(a)) => assert_eq!(a.url(), url),
                     other => panic!("{raw}: {other:?}"),
                 }
             }
-            // An AI service, or several services, were chosen for what is typed.
-            assert_eq!(launch(raw, &[Claude]).0, raw);
-            assert_eq!(launch(raw, &[Google, Kagi]).0, raw);
+            // Several services were chosen for what is typed.
+            assert_eq!(launch(raw, &[Google, Claude]).0, raw);
+            // With more words after it, it is asked, and looked for as long as it is no URL.
+            let question = format!("{raw} is what?");
+            assert_eq!(launch(&question, &[Claude]).0, question);
+            if !raw.contains("://") {
+                assert_eq!(launch(&question, &[Google]).0, question);
+            }
         }
         for query in [
             "and/or",
@@ -962,6 +1250,35 @@ mod tests {
     }
 
     #[test]
+    fn what_reads_as_an_address_can_be_asked_all_the_same() {
+        let instead = |raw: &str, selected: &[ProviderId]| {
+            let launch = ComposerInput::instead(raw, selected)?;
+            Some((launch.query().to_owned(), launch.providers().to_vec()))
+        };
+        let to = |query: &str, id| Some((query.to_owned(), vec![id]));
+        assert_eq!(
+            instead(" main.rs ", &[DuckDuckGo]),
+            to("main.rs", DuckDuckGo)
+        );
+        assert_eq!(instead("main.rs", &[Claude]), to("main.rs", Claude));
+        // One that does not open, too.
+        for bad in ["http://example.com/", "https://shop.test/a b?token=s"] {
+            assert_eq!(instead(bad, &[Google]), to(bad, Google));
+        }
+        // Not where that is what Enter does.
+        for (raw, selected) in [
+            ("tides", &[Google][..]),
+            ("main.rs is what?", &[Claude]),
+            ("main.rs", &[Google, Claude]),
+            ("!g main.rs", &[DuckDuckGo]),
+            ("main.rs", &[]),
+            ("", &[Google]),
+        ] {
+            assert_eq!(instead(raw, selected), None, "{raw}");
+        }
+    }
+
+    #[test]
     fn what_a_query_may_be_is_bounded() {
         let parse = ComposerInput::parse;
         assert_eq!(parse("  ", &[Google]), Err(ComposerRefused::Empty));
@@ -989,6 +1306,136 @@ mod tests {
             parse(&"a".repeat(MAX_QUERY_BYTES + 1), &[Claude]),
             Err(ComposerRefused::TooLong(MAX_QUERY_BYTES))
         );
+    }
+
+    #[test]
+    fn what_shows_as_chosen_is_who_gets_it() {
+        let two = [Google, Claude];
+        for (raw, selected, chosen, verb) in [
+            // What means nothing yet leaves the choice as it is.
+            ("", &[Google][..], &[Google][..], "Search"),
+            ("", &[Claude], &[Claude], "Ask Claude"),
+            ("@gpt", &two, &two, "Ask 2"),
+            ("tides", &two, &two, "Ask 2"),
+            ("tides", &[Kagi, Google], &[Kagi, Google], "Search 2"),
+            // A prefix goes before it.
+            ("@gpt @local @gpt tides", &two, &[ChatGpt, Local], "Ask 2"),
+            ("!g shop.test", &[Claude], &[Google], "Search"),
+            // An address opens, whichever one is chosen, and is asked of several.
+            ("shop.test", &[Google], &[Google], "Open"),
+            ("shop.test", &[Claude], &[Claude], "Open"),
+            ("http://shop.test", &[Claude], &[Claude], "Open"),
+            ("shop.test", &two, &two, "Ask 2"),
+        ] {
+            assert_eq!(ComposerInput::chosen(raw, selected), chosen, "{raw}");
+            assert_eq!(ComposerInput::verb(raw, selected), verb, "{raw}");
+            if let Ok(ComposerInput::Launch(launch)) = ComposerInput::parse(raw, selected) {
+                assert_eq!(launch.providers(), chosen, "{raw}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_press_chooses_a_service_alone_or_adds_it() {
+        let choose = ComposerInput::choose;
+        for raw in ["", "tides", "shop.test"] {
+            assert_eq!(choose(raw, &[Google], Claude, false), Ok(vec![Claude]));
+            assert_eq!(
+                choose(raw, &[Google, Claude], Claude, false),
+                Ok(vec![Claude])
+            );
+            // Beside the others, in the order they were chosen, or without it.
+            assert_eq!(
+                choose(raw, &[Google], Claude, true),
+                Ok(vec![Google, Claude])
+            );
+            assert_eq!(
+                choose(raw, &[Google, Claude, Local], Claude, true),
+                Ok(vec![Google, Local])
+            );
+            // One always is.
+            assert_eq!(choose(raw, &[Google], Google, true), Ok(vec![Google]));
+            // No more than a query goes to.
+            let four = [Google, Claude, Gemini, ChatGpt];
+            let refused = choose(raw, &four, Local, true).expect_err("a fifth");
+            assert_eq!(
+                refused.to_string(),
+                "a query goes to at most 4 services, not 5"
+            );
+            assert_eq!(choose(raw, &four, Local, false), Ok(vec![Local]));
+        }
+        // What is typed says who gets it, so nothing would show of a choice.
+        for (id, add) in [(Gemini, false), (Claude, true)] {
+            let refused = choose("@claude tides", &[Google], id, add);
+            assert_eq!(refused, Err(ComposerRefused::Named), "{id:?}");
+        }
+        assert_eq!(choose("@claude", &[Google], Kagi, false), Ok(vec![Kagi]));
+    }
+
+    #[test]
+    fn who_gets_a_query_is_one_sentence() {
+        let own = with_search("http://127.0.0.1:4000/find?q={q}");
+        let far = with_search("https://find.test/?q={q}");
+        let default = ProviderRegistry::default();
+        for (registry, services, who) in [
+            (&default, &[DuckDuckGo][..], "Searches DuckDuckGo"),
+            (&default, &[Claude], "Asks Claude, over the internet"),
+            (&default, &[Local], "Asks Local, on this computer"),
+            (
+                &default,
+                &[Claude, Kagi, Local, Google],
+                "Searches Kagi and Google and asks Claude, over the internet, and Local, on this computer",
+            ),
+            (
+                &default,
+                &[Claude, Gemini, ChatGpt],
+                "Asks Claude, Gemini and ChatGPT, over the internet",
+            ),
+            (
+                &own,
+                &[Custom, Kagi, Claude],
+                "Searches with your own search, on this computer, and Kagi and asks Claude, over the internet",
+            ),
+            (&far, &[Custom], "Searches with your own search"),
+        ] {
+            let launch = ProviderLaunch::of("tides", services).expect("a launch");
+            assert_eq!(registry.who(&launch), who);
+        }
+    }
+
+    #[test]
+    fn a_service_says_what_it_needs_and_where_what_it_is_asked_goes() {
+        struct Has(&'static str);
+        impl SecretLookup for Has {
+            fn secret(&self, name: &str) -> Option<Secret> {
+                assert_eq!(name, "ANTHROPIC_API_KEY");
+                (!self.0.is_empty()).then(|| Secret::new(self.0))
+            }
+        }
+        let own = |url: &str| configured(&[("RWEB_SEARCH_URL", url)]).unwrap();
+        let registry = own("https://search.test/?q={q}");
+        let ai = |id| registry.get(id).and_then(ProviderSpec::ai).unwrap();
+        let lacks = |id, key| ai(id).lacks(&Has(key));
+        let set = "needs a key: set ANTHROPIC_API_KEY";
+        assert_eq!(lacks(Claude, "").as_deref(), Some(set));
+        let not_one = "needs a key: what ANTHROPIC_API_KEY holds is not one";
+        assert_eq!(lacks(Claude, "a key").as_deref(), Some(not_one));
+        assert_eq!(lacks(Claude, "key"), None);
+        // One that takes none is asked with none, and nothing is looked up.
+        assert_eq!(lacks(Local, "key"), None);
+        assert!(matches!(ai(Local).find_key(&Has("key")), Ok(None)));
+
+        let way = |registry: &ProviderRegistry, id| registry.get(id).unwrap().way();
+        for id in [Custom, DuckDuckGo, Claude] {
+            assert_eq!(way(&registry, id), "over the internet", "{id:?}");
+        }
+        assert_eq!(way(&registry, Local), "on this computer");
+        for url in [
+            "http://127.0.0.1:8080/{q}",
+            "https://localhost/?q={q}&pages=1",
+        ] {
+            assert_eq!(way(&own(url), Custom), "on this computer", "{url}");
+        }
     }
 
     #[test]
@@ -1040,6 +1487,189 @@ mod tests {
         );
     }
 
+    /// The search of `registry` whose results are at `url`.
+    fn search_of(registry: &ProviderRegistry, url: &str) -> Option<(ProviderId, String)> {
+        registry.search_of(&Address::parse(url).unwrap())
+    }
+
+    /// The services with a search of the user's own at `url`.
+    fn with_search(url: &str) -> ProviderRegistry {
+        configured(&[(vars::SEARCH_URL, url)]).unwrap()
+    }
+
+    #[test]
+    fn a_results_page_is_known_by_its_address() {
+        let registry = ProviderRegistry::default();
+        let own = with_search("https://S.test/find?lang=en&q={q}&n=10#results");
+        let path = with_search("http://127.0.0.1:4000/find/{q}/all");
+        let last = with_search("https://s.test/find/{q}");
+        let within = with_search("https://s.test/?q={q}+site:docs.test");
+        for (registry, url, id, query) in [
+            (&registry, "https://kagi.com/search?q=tide", Kagi, "tide"),
+            // The browser writes a space as `%20`, and a form as `+`.
+            (
+                &registry,
+                "https://www.google.com/search?q=high%20tide",
+                Google,
+                "high tide",
+            ),
+            (
+                &registry,
+                "https://www.google.com/search?q=1%2B1+%c3%a9",
+                Google,
+                "1+1 é",
+            ),
+            // Another page of the same results, and a part of it.
+            (
+                &registry,
+                "https://www.google.com/search?q=and/or?&start=10&hl=en",
+                Google,
+                "and/or?",
+            ),
+            (
+                &registry,
+                "HTTPS://DuckDuckGo.com:443?q=tide&ia=web#more",
+                DuckDuckGo,
+                "tide",
+            ),
+            // One of the user's own.
+            (
+                &own,
+                "https://s.test/find?lang=en&q=tide&n=10",
+                Custom,
+                "tide",
+            ),
+            (
+                &own,
+                "https://s.test/find?lang=en&q=tide&n=10&page=2",
+                Custom,
+                "tide",
+            ),
+            (&own, "https://duckduckgo.com/?q=tide", DuckDuckGo, "tide"),
+            // In a path a `+` is one.
+            (
+                &path,
+                "http://127.0.0.1:4000/find/1+1%2F2/all",
+                Custom,
+                "1+1/2",
+            ),
+            (
+                &path,
+                "http://127.0.0.1:4000/find/tide/all?page=2",
+                Custom,
+                "tide",
+            ),
+            (&last, "https://s.test/find/tide?page=2", Custom, "tide"),
+            (
+                &within,
+                "https://s.test/?q=high%20tide+site:docs.test&page=2",
+                Custom,
+                "high tide",
+            ),
+        ] {
+            assert_eq!(
+                search_of(registry, url),
+                Some((id, query.to_owned())),
+                "{url}"
+            );
+        }
+        // Whoever made the address, a host has no case.
+        let typed = Address {
+            origin: "https://Kagi.com".into(),
+            path: "/search?q=tide".into(),
+        };
+        assert_eq!(registry.search_of(&typed), Some((Kagi, "tide".to_owned())));
+        for (registry, url) in [
+            // Another place, or another way to it.
+            (&registry, "https://shop.test/search?q=tide"),
+            (&registry, "https://www.kagi.com/search?q=tide"),
+            (&registry, "https://kagi.com:8443/search?q=tide"),
+            (&registry, "http://localhost/search?q=tide"),
+            (&registry, "https://kagi.com/images?q=tide"),
+            (&registry, "https://kagi.com/search"),
+            (&registry, "https://kagi.com/search?query=tide"),
+            (&registry, "https://kagi.com/search?x=1#?q=tide"),
+            (&own, "https://s.test/find?lang=de&q=tide&n=10"),
+            (&own, "https://s.test/find?lang=en&q=tide"),
+            (&own, "https://s.test/find?lang=en&q=tide&n=100"),
+            (&path, "http://127.0.0.1:4000/find/tide/all/2"),
+            (&path, "http://127.0.0.1:4000/find/tide/2/all"),
+            (&path, "http://127.0.0.1:4000/find/tide"),
+            (&last, "https://s.test/find/tide/2"),
+            (&within, "https://s.test/?q=tide"),
+            // No query.
+            (&registry, "https://kagi.com/search?q="),
+            (&registry, "https://kagi.com/search?q=&page=2"),
+            (&last, "https://s.test/find/"),
+            (&within, "https://s.test/?q=+site:docs.test"),
+            // It is no text: not UTF-8, or not encoded as a URL is.
+            (&registry, "https://kagi.com/search?q=%E9"),
+            (&registry, "https://kagi.com/search?q=%C3"),
+            (&registry, "https://kagi.com/search?q=100%"),
+            (&registry, "https://kagi.com/search?q=%4"),
+            (&registry, "https://kagi.com/search?q=%+1"),
+            (&registry, "https://kagi.com/search?q=%zz"),
+        ] {
+            assert_eq!(search_of(registry, url), None, "{url}");
+        }
+        // Two could have made it: the first of those offered.
+        let twice = with_search("https://kagi.com/search?q={q}");
+        assert_eq!(
+            search_of(&twice, "https://kagi.com/search?q=tide"),
+            Some((Kagi, "tide".to_owned()))
+        );
+    }
+
+    #[test]
+    fn every_query_is_read_from_the_address_it_gave() {
+        let queries = [
+            " ",
+            "+",
+            "a b",
+            " a+b ",
+            "100%",
+            "%41",
+            "%",
+            "a&q=b&",
+            "=",
+            "#a?b/c",
+            "../x@y",
+            "//",
+            "{q}",
+            "é€😀\u{10FFFF}",
+            "\0\t\r\n\u{7f}\u{202e}",
+            "&n=10",
+            "site:docs.test",
+            "all",
+            &"é".repeat(MAX_SEARCH_QUERY_BYTES / 2),
+        ];
+        for url in [
+            "https://s.test/find?q={q}",
+            "https://s.test?{q}",
+            "s.test/find?lang=en&q={q}&n=10#top",
+            "https://S.test:8443/find?q=\"{q}\"+site:docs.test",
+            "https://s.test/{q}",
+            "http://127.0.0.1:4000/find/{q}/all?n=10",
+            "https://s.test/find/{q}41.html",
+        ] {
+            let registry = with_search(url);
+            for (id, query) in registry
+                .specs()
+                .filter(|s| s.id.class() == ProviderClass::Web)
+                .flat_map(|s| queries.map(|q| (s.id, q)))
+            {
+                let Ok(LaunchTarget::Results(address)) = registry.target(id, query) else {
+                    panic!("{url}: {query:?}")
+                };
+                assert_eq!(
+                    registry.search_of(&address),
+                    Some((id, query.to_owned())),
+                    "{address}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_key_goes_over_https_or_stays_on_this_machine() {
         for good in [
@@ -1057,7 +1687,7 @@ mod tests {
         ] {
             assert!(Endpoint::parse(bad).is_err(), "{bad}");
         }
-        // The service of this machine is on it.
+        // The service of this computer is on it.
         let local = |url: &str| {
             ProviderSpec::new(
                 Local,
@@ -1087,6 +1717,15 @@ mod tests {
             registry.target(Custom, "x"),
             Err(LaunchRefused::NotOffered(Custom))
         );
+        for (raw, refused) in [
+            ("@claude !kagi x", None),
+            ("!g !search x", Some(LaunchRefused::NotOffered(Custom))),
+        ] {
+            let Ok(ComposerInput::Launch(launch)) = ComposerInput::parse(raw, &[]) else {
+                panic!("{raw}");
+            };
+            assert_eq!(registry.refusal(&launch), refused, "{raw}");
+        }
         for (id, model, stays) in [
             (Claude, models::CLAUDE, false),
             (Gemini, models::GEMINI, false),
@@ -1095,6 +1734,8 @@ mod tests {
         ] {
             let service = registry.get(id).unwrap().ai().unwrap();
             assert_eq!((service.model(), service.stays_here()), (model, stays));
+            let way = ["over the internet", "on this computer"][usize::from(stays)];
+            assert_eq!(service.way(), way);
         }
         assert_eq!(registry.get(Kagi).unwrap().ai(), None);
     }

@@ -14,6 +14,18 @@
 //! navigation or an answer that comes later finds its tab by id, on whatever desk it is
 //! ([`Tabs::tab`], [`Tabs::tab_mut`]). [`Tabs::new_tab`] and [`Tabs::select`] show one tab at a
 //! time, as a window without a stage does.
+//!
+//! What asks a search or an AI service something, and what opens a tab for an answer, a result or a
+//! link, is in a part of its own (`asking`), with the one rule on what no service is told
+//! ([`Tabs::is_off_limits`]). What of a square can be had elsewhere is in another (`elsewhere`), what
+//! Enter does where the user types in a third (`typed`), and what goes to a service that compares answers
+//! in a fourth (`comparing`).
+
+mod asking;
+mod comparing;
+mod elsewhere;
+mod goes;
+mod typed;
 
 use std::rc::Rc;
 
@@ -21,7 +33,6 @@ use rweb_flow::flow::FindSummary;
 use rweb_runtime::Runtime;
 use rweb_webview::surface::SurfaceGeneration;
 
-use crate::address::Address;
 use crate::ahead::{Ahead, MayGo, NotAhead};
 use crate::bsp::TileRect;
 use crate::closed::{ClosedTab, ClosedTabs};
@@ -29,8 +40,15 @@ use crate::desks::{ContextRefused, Desks, StageEffect, StageMove, StageRefused};
 use crate::embedder::BrowserEmbedder;
 use crate::find::{Searched, StageFind, StageFindEvent, StageHits, StageSearch, StepTo};
 use crate::flight::{FlightDir, flights};
-use crate::tab::{BrowserTab, LoadState, Nav, Revision, Slot};
+use crate::providers::{ComposerInput, ComposerRefused};
+use crate::tab::{BrowserTab, Nav, Revision, Slot};
 use crate::web::{TabKey, WebProfile, WebSurfaces};
+
+pub use asking::{Chip, ChipState, Followed, Launched, NotLaunched, Place};
+pub use comparing::{Quotable, Quotes, ToCompare};
+pub use elsewhere::{Elsewhere, Offer};
+pub use goes::{Extent, Goes, Had};
+pub use typed::{Opens, says_instead};
 
 /// What came of a move ([`Tabs::apply_flying`]).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -56,7 +74,7 @@ impl Moved {
 pub enum Meanwhile {
     /// Its page asks for a permission, and waits until the user answers.
     Asks,
-    /// Its page loads.
+    /// Its page loads, or the service of its conversation answers.
     Loads,
 }
 
@@ -159,7 +177,19 @@ impl Tabs {
         if matches!(mv, StageMove::Reopen { .. }) && self.to_reopen().as_ref() != Some(&mv) {
             return Err(StageRefused::NothingToReopen);
         }
-        let effects = self.desks.apply(mv)?;
+        // Where a link leads can say what its square held: a conversation can have been told of a page that
+        // is locked, and is not locked itself.
+        let off_limits =
+            matches!(&mv, StageMove::OpenLink { from, .. } if self.is_off_limits(*from));
+        let mut effects = self.desks.apply(mv)?;
+        let opened = effects.iter().find_map(|effect| match effect {
+            StageEffect::Opened(tab) | StageEffect::OpenedInBar(tab) => Some(*tab),
+            _ => None,
+        });
+        if let Some(tab) = opened.filter(|tab| off_limits && !self.desks.is_locked(*tab)) {
+            // It is locked before anything loads there.
+            effects.extend(self.desks.apply(StageMove::ToggleLock(tab))?);
+        }
         self.pages.resize_with(self.desks.all().len(), Vec::new);
         let desk = self.desks.current_index();
         let new = || BrowserTab::with_web(self.runtime.clone(), self.web.clone());
@@ -417,8 +447,7 @@ impl Tabs {
         if tab.prompt().is_some() {
             return Some(Meanwhile::Asks);
         }
-        let loads = matches!(tab.load_state(), LoadState::Loading { .. });
-        loads.then_some(Meanwhile::Loads)
+        tab.is_busy().then_some(Meanwhile::Loads)
     }
 
     /// Whether a page of a tab on desk `desk` asks for a permission.
@@ -454,7 +483,14 @@ impl Tabs {
     pub fn may_go(&self, to: MayGo<'_>) -> Result<Ahead, NotAhead> {
         match to {
             MayGo::Typed(text) => {
-                let address = Address::parse(text).map_err(|e| NotAhead::NoAddress(e.0))?;
+                let address = match ComposerInput::parse(text, &[]) {
+                    Ok(ComposerInput::Open(address)) => address,
+                    // Nobody is told of a query before it is asked.
+                    Ok(ComposerInput::Launch(_)) | Err(ComposerRefused::NoProvider) => {
+                        return Err(NotAhead::NoAddress("it is a query".to_owned()));
+                    }
+                    Err(why) => return Err(NotAhead::NoAddress(why.to_string())),
+                };
                 let shown = |tab: &BrowserTab| tab.history().has_shown(&address.origin);
                 if !self.pages.iter().flatten().any(shown) {
                     return Err(NotAhead::NeverShown);
@@ -462,9 +498,9 @@ impl Tabs {
                 let opening = self.runtime.connect_ahead(&address.origin);
                 Ok(Ahead::Connection(opening))
             }
-            MayGo::Link { tab, href } => self.on_screen(tab)?.may_follow(href),
+            MayGo::Link { tab, href } => self.links_of(tab)?.may_follow(href),
             MayGo::InView { tab, href } => {
-                let page = self.on_screen(tab)?;
+                let page = self.links_of(tab)?;
                 if self.desks.current().active() != Some(tab) {
                     return Err(NotAhead::NotActive);
                 }
@@ -474,9 +510,13 @@ impl Tabs {
         }
     }
 
-    /// Tab `tab`, if it is a square on screen: only from there does the user go anywhere.
-    fn on_screen(&self, tab: TabKey) -> Result<&BrowserTab, NotAhead> {
+    /// Tab `tab`, if something may be done ahead of its links: a square on screen, for only from there
+    /// does the user go anywhere, that shows no conversation.
+    fn links_of(&self, tab: TabKey) -> Result<&BrowserTab, NotAhead> {
         let page = self.tab(tab).ok_or(NotAhead::NotShowing)?;
+        if page.conversation().is_some() {
+            return Err(NotAhead::OfAnAnswer);
+        }
         if self.desks.is_on_screen(tab) {
             Ok(page)
         } else {
@@ -543,7 +583,7 @@ mod tests {
         let mut t = tabs();
         t.apply(StageMove::SwitchDesk(1)).unwrap();
         let mut history = crate::history::History::new();
-        history.push(Address::parse("https://a.test/kept").unwrap());
+        history.push(crate::address::Address::parse("https://a.test/kept").unwrap());
         t.closed.keep(ClosedTab {
             history: history.clone(),
             locked: true,

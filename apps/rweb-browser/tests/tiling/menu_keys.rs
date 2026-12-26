@@ -464,7 +464,8 @@ async fn a_row_of_a_tab_leaves_the_keyboard_in_the_bar_unless_it_shows_the_tab(
     h.press(cx, "enter", 1);
     let left = in_bar(&h, cx);
     assert!(left.len() == 1 && left != tabs);
-    assert_eq!(ring(&h, cx), pill_id(left[0]));
+    leave_composer(&h, cx);
+    assert_eq!(ring(&h, cx), "url-field");
 }
 
 /// The keyboard is the document's again after all that is done with menus and with tabs beside it, and its keys

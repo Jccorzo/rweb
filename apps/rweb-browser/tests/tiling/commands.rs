@@ -153,7 +153,7 @@ fn desks(h: &Harness, cx: &mut TestAppContext) -> Desks {
 }
 
 /// Makes the window `width` by `height`.
-fn resize(h: &Harness, cx: &mut TestAppContext, width: f32, height: f32) {
+pub(super) fn resize(h: &Harness, cx: &mut TestAppContext, width: f32, height: f32) {
     cx.simulate_window_resize(h.window, size(px(width), px(height)));
     cx.run_until_parked();
     drawn(h, cx);
@@ -229,13 +229,18 @@ fn the_application_s_menus_are_every_command() {
             ("rweb", "Quit rweb"),
             (
                 "File",
-                "New Tab, Close Tab, Reopen Closed Tab, Next Tab, Previous Tab, -, Open Address"
+                "Search or Ask, New Tab, Close Tab, Reopen Closed Tab, Next Tab, Previous Tab, -, \
+                 Open Address"
             ),
-            ("Edit", "Cut, Copy, Paste, Select All, -, Find"),
+            (
+                "Edit",
+                "Cut, Copy, Paste, Select All, -, \
+                 Ask About the Selection…, Search for the Selection, -, Find"
+            ),
             (
                 "View",
                 "Reload, Stop, -, Go to the Permission Prompt, About This Page, Developer Tools, -, \
-                 Keyboard Shortcuts, Light Look, Dark Look, -, \
+                 Compare the Answers, -, Keyboard Shortcuts, Light Look, Dark Look, -, \
                  Bar at Top, Bar at Left, Bar at Bottom, Bar at Right"
             ),
             ("History", "Back, Forward"),
@@ -314,7 +319,7 @@ async fn the_menu_is_a_short_list_with_fixed_places(cx: &mut TestAppContext) {
             ["top", "left", "bottom", "right"].map(|edge| {
                 let sign = w.find(SharedString::from(format!("command-bar-at-{edge}")));
                 assert_eq!(sign.bounds().size, size(px(24.), px(24.)));
-                sign.selected() == Some(true)
+                sign.checked() == Some(true)
             })
         });
         assert!(!toggle_list(h, cx, LISTS[0]));
@@ -587,7 +592,7 @@ async fn a_row_acts_on_the_field_the_caret_was_in(cx: &mut TestAppContext) {
     h.types(cx, "c");
     let address = field_with_focus(&h, cx);
     let typed = in_field(&h, cx, &address).0;
-    assert_eq!(typed, "http://app.test/draftc");
+    assert_eq!(typed, "c");
     // The address being typed is what is edited then.
     assert!(toggle_list(&h, cx, sheet));
     click_row(&h, cx, "Select All");
@@ -740,7 +745,7 @@ async fn the_shortcuts_reach_the_browser_from_a_field_a_dialog_and_a_web_view(
     sheet_and_desk(&h, cx, "an address");
     assert!(typing(&h, cx, field));
     let address = field_with_focus(&h, cx);
-    assert_eq!(in_field(&h, cx, &address).0, "http://app.test/draftx");
+    assert_eq!(in_field(&h, cx, &address).0, "x");
     left_and_back(&h, cx, one, "an address");
 
     h.press(cx, "secondary-f", 1);
@@ -998,7 +1003,8 @@ impl Places {
                 })
             }
             "find" => finds(h, cx),
-            _ => typing(h, cx, tabs[0]) && holds(cx, "http://app.test/draftx"),
+            // All of it was selected as its field opened.
+            _ => typing(h, cx, tabs[0]) && holds(cx, "x"),
         }
     }
 }
@@ -1393,7 +1399,7 @@ async fn a_command_for_a_page_brings_the_tab_of_an_empty_stage_on_it_first(
     assert!(typing(&h, cx, one));
     h.types(cx, "x");
     let field = field_with_focus(&h, cx);
-    assert_eq!(in_field(&h, cx, &field).0, "http://app.test/tallx");
+    assert_eq!(in_field(&h, cx, &field).0, "x");
     h.press(cx, "escape", 1);
     empties(&h, cx);
     h.press(cx, "secondary-f", 1);
@@ -1462,16 +1468,22 @@ fn walk(h: &Harness, cx: &mut TestAppContext, from: &str) {
         let is_offered = offered(h, cx).iter().any(|c| c.title == command.title);
         assert!(toggle_list(h, cx, LISTS[1]));
         let in_sight = h.frame(cx, |w, _| {
+            let list = w.find(LISTS[1].1).bounds();
             let row = w.try_find(row(command.title));
-            row.is_some_and(|row| row.visible())
+            row.is_some_and(|row| row.visible() && list.contains(&row.bounds().center()))
         });
         if in_sight {
             click_row(h, cx, command.title);
         } else {
             act(h, cx, action);
         }
-        assert_eq!(in_overlay(h, cx), !is_offered, "{}", command.title);
-        h.press(cx, "escape", 1);
+        if h.update(cx, |w, _| w.composer_open()) {
+            // It is left on a desk that was empty.
+            leave_composer(h, cx);
+        } else {
+            assert_eq!(in_overlay(h, cx), !is_offered, "{}", command.title);
+            h.press(cx, "escape", 1);
+        }
         let done = desks(h, cx) != was;
         let brings_back = !in_sight
             && command.title == "Put Square in Bar"
@@ -1599,6 +1611,8 @@ async fn a_command_closes_the_overlay_that_is_open(cx: &mut TestAppContext) {
         open(&h, cx, n);
         h.press(cx, "secondary-2", 1);
         assert_eq!(desks(&h, cx).current_index(), 1);
+        // It is empty, and the composer is there in its place.
+        leave_composer(&h, cx);
         assert!(!in_overlay(&h, cx));
         open(&h, cx, n);
         h.press(cx, "secondary-1", 1);

@@ -1,0 +1,909 @@
+//! What the user asks from the window: queries for searches and AI services, questions in a
+//! conversation, a passage of a page, a link; and the squares that open for what comes of it.
+//!
+//! Nothing here sends anything. What opens has an address or a service, for the window to load or to
+//! ask. Only [`Tabs::ask`], [`Tabs::follow_up`], [`Tabs::retry`] and [`Tabs::ask_to_compare`] give an
+//! [`Ask`], which the window sends, and each of them is something the user does.
+//!
+//! # What no service is told
+//!
+//! - A square is off limits while the user has it locked, and a conversation also while one it was told
+//!   of is ([`Tabs::is_off_limits`]). Nothing of it goes to a service or to a search, and nothing of it
+//!   is read to find that out: whatever would tell of a square asks this first.
+//! - A square the user has a conversation leave out counts like a locked one for whatever else is sent to
+//!   that conversation's service, and so does another conversation that was told of it.
+//! - A service that is reached over the internet gets nothing of a square that the user did not pick for
+//!   that conversation ([`AiConversation::takes_unasked`]). They pick the page that is in it then. To a
+//!   service on this computer a square goes unless they leave it out.
+//! - A passage the user selected is one they picked, by itself and for one question. It waits for that where
+//!   they see it ([`Tabs::have_wait`]). Whether its square goes has nothing to do with it, for a service on
+//!   this computer as for one over the internet: only a lock keeps it back.
+//! - Whether a square goes with a question is one answer ([`ChipState`]), which [`Tabs::chips`] says before
+//!   and by which [`Tabs::follow_up`] reads. What is sent is looked at once more as it is
+//!   ([`Tabs::ask`]).
+//! - A service that is told of a square gets its address without the query, its text, and as its title
+//!   the host and the path, or the first question of a conversation: never what a page calls itself.
+//! - One that compares answers gets what these say, and with that what the pages said that they were told
+//!   of. Where it is over the internet the user reads which of these they did not pick
+//!   ([`Tabs::to_compare`]), and it is asked for what they read and nothing else.
+//!
+//! The lock keeps a square from everybody else. In a conversation that is locked itself the user goes
+//! on asking: its own service said and heard all that is in it, and gets their question, with the other
+//! squares on screen as ever. No other service gets anything of it.
+
+use std::collections::BTreeSet;
+use std::fmt;
+
+use super::{Moved, Tabs};
+use crate::address::{Address, host_and_path};
+use crate::ai::{
+    AiConversation, AiEvent, AiPrompt, Ask, AskRefused, Passage, Piece, one_line, seen,
+};
+use crate::bsp::MAX_STAGE_TILES;
+use crate::desks::{Desk, Desks, StageEffect, StageMove, StageRefused};
+use crate::providers::{
+    AiService, LaunchRefused, LaunchTarget, MAX_LAUNCH_PROVIDERS, MAX_SEARCH_QUERY_BYTES,
+    ProviderClass, ProviderId, ProviderLaunch, ProviderRegistry, SecretLookup,
+};
+use crate::synthesis::{
+    self, ContextRefused, MAX_SEARCHED_CHARS, ScreenSquareSource, Selected, collect_screen_context,
+    select_passage,
+};
+use crate::tab::{BrowserTab, Nav, PageView, Revision};
+use crate::web::TabKey;
+
+// There is a square for each service of a query, and a search takes every selection that is looked for.
+const _: () = assert!(MAX_LAUNCH_PROVIDERS <= MAX_STAGE_TILES);
+const _: () = assert!(MAX_SEARCHED_CHARS * char::MAX_LEN_UTF8 <= MAX_SEARCH_QUERY_BYTES);
+
+/// Where what the user asked for opens. What is for several services takes the stage in every case, and
+/// the squares that were there go to the bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// Beside the active square, or in the active tab while that is blank.
+    Beside,
+    /// In this square, whose own field it was typed in. Only a page gives way there: a conversation
+    /// stays, for the user was told something in it, and one with a service begins only in a blank tab.
+    /// What has no place there opens beside it.
+    Here(TabKey),
+    /// On the first desk that has nothing but a blank tab, or on a new one.
+    FreshDesk,
+}
+
+/// What a query, an address or a conversation opened.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Launched {
+    /// What the window has to carry out, of all the moves it took.
+    pub moved: Moved,
+    /// The tabs it opens in, and what each is to load ([`BrowserTab::open`]) or to ask
+    /// ([`Tabs::ask`]): the conversation is there and empty.
+    pub opens: Vec<(TabKey, LaunchTarget)>,
+}
+
+/// Why nothing was opened. Nothing changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotLaunched {
+    /// One of the services cannot be asked.
+    Service(LaunchRefused),
+    /// The stage has no place for it.
+    Stage(StageRefused),
+    /// It is about a square that is off limits ([`Tabs::is_off_limits`]).
+    Locked,
+    /// What is selected cannot be looked for.
+    Passage(ContextRefused),
+    /// The tab does not show, or not any more, what it was asked about: a conversation, or the results
+    /// of a search.
+    NotThere,
+}
+
+impl fmt::Display for NotLaunched {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Service(why) => why.fmt(f),
+            Self::Stage(why) => why.fmt(f),
+            Self::Locked => f.write_str(
+                "this square is locked, or was told of one that is: nothing of it goes to a service",
+            ),
+            Self::Passage(why) => why.fmt(f),
+            Self::NotThere => f.write_str("the tab shows something else now"),
+        }
+    }
+}
+
+impl std::error::Error for NotLaunched {}
+
+impl From<LaunchRefused> for NotLaunched {
+    fn from(why: LaunchRefused) -> Self {
+        Self::Service(why)
+    }
+}
+
+impl From<StageRefused> for NotLaunched {
+    fn from(why: StageRefused) -> Self {
+        Self::Stage(why)
+    }
+}
+
+impl From<ContextRefused> for NotLaunched {
+    fn from(why: ContextRefused) -> Self {
+        match why {
+            ContextRefused::SquareLocked => Self::Locked,
+            why => Self::Passage(why),
+        }
+    }
+}
+
+/// Where a link opens.
+#[derive(Debug)]
+pub enum Followed {
+    /// In the square that shows it: the navigation to run there.
+    Here(Nav),
+    /// In another square: what the window has to carry out, the last of it that this one loads the link
+    /// ([`StageEffect::Navigate`]).
+    Moved(Moved),
+}
+
+/// What of a square beside a conversation goes with its next question. Of several reasons why nothing does
+/// it is the first here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChipState {
+    /// Its text does.
+    Goes,
+    /// Nothing: the user did not pick the page it shows, and the question goes over the internet.
+    Unpicked,
+    /// Nothing: it is a conversation that was told of a page the user did not pick here, and what it says
+    /// can say what that page did. It can go once they picked that page too.
+    HoldsUnpicked,
+    /// Nothing: the user has the conversation leave it out.
+    Muted,
+    /// Nothing: it is a conversation that was told of a square the user has this one leave out. It goes
+    /// with a question again once that square does, and nothing else brings it back.
+    HoldsMuted,
+    /// Nothing: it is off limits ([`Tabs::is_off_limits`]).
+    Locked,
+    /// Nothing: what it shows has no text the browser reads.
+    NoText,
+}
+
+/// A square beside a conversation, as the conversation's footer names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Chip {
+    /// Its tab.
+    pub tab: TabKey,
+    /// What it shows: what the user picks when they press this.
+    pub of: Piece,
+    /// The title of what it shows ([`BrowserTab::title`]), for the user alone. While another page is on
+    /// its way it names the one that is there.
+    pub title: String,
+    /// The host of the page it shows, unless the title begins with it as an address does: that of an HTML
+    /// page is whatever the page says.
+    pub host: Option<String>,
+    /// What of it goes with a question.
+    pub state: ChipState,
+    /// The service has the text of what it shows from before, and gets that again with every question.
+    pub had: bool,
+}
+
+/// Whether the user has square `reader` leave out `square`, wherever the two are and also when that one
+/// was closed. That is of its text as a whole, and of no passage they select there.
+pub(super) fn leaves_out(desks: &Desks, reader: TabKey, square: TabKey) -> bool {
+    let reader = desks.all().iter().find_map(|desk| desk.meta(reader));
+    reader.is_some_and(|meta| meta.muted_context.contains(&square))
+}
+
+impl Tabs {
+    // --- What no service is told ---------------------------------------------------------------
+
+    /// Whether nothing of what tab `tab` shows goes to a service: the user locked it, or it shows a
+    /// conversation that was told of a square they locked, on whatever desk that is, and also when it
+    /// was closed since. Every way from a square to a service or a search asks this, before anything of
+    /// the square is read.
+    pub fn is_off_limits(&self, tab: TabKey) -> bool {
+        let mut held = self.held_by(tab).into_iter();
+        held.any(|square| self.desks.is_locked(square))
+    }
+
+    /// The tabs whose text can be in what `tab` shows: its own, and those a conversation was told of.
+    fn held_by(&self, tab: TabKey) -> BTreeSet<TabKey> {
+        let mut held = BTreeSet::from([tab]);
+        let conversation = self.tab(tab).and_then(BrowserTab::conversation);
+        held.extend(conversation.into_iter().flat_map(AiConversation::squares));
+        held
+    }
+
+    /// The other squares on screen, for the one of tab `reader`: none while its desk is not in front.
+    fn beside(&self, reader: TabKey) -> Vec<TabKey> {
+        if self.desks.current().index_of(reader).is_none() {
+            return Vec::new();
+        }
+        let mut squares = self.desks.on_screen();
+        squares.retain(|square| *square != reader);
+        squares
+    }
+
+    /// What a service is told that `tab` is called. Never [`BrowserTab::title`]: that has the query of
+    /// the address in it, which can hold what signs the user in, or is what an HTML page says.
+    fn told_title(&self, tab: TabKey) -> String {
+        let Some(page) = self.tab(tab) else {
+            return String::new();
+        };
+        if let Some(conversation) = page.conversation() {
+            let service = || conversation.provider().name();
+            return conversation.query().unwrap_or_else(service).to_owned();
+        }
+        let address = page.shown_address();
+        address.map_or_else(String::new, |address| {
+            host_and_path(&address.url()).to_owned()
+        })
+    }
+
+    /// Square `tab` as a service is told of it. `text` is what was read of its page; a conversation is read
+    /// later, when nothing it was told of is locked or left out either
+    /// ([`ScreenSquareSource::conversation`]).
+    fn source(&self, tab: TabKey, text: String) -> ScreenSquareSource<'_> {
+        let title = self.told_title(tab);
+        let source = match self.tab(tab).and_then(BrowserTab::conversation) {
+            Some(conversation) => ScreenSquareSource::conversation(tab, title, conversation),
+            None => ScreenSquareSource::new(tab, title, self.url_of(tab), move || text.clone()),
+        };
+        source.locked(|square| self.desks.is_locked(square))
+    }
+
+    /// The whole address of the page that square `tab` shows, or nothing. It is not for a service: it has
+    /// the query.
+    fn url_of(&self, tab: TabKey) -> String {
+        let address = self.tab(tab).and_then(BrowserTab::shown_address);
+        address.map(|address| address.url()).unwrap_or_default()
+    }
+
+    /// What square `tab` shows, as the user picks it for a conversation.
+    pub(super) fn shows(&self, tab: TabKey) -> Piece {
+        match self.tab(tab).and_then(BrowserTab::conversation) {
+            Some(_) => Piece::conversation(tab),
+            None => Piece::page(tab, self.url_of(tab)),
+        }
+    }
+
+    // --- What goes with a question -------------------------------------------------------------
+
+    /// What of square `square` goes with the next question in the conversation of tab `reader`: the one
+    /// answer to that. It goes by what kind of thing is in the square and what the user said of it, and
+    /// reads nothing.
+    fn stands(&self, reader: TabKey, square: TabKey) -> ChipState {
+        let asks = self.tab(reader).and_then(BrowserTab::conversation);
+        let (Some(asks), Some(shows)) = (asks, self.tab(square)) else {
+            // Nobody asks there, or there is no such square.
+            return ChipState::Unpicked;
+        };
+        let left_out = |square| leaves_out(&self.desks, reader, square);
+        let another = shows.conversation();
+        if self.is_off_limits(square) {
+            ChipState::Locked
+        } else if left_out(square) {
+            ChipState::Muted
+        } else if self.held_by(square).into_iter().any(left_out) {
+            ChipState::HoldsMuted
+        } else if another.is_some_and(|another| !asks.may_be_told(reader, another.told())) {
+            ChipState::HoldsUnpicked
+        } else if !shows.may_have_text() {
+            ChipState::NoText
+        } else if !asks.may_be_told(reader, [&self.shows(square)]) {
+            ChipState::Unpicked
+        } else {
+            ChipState::Goes
+        }
+    }
+
+    /// The user pressed `chip` below the conversation of tab `reader`, one of [`Tabs::chips`] as they saw it:
+    /// what it said goes with the questions there does not any more, and what it said does not goes from now
+    /// on. What they pick is the page it named, and not one that the square shows meanwhile. Taking a square
+    /// out takes out every page of it, also for a question that waits with the text of one. Nothing comes of
+    /// a chip that says why nothing of its square can go.
+    pub fn press_chip(&mut self, reader: TabKey, chip: &Chip) {
+        let square = chip.tab;
+        let asks = self.tab(reader).and_then(BrowserTab::conversation);
+        let Some(asks) = asks.filter(|_| self.beside(reader).contains(&square)) else {
+            return;
+        };
+        let picks = match chip.state {
+            ChipState::Goes => false,
+            ChipState::Unpicked | ChipState::Muted => true,
+            ChipState::Locked
+            | ChipState::HoldsMuted
+            | ChipState::HoldsUnpicked
+            | ChipState::NoText => return,
+        };
+        // One that does not go unless it is picked need not be left out as well.
+        let has_to_be_picked = !asks.takes_unasked();
+        let is_left_out = leaves_out(&self.desks, reader, square);
+        let is_to_be = !picks && (is_left_out || !has_to_be_picked);
+        if is_left_out != is_to_be {
+            // Both are on the desk in front.
+            let _ = self.apply(StageMove::ToggleContext { reader, square });
+        }
+        let asks = self.tab_mut(reader).and_then(BrowserTab::conversation_mut);
+        match asks.filter(|_| has_to_be_picked) {
+            Some(asks) if picks => asks.pick(chip.of.clone()),
+            Some(asks) => asks.unpick(square),
+            None => {}
+        }
+    }
+
+    // --- Questions and answers -----------------------------------------------------------------
+
+    /// Asks `prompt` in the conversation of tab `tab`, as the user's next question: what the window has
+    /// to send. Refused when text of a square goes with it, or waits in the conversation for a service
+    /// that never had it, that the user locked ([`AiConversation::ask`]) or left out here, or that they had
+    /// to pick for it and did not. Of a passage only the lock is asked: the user asks about just that.
+    pub fn ask(
+        &mut self,
+        tab: TabKey,
+        prompt: AiPrompt,
+        secrets: &dyn SecretLookup,
+    ) -> Result<Ask, AskRefused> {
+        self.talk(tab, |conversation, desks| {
+            let left_out = |square| leaves_out(desks, tab, square);
+            match conversation.may_be_asked(tab, Some(&prompt), &left_out) {
+                true => conversation.ask(prompt, secrets, &|square| desks.is_locked(square)),
+                false => Err(AskRefused::Locked),
+            }
+        })
+    }
+
+    /// Asks the last question in tab `tab` again, to which no whole answer came ([`AiConversation::retry`]):
+    /// what the window has to send. Refused as [`Tabs::ask`] is.
+    pub fn retry(&mut self, tab: TabKey, secrets: &dyn SecretLookup) -> Result<Ask, AskRefused> {
+        self.talk(tab, |conversation, desks| {
+            let left_out = |square| leaves_out(desks, tab, square);
+            match conversation.may_be_asked(tab, None, &left_out) {
+                true => conversation.retry(secrets, &|square| desks.is_locked(square)),
+                false => Err(AskRefused::Locked),
+            }
+        })
+    }
+
+    /// Has `say` ask something in the conversation of tab `tab`, with the desks that say what is kept from
+    /// its service.
+    fn talk(
+        &mut self,
+        tab: TabKey,
+        say: impl FnOnce(&mut AiConversation, &Desks) -> Result<Ask, AskRefused>,
+    ) -> Result<Ask, AskRefused> {
+        let Self { desks, pages, .. } = self;
+        let at = desks.find(tab);
+        let page = at.and_then(|(desk, index)| pages.get_mut(desk)?.get_mut(index));
+        let conversation = page.and_then(BrowserTab::conversation_mut);
+        say(conversation.ok_or(AskRefused::NoConversation)?, desks)
+    }
+
+    /// Asks `text` in the conversation of tab `tab`, with the text of the other squares on screen that go
+    /// with it, and about the passage that waits there ([`Tabs::have_wait`]), which goes with this one
+    /// question: what the window has to send, and the squares that had no text to go along, with what they
+    /// showed then ([`Tabs::chips`]). No other square is read. A passage that may not go now stays where it
+    /// is, and the question goes without it. With no text it is asked what the passage says
+    /// ([`Passage::asked`]).
+    pub fn follow_up(
+        &mut self,
+        tab: TabKey,
+        text: &str,
+        secrets: &dyn SecretLookup,
+    ) -> Result<(Ask, Vec<(TabKey, Revision)>), AskRefused> {
+        let page = self.tab(tab);
+        if page.and_then(BrowserTab::conversation).is_none() {
+            return Err(AskRefused::NoConversation);
+        }
+        let passage = self.passage_that_waits(tab);
+        let passage = passage.filter(|(_, state)| *state == ChipState::Goes);
+        let passage = passage.map(|(passage, _)| passage.clone());
+        // Nothing is read for no question.
+        if passage.is_none() && seen(text).trim().is_empty() {
+            return Err(AskRefused::Nothing);
+        }
+        // A square that has no text goes on the list of those: there is nothing to read of it.
+        let mut read = Vec::new();
+        for square in self.beside(tab) {
+            let text = match self.stands(tab, square) {
+                ChipState::Goes => self
+                    .read_square(Some(tab), square)
+                    .ok()
+                    .map(|page| match page.render() {
+                        PageView::Page { output, .. } => synthesis::page_text(&output),
+                        _ => String::new(),
+                    }),
+                ChipState::NoText => Some(String::new()),
+                _ => None,
+            };
+            read.extend(text.map(|text| (square, text)));
+        }
+        let sources = read.into_iter().map(|(square, text)| {
+            let source = self.source(square, text);
+            source.muted(|square| leaves_out(&self.desks, tab, square))
+        });
+        let sources: Vec<_> = sources.collect();
+        let context = collect_screen_context(tab, &sources);
+        drop(sources);
+        let unread = context.unread.into_iter();
+        let unread = unread.filter_map(|square| Some((square, self.tab(square)?.revision())));
+        let unread = unread.collect();
+        let is_about_it = passage.is_some();
+        let prompt = match passage {
+            Some(passage) => passage.asked(text),
+            None => AiPrompt::new(text),
+        };
+        let asked = self.ask(tab, prompt.with(context.sources), secrets);
+        // Without a key the conversation has the question too, and its passage.
+        let is_taken = matches!(asked, Ok(_) | Err(AskRefused::Unconfigured(_)));
+        if is_about_it && is_taken {
+            self.have_wait(tab, None);
+        }
+        Ok((asked?, unread))
+    }
+
+    /// Stops the answer under way in the conversation of tab `tab`: what had come of it stays.
+    pub fn stop_answer(&mut self, tab: TabKey) {
+        if let Some(conversation) = self.tab_mut(tab).and_then(BrowserTab::conversation_mut) {
+            conversation.stop();
+        }
+    }
+
+    /// Gives the conversation of tab `tab`, on whatever desk it is, what the stream of its answer
+    /// brought. Returns whether it takes more: not once the tab was closed, or shows something else, or
+    /// the answer is over or overtaken. The window drops the stream then, which ends its request.
+    pub fn apply_answer(&mut self, tab: TabKey, event: AiEvent) -> bool {
+        let conversation = self.tab_mut(tab).and_then(BrowserTab::conversation_mut);
+        conversation.is_some_and(|conversation| conversation.apply(event))
+    }
+
+    /// The other squares on screen, and what of each goes with the next question in the conversation of
+    /// tab `reader`. No text is read for this. `unread` is what the last [`Tabs::follow_up`] found no text
+    /// in: a square of these has none as long as it shows the same.
+    pub fn chips(&self, reader: TabKey, unread: &[(TabKey, Revision)]) -> Vec<Chip> {
+        let conversation = self.tab(reader).and_then(BrowserTab::conversation);
+        let Some(conversation) = conversation else {
+            return Vec::new();
+        };
+        let had = conversation.had().flat_map(|prompt| &prompt.sources);
+        let had: Vec<&Piece> = had.filter_map(|source| source.of.as_ref()).collect();
+        let chip = |tab| {
+            let page = self.tab(tab)?;
+            let state = match self.stands(reader, tab) {
+                ChipState::Goes if unread.contains(&(tab, page.revision())) => ChipState::NoText,
+                state => state,
+            };
+            let title = page.content_title();
+            let address = page.shown_address();
+            let host = address.as_ref().map(Address::host).filter(|host| {
+                let behind = title.strip_prefix(host);
+                !behind.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            });
+            let of = self.shows(tab);
+            Some(Chip {
+                tab,
+                host: host.map(str::to_owned),
+                title,
+                state,
+                had: had.contains(&&of),
+                of,
+            })
+        };
+        self.beside(reader).into_iter().filter_map(chip).collect()
+    }
+
+    /// The conversation of tab `tab`, when it takes another question now, and why not.
+    pub(super) fn takes(&self, tab: TabKey) -> Result<&AiConversation, AskRefused> {
+        let conversation = self.tab(tab).and_then(BrowserTab::conversation);
+        let conversation = conversation.ok_or(AskRefused::NoConversation)?;
+        let nothing = std::iter::empty();
+        conversation.takes(nothing, &|square| self.desks.is_locked(square))?;
+        let left_out = |square| leaves_out(&self.desks, tab, square);
+        match conversation.may_be_asked(tab, None, &left_out) {
+            true => Ok(conversation),
+            false => Err(AskRefused::Locked),
+        }
+    }
+
+    // --- A passage -----------------------------------------------------------------------------
+
+    /// The passage the user selected in square `tab`, to be asked about. `quote` reads the selection, and
+    /// is called only when the square is on screen and not off limits.
+    pub fn passage(
+        &self,
+        tab: TabKey,
+        quote: impl FnOnce() -> String,
+    ) -> Result<Passage, ContextRefused> {
+        let quote = self.selection(tab, quote)?;
+        select_passage(&self.source(tab, String::new()), &quote)
+    }
+
+    /// What `quote` reads of what is selected in square `tab`, if anything may be told of that.
+    fn selection<T>(&self, tab: TabKey, quote: impl FnOnce() -> T) -> Result<T, ContextRefused> {
+        if self.is_off_limits(tab) {
+            return Err(ContextRefused::SquareLocked);
+        }
+        let may = self.desks.may_read(None, tab);
+        may.map_err(|_| ContextRefused::NotOnScreen)?;
+        Ok(quote())
+    }
+
+    /// What can be done with the text the user selected in square `tab`. `quote` reads the selection, or
+    /// gives nothing for one that is longer than anybody would look for, and is called as for the passage
+    /// itself ([`Tabs::passage`]): of a square that is off limits nobody is told even how long it is.
+    pub fn selected(&self, tab: TabKey, quote: impl FnOnce() -> Option<String>) -> Selected {
+        match self.selection(tab, quote) {
+            Ok(Some(quote)) => Selected::of(&quote),
+            Ok(None) => Selected::Long,
+            Err(_) => Selected::TooShort,
+        }
+    }
+
+    /// Has `passage` wait in the conversation of tab `tab` for the user's next question there, in the place
+    /// of the one that does, or takes that out. Nothing goes to a service before they ask.
+    pub fn have_wait(&mut self, tab: TabKey, passage: Option<Passage>) {
+        if let Some(conversation) = self.tab_mut(tab).and_then(BrowserTab::conversation_mut) {
+            conversation.have_wait(passage);
+        }
+    }
+
+    /// The passage that waits in the conversation of tab `tab`, and whether it goes with the next question:
+    /// it does, whatever goes of its square, unless that is locked or, for a passage of a conversation,
+    /// a square that one was told of. It is one of [`ChipState::Goes`] and [`ChipState::Locked`].
+    pub fn passage_that_waits(&self, tab: TabKey) -> Option<(&Passage, ChipState)> {
+        let passage = self.tab(tab)?.conversation()?.passage()?;
+        let is_locked = passage.squares().any(|square| self.desks.is_locked(square));
+        let state = if is_locked {
+            ChipState::Locked
+        } else {
+            ChipState::Goes
+        };
+        Some((passage, state))
+    }
+
+    /// Looks for what the user selected in square `tab` with their web search, in a square beside it. As
+    /// for a question about it ([`Tabs::passage`]), nothing of a square off limits is looked for.
+    pub fn search_passage(
+        &mut self,
+        tab: TabKey,
+        quote: impl FnOnce() -> String,
+        registry: &ProviderRegistry,
+    ) -> Result<Launched, NotLaunched> {
+        // All of it is what to look for: a prefix in it names no service.
+        let query = synthesis::searched(&self.selection(tab, quote)?)?;
+        let target = registry.target(registry.search(), &query)?;
+        Ok(self.open_beside(tab, target)?)
+    }
+
+    /// Where a question about a passage of square `source` is asked, and with which service: in the first
+    /// other conversation on screen that takes a question, else in a new one (`None`) with the service the
+    /// user has for that. Whether that one leaves the square out does not matter to a passage of it. One that
+    /// is answering is passed over, for another question would stop the answer the user waits for. `None`
+    /// when nothing of the square goes to a service. A button that offers it and what the button does ask
+    /// the same.
+    pub fn ask_place(
+        &self,
+        source: TabKey,
+        registry: &ProviderRegistry,
+    ) -> Option<(Option<TabKey>, ProviderId)> {
+        if self.is_off_limits(source) || self.desks.may_read(None, source).is_err() {
+            return None;
+        }
+        let takes = |tab: TabKey| {
+            let conversation = self.takes(tab).ok()?;
+            let is_free = conversation.exchange().streaming().is_none();
+            let takes = is_free && !self.is_off_limits(tab);
+            takes.then_some((Some(tab), conversation.provider()))
+        };
+        let there = self.beside(source).into_iter().find_map(takes);
+        there.or_else(|| Some((None, registry.get(registry.ai())?.ai()?.id())))
+    }
+
+    // --- Opening -------------------------------------------------------------------------------
+
+    /// Opens a square for each service of `launch`, at `place`: a search's results, or an empty
+    /// conversation that the query is to be asked in. A blank tab that is there is used, or closed when
+    /// another took its place; no other tab is closed. When one of the services cannot be asked, or
+    /// there can be no more desks, nothing changes. A search looks for a query of several lines on one.
+    pub fn launch(
+        &mut self,
+        launch: &ProviderLaunch,
+        place: Place,
+        registry: &ProviderRegistry,
+    ) -> Result<Launched, NotLaunched> {
+        let targets = launch.providers().iter();
+        let targets = targets.map(|id| match id.class() {
+            ProviderClass::Web => registry.target(*id, &one_line(launch.query())),
+            ProviderClass::CloudAi | ProviderClass::LocalAi => registry.target(*id, launch.query()),
+        });
+        Ok(self.open_all(targets.collect::<Result<_, _>>()?, place)?)
+    }
+
+    /// Opens `address` at `place`, as the user typed it.
+    pub fn open(&mut self, address: Address, place: Place) -> Result<Launched, NotLaunched> {
+        Ok(self.open_all(vec![LaunchTarget::Results(address)], place)?)
+    }
+
+    /// Runs the query of the search whose results tab `tab` shows with another web search, `id`, in the
+    /// same square.
+    pub fn search_again(
+        &mut self,
+        tab: TabKey,
+        id: ProviderId,
+        registry: &ProviderRegistry,
+    ) -> Result<Launched, NotLaunched> {
+        if self.is_off_limits(tab) {
+            return Err(NotLaunched::Locked);
+        }
+        if id.class() != ProviderClass::Web {
+            return Err(LaunchRefused::NotOffered(id).into());
+        }
+        let address = self.tab(tab).and_then(BrowserTab::address);
+        let results = address.and_then(|address| registry.search_of(address));
+        let (_, query) = results.ok_or(NotLaunched::NotThere)?;
+        let target = registry.target(id, &query)?;
+        Ok(self.open_all(vec![target], Place::Here(tab))?)
+    }
+
+    /// Opens an empty conversation with `service` in a square beside the one of tab `about`, or beside
+    /// the active one. It leaves out what `about` leaves out. Refused when that is off limits: what the
+    /// user asks beside it is about it.
+    pub fn open_ai_beside(
+        &mut self,
+        about: Option<TabKey>,
+        service: AiService,
+    ) -> Result<Launched, NotLaunched> {
+        let target = LaunchTarget::Ask(service);
+        let Some(about) = about else {
+            return Ok(self.open_all(vec![target], Place::Beside)?);
+        };
+        if self.is_off_limits(about) {
+            return Err(NotLaunched::Locked);
+        }
+        self.open_after(about, target)
+    }
+
+    /// Opens an empty conversation with the service of the one in tab `tab`, in a square beside it, for
+    /// when that one takes no more questions. It begins anew: it leaves out what that one leaves out, and
+    /// that one too, until the user has it take that in ([`Tabs::press_chip`]). What the user picked for that
+    /// one is not picked for this. The passage that waits for the next question goes over to it. `tab` may be
+    /// of a conversation that is off limits.
+    pub fn start_another(&mut self, tab: TabKey) -> Result<Launched, NotLaunched> {
+        let conversation = self.tab(tab).and_then(BrowserTab::conversation);
+        let service = conversation.ok_or(NotLaunched::NotThere)?.service().clone();
+        let mut launched = self.open_after(tab, LaunchTarget::Ask(service))?;
+        for (reader, _) in &launched.opens {
+            let leave_out = StageMove::ToggleContext {
+                reader: *reader,
+                square: tab,
+            };
+            self.go_on(leave_out, &mut launched.moved)?;
+            let asked_in = self.tab_mut(tab).and_then(BrowserTab::conversation_mut);
+            let waits = asked_in.and_then(|conversation| conversation.have_wait(None));
+            self.have_wait(*reader, waits);
+        }
+        Ok(launched)
+    }
+
+    /// The question the conversation of tab `tab` began with, to be asked of another service
+    /// ([`Tabs::open_ai_beside`], then [`Tabs::ask`]): the user's words and the passage they are about,
+    /// without the text of other squares that went with it. `None` for one that is off limits, as it is while
+    /// the square of the passage is locked.
+    pub fn same_question(&self, tab: TabKey) -> Option<AiPrompt> {
+        if self.is_off_limits(tab) {
+            return None;
+        }
+        let first = self.tab(tab)?.conversation()?.first()?;
+        Some(AiPrompt {
+            sources: Vec::new(),
+            ..first.clone()
+        })
+    }
+
+    /// Opens `target` for `tab`, in a square of its own beside it, which leaves out what it leaves out.
+    fn open_after(&mut self, tab: TabKey, target: LaunchTarget) -> Result<Launched, NotLaunched> {
+        let launched = self.open_beside(tab, target)?;
+        for (opened, _) in &launched.opens {
+            // Both are there: the one was just opened beside the other.
+            let _ = self.desks.leave_out_as(tab, *opened);
+        }
+        Ok(launched)
+    }
+
+    /// Opens `target` in a square of its own beside the one of tab `tab`.
+    fn open_beside(&mut self, tab: TabKey, target: LaunchTarget) -> Result<Launched, StageRefused> {
+        let mut moved = Moved::default();
+        let opened = self.square_beside(Some(tab), &mut moved)?;
+        Ok(self.launched(moved, opened, vec![target]))
+    }
+
+    /// Opens `targets` at `place`, each in a tab of its own.
+    fn open_all(
+        &mut self,
+        targets: Vec<LaunchTarget>,
+        place: Place,
+    ) -> Result<Launched, StageRefused> {
+        let mut moved = Moved::default();
+        if place == Place::FreshDesk {
+            let mut desks = self.desks.all().iter();
+            let fresh = desks.position(|desk| self.is_fresh(desk));
+            let to_it = fresh.map_or(StageMove::AddDesk, StageMove::SwitchDesk);
+            self.go_on(to_it, &mut moved)?;
+        }
+        let opened = match &targets[..] {
+            [target] => self.square_for(target, place, &mut moved)?,
+            _ => self.squares_in_place(targets.len(), &mut moved)?,
+        };
+        Ok(self.launched(moved, opened, targets))
+    }
+
+    /// `targets` open in the tabs `opened`, which were made ready for them.
+    fn launched(
+        &mut self,
+        moved: Moved,
+        opened: Vec<TabKey>,
+        targets: Vec<LaunchTarget>,
+    ) -> Launched {
+        let opens: Vec<_> = opened.into_iter().zip(targets).collect();
+        for (tab, target) in &opens {
+            if let (LaunchTarget::Ask(service), Some(page)) = (target, self.tab_mut(*tab)) {
+                // It does: the tab is a blank one.
+                page.begin_conversation(service.clone());
+            }
+        }
+        Launched { moved, opens }
+    }
+
+    /// The tab that one target opens in at `place`, when what it shows gives way to it: see [`Place`].
+    /// `is_page`: it is one, and no conversation. Else it opens in a new square.
+    pub(super) fn gives_way(&self, place: Place, is_page: bool) -> Option<TabKey> {
+        let here = match place {
+            Place::Here(tab) => Some(tab),
+            Place::Beside | Place::FreshDesk => None,
+        };
+        let there = here.or(self.desks.current().active())?;
+        let shows = self.tab(there)?;
+        let of_page = here.is_some() && shows.conversation().is_none();
+        (shows.is_blank() || of_page && is_page).then_some(there)
+    }
+
+    /// The square one target opens in: see [`Place`].
+    fn square_for(
+        &mut self,
+        target: &LaunchTarget,
+        place: Place,
+        moved: &mut Moved,
+    ) -> Result<Vec<TabKey>, StageRefused> {
+        let here = match place {
+            Place::Here(tab) => Some(tab),
+            Place::Beside | Place::FreshDesk => None,
+        };
+        let is_page = matches!(target, LaunchTarget::Results(_));
+        let Some(tab) = self.gives_way(place, is_page) else {
+            return self.square_beside(here, moved);
+        };
+        // The active tab is in the bar while the stage is empty; what was typed was typed in a square.
+        let to_it = match here {
+            Some(tab) => StageMove::Focus(tab),
+            None => self.desks.to_show(tab),
+        };
+        self.go_on(to_it, moved)?;
+        Ok(vec![tab])
+    }
+
+    /// A new square beside square `beside`, or the active one. On a full stage it takes the place of the
+    /// one that has been there for longest, which is neither of these.
+    fn square_beside(
+        &mut self,
+        beside: Option<TabKey>,
+        moved: &mut Moved,
+    ) -> Result<Vec<TabKey>, StageRefused> {
+        self.go_on(StageMove::Open { beside }, moved)
+    }
+
+    /// `n` new squares in place of those on the stage. Of these a blank one is closed, or an empty tab
+    /// would be left in the bar each time.
+    fn squares_in_place(
+        &mut self,
+        n: usize,
+        moved: &mut Moved,
+    ) -> Result<Vec<TabKey>, StageRefused> {
+        let desk = self.desks.current();
+        let mut blank = BTreeSet::from_iter(desk.squares().into_iter().chain(desk.active()));
+        blank.retain(|tab| self.tab(*tab).is_some_and(BrowserTab::is_blank));
+        let opened = self.go_on(StageMove::OpenGroup(n), moved)?;
+        for tab in &blank {
+            self.go_on(StageMove::Close(*tab), moved)?;
+        }
+        // There is nothing left of them to fly to the bar.
+        moved.flights.retain(|(tab, _)| !blank.contains(tab));
+        Ok(opened)
+    }
+
+    /// Whether `desk` has nothing but a blank tab, if that.
+    pub(super) fn is_fresh(&self, desk: &Desk) -> bool {
+        let blank = |tab| self.tab(tab).is_some_and(BrowserTab::is_blank);
+        desk.len() <= 1 && desk.tabs().all(blank)
+    }
+
+    /// Makes the next move of several, and adds what comes of it to `moved`: the tabs it opened.
+    fn go_on(&mut self, mv: StageMove, moved: &mut Moved) -> Result<Vec<TabKey>, StageRefused> {
+        let next = self.apply_flying(mv)?;
+        let opened = next.effects.iter().filter_map(|effect| match effect {
+            StageEffect::Opened(tab) => Some(*tab),
+            _ => None,
+        });
+        let opened = opened.collect();
+        moved.effects.extend(next.effects);
+        moved.flights.extend(next.flights);
+        Ok(opened)
+    }
+
+    // --- Links ---------------------------------------------------------------------------------
+
+    /// Follows link `href` of what square `tab` shows. `split`: the user wants it in a square of its own.
+    ///
+    /// | The square shows | The link | It opens |
+    /// |---|---|---|
+    /// | results of a search | more results of that search | in the same square, or with `split` in a new one |
+    /// | results of a search | anything else | beside them, where the last one did, or with `split` in a new one ([`StageMove::OpenSearchResult`]) |
+    /// | a conversation | anything | in a new square beside it, as the link of a site nobody knows ([`BrowserTab::read_link`]) |
+    /// | any other page | anything | in the same square, or with `split` in a new one beside it |
+    ///
+    /// With `split` the square stays the active one: the user goes on reading in it, and looks at the other
+    /// when they want to.
+    ///
+    /// Where it leads can say what the square held. So when the square is off limits, another one that it
+    /// opens in is locked too, before anything loads there.
+    ///
+    /// When the link leads nowhere, or out of the browser, that is what comes back, for the user to read.
+    pub fn follow(
+        &mut self,
+        tab: TabKey,
+        href: &str,
+        split: bool,
+        registry: &ProviderRegistry,
+    ) -> Result<Followed, String> {
+        let off_limits = self.is_off_limits(tab);
+        let page = self.tab_mut(tab).ok_or("the tab is closed")?;
+        let search_at = |address: &Address| registry.search_of(address).map(|(id, _)| id);
+        let search = page.address().and_then(search_at);
+        if search.is_none() && !split && page.conversation().is_none() {
+            return page.follow_link(href).map(Followed::Here);
+        }
+        let link = page.read_link(href)?;
+        if search.is_some() && !split && search_at(&link.address) == search {
+            return page.follow_link(href).map(Followed::Here);
+        }
+        let mv = match search {
+            Some(_) => StageMove::OpenSearchResult {
+                search: tab,
+                link: link.clone(),
+                force_split: split,
+            },
+            None => StageMove::Open { beside: Some(tab) },
+        };
+        let mut moved = Moved::default();
+        let refused = |why: StageRefused| why.to_string();
+        let opened = self.go_on(mv, &mut moved).map_err(refused)?;
+        // The square it opens in, a new one or the one of the last result, loads it at the very end.
+        let mut to = opened.first().copied();
+        moved.effects.retain(|effect| match effect {
+            StageEffect::Navigate { tab, .. } => {
+                to = Some(*tab);
+                false
+            }
+            _ => true,
+        });
+        if split {
+            // It is a square still: what opens beside one docks another, if any.
+            let stays = StageMove::Focus(tab);
+            self.go_on(stays, &mut moved).map_err(refused)?;
+        }
+        if let Some(tab) = to {
+            if off_limits && !self.desks.is_locked(tab) {
+                let lock = StageMove::ToggleLock(tab);
+                self.go_on(lock, &mut moved).map_err(refused)?;
+            }
+            moved.effects.push(StageEffect::Navigate { tab, link });
+        }
+        Ok(Followed::Moved(moved))
+    }
+}

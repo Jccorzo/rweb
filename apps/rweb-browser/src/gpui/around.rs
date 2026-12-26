@@ -4,9 +4,10 @@
 
 use gpui_kit::{App, Context, FocusHandle, Focusable as _, Keystroke, Window};
 
-use super::BrowserWindow;
+use super::asking::Question;
 use super::keys::{Once, is_pressed};
 use super::overlays::Held;
+use super::{BrowserWindow, TabUi};
 use crate::around::{Part, Step, after_one_went};
 use crate::desks::StageMove;
 use crate::tab::Slot;
@@ -26,7 +27,12 @@ impl BrowserWindow {
         if self.find_focus.contains_focused(window, cx) {
             return Part::Find;
         }
+        let below = |ui: &TabUi| {
+            let question = ui.question.as_ref();
+            question.is_some_and(|q| q.around.contains_focused(window, cx))
+        };
         match ui {
+            Some(ui) if below(ui) => Part::Question,
             Some(ui) if ui.prompt_focus.iter().any(|f| f.is_focused(window)) => Part::Prompt,
             Some(ui) if ui.square_focus.contains_focused(window, cx) => Part::Header,
             _ => Part::Bar,
@@ -34,8 +40,8 @@ impl BrowserWindow {
     }
 
     /// Gives the focus to the next part of the window, or to the one before it unless it goes `forward`:
-    /// the page, "Deny" of what the page asks for, the address, find, or the active tab in the bar. As a
-    /// command does, it closes the overlay that is open first, and goes on from where the focus is without
+    /// the page, "Deny" of what the page asks for, the address, find, the active tab in the bar, or the field
+    /// for the next question of a conversation. As a command does, it closes the overlay that is open first, and goes on from where the focus is without
     /// one. While something is dragged it does nothing.
     pub(super) fn go_round(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.drag.is_moving() {
@@ -48,21 +54,46 @@ impl BrowserWindow {
             Part::Find => self.find_is_open(),
             Part::Prompt => self.asks(),
             Part::Bar => true,
+            Part::Question => self.question_in_front().is_some(),
         });
         let (Some(next), Some(ui)) = (next, self.ui.get(&self.active_id())) else {
             return;
         };
         let to = match next {
-            Part::Page => return self.back_to_page(window, cx),
+            Part::Page => return self.go_to_page(window, cx),
             Part::Find => self.find_input.focus_handle(cx),
             Part::Prompt => ui.prompt_focus[0].clone(),
             Part::Header if self.active().typing().is_text() => ui.url.focus_handle(cx),
             Part::Header => ui.address_focus.clone(),
             Part::Bar => ui.pill_focus.clone(),
+            Part::Question => match &ui.question {
+                Some(question) => question.field.focus_handle(cx),
+                None => return,
+            },
         };
         self.release_native_focus();
         self.focus_is_placed();
         self.take_focus(&to, window, cx);
+        cx.notify();
+    }
+
+    /// The field for the next question, while the active square shows a conversation.
+    fn question_in_front(&self) -> Option<&Question> {
+        self.ui.get(&self.front()?)?.question.as_ref()
+    }
+
+    /// Gives the keyboard to the page of the active square. In a conversation that is what was said, though
+    /// the field below had it there last.
+    fn go_to_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.front().filter(|_| self.question_in_front().is_some());
+        let said = id.and_then(|id| Some((id, self.ui.get(&id)?.document.focus_handle(cx))));
+        let Some((id, said)) = said else {
+            return self.back_to_page(window, cx);
+        };
+        self.focus_is_placed();
+        self.end_typing(id);
+        self.release_native_focus();
+        self.take_focus(&said, window, cx);
         cx.notify();
     }
 
@@ -86,13 +117,14 @@ impl BrowserWindow {
     }
 
     /// Escape was pressed with nothing open: whether something of the browser's had the focus. The page of
-    /// the active square has it then, and nothing was pressed or answered.
+    /// the active square has it then, and nothing was pressed, answered or asked.
     pub(super) fn leave_chrome(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let leaves = self.part_with_focus(window, cx) != Part::Page;
-        if leaves {
-            self.back_to_page(window, cx);
+        match self.part_with_focus(window, cx) {
+            Part::Page => return false,
+            Part::Question => self.go_to_page(window, cx),
+            Part::Prompt | Part::Header | Part::Find | Part::Bar => self.back_to_page(window, cx),
         }
-        leaves
+        true
     }
 
     /// Key `k` was pressed: whether it is Tab and goes to "Deny" of what the page of the active square asks

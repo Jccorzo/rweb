@@ -1004,12 +1004,25 @@ Nothing is on crates.io; every crate has `publish = false`.
     The row is left out where a prompt could not be answered beside it (`Tabs::find_gives_way`);
   - what is found in an interactive page is marked in its texts and moves nothing there. A match gone to
     comes into view through every container it is in, and stays the current one while the page changes
-    around it.
+    around it;
   - the window opens as it was left: light or dark, with the bar at its edge, as large as it was and
     maximized if it was (`window_file`, `BrowserWindow::with_file`, `gpui::window_options`; `docs/BROWSER.md`,
     "Storage"). It can be no smaller than 440 by 300 pixels;
   - it asks before it quits while more than one tab holds something, by its command and by the frame around
-    the window (`docs/BROWSER.md`, "Quitting").
+    the window (`docs/BROWSER.md`, "Quitting");
+  - the composer (`BrowserWindow::open_composer`; `docs/BROWSER.md`, "The composer"): one field for a
+    search, a question to one to four services or an address, which says who gets what before anything is
+    sent and asks nobody anything until Enter. `+`, `secondary-t` and `secondary-k` open it, the last one
+    only where the page did not bind that key; and it is there when the browser starts without a URL
+    (`BrowserWindow::start`) and on a desk that is empty. New Tab is a command without a key now;
+  - the address field searches and asks too ("The address field" there), and a line below it says what
+    Enter does. It opens with the address selected, an empty tab opens it by itself, and what Enter can do
+    nothing with stays in it with the reason: `Typing::Refused` has the text, and `address::Refused` is one
+    of four reasons, each with a sentence of its own;
+  - the popover of a badge offers what of its square can go to another service: the words of a search, the
+    first question of a conversation, and a conversation beside it ("From a badge" there). A locked square
+    offers nothing;
+  - Open Location is called Open Address, and the button of the lock as its commands are.
 - `apps/rweb-browser`: the icon of a site stands before the title in the pills of its tabs
   (`docs/BROWSER.md`, "The stage in the window"; `docs/SECURITY.md`, "Links and images of a page").
   `/favicon.ico` of the page's own origin is asked for after a page came and shows, once for all its tabs,
@@ -1048,7 +1061,7 @@ Nothing is on crates.io; every crate has `publish = false`.
   - `DocumentFlow::end_drag` ends a drag whose release the view does not hear, since it is not drawn any
     more: the selection stays, and no link is followed;
   - `DocumentFlowEvent::LinkClicked` has `split`: the link was clicked with the middle button, which did
-    nothing before, or with command held (control elsewhere). The browser follows both in the same tab;
+    nothing before, or with command held (control elsewhere). The browser opens it in a square beside it;
   - `DocumentFlowEvent::MenuAsked`: the user pressed the right button, or shift-F10 with the focus in the
     view. It says where a menu is to open and which link it is about, the one under the pointer or the one
     with the keyboard's ring; the view draws none;
@@ -1059,20 +1072,36 @@ Nothing is on crates.io; every crate has `publish = false`.
   - Tab and shift-Tab go to the next and the previous link, beginning with those in view, and scroll it
     into sight; after the last and before the first they go on to the browser's buttons and to the next
     square. Enter follows the link with the ring, once however long it is held, and with command (control
-    elsewhere) asks for it beside the page, which the browser opens in the same tab so far;
+    elsewhere) opens it beside the page;
   - a screen reader is told of each link in view, with its text and its target, which of them the
     keyboard is at, and can click it. The view itself is told as what has the focus: the whole window was;
   - `Flow` and `DocumentFlow`: `step_link`, `leave_link` and `keyboard_link_target`; `Flow::come_back`,
     `come_to_link`, `keyboard_link` and `links_in_view`; the module `links`; `Colors::link_ring` and `link_ground`.
-- `apps/rweb-browser`: the model of searches and AI services, without a window yet (`docs/BROWSER.md`,
+- `apps/rweb-browser`: what goes with a question to an AI service is the user's to say, and is said before
+  it goes (`docs/BROWSER.md`, "What goes with a question"):
+  - over the internet nothing of an open page goes unless its chip was pressed for that conversation: the
+    page that was there then, and no conversation that was told of another. For a service on this computer the
+    squares go unless they are left out;
+  - "Ask Claude…" at a selected text sends nothing: the passage waits over the field of a conversation, goes
+    with the next question, and can be taken out. Selecting it picks it, for every service: it goes though the
+    chip of its page is off, and only a lock keeps it back;
+  - the line below the field is made of the same count as the request, and names the pages a service has from
+    before;
+  - a service over the internet that is to compare answers gets what an answer from this computer quotes: the
+    line beside its button names the pages that can be (`Tabs::to_compare`), and the press sends that or
+    nothing. Two answers of one service have a number each (`synthesis::Answerer`).
+- `apps/rweb-browser`: the model of searches and AI services, which needs no window (`docs/BROWSER.md`,
   "Search and AI services"; `docs/SECURITY.md`, "AI services"):
   - `providers`: Kagi, Google, DuckDuckGo and a search of the user's own; Claude, Gemini, ChatGPT and a
-    service on this machine, each with a model the user can choose; `ComposerInput::parse`, which tells
+    service on this computer, each with a model the user can choose; `ComposerInput::parse`, which tells
     an address from a query for one to four of them; keys that are looked up when a request is made and
     never shown;
   - `ai`: conversations whose answers stream in, with one state for the answer under way and a
     generation for each request; requests and answers in the formats of OpenAI, Anthropic and Gemini;
-    a conversation as a document;
+    a conversation as a document that shows who speaks; how it stands (`Standing`), in the browser's own
+    words and with what can be done about it; and the last question asked again when it has no whole answer,
+    which a reload does too unless that drops an answer cut at its longest. What a service says of an error
+    is in the developer tools of the tab;
   - `synthesis`: the text of the squares on screen that goes with a question, without the locked ones
     and the conversations told of them; a question about a selected passage; and the answers of several
     services to one question compared, by the browser or by a service.

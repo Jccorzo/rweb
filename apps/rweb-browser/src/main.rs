@@ -10,6 +10,7 @@ use rweb_browser::cli::{Command, SmokeLoads, SmokeNext, SmokeOutcome, USAGE, cac
 use rweb_browser::embedder::BrowserEmbedder;
 use rweb_browser::gpui::{BrowserWindow, PlatformFilePicker, window_options};
 use rweb_browser::net::ThreadedFetcher;
+use rweb_browser::providers::{EnvSecrets, ProviderRegistry};
 use rweb_browser::web::WebSurfaces;
 use rweb_browser::window_file::{self, WindowFile, complain};
 use rweb_runtime::RuntimeLimits;
@@ -62,6 +63,14 @@ fn main() {
         Ok(p) => Rc::new(p),
         Err(e) => {
             eprintln!("the web policy is not valid: {e}\n{USAGE}");
+            std::process::exit(2);
+        }
+    };
+    // The searches and AI services, as the environment has them.
+    let services = match ProviderRegistry::configured(&|name| std::env::var(name).ok()) {
+        Ok(services) => services,
+        Err(e) => {
+            eprintln!("{e}\n{USAGE}");
             std::process::exit(2);
         }
     };
@@ -126,7 +135,8 @@ fn main() {
                 let mut w =
                     BrowserWindow::new(runtime, embedder, Rc::new(PlatformFilePicker), window, cx)
                         .with_cookies(cookies)
-                        .with_web(web);
+                        .with_web(web)
+                        .with_services(services, Rc::new(EnvSecrets));
                 #[cfg(target_os = "macos")]
                 {
                     w = w.with_native_web_views(Rc::new(native), window, cx);
@@ -148,7 +158,7 @@ fn main() {
                         w.smoke(smoke, loads, click, SMOKE_GUARD, report, cx)
                     }
                     (Some(u), false) => w.submit(u, cx),
-                    (None, _) => {}
+                    (None, _) => w.start(window, cx),
                 }
                 w
             })

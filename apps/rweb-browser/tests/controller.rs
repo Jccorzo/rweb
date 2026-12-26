@@ -22,7 +22,7 @@ use rweb_browser::tab::PageOutput;
 use rweb_browser::tab::{BrowserTab, LoadState, Nav, PageView, Slot};
 use rweb_browser::tabs::Tabs;
 use rweb_browser::trouble::{Trouble, Wait, is_not_secure};
-use rweb_browser::urlbar::{Progress, TypingEvent, UrlBar};
+use rweb_browser::urlbar::{Progress, Typing, TypingEvent, UrlBar};
 use rweb_flow::fenwick::ScrollAnchor;
 use rweb_flow::units::Lu;
 use rweb_protocol::frame::{
@@ -170,9 +170,12 @@ fn open_an_address_and_see_the_page() {
     assert_eq!(title(&mut s.tab), "Page A");
     assert_eq!(s.tab.title(), "app.test/a");
 
-    // A refused address changes nothing but the bar.
+    // A refused address changes nothing but the bar, where it still is.
     assert!(s.tab.submit("http://example.com/").is_none());
-    assert!(matches!(s.tab.url_bar(), UrlBar::Failed { error } if error.contains("plain HTTP")));
+    let text = "http://example.com/".to_owned();
+    assert_eq!(s.tab.url_bar(), UrlBar::Editing { text });
+    let why = "rweb opens http only from this computer. Try https://example.com/ instead.";
+    assert!(matches!(s.tab.typing(), Typing::Refused { error, .. } if error == why));
     assert_eq!(title(&mut s.tab), "Page A");
     s.tab.type_event(TypingEvent::Escape);
     assert_eq!(s.tab.url_bar(), UrlBar::Idle);
@@ -407,7 +410,7 @@ fn a_failed_load_shows_why_and_retry_recovers() {
         "{state:?}"
     );
     // The header says that in two words, whatever the server had to say.
-    assert_eq!(s.tab.trouble().as_deref(), Some("Not loaded"));
+    assert_eq!(s.tab.trouble(), Some("Not loaded"));
     assert!(matches!(s.tab.render(), PageView::Error(_)));
 
     serve_doc(&s.server, "/x", "Back up", &[]);
@@ -1088,7 +1091,7 @@ fn a_crash_closes_the_runtime_tab_and_reload_recovers() {
         "{state:?}"
     );
     assert!(matches!(tab.render(), PageView::Crashed(_)));
-    assert_eq!(tab.trouble().as_deref(), Some("Crashed"));
+    assert_eq!(tab.trouble(), Some("Crashed"));
     // The other tab is untouched.
     assert_eq!(title(&mut other), "Fine");
 

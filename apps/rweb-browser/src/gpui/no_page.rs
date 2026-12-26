@@ -21,7 +21,9 @@ use gpui_kit::{
 };
 
 use super::BrowserWindow;
-use super::theme::{chrome_button, on_paper};
+use super::keys::{Command, SearchOrAsk};
+use super::overlays::written;
+use super::theme::{chrome_button, of_chrome, on_paper};
 use crate::scroll::{Key, LINE};
 use crate::tab::{BrowserTab, LoadState, PageView};
 use crate::trouble::{PIECE, Trouble, Waiting};
@@ -124,7 +126,7 @@ impl BrowserWindow {
                 let says = tab.wait().map_or(Waiting::Quiet, |wait| wait.says());
                 (says.words(asked), says.offers_stop())
             }
-            _ => (Some("Type an address above.".to_owned()), false),
+            _ => return self.nothing_asked(id, window, cx),
         };
         let colors = on_paper();
         let [button, ..] = &ui.said.focus;
@@ -154,6 +156,56 @@ impl BrowserWindow {
                 )
             })
             .children(stop.map(|stop| div().flex_none().mb_auto().child(stop)))
+            .into_any_element()
+    }
+
+    /// A tab that was asked for nothing: the button that opens the composer.
+    fn nothing_asked(
+        &mut self,
+        id: TabKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(ui) = self.ui.get_mut(&id) else {
+            return div().into_any_element();
+        };
+        let colors = on_paper();
+        let says = "Search, ask or open an address";
+        let keys = Command::of(&SearchOrAsk).and_then(|command| command.keys.first());
+        let keys = SharedString::from(written(keys.copied(), cx));
+        let [button, ..] = &ui.said.focus;
+        let compose = div()
+            .id("blank-compose")
+            .test_support()
+            .role(Role::Button)
+            .aria_label(says);
+        let compose = of_chrome(compose, colors)
+            .track_focus(button)
+            .flex_none()
+            .max_w_full()
+            .my_auto()
+            .h(px(36.))
+            .px(px(14.))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(12.))
+            .rounded(px(8.))
+            .border_color(colors.line_strong)
+            .text_color(colors.text)
+            .hover(move |s| s.bg(colors.line))
+            .on_click(cx.listener(|this, _, _, cx| this.open_composer(cx)))
+            .child(div().min_w_0().truncate().child(says))
+            .child(div().flex_none().text_color(colors.faint).child(keys));
+        ui.said.follow_focus([Some(0), None, None], window);
+        scrolls("page-blank", &ui.said.scroll)
+            .items_center()
+            // The address being typed goes on.
+            .on_any_mouse_down(cx.listener(move |this, _, window, _| {
+                this.address_pressed(id);
+                window.prevent_default();
+            }))
+            .child(compose)
             .into_any_element()
     }
 

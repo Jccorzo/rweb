@@ -223,7 +223,7 @@ impl BrowserWindow {
         match act {
             Act::Back => self.navigate_with(id, cx, BrowserTab::back),
             Act::Forward => self.navigate_with(id, cx, BrowserTab::forward),
-            Act::Reload => self.navigate_with(id, cx, BrowserTab::reload),
+            Act::Reload => self.reload_in(id, cx),
             Act::Copy => {
                 if let Some(document) = self.document_of(id).cloned() {
                     document.update(cx, |d, cx| d.copy(cx));

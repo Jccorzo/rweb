@@ -203,14 +203,14 @@ async fn the_last_ten_come_back_and_nothing_is_loaded_for_the_others(cx: &mut Te
     let paths: Vec<String> = (0..=MAX_CLOSED).map(|n| format!("/{n}")).collect();
     visit(&h, cx, &server, "/stays").await;
     for path in &paths {
-        h.press(cx, "secondary-t", 1);
+        h.new_tab(cx);
         visit(&h, cx, &server, path).await;
     }
     for _ in &paths {
         h.press(cx, "secondary-w", 1);
     }
     // One that shows nothing is not kept.
-    h.press(cx, "secondary-t", 1);
+    h.new_tab(cx);
     h.press(cx, "secondary-w", 1);
     assert_eq!((kept(&h, cx), desks(&h, cx).current().len()), (10, 1));
     cx.run_until_parked();

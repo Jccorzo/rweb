@@ -56,7 +56,7 @@ mod mac {
     use rweb_browser::net::ThreadedFetcher;
     use rweb_browser::tab::PageOutput;
     use rweb_browser::tab::{LoadState, PageView, Slot};
-    use rweb_browser::urlbar::EngineBadge;
+    use rweb_browser::urlbar::{Badge, EngineBadge};
     use rweb_browser::web::{WebProfile, WebSurfaces};
     use rweb_runtime::RuntimeLimits;
     use rweb_runtime::cookies::CookieJar;
@@ -368,7 +368,7 @@ mod mac {
             let surface = active_surface(w);
             (
                 w.active().engine(),
-                w.active().engine_badge(),
+                w.active().badge(),
                 w.active().address().map(|a| a.url()),
                 surface,
                 surface.is_some_and(|id| w.tabs().web().is_visible(id)),
@@ -380,7 +380,7 @@ mod mac {
             "the sign-in page's engine is the web view",
         )?;
         run.check(
-            badge == Some(EngineBadge::Html),
+            badge == Some(Badge::Engine(EngineBadge::Html)),
             "the URL bar's badge says HTML",
         )?;
         run.check(
@@ -471,33 +471,38 @@ mod mac {
             web_view.native_state().is_some_and(|n| n.focused) && run.views.has_focus(),
             "AppKit: the web view has the keyboard focus",
         )?;
-        let tabs = |cx: &mut AsyncApp, run: &Run| cx.update(|cx| run.window.read(cx).tabs().len());
-        // (i) GPUI's key dispatch: command-T.
+        let composer =
+            |cx: &mut AsyncApp, run: &Run| cx.update(|cx| run.window.read(cx).composer_open());
+        // (i) GPUI's key dispatch: command-T. A key that a page may bind is left to the web view.
+        run.check(
+            !run.keystroke(cx, "cmd-k")? && !composer(cx, run) && run.views.has_focus(),
+            "cmd-k is left to the web view",
+        )?;
         run.check(
             run.keystroke(cx, "cmd-t")?,
             "cmd-t is handled by the browser",
         )?;
         run.check(
-            tabs(cx, run) == 2,
-            "cmd-t opened a tab while the web view had focus",
+            composer(cx, run),
+            "cmd-t opened the composer while the web view had focus",
         )?;
         run.check(
             web_view.native_state().is_some_and(|n| n.hidden),
-            "the new tab hides the web view",
+            "the composer hides the web view",
         )?;
         run.check(
             !run.views.has_focus(),
             "a hidden web view keeps no keyboard focus",
         )?;
-        // Back to the web page: closing the new tab shows it again.
+        // Back to the web page: closing the composer shows it again.
         run.check(
-            run.keystroke(cx, "cmd-w")?,
-            "cmd-w is handled by the browser",
+            run.keystroke(cx, "escape")?,
+            "escape is handled by the browser",
         )?;
-        run.check(tabs(cx, run) == 1, "cmd-w closed the new tab")?;
+        run.check(!composer(cx, run), "escape closed the composer")?;
         run.check(
             web_view.native_state().is_some_and(|n| !n.hidden),
-            "the web page's tab in front again shows its web view",
+            "the web page shows its web view again",
         )?;
         // (ii) GPUI's focus left in the URL bar, then the web view takes the keyboard focus
         // (as a click in the page does): the key still goes to the browser.
@@ -509,18 +514,17 @@ mod mac {
         )?;
         run.keystroke(cx, "cmd-t")?;
         run.until(cx, "cmd-t from the URL bar's stale focus", |w, _| {
-            w.tabs().len() == 2
+            w.composer_open()
         })
         .await?;
         run.check(
             true,
-            "cmd-t opened a tab with GPUI's focus left in the URL bar",
+            "cmd-t opened the composer with GPUI's focus left in the URL bar",
         )?;
         run.next_frame(cx).await?;
-        let typing = cx.update(|cx| run.window.read(cx).active().typing().is_text());
-        run.check(typing, "the new tab's URL bar is being edited")?;
-        run.keystroke(cx, "cmd-w")?;
-        run.until(cx, "back to one tab", |w, _| w.tabs().len() == 1)
+        run.screenshot(window_number, "2-composer.png");
+        run.keystroke(cx, "escape")?;
+        run.until(cx, "back to the page", |w, _| !w.composer_open())
             .await?;
         // (iii) The application menu, with the web view as AppKit's first responder.
         web_view.focus().map_err(|e| e.to_string())?;
@@ -579,9 +583,9 @@ mod mac {
             title.as_deref() == Some("Signed in as alice"),
             &format!("handed back: the Rust page at /dashboard is titled {title:?}"),
         )?;
-        let badge = cx.update(|cx| run.window.read(cx).active().engine_badge());
+        let badge = cx.update(|cx| run.window.read(cx).active().badge());
         run.check(
-            badge == Some(EngineBadge::Rust),
+            badge == Some(Badge::Engine(EngineBadge::Rust)),
             "the URL bar's badge says Rust",
         )?;
         run.check(
@@ -701,7 +705,7 @@ mod mac {
         )?;
 
         // --- 4. Two web views side by side; closing a tab closes its own. -----------------
-        run.keystroke(cx, "cmd-t")?;
+        run.with_window(cx, |w, window, cx| w.new_tab(window, cx))?;
         run.until(cx, "a new tab", |w, _| w.tabs().len() == 2)
             .await?;
         let about = s.provider.url("/about");

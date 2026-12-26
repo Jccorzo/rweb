@@ -496,14 +496,16 @@ guest module or web view takes part.
 
 - A key is looked up when a request is made (`SecretLookup`; the process's environment by default)
   and goes in one header of that request, never in a URL or a body. It is not stored anywhere else.
+  The composer, the address field and the popover of a badge look it up too, to say whether there is one,
+  and keep nothing of it.
 - It goes to the address of its own service only. An address is `https`, or plain `http` to a loopback
   host; there is no way to make one that is neither (`Endpoint`), and the native fetcher refuses it
   again. A redirect is not followed, to another origin or within the same: it is an error.
 - The requests go through a fetcher with no cookie jar, on connections of their own.
 - No `Debug` output, error, document or devtools entry holds a key. A service can repeat a part of a
   key it did not take, with any status and also in the stream of an answer. So what it says with a
-  401 is not shown at all, and of any other error, which is shown on one short line, a word with four
-  characters of the key running is left out.
+  401 is not kept at all, and of any other error a word with four characters of the key running is left
+  out, after the characters that nobody sees.
 - A guest module cannot read it: it has no access to the host's environment.
 
 **What goes to a service.**
@@ -522,9 +524,33 @@ guest module or web view takes part.
   does not draw (what is closed, what stands for an image) is not read. What it draws where the user
   does not look, or in the colour of what is behind it, is.
 - Of a page's address the query and the fragment stay here: they can hold what signs the user in.
-- The rest of an open square that is not left out goes to the service that is asked, also what only
-  this user may see. The service that compares answers gets those answers. The one asked when the
-  user names none is on this machine.
+- Over the internet nothing of an open page goes that the user did not pick for that conversation: whole,
+  with its chip, or a passage of it, which they selected and asked about. The rule is applied when a square
+  is read and again when the request is made (`Tabs::ask`), and goes by the address the request goes to. A
+  pick is of the page that was there, and not of what the square shows later. A conversation that was told
+  of a page that is not picked does not go either. What is picked goes whole, also what only this user may
+  see.
+- To a service on this computer the text of each open square goes that is not left out. The one asked when
+  the user names none is such a service.
+- A passage the user selected and asks about is picked by that, for every service and by itself: it goes
+  though the chip of its page is off, over the internet or on this computer, and nothing else of the page
+  goes with it. Only a lock keeps it back.
+- What a service was told stays in its conversation, and it gets that again with each question. A line below
+  the field says so, with the page, when nothing of that goes along any more.
+- The service that compares answers gets those answers and the passage they are about, if any. An answer can
+  say what a page said that its service was told of, and a service on this computer is told of pages the user
+  did not pick. So where the comparing service is over the internet, the line beside its button names those
+  pages and conversations, three at the most and how many more: "The answer of Local can quote
+  shop.test/orders." (`Tabs::to_compare`). What counts is what went with the question that is answered, also
+  as a passage or through another conversation; not named is what the user picked for a conversation over the
+  internet that is compared too. The press on the button is the pick. It sends what the line says or nothing:
+  when another answer or another page is among that by then, nobody is asked (`Tabs::ask_to_compare`).
+- Of a locked square, and of a conversation that was told of one, nothing goes from its badge either: not
+  the words of a search to another search, nor a question to another service (`Tabs::go_elsewhere`).
+- What is typed in the composer or in the address field goes to nobody before Enter: no suggestions are
+  asked for, and a connection is made ahead only for what is an address, never for a word that is looked
+  for. Text that begins with a scheme goes to no search unless the user says so, for the rest of a URL can
+  hold what signs the user in.
 
 **What comes back** is as little trusted as a page.
 
@@ -538,6 +564,10 @@ guest module or web view takes part.
   text. Even the name of a link's host can say something, so nothing may be fetched or connected
   ahead for a link of an answer, which is for the window to keep.
 - An answer is read within bounds: one event, one answer, how deep its Markdown nests.
+- What a service says of an error is on one short line in the developer tools of its tab. What the user is
+  told beside a conversation is in the browser's own words, which go by the kind of the error
+  (`Standing::says`), so no service can put a sentence there. In the document the browser says only who
+  answers a question: the headings of an answer are below those of the questions.
 
 ## The HTML fallback
 

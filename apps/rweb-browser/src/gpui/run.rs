@@ -14,8 +14,10 @@ use rweb_view::behaviour;
 
 use super::BrowserWindow;
 use crate::ahead::MayGo;
+use crate::ai::AiConversation;
 use crate::embedder::ServiceRequest;
 use crate::tab::{BrowserTab, Finished, Nav, Tasks};
+use crate::tabs::{Followed, Launched};
 use crate::web::TabKey;
 
 /// How long the pointer rests on a link before the browser acts ahead on it.
@@ -60,6 +62,15 @@ impl BrowserWindow {
             });
             (target, wait)
         });
+        if self
+            .tabs
+            .tab(id)
+            .and_then(BrowserTab::conversation)
+            .is_some()
+        {
+            // The footer says where it leads.
+            cx.notify();
+        }
     }
 
     /// The pointer came over link `href` of tab `id`'s interactive page, or left it. Each of
@@ -122,13 +133,12 @@ impl BrowserWindow {
 
     // --- Navigation ------------------------------------------------------------------------
 
-    /// Opens what was typed in the active tab (as the URL bar's enter does).
+    /// Opens the address `text` in the active tab. One that is refused is in the URL bar then, with why,
+    /// for the user to go on from.
     pub fn submit(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.submit_in(self.active_id(), text, cx);
-    }
-
-    pub(super) fn submit_in(&mut self, id: TabKey, text: &str, cx: &mut Context<Self>) {
+        let id = self.active_id();
         self.navigate_with(id, cx, |tab| tab.submit(text));
+        self.refocus |= self.tabs.active().typing().is_text();
     }
 
     /// Goes back in the active tab.
@@ -141,12 +151,23 @@ impl BrowserWindow {
         self.navigate_with(self.active_id(), cx, BrowserTab::forward);
     }
 
-    /// Reloads (or retries) the active tab.
+    /// Reloads (or retries) the active tab. In a conversation the last question is asked again, where a
+    /// reload does that ([`AiConversation::can_reload`]).
     pub fn reload(&mut self, cx: &mut Context<Self>) {
-        self.navigate_with(self.active_id(), cx, BrowserTab::reload);
+        self.reload_in(self.active_id(), cx);
     }
 
-    /// Stops the active tab's load.
+    /// The same in tab `id`.
+    pub(super) fn reload_in(&mut self, id: TabKey, cx: &mut Context<Self>) {
+        let conversation = self.tabs.tab(id).and_then(BrowserTab::conversation);
+        match conversation.map(AiConversation::can_reload) {
+            Some(true) => self.ask_again(id, cx),
+            Some(false) => {}
+            None => self.navigate_with(id, cx, BrowserTab::reload),
+        }
+    }
+
+    /// Stops the active tab's load, or the answer under way in it.
     pub fn stop(&mut self, cx: &mut Context<Self>) {
         self.stop_in(self.active_id(), cx);
     }
@@ -157,6 +178,7 @@ impl BrowserWindow {
         }
         if let Some(work) = self.work.get_mut(&id) {
             work.nav = None;
+            work.answer = None;
         }
         cx.notify();
     }
@@ -196,23 +218,41 @@ impl BrowserWindow {
     }
 
     pub(super) fn follow_link(&mut self, id: u64, href: &str, cx: &mut Context<Self>) {
+        self.follow(id, href, false, cx);
+    }
+
+    /// Follows link `href` of what tab `id` shows: every link of the window, however the user followed it.
+    /// `split`: they want it beside. Where it opens is [`Tabs::follow`](crate::tabs::Tabs::follow)'s to
+    /// say; when it opens nowhere, the notice line of its square says why.
+    pub(super) fn follow(&mut self, id: TabKey, href: &str, split: bool, cx: &mut Context<Self>) {
+        // While what it leaves is still there; and if it stays, nothing is lost by it.
         self.before_leaving(id, cx);
-        let Some(tab) = self.tabs.tab_mut(id) else {
-            return;
-        };
-        if let Ok(nav) = tab.follow_link(href) {
-            self.run_nav(id, nav, cx);
+        let before = self.before();
+        match self.tabs.follow(id, href, split, &self.services.registry) {
+            Ok(Followed::Here(nav)) => self.run_nav(id, nav, cx),
+            Ok(Followed::Moved(moved)) => {
+                let opens = Vec::new();
+                // It loads by the last of the moves' effects.
+                let _ = self.opened(Ok(Launched { moved, opens }), before, cx);
+            }
+            Err(why) => {
+                if let Some(tab) = self.tabs.tab_mut(id) {
+                    tab.set_notice(why);
+                }
+            }
         }
         cx.notify();
     }
 
-    /// Records where the page of tab `id` is scrolled to before the tab leaves it, or is closed.
+    /// Tab `id` is about to leave what it shows, or to be closed: its history keeps where the page is
+    /// scrolled to. Nothing leads back to a conversation.
     pub(super) fn before_leaving(&mut self, id: TabKey, cx: &Context<Self>) {
         let Some(ui) = self.ui.get(&id) else { return };
-        let Some((_, page)) = ui.shown else { return };
-        let anchor = ui.anchor(cx);
-        if let Some(tab) = self.tabs.tab_mut(id) {
-            tab.note_scroll(page, anchor);
+        if let Some((_, page)) = ui.shown {
+            let anchor = ui.anchor(cx);
+            if let Some(tab) = self.tabs.tab_mut(id) {
+                tab.note_scroll(page, anchor);
+            }
         }
     }
 
@@ -262,6 +302,7 @@ impl BrowserWindow {
             work.nav = Some(task);
             work.idle = None;
             work.hover = None;
+            work.answer = None;
         }
     }
 
