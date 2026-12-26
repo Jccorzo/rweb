@@ -85,6 +85,7 @@ impl BrowserWindow {
             return div().into_any_element();
         };
         ui.drawn = Some(revision);
+        ui.fit(self.width.unwrap_or_default(), size.0, tab.is_growing(), cx);
         ui.ground = match &view {
             PageView::Page { output, .. } => output.ground(),
             _ => None,

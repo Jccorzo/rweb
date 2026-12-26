@@ -33,13 +33,13 @@ use super::quitting::{afterwards, asked, close};
 use super::*;
 
 /// Where the pages of these tests are: at an address that a user can type.
-const SITE: &str = "http://localhost:4000";
+pub(super) const SITE: &str = "http://localhost:4000";
 
 /// The data folder of one test's browsers, gone with it.
-struct Folder(PathBuf);
+pub(super) struct Folder(PathBuf);
 
 impl Folder {
-    fn new(test: &str) -> Self {
+    pub(super) fn new(test: &str) -> Self {
         let name = format!("rweb-session-{}-{test}", std::process::id());
         let folder = std::env::temp_dir().join(name);
         let _ = std::fs::remove_dir_all(&folder);
@@ -47,7 +47,7 @@ impl Folder {
     }
 
     /// With a file that has `text`, as a browser left it.
-    fn with(self, text: &str) -> Self {
+    pub(super) fn with(self, text: &str) -> Self {
         std::fs::create_dir_all(&self.0).unwrap();
         std::fs::write(self.0.join(FILE), text).unwrap();
         self
@@ -55,6 +55,11 @@ impl Folder {
 
     fn text(&self) -> Option<String> {
         std::fs::read_to_string(self.0.join(FILE)).ok()
+    }
+
+    /// Has the file say `text`, as if a browser had left that.
+    pub(super) fn write(&self, text: &str) {
+        std::fs::write(self.0.join(FILE), text).unwrap();
     }
 
     /// What the file says, if there is one.
@@ -70,17 +75,17 @@ impl Drop for Folder {
 }
 
 /// What the browsers of one test are started with, one after another.
-struct Computer {
-    folder: Folder,
+pub(super) struct Computer {
+    pub(super) folder: Folder,
     server: scripted::Server,
     views: ScriptedFactory,
     services: ProviderRegistry,
     keys: Rc<dyn SecretLookup>,
-    size: (f32, f32),
+    pub(super) size: (f32, f32),
 }
 
 impl Computer {
-    fn new(folder: Folder) -> Self {
+    pub(super) fn new(folder: Folder) -> Self {
         Self {
             folder,
             server: scripted::Server::default(),
@@ -101,7 +106,7 @@ impl Computer {
     }
 
     /// A browser that starts now without an address, as far as its first frame.
-    fn start(&self, cx: &TestAppContext) -> (TestAppContext, Harness) {
+    pub(super) fn start(&self, cx: &TestAppContext) -> (TestAppContext, Harness) {
         let cx = cx.new_app();
         cx.executor().allow_parking();
         let opened = SessionFile::open(&self.folder.0);
@@ -142,7 +147,7 @@ impl Computer {
     }
 
     /// The same, drawn until nothing moves and all is answered that can be.
-    fn run(&self, cx: &TestAppContext) -> (TestAppContext, Harness) {
+    pub(super) fn run(&self, cx: &TestAppContext) -> (TestAppContext, Harness) {
         let (mut cx, h) = self.start(cx);
         cx.update_window(h.window, |_, w, _| w.activate_window())
             .expect("the window is open");
@@ -151,17 +156,17 @@ impl Computer {
     }
 
     /// Answers `path` once with `answer`.
-    fn answers(&self, path: &str, answer: scripted::Answer) {
+    pub(super) fn answers(&self, path: &str, answer: scripted::Answer) {
         self.server.answer_url(&format!("{SITE}{path}"), answer);
     }
 
     /// Answers `path` once with a document longer than any window.
-    fn has_long(&self, path: &str) {
+    pub(super) fn has_long(&self, path: &str) {
         self.answers(path, scripted::Answer::frames(&long_document(path)));
     }
 
     /// Answers `path` once with the page of the fixture's that is called so.
-    fn has_page(&self, path: &str, caps: CapabilityMask) {
+    pub(super) fn has_page(&self, path: &str, caps: CapabilityMask) {
         self.answers(
             path,
             scripted::Answer::frames(&fixture::page_stream(path, caps)),
@@ -192,7 +197,7 @@ impl Computer {
 }
 
 /// The browser quits, and its process ends.
-fn quit(cx: TestAppContext, h: Harness) {
+pub(super) fn quit(cx: TestAppContext, h: Harness) {
     cx.quit();
     drop(h);
     cx.run_until_parked();
@@ -226,7 +231,7 @@ fn is_gone(h: Harness, cx: &mut TestAppContext) -> bool {
 }
 
 /// The place that `desk` has for the page its tab `n` is at.
-fn kept_place(on: &Computer, desk: usize, n: usize) -> Option<ScrollAnchor> {
+pub(super) fn kept_place(on: &Computer, desk: usize, n: usize) -> Option<ScrollAnchor> {
     let mut said = on.folder.says().expect("a file");
     let tab = said.desks.swap_remove(desk).tabs.swap_remove(n);
     let Holds::Page { history, .. } = tab.holds else {
@@ -236,7 +241,7 @@ fn kept_place(on: &Computer, desk: usize, n: usize) -> Option<ScrollAnchor> {
 }
 
 /// Draws until all that can be answered was, and is drawn.
-fn settle(h: &Harness, cx: &mut TestAppContext) {
+pub(super) fn settle(h: &Harness, cx: &mut TestAppContext) {
     for _ in 0..3 {
         cx.run_until_parked();
         rest(h, cx);
@@ -244,7 +249,7 @@ fn settle(h: &Harness, cx: &mut TestAppContext) {
 }
 
 /// Turns the clock.
-fn pass(cx: &mut TestAppContext, time: Duration) {
+pub(super) fn pass(cx: &mut TestAppContext, time: Duration) {
     cx.executor().advance_clock(time);
     cx.run_until_parked();
 }
@@ -259,12 +264,12 @@ fn stage_of(h: &Harness, cx: &mut TestAppContext) -> Described<()> {
 }
 
 /// The tabs of all desks, in order.
-fn all_tabs(h: &Harness, cx: &mut TestAppContext) -> Vec<TabKey> {
+pub(super) fn all_tabs(h: &Harness, cx: &mut TestAppContext) -> Vec<TabKey> {
     h.update(cx, |w, _| w.tabs().ids().collect())
 }
 
 /// Opens `path` in the active tab, and waits until it is there.
-async fn visit(h: &Harness, cx: &mut TestAppContext, path: &str) -> TabKey {
+pub(super) async fn visit(h: &Harness, cx: &mut TestAppContext, path: &str) -> TabKey {
     h.update(cx, |w, cx| w.submit(&format!("{SITE}{path}"), cx));
     let tab = active(h, cx);
     comes(h, cx, tab).await;
@@ -272,7 +277,7 @@ async fn visit(h: &Harness, cx: &mut TestAppContext, path: &str) -> TabKey {
 }
 
 /// Waits until the page of `tab` is there, and is drawn where it stays.
-async fn comes(h: &Harness, cx: &mut TestAppContext, tab: TabKey) {
+pub(super) async fn comes(h: &Harness, cx: &mut TestAppContext, tab: TabKey) {
     h.until(cx, "the page", |w, _| {
         let state = w.tabs().tab(tab).unwrap().load_state();
         assert!(!matches!(state, LoadState::Failed { .. }), "{state:?}");
@@ -298,7 +303,7 @@ fn titled(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> String {
     label.expect("a label")
 }
 
-fn at(block: usize, px: i32) -> ScrollAnchor {
+pub(super) fn at(block: usize, px: i32) -> ScrollAnchor {
     ScrollAnchor {
         block,
         offset: Lu::whole_px(px.into()),
@@ -306,13 +311,13 @@ fn at(block: usize, px: i32) -> ScrollAnchor {
 }
 
 /// The text of a tab at `path`, a page that was scrolled to paragraph `block`.
-fn tab_at(path: &str, block: usize) -> String {
+pub(super) fn tab_at(path: &str, block: usize) -> String {
     format!(r#"{{"pages":[{{"address":"{SITE}{path}","block":{block},"offset":320}}]}}"#)
 }
 
 /// The text of a file with one desk that has `tabs`, of which those before `docked` are squares, the first
 /// one active.
-fn one_desk(tabs: &[String], docked: usize) -> String {
+pub(super) fn one_desk(tabs: &[String], docked: usize) -> String {
     let desk = desk_of(tabs, docked);
     format!(r#"{{"version":1,"front":0,"desks":[{desk}]}}"#)
 }

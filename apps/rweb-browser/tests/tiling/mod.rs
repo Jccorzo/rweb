@@ -18,6 +18,7 @@ mod links;
 mod menu_keys;
 mod menus;
 mod no_page;
+mod places;
 mod pointer;
 mod quitting;
 mod remembers;

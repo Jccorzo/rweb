@@ -335,6 +335,7 @@ impl BrowserWindow {
             return;
         };
         let clicked = tab.click_node(node);
+        self.page_used(id);
         self.after_page_click(id, clicked, cx);
     }
 
@@ -342,11 +343,27 @@ impl BrowserWindow {
     /// choice): carried out by the tab, the one path every input of the page area takes
     /// ([`BrowserTab::act`]).
     pub fn act_page(&mut self, id: u64, action: rweb_view::Action, cx: &mut Context<Self>) {
+        // The browser gives the focus too, to a page that comes.
+        let is_used = !matches!(
+            action,
+            rweb_view::Action::Focus(_) | rweb_view::Action::Blur
+        );
         let Some(tab) = self.tabs.tab_mut(id) else {
             return;
         };
         let acted = tab.act(action);
+        if is_used {
+            self.page_used(id);
+        }
         self.after_page_click(id, acted, cx);
+    }
+
+    /// The user did something in the interactive page of tab `id`: what comes of it does not have it go
+    /// elsewhere.
+    fn page_used(&self, id: TabKey) {
+        if let Some(page) = self.ui.get(&id).and_then(|ui| ui.scrolls.as_ref()) {
+            page.stay();
+        }
     }
 
     /// An event of the text field of node `node` of tab `id`'s page, which holds `text`. A

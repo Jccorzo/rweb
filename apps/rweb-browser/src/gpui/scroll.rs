@@ -216,7 +216,14 @@ impl PageScrolls {
     /// The user typed in the element with the focus: it is brought into view again if it was
     /// scrolled away.
     pub(super) fn typed(&self) {
+        self.stay();
         self.0.borrow_mut().seen = None;
+    }
+
+    /// The user did something in the page as it is: it goes to no place it was left at any more
+    /// ([`Scrolls::stay`]).
+    pub(super) fn stay(&self) {
+        self.0.borrow_mut().scrolls.stay();
     }
 
     /// The browser gave the focus back to element `node`, where the user had left it: it stays where

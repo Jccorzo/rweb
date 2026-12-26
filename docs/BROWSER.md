@@ -171,9 +171,9 @@ first part is drawn at once; the parts after it are appended (`DocumentFlow::app
 window at a time, while the URL bar says `loading the rest of the page`. What the user does meanwhile
 holds: the page does not move under a scroll, a selection stays, also while it is dragged, and an
 active find counts the matches of each part as it comes, without jumping to them. Going back to a page
-that comes again goes to the place it was left at once that much of it is here, unless the user
-scrolled or went to a link or a match before. A page whose rest does not come stays as far as it came, with a
-banner that says so.
+that comes again goes to the place it was left at once that is here, and has it at the top of the view as soon
+as enough of the page is below it, unless the user scrolled or went to a link or a match before. A page whose
+rest does not come stays as far as it came, with a banner that says so.
 
 Page code of a document or 3D page has nothing to do but produce its value: its function is
 synchronous and every capability method is `async`, so in Rust it can only build the value,
@@ -799,8 +799,19 @@ browser's (`rweb_browser::scroll::Scrolls`): the page is not told, and cannot as
   reached and scrolled with the keyboard, Space included. The focus, or a match, is brought into view in
   every container around it. Where a container is scrolled to is not kept in the history.
 - **History.** The place is kept when the page is left, and restored when the user goes back or
-  forward to it, in its history entry, as a document's is. Any other visit begins at the top. In a
-  page with long lists the place is a row and not a number of pixels.
+  forward to it, in its history entry, as a document's is, or [starts the browser again](#starting). Any
+  other visit begins at the top. In a page with long lists the place is a row and not a number of pixels.
+- **A place that is not there yet** is waited for. The view is as near to it as it can be, and what is kept is
+  the place and not where the view is meanwhile, so nothing is lost when the user leaves or quits then. An
+  interactive page waits until the row it was left in was drawn, which can be higher than its list says, and
+  until there is enough below the place: a page may get its content only after it started. A document waits
+  while it [arrives](FLOW.md#a-place-that-was-kept). When the user scrolls, or does something with what is
+  there (in a document that is to press in it or to go to a link or a match), the page stays where they have
+  it. A page that has less to it than it had is at its end, and still kept where it was left, until they do.
+- **Another width.** A document that was shown at a kept place stays at that when the window gets another
+  width, as one that fills the screen does only once it is open. When the user gives its square another width,
+  or has scrolled, the line at the top stays there. An interactive page keeps its row, or its distance from the
+  top.
 
 **Long lists** (`docs/VIEW.md`, section 16) are drawn as they say: each row at its place, with
 empty room for those that are not there, and the page is asked for rows when one within the height

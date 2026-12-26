@@ -464,9 +464,12 @@ struct TabUi {
     links: page::LinksInView,
     /// Where the interactive page shown is scrolled to; `None` while none is shown.
     scrolls: Option<scroll::PageScrolls>,
-    /// The place in the document gone back to that has not arrived yet: it is scrolled to once it
-    /// has, unless the user scrolls or goes to a link before. Moved by [`TabUi::show_document`].
+    /// The place in the document gone back to whose block has not arrived yet: the view is held to it once
+    /// that has ([`DocumentFlow::show_at`]), unless the user scrolls or goes to a link before. Moved by
+    /// [`TabUi::show_document`].
     awaited: Option<ScrollAnchor>,
+    /// How wide the window and its page area were when its page was last drawn ([`TabUi::fit`]).
+    widths: Option<(f32, f32)>,
     /// What find found in the interactive page shown, as it is marked there, and where it is in that.
     find: PageFind,
     /// What the browser says where there is no page.
@@ -507,9 +510,9 @@ impl TabUi {
     }
 
     /// Shows the document `output` is in the document view, or adds what is new of the one it shows:
-    /// then what the user does in it goes on. A `new_page` starts at its top, or at `restore` once
-    /// that much of it is here (all there will be, when it is not `growing`). The page area is `size`
-    /// pixels wide and high.
+    /// then what the user does in it goes on. A `new_page` starts at its top, or at `restore` once the block
+    /// of that is here (all there will be, when it is not `growing`), and is held there as more comes. The
+    /// page area is `size` pixels wide and high.
     fn show_document(
         &mut self,
         output: PageOutput,
@@ -540,7 +543,7 @@ impl TabUi {
                 d.find_to(None, cx);
                 // The keyboard begins at the top too, also where the page before had the same links.
                 d.leave_link(cx);
-                d.flow_mut().scroll_to(Lu::ZERO);
+                d.show_at(ScrollAnchor::default(), cx);
             } else if d.flow().scroll_offset() != Lu::ZERO || d.keyboard_link_target().is_some() {
                 *awaited = None;
             }
@@ -551,13 +554,30 @@ impl TabUi {
         });
     }
 
-    /// Where the page shown is scrolled to, as its history entry keeps it.
+    /// Its page area is `page` pixels wide now, in a window that is `window` wide. After a move of the stage
+    /// that gave it another width the user goes on from the line they read. A window can get another width by
+    /// itself, as one that fills the screen does only once it is open: then a page that was shown at a place is
+    /// where that is in the new width.
+    fn fit(&mut self, window: f32, page: f32, growing: bool, cx: &mut App) {
+        let was = self.widths.replace((window, page));
+        if was.is_some_and(|was| was.0 == window && was.1 != page) {
+            self.document.update(cx, |d, _| {
+                // What the user waits for still comes.
+                if !growing || d.place() == d.flow().anchor() {
+                    d.stay();
+                }
+            });
+        }
+    }
+
+    /// Where the page shown is scrolled to, as its history entry keeps it. Of one that is on its way to the
+    /// place it was left at that is this place.
     fn anchor(&self, cx: &App) -> ScrollAnchor {
         match &self.scrolls {
             Some(page) => page.anchor(),
             None => match self.awaited {
                 Some(awaited) => awaited,
-                None => self.document.read(cx).flow().anchor(),
+                None => self.document.read(cx).place(),
             },
         }
     }
@@ -1116,6 +1136,7 @@ impl BrowserWindow {
                     links: page::LinksInView::default(),
                     scrolls: None,
                     awaited: None,
+                    widths: None,
                     find: PageFind::default(),
                     said: no_page::Said::new(cx),
                     focus: scroll::PageFocus::default(),
