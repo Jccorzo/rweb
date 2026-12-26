@@ -198,6 +198,43 @@ fn quit(cx: TestAppContext, h: Harness) {
     cx.run_until_parked();
 }
 
+/// Has nobody have the view of the window any more, and says whether it is gone.
+fn is_gone(h: Harness, cx: &mut TestAppContext) -> bool {
+    struct Nothing;
+    impl gpui_kit::Render for Nothing {
+        fn render(
+            &mut self,
+            _: &mut gpui_kit::Window,
+            _: &mut Context<Self>,
+        ) -> impl gpui_kit::IntoElement {
+            gpui_kit::div()
+        }
+    }
+    let (window, view) = (h.window, h.view.downgrade());
+    drop(h);
+    cx.update_window(window, |_, w, cx| w.replace_root(cx, |_, _| Nothing))
+        .expect("the window is open");
+    // What the last frames drew has it too, and what was to be done after them.
+    for _ in 0..2 {
+        let frame = cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.simulate_next_frame(cx);
+        });
+        frame.expect("the window is open");
+    }
+    view.upgrade().is_none()
+}
+
+/// The place that `desk` has for the page its tab `n` is at.
+fn kept_place(on: &Computer, desk: usize, n: usize) -> Option<ScrollAnchor> {
+    let mut said = on.folder.says().expect("a file");
+    let tab = said.desks.swap_remove(desk).tabs.swap_remove(n);
+    let Holds::Page { history, .. } = tab.holds else {
+        panic!("{tab:?}")
+    };
+    history.current().expect("a page").scroll()
+}
+
 /// Draws until all that can be answered was, and is drawn.
 fn settle(h: &Harness, cx: &mut TestAppContext) {
     for _ in 0..3 {
@@ -678,13 +715,6 @@ async fn what_changed_is_written_two_seconds_after_the_first_change(test: &mut T
         drawn(h, cx);
         view.read_with(cx, |d, _| d.flow().anchor())
     };
-    let kept = |on: &Computer| {
-        let said = on.folder.says()?;
-        let Holds::Page { history, .. } = &said.desks[0].tabs[0].holds else {
-            panic!("{said:?}")
-        };
-        history.current().expect("a page").scroll()
-    };
     for n in 1..=3 {
         pass(cx, part);
         step(&h, cx);
@@ -694,17 +724,30 @@ async fn what_changed_is_written_two_seconds_after_the_first_change(test: &mut T
     let was = step(&h, cx);
     assert_eq!(on.folder.text(), None);
     pass(cx, Duration::from_millis(1));
-    assert_eq!(kept(&on), Some(was));
+    assert_eq!(kept_place(&on, 0, 0), Some(was));
     // What changed since is a change of its own.
     let mut last = was;
     for _ in 0..3 {
         last = step(&h, cx);
         pass(cx, part);
-        assert_eq!(kept(&on), Some(was));
+        assert_eq!(kept_place(&on, 0, 0), Some(was));
     }
     pass(cx, part);
-    assert_eq!(kept(&on), Some(last));
+    assert_eq!(kept_place(&on, 0, 0), Some(last));
     assert_ne!(last, was);
+    // What no frame showed by then is among it.
+    step(&h, cx);
+    let tab = active(&h, cx);
+    let view = h.update(cx, |w, _| w.document_of(tab).cloned()).unwrap();
+    pass(cx, part);
+    let unseen = h.update(cx, |_, cx| {
+        view.update(cx, |d, _| {
+            d.flow_mut().scroll_by(Lu::whole_px(700));
+            d.flow().anchor()
+        })
+    });
+    pass(cx, part * 3);
+    assert_eq!(kept_place(&on, 0, 0), Some(unseen));
 
     // Nothing changes: nothing is written, though the file is another one now.
     std::fs::write(on.folder.0.join(FILE), "touched").unwrap();
@@ -739,28 +782,79 @@ async fn what_no_frame_showed_is_written_when_the_browser_ends(test: &mut TestAp
         pass(cx, WRITE_AFTER);
         let was = on.folder.text();
         assert!(was.is_some());
-        // Nobody draws a frame from here on.
+        stage(&h, cx, StageMove::Open { beside: None });
+        // Nothing asks for a frame for this.
         let view = h.update(cx, |w, _| w.document_of(tab).cloned()).unwrap();
-        view.update(cx, |d, cx| d.scroll_by(Lu::whole_px(3000), cx));
-        let place = view.read_with(cx, |d, _| d.flow().anchor());
-        h.update(cx, |w, cx| {
-            w.apply_stage(StageMove::Open { beside: None }, cx).unwrap()
+        let place = view.update(cx, |d, _| {
+            d.flow_mut().scroll_by(Lu::whole_px(3000));
+            d.flow().anchor()
         });
         assert_eq!(on.folder.text(), was);
         if by_window {
             assert!(close(&h, cx));
-            cx.update_window(h.window, |_, w, _| w.remove_window())
-                .expect("the window is open");
-            assert!(cx.windows().is_empty());
+            // It looked at itself for the last time: the browser quits for that, and it is not there then.
+            assert!(is_gone(h, cx));
+            now.quit();
+            now.run_until_parked();
+        } else {
+            drop(view);
+            quit(now, h);
         }
-        quit(now, h);
-        let said = on.folder.says().expect("it was written");
-        assert_eq!(said.desks[0].tabs.len(), 2, "{by_window}");
-        let Holds::Page { history, .. } = &said.desks[0].tabs[0].holds else {
-            panic!("{said:?}")
-        };
-        assert_eq!(history.current().unwrap().scroll(), Some(place));
+        assert_eq!(on.folder.says().unwrap().desks[0].tabs.len(), 2);
+        assert_eq!(kept_place(&on, 0, 0), Some(place), "{by_window}");
     }
+}
+
+/// What the window drew last is of the page before.
+#[gpui_kit::test]
+async fn a_page_has_no_place_that_is_of_another_one(test: &mut TestAppContext) {
+    use rweb::data::PageData;
+    use rweb::scene::{Camera3d, OrbitControls, Scene3dDesc};
+    let on = Computer::new(Folder::new("another"));
+    let (mut now, h) = on.run(test);
+    let cx = &mut now;
+    leave_composer(&h, cx);
+    let read = async |h: &Harness, cx: &mut TestAppContext| {
+        on.has_long("/read");
+        let tab = visit(h, cx, "/read").await;
+        let view = h.update(cx, |w, _| w.document_of(tab).cloned()).unwrap();
+        view.update(cx, |d, cx| d.scroll_by(Lu::whole_px(3000), cx));
+        drawn(h, cx);
+    };
+    // A scene, which is scrolled nowhere, in the place of a document.
+    read(&h, cx).await;
+    let camera = Camera3d::perspective(45.0).orbit(OrbitControls::default());
+    let scene = PageData::Scene(Box::new(Scene3dDesc::new(camera)));
+    let scene = scripted::data_page("/scene", &scene);
+    on.answers("/scene", scripted::Answer::frames(&scene));
+    visit(&h, cx, "/scene").await;
+    pass(cx, WRITE_AFTER);
+    assert_eq!(kept_place(&on, 0, 0), None);
+    // A page of another site, which came while the tab was in the bar: nothing of that load was drawn.
+    stage(&h, cx, StageMove::OpenGroup(1));
+    read(&h, cx).await;
+    let tab = active(&h, cx);
+    pass(cx, WRITE_AFTER);
+    assert!(kept_place(&on, 0, 1).unwrap().block > 40);
+    let there = "http://localhost:4001/there";
+    let (page, body) = scripted::Answer::fed();
+    on.server.answer_url(there, page);
+    h.update(cx, |w, cx| {
+        w.submit(there, cx);
+        w.apply_stage(StageMove::DockToBar(tab), cx).unwrap();
+    });
+    settle(&h, cx);
+    body.push(&long_document("/there"));
+    body.close();
+    settle(&h, cx);
+    h.update(cx, |w, _| {
+        let state = w.tabs().tab(tab).unwrap().load_state();
+        assert!(matches!(state, LoadState::Ready { .. }), "{state:?}");
+    });
+    quit(now, h);
+    assert_eq!(kept_place(&on, 0, 1), None);
+    let said = on.folder.text().unwrap();
+    assert!(said.contains(there), "{said}");
 }
 
 #[gpui_kit::test]
@@ -1170,7 +1264,11 @@ async fn the_question_says_whether_the_tabs_open_again(test: &mut TestAppContext
     std::fs::write(&on.folder.0, "").unwrap();
     pass(cx, WRITE_AFTER);
     let failing = "They may not open again: what is open could not be saved.";
-    assert_eq!(says(&h, cx), failing);
+    // By itself, with no other reason for a frame.
+    let there = cx.update_window(h.window, |_, w, _| {
+        w.find("quit").description().map(str::to_owned)
+    });
+    assert_eq!(there.unwrap().as_deref(), Some(failing));
     // And written again.
     std::fs::remove_file(&on.folder.0).unwrap();
     stage(&h, cx, StageMove::Close(talk));
