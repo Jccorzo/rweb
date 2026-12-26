@@ -588,7 +588,8 @@ answers was told of a square that one of these conversations leaves out.
   link the user can follow. HTML is text.
 - A link leads only to an absolute address the browser opens. Even the name of its host can say something,
   so nothing is fetched or connected ahead for it (`Tabs::may_go`), and the window shows where it leads,
-  whatever the answer calls it, before the user follows it. It opens in a square of its own, as a link on
+  whatever the answer calls it, before the user follows it. A press on one whose address did not show opens
+  nothing and has it shown, also when the service changed it under the pointer. It opens in a square of its own, as a link on
   another site's page does: without `SameSite=Strict` cookies.
 - An answer is read within bounds: one event, one answer, how deep its Markdown nests.
 - What a service says of an error is on one short line in the developer tools of its tab. What the user is

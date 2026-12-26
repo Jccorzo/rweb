@@ -2293,6 +2293,8 @@ async fn an_answer_s_link_opens_only_by_a_click_and_shows_its_address(cx: &mut T
         assert_eq!(label(&h, cx, tab, "link-leads").as_deref(), Some(leads));
         assert_eq!(height(&h, cx), was);
         in_square(&h, cx, tab, |s, _| {
+            // It takes the place of the line on who gets what.
+            assert!(s.find("link-leads").visible() && !s.find("question-goes").visible());
             let [line, site, path] =
                 ["question-goes", "link-site", "link-path"].map(|id| s.find(id).bounds());
             assert_eq!(site.left(), line.left());
@@ -2306,18 +2308,186 @@ async fn an_answer_s_link_opens_only_by_a_click_and_shows_its_address(cx: &mut T
     rest_on(&h, cx, away);
     assert_eq!(label(&h, cx, tab, "link-leads"), None);
 
-    // A click opens it beside the answer.
+    // A press where the pointer was not before, as a tap is, only has it said. The next one opens it beside
+    // the answer.
     server.answer_url(
         "https://pier.test/a?b=1",
         lines("/a?b=1", &["The pier"], &[]),
     );
     let at = words(&h, cx, tab, "the pier").center();
     press_at(&h, cx, at);
+    assert_eq!(on_screen(&h, cx), [tab]);
+    let leads = Some("https://pier.test/a?b=1");
+    assert_eq!(label(&h, cx, tab, "link-leads").as_deref(), leads);
+    assert!(server.requests.borrow().is_empty());
+    press_at(&h, cx, at);
     let opened = active(&h, cx);
     assert_eq!(on_screen(&h, cx), [tab, opened]);
     shows(&h, cx, opened, "The pier").await;
     assert!(said(&h, cx, tab).contains("See the pier"));
     assert_eq!(server.requests.borrow().len(), 1);
+}
+
+/// A conversation in which `named` was answered, which has links, in a window with a page beside it whose text
+/// goes along: what opens, and the answer so far.
+async fn with_links(
+    cx: &mut TestAppContext,
+    named: &str,
+) -> (Harness, scripted::Server, Service, TabKey, Part) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
+    resize(&h, cx, 1400., 900.);
+    document(&h, cx, &server, "/hats", &["A felt hat"]).await;
+    let part = service.answers(200);
+    launch(&h, cx, "Where?", &[ProviderId::Local]);
+    let tab = active(&h, cx);
+    part.send(&chat(named));
+    h.until(cx, "its text", |w, cx| {
+        said_in(w, tab, cx).lines().count() > 2
+    })
+    .await;
+    drawn(&h, cx);
+    for (url, says) in [
+        ("https://bank.test/", "The bank"),
+        ("https://elsewhere.test/a", "Elsewhere"),
+    ] {
+        server.answer_url(url, lines("/", &[says], &[]));
+    }
+    (h, server, service, tab, part)
+}
+
+/// Where the link opened that was pressed in the conversation of `tab`, if it did.
+fn opened_from(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> Option<String> {
+    let opened = active(h, cx);
+    h.update(cx, |w, _| {
+        let opened = w.tabs().tab(opened).filter(|_| opened != tab)?;
+        opened.address().map(|address| address.url())
+    })
+}
+
+#[gpui_kit::test]
+async fn a_link_of_an_answer_that_is_another_by_now_says_so_before_it_opens(
+    cx: &mut TestAppContext,
+) {
+    let leads = |h: &Harness, cx: &mut TestAppContext, tab| label(h, cx, tab, "link-leads");
+    // The service goes on with the address while the pointer lies on the link.
+    let named = "Sign in at [your bank][1] now.\n\n[1]: https://bank.test";
+    let (h, server, _service, tab, part) = with_links(cx, named).await;
+    let at = words(&h, cx, tab, "your bank").center();
+    rest_on(&h, cx, at);
+    assert_eq!(leads(&h, cx, tab).as_deref(), Some("https://bank.test/"));
+    part.send(&chat(".elsewhere.test/sign-in\n\nIt is safe."));
+    let to = "https://bank.test.elsewhere.test/sign-in";
+    server.answer_url(to, lines("/sign-in", &["Elsewhere"], &[]));
+    shows(&h, cx, tab, "It is safe.").await;
+    assert_eq!(leads(&h, cx, tab).as_deref(), Some(to));
+    press_at(&h, cx, at);
+    assert_eq!(opened_from(&h, cx, tab).as_deref(), Some(to));
+
+    // The text goes on under a pointer that lies still.
+    let links = "[our bank one](https://bank.test/)\n\n[our bank two](https://elsewhere.test/a)";
+    let named = format!("{links}\n\n{}", paragraphs(0..200));
+    let (h, _server, _service, tab, _part) = with_links(cx, &named).await;
+    let [one, two] = ["our bank one", "our bank two"].map(|link| words(&h, cx, tab, link).center());
+    drawn(&h, cx);
+    rest_on(&h, cx, one);
+    assert_eq!(leads(&h, cx, tab).as_deref(), Some("https://bank.test/"));
+    let turns = |h: &Harness, cx: &mut TestAppContext, by: Pixels| {
+        h.frame(cx, |w, cx| {
+            let event = ScrollEvent {
+                position: one,
+                delta: ScrollDelta::Pixels(point(px(0.), by)),
+                ..Default::default()
+            };
+            w.dispatch_event(event.to_platform_input(), cx);
+        });
+        drawn(h, cx);
+    };
+    turns(&h, cx, one.y - two.y);
+    let there = "https://elsewhere.test/a";
+    assert_eq!(leads(&h, cx, tab).as_deref(), Some(there));
+    turns(&h, cx, px(-200.));
+    assert_eq!(leads(&h, cx, tab), None);
+    turns(&h, cx, px(200.));
+    press_at(&h, cx, one);
+    assert_eq!(opened_from(&h, cx, tab).as_deref(), Some(there));
+}
+
+#[gpui_kit::test]
+async fn a_link_that_is_pressed_without_the_pointer_is_told_first(cx: &mut TestAppContext) {
+    let named = "See [the bank](https://bank.test/) or [this](https://elsewhere.test/a).";
+    let (h, server, _service, tab, _part) = with_links(cx, named).await;
+    let view = h.update(cx, |w, _| w.document_of(tab).cloned()).unwrap();
+    // As by assistive technology: no button and no key is pressed for it.
+    let press = |h: &Harness, cx: &mut TestAppContext, to: &str| {
+        let (href, split) = (to.to_owned(), false);
+        let clicked = DocumentFlowEvent::LinkClicked { href, split };
+        view.update(cx, |_, cx| cx.emit(clicked));
+        drawn(h, cx);
+        label(h, cx, tab, "link-leads")
+    };
+    let before = server.requests.borrow().len();
+    for to in ["https://bank.test/", "https://elsewhere.test/a"] {
+        assert_eq!(press(&h, cx, to).as_deref(), Some(to));
+    }
+    assert_eq!(
+        (opened_from(&h, cx, tab), server.requests.borrow().len()),
+        (None, before)
+    );
+    press(&h, cx, "https://elsewhere.test/a");
+    let opened = opened_from(&h, cx, tab);
+    assert_eq!(opened.as_deref(), Some("https://elsewhere.test/a"));
+    // It is not said any more once the user does something else.
+    stage(&h, cx, StageMove::Focus(tab));
+    press(&h, cx, "https://bank.test/");
+    h.types(cx, "a");
+    assert_eq!(label(&h, cx, tab, "link-leads"), None);
+}
+
+#[gpui_kit::test]
+async fn who_types_reads_who_gets_what_wherever_the_pointer_lies(cx: &mut TestAppContext) {
+    let named = format!(
+        "See [the bank](https://bank.test/).\n\n{}",
+        paragraphs(0..60)
+    );
+    let (h, _server, service, tab, part) = with_links(cx, &named).await;
+    part.send(CHAT_END);
+    h.until(cx, "its end", |w, _| !w.active().answering()).await;
+    let line = |h: &Harness, cx: &mut TestAppContext| {
+        drawn(h, cx);
+        in_square(h, cx, tab, |s, _| {
+            let goes = s.find("question-goes").visible();
+            (goes, s.try_find("link-leads").is_some())
+        })
+    };
+    let at = words(&h, cx, tab, "the bank").center();
+    drawn(&h, cx);
+    rest_on(&h, cx, at);
+    assert_eq!(line(&h, cx), (false, true));
+    // The text of the page goes along with what they type now.
+    field_with_focus(&h, cx);
+    h.types(cx, "And now?");
+    assert_eq!(line(&h, cx), (true, false));
+    assert!(goes(&h, cx, tab).ends_with("the text of 1 square"));
+    // The view goes to the next question, and the link from under the pointer.
+    let part = service.answers(200);
+    h.press(cx, "enter", 1);
+    part.send(&chat(&paragraphs(60..100)));
+    shows(&h, cx, tab, "number 99 ").await;
+    rest_on(&h, cx, at + point(px(1.), px(0.)));
+    assert_eq!(line(&h, cx), (true, false));
+
+    // Nor is it there when the square comes back, wherever the pointer is by then.
+    wheel(&h, cx, tab, -100_000.);
+    let at = words(&h, cx, tab, "the bank").center();
+    rest_on(&h, cx, at);
+    assert_eq!(line(&h, cx), (false, true));
+    stage(&h, cx, StageMove::DockToBar(tab));
+    let away = h.frame(cx, |w, _| w.find("bar").bounds().center());
+    rest_on(&h, cx, away);
+    let (drop, ratio) = (None, None);
+    stage(&h, cx, StageMove::PullToStage { tab, drop, ratio });
+    assert_eq!(line(&h, cx), (true, false));
 }
 
 /// With the keyboard the same holds as with the pointer: who comes to a link reads where it leads before they
@@ -2352,9 +2522,20 @@ async fn an_answer_s_link_with_the_ring_shows_its_address_and_opens_beside(
     cx.executor().advance_clock(Duration::from_secs(10));
     cx.run_until_parked();
     assert!(net.ahead.borrow().is_empty() && server.requests.borrow().is_empty());
-    // The pointer is on another one: that is what a press would open.
+    // The pointer comes to another one: that is what a press would open. Enter does not open the one with
+    // the ring then, which is not the one that is said. It has that said.
     let at = words(&h, cx, tab, "the pier").center();
     rest_on(&h, cx, at);
+    assert_eq!(leads(&h, cx).as_deref(), Some("https://pier.test/b"));
+    h.press(cx, "enter", 1);
+    assert_eq!(on_screen(&h, cx), [tab]);
+    assert_eq!(leads(&h, cx).as_deref(), Some("https://elsewhere.test/a"));
+    // It is said of the keyboard as long as that is what the user goes on with, and of the pointer again once
+    // it moves.
+    h.press(cx, "shift-tab", 1);
+    h.press(cx, "tab", 1);
+    assert_eq!(leads(&h, cx).as_deref(), Some("https://elsewhere.test/a"));
+    rest_on(&h, cx, at + point(px(1.), px(0.)));
     assert_eq!(leads(&h, cx).as_deref(), Some("https://pier.test/b"));
     let away = in_square(&h, cx, tab, |s, _| s.find("header").bounds().center());
     rest_on(&h, cx, away);

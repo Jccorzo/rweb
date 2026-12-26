@@ -630,6 +630,7 @@ impl BrowserWindow {
         cx: &mut Context<Self>,
     ) -> bool {
         self.tip_sent_away(cx);
+        self.note_told_links();
         if menu_has_focus(&event.context_stack) {
             return false;
         }

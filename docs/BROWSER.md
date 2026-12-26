@@ -1253,7 +1253,10 @@ opens in the search's own square.
 
 **A link of an answer** leads only to a whole address that the browser opens; any other is the text it has.
 Where it leads stands in the place of the line on who gets what, while the pointer is on it or the keyboard
-is at it: its address, whatever the answer calls it. It opens as a link of a site nobody knows, in a square
+is at it: its address, whatever the answer calls it. Of the two it is the one the user moved last, and while
+they type it is neither: then the line says who gets what, wherever the pointer lies. A link is followed only
+when that was said before the press, for the text can change or go on under a pointer that lies still. Else it
+is said then, as for a tap, and the next press follows it. It opens as a link of a site nobody knows, in a square
 that is the active one then, and nothing is [fetched](#fetching-ahead) or [connected](#connecting-ahead)
 ahead for it.
 

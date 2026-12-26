@@ -609,6 +609,12 @@ pub struct BrowserWindow {
     released: Option<Point<Pixels>>,
     /// Which presses of it are for what is there ([`asking::first_presses`]).
     presses: Presses,
+    /// The links of answers of which the user saw where they lead, with their tabs, when they pressed a button
+    /// of the pointer or a key last ([`BrowserWindow::link_pressed`]).
+    told_links: Vec<(TabKey, String)>,
+    /// The one that they pressed before they were told where it leads, and its tab: they are told now, until
+    /// they press something else.
+    pressed_link: Option<(TabKey, String)>,
     /// Where the squares were in the last frame ([`BrowserWindow::stage_layout`]).
     layout: StageLayout,
     /// Where the bar and its pills were ([`BrowserWindow::bar_places`]): written as they are drawn.
@@ -703,6 +709,8 @@ impl BrowserWindow {
             comparison: Comparison::new(cx),
             released: None,
             presses: Presses::default(),
+            told_links: Vec::new(),
+            pressed_link: None,
             layout: StageLayout::default(),
             places: Rc::default(),
             bar_scroll: ScrollHandle::new(),
@@ -966,7 +974,7 @@ impl BrowserWindow {
                 &document,
                 move |this, _, ev: &DocumentFlowEvent, cx| match ev {
                     DocumentFlowEvent::LinkClicked { href, split } => {
-                        this.follow(id, href, *split, cx)
+                        this.link_pressed(id, href, *split, cx)
                     }
                     DocumentFlowEvent::LinkHovered { href } => {
                         this.link_hovered(id, href.clone(), cx)

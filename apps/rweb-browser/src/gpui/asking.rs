@@ -55,10 +55,10 @@ use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Bounds, ClickEvent, Context, DispatchPhase, Div, Element, ElementId, Entity,
-    EntityInputHandler as _, FocusHandle, Focusable as _, GlobalElementId, HighlightStyle,
-    InspectorElementId, LayoutId, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Position,
-    ScrollHandle, SharedString, Style, StyledText, Subscription, Task, TestSupportExt as _,
-    WeakEntity, Window, canvas, div, point, px, relative, rgba, size,
+    EntityInputHandler as _, FocusHandle, Focusable as _, GlobalElementId, HighlightStyle, Hitbox,
+    HitboxBehavior, InspectorElementId, LayoutId, MouseButton, MouseDownEvent, MouseUpEvent,
+    Pixels, Position, ScrollHandle, SharedString, Style, StyledText, Subscription, Task,
+    TestSupportExt as _, WeakEntity, Window, canvas, div, point, px, relative, rgba, size,
 };
 use rweb::doc::Document;
 use rweb_flow::fenwick::{ScrollAlign, ScrollAnchor};
@@ -159,6 +159,14 @@ pub(super) struct Question {
     pub(super) stops: [FocusHandle; 2],
     /// What is offered about how the conversation stands, and since when.
     offers: Stood<Act>,
+    /// The link of an answer that is under the pointer, as the last frame was painted. A pointer is over
+    /// nothing from the time that a key was pressed until it moves.
+    under: Option<String>,
+    /// Where the footer said that a link leads, when it was made last.
+    told: RefCell<Option<String>>,
+    /// The same as the user has seen it: of a frame that was shown. One that is made for a key while that is
+    /// handled is not yet.
+    seen: Option<String>,
     _events: Subscription,
 }
 
@@ -535,6 +543,9 @@ impl BrowserWindow {
                     chip_seen: Cell::default(),
                     stops,
                     offers: Stood::default(),
+                    under: None,
+                    told: RefCell::default(),
+                    seen: None,
                     _events: events,
                 });
             }
@@ -593,6 +604,54 @@ impl BrowserWindow {
         }
     }
 
+    /// The link of an answer in tab `id` that a press or Enter would follow now, if there is one: by what
+    /// the user did last the one under the pointer, or the one the keyboard is at. While they type it is
+    /// none, wherever the pointer lies.
+    fn link_to_follow(&self, id: TabKey, window: &Window, cx: &App) -> Option<String> {
+        if let Some((_, href)) = self.pressed_link.as_ref().filter(|(tab, _)| *tab == id) {
+            return Some(href.clone());
+        }
+        let ui = self.ui.get(&id)?;
+        let document = ui.document.read(cx);
+        let has_keys = document.focus_handle(cx).is_focused(window);
+        let ringed = document.keyboard_link_target().filter(|_| has_keys);
+        let ringed = ringed.map(str::to_owned);
+        ui.question.as_ref()?.under.clone().or(ringed)
+    }
+
+    /// The user presses a button of the pointer, or a key: whatever comes of that, it is of what they saw.
+    pub(super) fn note_told_links(&mut self) {
+        let seen = self.ui.iter().filter_map(|(id, ui)| {
+            let seen = ui.question.as_ref()?.seen.clone();
+            Some((*id, seen?))
+        });
+        self.told_links = seen.collect();
+        self.pressed_link = None;
+    }
+
+    /// The user pressed link `href` of what tab `id` shows. One of an answer is followed only when it was
+    /// said where it leads ([`link_line`]) before they did: what the service calls it can say anything, and
+    /// the text can change or go on under a pointer that lies still. Else they are told now, and the next
+    /// press follows it.
+    pub(super) fn link_pressed(
+        &mut self,
+        id: TabKey,
+        href: &str,
+        split: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let link = (id, href.to_owned());
+        let is_of_an_answer = self.ui.get(&id).is_some_and(|ui| ui.talk.is_some());
+        let was_told = self.told_links.contains(&link) || self.pressed_link.as_ref() == Some(&link);
+        // One that leads nowhere opens nothing, and it is said why.
+        if is_of_an_answer && !was_told && ai::address_of_link(href).is_ok() {
+            self.pressed_link = Some(link);
+            return cx.notify();
+        }
+        self.pressed_link = None;
+        self.follow(id, href, split, cx);
+    }
+
     /// How high the square of tab `id` is without its header, in pixels.
     fn below_header(&self, id: TabKey) -> f32 {
         let square = self.layout.rects.get(&id);
@@ -637,12 +696,8 @@ impl BrowserWindow {
         let said = refused.filter(|why| !matches!(why, AskRefused::Full | AskRefused::Locked));
         let refused = kept.or(said).filter(|why| !stands.says_why(why));
         let refused = refused.map(AskRefused::says);
-        // The link under the pointer, else the one that Enter follows.
-        let link = work.and_then(|work| Some(work.hover.as_ref()?.0.as_str()));
-        let document = ui.document.read(cx);
-        let has_keys = document.focus_handle(cx).is_focused(window);
-        let ringed = document.keyboard_link_target().filter(|_| has_keys);
-        let link = link.or(ringed).map(str::to_owned);
+        let link = self.link_to_follow(id, window, cx);
+        question.told.replace(link.clone());
         let line = |id: &'static str, text: String| {
             let text = SharedString::from(text);
             // Where it goes stands out from the rest.
@@ -1382,7 +1437,8 @@ impl IntoElement for Reading {
 
 impl Element for Reading {
     type RequestLayoutState = ();
-    type PrepaintState = ();
+    /// All of it, below what is over the text.
+    type PrepaintState = Hitbox;
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -1414,7 +1470,8 @@ impl Element for Reading {
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
-    ) {
+    ) -> Hitbox {
+        let all = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let (w, h) = (bounds.size.width, bounds.size.height);
         let high = self.document.update(cx, |d, _| {
             let flow = d.flow_mut();
@@ -1441,19 +1498,53 @@ impl Element for Reading {
                 talk.left_at = left_at;
             }
         });
+        all
     }
 
     fn paint(
         &mut self,
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         _: &mut (),
-        _: &mut (),
+        all: &mut Hitbox,
         window: &mut Window,
         cx: &mut App,
     ) {
         self.view.paint(window, cx);
+        // Asked in each frame: the text can change or go on while the pointer lies still.
+        let at = window.mouse_position();
+        let is_over = all.is_hovered(window) && bounds.contains(&at);
+        let at = at - bounds.origin;
+        let under = is_over.then(|| {
+            self.document.update(cx, |d, _| {
+                let hit = d.flow_mut();
+                hit.hit_test(Lu::px(at.x.into()), Lu::px(at.y.into()))?.link
+            })
+        });
+        let (under, id) = (under.flatten(), self.tab);
+        let _ = self.window.update(cx, |w, cx| {
+            let question = w.ui.get_mut(&id).and_then(|ui| ui.question.as_mut());
+            let Some(question) = question else { return };
+            // The footer of this frame says what was there in the one before.
+            let is_another = question.under != under;
+            if is_another {
+                question.under = under;
+                w.pressed_link.take_if(|(tab, _)| *tab == id);
+            }
+            if is_another || question.seen != *question.told.borrow() {
+                // Not before whatever this frame is made for is done.
+                cx.defer_in(window, move |w, _, cx| {
+                    let question = w.ui.get_mut(&id).and_then(|ui| ui.question.as_mut());
+                    if let Some(question) = question {
+                        question.seen = question.told.borrow().clone();
+                    }
+                    if is_another {
+                        cx.notify();
+                    }
+                });
+            }
+        });
     }
 }
 
@@ -1624,7 +1715,10 @@ pub(super) fn first_presses(cx: &mut Context<BrowserWindow>) -> impl IntoElement
                 if phase != DispatchPhase::Capture {
                     return;
                 }
-                let is_heard = view.update(cx, |w, _| w.presses.press(event.click_count));
+                let is_heard = view.update(cx, |w, _| {
+                    w.note_told_links();
+                    w.presses.press(event.click_count)
+                });
                 if !is_heard.unwrap_or(true) {
                     // Nor does it move the focus.
                     window.prevent_default();

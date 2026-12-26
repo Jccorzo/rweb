@@ -43,6 +43,11 @@ impl BrowserWindow {
     /// The pointer came to rest on link `href` of tab `id`'s page (or left the links): after
     /// [`HOVER_REST`] still there, the user may follow it.
     pub(super) fn link_hovered(&mut self, id: u64, href: Option<String>, cx: &mut Context<Self>) {
+        let tab = self.tabs.tab(id);
+        if tab.is_some_and(|tab| tab.conversation().is_some()) {
+            // Nothing is done ahead for one of an answer. The next frame says where it leads.
+            return cx.notify();
+        }
         let Some(work) = self.work_of(id) else {
             return;
         };
@@ -61,15 +66,6 @@ impl BrowserWindow {
             });
             (target, wait)
         });
-        if self
-            .tabs
-            .tab(id)
-            .and_then(BrowserTab::conversation)
-            .is_some()
-        {
-            // The footer says where it leads.
-            cx.notify();
-        }
     }
 
     /// The pointer came over link `href` of tab `id`'s interactive page, or left it. Each of
