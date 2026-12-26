@@ -1406,6 +1406,13 @@ impl Desks {
         for tab in others.into_iter().chain(last) {
             desk.depart(tab, stood.as_ref());
         }
+        // The user put away the one that was alone too: no other one takes its place after that.
+        if desk.tree.is_none() {
+            for (_, meta) in &mut desk.tabs {
+                meta.stood
+                    .take_if(|stood| matches!(stood.tree, BspNode::Leaf(_)));
+            }
+        }
         // Whatever brought them there, these came on the stage just now, in this order.
         for effect in &effects {
             if let Opened(tab) | FlyToStage(tab) = effect {
@@ -2139,6 +2146,23 @@ mod tests {
         assert_eq!(on_stage(&desks), [2]);
         go(&mut desks, StageMove::Close(2));
         assert_eq!(on_stage(&desks), [1, 3]);
+
+        // It does not wait for one that was alone and was put away itself: the stage was empty since.
+        let mut desks = uneven(1);
+        go(&mut desks, StageMove::Solo(2));
+        go(&mut desks, StageMove::DockToBar(2));
+        assert_eq!(arranged(&desks).0, None);
+        go(&mut desks, StageMove::OpenGroup(1));
+        go(&mut desks, StageMove::Close(5));
+        assert_eq!(arranged(&desks), as_it_was);
+        // With nothing remembered it is the one that was put away last, as before.
+        let mut desks = with_squares(3);
+        for tab in [1, 3, 2] {
+            go(&mut desks, StageMove::DockToBar(tab));
+        }
+        go(&mut desks, StageMove::OpenGroup(1));
+        go(&mut desks, StageMove::Close(4));
+        assert_eq!(on_stage(&desks), [2]);
     }
 
     #[test]
