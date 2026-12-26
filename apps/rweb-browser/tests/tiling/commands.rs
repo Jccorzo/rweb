@@ -455,6 +455,26 @@ async fn the_sheet_has_every_command_in_its_place(cx: &mut TestAppContext) {
         let label = h.frame(cx, |w, _| w.find(id).label().map(str::to_owned));
         assert_eq!(label, Some(format!("{title} ({keys})")));
     }
+    // A row shows its keys whole and cuts what they do where there is no room for both. So many letters have
+    // it in the wide font of a Linux without another.
+    let labels = h.frame(cx, |w, _| {
+        let is_row = |id: &ElementId| {
+            let kinds = ["command-", "key-", "bar-", "pointer-"];
+            kinds.iter().any(|kind| id.to_string().starts_with(kind))
+        };
+        let all = w.elements().into_iter();
+        let rows = all.filter(|e| e.path().last().is_some_and(is_row));
+        let labels = rows.filter_map(|e| e.label().map(str::to_owned));
+        labels.collect::<Vec<_>>()
+    });
+    assert!(labels.len() > COMMANDS.len(), "{labels:?}");
+    for label in labels {
+        let shown = label
+            .trim_end_matches(NOT_NOW)
+            .replace([')'], "")
+            .replace(" (", "");
+        assert!(shown.chars().count() <= 44, "{label}");
+    }
 }
 
 /// A platform that draws the application's menus shows the first key that is bound to what an item does.

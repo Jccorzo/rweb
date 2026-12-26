@@ -269,7 +269,7 @@ async fn an_icon_is_asked_for_only_in_a_window_that_asks_and_for_a_page_that_cam
     settle(&h, cx);
     assert_eq!(asked_any(&server), 0);
     server.answer("/x", scripted::Answer::frames(&doc_bytes("/x", "Up again")));
-    h.frame(cx, |w, cx| w.click("retry", cx));
+    h.frame(cx, |w, cx| w.click("page-retry", cx));
     h.ready(cx).await;
     settle(&h, cx);
     assert_eq!(asked(&server, ORIGIN), 1);

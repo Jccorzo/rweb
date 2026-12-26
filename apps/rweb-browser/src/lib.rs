@@ -47,6 +47,7 @@ pub mod synthesis;
 pub mod tab;
 pub mod tabs;
 pub mod tip;
+pub mod trouble;
 pub mod urlbar;
 pub mod web;
 pub mod window_file;

@@ -46,7 +46,9 @@
 //! detached tasks and report to [`BrowserTab::tasks_done`]. The embedder's requests
 //! (clipboard, file picker, an address for the system browser), prompt changes and what web
 //! surfaces sent wake one service task, which answers them with the window's services and
-//! hands the surfaces' events to their tabs ([`Tabs::serve_web`]).
+//! hands the surfaces' events to their tabs ([`Tabs::serve_web`]). While a load has nothing to show,
+//! what the window says of it changes with nothing but the time: each tab on screen that waits so has
+//! one timer for that, set by the frame that was made last.
 //!
 //! # HTML pages
 //!
@@ -59,7 +61,7 @@
 //! overlay, which gives it back when it closes.
 //! Under a web view the window draws a placeholder naming the page (what shows while an
 //! overlay hides it). Without a backend the page area says the page is HTML and this build
-//! cannot show it. A blocked page says why.
+//! cannot show it. A blocked page says why ([`crate::trouble`] has the words).
 //!
 //! # Overlays
 //!
@@ -130,6 +132,7 @@ mod images;
 mod keeping;
 mod keys;
 mod marks;
+mod no_page;
 mod overlay;
 mod overlays;
 pub mod page;
@@ -335,6 +338,9 @@ struct TabWork {
     changes: Option<(TabId, Task<()>)>,
     /// The wait for the pointer to rest on what has a tooltip.
     tip_wait: Option<Task<()>>,
+    /// The wait until its load looks different though nothing more of it came, while it is on screen
+    /// ([`BrowserWindow::await_look`]).
+    look: Option<Task<()>>,
 }
 
 impl TabWork {
@@ -392,6 +398,8 @@ struct TabUi {
     awaited: Option<ScrollAnchor>,
     /// What find found in the interactive page shown, as it is marked there, and where it is in that.
     find: PageFind,
+    /// What the browser says where there is no page.
+    said: no_page::Said,
     /// The focus of its elements.
     focus: scroll::PageFocus,
     /// What the last frame drew of its dialogs, popovers and menus.
@@ -489,9 +497,11 @@ impl TabUi {
         self.shown.is_some() && self.scrolls.is_none() && self.scene.is_none()
     }
 
-    /// Whether `handle` is that of something its page shows.
+    /// Whether `handle` is that of something its page shows, or of what the browser says where there is
+    /// none.
     fn holds(&self, handle: &FocusHandle, cx: &App) -> bool {
         self.focus.has(handle)
+            || self.shown.is_none() && self.said.has(handle)
             || self.inputs.has(handle, cx)
             || self.shows_document() && self.document.focus_handle(cx) == *handle
     }
@@ -510,7 +520,8 @@ impl TabUi {
 
     /// The browser gave the focus back to what had it in the page. That is no step of the user's: the
     /// page does not scroll for it, and no tooltip shows.
-    fn focus_returned(&self, window: &Window, cx: &App) {
+    fn focus_returned(&mut self, window: &Window, cx: &App) {
+        self.said.focus_returned(window);
         let node = self.inputs.focused(window, cx);
         let Some(node) = node.or_else(|| self.focus.node(window, cx)) else {
             return;
@@ -544,6 +555,8 @@ pub struct BrowserWindow {
     find_focus: FocusHandle,
     /// Where find goes once the frame is drawn that says where things are ([`BrowserWindow::go`]).
     find_goes: Vec<find::Goes>,
+    /// What assistive technology is told of what find found.
+    find_told: find::Telling,
     devtools: Devtools,
     look: Look,
     /// The window's root.
@@ -556,6 +569,8 @@ pub struct BrowserWindow {
     seen_in_find: bool,
     /// The key that goes through the window now ([`BrowserWindow::key_first`]).
     key_now: keys::KeyNow,
+    /// What has it since, where the window or a command moved it after that frame.
+    seen_since: Option<FocusHandle>,
     scene_options: Scene3dOptions,
     cookies: Option<CookieJar>,
     native: Option<Rc<dyn NativeWebViews>>,
@@ -674,11 +689,13 @@ impl BrowserWindow {
             find_input,
             find_focus: cx.focus_handle(),
             find_goes: Vec::new(),
+            find_told: find::Telling::default(),
             devtools: Devtools::Closed,
             look: Look::default(),
             focus: cx.focus_handle(),
             refocus: false,
             seen: None,
+            seen_since: None,
             seen_in_find: false,
             key_now: keys::KeyNow::default(),
             scene_options: Scene3dOptions::default(),
@@ -995,6 +1012,7 @@ impl BrowserWindow {
                     scrolls: None,
                     awaited: None,
                     find: PageFind::default(),
+                    said: no_page::Said::new(cx),
                     focus: scroll::PageFocus::default(),
                     overs: overlay::Overs::default(),
                     tips: overlay::SharedTips::default(),
@@ -1217,6 +1235,7 @@ impl BrowserWindow {
         }
         // What this frame leaves out may be what has the focus.
         self.seen = window.focused(cx);
+        self.seen_since = None;
         self.seen_in_find = self.find_focus.contains_focused(window, cx);
         if !self.focus.is_focused(window) {
             cx.on_next_frame(window, |this, window, cx| this.bring_focus_back(window, cx));

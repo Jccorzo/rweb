@@ -30,7 +30,7 @@ mod tests {
 
     use std::rc::Rc;
 
-    use rweb_runtime::transport::{FetchError, LocalFuture, Request, Response};
+    use rweb_runtime::transport::{FetchError, FetchErrorKind, LocalFuture, Request, Response};
     use rweb_runtime::{DefaultEmbedder, Fetcher, Runtime, RuntimeLimits};
 
     use crate::address::Address;
@@ -40,7 +40,7 @@ mod tests {
 
     impl Fetcher for NoNet {
         fn fetch(&self, _: Request) -> LocalFuture<Result<Response, FetchError>> {
-            Box::pin(async { Err(FetchError("offline".into())) })
+            Box::pin(async { Err(FetchError::new(FetchErrorKind::Other, "offline")) })
         }
     }
 

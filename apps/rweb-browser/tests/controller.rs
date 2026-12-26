@@ -11,6 +11,7 @@ mod fixture;
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use rweb::data::PageData;
 use rweb::doc::{DocBlock, Document, InlineSpan};
@@ -18,8 +19,9 @@ use rweb::scene::{Camera3d, Model3d, Scene3dDesc, wire};
 use rweb_browser::address::Address;
 use rweb_browser::embedder::{BrowserEmbedder, ServiceRequest};
 use rweb_browser::tab::PageOutput;
-use rweb_browser::tab::{BrowserTab, LoadState, Nav, PageView, Slot, error_heading};
+use rweb_browser::tab::{BrowserTab, LoadState, Nav, PageView, Slot};
 use rweb_browser::tabs::Tabs;
+use rweb_browser::trouble::{Trouble, Wait, is_not_secure};
 use rweb_browser::urlbar::{Progress, TypingEvent, UrlBar};
 use rweb_flow::fenwick::ScrollAnchor;
 use rweb_flow::units::Lu;
@@ -30,7 +32,9 @@ use rweb_protocol::payload::RouteHeader;
 use rweb_protocol::{Capability, CapabilityMask, Frame, FrameEncoder};
 use rweb_runtime::caps::{Answer as Choice, Ask, GrantScope};
 use rweb_runtime::tab::TabError;
-use rweb_runtime::transport::{FetchError, Fetcher, LocalFuture, Request, Response};
+use rweb_runtime::transport::{
+    FetchError, FetchErrorKind, Fetcher, LoadError, LocalFuture, Request, Response,
+};
 use rweb_runtime::{Runtime, RuntimeLimits};
 use support::*;
 
@@ -48,6 +52,13 @@ fn doc_bytes(path: &str, title: &str, links: &[&str]) -> Vec<u8> {
         .block(DocBlock::heading(1, title))
         .block(DocBlock::paragraph(spans));
     data_page(path, &PageData::Document(doc))
+}
+
+/// The stream's header and its route header; then the data.
+fn head_and_data(stream: &[u8]) -> (&[u8], &[u8]) {
+    let len = &stream[STREAM_HEADER_LEN + 5..STREAM_HEADER_LEN + 9];
+    let len = u32::from_le_bytes(len.try_into().unwrap()) as usize;
+    stream.split_at(STREAM_HEADER_LEN + FRAME_HEADER_LEN + len)
 }
 
 fn serve_doc(server: &Server, path: &str, title: &str, links: &[&str]) {
@@ -170,18 +181,10 @@ fn open_an_address_and_see_the_page() {
 #[test]
 fn the_bar_follows_the_load_through_its_stages() {
     let mut s = setup();
-    let (answer, pipe) = Answer::fed();
+    let (answer, pipe) = Answer::awaited();
     s.server.answer("/slow", answer);
     let bytes = doc_bytes("/slow", "Slow", &[]);
-    // The stream's header and its route header; then the data.
-    let header_end = STREAM_HEADER_LEN
-        + FRAME_HEADER_LEN
-        + u32::from_le_bytes(
-            bytes[STREAM_HEADER_LEN + 5..STREAM_HEADER_LEN + 9]
-                .try_into()
-                .unwrap(),
-        ) as usize;
-    let (head, data) = bytes.split_at(header_end);
+    let (head, data) = head_and_data(&bytes);
     let nav = s.tab.open(at(ORIGIN, "/slow"));
     let generation = nav.generation;
     let mut changed = Box::pin(nav.changed());
@@ -194,12 +197,21 @@ fn the_bar_follows_the_load_through_its_stages() {
         }
     );
     assert!(!s.tab.is_reached(), "nothing was heard of the site yet");
-    pipe.push(head);
+    // The server answers, and nothing of the page is here yet.
+    pipe.push(b"");
     assert!(poll_once(&mut future).is_none());
     assert!(
         poll_once(&mut changed).is_some(),
         "the window is told to redraw"
     );
+    assert_eq!(
+        s.tab.url_bar(),
+        UrlBar::Loading {
+            progress: Progress::Answered
+        }
+    );
+    pipe.push(head);
+    assert!(poll_once(&mut future).is_none());
     // The page's data is on its way.
     assert_eq!(
         s.tab.url_bar(),
@@ -394,8 +406,8 @@ fn a_failed_load_shows_why_and_retry_recovers() {
         ),
         "{state:?}"
     );
-    let bar = s.tab.url_bar();
-    assert!(bar.offers_retry(s.tab.typing()), "{bar:?}");
+    // The header says that in two words, whatever the server had to say.
+    assert_eq!(s.tab.trouble().as_deref(), Some("Not loaded"));
     assert!(matches!(s.tab.render(), PageView::Error(_)));
 
     serve_doc(&s.server, "/x", "Back up", &[]);
@@ -458,7 +470,7 @@ fn a_scene_that_breaks_its_form_shows_what_is_wrong_with_it_and_retry_recovers()
         let PageView::Error(error) = s.tab.render() else {
             panic!("{says}: {:?}", s.tab.render())
         };
-        assert!(matches!(error, TabError::Load(_)), "{error:?}");
+        assert!(matches!(error, TabError::Load { .. }), "{error:?}");
         assert!(error.to_string().contains(says), "{says}: {error}");
         assert!(matches!(s.tab.load_state(), LoadState::Failed { .. }));
 
@@ -501,7 +513,8 @@ fn a_stream_of_another_major_shows_only_the_page_saying_which_side_is_out_of_dat
             panic!("major {major}: {:?}", s.tab.render())
         };
         assert_eq!(e, TabError::Version(skew));
-        assert_eq!(error_heading(&e), (heading, retry));
+        let trouble = Trouble::failed(&at(ORIGIN, "/x"), &e);
+        assert_eq!((&*trouble.title, trouble.try_again), (heading, retry));
         assert!(e.to_string().contains("out of date"), "{e}");
         assert!(
             matches!(
@@ -566,7 +579,393 @@ fn a_late_response_of_an_overtaken_navigation_is_dropped() {
     s.tab.stop();
     drop(f);
     assert_eq!(title(&mut s.tab), "O");
+    assert!(matches!(s.tab.load_state(), LoadState::Ready { .. }));
     assert!(!s.tab.finished(nav.generation, Ok(())).taken());
+}
+
+/// Begins to load `address`, whose answer does not come, and stops that.
+fn stop_at(s: &mut Setup, address: &Address) {
+    let (answer, _pipe) = Answer::fed();
+    s.server.answer_url(&address.url(), answer);
+    let nav = s.tab.open(address.clone());
+    let mut f = nav.future;
+    assert!(poll_once(&mut f).is_none());
+    assert!(matches!(s.tab.load_state(), LoadState::Loading { .. }));
+    s.tab.stop();
+    drop(f);
+    assert!(!s.tab.finished(nav.generation, Ok(())).taken());
+}
+
+/// The tab says that the load of `address` was stopped, and nothing of a page.
+fn assert_stopped(tab: &mut BrowserTab, address: &Address) {
+    let stopped = LoadState::Stopped {
+        address: address.clone(),
+    };
+    assert_eq!(tab.load_state(), stopped);
+    let view = tab.render();
+    assert!(
+        matches!(&view, PageView::Stopped { address: at } if at == address),
+        "{view:?}"
+    );
+    // The bar shows the address, and nothing that went wrong.
+    assert_eq!(tab.url_bar(), UrlBar::Idle);
+    assert_eq!(tab.address(), Some(address));
+    assert_eq!(tab.notice(), None);
+}
+
+#[test]
+fn a_load_stopped_with_nothing_to_show_says_so_and_can_go_on() {
+    let mut s = setup();
+    // An empty tab has nothing to stop.
+    s.tab.stop();
+    assert_eq!(s.tab.load_state(), LoadState::Blank);
+    assert!(matches!(s.tab.render(), PageView::Blank));
+
+    // The first page of a tab: there is nowhere to go back to, and reload loads it.
+    let slow = at(ORIGIN, "/slow");
+    stop_at(&mut s, &slow);
+    assert_stopped(&mut s.tab, &slow);
+    assert!(!s.tab.history().can_go_back());
+    assert_eq!(s.tab.wait(), None);
+    // Stopped is stopped, however often.
+    s.tab.stop();
+    assert_stopped(&mut s.tab, &slow);
+    serve_doc(&s.server, "/slow", "Slow", &[]);
+    step(&mut s.tab, |t| t.reload().unwrap());
+    assert_eq!(title(&mut s.tab), "Slow");
+    assert!(matches!(s.tab.load_state(), LoadState::Ready { .. }));
+
+    // Nor does a page come back that was left before the one that is left now.
+    fixture::serve(&s.server, "/counter", "/counter", CapabilityMask::EMPTY);
+    step(&mut s.tab, |t| t.open(at(ORIGIN, "/counter")));
+    assert!(matches!(s.tab.load_state(), LoadState::Ready { .. }));
+    let slower = at(ORIGIN, "/slower");
+    stop_at(&mut s, &slower);
+    assert_stopped(&mut s.tab, &slower);
+    serve_doc(&s.server, "/slow", "Slow", &[]);
+    step(&mut s.tab, |t| t.open(slow.clone()));
+
+    // On another origin the page before is gone: back goes to it, and the history is as it was.
+    let other = at(OTHER, "/never");
+    stop_at(&mut s, &other);
+    assert_stopped(&mut s.tab, &other);
+    assert!(s.tab.history().can_go_back() && !s.tab.history().can_go_forward());
+    serve_doc(&s.server, "/slow", "Slow", &[]);
+    step(&mut s.tab, |t| t.back().unwrap());
+    assert_eq!(title(&mut s.tab), "Slow");
+    assert!(s.tab.history().can_go_forward());
+
+    // Going elsewhere ends it as well.
+    stop_at(&mut s, &other);
+    assert_stopped(&mut s.tab, &other);
+    let o = Answer::frames(&doc_bytes("/o", "O", &[]));
+    s.server.answer_url("http://localhost:4000/o", o);
+    step(&mut s.tab, |t| t.open(at(OTHER, "/o")));
+    assert_eq!(title(&mut s.tab), "O");
+    // What failed was not stopped, whether or not the user tries to stop it afterwards.
+    s.server
+        .answer("/x", Answer::full(500, "text/plain", b"down"));
+    step(&mut s.tab, |t| t.open(at(ORIGIN, "/x")));
+    s.tab.stop();
+    assert!(matches!(s.tab.load_state(), LoadState::Failed { .. }));
+    assert!(matches!(s.tab.render(), PageView::Error(_)));
+}
+
+#[test]
+fn a_page_stopped_before_its_guest_ran_with_no_first_frame_was_not_loaded() {
+    let mut s = setup();
+    // The page came, and its module does not.
+    fixture::serve_page(&s.server, "/counter", "/counter", CapabilityMask::EMPTY);
+    let module = rweb_runtime::guest::ModuleHash::of(fixture::module());
+    let (answer, _pipe) = Answer::fed();
+    s.server
+        .answer(&rweb_protocol::http::guest_path(&module.0), answer);
+    let address = at(ORIGIN, "/counter");
+    let nav = s.tab.open(address.clone());
+    let mut f = nav.future;
+    let held = |tab: &BrowserTab| tab.runtime_tab().unwrap().state_name() == "held";
+    while !held(&s.tab) {
+        assert!(poll_once(&mut f).is_none());
+    }
+    assert!(matches!(s.tab.render(), PageView::Blank));
+    s.tab.stop();
+    drop(f);
+    assert_stopped(&mut s.tab, &address);
+    fixture::serve(&s.server, "/counter", "/counter", CapabilityMask::EMPTY);
+    step(&mut s.tab, |t| t.reload().unwrap());
+    assert!(matches!(s.tab.load_state(), LoadState::Ready { .. }));
+}
+
+#[test]
+fn how_long_a_load_runs_is_told_by_the_runtime_s_clock() {
+    let server = Server::default();
+    let now = Rc::new(Cell::new(Duration::from_secs(7)));
+    let clock = now.clone();
+    let embedder = Rc::new(BrowserEmbedder::new());
+    let limits = RuntimeLimits::DEFAULT;
+    let made = rweb_browser::runtime(Rc::new(server.clone()), embedder.clone(), limits, None);
+    let clocked = made.with_clock(Rc::new(move || clock.get()));
+    let mut tab = BrowserTab::new(Rc::new(clocked));
+    let wait = |ms, answered| {
+        let since = Duration::from_millis(ms);
+        Some(Wait { since, answered })
+    };
+    let pass = |ms| now.set(now.get() + Duration::from_millis(ms));
+    assert_eq!(tab.wait(), None);
+
+    let bytes = doc_bytes("/slow", "Slow", &[]);
+    let (answer, pipe) = Answer::awaited();
+    server.answer("/slow", answer);
+    let nav = tab.open(at(ORIGIN, "/slow"));
+    let mut f = nav.future;
+    assert_eq!(tab.wait(), wait(0, false));
+    pass(1200);
+    assert!(poll_once(&mut f).is_none());
+    assert_eq!(tab.wait(), wait(1200, false));
+    // The server has answered with its status and headers, before anything of the page.
+    pipe.push(b"");
+    assert!(poll_once(&mut f).is_none());
+    assert_eq!(tab.wait(), wait(1200, true));
+    pipe.push(&bytes);
+    pipe.close();
+    let result = fixture::block_on(f);
+    assert!(tab.finished(nav.generation, result).taken());
+    pass(500);
+    assert_eq!(tab.wait(), None, "it has loaded");
+
+    // The next one begins anew. A redirect to another origin goes on with it, and there is another
+    // server to wait for then.
+    let moved = Answer::full(302, "text/plain", b"");
+    server.answer(
+        "/moved",
+        moved.header("location", "http://localhost:4000/o"),
+    );
+    let (answer, pipe) = Answer::awaited();
+    server.answer_url("http://localhost:4000/o", answer);
+    let nav = tab.open(at(ORIGIN, "/moved"));
+    pass(800);
+    let result = fixture::block_on(nav.future);
+    assert_eq!(tab.wait(), wait(800, true));
+    let hop = tab.finished(nav.generation, result).next().unwrap();
+    pass(300);
+    assert_eq!(tab.wait(), wait(1100, false));
+    assert_eq!(tab.asked(), Some(&at(OTHER, "/o")));
+    let mut f = hop.future;
+    pipe.push(b"");
+    assert!(poll_once(&mut f).is_none());
+    assert_eq!(tab.wait(), wait(1100, true));
+    tab.stop();
+    drop(f);
+    assert_eq!(tab.wait(), None);
+
+    // Without a clock there is no telling.
+    let runtime = Runtime::new(Rc::new(server.clone()), embedder, limits);
+    let mut tab = BrowserTab::new(Rc::new(runtime));
+    let (answer, _pipe) = Answer::fed();
+    server.answer("/slow", answer);
+    let _nav = tab.open(at(ORIGIN, "/slow"));
+    assert!(matches!(tab.load_state(), LoadState::Loading { .. }));
+    assert_eq!(tab.wait(), None);
+}
+
+/// An answer that is not the Rust engine's to show has not failed: until the tab says what becomes of
+/// it, the load goes on.
+#[test]
+fn an_answer_the_tab_has_yet_to_decide_about_is_no_failure() {
+    let mut s = setup();
+    let answers = || {
+        let moved = Answer::full(302, "text/plain", b"").header("location", "https://b.test/");
+        let text = Answer::full(200, "text/plain", b"plain");
+        [moved, text]
+    };
+    let loading = |tab: &BrowserTab| {
+        let progress = Progress::Answered;
+        matches!(tab.load_state(), LoadState::Loading { progress: p, .. } if p == progress)
+    };
+    let x = at(ORIGIN, "/x");
+    for answer in answers() {
+        s.server.answer("/x", answer);
+        let nav = s.tab.open(x.clone());
+        let result = fixture::block_on(nav.future);
+        assert!(loading(&s.tab), "{:?}", s.tab.load_state());
+        assert!(matches!(s.tab.render(), PageView::Blank));
+        // It can be stopped like any other load.
+        s.tab.stop();
+        assert_stopped(&mut s.tab, &x);
+        assert!(!s.tab.finished(nav.generation, result).taken());
+    }
+
+    // The page before shows as it does while a load runs.
+    serve_doc(&s.server, "/a", "A", &[]);
+    step(&mut s.tab, |t| t.open(at(ORIGIN, "/a")));
+    let PageView::Page { page, .. } = s.tab.render() else {
+        panic!()
+    };
+    let drawn = s.tab.loads_in().map(|t| (t, page, 1));
+    let [moved, text] = answers();
+    for (answer, goes_on) in [(text, false), (moved, true)] {
+        s.server.answer("/x", answer);
+        let nav = s.tab.open(x.clone());
+        let result = fixture::block_on(nav.future);
+        assert!(loading(&s.tab), "{:?}", s.tab.load_state());
+        assert_eq!(title(&mut s.tab), "A");
+        // Also to whoever drew the first of its two blocks.
+        let new = s.tab.render_after(drawn);
+        assert!(
+            matches!(&new, PageView::Page { output: PageOutput::More(b), banner: None, .. } if b.len() == 1),
+            "{new:?}"
+        );
+        // Then it goes on elsewhere, or it is nothing to show.
+        let next = s.tab.finished(nav.generation, result).next();
+        assert_eq!(next.is_some(), goes_on);
+        let state = s.tab.load_state();
+        let failed = |e: &TabError| matches!(e, TabError::NotFrames { .. });
+        let failed = matches!(&state, LoadState::Failed { error, .. } if failed(error));
+        assert_eq!(failed, !goes_on, "{state:?}");
+    }
+}
+
+/// What was fetched ahead for a link stays until it is known that the load goes elsewhere.
+#[test]
+fn what_was_fetched_ahead_shows_until_the_answer_is_decided_about() {
+    let server = Server::default();
+    let embedder = Rc::new(BrowserEmbedder::new());
+    let limits = RuntimeLimits::DEFAULT;
+    let runtime = rweb_browser::runtime(Rc::new(server.clone()), embedder, limits, None);
+    let runtime = runtime.with_clock(Rc::new(|| Duration::ZERO));
+    runtime.set_fetch_ahead(true);
+    let mut tab = BrowserTab::new(Rc::new(runtime));
+    serve_doc(&server, "/a", "A", &["/next"]);
+    step(&mut tab, |t| t.open(at(ORIGIN, "/a")));
+    let mut ahead = FrameEncoder::new(StreamFlags::FRAME_ONLY);
+    let next = PageData::Document(Document::new().title("Next")).encode();
+    let next = compress(&next.unwrap());
+    for frame in [
+        Frame::RouteHeader(RouteHeader {
+            target: "/next".into(),
+            capabilities: CapabilityMask::EMPTY,
+        }),
+        Frame::Document(next),
+    ] {
+        ahead.push(&frame).unwrap();
+    }
+    server.answer("/next", Answer::frames(&ahead.finish().unwrap()));
+    run(tab.fetch_ahead("/next").unwrap());
+    let moved = Answer::full(302, "text/plain", b"").header("location", "https://b.test/");
+    server.answer("/next", moved);
+    let nav = tab.follow_link("/next").unwrap();
+    assert_eq!(title(&mut tab), "Next");
+    let result = run(nav.future);
+    assert_eq!(title(&mut tab), "Next");
+    assert!(tab.finished(nav.generation, result).next().is_some());
+    assert_eq!(tab.asked().unwrap().host(), "b.test");
+}
+
+/// The words of why there is no page of a guest in `tab`, whose load must have failed.
+fn trouble(tab: &mut BrowserTab) -> (Trouble, TabError) {
+    let PageView::Error(error) = tab.render() else {
+        panic!("{:?}", tab.render())
+    };
+    // The header has the same error.
+    let state = tab.load_state();
+    assert!(
+        matches!(&state, LoadState::Failed { error: e, last_good: false, .. } if *e == error),
+        "{state:?}"
+    );
+    (Trouble::failed(tab.asked().unwrap(), &error), error)
+}
+
+/// A page this browser refuses has not failed to start. Only another browser, or another page, can help.
+#[test]
+fn a_page_that_asks_for_what_this_browser_lacks_says_so() {
+    let newer = "It is made for a newer browser. Update this one to open it.";
+    let nothing = "app.test sent nothing that this browser can run.";
+    // Of the module's announcement: after its hash its size, its contract and its vocabulary level.
+    for (field, by, why, sentence, again) in [
+        (40, 1, "needs vocabulary level", newer, false),
+        (36, 1, "follows guest contract", newer, false),
+        (36, -1, "follows guest contract", nothing, true),
+        (35, 1, "-byte limit", nothing, true),
+    ] {
+        let mut s = setup();
+        let mut stream = fixture::page_stream("/counter", CapabilityMask::EMPTY);
+        let field = &mut stream[STREAM_HEADER_LEN + FRAME_HEADER_LEN + field];
+        *field = field.wrapping_add_signed(by);
+        s.server.answer("/counter", Answer::frames(&stream));
+        step(&mut s.tab, |t| t.open(at(ORIGIN, "/counter")));
+        let (says, _) = trouble(&mut s.tab);
+        assert_eq!(says.title, "This page cannot run here");
+        assert_eq!(
+            (&*says.sentence, says.try_again),
+            (sentence, again),
+            "{why}"
+        );
+        let details = says.details.unwrap();
+        assert!(details.contains(why), "{details}");
+        // The notice line has it too.
+        assert!(s.tab.notice().unwrap().contains(why));
+    }
+}
+
+/// Answers all but the requests for guest modules: those fail so.
+struct NoModules(Server, FetchErrorKind);
+
+impl Fetcher for NoModules {
+    fn fetch(&self, request: Request) -> LocalFuture<Result<Response, FetchError>> {
+        if !request.url.contains("/_rweb/guest/") {
+            return self.0.fetch(request);
+        }
+        let error = FetchError::new(self.1, "no module");
+        Box::pin(std::future::ready(Err(error)))
+    }
+}
+
+/// What kept the page's module from coming is told as if it had kept the page: it is the same site.
+#[test]
+fn a_module_that_cannot_be_asked_for_says_what_kept_it() {
+    for kind in [
+        FetchErrorKind::Refused,
+        FetchErrorKind::TimedOut,
+        FetchErrorKind::Certificate,
+        FetchErrorKind::Other,
+    ] {
+        let server = Server::default();
+        fixture::serve_page(&server, "/counter", "/counter", CapabilityMask::EMPTY);
+        let net = Rc::new(NoModules(server, kind));
+        let embedder = Rc::new(BrowserEmbedder::new());
+        let engine = rweb_guest::WasmtimeEngine::with_time_held().unwrap();
+        let runtime = rweb_browser::runtime(net, embedder, RuntimeLimits::DEFAULT, None);
+        let runtime = runtime.with_guest_engine(Rc::new(engine));
+        let mut tab = BrowserTab::new(Rc::new(runtime));
+        step(&mut tab, |t| t.open(at(ORIGIN, "/counter")));
+        let (says, error) = trouble(&mut tab);
+        let page = TabError::Load {
+            path: "/counter".into(),
+            error: LoadError::Fetch(FetchError::new(kind, "no page")),
+        };
+        let of_page = Trouble::failed(&at(ORIGIN, "/counter"), &page);
+        assert_eq!(says.spoken(), of_page.spoken(), "{kind:?}");
+        assert_eq!(says.try_again, kind != FetchErrorKind::Certificate);
+        let not_secure = kind == FetchErrorKind::Certificate;
+        assert_eq!(is_not_secure(&error), not_secure, "{kind:?}");
+        let details = says.details.unwrap();
+        assert!(
+            details.ends_with("could not be fetched: no module"),
+            "{details}"
+        );
+    }
+
+    // One that came and does not work is another matter.
+    let mut s = setup();
+    fixture::serve_page(&s.server, "/counter", "/counter", CapabilityMask::EMPTY);
+    let module = rweb_runtime::guest::ModuleHash::of(fixture::module());
+    let address = rweb_protocol::http::guest_path(&module.0);
+    let wrong = Answer::full(200, "application/wasm", b"wrong");
+    s.server.answer(&address, wrong);
+    step(&mut s.tab, |t| t.open(at(ORIGIN, "/counter")));
+    let (says, _) = trouble(&mut s.tab);
+    assert_eq!(says.title, "This page did not start");
+    assert!(says.try_again);
 }
 
 #[test]
@@ -689,7 +1088,7 @@ fn a_crash_closes_the_runtime_tab_and_reload_recovers() {
         "{state:?}"
     );
     assert!(matches!(tab.render(), PageView::Crashed(_)));
-    assert!(tab.url_bar().offers_retry(tab.typing()));
+    assert_eq!(tab.trouble().as_deref(), Some("Crashed"));
     // The other tab is untouched.
     assert_eq!(title(&mut other), "Fine");
 

@@ -332,8 +332,8 @@ gets the place of that one and shows at once.
   `text/html` or `application/xhtml+xml` (nothing of its body read, its `Set-Cookie` headers
   kept out of the jar) is decided by the policy as an HTML answer: shown in a surface of the
   window's pool, opened in the system browser (the tab stays where it was: the runtime shows its
-  last good page again, or the page before is loaded again), or blocked (the tab shows the
-  address and the reason; no surface is made). Any other media type is the error page as
+  last good page again, or the page before is loaded again), or blocked (the tab says why, with
+  the address below `Details`; no surface is made). Any other media type is the error page as
   before. Without a backend, a page the policy would show is a distinct state: the page is
   HTML and this build cannot show it.
 - **Redirects.** The network thread follows same-origin redirects; the page is kept under the

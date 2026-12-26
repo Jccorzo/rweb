@@ -178,7 +178,10 @@ async fn an_article_whose_rest_does_not_come_stays_and_says_so(cx: &mut TestAppC
     );
     // It is loaded again when the user says so.
     server.answer("/long", scripted::Answer::frames(&parts.concat()));
-    h.frame(cx, |w, cx| w.click("retry", cx));
+    h.frame(cx, |w, _| {
+        assert_eq!(w.find("url-error").label(), Some("Not complete"))
+    });
+    h.press(cx, "secondary-r", 1);
     h.ready(cx).await;
     assert_eq!(drawn(&h, cx).0, BLOCKS);
 }
