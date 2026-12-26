@@ -1621,8 +1621,9 @@ that leads nowhere this browser goes, as one to write a letter, opens nothing an
 
 A page has no part in it. An interactive page is not told of the right button, cannot keep the menu from
 opening, not even with a dialog of its own, and nothing it says is in the menu. A text field keeps the menu
-it has, which the platform or the window's own library draws. So does an HTML page: there the button and the
-key are the web view's. In a 3D scene the button moves the scene, and the key opens the menu of the page.
+it has, which the platform or the window's own library draws; right beside its text, on its rim, the page's
+opens. An HTML page keeps its own too: there the button and the key are the web view's. In a 3D scene the
+button moves the scene, and the key opens the menu of the page.
 
 ## Shortcuts
 
