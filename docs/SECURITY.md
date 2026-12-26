@@ -11,7 +11,7 @@ of each mechanism are in the document named with it.
 | The wire | every byte from the network | the decoders | `rweb-protocol`'s frame decoder, the runtime's transport limits ([`PROTOCOL.md`](PROTOCOL.md)) |
 | Capabilities | a page | the user's clipboard, files, other origins | grants minted per page, the grant table, prompts ([`RUNTIME.md`](RUNTIME.md#capabilities), [`BROWSER.md`](BROWSER.md#permissions)) |
 | The GPU | WGSL and glTF files a page's scene names | the driver, other tabs' memory | the shader gate, the glTF loader, per-origin quotas ([`THREE_D.md`](THREE_D.md)) |
-| The disk | kept guest module bytes, the file of how the window was left | other origins' pages, the browser's start | verification on load, partitions per origin; the bounds that file is read within |
+| The disk | kept guest module bytes, the files of how the window was left and of what was open | other origins' pages, the browser's start | verification on load, partitions per origin; the bounds those files are read within |
 | Cookies | `Set-Cookie` headers, a page | other hosts' cookies, `HttpOnly` values | the storage and matching rules, the jar outside the page's reach ([`RUNTIME.md`](RUNTIME.md#cookies)) |
 | The HTML fallback (web views on macOS) | HTML pages, their navigations, a web view's cookie store | Rust-only origins, the Rust engine's cookie jar | the fallback policy, the navigation rule, the cookie bridge rules, the browser's tab router ([`WEBVIEW.md`](WEBVIEW.md)) |
 | Server-driven pages, the browser's side | what a server answers to a page's events | the runtime, the embedder | the checks every guest's output meets ([`RUNTIME.md`](RUNTIME.md#server-driven-pages)) |
@@ -58,13 +58,14 @@ ordinary browser (below, and [`WEB.md`](WEB.md)).
   from source (`v1/<partition>/<hh>/<hash>` and their temporary files), looking at no more than
   4096 entries each time it starts and leaving anything else in the tree alone; nothing reads
   them.
-- **How the window was left.** The browser's data folder has one file of its own (`window.json`,
-  [`BROWSER.md`](BROWSER.md#storage)): light or dark, the edge of the bar, the size of the window and
+- **How the window was left.** The browser's data folder has two files of its own. One is `window.json`
+  ([`BROWSER.md`](BROWSER.md#storage)): light or dark, the edge of the bar, the size of the window and
   whether it was maximized. It says nothing of what was open, nor does a new one that a browser which was
   stopped as it wrote left beside it. On Unix only the user can read them, or the folder the browser makes
   for them. No page can write the file, but other programs of the user's can, so it is read as anything may
   stand in it: only a regular file, at most 64 KiB, each field one of a few values or a whole number in its
   range, and nothing in it runs or names another file. At worst the window opens with a wrong look or size.
+- **What was open.** The other is `session.json`, which has a [section of its own](#what-was-open).
 - **What a page request says about the modules held.** On each full load of a page, the
   browser tells the page's origin which of that origin's own guest modules it holds
   (`X-Rweb-Guests`: the first 8 bytes of each module's hash, at most 16). Nothing about other
@@ -456,6 +457,42 @@ Connecting ahead), and resumes TLS sessions. What each costs and shows:
   network, and the server may act on it each time, so rweb never sends any and never says it
   could.
 
+## What was open
+
+The browser keeps which tabs are open in a file of its data folder, `session.json`
+([`BROWSER.md`](BROWSER.md#storage)), from which the [next start](BROWSER.md#starting) has its desks and
+tabs. **It tells where the user was**: the addresses of the histories of all open tabs, whole, with their
+queries. An address can hold what signs somebody in, as a link from a mail does, or what was looked for. It
+has the titles HTML pages gave themselves, which can name the user, and the first question of each
+conversation with an AI service, in clear, as it was typed. A locked tab is in it as any other: the lock
+keeps a square from services, not from this disk. It has no answer of a service, no text of a page or
+passage that was selected, no later question, nothing typed and not sent, no cookie and no key.
+
+- **Who can read it.** On Unix the user alone: the file is made so each time it is written, whatever it was
+  before, and so is a new one beside it that a browser left which was stopped as it wrote (removed after a
+  day). It is not encrypted: whoever has the user's account, their disk or a copy of it can read it, and so
+  can the user's other programs. Nothing of it goes anywhere by itself. A tab that is closed is out of the
+  file with the next time it is written, about two seconds later, but what a disk or a backup holds of the
+  file before is not wiped.
+- **What is not there again.** Cookies are never written, so a page behind a sign-in asks for that again,
+  and whoever takes the file has no session of the user's but what an address holds. (On macOS a web view
+  keeps a store of its own, unless `--web-ephemeral` is given.)
+- **To leave nothing.** A browser that was started with an address keeps nothing of what it shows and does
+  not touch the file. Without one, close the tabs before quitting, or remove the file.
+- **Reading it.** No page can write it, but other programs of the user's can, so it is read as anything may
+  stand in it: only a regular file, at most 4 MiB, of a version the browser knows, each number in its range,
+  at most nine desks and 1000 tabs, a tree of at most four squares, and an address only if it is one the
+  user could have typed: `https`, or `http` to this computer. What does not fit is left out. Nothing in it
+  runs, names another file or allows a page anything, and a question in it is not sent: it stands in a field
+  until the user presses Enter. At worst the window opens with tabs that whoever wrote the file chose. Each
+  of them shows its address as any does, and its header says that a connection is protected only once its
+  site answered in this run.
+- **What a start tells.** The sites of the squares on screen are asked for their pages, without the cookies
+  of the last time, and no other: a tab in the bar or on another desk is asked for when it is first shown,
+  and nothing is connected to ahead for one only an earlier run was at. No AI service is asked anything.
+- **Two browsers.** The one that has the lock on `session.lock` beside it is the only one that reads or
+  writes it.
+
 ## Cookies
 
 A native client's cookies (see [`RUNTIME.md`](RUNTIME.md#cookies)) follow RFC 6265 with the
@@ -709,7 +746,8 @@ check that nothing the page wrote becomes markup.
   embedder. The embedder is trusted.
 - **Persistence**: grants, cookies and the key-value store are in memory only. The kept guest
   modules on disk hold public code (what servers sent) and are not encrypted at rest. Nor is the file of
-  how the window was left, which names no page. Of the last ten tabs closed the window keeps, in memory
+  how the window was left, which names no page, nor that of [what was open](#what-was-open), which has the
+  addresses of every open tab. Of the last ten tabs closed the window keeps, in memory
   only, the addresses they went to and where each page was scrolled: whoever is at the browser can have
   them again. Nothing else reads that, and nothing of a page that ran is in it. A tab that was locked
   comes back locked, before anything of it loads.

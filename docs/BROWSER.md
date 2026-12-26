@@ -14,7 +14,8 @@ page runs as the guest module its server announces, or does not run (see
 The crate builds in two layers:
 
 - Without features (the workspace's minimum Rust): the model. Addresses, the URL bar, history,
-  tabs, [desks and the stage](#desks-and-the-stage), prompts and pills, find,
+  tabs, [desks and the stage](#desks-and-the-stage), what is kept of them
+  [from one start to the next](#starting), prompts and pills, find,
   [search and AI services](#search-and-ai-services), devtools snapshots, the network thread, the
   command line, and which engine shows a page. Its tests (`tests/controller.rs`, `tests/draw.rs` and
   `tests/no_module.rs` against a scripted server whose interactive pages are
@@ -733,7 +734,43 @@ was left; back and forward go where they went. Nothing that ran in the closed ta
 their code, its web view and what was allowed for a page alone went when it was closed, so a page asks
 again for that, and what was typed in it is gone. For a tab that is not had again nothing is loaded.
 
-What is kept is in memory only and goes with the window.
+What is kept is in memory only and goes with the window: a tab that was closed is not there again at the next
+[start](#starting).
+
+### Starting
+
+Started without an address, the browser has the desks and tabs again that were open when it was used last.
+They are as they were left: the desks and which is in front, the tabs of each in the order of the bar, the
+squares on its stage with their sizes, the active one, which tabs are locked, and which squares each leaves
+out. Of a tab its history is there, with the place in every page it was left at, so back and forward go
+where they went.
+
+- **What loads.** The squares of the desk in front, and in a narrow window only those that show. Every other
+  tab waits, and loads when it is on screen for the first time; until then its pill has the title the page
+  gave itself, where it was an HTML page, or the host and path, and nothing is asked of its site. A page is
+  loaded as going back to it is, and scrolled to where it was left. A locked tab is locked before anything
+  of it loads.
+- **What does not come back** is all that ran or was typed in a page: its state, what is in its fields, what
+  it was allowed. Cookies are [in memory only](#cookies), so a page behind a sign-in asks for that again (a
+  web view on macOS [keeps its own](#storage)). Nor do the [closed tabs](#closed-tabs), what a desk
+  remembers of the stage before, and what is typed in the browser's own fields.
+- **A conversation** comes back as one with the same service in which nothing was asked. Its first question
+  is in its field, and nothing is sent before the user presses Enter. The answers are gone, the questions
+  after the first too, and what went with them.
+- **A window with nothing** but an empty tab has [the composer](#the-composer), as on a first start.
+- **With an address**, that one page shows alone, and nothing is kept of that window. What was kept before
+  stays as it is, for the next start without one. The same holds of a smoke run.
+- **Two browsers at once.** The first that is started without an address has the tabs. A second one starts
+  with an empty window, keeps nothing, and says so on the standard error.
+- **To start with an empty window**, remove `session.json` ([below](#storage)) while the browser is not
+  running.
+
+A start takes no longer for the tabs that wait: they are a history and a title, and no page.
+
+`Tabs::described` says all of that plainly (`desks::Described`, with a `tabs::Holds` for each tab), and
+`Tabs::have_again` makes tabs of it, of which none has loaded anything (`BrowserTab::waits`). The desks know
+nothing of a file, and trust nothing of a description: what does not fit is left out. A program that shows a
+`BrowserWindow` has none of this unless it gives the window a file (`BrowserWindow::with_session`).
 
 ### Scrolling
 
@@ -869,10 +906,18 @@ cannot is no button then: it is faint, no key stops at it, and its label ends wi
 ### Quitting
 
 "Quit rweb" (`secondary-q`, the menu, the sheet of shortcuts, the application's menus) ends the browser, and
-so does the frame around the window when it closes that. Either closes every tab, and none comes back by
-itself. So while more than one tab holds something, on all desks together, the browser asks first: "Quit and
-close 7 tabs?", with "Cancel" and "Quit". A tab in which nothing was opened or asked yet holds nothing. With
-one tab or none that does, it ends at once.
+so does the frame around the window when it closes that. Either closes every tab: what runs in the pages is
+gone, and what is typed in them. So while more than one tab holds something, on all desks together, the
+browser asks first: "Quit and close 7 tabs?", with "Cancel" and "Quit". A tab in which nothing was opened or
+asked yet holds nothing. With one tab or none that does, it ends at once.
+
+Below the question is what becomes of the tabs (`quitting::afterwards`):
+
+- "They open again the next time you start rweb.", as [the next start](#starting) has them, and how many
+  conversations lose their answers: "2 conversations lose their answers.";
+- "They are closed for good." of a window that keeps nothing, because it was started with an address, or
+  while another browser had the tabs;
+- "They may not open again: what is open could not be saved." while the file cannot be written.
 
 - "Cancel" has the focus and shows it, so Enter cancels, as Escape and a click beside the question do. The
   focus is then where it was: in the page, in find, on an answer to a prompt or on a button of the browser's.
@@ -885,7 +930,7 @@ one tab or none that does, it ends at once.
 
 Nothing is asked when the platform ends the program by itself: "Quit" in the Dock's menu on macOS, the end of
 the user's session there and on Windows. GPUI tells of that only once it is decided. What the
-[window keeps](#storage) is written then too. Of a signal that ends the process nothing is told, and what
+[browser keeps](#storage) is written then too. Of a signal that ends the process nothing is told, and what
 changed in the last two seconds before one is not kept.
 
 ## Desks and the stage
@@ -1203,7 +1248,7 @@ is no address at all.
 
 A field for a search, a question or an address, over the squares. `+` opens it, and `secondary-t`,
 `secondary-k` where the page with the focus did not bind that key for itself, and the button of an empty
-tab. It is there too when the browser starts without a URL, and over a desk that has nothing but an empty
+tab. It is there too when the browser [starts](#starting) with nothing but an empty tab in front, and over a desk that has nothing but an empty
 tab when that comes to the front, or when its last tab was closed or went to another desk; not while something
 is dragged there, or find or another overlay is open. A new tab with its address field is the command New Tab. Find stays open
 below it and what it found stays marked; a comparison of answers closes (`BrowserWindow::open_composer`).
@@ -1700,7 +1745,8 @@ open.
 
 ## Storage
 
-Two things are written to disk: the bytes of verified guest modules, and how the window was left.
+Three things are written to disk: the bytes of verified guest modules, how the window was left, and what was
+open in it.
 
 The modules (per origin, under `modules/v1/<partition>/`, see [Guest pages](#guest-pages)) are in
 
@@ -1713,7 +1759,7 @@ The guest modules are held to 128 MiB in all. Files an older version of the runt
 the same directory, under `v1/`, are removed when the browser starts
 (`rweb_runtime::cache::sweep_old_layout`): exactly those files and the directories they leave
 empty, at most 4096 entries looked at per start, so a large tree goes over several starts.
-Compiled code and pages fetched ahead are never written. Grants, history, cookies, TLS sessions and each origin's key-value
+Compiled code and pages fetched ahead are never written. Grants, cookies, TLS sessions and each origin's key-value
 store live in memory and end with the browser. So does what is kept of [closed tabs](#closed-tabs).
 
 **How the window was left** is one small file, `window.json`, in
@@ -1726,8 +1772,7 @@ It says whether the browser's own rows are light or dark, at which edge the user
 window was while it was neither maximized nor full screen, and whether it was maximized. The next start opens
 the window like that from its first frame on, also when it is given an address. On X11 only the window
 manager can maximize it, once it is there: one that does not know of that leaves it as it opened. Where the
-window was is not kept: it opens in the middle of the screen, no larger than that. Nor is full screen, and
-none of the tabs, desks and addresses are.
+window was is not kept: it opens in the middle of the screen, no larger than that. Nor is full screen.
 
 - **Writing.** The file is written two seconds after the last change and when the browser quits, and only if
   something was changed. A new file beside it takes its place, so it is whole at any time; only the user may
@@ -1743,6 +1788,38 @@ none of the tabs, desks and addresses are.
 - A smoke run neither reads nor writes it, and a program that shows a `BrowserWindow` has none unless it gives
   the window one (`BrowserWindow::with_file`, `gpui::window_options`).
 - To start as the first time, remove the file while the browser is not running.
+
+**What was open** is another file in the same folder, `session.json`, which has what [the next
+start](#starting) shows:
+
+- the desks and which is in front, and of each the tabs in their order, the tree of its squares with their
+  sizes, and the active tab;
+- of each tab the addresses of its history, which of them is the current one, where each page was scrolled
+  to, whether it is locked, which tabs it leaves out, and the title that an HTML page gave itself;
+- of a conversation the service and the first question.
+
+Nothing else is in it: no answer, no text of a page or passage of one, no other question, nothing that was
+typed and not sent, no cookie, no key. An address is there as it is, with its query, which can hold what
+signs somebody in, and a locked tab is there as any other ([`SECURITY.md`](SECURITY.md#what-was-open)).
+
+- **Writing.** As the other file: a new one takes its place, for this user alone, about two seconds after a
+  change and when the browser quits, and never on the thread that draws the window but then. A change is the
+  user's or a page's: a tab, a square, an address, a place a page is scrolled to. If it cannot be written,
+  that is said once on the standard error, the file from before stays whole, and the next change tries
+  again.
+- **Reading.** Once, before the window opens: a regular file of at most 4 MiB. It has a version. What makes
+  no sense in it is left out and the rest stands: a tab without an address the browser opens, a square of no
+  tab, a desk past the ninth. A file that cannot be made sense of, or is too large, is as none, with one
+  line on the standard error, and the next change writes over it. One that a newer version of the browser
+  wrote, or that the system did not let it read, is left as it is: the browser starts with an empty window
+  then and keeps nothing.
+- **Limits.** 4 MiB, 1000 tabs. Of more the entries of the histories go first that are farthest from the
+  current one, then the tabs at the end, and the question before the browser quits says how many do not open
+  again.
+- **One browser at a time** has the file. It holds a lock on an empty file beside it, `session.lock`, which
+  the system lets go when the browser ends, however it does. That file stays.
+- A browser that is started with an address and a smoke run read and write neither of the two.
+- To start with an empty window, remove `session.json` while the browser is not running.
 
 The window can be no smaller than 440 by 300 pixels: the header of one square alone has its address and the
 buttons of its history then.
@@ -1770,7 +1847,8 @@ The browser uses `RuntimeLimits::DEFAULT` (see `RUNTIME.md`). Per tab: 48 MiB so
 hard memory, 64 live tasks per page and chains of at most 10,000 tasks spawned without waiting,
 a 64 KiB console, 50 runtime history entries. Per origin: a 1 MiB key-value store, 64 MiB of
 GPU memory. Per load: 16 MiB server function responses, 32 MiB model files, 8 MiB images. The browser adds: at most 100
-history entries per tab, the histories of the last ten tabs closed in each window, interactive pages within the view format's limits (at most 20,000
+history entries per tab, the histories of the last ten tabs closed in each window, 1000 tabs and 4 MiB in the
+file of [what was open](#storage), interactive pages within the view format's limits (at most 20,000
 nodes nested at most 128 deep, a text node counting as a node and a level; a page past them
 keeps its last good frame with a banner, or shows the error page), 6 images of a page loading at
 once and 256 in all, at most 64 queued clipboard, file or
@@ -1788,7 +1866,8 @@ eight entries for each side of a comparison.
 
 Closing a tab closes its runtime tab or its web view: its memory is released, its prompts go,
 and its GPU account is closed, with the scene's models released as its view is dropped. Its history stays
-for as long as it [can be had again](#closed-tabs).
+for as long as it [can be had again](#closed-tabs). A tab that waits since [the start](#starting) has none of
+these yet.
 
 ## The window test
 
@@ -1806,8 +1885,8 @@ through GPUI's key dispatch and the application menu with the web view holding t
 
 ## Not built
 
-Bookmarks and settings are not built, and no tab, desk, address or conversation is kept from one start to the
-next: only [how the window was left](#storage) is. Web views on Windows and Linux are not built. An icon that
+Bookmarks and settings are not built. From one start to the next [the tabs](#starting) and
+[how the window was left](#storage) are kept, and of a conversation only its first question. Web views on Windows and Linux are not built. An icon that
 an HTML page names in its head is not read, only the one at `/favicon.ico`, and an SVG is not one. The keys of
 the [AI services](#search-and-ai-services) are read from the environment only (`EnvSecrets`), not from the
 operating system's key store: `SecretLookup` is where
