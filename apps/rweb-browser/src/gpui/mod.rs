@@ -1270,7 +1270,9 @@ impl Render for BrowserWindow {
                 this.command(a, window, cx, Self::toggle_devtools)
             }))
             .on_action(cx.listener(|this, a: &AskSelection, window, cx| {
-                this.command(a, window, cx, |this, _, cx| this.ask_selection(cx))
+                this.command(a, window, cx, |this, window, cx| {
+                    this.ask_selection(window, cx)
+                })
             }))
             .on_action(cx.listener(|this, a: &SearchSelection, window, cx| {
                 this.command(a, window, cx, |this, _, cx| this.search_selection(cx))

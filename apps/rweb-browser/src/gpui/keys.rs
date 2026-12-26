@@ -694,7 +694,7 @@ impl BrowserWindow {
             Some(Layer::Comparison) => self.compare_answers(cx),
             Some(Layer::Address) => {
                 self.tabs.active_mut().type_event(TypingEvent::Escape);
-                self.take_focus(&self.focus.clone(), window, cx);
+                self.leave_address(self.active_id(), window, cx);
             }
         }
         cx.notify();
@@ -976,6 +976,29 @@ impl BrowserWindow {
         } else {
             self.free_focus()
         })
+    }
+
+    /// The address field of square `id` closes with nothing opened. In a conversation the user goes on with
+    /// the question they were typing. Elsewhere nothing has the focus then.
+    pub(super) fn leave_address(
+        &mut self,
+        id: TabKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.ui.get(&id).is_some_and(|ui| ui.question.is_some()) {
+            self.refocus = true;
+        } else {
+            self.take_focus(&self.focus.clone(), window, cx);
+        }
+    }
+
+    /// The user asked for something that they go on typing at, in another place than where they look for
+    /// something: find stays open, and does not keep the focus from it.
+    pub(super) fn leave_find(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if has_focus(&self.find_input, window, cx) {
+            self.take_focus(&self.focus.clone(), window, cx);
+        }
     }
 
     /// Moves the focus to `to`: the one way the window itself does. A press moves it by itself.

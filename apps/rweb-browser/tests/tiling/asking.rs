@@ -5201,3 +5201,80 @@ async fn a_conversation_that_was_asked_the_same_has_the_button_too(cx: &mut Test
     assert_eq!(button(&h, cx, one), None);
     assert!(below(&h, cx, "compare").is_some());
 }
+
+#[gpui_kit::test]
+async fn who_leaves_the_address_field_of_a_conversation_goes_on_with_the_question(
+    cx: &mut TestAppContext,
+) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(Keys));
+    let tab = talk(&h, cx, ProviderId::Local);
+    h.types(cx, "half");
+    let question = field_with_focus(&h, cx);
+    let mut typed = "half".to_owned();
+    // Enter in the empty field opens nothing, and ends its typing as Escape does.
+    for leaves in ["escape", "enter"] {
+        h.press(cx, "secondary-l", 1);
+        assert_eq!(question_with_focus(&h, cx), None, "{leaves}");
+        h.press(cx, leaves, 1);
+        assert!(h.update(cx, |w, _| !w.active().typing().is_text()));
+        h.types(cx, "x");
+        typed.push('x');
+        assert_eq!(question_with_focus(&h, cx), Some(question.clone()));
+        assert_eq!(in_field(&h, cx, &question).0, typed, "{leaves}");
+    }
+    assert_eq!(active(&h, cx), tab);
+}
+
+#[gpui_kit::test]
+async fn who_asks_about_a_selection_types_the_question_though_find_is_open(
+    cx: &mut TestAppContext,
+) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(Keys));
+    resize(&h, cx, 1200., 800.);
+    let talk = talk(&h, cx, ProviderId::Local);
+    let page = document(&h, cx, &server, "/hats", &["A felt hat"]).await;
+    // With the button and with the command, with a conversation beside the page and with none.
+    for (n, by) in ["button", "command", "new"].into_iter().enumerate() {
+        if by == "new" {
+            stage(&h, cx, StageMove::Close(talk));
+        }
+        select(&h, cx, page, ["felt", "felt hat", "A felt"][n]);
+        h.press(cx, "secondary-f", 1);
+        h.types(cx, "a");
+        match by {
+            "command" => act(&h, cx, Box::new(AskSelection)),
+            _ => click_row(&h, cx, page, "offer-ask"),
+        }
+        let there = active(&h, cx);
+        assert_eq!(there == talk, by != "new", "{by}");
+        assert!(waits(&h, cx, there).is_some(), "{by}");
+        h.types(cx, "Why? ");
+        let field = field_with_focus(&h, cx);
+        assert!(in_field(&h, cx, &field).0.ends_with("Why? "), "{by}");
+        // Find is as it was.
+        assert_eq!(query(&h, cx).as_deref(), Some("a"), "{by}");
+        h.press(cx, "secondary-f", 1);
+        h.press(cx, "escape", 1);
+        stage(&h, cx, StageMove::Focus(page));
+    }
+}
+
+#[gpui_kit::test]
+async fn another_conversation_has_the_caret_though_find_is_open(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(Keys));
+    resize(&h, cx, 1200., 800.);
+    let bank = document(&h, cx, &server, "/bank", &["Balance 4711 EUR"]).await;
+    let first = talk(&h, cx, ProviderId::ChatGpt);
+    asks(&h, cx, &service, first, "How much?", "4711 EUR.").await;
+    stage(&h, cx, StageMove::ToggleLock(bank));
+    h.press(cx, "secondary-f", 1);
+    click_row(&h, cx, first, "start-another");
+    assert_ne!(active(&h, cx), first);
+    h.types(cx, "And now?");
+    let field = field_with_focus(&h, cx);
+    assert_eq!(in_field(&h, cx, &field).0, "And now?");
+    assert_eq!(query(&h, cx).as_deref(), Some(""));
+}

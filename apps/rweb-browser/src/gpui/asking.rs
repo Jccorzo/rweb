@@ -342,6 +342,7 @@ impl BrowserWindow {
         if let Some(work) = opened.first().and_then(|another| self.work_of(*another)) {
             work.typed = typed;
         }
+        self.leave_find(window, cx);
     }
 
     /// Says `why` on the notice line of square `id`: something the user wanted there did not happen.
@@ -942,9 +943,9 @@ impl BrowserWindow {
 
     /// Has the passage selected in the active square wait for a question about it, in the conversation beside
     /// it that takes it or in a new one, where the user goes on. Nothing is asked before they press Enter.
-    pub fn ask_selection(&mut self, cx: &mut Context<Self>) {
+    pub fn ask_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.front() {
-            self.ask_about(id, None, cx);
+            self.ask_about(id, None, window, cx);
         }
     }
 
@@ -957,7 +958,13 @@ impl BrowserWindow {
 
     /// Has the passage selected in tab `id` wait for a question ([`crate::tabs::Tabs::have_wait`]). `named`
     /// is the service the user was told, if one was: no other gets it.
-    fn ask_about(&mut self, id: TabKey, named: Option<ProviderId>, cx: &mut Context<Self>) {
+    fn ask_about(
+        &mut self,
+        id: TabKey,
+        named: Option<ProviderId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         cx.notify();
         let place = self.asks_at(id);
         let place = place.filter(|(_, service)| named.is_none_or(|named| named == *service));
@@ -996,6 +1003,7 @@ impl BrowserWindow {
         if let Some(ui) = self.ui.get_mut(&there) {
             ui.had_focus = None;
         }
+        self.leave_find(window, cx);
         self.refocus = true;
     }
 
@@ -1148,9 +1156,9 @@ impl BrowserWindow {
                 let line = || div().w(px(1.)).h(px(14.)).bg(colors.line_strong);
                 pill.children(ask.map(|service| {
                     let says = format!("Ask {}…", service.name());
-                    button("offer-ask", says).on_click(
-                        cx.listener(move |this, _, _, cx| this.ask_about(id, Some(service), cx)),
-                    )
+                    button("offer-ask", says).on_click(cx.listener(move |this, _, window, cx| {
+                        this.ask_about(id, Some(service), window, cx);
+                    }))
                 }))
                 .children(both.then(line))
                 .children(search.map(|search| {

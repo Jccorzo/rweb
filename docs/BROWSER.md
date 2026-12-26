@@ -1145,7 +1145,7 @@ up to six lines, or fewer in a low square. `shift-enter` makes a line, and paste
 Enter asks: while an answer comes it stops that. What is not taken stays in the field, with why. While the
 field is empty it says what it is for: "Ask Claude about 2 squares". Escape goes from it to the text above,
 and Tab from there through the links to the field again. Who stops an answer or asks again with the keyboard
-goes on in the field.
+goes on in the field, and so does who leaves the address field with nothing opened.
 
 **In a low square** the conversation gives way to what is below it, and then the rows of that go, one after
 the other (`rweb_browser::footer`): first what the service has from before, then who gets what, which is then
@@ -1434,7 +1434,9 @@ marked.
   parts, an interactive page that changed. The current match stays that while it is still in the page, in
   the same place of its text, and nothing scrolls for a page that changed. A page gone to has none, nor
   does an interactive page that its server started again. What find marked goes when it closes, in every
-  tab, and the focus goes back to where it was in the active square if the field had it.
+  tab, and the focus goes back to where it was in the active square if the field had it. The field keeps
+  the focus meanwhile, unless the user asks for a question: "Ask Claude…" and "Start another" have the caret
+  where that is typed.
 
 In a document find looks through all of its text but the descriptions of images, which the images are
 drawn over. In an interactive page it looks through the texts the page shows: each paragraph, heading and
