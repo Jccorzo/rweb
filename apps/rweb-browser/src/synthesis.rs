@@ -505,17 +505,13 @@ fn sharing<'a>(visible: &[AiSquare<'a>]) -> Vec<(Answerer, AiSquare<'a>)> {
     let asked: Vec<_> = visible
         .iter()
         .filter(|s| !s.locked)
-        .filter_map(|s| {
-            let prompt = s.conversation.first()?;
-            let passage = prompt.passage.as_ref().map(|p| &p.text);
-            Some((*s, (one_line(&prompt.question).to_lowercase(), passage)))
-        })
+        .filter_map(|s| Some((*s, s.conversation.first()?)))
         .collect();
     let mut best = Vec::new();
-    for (_, query) in &asked {
+    for (_, first) in &asked {
         let same: Vec<_> = asked
             .iter()
-            .filter(|(_, q)| q == query)
+            .filter(|(_, other)| ask_the_same(first, other))
             .map(|(s, _)| *s)
             .collect();
         if same.len() > best.len() {
@@ -527,6 +523,20 @@ fn sharing<'a>(visible: &[AiSquare<'a>]) -> Vec<(Answerer, AiSquare<'a>)> {
     } else {
         with_names(best)
     }
+}
+
+/// Whether two first questions are the same for [`sharing`]. That is asked for each frame, and a question can
+/// be a long text, so they are read no further than to where they differ.
+fn ask_the_same(one: &AiPrompt, other: &AiPrompt) -> bool {
+    /// The letters of `text` as they are compared, with a space behind each word.
+    fn letters(text: &str) -> impl Iterator<Item = char> + '_ {
+        let lower = |c: char| c.to_lowercase().map(|c| if c == 'ς' { 'σ' } else { c });
+        let words = text.split_whitespace();
+        words.flat_map(move |word| word.chars().flat_map(lower).chain([' ']))
+    }
+    let passages = [one, other].map(|prompt| prompt.passage.as_ref().map(|p| &p.text));
+    let (a, b) = (one.question.as_str(), other.question.as_str());
+    passages[0] == passages[1] && (a == b || letters(a).eq(letters(b)))
 }
 
 /// The squares that answered the question they share, and what: none, or two at the least.
@@ -1772,6 +1782,34 @@ mod tests {
         let said = read_comparison(&said, Local, &of([Claude, Local])).unwrap();
         assert_eq!(said.shared, ["It is so."]);
         assert_eq!(said.differing[0].text, "It is so.");
+    }
+
+    #[test]
+    fn the_same_is_asked_whatever_the_case_and_the_spaces() {
+        let about = |passage: Option<&str>, question: &str| {
+            let mut prompt = AiPrompt::new(question);
+            prompt.passage = passage.map(|text| PromptSource {
+                text: text.to_owned(),
+                ..Default::default()
+            });
+            told(Local, prompt, "")
+        };
+        for (one, other, same) in [
+            ((None, "When is it?"), (None, " when\n is  IT? "), true),
+            ((None, "ΟΔΟΣ ΣΑΣ"), (None, "οδος σας"), true),
+            ((None, "When is it?"), (None, "When is it"), false),
+            ((None, "When is it"), (None, "Whenis it"), false),
+            ((Some("Noon."), "When?"), (Some("Noon."), "when?"), true),
+            ((Some("Noon."), "When?"), (Some("One."), "When?"), false),
+            ((Some("Noon."), "When?"), (None, "When?"), false),
+        ] {
+            let all = [one, other].map(|(passage, question)| about(passage, question));
+            assert_eq!(
+                sharing(&on_screen(&all)).len() == 2,
+                same,
+                "{one:?} {other:?}"
+            );
+        }
     }
 
     #[test]

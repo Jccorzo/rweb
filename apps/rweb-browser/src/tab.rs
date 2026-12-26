@@ -143,9 +143,7 @@ use rweb_webview::{
 
 use crate::address::Address;
 use crate::ahead::{Ahead, NotAhead};
-use crate::ai::{
-    AiConversation, MAX_TITLE_BYTES, Piece, address_of_link, cut, is_unseen, one_line,
-};
+use crate::ai::{AiConversation, MAX_TITLE_BYTES, Piece, address_of_link, cut, is_unseen};
 use crate::embedder::BrowserEmbedder;
 use crate::guest::{
     First, FrameMove, FramePhase, GuestCell, GuestMove, GuestPhase, GuestStep, HeldShow, Inert,
@@ -3420,21 +3418,40 @@ fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
 }
 
 /// `raw` as the browser's own rows can show it: see [`BrowserTab::title`]. White space of any kind,
-/// the end of a line too, is one space.
+/// the end of a line too, is one space. It is made for each frame, and what a conversation begins with can be
+/// a long text, so no more is read than is shown.
 pub(crate) fn shown_title(raw: &str) -> String {
-    let line = one_line(&shown(raw));
+    let (mut line, mut behind_space) = (String::new(), false);
+    for c in shown_chars(raw) {
+        if line.len() > MAX_TITLE_BYTES {
+            break;
+        }
+        match c {
+            ' ' => behind_space = true,
+            c => {
+                if behind_space && !line.is_empty() {
+                    line.push(' ');
+                }
+                behind_space = false;
+                line.push(c);
+            }
+        }
+    }
     cut(&line, MAX_TITLE_BYTES).trim_end().to_owned()
 }
 
 /// `raw` without what does not show and what turns text round, so that it can stand beside words of the
 /// browser's own. Every white space, the end of a line too, is a space.
 pub(crate) fn shown(raw: &str) -> String {
+    shown_chars(raw).collect()
+}
+
+fn shown_chars(raw: &str) -> impl Iterator<Item = char> + '_ {
     let shows = raw.chars().filter(|c| !is_unseen(*c));
-    let shows = shows.map(|c| match c.is_whitespace() || c.is_control() {
+    shows.map(|c| match c.is_whitespace() || c.is_control() {
         true => ' ',
         false => c,
-    });
-    shows.collect()
+    })
 }
 
 #[cfg(test)]
@@ -3805,6 +3822,27 @@ mod tests {
         assert_eq!(tab.load_state(), LoadState::Conversation);
         assert_eq!(tab.revision(), shown);
         assert!(net.0.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_title_is_the_start_of_the_text_on_one_line() {
+        for (raw, title) in [
+            ("", ""),
+            (" \n\u{200b} ", ""),
+            ("\n  A  felt\t\u{202e}hat\u{0} \n", "A felt hat"),
+            ("a\u{200b}b", "ab"),
+        ] {
+            assert_eq!(shown_title(raw), title, "{raw:?}");
+        }
+        // At the most it has, wherever a word or a letter ends there.
+        for start in ["", "a", "ab"] {
+            for word in ["é", "to ", "a\n\n", &"b".repeat(400)] {
+                let raw = format!("{start}{}", word.repeat(300));
+                let line = crate::ai::one_line(&shown(&raw));
+                let title = cut(&line, MAX_TITLE_BYTES).trim_end();
+                assert_eq!(shown_title(&raw), title, "{start}{word}");
+            }
+        }
     }
 
     #[test]
