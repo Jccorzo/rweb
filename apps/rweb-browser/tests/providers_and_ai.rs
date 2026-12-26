@@ -2860,6 +2860,171 @@ fn a_passage_is_looked_for_as_it_is_and_nothing_else() {
     assert!(w.service.asked().is_empty());
 }
 
+/// The results of a search for "owe the bank 4711" at `path`, which is what the page says too, with a link to
+/// each of `links`.
+fn has_results(w: &Asking, path: &str, links: &[&str]) {
+    w.has(path, "Results for owe the bank 4711", links);
+}
+
+/// Opens a page, and beside it the results of a search for a passage of it.
+fn looks_for_a_passage(w: &mut Asking) -> (TabKey, TabKey) {
+    let page = w.page("/bank", "I owe the bank 4711 EUR");
+    let quote = || "owe the bank 4711".to_owned();
+    let found = w.tabs.search_passage(page, quote, &w.registry).unwrap();
+    (page, w.load(&found))
+}
+
+#[test]
+fn what_was_looked_for_of_a_page_goes_nowhere_once_that_is_locked() {
+    let more = "/find?q=owe%20the%20bank%204711&page=2";
+    let mut w = Asking::new();
+    has_results(&w, "/find", &[more, "/a"]);
+    w.has("/a", "a", &[]);
+    let (page, results) = looks_for_a_passage(&mut w);
+    let Elsewhere::Offers(offers) = w.tabs.elsewhere(results, &w.registry) else {
+        panic!("nothing of it is locked")
+    };
+    // More of them have the words too, in a square of their own.
+    let beside = w.follow(results, more, true);
+    let talk = w.talk(ProviderId::Local);
+    assert_eq!(w.squares().len(), 4);
+    assert_eq!(w.state(talk, results), ChipState::Goes);
+    w.go(StageMove::ToggleLock(page));
+    for tab in [results, beside] {
+        assert!(w.tabs.is_off_limits(tab));
+        assert_eq!(w.tabs.elsewhere(tab, &w.registry), Elsewhere::Locked);
+        // What was offered a moment ago does not go.
+        let went = w.tabs.go_elsewhere(tab, &offers[0], &w.registry);
+        assert_eq!(went, Err(NotLaunched::Locked));
+        let searched = w.tabs.search_passage(tab, unread, &w.registry);
+        assert_eq!(searched, Err(NotLaunched::Locked));
+        assert!(w.tabs.passage(tab, unread).is_err());
+        // Nor to a service on this computer, which gets what is on screen unasked.
+        assert_eq!(w.state(talk, tab), ChipState::Locked);
+    }
+    w.follow_up(talk, "What is open?", "Things.");
+    assert!(!w.sent_since(0).contains("4711"), "{}", w.sent_since(0));
+    // Where a link of it leads is locked, as of any other square off limits.
+    let opened = w.follow(results, "/a", false);
+    assert!(w.tabs.desks().is_locked(opened));
+    // Once the page is not locked any more they go again.
+    w.go(StageMove::ToggleLock(page));
+    assert!(!w.tabs.is_off_limits(results));
+}
+
+#[test]
+fn what_was_looked_for_stays_with_the_page_that_has_it() {
+    let mut w = Asking::new();
+    let more = "/find?q=owe%20the%20bank%204711&page=2";
+    has_results(&w, "/find", &[more]);
+    let (page, results) = looks_for_a_passage(&mut w);
+    w.go(StageMove::ToggleLock(page));
+    let is_off_limits = |w: &Asking| w.tabs.is_off_limits(results);
+    // Another page of the results, there and back.
+    assert_eq!(w.follow(results, more, false), results);
+    assert!(is_off_limits(&w));
+    // An address that the user types can be of the same search.
+    let last = "/find?q=owe%20the%20bank%204711&page=3";
+    w.go_to(results, last, "Results for owe the bank 4711");
+    assert!(is_off_limits(&w));
+    // The same words at another search, from the badge.
+    w.go(StageMove::ToggleLock(page));
+    let template = SearchTemplate::parse(&w.site.url("/look?q={q}")).unwrap();
+    let search = ProviderKind::WebSearch { template };
+    let google = ProviderSpec::new(ProviderId::Google, search).unwrap();
+    w.registry.set(google);
+    has_results(&w, "/look", &[]);
+    let again = w
+        .tabs
+        .search_again(results, ProviderId::Google, &w.registry);
+    assert_eq!(w.load(&again.unwrap()), results);
+    assert_eq!(w.path(results), "/look?q=owe%20the%20bank%204711");
+    w.go(StageMove::ToggleLock(page));
+    assert!(is_off_limits(&w));
+    // Another site was only found with them.
+    let elsewhere = w.site.url("/hats").replace("127.0.0.1", "localhost");
+    w.has("/hats", "a felt hat", &[]);
+    let there = Address::parse(&elsewhere).unwrap();
+    let tab = w.tabs.tab_mut(results).unwrap();
+    let nav = tab.open(there);
+    settle(tab, nav);
+    assert_eq!(w.path(results), "/hats");
+    assert!(!is_off_limits(&w));
+    // And back, and with what the user looks for themselves there.
+    let tab = w.tabs.tab_mut(results).unwrap();
+    let nav = tab.back().unwrap();
+    settle(tab, nav);
+    assert!(is_off_limits(&w));
+    // The results from before are there until the new ones are.
+    let typed = w.type_in("felt hats", Place::Here(results)).unwrap();
+    let hold = (w.site).answer_later("/find", Asking::says("/find", "Results for felt hats", &[]));
+    let [(_, LaunchTarget::Results(address))] = &typed.opens[..] else {
+        panic!("{typed:?}")
+    };
+    let nav = w.tabs.tab_mut(results).unwrap().open(address.clone());
+    assert!(is_off_limits(&w));
+    hold.send(()).unwrap();
+    settle(w.tabs.tab_mut(results).unwrap(), nav);
+    assert!(!is_off_limits(&w));
+}
+
+#[test]
+fn the_results_of_a_search_for_a_passage_are_picked_with_it() {
+    use ProviderId::{ChatGpt, Claude, Local};
+    let mut w = Asking::away();
+    has_results(&w, "/find", &[]);
+    let (page, results) = looks_for_a_passage(&mut w);
+    let talk = w.talk(ChatGpt);
+    assert_eq!(w.state(talk, results), ChipState::Unpicked);
+    assert_eq!(w.press(talk, results), ChipState::Goes);
+    w.follow_up(talk, "What is it about?", "A debt.");
+    let sent = w.sent_since(0);
+    assert!(sent.contains("Results for owe the bank 4711"), "{sent}");
+    assert!(
+        !sent.contains("4711 EUR"),
+        "the page itself was not picked: {sent}"
+    );
+    // What the service was told has something of the page: it goes with that.
+    w.go(StageMove::ToggleLock(page));
+    assert!(w.tabs.is_off_limits(talk));
+    w.go(StageMove::ToggleLock(page));
+    assert!(!w.tabs.is_off_limits(talk));
+    // Taken back, nothing of it goes, nor what somebody else was told of the passage.
+    assert_eq!(w.press(talk, results), ChipState::Unpicked);
+    w.go(StageMove::Close(results));
+    let other = w.talk(Local);
+    let about = w.passage(page, "owe the bank 4711");
+    w.ask(other, about, "A debt.");
+    assert_eq!(w.state(talk, other), ChipState::HoldsUnpicked);
+
+    // A page that was there when it was picked, and is not when it is pressed, is picked without what was
+    // looked for in it, which nobody can tell by then: it is to be picked again.
+    let mut w = Asking::away();
+    has_results(&w, "/find", &[]);
+    let (_, results) = looks_for_a_passage(&mut w);
+    let talk = w.talk(Claude);
+    let there = w.path(results).to_owned();
+    let pressed = w.press_drawn(talk, results, |w| w.go_to(results, "/hats", "a felt hat"));
+    assert_eq!(pressed, ChipState::Unpicked);
+    let tab = w.tabs.tab_mut(results).unwrap();
+    let nav = tab.back().unwrap();
+    settle(tab, nav);
+    assert_eq!(
+        (w.path(results), w.state(talk, results)),
+        (&*there, ChipState::Unpicked)
+    );
+    assert_eq!(w.press(talk, results), ChipState::Goes);
+
+    // Where the user leaves the page out, what has something of it does not go either.
+    let mut w = Asking::away();
+    has_results(&w, "/find", &[]);
+    let (page, results) = looks_for_a_passage(&mut w);
+    let talk = w.talk(Local);
+    assert_eq!(w.state(talk, results), ChipState::Goes);
+    assert_eq!(w.press(talk, page), ChipState::Muted);
+    assert_eq!(w.state(talk, results), ChipState::HoldsMuted);
+}
+
 #[test]
 fn the_words_of_a_search_go_to_another_in_the_same_square() {
     let mut w = Asking::new();

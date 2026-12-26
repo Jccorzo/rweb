@@ -116,6 +116,20 @@ impl<'a> ScreenSquareSource<'a> {
         source
     }
 
+    /// With the passages `words` of other squares that the user looked for there: a page of results has
+    /// their words. It holds text of those squares, and is locked and left out with them.
+    #[must_use]
+    pub(crate) fn looked_for(mut self, words: impl IntoIterator<Item = Piece>) -> Self {
+        self.told.extend(words);
+        self.holds.extend(self.told.iter().map(Piece::square));
+        self
+    }
+
+    /// What the passage `text` of it is of, in each of the squares whose text can be in that.
+    pub(crate) fn passage_of(&self, text: &str) -> BTreeSet<Piece> {
+        self.told.iter().map(|piece| piece.passage(text)).collect()
+    }
+
     /// Whether it is locked, when `locked` says of a tab's id whether the user locked it
     /// ([`Desks::is_locked`](crate::desks::Desks::is_locked)). It is asked of other tabs too, on
     /// screen or not. For one that was closed while it was locked the answer is still yes.
@@ -315,8 +329,7 @@ pub fn select_passage(
     }
     // It is of the passage, and of no more of these.
     let of = Some(source.of.passage(&quote));
-    let told = source.told.iter().map(|piece| piece.passage(&quote));
-    let told = told.collect();
+    let told = source.passage_of(&quote);
     let passage = PromptSource {
         told,
         of,

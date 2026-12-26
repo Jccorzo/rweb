@@ -116,6 +116,7 @@
 //! the wasm shell follows too.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
@@ -142,7 +143,9 @@ use rweb_webview::{
 
 use crate::address::Address;
 use crate::ahead::{Ahead, NotAhead};
-use crate::ai::{AiConversation, MAX_TITLE_BYTES, address_of_link, cut, is_unseen, one_line};
+use crate::ai::{
+    AiConversation, MAX_TITLE_BYTES, Piece, address_of_link, cut, is_unseen, one_line,
+};
 use crate::embedder::BrowserEmbedder;
 use crate::guest::{
     First, FrameMove, FramePhase, GuestCell, GuestMove, GuestPhase, GuestStep, HeldShow, Inert,
@@ -548,6 +551,9 @@ pub struct PageLink {
     pub from: String,
     /// The cookie context it is followed in.
     pub site: SiteContext,
+    /// The passages of other squares that were looked for there, when the link stays on the site of the
+    /// search: their words can be in it.
+    pub words: BTreeSet<Piece>,
 }
 
 impl Start {
@@ -606,6 +612,9 @@ pub struct BrowserTab {
     key: TabKey,
     slot: Slot,
     history: History,
+    /// The passages of other squares that the next address opened here looks for, when something else is
+    /// known of that than where it is gone to from ([`BrowserTab::looks_for`]).
+    words: Option<BTreeSet<Piece>>,
     generation: u64,
     started: Option<(u64, Start)>,
     /// Where a redirect to another origin led the load of the current entry. The entry takes that
@@ -660,6 +669,7 @@ impl BrowserTab {
             web,
             slot: Slot::Empty,
             history: History::new(),
+            words: None,
             generation: 0,
             started: None,
             led_to: None,
@@ -868,6 +878,19 @@ impl BrowserTab {
             Some(Address { origin, path })
         });
         Some(shown.unwrap_or_else(|| current.clone()))
+    }
+
+    /// The address opened next in the tab looks for `words`, passages of other squares: their words are in
+    /// it, and will be in what the tab shows.
+    pub(crate) fn looks_for(&mut self, words: BTreeSet<Piece>) {
+        self.words = Some(words);
+    }
+
+    /// The passages of other squares that were looked for in what the tab shows, or is about to show.
+    pub(crate) fn looked_for(&self) -> BTreeSet<Piece> {
+        let shown = self.shown_address();
+        let words = self.history.words(shown.as_ref()).map(|(_, piece)| piece);
+        words.chain(self.words.iter().flatten()).cloned().collect()
     }
 
     /// Whether the document or scene that was drawn last, page `drawn` of a runtime tab, is still what the
@@ -1336,10 +1359,14 @@ impl BrowserTab {
                 Decision::Blocked(reason) => return Err(reason.explain().to_owned()),
             }
         };
+        let words = self
+            .history
+            .words_at(self.shown_address().as_ref(), &address);
         Ok(PageLink {
             address,
             from,
             site,
+            words,
         })
     }
 
@@ -1351,6 +1378,7 @@ impl BrowserTab {
             undo: Undo::Discard,
             began: None,
         };
+        self.words = Some(link.words);
         self.go_with(link.address, How::Push, start, meanwhile)
     }
 
@@ -1507,6 +1535,9 @@ impl BrowserTab {
         self.restarted = false;
         if how == How::Push {
             self.history.push(address.clone());
+            if let Some(words) = self.words.take() {
+                self.history.looks_for(words);
+            }
         }
         self.led_to = (how == How::Redirect).then(|| address.clone());
         let entry = self.history.current().cloned();
@@ -3702,6 +3733,7 @@ mod tests {
             address: to.clone(),
             from: String::new(),
             site: SiteContext::CrossSiteNavigation,
+            words: BTreeSet::new(),
         };
         assert_eq!(link, expected);
         assert!(tab.conversation().is_some());

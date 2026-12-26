@@ -9,7 +9,9 @@
 //!
 //! - A square is off limits while the user has it locked, and a conversation also while one it was told
 //!   of is ([`Tabs::is_off_limits`]). Nothing of it goes to a service or to a search, and nothing of it
-//!   is read to find that out: whatever would tell of a square asks this first.
+//!   is read to find that out: whatever would tell of a square asks this first. The results of a search for
+//!   a passage have its words in their address and in their text, so they are off limits while the square of
+//!   the passage is locked, as is what of the same site leads on from them.
 //! - A square the user has a conversation leave out counts like a locked one for whatever else is sent to
 //!   that conversation's service, but for a passage of it, and so does another conversation that was told of
 //!   it.
@@ -196,20 +198,29 @@ impl Tabs {
     // --- What no service is told ---------------------------------------------------------------
 
     /// Whether nothing of what tab `tab` shows goes to a service: the user locked it, or it shows a
-    /// conversation that was told of a square they locked, on whatever desk that is, and also when it
-    /// was closed since. Every way from a square to a service or a search asks this, before anything of
+    /// conversation that was told of a square they locked, or the results of a search for a passage of one,
+    /// on whatever desk that is, and also when it was closed since. Every way from a square to a service or a search asks this, before anything of
     /// the square is read.
     pub fn is_off_limits(&self, tab: TabKey) -> bool {
         let mut held = self.held_by(tab).into_iter();
         held.any(|square| self.desks.is_locked(square))
     }
 
-    /// The tabs whose text can be in what `tab` shows: its own, and those a conversation was told of.
+    /// The tabs whose text can be in what `tab` shows: its own, those a conversation was told of, and those
+    /// a passage of which was looked for there.
     fn held_by(&self, tab: TabKey) -> BTreeSet<TabKey> {
         let mut held = BTreeSet::from([tab]);
         let conversation = self.tab(tab).and_then(BrowserTab::conversation);
         held.extend(conversation.into_iter().flat_map(AiConversation::squares));
+        held.extend(self.looked_for_in(tab).iter().map(Piece::square));
         held
+    }
+
+    /// The passages of other squares that were looked for in tab `tab`: the page there has their words.
+    fn looked_for_in(&self, tab: TabKey) -> BTreeSet<Piece> {
+        self.tab(tab)
+            .map(BrowserTab::looked_for)
+            .unwrap_or_default()
     }
 
     /// The other squares on screen, for the one of tab `reader`: none while its desk is not in front.
@@ -245,7 +256,8 @@ impl Tabs {
         let title = self.told_title(tab);
         let source = match self.tab(tab).and_then(BrowserTab::conversation) {
             Some(conversation) => ScreenSquareSource::conversation(tab, title, conversation),
-            None => ScreenSquareSource::new(tab, title, self.url_of(tab), move || text.clone()),
+            None => ScreenSquareSource::new(tab, title, self.url_of(tab), move || text.clone())
+                .looked_for(self.looked_for_in(tab)),
         };
         source.locked(|square| self.desks.is_locked(square))
     }
@@ -263,6 +275,14 @@ impl Tabs {
             Some(_) => Piece::conversation(tab),
             None => Piece::page(tab, self.url_of(tab)),
         }
+    }
+
+    /// All that the user picks with what square `square` shows: that, and the passages that were looked for
+    /// there, for they are in it.
+    fn picked_with(&self, square: TabKey) -> BTreeSet<Piece> {
+        let mut pieces = self.looked_for_in(square);
+        pieces.insert(self.shows(square));
+        pieces
     }
 
     // --- What goes with a question -------------------------------------------------------------
@@ -288,7 +308,7 @@ impl Tabs {
             ChipState::HoldsUnpicked
         } else if !shows.may_have_text() {
             ChipState::NoText
-        } else if !asks.may_be_told(reader, [&self.shows(square)]) {
+        } else if !asks.may_be_told(reader, &self.picked_with(square)) {
             ChipState::Unpicked
         } else {
             ChipState::Goes
@@ -322,10 +342,14 @@ impl Tabs {
             // Both are on the desk in front.
             let _ = self.apply(StageMove::ToggleContext { reader, square });
         }
+        // Of a page that is not there any more it is not known what was looked for in it.
+        let with_it = self.picked_with(square);
+        let with_it = with_it.contains(&chip.of).then_some(with_it);
+        let with_it = with_it.unwrap_or_else(|| BTreeSet::from([chip.of.clone()]));
         let asks = self.tab_mut(reader).and_then(BrowserTab::conversation_mut);
         match asks.filter(|_| has_to_be_picked) {
-            Some(asks) if picks => asks.pick(chip.of.clone()),
-            Some(asks) => asks.unpick(square),
+            Some(asks) if picks => asks.pick(with_it),
+            Some(asks) => asks.unpick(square, &with_it),
             None => {}
         }
     }
@@ -570,7 +594,8 @@ impl Tabs {
         // All of it is what to look for: a prefix in it names no service.
         let query = synthesis::searched(&self.selection(tab, quote)?)?;
         let target = registry.target(registry.search(), &query)?;
-        Ok(self.open_beside(tab, target)?)
+        let words = self.source(tab, String::new()).passage_of(&query);
+        Ok(self.open_beside(tab, target, words)?)
     }
 
     /// Where a question about a passage of square `source` is asked, and with which service: in the first
@@ -614,12 +639,14 @@ impl Tabs {
             ProviderClass::Web => registry.target(*id, &one_line(launch.query())),
             ProviderClass::CloudAi | ProviderClass::LocalAi => registry.target(*id, launch.query()),
         });
-        Ok(self.open_all(targets.collect::<Result<_, _>>()?, place)?)
+        // The user typed it: no other square has a part in it.
+        let words = Some(BTreeSet::new());
+        Ok(self.open_all(targets.collect::<Result<_, _>>()?, place, words)?)
     }
 
     /// Opens `address` at `place`, as the user typed it.
     pub fn open(&mut self, address: Address, place: Place) -> Result<Launched, NotLaunched> {
-        Ok(self.open_all(vec![LaunchTarget::Results(address)], place)?)
+        Ok(self.open_all(vec![LaunchTarget::Results(address)], place, None)?)
     }
 
     /// Runs the query of the search whose results tab `tab` shows with another web search, `id`, in the
@@ -640,7 +667,8 @@ impl Tabs {
         let results = address.and_then(|address| registry.search_of(address));
         let (_, query) = results.ok_or(NotLaunched::NotThere)?;
         let target = registry.target(id, &query)?;
-        Ok(self.open_all(vec![target], Place::Here(tab))?)
+        let words = self.looked_for_in(tab);
+        Ok(self.open_all(vec![target], Place::Here(tab), Some(words))?)
     }
 
     /// Opens an empty conversation with `service` in a square beside the one of tab `about`, or beside
@@ -653,7 +681,7 @@ impl Tabs {
     ) -> Result<Launched, NotLaunched> {
         let target = LaunchTarget::Ask(service);
         let Some(about) = about else {
-            return Ok(self.open_all(vec![target], Place::Beside)?);
+            return Ok(self.open_all(vec![target], Place::Beside, None)?);
         };
         if self.is_off_limits(about) {
             return Err(NotLaunched::Locked);
@@ -700,7 +728,7 @@ impl Tabs {
 
     /// Opens `target` for `tab`, in a square of its own beside it, which leaves out what it leaves out.
     fn open_after(&mut self, tab: TabKey, target: LaunchTarget) -> Result<Launched, NotLaunched> {
-        let launched = self.open_beside(tab, target)?;
+        let launched = self.open_beside(tab, target, BTreeSet::new())?;
         for (opened, _) in &launched.opens {
             // Both are there: the one was just opened beside the other.
             let _ = self.desks.leave_out_as(tab, *opened);
@@ -708,18 +736,27 @@ impl Tabs {
         Ok(launched)
     }
 
-    /// Opens `target` in a square of its own beside the one of tab `tab`.
-    fn open_beside(&mut self, tab: TabKey, target: LaunchTarget) -> Result<Launched, StageRefused> {
+    /// Opens `target` in a square of its own beside the one of tab `tab`. `words` are the passages of other
+    /// squares that it looks for.
+    fn open_beside(
+        &mut self,
+        tab: TabKey,
+        target: LaunchTarget,
+        words: BTreeSet<Piece>,
+    ) -> Result<Launched, StageRefused> {
         let mut moved = Moved::default();
         let opened = self.square_beside(Some(tab), &mut moved)?;
-        Ok(self.launched(moved, opened, vec![target]))
+        Ok(self.launched(moved, opened, vec![target], Some(words)))
     }
 
-    /// Opens `targets` at `place`, each in a tab of its own.
+    /// Opens `targets` at `place`, each in a tab of its own. `words` are the passages of other squares that
+    /// they look for, or nothing for an address that the user typed: that can still be of the same search
+    /// ([`BrowserTab::looked_for`]).
     fn open_all(
         &mut self,
         targets: Vec<LaunchTarget>,
         place: Place,
+        words: Option<BTreeSet<Piece>>,
     ) -> Result<Launched, StageRefused> {
         let mut moved = Moved::default();
         if place == Place::FreshDesk {
@@ -732,21 +769,29 @@ impl Tabs {
             [target] => self.square_for(target, place, &mut moved)?,
             _ => self.squares_in_place(targets.len(), &mut moved)?,
         };
-        Ok(self.launched(moved, opened, targets))
+        Ok(self.launched(moved, opened, targets, words))
     }
 
-    /// `targets` open in the tabs `opened`, which were made ready for them.
+    /// `targets` open in the tabs `opened`, which were made ready for them, and look for `words`.
     fn launched(
         &mut self,
         moved: Moved,
         opened: Vec<TabKey>,
         targets: Vec<LaunchTarget>,
+        words: Option<BTreeSet<Piece>>,
     ) -> Launched {
         let opens: Vec<_> = opened.into_iter().zip(targets).collect();
         for (tab, target) in &opens {
-            if let (LaunchTarget::Ask(service), Some(page)) = (target, self.tab_mut(*tab)) {
+            let Some(page) = self.tab_mut(*tab) else {
+                continue;
+            };
+            match (target, &words) {
                 // It does: the tab is a blank one.
-                page.begin_conversation(service.clone());
+                (LaunchTarget::Ask(service), _) => {
+                    page.begin_conversation(service.clone());
+                }
+                (LaunchTarget::Results(_), Some(words)) => page.looks_for(words.clone()),
+                (LaunchTarget::Results(_), None) => {}
             }
         }
         Launched { moved, opens }

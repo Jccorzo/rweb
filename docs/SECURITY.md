@@ -547,6 +547,11 @@ module or web view takes part.
   without it.
 - Of a locked square, and of a conversation that was told of one, nothing goes from its badge either: not
   the words of a search to another search, nor a question to another service (`Tabs::go_elsewhere`).
+- The results of a search for a selected passage have its words in their address and in their text. So they
+  are off limits while the square of the passage is locked, or one that its conversation was told of: their
+  words go to no other search, and their text goes with no question. That holds for whatever the tab shows of
+  the search's site (`Tabs::is_off_limits`), back and forward too, until the user types a search of their
+  own there. A page of another site that was found with the words is not locked for them.
 - Where a link leads can say what the square held. So another square that a link of a locked one opens in is
   locked too, before anything loads there (`Tabs::follow`).
 - In a conversation that the user locked itself they go on asking: its service said and heard all of it.

@@ -1214,7 +1214,8 @@ buttons have no room.
   "Explain this passage", which is what that says then. It goes with that one question. A press on its chip
   takes it out, and another passage takes its place.
 - **"Search DuckDuckGo"** does look for the text at once, in a square beside. The user's own search is
-  called "Search" there.
+  called "Search" there. The results have the words of the passage, so nothing of them goes to a service
+  either while the square it is of is locked.
 
 The user picked the passage by selecting it, for a service on this computer as for one over the internet.
 The page around it does not go for that. The chip of the page and that of the passage have nothing to do
