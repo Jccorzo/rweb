@@ -145,9 +145,22 @@ enum Source {
     Words(Arc<BTreeSet<Piece>>),
 }
 
+/// The same for two sources that are one.
+type Key = (bool, usize);
+
+/// What follows from a source.
+#[derive(Debug)]
+struct Says {
+    /// The numbers of the tabs whose text it has.
+    tabs: Arc<Vec<usize>>,
+    /// Whether it has text of a locked tab that has none.
+    of_locked: bool,
+    /// The source, so that no other one gets its key meanwhile.
+    _source: Source,
+}
+
 impl Source {
-    /// The same for two that say the same of the same thing.
-    fn key(&self) -> (bool, usize) {
+    fn key(&self) -> Key {
         match self {
             Self::Passage(number) => (true, *number),
             Self::Words(words) => (false, Arc::as_ptr(words) as usize),
@@ -169,9 +182,8 @@ pub(super) struct Whose {
     described: Vec<TabKey>,
     /// The number of each of these.
     numbers: BTreeMap<TabKey, usize>,
-    /// Of each of these ([`Source::key`]) the numbers of the tabs whose text it has, and whether it has text of
-    /// a locked one that has none. It has the source too, so that no other one gets the same key.
-    of: HashMap<(bool, usize), (Source, Arc<Vec<usize>>, bool)>,
+    /// What follows from each of these.
+    of: HashMap<Key, Says>,
 }
 
 impl Whose {
@@ -225,20 +237,24 @@ impl Whose {
         let mut text_of = Vec::new();
         let mut is_locked = false;
         for (page, source) in &known.1 {
-            let (_, tabs, locked) = of.entry(source.key()).or_insert_with(|| {
+            let says = of.entry(source.key()).or_insert_with(|| {
                 let words = match source {
                     Source::Passage(passage) => &looked_for.of[*passage],
                     Source::Words(words) => words,
                 };
                 let squares = words.iter().map(Piece::square);
-                let (tabs, locked) = numbers_of(squares, numbers, desks);
-                (source.clone(), Arc::new(tabs), locked)
+                let (tabs, of_locked) = numbers_of(squares, numbers, desks);
+                Says {
+                    tabs: Arc::new(tabs),
+                    of_locked,
+                    _source: source.clone(),
+                }
             });
-            is_locked |= *locked;
-            if !tabs.is_empty() {
+            is_locked |= says.of_locked;
+            if !says.tabs.is_empty() {
                 text_of.push(TextOf {
                     page: *page,
-                    tabs: tabs.clone(),
+                    tabs: says.tabs.clone(),
                     is_led_to: matches!(source, Source::Words(_)),
                 });
             }
