@@ -69,6 +69,8 @@ impl BrowserWindow {
             return;
         };
         let to = match next {
+            // The address of an empty tab is as it was left, half typed.
+            Part::Page if is_empty && self.active().typing().is_text() => ui.url.focus_handle(cx),
             Part::Page => return self.go_to_page(window, cx),
             Part::Find => self.find_input.focus_handle(cx),
             Part::Prompt => ui.prompt_focus[0].clone(),

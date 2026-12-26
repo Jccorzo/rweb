@@ -1124,7 +1124,7 @@ closed, web views shown and hidden, timers set, a search result loaded.
   that may be for the page has the active square land at once, and then does there what it does: what is typed
   or pasted right after a click on a pill reaches the page that was called, and Tab goes on from what had the
   focus in it. The browser's own shortcuts leave it on its way, but for those that bring the user into it (its
-  address, find, a prompt, `f6` to a part of it). A key held down since before the square took off does nothing in it.
+  address, find, a prompt, `f6` to one of these). A key held down since before the square took off does nothing in it.
   An address half typed is there again too.
 - **An empty stage** has no active square: the active tab is one in the bar, which nobody sees. No key
   scrolls its page or copies from it, closes it or stops its load. A command for a page (reload, back,
