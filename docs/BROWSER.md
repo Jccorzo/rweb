@@ -1079,8 +1079,8 @@ closed, web views shown and hidden, timers set, a search result loaded.
   pointer. The right button on a pill or on a page has a
   [menu](#the-menus-of-the-right-button).
 - **The button at the end of the bar** says what it does: "Back to your 3 squares" while the desk remembers a
-  stage of three, "Show Tabs Side by Side" while tabs wait in the bar and there is room, and else "Show Only
-  This Square". The one in the header of a square alone says the same.
+  stage of three, "Show Tabs Side by Side" while tabs wait in the bar and more squares can show, and else
+  "Show Only This Square". The one in the header of a square alone says the same.
 - **The buttons of the mouse that go back and forward** do that in the square under the pointer, wherever on it
   that is, and make it the active one as any press does. On the bar, on a gutter and beside the squares they
   do nothing, nor under an overlay or while something is dragged. Those pressed on a web view are the
@@ -1610,7 +1610,8 @@ from it, so a title and a key are said once:
 What a command for the stage does is a `StageCommand` (module `commands`), which says what move of the
 [stage](#desks-and-the-stage) it is now, or that nothing would come of it. A menu asks the same, so it
 offers nothing that would be refused. Nor does a narrow window offer what it would not show: to make squares equal that
-it shows equal anyway, or to move one to a side where it shows no other.
+it shows equal anyway, to move one to a side where it shows no other, or to bring tabs on the stage when it
+shows as many as it can.
 "Put Square in Bar" is offered while there are several squares. Its key does more: where it would leave no
 square it does what "Bring Back Last Square" does. These have no key of their own:
 
@@ -1647,7 +1648,7 @@ then:
 
 | On | Rows |
 |---|---|
-| a tab in the bar | "Show Beside", or "Put in Bar" for a square; "Show Only This"; "Lock" or "Unlock"; "Move to Desk 1" and so on, a row for each desk; "Close" |
+| a tab in the bar | "Show Beside", or "Put in Bar" for a square on screen; "Show Only This"; "Lock" or "Unlock"; "Move to Desk 1" and so on, a row for each desk; "Close" |
 | a page | "Copy" while something is selected in it, else "Back", "Forward", "Reload" and "Copy Address" |
 | a link | "Open Beside", "Open in the Bar" and "Copy Link" |
 

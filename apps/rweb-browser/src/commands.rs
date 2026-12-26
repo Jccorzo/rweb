@@ -93,7 +93,7 @@ impl StageCommand {
             Self::DockOrPull => desks.dock_or_pull(),
             Self::BringBackLast => desks.bring_back_last(),
             Self::Alone => square.map(StageMove::Solo),
-            Self::Spread => Some(StageMove::Spread),
+            Self::Spread => desks.to_spread(),
             Self::AloneOrSpread => desks.solo_or_spread(square?),
             // A narrow window shows its squares as large as each other, whatever the splits are.
             Self::Balance => (!desks.is_narrow()).then_some(StageMove::ResetBalancedGrid),
@@ -331,6 +331,50 @@ mod tests {
             go(&mut desks, Carry(other));
             assert_eq!(desks.on_screen(), [above, below], "{at}, and back");
         }
+    }
+
+    #[test]
+    fn tabs_are_shown_side_by_side_where_more_of_them_come_to_show() {
+        // The first of three squares shows, with a tab in the bar: it alone would show after it, too.
+        let mut desks = squares(4);
+        desks.apply(StageMove::DockToBar(5)).unwrap();
+        assert_eq!(desks.on_screen().len(), 3);
+        assert_eq!(to_move(&desks, Spread), Some(StageMove::Spread));
+        desks.apply(StageMove::Resized(500.0)).unwrap();
+        let first = active(&desks);
+        for shows in [1, 2] {
+            assert_eq!(desks.on_screen().len(), shows);
+            assert_eq!(to_move(&desks, Spread), None, "{shows}");
+            // The button in the bar goes the other way then.
+            assert_eq!(desks.spread_or_solo(), Some(StageMove::Solo(first)));
+            go(&mut desks, if shows == 1 { TwoSquares } else { OneSquare });
+        }
+        // Back to where it was alone, also where only one shows: the others are on the stage again.
+        for mode in [OneSquare, TwoSquares] {
+            go(&mut desks, Alone);
+            assert_eq!(to_move(&desks, Spread), Some(StageMove::Spread));
+            go(&mut desks, AloneOrSpread);
+            assert_eq!(desks.current().squares().len(), 3);
+            if mode == OneSquare {
+                go(&mut desks, TwoSquares);
+            }
+        }
+        // One that never had others beside it: a second one shows, or none does.
+        desks.apply(StageMove::SwitchDesk(1)).unwrap();
+        desks.apply(StageMove::OpenGroup(1)).unwrap();
+        for command in [Spread, AloneOrSpread] {
+            assert_eq!(to_move(&desks, command), Some(StageMove::Spread));
+        }
+        desks
+            .apply(StageMove::SetMobileMode(MobileStageMode::OneUp))
+            .unwrap();
+        for command in [Spread, AloneOrSpread] {
+            assert_eq!(to_move(&desks, command), None);
+        }
+        assert_eq!(desks.spread_or_solo(), None);
+        // On an empty stage one shows that did not.
+        desks.apply(StageMove::DockToBar(active(&desks))).unwrap();
+        assert_eq!(to_move(&desks, Spread), Some(StageMove::Spread));
     }
 
     #[test]
