@@ -116,15 +116,17 @@ impl BrowserWindow {
             return self.take_focus(&self.focus.clone(), window, cx);
         };
         self.end_typing(id);
-        if matches!(self.active().slot(), Slot::Web(_)) {
-            // It is handed on to that with the next frame.
-            self.held = Some(Held::Web {
-                tab: id,
-                edit: None,
-            });
-        }
+        self.hand_to_web_view();
         self.give_focus(id, window, cx);
         cx.notify();
+    }
+
+    /// If the active tab shows an HTML page, its web view is given the keyboard with the next frame.
+    pub(super) fn hand_to_web_view(&mut self) {
+        if matches!(self.active().slot(), Slot::Web(_)) {
+            let tab = self.active_id();
+            self.held = Some(Held::Web { tab, edit: None });
+        }
     }
 
     /// Escape was pressed with nothing open: whether something of the browser's had the focus. The page of

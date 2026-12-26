@@ -864,7 +864,10 @@ impl BrowserWindow {
     /// The button of this `click` goes with it: who pressed it with a key, and so had the focus on it, goes on
     /// where they were in the page.
     fn goes_with(&mut self, click: &ClickEvent) {
-        self.refocus |= matches!(click, ClickEvent::Keyboard(_));
+        if matches!(click, ClickEvent::Keyboard(_)) {
+            self.refocus = true;
+            self.hand_to_web_view();
+        }
     }
 
     /// What the browser has to say to the user of tab `id`, if anything: a few lines at most, however
