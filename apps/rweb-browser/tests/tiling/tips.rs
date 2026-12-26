@@ -111,8 +111,12 @@ fn find(h: &Harness, cx: &mut TestAppContext, tip: Tip) -> Option<(String, Bound
         if matches!(tip, Tip::Pill(_) | Tip::Close(_)) {
             seen = seen.intersect(&w.find("pills").bounds());
         }
-        // Some show only once the pointer is near.
-        let is_seen = seen.size.width > px(4.) && seen.size.height > px(4.);
+        // Some show only once the pointer is near. The end of a pill is where the button that closes it comes.
+        let least = match tip {
+            Tip::Pill(_) => px(30.),
+            _ => px(4.),
+        };
+        let is_seen = seen.size.width > least && seen.size.height > px(4.);
         is_seen.then(|| (found.label().unwrap_or_default().to_owned(), seen))
     })
 }
@@ -489,6 +493,33 @@ async fn a_tip_stays_away_though_another_button_was_in_the_place_of_its_own(
         waits(&h, cx, REST);
         assert_eq!(shows(&h, cx), Some(reload), "{case}");
     }
+}
+
+/// A narrow pill has the button that closes it only while the pointer is there: it comes under one that came in
+/// at that end.
+#[gpui_kit::test]
+async fn a_tip_goes_when_something_else_comes_over_what_it_is_of(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/tall", "/draft", "/counter", "/links"]).await;
+    for tab in &tabs[..3] {
+        stage(&h, cx, StageMove::DockToBar(*tab));
+    }
+    resize(&h, cx, 500., 400.);
+    let pill = Tip::Pill(tabs[1]);
+    let (_, seen) = find(&h, cx, pill).expect("a pill");
+    let at = point(seen.right() - px(10.), seen.center().y);
+    assert_eq!(find(&h, cx, Tip::Close(tabs[1])), None);
+    goes(&h, cx, at);
+    let (_, closes) = find(&h, cx, Tip::Close(tabs[1])).expect("it came");
+    assert!(closes.contains(&at));
+    waits(&h, cx, REST);
+    assert_eq!(shows(&h, cx), None);
+    // The next move is on that button.
+    goes(&h, cx, at + point(px(1.), px(0.)));
+    waits(&h, cx, REST);
+    assert_eq!(shows(&h, cx), Some(Tip::Close(tabs[1])));
+    // At the other end it is of the pill.
+    assert_eq!(rests_on(&h, cx, pill).tip, pill);
 }
 
 #[gpui_kit::test]

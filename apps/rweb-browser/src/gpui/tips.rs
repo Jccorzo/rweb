@@ -164,15 +164,19 @@ impl BrowserWindow {
         let heard = (view.clone(), noted.clone());
         let place = move |_, window: &mut Window, cx: &mut App| {
             let noted = noted.borrow();
-            let at = noted.iter().find(|n| Some(n.tip) == on);
-            let at = at.map(|n| (n.over.bounds, n.over.content_mask.bounds));
-            // What moved away under the pointer has it no more, nor when it comes back there.
+            // What moved away under the pointer has it no more, nor when it comes back there. Nor has a pill on
+            // which the button came there that closes it: what is on top is the last of them.
             let pointer = window.mouse_position();
-            let at = at.filter(|(button, clip)| button.intersect(clip).contains(&pointer));
+            let mut under = noted.iter().rev().map(|n| {
+                let (button, clip) = (n.over.bounds, n.over.content_mask.bounds);
+                (n.tip, button, clip)
+            });
+            let under = under.find(|(_, button, clip)| button.intersect(clip).contains(&pointer));
+            let at = under.filter(|(tip, ..)| Some(*tip) == on);
             if on.is_some() && at.is_none() {
                 let _ = view.update(cx, |w, cx| w.tip_lost(cx));
             }
-            let ((button, clip), (mut says, room)) = (at?, shows.take()?);
+            let ((_, button, clip), (mut says, room)) = (at?, shows.take()?);
             let room = room.unwrap_or(Room::Row(tile(clip)));
             let whole = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
             let mut alone = line(&says, colors).into_any_element();
