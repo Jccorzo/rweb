@@ -1372,8 +1372,9 @@ impl BrowserWindow {
         };
         // A tab on its way is over the squares, and under what the user opened or drags.
         let mut over = self.render_cards(now, window, cx);
-        over.push(self.render_tip(now, window, cx));
         over.extend(self.render_overlay(window, cx));
+        // The buttons of that have tips too, and what is under it hears nothing of the pointer.
+        over.push(self.render_tip(now, window, cx));
         over.extend(self.render_drag(window));
         if self.motion.is_moving(now) {
             window.request_animation_frame();

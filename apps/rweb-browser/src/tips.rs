@@ -5,11 +5,13 @@
 //! These are no tooltips of pages, whose rules are in [`crate::tip`]. A page's say what the page says and
 //! lie over it, and the keyboard focus brings them too. These say what the browser says, are for the
 //! pointer alone, and never lie over a page: a web view would be over them there, and what the browser
-//! says does not belong on a page. So they are in the bar, or in the row their button is in.
+//! says does not belong on a page. So they are in the bar, or in the row or the overlay their button is in.
 
 use std::time::Duration;
 
 use crate::bsp::TileRect;
+use crate::desks::DockEdge;
+use crate::providers::ProviderId;
 use crate::tip::REST;
 use crate::web::TabKey;
 
@@ -69,6 +71,14 @@ pub enum Tip {
     FindNext,
     /// The one that closes find.
     FindClose,
+    /// The one that closes the devtools drawer.
+    CloseDevtools,
+    /// The one that closes what the badge opens.
+    CloseBadge,
+    /// The one that puts the bar at this edge, in a menu.
+    BarAt(DockEdge),
+    /// The one that has this service be asked too, or not, in the composer.
+    Service(ProviderId),
 }
 
 impl Tip {

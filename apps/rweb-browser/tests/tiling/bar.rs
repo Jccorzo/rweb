@@ -588,7 +588,7 @@ fn failing(message: &str) -> Vec<u8> {
     enc.finish().unwrap()
 }
 
-async fn until_it_failed(h: &Harness, cx: &mut TestAppContext) {
+pub(super) async fn until_it_failed(h: &Harness, cx: &mut TestAppContext) {
     h.until(cx, "the failure", |w, _| {
         matches!(w.active().load_state(), LoadState::Failed { .. })
     })

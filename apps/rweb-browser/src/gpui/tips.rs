@@ -1,9 +1,10 @@
 //! The tips of the browser's own buttons in the window ([`crate::tips`] says which shows, and where).
 //!
 //! What has a tip is made by [`BrowserWindow::tipped`], which hangs an element in it that shows nothing and
-//! notes where that is in each frame. The tip is drawn by one element after the bar and the squares, from
-//! what this very frame noted: it goes where its button goes, and there is none without its button. What
-//! that says is what its button is called to who cannot see it, and for them it is not said again.
+//! notes where that is in each frame. The tip is drawn by one element after the bar, the squares and the
+//! overlay that is open, from what this very frame noted: it goes where its button goes, and there is none
+//! without its button. What that says is what its button is called to who cannot see it, and for them it is
+//! not said again.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -20,7 +21,10 @@ use super::overlays::written;
 use super::stage::window_rect;
 use super::theme::Colors;
 use super::topbar::tile;
-use super::{Back, BrowserWindow, CloseTab, Command, Forward, OnStage, Reload, SearchOrAsk, Stop};
+use super::{
+    Back, BrowserWindow, CloseTab, Command, Forward, OnStage, Reload, SearchOrAsk, Stop,
+    ToggleDevtools,
+};
 use crate::address::{Address, PATH_CHARS};
 use crate::bsp::TileRect;
 use crate::commands::StageCommand;
@@ -46,6 +50,29 @@ pub(super) struct Tips {
     /// All that has a tip and is drawn in the last frame, what is in something else after it.
     noted: Rc<RefCell<Vec<Noted>>>,
     drawn: Rc<RefCell<Option<TipDrawn>>>,
+}
+
+impl Tips {
+    /// Has `button` have the tip `tip`, which says what it is called. What is in it and has one too is put
+    /// in it after this.
+    pub(super) fn on<E: Element + ParentElement>(&self, tip: Tip, button: E) -> E {
+        if self.shows == Some(tip) {
+            let mut node = accesskit::Node::new(Role::Button);
+            button.write_a11y_info(&mut node);
+            let called = node.label().map(|label| label.to_owned().into());
+            *self.called.borrow_mut() = called;
+        }
+        let noted = self.noted.clone();
+        let here = canvas(
+            move |bounds, window, _| {
+                let over = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+                noted.borrow_mut().push(Noted { tip, over });
+            },
+            |_, (), _, _| (),
+        );
+        // Its border too.
+        button.child(here.absolute().inset(px(-1.)))
+    }
 }
 
 /// Something with a tip as a frame drew it.
@@ -83,25 +110,9 @@ impl BrowserWindow {
         self.tips.noted.borrow_mut().clear();
     }
 
-    /// Has `button` have the tip `tip`, which says what it is called. What is in it and has one too is put
-    /// in it after this.
+    /// Has `button` have the tip `tip` ([`Tips::on`]).
     pub(super) fn tipped<E: Element + ParentElement>(&self, tip: Tip, button: E) -> E {
-        if self.tips.shows == Some(tip) {
-            let mut node = accesskit::Node::new(Role::Button);
-            button.write_a11y_info(&mut node);
-            let called = node.label().map(|label| label.to_owned().into());
-            *self.tips.called.borrow_mut() = called;
-        }
-        let noted = self.tips.noted.clone();
-        let here = canvas(
-            move |bounds, window, _| {
-                let over = window.insert_hitbox(bounds, HitboxBehavior::Normal);
-                noted.borrow_mut().push(Noted { tip, over });
-            },
-            |_, (), _, _| (),
-        );
-        // Its border too.
-        button.child(here.absolute().inset(px(-1.)))
+        self.tips.on(tip, button)
     }
 
     /// The pointer is on `on` now, or on nothing that has a tip. While a button of it is `held` it comes to
@@ -191,8 +202,8 @@ impl BrowserWindow {
         self.tips.wait = None;
     }
 
-    /// Where the tip `tip` may be in the frame made for `now`: `None` for what is seen of the row that its
-    /// button is in.
+    /// Where the tip `tip` may be in the frame made for `now`: `None` for what is seen of the row or the overlay
+    /// that its button is in.
     fn room_of_tip(&self, tip: Tip, now: Duration, window: &Window) -> Option<Room> {
         match tip {
             Tip::Desk(_) | Tip::Pill(_) | Tip::Close(_) | Tip::NewTab | Tip::Spread | Tip::Menu => {
@@ -213,7 +224,15 @@ impl BrowserWindow {
             | Tip::Solo(tab)
             | Tip::Dock(tab)
             | Tip::CloseSquare(tab) => self.header_rect(tab, now).map(Room::Row),
-            Tip::Dismiss(_) | Tip::FindPrevious | Tip::FindNext | Tip::FindClose => None,
+            // The drawer is at the end of this, and has the button in its first row.
+            Tip::CloseDevtools => Some(Room::Row(self.bar_and_room(window).1)),
+            Tip::Dismiss(_)
+            | Tip::FindPrevious
+            | Tip::FindNext
+            | Tip::FindClose
+            | Tip::CloseBadge
+            | Tip::BarAt(_)
+            | Tip::Service(_) => None,
         }
     }
 
@@ -290,6 +309,7 @@ impl BrowserWindow {
             Tip::Forward(tab) => Command::of(&Forward).filter(|_| is_front(tab)),
             Tip::Reload(tab) => Command::of(&Reload).filter(|_| is_front(tab)),
             Tip::Stop(tab) => Command::of(&Stop).filter(|_| is_front(tab)),
+            Tip::CloseDevtools => Command::of(&ToggleDevtools),
             Tip::Desk(desk) => on_stage(Does::ShowDesk(desk), Some(StageMove::SwitchDesk(desk))),
             Tip::Spread => on_stage(Does::AloneOrSpread, desks.spread_or_solo()),
             Tip::Solo(tab) => on_stage(Does::AloneOrSpread, Some(StageMove::Solo(tab))),

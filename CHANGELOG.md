@@ -1027,7 +1027,7 @@ Nothing is on crates.io; every crate has `publish = false`.
     first question of a conversation, and a conversation beside it ("From a badge" there). A locked square
     offers nothing;
   - Open Location is called Open Address, and the button of the lock as its commands are;
-  - a button that shows only a sign, a tab and a desk have a tip while the pointer rests on them (`tips`;
+  - every button that shows only a sign, a tab and a desk have a tip while the pointer rests on them (`tips`;
     `docs/BROWSER.md`, "Tips"): what the button is called, with the key that does the same, the title and the
     address of a tab, and how many tabs a desk has. It never lies over a page. `BrowserWindow::tip_drawn`
     says which one shows, what it says and where.

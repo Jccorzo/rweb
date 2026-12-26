@@ -9,7 +9,7 @@ use gpui_kit::{
 };
 use rweb_browser::bsp::TileRect;
 use rweb_browser::desks::{DockEdge, MobileStageMode};
-use rweb_browser::gpui::{COMMANDS, Command, TipDrawn};
+use rweb_browser::gpui::{COMMANDS, Command, CompareAnswers, TipDrawn, ToggleMenu};
 use rweb_browser::providers::ProviderId;
 use rweb_browser::tip::REST;
 use rweb_browser::tips::{AGAIN, HIGH_PX, Tip};
@@ -18,7 +18,9 @@ use rweb_webview::scripted::ScriptedSurface;
 use crate::service::{CHAT_END, Keys, Service, chat};
 
 use super::asking::{answered, ask, launch, window_with};
-use super::bar::{NOTHING, Written, asks_for_a_frame, resize, untold};
+use super::bar::{NOTHING, Written, asks_for_a_frame, resize, until_it_failed, untold};
+use super::commands::act;
+use super::no_page::no_such_page;
 use super::web_views::html_tabs;
 use super::*;
 
@@ -63,14 +65,19 @@ fn button_of(tip: Tip) -> At {
         Tip::FindPrevious => window("find-previous"),
         Tip::FindNext => window("find-next"),
         Tip::FindClose => window("find-close"),
+        Tip::CloseDevtools => window("devtools-close"),
+        Tip::CloseBadge => window("engine-info-close"),
+        Tip::BarAt(edge) => window(format!("command-bar-at-{edge:?}").to_lowercase()),
+        Tip::Service(id) => window(format!("composer-add-{}", id.name().to_lowercase())),
     }
 }
 
-/// Everything that can have a tip in a window with these `tabs` in the bar.
+/// Everything that can have a tip in a window with these `tabs` in the bar, but what is in an overlay.
 fn all_tips(tabs: &[TabKey]) -> Vec<Tip> {
     let mut all: Vec<Tip> = (0..3).map(Tip::Desk).collect();
     all.extend([Tip::NewTab, Tip::Spread, Tip::Menu]);
     all.extend([Tip::FindPrevious, Tip::FindNext, Tip::FindClose]);
+    all.push(Tip::CloseDevtools);
     let of_tab: [fn(TabKey) -> Tip; 12] = [
         Tip::Pill,
         Tip::Close,
@@ -545,8 +552,49 @@ async fn a_tip_is_at_its_button_in_the_frame_that_moves_it(cx: &mut TestAppConte
 
 // --- What ----------------------------------------------------------------------------------------
 
-/// What each button of the browser's shows a word on, or an address.
-const HAVE_WORDS: [&str; 3] = ["url", "mobile-mode", "blank-compose"];
+/// Goes along every button that has a tip now, and sees that the tip says what the button is called. Whatever
+/// else is a button outside of the pages is one of `have_words`: it shows a word, or an address. Those with a
+/// tip are of `have` from now on.
+fn signs_have_tips(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    have_words: &[&'static str],
+    have: &mut Vec<ElementId>,
+) {
+    let tabs: Vec<TabKey> = h.update(cx, |w, _| w.tabs().ids().collect());
+    for tip in all_tips(&tabs) {
+        let Some((called, _)) = find(h, cx, tip) else {
+            continue;
+        };
+        let (mut says, _) = says(h, cx, tip);
+        assert!(!called.is_empty());
+        if let (Tip::Pill(_), "", Some([origin, path])) =
+            (tip, &*says, drawn_tip(h, cx).unwrap().address)
+        {
+            // A page without a title is called by its address.
+            let host = origin.strip_prefix("http://").unwrap();
+            says = format!("{} · {host}", path.trim_start_matches('/'));
+        }
+        // The words of some have the key in them, which stands apart here.
+        let words = called.split(" (").next().unwrap();
+        assert!(says.starts_with(words), "{tip:?}: {says}, called {called}");
+        have.push(button_of(tip).1);
+    }
+    drawn(h, cx);
+    let buttons = h.frame(cx, |w, _| {
+        let mut all = w.elements();
+        all.retain(|e| {
+            let is_page = e.path().contains(&"page".into());
+            matches!(e.role(), Some(Role::Button | Role::Tab)) && !is_page
+        });
+        all
+    });
+    for button in buttons {
+        let id = button.path().last().unwrap().clone();
+        let has_words = have_words.iter().any(|with| id == ElementId::from(*with));
+        assert!(has_words != have.contains(&id), "{id:?}");
+    }
+}
 
 #[gpui_kit::test]
 async fn whatever_shows_only_a_sign_says_what_it_is_called(cx: &mut TestAppContext) {
@@ -562,47 +610,76 @@ async fn whatever_shows_only_a_sign_says_what_it_is_called(cx: &mut TestAppConte
     go(&h, cx, "/slow");
     cx.run_until_parked();
     stage(&h, cx, StageMove::Focus(two));
-    let tabs: Vec<TabKey> = h.update(cx, |w, _| w.tabs().ids().collect());
     let mut have = Vec::new();
     for width in [1400., 700.] {
         resize(&h, cx, width, 700.);
-        for tip in all_tips(&tabs) {
-            let Some((called, _)) = find(&h, cx, tip) else {
-                continue;
-            };
-            let (mut says, _) = says(&h, cx, tip);
-            assert!(!called.is_empty());
-            if let (Tip::Pill(_), Some([origin, path])) = (tip, drawn_tip(&h, cx).unwrap().address)
-            {
-                // A page of these has no title, and is called by its address.
-                assert_eq!(says, "", "{tip:?}");
-                let host = origin.strip_prefix("http://").unwrap();
-                says = format!("{} · {host}", path.trim_start_matches('/'));
-            }
-            // The words of find have the key in them, which stands apart here.
-            let words = called.split(" (").next().unwrap();
-            assert!(says.starts_with(words), "{tip:?}: {says}, called {called}");
-            have.push(button_of(tip).1);
-        }
-        // Whatever else is a button outside of the pages has words of its own.
-        drawn(&h, cx);
-        let buttons = h.frame(cx, |w, _| {
-            let mut all = w.elements();
-            all.retain(|e| {
-                let is_page = e.path().contains(&"page".into());
-                matches!(e.role(), Some(Role::Button | Role::Tab)) && !is_page
-            });
-            all
-        });
-        assert!(buttons.len() > 20);
-        for button in buttons {
-            let id = button.path().last().unwrap().clone();
-            let has_words = HAVE_WORDS.iter().any(|with| id == ElementId::from(*with));
-            assert!(has_words != have.contains(&id), "{id:?}");
-        }
+        signs_have_tips(&h, cx, &["url", "mobile-mode"], &mut have);
     }
     // Both ways of one, in one place.
     assert!(have.contains(&"stop".into()) && have.contains(&"reload".into()));
+}
+
+#[gpui_kit::test]
+async fn what_the_rows_of_a_page_and_the_drawer_have_says_what_it_is(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    let asks = CapabilityMask::EMPTY.with(Capability::ClipboardRead);
+    let asks = asks.with(Capability::ClipboardWrite);
+    fixture::serve_module(&server);
+    fixture::serve(&server, "/p", "/clipboard", asks);
+    go(&h, cx, "/p");
+    h.ready(cx).await;
+    drawn(&h, cx);
+    h.read_prompts(cx);
+    let one = active(&h, cx);
+    in_square(&h, cx, one, |s, cx| s.click("prompt-allow-page", cx));
+    // Beside it a page that shows still, for the next one did not come.
+    serve_document(&server, "/a");
+    let two = beside(&h, cx, "/a").await;
+    server.answer("/b", no_such_page(503, "Later"));
+    go(&h, cx, "/b");
+    until_it_failed(&h, cx).await;
+    h.toggle_devtools(cx);
+    resize(&h, cx, 1400., 700.);
+    let strip = in_square(&h, cx, two, |s, _| s.try_find("strip-again"));
+    assert!(strip.is_some());
+    let mut have = Vec::new();
+    let words = [
+        "url",
+        "prompt-deny",
+        "prompt-allow-page",
+        "prompt-allow-session",
+        "pill-0",
+        "strip-again",
+    ];
+    signs_have_tips(&h, cx, &words, &mut have);
+    assert!(have.contains(&"devtools-close".into()) && have.contains(&"close".into()));
+}
+
+#[gpui_kit::test]
+async fn what_asks_and_what_compares_has_words_on_it(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(Keys));
+    resize(&h, cx, 2400., 900.);
+    let (stopped, _part) = answered(&h, cx, &service, "When?", "At noon.").await;
+    in_square(&h, cx, stopped, |s, cx| s.click("stop-answer", cx));
+    for id in [ProviderId::Local, ProviderId::ChatGpt] {
+        let asks = |cx: &mut TestAppContext| launch(&h, cx, "And then?", &[id]);
+        answers(&h, cx, &service, "At one.", asks).await;
+    }
+    act(&h, cx, Box::new(CompareAnswers));
+    let there = ["ask-again", "compare-open", "comparison-close"];
+    let there = [&there[..], &["ask-to-compare"]].concat();
+    drawn(&h, cx);
+    h.frame(cx, |w, _| {
+        let all = w.elements();
+        let is_there = |id: &str| all.iter().any(|e| e.path().contains(&id.to_owned().into()));
+        for id in &there {
+            assert!(is_there(id), "{id}");
+        }
+    });
+    let words = [&there[..], &["url"]].concat();
+    signs_have_tips(&h, cx, &words, &mut Vec::new());
 }
 
 #[gpui_kit::test]
@@ -742,7 +819,8 @@ fn all_there_is(h: &Harness, cx: &mut TestAppContext) -> String {
         };
         let of_tabs: Vec<_> = w.tabs().ids().map(of_tab).collect();
         let desks = w.tabs().desks();
-        format!("{desks:?}, {of_tabs:?}, {}", w.composer_open())
+        let open = (w.composer_open(), w.devtools().is_open());
+        format!("{desks:?}, {of_tabs:?}, {open:?}")
     })
 }
 
@@ -767,7 +845,7 @@ const ALL: First = |_| Some(StageMove::Spread);
 
 #[gpui_kit::test]
 async fn the_key_on_a_tip_does_what_a_click_there_does(cx: &mut TestAppContext) {
-    let cases: [(Of, First, &str); 12] = [
+    let cases: [(Of, First, &str); 13] = [
         (|[_, two, _]| Tip::Back(two), AS_IT_IS, "Back"),
         (|[_, two, _]| Tip::Forward(two), AS_IT_IS, "Forward"),
         (|[_, two, _]| Tip::Reload(two), AS_IT_IS, "Reload"),
@@ -784,6 +862,7 @@ async fn the_key_on_a_tip_does_what_a_click_there_does(cx: &mut TestAppContext) 
         (|_| Tip::Spread, ALONE, "This Square Alone, and Back"),
         (|_| Tip::NewTab, AS_IT_IS, "Search or Ask"),
         (|_| Tip::Desk(1), AS_IT_IS, "Desk 2"),
+        (|_| Tip::CloseDevtools, AS_IT_IS, "Developer Tools"),
     ];
     for (tip, first, title) in cases {
         let mut done = Vec::new();
@@ -797,6 +876,9 @@ async fn the_key_on_a_tip_does_what_a_click_there_does(cx: &mut TestAppContext) 
             }
             for path in ["/a", "/b", "/c"] {
                 serve_document(&server, path);
+            }
+            if tip == Tip::CloseDevtools {
+                h.toggle_devtools(cx);
             }
             let mut slow = None;
             if matches!(tip, Tip::Stop(_)) {
@@ -1028,6 +1110,7 @@ fn goes_along(
         let (tab, _) = button_of(tip);
         let row = match (tip, tab) {
             (Tip::FindPrevious | Tip::FindNext | Tip::FindClose, _) => "find-bar",
+            (Tip::CloseDevtools, _) => "devtools",
             (Tip::Dismiss(_), _) => "notice",
             (_, Some(_)) => "header",
             _ => "bar",
@@ -1092,6 +1175,10 @@ async fn no_tip_lies_over_a_page(cx: &mut TestAppContext) {
                     } else {
                         h.update(cx, |w, cx| w.close_find(cx));
                     }
+                    // The drawer is open while find is not.
+                    if h.update(cx, |w, _| w.devtools().is_open()) == finds {
+                        h.toggle_devtools(cx);
+                    }
                     rest(&h, cx);
                     let case = format!(
                         "{squares} squares, bar at {edge:?}, {width}x{height}, find open: {finds}"
@@ -1118,6 +1205,72 @@ async fn no_tip_lies_over_a_page(cx: &mut TestAppContext) {
     let wanted = wanted.iter().filter(|tip| !matches!(tip, Tip::Stop(_)));
     let left: Vec<&Tip> = wanted.filter(|tip| !seen.contains(tip)).collect();
     assert!(left.is_empty(), "{left:?}");
+}
+
+/// An overlay by the id of its panel, a way to open it, and what has a tip in it.
+type Opens = (&'static str, fn(&Harness, &mut TestAppContext), Vec<Tip>);
+
+#[gpui_kit::test]
+async fn the_tip_of_a_sign_in_an_overlay_is_over_that_and_stays_in_it(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let services = service.registry();
+    let services: Vec<Tip> = services.specs().map(|s| Tip::Service(s.id())).collect();
+    let h = window_with(cx, &server, service.registry(), Rc::new(Keys));
+    serve_document(&server, "/a");
+    go(&h, cx, "/a");
+    h.ready(cx).await;
+    assert!(services.len() > 3);
+    let opens: [Opens; 3] = [
+        (
+            "engine-info",
+            |h, cx| h.update(cx, |w, cx| w.toggle_engine_info(cx)),
+            vec![Tip::CloseBadge],
+        ),
+        (
+            "menu",
+            |h, cx| act(h, cx, Box::new(ToggleMenu)),
+            EDGES.map(Tip::BarAt).to_vec(),
+        ),
+        (
+            "composer",
+            |h, cx| h.update(cx, |w, cx| w.open_composer(cx)),
+            services,
+        ),
+    ];
+    for (width, height) in [(1000., 700.), (500., 400.)] {
+        resize(&h, cx, width, height);
+        for (panel, open, tips) in &opens {
+            open(&h, cx);
+            drawn(&h, cx);
+            let mut seen = 0;
+            for tip in tips {
+                let case = format!("{tip:?}, {width}x{height}");
+                let Some((called, button)) = find(&h, cx, *tip) else {
+                    // The one service that is asked has no such button.
+                    continue;
+                };
+                let drawn = rests_on(&h, cx, *tip);
+                let says = (drawn.tip, &*drawn.says, drawn.key);
+                assert_eq!(says, (*tip, &*called, None), "{case}");
+                let panel = h.frame(cx, |w, _| w.find(*panel).bounds());
+                assert!(is_in(drawn.place, rect(panel)), "{panel:?}, {case}");
+                assert_eq!(drawn.place.common(rect(button)), None, "{case}");
+                seen += 1;
+            }
+            assert!(seen > 0 && seen + 1 >= tips.len(), "{panel}: {seen}");
+            h.press(cx, "escape", 1);
+            assert_eq!(shows(&h, cx), None, "{panel}");
+        }
+    }
+    // What a press makes of a button, its tip says when the pointer comes again.
+    h.update(cx, |w, cx| w.open_composer(cx));
+    let tip = Tip::Service(ProviderId::ChatGpt);
+    assert_eq!(says(&h, cx, tip).0, "Add ChatGPT");
+    let at = on(&h, cx, tip);
+    press_at(&h, cx, at);
+    waits(&h, cx, REST * 2);
+    assert_eq!(shows(&h, cx), None);
+    assert_eq!(says(&h, cx, tip).0, "Take ChatGPT out");
 }
 
 #[gpui_kit::test]

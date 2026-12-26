@@ -673,11 +673,11 @@ what only the user is to see. Tabs of one desk with the same title have the last
 
 ### Tips
 
-A button that shows only a sign, a tab and a desk say what they are while the pointer rests on them: after
-half a second, and at once on the next one while the pointer goes along them. A press, a key, a turn of the
-wheel, an overlay that opens, a drag and another window that comes to the front send the tip away, and it
-comes back only once the pointer was elsewhere. Which one shows is `rweb_browser::tips::ButtonTips`'s to say,
-and nothing of it moves or fades.
+Every button of the browser that shows only a sign, a tab and a desk say what they are while the pointer rests
+on them: after half a second, and at once on the next one while the pointer goes along them. A button with a
+word on it has no tip. A press, a key, a turn of the wheel, an overlay that opens, a drag and another window
+that comes to the front send the tip away, and it comes back only once the pointer was elsewhere. Which one
+shows is `rweb_browser::tips::ButtonTips`'s to say, and nothing of it moves or fades.
 These are not the [tooltips](#page-controls) of a page, which are the page's words and lie over it.
 
 - **What it says** is what the button is called for who cannot see it, and nobody is told of it a second
@@ -687,11 +687,13 @@ These are not the [tooltips](#page-controls) of a page, which are the page's wor
   way first and then the title, and a host too long for all of the room is cut at its beginning. A page
   without a title of its own is called by its address, which is said once.
 - **The key** of a command stands after that where it does the same as a click there: on a button of the
-  active square, and of the stage where its move is the very one of the button.
+  active square, and of the stage where its move is the very one of the button. The button that closes a
+  square is called by its key too, which closes the active one: the tip has it on that alone.
 - **Where** (`tips::Room`): never over a page, where a web view would be over it. Below a bar at the top it
   lies in the row that is there, that of find or the headers. Below the stage and in a rail it stays in the
-  bar, and that of a button in a header, in the row of find or beside a notice stays in that row, over what
-  else is there. The pointer goes through it.
+  bar, and that of a button in a header, in the row of find, beside a notice or in the first row of the
+  devtools drawer stays in that row, over what else is there. That of a sign in an overlay stays in the
+  overlay, under which no web view shows. The pointer goes through it.
 
 ### Where there is no page
 
