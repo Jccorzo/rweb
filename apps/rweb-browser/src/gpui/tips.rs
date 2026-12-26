@@ -224,11 +224,12 @@ impl BrowserWindow {
             | Tip::Solo(tab)
             | Tip::Dock(tab)
             | Tip::CloseSquare(tab) => self.header_rect(tab, now).map(Room::Row),
+            // The drawer cuts nothing off, and a rail can be right beside its button.
+            Tip::CloseDevtools => Some(Room::Row(self.bar_and_room(window).1)),
             Tip::Dismiss(_)
             | Tip::FindPrevious
             | Tip::FindNext
             | Tip::FindClose
-            | Tip::CloseDevtools
             | Tip::CloseBadge
             | Tip::BarAt(_)
             | Tip::Service(_) => None,
