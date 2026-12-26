@@ -2,6 +2,8 @@
 //! why there is none. What is said, and when, is [`crate::trouble`]'s; this draws it, with the buttons
 //! that go with it, and the line of a header that says how far a load has come.
 //!
+//! All of it is as large as the texts of the tab are, as a page in its place is ([`TextSize`]).
+//!
 //! All of it can be read and used in the smallest square: it scrolls there, a button the keyboard goes
 //! to is scrolled into sight, and the keys that scroll a page scroll it.
 //!
@@ -23,9 +25,10 @@ use gpui_kit::{
 use super::BrowserWindow;
 use super::keys::{Command, SearchOrAsk};
 use super::overlays::written;
-use super::theme::{chrome_button, of_chrome, on_paper};
+use super::theme::{button_at, of_chrome, on_paper};
 use crate::scroll::{Key, LINE};
 use crate::tab::{BrowserTab, LoadState, PageView};
+use crate::text_size::TextSize;
 use crate::trouble::{PIECE, Trouble, Waiting};
 use crate::urlbar::{Progress, UrlBar};
 use crate::web::TabKey;
@@ -128,10 +131,10 @@ impl BrowserWindow {
             }
             _ => return self.nothing_asked(id, window, cx),
         };
-        let colors = on_paper();
+        let (colors, size) = (on_paper(), tab.text_size());
         let [button, ..] = &ui.said.focus;
         let stop = stop.then(|| {
-            chrome_button("page-stop", "Stop", "Stop", colors)
+            button_at("page-stop", "Stop", "Stop", colors, size)
                 .role(Role::Button)
                 .track_focus(button)
                 .border_color(colors.line_strong)
@@ -140,7 +143,7 @@ impl BrowserWindow {
         });
         ui.said.follow_focus([Some(1), None, None], window);
         let words = words.map(SharedString::from);
-        scrolls("page-blank", &ui.said.scroll)
+        scrolls("page-blank", &ui.said.scroll, size)
             .items_center()
             .text_center()
             .text_color(colors.faint)
@@ -166,6 +169,7 @@ impl BrowserWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let size = self.text_size(id);
         let Some(ui) = self.ui.get_mut(&id) else {
             return div().into_any_element();
         };
@@ -184,13 +188,13 @@ impl BrowserWindow {
             .flex_none()
             .max_w_full()
             .my_auto()
-            .h(px(36.))
-            .px(px(14.))
+            .h(px(size.length(36.)))
+            .px(px(size.length(14.)))
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(12.))
-            .rounded(px(8.))
+            .gap(px(size.length(12.)))
+            .rounded(px(size.length(8.)))
             .border_color(colors.line_strong)
             .text_color(colors.text)
             .hover(move |s| s.bg(colors.line))
@@ -198,7 +202,7 @@ impl BrowserWindow {
             .child(div().min_w_0().truncate().child(says))
             .child(div().flex_none().text_color(colors.faint).child(keys));
         ui.said.follow_focus([Some(0), None, None], window);
-        scrolls("page-blank", &ui.said.scroll)
+        scrolls("page-blank", &ui.said.scroll, size)
             .items_center()
             // The address being typed goes on.
             .on_any_mouse_down(cx.listener(move |this, _, window, _| {
@@ -220,11 +224,12 @@ impl BrowserWindow {
         let (Some(tab), Some(ui)) = (self.tabs.tab(id), self.ui.get_mut(&id)) else {
             return div().into_any_element();
         };
-        let colors = on_paper();
+        let (colors, size) = (on_paper(), tab.text_size());
+        let small = px(size.length(12.));
         let said = &mut ui.said;
         let [first, second, line] = said.focus.clone();
         let button = |id, says, focus| {
-            chrome_button(id, says, says, colors)
+            button_at(id, says, says, colors, size)
                 .role(Role::Button)
                 .track_focus(&focus)
                 .border_color(colors.line_strong)
@@ -250,7 +255,7 @@ impl BrowserWindow {
         let spoken = SharedString::from(trouble.spoken());
         let server = trouble.quoted();
         let mut lines = vec![
-            heading(trouble.title).into_any_element(),
+            heading(trouble.title, size).into_any_element(),
             div().child(trouble.sentence).into_any_element(),
         ];
         if let Some(server) = server.map(SharedString::from) {
@@ -259,7 +264,8 @@ impl BrowserWindow {
             lines.push(line.child(server).into_any_element());
         }
         let row = (!buttons.is_empty()).then(|| {
-            let row = div().flex().flex_row().flex_wrap().gap(px(6.));
+            let row = div().flex().flex_row().flex_wrap();
+            let row = row.gap(px(size.length(6.)));
             lines.push(row.children(buttons).into_any_element());
             lines.len() - 1
         });
@@ -269,11 +275,11 @@ impl BrowserWindow {
             } else {
                 "▸ Details"
             };
-            let line = chrome_button("page-details", sign, "Details", colors)
+            let line = button_at("page-details", sign, "Details", colors, size)
                 .role(Role::Button)
                 .aria_expanded(said.open)
                 .track_focus(&line)
-                .text_size(px(12.))
+                .text_size(small)
                 .text_color(colors.faint)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(ui) = this.ui.get_mut(&id) {
@@ -289,7 +295,7 @@ impl BrowserWindow {
                     .id("page-details-text")
                     .test_support()
                     .role(Role::Paragraph);
-                let shown = shown.aria_label(text.clone()).text_size(px(12.));
+                let shown = shown.aria_label(text.clone()).text_size(small);
                 lines.push(
                     shown
                         .text_color(colors.faint)
@@ -300,7 +306,7 @@ impl BrowserWindow {
             at
         });
         said.follow_focus([row, row, details], window);
-        scrolls("page-error", &said.scroll)
+        scrolls("page-error", &said.scroll, size)
             .items_start()
             .role(Role::Alert)
             .aria_label(spoken)
@@ -436,8 +442,9 @@ impl BrowserWindow {
 fn scrolls(
     id: &'static str,
     scroll: &ScrollHandle,
+    size: TextSize,
 ) -> impl StatefulInteractiveElement + Styled + ParentElement + IntoElement {
-    said_on_paper()
+    said_on_paper(size)
         .id(id)
         .test_support()
         .overflow_x_hidden()
@@ -445,21 +452,21 @@ fn scrolls(
         .track_scroll(scroll)
 }
 
-/// What the browser itself says in the place of a page, from its top.
-pub(super) fn said_on_paper() -> Div {
+/// What the browser itself says in the place of a page, from its top, where texts are of `size`.
+pub(super) fn said_on_paper(size: TextSize) -> Div {
     div()
         .size_full()
         .flex()
         .flex_col()
         .items_start()
-        .gap(px(10.))
-        .p(px(24.))
+        .gap(px(size.length(10.)))
+        .p(px(size.length(24.)))
         .overflow_hidden()
 }
 
-pub(super) fn heading(text: impl Into<SharedString>) -> impl IntoElement {
+pub(super) fn heading(text: impl Into<SharedString>, size: TextSize) -> impl IntoElement {
     div()
-        .text_size(px(18.))
+        .text_size(px(size.length(18.)))
         .font_weight(FontWeight::BOLD)
         .child(text.into())
 }

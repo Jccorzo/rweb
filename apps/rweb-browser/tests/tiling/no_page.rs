@@ -791,3 +791,58 @@ async fn what_stands_for_a_page_can_be_read_and_used_in_the_smallest_square(
     tab_to(&h, cx, tab, "page-back");
     assert!(inside(&h, cx, "page-back"));
 }
+
+/// Checks that all that is in the page area of `tab` is twice as large with texts twice as large, where
+/// there is twice the room, and that the header is as it was.
+fn assert_goes_with_the_size(h: &Harness, cx: &mut TestAppContext, tab: TabKey, what: &str) {
+    use super::larger_pages::places;
+    let of = |h: &Harness, cx: &mut TestAppContext, id| {
+        in_square(h, cx, tab, |s, _| s.find(id).bounds().size)
+    };
+    super::bar::resize(h, cx, 900., 600.);
+    let (page, header) = (of(h, cx, "page"), of(h, cx, "header"));
+    let by_itself = places(h, cx, tab);
+    let (wide, high) = (f32::from(page.width), f32::from(page.height));
+    super::bar::resize(h, cx, 900. + wide, 600. + high);
+    super::larger::set(h, cx, tab, 200);
+    assert_eq!(of(h, cx, "page"), page + page);
+    assert_eq!(of(h, cx, "header").height, header.height);
+    let larger = places(h, cx, tab);
+    assert!(by_itself.len() > 1, "{what}");
+    assert!(by_itself.keys().eq(larger.keys()), "{what}");
+    for (path, was) in &by_itself {
+        let is = larger[path];
+        let sides = [
+            (was.left(), is.left()),
+            (was.top(), is.top()),
+            (was.right(), is.right()),
+            (was.bottom(), is.bottom()),
+        ];
+        // The lines of a text are a whole number of pixels high at each size, and the one around a button
+        // is a pixel thick.
+        let near = sides
+            .iter()
+            .all(|(was, is)| (*was * 2. - *is).abs() <= px(4.));
+        assert!(near, "{what}, {path}: {was:?} {is:?}");
+    }
+    super::larger::set(h, cx, tab, 100);
+}
+
+#[gpui_kit::test]
+async fn what_is_said_is_as_large_as_a_page_there_would_be(cx: &mut TestAppContext) {
+    let (server, h, tab) = clocked(cx);
+    assert_goes_with_the_size(&h, cx, tab, "an empty tab");
+    let _pipe = waits(&h, cx, &server, ORIGIN);
+    pass(&h, cx, 10_000);
+    assert_eq!(buttons(&h, cx, tab), ["page-stop"]);
+    assert_goes_with_the_size(&h, cx, tab, "a load that waits");
+    click(&h, cx, tab, "page-stop");
+    assert_eq!(buttons(&h, cx, tab), ["page-retry"]);
+    assert_goes_with_the_size(&h, cx, tab, "one that was stopped");
+    server.answer("/x", refusal("/x", 500, "out of paper"));
+    go(&h, cx, "/x");
+    fails(&h, cx, "the failure").await;
+    click(&h, cx, tab, "page-details");
+    assert!(told(&h, cx, tab, "page-details-text").is_some());
+    assert_goes_with_the_size(&h, cx, tab, "one that failed");
+}

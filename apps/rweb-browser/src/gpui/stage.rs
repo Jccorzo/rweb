@@ -613,7 +613,7 @@ impl BrowserWindow {
             .overflow_hidden()
             .bg(rgba(PAPER))
             .text_color(rgba(INK))
-            .text_size(px(PAGE_TEXT_PX))
+            .text_size(px(self.text_size(id).length(PAGE_TEXT_PX)))
             .children(wider.then(|| self.beside_page_within(id, cx)).flatten())
             .child(page)
             .children(web)

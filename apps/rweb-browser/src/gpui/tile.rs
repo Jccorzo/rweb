@@ -29,6 +29,7 @@ use crate::desks::{DockEdge, StageMove};
 use crate::header::{HANDLE_PX, HeaderPart, HeaderRoom};
 use crate::scroll::{AreaId, Axis};
 use crate::tab::{BrowserTab, PageOutput, PageView, said_in_a_row};
+use crate::text_size::TextSize;
 use crate::urlbar::{UrlBar, sentence};
 use crate::web::{TabKey, WebSurfaces};
 
@@ -109,7 +110,8 @@ impl BrowserWindow {
                 ..
             } => {
                 ui.no_page();
-                return web_placeholder(&url, title.as_deref(), loading).into_any_element();
+                let title = title.as_deref();
+                return web_placeholder(&url, title, loading, text_size).into_any_element();
             }
             PageView::Page {
                 page,
@@ -279,10 +281,10 @@ impl BrowserWindow {
                     .test_support()
                     .role(Role::Status)
                     .aria_label(sentence(&b.to_string()))
-                    .px(px(8.))
-                    .py(px(4.))
+                    .px(px(text_size.length(8.)))
+                    .py(px(text_size.length(4.)))
                     .bg(rgba(0xfff3_cdff))
-                    .text_size(px(12.))
+                    .text_size(px(text_size.length(12.)))
                     .child(match &b {
                         // It is this page, as far as it came.
                         TabError::Cut(_) => sentence(&b.to_string()),
@@ -941,16 +943,21 @@ fn gives_way(row: impl Styled + IntoElement) -> AnyElement {
 
 /// Where a web surface shows an HTML page: the page area names the address while the web
 /// view (a backend's, placed over this area) draws it.
-fn web_placeholder(url: &str, title: Option<&str>, loading: bool) -> impl IntoElement {
+fn web_placeholder(
+    url: &str,
+    title: Option<&str>,
+    loading: bool,
+    size: TextSize,
+) -> impl IntoElement {
     let state = if loading { "loading" } else { "shown" };
     let label = format!("HTML page ({state}): {url}");
     let title = title.unwrap_or("HTML page").to_owned();
-    said_on_paper()
+    said_on_paper(size)
         .id("page-web")
         .test_support()
         .role(Role::Group)
         .aria_label(SharedString::from(label))
-        .child(heading(title))
+        .child(heading(title, size))
         .child(
             div()
                 .text_color(on_paper().faint)

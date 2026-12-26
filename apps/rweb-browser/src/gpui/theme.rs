@@ -53,6 +53,9 @@ pub(super) fn of_document(size: TextSize) -> rweb_flow::Theme {
 /// How large the text of a page is that says nothing of it, in pixels.
 pub(super) const PAGE_TEXT_PX: f32 = 14.0;
 
+/// How round the corners of a button are, in pixels.
+const BUTTON_RADIUS_PX: f32 = 5.0;
+
 /// What a page is drawn on, in both looks.
 pub(super) const PAPER: u32 = 0xffff_ffff;
 
@@ -198,7 +201,7 @@ fn button(
     let button = div().id(id).test_support().role(Role::Button);
     of_chrome(button.aria_label(label.into()), colors)
         .flex_none()
-        .rounded(px(5.))
+        .rounded(px(BUTTON_RADIUS_PX))
         .hover(move |s| s.bg(colors.line))
 }
 
@@ -209,9 +212,21 @@ pub(super) fn chrome_button(
     label: impl Into<SharedString>,
     colors: Colors,
 ) -> impl StatefulInteractiveElement + Styled + ParentElement + IntoElement {
+    button_at(id, text, label, colors, TextSize::NORMAL)
+}
+
+/// The same where the texts around it are of `size`: in the place of a page.
+pub(super) fn button_at(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    colors: Colors,
+    size: TextSize,
+) -> impl StatefulInteractiveElement + Styled + ParentElement + IntoElement {
     button(id, label, colors)
-        .px(px(7.))
-        .py(px(1.))
+        .rounded(px(size.length(BUTTON_RADIUS_PX)))
+        .px(px(size.length(7.)))
+        .py(px(size.length(1.)))
         .child(text.into())
 }
 

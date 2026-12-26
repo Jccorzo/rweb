@@ -331,6 +331,14 @@ async fn a_page_that_stopped_shows_the_rows_it_holds_and_says_that_there_are_mor
     // others.
     let mut rows = full(h, cx, "page").await;
     let banner = h.frame(cx, |w, _| w.find("page-banner").bounds().size.height);
+    // It is the browser's, and in the page area: it goes with the size of the text there.
+    let tab = h.update(cx, |w, _| w.tabs().id(0).unwrap());
+    for (percent, high) in [(50, banner / 2.), (100, banner)] {
+        let size = TextSize::of_percent(percent).unwrap();
+        h.update(cx, |w, cx| w.set_text_size(tab, size, cx));
+        let now = h.frame(cx, |w, _| w.find("page-banner").bounds().size.height);
+        assert!(near(now, high), "{percent}: {now:?}");
+    }
     for (_, at) in &mut rows {
         *at = at.map(|y| y - banner);
     }
