@@ -174,6 +174,8 @@ impl BrowserWindow {
             work.nav = None;
             work.answer = None;
         }
+        // What loads it or asks again comes to the place of what stopped it.
+        self.presses.done();
         cx.notify();
     }
 

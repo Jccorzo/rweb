@@ -472,6 +472,10 @@ module or web view takes part.
   with the one that looks for a selected passage, and with the one that has a service compare answers. After
   a failure nothing is asked again unless they do it. A window from which nobody asked an AI service has no
   network for them.
+- A press has a service asked only where the user saw that it does. The presses that follow a click at its
+  place are for what that was on, and do nothing to what came there, as with a double click. And a button that
+  asks an AI service again, or has one compare answers, takes no press before it was there for half a second,
+  with what is said of it (`rweb_browser::press`).
 - What is typed in the composer or in the address field goes to nobody before Enter: no suggestions are
   asked for, and a connection is made ahead only for what is an address in the address field, never for a
   word that is looked for. Text that begins with a scheme goes to no search unless the user says so, for the

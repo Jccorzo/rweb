@@ -1121,7 +1121,9 @@ conversation, and goes with `retry` or with the next one once there is a key.
 `secondary-r`, its command and the button in the header ask it again too, where the strip has "Try again"
 (`Tabs::can_reload`). They do not when the answer was cut at the longest, and the button is not there then.
 That is a long text which does not come back, and a reload is a habit. "Try again" beside the words that say
-so drops it. Without a key, or while a square is kept back, nothing offers it: it would change nothing.
+so drops it. Without a key, or while a square is kept back, nothing offers it: it would change nothing. The buttons come to
+the place of those that stop an answer, so a press just as that ended, or the second one of a double click on
+Stop, asks nothing.
 
 "Start another" (`Tabs::start_another`) opens an empty conversation with the same service beside this one.
 It is told nothing of this one unless the user has that go along, leaves out what this one leaves out, and
@@ -1288,7 +1290,8 @@ Beside that button is what the service gets (`ToCompare::says`): "It gets the qu
 over the internet. The answer of Local can quote shop.test/orders." The second sentence is there when the
 service is over the internet and an answer was told of something that the user did not pick to go there. It
 names up to three pages, by host and path, or conversations, and how many more there are. All of it shows,
-on as many lines as it takes, and the press sends what it says or nothing.
+on as many lines as it takes, and the press sends what it says or nothing. A press as soon as it is there
+sends nothing either, and the button is not where the one was that opened the panel.
 
 Two answers of one service are told apart by a number, in the order of their squares: "Local 1" and
 "Local 2" (`Answerer`), in what is shown of them, in the line on what goes and to the service that compares

@@ -225,6 +225,7 @@ impl BrowserWindow {
         self.close_find(cx);
         self.close_comparison(cx);
         self.set_overlay(Some(Overlay::Composer), cx);
+        self.presses.done();
         if let Some(composer) = &mut self.composer {
             composer.refused = None;
             composer.stops = Stops::default();
@@ -712,6 +713,7 @@ impl BrowserWindow {
         }
         self.carry_out(moved.effects, before, cx);
         self.refocus = true;
+        self.presses.done();
         let mut conversations = Vec::new();
         for (tab, target) in opens {
             match target {

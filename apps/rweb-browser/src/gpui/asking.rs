@@ -56,9 +56,9 @@ use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Bounds, ClickEvent, Context, DispatchPhase, Div, Element, ElementId, Entity,
     EntityInputHandler as _, FocusHandle, Focusable as _, GlobalElementId, HighlightStyle,
-    InspectorElementId, LayoutId, MouseButton, MouseUpEvent, Pixels, Position, ScrollHandle,
-    SharedString, Style, StyledText, Subscription, Task, TestSupportExt as _, WeakEntity, Window,
-    canvas, div, point, px, relative, rgba, size,
+    InspectorElementId, LayoutId, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Position,
+    ScrollHandle, SharedString, Style, StyledText, Subscription, Task, TestSupportExt as _,
+    WeakEntity, Window, canvas, div, point, px, relative, rgba, size,
 };
 use rweb::doc::Document;
 use rweb_flow::fenwick::{ScrollAlign, ScrollAnchor};
@@ -80,6 +80,7 @@ use crate::bsp::TileRect;
 use crate::desks::StageMove;
 use crate::footer::FooterRow;
 use crate::offer;
+use crate::press::Stood;
 use crate::providers::ProviderId;
 use crate::synthesis::{ContextRefused, Selected};
 use crate::tab::{BrowserTab, shown_title};
@@ -156,6 +157,8 @@ pub(super) struct Question {
     /// What has it while one of the buttons does that stop the answer: the one in the strip, and the one in
     /// the header.
     pub(super) stops: [FocusHandle; 2],
+    /// What is offered about how the conversation stands, and since when.
+    offers: Stood<Act>,
     _events: Subscription,
 }
 
@@ -350,7 +353,8 @@ impl BrowserWindow {
         self.go_on_in_field(id, event, window, cx);
     }
 
-    /// The button that asks the last question in tab `id` again was pressed.
+    /// The button that asks the last question in tab `id` again was pressed. It is where the one is that
+    /// stops an answer: a press right after that ended was meant for the other.
     pub(super) fn again_pressed(
         &mut self,
         id: TabKey,
@@ -358,6 +362,13 @@ impl BrowserWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let now = cx.background_executor().now();
+        let question = self.ui.get(&id).and_then(|ui| ui.question.as_ref());
+        let is_meant = |question: &Question| question.offers.is_meant(&Act::TryAgain, now);
+        // The keyboard is where it was seen to be, wherever that is.
+        if !event.is_keyboard() && !question.is_some_and(is_meant) {
+            return;
+        }
         self.ask_again(id, cx);
         let conversation = self.tabs.tab(id).and_then(BrowserTab::conversation);
         // Else the button is still there.
@@ -413,6 +424,7 @@ impl BrowserWindow {
             }
             Err(why) => Some(why),
         };
+        self.presses.done();
         // Its key was looked for just now, and the line about what goes is to say what was found.
         self.services.look_up_again();
         let taken = refused.is_none();
@@ -475,6 +487,7 @@ impl BrowserWindow {
     /// nothing to stop.
     pub(super) fn ensure_questions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut goes_on = None;
+        let now = cx.background_executor().now();
         for (id, ui) in &mut self.ui {
             let id = *id;
             let conversation = self.tabs.tab(id).and_then(BrowserTab::conversation);
@@ -521,8 +534,14 @@ impl BrowserWindow {
                     chips: RefCell::default(),
                     chip_seen: Cell::default(),
                     stops,
+                    offers: Stood::default(),
                     _events: events,
                 });
+            }
+            if let Some(question) = &mut ui.question {
+                let refused = self.work.get(&id).and_then(|work| work.refused.as_ref());
+                let stands = self.tabs.standing(id, refused);
+                question.offers.is_now(stands.and_then(Standing::act), now);
             }
         }
         if let Some(field) = goes_on {
@@ -770,6 +789,7 @@ impl BrowserWindow {
         cx: &mut Context<Self>,
     ) {
         self.tabs.have_wait(id, None);
+        self.presses.done();
         self.go_on_in_field(id, event, window, cx);
         cx.notify();
     }
@@ -902,6 +922,7 @@ impl BrowserWindow {
             }
         };
         self.offer_taken(id);
+        self.presses.done();
         self.tabs.have_wait(there, Some(passage));
         // They go on in its field, whatever they did there last.
         if let Some(ui) = self.ui.get_mut(&there) {
@@ -1590,6 +1611,30 @@ impl Element for OverText {
             self.content.paint(window, cx);
         }
     }
+}
+
+/// Keeps the presses that follow a click, at the place where that was, from what came there for it: they are
+/// for what the first one was on ([`Presses`](crate::press::Presses)).
+pub(super) fn first_presses(cx: &mut Context<BrowserWindow>) -> impl IntoElement + use<> {
+    let view = cx.weak_entity();
+    canvas(
+        |_, _, _| (),
+        move |_, (), window, _| {
+            window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                if phase != DispatchPhase::Capture {
+                    return;
+                }
+                let is_heard = view.update(cx, |w, _| w.presses.press(event.click_count));
+                if !is_heard.unwrap_or(true) {
+                    // Nor does it move the focus.
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_0()
 }
 
 /// Notes where the left button of the pointer was let go, wherever in the window and whoever hears of it

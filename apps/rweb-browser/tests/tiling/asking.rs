@@ -7,6 +7,7 @@ use rweb::doc::{DocBlock, Document, InlineSpan};
 use rweb_browser::ai::{AiConversation, AiError, AiExchange};
 use rweb_browser::desks::MobileStageMode;
 use rweb_browser::gpui::{AskSelection, CompareAnswers, Look, Reload, SearchSelection, ToggleMenu};
+use rweb_browser::press::MEANT_AFTER;
 use rweb_browser::providers::{
     ComposerInput, Endpoint, ProviderId, ProviderKind, ProviderRegistry, ProviderSpec, Secret,
     SecretLookup, vars,
@@ -59,7 +60,7 @@ fn window_away(cx: &mut TestAppContext, server: &scripted::Server, service: &Ser
 }
 
 /// The same with the services of `registry`, which are those of `service`.
-fn window_away_with(
+pub(super) fn window_away_with(
     cx: &mut TestAppContext,
     server: &scripted::Server,
     service: &Service,
@@ -75,7 +76,7 @@ fn window_away_with(
 }
 
 /// The AI services of `registry`, of which the user has Claude for what they name none for.
-fn with_claude(registry: &ProviderRegistry) -> ProviderRegistry {
+pub(super) fn with_claude(registry: &ProviderRegistry) -> ProviderRegistry {
     let mut with = ProviderRegistry::configured(&|name| match name {
         vars::AI => Some("Claude".into()),
         _ => None,
@@ -145,7 +146,7 @@ pub(super) fn conversation(w: &BrowserWindow, tab: TabKey) -> &AiConversation {
     tab.conversation().expect("a conversation")
 }
 
-fn answering(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> bool {
+pub(super) fn answering(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> bool {
     h.update(cx, |w, _| w.tabs().tab(tab).unwrap().answering())
 }
 
@@ -171,7 +172,7 @@ pub(super) async fn shows(h: &Harness, cx: &mut TestAppContext, tab: TabKey, tex
 }
 
 /// The field with the focus, of the next question: unlike the others of the browser's it has several lines.
-fn field_with_focus(h: &Harness, cx: &mut TestAppContext) -> Entity<TextareaState> {
+pub(super) fn field_with_focus(h: &Harness, cx: &mut TestAppContext) -> Entity<TextareaState> {
     question_with_focus(h, cx).expect("the field of a question with the focus")
 }
 
@@ -197,8 +198,19 @@ pub(super) fn label(
     })
 }
 
-/// Clicks element `id` of the browser's in the square of `tab`.
+/// The user looks at what is there for a moment before they press it: a button that has a service asked
+/// counts no press as soon as it is there.
+pub(super) fn in_a_moment(h: &Harness, cx: &mut TestAppContext) {
+    drawn(h, cx);
+    cx.executor().advance_clock(MEANT_AFTER);
+    drawn(h, cx);
+}
+
+/// Clicks element `id` of the browser's in the square of `tab`, as who saw it there.
 pub(super) fn click_row(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'static str) {
+    if matches!(id, "ask-again" | "reload") {
+        in_a_moment(h, cx);
+    }
     in_square(h, cx, tab, |s, cx| s.click(id, cx));
     drawn(h, cx);
 }
@@ -1876,7 +1888,7 @@ fn lines(path: &str, lines: &[&str], links: &[&str]) -> scripted::Answer {
 }
 
 /// Opens document `path`, which says `says`, in the active tab while that is blank and else beside it.
-async fn document(
+pub(super) async fn document(
     h: &Harness,
     cx: &mut TestAppContext,
     server: &scripted::Server,
@@ -1897,7 +1909,12 @@ async fn document(
 
 /// Where the words `words` are in the document of `tab`, in the window: their first line, which is scrolled
 /// into view.
-fn words(h: &Harness, cx: &mut TestAppContext, tab: TabKey, words: &str) -> Bounds<Pixels> {
+pub(super) fn words(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    tab: TabKey,
+    words: &str,
+) -> Bounds<Pixels> {
     let page = in_square(h, cx, tab, |s, _| s.find("page").bounds()).origin;
     let view = h.update(cx, |w, _| w.document_of(tab).cloned()).unwrap();
     view.update(cx, |d, cx| {
@@ -2359,7 +2376,12 @@ async fn an_answer_s_link_with_the_ring_shows_its_address_and_opens_beside(
 // --- What goes with a question -----------------------------------------------------------------------
 
 /// What the chip of `square` below the conversation of `reader` says, if it has one.
-fn chip(h: &Harness, cx: &mut TestAppContext, reader: TabKey, square: TabKey) -> Option<String> {
+pub(super) fn chip(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    reader: TabKey,
+    square: TabKey,
+) -> Option<String> {
     in_square(h, cx, reader, |s, _| {
         let found = s.try_find(("chip", square))?;
         Some(found.label().unwrap_or_default().to_owned())
@@ -2390,13 +2412,13 @@ fn hint(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> String {
 }
 
 /// The bodies of the requests that `service` got after the first `before`.
-fn sent_since(service: &Service, before: usize) -> String {
+pub(super) fn sent_since(service: &Service, before: usize) -> String {
     let asked = service.asked();
     asked[before..].iter().map(|a| a.body.to_string()).collect()
 }
 
 /// Asks `question` in the field of `tab`, which `service` answers with `answer`: what it was sent.
-async fn asks(
+pub(super) async fn asks(
     h: &Harness,
     cx: &mut TestAppContext,
     service: &Service,
@@ -2819,7 +2841,7 @@ fn drag_to(h: &Harness, cx: &mut TestAppContext, to: Point<Pixels>) {
 }
 
 /// Selects `what` in the document of `tab` with the pointer, from its first letter to its last.
-fn select(h: &Harness, cx: &mut TestAppContext, tab: TabKey, what: &str) {
+pub(super) fn select(h: &Harness, cx: &mut TestAppContext, tab: TabKey, what: &str) {
     let at = words(h, cx, tab, what);
     let y = at.center().y;
     mouse(h, cx, point(at.left() + px(1.), y), MouseButton::Left, true);
@@ -2830,13 +2852,13 @@ fn select(h: &Harness, cx: &mut TestAppContext, tab: TabKey, what: &str) {
     assert_eq!(selected(h, cx, tab), what, "{at:?}");
 }
 
-fn selected(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> String {
+pub(super) fn selected(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> String {
     let view = h.update(cx, |w, _| w.document_of(tab).cloned()).unwrap();
     view.read_with(cx, |d, _| d.selected_text())
 }
 
 /// What is offered for the selection in `tab`: what the buttons say, or the line in their place.
-fn offered(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> Vec<String> {
+pub(super) fn offered(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> Vec<String> {
     in_square(h, cx, tab, |s, _| {
         let Some(row) = s.try_find("offer").filter(|row| row.visible()) else {
             return Vec::new();
@@ -2850,7 +2872,7 @@ fn offered(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> Vec<String> {
 const BOTH: [&str; 2] = ["Ask Local…", "Search"];
 
 /// The passage that waits over the field of `tab`: what its chip says.
-fn waits(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> Option<String> {
+pub(super) fn waits(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> Option<String> {
     label(h, cx, tab, "chip-passage")
 }
 
@@ -3941,7 +3963,7 @@ async fn who_stops_or_asks_again_with_the_keyboard_goes_on_in_the_field(cx: &mut
 
 /// Asks `question` of `id` in a square of its own beside the active one, with the text of no other, and has
 /// `service` answer it with `answer`: the conversation.
-async fn answers(
+pub(super) async fn answers(
     h: &Harness,
     cx: &mut TestAppContext,
     service: &Service,
@@ -3987,7 +4009,11 @@ fn whole(of: ProviderId, answer: &str) -> String {
 }
 
 /// What element `id` of the comparison says, if it is drawn.
-fn below(h: &Harness, cx: &mut TestAppContext, id: impl Into<ElementId>) -> Option<String> {
+pub(super) fn below(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    id: impl Into<ElementId>,
+) -> Option<String> {
     drawn(h, cx);
     let id = id.into();
     h.frame(cx, |w, _| {
@@ -3997,9 +4023,9 @@ fn below(h: &Harness, cx: &mut TestAppContext, id: impl Into<ElementId>) -> Opti
     })
 }
 
-/// Clicks element `id` of the comparison.
+/// Clicks element `id` of the comparison, as who read what is there.
 fn click_below(h: &Harness, cx: &mut TestAppContext, id: &'static str) {
-    drawn(h, cx);
+    in_a_moment(h, cx);
     h.frame(cx, |w, cx| w.within("comparison").click(id, cx));
     drawn(h, cx);
 }
@@ -4016,7 +4042,7 @@ fn entries(h: &Harness, cx: &mut TestAppContext, id: &'static str) -> Vec<String
     entries
 }
 
-fn state(h: &Harness, cx: &mut TestAppContext) -> ConsensusState {
+pub(super) fn state(h: &Harness, cx: &mut TestAppContext) -> ConsensusState {
     h.update(cx, |w, _| w.consensus().state().clone())
 }
 
@@ -4051,7 +4077,7 @@ async fn closed(h: &Harness, cx: &mut TestAppContext, part: &Part, what: &str) {
     drop(told);
 }
 
-const TIDE: &str = "When is high tide?";
+pub(super) const TIDE: &str = "When is high tide?";
 
 #[gpui_kit::test]
 async fn two_answers_are_compared_here_and_by_a_service_only_when_asked(cx: &mut TestAppContext) {
@@ -4805,6 +4831,7 @@ async fn the_comparison_is_there_for_the_keyboard(cx: &mut TestAppContext) {
     // pressed, and with the one to stop it, once that is over.
     tab_below(&h, cx, "ask-to-compare");
     let part = service.answers(200);
+    in_a_moment(&h, cx);
     h.press(cx, "enter", 1);
     assert!(matches!(state(&h, cx), ConsensusState::Loading { .. }));
     assert!(focused_below(&h, cx, "comparison-text"));
@@ -4826,6 +4853,7 @@ async fn the_comparison_is_there_for_the_keyboard(cx: &mut TestAppContext) {
     // The button that closes it is there all the time.
     let part = service.answers(200);
     tab_below(&h, cx, "ask-to-compare");
+    in_a_moment(&h, cx);
     h.press(cx, "enter", 1);
     tab_below(&h, cx, "comparison-close");
     part.send(&format!("{}{CHAT_END}", chat("## Shared\n- Water.\n")));

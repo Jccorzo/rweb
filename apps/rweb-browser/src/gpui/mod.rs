@@ -199,6 +199,7 @@ use crate::drag::StageDrag;
 use crate::embedder::BrowserEmbedder;
 use crate::find::PageFind;
 use crate::layers::{Overlay, covers};
+use crate::press::Presses;
 use crate::scroll::Key;
 use crate::tab::{BrowserTab, Revision, Slot};
 use crate::tabs::Tabs;
@@ -606,6 +607,8 @@ pub struct BrowserWindow {
     comparison: Comparison,
     /// Where the left button of the pointer was let go last ([`asking::releases`]).
     released: Option<Point<Pixels>>,
+    /// Which presses of it are for what is there ([`asking::first_presses`]).
+    presses: Presses,
     /// Where the squares were in the last frame ([`BrowserWindow::stage_layout`]).
     layout: StageLayout,
     /// Where the bar and its pills were ([`BrowserWindow::bar_places`]): written as they are drawn.
@@ -699,6 +702,7 @@ impl BrowserWindow {
             services: Services::default(),
             comparison: Comparison::new(cx),
             released: None,
+            presses: Presses::default(),
             layout: StageLayout::default(),
             places: Rc::default(),
             bar_scroll: ScrollHandle::new(),
@@ -1323,6 +1327,8 @@ impl Render for BrowserWindow {
                 }
             }))
             .on_mouse_move(cx.listener(|this, _, _, cx| this.adopt_native_focus(cx)))
+            // The first child, so that nothing hears a press before it.
+            .child(asking::first_presses(cx))
             .children(parts)
             .children(overlay)
             .child(asking::releases(cx))
