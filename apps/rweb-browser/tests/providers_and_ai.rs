@@ -686,6 +686,29 @@ impl Asking {
         waits.map(|(passage, state)| (passage.text(), state))
     }
 
+    /// Closes `tab` and has it again: what it is by now.
+    fn has_again(&mut self, tab: TabKey) -> TabKey {
+        self.go(StageMove::Close(tab));
+        let mv = self.tabs.to_reopen().expect("it was closed");
+        self.go(mv);
+        let now = self.active();
+        assert_ne!(now, tab);
+        let page = self.tabs.tab_mut(now).unwrap();
+        if let Some(nav) = page.reopen() {
+            settle(page, nav);
+        }
+        now
+    }
+
+    /// Has all of `tabs` on the stage, as a user pulls them there.
+    fn on_stage(&mut self, tabs: &[TabKey]) {
+        for tab in tabs {
+            if !self.squares().contains(tab) {
+                self.pull(*tab);
+            }
+        }
+    }
+
     fn go(&mut self, mv: StageMove) -> Vec<StageEffect> {
         self.tabs.apply(mv).unwrap()
     }
@@ -1340,6 +1363,7 @@ fn chips_read_no_text() {
     let host = w.site.origin.strip_prefix("http://").unwrap();
     // The title of the page is its address, which says the host.
     let chip = |of: Piece, title: String| Chip {
+        service: None,
         tab: of.square(),
         of,
         title,
@@ -3911,4 +3935,128 @@ fn a_page_that_is_locked_or_left_out_is_not_even_drawn_for_a_question() {
     w.follow_up(talk, "How much?", "4711 EUR.");
     assert!(drawn(&w));
     assert!(w.sent_since(2).contains("4711"));
+}
+
+/// A tab that is had again has another key. What the user picked of it, and what a conversation was told of
+/// it, is of the square they see: each of these ends as it does when the tab was never closed.
+#[test]
+fn a_tab_that_is_had_again_is_the_one_that_was_picked_and_told_of() {
+    use ProviderId::{ChatGpt, Local};
+    let says = |w: &Asking, tab| format!("{:?}", w.tabs.goes(tab, &w.tabs.chips(tab, &[]), false));
+    let retries = |w: &mut Asking, tab| {
+        w.tabs
+            .retry(tab, &Keys)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    };
+    // A page goes with a question that waits for a key, and is taken out: that is not asked then.
+    let a_page_that_waits = |closes: bool| {
+        let mut w = Asking::away();
+        let mut hats = w.page("/hats", "a felt hat");
+        let talk = w.talk(ChatGpt);
+        assert_eq!(w.press(talk, hats), ChipState::Goes);
+        assert!(w.tabs.follow_up(talk, "Which?", &NoKeys).is_err());
+        if closes {
+            hats = w.has_again(hats);
+        }
+        assert_eq!(w.state(talk, hats), ChipState::Goes);
+        assert_eq!(w.press(talk, hats), ChipState::Unpicked);
+        assert!(retries(&mut w, talk).is_err());
+        says(&w, talk)
+    };
+    // Two conversations, each told of the other, and one of them is had again.
+    let a_conversation = |closes: bool| {
+        let mut w = Asking::away();
+        let mut one = w.talk(ChatGpt);
+        w.ask(one, AiPrompt::new("When?"), "At noon.");
+        let two = w.talk(ChatGpt);
+        w.press(two, one);
+        w.follow_up(two, "Is that so?", "Mostly.");
+        assert_eq!(w.press(one, two), ChipState::Goes);
+        assert!(w.tabs.follow_up(one, "Who is right?", &NoKeys).is_err());
+        if closes {
+            one = w.has_again(one);
+        }
+        w.on_stage(&[one, two]);
+        assert_eq!(w.state(one, two), ChipState::Goes);
+        let said = says(&w, one);
+        assert_eq!(retries(&mut w, one), Ok(()));
+        said
+    };
+    // One that was told of a page goes along where that page is picked.
+    let told_of_a_page = |closes: bool| {
+        let mut w = Asking::away();
+        let mut page = w.page("/hats", "a felt hat");
+        let two = w.talk(ChatGpt);
+        w.press(two, page);
+        w.follow_up(two, "Which?", "The felt one.");
+        if closes {
+            page = w.has_again(page);
+        }
+        let three = w.talk(ChatGpt);
+        w.on_stage(&[page, two, three]);
+        assert_eq!(w.press(three, page), ChipState::Goes);
+        assert_eq!(w.press(three, two), ChipState::Goes);
+        let had = w.tabs.chips(two, &[]).into_iter().map(|chip| chip.had);
+        (had.collect::<Vec<_>>(), says(&w, two))
+    };
+    // What an answer can quote is no news where the page is picked for another one that is compared.
+    let compared = |closes: bool| {
+        let mut w = Asking::away();
+        let mut page = w.page("/hats", "a felt hat");
+        let here = w.talk(Local);
+        w.follow_up(here, "Which?", "The felt one.");
+        let away = w.talk(ChatGpt);
+        if closes {
+            page = w.has_again(page);
+            w.on_stage(&[here, away]);
+        }
+        w.press(away, page);
+        w.leave_out(here, away);
+        w.leave_out(away, here);
+        w.follow_up(away, "Which?", "The other.");
+        format!("{:?}", w.to_compare(ChatGpt).unwrap().quotes)
+    };
+    // Nor does one that leaves the other out by now keep both from being compared.
+    let left_out = |closes: bool| {
+        let mut w = Asking::away();
+        let mut one = w.talk(Local);
+        w.ask(one, AiPrompt::new("Which?"), "The felt one.");
+        let two = w.talk(Local);
+        w.follow_up(two, "Which?", "The other.");
+        w.leave_out(two, one);
+        if closes {
+            one = w.has_again(one);
+        }
+        w.on_stage(&[one, two]);
+        w.compare(&mut Consensus::default(), Local).is_some()
+    };
+    assert_eq!(a_page_that_waits(true), a_page_that_waits(false));
+    assert_eq!(a_conversation(true), a_conversation(false));
+    assert_eq!(told_of_a_page(true), told_of_a_page(false));
+    assert_eq!(compared(true), compared(false));
+    assert!(left_out(false) && left_out(true));
+}
+
+/// What a closed conversation was told of a tab is of that tab too when both are had again.
+#[test]
+fn a_closed_conversation_knows_a_tab_that_is_had_again() {
+    let mut w = Asking::away();
+    let page = w.page("/hats", "a felt hat");
+    let talk = w.talk(ProviderId::ChatGpt);
+    w.press(talk, page);
+    w.follow_up(talk, "Which?", "The felt one.");
+    // The page comes back first, for it was closed last.
+    w.go(StageMove::Close(talk));
+    let page = w.has_again(page);
+    let mv = w.tabs.to_reopen().expect("the conversation");
+    w.go(mv);
+    let talk = w.active();
+    w.on_stage(&[page, talk]);
+    assert_eq!(w.state(talk, page), ChipState::Goes);
+    let chips = w.tabs.chips(talk, &[]);
+    assert_eq!(
+        chips.iter().map(|chip| chip.had).collect::<Vec<_>>(),
+        [true]
+    );
 }

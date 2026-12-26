@@ -86,6 +86,14 @@ impl ClosedTabs {
         self.tabs.pop_back()
     }
 
+    /// The conversations that are kept.
+    pub(crate) fn conversations(&mut self) -> impl Iterator<Item = &mut AiConversation> {
+        self.tabs.iter_mut().filter_map(|tab| match &mut tab.kept {
+            Kept::Conversation(conversation) => Some(&mut **conversation),
+            Kept::History(_) => None,
+        })
+    }
+
     /// Desk `gone` is not there any more, and those after it are one further to the front. A tab of it
     /// has no desk to come back to, but comes back all the same.
     pub fn desk_gone(&mut self, gone: usize) {

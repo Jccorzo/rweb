@@ -103,6 +103,13 @@ impl Piece {
         })
     }
 
+    fn came_back(mut self, was: u64, now: u64) -> Self {
+        if self.square == was {
+            self.square = now;
+        }
+        self
+    }
+
     /// The id of the tab it was taken of.
     pub fn square(&self) -> u64 {
         self.square
@@ -135,6 +142,21 @@ impl AiConversation {
     /// The user has nothing of square `square` go with them any more, whatever page of it they picked.
     pub(crate) fn unpick(&mut self, square: u64) {
         self.picked.retain(|piece| piece.square != square);
+    }
+
+    /// The tab `was`, which was closed, is had again as `now`: what is said here of the one is of the other.
+    /// So what the user picked of it, and what went of it, is that of the square they see.
+    pub(crate) fn came_back(&mut self, was: u64, now: u64) {
+        for turn in &mut self.turns {
+            if let AiTurn::Question(prompt) = turn {
+                let sources = prompt.passage.iter_mut().chain(&mut prompt.sources);
+                sources.for_each(|source| source.came_back(was, now));
+            }
+        }
+        if let Some(passage) = &mut self.passage {
+            passage.came_back(was, now);
+        }
+        self.picked = came_back(std::mem::take(&mut self.picked), was, now);
     }
 
     /// Whether a text that is of `pieces` may go with a question, as far as that is for the user to pick:
@@ -196,7 +218,21 @@ impl AiConversation {
     }
 }
 
+fn came_back(pieces: BTreeSet<Piece>, was: u64, now: u64) -> BTreeSet<Piece> {
+    let pieces = pieces.into_iter();
+    pieces.map(|piece| piece.came_back(was, now)).collect()
+}
+
 impl PromptSource {
+    /// See [`AiConversation::came_back`].
+    pub(super) fn came_back(&mut self, was: u64, now: u64) {
+        if self.squares.remove(&was) {
+            self.squares.insert(now);
+        }
+        self.told = came_back(std::mem::take(&mut self.told), was, now);
+        self.of = self.of.take().map(|of| of.came_back(was, now));
+    }
+
     /// Whether it says of each square it has text of what that is of.
     fn is_known(&self) -> bool {
         let of: BTreeSet<u64> = self.told.iter().map(Piece::square).collect();

@@ -185,6 +185,10 @@ impl Tabs {
         // is locked, and is not locked itself.
         let off_limits =
             matches!(&mv, StageMove::OpenLink { from, .. } if self.is_off_limits(*from));
+        let was = match &mv {
+            StageMove::Reopen { was, .. } => Some(*was),
+            _ => None,
+        };
         let leaves_out = match &mv {
             StageMove::Close(tab) => self.desks.current().meta(*tab),
             _ => None,
@@ -229,6 +233,17 @@ impl Tabs {
                 }
                 _ => {}
             }
+        }
+        let comes_back = effects.iter().find_map(|effect| match effect {
+            StageEffect::Reopened { tab, .. } => Some(*tab),
+            _ => None,
+        });
+        if let (Some(was), Some(now)) = (was, comes_back) {
+            // It has another key. The conversations that were told of it go by that from now on.
+            let open = self.pages.iter_mut().flatten();
+            let open = open.filter_map(BrowserTab::conversation_mut);
+            let told = open.chain(self.closed.conversations());
+            told.for_each(|conversation| conversation.came_back(was, now));
         }
         let shown = self.desks.on_screen();
         let mut moved = Moved::still(effects);

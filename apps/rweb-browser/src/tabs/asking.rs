@@ -46,8 +46,8 @@ use crate::providers::{
     ProviderClass, ProviderId, ProviderLaunch, ProviderRegistry, SecretLookup,
 };
 use crate::synthesis::{
-    self, ContextRefused, MAX_SEARCHED_CHARS, ScreenSquareSource, Selected, collect_screen_context,
-    select_passage,
+    self, Answerer, ContextRefused, MAX_SEARCHED_CHARS, ScreenSquareSource, Selected,
+    collect_screen_context, select_passage,
 };
 use crate::tab::{BrowserTab, Nav, PageView, Revision};
 use crate::web::TabKey;
@@ -172,6 +172,9 @@ pub struct Chip {
     pub tab: TabKey,
     /// What it shows: what the user picks when they press this.
     pub of: Piece,
+    /// Whose conversation it shows, with a number where the same service was asked the same in another
+    /// square too: the titles of those are one.
+    pub service: Option<Answerer>,
     /// The title of what it shows ([`BrowserTab::title`]), for the user alone. While another page is on
     /// its way it names the one that is there.
     pub title: String,
@@ -475,8 +478,20 @@ impl Tabs {
         };
         let had = conversation.had().flat_map(|prompt| &prompt.sources);
         let had: Vec<&Piece> = had.filter_map(|source| source.of.as_ref()).collect();
+        let asked_the_same = synthesis::asked_the_same(&self.ai_squares());
         let chip = |tab| {
             let page = self.tab(tab)?;
+            // One that was asked nothing yet has the name of its service for a title.
+            let asked = page.conversation().filter(|c| c.query().is_some());
+            let service = asked.map(|conversation| {
+                let mut same = asked_the_same.iter();
+                let service = conversation.provider();
+                let alone = Answerer {
+                    service,
+                    number: None,
+                };
+                same.find(|(_, of)| *of == tab).map_or(alone, |(by, _)| *by)
+            });
             let state = match self.stands(reader, tab) {
                 ChipState::Goes if unread.contains(&(tab, page.revision())) => ChipState::NoText,
                 state => state,
@@ -490,6 +505,7 @@ impl Tabs {
             let of = self.shows(tab);
             Some(Chip {
                 tab,
+                service,
                 host: host.map(str::to_owned),
                 title,
                 state,
