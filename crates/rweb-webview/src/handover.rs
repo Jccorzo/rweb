@@ -5,8 +5,8 @@
 //! window. A backend that needs one hands the surface over explicitly. [`Handover`] is that
 //! surface: it starts [`Attachment::Pending`], holding everything the browser asked of it,
 //! and the window's next turn builds its web view ([`Handover::build`]), which then gets what
-//! was asked, in order: the cookies first, then the bounds and visibility, then the first
-//! page, then focus and developer tools.
+//! was asked, in order: the cookies first, then the bounds, the visibility and the zoom, then the
+//! first page, then focus and developer tools.
 //!
 //! ```text
 //!   Pending ──build ok──▶ Built ──close──▶ Closed
@@ -24,6 +24,7 @@
 //! | reload | nothing yet to reload: `Ok` | reloaded (marked) | the error | `Closed` |
 //! | stop, back, forward | nothing loads yet, no history: `Ok` | the platform's answer | the error | `Closed` |
 //! | bounds, visibility, focus | kept for the build | applied | the error | `Closed` |
+//! | zoom | kept for the build (or `Unsupported` where the platform has none) | applied | the error | `Closed` |
 //! | cookies | the cookies kept for the build | the platform's store | the error | `Closed` |
 //! | developer tools | kept (or `Unsupported` when not allowed) | opened (or `Unsupported`) | the error | `Closed` |
 //!
@@ -40,7 +41,7 @@ use rweb_protocol::cookie::CookieUrl;
 
 use crate::cookie_bridge::WebCookie;
 use crate::surface::{
-    Frame, LoadMark, NavigationRequest, NavigationResponse, PageTitle, SurfaceBounds,
+    Frame, LoadMark, NO_ZOOM, NavigationRequest, NavigationResponse, PageTitle, SurfaceBounds,
     SurfaceConfig, SurfaceError, SurfaceEvent, SurfaceGeneration, SurfaceListener, WebSurface,
 };
 
@@ -61,6 +62,12 @@ pub trait NativeView {
     fn set_bounds(&self, bounds: SurfaceBounds) -> Result<(), SurfaceError>;
     /// Shows or hides it.
     fn set_visible(&self, visible: bool) -> Result<(), SurfaceError>;
+    /// Whether the platform's web views show their pages larger or smaller ([`NativeView::set_zoom`]): what
+    /// is known before there is one.
+    fn can_zoom() -> bool;
+    /// Shows its pages this many times as large as they are by themselves, and the ones it goes to
+    /// ([`WebSurface::set_zoom`]).
+    fn set_zoom(&self, factor: f64) -> Result<(), SurfaceError>;
     /// Gives it the keyboard focus.
     fn focus(&self) -> Result<(), SurfaceError>;
     /// Every cookie its store holds.
@@ -82,6 +89,8 @@ pub struct Queued {
     pub visible: bool,
     /// Where it is to sit.
     pub bounds: SurfaceBounds,
+    /// How many times as large as they are by themselves it is to show its pages, if anybody said.
+    pub zoom: Option<f64>,
     /// The cookies to put in its store before the first page.
     pub cookies: Vec<WebCookie>,
     /// Whether its storage must not outlive it.
@@ -285,6 +294,7 @@ impl<V: NativeView> Handover<V> {
                 url: config.url,
                 visible: config.visible,
                 bounds: config.bounds.sanitized(),
+                zoom: None,
                 cookies: config.cookies,
                 ephemeral: config.ephemeral,
                 focus: false,
@@ -325,12 +335,12 @@ impl<V: NativeView> Handover<V> {
     }
 
     /// Builds the web view with `make`, given what was queued and the handlers, and prepares
-    /// it: the cookies go into its store, then the bounds and visibility, then the first page
-    /// loads as the browser's own, then focus and developer tools if they were asked for. The
-    /// one move out of [`Attachment::Pending`]; a surface in any other state is left as it is
+    /// it: the cookies go into its store, then the bounds, the visibility and the zoom, then the
+    /// first page loads as the browser's own, then focus and developer tools if they were asked for.
+    /// The one move out of [`Attachment::Pending`]; a surface in any other state is left as it is
     /// (`Ok`). When `make` or a step fails, the web view is dropped, the surface is
     /// [`Attachment::Failed`], the listener hears [`SurfaceEvent::Failed`], and the error is
-    /// returned.
+    /// returned. Only a zoom that fails is no reason for that: the page shows as large as it is.
     pub fn build(
         &mut self,
         make: impl FnOnce(&Queued, &Callbacks) -> Result<V, SurfaceError>,
@@ -363,6 +373,9 @@ impl<V: NativeView> Handover<V> {
         }
         view.set_bounds(q.bounds)?;
         view.set_visible(q.visible)?;
+        if let Some(factor) = q.zoom {
+            let _ = view.set_zoom(factor);
+        }
         self.callbacks.expect_load(&q.url);
         view.load(&q.url)?;
         if q.focus {
@@ -466,6 +479,23 @@ impl<V: NativeView> WebSurface for Handover<V> {
         )
     }
 
+    fn can_zoom(&self) -> bool {
+        V::can_zoom()
+    }
+
+    fn set_zoom(&mut self, factor: f64) -> Result<(), SurfaceError> {
+        self.apply(
+            |q| {
+                if !V::can_zoom() {
+                    return Err(SurfaceError::Unsupported(NO_ZOOM));
+                }
+                q.zoom = Some(factor);
+                Ok(())
+            },
+            |v, _| v.set_zoom(factor),
+        )
+    }
+
     fn focus(&mut self) -> Result<(), SurfaceError> {
         self.apply(
             |q| {
@@ -540,15 +570,16 @@ mod tests {
     use super::*;
     use std::cell::Cell;
 
-    /// A web view that records every platform call and can be told to fail one.
+    /// A web view that records every platform call and can be told to fail one. One of `ZOOMS` shows its
+    /// pages larger and smaller.
     #[derive(Default)]
-    struct Fake {
+    struct Fake<const ZOOMS: bool = true> {
         calls: Rc<RefCell<Vec<String>>>,
         store: RefCell<Vec<WebCookie>>,
         fail: Option<&'static str>,
     }
 
-    impl Fake {
+    impl<const ZOOMS: bool> Fake<ZOOMS> {
         fn call(&self, what: String) -> Result<(), SurfaceError> {
             let failed = self.fail.is_some_and(|f| what.starts_with(f));
             self.calls.borrow_mut().push(what);
@@ -559,7 +590,7 @@ mod tests {
         }
     }
 
-    impl NativeView for Fake {
+    impl<const ZOOMS: bool> NativeView for Fake<ZOOMS> {
         fn load(&self, url: &str) -> Result<(), SurfaceError> {
             self.call(format!("load {url}"))
         }
@@ -580,6 +611,12 @@ mod tests {
         }
         fn set_visible(&self, visible: bool) -> Result<(), SurfaceError> {
             self.call(format!("visible {visible}"))
+        }
+        fn can_zoom() -> bool {
+            ZOOMS
+        }
+        fn set_zoom(&self, factor: f64) -> Result<(), SurfaceError> {
+            self.call(format!("zoom {factor}"))
         }
         fn focus(&self) -> Result<(), SurfaceError> {
             self.call("focus".into())
@@ -742,6 +779,53 @@ mod tests {
         })
         .unwrap();
         assert!(again.borrow().is_empty());
+    }
+
+    #[test]
+    fn the_zoom_is_there_before_the_first_page_and_kept_from_a_platform_without_one() {
+        let (mut h, _) = surface(false);
+        assert!(h.can_zoom(), "before there is a web view");
+        h.set_zoom(1.25).unwrap();
+        h.set_zoom(1.5).unwrap();
+        let calls = build(&mut h);
+        assert_eq!(
+            calls.borrow()[2..],
+            [
+                "visible false",
+                "zoom 1.5",
+                "load https://app.example/signin"
+            ]
+        );
+        calls.borrow_mut().clear();
+        h.set_zoom(0.9).unwrap();
+        // The platform keeps it for the pages the web view goes to.
+        h.navigate("https://app.example/next").unwrap();
+        assert_eq!(
+            *calls.borrow(),
+            ["zoom 0.9", "load https://app.example/next"]
+        );
+        h.close();
+        assert_eq!(h.set_zoom(1.0), Err(SurfaceError::Closed));
+
+        // The platform refuses it: the page shows all the same.
+        let (mut h, heard) = surface(false);
+        h.set_zoom(2.0).unwrap();
+        h.build(|_, _| {
+            Ok(Fake {
+                fail: Some("zoom"),
+                ..Fake::default()
+            })
+        })
+        .unwrap();
+        assert_eq!(h.state().name(), "built");
+        assert!(heard.events.borrow().is_empty());
+
+        // A platform without it says so from the start, and is not asked.
+        let mut h = Handover::<Fake<false>>::new(config(false), heard);
+        let refused = SurfaceError::Unsupported("show its pages larger or smaller");
+        assert!(!h.can_zoom());
+        assert_eq!(h.set_zoom(1.25), Err(refused));
+        assert_eq!(h.queued().unwrap().zoom, None);
     }
 
     #[test]

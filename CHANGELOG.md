@@ -1105,6 +1105,9 @@ Nothing is on crates.io; every crate has `publish = false`.
   - `synthesis`: the text of the squares on screen that goes with a question, without the locked ones
     and the conversations told of them; a question about a selected passage; and the answers of several
     services to one question compared, by the browser or by a service.
+- `rweb-webview`: `WebSurface::set_zoom` shows a surface's pages larger or smaller, the one it shows and each
+  that it goes to, and `WebSurface::can_zoom` says beforehand whether it can (`docs/WEBVIEW.md`, "The seam"). A
+  backend that says nothing of them has no zoom. The one for macOS uses the web view's own, from macOS 11 on.
 
 ### Changed
 
