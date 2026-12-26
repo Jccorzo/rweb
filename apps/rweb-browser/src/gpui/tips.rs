@@ -440,3 +440,60 @@ fn hears((view, noted): (WeakEntity<BrowserWindow>, Rc<RefCell<Vec<Noted>>>), wi
         }
     });
 }
+
+#[cfg(all(test, feature = "gpui-test"))]
+mod tests {
+    use gpui_kit::{Bounds, Point, TestAppContext, WindowBounds, WindowOptions};
+    use rweb_runtime::RuntimeLimits;
+    use rweb_runtime::transport::{FetchError, Fetcher, LocalFuture, Request, Response};
+
+    use super::*;
+    use crate::embedder::BrowserEmbedder;
+    use crate::gpui::PlatformFilePicker;
+    use crate::gpui::theme::RAIL_PX;
+
+    /// Answers nothing.
+    struct Never;
+
+    impl Fetcher for Never {
+        fn fetch(&self, _: Request) -> LocalFuture<Result<Response, FetchError>> {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    /// A rail on the right is right beside the button that closes the drawer, and nothing cuts off what the
+    /// drawer has: a tip that is short enough would lie over the rail.
+    #[gpui_kit::test]
+    fn the_tip_of_what_closes_the_drawer_has_no_room_in_a_rail(cx: &mut TestAppContext) {
+        let embedder = Rc::new(BrowserEmbedder::new());
+        let limits = RuntimeLimits::default();
+        let runtime = crate::runtime(Rc::new(Never), embedder.clone(), limits, None);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                origin: Point::default(),
+                size: size(px(1000.), px(700.)),
+            })),
+            ..Default::default()
+        };
+        let (window, view) = cx
+            .update(|cx| {
+                super::super::init(cx);
+                gpui_kit::open_window(options, cx, |window, cx| {
+                    let picker = Rc::new(PlatformFilePicker);
+                    cx.new(|cx| BrowserWindow::new(Rc::new(runtime), embedder, picker, window, cx))
+                })
+            })
+            .expect("the window opens");
+        for (edge, left) in [(DockEdge::Left, RAIL_PX), (DockEdge::Right, 0.)] {
+            let room = cx.update_window(window, |_, window, cx| {
+                view.update(cx, |w, cx| {
+                    let _ = w.apply_stage(StageMove::SetDockEdge(edge), cx);
+                    let now = w.clock(cx);
+                    w.room_of_tip(Tip::CloseDevtools, now, window)
+                })
+            });
+            let beside = TileRect::new(left, 0., 1000. - RAIL_PX, 700.);
+            assert_eq!(room.unwrap(), Some(Room::Row(beside)), "{edge:?}");
+        }
+    }
+}
