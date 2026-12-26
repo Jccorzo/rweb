@@ -1195,6 +1195,8 @@ Nothing is on crates.io; every crate has `publish = false`.
 - `rweb-flow`: the reader stays at the line they are at when a document is shown in another theme, and is
   there again when the theme comes back: it kept the block and about the part of it. `set_theme` of `Flow`
   and `DocumentFlow` does nothing for the theme there is.
+- `rweb-flow`: a drag that begins on a link selects from the letter that was pressed, also when the text
+  under the pointer is another one by then (`DragState::PressedLink` has `pos`).
 - `rweb-flow`: escape in a document view where nothing is selected goes on to what is around the view. In
   the browser it closes find there.
 - `rweb-flow`: a table whose longest words do not fit beside each other breaks those that need the most

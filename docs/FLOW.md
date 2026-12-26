@@ -327,8 +327,9 @@ cluster boundary (positions are snapped when made).
   `DocumentFlow::keyboard_link_target` is for one that shows where it leads.
 - Mouse: click, double click (word), triple click (paragraph), shift-click extends; the wheel
   scrolls; the cursor is an I-beam over text and a hand over links.
-- Pointer state is one enum, `DragState`: `Idle`, `PressedLink { href, origin }` (a release is
-  a click; moving four pixels turns it into a selection), `Selecting { pointer }` and, for the middle
+- Pointer state is one enum, `DragState`: `Idle`, `PressedLink { href, pos, origin }` (a release is
+  a click; moving four pixels turns it into a selection from the letter that was pressed, wherever that
+  is by then), `Selecting { pointer }` and, for the middle
   button, `PressedMiddle { href }` (a release on the same link is a click; nothing is selected). The
   element captures the pointer while the left button is held. A release is heard only while the
   element is drawn: an embedder that stops drawing it calls `DocumentFlow::end_drag`, which leaves the
@@ -354,7 +355,9 @@ cluster boundary (positions are snapped when made).
   it is painted at its size (scaled down to the column), and the block's height is updated
   under the anchoring rule.
 - Theming: `Theme` is a plain input struct (fonts, sizes, spacing, widths, wrap mode for code,
-  and every color); `DocumentFlow::with_theme` and `set_theme`.
+  and every color); `DocumentFlow::with_theme` and `set_theme`. The second may be called with every frame:
+  only another theme asks for one. For another [size of the text](#another-size-of-the-text) it gets the
+  theme of the normal size scaled. A drag goes on through that, from the same letter.
 - Accessibility: the element has the `Document` role, with one synthetic `Paragraph` node per
   visible block carrying its text, and after that one `Link` node per link of the block that is in
   view, with its text, its target and a click, which follows it as the pointer's does. The link the

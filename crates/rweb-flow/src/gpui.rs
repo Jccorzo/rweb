@@ -370,6 +370,9 @@ pub enum DragState {
     PressedLink {
         /// The link.
         href: String,
+        /// The place in the text that was pressed: a drag selects from there, also when the text was laid
+        /// out anew meanwhile.
+        pos: DocPos,
         /// Where it was pressed (view coordinates).
         origin: Point<Pixels>,
     },
@@ -461,10 +464,14 @@ impl DocumentFlow {
         &self.drag
     }
 
-    /// Changes the theme.
+    /// Changes the theme, for other colours or another size of the text ([`Theme::scaled`]): the reader
+    /// stays where they are, with all they do in the document ([`Flow::set_theme`]). The theme there is
+    /// already asks for no frame, so an embedder may say with every one which it is to be.
     pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
-        self.flow.set_theme(theme);
-        cx.notify();
+        if theme != *self.flow.theme() {
+            self.flow.set_theme(theme);
+            cx.notify();
+        }
     }
 
     /// Shows `doc`; unchanged blocks keep their layout. A no-op for the same document.
@@ -744,6 +751,7 @@ impl DocumentFlow {
         } else if let (Some(href), Granularity::Character) = (hit.link, granularity) {
             self.drag = DragState::PressedLink {
                 href,
+                pos: hit.pos,
                 origin: local,
             };
             self.flow.clear_selection();
@@ -758,15 +766,12 @@ impl DocumentFlow {
     fn mouse_drag(&mut self, local: Point<Pixels>, cx: &mut Context<Self>) {
         match &self.drag {
             DragState::Idle | DragState::PressedMiddle { .. } => return,
-            DragState::PressedLink { origin, .. } => {
+            DragState::PressedLink { pos, origin, .. } => {
                 let d = local - *origin;
                 if f32::from(d.x).abs() < DRAG_SLOP && f32::from(d.y).abs() < DRAG_SLOP {
                     return;
                 }
-                let origin = *origin;
-                if let Some(hit) = self.flow.hit_test(lu(origin.x), lu(origin.y)) {
-                    self.flow.begin_selection(hit.pos, Granularity::Character);
-                }
+                self.flow.begin_selection(*pos, Granularity::Character);
             }
             DragState::Selecting { .. } => {}
         }
