@@ -1,10 +1,22 @@
 //! What is worth keeping of the tabs when the window goes ([`Holds`]), beside what the desks say of them
-//! ([`crate::desks::Described`]).
+//! ([`crate::desks::Described`]): [`Tabs::described`] says it of a window, and [`Tabs::have_again`] has a
+//! window that just started begin with it.
+//!
+//! Nothing runs in the tabs that are had again, and nothing is asked for: a page waits until its tab is told
+//! to load it ([`BrowserTab::waits`]), and a conversation has the question it began with, for the user to ask
+//! or not ([`AiConversation::earlier_question`]). Nobody was heard from yet, so nothing is said of a site as
+//! if somebody were, and nothing is opened ahead for one.
 
 use rweb_flow::fenwick::ScrollAnchor;
+use rweb_runtime::PageId;
 
-use crate::history::History;
-use crate::providers::ProviderId;
+use super::Tabs;
+use crate::ai::AiConversation;
+use crate::desks::Described;
+use crate::history::{History, Place};
+use crate::providers::{ProviderId, ProviderRegistry, ProviderSpec};
+use crate::tab::BrowserTab;
+use crate::web::TabKey;
 
 /// What is in a tab, as far as that is kept.
 #[derive(Clone, Debug, PartialEq)]
@@ -29,4 +41,409 @@ pub enum Holds {
         /// questions after it is kept.
         question: Option<String>,
     },
+}
+
+impl Tabs {
+    /// What is worth keeping of the tabs. `now` says which page of its runtime tab a tab shows, and where
+    /// that is scrolled to now, if the window has it on a surface that scrolls: the history knows only where
+    /// it was when the tab went on from there. It copies no history, so a window can ask on each frame.
+    pub fn described(
+        &self,
+        now: &dyn Fn(TabKey) -> Option<(PageId, ScrollAnchor)>,
+    ) -> Described<Holds> {
+        // Both go through the tabs desk by desk, in the bar's order.
+        let mut pages = self.pages.iter().flatten();
+        self.desks.described().pick(|tab| {
+            let page = pages.next()?;
+            if let Some(conversation) = page.conversation() {
+                return Some(Holds::Conversation {
+                    service: conversation.provider(),
+                    question: conversation.began_with().map(str::to_owned),
+                });
+            }
+            if page.address().is_none() {
+                return Some(Holds::Nothing);
+            }
+            let place = |(page_id, anchor)| Some((page.entry_shown(page_id)?, anchor));
+            Some(Holds::Page {
+                history: page.history().clone(),
+                now: now(tab).and_then(place),
+                title: page.own_title(),
+            })
+        })
+    }
+
+    /// Has the tabs that are `described` in the place of those there are, in a window that just started: see
+    /// the module documentation. A locked tab is locked from the start. A conversation with a service that
+    /// `registry` does not offer is left out, and what else makes no sense as
+    /// [`crate::desks::Desks::have_again`] says.
+    pub fn have_again(&mut self, described: Described<Holds>, registry: &ProviderRegistry) {
+        let blank = || BrowserTab::with_web(self.runtime.clone(), self.web.clone());
+        let described = described.pick(|holds| match holds {
+            Holds::Nothing => Some(blank()),
+            Holds::Page {
+                history,
+                now,
+                title,
+            } => {
+                let page = blank().with_history(left(&history, now));
+                Some(page.with_earlier_title(title))
+            }
+            Holds::Conversation { service, question } => {
+                let service = registry.get(service).and_then(ProviderSpec::ai)?;
+                let mut page = blank();
+                page.have_conversation(AiConversation::new(service).begun_with(question));
+                Some(page)
+            }
+        });
+        // The pages there were are closed with this.
+        self.pages = self.desks.have_again(described, blank);
+        self.follow_the_desks();
+    }
+}
+
+/// `history` as the run of the browser that had it left it: with the place of each page, `now` for the entry
+/// that it is of, and nothing of what showed them.
+fn left(history: &History, now: Option<(usize, ScrollAnchor)>) -> History {
+    let entries = history.entries().iter().enumerate();
+    let pages = entries.map(|(at, entry)| {
+        let now = now.filter(|(of, _)| *of == at);
+        let now = now.map(|(_, anchor)| Place::Document(anchor));
+        (entry.address.clone(), now.or(entry.place()))
+    });
+    History::earlier(pages, history.cursor().unwrap_or(0))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use rweb_flow::units::Lu;
+    use rweb_runtime::transport::{
+        FetchError, Fetcher, LocalFuture, NotConnected, Request, Response,
+    };
+    use rweb_runtime::{DefaultEmbedder, Runtime, RuntimeLimits, TabId};
+    use rweb_webview::surface::Scroll;
+
+    use super::*;
+    use crate::address::Address;
+    use crate::ahead::{MayGo, NotAhead};
+    use crate::ai::{AiPrompt, AiTurn, PromptSource};
+    use crate::bsp::BspNode;
+    use crate::desks::{DescribedDesk, DescribedTab, StageMove};
+    use crate::providers::{Secret, SecretLookup};
+    use crate::tabs::{ChipState, Elsewhere, Offer};
+
+    /// A network where nobody ever answers. It keeps where a request went, or a connection was opened to.
+    #[derive(Clone, Default)]
+    struct Net(Rc<RefCell<Vec<String>>>);
+
+    impl Fetcher for Net {
+        fn fetch(&self, request: Request) -> LocalFuture<Result<Response, FetchError>> {
+            self.0.borrow_mut().push(request.url);
+            Box::pin(std::future::pending())
+        }
+
+        fn connect_ahead(&self, url: &str) -> LocalFuture<Result<(), NotConnected>> {
+            self.0.borrow_mut().push(url.into());
+            Box::pin(std::future::pending())
+        }
+    }
+
+    impl Net {
+        fn tabs(&self) -> Tabs {
+            let (net, embedder) = (Rc::new(self.clone()), Rc::new(DefaultEmbedder));
+            let runtime = Runtime::new(net, embedder, RuntimeLimits::DEFAULT);
+            Tabs::new(Rc::new(runtime))
+        }
+
+        /// A window that just started, with the tabs that are `described`.
+        fn started(&self, described: Described<Holds>) -> Tabs {
+            let mut tabs = self.tabs();
+            tabs.have_again(described, &ProviderRegistry::default());
+            tabs
+        }
+    }
+
+    struct NoKeys;
+
+    impl SecretLookup for NoKeys {
+        fn secret(&self, _: &str) -> Option<Secret> {
+            None
+        }
+    }
+
+    fn anchor(block: usize) -> ScrollAnchor {
+        ScrollAnchor {
+            block,
+            offset: Lu::whole_px(7),
+        }
+    }
+
+    fn at(url: &str) -> Address {
+        Address::parse(url).unwrap()
+    }
+
+    /// The history of a tab that went to `pages` of a site and is at the last of them but one.
+    fn went(pages: &[(&str, Option<Place>)]) -> History {
+        let page = |(path, place): &(&str, _)| (at(&format!("https://a.test{path}")), *place);
+        History::earlier(pages.iter().map(page), pages.len().saturating_sub(2))
+    }
+
+    fn page(history: History, title: Option<&str>) -> Holds {
+        Holds::Page {
+            history,
+            now: None,
+            title: title.map(str::to_owned),
+        }
+    }
+
+    fn talk(service: ProviderId, question: &str) -> Holds {
+        Holds::Conversation {
+            service,
+            question: Some(question.to_owned()),
+        }
+    }
+
+    fn tab(holds: Holds) -> DescribedTab<Holds> {
+        DescribedTab {
+            holds,
+            locked: false,
+            leaves_out: Vec::new(),
+        }
+    }
+
+    /// A desk with `tabs`, of which those before `docked` are squares.
+    fn desk(tabs: Vec<DescribedTab<Holds>>, docked: usize) -> DescribedDesk<Holds> {
+        let squares: Vec<TabKey> = (0..docked as TabKey).collect();
+        DescribedDesk {
+            tabs,
+            tree: BspNode::balanced(&squares),
+            active: Some(0),
+        }
+    }
+
+    fn one_desk(tabs: Vec<Holds>) -> Described<Holds> {
+        let squares = tabs.len();
+        Described {
+            desks: vec![desk(tabs.into_iter().map(tab).collect(), squares)],
+            front: 0,
+        }
+    }
+
+    fn nowhere(_: TabKey) -> Option<(PageId, ScrollAnchor)> {
+        None
+    }
+
+    #[test]
+    fn a_window_begins_with_the_tabs_there_were_and_asks_nobody_for_anything() {
+        let net = Net::default();
+        let read = went(&[
+            ("/1", Some(Place::Document(anchor(3)))),
+            ("/2", Some(Place::Web(Scroll { x: 0.0, y: 812.5 }))),
+            ("/3", None),
+        ]);
+        let mut locked = tab(page(went(&[("/docked", None)]), None));
+        locked.locked = true;
+        let mut asks = tab(talk(ProviderId::Claude, "When is high tide?"));
+        asks.leaves_out = vec![0, 3];
+        let nobody = Holds::Conversation {
+            service: ProviderId::Local,
+            question: None,
+        };
+        let front = vec![tab(page(read.clone(), Some("Orders"))), asks, locked];
+        let behind = vec![tab(nobody), tab(page(went(&[("/behind", None)]), None))];
+        let described = Described {
+            desks: vec![
+                desk(behind, 2),
+                desk(vec![tab(Holds::Nothing)], 1),
+                desk(front, 2),
+            ],
+            front: 2,
+        };
+        let tabs = net.started(described.clone());
+        assert_eq!(tabs.described(&nowhere), described);
+
+        // The first window had tab 1.
+        assert_eq!(tabs.ids().collect::<Vec<_>>(), [2, 3, 4, 5, 6, 7]);
+        assert_eq!(tabs.desks().on_screen(), [5, 6]);
+        let tab = |id| tabs.tab(id).unwrap();
+        for id in tabs.ids() {
+            assert_eq!(tab(id).is_hidden(), ![5, 6].contains(&id), "{id}");
+            assert_eq!(tab(id).waits(), [3, 5, 7].contains(&id), "{id}");
+        }
+        assert_eq!(*tab(5).history(), read);
+        assert_eq!(tab(5).address(), Some(&at("https://a.test/2")));
+        let titles: Vec<String> = tabs.ids().map(|id| tab(id).title()).collect();
+        let expected = [
+            "Local",
+            "a.test/behind",
+            "New tab",
+            "Orders",
+            "When is high tide?",
+            "a.test/docked",
+        ];
+        assert_eq!(titles, expected);
+        assert!(tabs.desks().is_locked(7) && !tabs.desks().is_locked(5));
+        assert!(tabs.is_off_limits(7), "before anything loads there");
+        assert!(net.0.borrow().is_empty());
+        // The surfaces follow too, and what there was is gone.
+        assert_eq!(tabs.web_on_screen(), [5, 6].map(|id| tab(id).web_key()));
+        assert!(tabs.closed().is_empty());
+        assert!(!tabs.has_nothing());
+    }
+
+    #[test]
+    fn a_page_is_asked_for_when_its_tab_loads_it_and_no_site_was_heard_from_before() {
+        let net = Net::default();
+        let history = went(&[("/1", None), ("/2", Some(Place::Document(anchor(3))))]);
+        let two = vec![page(history.clone(), None), page(history, None)];
+        let mut tabs = net.started(one_desk(two));
+        let typed = |tabs: &Tabs| tabs.may_go(MayGo::Typed("https://a.test/2")).unwrap_err();
+        assert_eq!(typed(&tabs), NotAhead::NeverShown);
+        let href = "/2";
+        for to in [MayGo::Link { tab: 2, href }, MayGo::InView { tab: 2, href }] {
+            assert!(tabs.may_go(to).is_err(), "{to:?}");
+        }
+        assert!(
+            tabs.follow(2, href, true, &ProviderRegistry::default())
+                .is_err()
+        );
+        assert!(net.0.borrow().is_empty());
+
+        // Told to, it asks for the one page. Whoever answers there, or nobody, did not do so yet.
+        let tab = tabs.tab_mut(2).unwrap();
+        assert!(!tab.is_reached());
+        let _nav = tab.reopen().unwrap();
+        assert!(tab.is_busy() && !tab.waits() && !tab.is_reached());
+        assert_eq!(*net.0.borrow(), ["https://a.test/1"]);
+        assert_eq!(typed(&tabs), NotAhead::NeverShown);
+        assert!(tabs.tab(3).unwrap().waits());
+        assert_eq!(net.0.borrow().len(), 1);
+    }
+
+    /// Whoever has the question an earlier run left, it is told to no service by any way there is.
+    #[test]
+    fn no_service_is_told_of_the_question_of_an_earlier_run() {
+        const SAID: &str = "the winter offer";
+        let net = Net::default();
+        let left = talk(ProviderId::Claude, SAID);
+        let mut tabs = net.started(one_desk(vec![left, talk(ProviderId::Local, "Who?")]));
+        let registry = ProviderRegistry::default();
+        let (talk, other) = (2, 3);
+        assert_eq!(tabs.tab(talk).unwrap().title(), SAID);
+
+        // For the user, the chip of its square says it, and that there is nothing to read.
+        let chips = tabs.chips(other, &[]);
+        assert_eq!(
+            (chips[0].title.as_str(), chips[0].state),
+            (SAID, ChipState::NoText)
+        );
+        assert!(!tabs.goes(other, &chips, false).unwrap().conversation);
+        // As in any conversation in which nothing was asked: there is nothing to ask elsewhere, and what
+        // is selected in it is said to be from its service.
+        assert!(tabs.same_question(talk).is_none());
+        let Elsewhere::Offers(offers) = tabs.elsewhere(talk, &registry) else {
+            panic!("it is not locked");
+        };
+        assert!(offers.iter().all(|offer| matches!(offer, Offer::Beside(_))));
+        let passage = tabs.passage(talk, || "Some words of it".to_owned());
+        assert_eq!(passage.unwrap().from(), "Claude");
+        assert!(!tabs.can_compare());
+
+        // What each service gets is what the user asks it now.
+        let told = |tabs: &Tabs, tab| match tabs.tab(tab).unwrap().conversation().unwrap().turns() {
+            [AiTurn::Question(prompt)] => prompt.clone(),
+            turns => panic!("{turns:?}"),
+        };
+        for tab in [other, talk] {
+            let asked = tabs.follow_up(tab, "What is open?", &NoKeys);
+            assert_eq!(
+                asked.is_ok(),
+                tab == other,
+                "one has no key, and keeps the question"
+            );
+            assert_eq!(told(&tabs, tab).question, "What is open?");
+        }
+        assert_eq!(told(&tabs, other), AiPrompt::new("What is open?"));
+        let sources = told(&tabs, talk).sources;
+        let texts = sources
+            .iter()
+            .flat_map(|PromptSource { title, text, .. }| [title, text]);
+        assert!(
+            texts.into_iter().all(|text| !text.contains("Who?")),
+            "{sources:?}"
+        );
+        assert_eq!(tabs.tab(talk).unwrap().title(), "What is open?");
+        assert!(net.0.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_conversation_with_a_service_that_is_not_offered_is_left_out() {
+        // One is a search, and one is offered only where the user says where it is.
+        for service in [ProviderId::DuckDuckGo, ProviderId::Custom] {
+            let there = page(went(&[("/1", None)]), None);
+            let both = vec![talk(service, "Who?"), there.clone()];
+            let tabs = Net::default().started(one_desk(both));
+            assert_eq!(
+                tabs.described(&nowhere).desks[0],
+                one_desk(vec![there]).desks[0]
+            );
+            // Where that was the only one, the window begins as ever.
+            let tabs = Net::default().started(one_desk(vec![talk(service, "Who?")]));
+            assert!(tabs.has_nothing() && tabs.active().is_blank());
+        }
+    }
+
+    #[test]
+    fn a_history_is_had_again_with_its_places_and_without_what_showed_it() {
+        // As it is in the window that goes: pages that ran, one where it is now and not where it was.
+        let mut history = History::new();
+        for (n, path) in ["/1", "/2", "/3"].into_iter().enumerate() {
+            history.push(at(&format!("https://a.test{path}")));
+            history.shown_by(TabId(1), PageId(n as u64));
+            history.note_scroll(TabId(1), PageId(n as u64), anchor(n));
+        }
+        history.push(at("https://a.test/html"));
+        history.shown_on_web();
+        history.go(-2);
+        let now = Some((1, anchor(40)));
+        let holds = Holds::Page {
+            history,
+            now,
+            title: None,
+        };
+        let net = Net::default();
+        let tabs = net.started(one_desk(vec![holds]));
+        let left = tabs.active().history();
+        assert_eq!((left.cursor(), left.entries().len()), (Some(1), 4));
+        let places: Vec<_> = left.entries().iter().map(|entry| entry.place()).collect();
+        let document = |block| Some(Place::Document(anchor(block)));
+        let html = Some(Place::Web(Scroll::default()));
+        assert_eq!(places, [document(0), document(40), document(2), html]);
+        assert!(!left.has_shown("https://a.test"));
+        assert!(left.entries().iter().all(|entry| entry.page().is_none()));
+        // One with nothing in it is an empty tab.
+        let tabs = net.started(one_desk(vec![page(History::new(), Some("Orders"))]));
+        assert!(tabs.active().is_blank() && tabs.active().title() == "New tab");
+    }
+
+    #[test]
+    fn the_tabs_that_were_there_go() {
+        let net = Net::default();
+        let mut tabs = net.tabs();
+        let _nav = tabs.active_mut().open(at("https://b.test/"));
+        let ran = tabs.active().runtime_tab().unwrap().clone();
+        tabs.apply(StageMove::ToggleLock(1)).unwrap();
+        let there = one_desk(vec![page(went(&[("/1", None)]), None)]);
+        tabs.have_again(there, &ProviderRegistry::default());
+        assert!(matches!(
+            ran.borrow().state(),
+            rweb_runtime::tab::TabState::Closed
+        ));
+        assert!(tabs.tab(1).is_none() && tabs.active().waits());
+        // A conversation can still have what it was told of one that was locked.
+        assert!(tabs.desks().is_locked(1));
+    }
 }

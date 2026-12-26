@@ -19,7 +19,8 @@
 //! link, is in a part of its own (`asking`), with the one rule on what no service is told
 //! ([`Tabs::is_off_limits`]). What of a square can be had elsewhere is in another (`elsewhere`), what
 //! Enter does where the user types in a third (`typed`), and what goes to a service that compares answers
-//! in a fourth (`comparing`).
+//! in a fourth (`comparing`). What is worth keeping of the tabs when the window goes, and how another
+//! window begins with that, is in one more (`described`).
 
 mod asking;
 mod comparing;
@@ -233,7 +234,14 @@ impl Tabs {
                 self.web.set_in_flight(page.web_key(), true);
             }
         }
+        self.follow_the_desks();
+        Ok(moved)
+    }
+
+    /// Tells the surfaces and the pages which tabs are on screen now.
+    fn follow_the_desks(&mut self) {
         self.front();
+        let shown = self.desks.on_screen();
         for (desk, pages) in self.desks.all().iter().zip(&mut self.pages) {
             for (id, tab) in desk.tabs().zip(pages) {
                 let hidden = !shown.contains(&id);
@@ -242,7 +250,6 @@ impl Tabs {
                 }
             }
         }
-        Ok(moved)
     }
 
     /// The squares on screen, and what each shows: what the find through the stage is asked with.
