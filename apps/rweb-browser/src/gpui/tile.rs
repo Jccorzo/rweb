@@ -326,7 +326,6 @@ impl BrowserWindow {
         &self,
         id: TabKey,
         width: f32,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let colors = self.colors();
@@ -398,7 +397,7 @@ impl BrowserWindow {
                 d.children(self.history_buttons(id, tab, room, loading, cx))
             })
             .children(self.engine_badge_button(id, tab, cx))
-            .child(self.beside_address(id, tab, room, address, window, cx))
+            .child(self.beside_address(id, tab, room, address, cx))
             .children(self.square_buttons(id, room, several, cx))
             .children(progress);
         Some(header.into_any_element())

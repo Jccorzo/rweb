@@ -84,7 +84,7 @@ use super::theme::has_the_keyboard_go_to;
 use crate::find::PageFind;
 use crate::page::{
     BoxStyle, Draw, Flow, Justify, PageFrame, RunLooks, StateLooks, columns, draw, item_mark,
-    picture_of, runs, text_under,
+    picture_of, runs,
 };
 use crate::scroll::{AreaId, Axis};
 use crate::text_size::TextSize;
@@ -326,6 +326,20 @@ impl PageInputs {
             Field::Line(s) => s.read(cx).focus_handle(cx) == *handle,
             Field::Lines(s) => s.read(cx).focus_handle(cx) == *handle,
         })
+    }
+
+    /// Whether what has the focus is a field that its page has off.
+    pub(super) fn is_in_one_off(&self, window: &Window, cx: &App) -> bool {
+        let focused = self.focused(window, cx).and_then(|id| self.fields.get(&id));
+        focused.is_some_and(|held| match &held.field {
+            Field::Line(s) => s.read(cx).presentation().is_disabled(),
+            Field::Lines(s) => s.read(cx).presentation().is_disabled(),
+        })
+    }
+
+    /// How many there are.
+    pub(super) fn count(&self) -> usize {
+        self.fields.len()
     }
 
     /// The field with the focus keeps what an input method is composing in it, as it stands.
@@ -640,8 +654,12 @@ impl Page<'_> {
     /// of the page there. That menu is of its text alone, which has the focus once it was pressed. On the
     /// rim about the text the page's opens. The left button has the caret in it wherever it is pressed.
     /// It is a function of its own for the stack, as those that draw the blocks of a text.
-    /// One that the page has off takes no press: the toolkit sees to that.
-    fn with_own_menu(&self, id: NodeId, field: AnyElement) -> gpui_kit::Div {
+    /// One that the page has `off` takes no press, and has none of this.
+    fn with_own_menu(&self, id: NodeId, off: bool, field: AnyElement) -> gpui_kit::Div {
+        if off {
+            let field = div().relative().flex_1().min_w_0().child(field);
+            return field.child(self.drawn.overs.cover(id));
+        }
         let tab = self.tab;
         let pressed = self.cx.listener(move |w, _, window, cx| {
             let inputs = w.ui.get(&tab).map(|ui| &ui.inputs);
@@ -652,13 +670,13 @@ impl Page<'_> {
         let written_in = self.cx.listener(move |w, event, window, cx| {
             let held = w.ui.get(&tab).and_then(|ui| ui.inputs.fields.get(&id));
             match held.map(|held| &held.field) {
-                Some(Field::Line(line)) if !line.read(cx).presentation().is_disabled() => {
+                Some(Field::Line(line)) => {
                     has_the_keyboard_go_to(line)(event, window, cx);
                 }
-                Some(Field::Lines(lines)) if !lines.read(cx).presentation().is_disabled() => {
+                Some(Field::Lines(lines)) => {
                     has_the_keyboard_go_to(lines)(event, window, cx);
                 }
-                _ => {}
+                None => {}
             }
         });
         div()
@@ -678,7 +696,7 @@ impl Page<'_> {
 
     /// Text `id` that is in no paragraph, which says `text`.
     fn plain_text(&self, id: NodeId, text: &str) -> AnyElement {
-        let says = (!self.in_named.get()).then(|| SharedString::from(text.to_owned()));
+        let says = (!self.in_named.get()).then_some(text).and_then(read_out);
         let text = self.shown_text(id, Words::plain(text));
         PlainText { id, says, text }.into_any_element()
     }
@@ -690,6 +708,27 @@ impl Page<'_> {
         draw(&mut kids);
         self.in_named.set(was);
         kids
+    }
+
+    /// What control `n`, node `id`, is called: its label, or what it holds, of which each says its own label or
+    /// its text.
+    fn named(&self, tree: &Tree, n: &Node, id: NodeId) -> Option<SharedString> {
+        if let Some(label) = n.props().label() {
+            return Some(SharedString::from(label.to_owned()));
+        }
+        let mut words = Vec::new();
+        let mut left = vec![id];
+        while let Some(id) = left.pop() {
+            let Some(n) = tree.get(id).filter(|_| !self.frame.hides(id)) else {
+                continue;
+            };
+            let label = n.props().label();
+            words.extend(label.or(n.text()).filter(|says| !says.trim().is_empty()));
+            if label.is_none() {
+                left.extend(n.children().iter().rev());
+            }
+        }
+        (!words.is_empty()).then(|| SharedString::from(words.join(" ")))
     }
 
     fn around(&self) -> Around {
@@ -749,8 +788,14 @@ impl Page<'_> {
             Draw::TableRow { .. } | Draw::Cell { .. } => children(out),
             Draw::Children => children(out),
             Draw::Box(style) => {
-                let mut kids = Vec::with_capacity(n.children().len());
-                children(&mut kids);
+                let kids = match item(tree, id) {
+                    Some(_) => self.in_named(children),
+                    None => {
+                        let mut kids = Vec::with_capacity(n.children().len());
+                        children(&mut kids);
+                        kids
+                    }
+                };
                 out.push(self.page_box(tree, n, id, &style, kids));
             }
             Draw::Button {
@@ -830,7 +875,7 @@ impl Page<'_> {
         href: &str,
         kids: Vec<AnyElement>,
     ) -> AnyElement {
-        let name = named(tree, n, id);
+        let name = self.named(tree, n, id).unwrap_or_default().to_string();
         let d = self
             .styled(style)
             .relative()
@@ -996,7 +1041,7 @@ impl Page<'_> {
             .flex()
             .flex_row()
             .gap(self.px(4.))
-            .child(self.with_own_menu(id, field));
+            .child(self.with_own_menu(id, disabled, field));
         if required {
             d = d.child(div().text_color(rgba(crate::page::ALERT_TEXT)).child("*"));
         }
@@ -1019,7 +1064,7 @@ impl Page<'_> {
         let (tab, cx) = (self.tab, self.cx);
         let looks = StateLooks::of(n);
         let checked = matches!(self.frame.shown(id), Some(ControlValue::Checked(true)));
-        let name = SharedString::from(named(tree, n, id));
+        let name = self.named(tree, n, id).unwrap_or_default();
         if item(tree, id).is_some() {
             return self.check_item(n, (id, name), style, checked, disabled, kids);
         }
@@ -1423,7 +1468,7 @@ impl Page<'_> {
                 Some(_) => Role::MenuItem,
                 None => Role::Button,
             })
-            .aria_label(SharedString::from(named(tree, n, id)))
+            .when_some(self.named(tree, n, id), |d, name| d.aria_label(name))
             .px(self.px(10.))
             .py(self.px(4.))
             .border(self.line(1.))
@@ -1763,7 +1808,11 @@ impl Page<'_> {
         let d = self.styled(s);
         let p = n.props();
         let clickable = takes_clicks(n);
-        let label = p.label();
+        let is_item = item(tree, id).is_some();
+        let label = match is_item {
+            true => self.named(tree, n, id),
+            false => p.label().map(|label| SharedString::from(label.to_owned())),
+        };
         let looks = StateLooks::of(n);
         // A box with an id is findable by it; a box without one gets its node as its GPUI id
         // only when it needs one (for a label, a click or a state).
@@ -1776,10 +1825,10 @@ impl Page<'_> {
         };
         let mut d = d.id(element_id).test_support().children(children);
         if let Some(label) = label {
-            d = d.aria_label(SharedString::from(label.to_owned()));
+            d = d.aria_label(label);
         }
         d = in_states(d, &looks, false);
-        if item(tree, id).is_some() {
+        if is_item {
             d = d.role(Role::MenuItem);
         }
         if clickable {
@@ -1974,14 +2023,6 @@ pub(super) fn holds_focus(n: &Node) -> Option<Holds> {
 /// the number its own programs begin with.
 fn at_place<E: StatefulInteractiveElement>(d: E, index: u32) -> E {
     d.aria_position_in_set(index as usize)
-}
-
-/// What control `n`, node `id`, is called: its label, or the text in it.
-fn named(tree: &Tree, n: &Node, id: NodeId) -> String {
-    match n.props().label() {
-        Some(label) => label.to_owned(),
-        None => text_under(tree, id),
-    }
 }
 
 /// A text of a page that is in no paragraph, in a box of its own.
@@ -2359,6 +2400,11 @@ fn styled(mut d: gpui_kit::Div, s: &BoxStyle, size: TextSize) -> gpui_kit::Div {
     d
 }
 
+/// What assistive technology reads of a `text` that is in no paragraph: nothing while there is nothing in it.
+fn read_out(text: &str) -> Option<SharedString> {
+    (!text.trim().is_empty()).then(|| SharedString::from(text.to_owned()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2377,6 +2423,11 @@ mod tests {
         let mut node = accesskit::Node::new(Role::Label);
         text.write_a11y_info(&mut node);
         assert_eq!(node.value(), Some("12 orders"));
+        // One that says nothing yet is nothing.
+        assert_eq!(
+            [" 12 ", " ", ""].map(|says| read_out(says).is_some()),
+            [true, false, false]
+        );
         // In a button that is called so there is no other thing.
         let text = of(None);
         assert_eq!((text.id(), text.a11y_role()), (None, None));

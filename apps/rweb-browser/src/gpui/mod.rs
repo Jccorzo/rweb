@@ -452,6 +452,8 @@ struct TabUi {
     prompt_reached: Option<PromptId>,
     /// Its pill in the bar.
     pill_focus: FocusHandle,
+    /// What says how large its texts are.
+    size_focus: FocusHandle,
     document: Entity<DocumentFlow>,
     /// How large the texts of that view are ([`TabUi::size_document`]).
     document_size: TextSize,
@@ -1168,6 +1170,7 @@ impl BrowserWindow {
                     prompt_pressed: Duration::ZERO,
                     prompt_reached: None,
                     pill_focus: cx.focus_handle().tab_index(1),
+                    size_focus: cx.focus_handle().tab_stop(true),
                     document,
                     document_size,
                     scene: None,
@@ -1497,7 +1500,9 @@ impl BrowserWindow {
                 this.page_command(a, window, cx, Self::open_find)
             }))
             .on_action(cx.listener(|this, a: &SizeText, window, cx| {
-                this.page_command(a, window, cx, |this, _, cx| this.step_text_size(a.0, cx))
+                this.page_command(a, window, cx, |this, window, cx| {
+                    this.step_text_size(a.0, window, cx)
+                })
             }))
             .on_action(cx.listener(|this, a: &ToggleDevtools, window, cx| {
                 this.command(a, window, cx, Self::toggle_devtools)

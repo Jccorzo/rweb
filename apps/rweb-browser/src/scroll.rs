@@ -687,7 +687,11 @@ impl Scrolls {
                 area.keeps = Keeps::Wants(Reader {
                     size: None,
                     place: area.place,
-                    spot: Some(spot),
+                    // How far down it is says where it is in the page. In here it is the first line.
+                    spot: Some(Spot {
+                        y: Lu::ZERO,
+                        ..spot
+                    }),
                 });
             }
         }
@@ -984,17 +988,23 @@ impl Scrolls {
     /// down) over the areas `over`, the innermost first. Along each axis the first of them that
     /// scrolls that way and is not at its end moves: at the end of a container the area around it
     /// goes on. Along an axis that `by` says nothing of nobody reads on, as where fingers only rest on
-    /// a trackpad. Returns whether one did.
+    /// a trackpad. Fingers that go one way go a little the other way too: with the lesser of the two only who is
+    /// moved by it reads on. Returns whether one did.
     pub fn wheel(&mut self, over: &[AreaId], by: (Lu, Lu)) -> bool {
-        let mut along = |axis, by: Lu| {
+        let mut along = |axis, by: Lu, other: Lu| {
+            let is_lesser = by.0.abs() < other.0.abs();
             by != Lu::ZERO
                 && over.iter().any(|&area| {
-                    self.area(area).is_some_and(|a| a.axis == axis)
-                        && self.read_on(area, self.offset(area) + by)
+                    let Some(a) = self.area(area).filter(|a| a.axis == axis) else {
+                        return false;
+                    };
+                    let from = self.offset(area);
+                    let to = (from + by).clamp(Lu::ZERO, a.end());
+                    (to != from || !is_lesser) && self.read_on(area, from + by)
                 })
         };
-        let down = along(Axis::Vertical, by.1);
-        along(Axis::Horizontal, by.0) || down
+        let down = along(Axis::Vertical, by.1, by.0);
+        along(Axis::Horizontal, by.0, by.1) || down
     }
 
     /// The user pressed `key` with the focus in `within`, the areas around it, the innermost
@@ -2451,6 +2461,9 @@ mod tests {
             ((-10, 0), [40, 0]),
             ((0, -10), [0, 120]),
             ((0, 0), [40, 120]),
+            // Two fingers go a little to the side as well.
+            ((1, -10), [0, 120]),
+            ((-10, 1), [40, 0]),
         ] {
             let mut s = s.clone();
             assert!(!s.wheel(&[side, up], (px(by.0), px(by.1))));

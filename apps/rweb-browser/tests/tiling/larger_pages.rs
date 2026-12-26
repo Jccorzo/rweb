@@ -672,6 +672,50 @@ async fn a_page_left_in_a_container_is_gone_back_to_there(cx: &mut TestAppContex
     }
 }
 
+/// What is above a container stays above it: the line that is gone back to is the first in it again.
+#[gpui_kit::test]
+async fn a_container_below_a_picture_is_gone_back_to_there(cx: &mut TestAppContext) {
+    let mut p = Page::default();
+    let root = p.add(0, "box", "key=\"root\" flow=column gap=11px");
+    let tall = "key=\"tall\" src=\"/none.png\" image_width=61 image_height=300";
+    p.add(root, "image", tall);
+    let scroll = p.add(root, "scroll", "key=\"scroll\" max_height=300px gap=9px");
+    let mut word = LONG.start;
+    for _ in 0..4 {
+        add_words(&mut p, scroll, &mut word, 200);
+    }
+    p.add(root, "image", MORE);
+    // Larger, for at the top of a page nothing can be further down.
+    for percent in [110, 125] {
+        let (h, server, tab) = open_page(cx, &p).await;
+        resize(&h, cx, 800., 600.);
+        wheel(&h, cx, tab, Some("scroll"), 700.);
+        wheel(&h, cx, tab, None, 20.);
+        // The picture is no line: the first is in the container.
+        let (words, [area, container]) = words_at(&h, cx, tab);
+        let in_view = words.iter().filter(|(_, at)| at.top() >= container.top());
+        let (first, at) = in_view.min_by_key(|(n, _)| *n).expect("a line in view");
+        let (first, down) = (*first, at.top() - area.top());
+        server.answer("/b", scripted::Answer::frames(&doc_bytes("/b", "B")));
+        go(&h, cx, "/b");
+        h.ready(cx).await;
+        set(&h, cx, tab, percent);
+        p.serve(&server, "/page");
+        h.press(cx, "secondary-[", 1);
+        h.until(cx, "the page", |w, _| w.page_scroll().is_some())
+            .await;
+        drawn(&h, cx);
+        let (words, [area, container]) = words_at(&h, cx, tab);
+        let (_, at) = words.iter().find(|(n, _)| *n == first).unwrap();
+        assert!(near(at.top() - area.top(), down), "{percent}: {at:?}");
+        let below = at.top() - container.top();
+        assert!(
+            below >= px(-1.) && below < at.size.height,
+            "{percent}: {below:?} of the container is above the line"
+        );
+    }
+}
+
 /// The sizes at which it is looked where things are: one smaller and one larger.
 const LOOKED_AT: [u16; 2] = [67, 175];
 
@@ -1184,9 +1228,18 @@ async fn the_controls_of_a_page_are_called_what_is_in_them(cx: &mut TestAppConte
         let one = p.add(root, kind, &format!("key=\"{key}\" {set}"));
         p.text(one, "text", "", says);
     }
+    let picture = "src=\"/none.png\" image_width=9 image_height=9";
+    for (key, label, says) in [("bin", "label=\"Delete\"", "a bin"), ("mute", "", "")] {
+        let one = p.add(root, "button", &format!("key=\"{key}\""));
+        p.text(one, "image", &format!("{picture} {label}"), says);
+    }
     let over = p.add(root, "menu", "key=\"over\"");
-    for (kind, key) in [("button", "keep"), ("checkbox", "tell")] {
-        let one = p.add(over, kind, &format!("key=\"{key}\""));
+    for (kind, key, set) in [
+        ("button", "keep", ""),
+        ("checkbox", "tell", ""),
+        ("box", "go", "clickable=true"),
+    ] {
+        let one = p.add(over, kind, &format!("key=\"{key}\" {set}"));
         p.text(one, "text", "", &format!("To {key}"));
     }
     let (h, _, tab) = open_page(cx, &p).await;
@@ -1202,11 +1255,14 @@ async fn the_controls_of_a_page_are_called_what_is_in_them(cx: &mut TestAppConte
         ("x", "Close"),
         ("opens", "More"),
         ("card", "A card"),
+        ("bin", "Delete"),
     ] {
         assert_eq!(called(&h, cx, id).as_deref(), Some(says));
     }
+    // It has no name, and is not said to have one.
+    assert_eq!(called(&h, cx, "mute"), None);
     click(&h, cx, tab, "opens");
-    for (id, says) in [("keep", "To keep"), ("tell", "To tell")] {
+    for (id, says) in [("keep", "To keep"), ("tell", "To tell"), ("go", "To go")] {
         assert_eq!(called(&h, cx, id).as_deref(), Some(says));
     }
 }
@@ -1230,6 +1286,72 @@ async fn a_field_of_several_lines_can_be_off(cx: &mut TestAppContext) {
     click(&h, cx, tab, "note");
     h.types(cx, "b");
     assert_eq!(field.read_with(cx, |f, _| f.value().to_string()), "");
+}
+
+/// A page with fields that it has off, by themselves and in a popover.
+fn with_fields_off() -> Page {
+    let mut p = Page::default();
+    let root = p.add(0, "box", "key=\"root\" flow=column gap=7px");
+    let opens = p.add(root, "disclosure", "key=\"opens\" toggles=\"over\"");
+    p.text(opens, "text", "", "More");
+    for (kind, key, set) in [
+        ("text_input", "one", ""),
+        ("text_input", "off", "disabled=true"),
+        ("text_area", "off-too", "disabled=true"),
+        ("text_area", "two", ""),
+        ("text_area", "last-off", "disabled=true"),
+        ("text_input", "three", ""),
+    ] {
+        p.add(root, kind, &format!("key=\"{key}\" {set}"));
+    }
+    let set = "key=\"over\" anchor=\"opens\" side=right padding_left=9px";
+    let over = p.add(root, "popover", set);
+    p.add(over, "text_input", "key=\"in-it\" disabled=true");
+    p
+}
+
+/// Tab goes past the fields that are off, both ways, from a field of one line and from one of several.
+#[gpui_kit::test]
+async fn tab_goes_past_the_fields_that_are_off(cx: &mut TestAppContext) {
+    let (h, _, tab) = open_page(cx, &with_fields_off()).await;
+    click(&h, cx, tab, "one");
+    assert!(focused(&h, cx, tab, "one"));
+    for (key, id) in [
+        ("tab", "two"),
+        ("tab", "three"),
+        ("shift-tab", "two"),
+        ("shift-tab", "one"),
+    ] {
+        h.press(cx, key, 1);
+        assert!(focused(&h, cx, tab, id), "{key} to {id}");
+    }
+}
+
+/// A press on a field that is off is one on the page: a popover it is not in closes, a square gets active, and
+/// the right button has the menu of the page.
+#[gpui_kit::test]
+async fn a_press_on_a_field_that_is_off_is_heard_by_the_window(cx: &mut TestAppContext) {
+    use super::menus::{is_open, right};
+    let (h, server, tab) = open_page(cx, &with_fields_off()).await;
+    for id in ["off", "off-too"] {
+        click(&h, cx, tab, "opens");
+        assert!(draws(&h, cx, tab, "over"));
+        click(&h, cx, tab, "in-it");
+        assert!(draws(&h, cx, tab, "over"), "it is in it");
+        click(&h, cx, tab, id);
+        assert!(!draws(&h, cx, tab, "over"), "{id}");
+
+        let at = place(&h, cx, tab, id).center();
+        right(&h, cx, at);
+        assert!(is_open(&h, cx), "{id}");
+        h.press(cx, "escape", 1);
+    }
+    fixture::serve_module(&server);
+    fixture::serve_page(&server, "/draft", "/draft", CapabilityMask::EMPTY);
+    let other = beside(&h, cx, "/draft").await;
+    assert_eq!(active(&h, cx), other);
+    click(&h, cx, tab, "off");
+    assert_eq!(active(&h, cx), tab);
 }
 
 /// A field of several lines that nobody is writing in shows the same of its text.

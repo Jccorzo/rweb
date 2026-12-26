@@ -886,7 +886,36 @@ impl BrowserWindow {
             || self.key_calls_down(k, window, cx)
             || self.overlay_key(k, window, cx)
             || self.tab_to_prompt(k, window, cx);
+        if !self.key_now.taken {
+            self.go_past_fields(k, cx, window);
+        }
         self.key_now.taken
+    }
+
+    /// Key `k` goes where it does. If that is Tab, and to a text field that its page has off, the focus goes on
+    /// from there the same way: the toolkit stops at each field.
+    fn go_past_fields(&self, k: &Keystroke, cx: &mut Context<Self>, window: &mut Window) {
+        let m = k.modifiers;
+        if k.key != "tab" || m.control || m.alt || m.platform || m.function {
+            return;
+        }
+        let go = match m.shift {
+            true => Window::focus_prev,
+            false => Window::focus_next,
+        };
+        let view = cx.weak_entity();
+        window.defer(cx, move |window, cx| {
+            let Some(view) = view.upgrade() else { return };
+            // Each at the most once, for there may be nothing else to go to.
+            let fields = view.read(cx).ui.values().map(|ui| ui.inputs.count()).sum();
+            for _ in 0..fields {
+                let mut pages = view.read(cx).ui.values();
+                if !pages.any(|ui| ui.inputs.is_in_one_off(window, cx)) {
+                    return;
+                }
+                go(window, cx);
+            }
+        });
     }
 
     /// Key `k` was pressed. While the active square is on its way to the stage it is there at once, with

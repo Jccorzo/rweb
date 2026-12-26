@@ -750,7 +750,7 @@ impl BrowserWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let header = self.render_header(id, width, window, cx);
+        let header = self.render_header(id, width, cx);
         // What Enter does with an address that is typed stands right below that.
         let typed = self.render_typed(id, cx);
         let left = height - HEADER_PX - typed.as_ref().map_or(0.0, |_| TYPED_PX);

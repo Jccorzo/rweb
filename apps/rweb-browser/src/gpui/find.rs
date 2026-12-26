@@ -550,7 +550,6 @@ impl BrowserWindow {
         tab: &BrowserTab,
         room: HeaderRoom,
         address: impl IntoIterator<Item = AnyElement>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let has_path = room.has(HeaderPart::Path);
@@ -590,7 +589,7 @@ impl BrowserWindow {
                     .gap(px(4.))
                     .children(address),
             );
-        let size = self.text_size_button(id, tab, window, cx);
+        let size = self.text_size_button(id, tab, cx);
         // What does not fit goes on a second line, which is out of sight.
         div()
             .flex_1()

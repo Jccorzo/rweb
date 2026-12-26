@@ -324,6 +324,16 @@ async fn the_page_has_the_keyboard_again_after_the_button(cx: &mut TestAppContex
         assert_eq!(percent(&h, cx, tab), 100, "{key}");
         assert_eq!(field_with_focus(&h, cx), field, "{key}");
     }
+    // So it is with the row that does the same, wherever that is.
+    set(&h, cx, tab, 125);
+    h.press(cx, "f6", 1);
+    tab_to(&h, cx, tab, "text-size");
+    h.press(cx, "secondary-?", 1);
+    h.frame(cx, |w, cx| {
+        w.within("shortcuts").click("command-normal-size", cx)
+    });
+    assert_eq!(percent(&h, cx, tab), 100);
+    assert_eq!(field_with_focus(&h, cx), field);
     // At another size the button is still there, and has it.
     set(&h, cx, tab, 125);
     h.press(cx, "f6", 1);
