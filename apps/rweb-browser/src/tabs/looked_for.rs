@@ -171,6 +171,17 @@ impl Source {
     }
 }
 
+/// What follows from a conversation.
+#[derive(Debug)]
+struct Talk {
+    /// How often it had changed.
+    changes: u64,
+    /// The tabs it was told of.
+    told_of: Arc<BTreeSet<TabKey>>,
+    /// Whether one of these is locked, once that was asked.
+    of_locked: Option<bool>,
+}
+
 /// Which pages of the tabs have text of which tabs, as it was worked out last. Each part of it goes with what
 /// it follows from, and is worked out again once that is not the same any more.
 #[derive(Debug, Default)]
@@ -179,9 +190,8 @@ pub(super) struct Whose {
     changes: u64,
     /// Of each tab the history it had, and what says of which of its pages whose text it has.
     pages: HashMap<TabKey, (History, Vec<(usize, Source)>)>,
-    /// Of each conversation how often it had changed, which tabs it was told of, and whether one of these is
-    /// locked, if that is known.
-    talks: HashMap<TabKey, (u64, Arc<BTreeSet<TabKey>>, Option<bool>)>,
+    /// What follows from each conversation, by its tab.
+    talks: HashMap<TabKey, Talk>,
     /// The tabs there were, and which of them were locked.
     locks: Vec<(TabKey, bool)>,
     /// By any key a tab had: the one it has by now, and whether it is locked.
@@ -206,8 +216,8 @@ impl Whose {
         if has_other_locks {
             self.locks = desks.locks().collect();
             self.known.clear();
-            self.talks.retain(|tab, (.., is_locked)| {
-                *is_locked = None;
+            self.talks.retain(|tab, talk| {
+                talk.of_locked = None;
                 self.locks.iter().any(|(there, _)| there == tab)
             });
         }
@@ -236,17 +246,20 @@ impl Whose {
         conversation: &AiConversation,
         desks: &Desks,
     ) -> (Arc<BTreeSet<TabKey>>, bool) {
-        let work_out = || (changes, Arc::new(conversation.squares()), None);
+        let work_out = || Talk {
+            changes,
+            told_of: Arc::new(conversation.squares()),
+            of_locked: None,
+        };
         let talk = self.talks.entry(tab).or_insert_with(work_out);
-        if talk.0 != changes {
+        if talk.changes != changes {
             *talk = work_out();
         }
-        let (_, told, is_locked) = talk;
-        let is_locked = is_locked.get_or_insert_with(|| {
-            let mut told = told.iter();
-            told.any(|square| by_now(*square, &mut self.known, desks).1)
+        let of_locked = *talk.of_locked.get_or_insert_with(|| {
+            let mut told_of = talk.told_of.iter();
+            told_of.any(|square| by_now(*square, &mut self.known, desks).1)
         });
-        (told.clone(), *is_locked)
+        (talk.told_of.clone(), of_locked)
     }
 
     /// The numbers of those of `tabs` that are described.
