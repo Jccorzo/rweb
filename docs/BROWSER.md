@@ -1463,6 +1463,9 @@ marked.
   one do nothing. Of one page the first 100,000 are kept. Where there are as many there may be more, and
   a number that this is about has a `+`: it is that or more (`100000+ hits`; of a hit in a square after such
   a page, `100002+ of 100007+ hits · 2 squares`).
+- **In a narrow window** the field gives way to what the row says, and stays where it is while it is typed in as
+  long as that is no longer than a count of one page. What the row says is cut only once the field is as short
+  as it gets, and then at its end. The buttons are always there.
 - **What is read out.** A screen reader is told what the row says once the user has typed nothing for a
   second (`find::HitsTold`), and else as it changes. What a header says is there to be read and is not told.
 - **What was not searched.** Find sees neither into an HTML page nor into a 3D scene. The header of such a

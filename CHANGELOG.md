@@ -1412,6 +1412,8 @@ Nothing is on crates.io; every crate has `publish = false`.
   far below the question.
 - `apps/rweb-browser`: what find marked goes from every page when find closes. The marks stayed in a tab
   that was not the active one any more.
+- `apps/rweb-browser`: in a narrow window find's row cut what it says at the beginning: "2 of 96" was "96".
+  The field gives way first now, and what is cut after that is the end.
 - `rweb-flow`: a match and a selection show in the inline code of a document. The background of the code
   hid them.
 - `apps/rweb-wasm-shell`: an answer of a page's server that holds many outputs no longer keeps the
