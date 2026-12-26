@@ -695,6 +695,32 @@ async fn what_is_clicked_is_what_is_drawn_there_at_every_size(cx: &mut TestAppCo
     }
 }
 
+/// A press anywhere on a line has the caret in it, up to its edges.
+#[gpui_kit::test]
+async fn a_line_takes_a_press_on_all_of_its_height_at_every_size(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft"]).await;
+    let tab = tabs[0];
+    click(&h, cx, tab, "draft");
+    let field = field_with_focus(&h, cx);
+    let was = in_field(&h, cx, &field).0;
+    for percent in [50, 125, 200] {
+        set(&h, cx, tab, percent);
+        let line = place(&h, cx, tab, "draft");
+        for (x, y) in [(0., -1.), (0., 1.), (-1., 0.), (1., 0.)] {
+            // On nothing first, so that the press alone gives it the keyboard.
+            h.frame(cx, |w, cx| w.blur(cx));
+            let rim = line.size / 2. - size(px(1.5), px(1.5));
+            let at = line.center() + point(rim.width * x, rim.height * y);
+            press_at(&h, cx, at);
+            h.types(cx, "a");
+            let written = in_field(&h, cx, &field).0;
+            assert_eq!(written.len(), was.len() + 1, "{percent}: {x}, {y}");
+            h.press(cx, "backspace", 1);
+        }
+    }
+}
+
 #[gpui_kit::test]
 async fn a_tooltip_is_below_what_it_is_about_at_every_size(cx: &mut TestAppContext) {
     let (h, _, tab) = open_page(cx, &everything(false)).await;
