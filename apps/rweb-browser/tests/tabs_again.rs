@@ -345,7 +345,7 @@ fn a_search_that_led_elsewhere_is_one_after_any_start() {
         assert_eq!(ahead, Err(NotAhead::OfResults));
         for registry in [&search, &ProviderRegistry::default(), &search] {
             let text = says(&tabs);
-            assert!(text.contains(r#""search":true"#), "{text}");
+            assert!(text.contains(r#""search":"asked""#), "{text}");
             tabs = browser.tabs();
             tabs.have_again(from_text(text.as_bytes()).unwrap(), registry);
             let tab = tabs.ids().next().unwrap();
@@ -364,7 +364,7 @@ fn results_that_lead_elsewhere_without_landing_are_what_they_were() {
     site.answer("/find", Reply::redirect(302, &there));
     www.answer("/find", Reply::not_found());
     let results = format!(
-        r#"{{"pages":[{{"address":"{}","search":true,"text_of":[0]}}]}}"#,
+        r#"{{"pages":[{{"address":"{}","search":"asked","text_of":[0]}}]}}"#,
         site.url("/find?q=tide")
     );
     let read = format!(r#"{{"pages":[{{"address":"{}"}}]}}"#, site.url("/1"));
@@ -393,9 +393,97 @@ fn results_that_lead_elsewhere_without_landing_are_what_they_were() {
         let asks = tabs.asks_a_search(results, &registry);
         assert_eq!(asks, Some(AsksASearch::ForResults));
         let text = says(&tabs);
-        assert_eq!(text.matches(r#""search":true"#).count(), 2, "{text}");
+        assert_eq!(text.matches(r#""search":"asked""#).count(), 2, "{text}");
         tabs = started(&browser, &text);
         assert!(tabs.ids().eq([read, results]));
+    }
+}
+
+/// Whoever types an address that opens in the browser of the system stays where they were: at a search that
+/// waits, and that nobody asked for.
+#[test]
+fn a_search_goes_on_waiting_when_what_was_typed_there_opens_elsewhere() {
+    let (site, other) = (site(), Site::start("localhost"));
+    let mode = WebFallbackMode::BrandedAppShell {
+        primary_rust_origin: site.origin.clone(),
+        allowed_html_hosts: vec![],
+        unlisted: UnlistedHtml::OpenExternally,
+    };
+    other.answer("/html", Reply::html("<p>a page</p>"));
+    let browser = Browser::new(mode, &[], Some(ScriptedFactory::new()), 8, false);
+    let page = |path: &str| {
+        let address = site.url(path);
+        format!(r#"{{"address":"{address}","search":"asked","block":40,"offset":320}}"#)
+    };
+    let left = left_at(&[page("/1"), page("/find?q=tide")].join(","));
+    let mut tabs = started(&browser, &left);
+    let tab = tabs.active_mut();
+    assert!(tab.waits());
+    visit(tab, |t| t.submit(&other.url("/html")));
+    assert_eq!(browser.opened_outside(), [other.url("/html")]);
+    assert!(tab.waits());
+    assert_eq!(says(&tabs), left);
+    // Also when they go to another page of the tab that opens there by now.
+    site.answer("/1", Reply::redirect(302, &other.url("/html")));
+    visit(tabs.active_mut(), BrowserTab::back);
+    assert_eq!(browser.opened_outside(), [other.url("/html")]);
+    assert!(tabs.active().waits());
+    assert_eq!(says(&tabs), left);
+    assert!(site.seen_at("/find").is_empty());
+    // It is there to be loaded still.
+    site.answer(
+        "/find",
+        Reply::frames(sites::document("/find", "Found", &[])),
+    );
+    visit(tabs.active_mut(), BrowserTab::reload);
+    assert_eq!(shows(tabs.active_mut()).1, "Found");
+}
+
+/// A web view goes to other pages by itself. Of each it is known whether its address is that of results, and one
+/// that is at the same path as these is an ordinary page.
+#[test]
+fn a_search_in_a_web_view_is_one_and_an_article_beside_it_is_none() {
+    let site = site();
+    for path in ["/wiki", "/find"] {
+        site.answer(path, Reply::html("<p>a page</p>"));
+    }
+    let own = |path: &str| {
+        let url = site.url(path);
+        let of = move |name: &str| (name == vars::SEARCH_URL).then(|| url.clone());
+        ProviderRegistry::configured(&of).unwrap()
+    };
+    let factory = ScriptedFactory::new();
+    let browser = Browser::scripted(&factory);
+    for (search, first, on, is) in [
+        (
+            "/wiki?find={q}",
+            "/wiki?find=tide",
+            "/wiki?page=start",
+            false,
+        ),
+        ("/find?q={q}", "/wiki", "/find?q=tide", true),
+    ] {
+        let search = own(search);
+        let mut tabs = browser.tabs();
+        let tab = tabs.ids().next().unwrap();
+        visit(tabs.active_mut(), |t| t.submit(&site.url(first)));
+        tabs.note_search(tab, &search);
+        let view = factory.last().unwrap();
+        view.run_pending();
+        assert!(tabs.serve_web().is_empty());
+        view.load(&site.url(on));
+        view.run_pending();
+        assert!(tabs.serve_web().is_empty());
+        tabs.note_searches_in_web_views(&search);
+        assert_eq!(tabs.active().address().unwrap().url(), site.url(on));
+        let text = says(&tabs);
+        for registry in [&search, &ProviderRegistry::default()] {
+            let mut tabs = browser.tabs();
+            tabs.have_again(from_text(text.as_bytes()).unwrap(), registry);
+            let tab = tabs.ids().next().unwrap();
+            let asks = tabs.asks_a_search(tab, registry);
+            assert_eq!(asks, is.then_some(AsksASearch::ForResults), "{on}");
+        }
     }
 }
 

@@ -2,6 +2,7 @@
 //! them. Where they are kept ([`crate::session_file`]) they open again at the next start, but what ran in them
 //! and was typed there is gone all the same, and so are the answers of conversations.
 
+use crate::desks::MAX_DESCRIBED;
 use crate::tabs::Tabs;
 
 /// How many tabs hold something, on all desks together ([`crate::tab::BrowserTab::holds_something`]). One in which
@@ -48,7 +49,14 @@ pub fn afterwards(tabs: &Tabs, keeps: Keeps) -> Option<String> {
     let talks = pages.filter_map(|(id, tab)| Some((id, tab.conversation()?)));
     let (gone, kept): (Vec<_>, Vec<_>) = talks.partition(|(id, _)| tabs.is_told_of_locked(*id));
     let is_kept = match keeps {
-        Keeps::AllBut(lost) => held.saturating_sub(lost + gone.len()),
+        Keeps::AllBut(lost) => {
+            // Those are of the first tabs, as many as are kept at the most.
+            let over = tabs.ids().skip(MAX_DESCRIBED);
+            let over = over.filter(|id| !tabs.is_told_of_locked(*id));
+            let over = over.filter_map(|id| tabs.tab(id));
+            let over = over.filter(|tab| tab.holds_something()).count();
+            held.saturating_sub(lost + over + gone.len())
+        }
         Keeps::Nothing | Keeps::Failing => 0,
     };
     let again = match is_kept {
@@ -270,6 +278,25 @@ mod tests {
             };
             assert_eq!(says, expected);
         }
+    }
+
+    #[test]
+    fn of_more_tabs_than_are_kept_it_says_how_many_open_again() {
+        let mut tabs = blank();
+        let address = Address::parse("http://127.0.0.1:1/a").unwrap();
+        for n in 0..MAX_DESCRIBED + 3 {
+            if n > 0 {
+                tabs.apply(StageMove::OpenGroup(1)).unwrap();
+            }
+            let _ = tabs.active_mut().open(address.clone());
+        }
+        let described = tabs.described(&|_| None);
+        assert_eq!(described.len(), MAX_DESCRIBED);
+        let lost = crate::session::lost(&described);
+        let says = afterwards(&tabs, Keeps::AllBut(lost)).unwrap();
+        let expected =
+            format!("Only {MAX_DESCRIBED} of them open again the next time you start rweb.");
+        assert_eq!(says, expected);
     }
 
     #[test]

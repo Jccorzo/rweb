@@ -834,10 +834,12 @@ stage. One that the user added is not there with nothing on it, unless it was in
 - **A search is not asked again** by a start: it is a service, and is asked for what the user asks it for. A
   square that was left at the results of one says "This search was not repeated", and one at a page that the
   results for a passage led on to on their site "This page was not loaded". Both have a button to load them
-  (`Trouble::waits`), as `secondary-r` does, and load as well when the user chooses that very tab in the bar or
-  brings it on the stage. When it only comes back with its desk or its stage, or in the place of a square that
-  went, it goes on waiting. A search is known by the address that was asked for (`history::Entry::is_search`),
-  also where its site led on from there, and where the browser has another search by then.
+  (`Trouble::waits`), as `secondary-r` does. One that is not on screen loads as well when the user brings that
+  very tab there: by its pill, with the keys that go from tab to tab, or by dragging it. When it only comes
+  with its desk or its stage, or in the place of a square that went, it goes on waiting, and so does a square
+  that is there already and becomes the active one. A search is known by the address that was asked for
+  (`history::OfSearch`), also where its site led on from there, and where the browser has another search by
+  then. Only where a web view was led on by itself nobody says so.
 - **Where a site leads elsewhere**, as to the page to sign in at, the tab shows that page from its top, and
   its header and pill say what is there. The page it was left at is not lost by that: with its place and its
   title it is what is kept for the next start, however many there are, what is loaded again (`secondary-r`),
@@ -2242,7 +2244,7 @@ start](#starting) shows:
 - of each tab the addresses of its history, which of them is the current one, where each page was scrolled
   to, with the size its text had there, whether the tab is locked, [how large its text is](#the-size-of-text)
   where that is not as usual, which tabs it leaves out, and what its page [calls itself](#titles), if it does;
-- of a page that a search was asked for, that it is one;
+- of a page that a search was asked for, or that the results for a passage led on to, that it is one;
 - of a page that is the results of a search for a passage, and of what these led on to on their site, of which
   tabs that passage is. One of them can be closed: of such a tab it has whether it was locked, and nothing
   else;

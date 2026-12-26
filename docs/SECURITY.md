@@ -511,11 +511,11 @@ sent it.
   address, without the cookies of the last time. (But an HTML page that a web view shows on macOS is asked
   for with those the web view kept, unless `--web-ephemeral` is given.) That is so too of an address that is
   good once or does something when it is asked for. A square that was left at a search, or at what the
-  results for a passage led on to, waits until the user loads it or chooses that very tab, whatever else
-  brings it on screen. It is known as a search by what was asked for, also where its site led to another address
-  with that. No other site is asked: a tab in the bar
-  or on another desk is asked for when it is first shown, and nothing is connected to ahead for one only an
-  earlier run was at. No AI service is asked anything.
+  results for a passage led on to, waits until the user loads it, or brings that very tab on screen, whatever
+  else does. It is known as a search by what was asked for, also where its site led to another address with
+  that, but not where a web view was led there by itself. No other site is asked: a tab in the bar or on
+  another desk is asked for when it is first shown, and nothing is connected to ahead for one only an earlier
+  run was at. No AI service is asked anything.
 - **What was to go to nobody.** The lock of a tab is in the file, and so is what has text of which tabs:
   each page that is the results of a search for a passage, each that these led on to on their site, and each
   conversation. The next start keeps these from services as this one did, with the tabs that are locked, and

@@ -46,6 +46,7 @@ use crate::ai::{
 };
 use crate::bsp::MAX_STAGE_TILES;
 use crate::desks::{Desk, Desks, StageEffect, StageMove, StageRefused};
+use crate::history::{Engine, OfSearch};
 use crate::providers::{
     AiService, LaunchRefused, LaunchTarget, MAX_LAUNCH_PROVIDERS, MAX_SEARCH_QUERY_BYTES,
     ProviderClass, ProviderId, ProviderLaunch, ProviderRegistry, SecretLookup,
@@ -1070,25 +1071,34 @@ impl Tabs {
     pub fn asks_a_search(&self, tab: TabKey, registry: &ProviderRegistry) -> Option<AsksASearch> {
         let entry = self.tab(tab)?.history().current()?;
         let address = entry.kept(None).0;
-        let is_results = entry.is_search()
+        let is_results = entry.search().is_results()
             || registry.search_of(address).is_some()
             || self.looked_for.words(address).next().is_some();
         match is_results {
             true => Some(AsksASearch::ForResults),
-            // It has the words of a passage that was looked for.
-            false => (!self.looked_for_in(tab).is_empty()).then_some(AsksASearch::ForWhatItLedTo),
+            // It can have the words of a passage that was looked for.
+            false => {
+                let is_led_on = entry.search() == OfSearch::LedOn;
+                let is_led_on = is_led_on || !self.looked_for_in(tab).is_empty();
+                is_led_on.then_some(AsksASearch::ForWhatItLedTo)
+            }
         }
     }
 
-    /// Tab `tab` is on its way to the address it is at. If that is results of one of `registry`, the tab knows
-    /// from now on that a search was asked, wherever that leads.
+    /// Tab `tab` is on its way somewhere, or has come there. If one of `registry` is asked for that, the tab knows
+    /// from now on that it is results of a search, wherever that leads.
     pub fn note_search(&mut self, tab: TabKey, registry: &ProviderRegistry) {
-        let Some(page) = self.tab_mut(tab) else {
-            return;
-        };
-        let address = page.address();
-        if address.is_some_and(|address| registry.search_of(address).is_some()) {
-            page.asks_a_search();
+        if let Some(page) = self.tab_mut(tab) {
+            page.note_search(&|address| registry.search_of(address).is_some());
+        }
+    }
+
+    /// The same of every tab with a web view, which goes to other pages by itself. It does not say of one that
+    /// another led to it.
+    pub fn note_searches_in_web_views(&mut self, registry: &ProviderRegistry) {
+        let pages = self.pages.iter_mut().flatten();
+        for page in pages.filter(|page| page.engine() == Some(Engine::Web)) {
+            page.note_results(&|address| registry.search_of(address).is_some());
         }
     }
 

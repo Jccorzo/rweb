@@ -1067,7 +1067,7 @@ async fn a_search_waits_until_the_user_asks_for_it(test: &mut TestAppContext) {
     // An article that the results for a passage of the first tab led on to, and a search whose site has its
     // results elsewhere.
     let article = tab_at("/article", 7).replace(r#""offset""#, r#""led_from":[0],"offset""#);
-    let landed = tab_at("/landed", 7).replace(r#""offset""#, r#""search":true,"offset""#);
+    let landed = tab_at("/landed", 7).replace(r#""offset""#, r#""search":"asked","offset""#);
     let tabs = [
         tab_at("/read", 0),
         tab_at("/find?q=tide", 0),

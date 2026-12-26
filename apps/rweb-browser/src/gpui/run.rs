@@ -320,6 +320,8 @@ impl BrowserWindow {
                 }
                 Finished::Overtaken => {}
             }
+            // It may have led to results, or from them to somewhere else.
+            self.tabs.note_search(id, &self.services.registry);
         }
         self.check_smoke(cx);
         cx.notify();
@@ -605,7 +607,10 @@ impl BrowserWindow {
                 ServiceRequest::OpenExternally(url) => cx.open_url(&url),
             }
         }
-        for (id, nav) in self.tabs.serve_web() {
+        let navs = self.tabs.serve_web();
+        self.tabs
+            .note_searches_in_web_views(&self.services.registry);
+        for (id, nav) in navs {
             self.run_nav(id, nav, cx);
         }
         // Prompts changed, or a request was queued: draw again.

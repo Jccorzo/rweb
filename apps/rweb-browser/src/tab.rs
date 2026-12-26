@@ -165,7 +165,7 @@ use crate::guest::{
     First, FrameMove, FramePhase, GuestCell, GuestMove, GuestPhase, GuestStep, HeldShow, Inert,
     TakenBy,
 };
-use crate::history::{Engine, Entry, History, LeftAt, is_same_page};
+use crate::history::{Engine, Entry, History, LeftAt, OfSearch};
 use crate::page::PageFrame;
 use crate::providers::AiService;
 use crate::strip::Strip;
@@ -579,6 +579,8 @@ struct Start {
     hops: Vec<String>,
     /// How to put the history back if it goes out of the browser.
     undo: Undo,
+    /// Whether the tab waited until it was started ([`BrowserTab::waits`]).
+    waited: bool,
     /// When it began, by the runtime's clock, if it has one: the first of its hops did.
     began: Option<Duration>,
 }
@@ -606,6 +608,7 @@ impl Start {
             site: SiteContext::SameSite,
             hops: Vec::new(),
             undo,
+            waited: false,
             began: None,
         }
     }
@@ -1006,16 +1009,26 @@ impl BrowserTab {
         self.words = Some(words);
     }
 
-    /// The page it is on its way to is asked of a search.
-    pub(crate) fn asks_a_search(&mut self) {
-        self.history.asks_a_search();
+    /// Whoever has the searches says by `is_results` whether an address is that of results. Where a redirect led
+    /// is known before the tab is there.
+    pub(crate) fn note_search(&mut self, is_results: &dyn Fn(&Address) -> bool) {
+        if self.conversation().is_none() {
+            let is_asked = self.asked().is_some_and(is_results);
+            let says_so = self.address().is_some_and(is_results);
+            self.history.asks_a_search(is_asked, says_so);
+        }
+    }
+
+    /// The same of each page it went to by itself, as a web view does.
+    pub(crate) fn note_results(&mut self, is_results: &dyn Fn(&Address) -> bool) {
+        self.history.note_results(is_results);
     }
 
     /// Whether what it shows is what a search was asked for, as far as the tab knows.
     pub(crate) fn shows_a_search(&self) -> bool {
         let shown = self.shown_address();
         let mut entries = self.history.entries().iter();
-        entries.any(|entry| entry.is_search && Some(&entry.address) == shown.as_ref())
+        entries.any(|entry| entry.search.is_results() && Some(&entry.address) == shown.as_ref())
     }
 
     /// Page `at` of its history has `words`, as an earlier run of the browser knew.
@@ -1039,17 +1052,16 @@ impl BrowserTab {
         words
     }
 
-    /// Whether `to`, which is gone to from what the tab shows, is more of the results of a search
-    /// ([`History::is_more_results`]), also where that led to another site and nothing landed there yet.
-    fn is_more_results(&self, to: &Address) -> bool {
-        let leads_there = |led: &Address| {
-            let entry = self.history.current();
-            entry.is_some_and(Entry::is_search) && is_same_page(led, to)
-        };
-        self.led_to.as_ref().is_some_and(leads_there)
-            || self
-                .history
-                .is_more_results(self.shown_address().as_ref(), to)
+    /// What a search has to do with `to`, which is gone to from what the tab shows ([`History::leads_on`]), also
+    /// where that led to another site and nothing landed there yet.
+    fn leads_on(&self, to: &Address) -> OfSearch {
+        let led = self.led_to.as_ref().zip(self.history.current());
+        match led.map(|(led, entry)| entry.search.led_to(led, to)) {
+            None | Some(OfSearch::Nothing) => {
+                self.history.leads_on(self.shown_address().as_ref(), to)
+            }
+            Some(search) => search,
+        }
     }
 
     /// The passages of other squares that were looked for in what the tab shows, or is about to show.
@@ -1857,6 +1869,7 @@ impl BrowserTab {
             site: link.site,
             hops: Vec::new(),
             undo: Undo::Discard,
+            waited: false,
             began: None,
         };
         self.words = Some(link.words);
@@ -2045,18 +2058,17 @@ impl BrowserTab {
         meanwhile: Meanwhile,
     ) -> Nav {
         let is_whole = matches!(self.load_state(), LoadState::Ready { .. });
+        let waits = self.waits();
         self.generation += 1;
         self.notice = None;
         self.restarted = false;
         if how == How::Push {
             let words = self.words.take();
             let words = words.unwrap_or_else(|| self.words_for(&address));
-            let is_search = self.is_more_results(&address);
+            let search = self.leads_on(&address);
             self.history.push(address.clone());
             self.history.looks_for(words);
-            if is_search {
-                self.history.asks_a_search();
-            }
+            self.history.is_of(search);
         }
         self.led_to = (how == How::Redirect).then(|| address.clone());
         let entry = self.history.current().cloned();
@@ -2094,6 +2106,7 @@ impl BrowserTab {
                 },
             };
         }
+        start.waited |= waits;
         start.began = start.began.or_else(|| self.now());
         self.started = Some((self.generation, start));
         // After the slot changed (closing one ends its guest too): the epoch this navigation's
@@ -2347,7 +2360,7 @@ impl BrowserTab {
                 self.show_on_web(url);
                 Finished::Taken
             }
-            Decision::OpenExternally => self.opened_externally(url, start.undo),
+            Decision::OpenExternally => self.opened_externally(url, &start),
             Decision::Blocked(reason) => {
                 self.land(&url);
                 self.block(url, NotShown::Policy(reason));
@@ -2409,8 +2422,9 @@ impl BrowserTab {
     /// The policy sent `url` to the system browser: the tab stays where it was. The runtime
     /// tab shows its last good page again when it kept one; otherwise the page before is
     /// loaded again ([`Finished::Continue`]), or, for a reload, the tab says where the page
-    /// went.
-    fn opened_externally(&mut self, url: String, undo: Undo) -> Finished {
+    /// went. A tab that waited goes on waiting: nobody asked for the page it is at.
+    fn opened_externally(&mut self, url: String, start: &Start) -> Finished {
+        let undo = start.undo;
         self.send_out(&url);
         let kept = match &self.slot {
             Slot::Open(t) => t.withdraw() && matches!(t.borrow().state(), TabState::Ready { .. }),
@@ -2431,6 +2445,12 @@ impl BrowserTab {
             Undo::Discard | Undo::Step(_) => self.history.to_load(),
         };
         match back {
+            Some(_) if start.waited => {
+                self.close_slot();
+                self.slot = Slot::Empty;
+                self.led_to = None;
+                Finished::Taken
+            }
             Some(address) => {
                 let notice = self.notice.take();
                 let nav = self.go(address, How::Reload, Start::user(Undo::Stay));
@@ -2478,7 +2498,7 @@ impl BrowserTab {
         let site = match decision {
             Decision::RustEngine { site } => site,
             Decision::ShowInWebSurface => SiteContext::CrossSiteNavigation,
-            Decision::OpenExternally => return self.opened_externally(target, start.undo),
+            Decision::OpenExternally => return self.opened_externally(target, &start),
             Decision::Blocked(reason) => {
                 self.block(target, NotShown::Policy(reason));
                 return Finished::Taken;
@@ -2565,6 +2585,7 @@ impl BrowserTab {
             site,
             hops: Vec::new(),
             undo: Undo::Discard,
+            waited: false,
             began: None,
         };
         let notice = self.notice.take();

@@ -128,9 +128,52 @@ pub struct Entry {
     /// The passages of other squares that were looked for there: their words are in the address, and in
     /// what the page says.
     pub(crate) words: Arc<BTreeSet<Piece>>,
-    /// Whether a search was asked for it, or it is more of such results: also where that led on to an address
-    /// that does not say so.
-    pub(crate) is_search: bool,
+    /// What a search has to do with it.
+    pub(crate) search: OfSearch,
+}
+
+/// What a search has to do with the page of an entry, as far as the tab knows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OfSearch {
+    /// Nothing, or its address says it to whoever has the search.
+    #[default]
+    Nothing,
+    /// It was asked for the page, as its address says.
+    Asked,
+    /// It was asked, and the page is at an address that does not say so: its site led there, or the browser has
+    /// that search no more.
+    LedThere,
+    /// The results for a passage led on to the page, on their site.
+    LedOn,
+}
+
+impl OfSearch {
+    /// Whether the page is what a search was asked for.
+    pub fn is_results(self) -> bool {
+        matches!(self, Self::Asked | Self::LedThere)
+    }
+
+    /// What the search of a page at `from` has to do with the one at `to`, which is gone to from there. Where an
+    /// address says itself what it is a result of nothing has to be known of the next one. Else more results
+    /// are the same page, asked for something else, and all that results for a passage led on to can have its
+    /// words, on their site.
+    fn goes_along(self, from: &Address, to: &Address) -> Self {
+        let goes = match self {
+            Self::Nothing | Self::Asked => false,
+            Self::LedThere => is_same_page(from, to),
+            Self::LedOn => from.origin == to.origin,
+        };
+        if goes { self } else { Self::Nothing }
+    }
+
+    /// The same where that page is not there yet and its site has led to `from`.
+    pub(crate) fn led_to(self, from: &Address, to: &Address) -> Self {
+        let there = match self {
+            Self::Asked => Self::LedThere,
+            there => there,
+        };
+        there.goes_along(from, to)
+    }
 }
 
 /// A page of the history of a tab that an earlier run of the browser left.
@@ -140,8 +183,8 @@ pub struct Earlier {
     pub address: Address,
     /// Where it was scrolled to, when that is known.
     pub place: Option<Place>,
-    /// Whether a search was asked for it ([`Entry::is_search`]).
-    pub is_search: bool,
+    /// What a search had to do with it. Whether its address says so is for whoever has the searches to say.
+    pub search: OfSearch,
 }
 
 impl From<(Address, Option<Place>)> for Earlier {
@@ -149,7 +192,7 @@ impl From<(Address, Option<Place>)> for Earlier {
         Self {
             address,
             place,
-            is_search: false,
+            search: OfSearch::Nothing,
         }
     }
 }
@@ -161,13 +204,13 @@ impl Entry {
             shown: Shown::Nothing,
             left: None,
             words,
-            is_search: false,
+            search: OfSearch::Nothing,
         }
     }
 
-    /// Whether a search was asked for its page, as far as the tab knows.
-    pub fn is_search(&self) -> bool {
-        self.is_search
+    /// What a search has to do with its page, as far as the tab knows.
+    pub fn search(&self) -> OfSearch {
+        self.search
     }
 
     /// What of it is worth keeping, as [`Entry::kept`] says, for the next run of the browser.
@@ -176,7 +219,17 @@ impl Entry {
         Earlier {
             address: address.clone(),
             place,
-            is_search: self.is_search,
+            search: self.search_to_keep(),
+        }
+    }
+
+    /// The same of what a search has to do with it. Whose words it has is kept beside that, for as long as these
+    /// tabs are there.
+    pub(crate) fn search_to_keep(&self) -> OfSearch {
+        match self.search {
+            OfSearch::Asked => OfSearch::LedThere,
+            OfSearch::Nothing if !self.words.is_empty() => OfSearch::LedOn,
+            search => search,
         }
     }
 
@@ -299,7 +352,7 @@ impl History {
             let Earlier {
                 address,
                 place,
-                is_search,
+                search,
             } = page;
             let left = address.clone();
             let mut entry = Entry::new(address, Arc::default());
@@ -308,7 +361,7 @@ impl History {
                 place,
                 title: None,
             });
-            entry.is_search = is_search;
+            entry.search = search;
             entry
         };
         let mut entries: Vec<Entry> = pages.into_iter().map(|page| entry(page.into())).collect();
@@ -371,12 +424,12 @@ impl History {
     /// there goes along while that is on the same site.
     pub fn push(&mut self, address: Address) {
         let words = self.words_at(None, &address);
-        let is_search = self.is_more_results(None, &address);
+        let search = self.leads_on(None, &address);
         let keep = self.cursor.map_or(0, |c| c + 1);
         let entries = self.entries_mut();
         entries.truncate(keep);
         entries.push(Entry {
-            is_search,
+            search,
             ..Entry::new(address, Arc::new(words))
         });
         let excess = entries.len().saturating_sub(MAX_ENTRIES);
@@ -393,19 +446,44 @@ impl History {
         of.map(|(_, entry)| entry)
     }
 
-    /// Whether `to`, which is gone to from there, is more of the results of the search that was asked for one of
-    /// these: it is the same page of the same site, asked for something else.
-    pub(crate) fn is_more_results(&self, shown: Option<&Address>, to: &Address) -> bool {
-        let mut from = self.gone_on_from(shown).filter(|entry| entry.is_search);
-        from.any(|entry| is_same_page(&entry.address, to))
+    /// What the search of one of these has to do with `to`, which is gone to from there.
+    pub(crate) fn leads_on(&self, shown: Option<&Address>, to: &Address) -> OfSearch {
+        let from = self.gone_on_from(shown);
+        let mut goes = from.map(|entry| entry.search.goes_along(&entry.address, to));
+        goes.find(|search| *search != OfSearch::Nothing)
+            .unwrap_or_default()
     }
 
-    /// The page of the current entry is asked of a search ([`Entry::is_search`]).
-    pub(crate) fn asks_a_search(&mut self) {
+    /// The page of the current entry has that to do with a search.
+    pub(crate) fn is_of(&mut self, search: OfSearch) {
         if let Some(c) = self.cursor
-            && !self.entries[c].is_search
+            && self.entries[c].search != search
         {
-            self.entries_mut()[c].is_search = true;
+            self.entries_mut()[c].search = search;
+        }
+    }
+
+    /// Whoever has the searches says by `is_results` whether an address is that of results: of every entry of
+    /// which nothing else is known that counts.
+    pub(crate) fn note_results(&mut self, is_results: &dyn Fn(&Address) -> bool) {
+        let entries = self.entries.iter().enumerate();
+        let new = entries.filter(|(_, e)| e.search == OfSearch::Nothing && is_results(&e.address));
+        let new: Vec<usize> = new.map(|(at, _)| at).collect();
+        if !new.is_empty() {
+            let entries = self.entries_mut();
+            new.into_iter()
+                .for_each(|at| entries[at].search = OfSearch::Asked);
+        }
+    }
+
+    /// The same of the current entry alone, by whether a search is asked for its page, and whether its address
+    /// says so.
+    pub(crate) fn asks_a_search(&mut self, is_asked: bool, says_so: bool) {
+        let Some(entry) = self.current() else { return };
+        if says_so {
+            self.is_of(OfSearch::Asked);
+        } else if is_asked || entry.search == OfSearch::Asked {
+            self.is_of(OfSearch::LedThere);
         }
     }
 
@@ -416,7 +494,7 @@ impl History {
             Some(c) => {
                 let entry = &mut self.entries_mut()[c];
                 *entry = Entry {
-                    is_search: entry.is_search,
+                    search: entry.search,
                     ..Entry::new(address, std::mem::take(&mut entry.words))
                 };
             }
@@ -465,6 +543,9 @@ impl History {
         {
             let e = &mut self.entries_mut()[c];
             e.address = address;
+            if e.search == OfSearch::Asked {
+                e.search = OfSearch::LedThere;
+            }
             match &mut e.shown {
                 Shown::Nothing => {}
                 Shown::Rust { scroll, .. } => *scroll = None,
@@ -923,12 +1004,19 @@ mod tests {
     fn a_page_a_search_was_asked_for_is_known_as_that_wherever_it_leads() {
         let is_search = |h: &History| -> Vec<bool> {
             let entries = h.entries().iter();
-            entries.map(Entry::is_search).collect()
+            entries.map(|e| e.search().is_results()).collect()
         };
         let mut h = History::new();
         h.push(a("/"));
         h.push(a("/find?q=tide"));
-        h.asks_a_search();
+        h.asks_a_search(true, true);
+        assert_eq!(h.current().unwrap().search(), OfSearch::Asked);
+        // Whether another page is results its address says too, also one that is at the same path: some sites have
+        // all their pages at one.
+        let mut wiki = h.clone();
+        wiki.push(a("/find?page=start"));
+        wiki.asks_a_search(false, false);
+        assert_eq!(is_search(&wiki), [false, true, false]);
         // The site has its results elsewhere.
         h.landed(Address::parse("https://www.a.test/?of=tide").unwrap());
         h.shown_by(TabId(1), PageId(1));
@@ -962,6 +1050,50 @@ mod tests {
             Address::parse("https://www.a.test/?of=tide").ok()
         );
         assert_eq!(is_search(&h), [false, true]);
+        // An address that leads to results is a search that was asked, and says so itself once it is there.
+        let mut h = History::new();
+        h.push(a("/go"));
+        h.asks_a_search(true, false);
+        assert_eq!(h.current().unwrap().search(), OfSearch::LedThere);
+        h.landed(a("/find?q=tide"));
+        h.asks_a_search(true, true);
+        assert_eq!(h.current().unwrap().search(), OfSearch::Asked);
+        // Of pages that came by themselves it is found out later, and not of one of which more is known.
+        h.push(a("/find?q=moon"));
+        h.landed(a("/of-the-moon"));
+        h.push(a("/find?q=sun"));
+        h.note_results(&|address| address.path.contains("?q="));
+        assert_eq!(is_search(&h), [true, false, true]);
+    }
+
+    /// What results for a passage led on to has its words, on their site, for as long as anybody knows whose they
+    /// are. A search led to it also after that.
+    #[test]
+    fn what_a_search_led_on_to_is_known_as_that_also_once_nobody_knows_of_which_passage() {
+        let mut h = History::new();
+        h.push(a("/find?q=tide"));
+        h.asks_a_search(true, true);
+        h.looks_for([Piece::before(1)].into());
+        h.push(a("/item"));
+        let kept = |h: &History| -> Vec<OfSearch> {
+            let entries = h.entries().iter();
+            entries.map(Entry::search_to_keep).collect()
+        };
+        assert_eq!(kept(&h), [OfSearch::LedThere, OfSearch::LedOn]);
+        let pages = h.entries().iter().map(|e| e.as_earlier(None));
+        let mut h = History::earlier(pages.collect::<Vec<_>>(), 1);
+        assert!(h.entries().iter().all(|e| e.words.is_empty()));
+        for (to, is) in [
+            (a("/item/2"), OfSearch::LedOn),
+            (a("/other?q=1"), OfSearch::LedOn),
+            (
+                Address::parse("https://b.test/item").unwrap(),
+                OfSearch::Nothing,
+            ),
+        ] {
+            h.push(to);
+            assert_eq!(kept(&h).last(), Some(&is));
+        }
     }
 
     #[test]

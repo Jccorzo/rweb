@@ -202,6 +202,8 @@ pub(super) struct Whose {
     talks: HashMap<TabKey, Talk>,
     /// The tabs there were, and which of them were locked.
     locks: Vec<(TabKey, bool)>,
+    /// What each of them left out.
+    left_out: Vec<Arc<BTreeSet<TabKey>>>,
     /// By any key a tab had: the one it has by now, and whether it is locked.
     known: HashMap<TabKey, (TabKey, bool)>,
     /// Those that were described, in the order of their numbers. `None` once these say something else.
@@ -231,7 +233,13 @@ impl Whose {
                 self.locks.iter().any(|(there, _)| there == tab)
             });
         }
-        if is_other || has_other_locks {
+        let left_out = desks.left_out();
+        let is_as_left = left_out.zip(&self.left_out).all(|(a, b)| Arc::ptr_eq(a, b));
+        let leaves_out_others = has_other_locks || !is_as_left;
+        if leaves_out_others {
+            self.left_out = desks.left_out().cloned().collect();
+        }
+        if is_other || leaves_out_others {
             self.of.clear();
             // Who is counted after those that are described is another one too.
             self.described = None;
@@ -550,6 +558,19 @@ mod tests {
             look(&looked_for, &desks, &[5, 2, 3, 4], &histories)[1].0[0],
             (1, both)
         );
+
+        // A tab leaves out one that is not described, and nothing else changed.
+        let reader = 3;
+        desks
+            .apply(StageMove::ToggleContext { reader, square: 2 })
+            .unwrap();
+        let before = look(&looked_for, &desks, &[5, 3, 4], &histories);
+        assert_eq!(before[1].0[0], (1, vec![0, 3]));
+        desks
+            .apply(StageMove::ToggleContext { reader, square: 2 })
+            .unwrap();
+        let after = look(&looked_for, &desks, &[5, 3, 4], &histories);
+        assert_eq!(after[1].0[0], (1, vec![0]));
 
         // Something else is looked for.
         looked_for.keep("moon".into(), of([4]), &services);

@@ -16,7 +16,7 @@ use super::Tabs;
 use super::looked_for::Whose;
 use crate::ai::{AiConversation, Piece};
 use crate::desks::{Described, Desk, MAX_DESCRIBED, MAX_DESKS, TextOf};
-use crate::history::{History, Place};
+use crate::history::{History, OfSearch, Place};
 use crate::providers::{ProviderId, ProviderRegistry, ProviderSpec};
 use crate::tab::BrowserTab;
 use crate::web::TabKey;
@@ -163,7 +163,10 @@ impl Tabs {
                 history,
                 now,
                 title,
-            } => Some(blank().with_history(left(&history, now).called(title))),
+            } => {
+                let history = left(&history, now, registry).called(title);
+                Some(blank().with_history(history))
+            }
             Holds::Conversation { service, question } => {
                 let service = registry.get(service).and_then(ProviderSpec::ai)?;
                 let mut page = blank();
@@ -263,12 +266,17 @@ impl Tabs {
 }
 
 /// `history` as the run of the browser that had it left it: with the place of each page, `now` for the entry
-/// that it is of, and nothing of what showed them.
-fn left(history: &History, now: Option<(usize, Place)>) -> History {
+/// that it is of, and nothing of what showed them. Of a page a search was asked for the searches of `registry`
+/// say whether its address says so.
+fn left(history: &History, now: Option<(usize, Place)>, registry: &ProviderRegistry) -> History {
     let entries = history.entries().iter().enumerate();
     let pages = entries.map(|(at, entry)| {
         let now = now.filter(|(of, _)| *of == at);
-        entry.as_earlier(now.map(|(_, place)| place))
+        let mut page = entry.as_earlier(now.map(|(_, place)| place));
+        if page.search.is_results() && registry.search_of(&page.address).is_some() {
+            page.search = OfSearch::Asked;
+        }
+        page
     });
     History::earlier(pages, history.cursor().unwrap_or(0))
 }
@@ -1352,6 +1360,9 @@ mod tests {
                             }
                         }
                     }
+                    // As the window does with whatever loads.
+                    let ids: Vec<_> = tabs.ids().collect();
+                    ids.iter().for_each(|tab| tabs.note_search(*tab, registry));
                 }
 
                 // As it is written.
