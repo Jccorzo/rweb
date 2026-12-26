@@ -277,9 +277,11 @@ async fn no_frame_is_asked_for_while_a_tip_stands(cx: &mut TestAppContext) {
     let told = Rc::new(Cell::new(0));
     let count = told.clone();
     let watch = cx.update(|cx| cx.observe(&h.view, move |_, _| count.set(count.get() + 1)));
-    let at = on(&h, cx, Tip::Lock(two));
+    let [past, at] = [Tip::Reload(two), Tip::Lock(two)].map(|tip| on(&h, cx, tip));
     leaves(&h, cx);
     waits(&h, cx, AGAIN);
+    // Past another one, which it does not rest on.
+    goes(&h, cx, past);
     goes(&h, cx, at);
     told.set(0);
     cx.executor().advance_clock(Duration::from_secs(60));
@@ -304,8 +306,10 @@ async fn a_tip_goes_with_what_the_user_does_and_does_not_come_back(cx: &mut Test
     let server = scripted::Server::default();
     let (h, [_, two, _]) = two_and_one(cx, &server).await;
     let does: [Does; 6] = [
-        ("a press", |h, cx, at| {
+        ("a press of a hand that is not still", |h, cx, at| {
+            let held = Some(MouseButton::Left);
             mouse(h, cx, at, MouseButton::Left, true);
+            goes_with(h, cx, at + point(px(1.), px(0.)), held);
             mouse(h, cx, at, MouseButton::Left, false);
         }),
         ("a press of another button", |h, cx, at| {
@@ -1038,6 +1042,59 @@ async fn no_tip_lies_over_a_page(cx: &mut TestAppContext) {
     let wanted = wanted.iter().filter(|tip| !matches!(tip, Tip::Stop(_)));
     let left: Vec<&Tip> = wanted.filter(|tip| !seen.contains(tip)).collect();
     assert!(left.is_empty(), "{left:?}");
+}
+
+#[gpui_kit::test]
+async fn a_tip_is_in_its_header_while_the_square_moves(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, [one, two, _]) = two_and_one(cx, &server).await;
+    stage(&h, cx, StageMove::Solo(one));
+    rests_on(&h, cx, Tip::Back(one));
+    // The header is as wide as it will be from the first frame on, and the square is not yet.
+    let beside = StageMove::PullToStage {
+        tab: two,
+        drop: Some((one, DropAction::Split(SplitSide::Right))),
+        ratio: None,
+    };
+    begin(&h, cx, beside);
+    let lock = Tip::Lock(one);
+    let at = on(&h, cx, lock);
+    goes(&h, cx, at);
+    let mut wider = 0;
+    while is_moving(&h, cx) {
+        let (square, header) = h.frame(cx, |w, _| {
+            let square = w.find(("square", one)).bounds();
+            (square, w.within(("square", one)).find("header").bounds())
+        });
+        let tip = drawn_tip(&h, cx).expect("a tip");
+        assert_eq!(tip.tip, lock);
+        assert!(is_in(tip.place, rect(header)), "{tip:?}, {header:?}");
+        if square.size.width > header.size.width + px(100.) {
+            wider += 1;
+        }
+        turn(&h, cx, 16);
+    }
+    assert!(wider > 3, "{wider}");
+}
+
+#[gpui_kit::test]
+async fn a_key_is_read_where_the_words_before_it_are_cut(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, [_, two, _]) = two_and_one(cx, &server).await;
+    stage(&h, cx, StageMove::Solo(two));
+    let mut widths = |edge: DockEdge| {
+        stage(&h, cx, StageMove::SetDockEdge(edge));
+        assert!(rests_on(&h, cx, Tip::Spread).key.is_some());
+        h.frame(cx, |w, _| {
+            let tip = w.find("tip").bounds();
+            let [says, key] = ["tip-says", "tip-key"].map(|id| w.find(id).bounds());
+            assert!(says.right() <= key.left() && key.right() <= tip.right());
+            (says.size.width, key.size.width)
+        })
+    };
+    let (whole, in_a_rail) = (widths(DockEdge::Top), widths(DockEdge::Left));
+    assert!(in_a_rail.0 < whole.0, "{in_a_rail:?}, {whole:?}");
+    assert_eq!(in_a_rail.1, whole.1);
 }
 
 #[gpui_kit::test]

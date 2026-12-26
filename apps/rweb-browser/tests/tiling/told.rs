@@ -161,6 +161,29 @@ async fn every_stop_around_the_pages_is_told(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn a_document_is_called_by_its_title_if_that_says_anything(cx: &mut TestAppContext) {
+    use rweb::data::PageData;
+    use rweb::doc::{DocBlock, Document};
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    for (title, called) in [
+        ("A letter", "A letter"),
+        (" ", "Document"),
+        ("", "Document"),
+    ] {
+        let text = DocBlock::text("What it says.");
+        let page = PageData::Document(Document::new().title(title).block(text));
+        let page = scripted::Answer::frames(&scripted::data_page("/a", &page));
+        server.answer("/a", page);
+        go(&h, cx, "/a");
+        h.ready(cx).await;
+        drawn(&h, cx);
+        let document = h.frame(cx, |w, _| w.find("document-flow"));
+        assert_eq!(document.label(), Some(called), "{title:?}");
+    }
+}
+
+#[gpui_kit::test]
 async fn every_stop_in_an_overlay_is_told(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
     let (h, tabs) = squares(cx, &server, &["/links", "/draft"]).await;
