@@ -714,8 +714,8 @@ impl BrowserWindow {
         Some(place.child(sign).into_any_element())
     }
 
-    /// The browser's signs on the pill that `shows` a tab, behind its title: the shield of one nothing of which
-    /// goes to a service, and what goes on in one that is not on screen. The pill says so in words.
+    /// The browser's signs on the pill that `shows` a tab, behind its title: the shield of one that is
+    /// locked, and what goes on in one that is not on screen. The pill says so in words.
     fn pill_sign(&self, shows: &PillShows, colors: Colors) -> Vec<AnyElement> {
         let lock = || {
             let lock = div().id("pill-lock").test_support().flex_none();

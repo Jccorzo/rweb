@@ -581,7 +581,8 @@ module or web view takes part.
   (`Desks::is_locked`), and so is a conversation that was told of it in turn: no other service gets anything
   of them, and their answers are compared with none.
 - Text that was read for a question before the square was locked stays in that conversation, and its own
-  service gets it again with each later question. A service that is not known to have it does not get it any
+  service gets it again with each later question. So what the browser says of a locked square is that nothing
+  new of it goes elsewhere. A service that is not known to have it does not get it any
   more, as when the question waited for a key or its request failed: neither that question nor a later one
   is asked then (`AskRefused::Locked`). That a service is not known to have it does not say that it has not,
   and nor does the browser: where a request went out the chip says that the service may have it (`Has`).

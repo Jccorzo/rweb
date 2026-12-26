@@ -1030,7 +1030,8 @@ be done (`StageRefused`), and then nothing changed. The window keeps no second c
   by nothing but the user: `Tabs::read_square` is what hands one square to another, or to what acts for the
   user, and it refuses (`ContextRefused::SquareLocked`). It refuses too what is not on screen, what the
   reading square was told not to read, and anything to a square that was closed meanwhile or whose desk is
-  not in front.
+  not in front. So nothing new of a locked square goes elsewhere. What a conversation was told of it before
+  stays there, and [its service gets that again](SECURITY.md#ai-services) with each question.
 - **A narrow window** (at most 740 pixels) shows the active square, or it and the next one, one above
   the other; a search result that would not show beside its search is active instead of it. The desk's
   splits stay as they were for when the window is wide again. A bar on the left or the right is at the
@@ -1532,7 +1533,7 @@ conversation and the text of 2 squares." It is made of one count (`Tabs::goes`) 
 of. From the second question on everything said before goes again, with the text of the pages that went with
 it. Without a key it says "Nothing is sent while the key is missing."
 
-When the service has the text of a page from before of which nothing goes now, because its square is locked,
+When the service has the text of a page from before of which nothing new goes, because its square is locked,
 left out, not picked any more, in the bar, closed or at another page, a second line names it: "Claude has the
 text of shop.test/orders from before, and gets it again." It names three at most, and how many more there are,
 and a passage once its square is locked. Several that are called the same are counted: "the text of 2 pages at
@@ -1557,8 +1558,8 @@ buttons have no room.
   "Explain this passage", which is what that says then. It goes with that one question. A press on its chip
   takes it out, and another passage takes its place.
 - **"Search DuckDuckGo"** does look for the text at once, in a square beside. The user's own search is
-  called "Search" there. The results have the words of the passage, so nothing of them goes to a service
-  either while the square it is of is locked.
+  called "Search" there. The results have the words of the passage, so nothing new of them goes
+  elsewhere either while the square it is of is locked.
 
 The user picked the passage by selecting it, for a service on this computer as for one over the internet.
 The page around it does not go for that. The chip of the page and that of the passage have nothing to do
