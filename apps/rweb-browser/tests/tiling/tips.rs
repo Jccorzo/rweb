@@ -434,6 +434,43 @@ async fn a_tip_goes_with_its_button(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn a_tip_stays_away_though_another_button_was_in_the_place_of_its_own(
+    cx: &mut TestAppContext,
+) {
+    let server = scripted::Server::default();
+    let (h, [_, two, _]) = two_and_one(cx, &server).await;
+    serve_document(&server, "/a");
+    go(&h, cx, "/a");
+    h.ready(cx).await;
+    let reload = Tip::Reload(two);
+    let does: [Does; 2] = [
+        ("a press", press_at),
+        ("its key", |h, cx, _| h.press(cx, "secondary-r", 1)),
+    ];
+    for (what, act) in does {
+        let (answer, body) = scripted::Answer::fed();
+        server.answer("/a", answer);
+        rests_on(&h, cx, reload);
+        let at = on(&h, cx, reload);
+        act(&h, cx, at);
+        cx.run_until_parked();
+        assert!(find(&h, cx, Tip::Stop(two)).is_some(), "{what}");
+        assert!(find(&h, cx, reload).is_none(), "{what}");
+        body.push(&doc_bytes("/a", "/a"));
+        body.close();
+        h.ready(cx).await;
+        rest(&h, cx);
+        goes(&h, cx, at + point(px(1.), px(0.)));
+        waits(&h, cx, REST * 2);
+        assert_eq!(shows(&h, cx), None, "{what}");
+        leaves(&h, cx);
+        goes(&h, cx, at);
+        waits(&h, cx, REST);
+        assert_eq!(shows(&h, cx), Some(reload), "{what}");
+    }
+}
+
+#[gpui_kit::test]
 async fn a_tip_is_at_its_button_in_the_frame_that_moves_it(cx: &mut TestAppContext) {
     let (h, [(one, view)]) = html_tabs(cx, &scripted::Server::default()).await;
     view.set_title("A title");

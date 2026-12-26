@@ -105,6 +105,15 @@ impl ButtonTips {
         true
     }
 
+    /// What the pointer was on is not under it any more, though the pointer did not move. One that was sent
+    /// away stays so if it comes back there: the button that loads a page again does once the page is there,
+    /// and meanwhile the one that stops the load is in its place.
+    pub fn lost(&mut self, now: Duration) {
+        if !self.sent_away {
+            self.pointer(None, now);
+        }
+    }
+
     /// The user pressed a key or a button of the pointer, turned its wheel, or has something else before
     /// them now.
     pub fn send_away(&mut self, now: Duration) {
@@ -287,6 +296,25 @@ mod tests {
         tips.send_away(ms(0));
         tips.pointer(Some(A), ms(10));
         assert_eq!(tips.shown(ms(10) + REST), Some(A));
+    }
+
+    #[test]
+    fn it_goes_with_its_button_and_stays_away_only_if_it_was_sent() {
+        let mut tips = resting(A);
+        tips.lost(ms(1000));
+        assert_eq!((tips.shown(ms(1000)), tips.pointed()), (None, None));
+        // The button is back, and the pointer moves on it.
+        assert!(tips.pointer(Some(A), ms(1100)));
+        assert_eq!(tips.due(ms(1100)), Some(REST));
+        tips.send_away(ms(1200));
+        tips.lost(ms(1300));
+        assert!(!tips.pointer(Some(A), ms(1400)));
+        assert_eq!((tips.shown(ms(60_000)), tips.due(ms(1400))), (None, None));
+        // The pointer went to something else meanwhile.
+        tips.lost(ms(1500));
+        tips.pointer(None, ms(1600));
+        tips.pointer(Some(A), ms(1700));
+        assert_eq!(tips.due(ms(1700)), Some(REST));
     }
 
     // --- Where ---------------------------------------------------------------------------------

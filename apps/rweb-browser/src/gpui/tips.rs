@@ -187,7 +187,7 @@ impl BrowserWindow {
     /// What the pointer was on is not under it any more.
     fn tip_lost(&mut self, cx: &App) {
         let now = self.clock(cx);
-        self.tips.which.pointer(None, now);
+        self.tips.which.lost(now);
         self.tips.wait = None;
     }
 
