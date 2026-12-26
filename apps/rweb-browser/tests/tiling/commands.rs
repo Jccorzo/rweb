@@ -1262,6 +1262,34 @@ async fn a_key_of_a_page_counts_once_while_it_is_held(cx: &mut TestAppContext) {
     assert_eq!(desks(&h, cx).current().tabs().count(), 3);
 }
 
+/// Its release goes to nobody where the page left out what had the focus: then it does not come any more.
+#[gpui_kit::test]
+async fn a_key_counts_again_that_was_let_go_of_unheard(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/keys"]).await;
+    let keys = tabs[0];
+    let goes_down = |h: &Harness, cx: &mut TestAppContext, after: u64, is_held: bool| {
+        turn(h, cx, after);
+        // A platform says of a repetition that it is one, or tells no release before it.
+        let is_held = is_held && cfg!(target_os = "macos");
+        h.frame(cx, |w, cx| w.key_down("b", is_held, cx));
+        drawn(h, cx);
+    };
+    // Held for longer than that, and slow to begin. Then let go of, and pressed again.
+    goes_down(&h, cx, 0, false);
+    for after in [1900, 500, 30, 30, 1900] {
+        goes_down(&h, cx, after, true);
+    }
+    goes_down(&h, cx, 2100, false);
+    h.frame(cx, |w, cx| w.key_up("b", cx));
+    h.press(cx, "x", 1);
+    h.until(cx, "the last one", |w, _| {
+        text_in(w, keys, "told").ends_with("mark ")
+    })
+    .await;
+    assert_eq!(text(&h, cx, keys, "told"), "box box mark ");
+}
+
 /// Its release is another window's when the user left this one with the key down.
 #[gpui_kit::test]
 async fn a_key_counts_again_after_the_window_was_left_with_it_down(cx: &mut TestAppContext) {

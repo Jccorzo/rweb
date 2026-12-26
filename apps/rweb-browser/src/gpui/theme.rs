@@ -12,8 +12,9 @@ use gpui_kit::base::input::{InputBaseState, InputModeKind};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AccessibleAction, App, BorderStyle, Bounds, ClickEvent, Corners, ElementId, Entity,
-    Focusable as _, Hsla, MouseDownEvent, Pixels, Rgba, Role, SharedString, TestSupportExt as _,
-    Window, canvas, div, fill, outline, point, px, rgba, size,
+    Focusable as _, Hsla, MouseDownEvent, Pixels, Rgba, Role, ScrollHandle, SharedString,
+    TestSupportExt as _, Window, canvas, div, fill, linear_color_stop, linear_gradient, outline,
+    point, px, rgba, size,
 };
 use rweb_flow::units::Lu;
 
@@ -23,6 +24,9 @@ use crate::text_size::TextSize;
 
 /// How high the bar is while it is above or below the stage, in pixels.
 pub(super) const BAR_PX: f32 = 40.0;
+
+/// How wide the fade is at an end of a row that hides something, in pixels.
+const FADE_PX: f32 = 24.0;
 
 /// How high the find row is, in pixels.
 pub(super) const FIND_PX: f32 = 36.0;
@@ -208,6 +212,12 @@ where
         })
 }
 
+/// Whether `click` was made with a key, and so by who had the focus on the button. What assistive technology
+/// does ([`does`]) comes as one of a key too, but from no place: the focus can be anywhere then.
+pub(super) fn is_by_key(click: &ClickEvent) -> bool {
+    matches!(click, ClickEvent::Keyboard(key) if key.bounds != Bounds::default())
+}
+
 /// Whether `click` goes on with the one before it, as the second one of a double click does. A button
 /// whose first click puts another one in its place has that one do nothing for the second: nobody has
 /// read it yet.
@@ -227,6 +237,30 @@ pub(super) fn has_the_keyboard_go_to<M: InputModeKind>(
             field.update(cx, |field, cx| field.focus(window, cx));
         }
     }
+}
+
+/// What lies over the ends of a row that is scrolled with `scroll` and hides something there: it fades into its
+/// `ground`. The room `around` what is in the row is nothing hidden.
+pub(super) fn fades(scroll: ScrollHandle, ground: Rgba, around: Pixels) -> impl IntoElement {
+    let paint = move |row: Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
+        let (offset, most) = (scroll.offset().x, scroll.max_offset().x);
+        let clear = Rgba { a: 0., ..ground };
+        let width = px(FADE_PX).min(row.size.width);
+        let mut fade = |from: Pixels, angle: f32| {
+            let at = Bounds::new(point(from, row.top()), size(width, row.size.height));
+            let [whole, clear] =
+                [(ground, 0.), (clear, 1.)].map(|(color, at)| linear_color_stop(color, at));
+            window.paint_quad(fill(at, linear_gradient(angle, whole, clear)));
+        };
+        if -offset > around {
+            fade(row.left(), 90.);
+        }
+        if most + offset > around {
+            fade(row.right() - width, 270.);
+        }
+    };
+    let fades = canvas(|_, _, _| (), paint);
+    fades.absolute().top_0().left_0().size_full()
 }
 
 /// The colours of what the browser itself says in the place of a page: dark on paper in both looks, as
@@ -401,7 +435,25 @@ fn paint_shield(bounds: Bounds<Pixels>, filled: bool, color: Hsla, window: &mut 
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::KeyboardClickEvent;
+
     use super::*;
+
+    #[test]
+    fn assistive_technology_does_not_press_with_the_focus() {
+        let bounds = Bounds::new(point(px(8.), px(8.)), size(px(24.), px(24.)));
+        let of_key = KeyboardClickEvent {
+            bounds,
+            ..Default::default()
+        };
+        assert!(is_by_key(&ClickEvent::Keyboard(of_key)));
+        assert!(!is_by_key(&ClickEvent::default()));
+        assert!(
+            ClickEvent::default().is_keyboard(),
+            "it comes as one of a key"
+        );
+        assert!(!is_by_key(&ClickEvent::Mouse(Default::default())));
+    }
 
     /// `color` as it is seen on `ground`.
     fn over(color: Rgba, ground: Rgba) -> Rgba {

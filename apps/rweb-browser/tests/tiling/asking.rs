@@ -1401,7 +1401,7 @@ pub(super) fn words(
 }
 
 /// Presses `button` at `at` and lets it go, with `modifiers` held.
-fn click_with(
+pub(super) fn click_with(
     h: &Harness,
     cx: &mut TestAppContext,
     at: Point<Pixels>,
@@ -2187,6 +2187,77 @@ async fn a_chip_says_which_page_it_is(cx: &mut TestAppContext) {
             assert!(of.right() <= all.right(), "{width}: {of:?} in {all:?}");
         }
     }
+}
+
+/// Two titles that begin alike look the same where there is little room. What tells them apart is in sight, and
+/// the row fades at an end that hides a chip.
+#[gpui_kit::test]
+async fn chips_that_begin_alike_are_told_apart_where_they_are_narrow(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(Keys));
+    resize(&h, cx, 760., 700.);
+    let mut pages = Vec::new();
+    for (path, title) in [
+        ("/may/7", "Orders of May 2026"),
+        ("/june/12345678", "Orders of June 2026"),
+    ] {
+        let page = Document::new()
+            .title(title)
+            .block(DocBlock::text("A felt hat"));
+        let page = scripted::data_page(path, &rweb::data::PageData::Document(page));
+        server.answer(path, scripted::Answer::frames(&page));
+        pages.push(match pages.is_empty() {
+            true => {
+                go(&h, cx, path);
+                h.ready(cx).await;
+                active(&h, cx)
+            }
+            false => beside(&h, cx, path).await,
+        });
+    }
+    let tab = talk(&h, cx, ProviderId::ChatGpt);
+    // Which ends of the row something is painted over in more than one colour.
+    let fades = |h: &Harness, cx: &mut TestAppContext| {
+        drawn(h, cx);
+        h.frame(cx, |w, _| {
+            let row = super::bar::tile(w.within(("square", tab)).find("chips").bounds());
+            let scale = w.scale_factor();
+            let quads = w.painted_quads().into_iter();
+            let at = quads
+                .filter(|q| q.background.as_solid().is_none())
+                .map(|q| super::bar::tile(q.bounds.map(|v| px(v.0 / scale))))
+                .filter(|at| at.h == row.h && at.y == row.y);
+            let at: Vec<_> = at.map(|at| (at.x == row.x, at.x > row.x)).collect();
+            (at.iter().any(|at| at.0), at.iter().any(|at| at.1))
+        })
+    };
+    let shown = |h: &Harness, cx: &mut TestAppContext, page: TabKey| {
+        in_square(h, cx, tab, |s, _| {
+            let row = s.find("chips").bounds();
+            let all = s.find(("chip", page)).bounds();
+            let chip = s.within(("chip", page));
+            let [apart, host] = ["chip-apart", "chip-host"].map(|id| chip.find(id).bounds());
+            assert!(host.size.width > px(40.), "{host:?}");
+            assert!(host.right() <= all.right(), "{host:?} in {all:?}");
+            let label = chip.find("chip-apart").label().map(str::to_owned);
+            let is_seen = apart.left() >= row.left() && apart.right() <= row.right();
+            (label.unwrap_or_default(), is_seen)
+        })
+    };
+    assert_eq!(shown(&h, cx, pages[0]), ("/7".to_owned(), true));
+    assert_eq!(shown(&h, cx, pages[1]).0, "/12345678");
+    assert_eq!(fades(&h, cx), (false, true));
+    // Out of sight is first only what is empty of the first one.
+    for (by, hides) in [(-9., (false, true)), (-1000., (true, false))] {
+        in_square(&h, cx, tab, |s, cx| {
+            let by = point(px(by), px(0.));
+            s.scroll("chips", ScrollDelta::Pixels(by), cx);
+        });
+        assert_eq!(fades(&h, cx), hides, "{by}");
+    }
+    assert_eq!(shown(&h, cx, pages[1]), ("/12345678".to_owned(), true));
+    resize(&h, cx, 1600., 900.);
+    assert_eq!(fades(&h, cx), (false, false), "all of it is there");
 }
 
 /// Opens an empty conversation with `service` in a square of its own, also beside a blank one.
@@ -4606,6 +4677,11 @@ async fn no_chip_writes_over_another(cx: &mut TestAppContext) {
                         last = part.right();
                     }
                     assert!(last <= all.right(), "{case}: {last:?}");
+                    // How it begins is what the chip of a passage is about.
+                    if *id == ElementId::from("chip-passage") {
+                        let text = part("chip-title").map(|text| text.size.width);
+                        assert!(text > Some(px(60.)), "{case}: {text:?}");
+                    }
                     assert!(all.left() >= end, "{case}: {end:?}");
                     end = all.right();
                     // What the browser says is cut only where there is no title left beside it.
@@ -4694,6 +4770,9 @@ async fn who_asks_about_a_selection_types_the_question_next(cx: &mut TestAppCont
     for with_key in [false, true] {
         for address in [false, true] {
             let case = format!("{with_key}, {address}");
+            stage(&h, cx, StageMove::Focus(page));
+            // A press of the pointer ends the typing of an address, and so would this one.
+            select(&h, cx, page, "A felt hat");
             if let Some(talk) = talk.filter(|_| address) {
                 stage(&h, cx, StageMove::Focus(talk));
                 h.press(cx, "secondary-l", 1);
@@ -4701,8 +4780,6 @@ async fn who_asks_about_a_selection_types_the_question_next(cx: &mut TestAppCont
                 h.press(cx, "secondary-alt-left", 1);
                 assert_eq!(active(&h, cx), page, "{case}");
             }
-            stage(&h, cx, StageMove::Focus(page));
-            select(&h, cx, page, "A felt hat");
             if !address {
                 h.press(cx, "secondary-f", 1);
                 assert_eq!(query(&h, cx).as_deref(), Some(""), "{case}");

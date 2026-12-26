@@ -298,6 +298,12 @@ fn html_the_policy_sends_outside_leaves_the_tab_where_it_was() {
         "{notice}"
     );
 
+    // One that is asked for frames there, for that origin serves some, is as empty after its HTML went outside.
+    let mut empty = b.tab();
+    visit(&mut empty, |t| t.submit(&app.url("/signin")));
+    assert_eq!(b.opened_outside(), [other.url("/form")]);
+    assert!(empty.is_empty() && empty.asked().is_none());
+
     // From another origin's page (whose runtime tab the navigation closed), the page before
     // is loaded again.
     visit(&mut tab, BrowserTab::back);

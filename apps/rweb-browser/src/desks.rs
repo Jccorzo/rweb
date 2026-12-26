@@ -1251,13 +1251,18 @@ impl Desks {
                 }
                 let docked = !desk.is_on_stage(tab);
                 let ratio = ratio.unwrap_or(0.5);
+                // A narrow window shows the same places as before where two change theirs, and both squares
+                // where the upper one goes below the other.
+                match drop {
+                    Some((target, _)) if desk.first == Some(tab) => desk.first = Some(target),
+                    Some((target, DropAction::Swap)) if desk.first == Some(target) => {
+                        desk.first = Some(tab);
+                    }
+                    _ => {}
+                }
                 match drop {
                     Some((target, DropAction::Swap)) => {
                         desk.tree = desk.tree.take().map(|t| t.swap(target, tab));
-                        // A narrow window shows the same places as before.
-                        if desk.first == Some(tab) {
-                            desk.first = Some(target);
-                        }
                         effects.extend(docked.then_some(FlyToBar(target)));
                     }
                     Some((target, DropAction::Split(side))) if !docked => {
@@ -1274,7 +1279,16 @@ impl Desks {
                             // The square that was active: this one is only after it.
                             _ => At::beside(None),
                         };
-                        effects.extend(desk.enter(tab, at, wide).map(AutoDocked));
+                        let evicted = desk.enter(tab, at, wide);
+                        // A narrow window goes on from the square it was dropped by, once the one before that
+                        // is in the bar.
+                        if let Some(target) = at.beside
+                            && evicted.is_some()
+                            && evicted == desk.first
+                        {
+                            desk.first = Some(target);
+                        }
+                        effects.extend(evicted.map(AutoDocked));
                     }
                 }
                 desk.active = Some(tab);
@@ -1420,6 +1434,13 @@ impl Desks {
         let (last, others): (Vec<_>, Vec<_>) = gone.partition(|tab| Some(*tab) == was_active);
         for tab in others.into_iter().chain(last) {
             desk.depart(tab, stood.as_ref());
+        }
+        // The user put away the one that was alone too: no other one takes its place after that.
+        if desk.tree.is_none() {
+            for (_, meta) in &mut desk.tabs {
+                meta.stood
+                    .take_if(|stood| matches!(stood.tree, BspNode::Leaf(_)));
+            }
         }
         // Whatever brought them there, these came on the stage just now, in this order.
         for effect in &effects {
@@ -2195,6 +2216,23 @@ mod tests {
         assert_eq!(on_stage(&desks), [2]);
         go(&mut desks, StageMove::Close(2));
         assert_eq!(on_stage(&desks), [1, 3]);
+
+        // It does not wait for one that was alone and was put away itself: the stage was empty since.
+        let mut desks = uneven(1);
+        go(&mut desks, StageMove::Solo(2));
+        go(&mut desks, StageMove::DockToBar(2));
+        assert_eq!(arranged(&desks).0, None);
+        go(&mut desks, StageMove::OpenGroup(1));
+        go(&mut desks, StageMove::Close(5));
+        assert_eq!(arranged(&desks), as_it_was);
+        // With nothing remembered it is the one that was put away last, as before.
+        let mut desks = with_squares(3);
+        for tab in [1, 3, 2] {
+            go(&mut desks, StageMove::DockToBar(tab));
+        }
+        go(&mut desks, StageMove::OpenGroup(1));
+        go(&mut desks, StageMove::Close(4));
+        assert_eq!(on_stage(&desks), [2]);
     }
 
     #[test]
@@ -2703,6 +2741,18 @@ mod tests {
         go(&mut desks, StageMove::Focus(2));
         go(&mut desks, StageMove::Resized(NARROW_PX));
         assert_eq!(desks.on_screen(), [2, 4]);
+        // The upper one goes below the other, and one that did not show takes the place of the upper one.
+        let mut desks = with_squares(4);
+        go(&mut desks, StageMove::Resized(NARROW_PX));
+        let two = StageMove::SetMobileMode(MobileStageMode::TwoUpSplit);
+        go(&mut desks, two);
+        go(&mut desks, StageMove::Focus(2));
+        assert_eq!(desks.on_screen(), [2, 3]);
+        let below = DropAction::Split(SplitSide::Bottom);
+        go(&mut desks, drop_on(2, 3, below));
+        assert_eq!(desks.on_screen(), [3, 2]);
+        go(&mut desks, drop_on(1, 3, DropAction::Swap));
+        assert_eq!(desks.on_screen(), [1, 2]);
     }
 
     #[test]

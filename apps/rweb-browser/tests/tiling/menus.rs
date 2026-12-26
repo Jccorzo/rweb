@@ -789,7 +789,6 @@ async fn a_menu_goes_with_whatever_its_page_gives_way_to(cx: &mut TestAppContext
         }
     }
 
-    // Another failure, when it was tried again.
     let fail = async |cx: &mut TestAppContext, what: &str| {
         server.answer("/down", fails());
         go(&h, cx, "/down");
@@ -798,6 +797,46 @@ async fn a_menu_goes_with_whatever_its_page_gives_way_to(cx: &mut TestAppContext
         })
         .await;
     };
+
+    // A text page stays when the next load fails, but the tab is not at its address any more.
+    server.answer("/article", scripted::Answer::frames(&article("/article")));
+    go(&h, cx, "/article");
+    h.ready(cx).await;
+    on_page(&h, cx, tab);
+    assert!(is_open(&h, cx));
+    fail(cx, "a failure over the last good page").await;
+    assert!(is_drawn(&h, cx, "strip"));
+    assert!(!is_open(&h, cx));
+
+    // One whose rest does not come is at its address still, and nothing took its place.
+    let lines = (0..80).map(|n| rweb::doc::DocBlock::text(format!("Row {n}")));
+    let page = rweb::doc::Document::new().title("Rows").blocks(lines);
+    let (answer, pipe) = scripted::Answer::fed();
+    server.answer("/rows", answer);
+    go(&h, cx, "/rows");
+    for part in &scripted::content_parts("/rows", &page, &[40])[..2] {
+        pipe.push(part);
+    }
+    h.until(cx, "the first part", |w, cx| {
+        let document = w.document_view().map(|d| d.read(cx).flow().block_count());
+        document == Some(40)
+    })
+    .await;
+    on_page(&h, cx, tab);
+    assert!(is_open(&h, cx));
+    pipe.close();
+    h.until(cx, "the end of what came", |w, _| {
+        matches!(w.active().load_state(), LoadState::Failed { .. })
+    })
+    .await;
+    assert!(is_drawn(&h, cx, "strip"));
+    assert!(is_open(&h, cx), "the page is there");
+    h.press(cx, "escape", 1);
+
+    // Another failure, when it was tried again.
+    serve_links();
+    go(&h, cx, "/links");
+    h.ready(cx).await;
     fail(cx, "a failure").await;
     on_page(&h, cx, tab);
     assert!(is_open(&h, cx));

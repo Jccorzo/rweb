@@ -736,14 +736,15 @@ impl BrowserWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let header = self.render_header(id, width, cx);
+        let header = self.render_header(id, width, window, cx);
         // What Enter does with an address that is typed stands right below that.
         let typed = self.render_typed(id, cx);
         let left = height - HEADER_PX - typed.as_ref().map_or(0.0, |_| TYPED_PX);
         let prompt = self.render_prompt(id, (width, left), window, cx);
         let mut rows = vec![header, typed, prompt];
-        rows.extend([self.render_trouble(id, cx), self.render_grants(id, cx)]);
-        rows.push(self.render_notice(id, cx));
+        rows.push(self.render_trouble(id, cx));
+        rows.push(self.render_grants(id, window, cx));
+        rows.push(self.render_notice(id, window, cx));
         rows.into_iter().flatten().collect()
     }
 

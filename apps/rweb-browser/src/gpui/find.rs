@@ -540,7 +540,8 @@ impl BrowserWindow {
         tab: &BrowserTab,
         room: HeaderRoom,
         address: impl IntoIterator<Item = AnyElement>,
-        cx: &Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
         let has_path = room.has(HeaderPart::Path);
         // A narrow header keeps no room to be taken hold of, whatever is said in it.
@@ -579,6 +580,7 @@ impl BrowserWindow {
                     .gap(px(4.))
                     .children(address),
             );
+        let size = self.text_size_button(id, tab, window, cx);
         // What does not fit goes on a second line, which is out of sight.
         div()
             .flex_1()
@@ -591,7 +593,7 @@ impl BrowserWindow {
             .items_center()
             .gap_x(px(4.))
             .child(address)
-            .children(self.text_size_button(id, tab, cx).filter(|_| has_path))
+            .children(size.filter(|_| has_path))
             .children(self.render_hits(id).filter(|_| has_path))
             .into_any_element()
     }

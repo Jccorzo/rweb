@@ -597,6 +597,18 @@ async fn that_key_goes_round_an_empty_tab_too(cx: &mut TestAppContext) {
     assert_eq!(rings(&h, cx, ["f6"; 3]), round);
     let back = ["url-field", &*pill, "find-field"];
     assert_eq!(rings(&h, cx, ["shift-f6"; 3]), back);
+    // What is typed there stays so, wherever the user comes back from.
+    h.press(cx, "shift-f6", 1);
+    h.types(cx, "exam");
+    for keys in [
+        ["f6", "shift-f6"],
+        ["shift-f6", "f6"],
+        ["secondary-f", "shift-f6"],
+    ] {
+        assert_eq!(rings(&h, cx, keys)[1], "url-field", "{keys:?}");
+        let typed = h.update(cx, |w, _| w.active().typing().text().map(str::to_owned));
+        assert_eq!(typed.as_deref(), Some("exam"), "{keys:?}");
+    }
 }
 
 // --- The way back --------------------------------------------------------------------------------

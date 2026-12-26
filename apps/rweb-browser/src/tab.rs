@@ -1242,7 +1242,7 @@ impl BrowserTab {
 
     /// Whether what shows is a page of the address the header shows: not while the first of it is on its way, nor
     /// where that was stopped, whatever shows then.
-    fn shows_its_page(&self) -> bool {
+    pub(crate) fn shows_its_page(&self) -> bool {
         let tab = match &self.slot {
             Slot::Open(tab) => tab,
             Slot::Web(web) => return web.phase == WebPhase::Loaded,

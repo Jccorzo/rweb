@@ -273,12 +273,16 @@ impl StageDrag {
         }
     }
 
-    /// What letting go here does with the tab that is dragged, in a few words to write where it goes.
-    pub fn says(&self) -> Option<&'static str> {
+    /// What letting go here does with the tab that is dragged on the stage of `desks`, in a few words to
+    /// write where it goes.
+    pub fn says(&self, desks: &Desks) -> Option<&'static str> {
         let Self::Moving { press, over, .. } = self else {
             return None;
         };
         match over {
+            Over::Square { target, action, .. } if desks.is_narrow() => {
+                says_in_narrow(press.grab.tab()?, *target, *action, desks)
+            }
             Over::Square { action, .. } => Some(match action {
                 DropAction::Split(SplitSide::Left) => "Left",
                 DropAction::Split(SplitSide::Right) => "Right",
@@ -459,6 +463,27 @@ pub fn label_in(place: TileRect, size: (f32, f32), other: Option<TileRect>) -> T
     let label = TileRect::new(x - wide / 2.0, y - high / 2.0, wide, high);
     let y = out_of_the_way(label, other.as_slice(), place);
     TileRect { y, ..label }
+}
+
+/// What dropping `tab` on square `target` does in a narrow window, as it is seen there: that shows a square
+/// alone or two of them, one above the other, on whatever sides of each other they are on the stage.
+fn says_in_narrow(
+    tab: TabKey,
+    target: TabKey,
+    action: DropAction,
+    desks: &Desks,
+) -> Option<&'static str> {
+    let mut after = desks.clone();
+    after.apply(pull(tab, Some((target, action)))).ok()?;
+    let shown = after.on_screen();
+    let at = |tab| shown.iter().position(|t| *t == tab);
+    Some(match (at(tab)?, at(target)) {
+        // It went to the bar, or is on the stage and does not show.
+        (_, None) => "Take its place",
+        _ if action == DropAction::Swap => "Swap",
+        (tab, Some(target)) if tab < target => "Above",
+        _ => "Below",
+    })
 }
 
 /// Puts `tab` on the stage, dropped as `drop` says.
@@ -693,7 +718,7 @@ mod tests {
         // 1 beside 2, and 3 in the bar: there is room.
         let two = desks(2, 1);
         let ground = ground(&two);
-        let says = |press: Press, to| dragged(press, to, &ground).says();
+        let says = |press: Press, to| dragged(press, to, &ground).says(&two);
         for (to, side) in [
             ((30.0, 340.0), "Left"),
             ((470.0, 340.0), "Right"),
@@ -713,7 +738,7 @@ mod tests {
         assert_eq!(says(header(2), bar), Some(GOES_TO_BAR));
         assert_eq!(says(pill(3, true), bar), None, "it is there");
         assert_eq!(says(press(Grab::Bar, bar), (30.0, 340.0)), None);
-        assert_eq!(StageDrag::default().says(), None);
+        assert_eq!(StageDrag::default().says(&two), None);
 
         // Four, and 4 in the bar.
         let mut four = desks(3, 1);
@@ -938,6 +963,22 @@ mod tests {
                     expected = (over, pulled(tab, target, action));
                 }
                 let mut drag = dragged(pill(tab, docked), to, &ground);
+                if let Over::Square { preview, .. } = expected.0 {
+                    let shown = after.layout(ground.stage, false).rects;
+                    let is = match drag.says(desks).expect("what it does") {
+                        "Left" => preview.x < shown[&target].x,
+                        "Right" => preview.x > shown[&target].x,
+                        "Above" => preview.y < shown[&target].y,
+                        "Below" => preview.y > shown[&target].y,
+                        "Take its place" => {
+                            !shown.contains_key(&target) && preview.center() == rect.center()
+                        }
+                        "Swap" => shown[&target].center() != rect.center(),
+                        other => panic!("{other}"),
+                    };
+                    let says = drag.says(desks);
+                    assert!(is, "{tab} at {to:?} says {says:?}: {shown:?} {desks:?}");
+                }
                 let got = (over(&drag), drag.release(to, &ground));
                 assert_eq!(got, expected, "{tab} at {to:?}, {width} wide: {desks:?}");
             }
@@ -957,12 +998,99 @@ mod tests {
                         let mut desks = desks.clone();
                         desks.apply(StageMove::SetMobileMode(mode)).unwrap();
                         desks.apply(StageMove::Resized(width)).unwrap();
-                        for tab in 1..=n + 1 {
-                            check_previews(&desks, tab, width);
+                        // Which square is active says which two a narrow window shows, and which one goes.
+                        let two = mode == MobileStageMode::TwoUpSplit;
+                        for active in (1..=n).filter(|active| two || *active == n) {
+                            desks.apply(StageMove::Focus(active)).unwrap();
+                            for tab in 1..=n + 1 {
+                                check_previews(&desks, tab, width);
+                            }
                         }
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_narrow_window_says_what_is_seen_there() {
+        // 1, 2 and 3 on the stage, and 4 in the bar: near each side of `target` and in its middle.
+        let says = |mode, press: Press, target| {
+            let mut desks = desks(3, 1);
+            for mv in [
+                StageMove::Focus(2),
+                StageMove::Resized(NARROW_PX),
+                StageMove::SetMobileMode(mode),
+            ] {
+                desks.apply(mv).unwrap();
+            }
+            let window = TileRect {
+                w: NARROW_PX,
+                ..WINDOW
+            };
+            let ground = ground_in(window, &desks);
+            let rect = desks.layout(ground.stage, true).rects[&target];
+            let near = SIDES.map(|side| rect.half(side).half(side).center());
+            let [left, right, top, bottom] = near;
+            [left, right, top, bottom, rect.center()]
+                .map(|to| dragged(press.clone(), to, &ground).says(&desks))
+        };
+        // One shows: whatever comes takes its place.
+        for tab in [pill(4, true), pill(1, false)] {
+            let said = says(MobileStageMode::OneUp, tab, 2);
+            assert_eq!(said, [Some("Take its place"); 5]);
+        }
+        // Two show, 2 above 3, and 1 does not.
+        let (above, below, swap) = (Some("Above"), Some("Below"), Some("Swap"));
+        let place = Some("Take its place");
+        for (press, target, said) in [
+            (pill(4, true), 2, [above, below, above, below, place]),
+            (pill(4, true), 3, [place, below, place, below, place]),
+            (pill(1, false), 2, [above, below, above, below, place]),
+            (pill(1, false), 3, [place, below, place, below, place]),
+            // They are one above the other on the stage: so far nothing would change.
+            (header(2), 3, [above, below, None, below, swap]),
+            (header(3), 2, [above, below, above, None, swap]),
+        ] {
+            let two = MobileStageMode::TwoUpSplit;
+            assert_eq!(
+                says(two, press.clone(), target),
+                said,
+                "{press:?} on {target}"
+            );
+        }
+    }
+
+    /// The square that goes to the bar for a tab can be the one a narrow window showed first.
+    #[test]
+    fn a_tab_comes_beside_the_square_it_is_dropped_by_when_the_other_one_goes() {
+        let mut desks = Desks::new();
+        for _ in 0..4 {
+            desks.apply(StageMove::Open { beside: None }).unwrap();
+        }
+        // 1 to 4 beside each other, 1 there for longest, and 5 in the bar.
+        for mv in [
+            StageMove::Solo(1),
+            beside(2, 1, SplitSide::Right, 0.5),
+            beside(3, 2, SplitSide::Right, 0.5),
+            beside(4, 3, SplitSide::Right, 0.5),
+            StageMove::Resized(NARROW_PX),
+            StageMove::SetMobileMode(MobileStageMode::TwoUpSplit),
+            StageMove::Focus(1),
+            StageMove::Focus(2),
+        ] {
+            desks.apply(mv).unwrap();
+        }
+        assert_eq!(desks.on_screen(), [1, 2]);
+        for (side, says, shown) in [
+            (SplitSide::Bottom, "Below", [2, 5]),
+            (SplitSide::Top, "Above", [5, 2]),
+        ] {
+            let action = DropAction::Split(side);
+            assert_eq!(says_in_narrow(5, 2, action, &desks), Some(says));
+            let mut after = desks.clone();
+            after.apply(pull(5, Some((2, action)))).unwrap();
+            assert_eq!(after.on_screen(), shown);
         }
     }
 
@@ -1191,7 +1319,7 @@ mod tests {
         let on_bar = (700.0, 20.0);
         let one = desks(1, 0);
         let drag = dragged(header(1), on_bar, &ground(&one));
-        assert_eq!((over(&drag), drag.says()), (Over::Nothing, None));
+        assert_eq!((over(&drag), drag.says(&one)), (Over::Nothing, None));
         assert_eq!(dropped(header(1), on_bar, &ground(&one)), Released::Nothing);
         // One that is alone on the stage is, with another tab to look at in the bar.
         let two = desks(1, 1);
