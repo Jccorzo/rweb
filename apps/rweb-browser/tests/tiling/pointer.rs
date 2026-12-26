@@ -1683,6 +1683,8 @@ async fn a_second_click_closes_no_tab_the_first_one_was_not_on(cx: &mut TestAppC
     ring_on_pill(&h, cx, next);
     h.press(cx, "delete", 1);
     assert!(!is_there(&h, cx, next));
+    // The pill of the one that shows now may be out of sight. That of another one:
+    stage(&h, cx, StageMove::Solo(all[1]));
     let next = active(&h, cx);
     let close = bounds(&h, cx, ("pill-close", next)).center();
     slowly(&h, cx, &[Press(close, 1), Release(close, 1)]);
