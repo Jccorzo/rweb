@@ -646,6 +646,27 @@ the devtools drawer are the window's.
 
 Plain HTTP is refused off loopback, in the URL bar and in links and `Navigator.go`.
 
+### Tips
+
+A button that shows only a sign, a tab and a desk say what they are while the pointer rests on them: after
+half a second, and at once on the next one while the pointer goes along them. A press, a key, a turn of the
+wheel, an overlay that opens and a drag send the tip away, and it comes back only once the pointer was
+elsewhere. Which one shows is `rweb_browser::tips::ButtonTips`'s to say, and nothing of it moves or fades.
+These are not the [tooltips](#page-controls) of a page, which are the page's words and lie over it.
+
+- **What it says** is what the button is called for who cannot see it, and nobody is told of it a second
+  time. The shield adds what the lock does, and a desk how many tabs it has. A tab says the full title of its
+  page and then the address, whose origin is always there to be read: a long path gives way first and then
+  the title, and a host too long for all of the room is cut at its beginning. A page without a title of its
+  own is called by its address, which is said once.
+- **The key** of a command stands after that where it does the same as a click there: on a button of the
+  active square, and of the stage where its move is the very one of the button. So the button that puts a
+  square in the bar has it only beside others, for beside a square alone that key brings the last one back.
+- **Where** (`tips::Room`): never over a page, where a web view would be over it. Below a bar at the top it
+  lies in the row that is there, that of find or the headers. Below the stage and in a rail it stays in the
+  bar, and that of a button in a header, in the row of find or beside a notice stays in that row, over what
+  else is there. The pointer goes through it.
+
 ### Where there is no page
 
 A document or a scene that the user leaves stays while the next page of its origin loads, and when that is
@@ -1149,8 +1170,9 @@ closed, web views shown and hidden, timers set, a search result loaded.
   field of the empty tab. `shift-f10` opens the
   [menu](#the-menus-of-the-right-button) of the tab, and the keyboard is on the tab again after that, or on the
   next one if a row took it away; a row that shows the tab gives it to the page.
-- **For who cannot see it** every button has its role and its name, the desks and the tabs are two lists of
-  tabs, and what a page asks for is an alert that says it. A pill is called by the title of its tab alone;
+- **For who cannot see it** every stop of Tab that is the browser's has its role and its name, which is the
+  title for a document. The desks and the tabs are two lists of tabs, and what a page asks for is an alert
+  that says it. A pill is called by the title of its tab alone;
   that the tab is locked, waits for a permission or loads is its description, in the browser's words. A menu
   is one, with its rows, and what is on or off, as a chip or a service in the composer, is a check box. The
   list has every tab of the desk, and one can be shown, or an answer given, from there also while it is
