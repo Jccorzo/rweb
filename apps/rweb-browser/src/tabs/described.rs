@@ -16,7 +16,7 @@ use super::Tabs;
 use super::looked_for::LookedFor;
 use crate::ai::AiConversation;
 use crate::desks::{Described, Desk};
-use crate::history::{History, Place};
+use crate::history::History;
 use crate::providers::{ProviderId, ProviderRegistry, ProviderSpec};
 use crate::tab::BrowserTab;
 use crate::web::TabKey;
@@ -77,11 +77,11 @@ impl Tabs {
             if page.address().is_none() {
                 return Some(Holds::Nothing);
             }
-            let place = |(page_id, anchor)| Some((page.entry_shown(page_id)?, anchor));
+            let place = |(page_id, anchor)| Some((page.entry_to_keep(page_id)?, anchor));
             Some(Holds::Page {
                 history: page.history().clone(),
                 now: now(tab).and_then(place),
-                title: page.own_title(),
+                title: page.kept_title(),
             })
         })
     }
@@ -192,8 +192,8 @@ fn left(history: &History, now: Option<(usize, ScrollAnchor)>) -> History {
     let entries = history.entries().iter().enumerate();
     let pages = entries.map(|(at, entry)| {
         let now = now.filter(|(of, _)| *of == at);
-        let now = now.map(|(_, anchor)| Place::Document(anchor));
-        (entry.address.clone(), now.or(entry.place()))
+        let (address, place) = entry.kept(now.map(|(_, anchor)| anchor));
+        (address.clone(), place)
     });
     History::earlier(pages, history.cursor().unwrap_or(0))
 }
@@ -216,6 +216,7 @@ mod tests {
     use crate::ai::{AiPrompt, AiTurn, EXPLAIN, PromptSource};
     use crate::bsp::BspNode;
     use crate::desks::{DescribedDesk, DescribedTab, StageMove};
+    use crate::history::Place;
     use crate::providers::{LaunchTarget, Secret, SecretLookup, vars};
     use crate::session::{from_text, to_text};
     use crate::tabs::{ChipState, Elsewhere, Offer};

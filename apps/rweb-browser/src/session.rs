@@ -165,7 +165,7 @@ fn nearest(len: usize, at: usize, there: impl Fn(&usize) -> bool) -> Option<usiz
 /// The entry of `history` that is the current one of those that come back.
 fn current(history: &History) -> Option<usize> {
     let entries = history.entries();
-    let there = |n: &usize| comes_back(&entries[*n].address);
+    let there = |n: &usize| comes_back(entries[*n].kept(None).0);
     nearest(entries.len(), history.cursor()?, there)
 }
 
@@ -221,8 +221,10 @@ fn tab_says(tab: &DescribedTab<Holds>) -> Value {
                 if at == Some(n) {
                     say("at", pages.len().into());
                 }
-                if comes_back(&entry.address) {
-                    pages.push(page_says(entry, place_of(entry, n, *now)));
+                let now = now.filter(|(of, _)| *of == n);
+                let (address, place) = entry.kept(now.map(|(_, anchor)| anchor));
+                if comes_back(address) {
+                    pages.push(page_says(address, place));
                 }
             }
             say("pages", pages.into());
@@ -249,15 +251,8 @@ fn tab_says(tab: &DescribedTab<Holds>) -> Value {
     says.into()
 }
 
-/// Where the page of `entry`, the one at `n`, is scrolled to, when one is at a place `now`.
-fn place_of(entry: &Entry, n: usize, now: Option<(usize, ScrollAnchor)>) -> Option<Place> {
-    let now = now.filter(|(of, _)| *of == n);
-    now.map(|(_, anchor)| Place::Document(anchor))
-        .or(entry.place())
-}
-
-fn page_says(entry: &Entry, place: Option<Place>) -> Value {
-    let address = entry.address.url();
+fn page_says(address: &Address, place: Option<Place>) -> Value {
+    let address = address.url();
     match place.filter(is_place) {
         None => json!({ "address": address }),
         Some(Place::Document(ScrollAnchor { block, offset })) => {
@@ -293,7 +288,8 @@ fn bytes_of(text: &str) -> usize {
 
 /// No less than the bytes of the page of `entry`.
 fn page_bytes(entry: &Entry) -> usize {
-    PAGE_BYTES + bytes_of(&entry.address.origin) + bytes_of(&entry.address.path)
+    let (address, _) = entry.kept(None);
+    PAGE_BYTES + bytes_of(&address.origin) + bytes_of(&address.path)
 }
 
 /// What stays of a tab: these entries of its history, or none where it has no history. `None` when the tab
@@ -401,7 +397,10 @@ fn cut(holds: Holds, stays: Range<usize>) -> Holds {
         } if stays.len() < history.entries().len() => {
             let at = current(&history).unwrap_or(stays.start);
             let pages = history.entries()[stays.clone()].iter();
-            let pages = pages.map(|entry| (entry.address.clone(), entry.place()));
+            let pages = pages.map(|entry| {
+                let (address, place) = entry.kept(None);
+                (address.clone(), place)
+            });
             let now = now.filter(|(of, _)| stays.contains(of));
             Holds::Page {
                 history: History::earlier(pages, at - stays.start),
@@ -1640,7 +1639,8 @@ mod tests {
         ] {
             let history = History::earlier([(address("https://a.test/\"\"/é"), Some(place))], 0);
             let entry = &history.entries()[0];
-            let says = page_says(entry, entry.place()).to_string();
+            let (address, place) = entry.kept(None);
+            let says = page_says(address, place).to_string();
             assert!(says.len() + 1 < page_bytes(entry), "{says}");
         }
         let (a, b) = (BspNode::Leaf(TabKey::MAX), BspNode::Leaf(TabKey::MAX));

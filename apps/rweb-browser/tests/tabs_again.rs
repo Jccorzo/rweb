@@ -1,21 +1,28 @@
 //! The tabs a browser had when it was quit, in one that is started again, without a window
 //! (`rweb_browser::tabs::Tabs::described` and `have_again`): the pages are asked for when their tabs are
-//! told to load them and not before, and each is where it was left.
+//! told to load them and not before, and each is where it was left. What was left is kept also where a site
+//! leads elsewhere by now, as to the page to sign in at, over any number of starts.
 
 mod sites;
 
+use std::rc::Rc;
+
+use rweb_browser::address::Address;
 use rweb_browser::ahead::{MayGo, NotAhead};
 use rweb_browser::desks::StageMove;
 use rweb_browser::history::{Entry, Place};
 use rweb_browser::providers::ProviderRegistry;
-use rweb_browser::tab::{BrowserTab, PageOutput, PageView};
+use rweb_browser::session::{from_text, to_text};
+use rweb_browser::tab::{BrowserTab, LoadState, PageOutput, PageView};
 use rweb_browser::tabs::{Holds, Tabs};
 use rweb_flow::fenwick::ScrollAnchor;
 use rweb_flow::units::Lu;
-use rweb_runtime::PageId;
-use rweb_webview::scripted::ScriptedFactory;
+use rweb_runtime::transport::{FetchError, Fetcher, LocalFuture, Request, Response};
+use rweb_runtime::{DefaultEmbedder, PageId, Runtime, RuntimeLimits};
+use rweb_view::{Limits, Tree, encode, parse_ops};
+use rweb_webview::scripted::{ScriptedFactory, ScriptedSurface};
 use rweb_webview::surface::Scroll;
-use sites::{Browser, Reply, Site, block_on, visit};
+use sites::{Browser, Reply, Site, block_on, frames, visit};
 
 fn anchor(block: usize) -> ScrollAnchor {
     ScrollAnchor {
@@ -142,7 +149,346 @@ fn a_page_is_loaded_again_where_it_was_left_when_its_tab_is_told_to() {
     visit(tab, BrowserTab::reopen);
     let view = factory.last().unwrap();
     assert_eq!((factory.surfaces().len(), view.scroll()), (1, offset));
+    assert_eq!(tab.title(), "Orders of today");
+    view.run_pending();
+    assert!(tab.serve_web().is_none());
     assert!(tab.title().ends_with("/html"), "{}", tab.title());
+}
+
+/// A browser that starts with the tabs that `text` says, and what one says of its tabs.
+fn started(browser: &Browser, text: &str) -> Tabs {
+    let mut tabs = browser.tabs();
+    let described = from_text(text.as_bytes()).unwrap();
+    tabs.have_again(described, &ProviderRegistry::default());
+    tabs
+}
+
+fn says(tabs: &Tabs) -> String {
+    to_text(&tabs.described(&|_| None))
+}
+
+/// The text of a window with one tab that is at the last of `pages`.
+fn left_at(pages: &str) -> String {
+    let at = pages.matches("address").count() - 1;
+    let tab = format!("{{\"at\":{at},\"pages\":[{pages}]}}");
+    let desks = format!("{{\"active\":0,\"tabs\":[{tab}]}},{{}},{{}}");
+    let text = format!("{{\"version\":1,\"desks\":[{desks}]}}");
+    to_text(&from_text(text.as_bytes()).unwrap())
+}
+
+/// Whoever is signed in no more gets the page to sign in at, on the same site or on another.
+#[test]
+fn a_page_that_leads_to_a_sign_in_is_what_the_tab_was_left_at_over_any_number_of_starts() {
+    let (site, idp) = (site(), Site::start("localhost"));
+    let sign_in = || Reply::frames(sites::document("/login", "Sign in", &[]));
+    site.answer("/login", sign_in());
+    idp.answer("/login", sign_in());
+    for to in [site.url("/login"), idp.url("/login")] {
+        site.answer("/1", Reply::redirect(302, &to));
+        let left = format!(
+            r#"{{"address":"{}"}},{{"address":"{}","block":40,"offset":320}}"#,
+            site.url("/3"),
+            site.url("/1"),
+        );
+        let left = left_at(&left);
+        for _ in 0..3 {
+            let browser = Browser::scripted(&ScriptedFactory::new());
+            let mut tabs = started(&browser, &left);
+            visit(tabs.active_mut(), BrowserTab::reopen);
+            let tab = tabs.active_mut();
+            let (page, title) = shows(tab);
+            // What is there is said, from its top.
+            assert_eq!(
+                (title.as_str(), tab.address().unwrap().url()),
+                ("Sign in", to.clone())
+            );
+            assert_eq!(tab.take_scroll_restore(page), None);
+            assert!(tab.title().ends_with("/login") && tab.is_reached());
+            assert_eq!(tab.history().entries().len(), 2, "back is no trap");
+            // Wherever that is scrolled to.
+            tab.note_scroll(page, anchor(2));
+            assert_eq!(says(&tabs), left);
+            let now = to_text(&tabs.described(&|_| Some((page, anchor(3)))));
+            assert_eq!(now, left);
+            // Loaded again it is the page that was left, which leads there again.
+            let asked = site.seen_at("/1").len();
+            visit(tabs.active_mut(), BrowserTab::reload);
+            visit(tabs.active_mut(), BrowserTab::back);
+            assert_eq!(shows(tabs.active_mut()).1, "/3");
+            assert_ne!(says(&tabs), left, "it is at the other page");
+            visit(tabs.active_mut(), BrowserTab::forward);
+            assert_eq!(site.seen_at("/1").len(), asked + 2);
+            assert_eq!(says(&tabs), left);
+        }
+
+        // The user signs in, and the site leads to a page of its own. Back is what was left.
+        let browser = Browser::scripted(&ScriptedFactory::new());
+        let mut tabs = started(&browser, &left);
+        let tab = tabs.active_mut();
+        visit(tab, BrowserTab::reopen);
+        site.answer("/1", Reply::frames(sites::document("/1", "/1", &[])));
+        visit(tab, |t| t.submit(&site.url("/2")));
+        assert_eq!(tab.history().entries()[1].address.url(), to);
+        visit(tab, BrowserTab::back);
+        let (page, title) = shows(tab);
+        assert_eq!(title, "/1");
+        assert_eq!(tab.take_scroll_restore(page).unwrap().block, 40);
+        // It is a page as any other from then on: one that leads elsewhere is where that is.
+        site.answer("/1", Reply::redirect(302, &to));
+        visit(tab, BrowserTab::reload);
+        assert_eq!(tab.address().unwrap().url(), to);
+        assert!(!says(&tabs).contains(&site.url("/1")), "{}", says(&tabs));
+    }
+}
+
+#[test]
+fn a_page_that_comes_as_the_next_one_after_all_is_there_once() {
+    let site = site();
+    site.answer(
+        "/login",
+        Reply::frames(sites::document("/login", "Sign in", &[])),
+    );
+    site.answer("/1", Reply::redirect(302, "/login"));
+    let browser = Browser::scripted(&ScriptedFactory::new());
+    let one = |path: &str| format!(r#"{{"address":"{}"}}"#, site.url(path));
+    let mut tabs = started(&browser, &left_at(&one("/1")));
+    visit(tabs.active_mut(), BrowserTab::reopen);
+    // Asked for once more it leads there again, and what was left stays.
+    visit(tabs.active_mut(), |t| t.submit(&site.url("/1")));
+    assert_eq!(says(&tabs), left_at(&[one("/1"), one("/login")].join(",")));
+    site.answer("/1", Reply::frames(sites::document("/1", "/1", &[])));
+    visit(tabs.active_mut(), |t| t.submit(&site.url("/1")));
+    let there = ["/login", "/login", "/1"].map(one).join(",");
+    assert_eq!(says(&tabs), left_at(&there));
+}
+
+/// A tab that was left at an HTML page, 300 pixels down, which was called "Orders": how it says so.
+fn left_at_html(url: &str) -> String {
+    let left = left_at(&format!(r#"{{"address":"{url}","x":0.0,"y":300.0}}"#));
+    let mut described = from_text(left.as_bytes()).unwrap();
+    if let Holds::Page { title, .. } = &mut described.desks[0].tabs[0].holds {
+        *title = Some("Orders".to_owned());
+    }
+    to_text(&described)
+}
+
+/// The view of the tab, once it loaded `url` and said what is there is called.
+fn loads(
+    factory: &ScriptedFactory,
+    tab: &mut BrowserTab,
+    url: &str,
+    title: &str,
+) -> ScriptedSurface {
+    let view = factory.last().unwrap();
+    view.load(url);
+    view.set_title(title);
+    assert!(tab.serve_web().is_none());
+    view
+}
+
+#[test]
+fn an_html_page_that_leads_elsewhere_keeps_its_address_its_place_and_its_title() {
+    let site = site();
+    let (html, login) = (site.url("/html"), site.url("/login"));
+    site.answer("/login", Reply::html("<p>sign in</p>"));
+    let left = left_at_html(&html);
+    let start = || {
+        let factory = ScriptedFactory::new();
+        let browser = Browser::scripted(&factory);
+        let mut tabs = started(&browser, &left);
+        visit(tabs.active_mut(), BrowserTab::reopen);
+        (factory, tabs)
+    };
+    let top = Scroll::default();
+
+    // The site leads there when the browser asks it.
+    site.answer("/html", Reply::redirect(302, "/login"));
+    let (factory, mut tabs) = start();
+    let config = factory.last().unwrap().config();
+    assert_eq!((config.url, config.scroll), (login.clone(), top));
+    assert!(tabs.active().title().ends_with("/login"));
+    assert_eq!(says(&tabs), left);
+    let view = loads(&factory, tabs.active_mut(), &login, "Sign in");
+    view.scroll_to(Scroll { x: 0.0, y: 40.0 });
+    assert!(tabs.active_mut().serve_web().is_none());
+    assert_eq!(tabs.active().title(), "Sign in");
+    assert_eq!(says(&tabs), left);
+    // Loaded again it is the other page again, and called that meanwhile.
+    let nav = tabs.active_mut().reload().unwrap();
+    assert_eq!(tabs.active().title(), "Orders");
+    assert_eq!(tabs.active().address().unwrap().url(), html);
+    sites::settle(tabs.active_mut(), nav);
+    assert_eq!(factory.last().unwrap().config().url, login);
+    assert_eq!(says(&tabs), left);
+
+    // Or only when the web view does, whose cookies are its own.
+    site.answer("/html", Reply::html("<p>long</p>"));
+    let (factory, mut tabs) = start();
+    let config = factory.last().unwrap().config();
+    assert_eq!((config.url, config.scroll.y), (html.clone(), 300.0));
+    assert_eq!(says(&tabs), left);
+    loads(&factory, tabs.active_mut(), &login, "Sign in");
+    assert_eq!(tabs.active().address().unwrap().url(), login);
+    assert_eq!(tabs.active().history().current().unwrap().web_scroll(), top);
+    assert_eq!(tabs.active().title(), "Sign in");
+    assert_eq!(says(&tabs), left);
+    // Signed in, the page there leads back by itself.
+    loads(&factory, tabs.active_mut(), &html, "Orders of today");
+    let there = says(&tabs);
+    assert!(
+        there.contains("Orders of today") && !there.contains("300"),
+        "{there}"
+    );
+    assert_eq!(tabs.active().history().entries().len(), 2);
+
+    // The other way round: the web view has what the browser has not.
+    site.answer("/html", Reply::redirect(302, "/login"));
+    let (factory, mut tabs) = start();
+    loads(&factory, tabs.active_mut(), &html, "Orders of today");
+    assert_eq!(tabs.active().title(), "Orders of today");
+    assert_eq!(tabs.active().history().entries().len(), 1);
+    assert_eq!(tabs.active().history().current().unwrap().left, None);
+}
+
+#[test]
+fn a_page_is_called_as_it_was_until_it_is_there() {
+    let site = site();
+    let html = site.url("/html");
+    let left = left_at_html(&html);
+    let start = || {
+        let factory = ScriptedFactory::new();
+        let browser = Browser::scripted(&factory);
+        let tabs = started(&browser, &left);
+        (factory, browser, tabs)
+    };
+    let (factory, _browser, mut tabs) = start();
+    let is_called = |tabs: &Tabs, title: &str| {
+        assert_eq!(tabs.active().title(), title);
+        assert_eq!(says(tabs), left, "{title}");
+    };
+    is_called(&tabs, "Orders");
+    let nav = tabs.active_mut().reopen().unwrap();
+    is_called(&tabs, "Orders");
+    sites::settle(tabs.active_mut(), nav);
+    is_called(&tabs, "Orders");
+    // The page is there, and has none of its own.
+    let view = factory.last().unwrap();
+    view.run_pending();
+    assert!(tabs.active_mut().serve_web().is_none());
+    assert!(tabs.active().title().ends_with("/html"));
+    assert!(!says(&tabs).contains("Orders"));
+    // Nor is it called that again when it is loaded once more.
+    let _nav = tabs.active_mut().reload().unwrap();
+    assert!(tabs.active().title().ends_with("/html"));
+
+    // It does not come: the server has none, the user stops it, or nobody is there.
+    let (_factory, _browser, mut tabs) = start();
+    site.answer("/html", Reply::not_found());
+    for load in [BrowserTab::reopen, BrowserTab::reload] {
+        let state = visit(tabs.active_mut(), load);
+        assert!(matches!(state, LoadState::Failed { .. }), "{state:?}");
+        is_called(&tabs, "Orders");
+        let _nav = load(tabs.active_mut());
+        tabs.active_mut().stop();
+        is_called(&tabs, "Orders");
+    }
+    // A document came in its place. It has another title, which is no name of the tab's.
+    site.answer(
+        "/html",
+        Reply::frames(sites::document("/html", "Orders", &[])),
+    );
+    let nav = tabs.active_mut().reload().unwrap();
+    let result = block_on(nav.future);
+    assert_eq!(shows(tabs.active_mut()).1, "Orders");
+    assert!(
+        tabs.active().title().ends_with("/html"),
+        "before its load reported back"
+    );
+    assert!(tabs.active_mut().finished(nav.generation, result).taken());
+    assert!(!says(&tabs).contains("Orders"));
+    let _nav = tabs.active_mut().reload().unwrap();
+    assert!(tabs.active().title().ends_with("/html"));
+}
+
+/// The runtime tab has another page of the same site, which is not the one to load.
+#[test]
+fn a_page_that_did_not_come_is_loaded_again_and_not_the_one_before_it() {
+    let site = site();
+    let browser = Browser::scripted(&ScriptedFactory::new());
+    let mut tab = browser.tab();
+    visit(&mut tab, |t| t.submit(&site.url("/1")));
+    let state = visit(&mut tab, |t| t.submit(&site.url("/4")));
+    assert!(matches!(state, LoadState::Failed { .. }), "{state:?}");
+    site.answer("/4", Reply::frames(sites::document("/4", "/4", &[])));
+    visit(&mut tab, BrowserTab::reload);
+    assert_eq!(shows(&mut tab).1, "/4");
+    assert_eq!(tab.address().unwrap().url(), site.url("/4"));
+    assert_eq!(site.seen_at("/1").len(), 1);
+}
+
+/// The page `/app` is answered from another address, as where a server leads there.
+struct LedTo(frames::Server, &'static str);
+
+impl Fetcher for LedTo {
+    fn fetch(&self, mut request: Request) -> LocalFuture<Result<Response, FetchError>> {
+        if request.url.ends_with("/app") {
+            request.url = format!("{}{}", frames::ORIGIN, self.1);
+        }
+        self.0.fetch(request)
+    }
+}
+
+/// The first frame of an interactive page is there before the browser knows where its load ended.
+#[test]
+fn the_first_frame_of_another_page_is_not_scrolled_to_the_place_that_was_left() {
+    let mut tree = Tree::new();
+    let ops = parse_ops("create 1 box\nset 1 key=\"first\"\nroot 1").unwrap();
+    tree.apply_snapshot(&encode(&ops), &Limits::DEFAULT)
+        .unwrap();
+    let page = frames::GuestSpec::page("/app").frame(&tree.snapshot());
+    let page = page.encode();
+    // Whether the module is still on its way, or there is none: then the frame is all there is of the page.
+    let module = rweb_protocol::http::guest_path(&frames::MODULE);
+    let all = [("/app", true), ("/login", true), ("/login", false)];
+    let all = [true, false]
+        .into_iter()
+        .flat_map(|has| all.map(|one| (has, one)));
+    for (has_module, (led_to, scrolled)) in all {
+        let server = frames::Server::default();
+        if has_module {
+            server.answer(&module, frames::Answer::fed().0);
+        }
+        let (answer, pipe) = frames::Answer::fed();
+        server.answer(led_to, answer);
+        let (net, embedder) = (Rc::new(LedTo(server, led_to)), Rc::new(DefaultEmbedder));
+        let runtime = Runtime::new(net, embedder, RuntimeLimits::DEFAULT);
+        let engine = rweb_guest::WasmtimeEngine::with_time_held().unwrap();
+        let runtime = runtime.with_guest_engine(Rc::new(engine));
+        let place = scrolled.then(|| Place::Document(anchor(3)));
+        let at = Address {
+            origin: frames::ORIGIN.into(),
+            path: "/app".into(),
+        };
+        let history = rweb_browser::history::History::earlier([(at, place)], 0);
+        let mut tab = BrowserTab::new(Rc::new(runtime)).with_history(history);
+        let mut nav = tab.reopen().unwrap();
+        pipe.push(&page.head);
+        pipe.push(&page.frame);
+        assert!(frames::poll_on(&mut nav.future).is_none());
+        // Without a place there is nothing to wait for.
+        let shown = |tab: &mut BrowserTab| match tab.render() {
+            PageView::Page { page, .. } => Some(page),
+            PageView::Blank => None,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(shown(&mut tab).is_none(), scrolled, "{led_to}");
+        assert_eq!(tab.page_node("first").is_none(), scrolled);
+        pipe.push(&page.input);
+        assert_eq!(frames::poll_on(&mut nav.future).is_none(), has_module);
+        let page = shown(&mut tab).expect("its first frame");
+        let expected = (led_to == "/app").then(|| anchor(3));
+        assert_eq!(tab.take_scroll_restore(page), expected, "{led_to}");
+    }
 }
 
 #[test]
