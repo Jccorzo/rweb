@@ -36,7 +36,7 @@ use super::page::{Holds, holds_focus};
 use crate::history::{LeftAt, LeftSpot};
 use crate::kept::Kept;
 use crate::page::PageFrame;
-use crate::scroll::{AreaId, Axis, Key, LINE, Scrolls, TextLines};
+use crate::scroll::{AreaId, Axis, Key, LINE, Scrolls, Spot, TextLines};
 use crate::text_size::TextSize;
 
 pub(super) fn lu(p: Pixels) -> Lu {
@@ -112,6 +112,16 @@ struct Laying {
     shown: HashMap<NodeId, Shown>,
 }
 
+impl Laying {
+    /// The node of `spot`, if that is there in area `id`, and the areas around it inside of that one, the
+    /// innermost last.
+    fn shown_in(&self, id: AreaId, spot: Spot) -> Option<(&Shown, &[AreaId])> {
+        let shown = self.shown.get(&spot.node)?;
+        let around = shown.1.iter().position(|area| *area == id)?;
+        Some((shown, &shown.1[around + 1..]))
+    }
+}
+
 #[derive(Default)]
 struct State {
     scrolls: Scrolls,
@@ -176,17 +186,21 @@ impl State {
     /// it was, by what the frame laid out: `laying`. One in another goes first, for where a line of it is in
     /// that depends on how far the inner one is scrolled.
     fn put_back(&mut self, laying: Laying, window: &mut Window) {
+        for (id, spot) in self.scrolls.wanted_spots() {
+            if let Some((_, inner)) = laying.shown_in(id, spot) {
+                self.scrolls.read_in(spot, inner);
+            }
+        }
         let wanted = self.scrolls.wanted_spots();
-        for (id, axis, own, content) in laying.areas {
+        for &(id, axis, own, content) in &laying.areas {
             let content = window.layout_bounds(content);
             let own = window.layout_bounds(own);
             self.laid(id, axis, own, content, window);
             let Some((_, spot)) = wanted.iter().find(|(area, _)| *area == id) else {
                 continue;
             };
-            let at = laying.shown.get(&spot.node).and_then(|shown| {
-                let (own, within, lines) = shown;
-                let (_, inner) = within.split_at(within.iter().position(|a| *a == id)? + 1);
+            let at = laying.shown_in(id, *spot).and_then(|(shown, inner)| {
+                let (own, _, lines) = shown;
                 let own = window.layout_bounds(*own);
                 let lines = lines.as_ref().map(|lines| lines(own.size.width));
                 let at = spot.at.within(lu(own.size.height), lines.as_deref())?;

@@ -38,7 +38,8 @@
 //! A line may begin before the byte, and there can be too little to scroll, so their readers are held at it
 //! while they do not move: then several changes are one, and a size that comes back shows what it showed.
 //! What is at its top stays there, unless what is around it has gone on to a line further down in it: a
-//! container is not as much higher as its text is longer, and that line is to be seen in it.
+//! container is not as much higher as its text is longer, and that line is to be seen in it. So it is when a
+//! page is gone back to ([`Scrolls::read_in`]).
 //!
 //! Nothing here knows a window: the window gives sizes and what the user did, and draws at the
 //! offset it gets back.
@@ -192,17 +193,19 @@ impl Spot {
         (self.node, self.at) == (other.node, other.at)
     }
 
-    /// Whether it is before `other` for who reads the area: a line is before what is none, and else the higher
-    /// one is.
-    fn is_before(&self, other: &Self) -> bool {
-        let order = |spot: &Self| (matches!(spot.at, At::Part(..)), spot.y);
-        order(self) < order(other)
+    /// Which of several is the first for who reads the area, the least: a line is before what is none, and else
+    /// the higher one is.
+    fn order(&self) -> (bool, Lu) {
+        (matches!(self.at, At::Part(..)), self.y)
     }
 }
 
 /// Where the reader of an area was when its text got another size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Reader {
+    /// How large the text was then. `None`: they came back to the page, whose history does not say that this
+    /// was the place.
+    size: Option<TextSize>,
     /// Where the area was scrolled to.
     place: Place,
     /// What they were at. By `None` it is known by the place alone.
@@ -248,8 +251,8 @@ struct Area {
     /// is in a list that is gone.
     at: Lu,
     /// What its reader is at, by the last frame that drew it: the first line that begins in its view, or else
-    /// the part of a picture that is there.
-    first: Option<Spot>,
+    /// the part of a picture that is there. `true`: the areas around it show that too.
+    first: Option<(bool, Spot)>,
     keeps: Keeps,
     /// How many others it is in.
     depth: usize,
@@ -290,11 +293,19 @@ impl Area {
         (self.content - self.room()).max(Lu::ZERO)
     }
 
-    /// The frame that is made draws `spot` in its view, which may be the first there so far.
-    fn sees(&mut self, spot: Spot) {
-        if self.first.is_none_or(|first| spot.is_before(&first)) {
-            self.first = Some(spot);
+    /// The frame that is made draws `spot` in its view, which may be the first there so far. What is `in_sight`
+    /// in the areas around it is before what is not.
+    fn sees(&mut self, in_sight: bool, spot: Spot) {
+        let order = |(in_sight, spot): (bool, Spot)| (!in_sight, spot.order());
+        let seen = (in_sight, spot);
+        if self.first.is_none_or(|first| order(seen) < order(first)) {
+            self.first = Some(seen);
         }
+    }
+
+    /// What its reader is at.
+    fn reads(&self) -> Option<Spot> {
+        self.first.map(|(_, spot)| spot)
     }
 }
 
@@ -369,9 +380,10 @@ impl Scrolls {
     }
 
     /// The reader of the page was at `spot` when its texts had another size, and is to be there again with
-    /// the next layout, if that has it. Told after the page was restored.
+    /// the next layout, if that has it, in each container it is in too. Told after the page was restored.
     pub fn restore_spot(&mut self, spot: Spot) {
         self.page.keeps = Keeps::Wants(Reader {
+            size: None,
             place: self.page.place,
             spot: Some(spot),
         });
@@ -636,8 +648,9 @@ impl Scrolls {
                 now: Some(now),
             } if now >= put - ROUNDED && now <= put + ROUNDED => Some(reader),
             _ => (self.offset(area) > Lu::ZERO).then_some(Reader {
+                size: Some(self.size),
                 place: a.place,
-                spot: a.first,
+                spot: a.reads(),
             }),
         }
     }
@@ -654,11 +667,30 @@ impl Scrolls {
             return own;
         }
         let a = self.area(area)?;
-        let shared = a.first.filter(is_read).map(|spot| Reader {
+        let shared = a.reads().filter(is_read).map(|spot| Reader {
+            size: Some(self.size),
             place: a.place,
             spot: Some(spot),
         });
         shared.or(own)
+    }
+
+    /// The next layout has what the reader of an area is at, `spot`, in the areas `within` as well, which are
+    /// inside of that one. Each that keeps nothing is to show it too: of a page that is gone back to nobody
+    /// knows where they were scrolled to, and the page would go by a line that is out of sight in them.
+    pub fn read_in(&mut self, spot: Spot, within: &[AreaId]) {
+        for id in within {
+            if let Some(area) = self.area_mut(*id)
+                && area.axis == Axis::Vertical
+                && area.keeps == Keeps::Nothing
+            {
+                area.keeps = Keeps::Wants(Reader {
+                    size: None,
+                    place: area.place,
+                    spot: Some(spot),
+                });
+            }
+        }
     }
 
     /// What the next layout is to have where it was, of each area that has such. One that is hidden has it when
@@ -681,13 +713,15 @@ impl Scrolls {
         };
         let keeps = match reader.spot.zip(at) {
             Some((spot, at)) => {
+                let is_as_read = reader.size == Some(self.size);
                 let y = match area {
-                    AreaId::Page => spot.y,
-                    // It can be lower than it was, and shows the line all the same.
-                    AreaId::Node(_) => {
+                    // It can be lower than it was, and shows the line all the same. At the size it was read at
+                    // it is where it was, though the end of the area cut it.
+                    AreaId::Node(_) if !is_as_read => {
                         let last = a.room() - (at.end - at.start);
                         spot.y.min(last.max(Lu::ZERO))
                     }
+                    _ => spot.y,
                 };
                 let is_at_top = reader.place == Place::From(Lu::ZERO);
                 if !is_at_top || at.end > a.room() {
@@ -715,7 +749,8 @@ impl Scrolls {
 
     /// The frame draws a text of node `node` with these `lines`, or without any a picture, at `rect` inside the
     /// areas `within`, the innermost first, which it drew before. That may be what their readers are at: what
-    /// is first of it where it shows in all of these.
+    /// is first of it where it shows in all of these. A container with nothing of that in sight, as one that is
+    /// out of sight itself, is as its reader left it: at the first that it shows by itself.
     pub fn drew(
         &mut self,
         node: NodeId,
@@ -725,22 +760,16 @@ impl Scrolls {
     ) {
         let in_all = self.first_in_view(rect, within, lines);
         for (n, id) in within.iter().enumerate() {
-            // One that is out of sight itself is as its reader left it.
-            let first = match self.is_in_sight(*id, &within[n + 1..]) {
-                true => in_all,
-                false => self.first_in_view(rect, &within[..=n], lines),
-            };
+            let alone = || self.first_in_view(rect, &within[..=n], lines);
+            let first = in_all.or_else(alone);
             let area = self.area_mut(*id);
             let Some(area) = area.filter(|a| a.axis == Axis::Vertical) else {
                 continue;
             };
             let top = area.view.y;
             if let Some((at, y)) = first {
-                area.sees(Spot {
-                    node,
-                    at,
-                    y: y - top,
-                });
+                let y = y - top;
+                area.sees(in_all.is_some(), Spot { node, at, y });
             }
             if let Keeps::Held { reader, now, .. } = &mut area.keeps
                 && let Some(spot) = reader.spot.filter(|spot| spot.node == node)
@@ -749,18 +778,6 @@ impl Scrolls {
                 *now = at.map(|at| rect.y + at.start - top);
             }
         }
-    }
-
-    /// Whether anything of `area` shows in all of those `around` it.
-    fn is_in_sight(&self, area: AreaId, around: &[AreaId]) -> bool {
-        let Some(area) = self.area(area) else {
-            return false;
-        };
-        let mut around = around.iter().filter_map(|a| self.area(*a));
-        around.all(|a| {
-            let ((from, to), (first, last)) = (along(area.view, a.axis), along(a.view, a.axis));
-            to > first && from < last
-        })
     }
 
     /// The first of what is drawn at `rect` inside the areas `within` where all of these show it, and where that
@@ -926,10 +943,9 @@ impl Scrolls {
         if let Some(a) = self.area_mut(area) {
             a.keeps = Keeps::Nothing;
             // Until the next frame says it anew.
-            a.first = a.first.map(|spot| Spot {
-                y: spot.y - by,
-                ..spot
-            });
+            if let Some((_, spot)) = &mut a.first {
+                spot.y -= by;
+            }
         }
         moved
     }
@@ -967,13 +983,15 @@ impl Scrolls {
     /// The user turned the wheel, or moved two fingers, by `by` (a length to the right and one
     /// down) over the areas `over`, the innermost first. Along each axis the first of them that
     /// scrolls that way and is not at its end moves: at the end of a container the area around it
-    /// goes on. Returns whether one did.
+    /// goes on. Along an axis that `by` says nothing of nobody reads on, as where fingers only rest on
+    /// a trackpad. Returns whether one did.
     pub fn wheel(&mut self, over: &[AreaId], by: (Lu, Lu)) -> bool {
         let mut along = |axis, by: Lu| {
-            over.iter().any(|&area| {
-                self.area(area).is_some_and(|a| a.axis == axis)
-                    && self.read_on(area, self.offset(area) + by)
-            })
+            by != Lu::ZERO
+                && over.iter().any(|&area| {
+                    self.area(area).is_some_and(|a| a.axis == axis)
+                        && self.read_on(area, self.offset(area) + by)
+                })
         };
         let down = along(Axis::Vertical, by.1);
         along(Axis::Horizontal, by.0) || down
@@ -1863,6 +1881,11 @@ mod tests {
             Rect::new(Lu::ZERO, top, VIEW.w, high)
         }
 
+        /// Whether it is in the container.
+        fn is_boxed(&self, spot: Spot) -> bool {
+            self.most.is_some() && spot.node >= Self::node(2)
+        }
+
         /// What a window does for a frame: lays the page out at `size`, has each area where it is to be, and
         /// says what it draws.
         fn frame(&self, s: &mut Scrolls, size: TextSize) {
@@ -1870,6 +1893,11 @@ mod tests {
             let boxed = AreaId::Node(id(7));
             let (tops, content, page) = self.layout(size);
             let at = self.container(size);
+            for (area, spot) in s.wanted_spots() {
+                if self.is_boxed(spot) && area == AreaId::Page {
+                    s.read_in(spot, &[boxed]);
+                }
+            }
             let wanted = s.wanted_spots();
             for (area, view, content) in [(boxed, at, content), (AreaId::Page, VIEW, page)] {
                 s.laid(area, view, content);
@@ -1878,8 +1906,7 @@ mod tests {
                     let n = spot.node.get() as usize - 10;
                     let text = self.text(n, size);
                     let line = spot.at.within(text.height(), Some(&text));
-                    let is_boxed = self.most.is_some() && n >= 2;
-                    let top = match is_boxed && area == AreaId::Page {
+                    let top = match self.is_boxed(*spot) && area == AreaId::Page {
                         true => at.y + tops[n] - s.down(boxed),
                         false => tops[n],
                     };
@@ -2054,6 +2081,57 @@ mod tests {
     }
 
     #[test]
+    fn a_text_out_of_sight_to_the_side_is_not_what_is_read() {
+        let (mut s, up, side) = areas();
+        s.wheel(&[AreaId::Page], (px(0), px(200)));
+        s.wheel(&[side, up], (px(250), px(20)));
+        s.laid(AreaId::Page, VIEW, px(5_000));
+        s.laid(side, rect(10, 60, 200, 250), px(500));
+        let text = Text::new(300, TextSize::NORMAL);
+        let within = [side, AreaId::Page];
+        // Its first text ends before the view of the strip begins; the second one begins lower.
+        s.drew(id(4), rect(-240, 70, 200, 160), &within, Some(&text));
+        s.drew(id(5), rect(10, 90, 200, 160), &within, Some(&text));
+        // Nor is that of a container there, whose reader is at it all the same.
+        s.laid(up, rect(-240, 60, 200, 100), px(500));
+        let within = [up, side, AreaId::Page];
+        s.drew(id(6), rect(-240, 60, 200, 160), &within, Some(&text));
+        assert_eq!(s.spot(AreaId::Page).unwrap().node, id(5));
+        assert_eq!(s.spot(up).unwrap().node, id(6));
+    }
+
+    #[test]
+    fn a_line_that_begins_below_its_container_is_not_what_is_read() {
+        let (mut s, up, _) = areas();
+        s.wheel(&[AreaId::Page], (px(0), px(200)));
+        s.laid(AreaId::Page, VIEW, px(5_000));
+        // Eight pixels of it are in view, between the beginnings of two lines of its text.
+        s.laid(up, rect(10, -42, 200, 100), px(500));
+        let text = Text::new(300, TextSize::NORMAL);
+        s.drew(
+            id(4),
+            rect(10, -40, 200, 160),
+            &[up, AreaId::Page],
+            Some(&text),
+        );
+        s.drew(id(5), rect(10, 70, 200, 160), &[AreaId::Page], Some(&text));
+        assert_eq!(s.spot(AreaId::Page).unwrap().node, id(5));
+    }
+
+    #[test]
+    fn who_reads_a_container_is_at_what_is_in_sight_of_it() {
+        let (mut s, up, _) = areas();
+        s.wheel(&[up], (px(0), px(20)));
+        // Its first text ends above the page area, of which the other one is in view.
+        s.laid(up, rect(10, 0, 200, 100), px(500));
+        let text = Text::new(300, TextSize::NORMAL);
+        let within = [up, AreaId::Page];
+        s.drew(id(4), rect(10, 0, 200, 40), &within, Some(&text));
+        s.drew(id(5), rect(10, 60, 200, 40), &within, Some(&text));
+        assert_eq!(s.spot(up).unwrap().node, id(5));
+    }
+
+    #[test]
     fn a_container_and_the_page_around_it_both_keep_their_line() {
         let texts = Texts {
             above: 100,
@@ -2156,6 +2234,32 @@ mod tests {
         shows(&s, at(200), line, "read on");
     }
 
+    /// A size that comes back shows what it showed, also where the lower edge of the container cuts the line.
+    #[test]
+    fn a_line_that_was_cut_is_so_again_when_the_size_comes_back() {
+        let texts = Texts {
+            above: 100,
+            letters: vec![900, 3, 1_500, 77, 2_000, 800],
+            most: Some(400),
+        };
+        let (page, boxed) = (AreaId::Page, AreaId::Node(id(7)));
+        let top = texts.container(at(100)).y;
+        // Twelve pixels are in it of the last line it shows, or five, which are 20 high.
+        for (in_it, begins) in [(0, 388), (333, 395)] {
+            let mut s = scrolled(&texts, (top + px(380)).floor_px() as i64);
+            s.wheel(&[boxed], (px(0), px(in_it)));
+            texts.frame(&mut s, at(100));
+            let line = s.spot(page).unwrap();
+            assert_eq!(line.y, px(begins - 380));
+            let was = (s.offset(page), s.offset(boxed));
+            for percent in [110, 100] {
+                texts.frame(&mut s, at(percent));
+                assert_eq!(s.spot(page), Some(line));
+            }
+            assert_eq!((s.offset(page), s.offset(boxed)), was, "{in_it}");
+        }
+    }
+
     /// The page is at its top, and only the outer of two containers was scrolled: the line it begins with is far
     /// down in the inner one.
     #[test]
@@ -2243,6 +2347,33 @@ mod tests {
         }
     }
 
+    /// Four pixels of a container are in view, between two of its texts: it is at its line, as one that is out of
+    /// sight.
+    #[test]
+    fn a_container_that_shows_no_text_keeps_its_line() {
+        let texts = Texts {
+            above: 100,
+            letters: vec![900, 3, 1_500, 77, 2_000, 800],
+            most: Some(400),
+        };
+        let (page, boxed) = (AreaId::Page, AreaId::Node(id(7)));
+        let mut s = scrolled(&texts, 500);
+        // The end of its view is in the room after a text.
+        let end = texts.layout(at(100)).0[3] - px(20);
+        s.wheel(&[boxed], (px(0), end - px(400)));
+        texts.frame(&mut s, at(100));
+        let line = s.spot(boxed).unwrap();
+        let down = texts.container(at(100)).bottom() - px(4);
+        s.wheel(&[page], (px(0), down - s.offset(page)));
+        texts.frame(&mut s, at(100));
+        assert_eq!(s.spot(boxed), Some(line));
+        for size in there_and_back() {
+            texts.frame(&mut s, size);
+            let (now, _) = in_container(&texts, &s, size, line);
+            assert!(near(now.start, line.y), "{size}: {now:?}");
+        }
+    }
+
     /// Lays out and draws a page of nothing but a picture 900 pixels high that begins 700 down, and 1000 pixels
     /// after it, both as much larger as `size` is. Returns where it begins in the window.
     fn picture(s: &mut Scrolls, size: TextSize) -> Lu {
@@ -2315,11 +2446,17 @@ mod tests {
         for _ in 0..2 {
             assert_eq!(frame(&mut s, at(50)), [px(0), px(0)]);
         }
-        let mut scrolls = s.clone();
+        // Who scrolls meanwhile stays there, though that moves nothing, but only the way they scroll.
+        for (by, is) in [
+            ((-10, 0), [40, 0]),
+            ((0, -10), [0, 120]),
+            ((0, 0), [40, 120]),
+        ] {
+            let mut s = s.clone();
+            assert!(!s.wheel(&[side, up], (px(by.0), px(by.1))));
+            assert_eq!(frame(&mut s, at(100)), is.map(px), "{by:?}");
+        }
         assert_eq!(frame(&mut s, at(100)), [px(40), px(120)]);
-        // Who scrolls meanwhile stays there, though that moves nothing.
-        assert!(!scrolls.wheel(&[side], (px(-10), px(0))));
-        assert_eq!(frame(&mut scrolls, at(100)), [px(40), px(0)]);
         // So does an area whose content alone got shorter.
         frame(&mut s, at(125));
         s.laid(side, rect(10, 220, 200, 50), px(210));
@@ -2435,5 +2572,38 @@ mod tests {
         // A page that was started again may have other nodes: none of its lines is known any more.
         stayed.restarted();
         assert_eq!(stayed.spot(page), None);
+    }
+
+    /// The history says nothing of where a container was scrolled to.
+    #[test]
+    fn a_line_left_in_a_container_is_gone_back_to_in_it() {
+        let texts = Texts {
+            above: 100,
+            letters: vec![900, 3, 1_500, 77, 2_000, 800],
+            most: Some(400),
+        };
+        let page = AreaId::Page;
+        let mut left = scrolled(&texts, 640 + 100);
+        left.wheel(&[AreaId::Node(id(7))], (px(0), px(700)));
+        texts.frame(&mut left, at(100));
+        let (anchor, line) = (left.anchor(), left.spot(page).unwrap());
+        for percent in [150, 50, 200] {
+            let mut back = Scrolls::new();
+            back.resize(at(percent));
+            back.restore(anchor);
+            back.restore_spot(line);
+            back.sync(&tree(CONTAINER), &NONE, true);
+            // Then it is as any other page.
+            for size in [at(percent), at(90), at(100)] {
+                texts.frame(&mut back, size);
+                let (seen, room) = in_container(&texts, &back, size, line);
+                assert!(
+                    seen.start >= -ROUNDED && seen.end <= room + ROUNDED,
+                    "{percent}, {size}: {seen:?} of {room:?}"
+                );
+                let y = texts.container(size).y + seen.start - back.offset(page);
+                assert!(near(y, line.y), "{percent}, {size}: {y:?}");
+            }
+        }
     }
 }

@@ -306,7 +306,8 @@ async fn a_button_in_the_header_says_the_size_and_undoes_it(cx: &mut TestAppCont
     assert_eq!(percent(&h, cx, two), 110);
 }
 
-/// The button goes with the press of it. Who pressed it with a key goes on where they were in the page.
+/// The button goes with the press of it, and with the command that does the same. Who has the keyboard on it goes
+/// on where they were in the page.
 #[gpui_kit::test]
 async fn the_page_has_the_keyboard_again_after_the_button(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
@@ -314,13 +315,36 @@ async fn the_page_has_the_keyboard_again_after_the_button(cx: &mut TestAppContex
     let tab = tabs[0];
     click(&h, cx, tab, "draft");
     let field = field_with_focus(&h, cx);
+    for (from, key) in [(125, "enter"), (125, "secondary-0"), (90, "secondary-=")] {
+        set(&h, cx, tab, from);
+        // Not through the page.
+        h.press(cx, "f6", 1);
+        tab_to(&h, cx, tab, "text-size");
+        h.press(cx, key, 1);
+        assert_eq!(percent(&h, cx, tab), 100, "{key}");
+        assert_eq!(field_with_focus(&h, cx), field, "{key}");
+    }
+    // At another size the button is still there, and has it.
     set(&h, cx, tab, 125);
-    // Not through the page.
     h.press(cx, "f6", 1);
     tab_to(&h, cx, tab, "text-size");
-    h.press(cx, "enter", 1);
-    assert_eq!(percent(&h, cx, tab), 100);
-    assert_eq!(field_with_focus(&h, cx), field);
+    h.press(cx, "secondary-=", 1);
+    drawn(&h, cx);
+    assert!(border(&h, cx, tab, "text-size") > 0.99);
+
+    // A web view has the keyboard again too.
+    let (h, views) = html_squares(cx).await;
+    resize(&h, cx, 1400., 700.);
+    let (two, second) = &views[1];
+    for key in ["enter", "secondary-0"] {
+        set(&h, cx, *two, 125);
+        tab_to(&h, cx, *two, "text-size");
+        second.take_calls();
+        h.press(cx, key, 1);
+        cx.run_until_parked();
+        assert_eq!(percent(&h, cx, *two), 100, "{key}");
+        assert!(second.take_calls().contains(&Call::Focus), "{key}");
+    }
 }
 
 /// The host says whose page it is: the button has the room the path had, or it is not there, neither in sight

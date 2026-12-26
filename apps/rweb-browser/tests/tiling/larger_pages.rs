@@ -632,6 +632,46 @@ async fn a_page_left_at_another_size_is_gone_back_to_at_the_line_it_was_left_at(
     assert_eq!((is.block, is.offset), (was.block, was.offset));
 }
 
+/// The history says nothing of where a container was scrolled to: it shows the line the page is gone back to at.
+#[gpui_kit::test]
+async fn a_page_left_in_a_container_is_gone_back_to_there(cx: &mut TestAppContext) {
+    for percent in [100, 110, 90, 200] {
+        let (h, server, tab) = open_page(cx, &long_container()).await;
+        resize(&h, cx, 800., 600.);
+        // Its text was read on in it, and 100 of its 300 pixels are above the view.
+        wheel(&h, cx, tab, Some("scroll"), 700.);
+        let area = in_square(&h, cx, tab, |s, _| s.find("page").bounds());
+        let top = place(&h, cx, tab, "scroll").top() - area.top();
+        wheel(&h, cx, tab, None, f32::from(top) + 100.);
+        let line = first_words(&h, cx, tab)[0].expect("a line in view");
+        assert!(LONG.contains(&line.0), "{line:?}");
+        server.answer("/b", scripted::Answer::frames(&doc_bytes("/b", "B")));
+        go(&h, cx, "/b");
+        h.ready(cx).await;
+        set(&h, cx, tab, percent);
+        long_container().serve(&server, "/page");
+        h.press(cx, "secondary-[", 1);
+        h.until(cx, "the page", |w, _| w.page_scroll().is_some())
+            .await;
+        drawn(&h, cx);
+        let container = place(&h, cx, tab, "scroll");
+        let view = area.intersect(&container);
+        assert!(
+            view.size.height > px(0.),
+            "{percent}: {container:?} is out of {area:?}"
+        );
+        if percent == 100 {
+            // How far it was scrolled says all, and what is there now may be something else.
+            assert!(near(container.top(), area.top() - px(100.)));
+            continue;
+        }
+        let (words, _) = words_at(&h, cx, tab);
+        let (_, at) = words.iter().find(|(n, _)| *n == line.0).unwrap();
+        assert!(near(at.top() - area.top(), line.1), "{percent}: {at:?}");
+        assert!(at.top() >= view.top() - px(1.) && at.bottom() <= view.bottom() + px(1.));
+    }
+}
+
 /// The sizes at which it is looked where things are: one smaller and one larger.
 const LOOKED_AT: [u16; 2] = [67, 175];
 
@@ -959,7 +999,7 @@ async fn a_picture_that_fills_the_view_stays(cx: &mut TestAppContext) {
 }
 
 /// What scrolls from side to side is at no line. It has room for all it holds at a smaller size, and is where it
-/// was when that size is over.
+/// was when that size is over, also if the page was scrolled meanwhile with the pointer over it.
 #[gpui_kit::test]
 async fn a_strip_is_where_it_was_when_the_size_comes_back(cx: &mut TestAppContext) {
     let (h, _, tab) = open_page(cx, &everything(false)).await;
@@ -972,6 +1012,7 @@ async fn a_strip_is_where_it_was_when_the_size_comes_back(cx: &mut TestAppContex
     for (percent, is) in [(50, 0.), (100, -300.), (125, -375.), (100, -300.)] {
         set(&h, cx, tab, percent);
         assert_eq!(along(&h, cx), px(is), "{percent}");
+        wheel(&h, cx, tab, Some("wide"), 10.);
     }
 }
 
@@ -1228,6 +1269,43 @@ async fn a_field_of_several_lines_is_as_far_down_at_every_size(cx: &mut TestAppC
             (is.1 - expected).abs() <= px(2.),
             "{percent}: {is:?} {was:?}"
         );
+    }
+}
+
+/// So does one that comes back from behind a closed disclosure, whatever sizes the page had meanwhile.
+#[gpui_kit::test]
+async fn a_field_that_was_hidden_is_as_far_down_as_it_was(cx: &mut TestAppContext) {
+    let mut p = Page::default();
+    let root = p.add(0, "box", "key=\"root\" flow=column gap=7px");
+    let opens = "key=\"opens\" checked=true toggles=\"more\"";
+    let opens = p.add(root, "disclosure", opens);
+    p.text(opens, "text", "", "More");
+    let more = p.add(root, "box", "key=\"more\"");
+    p.add(more, "text_area", "key=\"note\" label=\"Note\"");
+    let (h, _, tab) = open_page(cx, &p).await;
+    click(&h, cx, tab, "note");
+    for n in 0..30 {
+        h.types(cx, &format!("line {n}"));
+        h.press(cx, "enter", 1);
+    }
+    h.frame(cx, |w, cx| w.blur(cx));
+    drawn(&h, cx);
+    let note = node(&h, cx, "note");
+    let field = h.update(cx, |w, _| w.text_area(note)).expect("its field");
+    let down = |cx: &mut TestAppContext| field.read_with(cx, |f, _| f.scroll_offset().y);
+    let was = down(cx);
+    assert!(was < px(-300.), "{was:?}");
+    for sizes in [&[110, 125, 150][..], &[200, 100]] {
+        click(&h, cx, tab, "opens");
+        assert!(!draws(&h, cx, tab, "note"));
+        for percent in sizes {
+            set(&h, cx, tab, *percent);
+        }
+        click(&h, cx, tab, "opens");
+        drawn(&h, cx);
+        let by = f32::from(*sizes.last().unwrap()) / 100.;
+        let is = down(cx);
+        assert!((is - was * by).abs() <= px(2.), "{by}: {is:?} and {was:?}");
     }
 }
 

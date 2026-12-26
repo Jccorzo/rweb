@@ -859,7 +859,8 @@ host leaves none, the button is left out, and the command does the same.
   the link with the keyboard's ring, and a field with its caret and what is being composed in it are as they
   were, and nothing scrolls for them.
 - **The history** keeps the size with the place in a page ([Scrolling](#scrolling)): a page that is gone
-  back to at another size begins with the line it was left at, or with that part of the picture.
+  back to at another size begins with the line it was left at, or with that part of the picture. If that is in
+  a container, it is in sight there.
 
 The browser's own rows, menus and fields stay as they are, and so does the bar at the side of a page. An arrow
 key and a wheel that turns by lines move an interactive page as far as ever, and a document or a conversation
@@ -885,7 +886,8 @@ browser's (`rweb_browser::scroll::Scrolls`): the page is not told, and cannot as
   from what has the focus outwards; they move only what scrolls up and down. A container that
   holds more than it shows, and shows nothing that takes the focus, takes it itself, so it can be
   reached and scrolled with the keyboard, Space included. The focus, or a match, is brought into view in
-  every container around it. Where a container is scrolled to is not kept in the history.
+  every container around it. Where a container is scrolled to is not kept in the history: it is at its top when
+  the page is gone back to, but for a line in it that the page begins with at another size of the text.
 - **History.** The place is kept when the page is left, and restored when the user goes back or
   forward to it, in its history entry, as a document's is. Any other visit begins at the top. In a
   page with long lists the place is a row and not a number of pixels. Its lengths are the page's own, those at

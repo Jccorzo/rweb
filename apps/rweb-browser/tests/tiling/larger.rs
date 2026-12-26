@@ -170,7 +170,6 @@ async fn a_document_left_at_another_size_is_gone_back_to_at_the_line_it_was_left
     assert_eq!(anchor(&h, cx, back), was);
 }
 
-/// A question on its way to the top of the view gets there, though the text gets another size on the way.
 /// The mark that says that an answer goes on is of its text.
 #[gpui_kit::test]
 async fn the_mark_behind_an_answer_that_comes_goes_with_the_size(cx: &mut TestAppContext) {
@@ -188,6 +187,7 @@ async fn the_mark_behind_an_answer_that_comes_goes_with_the_size(cx: &mut TestAp
     }
 }
 
+/// A question on its way to the top of the view gets there, though the text gets another size on the way.
 #[gpui_kit::test]
 async fn an_answer_is_followed_on_at_another_size(cx: &mut TestAppContext) {
     let (service, server) = (Service::start(), scripted::Server::default());
