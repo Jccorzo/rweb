@@ -16,7 +16,8 @@
 //!
 //! Each request has a generation, which no other request of any conversation has, and what comes for
 //! another than the one under way is dropped. When the last question is asked again
-//! ([`AiConversation::retry`]), what had come of its answer goes: only a whole one stays.
+//! ([`AiConversation::retry`]), what had come of its answer goes: only a whole one stays. When another is
+//! asked, it stays to be read, also of an answer that failed. That one is no turn, so it is not sent again.
 //!
 //! # Who speaks
 //!
@@ -44,7 +45,7 @@ mod standing;
 mod told;
 mod wire;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -671,6 +672,9 @@ pub struct AiConversation {
     picked: BTreeSet<Piece>,
     /// What the next question is about, when the user selected it for that.
     passage: Option<Passage>,
+    /// What had come of the answers that failed, for the user to read, by the turn of the question. As in
+    /// [`AiExchange::Failed`] it is no turn, and is not sent again.
+    broken: BTreeMap<usize, String>,
 }
 
 impl AiConversation {
@@ -684,6 +688,7 @@ impl AiConversation {
             sent: 0,
             picked: BTreeSet::new(),
             passage: None,
+            broken: BTreeMap::new(),
         }
     }
 
@@ -774,6 +779,7 @@ impl AiConversation {
         }
         self.takes(told_by(&prompt), locked)?;
         self.stop();
+        self.keep_what_failed();
         self.turns.push(AiTurn::Question(prompt));
         let key = self.find_key(secrets)?;
         Ok(self.send(key))
@@ -847,9 +853,23 @@ impl AiConversation {
         if self.new_to_the_service().any(locked) {
             return Err(AskRefused::Locked);
         }
+        // Without a key what there is stays.
+        self.keep_what_failed();
         let key = self.find_key(secrets)?;
         self.turns.pop_if(|turn| turn.question().is_none());
+        self.broken.remove(&self.turns.len().saturating_sub(1));
         Ok(self.send(key))
+    }
+
+    /// The exchange goes on to something else: what had come of an answer that failed stays at its question,
+    /// which is the last turn.
+    fn keep_what_failed(&mut self) {
+        if let AiExchange::Failed { partial, .. } = &self.exchange
+            && let Some(question) = self.turns.len().checked_sub(1)
+            && !partial.trim().is_empty()
+        {
+            self.broken.insert(question, partial.clone());
+        }
     }
 
     /// The questions that the service is not known to have: they go to it with the next one.
@@ -1019,6 +1039,9 @@ impl AiConversation {
                     if is_for_the_user {
                         out.push(self.by_line(at, prompt));
                     }
+                    if let Some(partial) = self.broken.get(&at) {
+                        out.extend(answer_blocks(partial));
+                    }
                 }
                 AiTurn::Answer { text, .. } => out.extend(answer_blocks(text)),
             }
@@ -1043,7 +1066,8 @@ impl AiConversation {
         let ended = match self.turns.get(at + 1) {
             Some(AiTurn::Answer { .. }) if is_last && self.standing().is_of_an_ending() => None,
             Some(AiTurn::Answer { ending, .. }) => ending.note(),
-            // It was stopped before anything came, or failed, and another was asked.
+            Some(AiTurn::Question(_)) if self.broken.contains_key(&at) => Some("broke off"),
+            // It was stopped or failed before anything came, and another was asked.
             Some(AiTurn::Question(_)) => Some("no answer"),
             None => None,
         };
@@ -1711,10 +1735,8 @@ mod tests {
             let refused = c.retry(&NONE, &|_| false).unwrap_err();
             assert!(matches!(refused, AskRefused::Unconfigured(_)));
             assert_eq!(c.turns(), before);
-            if how != 3 {
-                assert_eq!(c.to_document().blocks.len(), there.blocks.len());
-                assert_eq!(c.to_document().blocks.last(), there.blocks.last());
-            }
+            assert_eq!(c.to_document().blocks.len(), there.blocks.len());
+            assert_eq!(c.to_document().blocks.last(), there.blocks.last());
             // The same question goes, after the same turns, and the answer comes anew.
             let ask = c.retry(&KEY, &|_| false).unwrap();
             let sent = String::from_utf8(ask.request.body.clone()).unwrap();
@@ -1912,6 +1934,57 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn what_came_of_an_answer_that_failed_stays_to_be_read_and_is_sent_to_nobody() {
+        let asked = |c: &mut AiConversation, question: &str| {
+            let ask = c.ask(AiPrompt::new(question), &KEY, &|_| false);
+            ask.unwrap().generation()
+        };
+        let fails = |c: &mut AiConversation, generation, error| {
+            c.apply(text(generation, "At **noon**"));
+            c.apply(AiEvent::Failed { generation, error });
+        };
+        let question = |text: &str| DocBlock::heading(QUESTION_LEVEL, text);
+        let by = |line: &str| DocBlock::paragraph([InlineSpan::emphasis(line)]);
+        let came = answer_blocks("At **noon**");
+        let mut c = talk(ProviderId::Claude);
+        let n = asked(&mut c, "When?");
+        fails(&mut c, n, AiError::Cut);
+        // Also when it cannot be asked again, for the key is gone.
+        for has_key in [true, false] {
+            if !has_key {
+                assert!(c.retry(&NONE, &|_| false).is_err());
+                assert!(matches!(c.standing(), Standing::NoKey(_)));
+            }
+            let mut is = vec![question("When?"), by("Claude")];
+            is.extend(came.clone());
+            assert_eq!(c.to_document().blocks, is);
+        }
+        // With the next question, whether that can be asked or not. What is said of it is true.
+        assert!(c.ask(AiPrompt::new("And?"), &NONE, &|_| false).is_err());
+        let mut before = vec![question("When?"), by("Claude, broke off")];
+        before.extend(came.clone());
+        before.extend([DocBlock::Rule, question("And?")]);
+        let mut is = before.clone();
+        is.push(by("Claude"));
+        assert_eq!(c.to_document().blocks, is);
+        let n = c.retry(&KEY, &|_| false).unwrap().generation();
+        assert_eq!(c.to_document().blocks, is);
+        // It is no turn.
+        assert_eq!(c.turns().len(), 2);
+        let sent = c.messages();
+        assert_eq!(sent, [(Side::User, "When?\n\nAnd?".to_owned())]);
+        // Of one that the service took back nothing stays, and of the last one no more than there was before
+        // it was asked again.
+        fails(&mut c, n, AiError::Declined(None));
+        let n = asked(&mut c, "Why?");
+        fails(&mut c, n, AiError::Cut);
+        let _ = c.retry(&KEY, &|_| false).unwrap();
+        before.push(by("Claude, no answer"));
+        before.extend([DocBlock::Rule, question("Why?"), by("Claude")]);
+        assert_eq!(c.to_document().blocks, before);
     }
 
     #[test]
@@ -2435,9 +2508,9 @@ mod tests {
             error: AiError::Cut
         }));
         is_at(&c, "Eight", 9);
-        // The next is after it, though it got no answer.
+        // The next is after it, and after what came of its answer.
         exchange(&mut c, "Eleven", "twelve");
-        is_at(&c, "Eleven", 12);
+        is_at(&c, "Eleven", 14);
     }
 
     #[test]

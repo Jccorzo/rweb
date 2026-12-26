@@ -1065,8 +1065,8 @@ Stop, and Try again while `secondary-r` [does that](#how-a-conversation-stands).
 with them, and the answers. The answer is drawn as it comes. It goes on when its square is in the bar,
 behind another desk or locked, and its tab in the bar has a dot. It ends when it is stopped, when its tab or
 the window closes, and when another question is asked meanwhile: what had come of the answer stays then, as
-it does when it is stopped. What came of one that failed is there to read until the next question, and is
-not sent again. Nothing is asked again by itself.
+it does when it is stopped. What came of one that failed stays to be read, and is not sent again: the
+service is not told what it had said then. Nothing is asked again by itself.
 
 The requests go over a network thread of their own (`rweb_browser::ai::network`), which starts with the
 first question: the native fetcher and its TLS, as for pages, but with no cookie jar. It waits up to five
@@ -1085,7 +1085,7 @@ asked. Below the question is the passage it is about, as a quotation, then in it
 how many squares ("Claude, with 2 squares", and "Claude, with the start of 1 square" where that was too long to
 go as a whole), and then the answer, whose headings are two levels down. An
 answer that is not the last one and is not whole says so there: "Claude, stopped by you", "Claude, cut at
-its longest answer", or "Claude, no answer". No title of a page is in the document. While an answer grows
+its longest answer", "Claude, broke off", or "Claude, no answer". No title of a page is in the document. While an answer grows
 only the blocks at its end change, so the view keeps the layouts of the others, the place and the selection.
 
 **An answer** is read as Markdown: headings, lists, tables, code, quotations and links to addresses the
