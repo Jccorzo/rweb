@@ -38,7 +38,8 @@
 //! A line may begin before the byte, and there can be too little to scroll, so their readers are held at it
 //! while they do not move: then several changes are one, and a size that comes back shows what it showed.
 //! What is at its top stays there, unless what is around it has gone on to a line further down in it: a
-//! container is not as much higher as its text is longer, and that line is to be seen in it.
+//! container is not as much higher as its text is longer, and that line is to be seen in it. So it is when a
+//! page is gone back to ([`Scrolls::read_in`]).
 //!
 //! Nothing here knows a window: the window gives sizes and what the user did, and draws at the
 //! offset it gets back.
@@ -369,7 +370,7 @@ impl Scrolls {
     }
 
     /// The reader of the page was at `spot` when its texts had another size, and is to be there again with
-    /// the next layout, if that has it. Told after the page was restored.
+    /// the next layout, if that has it, in each container it is in too. Told after the page was restored.
     pub fn restore_spot(&mut self, spot: Spot) {
         self.page.keeps = Keeps::Wants(Reader {
             place: self.page.place,
@@ -659,6 +660,23 @@ impl Scrolls {
             spot: Some(spot),
         });
         shared.or(own)
+    }
+
+    /// The next layout has what the reader of an area is at, `spot`, in the areas `within` as well, which are
+    /// inside of that one. Each that keeps nothing is to show it too: of a page that is gone back to nobody
+    /// knows where they were scrolled to, and the page would go by a line that is out of sight in them.
+    pub fn read_in(&mut self, spot: Spot, within: &[AreaId]) {
+        for id in within {
+            if let Some(area) = self.area_mut(*id)
+                && area.axis == Axis::Vertical
+                && area.keeps == Keeps::Nothing
+            {
+                area.keeps = Keeps::Wants(Reader {
+                    place: area.place,
+                    spot: Some(spot),
+                });
+            }
+        }
     }
 
     /// What the next layout is to have where it was, of each area that has such. One that is hidden has it when
@@ -1865,6 +1883,11 @@ mod tests {
             Rect::new(Lu::ZERO, top, VIEW.w, high)
         }
 
+        /// Whether it is in the container.
+        fn is_boxed(&self, spot: Spot) -> bool {
+            self.most.is_some() && spot.node >= Self::node(2)
+        }
+
         /// What a window does for a frame: lays the page out at `size`, has each area where it is to be, and
         /// says what it draws.
         fn frame(&self, s: &mut Scrolls, size: TextSize) {
@@ -1872,6 +1895,11 @@ mod tests {
             let boxed = AreaId::Node(id(7));
             let (tops, content, page) = self.layout(size);
             let at = self.container(size);
+            for (area, spot) in s.wanted_spots() {
+                if self.is_boxed(spot) && area == AreaId::Page {
+                    s.read_in(spot, &[boxed]);
+                }
+            }
             let wanted = s.wanted_spots();
             for (area, view, content) in [(boxed, at, content), (AreaId::Page, VIEW, page)] {
                 s.laid(area, view, content);
@@ -1880,8 +1908,7 @@ mod tests {
                     let n = spot.node.get() as usize - 10;
                     let text = self.text(n, size);
                     let line = spot.at.within(text.height(), Some(&text));
-                    let is_boxed = self.most.is_some() && n >= 2;
-                    let top = match is_boxed && area == AreaId::Page {
+                    let top = match self.is_boxed(*spot) && area == AreaId::Page {
                         true => at.y + tops[n] - s.down(boxed),
                         false => tops[n],
                     };
@@ -2443,5 +2470,38 @@ mod tests {
         // A page that was started again may have other nodes: none of its lines is known any more.
         stayed.restarted();
         assert_eq!(stayed.spot(page), None);
+    }
+
+    /// The history says nothing of where a container was scrolled to.
+    #[test]
+    fn a_line_left_in_a_container_is_gone_back_to_in_it() {
+        let texts = Texts {
+            above: 100,
+            letters: vec![900, 3, 1_500, 77, 2_000, 800],
+            most: Some(400),
+        };
+        let page = AreaId::Page;
+        let mut left = scrolled(&texts, 640 + 100);
+        left.wheel(&[AreaId::Node(id(7))], (px(0), px(700)));
+        texts.frame(&mut left, at(100));
+        let (anchor, line) = (left.anchor(), left.spot(page).unwrap());
+        for percent in [150, 50, 200] {
+            let mut back = Scrolls::new();
+            back.resize(at(percent));
+            back.restore(anchor);
+            back.restore_spot(line);
+            back.sync(&tree(CONTAINER), &NONE, true);
+            // Then it is as any other page.
+            for size in [at(percent), at(90), at(100)] {
+                texts.frame(&mut back, size);
+                let (seen, room) = in_container(&texts, &back, size, line);
+                assert!(
+                    seen.start >= -ROUNDED && seen.end <= room + ROUNDED,
+                    "{percent}, {size}: {seen:?} of {room:?}"
+                );
+                let y = texts.container(size).y + seen.start - back.offset(page);
+                assert!(near(y, line.y), "{percent}, {size}: {y:?}");
+            }
+        }
     }
 }

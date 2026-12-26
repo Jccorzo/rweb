@@ -632,6 +632,46 @@ async fn a_page_left_at_another_size_is_gone_back_to_at_the_line_it_was_left_at(
     assert_eq!((is.block, is.offset), (was.block, was.offset));
 }
 
+/// The history says nothing of where a container was scrolled to: it shows the line the page is gone back to at.
+#[gpui_kit::test]
+async fn a_page_left_in_a_container_is_gone_back_to_there(cx: &mut TestAppContext) {
+    for percent in [100, 110, 90, 200] {
+        let (h, server, tab) = open_page(cx, &long_container()).await;
+        resize(&h, cx, 800., 600.);
+        // It was read on in, and 100 of its 300 pixels are above the view.
+        wheel(&h, cx, tab, Some("scroll"), 700.);
+        let area = in_square(&h, cx, tab, |s, _| s.find("page").bounds());
+        let top = place(&h, cx, tab, "scroll").top() - area.top();
+        wheel(&h, cx, tab, None, f32::from(top) + 100.);
+        let line = first_words(&h, cx, tab)[0].expect("a line in view");
+        assert!(LONG.contains(&line.0), "{line:?}");
+        server.answer("/b", scripted::Answer::frames(&doc_bytes("/b", "B")));
+        go(&h, cx, "/b");
+        h.ready(cx).await;
+        set(&h, cx, tab, percent);
+        long_container().serve(&server, "/page");
+        h.press(cx, "secondary-[", 1);
+        h.until(cx, "the page", |w, _| w.page_scroll().is_some())
+            .await;
+        drawn(&h, cx);
+        let container = place(&h, cx, tab, "scroll");
+        let view = area.intersect(&container);
+        assert!(
+            view.size.height > px(0.),
+            "{percent}: {container:?} is out of {area:?}"
+        );
+        if percent == 100 {
+            // How far it was scrolled says all, and what is there now may be something else.
+            assert!(near(container.top(), area.top() - px(100.)));
+            continue;
+        }
+        let (words, _) = words_at(&h, cx, tab);
+        let (_, at) = words.iter().find(|(n, _)| *n == line.0).unwrap();
+        assert!(near(at.top() - area.top(), line.1), "{percent}: {at:?}");
+        assert!(at.top() >= view.top() - px(1.) && at.bottom() <= view.bottom() + px(1.));
+    }
+}
+
 /// The sizes at which it is looked where things are: one smaller and one larger.
 const LOOKED_AT: [u16; 2] = [67, 175];
 
