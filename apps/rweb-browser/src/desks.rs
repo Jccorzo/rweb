@@ -77,7 +77,7 @@ use crate::bsp::{
 use crate::tab::PageLink;
 use crate::web::TabKey;
 
-pub use described::{Described, DescribedDesk, DescribedTab, MAX_DESCRIBED};
+pub use described::{Described, DescribedDesk, DescribedTab, MAX_DESCRIBED, TextOf};
 
 /// How many desks a window starts with.
 pub const DEFAULT_DESKS: usize = 3;

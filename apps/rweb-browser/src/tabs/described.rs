@@ -8,15 +8,15 @@
 //! if somebody were, and nothing is opened ahead for one.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use rweb_flow::fenwick::ScrollAnchor;
 use rweb_runtime::PageId;
 
 use super::Tabs;
-use super::looked_for::LookedFor;
 use crate::ai::AiConversation;
-use crate::desks::{Described, Desk};
-use crate::history::{History, Place};
+use crate::desks::{Described, Desk, MAX_DESCRIBED, MAX_DESKS, TextOf};
+use crate::history::History;
 use crate::providers::{ProviderId, ProviderRegistry, ProviderSpec};
 use crate::tab::BrowserTab;
 use crate::web::TabKey;
@@ -49,62 +49,84 @@ pub enum Holds {
 impl Tabs {
     /// What is worth keeping of the tabs. `now` says which page of its runtime tab a tab shows, and where
     /// that is scrolled to now, if the window has it on a surface that scrolls: the history knows only where
-    /// it was when the tab went on from there. It copies no history, so a window can ask on each frame.
+    /// it was when the tab went on from there. It copies no history, and what follows from one is worked out
+    /// again only when that changed, so a window can ask on each frame.
     ///
     /// A conversation that was told of a tab the user locked is not among them. What is said in it, by the user
-    /// too, can say what that tab does, and another window would not know that it is off limits
-    /// ([`Tabs::is_off_limits`]).
+    /// too, can say what that tab does ([`Tabs::is_off_limits`]).
     pub fn described(
         &self,
         now: &dyn Fn(TabKey) -> Option<(PageId, ScrollAnchor)>,
     ) -> Described<Holds> {
-        let mut described = self.desks.described();
-        self.say_whose_text(&mut described);
+        let (mut keys, mut told_of) = (Vec::new(), Vec::new());
         // Both go through the tabs desk by desk, in the bar's order.
         let mut pages = self.pages.iter().flatten();
-        described.pick(|tab| {
+        let mut described = self.desks.described().pick(|tab| {
             let page = pages.next()?;
-            if let Some(conversation) = page.conversation() {
-                let told_of = conversation.squares();
-                if told_of.into_iter().any(|tab| self.desks.is_locked(tab)) {
-                    return None;
-                }
-                return Some(Holds::Conversation {
+            let of = page.conversation().map(AiConversation::squares);
+            let of = of.unwrap_or_default();
+            if of.iter().any(|tab| self.desks.is_locked(*tab)) {
+                return None;
+            }
+            let holds = match page.conversation() {
+                Some(conversation) => Holds::Conversation {
                     service: conversation.provider(),
                     question: conversation.first_words().map(str::to_owned),
-                });
-            }
-            if page.address().is_none() {
-                return Some(Holds::Nothing);
-            }
-            let place = |(page_id, anchor)| Some((page.entry_shown(page_id)?, anchor));
-            Some(Holds::Page {
-                history: page.history().clone(),
-                now: now(tab).and_then(place),
-                title: page.own_title(),
-            })
-        })
+                },
+                None if page.address().is_none() => Holds::Nothing,
+                None => {
+                    let place = |(page_id, anchor)| Some((page.entry_to_keep(page_id)?, anchor));
+                    Holds::Page {
+                        history: page.history().clone(),
+                        now: now(tab).and_then(place),
+                        title: page.kept_title(),
+                    }
+                }
+            };
+            keys.push(tab);
+            told_of.push(of);
+            Some(holds)
+        });
+        self.say_whose_text(&mut described, &keys, &told_of);
+        described
     }
 
-    /// Says of each tab that is `described` whose text is in it: of those that have the results for a passage
-    /// anywhere in their history ([`Tabs::is_off_limits`]), as the user can go back to them. Where such a
-    /// passage is from a tab that is locked and is not described, since it was closed, the results are locked.
-    fn say_whose_text(&self, described: &mut Described<TabKey>) {
-        if self.looked_for.is_empty() {
+    /// Says of each tab that is `described` what of it has text of which tabs ([`Tabs::is_off_limits`]): the
+    /// results for a passage, anywhere in its history, as the user can go back to them, and a conversation
+    /// with its question. `keys` are their keys, and `told_of` is of which tabs a conversation was told. Where
+    /// such a passage is from a tab that is locked and is not described, since it was closed, the tab with
+    /// the results is locked.
+    fn say_whose_text(
+        &self,
+        described: &mut Described<Holds>,
+        keys: &[TabKey],
+        told_of: &[BTreeSet<TabKey>],
+    ) {
+        if self.looked_for.is_empty() && told_of.iter().all(BTreeSet::is_empty) {
             return;
         }
-        let keys = described.tabs().map(|tab| tab.holds).zip(0..);
-        let numbers: BTreeMap<TabKey, usize> = keys.collect();
+        let mut whose = self.whose.borrow_mut();
+        whose.look(&self.looked_for, &self.desks, keys);
         let tabs = described.desks.iter_mut().flat_map(|desk| &mut desk.tabs);
-        for (tab, page) in tabs.zip(self.pages.iter().flatten()) {
-            let entries = page.history().entries().iter();
-            let of = entries.flat_map(|entry| self.looked_for.squares(&entry.address));
-            let of: BTreeSet<TabKey> = of.map(|of| self.desks.by_now(of)).collect();
-            let number = |of: &TabKey| numbers.get(of).copied();
-            let is_gone = |of: &TabKey| number(of).is_none() && self.desks.is_locked(*of);
-            tab.locked |= of.iter().any(is_gone);
-            let of = of.iter().filter(|of| **of != tab.holds);
-            tab.text_of = of.filter_map(number).collect();
+        for ((tab, key), told_of) in tabs.zip(keys).zip(told_of) {
+            match &tab.holds {
+                Holds::Page { history, .. } => {
+                    let (text_of, is_locked) =
+                        whose.text_in(*key, history, &self.looked_for, &self.desks);
+                    tab.text_of = text_of;
+                    tab.locked |= is_locked;
+                }
+                Holds::Conversation {
+                    question: Some(_), ..
+                } if !told_of.is_empty() => {
+                    let tabs = Arc::new(whose.numbers_of(told_of, &self.desks));
+                    let text_of = TextOf { page: 0, tabs };
+                    tab.text_of = vec![text_of];
+                    tab.text_of.retain(|of| !of.tabs.is_empty());
+                }
+                // Without a question a conversation says nothing of them.
+                Holds::Conversation { .. } | Holds::Nothing => {}
+            }
         }
     }
 
@@ -113,13 +135,11 @@ impl Tabs {
     /// `registry` does not offer is left out, and what else makes no sense as
     /// [`crate::desks::Desks::have_again`] says.
     ///
-    /// What is described as the results for a passage is off limits with the tab that is from, as it was: what
-    /// they are for is in their address. Where no search of `registry` has such results, nothing would say so
-    /// any more, and they are locked if that tab is.
-    pub fn have_again(&mut self, mut described: Described<Holds>, registry: &ProviderRegistry) {
-        let passages = take_passages(&mut described, registry);
+    /// What has text of other tabs is off limits with these, as it was. Of the results for a passage it is the
+    /// passage that has it: what they are for is in their address. Where no search of `registry` has such
+    /// results, it is the page at that very address.
+    pub fn have_again(&mut self, described: Described<Holds>, registry: &ProviderRegistry) {
         let blank = || BrowserTab::with_web(self.runtime.clone(), self.web.clone());
-        let mut numbers = 0..;
         let page_of = |holds| match holds {
             Holds::Nothing => Some(blank()),
             Holds::Page {
@@ -137,9 +157,26 @@ impl Tabs {
                 Some(page)
             }
         };
-        let described = described.pick(|holds| numbers.next().zip(page_of(holds)));
+        // There is no room for more on the desks. What has text of one that is over is to know.
+        let on_desks = described.desks.iter().take(MAX_DESKS);
+        let on_desks: usize = on_desks.map(|desk| desk.tabs.len()).sum();
+        let mut room = 0..on_desks.min(MAX_DESCRIBED);
+        let described = described.pick(|holds| room.next().and_then(|_| page_of(holds)));
+        let mut results = Vec::new();
+        let mut told = Vec::new();
+        for (number, tab) in described.tabs().enumerate() {
+            for TextOf { page, tabs } in &tab.text_of {
+                let entry = tab.holds.history().entries().get(*page);
+                match entry {
+                    Some(entry) => results.push((entry.address.clone(), tabs.clone())),
+                    None => told.push((number, tabs.clone())),
+                }
+            }
+        }
+        let mut numbers = 0..;
+        let described = described.pick(|page| numbers.next().zip(Some(page)));
         let there = self.desks.have_again(described, || (usize::MAX, blank()));
-        // The key each tab has now. The passages are of these.
+        // The key each tab has now, by its number.
         let mut keys = BTreeMap::new();
         let mut number_of = |desk: Vec<(usize, BrowserTab)>, tabs: &Desk| {
             let pages = desk.into_iter().zip(tabs.tabs());
@@ -152,38 +189,21 @@ impl Tabs {
         // The pages there were are closed with this.
         let desks = there.into_iter().zip(self.desks.all());
         self.pages = desks.map(|(desk, tabs)| number_of(desk, tabs)).collect();
-        self.looked_for = LookedFor::default();
-        for (query, of) in passages {
-            let of = of.iter().filter_map(|of| keys.get(of).copied()).collect();
-            self.looked_for.keep(query, of, registry);
+        let squares = |tabs: &[usize]| -> BTreeSet<TabKey> {
+            tabs.iter().filter_map(|of| keys.get(of).copied()).collect()
+        };
+        (self.looked_for, self.whose) = Default::default();
+        let results = results.iter();
+        let results = results.map(|(address, tabs)| (address.clone(), squares(tabs)));
+        self.looked_for.keep_results(results, registry);
+        for (number, tabs) in told {
+            let tab = keys.get(&number).and_then(|key| self.tab_mut(*key));
+            if let Some(conversation) = tab.and_then(BrowserTab::conversation_mut) {
+                conversation.was_told_of(squares(&tabs));
+            }
         }
         self.follow_the_desks();
     }
-}
-
-/// The passages for which the tabs that are `described` have the results, each with the numbers of the tabs it
-/// is from. A tab that has none though it is said to is locked, if one of these tabs is.
-fn take_passages(
-    described: &mut Described<Holds>,
-    registry: &ProviderRegistry,
-) -> Vec<(String, Vec<usize>)> {
-    let locked: Vec<bool> = described.tabs().map(|tab| tab.locked).collect();
-    let mut passages = Vec::new();
-    for tab in described.desks.iter_mut().flat_map(|desk| &mut desk.tabs) {
-        let Holds::Page { history, .. } = &tab.holds else {
-            continue;
-        };
-        if tab.text_of.is_empty() {
-            continue;
-        }
-        let entries = history.entries().iter();
-        let results = entries.filter_map(|entry| registry.search_of(&entry.address));
-        let before = passages.len();
-        passages.extend(results.map(|(_, query)| (query, tab.text_of.clone())));
-        let is_locked = |of: &usize| locked.get(*of) == Some(&true);
-        tab.locked |= passages.len() == before && tab.text_of.iter().any(is_locked);
-    }
-    passages
 }
 
 /// `history` as the run of the browser that had it left it: with the place of each page, `now` for the entry
@@ -192,8 +212,8 @@ fn left(history: &History, now: Option<(usize, ScrollAnchor)>) -> History {
     let entries = history.entries().iter().enumerate();
     let pages = entries.map(|(at, entry)| {
         let now = now.filter(|(of, _)| *of == at);
-        let now = now.map(|(_, anchor)| Place::Document(anchor));
-        (entry.address.clone(), now.or(entry.place()))
+        let (address, place) = entry.kept(now.map(|(_, anchor)| anchor));
+        (address.clone(), place)
     });
     History::earlier(pages, history.cursor().unwrap_or(0))
 }
@@ -216,6 +236,7 @@ mod tests {
     use crate::ai::{AiPrompt, AiTurn, EXPLAIN, PromptSource};
     use crate::bsp::BspNode;
     use crate::desks::{DescribedDesk, DescribedTab, StageMove};
+    use crate::history::Place;
     use crate::providers::{LaunchTarget, Secret, SecretLookup, vars};
     use crate::session::{from_text, to_text};
     use crate::tabs::{ChipState, Elsewhere, Offer};
@@ -536,6 +557,16 @@ mod tests {
         *results
     }
 
+    /// Which pages of each tab have text of which tabs.
+    fn whose(tabs: &Tabs) -> Vec<Vec<(usize, Vec<usize>)>> {
+        let described = tabs.described(&nowhere);
+        let of = |tab: &DescribedTab<Holds>| {
+            let of = tab.text_of.iter();
+            of.map(|of| (of.page, of.tabs.to_vec())).collect()
+        };
+        described.tabs().map(of).collect()
+    }
+
     #[test]
     fn the_results_for_a_passage_are_locked_with_its_tab_in_another_window_too() {
         let registry = ProviderRegistry::default();
@@ -551,11 +582,7 @@ mod tests {
         };
         let _nav = tabs.tab_mut(typed).unwrap().open(own);
         let _nav = tabs.tab_mut(results).unwrap().open(at("https://a.test/on"));
-        let whose = |tabs: &Tabs| -> Vec<Vec<usize>> {
-            let described = tabs.described(&nowhere);
-            described.tabs().map(|tab| tab.text_of.clone()).collect()
-        };
-        assert_eq!(whose(&tabs), [vec![], vec![], vec![0]]);
+        assert_eq!(whose(&tabs), [vec![], vec![], vec![(0, vec![0])]]);
         let _nav = tabs.tab_mut(results).unwrap().back();
 
         // As the file has it.
@@ -571,13 +598,13 @@ mod tests {
         assert_eq!(off_limits(&again), [true, false, true]);
         assert!(!again.desks().is_locked(results), "that is the square's");
         // It goes on from window to window, and by the key a tab has when it was closed and had again.
-        assert_eq!(whose(&again), [vec![], vec![], vec![0]]);
+        assert_eq!(whose(&again), [vec![], vec![], vec![(0, vec![0])]]);
         again.apply(StageMove::ToggleLock(square)).unwrap();
         again.apply(StageMove::Close(square)).unwrap();
         assert!(whose(&again).iter().all(Vec::is_empty), "it was not locked");
         assert!(again.described(&nowhere).tabs().all(|tab| !tab.locked));
         again.apply(again.to_reopen().unwrap()).unwrap();
-        assert_eq!(whose(&again), [vec![], vec![], vec![0]]);
+        assert_eq!(whose(&again), [vec![], vec![], vec![(0, vec![0])]]);
     }
 
     #[test]
@@ -600,27 +627,417 @@ mod tests {
         // It was closed.
         tabs.apply(StageMove::Close(2)).unwrap();
         assert_eq!(locks(&tabs.described(&nowhere)), [false, true]);
+    }
 
-        // The search was the user's own, and is not there the next time.
+    /// The searches of a browser that has one of the user's own beside the others.
+    fn with_own_search() -> ProviderRegistry {
         let own =
             |name: &str| (name == vars::SEARCH_URL).then(|| "https://find.test/?q={q}".into());
-        let own = ProviderRegistry::configured(&own).unwrap();
-        for is_locked in [false, true] {
-            let mut tabs = net.started(one_desk(vec![a_page(), a_page()]));
-            look_for(&mut tabs, 2, "the winter offer", &own);
-            if is_locked {
-                tabs.apply(StageMove::ToggleLock(2)).unwrap();
-            }
-            let described = tabs.described(&nowhere);
-            let mut same = net.tabs();
-            same.have_again(described.clone(), &own);
-            assert_eq!(locks(&same.described(&nowhere)), [is_locked, false, false]);
-            assert_eq!(same.is_off_limits(4), is_locked);
-            let without = net.started(described);
-            let locked = locks(&without.described(&nowhere));
-            assert_eq!(locked, [is_locked, false, is_locked]);
+        ProviderRegistry::configured(&own).unwrap()
+    }
+
+    #[test]
+    fn the_results_of_a_search_that_is_gone_are_known_by_their_address() {
+        let (own, without) = (with_own_search(), ProviderRegistry::default());
+        let net = Net::default();
+        let a_page = || page(went(&[("/1", None)]), None);
+        let mut tabs = net.started(one_desk(vec![a_page(), a_page()]));
+        let [square, typed] = [2, 3];
+        let results = look_for(&mut tabs, square, "the winter offer", &own);
+        // Another search of the user's in the same tab, which is still there, changes nothing.
+        let tide = without.target(without.search(), "high tide").unwrap();
+        let LaunchTarget::Results(tide) = tide else {
+            panic!("a search");
+        };
+        let _nav = tabs.tab_mut(results).unwrap().open(tide.clone());
+        let _nav = tabs.tab_mut(typed).unwrap().open(tide);
+        assert_eq!(whose(&tabs), [vec![], vec![], vec![(0, vec![0])]]);
+        let _nav = tabs.tab_mut(results).unwrap().back();
+
+        // Whenever the user locks the tab, in one start after the other, with the search and without it.
+        for services in [&without, &without, &own, &without, &own] {
+            let text = to_text(&tabs.described(&nowhere));
+            tabs = net.tabs();
+            tabs.have_again(from_text(text.as_bytes()).unwrap(), services);
+            assert_eq!(to_text(&tabs.described(&nowhere)), text);
+            let ids: Vec<_> = tabs.ids().collect();
+            let off_limits = |tabs: &Tabs| -> Vec<bool> {
+                ids.iter().map(|tab| tabs.is_off_limits(*tab)).collect()
+            };
+            assert_eq!(off_limits(&tabs), [false; 3]);
+            tabs.apply(StageMove::ToggleLock(ids[0])).unwrap();
+            assert_eq!(off_limits(&tabs), [true, false, true]);
+            assert!(
+                !tabs.desks().is_locked(ids[2]),
+                "nothing has to be locked for it"
+            );
+            tabs.apply(StageMove::ToggleLock(ids[0])).unwrap();
         }
     }
+
+    #[test]
+    fn what_has_text_of_a_locked_tab_there_is_no_room_for_is_locked() {
+        // The locked tab is on the desk after the last one there can be.
+        let mut results = tab(page(went(&[("/1", None)]), None));
+        let tabs = Arc::new(vec![1, 2]);
+        results.text_of = vec![TextOf { page: 0, tabs }];
+        let mut over = tab(Holds::Nothing);
+        over.locked = true;
+        let mut desks = vec![desk(vec![results, tab(Holds::Nothing)], 1)];
+        desks.resize(MAX_DESKS, desk(Vec::new(), 0));
+        for is_over in [false, true] {
+            desks.truncate(MAX_DESKS - 1);
+            desks.extend(is_over.then(|| desk(Vec::new(), 0)));
+            desks.push(desk(vec![over.clone()], 0));
+            let desks = desks.clone();
+            let tabs = Net::default().started(Described { desks, front: 0 });
+            let described = tabs.described(&nowhere);
+            let results = &described.desks[0].tabs[0];
+            assert_eq!(
+                (results.locked, described.len()),
+                (is_over, 3 - usize::from(is_over))
+            );
+            assert!(tabs.is_off_limits(2));
+        }
+    }
+
+    #[test]
+    fn what_else_was_looked_for_is_not_tied_to_the_tab_of_a_passage() {
+        let registry = ProviderRegistry::default();
+        let search = |tabs: &mut Tabs, tab: TabKey, words: &str| {
+            let target = registry.target(registry.search(), words).unwrap();
+            let LaunchTarget::Results(address) = target else {
+                panic!("a search");
+            };
+            let _nav = tabs.tab_mut(tab).unwrap().open(address);
+        };
+        let net = Net::default();
+        let a_page = || page(went(&[("/1", None)]), None);
+        let mut tabs = net.started(one_desk(vec![a_page(), a_page(), a_page()]));
+        // In the tab with the results the user looks for something of their own, and for that and something
+        // else in tabs that have nothing to do with it.
+        let results = look_for(&mut tabs, 2, "the winter offer", &registry);
+        search(&mut tabs, results, "weather");
+        search(&mut tabs, 3, "weather");
+        search(&mut tabs, 3, "trains");
+        search(&mut tabs, 4, "trains");
+        let _nav = tabs.tab_mut(3).unwrap().back();
+        tabs.apply(StageMove::ToggleLock(2)).unwrap();
+        let before = whose(&tabs);
+        assert_eq!(before, [vec![], vec![], vec![], vec![(0, vec![0])]]);
+        for _ in 0..3 {
+            tabs = net.started(tabs.described(&nowhere));
+            assert_eq!(whose(&tabs), before);
+            let off_limits: Vec<_> = tabs.ids().map(|tab| tabs.is_off_limits(tab)).collect();
+            assert_eq!(off_limits, [true, false, false, false]);
+        }
+        // To look for the passage itself is another thing.
+        let ids: Vec<_> = tabs.ids().collect();
+        search(&mut tabs, ids[2], "the winter offer");
+        assert!(tabs.is_off_limits(ids[2]));
+        let there = vec![(2, vec![0])];
+        assert_eq!(whose(&tabs), [vec![], vec![], there, vec![(0, vec![0])]]);
+    }
+
+    /// What goes of the square of tab `of` with a question in tab `reader`.
+    fn state(tabs: &Tabs, reader: TabKey, of: TabKey) -> ChipState {
+        let chips = tabs.chips(reader, &[]);
+        chips.iter().find(|chip| chip.tab == of).unwrap().state
+    }
+
+    #[test]
+    fn a_conversation_is_off_limits_with_what_it_was_told_of_in_an_earlier_window() {
+        let net = Net::default();
+        let a_page = || page(went(&[("/1", None)]), None);
+        let asks = |service| Holds::Conversation {
+            service,
+            question: None,
+        };
+        let all = vec![
+            a_page(),
+            asks(ProviderId::Claude),
+            asks(ProviderId::Local),
+            asks(ProviderId::Claude),
+        ];
+        let mut tabs = net.started(one_desk(all));
+        let about = |square| PromptSource {
+            text: "hidden-text".into(),
+            squares: [square].into(),
+            told: [crate::ai::Piece::page(square, "https://hidden.test/")].into(),
+            ..PromptSource::default()
+        };
+        ask(&mut tabs, 3, AiPrompt::new("Why so low?").about(about(2)));
+        // Of the browser's own words there is no question, which could say something of it.
+        ask(&mut tabs, 5, AiPrompt::new(EXPLAIN).about(about(2)));
+        let (none, first) = (vec![], vec![(0, vec![0])]);
+        let expected = [none.clone(), first.clone(), none.clone(), none.clone()];
+        for run in 0..4 {
+            assert_eq!(whose(&tabs), expected, "{run}");
+            let text = to_text(&tabs.described(&nowhere));
+            assert!(!text.contains("hidden"), "{text}");
+            tabs = net.started(from_text(text.as_bytes()).unwrap());
+            assert_eq!(to_text(&tabs.described(&nowhere)), text);
+            let [square, told, other, blank] = tabs.ids().collect::<Vec<_>>()[..] else {
+                panic!("four tabs");
+            };
+            // It goes on so once something is asked in it.
+            if run == 2 {
+                ask(&mut tabs, told, AiPrompt::new("And now?"));
+            }
+            let is_locked = |tabs: &Tabs| [told, other, blank].map(|tab| tabs.is_off_limits(tab));
+            assert_eq!(is_locked(&tabs), [false; 3]);
+            tabs.apply(StageMove::ToggleLock(square)).unwrap();
+            assert_eq!(is_locked(&tabs), [true, false, false]);
+            assert_eq!(tabs.described(&nowhere).len(), 3, "it is not among them");
+            assert_eq!(state(&tabs, other, told), ChipState::Locked);
+            // Also by the key the tab has when it was closed and had again.
+            tabs.apply(StageMove::Close(square)).unwrap();
+            assert_eq!(is_locked(&tabs), [true, false, false]);
+            tabs.apply(tabs.to_reopen().unwrap()).unwrap();
+            let square = tabs.ids().next().unwrap();
+            tabs.apply(StageMove::ToggleLock(square)).unwrap();
+            assert_eq!(is_locked(&tabs), [false; 3]);
+            let of = tabs.tab(told).unwrap().conversation().unwrap().squares();
+            assert_eq!(of, [square].into());
+        }
+        assert_eq!(whose(&tabs), expected);
+    }
+
+    #[test]
+    fn a_conversation_that_was_told_of_a_tab_before_is_asked_and_told_of_as_any_other() {
+        let net = Net::default();
+        let a_page = || page(went(&[("/1", None)]), None);
+        let mut told = tab(talk(ProviderId::Claude, "Why so low?"));
+        let tabs = Arc::new(vec![0]);
+        told.text_of = vec![TextOf { page: 0, tabs }];
+        let [other, away] = [ProviderId::Local, ProviderId::Gemini].map(|id| tab(talk(id, "Who?")));
+        let there = vec![tab(a_page()), told, other, away];
+        let mut tabs = net.started(Described {
+            desks: vec![desk(there, 4)],
+            front: 0,
+        });
+        let [square, told, other, away] = [2, 3, 4, 5];
+        // What its own service is asked goes by what is told now: nothing of a tab that is locked.
+        tabs.apply(StageMove::ToggleLock(square)).unwrap();
+        ask(&mut tabs, told, AiPrompt::new("Why so low?"));
+        // Another service gets what is said there, once it may.
+        assert_eq!(state(&tabs, other, told), ChipState::Locked);
+        tabs.apply(StageMove::ToggleLock(square)).unwrap();
+        assert_eq!(state(&tabs, other, told), ChipState::Goes);
+        // Over the internet it does when the user picks it: that is all there is to pick.
+        assert_eq!(state(&tabs, away, told), ChipState::Unpicked);
+        let chips = tabs.chips(away, &[]);
+        let chip = chips.iter().find(|chip| chip.tab == told).unwrap();
+        tabs.press_chip(away, chip);
+        assert_eq!(state(&tabs, away, told), ChipState::Goes);
+        let (reader, left_out) = (other, square);
+        let leave_out = StageMove::ToggleContext {
+            reader,
+            square: left_out,
+        };
+        tabs.apply(leave_out.clone()).unwrap();
+        assert_eq!(state(&tabs, other, told), ChipState::HoldsMuted);
+        tabs.apply(leave_out).unwrap();
+        assert!(tabs.follow_up(other, "What is it about?", &NoKeys).is_ok());
+        let asked = tabs.tab(other).unwrap().conversation().unwrap();
+        let [AiTurn::Question(asked)] = asked.turns() else {
+            panic!("a question");
+        };
+        assert_eq!(asked.sources.len(), 1);
+        assert!(asked.sources[0].text.contains("Why so low?"));
+        // And so that one was told of the tab too.
+        let squares = tabs.tab(other).unwrap().conversation().unwrap().squares();
+        assert_eq!(squares, BTreeSet::from([square, told]));
+    }
+
+    /// What has text of which tabs in `tabs`, of those that are described: each by its place, and by the
+    /// number the tab `tab` has there. A conversation has no page.
+    type Relations = BTreeSet<(TabKey, Option<usize>, TabKey)>;
+
+    /// The relations of the tabs `described`, with each tab as `now` says.
+    fn relations(tabs: &Tabs, now: &BTreeMap<TabKey, TabKey>) -> Relations {
+        let mut all = Relations::new();
+        for (tab, called) in now {
+            let page = tabs.tab(*tab).unwrap();
+            let mut has = |page, of: BTreeSet<TabKey>| {
+                let of = of.into_iter().map(|of| tabs.desks().by_now(of));
+                let of = of.filter_map(|of| now.get(&of));
+                all.extend(of.map(|of| (*called, page, *of)));
+            };
+            match page.conversation() {
+                Some(told) if told.began_with().is_some() => has(None, told.squares()),
+                Some(_) => {}
+                None => {
+                    for (n, entry) in page.history().entries().iter().enumerate() {
+                        has(Some(n), tabs.looked_for.squares(&entry.address).collect());
+                    }
+                }
+            }
+        }
+        all
+    }
+
+    /// A window whose user does anything, is closed and opened again, with the search of their own and
+    /// without it, over and over.
+    #[test]
+    fn whatever_the_user_does_each_window_goes_on_from_the_one_before() {
+        let services = [with_own_search(), ProviderRegistry::default()];
+        let words = ["the winter offer", "weather", "trains", "a hat"];
+        let (mut related, mut locked, mut told) = (0, 0, 0);
+        for seed in 1..=WALKS {
+            let mut state = seed;
+            let mut any = |n: usize| {
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                (state >> 33) as usize % n
+            };
+            let net = Net::default();
+            let mut tabs = net.tabs();
+            let mut with = 0;
+            for _ in 0..8 {
+                let registry = &services[with];
+                for _ in 0..any(14) {
+                    let ids: Vec<_> = tabs.desks().current().tabs().collect();
+                    let tab = ids[any(ids.len())];
+                    let is_talk = tabs.tab(tab).unwrap().conversation().is_some();
+                    let word = words[any(words.len())];
+                    match any(12) {
+                        0 => drop(tabs.apply(StageMove::Open { beside: None })),
+                        1 => drop(tabs.apply(StageMove::ToggleLock(tab))),
+                        2 => drop(tabs.apply(StageMove::Close(tab))),
+                        3 => drop(tabs.to_reopen().map(|back| tabs.apply(back))),
+                        4 => drop(tabs.apply(StageMove::SwitchDesk(any(3)))),
+                        5 => {
+                            let desk = any(3);
+                            drop(tabs.apply(StageMove::MoveToDesk { tab, desk }));
+                        }
+                        // A passage of what is there, or of what was looked for with one.
+                        6 | 7 => {
+                            let _ = tabs.apply(StageMove::Solo(tab));
+                            let found = tabs.search_passage(tab, || word.to_owned(), registry);
+                            let found = found.ok().and_then(|mut found| found.opens.pop());
+                            if let Some((opened, LaunchTarget::Results(address))) = found {
+                                drop(tabs.tab_mut(opened).unwrap().open(address));
+                            }
+                        }
+                        // The user's own words, with any search.
+                        8 | 9 if !is_talk => {
+                            let searches = registry.specs().filter(|spec| spec.ai().is_none());
+                            let searches: Vec<_> = searches.map(ProviderSpec::id).collect();
+                            let search = searches[any(searches.len())];
+                            if let Ok(LaunchTarget::Results(address)) =
+                                registry.target(search, word)
+                            {
+                                drop(tabs.tab_mut(tab).unwrap().open(address));
+                            }
+                        }
+                        10 if !is_talk => {
+                            let page = tabs.tab_mut(tab).unwrap();
+                            drop(if any(2) == 0 {
+                                page.back()
+                            } else {
+                                page.forward()
+                            });
+                        }
+                        // A conversation that is told of the tab, or asked something more.
+                        _ if is_talk => {
+                            let page = tabs.tab_mut(tab).unwrap().conversation_mut().unwrap();
+                            let _ = page.ask(AiPrompt::new(word), &NoKeys, &|_| false);
+                        }
+                        _ => {
+                            let _ = tabs.apply(StageMove::Solo(tab));
+                            let passage = tabs.passage(tab, || format!("{word}, it says"));
+                            let claude = registry.get(ProviderId::Claude).unwrap().ai();
+                            let opened = tabs.open_ai_beside(Some(tab), claude.unwrap());
+                            if let (Ok(passage), Ok(opened)) = (passage, opened) {
+                                let talk = opened.opens[0].0;
+                                tabs.have_wait(talk, Some(passage));
+                                let _ = tabs.follow_up(talk, word, &NoKeys);
+                            }
+                        }
+                    }
+                }
+
+                let described = tabs.described(&nowhere);
+                let text = to_text(&described);
+                let before = with;
+                with = any(2);
+                let mut again = net.tabs();
+                again.have_again(from_text(text.as_bytes()).unwrap(), &services[with]);
+                // Each tab that is described is there, on its desk and in its place.
+                let is_described = |tab: &TabKey| {
+                    let page = tabs.tab(*tab).unwrap().conversation();
+                    let told_of = page.map(AiConversation::squares).unwrap_or_default();
+                    !told_of.iter().any(|tab| tabs.desks().is_locked(*tab))
+                };
+                let mut now = BTreeMap::new();
+                for (was, is) in tabs.desks().all().iter().zip(again.desks().all()) {
+                    now.extend(was.tabs().filter(is_described).zip(is.tabs()));
+                }
+                assert_eq!(now.len(), described.len(), "{seed}: {text}");
+                let there = again
+                    .ids()
+                    .filter(|tab| again.tab(*tab).unwrap().holds_something());
+                assert_eq!(
+                    there.count(),
+                    crate::session::kept(&described),
+                    "{seed}: {text}"
+                );
+                // Whichever tab is locked next, the same is off limits as before. A search that is there again
+                // knows its other results too, and may say more.
+                let is_there_again = with < before;
+                let [was, is] = [
+                    relations(&tabs, &now),
+                    relations(&again, &now.values().map(|key| (*key, *key)).collect()),
+                ];
+                assert!(was.is_subset(&is), "{seed}: {text}");
+                assert!(was == is || is_there_again, "{seed}: {text}");
+                related += was.len();
+                told += was.iter().filter(|(_, page, _)| page.is_none()).count();
+                // Off limits is what was. More is only what has text of a tab that is locked itself now, since
+                // the user can go back there to text of a locked one that is gone.
+                let is_locked = |tabs: &Tabs, tab: TabKey| tabs.desks().is_locked(tab);
+                let locks = now
+                    .iter()
+                    .filter(|(was, is)| is_locked(&again, **is) && !is_locked(&tabs, **was));
+                let locks: BTreeSet<TabKey> = locks.map(|(_, is)| *is).collect();
+                for (was, here) in &now {
+                    let [was_off, is_off] = [tabs.is_off_limits(*was), again.is_off_limits(*here)];
+                    assert!(!was_off || is_off, "{seed}: {text}");
+                    let of_lock =
+                        |(tab, _, of): &(TabKey, _, TabKey)| tab == here && locks.contains(of);
+                    let is_as_before =
+                        was_off == is_off || locks.contains(here) || is.iter().any(of_lock);
+                    assert!(is_as_before || is_there_again, "{seed}: {text}");
+                    locked += usize::from(was_off);
+                }
+                // The next start is as this one. But where tabs were left out another one is active, or a
+                // blank one is in front, and with a tab that is locked itself now goes a conversation that was
+                // told of it: then soon.
+                let start = |text: &str| {
+                    let mut tabs = net.tabs();
+                    tabs.have_again(from_text(text.as_bytes()).unwrap(), &services[with]);
+                    to_text(&tabs.described(&nowhere))
+                };
+                let there = to_text(&again.described(&nowhere));
+                let is_whole = described.len() == tabs.ids().count() && locks.is_empty();
+                assert!(
+                    there == text || !is_whole || is_there_again,
+                    "{seed}: {text}"
+                );
+                let mut starts = std::iter::successors(Some(there), |text| Some(start(text)));
+                let mut last = starts.next();
+                let is_steady = starts.take(4).any(|text| last.replace(text) == last);
+                assert!(is_steady, "{seed}: {text}");
+                tabs = again;
+            }
+        }
+        assert!(related > WALKS as usize && locked > WALKS as usize && told > WALKS as usize / 4);
+    }
+
+    /// How many windows that goes through.
+    const WALKS: u64 = 100;
 
     #[test]
     fn the_browser_s_own_words_are_no_question_of_the_user_s() {

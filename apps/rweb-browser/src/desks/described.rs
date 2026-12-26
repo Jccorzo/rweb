@@ -1,5 +1,6 @@
 //! What the desks are, said plainly ([`Described`]): which tabs there are, in what order and on which
-//! desk, how each stage is split, which tab is active, what is locked and what each leaves out. That is
+//! desk, how each stage is split, which tab is active, what is locked and what each leaves out. (What of a tab
+//! has text of others is not theirs to say, and stands beside that: [`TextOf`].) That is
 //! what is worth keeping of them when the window goes ([`Desks::described`]), and other desks can be made
 //! of it ([`Desks::have_again`]).
 //!
@@ -11,6 +12,7 @@
 //! open in.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use super::{DEFAULT_DESKS, Desk, Desks, MAX_DESKS, TabMeta};
 use crate::bsp::{BspNode, MAX_STAGE_TILES, SplitAxis};
@@ -49,10 +51,38 @@ pub struct DescribedTab<T> {
     /// The tabs it leaves out ([`crate::desks::TabMeta::muted_context`]), by their number: the tabs of
     /// all desks are counted through, from 0, those of the first desk first.
     pub leaves_out: Vec<usize>,
-    /// The tabs whose text is in what it shows, by their numbers: what was selected there was looked for,
-    /// and these are the results. They are locked with each of these tabs
+    /// What of it has text of other tabs. It is off limits with each of these
     /// ([`crate::tabs::Tabs::is_off_limits`]), of which the desks themselves know nothing.
-    pub text_of: Vec<usize>,
+    pub text_of: Vec<TextOf>,
+}
+
+/// A page that is the results of a search for what was selected in a tab, or a conversation that was told of
+/// one: it has text of that tab.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextOf {
+    /// Which of the pages in the tab's history it is. A conversation is the only one of its tab.
+    pub page: usize,
+    /// The tabs whose text is in it, by their numbers. The same results are in many pages of a window that
+    /// looked for something often: what these have in common is there once.
+    pub tabs: Arc<Vec<usize>>,
+}
+
+impl<T> DescribedTab<T> {
+    /// The same tab with what `f` makes of what is in it, if it makes something.
+    pub fn with<U>(self, f: impl FnOnce(T) -> Option<U>) -> Option<DescribedTab<U>> {
+        Some(DescribedTab {
+            holds: f(self.holds)?,
+            locked: self.locked,
+            leaves_out: self.leaves_out,
+            text_of: self.text_of,
+        })
+    }
+
+    /// The numbers of the tabs whose text is in its page `page`.
+    pub(crate) fn has_text_of(&self, page: usize) -> impl Iterator<Item = usize> + '_ {
+        let of = self.text_of.iter().filter(move |of| of.page == page);
+        of.flat_map(|of| of.tabs.iter().copied())
+    }
 }
 
 impl<T> Described<T> {
@@ -72,10 +102,22 @@ impl<T> Described<T> {
     }
 
     /// The same desks with what `f` makes of what is in each tab, asked in the order of their numbers. A tab
+    /// of which it makes nothing is left out ([`Described::pick_tabs`]).
+    pub fn pick<U>(self, mut f: impl FnMut(T) -> Option<U>) -> Described<U> {
+        self.pick_tabs(|tab| tab.with(&mut f))
+    }
+
+    /// The same desks with what `f` makes of each tab, asked in the order of their numbers. A tab
     /// of which it makes nothing is left out, as if it had been closed: its square goes to the one beside
     /// it, and nothing refers to it any more. What refers to no tab goes too. A tab that has text of a locked
     /// one that is left out is locked itself, for nobody could tell any more why it is to be.
-    pub fn pick<U>(self, mut f: impl FnMut(T) -> Option<U>) -> Described<U> {
+    ///
+    /// What `f` says of other tabs is by the numbers they had, and of the pages that have text of them by the
+    /// history it gives the tab.
+    pub fn pick_tabs<U>(
+        self,
+        mut f: impl FnMut(DescribedTab<T>) -> Option<DescribedTab<U>>,
+    ) -> Described<U> {
         // What each tab is counted as then, and whether it is locked.
         let mut numbers = Vec::with_capacity(self.len());
         let mut locked = Vec::with_capacity(self.len());
@@ -85,17 +127,12 @@ impl<T> Described<T> {
             let mut places = Vec::with_capacity(desk.tabs.len());
             let mut tabs = Vec::with_capacity(desk.tabs.len());
             for tab in desk.tabs {
-                let holds = f(tab.holds);
-                numbers.push(holds.is_some().then_some(count));
                 locked.push(tab.locked);
-                places.push(holds.is_some().then_some(tabs.len()));
-                count += usize::from(holds.is_some());
-                tabs.extend(holds.map(|holds| DescribedTab {
-                    holds,
-                    locked: tab.locked,
-                    leaves_out: tab.leaves_out,
-                    text_of: tab.text_of,
-                }));
+                let made = f(tab);
+                numbers.push(made.is_some().then_some(count));
+                places.push(made.is_some().then_some(tabs.len()));
+                count += usize::from(made.is_some());
+                tabs.extend(made);
             }
             let place = |at: usize| places.get(at).copied().flatten();
             let leaf = |at| place(usize::try_from(at).ok()?).map(|at| at as TabKey);
@@ -107,14 +144,20 @@ impl<T> Described<T> {
         });
         let mut desks: Vec<_> = desks.collect();
         let number = |before: usize| numbers.get(before).copied().flatten();
+        let is_as_before = |before: &usize| number(*before) == Some(*before);
+        let is_gone = |before: &&usize| number(**before).is_none();
+        let is_locked = |before: &usize| locked.get(*before) == Some(&true);
         for tab in desks.iter_mut().flat_map(|desk| &mut desk.tabs) {
-            let is_gone = |before: &&usize| number(**before).is_none();
-            let mut gone = tab.text_of.iter().filter(is_gone);
-            tab.locked |= gone.any(|before| locked.get(*before) == Some(&true));
-            for others in [&mut tab.leaves_out, &mut tab.text_of] {
-                let before = std::mem::take(others).into_iter();
-                *others = before.filter_map(number).collect();
+            let before = std::mem::take(&mut tab.leaves_out).into_iter();
+            tab.leaves_out = before.filter_map(number).collect();
+            for of in &mut tab.text_of {
+                if !of.tabs.iter().all(is_as_before) {
+                    tab.locked |= of.tabs.iter().filter(is_gone).any(is_locked);
+                    let now = of.tabs.iter().filter_map(|before| number(*before));
+                    of.tabs = Arc::new(now.collect());
+                }
             }
+            tab.text_of.retain(|of| !of.tabs.is_empty());
         }
         Described {
             desks,
@@ -124,6 +167,12 @@ impl<T> Described<T> {
 }
 
 impl Desks {
+    /// Every tab there is, and whether it is locked.
+    pub(crate) fn locks(&self) -> impl Iterator<Item = (TabKey, bool)> + '_ {
+        let tabs = self.desks.iter().flat_map(|desk| &desk.tabs);
+        tabs.map(|(key, meta)| (*key, meta.locked))
+    }
+
     /// What they are, with the key of each tab for what is in it. Of more than [`MAX_DESCRIBED`] tabs those
     /// after them are left out ([`Described::pick`]). A tab that was closed is not among those another one
     /// leaves out: it has no number.
@@ -643,7 +692,13 @@ mod tests {
                     holds: (),
                     locked: any(4) == 0,
                     leaves_out: (0..any(4)).map(|_| any(40) as usize).collect(),
-                    text_of: (0..any(3)).map(|_| any(40) as usize).collect(),
+                    text_of: (0..any(3) as usize)
+                        .map(|page| {
+                            let tabs = (0..any(3)).map(|_| any(40) as usize);
+                            let tabs = Arc::new(tabs.collect());
+                            TextOf { page, tabs }
+                        })
+                        .collect(),
                 };
                 let tabs = (0..tabs).map(tab).collect();
                 DescribedDesk { tabs, tree, active }
@@ -661,6 +716,71 @@ mod tests {
             );
             are_had_again(&made);
         }
+    }
+
+    #[test]
+    fn what_has_text_of_a_tab_that_is_left_out_is_locked_if_that_was() {
+        let of = |page, tabs: &[usize]| {
+            let tabs = Arc::new(tabs.to_vec());
+            TextOf { page, tabs }
+        };
+        let mut described = one_desk(5, None);
+        let tabs = &mut described.desks[0].tabs;
+        (tabs[1].locked, tabs[3].locked) = (true, true);
+        tabs[0].text_of = vec![of(0, &[4]), of(2, &[2, 3, 4, usize::MAX])];
+        tabs[2].text_of = vec![of(1, &[1, 2])];
+        tabs[4].text_of = vec![of(0, &[0]), of(1, &[2])];
+        let without = |names: &'static [&'static str]| {
+            let picked = described
+                .clone()
+                .pick(|name| (!names.contains(&name)).then_some(name));
+            let tabs = picked.tabs();
+            tabs.map(|tab| (tab.holds, tab.locked, tab.text_of.clone()))
+                .collect::<Vec<_>>()
+        };
+        // What refers to no tab goes, and what has text of none.
+        let first = vec![of(0, &[4]), of(2, &[2, 3, 4])];
+        let all = [
+            ("a", false, first.clone()),
+            ("b", true, vec![]),
+            ("c", false, vec![of(1, &[1, 2])]),
+            ("d", true, vec![]),
+            ("e", false, vec![of(0, &[0]), of(1, &[2])]),
+        ];
+        assert_eq!(without(&[]), all);
+        assert_eq!(
+            without(&["c", "d"]),
+            [
+                ("a", true, vec![of(0, &[2]), of(2, &[2])]),
+                ("b", true, vec![]),
+                ("e", false, vec![of(0, &[0])]),
+            ]
+        );
+        assert_eq!(without(&["a", "b", "e"])[0], ("c", true, vec![of(1, &[0])]));
+
+        // What is said of a tab instead counts, by the numbers there were. A page that is gone locks nothing.
+        let picked = described.clone().pick_tabs(|mut tab| {
+            tab.text_of.retain(|of| of.page != 2);
+            tab.leaves_out = vec![4];
+            tab.with(|name| (name != "d").then_some(name.len()))
+        });
+        let tabs: Vec<_> = picked.tabs().collect();
+        assert_eq!((tabs[0].holds, tabs[0].locked), (1, false));
+        assert_eq!(tabs[0].text_of, [of(0, &[3])]);
+        assert!(tabs.iter().all(|tab| tab.leaves_out == [3]));
+        // What many pages have in common stays one.
+        let shared = Arc::new(vec![0, 1]);
+        let mut described = one_desk(2, None);
+        for tab in &mut described.desks[0].tabs {
+            let tabs = shared.clone();
+            tab.text_of = vec![TextOf { page: 0, tabs }];
+        }
+        let picked = described.pick(Some);
+        assert!(
+            picked
+                .tabs()
+                .all(|tab| Arc::ptr_eq(&tab.text_of[0].tabs, &shared))
+        );
     }
 
     #[test]

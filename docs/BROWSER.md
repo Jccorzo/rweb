@@ -715,7 +715,9 @@ another origin closes the runtime tab and opens one for the new origin; back ret
 switch. Back and forward within one runtime tab reuse its kept pages with no network; each entry
 remembers which engine showed it and where its page was scrolled, and restores it. Which engine
 shows an entry is decided again on every visit. A navigation that ends somewhere else after the
-server's redirects records where it ended.
+server's redirects records where it ended, except in a page an earlier run of the browser
+[left](#starting). A place is of the page at its address: one that a site leads to from there begins at its
+top.
 
 A navigation started while another is in flight drops the older one: its response, however
 late, changes nothing, whichever engine either went to.
@@ -753,10 +755,17 @@ out. Of a tab its history is there, with the place in every page it was left at,
 where they went.
 
 - **What loads.** The squares of the desk in front, and in a narrow window only those that show. Every other
-  tab waits, and loads when it is on screen for the first time; until then its pill has the title the page
-  gave itself, where it was an HTML page, or the host and path, and nothing is asked of its site. A page is
-  loaded as going back to it is, and scrolled to where it was left, also when it does not come at first and
-  is loaded once more. A locked tab is locked before anything of it loads.
+  tab waits, and loads when it is on screen for the first time; until then nothing is asked of its site. A
+  page is loaded as going back to it is, and scrolled to where it was left, also when it does not come at
+  first and is loaded once more. A pill has the title that an HTML page gave itself, or the host and path,
+  until the page is there, also while it loads and when it does not come. A locked tab is locked before
+  anything of it loads.
+- **Where a site leads elsewhere**, as to the page to sign in at, the tab shows that page from its top, and
+  its header and pill say what is there. The page it was left at is not lost by that: with its place and its
+  title it is what is kept for the next start, however many there are, what is loaded again (`secondary-r`),
+  and where back leads once the user went on from there. That is over when that page comes
+  (`history::Left`). A page that moved for good is therefore asked for at its old address with each start,
+  until the user goes on in that tab.
 - **What does not come back** is all that ran or was typed in a page: its state, what is in its fields, what
   it was allowed. Cookies are [in memory only](#cookies), so a page behind a sign-in asks for that again (a
   web view on macOS [keeps its own](#storage)). Nor do the [closed tabs](#closed-tabs), what a desk
@@ -764,12 +773,19 @@ where they went.
 - **A conversation** comes back as one with the same service in which nothing was asked. Its first question
   is in its field, on one line, and nothing is sent before the user presses Enter. The answers are gone, the
   questions after the first too, and what went with them. One that was told of a tab that is locked, or was
-  when it was closed, does not come back: what was asked in it can say what that tab does.
+  when it was closed, does not come back: what was asked in it can say what that tab does. For the same
+  reason one that does is off limits with the tabs it was told of, as before: when the user locks one of them
+  now, nothing of it goes to another service, and it does not come back the next time.
+- **The results of a search** for a passage that was selected in a tab are off limits with that tab, as
+  before, also when it is locked only now. What they are for is in their address, so that goes for them
+  wherever they are. Where the search is one of the user's own that is not there any more, it goes for the
+  pages at those very addresses, until it is there again.
 - **A window with nothing** but an empty tab has [the composer](#the-composer), as on a first start.
 - **With an address**, that one page shows alone, and nothing is kept of that window. What was kept before
   stays as it is, for the next start without one. The same holds of a smoke run.
 - **Two browsers at once.** The first that is started without an address has the tabs. A second one starts
-  with an empty window, keeps nothing, and says so on the standard error.
+  with an empty window, keeps nothing, and says so on the standard error. It waits up to a second before
+  that, for the first one may just be ending: a browser that is quit and started again at once has its tabs.
 - **To start with an empty window**, remove `session.json` ([below](#storage)) while the browser is not
   running.
 
@@ -1853,31 +1869,36 @@ start](#starting) shows:
 - the desks and which is in front, and of each the tabs in their order, the tree of its squares with their
   sizes, and the active tab;
 - of each tab the addresses of its history, which of them is the current one, where each page was scrolled
-  to, whether it is locked, which tabs it leaves out, and the title that an HTML page gave itself. Where it
-  has the results of a search for a passage, of which tabs that passage is: they are locked with these, as
-  before. If such a tab was closed while it was locked, the results are locked themselves;
-- of a conversation the service and the first question, in the user's words. One that was told of a
-  [locked](#desks-and-the-stage) tab is not there at all.
+  to, whether it is locked, which tabs it leaves out, and the title that an HTML page gave itself;
+- of a page that is the results of a search for a passage, of which tabs that passage is. If one of them was
+  closed while it was locked, nobody could say so any more, and the tab with the results is locked itself;
+- of a conversation the service, the first question, in the user's words, and of which tabs it was told. One
+  that was told of a [locked](#desks-and-the-stage) tab is not there at all.
 
-Nothing else is in it: no answer, no text of a page or passage of one, no other question, nothing that was
-typed and not sent, no cookie, no key. An address is there as it is, with its query, which can hold what
-signs somebody in, and a locked tab is there as any other ([`SECURITY.md`](SECURITY.md#what-was-open)).
+Nothing else is in it: no answer, no text of a page, no other question, nothing that was typed and not sent,
+no cookie, no key. An address is there as it is, with its query. That can hold what signs somebody in, and
+has what was looked for: a passage that was selected and looked for stands, word for word, in the address of
+its results. A locked tab is there as any other ([`SECURITY.md`](SECURITY.md#what-was-open)).
 
 - **Writing.** As the other file: a new one takes its place, for this user alone, about two seconds after a
   change and when the browser quits, and never on the thread that draws the window but then. A change is the
   user's or a page's: a tab, a square, an address, a place a page is scrolled to. If it cannot be written,
-  that is said once on the standard error, the file from before stays whole, and the next change tries
-  again.
+  that is said once on the standard error, the file from before stays whole, and it is tried again. When
+  something else removed the file while the browser runs, or put another in its place, what is open is
+  written there again, at the latest when the browser quits.
 - **Reading.** Once, before the window opens: a regular file of at most 4 MiB. It has a version. What makes
   no sense in it is left out and the rest stands: a tab without an address the browser opens, a square of no
-  tab, a desk past the ninth. A file that cannot be made sense of, or is too large, is as none, with one
-  line on the standard error, and the next change writes over it. One that a newer version of the browser
-  wrote, or that the system did not let it read, is left as it is: the browser starts with an empty window
-  then and keeps nothing.
+  tab, a desk past the ninth. A file that cannot be made sense of is as none, with one line on the standard
+  error, and the next change writes over it. One that may be read another time is left as it is, and the
+  browser starts with an empty window then and keeps nothing: one that a newer version of the browser wrote,
+  or that is larger than this one ever writes, one that the system did not let it read, and a link to a file
+  that is not there, for the disk with it may not be.
 - **Limits.** 4 MiB, 1000 tabs. Of more the entries of the histories go first that are farthest from the
   current one, then the tabs at the end, and the question before the browser quits says how many open again.
 - **One browser at a time** has the file. It holds a lock on an empty file beside it, `session.lock`, which
-  the system lets go when the browser ends, however it does. That file stays.
+  the system lets go when the browser ends, however it does. That file stays. Where it was removed meanwhile
+  a browser has the lock of the one that is there before it writes. If another browser has that, it writes
+  nothing and says so, and the question before it quits says that the tabs may not open again.
 - A browser that is started with an address and a smoke run read and write neither of the two.
 - To start with an empty window, remove `session.json` while the browser is not running.
 

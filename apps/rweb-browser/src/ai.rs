@@ -613,6 +613,8 @@ pub struct AiConversation {
     passage: Option<Passage>,
     /// The question it began with in an earlier run of the browser.
     earlier: Option<String>,
+    /// What it was told of there, or in one before that.
+    told_before: BTreeSet<Piece>,
 }
 
 impl AiConversation {
@@ -626,6 +628,7 @@ impl AiConversation {
             picked: BTreeSet::new(),
             passage: None,
             earlier: None,
+            told_before: BTreeSet::new(),
         }
     }
 
@@ -636,6 +639,14 @@ impl AiConversation {
         let can_be = |q: &String| !seen(q).trim().is_empty() && q.len() <= MAX_TURN_BYTES;
         self.earlier = question.filter(can_be);
         self
+    }
+
+    /// An earlier run of the browser told it text of the tabs that are `squares` in this one: its first
+    /// question can say what they do, so they are among those that keep it from other services
+    /// ([`AiConversation::squares`]). What its own service may be asked does not go by that, for it is told
+    /// nothing of them but what goes with a question now.
+    pub(crate) fn was_told_of(&mut self, squares: impl IntoIterator<Item = u64>) {
+        self.told_before = squares.into_iter().map(Piece::before).collect();
     }
 
     /// The service.
@@ -721,11 +732,12 @@ impl AiConversation {
         self.first().into_iter().flat_map(AiPrompt::told)
     }
 
-    /// The ids of the tabs whose text went with its questions. The questions show some of it and
-    /// the answers can say any of it, so whatever keeps one of these squares from a service keeps
-    /// this conversation from it too ([`crate::synthesis`]).
+    /// The ids of the tabs whose text went with its questions, in this run of the browser and in earlier ones.
+    /// The questions show some of it and the answers can say any of it, so whatever keeps one of these squares
+    /// from a service keeps this conversation from it too ([`crate::synthesis`]).
     pub fn squares(&self) -> BTreeSet<u64> {
-        self.questions().flat_map(told_by).collect()
+        let before = self.told_before.iter().map(Piece::square);
+        self.questions().flat_map(told_by).chain(before).collect()
     }
 
     /// Those of them of which more went than a passage that the user selected.

@@ -14,15 +14,14 @@
 //!       {
 //!         "at": 1,
 //!         "pages": [
-//!           {"address": "https://a.test/x", "block": 12, "offset": 640},
+//!           {"address": "https://a.test/x", "block": 12, "offset": 640, "text_of": [2]},
 //!           {"address": "https://b.test/", "x": 0.0, "y": 812.5}
 //!         ],
 //!         "title": "The B",
 //!         "locked": true,
-//!         "leaves_out": [1],
-//!         "text_of": [2]
+//!         "leaves_out": [1]
 //!       },
-//!       {"service": "claude", "question": "When is high tide?"},
+//!       {"service": "claude", "question": "When is high tide?", "text_of": [0, 2]},
 //!       {}
 //!     ]
 //!   }]
@@ -39,11 +38,13 @@
 //!   HTML page gave itself.
 //! - Of a conversation: the `service`, and its first `question`.
 //! - A tab with neither was nowhere yet.
-//! - Of any tab: whether it is `locked`, which tabs it `leaves_out`, and which it has text of (`text_of`),
-//!   both by their numbers through all desks ([`crate::desks::DescribedTab`]).
+//! - Of any tab: whether it is `locked`, and which tabs it `leaves_out`, by their numbers through all desks
+//!   ([`crate::desks::DescribedTab`]).
+//! - Of a page that is the results for a passage, and of a conversation: the tabs it has text of (`text_of`),
+//!   by their numbers too ([`crate::desks::TextOf`]).
 //!
 //! Nothing else is in it: nothing of what a page shows or was given, no answer, no question but the first
-//! and nothing that went with it.
+//! and nothing that went with it. What was looked for is in the address of its results.
 //!
 //! What is read may be anything. A field that makes no sense is as one that is not there, but for `locked`,
 //! which locks the tab whatever it says except `false`. What is left says what it says; fields nobody knows are
@@ -52,8 +53,10 @@
 //!
 //! The text has at most [`MOST_BYTES`]. What does not fit is left out before it is written ([`fitting`]).
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::ops::Range;
+use std::sync::Arc;
 
 use rweb_flow::fenwick::ScrollAnchor;
 use rweb_flow::units::Lu;
@@ -63,7 +66,7 @@ use serde_json::{Map, Value, json};
 use crate::address::Address;
 use crate::ai::MAX_TURN_BYTES;
 use crate::bsp::{BspNode, MAX_STAGE_TILES, SplitAxis};
-use crate::desks::{Described, DescribedDesk, DescribedTab, MAX_DESCRIBED, MAX_DESKS};
+use crate::desks::{Described, DescribedDesk, DescribedTab, MAX_DESCRIBED, MAX_DESKS, TextOf};
 use crate::history::{Entry, History, Place};
 use crate::providers::ProviderId;
 use crate::tab::shown_title;
@@ -165,7 +168,7 @@ fn nearest(len: usize, at: usize, there: impl Fn(&usize) -> bool) -> Option<usiz
 /// The entry of `history` that is the current one of those that come back.
 fn current(history: &History) -> Option<usize> {
     let entries = history.entries();
-    let there = |n: &usize| comes_back(&entries[*n].address);
+    let there = |n: &usize| comes_back(entries[*n].kept(None).0);
     nearest(entries.len(), history.cursor()?, there)
 }
 
@@ -208,6 +211,7 @@ fn stage_says(tree: &BspNode) -> Value {
 fn tab_says(tab: &DescribedTab<Holds>) -> Value {
     let mut says = Map::new();
     let mut say = |name: &str, value: Value| says.insert(name.to_owned(), value);
+    let text_of = |page| -> BTreeSet<usize> { tab.has_text_of(page).collect() };
     match &tab.holds {
         Holds::Nothing => {}
         Holds::Page {
@@ -216,13 +220,17 @@ fn tab_says(tab: &DescribedTab<Holds>) -> Value {
             title,
         } => {
             let at = current(history);
-            let mut pages = Vec::with_capacity(history.entries().len());
+            let mut pages: Vec<Value> = Vec::with_capacity(history.entries().len());
             for (n, entry) in history.entries().iter().enumerate() {
                 if at == Some(n) {
                     say("at", pages.len().into());
                 }
-                if comes_back(&entry.address) {
-                    pages.push(page_says(entry, place_of(entry, n, *now)));
+                let now = now.filter(|(of, _)| *of == n);
+                let (address, place) = entry.kept(now.map(|(_, anchor)| anchor));
+                if comes_back(address) {
+                    let mut page = page_says(address, place);
+                    say_text_of(&mut page, &text_of(n));
+                    pages.push(page.into());
                 }
             }
             say("pages", pages.into());
@@ -241,41 +249,47 @@ fn tab_says(tab: &DescribedTab<Holds>) -> Value {
     if tab.locked {
         say("locked", true.into());
     }
-    for (name, others) in [("leaves_out", &tab.leaves_out), ("text_of", &tab.text_of)] {
-        if !others.is_empty() {
-            say(name, json!(others));
-        }
+    if !tab.leaves_out.is_empty() {
+        say("leaves_out", json!(tab.leaves_out));
+    }
+    if matches!(tab.holds, Holds::Conversation { .. }) {
+        say_text_of(&mut says, &text_of(0));
     }
     says.into()
 }
 
-/// Where the page of `entry`, the one at `n`, is scrolled to, when one is at a place `now`.
-fn place_of(entry: &Entry, n: usize, now: Option<(usize, ScrollAnchor)>) -> Option<Place> {
-    let now = now.filter(|(of, _)| *of == n);
-    now.map(|(_, anchor)| Place::Document(anchor))
-        .or(entry.place())
+/// Has the page or the conversation that `says` this say which tabs it has text of, if there are some.
+fn say_text_of(says: &mut Map<String, Value>, tabs: &BTreeSet<usize>) {
+    if !tabs.is_empty() {
+        says.insert("text_of".to_owned(), json!(tabs));
+    }
 }
 
-fn page_says(entry: &Entry, place: Option<Place>) -> Value {
-    let address = entry.address.url();
+fn page_says(address: &Address, place: Option<Place>) -> Map<String, Value> {
+    let mut says = Map::new();
+    let mut say = |name: &str, value: Value| says.insert(name.to_owned(), value);
+    say("address", address.url().into());
     match place.filter(is_place) {
-        None => json!({ "address": address }),
+        None => {}
         Some(Place::Document(ScrollAnchor { block, offset })) => {
-            json!({ "address": address, "block": block, "offset": offset.0 })
+            say("block", block.into());
+            say("offset", offset.0.into());
         }
         Some(Place::Web(Scroll { x, y })) => {
             // As exact as a document's place. With all the digits a number can have it might not be read as
             // it was written, and nobody sees the difference.
             let exact = |px: f64| (px * Lu::PER_PX as f64).round() / Lu::PER_PX as f64;
-            json!({ "address": address, "x": exact(x), "y": exact(y) })
+            say("x", exact(x).into());
+            say("y", exact(y).into());
         }
     }
+    says
 }
 
 // --- What there is room for --------------------------------------------------------------------------
 
 /// No less than the bytes that stand around the address of a page: its place, and the names of all that.
-const PAGE_BYTES: usize = 80;
+const PAGE_BYTES: usize = 92;
 
 /// No less than the bytes that stand around what is counted of a tab, of a desk and of the whole, and than
 /// those of a square with its split.
@@ -291,9 +305,16 @@ fn bytes_of(text: &str) -> usize {
     2 + bytes.sum::<usize>()
 }
 
-/// No less than the bytes of the page of `entry`.
+/// No less than the bytes of the page of `entry`, without the numbers of the tabs it has text of.
 fn page_bytes(entry: &Entry) -> usize {
-    PAGE_BYTES + bytes_of(&entry.address.origin) + bytes_of(&entry.address.path)
+    let (address, _) = entry.kept(None);
+    PAGE_BYTES + bytes_of(&address.origin) + bytes_of(&address.path)
+}
+
+/// No less than the bytes that these numbers of tabs take.
+fn bytes_of_numbers(numbers: impl Iterator<Item = usize>) -> usize {
+    let digits = |n: usize| n.checked_ilog10().unwrap_or(0) as usize + 1;
+    numbers.map(|n| digits(n) + 1).sum()
 }
 
 /// What stays of a tab: these entries of its history, or none where it has no history. `None` when the tab
@@ -302,20 +323,19 @@ type Stays = Option<Range<usize>>;
 
 /// What stays of `tab` at least, and no less than the bytes that takes: of a history the page it is at.
 fn alone(tab: &DescribedTab<Holds>) -> Option<(Range<usize>, usize)> {
-    let digits = |n: &usize| n.checked_ilog10().unwrap_or(0) as usize + 1;
-    let others = tab.leaves_out.iter().chain(&tab.text_of);
-    let around = FRAME_BYTES + others.map(|n| digits(n) + 1).sum::<usize>();
+    let around = FRAME_BYTES + bytes_of_numbers(tab.leaves_out.iter().copied());
+    let text_of = |page| bytes_of_numbers(tab.has_text_of(page));
     let bytes_of = |text: Option<&str>| text.map_or(0, bytes_of);
     match &tab.holds {
         Holds::Nothing => Some((0..0, around)),
         Holds::Conversation { question, .. } => {
-            Some((0..0, around + bytes_of(question.as_deref())))
+            Some((0..0, around + bytes_of(question.as_deref()) + text_of(0)))
         }
         Holds::Page { history, title, .. } => {
             let at = current(history)?;
             let title = title_at(history, title.as_deref());
             let page = page_bytes(&history.entries()[at]) + bytes_of(title.as_deref());
-            Some((at..at + 1, around + page))
+            Some((at..at + 1, around + page + text_of(at)))
         }
     }
 }
@@ -375,9 +395,12 @@ fn fitting_in(described: Described<Holds>, most: usize) -> Described<Holds> {
             else {
                 return false;
             };
-            let mut takes = |n: Option<usize>| {
-                let entry = n.and_then(|n| history.entries().get(n));
-                let less = entry.and_then(|entry| left.checked_sub(page_bytes(entry)));
+            let mut takes = |page: Option<usize>| {
+                let entry = page.and_then(|page| Some((page, history.entries().get(page)?)));
+                let less = entry.and_then(|(page, entry)| {
+                    let left = left.checked_sub(page_bytes(entry))?;
+                    left.checked_sub(bytes_of_numbers(tabs[*n].has_text_of(page)))
+                });
                 left = less.unwrap_or(left);
                 less.is_some()
             };
@@ -388,29 +411,39 @@ fn fitting_in(described: Described<Holds>, most: usize) -> Described<Holds> {
         });
     }
     let mut stays = stays.into_iter();
-    described.pick(|holds| stays.next().flatten().map(|stays| cut(holds, stays)))
+    described.pick_tabs(|tab| stays.next().flatten().map(|stays| cut(tab, stays)))
 }
 
-/// `holds` with the entries of its history that `stays` says.
-fn cut(holds: Holds, stays: Range<usize>) -> Holds {
-    match holds {
-        Holds::Page {
-            history,
-            now,
-            title,
-        } if stays.len() < history.entries().len() => {
-            let at = current(&history).unwrap_or(stays.start);
-            let pages = history.entries()[stays.clone()].iter();
-            let pages = pages.map(|entry| (entry.address.clone(), entry.place()));
-            let now = now.filter(|(of, _)| stays.contains(of));
-            Holds::Page {
-                history: History::earlier(pages, at - stays.start),
-                now: now.map(|(of, anchor)| (of - stays.start, anchor)),
-                title: title_at(&history, title.as_deref()),
-            }
-        }
-        holds => holds,
+/// `tab` with the entries of its history that `stays` says.
+fn cut(mut tab: DescribedTab<Holds>, stays: Range<usize>) -> DescribedTab<Holds> {
+    let Holds::Page {
+        history,
+        now,
+        title,
+    } = &mut tab.holds
+    else {
+        return tab;
+    };
+    if stays.len() == history.entries().len() {
+        return tab;
     }
+    let at = current(history).unwrap_or(stays.start);
+    *title = title_at(history, title.as_deref());
+    let pages = history.entries()[stays.clone()].iter();
+    let pages = pages.map(|entry| {
+        let (address, place) = entry.kept(None);
+        (address.clone(), place)
+    });
+    *history = History::earlier(pages, at - stays.start);
+    let page = |before: usize| stays.contains(&before).then(|| before - stays.start);
+    *now = now.and_then(|(of, anchor)| Some((page(of)?, anchor)));
+    let text_of = std::mem::take(&mut tab.text_of).into_iter();
+    let text_of = text_of.filter_map(|TextOf { page: of, tabs }| {
+        let page = page(of)?;
+        Some(TextOf { page, tabs })
+    });
+    tab.text_of = text_of.collect();
+    tab
 }
 
 /// How many tabs that hold something the text of `described` has. The others have no room there, or where they
@@ -469,7 +502,7 @@ pub fn from_text(text: &[u8]) -> Result<Described<Holds>, Unread> {
         desks: desks.collect(),
         front: number(&said, "front").unwrap_or(0),
     };
-    Ok(described.pick(|holds| holds))
+    Ok(described.pick_tabs(|tab| tab.with(|holds| holds)))
 }
 
 /// The list that `said` has as its field `name`, and an empty one when that is none.
@@ -487,45 +520,68 @@ fn whole(said: &Value) -> Option<usize> {
     said.as_u64().and_then(|n| usize::try_from(n).ok())
 }
 
+/// The numbers of tabs that `said` lists in its field `name`: each once, in their order, and none that no tab
+/// has.
+fn numbers(said: &Value, name: &str) -> Vec<usize> {
+    let numbers = list(said, name).iter().filter_map(whole);
+    let numbers: BTreeSet<usize> = numbers.filter(|n| *n < MAX_DESCRIBED).collect();
+    numbers.into_iter().collect()
+}
+
+/// What `said`, the page `page` of a tab or its conversation, has text of, if it has of some.
+fn text_of(said: &Value, page: usize) -> Option<TextOf> {
+    let tabs = Arc::new(numbers(said, "text_of"));
+    (!tabs.is_empty()).then_some(TextOf { page, tabs })
+}
+
 /// A tab, with nothing in it when it is to be left out: the numbers of the others count it all the same.
 fn tab(said: &Value) -> DescribedTab<Option<Holds>> {
-    let others = |name| list(said, name).iter().filter_map(whole).collect();
+    let (holds, text_of) = holds(said).unzip();
     DescribedTab {
-        holds: holds(said),
+        holds,
         // Whoever wrote something there did not mean that anybody may read it.
         locked: !matches!(said.get("locked"), None | Some(Value::Bool(false))),
-        leaves_out: others("leaves_out"),
-        text_of: others("text_of"),
+        leaves_out: numbers(said, "leaves_out"),
+        text_of: text_of.unwrap_or_default(),
     }
 }
 
-fn holds(said: &Value) -> Option<Holds> {
+/// What is in a tab, and what of that has text of which tabs.
+fn holds(said: &Value) -> Option<(Holds, Vec<TextOf>)> {
     let fields = said.as_object()?;
     let text = |name| said.get(name).and_then(Value::as_str);
     if let Some(service) = fields.get("service") {
         let (service, _) = SERVICES.iter().find(|(_, name)| service == name)?;
-        return Some(Holds::Conversation {
+        let question = text("question").filter(|q| is_question(q));
+        let holds = Holds::Conversation {
             service: *service,
-            question: text("question")
-                .filter(|q| is_question(q))
-                .map(str::to_owned),
-        });
+            question: question.map(str::to_owned),
+        };
+        return Some((holds, text_of(said, 0).into_iter().collect()));
     }
     if !fields.contains_key("pages") {
-        return Some(Holds::Nothing);
+        return Some((Holds::Nothing, Vec::new()));
     }
-    let pages: Vec<_> = list(said, "pages").iter().map(page).collect();
+    let pages = list(said, "pages").iter();
+    let pages: Vec<_> = pages.map(|said| Some((said, page(said)?))).collect();
     // Of one that does not say where it is, the page it came to last.
     let said_at = number(said, "at").unwrap_or(usize::MAX);
     let at = nearest(pages.len(), said_at, |n| pages[*n].is_some())?;
     let before = pages[..at].iter().flatten().count();
     // It is what the page is called that the tab was at.
     let title = text("title").filter(|_| at == said_at);
-    Some(Holds::Page {
-        history: History::earlier(pages.into_iter().flatten(), before),
+    let pages: Vec<_> = pages.into_iter().flatten().collect();
+    // Of those that are over nothing more is read.
+    let around = History::around(pages.len(), before);
+    let kept = (0..).zip(&pages[around.clone()]);
+    let text_of = kept.filter_map(|(n, (said, _))| text_of(said, n)).collect();
+    let pages = pages.into_iter().map(|(_, page)| page);
+    let holds = Holds::Page {
+        history: History::earlier(pages, before),
         now: None,
         title: title.and_then(title_of),
-    })
+    };
+    Some((holds, text_of))
 }
 
 fn page(said: &Value) -> Option<(Address, Option<Place>)> {
@@ -605,15 +661,14 @@ mod tests {
                 {
                     "at": 1,
                     "pages": [
-                        {"address": "https://a.test/x", "block": 12, "offset": 640},
+                        {"address": "https://a.test/x", "block": 12, "offset": 640, "text_of": [2]},
                         {"address": "https://b.test/", "x": 0.0, "y": 812.5}
                     ],
                     "title": "The B",
                     "locked": true,
-                    "leaves_out": [1],
-                    "text_of": [2]
+                    "leaves_out": [1]
                 },
-                {"service": "claude", "question": "When is high tide?"},
+                {"service": "claude", "question": "When is high tide?", "text_of": [0, 2]},
                 {}
             ]
         }]
@@ -650,6 +705,12 @@ mod tests {
         }
     }
 
+    /// Page `page` has text of `tabs`.
+    fn of(page: usize, tabs: impl IntoIterator<Item = usize>) -> TextOf {
+        let tabs = Arc::new(tabs.into_iter().collect());
+        TextOf { page, tabs }
+    }
+
     /// One desk with `tabs` and an empty stage.
     fn desk(tabs: impl IntoIterator<Item = Holds>) -> Described<Holds> {
         Described {
@@ -673,15 +734,17 @@ mod tests {
             *title = Some("The B".to_owned());
         }
         first.locked = true;
-        (first.leaves_out, first.text_of) = (vec![1], vec![2]);
+        (first.leaves_out, first.text_of) = (vec![1], vec![of(0, [2])]);
         let asked = Holds::Conversation {
             service: ProviderId::Claude,
             question: Some("When is high tide?".to_owned()),
         };
+        let mut asked = tab_with(asked);
+        asked.text_of = vec![of(0, [0, 2])];
         let (a, b) = (BspNode::Leaf(0), BspNode::Leaf(1));
         Described {
             desks: vec![DescribedDesk {
-                tabs: vec![first, tab_with(asked), tab_with(Holds::Nothing)],
+                tabs: vec![first, asked, tab_with(Holds::Nothing)],
                 tree: Some(BspNode::split(SplitAxis::Row, 0.44, a, b)),
                 active: Some(1),
             }],
@@ -825,7 +888,14 @@ mod tests {
             for tab in described.desks.iter_mut().flat_map(|desk| &mut desk.tabs) {
                 tab.locked = self.is(3);
                 tab.leaves_out = (0..all).filter(|_| self.is(9)).collect();
-                tab.text_of = (0..all).filter(|_| self.is(9)).collect();
+                let pages = match &tab.holds {
+                    Holds::Nothing => 0,
+                    Holds::Page { history, .. } => history.entries().len(),
+                    Holds::Conversation { .. } => 1,
+                };
+                let of_tabs = |page| of(page, (0..all).filter(|_| self.is(9)));
+                tab.text_of = (0..pages).map(of_tabs).collect();
+                tab.text_of.retain(|of| !of.tabs.is_empty());
             }
             described
         }
@@ -980,7 +1050,11 @@ mod tests {
             let none = with(&|tab| tab.leaves_out.clear());
             assert_eq!(first_with("/leaves_out", value.clone()), none, "{says}");
             let none = with(&|tab| tab.text_of.clear());
-            assert_eq!(first_with("/text_of", value.clone()), none, "{says}");
+            let read = first_with("/pages/0/text_of", value.clone());
+            assert_eq!(read, none, "{says}");
+            let mut of_none = shown();
+            of_none.desks[0].tabs[1].text_of.clear();
+            assert_eq!(read_with("/desks/0/tabs/1/text_of"), of_none, "{says}");
             let title = with(&|tab| {
                 if let Holds::Page { title, .. } = &mut tab.holds {
                     *title = (value == json!("x")).then(|| "x".to_owned());
@@ -1065,7 +1139,7 @@ mod tests {
         let mut left = shown();
         let desk = &mut left.desks[0];
         desk.tabs.remove(1);
-        (desk.tabs[0].leaves_out, desk.tabs[0].text_of) = (vec![], vec![1]);
+        (desk.tabs[0].leaves_out, desk.tabs[0].text_of) = (vec![], vec![of(0, [1])]);
         (desk.tree, desk.active) = (Some(BspNode::Leaf(0)), None);
         left
     }
@@ -1218,6 +1292,77 @@ mod tests {
             (Some(1), None, 1)
         );
         assert_eq!(second.tree, Some(BspNode::Leaf(0)));
+    }
+
+    #[test]
+    fn the_numbers_of_tabs_are_read_in_order_and_each_once() {
+        let last = MAX_DESCRIBED - 1;
+        let many = [5, 0, 5, 3, last, MAX_DESCRIBED, 0, usize::MAX];
+        let mut said: Value = serde_json::from_str(SHOWN).unwrap();
+        let tabs = said.pointer_mut("/desks/0/tabs").unwrap();
+        for _ in 3..MAX_DESCRIBED {
+            tabs.as_array_mut().unwrap().push(json!({}));
+        }
+        tabs[0]["leaves_out"] = json!(many);
+        tabs[0]["pages"][1]["text_of"] = json!(many);
+        tabs[1]["text_of"] = json!(many);
+        let read = read(&said.to_string());
+        let there = [0, 3, 5, last];
+        assert_eq!(numbers(&json!({ "of": many }), "of"), there);
+        let [first, second] = &read.desks[0].tabs[..2] else {
+            panic!("two tabs");
+        };
+        assert_eq!(first.leaves_out, there);
+        assert_eq!(first.text_of, [of(0, [2]), of(1, there)]);
+        assert_eq!(second.text_of, [of(0, there)]);
+        // As long a list as the text can have costs no more than that, however often it is there.
+        let long = vec![0; 1000];
+        let pages: Vec<_> = (0..400)
+            .map(|n| json!({ "address": format!("https://a.test/{n}"), "text_of": long }))
+            .collect();
+        let read = first_with("/pages", json!(pages)).unwrap();
+        // Those of a long history that is cut go with its pages.
+        assert_eq!(read.text_of.len(), MAX_ENTRIES);
+        assert!(
+            read.text_of
+                .iter()
+                .zip(0..)
+                .all(|(is, n)| *is == of(n, [0]))
+        );
+    }
+
+    #[test]
+    fn what_has_text_of_other_tabs_is_cut_with_its_page() {
+        // Each page has text of the tab whose number it has, and so has the one after.
+        let mut long = tab_with(long(9, 100, 4));
+        long.text_of = (0..9).map(|n| of(n, [n, n + 1])).collect();
+        let mut described = desk((0..10).map(|_| Holds::Nothing));
+        described.desks[0].tabs.push(long);
+        // Room for each tab as it is, and for some more pages.
+        let alone = |described: &Described<Holds>| -> usize {
+            let tabs = described.tabs().map(|tab| alone(tab).unwrap().1);
+            2 * FRAME_BYTES + tabs.sum::<usize>()
+        };
+        let most = alone(&described) + 1000;
+        let fit = fitting_in(described.clone(), most);
+        let cut = &fit.desks[0].tabs[10];
+        let Holds::Page { history, .. } = &cut.holds else {
+            panic!("a page");
+        };
+        let there = history.entries().iter();
+        let there = there.map(|e| e.address.path.rsplit('/').next().unwrap().parse().unwrap());
+        let there: Vec<usize> = there.collect();
+        assert!(there.contains(&4) && there.len() < 9, "{there:?}");
+        let expected = there.iter().zip(0..).map(|(n, page)| of(page, [*n, n + 1]));
+        assert_eq!(cut.text_of, expected.collect::<Vec<_>>());
+        assert_eq!(read(&to_text(&fit)), left(fit));
+        // It takes room.
+        for of in &mut described.desks[0].tabs[10].text_of {
+            of.tabs = Arc::new((0..11).cycle().take(200).collect());
+        }
+        let most = alone(&described) + 1000;
+        let fewer = fitting_in(described, most);
+        assert!(stays(&fewer)[10].as_ref().unwrap().0.len() < there.len());
     }
 
     #[test]
@@ -1555,6 +1700,7 @@ mod tests {
             "pages.address",
             "pages.block",
             "pages.offset",
+            "pages.text_of",
             "pages.x",
             "pages.y",
             "tabs.at",
@@ -1640,8 +1786,14 @@ mod tests {
         ] {
             let history = History::earlier([(address("https://a.test/\"\"/é"), Some(place))], 0);
             let entry = &history.entries()[0];
-            let says = page_says(entry, entry.place()).to_string();
-            assert!(says.len() + 1 < page_bytes(entry), "{says}");
+            let (address, place) = entry.kept(None);
+            for others in [vec![], vec![0], vec![9, 10, 99, 100, 999, usize::MAX]] {
+                let mut says = page_says(address, place);
+                say_text_of(&mut says, &others.iter().copied().collect());
+                let says = Value::from(says).to_string();
+                let bytes = page_bytes(entry) + bytes_of_numbers(others.into_iter());
+                assert!(says.len() + 1 < bytes, "{says}");
+            }
         }
         let (a, b) = (BspNode::Leaf(TabKey::MAX), BspNode::Leaf(TabKey::MAX));
         let (axis, ratio) = (SplitAxis::Col, 0.18);
@@ -1665,11 +1817,17 @@ mod tests {
         }]);
         let tab = &mut described.desks[0].tabs[0];
         // A few others, and so many that what stands around them does not matter.
-        for times in [1, 100] {
-            let others = [0, 9, 10, 99, 100, 999, usize::MAX].repeat(times);
-            (tab.locked, tab.leaves_out, tab.text_of) = (true, others.clone(), others);
-            let (_, bytes) = alone(tab).unwrap();
-            assert!(tab_says(tab).to_string().len() + 1 < bytes);
+        let few = vec![0, 9, 10, 99, 100, 999, usize::MAX];
+        let page = page_tab(&[("https://a.test/", None)], 0);
+        let both = [tab.holds.clone(), page];
+        for others in [few, (0..5000).collect()] {
+            for holds in &both {
+                tab.holds = holds.clone();
+                (tab.locked, tab.leaves_out) = (true, others.clone());
+                tab.text_of = vec![of(0, others.iter().copied())];
+                let (_, bytes) = alone(tab).unwrap();
+                assert!(tab_says(tab).to_string().len() + 1 < bytes);
+            }
         }
         (described.front, described.desks[0].active) = (usize::MAX, Some(usize::MAX));
         described.desks[0].tabs.clear();

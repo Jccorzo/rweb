@@ -462,42 +462,49 @@ Connecting ahead), and resumes TLS sessions. What each costs and shows:
 The browser keeps which tabs are open in a file of its data folder, `session.json`
 ([`BROWSER.md`](BROWSER.md#storage)), from which the [next start](BROWSER.md#starting) has its desks and
 tabs. **It tells where the user was**: the addresses of the histories of all open tabs, whole, with their
-queries. An address can hold what signs somebody in, as a link from a mail does, or what was looked for. It
-has the titles HTML pages gave themselves, which can name the user, and the first question of each
-conversation with an AI service, in clear, as it was typed. A locked tab is in it as any other: the lock
-keeps a square from services, not from this disk. A conversation that was told of a locked tab is not in it:
-its question can say what that tab does, and the next start would not know that nothing of it may go to
-another service. The file has no answer of a service, no text of a page or passage that was selected, no
-later question, nothing typed and not sent, no cookie and no key.
+queries. An address can hold what signs somebody in, as a link from a mail does, or what was looked for. **A
+passage that was selected in a page and looked for is in the address of its results, word for word**, also
+when that page is locked. The file has the titles HTML pages gave themselves, which can name the user, and the
+first question of each conversation with an AI service, in clear, as it was typed. A locked tab is in it as
+any other: the lock keeps a square from services, not from this disk. A conversation that was told of a locked
+tab is not in it, for its question can say what that tab does. The file has no answer of a service, no other
+text of a page, no later question, nothing typed and not sent, no cookie and no key.
 
 - **Who can read it.** On Unix the user alone: the file is made so each time it is written, whatever it was
   before, and so is a new one beside it that a browser left which was stopped as it wrote (removed after a
   day). It is not encrypted: whoever has the user's account, their disk or a copy of it can read it, and so
-  can the user's other programs. Nothing of it goes anywhere by itself. A tab that is closed is out of the
-  file with the next time it is written, about two seconds later, but what a disk or a backup holds of the
-  file before is not wiped.
+  can the user's other programs. Where the user has it as a link to a file on another disk, which may be an
+  encrypted one, and that is not there, nothing is written in its place. Nothing of it goes anywhere by
+  itself. A tab that is closed is out of the file with the next time it is written, about two seconds later,
+  but what a disk or a backup holds of the file before is not wiped.
 - **What is not there again.** Cookies are never written, so a page behind a sign-in asks for that again,
   and whoever takes the file has no session of the user's but what an address holds. (On macOS a web view
-  keeps a store of its own, unless `--web-ephemeral` is given.)
+  keeps a store of its own, unless `--web-ephemeral` is given.) Where a site leads elsewhere for that, the
+  header says where that is, as for any page. The address the tab was left at is kept beside it, and is
+  asked for once more when the user reloads or comes back.
 - **To leave nothing.** A browser that was started with an address keeps nothing of what it shows and does
   not touch the file. Without one, close the tabs before quitting, or remove the file.
 - **Reading it.** No page can write it, but other programs of the user's can, so it is read as anything may
   stand in it: only a regular file, at most 4 MiB, of a version the browser knows, each number in its range,
   at most nine desks and 1000 tabs, a tree of at most four squares, and an address only if it is one the
   user could have typed: `https`, or `http` to this computer. What does not fit is left out, and a tab is
-  locked whatever its lock says but `false`. Nothing in it runs, names another file or allows a page
-  anything, and a question in it is not sent: it stands in a field until the user presses Enter. At worst
-  the window opens with tabs that whoever wrote the file chose. Each of them shows its address as any does,
-  and its header says that a connection is protected only once its site answered in this run.
+  locked whatever its lock says but `false`. A list in it has nothing twice, and what follows from the
+  searches it names is worked out once and not with each frame. Nothing in it runs, names another file or
+  allows a page anything, and a question in it is not sent: it stands in a field until the user presses Enter.
+  At worst the window opens with tabs that whoever wrote the file chose. Each of them shows its address as any
+  does, and its header says that a connection is protected only once its site answered in this run.
 - **What a start tells.** The sites of the squares on screen are asked for their pages, without the cookies
   of the last time, and no other: a tab in the bar or on another desk is asked for when it is first shown,
   and nothing is connected to ahead for one only an earlier run was at. No AI service is asked anything.
-- **What was to go to nobody.** The lock of a tab is in the file, and so is of which tabs it has text when it
-  has the results of a search for a passage that was selected there: the next start keeps these from services
-  as this one did. What cannot be told apart then is locked itself: results whose tab was closed while it was
-  locked, or for which the browser has no search any more.
+- **What was to go to nobody.** The lock of a tab is in the file, and so is what has text of which tabs: each
+  page that is the results of a search for a passage, and each conversation. The next start keeps these from
+  services as this one did, with the tabs that are locked, and with one that the user locks later. What else
+  was looked for in the same tab is not tied to them. Results of a search that the browser does not have any
+  more are known by their address, and the next page of them is not. A tab with results whose own tab was
+  closed while it was locked is locked itself: nothing else would say so.
 - **Two browsers.** The one that has the lock on `session.lock` beside it is the only one that reads or
-  writes it.
+  writes it. The lock is on that file and not on its name, so where it was removed a browser takes the lock of
+  the one that is there before it writes, and writes nothing while another browser has that.
 
 ## Cookies
 

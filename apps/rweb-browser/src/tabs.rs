@@ -30,6 +30,7 @@ mod goes;
 mod looked_for;
 mod typed;
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use rweb_flow::flow::FindSummary;
@@ -46,7 +47,7 @@ use crate::flight::{FlightDir, flights};
 use crate::providers::{ComposerInput, ComposerRefused};
 use crate::tab::{BrowserTab, Nav, Revision, Slot};
 use crate::web::{TabKey, WebProfile, WebSurfaces};
-use looked_for::LookedFor;
+use looked_for::{LookedFor, Whose};
 
 pub use asking::{Chip, ChipState, Followed, Launched, NotLaunched, Place};
 pub use comparing::{Quotable, Quotes, ToCompare};
@@ -94,6 +95,8 @@ pub struct Tabs {
     pages: Vec<Vec<BrowserTab>>,
     closed: ClosedTabs,
     looked_for: LookedFor,
+    /// What follows from the histories and from that, as [`Tabs::described`] worked it out last.
+    whose: RefCell<Whose>,
     find: StageFind,
 }
 
@@ -117,6 +120,7 @@ impl Tabs {
             desks,
             closed: ClosedTabs::default(),
             looked_for: LookedFor::default(),
+            whose: RefCell::default(),
             find: StageFind::Closed,
             runtime,
             web,

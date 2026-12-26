@@ -3,22 +3,29 @@
 //!
 //! [`SessionFile`] reads it once, before there is a window, and writes it when something else is to be kept
 //! than it has. A new file takes the place of the old one, so it is whole at any time, and only the user may
-//! read it.
+//! read it. When something removed or replaced the file that this browser read or wrote last, what it is to
+//! say is written once more, at the latest when the browser quits.
 //!
 //! One browser at a time has it, for two would write over each other: it holds the lock of [`LOCK`] beside
 //! it for as long as it runs, however it ends. Another one that is started meanwhile starts without what is
-//! kept, and keeps nothing.
+//! kept, and keeps nothing. It waits a moment before that, for the one before it may just be ending. The lock
+//! is on a file, and holds nobody back once that is gone: so before it writes, a browser takes the lock of the
+//! one that is there now, and writes nothing when another has that.
 //!
 //! What is there is never lost to a browser that cannot read it but may be able to later, or that is older
-//! than the one that wrote it: that one keeps nothing either. A file in which nothing makes sense is as
-//! none, and is written over.
+//! than the one that wrote it, which one that is too large is taken for: that one keeps nothing either. A
+//! file in which nothing makes sense is as none, and is written over.
 
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, TryLockError};
+use std::time::Duration;
 
-use crate::data_file::{Unreadable, is_there, lock, make_folder, read, replace};
+use crate::data_file::{
+    Stamp, Unreadable, is_at, is_there, leads_nowhere, lock, make_folder, read_stamped,
+    replace_stamped,
+};
 use crate::desks::Described;
 use crate::session::{MOST_BYTES, Unread, fitting, from_text, to_text};
 use crate::tabs::Holds;
@@ -28,6 +35,13 @@ pub const FILE: &str = "session.json";
 
 /// What the file is called whose lock the browser holds that has the other one. There is nothing in it.
 pub const LOCK: &str = "session.lock";
+
+/// How long a browser that starts waits before it tries again to have the lock that another one has.
+const TRY_AFTER: Duration = Duration::from_millis(25);
+
+/// How often it does: for about a second. One that quit is still there for a moment after its window went, and
+/// longer when the disk is slow.
+const TRIES: usize = 40;
 
 /// The file, with what it is to say. The window has one and what quits the browser another, both of the same
 /// file; the lock goes with the last of them.
@@ -47,14 +61,21 @@ pub struct Opened {
 
 #[derive(Debug)]
 struct Shared {
-    path: PathBuf,
+    /// The data folder.
+    folder: PathBuf,
     /// What was kept last, if something was. Nobody waits for the disk with this.
     newest: Mutex<Option<Arc<Described<Holds>>>>,
-    /// The text the file has, as it was read or written last. Held by who writes.
-    written: Mutex<Option<Vec<u8>>>,
+    /// What this browser has of the disk. Held by who writes.
+    disk: Mutex<Disk>,
     /// The last try to write what was kept failed.
     failing: AtomicBool,
-    _lock: Lock,
+}
+
+#[derive(Debug)]
+struct Disk {
+    lock: Lock,
+    /// The text of the file, as it was read or written last, and which file that was.
+    written: Option<(Vec<u8>, Stamp)>,
 }
 
 /// The lock of a file: no other browser has it meanwhile.
@@ -105,15 +126,35 @@ impl Drop for Lock {
 }
 
 impl SessionFile {
-    /// Takes the lock in the data folder `folder` and reads the file there.
+    /// Takes the lock in the data folder `folder` and reads the file there. While another browser has the
+    /// lock this waits for up to a second: that one may just be ending.
     pub fn open(folder: &Path) -> Opened {
+        let mut tries = 0..TRIES;
+        Self::open_after(folder, || {
+            let tries_again = tries.next().is_some();
+            if tries_again {
+                std::thread::sleep(TRY_AFTER);
+            }
+            tries_again
+        })
+    }
+
+    /// The same, but `waits` says each time that another browser has the lock whether to try again, once it
+    /// waited as long as it likes.
+    fn open_after(folder: &Path, mut waits: impl FnMut() -> bool) -> Opened {
         let (path, lock) = (folder.join(FILE), folder.join(LOCK));
         let without = |complaint| Opened {
             file: None,
             left: None,
             complaint: Some(complaint),
         };
-        let lock = match Lock::take(&lock) {
+        let taken = loop {
+            match Lock::take(&lock) {
+                Err(NoLock::Taken) if waits() => {}
+                taken => break taken,
+            }
+        };
+        let lock = match taken {
             Ok(lock) => lock,
             Err(NoLock::Taken) => {
                 return without(format!(
@@ -137,15 +178,19 @@ impl SessionFile {
                 path.display()
             ))
         };
-        let read = match read(&path, MOST_BYTES as u64) {
+        let read = match read_stamped(&path, MOST_BYTES as u64) {
+            Ok(None) if leads_nowhere(&path) => return keeps_none(LEADS_NOWHERE.to_owned()),
             Ok(None) => Ok((None, None)),
-            Ok(Some(text)) => match from_text(&text) {
-                Ok(left) => Ok((Some(text), Some(left))),
+            Ok(Some(read)) => match from_text(&read.0) {
+                Ok(left) => Ok((Some(read), Some(left))),
                 Err(newer @ Unread::Newer(_)) => return keeps_none(newer.to_string()),
                 Err(Unread::Broken(how)) => Err(how),
             },
-            Err(Unreadable::System(e)) => return keeps_none(e.to_string()),
-            Err(e @ (Unreadable::NoFile | Unreadable::TooLarge(_))) => Err(e.to_string()),
+            // This browser writes none that is too large.
+            Err(e @ (Unreadable::System(_) | Unreadable::TooLarge(_))) => {
+                return keeps_none(e.to_string());
+            }
+            Err(e @ Unreadable::NoFile) => Err(e.to_string()),
         };
         let complaint = read.as_ref().err().map(|why| {
             format!(
@@ -155,11 +200,10 @@ impl SessionFile {
         });
         let (written, left) = read.unwrap_or_default();
         let shared = Shared {
-            path,
+            folder: folder.to_owned(),
             newest: Mutex::new(None),
-            written: Mutex::new(written),
+            disk: Mutex::new(Disk { lock, written }),
             failing: AtomicBool::new(false),
-            _lock: lock,
         };
         Opened {
             file: Some(Self(Arc::new(shared))),
@@ -173,23 +217,27 @@ impl SessionFile {
         *lock(&self.0.newest) = Some(Arc::new(described));
     }
 
-    /// Writes the file, if something was kept that it does not say yet. Where somebody writes it already
-    /// this returns at once, and they write what is newest when they are done: one thread at most waits for a
-    /// disk that hangs. Returns what is to be said if it cannot be written, once until it can again.
+    /// Writes the file, if it does not say what was kept last, or is not the one any more that this browser
+    /// read or wrote last. Where somebody writes it already this returns at once, and they write what is newest
+    /// when they are done: one thread at most waits for a disk that hangs. Returns what is to be said if it
+    /// cannot be written, once until it can again.
     pub fn write(&self) -> Option<String> {
         let mut complaint = None;
         loop {
-            let mut written = match self.0.written.try_lock() {
-                Ok(written) => written,
+            let mut disk = match self.0.disk.try_lock() {
+                Ok(disk) => disk,
                 Err(TryLockError::Poisoned(e)) => e.into_inner(),
                 Err(TryLockError::WouldBlock) => return complaint,
             };
-            let kept = self.0.newest()?;
-            complaint = self.0.write(&kept, &mut written).or(complaint);
+            let kept = self.0.newest();
+            complaint = self.0.write(kept.as_deref(), &mut disk).or(complaint);
             // Only then, for who came until then has left it to this one.
-            drop(written);
-            let newest = self.0.newest();
-            if newest.is_some_and(|newest| Arc::ptr_eq(&newest, &kept)) {
+            drop(disk);
+            let as_before = match (self.0.newest(), kept) {
+                (Some(newest), Some(kept)) => Arc::ptr_eq(&newest, &kept),
+                (newest, _) => newest.is_none(),
+            };
+            if as_before {
                 return complaint;
             }
         }
@@ -197,8 +245,8 @@ impl SessionFile {
 
     /// [`SessionFile::write`] for the last time: it waits for who writes it already.
     pub fn write_last(&self) -> Option<String> {
-        let mut written = lock(&self.0.written);
-        self.0.write(&*self.0.newest()?, &mut written)
+        let mut disk = lock(&self.0.disk);
+        self.0.write(self.0.newest().as_deref(), &mut disk)
     }
 
     /// Whether what was kept could not be written when that was tried last. Nobody waits for the disk with
@@ -208,27 +256,52 @@ impl SessionFile {
     }
 }
 
+/// Why a link that leads to no file is neither read nor written.
+const LEADS_NOWHERE: &str = "it is a link to a file that is not there";
+
 impl Shared {
     fn newest(&self) -> Option<Arc<Described<Holds>>> {
         lock(&self.newest).clone()
     }
 
-    fn write(&self, kept: &Described<Holds>, written: &mut Option<Vec<u8>>) -> Option<String> {
-        let text = to_text(&fitting(kept.clone())).into_bytes();
-        let done = match written.as_ref() == Some(&text) {
+    /// Has the file say what was `kept`, or what it said when nothing was since the browser was started. One
+    /// in which nothing made sense then stays until something is.
+    fn write(&self, kept: Option<&Described<Holds>>, disk: &mut Disk) -> Option<String> {
+        let written = disk.written.as_ref();
+        let text = match kept {
+            Some(kept) => to_text(&fitting(kept.clone())).into_bytes(),
+            None => written?.0.clone(),
+        };
+        let path = self.folder.join(FILE);
+        let is_there = written
+            .is_some_and(|(last, stamp)| *last == text && Stamp::at(&path).as_ref() == Some(stamp));
+        let done = match is_there {
             true => Ok(()),
-            false => replace(&self.path, &text),
+            false => disk.put(&self.folder, &path, text),
         };
         let was_failing = self.failing.swap(done.is_err(), Ordering::Relaxed);
-        match done {
-            Ok(()) => {
-                *written = Some(text);
-                None
-            }
-            Err(e) => {
-                (!was_failing).then(|| format!("{} is not written: {e}", self.path.display()))
-            }
+        let why = done.err().filter(|_| !was_failing)?;
+        Some(format!("{} is not written: {why}", path.display()))
+    }
+}
+
+impl Disk {
+    /// Puts a file with `text` at `path` in `folder`, with the lock of the lock file that is there now; or why
+    /// not.
+    fn put(&mut self, folder: &Path, path: &Path, text: Vec<u8>) -> Result<(), String> {
+        let lock = folder.join(LOCK);
+        if !is_at(&self.lock.0, &lock) {
+            self.lock = Lock::take(&lock).map_err(|e| match e {
+                NoLock::Taken => "another rweb is running and has the file by now".to_owned(),
+                NoLock::Unreadable(e) => format!("{} cannot be locked: {e}", lock.display()),
+            })?;
         }
+        if leads_nowhere(path) {
+            return Err(LEADS_NOWHERE.to_owned());
+        }
+        let stamp = replace_stamped(path, &text).map_err(|e| e.to_string())?;
+        self.written = Some((text, stamp));
+        Ok(())
     }
 }
 
@@ -288,9 +361,10 @@ mod tests {
             opened.left
         }
 
-        /// A browser that starts and keeps nothing says so, in one line with `why` in it.
+        /// A browser that starts and keeps nothing says so, in one line with `why` in it. It does not wait
+        /// for another one.
         fn keeps_none(&self, why: &str) {
-            let opened = SessionFile::open(&self.data());
+            let opened = SessionFile::open_after(&self.data(), || false);
             assert!(opened.file.is_none() && opened.left.is_none(), "{why}");
             says(opened.complaint, &[why, "keeps none"]);
         }
@@ -356,15 +430,15 @@ mod tests {
 
         // What it says already is not written, whether it was read or written, and whoever has the file.
         let file = open(&folder);
-        let touched = |file: &SessionFile, n: usize| {
-            fs::write(folder.file(), "touched").unwrap();
+        let is_written = |file: &SessionFile, n: usize| {
+            let before = Stamp::at(&folder.file());
             file.keep(at(n));
             assert_eq!((file.write(), file.clone().write_last()), (None, None));
-            fs::read_to_string(folder.file()).unwrap() == "touched"
+            Stamp::at(&folder.file()) != before
         };
-        assert!(touched(&file, 1));
-        assert!(!touched(&file, 2));
-        assert!(touched(&file, 2));
+        assert!(!is_written(&file, 1));
+        assert!(is_written(&file, 2));
+        assert!(!is_written(&file, 2));
         file.clone().keep(at(3));
         assert_eq!(file.write_last(), None);
         drop(file);
@@ -374,12 +448,10 @@ mod tests {
 
     #[test]
     fn a_file_that_says_nothing_is_said_and_the_next_change_writes_over_it() {
-        let large = vec![b' '; MOST_BYTES + 1];
         for (text, why) in [
             (&b"no such text"[..], "expected"),
             (b"", "EOF"),
             (b"{\"version\": 1}", "desks"),
-            (&large, "larger than 4194304 bytes"),
         ] {
             let folder = Folder::new("nothing").with(text);
             let opened = SessionFile::open(&folder.data());
@@ -394,10 +466,21 @@ mod tests {
             drop(file);
             assert_eq!(folder.left(), Some(at(1)));
         }
-        // As large as is read.
+    }
+
+    /// This browser writes none that is larger than it reads, so a later one did.
+    #[test]
+    fn a_file_that_is_too_large_is_not_touched() {
         let mut text = to_text(&at(1)).into_bytes();
         text.resize(MOST_BYTES, b' ');
-        assert_eq!(Folder::new("large").with(text).left(), Some(at(1)));
+        assert_eq!(Folder::new("large").with(&text).left(), Some(at(1)));
+        for start in ["{\"version\": 2}", "{\"version\": 1}", "no such text"] {
+            text[..start.len()].copy_from_slice(start.as_bytes());
+            text.resize(MOST_BYTES + 1, b' ');
+            let folder = Folder::new("larger").with(&text);
+            folder.keeps_none("larger than 4194304 bytes");
+            assert!(fs::read(folder.file()).unwrap() == text, "{start}");
+        }
     }
 
     #[test]
@@ -428,6 +511,175 @@ mod tests {
         assert_eq!(folder.left(), Some(at(1)));
     }
 
+    /// Where the link leads may be a disk that is not there just now.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_that_leads_to_no_file_stays_one() {
+        let folder = Folder::new("nowhere").with("");
+        let is_link = || fs::symlink_metadata(folder.file()).unwrap().is_symlink();
+        fs::remove_file(folder.file()).unwrap();
+        std::os::unix::fs::symlink("../disk/own.json", folder.file()).unwrap();
+        folder.keeps_none("a link to a file that is not there");
+        assert!(is_link() && !folder.0.join("disk").exists());
+        // The folder it leads to is there, and no file in it.
+        let disk = folder.0.join("disk");
+        fs::create_dir(&disk).unwrap();
+        folder.keeps_none("a link to a file that is not there");
+        fs::write(disk.join("own.json"), to_text(&at(1))).unwrap();
+        // The disk goes while the browser runs, and comes back.
+        let file = open(&folder);
+        let away = folder.0.join("away");
+        fs::rename(&disk, &away).unwrap();
+        file.keep(at(2));
+        let why = [FILE, "is not written", "a link to a file that is not there"];
+        says(file.write(), &why);
+        assert!(file.is_failing() && is_link());
+        assert_eq!(folder.names(), [FILE, LOCK]);
+        fs::rename(&away, &disk).unwrap();
+        assert_eq!(file.write_last(), None);
+        assert!(!file.is_failing() && is_link());
+        drop(file);
+        assert_eq!(folder.left(), Some(at(2)));
+    }
+
+    #[test]
+    fn a_browser_that_starts_waits_for_the_one_that_is_ending() {
+        let folder = Folder::new("ending").with(to_text(&at(1)));
+        // It is gone by the third time.
+        let (mut before, mut tries) = (Some(open(&folder)), 0);
+        let opened = SessionFile::open_after(&folder.data(), || {
+            tries += 1;
+            if tries == 3 {
+                before = None;
+            }
+            true
+        });
+        assert_eq!(
+            (tries, opened.complaint, opened.left),
+            (3, None, Some(at(1)))
+        );
+        // One that goes on running is not waited for longer than that.
+        let mut tries = 0..5;
+        let another = SessionFile::open_after(&folder.data(), || tries.next().is_some());
+        assert!(another.file.is_none() && another.left.is_none() && tries.is_empty());
+        says(another.complaint, &["Another rweb", "keeps none"]);
+        assert!(opened.file.is_some());
+        // Nothing else is waited for.
+        drop(opened.file);
+        fs::write(folder.file(), "{\"version\": 2}").unwrap();
+        let newer = SessionFile::open_after(&folder.data(), || panic!("nobody has it"));
+        says(newer.complaint, &["newer"]);
+        assert_eq!(
+            TRY_AFTER * u32::try_from(TRIES).unwrap(),
+            Duration::from_secs(1)
+        );
+    }
+
+    /// Something else removed it, or wrote something there.
+    #[test]
+    fn what_the_file_says_is_there_when_the_browser_quits_whatever_became_of_it() {
+        // As much text as there was, so that the size does not tell.
+        let other = |folder: &Folder| vec![b' '; fs::read(folder.file()).unwrap().len()];
+        let set_time = |path: &Path, time: SystemTime| {
+            let file = OpenOptions::new().write(true).open(path).unwrap();
+            file.set_modified(time).unwrap();
+        };
+        let time = |path: &Path| fs::metadata(path).unwrap().modified().unwrap();
+        let changes: [&dyn Fn(&Folder); 5] = [
+            &|folder| fs::remove_file(folder.file()).unwrap(),
+            &|folder| fs::remove_dir_all(folder.data()).unwrap(),
+            &|folder| fs::write(folder.file(), "{}").unwrap(),
+            &|folder| {
+                let before = time(&folder.file());
+                fs::write(folder.file(), other(folder)).unwrap();
+                set_time(&folder.file(), before + Duration::from_secs(5));
+            },
+            // Another file of the same time.
+            &|folder| {
+                let new = folder.data().join("other");
+                fs::write(&new, other(folder)).unwrap();
+                set_time(&new, time(&folder.file()));
+                if cfg!(unix) {
+                    fs::rename(new, folder.file()).unwrap();
+                } else {
+                    fs::remove_file(new).unwrap();
+                }
+            },
+        ];
+        for change in changes {
+            // Nothing changed since it was read.
+            let folder = Folder::new("changed").with(to_text(&at(1)));
+            let file = open(&folder);
+            change(&folder);
+            assert_eq!(file.write_last(), None);
+            assert_eq!(fs::read_to_string(folder.file()).unwrap(), to_text(&at(1)));
+            // Nor since it was written.
+            file.keep(at(2));
+            assert_eq!(file.write(), None);
+            change(&folder);
+            assert_eq!(file.write(), None);
+            assert_eq!(fs::read_to_string(folder.file()).unwrap(), to_text(&at(2)));
+            change(&folder);
+            assert_eq!(file.write_last(), None);
+            drop(file);
+            assert_eq!(folder.left(), Some(at(2)));
+            assert_eq!(folder.names(), [FILE, LOCK]);
+        }
+        // Where there was none, or one that says nothing, it stays so as long as nothing changes.
+        let folder = Folder::new("unchanged").with("no such text");
+        for text in [Some("no such text"), None] {
+            let file = SessionFile::open(&folder.data()).file.unwrap();
+            assert_eq!((file.write(), file.write_last()), (None, None));
+            assert_eq!(fs::read_to_string(folder.file()).ok().as_deref(), text);
+            let _ = fs::remove_file(folder.file());
+        }
+        // What cannot be written is said then too.
+        let folder = Folder::new("in-the-way").with(to_text(&at(1)));
+        let file = open(&folder);
+        fs::remove_file(folder.file()).unwrap();
+        fs::create_dir_all(folder.file().join("something")).unwrap();
+        says(file.write_last(), &[FILE, "is not written"]);
+        assert!(file.is_failing());
+    }
+
+    /// Somebody removed the file with the lock, which is empty: a lock is on a file and not on its name.
+    #[cfg(unix)]
+    #[test]
+    fn a_browser_whose_lock_file_is_gone_writes_nothing_over_what_another_one_has() {
+        let folder = Folder::new("lock-gone").with(to_text(&at(1)));
+        let file = open(&folder);
+        // Nobody else is there: it has the lock of a new one.
+        fs::remove_file(folder.data().join(LOCK)).unwrap();
+        file.keep(at(2));
+        assert_eq!(file.write(), None);
+        assert_eq!(folder.names(), [FILE, LOCK]);
+        folder.keeps_none("Another rweb");
+        // Another one came first.
+        fs::remove_file(folder.data().join(LOCK)).unwrap();
+        let another = open(&folder);
+        file.keep(at(3));
+        says(file.write(), &[FILE, "is not written", "another rweb"]);
+        assert!(file.is_failing());
+        assert_eq!(fs::read_to_string(folder.file()).unwrap(), to_text(&at(2)));
+        // What this one has to say is there all the same.
+        file.keep(at(2));
+        assert_eq!(file.write(), None);
+        assert!(!file.is_failing());
+        another.keep(at(4));
+        assert_eq!(another.write(), None);
+        says(file.write_last(), &["another rweb"]);
+        assert!(file.is_failing());
+        assert_eq!(fs::read_to_string(folder.file()).unwrap(), to_text(&at(4)));
+        // Once that one is gone it has the file again.
+        drop(another);
+        file.keep(at(5));
+        assert_eq!(file.write(), None);
+        assert!(!file.is_failing());
+        folder.keeps_none("Another rweb");
+        drop(file);
+        assert_eq!(folder.left(), Some(at(5)));
+    }
+
     #[test]
     fn one_browser_at_a_time_has_the_tabs() {
         let folder = Folder::new("two").with(to_text(&at(1)));
@@ -440,7 +692,7 @@ mod tests {
         folder.keeps_none("Another rweb");
         assert_eq!(last.write_last(), None);
         // A program the browser starts has all its files for a moment.
-        let started = last.0._lock.0.try_clone().unwrap();
+        let started = lock(&last.0.disk).lock.0.try_clone().unwrap();
         drop(last);
         assert_eq!(folder.left(), Some(at(2)));
         drop(started);
@@ -523,13 +775,6 @@ mod tests {
             assert_eq!(fs::read_to_string(folder.file()).unwrap(), to_text(&at(n)));
             fs::remove_file(folder.file()).unwrap();
         }
-        // What is to be kept is again what was written last: that something else could not be is over.
-        in_the_way(true);
-        file.keep(at(3));
-        says(file.write_last(), &[FILE]);
-        file.keep(at(2));
-        assert_eq!(file.write(), None);
-        assert!(!file.is_failing());
     }
 
     /// A disk can hang for as long as it likes.
@@ -537,7 +782,7 @@ mod tests {
     fn nobody_waits_for_who_writes_already_but_the_last() {
         let folder = Folder::new("waiting");
         let file = open(&folder);
-        let writes = lock(&file.0.written);
+        let writes = lock(&file.0.disk);
         file.keep(at(1));
         assert_eq!(file.write(), None);
         assert!(!file.is_failing() && !folder.file().exists());
@@ -545,7 +790,7 @@ mod tests {
         let (holds, comes) = (AtomicBool::new(false), AtomicBool::new(false));
         std::thread::scope(|threads| {
             threads.spawn(|| {
-                let writes = lock(&file.0.written);
+                let writes = lock(&file.0.disk);
                 holds.store(true, Ordering::SeqCst);
                 while !comes.load(Ordering::SeqCst) {
                     std::thread::yield_now();
@@ -597,7 +842,7 @@ mod tests {
             file.keep(at(n));
             std::thread::scope(|threads| {
                 let first = threads.spawn(|| file.write());
-                while file.0.written.try_lock().is_ok() && !first.is_finished() {
+                while file.0.disk.try_lock().is_ok() && !first.is_finished() {
                     std::thread::yield_now();
                 }
                 file.keep(at(n + 1000));
