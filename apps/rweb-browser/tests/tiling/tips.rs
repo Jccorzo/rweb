@@ -451,26 +451,33 @@ async fn a_tip_stays_away_though_another_button_was_in_the_place_of_its_own(
         ("a press", press_at),
         ("its key", |h, cx, _| h.press(cx, "secondary-r", 1)),
     ];
-    for (what, act) in does {
+    let cases = does.iter().flat_map(|does| [(does, false), (does, true)]);
+    for ((what, act), moves) in cases {
+        let case = format!("{what}, and the pointer moves meanwhile: {moves}");
         let (answer, body) = scripted::Answer::fed();
         server.answer("/a", answer);
         rests_on(&h, cx, reload);
         let at = on(&h, cx, reload);
         act(&h, cx, at);
         cx.run_until_parked();
-        assert!(find(&h, cx, Tip::Stop(two)).is_some(), "{what}");
-        assert!(find(&h, cx, reload).is_none(), "{what}");
+        assert!(find(&h, cx, Tip::Stop(two)).is_some(), "{case}");
+        assert!(find(&h, cx, reload).is_none(), "{case}");
+        if moves {
+            goes(&h, cx, at + point(px(0.), px(1.)));
+            waits(&h, cx, REST * 2);
+            assert_eq!(shows(&h, cx), None, "{case}");
+        }
         body.push(&doc_bytes("/a", "/a"));
         body.close();
         h.ready(cx).await;
         rest(&h, cx);
         goes(&h, cx, at + point(px(1.), px(0.)));
         waits(&h, cx, REST * 2);
-        assert_eq!(shows(&h, cx), None, "{what}");
+        assert_eq!(shows(&h, cx), None, "{case}");
         leaves(&h, cx);
         goes(&h, cx, at);
         waits(&h, cx, REST);
-        assert_eq!(shows(&h, cx), Some(reload), "{what}");
+        assert_eq!(shows(&h, cx), Some(reload), "{case}");
     }
 }
 

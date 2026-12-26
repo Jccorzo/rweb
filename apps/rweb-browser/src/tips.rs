@@ -69,6 +69,17 @@ pub enum Tip {
     FindClose,
 }
 
+impl Tip {
+    /// Whether these two are one button to the user: while a page loads, the one that loads it again is the
+    /// one that stops that.
+    fn is_same_button(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Reload(a), Self::Stop(b)) | (Self::Stop(a), Self::Reload(b)) => a == b,
+            _ => self == other,
+        }
+    }
+}
+
 /// What decides which tip shows: at most one does. It is told what the pointer and the user did, by a clock
 /// that is its caller's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -93,6 +104,7 @@ impl ButtonTips {
             return false;
         }
         self.goes(now);
+        let was = self.pointed();
         let goes_along = |on: Tip| {
             let last = self.last.filter(|(last, _)| *last != on);
             last.is_some_and(|(_, went)| now.saturating_sub(went) < AGAIN)
@@ -101,7 +113,7 @@ impl ButtonTips {
             true => (on, now),
             false => (on, now + REST),
         });
-        self.sent_away = false;
+        self.sent_away &= was.zip(on).is_some_and(|(was, on)| was.is_same_button(on));
         true
     }
 
@@ -315,6 +327,27 @@ mod tests {
         tips.pointer(None, ms(1600));
         tips.pointer(Some(A), ms(1700));
         assert_eq!(tips.due(ms(1700)), Some(REST));
+    }
+
+    #[test]
+    fn it_stays_away_while_its_button_does_something_else_for_a_time() {
+        let (reload, stop) = (Tip::Reload(1), Tip::Stop(1));
+        for (first, then) in [(reload, stop), (stop, reload)] {
+            let mut tips = resting(first);
+            tips.send_away(ms(1000));
+            for on in [then, first] {
+                tips.lost(ms(1100));
+                assert!(tips.pointer(Some(on), ms(1200)));
+                assert_eq!((tips.shown(ms(60_000)), tips.due(ms(1200))), (None, None));
+            }
+            // That of another tab is another button.
+            tips.pointer(Some(Tip::Stop(2)), ms(1300));
+            assert_eq!(tips.due(ms(1300)), Some(REST));
+        }
+        // It has a tip for each, unless it was sent away.
+        let mut tips = resting(reload);
+        tips.pointer(Some(stop), ms(1000));
+        assert_eq!(tips.shown(ms(1000)), Some(stop));
     }
 
     // --- Where ---------------------------------------------------------------------------------
