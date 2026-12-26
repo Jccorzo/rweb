@@ -1,6 +1,7 @@
 //! A tab's page and the browser's rows above it: the header with the address, the permission prompt,
 //! the granted permissions and the notice.
 
+use std::mem::{discriminant, replace};
 use std::rc::Rc;
 
 use gpui_kit::component::Sizable as _;
@@ -27,7 +28,7 @@ use crate::address::{Address, Security};
 use crate::desks::{DockEdge, StageMove};
 use crate::header::{HANDLE_PX, HeaderPart, HeaderRoom};
 use crate::scroll::{AreaId, Axis};
-use crate::tab::{BrowserTab, PageOutput, PageView, said_in_a_row};
+use crate::tab::{BrowserTab, LoadState, PageOutput, PageView, said_in_a_row};
 use crate::urlbar::{UrlBar, sentence};
 use crate::web::{TabKey, WebSurfaces};
 
@@ -59,7 +60,8 @@ impl BrowserWindow {
         };
         let view = tab.render_after(drawn);
         // Drawing may have changed it.
-        let revision = tab.revision();
+        let (revision, generation) = (tab.revision(), tab.generation());
+        let loads = matches!(tab.load_state(), LoadState::Loading { .. });
         // The page's context: a running guest's, or the runtime tab's.
         let runtime_ctx = tab.page_context();
         if tab.has_tasks() {
@@ -69,6 +71,15 @@ impl BrowserWindow {
         let shows_page = matches!(view, PageView::Page { .. });
         if let Some(work) = self.work.get_mut(&id).filter(|_| !shows_page) {
             work.page_left();
+        }
+        // What stands there instead of a page is another thing once it is of another kind, or of another
+        // navigation. While nothing came of a load that is what was there before it. Whether one page is
+        // the same as another is told below.
+        let instead = (!shows_page).then(|| (discriminant(&view), generation));
+        let nothing_yet = loads && matches!(view, PageView::Blank);
+        let ui = self.ui.get_mut(&id).filter(|_| !nothing_yet);
+        if ui.is_some_and(|ui| replace(&mut ui.instead, instead) != instead) {
+            self.page_gone(id, window, cx);
         }
         let (Some(tab), Some(ui)) = (self.tabs.tab(id), self.ui.get_mut(&id)) else {
             return div().into_any_element();

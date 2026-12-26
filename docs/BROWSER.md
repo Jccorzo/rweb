@@ -850,7 +850,8 @@ before it [quits](#quitting). It is drawn over all of the window and has the key
 - Escape closes it, and so does a click beside it, with any button, which does nothing else: no page hears
   of it, and no other square becomes the active one. A tooltip goes when it opens.
 - What it is about takes it along: the popover goes with its square, the menu of a tab with the tab, that of
-  a page or a link with the square, or when another page takes the place of that one.
+  a page or a link with the square, or when something else takes the place of that page: another one, an HTML
+  page, or what is said of a failure. While that is on its way the menu stays.
 - Then the keyboard is where it was: in the page, or the web view, of the active square, in the field of
   find, on an answer to what the page asks for, on a tab or a button of the browser's, or in an address, which
   is typed on.
