@@ -4,14 +4,16 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use gpui_kit::test::TestQueryExt as _;
 use rweb_browser::gpui::{CompareAnswers, ToggleMenu, ToggleShortcuts};
+use rweb_browser::header::{HeaderPart, HeaderRoom};
 use rweb_browser::providers::ProviderId;
 use rweb_flow::selection::{DocPos, Granularity};
 
 use crate::service::{CHAT_END, Keys, Service, chat};
 
 use super::asking::{launch, shows, talk, window_with};
-use super::bar::resize;
+use super::bar::{resize, until_it_failed};
 use super::commands::act;
+use super::no_page::no_such_page;
 use super::quitting::{asked, close};
 use super::*;
 
@@ -36,8 +38,15 @@ fn lines(w: &mut gpui_kit::Window) -> BTreeMap<Path, f32> {
 /// Goes round all stops of Tab, and says the ids of those of the browser's. Each has a role and a label.
 #[track_caller]
 fn stops(h: &Harness, cx: &mut TestAppContext, what: &str) -> BTreeSet<String> {
+    let paths = paths_of_stops(h, cx, what).into_iter();
+    paths.filter_map(|path| path.last().cloned()).collect()
+}
+
+/// The same with the ids of all that each is in.
+#[track_caller]
+fn paths_of_stops(h: &Harness, cx: &mut TestAppContext, what: &str) -> BTreeSet<Path> {
     let (mut came, mut last) = (BTreeSet::new(), Path::new());
-    let mut ids = BTreeSet::new();
+    let mut told = BTreeSet::new();
     rest(h, cx);
     let mut before = h.frame(cx, |w, _| lines(w));
     for _ in 0..150 {
@@ -67,7 +76,7 @@ fn stops(h: &Harness, cx: &mut TestAppContext, what: &str) -> BTreeSet<String> {
         last = path_of(&found);
         if !came.insert(last.clone()) {
             // Once round.
-            return ids;
+            return told;
         }
         // What a page draws is the page's to name.
         let mut within = last.iter().skip_while(|id| *id != "page");
@@ -77,7 +86,7 @@ fn stops(h: &Harness, cx: &mut TestAppContext, what: &str) -> BTreeSet<String> {
         let label = found.label().unwrap_or_default();
         assert!(found.role().is_some(), "{what}: no role: {last:?}");
         assert!(!label.trim().is_empty(), "{what}: no label: {last:?}");
-        ids.extend(last.last().cloned());
+        told.insert(last.clone());
     }
     panic!("{what}: there is no end of them: {came:?}");
 }
@@ -121,8 +130,16 @@ async fn every_stop_around_the_pages_is_told(cx: &mut TestAppContext) {
     })
     .await;
     resize(&h, cx, 1600., 900.);
+    // What a page asks for has just come, and no answer to it counts yet.
+    let answers = ["prompt-deny", "prompt-allow-page", "prompt-allow-session"];
+    has(&stops(&h, cx, "a page that asks"), &answers);
+    let allows = |cx: &mut TestAppContext| {
+        in_square(&h, cx, one, |s, cx| s.click("prompt-allow-page", cx));
+        in_square(&h, cx, one, |s, _| s.try_find("pill-0").is_some())
+    };
+    assert!(!allows(cx));
     h.read_prompts(cx);
-    in_square(&h, cx, one, |s, cx| s.click("prompt-allow-page", cx));
+    assert!(allows(cx));
     let view = h.view.clone();
     h.frame(cx, |w, cx| {
         view.update(cx, |b, cx| {
@@ -171,6 +188,68 @@ async fn every_stop_around_the_pages_is_told(cx: &mut TestAppContext) {
     has(&stops(&h, cx, "a slow load"), &["stop", "page-stop"]);
     resize(&h, cx, 700., 900.);
     has(&stops(&h, cx, "a narrow window"), &["mobile-mode"]);
+}
+
+#[gpui_kit::test]
+async fn every_stop_of_a_header_of_each_width_is_told(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let h = open_clocked(cx, Rc::new(server.clone()));
+    let serve = |path| server.answer(path, scripted::Answer::frames(&doc_bytes(path, path)));
+    // Between two entries of its history, with another square beside it.
+    for path in ["/a", "/b", "/c"] {
+        serve(path);
+        go(&h, cx, path);
+        h.ready(cx).await;
+    }
+    serve("/b");
+    h.update(cx, |w, cx| w.back(cx));
+    h.ready(cx).await;
+    let one = active(&h, cx);
+    serve("/d");
+    beside(&h, cx, "/d").await;
+    stage(&h, cx, StageMove::Focus(one));
+    let buttons = [
+        (HeaderPart::Dock, "dock"),
+        (HeaderPart::Solo, "solo"),
+        (HeaderPart::Close, "close"),
+        (HeaderPart::Forward, "forward"),
+        (HeaderPart::History, "back"),
+        (HeaderPart::History, "reload"),
+    ];
+    resize(&h, cx, 760., 700.);
+    let mut seen = Vec::new();
+    for of_a_hundred in 18..=70 {
+        let ratio = of_a_hundred as f32 / 100.;
+        let path = Vec::new();
+        stage(&h, cx, StageMove::Resize { path, ratio });
+        let header = in_square(&h, cx, one, |s, _| s.find("header").bounds());
+        let room = HeaderRoom::of(header.size.width.into());
+        if seen.contains(&room) {
+            continue;
+        }
+        seen.push(room);
+        let what = format!("a header {:?} wide", header.size.width);
+        let mut all = paths_of_stops(&h, cx, &what);
+        all.retain(|path| path.contains(&format!("square-{one}")));
+        let all = all.into_iter().filter_map(|path| path.last().cloned());
+        let all: BTreeSet<String> = all.collect();
+        has(&all, &["engine-badge", "url", "lock", "document-flow"]);
+        for (part, id) in buttons {
+            assert_eq!(all.contains(id), room.has(part), "{id}, {what}");
+        }
+    }
+    // From one with nothing but what is in each to one with everything.
+    assert_eq!(seen.len(), HeaderPart::ALL.len() + 1);
+
+    // The next page did not come, and the one before it shows still: wide and narrow.
+    server.answer("/gone", no_such_page(503, "Later"));
+    go(&h, cx, "/gone");
+    until_it_failed(&h, cx).await;
+    for ratio in [0.6, 0.18] {
+        let path = Vec::new();
+        stage(&h, cx, StageMove::Resize { path, ratio });
+        has(&stops(&h, cx, "what went wrong"), &["strip-again", "lock"]);
+    }
 }
 
 #[gpui_kit::test]
