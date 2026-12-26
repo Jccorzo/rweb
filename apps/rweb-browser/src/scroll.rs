@@ -204,6 +204,8 @@ impl Spot {
 /// Where the reader of an area was when its text got another size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Reader {
+    /// That other size. `None`: they came back to the page, and were not at this place then.
+    size: Option<TextSize>,
     /// Where the area was scrolled to.
     place: Place,
     /// What they were at. By `None` it is known by the place alone.
@@ -373,6 +375,7 @@ impl Scrolls {
     /// the next layout, if that has it, in each container it is in too. Told after the page was restored.
     pub fn restore_spot(&mut self, spot: Spot) {
         self.page.keeps = Keeps::Wants(Reader {
+            size: None,
             place: self.page.place,
             spot: Some(spot),
         });
@@ -637,6 +640,7 @@ impl Scrolls {
                 now: Some(now),
             } if now >= put - ROUNDED && now <= put + ROUNDED => Some(reader),
             _ => (self.offset(area) > Lu::ZERO).then_some(Reader {
+                size: Some(self.size),
                 place: a.place,
                 spot: a.first,
             }),
@@ -656,6 +660,7 @@ impl Scrolls {
         }
         let a = self.area(area)?;
         let shared = a.first.filter(is_read).map(|spot| Reader {
+            size: Some(self.size),
             place: a.place,
             spot: Some(spot),
         });
@@ -672,6 +677,7 @@ impl Scrolls {
                 && area.keeps == Keeps::Nothing
             {
                 area.keeps = Keeps::Wants(Reader {
+                    size: None,
                     place: area.place,
                     spot: Some(spot),
                 });
@@ -699,13 +705,15 @@ impl Scrolls {
         };
         let keeps = match reader.spot.zip(at) {
             Some((spot, at)) => {
+                let is_as_read = reader.size == Some(self.size);
                 let y = match area {
-                    AreaId::Page => spot.y,
-                    // It can be lower than it was, and shows the line all the same.
-                    AreaId::Node(_) => {
+                    // It can be lower than it was, and shows the line all the same. At the size it was read at
+                    // it is where it was, though the end of the area cut it.
+                    AreaId::Node(_) if !is_as_read => {
                         let last = a.room() - (at.end - at.start);
                         spot.y.min(last.max(Lu::ZERO))
                     }
+                    _ => spot.y,
                 };
                 let is_at_top = reader.place == Place::From(Lu::ZERO);
                 if !is_at_top || at.end > a.room() {
@@ -2183,6 +2191,32 @@ mod tests {
         assert!(!line.is(&its_own) && s.spot(boxed) == Some(its_own));
         texts.frame(&mut s, at(200));
         shows(&s, at(200), line, "read on");
+    }
+
+    /// A size that comes back shows what it showed, also where the lower edge of the container cuts the line.
+    #[test]
+    fn a_line_that_was_cut_is_so_again_when_the_size_comes_back() {
+        let texts = Texts {
+            above: 100,
+            letters: vec![900, 3, 1_500, 77, 2_000, 800],
+            most: Some(400),
+        };
+        let (page, boxed) = (AreaId::Page, AreaId::Node(id(7)));
+        let top = texts.container(at(100)).y;
+        // Twelve pixels are in it of the last line it shows, or five, which are 20 high.
+        for (in_it, begins) in [(0, 388), (333, 395)] {
+            let mut s = scrolled(&texts, (top + px(380)).floor_px() as i64);
+            s.wheel(&[boxed], (px(0), px(in_it)));
+            texts.frame(&mut s, at(100));
+            let line = s.spot(page).unwrap();
+            assert_eq!(line.y, px(begins - 380));
+            let was = (s.offset(page), s.offset(boxed));
+            for percent in [110, 100] {
+                texts.frame(&mut s, at(percent));
+                assert_eq!(s.spot(page), Some(line));
+            }
+            assert_eq!((s.offset(page), s.offset(boxed)), was, "{in_it}");
+        }
     }
 
     /// The page is at its top, and only the outer of two containers was scrolled: the line it begins with is far
