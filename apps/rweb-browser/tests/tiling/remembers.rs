@@ -71,20 +71,20 @@ async fn whatever_puts_squares_away_the_stage_is_as_it_was_after_it(cx: &mut Tes
     let left = Left::on(&h, cx, tabs).await;
     let ways: [(&str, There); 8] = [
         ("a new tab, closed again", |h, cx, left| {
-            h.press(cx, "secondary-t", 1);
+            h.new_tab(cx);
             assert_eq!(on_stage(h, cx).len(), 1);
             assert!(!left.tabs.contains(&active(h, cx)));
             h.types(cx, "app.test/coun");
             h.press(cx, "secondary-w", 1);
         }),
         ("the same with the pointer", |h, cx, _| {
-            click_on(h, cx, "new-tab");
+            h.new_tab(cx);
             let new = active(h, cx);
             assert_eq!(on_stage(h, cx), [new]);
             click_on(h, cx, ("pill-close", new));
         }),
         ("another tab meanwhile", |h, cx, left| {
-            h.press(cx, "secondary-t", 1);
+            h.new_tab(cx);
             let new = active(h, cx);
             click_on(h, cx, ("pill", left.tabs[3]));
             assert_eq!(on_stage(h, cx), [left.tabs[3]]);
@@ -125,7 +125,7 @@ async fn whatever_puts_squares_away_the_stage_is_as_it_was_after_it(cx: &mut Tes
             click_on(h, cx, ("pill", left.tabs[1]));
         }),
         ("another desk", |h, cx, _| {
-            h.press(cx, "secondary-t", 1);
+            h.new_tab(cx);
             h.press(cx, "secondary-2", 1);
             h.press(cx, "secondary-1", 1);
             h.press(cx, "secondary-w", 1);

@@ -35,6 +35,9 @@ const BUTTONS: [&str; 18] = [
     "menu-button",
 ];
 
+/// Those over a page: at what is selected in it, and in the place of one.
+const OVER_PAGE: [&str; 3] = ["offer-ask", "offer-search", "blank-compose"];
+
 /// The ids around what has the focus, from the window's on: of a button of the browser's or of an element
 /// of a page. `None` while nothing has it, or a document.
 fn place_of_ring(h: &Harness, cx: &mut TestAppContext) -> Option<Vec<String>> {
@@ -55,7 +58,8 @@ fn place_of_ring(h: &Harness, cx: &mut TestAppContext) -> Option<Vec<String>> {
             let is_desk = id
                 .strip_prefix("desk-")
                 .is_some_and(|n| n.parse::<usize>().is_ok());
-            let here = if !is_page && (is_desk || BUTTONS.contains(&id)) {
+            let is_browsers = is_desk || BUTTONS.contains(&id);
+            let here = if !is_page && is_browsers || OVER_PAGE.contains(&id) {
                 let borders = boxes_at(w, element.bounds());
                 let border = borders.iter().map(|q| q.border_color.a).fold(0., f32::max);
                 // One that leads nowhere is fainter, and shows only then.
@@ -232,6 +236,7 @@ async fn a_document_scrolls_with_the_keyboard_as_soon_as_it_is_there(cx: &mut Te
     // One that comes back with its square, or whose square is the active one by a key.
     let tab = active(&h, cx);
     fixture::serve(&server, "/draft", "/draft", CapabilityMask::EMPTY);
+    stage(&h, cx, StageMove::Solo(tab));
     beside(&h, cx, "/draft").await;
     h.press(cx, "secondary-alt-left", 1);
     assert_eq!(active(&h, cx), tab);
@@ -835,7 +840,11 @@ async fn the_keys_of_a_tab_show_it_and_close_it(cx: &mut TestAppContext) {
     h.press(cx, "delete", 1);
     let left = open(&h, cx);
     assert!(left.len() == 1 && left[0] != two);
-    assert_eq!(ring(&h, cx), pill_id(left[0]));
+    // The user is asked what is to be there now, and if they do not say, its address is there to be typed.
+    leave_composer(&h, cx);
+    assert_eq!(ring(&h, cx), "url-field");
+    h.press(cx, "escape", 1);
+    ring_on_pill(&h, cx, left[0]);
     // With a modifier it is another key.
     h.press(cx, "shift-delete", 1);
     h.press(cx, "secondary-right", 1);

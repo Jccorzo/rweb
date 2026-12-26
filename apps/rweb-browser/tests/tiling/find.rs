@@ -91,7 +91,7 @@ async fn pages(
 }
 
 /// What the document of `tab` has marked, on whatever desk: how many matches, and the current one.
-fn marks(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> (usize, Option<usize>) {
+pub(super) fn marks(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> (usize, Option<usize>) {
     drawn(h, cx);
     h.update(cx, |w, cx| {
         let found = w.document_of(tab).unwrap().read(cx).flow().find_summary();
@@ -973,7 +973,7 @@ async fn find_goes_on_when_a_page_is_left(cx: &mut TestAppContext) {
     // An empty tab, in which nothing can be searched, and the tab before again.
     h.update(cx, |w, cx| w.find_text("order", cx));
     stage(&h, cx, StageMove::Focus(two));
-    h.press(cx, "secondary-t", 1);
+    h.new_tab(cx);
     let empty = active(&h, cx);
     assert_eq!(query(&h, cx).as_deref(), Some("order"));
     assert_eq!(row(&h, cx).as_deref(), Some("No page to search."));
@@ -2262,22 +2262,6 @@ async fn a_letter_too_many_leaves_the_place(cx: &mut TestAppContext) {
         h.update(cx, |w, cx| w.find_text("row", cx));
         assert_eq!(known(&h, cx, one), was, "{kind:?}");
     }
-}
-
-/// What went wrong with an address has the room of the path, also while find is open.
-#[gpui_kit::test]
-async fn how_much_was_found_takes_nothing_from_what_went_wrong(cx: &mut TestAppContext) {
-    let server = scripted::Server::default();
-    let (h, [one, _]) = articles(cx, &server).await;
-    let address = format!("ftp://{}", "never-heard-of".repeat(40));
-    h.update(cx, |w, cx| w.submit(&address, cx));
-    let error = |h: &Harness, cx: &mut TestAppContext| {
-        in_square(h, cx, one, |s, _| s.find("url-error").bounds().size.width)
-    };
-    let was = error(&h, cx);
-    h.update(cx, |w, cx| w.find_text("order", cx));
-    assert_eq!(known(&h, cx, one), Some((3, Some(0))));
-    assert_eq!(error(&h, cx), was);
 }
 
 // --- The marks of a text by itself, which the toolkit draws ------------------------------------

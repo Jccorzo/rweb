@@ -169,7 +169,8 @@ impl Act {
             Self::Copy => true,
             Self::Back => tab.history().can_go_back(),
             Self::Forward => tab.history().can_go_forward(),
-            Self::Reload | Self::CopyAddress => tab.address().is_some(),
+            Self::Reload => tab.can_reload(),
+            Self::CopyAddress => tab.address().is_some(),
             Self::OpenBeside | Self::OpenInBar | Self::CopyLink => leads_to(about, tab).is_some(),
             _ => self.to_move(id, tabs.desks()).is_some(),
         }

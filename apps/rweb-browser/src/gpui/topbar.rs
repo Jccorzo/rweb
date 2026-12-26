@@ -216,8 +216,8 @@ impl BrowserWindow {
             DockEdge::Left => line.right_0(),
             DockEdge::Right => line.left_0(),
         };
-        let new_tab = sign_button("new-tab", "+", "New Tab", colors)
-            .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx)));
+        let new_tab = sign_button("new-tab", "+", "Search or ask", colors)
+            .on_click(cx.listener(|this, _, _, cx| this.open_composer(cx)));
         bar.child(self.render_desks(window, cx))
             .child(row)
             .child(new_tab)
@@ -724,7 +724,7 @@ fn dot(what: Meanwhile, colors: Colors) -> impl IntoElement {
 
 /// The line around a pill the keyboard has, at some distance: on the ground of one that is on screen
 /// it could not be told from that.
-fn ring(colors: Colors) -> Vec<BoxShadow> {
+pub(super) fn ring(colors: Colors) -> Vec<BoxShadow> {
     let line = |color: Rgba, by: f32| {
         BoxShadow::new(px(0.), px(0.), Hsla::from(color)).spread_radius(px(by))
     };

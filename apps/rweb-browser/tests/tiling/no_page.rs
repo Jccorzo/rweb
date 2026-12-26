@@ -149,8 +149,10 @@ async fn fails(h: &Harness, cx: &mut TestAppContext, what: &str) {
 #[gpui_kit::test]
 async fn a_square_says_what_it_waits_for_and_offers_to_stop(cx: &mut TestAppContext) {
     let (server, h, tab) = clocked(cx);
-    // An empty tab waits for nothing.
-    assert_eq!(says(&h, cx, tab), "Type an address above.");
+    // An empty tab waits for nothing: there is a button for what is to be there.
+    assert_eq!(says(&h, cx, tab), "");
+    let compose = told(&h, cx, tab, "blank-compose");
+    assert_eq!(compose.as_deref(), Some("Search, ask or open an address"));
     assert_eq!(pass(&h, cx, 60_000), 0);
     let pipe = waits(&h, cx, &server, ORIGIN);
     assert_eq!(says(&h, cx, tab), "");

@@ -14,7 +14,7 @@ use super::web_views::{generation, html_squares, native};
 use super::*;
 
 /// What is asked now, if anything.
-fn asked(h: &Harness, cx: &mut TestAppContext) -> Option<String> {
+pub(super) fn asked(h: &Harness, cx: &mut TestAppContext) -> Option<String> {
     drawn(h, cx);
     h.frame(cx, |w, _| {
         let says = w.try_find("quit")?.label().expect("a label").to_owned();
@@ -28,7 +28,7 @@ fn quits(h: &Harness, cx: &mut TestAppContext) -> bool {
 }
 
 /// The frame around the window is told to close it: whether it does.
-fn close(h: &Harness, cx: &mut TestAppContext) -> bool {
+pub(super) fn close(h: &Harness, cx: &mut TestAppContext) -> bool {
     VisualTestContext::from_window(h.window, cx).simulate_close()
 }
 

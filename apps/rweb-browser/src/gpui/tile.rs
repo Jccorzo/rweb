@@ -26,8 +26,8 @@ use crate::address::{Address, Security};
 use crate::desks::{DockEdge, StageMove};
 use crate::header::{HANDLE_PX, HeaderPart, HeaderRoom};
 use crate::scroll::{AreaId, Axis};
-use crate::tab::{BrowserTab, LoadState, PageOutput, PageView, said_in_a_row};
-use crate::urlbar::{Typing, UrlBar, sentence};
+use crate::tab::{BrowserTab, PageOutput, PageView, said_in_a_row};
+use crate::urlbar::{UrlBar, sentence};
 use crate::web::{TabKey, WebSurfaces};
 
 /// How much paper there is around an interactive page, in pixels.
@@ -77,8 +77,15 @@ impl BrowserWindow {
             PageView::Page { output, .. } => output.ground(),
             _ => None,
         };
+        if let (PageView::Conversation, Some(conversation)) = (&view, tab.conversation()) {
+            ui.show_conversation(conversation, revision.talk, cx);
+            let document = ui.document.clone();
+            return self.with_offer(id, document, cx);
+        }
+        ui.leave_conversation(cx);
         let (page, output, banner) = match view {
             PageView::Blank
+            | PageView::Conversation
             | PageView::Stopped { .. }
             | PageView::Error(_)
             | PageView::Crashed(_)
@@ -156,7 +163,7 @@ impl BrowserWindow {
                 let sources: Vec<&str> = sources.iter().map(String::as_str).collect();
                 ui.images.sync(&sources, over, id, tab, window, cx);
                 document.update(cx, |d, cx| d.set_images(ui.images.shown(), cx));
-                document.into_any_element()
+                self.with_offer(id, document, cx)
             }
             PageOutput::Scene(desc) => {
                 let tab_id = runtime_tab.unwrap_or(TabId(0));
@@ -291,24 +298,24 @@ impl BrowserWindow {
         let tab = self.tabs.tab(id)?;
         let room = HeaderRoom::of(width);
         let bar = tab.url_bar();
-        let loading = matches!(bar, UrlBar::Loading { .. })
-            || matches!(tab.load_state(), LoadState::Loading { .. });
+        let loading = matches!(bar, UrlBar::Loading { .. }) || tab.is_busy();
         let beside_active = id != self.active_id() && self.tabs.desks().on_screen().len() > 1;
         let stop = loading.then(|| {
             sign_button("stop", "✕", "Stop", colors)
-                .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
-                    // The first click of a double click may have started this load.
+                .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
+                    // The first click of a double click may have started this load, or asked this.
                     if !goes_on(click) {
-                        this.stop_in(id, cx);
+                        this.stop_pressed(id, click, window, cx);
                     }
                 }))
                 .tab_index(self.stop_in_header(id))
+                .when_some(self.stop_focus(id), |stop, focus| stop.track_focus(&focus))
                 .into_any_element()
         });
         // What stops a load stands where a reload does, and in a header without room for that behind
         // the address, so that it moves nothing as it comes and goes.
         let (reload_or_stop, stop) = match room.has(HeaderPart::History) {
-            true => (stop.or_else(|| Some(self.reload_button(id, cx))), None),
+            true => (stop.or_else(|| self.reload_button(id, tab, cx)), None),
             false => (None, stop),
         };
         let progress = match &bar {
@@ -378,7 +385,8 @@ impl BrowserWindow {
         room: HeaderRoom,
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
-        if !room.has(HeaderPart::History) {
+        // A conversation is no entry of a history.
+        if !room.has(HeaderPart::History) || tab.conversation().is_some() {
             return Vec::new();
         }
         let colors = self.colors();
@@ -395,22 +403,44 @@ impl BrowserWindow {
         vec![back.into_any_element(), forward.into_any_element()]
     }
 
-    fn reload_button(&self, id: TabKey, cx: &Context<Self>) -> AnyElement {
+    /// What loads the page again, or asks a service again: only where a reload does that.
+    fn reload_button(
+        &self,
+        id: TabKey,
+        tab: &BrowserTab,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
         let colors = self.colors();
-        let reload = sign_button("reload", "↻", "Reload", colors).on_click(cx.listener(
-            move |this, click: &ClickEvent, _, cx| {
+        let again = tab.conversation().is_some();
+        let (says, can_reload) = match tab.conversation() {
+            Some(conversation) => ("Ask again", conversation.can_reload()),
+            None => ("Reload", true),
+        };
+        let reload = sign_button("reload", "↻", says, colors).on_click(cx.listener(
+            move |this, click: &ClickEvent, window, cx| {
                 // The first click of a double click may have stopped a load here.
-                if !goes_on(click) {
-                    this.navigate_with(id, cx, BrowserTab::reload);
+                if goes_on(click) {
+                    return;
+                }
+                match again {
+                    true => this.again_pressed(id, click, window, cx),
+                    false => this.navigate_with(id, cx, BrowserTab::reload),
                 }
             },
         ));
-        let reload = on_hover(reload, true, colors);
-        reload.tab_index(self.stop_in_header(id)).into_any_element()
+        // Of a conversation it is there only where something can be asked again, and then in sight.
+        let reload = match again {
+            true => reload.tab_index(self.stop_in_header(id)).into_any_element(),
+            false => {
+                let reload = on_hover(reload, true, colors);
+                reload.tab_index(self.stop_in_header(id)).into_any_element()
+            }
+        };
+        can_reload.then_some(reload)
     }
 
-    /// Which engine shows the page, or, fainter, which one is asked for it: what is known of it opens
-    /// with it.
+    /// Which engine shows the page, or, fainter, which one is asked for it, or which service answers: what
+    /// is known of it opens with it.
     fn engine_badge_button(
         &self,
         id: TabKey,
@@ -418,7 +448,7 @@ impl BrowserWindow {
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let colors = self.colors();
-        let (badge, is_reached) = (tab.engine_badge()?, tab.is_reached());
+        let (badge, is_reached) = (tab.badge()?, tab.is_reached());
         let about = format!("About This Page: {}", badge.meaning(is_reached));
         Some(
             chrome_button("engine-badge", badge.label(), about, colors)
@@ -437,7 +467,8 @@ impl BrowserWindow {
     }
 
     /// The address of tab `id`: the field while the user types in it, else whether the connection is
-    /// protected, the host, and the path or what went wrong.
+    /// protected, the host, and the path or what went wrong. A conversation has its first question
+    /// there.
     fn address_parts(
         &self,
         id: TabKey,
@@ -455,7 +486,7 @@ impl BrowserWindow {
                 .flex_basis(px(0.))
                 .flex_grow(1000.)
                 .min_w_0()
-                .max_w(px(640.))
+                .max_w(px(ADDRESS_PX))
                 .ml(px(4.))
                 .text_color(on_paper().text)
                 .on_any_mouse_down(cx.listener(move |this, _, _, cx| {
@@ -490,16 +521,17 @@ impl BrowserWindow {
         // It stands in the place of the path, in a header with room for one, or in that of an address there
         // is not. The host gives way to neither: whose page it is matters more.
         let has_path = room.has(HeaderPart::Path);
-        // That an address was refused is of what the user typed: no site can have it said.
-        let refused = matches!(tab.typing(), Typing::Refused { .. });
-        let error = tab.trouble();
-        let error = error.filter(|_| has_path || refused || address.is_none());
+        let error = tab.trouble().filter(|_| has_path || address.is_none());
         let error = error.map(SharedString::from);
         let words = |id: &'static str, text: SharedString| {
             let line = div().id(id).test_support();
             line.min_w_0().truncate().child(text)
         };
+        // In quotation marks and not as a host is written: whatever was asked, it is no address.
+        let query = tab.conversation().and_then(|c| c.query());
+        let about = query.map(|_| format!("“{}”", tab.title()));
         let host = match address {
+            _ if about.is_some() => None,
             Some(address) => Some(
                 words("url-host", address.host().to_owned().into())
                     // The end of a host says whose it is, and anyone can choose how theirs begins.
@@ -523,14 +555,15 @@ impl BrowserWindow {
                 .role(Role::Status)
                 .aria_label(error.clone())
                 .flex_shrink(1000.)
-                // Of what the user typed something is to be seen in any case.
-                .min_w(px(if refused { 48. } else { 0. }))
+                .min_w_0()
                 .overflow_hidden()
                 .text_color(colors.error)
                 // The gap before it is within it, and gives way with it.
                 .child(div().pl(px(6.)).truncate().child(error))
         });
-        let full = address.map_or_else(|| ADDRESS_HINT.to_owned(), |a| a.url());
+        let full = about.clone().or_else(|| address.map(Address::url));
+        let full = full.unwrap_or_else(|| ADDRESS_HINT.to_owned());
+        let about = about.map(|about| words("url-about", about.into()).italic());
         let chip = div()
             .id("url")
             .test_support()
@@ -539,7 +572,15 @@ impl BrowserWindow {
         let focus = self.ui.get(&id).map(|ui| ui.address_focus.clone());
         let chip = grabs(of_chrome(chip, colors), Handle::Address(id), cx)
             .when_some(focus, |d, focus| d.track_focus(&focus))
-            .flex_initial()
+            // That of an empty tab is as wide as the field in its place, and to be pressed wherever that is.
+            .map(|chip| match tab.is_blank() {
+                true => chip
+                    .flex_basis(px(0.))
+                    .flex_grow(1000.)
+                    .max_w(px(ADDRESS_PX))
+                    .border_color(colors.line_strong),
+                false => chip.flex_initial(),
+            })
             .min_w_0()
             .overflow_hidden()
             .flex()
@@ -551,6 +592,7 @@ impl BrowserWindow {
             .cursor_text()
             .hover(move |s| s.bg(colors.line))
             .on_click(cx.listener(move |this, _, window, cx| this.focus_url_of(id, window, cx)))
+            .children(about)
             .children(host)
             .children(path)
             .children(error_line)
@@ -565,6 +607,7 @@ impl BrowserWindow {
         let stop = self.stop_in_header(id);
         let mut buttons = Vec::new();
         let locked = desks.is_locked(id);
+        // As its commands are called.
         let says = match locked {
             true => "Unlock Square",
             false => "Lock Square",
@@ -849,6 +892,9 @@ impl BrowserWindow {
 
 /// The group of a header: what is on it can show while the pointer is anywhere on it.
 const HEADER: &str = "header";
+
+/// How wide the field of an address is at most, in pixels.
+const ADDRESS_PX: f32 = 640.0;
 
 /// What an empty address says.
 pub(super) const ADDRESS_HINT: &str = "Search or type an address";

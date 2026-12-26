@@ -403,15 +403,13 @@ async fn a_press_beside_an_address_ends_the_typing(cx: &mut TestAppContext) {
         h.press(cx, "escape", 2);
         assert!(!typing(&h, cx, tab));
     }
-    // An address that was refused is typed no more, and why it was is there to be read.
+    // An address that was refused is still typed, to be put right, and a press beside it ends that too.
     types_an_address(&h, cx, two);
+    h.types(cx, &format!("{}.test/", "x".repeat(300)));
     h.press(cx, "enter", 1);
-    let refused = |h: &Harness, cx: &mut TestAppContext| {
-        in_square(h, cx, two, |s, _| s.try_find("url-error").is_some())
-    };
-    assert!(!typing(&h, cx, two) && refused(&h, cx));
+    assert!(typing(&h, cx, two));
     click(&h, cx, two, "field");
-    assert!(refused(&h, cx));
+    assert!(!typing(&h, cx, two));
     // One of another desk is not what the user presses beside.
     types_an_address(&h, cx, two);
     h.press(cx, "secondary-2", 1);

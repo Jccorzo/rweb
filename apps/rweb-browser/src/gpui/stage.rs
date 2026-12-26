@@ -72,7 +72,7 @@ enum Place {
 }
 
 /// The stage before a move, to tell what the move changed.
-struct Before {
+pub(super) struct Before {
     desk: usize,
     on_screen: Vec<TabKey>,
     front: Option<TabKey>,
@@ -91,21 +91,40 @@ impl BrowserWindow {
             // Its history is kept, to have the tab again.
             self.before_leaving(*tab, cx);
         }
-        let before = Before {
-            desk: self.tabs.desks().current_index(),
-            on_screen: self.tabs.desks().on_screen(),
-            front: self.front(),
-        };
+        let before = self.before();
+        let desk = before.desk;
+        let by_itself = mv.opens_by_itself();
         let moved = match cx.reduce_motion() {
             true => Moved::still(self.tabs.apply(mv)?),
             false => self.tabs.apply_flying(mv)?,
         };
+        let mut effects = moved.effects.iter();
+        let opened = effects.any(|e| matches!(e, StageEffect::Opened(_)));
         self.carry_out(moved, before, cx);
+        // The user is asked what is to be there, on a desk they come to that has nothing but an empty tab,
+        // and when they closed the last one. Not while they drag a tab there, which is what is to be there,
+        // nor while find is open: the keyboard is in its row, or was put elsewhere by them. An overlay that is
+        // there is not taken away for it. A smoke run has its URLs.
+        let comes = desk != self.tabs.desks().current_index() || by_itself && opened;
+        let is_open = self.find_is_open() || self.overlay.is_some();
+        let is_free = !self.drag.is_moving() && !is_open && self.smoke.is_none();
+        if comes && is_free && self.tabs.has_nothing() {
+            self.open_composer(cx);
+        }
         Ok(())
     }
 
+    /// The stage as it is, for [`BrowserWindow::carry_out`] after a move of it.
+    pub(super) fn before(&self) -> Before {
+        Before {
+            desk: self.tabs.desks().current_index(),
+            on_screen: self.tabs.desks().on_screen(),
+            front: self.front(),
+        }
+    }
+
     /// What is left to the window of a move that was made.
-    fn carry_out(&mut self, moved: Moved, before: Before, cx: &mut Context<Self>) {
+    pub(super) fn carry_out(&mut self, moved: Moved, before: Before, cx: &mut Context<Self>) {
         if self.tabs.desks().current_index() != before.desk {
             // What moved is not on the stage in front, and nothing goes on over that. No web view is hidden
             // for a flight any more either: those of the tabs on screen are all that can be.
@@ -157,6 +176,10 @@ impl BrowserWindow {
         for tab in changed {
             // The timers of a page wait while its tab is not on screen, and go on once it is.
             self.await_due(tab, cx);
+            // A document hears a button let go only while it is drawn.
+            if let Some(ui) = self.ui.get(&tab) {
+                ui.document.update(cx, |d, cx| d.end_drag(cx));
+            }
         }
         let front = self.front();
         if front != before.front {
@@ -169,6 +192,7 @@ impl BrowserWindow {
         if self.overlay.as_ref().is_some_and(|o| !o.is_there(desks)) {
             self.set_overlay(None, cx);
         }
+        self.look_at_answers();
         self.sync_overlays();
         cx.notify();
     }
@@ -389,29 +413,30 @@ impl BrowserWindow {
         !self.tabs.find_gives_way(with, without, ASKING_PX)
     }
 
-    /// How high the devtools drawer is: it gives way in a short window, so that half of what the rows
-    /// above leave is the squares', whose headers and prompts are the user's to reach. The rows of a square
-    /// that is alone take more of it still where they are higher than that half.
+    /// How high the devtools drawer is: it gives way in a short window, and to the comparison, so that half
+    /// of what the rows above leave is the squares', whose headers and prompts are the user's to reach. The
+    /// rows of a square that is alone take more of it still where they are higher than that half.
     pub(super) fn drawer_px(&self, window: &Window) -> f32 {
         self.drawer_in(self.bar_and_room(window).1)
     }
 
     fn drawer_in(&self, room: TileRect) -> f32 {
         if self.devtools.is_open() {
-            DEVTOOLS_PX.min(room.h / 2.0)
+            DEVTOOLS_PX.min(room.h / 2.0 - self.comparison_in(room))
         } else {
             0.0
         }
     }
 
-    /// Where the stage is in the window: all of it but the bar, the find row and the devtools drawer
-    /// ([`BrowserWindow::drawer_px`]).
+    /// Where the stage is in the window: all of it but the bar, the find row, the comparison and the devtools
+    /// drawer ([`BrowserWindow::drawer_px`]).
     pub(super) fn stage_rect(&self, window: &Window) -> TileRect {
         self.above_drawer(self.bar_and_room(window).1)
     }
 
     fn above_drawer(&self, room: TileRect) -> TileRect {
-        let h = (room.h - self.drawer_in(room)).max(0.0);
+        let below = self.comparison_in(room) + self.drawer_in(room);
+        let h = (room.h - below).max(0.0);
         TileRect { h, ..room }
     }
 
@@ -565,6 +590,7 @@ impl BrowserWindow {
             Place::Alone { width, .. } => width,
         };
         let prompt = self.render_prompt(id, width, window, cx);
+        let footer = self.render_footer(id, width, window, cx);
         let focus = self.ui.get(&id);
         let focus = focus.map(|ui| (ui.square_focus.clone(), ui.page_focus.clone()));
         let (square, area) = focus.unzip();
@@ -590,9 +616,10 @@ impl BrowserWindow {
             .child(page)
             .children(web)
             .children(self.asks_for(id).then(|| asks(id, cx)));
-        let mut rows = vec![self.render_header(id, width, cx), prompt];
+        let mut rows = vec![self.render_header(id, width, cx)];
+        rows.extend([self.render_typed(id, cx), prompt]);
         rows.extend([self.render_grants(id, cx), self.render_notice(id, cx)]);
-        rows.push(Some(page.into_any_element()));
+        rows.extend([Some(page.into_any_element()), footer]);
         let rows = rows.into_iter().flatten();
         let square = div()
             .id(("square", id))
@@ -672,7 +699,7 @@ impl BrowserWindow {
         let colors = on_paper();
         let card = |id: TabKey| {
             let (pose, tab) = (self.motion.flight(id, now)?, self.tabs.tab(id)?);
-            let badge = tab.engine_badge().map(|badge| {
+            let badge = tab.badge().map(|badge| {
                 div()
                     .flex_none()
                     .px(px(5.))

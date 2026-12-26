@@ -590,7 +590,7 @@ impl BrowserWindow {
     fn dragged_card(&self, id: TabKey, at: (f32, f32)) -> impl IntoElement + use<> {
         let tab = self.tabs.tab(id);
         let title = SharedString::from(tab.map(BrowserTab::title).unwrap_or_default());
-        let badge = tab.and_then(BrowserTab::engine_badge).map(|badge| {
+        let badge = tab.and_then(BrowserTab::badge).map(|badge| {
             div()
                 .id("drag-badge")
                 .test_support()

@@ -14,17 +14,20 @@ pub enum Part {
     Find,
     /// The bar, with the tabs.
     Bar,
+    /// What is below a conversation: the field for the next question, and what goes with that.
+    Question,
 }
 
 impl Part {
     /// All of them in the order a key goes through them: from the page up to the bar, and from there to
-    /// the page again.
-    pub const ALL: [Self; 5] = [
+    /// what is below the page and to the page again.
+    pub const ALL: [Self; 6] = [
         Self::Page,
         Self::Prompt,
         Self::Header,
         Self::Find,
         Self::Bar,
+        Self::Question,
     ];
 
     /// The part after this one, or the one before it unless it goes `forward`, of those that are there.
@@ -97,8 +100,10 @@ mod tests {
             went
         };
         use Part::*;
-        assert_eq!(round(&Part::ALL, true), [Prompt, Header, Find, Bar, Page]);
-        assert_eq!(round(&Part::ALL, false), [Bar, Find, Header, Prompt, Page]);
+        let all = [Prompt, Header, Find, Bar, Question, Page];
+        assert_eq!(round(&Part::ALL, true), all);
+        let all = [Question, Bar, Find, Header, Prompt, Page];
+        assert_eq!(round(&Part::ALL, false), all);
         assert_eq!(round(&[Page, Header, Bar], true), [Header, Bar, Page]);
         assert_eq!(round(&[Page, Header, Bar], false), [Bar, Header, Page]);
         // From one that is not there any more, to the only one, and to none.

@@ -19,8 +19,8 @@ use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, AnyElement, App, ClickEvent, Context, Div, FocusHandle, FontWeight, ScrollHandle,
-    SharedString, TestSupportExt as _, Window, anchored, div, point, px,
+    Anchor, AnyElement, App, ClickEvent, Context, Div, FocusHandle, Focusable as _, FontWeight,
+    Role, ScrollHandle, SharedString, TestSupportExt as _, Window, anchored, div, point, px,
 };
 use rweb_runtime::caps::PromptId;
 
@@ -28,7 +28,8 @@ use super::BrowserWindow;
 use super::around::DELETE;
 use super::keys::{COMMANDS, Command, OnStage, PLAIN_KEYS, keystroke};
 use super::stage::window_rect;
-use super::theme::{BAR_PX, HEADER_PX, of_chrome};
+use super::stops::Stops;
+use super::theme::{BAR_PX, of_chrome, told};
 use crate::about::Act;
 use crate::commands::StageCommand;
 use crate::desks::DockEdge;
@@ -37,7 +38,11 @@ use crate::scroll::Key;
 use crate::tab::Slot;
 use crate::web::TabKey;
 
-/// How far an overlay is from the left edge and the header of its square, and from an edge of the window that it would
+/// How far below the top of a square what is said of its page is shown, in pixels: below the badge in its
+/// header.
+const BELOW_HEADER_PX: f32 = super::theme::HEADER_PX + MARGIN_PX;
+
+/// How far an overlay is from the left edge of its square, and from an edge of the window that it would
 /// go over, in pixels.
 pub(super) const MARGIN_PX: f32 = 8.0;
 
@@ -103,8 +108,6 @@ pub(super) enum Line {
     Rule,
     /// The row of a command.
     Command(&'static Command),
-    /// The row of a command that there is not yet, of this title: it cannot be done.
-    Missing(&'static str),
     /// Where the bar is, and with a press where it goes.
     Edges,
     /// A row of the menu of something that was pressed.
@@ -136,7 +139,7 @@ impl Line {
                 commands.any(|command| command.title == title)
             }
             Self::Act(act) => act.title() == title,
-            Self::Title(_) | Self::Rule | Self::Missing(_) | Self::Says { .. } => false,
+            Self::Title(_) | Self::Rule | Self::Says { .. } => false,
         }
     }
 
@@ -172,8 +175,6 @@ enum Shown {
     Either([&'static str; 2]),
     /// [`Line::Edges`].
     Edges,
-    /// [`Line::Missing`].
-    Missing(&'static str),
 }
 
 /// The browser's menu, in its groups. A hand finds every row where it was.
@@ -186,7 +187,7 @@ const MENU: &[&[Shown]] = &[
     ],
     &[
         Shown::Command("Make Squares Equal"),
-        Shown::Missing("Compare the Answers"),
+        Shown::Command(super::comparison::TITLE),
     ],
     &[
         Shown::Either(["Light Look", "Dark Look"]),
@@ -359,7 +360,7 @@ fn line_id(kind: &str, title: &str) -> SharedString {
 }
 
 /// How the platform writes `keys`, each of which does.
-fn written<'a>(keys: impl IntoIterator<Item = &'a str>, cx: &App) -> String {
+pub(super) fn written<'a>(keys: impl IntoIterator<Item = &'a str>, cx: &App) -> String {
     let keys = keys.into_iter().filter_map(|keys| keystroke(keys, cx));
     let keys: Vec<String> = keys.map(|key| Kbd::format(&key)).collect();
     keys.join(" or ")
@@ -383,6 +384,9 @@ impl BrowserWindow {
             let opens = open.is_some();
             self.overlay = open;
             self.rows = Rows::default();
+            self.stops = Stops::default();
+            self.leave_composer(cx);
+            self.services.look_up_again();
             self.sync_overlays();
             if opens {
                 // What had the focus in the one before is in none any more.
@@ -490,13 +494,15 @@ impl BrowserWindow {
     }
 
     /// The field of the open overlay, which has the focus first. One without has it as a whole.
-    pub(super) fn overlay_field(&self, _: &App) -> Option<FocusHandle> {
+    pub(super) fn overlay_field(&self, cx: &App) -> Option<FocusHandle> {
         match self.overlay.as_ref()? {
-            Overlay::Engine(_)
-            | Overlay::Menu
-            | Overlay::Shortcuts
-            | Overlay::Context { .. }
-            | Overlay::Composer => None,
+            Overlay::Engine(_) | Overlay::Menu | Overlay::Shortcuts | Overlay::Context { .. } => {
+                None
+            }
+            Overlay::Composer => {
+                let composer = self.composer.as_ref();
+                composer.map(|composer| composer.field().focus_handle(cx))
+            }
             Overlay::Quit => Some(self.quitting.cancel().clone()),
         }
     }
@@ -521,8 +527,7 @@ impl BrowserWindow {
             Overlay::Menu => Some(self.render_menu(window, cx)),
             Overlay::Shortcuts => Some(self.render_shortcuts(window, cx)),
             Overlay::Context { about, at } => Some(self.render_about(&about, at, window, cx)),
-            // Nothing opens it.
-            Overlay::Composer => None,
+            Overlay::Composer => self.render_composer(window, cx),
             Overlay::Quit => Some(self.render_quit(window, cx)),
         };
         let held = div()
@@ -561,7 +566,7 @@ impl BrowserWindow {
             anchored()
                 .position(point(
                     px(square.x + MARGIN_PX),
-                    px(square.y + HEADER_PX + MARGIN_PX),
+                    px(square.y + BELOW_HEADER_PX),
                 ))
                 .snap_to_window_with_margin(px(MARGIN_PX))
                 .child(panel)
@@ -585,7 +590,6 @@ impl BrowserWindow {
                 both.find(offered).map(Line::Command)
             }
             Shown::Edges => Some(Line::Edges),
-            Shown::Missing(title) => Some(Line::Missing(title)),
         };
         let groups = MENU
             .iter()
@@ -699,6 +703,10 @@ impl BrowserWindow {
         div()
             .id(panel.id)
             .test_support()
+            .role(match self.overlay {
+                Some(Overlay::Shortcuts) => Role::Dialog,
+                _ => Role::Menu,
+            })
             .aria_label(panel.label)
             .flex()
             .flex_row()
@@ -741,10 +749,6 @@ impl BrowserWindow {
                 let by = written(command.keys.iter().copied(), cx);
                 self.render_row(id, command.title.into(), by.into(), press, cx)
             }
-            Line::Missing(title) => {
-                let id = line_id("command", title);
-                self.render_row(id, (*title).into(), "".into(), None, cx)
-            }
             Line::Act(act) => {
                 let (act, title) = (*act, act.title());
                 let press =
@@ -758,13 +762,25 @@ impl BrowserWindow {
                     .flex()
                     .flex_row()
                     .children(signs.into_iter().flatten());
-                row("bar-at".into(), "Bar at".into(), "Bar at".into(), signs).into_any_element()
+                let row = row("bar-at".into(), "Bar at".into(), "Bar at".into(), signs);
+                row.role(Role::Group).into_any_element()
             }
             Line::Says { id, what, by } => {
                 let label = labelled(what, by);
                 let by = div().text_color(colors.faint).child(by.clone());
-                row(id.clone(), label, what.clone(), by).into_any_element()
+                told(row(id.clone(), label.clone(), what.clone(), by), label).into_any_element()
             }
+        }
+    }
+
+    /// What a line of a menu is to who cannot see it that does something, and what it is in the sheet, which
+    /// is no menu. `one` of several that go together shows which of them is so.
+    fn role_of_line(&self, one: bool) -> Role {
+        match (&self.overlay, one) {
+            (Some(Overlay::Shortcuts), false) => Role::Button,
+            (Some(Overlay::Shortcuts), true) => Role::RadioButton,
+            (_, false) => Role::MenuItem,
+            (_, true) => Role::MenuItemRadio,
         }
     }
 
@@ -781,12 +797,14 @@ impl BrowserWindow {
         let colors = self.colors();
         let label = labelled(&title, &by);
         let by = div().text_color(colors.faint).child(by);
+        let role = self.role_of_line(false);
         let Some(press) = press else {
-            let row = row(id, not_now(label), title, by);
+            let row = row(id, not_now(label), title, by).role(role);
             return row.text_color(colors.faint).into_any_element();
         };
         let focus = self.rows.handle(title.clone(), cx);
-        of_chrome(row(id, label, title, by).track_focus(focus), colors)
+        let row = row(id, label, title, by).role(role);
+        of_chrome(row.track_focus(focus), colors)
             .rounded(px(4.))
             .hover(move |s| s.bg(colors.line))
             .on_click(press)
@@ -807,7 +825,8 @@ impl BrowserWindow {
         let button = div()
             .id(line_id("command", command.title))
             .test_support()
-            .aria_selected(is_there)
+            .role(self.role_of_line(true))
+            .aria_toggled(is_there.into())
             .size(px(LINE_PX))
             .flex()
             .items_center()

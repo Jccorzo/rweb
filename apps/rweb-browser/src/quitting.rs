@@ -3,11 +3,11 @@
 
 use crate::tabs::Tabs;
 
-/// How many tabs hold something, on all desks together. One in which nothing was opened yet holds
-/// nothing: every desk begins with one.
+/// How many tabs hold something, on all desks together ([`crate::tab::BrowserTab::holds_something`]). One in which
+/// nothing was opened or asked yet holds nothing: every desk begins with one.
 pub fn held(tabs: &Tabs) -> usize {
     let pages = tabs.ids().filter_map(|id| tabs.tab(id));
-    pages.filter(|tab| tab.address().is_some()).count()
+    pages.filter(|tab| tab.holds_something()).count()
 }
 
 /// Whether the browser asks before it quits: more than one tab holds something.

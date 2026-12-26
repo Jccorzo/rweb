@@ -421,6 +421,7 @@ pub fn in_a_word(load: &LoadState) -> Option<&'static str> {
         LoadState::Blocked { .. } => "Not opened",
         LoadState::Crashed { .. } => "Crashed",
         LoadState::Blank
+        | LoadState::Conversation
         | LoadState::Loading { .. }
         | LoadState::Stopped { .. }
         | LoadState::Ready { .. } => return None,

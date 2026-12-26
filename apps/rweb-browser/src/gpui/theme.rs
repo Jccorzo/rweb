@@ -138,6 +138,15 @@ where
         .cursor_pointer()
 }
 
+/// Has `line` be what it `says` in words to who cannot see it. Without a role nobody is told of it, and a label
+/// is called what its value is.
+pub(super) fn told<E: StatefulInteractiveElement>(line: E, says: impl Into<SharedString>) -> E {
+    let says = says.into();
+    line.role(Role::Label)
+        .aria_label(says.clone())
+        .aria_value(says)
+}
+
 /// Has `button` do what it `does` for assistive technology too, wherever it is. GPUI presses it for that with
 /// the pointer, in the middle of it: where that is scrolled or cut out of sight, something else is there.
 pub(super) fn does<E, F>(button: E, does: F) -> E
