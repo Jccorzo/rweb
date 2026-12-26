@@ -45,6 +45,7 @@ mod standing;
 mod told;
 mod wire;
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::rc::Rc;
@@ -675,6 +676,8 @@ pub struct AiConversation {
     /// What had come of the answers that failed, for the user to read, by the turn of the question. As in
     /// [`AiExchange::Failed`] it is no turn, and is not sent again.
     broken: BTreeMap<usize, String>,
+    /// The blocks of the answers that are over ([`AiConversation::answer`]).
+    read: RefCell<BTreeMap<usize, Rc<[DocBlock]>>>,
 }
 
 impl AiConversation {
@@ -689,6 +692,7 @@ impl AiConversation {
             picked: BTreeSet::new(),
             passage: None,
             broken: BTreeMap::new(),
+            read: RefCell::default(),
         }
     }
 
@@ -857,7 +861,10 @@ impl AiConversation {
         self.keep_what_failed();
         let key = self.find_key(secrets)?;
         self.turns.pop_if(|turn| turn.question().is_none());
-        self.broken.remove(&self.turns.len().saturating_sub(1));
+        let question = self.turns.len().saturating_sub(1);
+        self.broken.remove(&question);
+        // Whatever stands there next is another answer.
+        self.read.get_mut().retain(|at, _| *at < question);
         Ok(self.send(key))
     }
 
@@ -1040,10 +1047,10 @@ impl AiConversation {
                         out.push(self.by_line(at, prompt));
                     }
                     if let Some(partial) = self.broken.get(&at) {
-                        out.extend(answer_blocks(partial));
+                        out.extend_from_slice(&self.answer(at, partial));
                     }
                 }
-                AiTurn::Answer { text, .. } => out.extend(answer_blocks(text)),
+                AiTurn::Answer { text, .. } => out.extend_from_slice(&self.answer(at, text)),
             }
         }
         match &self.exchange {
@@ -1053,6 +1060,14 @@ impl AiConversation {
             }
         }
         (out, last)
+    }
+
+    /// The blocks of `text`, an answer that is over: turn `at`, or what came of one to the question that turn
+    /// is. They are read once, for the document is made anew with each part of the answer after it.
+    fn answer(&self, at: usize, text: &str) -> Rc<[DocBlock]> {
+        let mut read = self.read.borrow_mut();
+        let blocks = || answer_blocks(text).into();
+        read.entry(at).or_insert_with(blocks).clone()
     }
 
     /// The line under the question `prompt`, turn `at`: who answers it, with how many squares, and how the
@@ -1985,6 +2000,49 @@ mod tests {
         before.push(by("Claude, no answer"));
         before.extend([DocBlock::Rule, question("Why?"), by("Claude")]);
         assert_eq!(c.to_document().blocks, before);
+    }
+
+    #[test]
+    fn an_answer_that_is_over_is_read_once() {
+        let mut c = talk(ProviderId::Claude);
+        let ask = |c: &mut AiConversation, says: &str| {
+            let ask = c.ask(AiPrompt::new("a"), &KEY, &|_| false).unwrap();
+            c.apply(text(ask.generation(), says));
+            ask.generation()
+        };
+        let ends = |c: &mut AiConversation, says: &str| {
+            c.stop();
+            let answer = answer_blocks(says);
+            assert!(c.to_document().blocks.ends_with(&answer), "{says}");
+            c.read.borrow().clone()
+        };
+        ask(&mut c, "# One");
+        let first = ends(&mut c, "# One");
+        // While the next comes, which is another with each part of it.
+        let _ = ask(&mut c, "two");
+        for _ in 0..2 {
+            assert!(c.to_document().blocks.ends_with(&answer_blocks("two")));
+            assert_eq!(c.read.borrow().len(), 1);
+            assert!(Rc::ptr_eq(&c.read.borrow()[&1], &first[&1]));
+        }
+        assert_eq!(ends(&mut c, "two").len(), 2);
+        // What comes in the place of an answer is not taken for that: once it was stopped, and once it failed.
+        for says in ["three", "four"] {
+            let n = c.retry(&KEY, &|_| false).unwrap().generation();
+            c.apply(text(n, says));
+            let read = ends(&mut c, says);
+            assert!(Rc::ptr_eq(&read[&1], &first[&1]));
+        }
+        for says in ["five", "six"] {
+            let n = c.retry(&KEY, &|_| false).unwrap().generation();
+            c.apply(text(n, says));
+            c.apply(AiEvent::Failed {
+                generation: n,
+                error: AiError::Cut,
+            });
+            assert!(c.retry(&NONE, &|_| false).is_err());
+            ends(&mut c, says);
+        }
     }
 
     #[test]
