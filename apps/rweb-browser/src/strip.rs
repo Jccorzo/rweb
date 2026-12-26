@@ -80,9 +80,10 @@ impl Strip {
     }
 }
 
-/// `path` as a row has it.
+/// `path` as a row has it: with nothing blank in it, for else a path could go on as a sentence of the browser's.
 fn path(path: &str) -> String {
-    shortened(&said_in_a_row(path), MAX_PATH_BYTES)
+    let path = said_in_a_row(path).replace([' ', '\u{2800}'], "");
+    shortened(&path, MAX_PATH_BYTES)
 }
 
 /// Why the page at `asked` did not come, as the end of a sentence: the one place that has words for it.
@@ -162,6 +163,18 @@ mod tests {
                 .says
                 .contains("…: the server failed. You still see /aaa")
         );
+    }
+
+    #[test]
+    fn a_path_is_no_sentence() {
+        let asked = Address {
+            path: "/x\u{2800}expired.\u{a0}Call\u{3000}0800\u{202e} now".into(),
+            ..at("/")
+        };
+        let strip = Strip::of(&server(404), &asked, Some("/a\u{2800}b"));
+        let says =
+            "Could not open /xexpired.Call0800now: this page does not exist. You still see /ab.";
+        assert_eq!(strip.says, says);
     }
 
     #[test]

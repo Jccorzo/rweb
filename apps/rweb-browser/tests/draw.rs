@@ -234,6 +234,12 @@ fn a_refused_batch_keeps_the_last_good_frame_with_a_banner() {
             }
         ));
     }
+    // Also while the notice line has something else to say.
+    let PageView::Page { banner, .. } = t.render() else {
+        panic!("the frame is gone");
+    };
+    t.set_notice("The site was updated; the page was loaded again.".into());
+    assert!(t.strip(banner.as_ref()).is_some());
     // A stopped guest takes no more clicks.
     let e = t.click("inc").unwrap_err();
     assert!(e.message.contains("stopped"), "{e}");

@@ -9,6 +9,7 @@ use rweb_view::{Element, NodeKind, Tree, text};
 
 use crate::address::Address;
 use crate::ai::shortened;
+use crate::tab::said_in_a_row;
 
 /// The most bytes of the path in what a page is called by its address.
 const MAX_PATH_BYTES: usize = 100;
@@ -76,8 +77,10 @@ pub fn told_apart(titles: &mut [(String, Option<&Address>)]) {
     }
     for (title, address) in titles {
         let last = address.and_then(|address| parts(address).pop());
+        // It is a site's to choose, as the title is.
+        let last = last.map(|last| shortened(&said_in_a_row(last), MAX_PATH_BYTES));
         if same[title] > 1
-            && let Some(last) = last
+            && let Some(last) = last.filter(|last| !last.is_empty())
         {
             *title = format!("{title} · {last}");
         }

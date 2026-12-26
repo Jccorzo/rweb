@@ -170,6 +170,14 @@ impl History {
         }
     }
 
+    /// The load of the current entry is sent on to `address`, on another origin: from now on the entry is of
+    /// that. What showed it before was of the address before.
+    pub fn sent_on(&mut self, address: Address) {
+        if let Some(c) = self.cursor {
+            self.entries[c] = Entry::new(address);
+        }
+    }
+
     /// Removes the current entry (one just pushed for a navigation that went elsewhere: out
     /// of the browser); the one before becomes current.
     pub fn discard_current(&mut self) {

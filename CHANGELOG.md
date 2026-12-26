@@ -1220,6 +1220,11 @@ Nothing is on crates.io; every crate has `publish = false`.
 - `rweb-protocol`: a URL whose host is longer than a name can be (253 bytes, 63 between two dots) is refused.
   A page could have the browser ask about a site with a name of thousands of letters, which put the answers
   far below the question.
+- `apps/rweb-browser`: a page that a redirect to another site led to shows under that site's address from its
+  first part on. While the rest of it was on its way it showed under the first site's.
+- `apps/rweb-browser`: back after a load that failed shows the page that was kept, without a request, also
+  behind an interactive page that was loaded again (`rweb-runtime`: `TabHandle::show_last`). It asked for it
+  again, and showed an error where nobody answered.
 - `apps/rweb-browser`: what find marked goes with its bar also when the tab goes to another page or another
   tab becomes the active one. The marks stayed, and the tab's next document had them too.
 - `apps/rweb-wasm-shell`: an answer of a page's server that holds many outputs no longer keeps the

@@ -332,6 +332,36 @@ fn back_forward_and_reload_treat_a_data_page_as_any_other() {
 }
 
 #[test]
+fn the_last_data_page_shows_again_without_a_request() {
+    let server = Server::default();
+    let orders = PageData::Document(doc("Orders"));
+    server.answer("/orders", Answer::frames(&whole("/orders", &orders)));
+    let rt = runtime(&server);
+    let t = tab(&rt);
+    assert!(!t.show_last(), "there is none");
+    run(t.navigate("/orders"));
+    // Over it stands what did not come, and then what is on its way.
+    run(t.navigate("/nobody/answers"));
+    assert_eq!(t.state_name(), "failed");
+    assert!(t.show_last());
+    assert_eq!(shown(&t), "document Orders");
+    assert_eq!(t.render_view_error(), None);
+    let (slow, pipe) = Answer::fed();
+    server.answer("/slow", slow);
+    let h = t.clone();
+    let mut load = Box::pin(async move { h.navigate("/slow").await });
+    assert!(poll_once(&mut load).is_none());
+    assert!(t.show_last());
+    // What comes of that load is late.
+    pipe.push(&whole("/slow", &PageData::Document(doc("Slow"))));
+    pipe.close();
+    assert!(poll_once(&mut load).is_some());
+    assert_eq!(shown(&t), "document Orders");
+    assert_eq!(server.requests_to("/orders"), 1);
+    assert_eq!(t.borrow().history().0.len(), 1);
+}
+
+#[test]
 fn a_late_data_page_of_an_older_navigation_is_dropped() {
     let server = Server::default();
     let (slow, pipe) = Answer::fed();

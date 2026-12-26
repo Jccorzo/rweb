@@ -475,11 +475,14 @@ fn the_label_says_how_the_page_came_or_that_none_did() {
     let mut s = setup();
     assert_eq!(s.tab.label(), None, "a blank tab has no address");
     // On its way.
-    serve(&s.server);
+    let (answer, body) = Answer::fed();
+    s.server.answer_url(&format!("{SAFE}/"), answer);
     let nav = s.tab.open(at(SAFE, "/"));
     assert_eq!(s.tab.label(), of(Security::Https, false));
     assert_eq!(s.tab.label().unwrap().says(), "https");
     // It came, and shows while it is loaded again.
+    body.push(&doc_bytes("/", "Hats", &[]));
+    body.close();
     drive(&mut s.tab, nav);
     assert_eq!(s.tab.label(), of(Security::Https, true));
     serve(&s.server);
@@ -846,4 +849,188 @@ fn closing_a_tab_releases_its_memory_and_gpu_account() {
     assert_eq!(tabs.len(), 1);
     assert_eq!(tabs.active().load_state(), LoadState::Blank);
     let _ = &mut s.tab;
+}
+
+/// What the row below the header says, if there is one.
+fn row(tab: &mut BrowserTab) -> Option<String> {
+    let banner = match tab.render() {
+        PageView::Page { banner, .. } => banner,
+        _ => None,
+    };
+    tab.strip(banner.as_ref()).map(|strip| strip.says)
+}
+
+/// Begins `nav` and stops it while nobody has answered.
+fn begin_and_stop(tab: &mut BrowserTab, nav: Nav) {
+    let mut load = nav.future;
+    assert!(poll_once(&mut load).is_none());
+    assert_eq!(row(tab), None, "it is still on its way");
+    tab.stop();
+}
+
+#[test]
+fn what_the_user_stopped_is_said_while_another_page_shows() {
+    let mut s = setup();
+    fixture::serve(&s.server, "/i", "/counter", CapabilityMask::EMPTY);
+    step(&mut s.tab, |t| t.open(at(ORIGIN, "/i")));
+    serve_doc(&s.server, "/b", "B", &[]);
+    step(&mut s.tab, |t| t.open(at(ORIGIN, "/b")));
+    assert_eq!(row(&mut s.tab), None);
+    // An address that showed once before, and one that never did.
+    let (answer, _body) = Answer::fed();
+    s.server.answer("/i", answer);
+    let nav = s.tab.back().unwrap();
+    begin_and_stop(&mut s.tab, nav);
+    let says = "Could not open /i: you stopped it. You still see /b.";
+    assert_eq!(row(&mut s.tab).as_deref(), Some(says));
+    let (answer, _body) = Answer::fed();
+    s.server.answer("/c", answer);
+    let nav = s.tab.open(at(ORIGIN, "/c"));
+    begin_and_stop(&mut s.tab, nav);
+    let says = "Could not open /c: you stopped it. You still see /b.";
+    assert_eq!(row(&mut s.tab).as_deref(), Some(says));
+    // Not once it came, nor over the page itself.
+    serve_doc(&s.server, "/c", "C", &[]);
+    step(&mut s.tab, |t| t.reload().unwrap());
+    assert_eq!(row(&mut s.tab), None);
+    let (answer, _body) = Answer::fed();
+    s.server.answer("/c", answer);
+    let nav = s.tab.reload().unwrap();
+    begin_and_stop(&mut s.tab, nav);
+    assert_eq!(row(&mut s.tab), None);
+}
+
+/// The first part of another site's page shows while it holds the rest back: that is not the first site's.
+#[test]
+fn a_page_that_a_redirect_led_to_shows_under_its_own_address_from_the_start() {
+    let mut s = setup();
+    const BANK: &str = "https://bank.test";
+    const EVIL: &str = "https://evil.test";
+    let to = Answer::full(302, "text/plain", b"").header("location", &format!("{EVIL}/login"));
+    s.server.answer_url(&format!("{BANK}/out"), to);
+    let doc = Document::new()
+        .title("Your bank")
+        .block(DocBlock::heading(1, "Sign in"))
+        .block(DocBlock::text("more"));
+    let (answer, body) = Answer::fed();
+    s.server.answer_url(&format!("{EVIL}/login"), answer);
+    let nav = s.tab.open(at(BANK, "/out"));
+    let result = fixture::block_on(nav.future);
+    let next = s.tab.finished(nav.generation, result).next();
+    let next = next.expect("it goes on");
+    let of = |came| {
+        Some(Label::Connection {
+            security: Security::Https,
+            came,
+        })
+    };
+    assert_eq!(s.tab.address(), Some(&at(EVIL, "/login")));
+    assert_eq!((s.tab.label(), s.tab.is_reached()), (of(false), false));
+    for part in &content_parts("/login", &doc, &[1])[..2] {
+        body.push(part);
+    }
+    let mut load = next.future;
+    assert!(poll_once(&mut load).is_none());
+    assert_eq!(s.tab.title(), "Your bank");
+    assert_eq!(s.tab.address(), Some(&at(EVIL, "/login")));
+    // That much of it came.
+    assert_eq!(s.tab.label(), of(true));
+    s.tab.stop();
+    assert_eq!(s.tab.label(), of(true));
+    assert_eq!(s.tab.history().entries().len(), 1);
+}
+
+/// That a page of the address came once is not that it is here.
+#[test]
+fn a_connection_is_no_protected_one_before_a_page_came_over_it_again() {
+    const SAFE: &str = "https://shop.test";
+    let mut s = setup();
+    let page = Answer::frames(&doc_bytes("/", "Hats", &[]));
+    s.server.answer_url(&format!("{SAFE}/"), page);
+    step(&mut s.tab, |t| t.open(at(SAFE, "/")));
+    serve_doc(&s.server, "/a", "A", &[]);
+    step(&mut s.tab, |t| t.open(at(ORIGIN, "/a")));
+    let (answer, _body) = Answer::fed();
+    s.server.answer_url(&format!("{SAFE}/"), answer);
+    let mut load = s.tab.back().unwrap().future;
+    assert!(poll_once(&mut load).is_none());
+    let faint = Some(Label::Connection {
+        security: Security::Https,
+        came: false,
+    });
+    assert_eq!(s.tab.label(), faint);
+    s.tab.stop();
+    assert_eq!(s.tab.label(), faint);
+}
+
+/// An interactive page is loaded again by each of these, and a document that was kept by none.
+#[test]
+fn pages_that_were_kept_are_there_after_an_interactive_one_or_one_that_did_not_come() {
+    let mut s = setup();
+    for (path, name) in [("/a", "A"), ("/b", "B")] {
+        serve_doc(&s.server, path, name, &[]);
+        step(&mut s.tab, |t| t.open(at(ORIGIN, path)));
+    }
+    let interactive =
+        |s: &Setup| fixture::serve(&s.server, "/i", "/counter", CapabilityMask::EMPTY);
+    interactive(&s);
+    step(&mut s.tab, |t| t.open(at(ORIGIN, "/i")));
+    interactive(&s);
+    step(&mut s.tab, |t| t.reload().unwrap());
+    // Nobody answers for these.
+    step(&mut s.tab, |t| t.open(at(ORIGIN, "/none")));
+    interactive(&s);
+    step(&mut s.tab, |t| t.back().unwrap());
+    let is_interactive = |tab: &mut BrowserTab| match tab.render() {
+        PageView::Page { output, banner, .. } => {
+            matches!(output, PageOutput::Element(_)) && banner.is_none()
+        }
+        _ => false,
+    };
+    assert!(is_interactive(&mut s.tab));
+    for name in ["B", "A"] {
+        step(&mut s.tab, |t| t.back().unwrap());
+        assert_eq!(title(&mut s.tab), name);
+    }
+    step(&mut s.tab, |t| t.forward().unwrap());
+    assert_eq!(title(&mut s.tab), "B");
+    interactive(&s);
+    step(&mut s.tab, |t| t.forward().unwrap());
+    step(&mut s.tab, |t| t.back().unwrap());
+    assert_eq!(title(&mut s.tab), "B");
+    // From a page that did not come it is the one that still shows, also while that is on its way.
+    step(&mut s.tab, |t| t.open(at(ORIGIN, "/none")));
+    step(&mut s.tab, |t| t.back().unwrap());
+    assert_eq!((title(&mut s.tab), row(&mut s.tab)), ("B".into(), None));
+    let (answer, _body) = Answer::fed();
+    s.server.answer("/slow", answer);
+    let mut slow = s.tab.open(at(ORIGIN, "/slow")).future;
+    assert!(poll_once(&mut slow).is_none());
+    step(&mut s.tab, |t| t.back().unwrap());
+    assert_eq!(title(&mut s.tab), "B");
+    assert!(matches!(s.tab.load_state(), LoadState::Ready { .. }));
+    let asked = ["/a", "/b", "/i"].map(|path| s.server.requests_to(path));
+    assert_eq!(asked, [1, 1, 4]);
+}
+
+#[test]
+fn tabs_of_the_same_title_are_told_apart_in_as_plain_a_way() {
+    const HERE: &str = "http://127.0.0.1:4000";
+    let s = setup();
+    let mut tabs = Tabs::new(s.runtime.clone());
+    let odd = format!("/x/a\u{202e}gpj.exe{}", "z".repeat(4000));
+    for (i, path) in ["/x/b", &odd].into_iter().enumerate() {
+        if i > 0 {
+            tabs.new_tab();
+        }
+        let page = Answer::frames(&doc_bytes(path, "Order", &[]));
+        s.server.answer_url(&format!("{HERE}{path}"), page);
+        let nav = tabs.active_mut().submit(&format!("{HERE}{path}"));
+        drive(tabs.active_mut(), nav.expect("an address"));
+        assert_eq!(tabs.active().title(), "Order");
+    }
+    let titles = tabs.titles();
+    assert_eq!(titles[0].1, "Order · b");
+    let title = &titles[1].1;
+    assert!(title.starts_with("Order · agpj.exe") && title.len() < 200);
 }
