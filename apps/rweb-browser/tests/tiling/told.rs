@@ -282,6 +282,15 @@ async fn a_document_is_called_by_its_title_if_that_says_anything(cx: &mut TestAp
         h.ready(cx).await;
         assert_eq!(called(cx), says, "{title:?}");
     }
+    // While another page is on its way the document is still that one, and its tab is called by the next.
+    let (answer, _body) = scripted::Answer::fed();
+    server.answer("/slow", answer);
+    go(&h, cx, "/slow");
+    cx.run_until_parked();
+    drawn(&h, cx);
+    assert_eq!(title(cx), "slow · app.test");
+    let document = h.frame(cx, |w, _| w.find("document-flow"));
+    assert_eq!(document.label(), Some("a · app.test"));
 }
 
 #[gpui_kit::test]
