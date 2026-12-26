@@ -1127,6 +1127,49 @@ async fn a_field_is_as_far_along_a_long_line_at_every_size(cx: &mut TestAppConte
     }
 }
 
+/// What can be pressed is called the text in it, or what its page calls it.
+#[gpui_kit::test]
+async fn the_controls_of_a_page_are_called_what_is_in_them(cx: &mut TestAppContext) {
+    let mut p = Page::default();
+    let root = p.add(0, "box", "key=\"root\" flow=column gap=7px");
+    for (kind, key, set, says) in [
+        ("button", "press", "", "Press"),
+        ("button", "busy", "pending=true", "Wait"),
+        ("button", "x", "label=\"Close\"", "×"),
+        ("disclosure", "opens", "toggles=\"over\"", "More"),
+        ("link_box", "card", "href=\"/c\"", "A card"),
+        ("switch", "on", "", "On"),
+    ] {
+        let one = p.add(root, kind, &format!("key=\"{key}\" {set}"));
+        p.text(one, "text", "", says);
+    }
+    let over = p.add(root, "menu", "key=\"over\"");
+    for (kind, key) in [("button", "keep"), ("checkbox", "tell")] {
+        let one = p.add(over, kind, &format!("key=\"{key}\""));
+        p.text(one, "text", "", &format!("To {key}"));
+    }
+    let (h, _, tab) = open_page(cx, &p).await;
+    let called = |h: &Harness, cx: &mut TestAppContext, id: &'static str| {
+        in_square(h, cx, tab, |s, _| {
+            let element = s.within("page").find(id);
+            element.label().map(str::to_owned)
+        })
+    };
+    for (id, says) in [
+        ("press", "Press"),
+        ("busy", "Wait"),
+        ("x", "Close"),
+        ("opens", "More"),
+        ("card", "A card"),
+    ] {
+        assert_eq!(called(&h, cx, id).as_deref(), Some(says));
+    }
+    click(&h, cx, tab, "opens");
+    for (id, says) in [("keep", "To keep"), ("tell", "To tell")] {
+        assert_eq!(called(&h, cx, id).as_deref(), Some(says));
+    }
+}
+
 /// A field of several lines that its page has off is off in each frame, and a press leaves the caret where it is.
 #[gpui_kit::test]
 async fn a_field_of_several_lines_can_be_off(cx: &mut TestAppContext) {

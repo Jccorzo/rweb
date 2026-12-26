@@ -1193,6 +1193,9 @@ Nothing is on crates.io; every crate has `publish = false`.
   page's. The menu of a link closes as its page goes to another site: until that had answered it opened the
   link there. A load that is sent on elsewhere, or a page that goes to
   another one by itself, does not end the typing of an address any more.
+- `apps/rweb-browser`: assistive technology is told what a button of a page and a checkbox in its menu are
+  called, which is the text in them where the page gives no label, and it reads the texts of a page that are in
+  no paragraph. The rows of a list are counted from one: the first was told as the second.
 - `apps/rweb-browser`: the row of tabs is one stop of Tab, with keys of its own from there (`around::Step`).
   Every tab was one, and the button that closes it another.
 - `apps/rweb-browser`: the browser's own buttons, tabs, prompts and notices have roles, so assistive

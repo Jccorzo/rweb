@@ -2820,9 +2820,11 @@ async fn the_field_says_what_it_asks_about_in_the_first_frame_of_another_width(
         (500., "Ask Local"),
         (1400., "Ask Local about 1 square"),
     ] {
+        // Drawn once, for that.
         cx.simulate_window_resize(h.window, size(px(width), px(900.)));
-        let hint = h.frame(cx, |_, cx| {
-            field.read(cx).presentation().placeholder().to_string()
+        cx.run_until_parked();
+        let hint = field.read_with(cx, |field, _| {
+            field.presentation().placeholder().to_string()
         });
         assert_eq!(hint, says, "{width}");
     }

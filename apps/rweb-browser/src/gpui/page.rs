@@ -60,10 +60,11 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable as _, Sizable as _, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, BoxShadow, Context, ElementId, Entity, EntityInputHandler as _, FocusHandle,
-    Focusable as _, FontWeight, MouseButton, ObjectFit, Pixels, Role, SharedString,
-    StyleRefinement, Subscription, TestSupportExt as _, WeakEntity, Window, canvas, div, img,
-    point, px, rgba,
+    AnyElement, App, Bounds, BoxShadow, Context, Element, ElementId, Entity,
+    EntityInputHandler as _, FocusHandle, Focusable as _, FontWeight, GlobalElementId,
+    InspectorElementId, LayoutId, MouseButton, ObjectFit, Pixels, Role, SharedString, Style,
+    StyleRefinement, Subscription, TestSupportExt as _, WeakEntity, Window, accesskit, canvas, div,
+    img, point, px, rgba,
 };
 use rweb_flow::flat::style as text_style;
 use rweb_flow::gpui::{TextView, TextViews};
@@ -536,6 +537,7 @@ pub(super) fn element(
             .flat_map(|(_, o)| [o.anchor, o.opener])
             .collect(),
         marks: Marks::new(drawn.found, drawn.scrolls),
+        in_named: Cell::new(false),
     };
     if let Some(root) = tree.root() {
         page.node(tree, root, &mut out);
@@ -574,6 +576,8 @@ struct Page<'a> {
     noted: BTreeSet<NodeId>,
     /// What notes and marks its texts.
     marks: Marks<'a>,
+    /// Whether what is drawn is in a control that is called what is in it.
+    in_named: Cell<bool>,
 }
 
 impl Page<'_> {
@@ -666,6 +670,22 @@ impl Page<'_> {
         self.marks.on(id, words)
     }
 
+    /// Text `id` that is in no paragraph, which says `text`.
+    fn plain_text(&self, id: NodeId, text: &str) -> AnyElement {
+        let says = (!self.in_named.get()).then(|| SharedString::from(text.to_owned()));
+        let text = self.shown_text(id, Words::plain(text));
+        PlainText { id, says, text }.into_any_element()
+    }
+
+    /// What `draw` draws in a control that is called what is in it: assistive technology is told of that once.
+    fn in_named(&self, draw: impl FnOnce(&mut Vec<AnyElement>)) -> Vec<AnyElement> {
+        let was = self.in_named.replace(true);
+        let mut kids = Vec::new();
+        draw(&mut kids);
+        self.in_named.set(was);
+        kids
+    }
+
     fn around(&self) -> Around {
         Around {
             scrolls: self.drawn.scrolls.clone(),
@@ -694,8 +714,7 @@ impl Page<'_> {
                 out.push(in_states(d, &looks, false).into_any_element());
             }
             Draw::Link { style, href } => {
-                let mut kids = Vec::with_capacity(n.children().len());
-                children(&mut kids);
+                let kids = self.in_named(children);
                 out.push(self.link_box(tree, n, id, &style, href, kids));
             }
             Draw::Image {
@@ -704,11 +723,7 @@ impl Page<'_> {
                 size,
                 alt,
             } => out.push(self.image(n, id, &style, src, size, alt)),
-            Draw::Text(t) => out.push(
-                div()
-                    .child(self.shown_text(id, Words::plain(t)))
-                    .into_any_element(),
-            ),
+            Draw::Text(t) => out.push(self.plain_text(id, t)),
             Draw::Picture { style, src, alt } => out.push(self.picture(n, id, &style, src, alt)),
             Draw::Code(style, code) => out.push(self.code_block(n, id, &style, code)),
             Draw::Items { style, start } => out.push(self.items(tree, n, id, &style, start)),
@@ -737,13 +752,11 @@ impl Page<'_> {
                 disabled,
                 pending,
             } => {
-                let mut kids = Vec::with_capacity(n.children().len());
-                children(&mut kids);
+                let kids = self.in_named(children);
                 out.push(self.button_box(tree, n, id, &style, (disabled, pending), kids));
             }
             Draw::Disclosure { style, disabled } => {
-                let mut kids = Vec::with_capacity(n.children().len());
-                children(&mut kids);
+                let kids = self.in_named(children);
                 out.push(self.disclosure(tree, n, id, &style, disabled, kids));
             }
             Draw::Input {
@@ -761,8 +774,7 @@ impl Page<'_> {
                 switch,
                 disabled,
             } => {
-                let mut kids = Vec::with_capacity(n.children().len());
-                children(&mut kids);
+                let kids = self.in_named(children);
                 out.push(self.check(tree, n, id, &style, (switch, disabled), kids));
             }
             Draw::List {
@@ -812,10 +824,7 @@ impl Page<'_> {
         href: &str,
         kids: Vec<AnyElement>,
     ) -> AnyElement {
-        let name = match n.props().label() {
-            Some(label) => label.to_owned(),
-            None => text_under(tree, id),
-        };
+        let name = named(tree, n, id);
         let d = self
             .styled(style)
             .relative()
@@ -1004,14 +1013,11 @@ impl Page<'_> {
         let (tab, cx) = (self.tab, self.cx);
         let looks = StateLooks::of(n);
         let checked = matches!(self.frame.shown(id), Some(ControlValue::Checked(true)));
+        let name = SharedString::from(named(tree, n, id));
         if item(tree, id).is_some() {
-            return self.check_item(n, id, style, checked, disabled, kids);
+            return self.check_item(n, (id, name), style, checked, disabled, kids);
         }
         let mark = ElementId::NamedInteger("rweb-check".into(), u64::from(id.get()));
-        let name = SharedString::from(match n.props().label() {
-            Some(label) => label.to_owned(),
-            None => text_under(tree, id),
-        });
         // The mark takes the focus and the keys; a click on it is not also one on the
         // row around it.
         let flip = cx.listener(move |this, _: &bool, _, cx| {
@@ -1247,23 +1253,24 @@ impl Page<'_> {
             })
     }
 
-    /// Checkbox or switch `id` as an item of a menu around `kids`: one row, with a mark while it
-    /// is on.
+    /// Checkbox or switch `id`, called `name`, as an item of a menu around `kids`: one row, with a mark while
+    /// it is on.
     fn check_item(
         &self,
         n: &Node,
-        id: NodeId,
+        (id, name): (NodeId, SharedString),
         style: &BoxStyle,
         on: bool,
         disabled: bool,
         kids: Vec<AnyElement>,
     ) -> AnyElement {
         let tab = self.tab;
-        let mut d = self
+        let d = self
             .styled(style)
             .id(element_id(n, id))
             .test_support()
             .role(Role::MenuItemCheckBox)
+            .aria_label(name)
             .aria_toggled(on.into())
             .flex()
             .flex_row()
@@ -1275,9 +1282,6 @@ impl Page<'_> {
                     .child(if on { "✓" } else { "" }),
             )
             .children(kids);
-        if let Some(label) = n.props().label() {
-            d = d.aria_label(SharedString::from(label.to_owned()));
-        }
         let d = in_states(
             self.focus(n, id).on(keyed(d, n), !disabled),
             &StateLooks::of(n),
@@ -1413,6 +1417,7 @@ impl Page<'_> {
                 Some(_) => Role::MenuItem,
                 None => Role::Button,
             })
+            .aria_label(SharedString::from(named(tree, n, id)))
             .px(self.px(10.))
             .py(self.px(4.))
             .border(self.line(1.))
@@ -1421,9 +1426,6 @@ impl Page<'_> {
             .children(kids);
         if style.background.is_none() {
             d = d.bg(rgba(0xf0f0_f0ff));
-        }
-        if let Some(label) = n.props().label() {
-            d = d.aria_label(SharedString::from(label.to_owned()));
         }
         // Still focusable while busy, so the focus is there when it is done.
         let d = self.focus(n, id).on(keyed(d, n), !inert);
@@ -1884,7 +1886,7 @@ impl Page<'_> {
             .id(element_id(n, id))
             .test_support()
             .role(Role::ListItem)
-            .aria_position_in_set(index as usize + 1)
+            .map(|d| at_place(d, index))
             .children(children);
         let mut d = in_states(d, &StateLooks::of(n), false);
         if let Some(label) = n.props().label() {
@@ -1959,6 +1961,100 @@ pub(super) fn holds_focus(n: &Node) -> Option<Holds> {
         Draw::Scroll { .. } => Some(Holds::ToScroll),
         Draw::Over { kind, .. } if kind != OverlayKind::Popover => Some(Holds::Itself),
         _ => None,
+    }
+}
+
+/// `d` as the row of a list at `index`, the first of which is 0. So it is told, and each platform counts from
+/// the number its own programs begin with.
+fn at_place<E: StatefulInteractiveElement>(d: E, index: u32) -> E {
+    d.aria_position_in_set(index as usize)
+}
+
+/// What control `n`, node `id`, is called: its label, or the text in it.
+fn named(tree: &Tree, n: &Node, id: NodeId) -> String {
+    match n.props().label() {
+        Some(label) => label.to_owned(),
+        None => text_under(tree, id),
+    }
+}
+
+/// A text of a page that is in no paragraph, in a box of its own.
+struct PlainText {
+    id: NodeId,
+    /// What assistive technology reads there. Nothing where what it is in is called that.
+    says: Option<SharedString>,
+    text: AnyElement,
+}
+
+impl IntoElement for PlainText {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for PlainText {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        // Only what has one is there for assistive technology.
+        self.says.as_ref()?;
+        Some(ElementId::NamedInteger(
+            "rweb-text".into(),
+            u64::from(self.id.get()),
+        ))
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn a11y_role(&self) -> Option<Role> {
+        self.says.as_ref().map(|_| Role::Label)
+    }
+
+    fn write_a11y_info(&self, node: &mut accesskit::Node) {
+        if let Some(says) = &self.says {
+            node.set_value(says.to_string());
+        }
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let text = self.text.request_layout(window, cx);
+        (window.request_layout(Style::default(), [text], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.text.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        (): &mut (),
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.text.paint(window, cx);
     }
 }
 
@@ -2260,6 +2356,33 @@ fn styled(mut d: gpui_kit::Div, s: &BoxStyle, size: TextSize) -> gpui_kit::Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A text that is in no paragraph is one more thing to assistive technology.
+    #[test]
+    fn a_text_in_no_paragraph_is_read() {
+        let of = |says: Option<&str>| PlainText {
+            id: NodeId::new(7).unwrap(),
+            says: says.map(|says| SharedString::from(says.to_owned())),
+            text: div().into_any_element(),
+        };
+        let text = of(Some("12 orders"));
+        assert!(text.id().is_some());
+        assert_eq!(text.a11y_role(), Some(Role::Label));
+        let mut node = accesskit::Node::new(Role::Label);
+        text.write_a11y_info(&mut node);
+        assert_eq!(node.value(), Some("12 orders"));
+        // In a button that is called so there is no other thing.
+        let text = of(None);
+        assert_eq!((text.id(), text.a11y_role()), (None, None));
+    }
+
+    #[test]
+    fn the_first_row_of_a_list_is_not_told_as_its_second() {
+        let row = at_place(div().id("row").role(Role::ListItem), 0);
+        let mut node = accesskit::Node::new(Role::ListItem);
+        row.write_a11y_info(&mut node);
+        assert_eq!(node.position_in_set(), Some(0));
+    }
 
     /// What the toolkit says in pixels, and what nobody can see in a test of the window: a ring is a shadow.
     #[test]

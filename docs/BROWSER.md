@@ -423,7 +423,9 @@ place, `rweb_view::Controls`, and everything the window draws of a control is re
   nothing is enforced. Enter submits from a single-line input and adds a line in one
   of several lines.
 - **Buttons** show hover, pressed, disabled and busy (while the page says the button is
-  pending). A disabled or busy one takes no click. What a page declares for a state (`VIEW.md`,
+  pending). A disabled or busy one takes no click. To assistive technology a button is called its label, or
+  the text in it, as a link and a checkbox are; a text that is in none of these and in no paragraph is
+  read by itself. What a page declares for a state (`VIEW.md`,
   section 17) is laid over what it is drawn with, by the window's own hover, pressed and focus.
 - **Disclosures** are buttons that say whether they are expanded. What a closed one hides is not
   laid out, takes no focus and is not told to assistive technology. One works before the page's

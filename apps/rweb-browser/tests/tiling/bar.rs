@@ -787,6 +787,31 @@ async fn a_notice_is_a_few_lines_that_begin_with_the_browsers_words(cx: &mut Tes
     assert!(at(&h, cx, one, "notice").is_none());
 }
 
+/// The button that puts it away keeps the keyboard for as long as the user leaves it there.
+#[gpui_kit::test]
+async fn a_notice_is_put_away_with_the_keyboard(cx: &mut TestAppContext) {
+    let (h, [(one, view), _]) = super::web_views::html_squares(cx).await;
+    stage(&h, cx, StageMove::Focus(one));
+    let _ = view.follow("x-app:order");
+    cx.run_until_parked();
+    let is_on = |h: &Harness, cx: &mut TestAppContext| {
+        in_square(h, cx, one, |s, _| {
+            s.find("notice-dismiss").focused() == Some(true)
+        })
+    };
+    let there = (0..20).any(|_| {
+        h.press(cx, "tab", 1);
+        is_on(&h, cx)
+    });
+    assert!(there, "Tab reaches it");
+    for _ in 0..3 {
+        drawn(&h, cx);
+        assert!(is_on(&h, cx));
+    }
+    h.press(cx, "enter", 1);
+    assert!(at(&h, cx, one, "notice").is_none());
+}
+
 #[gpui_kit::test]
 async fn a_connection_is_shown_as_protected_once_the_site_was_heard_from(cx: &mut TestAppContext) {
     let written = Written::default();
