@@ -13,6 +13,8 @@ use gpui_kit::{App, Context, Task, Window};
 
 use super::BrowserWindow;
 use crate::desks::Described;
+use crate::quitting::Keeps;
+use crate::session::kept;
 use crate::session_file::SessionFile;
 use crate::tabs::Holds;
 use crate::window_file::{WRITE_AFTER, complain};
@@ -123,5 +125,15 @@ impl BrowserWindow {
             }
         })
         .detach();
+    }
+
+    /// What it keeps of the tabs there are, as every frame says that asks whether to quit.
+    pub(super) fn keeps(&self) -> Keeps {
+        match &self.session {
+            None => Keeps::Nothing,
+            Some(session) if session.file.is_failing() => Keeps::Failing,
+            // The frame looked at what is open as it began.
+            Some(session) => Keeps::Kept(kept(&session.seen)),
+        }
     }
 }

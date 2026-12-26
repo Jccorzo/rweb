@@ -1019,8 +1019,9 @@ Nothing is on crates.io; every crate has `publish = false`.
   - the composer (`BrowserWindow::open_composer`; `docs/BROWSER.md`, "The composer"): one field for a
     search, a question to one to four services or an address, which says who gets what before anything is
     sent and asks nobody anything until Enter. `+`, `secondary-t` and `secondary-k` open it, the last one
-    only where the page did not bind that key; and it is there when the browser starts without a URL
-    (`BrowserWindow::start`) and on a desk that is empty. New Tab is a command without a key now;
+    only where the page did not bind that key; and it is there when the browser starts with nothing but an
+    empty tab in front (`BrowserWindow::start`) and on a desk that is empty. New Tab is a command without a
+    key now;
   - the address field searches and asks too ("The address field" there), and a line below it says what
     Enter does. It opens with the address selected, an empty tab opens it by itself, and what Enter can do
     nothing with stays in it with the reason: `Typing::Refused` has the text, and `address::Refused` is one

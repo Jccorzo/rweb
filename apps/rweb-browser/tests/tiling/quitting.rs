@@ -22,6 +22,15 @@ pub(super) fn asked(h: &Harness, cx: &mut TestAppContext) -> Option<String> {
     })
 }
 
+/// What it says becomes of the tabs, below what it asks.
+pub(super) fn afterwards(h: &Harness, cx: &mut TestAppContext) -> Option<String> {
+    drawn(h, cx);
+    h.frame(cx, |w, _| {
+        let says = w.try_find("quit")?.description()?.to_owned();
+        Some(says)
+    })
+}
+
 /// Whether the program was told to end.
 fn quits(h: &Harness, cx: &mut TestAppContext) -> bool {
     h.update(cx, |w, _| w.is_quitting())
@@ -510,18 +519,27 @@ fn the_question_is_a_dialog_in_the_middle_of_any_window(cx: &mut TestAppContext)
         }
         assert!(cancel.right() < quit.left(), "Cancel is the first");
         assert_eq!(cancel.top(), quit.top());
-        // It is one row, or two where that has no room.
-        let above = cancel.top() - panel.top();
-        assert_eq!(above > px(24.), width < 400., "{above:?} at {width}");
+        // They are below what is said, which gives way to them where there is little room.
+        let after = at(&h, cx, "quit-after");
+        assert!(after.top() > panel.top() + px(15.) && after.top() < cancel.top());
         assert_eq!(panel.bottom() - cancel.bottom(), px(15.));
+        assert!(panel.size.width <= px(400.));
     }
     let told = h.frame(cx, |w, _| {
         let dialogs = w.find_all_by_role(Role::Dialog);
-        let labels = dialogs.iter().map(|d| d.label().map(str::to_owned));
+        let owned = |says: Option<&str>| says.map(str::to_owned);
+        let labels = dialogs
+            .iter()
+            .map(|d| (owned(d.label()), owned(d.description())));
         let answers = ["Cancel", "Quit"].map(|says| w.find_by_label(says).role());
         (labels.collect::<Vec<_>>(), answers)
     });
-    let says = Some("Quit and close 2 tabs?".to_owned());
+    let says = |says: &str| Some(says.to_owned());
+    // This window keeps nothing.
+    let says = (
+        says("Quit and close 2 tabs?"),
+        says("They are closed for good."),
+    );
     assert_eq!(told, (vec![says], [Some(Role::Button); 2]));
 }
 

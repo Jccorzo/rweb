@@ -748,16 +748,16 @@ where they went.
 - **What loads.** The squares of the desk in front, and in a narrow window only those that show. Every other
   tab waits, and loads when it is on screen for the first time; until then its pill has the title the page
   gave itself, where it was an HTML page, or the host and path, and nothing is asked of its site. A page is
-  loaded as going back to it is, and scrolled to where it was left. A locked tab is locked before anything
-  of it loads.
+  loaded as going back to it is, and scrolled to where it was left, also when it does not come at first and
+  is loaded once more. A locked tab is locked before anything of it loads.
 - **What does not come back** is all that ran or was typed in a page: its state, what is in its fields, what
   it was allowed. Cookies are [in memory only](#cookies), so a page behind a sign-in asks for that again (a
   web view on macOS [keeps its own](#storage)). Nor do the [closed tabs](#closed-tabs), what a desk
   remembers of the stage before, and what is typed in the browser's own fields.
 - **A conversation** comes back as one with the same service in which nothing was asked. Its first question
-  is in its field, and nothing is sent before the user presses Enter. The answers are gone, the questions
-  after the first too, and what went with them. One that was told of a tab that is locked, or was when it was
-  closed, does not come back: what was asked in it can say what that tab does.
+  is in its field, on one line, and nothing is sent before the user presses Enter. The answers are gone, the
+  questions after the first too, and what went with them. One that was told of a tab that is locked, or was
+  when it was closed, does not come back: what was asked in it can say what that tab does.
 - **A window with nothing** but an empty tab has [the composer](#the-composer), as on a first start.
 - **With an address**, that one page shows alone, and nothing is kept of that window. What was kept before
   stays as it is, for the next start without one. The same holds of a smoke run.
@@ -1161,7 +1161,7 @@ closed, web views shown and hidden, timers set, a search result loaded.
   An address half typed is there again too.
 - **An empty stage** has no active square: the active tab is one in the bar, which nobody sees. No key
   scrolls its page or copies from it, closes it or stops its load. A command for a page (reload, back,
-  forward, the address, find, the engine popover) brings it on the stage first.
+  forward, the address, find, the engine popover) brings it on the stage.
 
 ### The keyboard in the window
 
@@ -1250,10 +1250,11 @@ is no address at all.
 
 A field for a search, a question or an address, over the squares. `+` opens it, and `secondary-t`,
 `secondary-k` where the page with the focus did not bind that key for itself, and the button of an empty
-tab. It is there too when the browser [starts](#starting) with nothing but an empty tab in front, and over a desk that has nothing but an empty
-tab when that comes to the front, or when its last tab was closed or went to another desk; not while something
-is dragged there, or find or another overlay is open. A new tab with its address field is the command New Tab. Find stays open
-below it and what it found stays marked; a comparison of answers closes (`BrowserWindow::open_composer`).
+tab. It is there too when the browser [starts](#starting) with nothing but an empty tab in front, and over a
+desk that has nothing but an empty tab when that comes to the front, or when its last tab was closed or went
+to another desk; not while something is dragged there, or find or another overlay is open. A new tab with its
+address field is the command New Tab. Find stays open below it and what it found stays marked; a comparison
+of answers closes (`BrowserWindow::open_composer`).
 
 Beside the field is a button that says what Enter does, in two words: "Open", "Search", "Ask Claude",
 "Ask 3". Below it is a row of web searches and one of AI services. A press on one chooses it alone. The

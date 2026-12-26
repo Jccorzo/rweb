@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use rweb_browser::desks::{Described, Desks, NARROW_PX};
+use rweb_browser::desks::{Described, Desks, DockEdge, NARROW_PX};
 use rweb_browser::gpui::{Back, Reload};
 use rweb_browser::providers::{ProviderId, ProviderRegistry, SecretLookup};
 use rweb_browser::session::from_text;
@@ -29,7 +29,7 @@ use super::commands::{act, called};
 use super::focus::{down, read_on};
 use super::menus::{choose, on_pill};
 use super::pointer::{drag, pill as pill_at, spot};
-use super::quitting::close;
+use super::quitting::{afterwards, asked, close};
 use super::*;
 
 /// Where the pages of these tests are: at an address that a user can type.
@@ -1117,5 +1117,98 @@ async fn a_file_that_cannot_be_written_changes_nothing_for_the_window(test: &mut
     stage(&h, cx, StageMove::ToggleLock(tab));
     pass(cx, WRITE_AFTER);
     assert_eq!(on.folder.says().unwrap().len(), 1);
+    quit(now, h);
+}
+
+#[gpui_kit::test]
+async fn the_question_says_whether_the_tabs_open_again(test: &mut TestAppContext) {
+    const AGAIN: &str = "They open again the next time you start rweb.";
+    let service = Service::start();
+    let left = one_desk(&[tab_at("/read", 40), tab_at("/waits", 7)], 1);
+    let on = Computer::asking(Folder::new("question").with(&left), &service);
+    // Its page is on its way while it is asked, and comes.
+    let (answer, body) = scripted::Answer::fed();
+    on.answers("/read", answer);
+    let (mut now, h) = on.run(test);
+    let cx = &mut now;
+    let [read, waits] = all_tabs(&h, cx)[..] else {
+        panic!()
+    };
+    let says = |h: &Harness, cx: &mut TestAppContext| afterwards(h, cx).expect("it is asked");
+    h.press(cx, "secondary-q", 1);
+    let question = "Quit and close 2 tabs?";
+    assert_eq!(
+        asked(&h, cx).as_deref(),
+        Some(question),
+        "one that waits is one"
+    );
+    assert_eq!(says(&h, cx), AGAIN);
+    body.push(&long_document("/read"));
+    body.close();
+    comes(&h, cx, read).await;
+    assert_eq!(
+        (asked(&h, cx).as_deref(), says(&h, cx).as_str()),
+        (Some(question), AGAIN)
+    );
+    assert_eq!(place_of(&h, cx, read), at(40, 5));
+    h.press(cx, "escape", 1);
+
+    // A conversation, with an answer.
+    let answer = service.answers(200);
+    launch(&h, cx, "Why?", &[ProviderId::Local]);
+    answer.send(&crate::service::chat("At noon."));
+    let talk = active(&h, cx);
+    shows(&h, cx, talk, "At noon.").await;
+    h.press(cx, "secondary-q", 1);
+    assert_eq!(
+        says(&h, cx),
+        format!("{AGAIN} 1 conversation loses its answers.")
+    );
+
+    // It cannot be written any more, which is found while the question is there.
+    std::fs::remove_dir_all(&on.folder.0).unwrap();
+    std::fs::write(&on.folder.0, "").unwrap();
+    pass(cx, WRITE_AFTER);
+    let failing = "They may not open again: what is open could not be saved.";
+    assert_eq!(says(&h, cx), failing);
+    // And written again.
+    std::fs::remove_file(&on.folder.0).unwrap();
+    stage(&h, cx, StageMove::Close(talk));
+    assert_eq!(says(&h, cx), failing, "not yet");
+    pass(cx, WRITE_AFTER);
+    assert_eq!(says(&h, cx), AGAIN);
+    // By the tabs there are now.
+    stage(&h, cx, StageMove::Close(waits));
+    assert_eq!(says(&h, cx), "It opens again the next time you start rweb.");
+    stage(&h, cx, StageMove::Close(read));
+    assert_eq!(asked(&h, cx).as_deref(), Some("Quit rweb?"));
+    assert_eq!(afterwards(&h, cx), None);
+    quit(now, h);
+}
+
+/// The smallest a window can be, with the bar at either side of it.
+#[gpui_kit::test]
+fn the_question_has_room_in_the_smallest_window(test: &mut TestAppContext) {
+    let tabs = ["/a", "/b", "/c"].map(|path| tab_at(path, 0));
+    let on = Computer {
+        size: (440., 300.),
+        ..Computer::new(Folder::new("small").with(&one_desk(&tabs, 1)))
+    };
+    let (mut now, h) = on.run(test);
+    let cx = &mut now;
+    for edge in [DockEdge::Top, DockEdge::Left, DockEdge::Right] {
+        stage(&h, cx, StageMove::SetDockEdge(edge));
+        h.press(cx, "secondary-q", 1);
+        drawn(&h, cx);
+        let all = Bounds::new(Point::default(), size(px(440.), px(300.)));
+        let ids = ["quit", "quit-after", "quit-cancel", "quit-now"];
+        let [panel, after, cancel, quit] = ids.map(|id| h.frame(cx, |w, _| w.find(id).bounds()));
+        assert!(all.contains(&panel.origin) && all.contains(&panel.bottom_right()));
+        for part in [after, cancel, quit] {
+            assert!(panel.contains(&part.origin) && panel.contains(&part.bottom_right()));
+        }
+        assert!(after.bottom() < cancel.top(), "{edge:?}");
+        h.press(cx, "escape", 1);
+    }
     quit(now, h);
 }
