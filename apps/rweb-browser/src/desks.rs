@@ -52,6 +52,8 @@
 //! there, on the same side of the same squares and with the same share of the room, unless a square is on
 //! the stage that was not then: that may stand in its place.
 //!
+//! What a narrow window showed of a stage is remembered with it.
+//!
 //! # What is on screen
 //!
 //! [`Desks::on_screen`]: the squares of the desk in front, and in a narrow window only those its
@@ -161,7 +163,16 @@ pub struct TabMeta {
     /// When it was last put in the bar, by the same count.
     left: u64,
     /// The stage it was taken from then. Tabs of it that were closed since count for nothing.
-    stood: Option<BspNode>,
+    stood: Option<Stood>,
+}
+
+/// A stage as it was before squares went from it.
+#[derive(Clone, Debug, PartialEq)]
+struct Stood {
+    tree: BspNode,
+    active: Option<TabKey>,
+    /// [`Desk::first`], in a window that was narrow.
+    first: Option<TabKey>,
 }
 
 /// A desk: its tabs, in the bar's order, and its stage.
@@ -170,8 +181,8 @@ pub struct Desk {
     tabs: Vec<(TabKey, TabMeta)>,
     tree: Option<BspNode>,
     active: Option<TabKey>,
-    /// The stage before all but one of several squares went, and its active square.
-    before: Option<(BspNode, TabKey)>,
+    /// The stage before all but one of several squares went.
+    before: Option<Stood>,
     /// The first of the squares a narrow window showed last ([`Desks::on_screen`]).
     first: Option<TabKey>,
     /// How often a tab came on its stage, or left it.
@@ -246,7 +257,7 @@ impl Desk {
     /// How its stage was split before all but one of several squares went: what [`StageMove::Spread`]
     /// puts back. `None` when it would bring the first docked tabs instead.
     pub fn before(&self) -> Option<&BspNode> {
-        self.before.as_ref().map(|(tree, _)| tree)
+        self.before.as_ref().map(|stood| &stood.tree)
     }
 
     /// The docked tabs [`StageMove::Spread`] would bring on the stage: those that were on it before, or
@@ -303,7 +314,7 @@ impl Desk {
     }
 
     /// `tab` went to the bar just now, from the stage `stood`.
-    fn depart(&mut self, tab: TabKey, stood: Option<&BspNode>) {
+    fn depart(&mut self, tab: TabKey, stood: Option<&Stood>) {
         self.count += 1;
         let count = self.count;
         if let Some(meta) = self.meta_mut(tab) {
@@ -312,45 +323,56 @@ impl Desk {
         }
     }
 
+    /// The stage as it is, to be remembered.
+    fn stage(&self) -> Option<Stood> {
+        self.tree.clone().map(|tree| Stood {
+            tree,
+            active: self.active,
+            first: self.first,
+        })
+    }
+
     /// All squares but one are about to go: the stage is remembered, if it has several.
     fn remember(&mut self) {
         if self.squares().len() > 1 {
-            self.before = self.tree.clone().zip(self.active);
+            self.before = self.stage();
         }
     }
 
     /// Puts the stage back as it was before all but one of its squares went, if it is remembered: whether
     /// it was, and what flew.
     fn put_back(&mut self, effects: &mut Vec<StageEffect>) -> bool {
-        let Some((tree, active)) = self.before.take() else {
+        let Some(stood) = self.before.take() else {
             return false;
         };
-        let (here, there) = (self.squares(), tree.leaves());
+        let (here, there) = (self.squares(), stood.tree.leaves());
         let gone = here.iter().filter(|t| !there.contains(t));
         effects.extend(gone.copied().map(StageEffect::FlyToBar));
         let came = there.iter().filter(|t| !here.contains(t));
         effects.extend(came.copied().map(StageEffect::FlyToStage));
-        self.tree = Some(tree);
-        self.active = Some(active);
+        self.tree = Some(stood.tree);
+        self.active = stood.active;
+        self.first = stood.first.or(self.first);
         true
     }
 
     /// Takes `tab`, which was closed or left the desk, out of what is remembered of the stage. One square is
     /// none to go back to.
     fn forget(&mut self, tab: TabKey) {
-        self.before = self.before.take().and_then(|(tree, active)| {
-            let next = next_to(&tree.leaves(), tab);
-            let active = if active == tab { next? } else { active };
-            let tree = tree.remove(tab)?;
-            (tree.leaves().len() > 1).then_some((tree, active))
+        self.before = self.before.take().and_then(|mut stood| {
+            if stood.active == Some(tab) {
+                stood.active = next_to(&stood.tree.leaves(), tab);
+            }
+            stood.tree = stood.tree.remove(tab)?;
+            (stood.tree.leaves().len() > 1).then_some(stood)
         });
     }
 
     /// The stage with docked `tab` on it where it stood when it was put away: beside those of the squares
     /// it left that are there now. `None` when there is none of them, or one that was not there then.
-    fn as_it_stood(&self, tab: TabKey) -> Option<BspNode> {
-        let (tree, mut stood) = (self.tree.as_ref()?, self.meta(tab)?.stood.clone()?);
-        let squares = tree.leaves();
+    fn as_it_stood(&self, tab: TabKey) -> Option<Stood> {
+        let (tree, was) = (self.tree.as_ref()?, self.meta(tab)?.stood.as_ref()?);
+        let (squares, mut stood) = (tree.leaves(), was.tree.clone());
         if !squares.iter().all(|t| stood.contains(*t)) {
             return None;
         }
@@ -360,7 +382,11 @@ impl Desk {
             }
         }
         let (beside, side, ratio) = stood.place_of(tab)?;
-        tree.insert_beside(&beside, tab, side, ratio)
+        Some(Stood {
+            tree: tree.insert_beside(&beside, tab, side, ratio)?,
+            active: Some(tab),
+            first: was.first.or(self.first),
+        })
     }
 
     /// Puts docked `tab` on the stage, at `at`, or by itself when the stage is empty: the square
@@ -1066,7 +1092,7 @@ impl Desks {
         };
         let wide = self.is_wide();
         let desk = &mut self.desks[self.current];
-        let (stood, was_active) = (desk.tree.clone(), desk.active);
+        let (stood, was_active) = (desk.stage(), desk.active);
         let mut effects = Vec::new();
         match mv {
             StageMove::Open { beside } => {
@@ -1211,7 +1237,10 @@ impl Desks {
                 desk.known(tab)?;
                 if !desk.is_on_stage(tab) {
                     match desk.as_it_stood(tab) {
-                        Some(tree) => desk.tree = Some(tree),
+                        Some(stood) => {
+                            desk.tree = Some(stood.tree);
+                            desk.first = stood.first;
+                        }
                         None => {
                             let evicted = desk.enter(tab, At::beside(None), wide);
                             effects.extend(evicted.map(AutoDocked));
@@ -1574,11 +1603,12 @@ mod tests {
                 assert!(companion.is_none_or(|c| c != tab && desk.index_of(c).is_some()));
                 assert!(!meta.muted_context.contains(&tab));
             }
-            if let Some((before, active)) = &desk.before {
-                assert!(squares.len() <= 1, "{squares:?} {before:?}");
-                let before = before.leaves();
+            if let Some(Stood { tree, active, .. }) = &desk.before {
+                assert!(squares.len() <= 1, "{squares:?} {tree:?}");
+                let before = tree.leaves();
                 assert!((2..=MAX_STAGE_TILES).contains(&before.len()));
-                assert!(before.contains(active) && desk.active().is_some());
+                assert!(active.is_some_and(|active| before.contains(&active)));
+                assert!(desk.active().is_some());
                 assert!(before.iter().all(|t| desk.index_of(*t).is_some()));
             }
         }
@@ -1898,23 +1928,27 @@ mod tests {
         (desk.tree().cloned(), desk.active())
     }
 
-    /// However the stage of `desks` is, what puts squares away has something that puts them back.
+    /// However the stage of `desks` is, what puts squares away has something that puts them back, and in a
+    /// narrow window the same of them show then.
     fn comes_back(desks: &Desks) {
         let squares = desks.current().squares();
         if squares.len() < 2 {
             return;
         }
         let as_it_was = arranged(desks);
+        let shown = desks.on_screen();
         for tab in desks.current().tabs() {
             let mut alone = desks.clone();
             go(&mut alone, StageMove::Solo(tab));
             go(&mut alone, StageMove::Spread);
             assert_eq!(arranged(&alone), as_it_was, "{tab} alone, and back");
+            assert_eq!(alone.on_screen(), shown, "{tab} alone, and back");
         }
         let mut other = desks.clone();
         go(&mut other, StageMove::OpenGroup(1));
         go_active(&mut other, StageMove::Close);
         assert_eq!(arranged(&other), as_it_was, "a new tab, closed again");
+        assert_eq!(other.on_screen(), shown, "a new tab, closed again");
         for by in 0..squares.len() {
             let mut fewer = desks.clone();
             for n in 0..squares.len() {
@@ -1926,6 +1960,10 @@ mod tests {
                 go(&mut fewer, last);
             }
             assert_eq!(arranged(&fewer).0, as_it_was.0, "docked, and brought back");
+            // The one that came last is active, and shows.
+            if shown.contains(&active(&fewer)) {
+                assert_eq!(fewer.on_screen(), shown, "docked, and brought back");
+            }
         }
     }
 
@@ -2006,6 +2044,41 @@ mod tests {
         go(&mut desks, StageMove::Solo(2));
         assert_eq!(go(&mut desks, StageMove::Close(4)).len(), 1);
         assert_eq!(on_stage(&desks), [2]);
+    }
+
+    #[test]
+    fn a_narrow_window_shows_the_same_squares_of_a_stage_that_is_back() {
+        let narrow = |squares| {
+            let mut desks = with_squares(squares);
+            go(&mut desks, StageMove::Resized(NARROW_PX));
+            let two = StageMove::SetMobileMode(MobileStageMode::TwoUpSplit);
+            go(&mut desks, two);
+            go(&mut desks, StageMove::Focus(2));
+            go(&mut desks, StageMove::Focus(3));
+            assert_eq!((desks.on_screen(), active(&desks)), (vec![2, 3], 3));
+            desks
+        };
+        for (squares, back) in [
+            (4, [StageMove::Solo(3), StageMove::Spread]),
+            (4, [StageMove::Solo(1), StageMove::Spread]),
+            (4, [StageMove::OpenGroup(1), StageMove::Close(5)]),
+            (3, [StageMove::DockToBar(2), StageMove::BringBack(2)]),
+        ] {
+            let mut desks = narrow(squares);
+            for mv in back.clone() {
+                go(&mut desks, mv);
+            }
+            assert_eq!(desks.on_screen(), [2, 3], "{back:?}");
+        }
+        let mut desks = narrow(4);
+        // Of a stage from when the window was wide it shows what is nearest to what it showed since.
+        go(&mut desks, StageMove::Resized(1000.0));
+        go(&mut desks, StageMove::DockToBar(2));
+        go(&mut desks, StageMove::Resized(NARROW_PX));
+        go(&mut desks, StageMove::Focus(1));
+        assert_eq!(desks.on_screen(), [1, 3]);
+        go(&mut desks, StageMove::BringBack(2));
+        assert_eq!(desks.on_screen(), [1, 2]);
     }
 
     #[test]
