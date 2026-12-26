@@ -1371,8 +1371,8 @@ impl BrowserTab {
     pub fn follows_text_size(&self) -> bool {
         match &self.slot {
             Slot::Web(w) => self.web.can_zoom(w.surface),
-            // What the window draws itself does not yet.
-            _ => false,
+            // All else is the window's to draw, also what it says where there is no page.
+            _ => true,
         }
     }
 

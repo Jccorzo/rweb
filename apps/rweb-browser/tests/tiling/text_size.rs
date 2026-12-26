@@ -176,32 +176,76 @@ async fn the_keys_are_the_browser_s_from_a_web_view_and_from_a_field(cx: &mut Te
     assert_eq!(in_field(&h, cx, &field), was);
 }
 
-/// What does not follow the size has the commands all the same, as those that cannot be done now, and no
+/// A web view without a zoom has the commands all the same, as those that cannot be done now, and no
 /// button. The tab keeps its size for the next page.
 #[gpui_kit::test]
 async fn a_page_that_does_not_follow_the_size_is_offered_none(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
-    // Web views without a zoom.
     let factory = ScriptedFactory::new().without_zoom();
     let (h, [(plain, view)]) = html_tabs_by(cx, &server, factory).await;
-    // An interactive page and a document follow it not yet.
-    fixture::serve(&server, "/draft", "/draft", CapabilityMask::EMPTY);
-    let guest = beside(&h, cx, "/draft").await;
-    server.answer("/doc", scripted::Answer::frames(&doc_bytes("/doc", "Doc")));
-    let document = beside(&h, cx, "/doc").await;
-    for tab in [plain, guest, document] {
-        stage(&h, cx, StageMove::Focus(tab));
-        for size in [100, 150] {
-            set(&h, cx, tab, size);
-            assert_eq!(can(&h, cx), [false; 3]);
-            for keys in ["secondary-=", "secondary--", "secondary-0"] {
-                h.press(cx, keys, 1);
-            }
-            assert_eq!(percent(&h, cx, tab), size);
-            assert!(at(&h, cx, tab, "text-size").is_none());
+    stage(&h, cx, StageMove::Focus(plain));
+    for size in [100, 150] {
+        set(&h, cx, plain, size);
+        assert_eq!(can(&h, cx), [false; 3]);
+        for keys in ["secondary-=", "secondary--", "secondary-0"] {
+            h.press(cx, keys, 1);
         }
+        assert_eq!(percent(&h, cx, plain), size);
+        assert!(at(&h, cx, plain, "text-size").is_none());
     }
     assert_eq!(view.zoom(), 1.0);
+    server.answer("/doc", scripted::Answer::frames(&doc_bytes("/doc", "Doc")));
+    go(&h, cx, "/doc");
+    h.until(cx, "the document", |w, _| {
+        matches!(w.active().load_state(), LoadState::Ready { .. })
+    })
+    .await;
+    drawn(&h, cx);
+    assert_eq!(can(&h, cx), [true; 3]);
+    assert_eq!(
+        label(&h, cx, plain, "text-size"),
+        "Text 150%, back to normal"
+    );
+}
+
+/// All that the window draws itself follows the size: a document, an interactive page, a scene, of which the
+/// words over it do, and what the browser says where there is no page.
+#[gpui_kit::test]
+async fn whatever_the_window_draws_is_offered_them(cx: &mut TestAppContext) {
+    use rweb::data::PageData;
+    use rweb::scene::{Camera3d, OrbitControls, Scene3dDesc};
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft"]).await;
+    resize(&h, cx, 1600., 700.);
+    server.answer("/doc", scripted::Answer::frames(&doc_bytes("/doc", "Doc")));
+    let scene = Scene3dDesc::new(Camera3d::perspective(45.0).orbit(OrbitControls::default()));
+    let scene = scripted::data_page("/scene", &PageData::Scene(Box::new(scene)));
+    server.answer("/scene", scripted::Answer::frames(&scene));
+    let mut all = tabs;
+    for path in ["/doc", "/scene"] {
+        all.push(beside(&h, cx, path).await);
+    }
+    // An empty one.
+    stage(&h, cx, StageMove::Open { beside: None });
+    all.push(active(&h, cx));
+    for (n, tab) in all.iter().enumerate() {
+        stage(&h, cx, StageMove::Solo(*tab));
+        assert_eq!(can(&h, cx), [true, true, false], "{n}");
+        assert!(at(&h, cx, *tab, "text-size").is_none());
+        for (keys, is) in [("secondary-=", 110), ("secondary-+", 125)] {
+            h.press(cx, keys, 1);
+            assert_eq!(percent(&h, cx, *tab), is, "{n}");
+        }
+        assert_eq!(can(&h, cx), [true; 3], "{n}");
+        assert_eq!(
+            label(&h, cx, *tab, "text-size"),
+            "Text 125%, back to normal"
+        );
+        h.press(cx, "secondary-0", 1);
+        assert_eq!(percent(&h, cx, *tab), 100, "{n}");
+        h.press(cx, "secondary--", 1);
+        assert_eq!(percent(&h, cx, *tab), 90, "{n}");
+    }
 }
 
 #[gpui_kit::test]
