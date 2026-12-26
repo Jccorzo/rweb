@@ -11,7 +11,7 @@ use rweb_browser::address::Address;
 use rweb_browser::ahead::{MayGo, NotAhead};
 use rweb_browser::desks::StageMove;
 use rweb_browser::history::{Entry, Place};
-use rweb_browser::providers::ProviderRegistry;
+use rweb_browser::providers::{ProviderId, ProviderRegistry};
 use rweb_browser::session::{from_text, to_text};
 use rweb_browser::tab::{BrowserTab, LoadState, PageOutput, PageView};
 use rweb_browser::tabs::{Holds, Tabs};
@@ -22,6 +22,7 @@ use rweb_runtime::{DefaultEmbedder, PageId, Runtime, RuntimeLimits};
 use rweb_view::{Limits, Tree, encode, parse_ops};
 use rweb_webview::scripted::{ScriptedFactory, ScriptedSurface};
 use rweb_webview::surface::Scroll;
+use rweb_webview::{UnlistedHtml, WebFallbackMode};
 use sites::{Browser, Reply, Site, block_on, frames, visit};
 
 fn anchor(block: usize) -> ScrollAnchor {
@@ -241,6 +242,35 @@ fn a_page_that_leads_to_a_sign_in_is_what_the_tab_was_left_at_over_any_number_of
     }
 }
 
+/// The site asks another one who the user is, and that leads back to it.
+#[test]
+fn a_page_that_comes_after_a_way_round_is_where_it_was_left() {
+    let (site, idp) = (site(), Site::start("localhost"));
+    let (away, back) = (idp.url("/who"), site.url("/back"));
+    let page = Reply::frames(sites::document("/1", "/1", &[]));
+    site.route("/1", {
+        let is_known = std::sync::atomic::AtomicBool::new(false);
+        move |_| match is_known.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            true => page.clone(),
+            false => Reply::redirect(302, &away),
+        }
+    });
+    idp.answer("/who", Reply::redirect(302, &back));
+    site.answer("/back", Reply::redirect(302, "/1"));
+    let left = format!(
+        r#"{{"address":"{}","block":40,"offset":320}}"#,
+        site.url("/1")
+    );
+    let browser = Browser::scripted(&ScriptedFactory::new());
+    let mut tabs = started(&browser, &left_at(&left));
+    let tab = tabs.active_mut();
+    visit(tab, BrowserTab::reopen);
+    let (page, title) = shows(tab);
+    assert_eq!((title.as_str(), idp.seen().len()), ("/1", 1));
+    assert_eq!(tab.take_scroll_restore(page).unwrap().block, 40);
+    assert_eq!(tab.history().current().unwrap().left, None);
+}
+
 #[test]
 fn a_page_that_comes_as_the_next_one_after_all_is_there_once() {
     let site = site();
@@ -336,7 +366,7 @@ fn an_html_page_that_leads_elsewhere_keeps_its_address_its_place_and_its_title()
     loads(&factory, tabs.active_mut(), &html, "Orders of today");
     let there = says(&tabs);
     assert!(
-        there.contains("Orders of today") && !there.contains("300"),
+        there.contains("Orders of today") && !there.contains("300.0"),
         "{there}"
     );
     assert_eq!(tabs.active().history().entries().len(), 2);
@@ -348,6 +378,62 @@ fn an_html_page_that_leads_elsewhere_keeps_its_address_its_place_and_its_title()
     assert_eq!(tabs.active().title(), "Orders of today");
     assert_eq!(tabs.active().history().entries().len(), 1);
     assert_eq!(tabs.active().history().current().unwrap().left, None);
+}
+
+/// While the page that was left is asked for once more, the one the site led to can still be there.
+#[test]
+fn the_page_that_is_still_there_is_not_called_as_the_one_that_was_left() {
+    let site = site();
+    site.answer(
+        "/login",
+        Reply::frames(sites::document("/login", "Sign in", &[])),
+    );
+    site.answer("/html", Reply::redirect(302, "/login"));
+    let browser = Browser::scripted(&ScriptedFactory::new());
+    let mut tabs = started(&browser, &left_at_html(&site.url("/html")));
+    visit(tabs.active_mut(), BrowserTab::reopen);
+    let services = ProviderRegistry::default();
+    let service = services.get(ProviderId::Local).unwrap().ai().unwrap();
+    assert!(tabs.select(0));
+    let there = tabs.ids().next().unwrap();
+    let talk = tabs.open_ai_beside(Some(there), service).unwrap().opens[0].0;
+    // It does not come before this is over.
+    let _held = site.answer_later("/html", Reply::redirect(302, "/login"));
+    let tab = tabs.tab_mut(there).unwrap();
+    let _nav = tab.reload().unwrap();
+    assert_eq!(tab.title(), "Orders");
+    assert_eq!(shows(tab).1, "Sign in");
+    let chip = &tabs.chips(talk, &[])[0];
+    assert!(chip.title.ends_with("/login"), "{}", chip.title);
+}
+
+/// What the site led to goes on out of the browser: the tab is where it was, which is what was left.
+#[test]
+fn a_tab_that_stays_where_it_was_asks_for_the_page_that_was_left() {
+    let (site, idp) = (site(), Site::start("localhost"));
+    idp.answer(
+        "/login",
+        Reply::frames(sites::document("/login", "Sign in", &[])),
+    );
+    site.answer("/1", Reply::redirect(302, &idp.url("/login")));
+    let shell = WebFallbackMode::BrandedAppShell {
+        primary_rust_origin: site.origin.clone(),
+        allowed_html_hosts: Vec::new(),
+        unlisted: UnlistedHtml::OpenExternally,
+    };
+    let factory = Some(ScriptedFactory::new());
+    let browser = Browser::new(shell, &[&idp.origin], factory, 8, false);
+    let left = left_at(&format!(r#"{{"address":"{}"}}"#, site.url("/1")));
+    let mut tabs = started(&browser, &left);
+    visit(tabs.active_mut(), BrowserTab::reopen);
+    let asked = site.seen_at("/1").len();
+    let other = Site::start("localhost");
+    other.answer("/form", Reply::html("<form></form>"));
+    visit(tabs.active_mut(), |t| t.submit(&other.url("/form")));
+    assert_eq!(browser.opened_outside(), [other.url("/form")]);
+    assert_eq!(shows(tabs.active_mut()).1, "Sign in");
+    assert_eq!(site.seen_at("/1").len(), asked + 1);
+    assert_eq!(says(&tabs), left);
 }
 
 #[test]

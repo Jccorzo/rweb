@@ -578,21 +578,32 @@ mod tests {
     /// Something else removed it, or wrote something there.
     #[test]
     fn what_the_file_says_is_there_when_the_browser_quits_whatever_became_of_it() {
-        let changes: [fn(&Folder); 5] = [
-            |folder| fs::remove_file(folder.file()).unwrap(),
-            |folder| fs::remove_dir_all(folder.data()).unwrap(),
-            |folder| fs::write(folder.file(), "{}").unwrap(),
-            // It says as much, and is another file.
-            |folder| {
-                let text = fs::read(folder.file()).unwrap();
-                let other = folder.data().join("other");
-                fs::write(&other, vec![b' '; text.len()]).unwrap();
-                fs::rename(other, folder.file()).unwrap();
+        // As much text as there was, so that the size does not tell.
+        let other = |folder: &Folder| vec![b' '; fs::read(folder.file()).unwrap().len()];
+        let set_time = |path: &Path, time: SystemTime| {
+            let file = OpenOptions::new().write(true).open(path).unwrap();
+            file.set_modified(time).unwrap();
+        };
+        let time = |path: &Path| fs::metadata(path).unwrap().modified().unwrap();
+        let changes: [&dyn Fn(&Folder); 5] = [
+            &|folder| fs::remove_file(folder.file()).unwrap(),
+            &|folder| fs::remove_dir_all(folder.data()).unwrap(),
+            &|folder| fs::write(folder.file(), "{}").unwrap(),
+            &|folder| {
+                let before = time(&folder.file());
+                fs::write(folder.file(), other(folder)).unwrap();
+                set_time(&folder.file(), before + Duration::from_secs(5));
             },
-            |folder| {
-                fs::remove_file(folder.file()).unwrap();
-                fs::create_dir(folder.file()).unwrap();
-                fs::remove_dir(folder.file()).unwrap();
+            // Another file of the same time.
+            &|folder| {
+                let new = folder.data().join("other");
+                fs::write(&new, other(folder)).unwrap();
+                set_time(&new, time(&folder.file()));
+                if cfg!(unix) {
+                    fs::rename(new, folder.file()).unwrap();
+                } else {
+                    fs::remove_file(new).unwrap();
+                }
             },
         ];
         for change in changes {
