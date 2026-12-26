@@ -206,7 +206,7 @@ use gpui_kit::{
     px,
 };
 use rweb_3d::gpui::{FetchFuture, ModelSource, Scene3dOptions, Scene3dView};
-use rweb_flow::fenwick::{ScrollAlign, ScrollAnchor};
+use rweb_flow::fenwick::ScrollAnchor;
 use rweb_flow::gpui::{
     DocumentFlow, DocumentFlowEvent, ScrollLineDown, ScrollLineUp, ScrollPageDown, ScrollPageUp,
     ScrollToBottom, ScrollToTop, TextViews,
@@ -541,8 +541,7 @@ impl TabUi {
             }
             let here = d.flow().block_count();
             if let Some(anchor) = awaited.take_if(|a| a.block < here || !growing) {
-                d.flow_mut()
-                    .reveal(anchor.block, anchor.offset, Lu::ZERO, ScrollAlign::Top);
+                d.show_at(anchor, cx);
             }
         });
     }

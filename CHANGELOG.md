@@ -1196,6 +1196,9 @@ Nothing is on crates.io; every crate has `publish = false`.
   match over those that overlap it, and nothing where a cell's text is cut.
 - `rweb-flow`: escape in a document view where nothing is selected goes on to what is around the view. In
   the browser it closes find there.
+- `rweb-flow`: a document stays at the line that is read as its view gets another width: it moved with each
+  one, by as much as an estimate was off. `Flow::reveal` goes to a place far down in a block that was not
+  laid out yet, where it went past that block. `DocumentFlow::show_at` shows a view at a place that was kept.
 - `rweb-flow`: a table whose longest words do not fit beside each other breaks those that need the most
   room, and all of it is in the column: its last columns were cut off. Only one with too many columns for a
   few letters in each still is, and there the marks of find and of the selection are cut off with the text.

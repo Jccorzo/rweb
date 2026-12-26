@@ -465,6 +465,7 @@ impl<S: Shaper> Flow<S> {
         } else {
             self.virt.tree().height(anchor.block)
         };
+        let was_exact = self.heights.get(anchor.block) == Some(&BlockHeight::Exact);
         let estimates: Vec<Lu> = self
             .index
             .blocks
@@ -477,10 +478,13 @@ impl<S: Shaper> Flow<S> {
         self.heights = vec![BlockHeight::Estimated; self.index.len()];
         self.layouts.clear();
         if !self.virt.is_empty() {
-            let new_h = self
-                .virt
-                .tree()
-                .height(anchor.block.min(self.virt.len() - 1));
+            let block = anchor.block.min(self.virt.len() - 1);
+            if was_exact {
+                // A share of an exact height is another place in an estimate, and what is read would move
+                // with each new width.
+                self.layout(block);
+            }
+            let new_h = self.virt.tree().height(block);
             self.virt.set_anchor(ScrollAnchor {
                 block: anchor.block,
                 offset: anchor.offset.scale(new_h.0, old_h.0.max(1)),
@@ -1168,7 +1172,8 @@ impl<S: Shaper> Flow<S> {
         })
     }
 
-    /// Scrolls so that `height` at `y` in `block` is in view, aligned by `align`. Blocks that
+    /// Scrolls so that `height` at `y` in `block` is in view, aligned by `align`. The block is laid
+    /// out first, for `y` may be past what it was thought to be high. Blocks that
     /// come into view between the anchor and the target are laid out and the scroll repeated
     /// until nothing in the viewport is an estimate, so the target lands where asked even when
     /// the estimates above it were off.
@@ -1176,6 +1181,7 @@ impl<S: Shaper> Flow<S> {
         if self.index.is_empty() {
             return;
         }
+        self.layout(block.min(self.index.len() - 1));
         // Each pass lays out at least one more block, so this ends; the viewport holds few.
         loop {
             self.virt.scroll_into_view(block, y, height, align);

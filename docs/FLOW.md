@@ -43,7 +43,8 @@ it.** That is its only representation; the pixel offset is derived. Consequences
   CSS scroll anchoring does), so content inserted at the start is shown, not skipped; a
   document with no block in common with the previous one starts at the top.
 - A width change re-estimates every block and keeps the anchor block, scaling the offset into
-  it by the block's new height over its old one.
+  it by the block's new height over its old one. Where the old one was exact the block is laid out at
+  once, so the new one is too, and the same line stays at the top however often the width changes.
 
 ## Laziness
 
@@ -55,9 +56,10 @@ each side, replacing their estimates (anchored), and repeats until the set is st
 of blocks more than three overscans away are dropped; their exact heights stay.
 
 Anything that needs geometry off screen lays the block out on demand: hit testing during a
-drag, selection rectangles, and jumps. `Flow::reveal` (used by find) scrolls to a target and
-lays out the blocks that come into view, repeating until none of them is an estimate, so the
-target lands where asked even when the estimates above it were off.
+drag, selection rectangles, and jumps. `Flow::reveal` (used by find) scrolls to a target: it lays
+out the target's block and those that come into view, repeating until none of them is an estimate, so
+the target lands where asked even when the estimates were off. `DocumentFlow::show_at` has a view at a
+place that was kept (an anchor), and finds it once more as the view is drawn, when it knows how wide it is.
 
 ## Document updates
 

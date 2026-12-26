@@ -4,7 +4,7 @@
 use proptest::prelude::*;
 use rweb::doc::content::{Content, ContentReader};
 use rweb::doc::{CodeBlock, DocBlock, Document, ImageBlock, InlineSpan, ListBlock, TableBlock};
-use rweb_flow::fenwick::{HeightTree, ScrollAnchor, Virtualizer};
+use rweb_flow::fenwick::{HeightTree, ScrollAlign, ScrollAnchor, Virtualizer};
 use rweb_flow::find::{CaseMode, FindMatch, FindOptions, FindState, Finder, search};
 use rweb_flow::flat::DocIndex;
 use rweb_flow::flow::{BlockHeight, FindSummary, Flow, Painter};
@@ -497,6 +497,64 @@ fn a_width_change_reuses_shaping() {
     assert!(
         after.lines_misses > before.lines_misses,
         "lines broken again at the new width"
+    );
+}
+
+/// Where the block is that is read, and how high it is.
+fn read_at(f: &Flow<rweb_flow::shaper::HarfRustShaper>) -> (ScrollAnchor, Lu) {
+    let at = f.anchor();
+    assert_eq!(f.block_height_state(at.block), Some(BlockHeight::Exact));
+    (at, f.virtualizer().tree().height(at.block))
+}
+
+#[test]
+fn what_is_read_stays_where_it_is_as_the_width_changes() {
+    let mut f = flow(article(3000), 500, 600);
+    let mut deep = 0;
+    for down in (0..12_000).step_by(170) {
+        f.set_viewport(Lu::whole_px(500), Lu::whole_px(600));
+        f.scroll_to(Lu::whole_px(down));
+        f.prepare();
+        let (was, height) = read_at(&f);
+        deep += usize::from(was.offset > height / 2);
+        // The lines are the same ones, so nothing is elsewhere, however often it happens.
+        for more in [1, 0, 1, 0] {
+            f.set_viewport(Lu::whole_px(500) + Lu(more), Lu::whole_px(600));
+            f.prepare();
+            assert_eq!(read_at(&f), (was, height), "{down}");
+        }
+        // Others take more room or less, and the same share of that is above.
+        f.set_viewport(Lu::whole_px(380), Lu::whole_px(600));
+        f.prepare();
+        let (now, higher) = read_at(&f);
+        assert_eq!(now.block, was.block);
+        let share = was.offset.scale(higher.0, height.0);
+        assert!(
+            (now.offset - share).0.abs() <= 1,
+            "{down}: {now:?} not {share:?}"
+        );
+    }
+    assert!(deep > 10, "{deep} times it was far down in a block");
+}
+
+#[test]
+fn a_place_far_down_in_a_block_is_gone_to_before_that_was_laid_out() {
+    let mut f = flow(article(3000), 500, 600);
+    let mut past = 0;
+    for down in (0..12_000).step_by(170) {
+        f.scroll_to(Lu::whole_px(down));
+        f.prepare();
+        let (at, _) = read_at(&f);
+        // As a view that comes up now, which knows no block's height.
+        let mut new = flow(article(3000), 500, 600);
+        past += usize::from(at.offset > new.virtualizer().tree().height(at.block));
+        new.reveal(at.block, at.offset, Lu::ZERO, ScrollAlign::Top);
+        new.prepare();
+        assert_eq!(new.anchor(), at, "{down}");
+    }
+    assert!(
+        past > 0,
+        "none was past what its block was thought to be high"
     );
 }
 

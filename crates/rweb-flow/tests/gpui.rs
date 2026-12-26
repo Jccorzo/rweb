@@ -177,6 +177,40 @@ fn a_resize_reuses_shaped_paragraphs(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_view_is_shown_at_a_place_whatever_width_it_had_before(cx: &mut TestAppContext) {
+    let (handle, view) = open(cx, article(5_000));
+    // Places far down in blocks that have a line less where they are wider.
+    let anchor = |v: &DocumentFlow| v.flow().anchor();
+    let mut shorter = 0;
+    for down in (100..6_000).step_by(90) {
+        view.update(cx, |v, _| v.flow_mut().scroll_to(Lu::whole_px(down)));
+        frame(cx, handle);
+        let was = view.read_with(cx, |v, _| anchor(v));
+        view.update(cx, |v, cx| {
+            let flow = v.flow_mut();
+            flow.scroll_to(Lu::ZERO);
+            flow.set_viewport(Lu::whole_px(W as i64 + 60), Lu::whole_px(H as i64));
+            v.show_at(was, cx);
+            shorter += usize::from(anchor(v).block != was.block);
+        });
+        frame(cx, handle);
+        assert_eq!(view.read_with(cx, |v, _| anchor(v)), was, "{down}");
+        // It stays there, and goes where the user goes before that frame.
+        frame(cx, handle);
+        assert_eq!(view.read_with(cx, |v, _| anchor(v)), was);
+        view.update(cx, |v, cx| {
+            v.show_at(was, cx);
+            v.scroll_by(Lu::whole_px(300), cx);
+        });
+        let there = view.read_with(cx, |v, _| anchor(v));
+        frame(cx, handle);
+        assert_eq!(view.read_with(cx, |v, _| anchor(v)), there);
+        assert_ne!(there, was);
+    }
+    assert!(shorter > 0, "none was past the end of its block");
+}
+
+#[gpui_kit::test]
 fn drag_selecting_then_copying_puts_the_text_on_the_clipboard(cx: &mut TestAppContext) {
     let doc = Document::new()
         .block(DocBlock::heading(1, "Orders"))

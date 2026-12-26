@@ -70,7 +70,7 @@ use gpui_kit::{
 };
 use rweb::doc::{DocBlock, Document};
 
-use crate::fenwick::ScrollAlign;
+use crate::fenwick::{ScrollAlign, ScrollAnchor};
 use crate::find::FindOptions;
 use crate::flow::{DocumentUpdate, FindSummary, Flow, Painter};
 use crate::links::DocLink;
@@ -400,6 +400,8 @@ pub struct DocumentFlow {
     autoscroll: AutoscrollParams,
     /// Where in the window the view was last drawn.
     origin: Point<Pixels>,
+    /// The place the view was shown at since ([`DocumentFlow::show_at`]), and where that brought it.
+    shown_at: Option<(ScrollAnchor, ScrollAnchor)>,
     /// A link was followed with a key that has not gone up since. While it is held it comes again and
     /// again, and not every system says so: it follows no other link until it is pressed anew.
     followed: bool,
@@ -441,6 +443,7 @@ impl DocumentFlow {
             sources: Vec::new(),
             autoscroll: AutoscrollParams::default(),
             origin: Point::default(),
+            shown_at: None,
             followed: false,
             _subscriptions: subscriptions,
         }
@@ -721,6 +724,21 @@ impl DocumentFlow {
         self.flow.select_all();
         cx.emit(DocumentFlowEvent::SelectionChanged);
         cx.notify();
+    }
+
+    /// Scrolls so that `anchor`, a place the view had before, is at its top again.
+    ///
+    /// How wide the view is now is known once it is drawn. A block can have fewer lines in the width it was
+    /// thought to have, and the place be past its end there, so it is found once more as the view is drawn,
+    /// unless it was scrolled meanwhile.
+    pub fn show_at(&mut self, anchor: ScrollAnchor, cx: &mut Context<Self>) {
+        self.reveal(anchor);
+        self.shown_at = Some((anchor, self.flow.anchor()));
+        cx.notify();
+    }
+
+    fn reveal(&mut self, ScrollAnchor { block, offset }: ScrollAnchor) {
+        self.flow.reveal(block, offset, Lu::ZERO, ScrollAlign::Top);
     }
 
     /// Scrolls by `dy` (positive moves the content up).
@@ -1177,8 +1195,13 @@ impl Element for FlowElement {
     ) -> Hitbox {
         let keep_scrolling = self.view.update(cx, |this, _| {
             this.origin = bounds.origin;
+            let is_there = |(_, now): &(_, ScrollAnchor)| *now == this.flow.anchor();
+            let shown_at = this.shown_at.take().filter(is_there);
             this.flow
                 .set_viewport(lu(bounds.size.width), lu(bounds.size.height));
+            if let Some((anchor, _)) = shown_at {
+                this.reveal(anchor);
+            }
             let more = this.autoscroll_tick();
             this.flow.prepare();
             more
