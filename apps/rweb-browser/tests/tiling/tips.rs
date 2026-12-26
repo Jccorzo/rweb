@@ -690,12 +690,12 @@ async fn a_tip_says_what_a_sign_can_not(cx: &mut TestAppContext) {
     let say = |cx: &mut TestAppContext, tip| says(&h, cx, tip).0;
     assert_eq!(
         say(cx, Tip::Lock(one)),
-        "Lock Square: keep this page from AI services"
+        "Lock Square: send nothing new of this page to AI services"
     );
     stage(&h, cx, StageMove::ToggleLock(one));
     assert_eq!(
         say(cx, Tip::Lock(one)),
-        "Unlock Square: this page may go to AI services"
+        "Unlock Square: all of this page may go to AI services"
     );
     assert!(say(cx, Tip::Lock(two)).starts_with("Lock"));
     assert_eq!(say(cx, Tip::Spread), "Show Tabs Side by Side");
@@ -985,10 +985,10 @@ async fn a_conversation_has_tips_of_its_own(cx: &mut TestAppContext) {
     assert_eq!((&*words, command.title), ("Ask again", "Reload"));
     // The shield keeps it from others. Its own service gets it also when it is locked, as is seen below.
     let lock = |cx: &mut TestAppContext| says(&h, cx, Tip::Lock(tab)).0;
-    let open = "Lock Square: keep this from other conversations";
+    let open = "Lock Square: send nothing new of this to other conversations";
     assert_eq!(lock(cx), open);
     stage(&h, cx, StageMove::ToggleLock(tab));
-    let locked = "Unlock Square: this may go to other conversations";
+    let locked = "Unlock Square: all of this may go to other conversations";
     assert_eq!(lock(cx), locked);
     // That asks again, as the button does.
     let _part = service.answers(200);
@@ -1026,47 +1026,107 @@ async fn answers(
     .await;
 }
 
-/// Asks once more in the active square: whether "At noon." goes along with that.
-async fn is_told(h: &Harness, cx: &mut TestAppContext, service: &Service) -> bool {
-    answers(h, cx, service, "At sea.", |cx| ask(h, cx, "And then?")).await;
-    let last = format!("{:?}", service.asked().last().unwrap());
-    last.contains("At noon.")
+/// Asks once more in the active square, and has `service` answer `says`: all that it was sent with that.
+async fn sent_with_one_more(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    service: &Service,
+    says: &str,
+) -> String {
+    answers(h, cx, service, says, |cx| ask(h, cx, "And then?")).await;
+    format!("{:?}", service.asked().last().unwrap())
+}
+
+/// A window with a page that says "Swordfish", and beside it a conversation that was told of that and said
+/// "At noon.".
+async fn page_and_talk(
+    cx: &mut TestAppContext,
+    server: &scripted::Server,
+    service: &Service,
+) -> (Harness, TabKey, TabKey) {
+    let h = window_with(cx, server, service.registry(), Rc::new(Keys));
+    resize(&h, cx, 2000., 700.);
+    let page = scripted::Answer::frames(&doc_bytes("/a", "Swordfish"));
+    server.answer("/a", page);
+    go(&h, cx, "/a");
+    h.ready(cx).await;
+    let page = active(&h, cx);
+    begins(&h, cx, service).await;
+    let sent = sent_with_one_more(&h, cx, service, "At noon.").await;
+    assert!(sent.contains("Swordfish"), "{sent}");
+    let talk = active(&h, cx);
+    (h, page, talk)
+}
+
+/// Begins a conversation with the service on this computer, in a square of its own.
+async fn begins(h: &Harness, cx: &mut TestAppContext, service: &Service) {
+    let begins = |cx: &mut TestAppContext| launch(h, cx, "When?", &[ProviderId::Local]);
+    answers(h, cx, service, "At sea.", begins).await;
+}
+
+#[gpui_kit::test]
+async fn what_is_said_of_the_lock_of_a_page_is_so(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let (h, page, talk) = page_and_talk(cx, &server, &service).await;
+    let told = "Nothing new of a locked square goes to a service";
+    let (says, tip) = lock_says(&h, cx, page);
+    let locks = "Lock Square: send nothing new of this page to AI services";
+    assert_eq!((&*says, &*tip), (told, locks));
+    stage(&h, cx, StageMove::ToggleLock(page));
+    let (says, tip) = lock_says(&h, cx, page);
+    let unlocks = "Unlock Square: all of this page may go to AI services";
+    assert_eq!((&*says, &*tip), (told, unlocks));
+    // The conversation keeps what it was told before, and is told nothing of what the square shows next.
+    let next = scripted::Answer::frames(&doc_bytes("/b", "Marlin"));
+    server.answer("/b", next);
+    stage(&h, cx, StageMove::Focus(page));
+    go(&h, cx, "/b");
+    h.ready(cx).await;
+    stage(&h, cx, StageMove::Focus(talk));
+    let sent = sent_with_one_more(&h, cx, &service, "At sea.").await;
+    assert!(sent.contains("Swordfish"), "{sent}");
+    assert!(!sent.contains("Marlin"), "{sent}");
+    // Another one is told nothing at all of it, until it is unlocked.
+    begins(&h, cx, &service).await;
+    let sent = sent_with_one_more(&h, cx, &service, "At sea.").await;
+    assert!(!sent.contains("Swordfish") && !sent.contains("Marlin"));
+    stage(&h, cx, StageMove::ToggleLock(page));
+    let sent = sent_with_one_more(&h, cx, &service, "At sea.").await;
+    assert!(sent.contains("Marlin"), "{sent}");
 }
 
 #[gpui_kit::test]
 async fn what_is_said_of_the_lock_is_so(cx: &mut TestAppContext) {
     let (service, server) = (Service::start(), scripted::Server::default());
-    let h = window_with(cx, &server, service.registry(), Rc::new(Keys));
-    resize(&h, cx, 1400., 700.);
-    serve_document(&server, "/a");
-    go(&h, cx, "/a");
-    h.ready(cx).await;
-    let page = active(&h, cx);
-    let (told, tip) = lock_says(&h, cx, page);
-    assert_eq!(told, "Nothing of a locked square goes to a service");
-    assert!(tip.ends_with("keep this page from AI services"), "{tip}");
-    let asks = |question: &'static str| {
-        let h = &h;
-        move |cx: &mut TestAppContext| launch(h, cx, question, &[ProviderId::Local])
-    };
-    answers(&h, cx, &service, "At noon.", asks("When?")).await;
-    let first = active(&h, cx);
-    let (told, tip) = lock_says(&h, cx, first);
-    let says = "Nothing of a locked conversation goes to another conversation";
-    assert_eq!(told, says);
-    assert!(tip.ends_with("keep this from other conversations"), "{tip}");
+    let (h, _, first) = page_and_talk(cx, &server, &service).await;
+    let told = "Nothing new of a locked conversation goes to another conversation";
+    let (says, tip) = lock_says(&h, cx, first);
+    let locks = "Lock Square: send nothing new of this to other conversations";
+    assert_eq!((&*says, &*tip), (told, locks));
     stage(&h, cx, StageMove::ToggleLock(first));
-    assert_eq!(lock_says(&h, cx, first).0, says);
-    assert!(is_told(&h, cx, &service).await, "its own service has it");
+    let (says, tip) = lock_says(&h, cx, first);
+    let unlocks = "Unlock Square: all of this may go to other conversations";
+    assert_eq!((&*says, &*tip), (told, unlocks));
+    // Its own service has it, and another conversation is told of it only once it is unlocked.
+    let sent = sent_with_one_more(&h, cx, &service, "At sea.").await;
+    assert!(sent.contains("At noon."), "{sent}");
+    begins(&h, cx, &service).await;
+    let second = active(&h, cx);
     for locked in [true, false] {
         if !locked {
             stage(&h, cx, StageMove::ToggleLock(first));
         }
-        answers(&h, cx, &service, "At sea.", asks("And where?")).await;
-        let second = active(&h, cx);
-        assert_eq!(is_told(&h, cx, &service).await, !locked);
-        stage(&h, cx, StageMove::Close(second));
+        let sent = sent_with_one_more(&h, cx, &service, "At sea.").await;
+        assert_eq!(sent.contains("At noon."), !locked, "{sent}");
     }
+    // That keeps what it was told, and is told nothing new once the first one is locked again.
+    stage(&h, cx, StageMove::ToggleLock(first));
+    stage(&h, cx, StageMove::Focus(first));
+    sent_with_one_more(&h, cx, &service, "At dusk.").await;
+    stage(&h, cx, StageMove::Focus(second));
+    let sent = sent_with_one_more(&h, cx, &service, "At sea.").await;
+    assert!(sent.contains("At noon."), "{sent}");
+    assert!(!sent.contains("At dusk."), "{sent}");
 }
 
 // --- Where ---------------------------------------------------------------------------------------

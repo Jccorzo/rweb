@@ -322,6 +322,8 @@ impl BrowserWindow {
 }
 
 /// What the lock of a square does: in one place, so that who sees its button and who does not are told the same.
+/// It holds back what is new: a conversation that was told of the square before keeps that, and its service gets
+/// it again with each question.
 pub(super) struct LockSays {
     /// For who cannot see the button, whether the square is locked or not.
     pub(super) told: &'static str,
@@ -335,15 +337,15 @@ impl LockSays {
     pub(super) fn of(tab: Option<&BrowserTab>) -> Self {
         match tab.and_then(BrowserTab::conversation) {
             None => Self {
-                told: "Nothing of a locked square goes to a service",
-                locks: "keep this page from AI services",
-                unlocks: "this page may go to AI services",
+                told: "Nothing new of a locked square goes to a service",
+                locks: "send nothing new of this page to AI services",
+                unlocks: "all of this page may go to AI services",
             },
             // The service it is with gets it with each question, locked or not.
             Some(_) => Self {
-                told: "Nothing of a locked conversation goes to another conversation",
-                locks: "keep this from other conversations",
-                unlocks: "this may go to other conversations",
+                told: "Nothing new of a locked conversation goes to another conversation",
+                locks: "send nothing new of this to other conversations",
+                unlocks: "all of this may go to other conversations",
             },
         }
     }
