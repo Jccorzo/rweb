@@ -11,7 +11,8 @@
 //!   of is ([`Tabs::is_off_limits`]). Nothing of it goes to a service or to a search, and nothing of it
 //!   is read to find that out: whatever would tell of a square asks this first.
 //! - A square the user has a conversation leave out counts like a locked one for whatever else is sent to
-//!   that conversation's service, and so does another conversation that was told of it.
+//!   that conversation's service, but for a passage of it, and so does another conversation that was told of
+//!   it.
 //! - A service that is reached over the internet gets nothing of a square that the user did not pick for
 //!   that conversation ([`AiConversation::takes_unasked`]). They pick the page that is in it then. To a
 //!   service on this computer a square goes unless they leave it out.

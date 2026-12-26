@@ -12,21 +12,23 @@
 //! stage, the comparison of answers and the devtools drawer. On the stage is one square for each tab
 //! on screen ([`crate::desks::Desks::on_screen`]). In a square, from the top: its header, with as much
 //! as its width has room for ([`crate::header`]): back, forward, reload or stop, the engine's badge,
-//! the security state, the address with the host in bold, find and devtools, how much find found in
-//! it, and what is done with the square (the lock, alone or spread, into the bar); while the user
+//! the security state, the address with the host in bold (of a conversation the badge of its service and
+//! its first question), find and devtools, how much find found in it, and what is done with the square (the lock, alone or spread, into the bar); while the user
 //! types an address, what Enter does with it; the permission prompt; the granted-permission pills; the
-//! notice line; the page area, and below a conversation the field of its next question. Where a square is low the page area gives way to those rows, then
-//! the pills and the notice do, and the prompt scrolls in what is left. The chrome is drawn by the
+//! notice line; the page area; and below a conversation its footer. Where a square is low the page area
+//! gives way to those rows, then the pills and the notice do, and the prompt scrolls in what is left; and
+//! of a footer the rows that matter less are not there ([`crate::footer`]). The chrome is drawn by the
 //! browser only. The page area comes after it and clips what the page draws, its open dialogs,
 //! popovers and menus too, and a page's styles have no positioning, so a page cannot draw over the
 //! chrome or imitate a prompt there.
 //!
 //! # The stage
 //!
-//! [`BrowserWindow::apply_stage`] is the one place that changes which tabs there are and which are on
-//! screen, and has all that hangs on it follow. It needs no window and draws nothing, so what a tab
-//! does (its navigation, its timers) goes on whether or not it was ever drawn. What draws a page is
-//! kept by tab, and found by tab: a method of the window that takes no tab is about the active one.
+//! [`BrowserWindow::apply_stage`] changes which tabs there are and which are on screen, and has all that
+//! hangs on it follow. What the user asks and the links they follow take several such moves, which
+//! [`Tabs::launch`] and [`Tabs::follow`] make as one, and what hangs on those follows in the same way. It
+//! needs no window and draws nothing, so what a tab does (its navigation, its timers) goes on whether or not
+//! it was ever drawn. What draws a page is kept by tab, and found by tab: a method of the window that takes no tab is about the active one.
 //!
 //! # Runs and redraws
 //!
@@ -63,14 +65,15 @@
 //! A tab can show a conversation with an AI service in place of a page ([`BrowserWindow::launch`]). The
 //! tab's `DocumentFlow` draws it as a document. The footer below that says in a strip how the last question
 //! stands ([`crate::ai::Standing`]), with the button for what can be done about it, and has the field of the
-//! next one and a line on who gets what. The header names the service and the first question: a conversation
-//! has no address and no history. Each question is a request of its own, which goes on in the bar and behind
-//! another desk, and ends with what wanted it. A window that asks nothing has no network for this.
+//! next one, over that what goes along, and below it a line on who gets what. The header names the service and
+//! the first question: a conversation has no address and no history. Each question is a request of its own,
+//! which goes on in the bar and behind another desk, and ends with what wanted it. A window that asks nothing has no network for this.
 //!
 //! The text of the squares beside it can go with a question typed there: the footer has a chip for each,
 //! which says whether it does and which the user presses to change that ([`Tabs::press_chip`]). Over the
-//! internet nothing goes that they did not pick there. A passage selected in a document can be looked for,
-//! or taken to a conversation to be asked about there, with the buttons over it.
+//! internet nothing of a page goes that they did not pick there. A passage selected in a document can be
+//! looked for, or taken to a conversation to be asked about there, with the buttons at it. That picks the
+//! passage and nothing else of its page.
 //!
 //! While several on screen were asked the same, a strip below the stage compares what they answered
 //! ([`BrowserWindow::compare_answers`]): by their words, for which nobody is asked, and by a service when
@@ -79,9 +82,9 @@
 //! # Links
 //!
 //! A link of a document, of an interactive page or of an answer opens where [`Tabs::follow`] says: in its
-//! square, or in another one beside it, as a result of a search and what the user clicks with the middle
-//! button or with the secondary key held, or opens with Enter and that key: then the square they read stays
-//! the active one.
+//! square, or in another one beside it. Beside it open the results of a search, the links of an answer, and
+//! what the user clicks with the middle button or with the secondary key held, or opens with Enter and that
+//! key. After these the square they read stays the active one, as that of a search does.
 //!
 //! # Overlays
 //!
