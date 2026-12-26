@@ -27,6 +27,7 @@ use crate::desks::{DockEdge, StageMove};
 use crate::header::{HANDLE_PX, HeaderPart, HeaderRoom};
 use crate::scroll::{AreaId, Axis};
 use crate::tab::{BrowserTab, PageOutput, PageView, said_in_a_row};
+use crate::tips::Tip;
 use crate::urlbar::{UrlBar, sentence};
 use crate::web::{TabKey, WebSurfaces};
 
@@ -301,7 +302,7 @@ impl BrowserWindow {
         let loading = matches!(bar, UrlBar::Loading { .. }) || tab.is_busy();
         let beside_active = id != self.active_id() && self.tabs.desks().on_screen().len() > 1;
         let stop = loading.then(|| {
-            sign_button("stop", "✕", "Stop", colors)
+            self.tipped(Tip::Stop(id), sign_button("stop", "✕", "Stop", colors))
                 .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
                     // The first click of a double click may have started this load, or asked this.
                     if !goes_on(click) {
@@ -400,6 +401,8 @@ impl BrowserWindow {
         let stop = self.stop_in_header(id);
         let back = on_hover(back, history.can_go_back(), colors).tab_index(stop);
         let forward = on_hover(forward, history.can_go_forward(), colors).tab_index(stop);
+        let back = self.tipped(Tip::Back(id), back);
+        let forward = self.tipped(Tip::Forward(id), forward);
         vec![back.into_any_element(), forward.into_any_element()]
     }
 
@@ -428,6 +431,7 @@ impl BrowserWindow {
                 }
             },
         ));
+        let reload = self.tipped(Tip::Reload(id), reload);
         // Of a conversation it is there only where something can be asked again, and then in sight.
         let reload = match again {
             true => reload.tab_index(self.stop_in_header(id)).into_any_element(),
@@ -450,8 +454,9 @@ impl BrowserWindow {
         let colors = self.colors();
         let (badge, is_reached) = (tab.badge()?, tab.is_reached());
         let about = format!("About This Page: {}", badge.meaning(is_reached));
+        let button = chrome_button("engine-badge", badge.label(), about, colors);
         Some(
-            chrome_button("engine-badge", badge.label(), about, colors)
+            self.tipped(Tip::Badge(id), button)
                 .tab_index(self.stop_in_header(id))
                 .px(px(5.))
                 .py_0()
@@ -619,6 +624,7 @@ impl BrowserWindow {
                 // The stage may have changed under a press: then there is nothing to do.
                 let _ = this.apply_stage(StageMove::ToggleLock(id), cx);
             }));
+        let lock = self.tipped(Tip::Lock(id), lock);
         buttons.push(lock.tab_index(stop).into_any_element());
         if let Some(mv) = desks
             .solo_or_spread(id)
@@ -635,6 +641,7 @@ impl BrowserWindow {
                     }
                 },
             ));
+            let solo = self.tipped(Tip::Solo(id), solo);
             buttons.push(solo.tab_index(stop).into_any_element());
         }
         if room.has(HeaderPart::Dock) {
@@ -648,6 +655,7 @@ impl BrowserWindow {
             let dock = dock.on_click(cx.listener(move |this, _, _, cx| {
                 let _ = this.apply_stage(StageMove::DockToBar(id), cx);
             }));
+            let dock = self.tipped(Tip::Dock(id), dock);
             buttons.push(dock.tab_index(stop).into_any_element());
         }
         buttons
@@ -847,6 +855,7 @@ impl BrowserWindow {
     pub(super) fn render_notice(&self, id: TabKey, cx: &mut Context<Self>) -> Option<AnyElement> {
         let colors = self.colors();
         let notice = SharedString::from(said_in_a_row(self.tabs.tab(id)?.notice()?));
+        let dismiss = sign_button("notice-dismiss", "×", "Dismiss", colors);
         Some(gives_way(
             div()
                 .id("notice")
@@ -878,7 +887,7 @@ impl BrowserWindow {
                         .child(notice),
                 )
                 .child(does(
-                    sign_button("notice-dismiss", "×", "Dismiss", colors),
+                    self.tipped(Tip::Dismiss(id), dismiss),
                     cx.listener(move |this, _, _, cx| {
                         if let Some(tab) = this.tabs.tab_mut(id) {
                             tab.dismiss_notice();

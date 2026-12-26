@@ -3102,7 +3102,7 @@ fn goes_to(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> TileRect {
 
 /// Draws a frame, and has what waited for the next one run: how often the window was told to draw one
 /// more, and how much ran.
-fn asks_for_a_frame(h: &Harness, cx: &mut TestAppContext) -> (usize, usize) {
+pub(super) fn asks_for_a_frame(h: &Harness, cx: &mut TestAppContext) -> (usize, usize) {
     let told = Rc::new(Cell::new(0));
     let count = told.clone();
     let watch = cx.update(|cx| cx.observe(&h.view, move |_, _| count.set(count.get() + 1)));

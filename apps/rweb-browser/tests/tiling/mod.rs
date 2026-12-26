@@ -22,6 +22,7 @@ mod quitting;
 mod remembers;
 mod rooms;
 mod talk;
+mod tips;
 mod web_views;
 
 use std::ops::Range;
