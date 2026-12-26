@@ -19,7 +19,10 @@ use super::keys::Quit;
 use super::overlay::{Said, Told};
 use super::theme::chrome_button;
 use crate::layers::Overlay;
-use crate::quitting::{asks, question};
+use crate::quitting::{afterwards, asks, question};
+
+/// How wide the question is at most, in pixels: what becomes of the tabs is on two lines or three then.
+const WIDE_PX: f32 = 400.0;
 
 /// What of the window is about quitting.
 pub(super) struct Quitting {
@@ -89,6 +92,7 @@ impl BrowserWindow {
             return false;
         }
         self.keep_window(window, cx);
+        self.keep_session(cx);
         true
     }
 
@@ -109,6 +113,8 @@ impl BrowserWindow {
                 window.dispatch_action(Box::new(Cancel), cx);
             }
             self.set_overlay(Some(Overlay::Quit), cx);
+            // It says what is there at the next start, and that is of the disk as it is now.
+            self.write_session(cx);
         }
         // Nobody would see it in a window that is put away.
         window.activate_window();
@@ -116,16 +122,18 @@ impl BrowserWindow {
     }
 
     /// Ends the program, by the same command, which nothing keeps now. What is still to be written is
-    /// written then ([`BrowserWindow::with_file`]).
+    /// written then ([`BrowserWindow::with_file`], [`BrowserWindow::with_session`]).
     fn end(&mut self, cx: &mut Context<Self>) {
         self.quitting.ends.set(true);
         cx.defer(|cx| cx.dispatch_action(&Quit));
     }
 
-    /// The question, in the middle of the window.
+    /// The question, in the middle of the window, with what becomes of the tabs below it. Where there is little
+    /// room the words give way to the answers.
     pub(super) fn render_quit(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let colors = self.colors();
         let asked = SharedString::from(question(&self.tabs));
+        let after = afterwards(&self.tabs, self.keeps()).map(SharedString::from);
         let [cancel, quit] = &self.quitting.focus;
         let button = |id: &'static str, says: &'static str, focus: &FocusHandle| {
             // Enter is for the one with the focus, also when a pointer brought the question up.
@@ -156,18 +164,38 @@ impl BrowserWindow {
                 }
             },
         ));
+        let below = after.clone().map(|after| {
+            let line = div().id("quit-after").test_support();
+            line.text_color(colors.faint).child(after)
+        });
+        let words = div()
+            .min_h_0()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(asked.clone())
+            .children(below);
+        let answers = div()
+            .flex_none()
+            .flex()
+            .flex_row()
+            .justify_end()
+            .gap(px(8.))
+            .child(cancel)
+            .child(quit);
         let panel = div()
             .id("quit")
             .test_support()
             .role(Role::Dialog)
             .aria_label(asked.clone())
+            .when_some(after, |d, after| d.aria_description(after))
             .flex()
-            .flex_row()
-            .flex_wrap()
-            .max_w_full()
-            .items_center()
-            .justify_end()
-            .gap(px(8.))
+            .flex_col()
+            .min_w_0()
+            .max_w(px(WIDE_PX))
+            .max_h_full()
+            .gap(px(14.))
             .p(px(14.))
             .rounded(px(8.))
             .border_1()
@@ -176,9 +204,8 @@ impl BrowserWindow {
             .text_color(colors.text)
             .text_size(px(13.))
             .occlude()
-            .child(div().mr(px(16.)).child(asked))
-            .child(cancel)
-            .child(quit);
+            .child(words)
+            .child(answers);
         div()
             .size_full()
             .flex()

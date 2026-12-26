@@ -3,7 +3,7 @@
 //!
 //! The size is the tab's ([`crate::tab::BrowserTab::text_size`]), and not that of the page it shows: whatever
 //! it goes to, wherever it is put and while it is in the bar it stays, and a tab that was closed has it again
-//! when it is reopened ([`crate::closed`]).
+//! when it is reopened ([`crate::closed`]), as each tab does at the next start ([`crate::session`]).
 //!
 //! | A new tab | Its size |
 //! |---|---|
@@ -18,7 +18,7 @@
 //!
 //! Not every page follows it: whether the one of a tab does is
 //! [`crate::tab::BrowserTab::follows_text_size`]'s to say. While it does not nothing is offered for it, and the
-//! tab keeps its size for the next page. Nothing of it is written to a file.
+//! tab keeps its size for the next page.
 
 use std::fmt;
 

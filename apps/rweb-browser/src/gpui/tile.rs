@@ -126,6 +126,7 @@ impl BrowserWindow {
             return div().into_any_element();
         };
         ui.drawn = Some(revision);
+        ui.fit(self.width.unwrap_or_default(), size.0, tab.is_growing(), cx);
         (ui.ground, ui.banner) = match &view {
             PageView::Page { output, banner, .. } => (output.ground(), banner.clone()),
             _ => (None, None),
@@ -186,6 +187,7 @@ impl BrowserWindow {
                 work.page_left();
             }
             let tab = self.tabs.tab_mut(id);
+            ui.is_earlier = tab.as_ref().is_some_and(|t| t.restores_earlier());
             restore = tab.and_then(|t| t.take_scroll_restore(page));
         }
         let Some(tab) = self.tabs.tab(id) else {
@@ -244,7 +246,7 @@ impl BrowserWindow {
                 // Without these it would count as a document, and that be given the focus.
                 let scrolls = ui
                     .scrolls
-                    .get_or_insert_with(|| scroll::PageScrolls::new(restore, &frame, text_size))
+                    .get_or_insert_with(|| scroll::PageScrolls::new(restore, text_size))
                     .clone();
                 // What of it is gone has no handle any more, and what the page wants the focus for
                 // goes before what had it.

@@ -32,11 +32,12 @@ pub enum Kept {
 }
 
 impl Kept {
-    /// Whether there is nothing to come back to: it never went anywhere, or nothing was asked in it.
+    /// Whether there is nothing to come back to: it never went anywhere, or nothing was asked in it, in an
+    /// earlier run of the browser neither.
     fn is_nothing(&self) -> bool {
         match self {
             Self::History(history) => history.current().is_none(),
-            Self::Conversation(conversation) => conversation.turns().is_empty(),
+            Self::Conversation(conversation) => conversation.began_with().is_none(),
         }
     }
 }
@@ -177,10 +178,15 @@ mod tests {
         let service = crate::providers::ProviderRegistry::default();
         let service = service.get(crate::providers::ProviderId::Local);
         let unasked = AiConversation::new(service.and_then(|s| s.ai()).unwrap());
-        tabs.keep(ClosedTab {
-            kept: Kept::Conversation(Box::new(unasked)),
+        let with = |conversation: &AiConversation| ClosedTab {
+            kept: Kept::Conversation(Box::new(conversation.clone())),
             ..closed(2)
-        });
+        };
+        tabs.keep(with(&unasked));
         assert_eq!((tabs.len(), tabs.last()), (1, Some(&closed(1))));
+        // One that has the question of an earlier run is what the user would miss.
+        let left = with(&unasked.begun_with(Some("Who?".to_owned())));
+        tabs.keep(left.clone());
+        assert_eq!((tabs.len(), tabs.last()), (2, Some(&left)));
     }
 }

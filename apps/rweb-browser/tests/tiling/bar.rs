@@ -869,7 +869,7 @@ async fn a_connection_is_shown_as_protected_once_the_site_was_heard_from(cx: &mu
 }
 
 /// What is open below a header about its page says, and where that is.
-fn about(h: &Harness, cx: &mut TestAppContext) -> (String, Bounds<Pixels>) {
+pub(super) fn about(h: &Harness, cx: &mut TestAppContext) -> (String, Bounds<Pixels>) {
     h.frame(cx, |w, _| {
         let info = w.find("engine-info");
         (info.label().unwrap_or_default().to_owned(), info.bounds())

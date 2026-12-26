@@ -2,7 +2,9 @@
 //! a page with every style, a page whose labels follow its state, a counter that outgrows a
 //! text bound, a page nested too deep, a page that writes a text input's value, a page of
 //! links and images, a page of nodes with keys, a page taller than a window, a page of scroll
-//! containers, long lists, a page of what is hidden among them, pages of what shows over them, and pages that use a capability (`Navigator`, `ClipboardRead`).
+//! containers, long lists, a page of what is hidden among them, pages of what shows over them, a
+//! page that gets most of its text late, and pages that use a capability (`Navigator`,
+//! `ClipboardRead`).
 //!
 //! ```text
 //! cargo run -p rweb-guest-build -- rweb-fixture-guest
@@ -804,6 +806,51 @@ pub fn clipboard(c: ClipboardRead, window: &mut Window, cx: &mut App) -> Div {
         }))
 }
 
+/// How long [`late`] waits. Not a time that passes while a test waits for something else: its clock goes on by
+/// some seconds then.
+pub const LATE: std::time::Duration = std::time::Duration::from_secs(90);
+
+/// How many texts a page shows, and whether it waits for the others.
+struct Late {
+    texts: usize,
+    waits: bool,
+}
+
+/// Long texts of many short links, each with its number. The first of them are there at once, and the rest
+/// comes [`LATE`].
+#[page("/late")]
+pub fn late(window: &mut Window, cx: &mut App) -> Div {
+    let state = window.use_keyed_state("late", cx, |_, _| Late {
+        texts: 8,
+        waits: false,
+    });
+    if !state.read(cx).waits {
+        state.update(cx, |late, _| late.waits = true);
+        let state = state.clone();
+        cx.spawn(async move |cx| {
+            if rweb::timer::after(LATE).await.is_ok() {
+                state.update(cx, |late, cx| {
+                    late.texts = 24;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+    let text = |text: usize| {
+        let words = (text * 50..text * 50 + 50).map(|n| {
+            let says = ["a", "word", "beside", "another"][n % 4];
+            link("/b", says).id(format!("w-{n}"))
+        });
+        words.fold(paragraph().id(format!("p-{text}")), |p, word| {
+            p.child(word).child(" ")
+        })
+    };
+    v_flex()
+        .id("root")
+        .children((0..state.read(cx).texts).map(text))
+}
+
 /// Text only the server build has: a server function's body reaches it, so the guest module
 /// never holds it.
 #[cfg_attr(not(feature = "ssr"), allow(dead_code))]
@@ -835,5 +882,6 @@ rweb::guest_pages!(
     rows,
     closed,
     boxed,
-    folds
+    folds,
+    late
 );

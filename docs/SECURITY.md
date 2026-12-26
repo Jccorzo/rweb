@@ -11,7 +11,7 @@ of each mechanism are in the document named with it.
 | The wire | every byte from the network | the decoders | `rweb-protocol`'s frame decoder, the runtime's transport limits ([`PROTOCOL.md`](PROTOCOL.md)) |
 | Capabilities | a page | the user's clipboard, files, other origins | grants minted per page, the grant table, prompts ([`RUNTIME.md`](RUNTIME.md#capabilities), [`BROWSER.md`](BROWSER.md#permissions)) |
 | The GPU | WGSL and glTF files a page's scene names | the driver, other tabs' memory | the shader gate, the glTF loader, per-origin quotas ([`THREE_D.md`](THREE_D.md)) |
-| The disk | kept guest module bytes, the file of how the window was left | other origins' pages, the browser's start | verification on load, partitions per origin; the bounds that file is read within |
+| The disk | kept guest module bytes, the files of how the window was left and of what was open | other origins' pages, the browser's start | verification on load, partitions per origin; the bounds those files are read within |
 | Cookies | `Set-Cookie` headers, a page | other hosts' cookies, `HttpOnly` values | the storage and matching rules, the jar outside the page's reach ([`RUNTIME.md`](RUNTIME.md#cookies)) |
 | The HTML fallback (web views on macOS) | HTML pages, their navigations, a web view's cookie store | Rust-only origins, the Rust engine's cookie jar | the fallback policy, the navigation rule, the cookie bridge rules, the browser's tab router ([`WEBVIEW.md`](WEBVIEW.md)) |
 | Server-driven pages, the browser's side | what a server answers to a page's events | the runtime, the embedder | the checks every guest's output meets ([`RUNTIME.md`](RUNTIME.md#server-driven-pages)) |
@@ -58,13 +58,14 @@ ordinary browser (below, and [`WEB.md`](WEB.md)).
   from source (`v1/<partition>/<hh>/<hash>` and their temporary files), looking at no more than
   4096 entries each time it starts and leaving anything else in the tree alone; nothing reads
   them.
-- **How the window was left.** The browser's data folder has one file of its own (`window.json`,
-  [`BROWSER.md`](BROWSER.md#storage)): light or dark, the edge of the bar, the size of the window and
+- **How the window was left.** The browser's data folder has two files of its own. One is `window.json`
+  ([`BROWSER.md`](BROWSER.md#storage)): light or dark, the edge of the bar, the size of the window and
   whether it was maximized. It says nothing of what was open, nor does a new one that a browser which was
   stopped as it wrote left beside it. On Unix only the user can read them, or the folder the browser makes
   for them. No page can write the file, but other programs of the user's can, so it is read as anything may
   stand in it: only a regular file, at most 64 KiB, each field one of a few values or a whole number in its
   range, and nothing in it runs or names another file. At worst the window opens with a wrong look or size.
+- **What was open.** The other is `session.json`, which has a [section of its own](#what-was-open).
 - **What a page request says about the modules held.** On each full load of a page, the
   browser tells the page's origin which of that origin's own guest modules it holds
   (`X-Rweb-Guests`: the first 8 bytes of each module's hash, at most 16). Nothing about other
@@ -459,6 +460,75 @@ Connecting ahead), and resumes TLS sessions. What each costs and shows:
   network, and the server may act on it each time, so rweb never sends any and never says it
   could.
 
+## What was open
+
+The browser keeps which tabs are open in a file of its data folder, `session.json`
+([`BROWSER.md`](BROWSER.md#storage)), from which the [next start](BROWSER.md#starting) has its desks and
+tabs. **It tells where the user was**: the addresses of the histories of all open tabs, whole, with their
+queries. An address can hold what signs somebody in, as a link from a mail does, or what was looked for. **A
+passage that was selected in a page and looked for is in the address of its results, word for word**, also
+when that page is locked. The file has what the page of each tab calls itself, which is its title or its
+first heading and can name the user, and the first question of each conversation with an AI service, in
+clear, as it was typed. A locked tab is in it as any other: the lock keeps a square from services, not from
+this disk. A conversation that was told of a locked tab is not in it, for its question can say what that tab
+does. The file has no answer of a service, no other text of a page, no later question, nothing typed and not
+asked, no cookie and no key. A question that waits for the key of its service is in it, though nobody was
+sent it.
+
+- **Who can read it.** On Unix the user alone: the file is made so each time it is written, whatever it was
+  before, and so is a new one beside it (`session.json.<number>.new`, or beside the file it is a link to and
+  with the name of that) that a browser left which was stopped as it wrote. That says as much, and the next
+  browser that has the lock removes it as it starts. It is not encrypted: whoever has the user's account,
+  their disk or a copy of it can read it, and so can the user's other programs. Where the user has it as a
+  link to a file on another disk, which may be an encrypted one, and that is not there, nothing is written
+  in its place. The file goes nowhere; what is asked for of the addresses in it is said below. A tab that is
+  closed is out of the file with the next time it is written, about two seconds later, but what a disk or a
+  backup holds of the file before is not wiped.
+- **What is not there again.** Cookies are never written, so a page behind a sign-in asks for that again,
+  and whoever takes the file has no session of the user's but what an address holds. (On macOS a web view
+  keeps a store of its own, unless `--web-ephemeral` is given.) Where a site leads elsewhere for that, the
+  header says where that is, as for any page. The address the tab was left at is kept beside it with its
+  title, for as many starts as that goes on, and is asked for once more when the user reloads or comes back.
+- **What a title says.** Of the page each tab is at, not of the others in its history, one line of at most 200
+  bytes, without what does not show or turns text round. It is there also of a locked tab and of a page behind
+  a sign-in, and a page that changes its heading changes it.
+- **To leave nothing in it.** A browser that was started with an address writes nothing of what it shows to the
+  file, and does not touch it. Without one, close the tabs before quitting, or remove `session.json` and any
+  new file beside it while the browser is not running: one that runs writes it again. What else is on the disk
+  stays all the same: the modules of the interactive pages (above), how the window was left, and what a web
+  view on macOS keeps.
+- **Reading it.** No page can write it, but other programs of the user's can, so it is read as anything may
+  stand in it: only a regular file, at most 4 MiB, of a version the browser knows, each number in its range,
+  at most nine desks and 1000 tabs, a tree of at most four squares, and an address only if it is one the
+  user could have typed: `https`, or `http` to this computer. What does not fit is left out, and a tab is
+  locked whatever its lock says but `false`. A list in it has nothing twice, and what follows from such
+  lists, however long they are, is worked out once and not with each frame. Nothing in it runs, names
+  another file or allows a page anything, and a question in it is not sent: it stands in a field until the
+  user presses Enter. At worst the window opens with tabs that whoever wrote the file chose. Each of them
+  shows its address as any does, and its header says that a connection is protected only once its site
+  answered in this run.
+- **What a start tells.** The sites of the squares on screen are asked for their pages, each at its whole
+  address, without the cookies of the last time. (But an HTML page that a web view shows on macOS is asked
+  for with those the web view kept, unless `--web-ephemeral` is given.) That is so too of an address that is
+  good once or does something when it is asked for. A square that was left at a search, or at what the
+  results for a passage led on to, waits until the user loads it, or brings that very tab on screen, whatever
+  else does. It is known as a search by what was asked for, also where its site led to another address with
+  that, but not where a web view was led there by itself. No other site is asked: a tab in the bar or on
+  another desk is asked for when it is first shown, and nothing is connected to ahead for one only an earlier
+  run was at. No AI service is asked anything.
+- **What was to go to nobody.** The lock of a tab is in the file, and so is what has text of which tabs:
+  each page that is the results of a search for a passage, each that these led on to on their site, and each
+  conversation. The next start keeps these from services as this one did, with the tabs that are locked, and
+  with one that the user locks later. What else was looked for in the same tab is not tied to them. Where
+  the browser does not have the search any more, its results are known by their address and in the tab they
+  are in, and in another tab the next page of them is not. A tab that is closed counts as before where its
+  text is in one of these: what has text of one that was locked stays off limits, and what a conversation
+  left out goes on being left out of it. What is in no history any more is forgotten: a passage whose results
+  were closed is not known by the next start, and to look for the same words again is to look for one's own.
+- **Two browsers.** The one that has the lock on `session.lock` beside it is the only one that reads or
+  writes it. The lock is on that file and not on its name, so where it was removed a browser takes the lock of
+  the one that is there before it writes, and writes nothing while another browser has that.
+
 ## Cookies
 
 A native client's cookies (see [`RUNTIME.md`](RUNTIME.md#cookies)) follow RFC 6265 with the
@@ -506,11 +576,12 @@ module or web view takes part.
   place are for what that was on, and do nothing to what came there, as with a double click. And a button that
   asks an AI service again, or has one compare answers, takes no press before it was there for half a second,
   with what is said of it (`rweb_browser::press`).
-- What is typed in the composer or in the address field goes to nobody before Enter: no suggestions are asked
-  for, and a connection is made ahead only for what is an address in the address field, never for a word that
-  is looked for. The results of a search ask it for nothing more by themselves either: nothing is fetched
-  ahead for a link in them (`Tabs::may_go_with`). Text that begins with a scheme goes to no search unless the
-  user says so, for the rest of a URL can hold what signs the user in.
+- What is typed in the composer or in the address field goes to nobody before Enter: no suggestions are
+  asked for, and a connection is made ahead only for what is an address in the address field, never for a
+  word that is looked for. The results of a search ask it for nothing more by themselves either: nothing is
+  fetched ahead for a link in them (`Tabs::may_go_with`), and a start of the browser does not load them
+  again. Text that begins with a scheme goes to no search unless the user says so, for the rest of a URL can
+  hold what signs the user in.
 - Who gets what stands there before each of these, and of an AI service whether that is over the internet or
   on this computer: that goes by the address it is asked at. What goes with a question is said from the same
   count as the request is made of.
@@ -594,9 +665,10 @@ module or web view takes part.
   off limits while the square of the passage is locked, or one that its conversation was told of: their words go
   to no other search, and nothing new of their text goes with a question. That holds for whatever the tab
   shows of the search's site, or of one that the search led on to (`Tabs::is_off_limits`), back and forward
-  too, until the user types a search of their own there; and for the results for that passage in any other
-  tab, of whatever search and however the user came there. The search that was asked has the passage by then.
-  A page of another site that was found with the words is not locked for them.
+  too, and after a [start](#what-was-open), until the user types a search of their own there; and for the
+  results for that passage in any other tab, of whatever search and however the user came there. The search
+  that was asked has the passage by then. A page of another site that was found with the words is not locked
+  for them.
 - Where a link leads can say what the square held. So another square that a link of a locked one opens in is
   locked too, before anything loads there (`Tabs::follow`).
 - In a conversation that the user locked itself they go on asking: its service said and heard all of it.
@@ -776,7 +848,8 @@ check that nothing the page wrote becomes markup.
   embedder. The embedder is trusted.
 - **Persistence**: grants, cookies and the key-value store are in memory only. The kept guest
   modules on disk hold public code (what servers sent) and are not encrypted at rest. Nor is the file of
-  how the window was left, which names no page. Of the last ten tabs closed the window keeps, in memory
+  how the window was left, which names no page, nor that of [what was open](#what-was-open), which has the
+  addresses of every open tab. Of the last ten tabs closed the window keeps, in memory
   only, the addresses they went to and where each page was scrolled: whoever is at the browser can have
   them again. Nothing else reads that, and nothing of a page that ran is in it. A tab that was locked
   comes back locked, before anything of it loads.

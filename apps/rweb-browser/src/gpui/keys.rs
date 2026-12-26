@@ -679,6 +679,21 @@ impl BrowserWindow {
         });
     }
 
+    /// The same for one that has the active tab go somewhere. It goes before it comes on the stage: a tab
+    /// that waits would load where it is for that, and at once be told to go elsewhere.
+    pub(super) fn travel_command(
+        &mut self,
+        action: &dyn Action,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        go: impl FnOnce(&mut Self, &mut Context<Self>),
+    ) {
+        self.command(action, window, cx, |w, _, cx| {
+            go(w, cx);
+            w.show_active(cx);
+        });
+    }
+
     /// Brings the active tab on the stage when that is empty: it is one in the bar then, which nobody
     /// sees, and a command is for what the user sees.
     pub(super) fn show_active(&mut self, cx: &mut Context<Self>) {

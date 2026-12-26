@@ -1013,8 +1013,17 @@ Nothing is on crates.io; every crate has `publish = false`.
   - the window opens as it was left: light or dark, with the bar at its edge, as large as it was and
     maximized if it was (`window_file`, `BrowserWindow::with_file`, `gpui::window_options`; `docs/BROWSER.md`,
     "Storage"). It can be no smaller than 440 by 300 pixels;
+  - it has its desks and tabs again at the next start, unless that is with an address (`docs/BROWSER.md`,
+    "Starting" and "Storage"; `docs/SECURITY.md`, "What was open"): the squares with their sizes, the
+    histories with the place in each page, the size of the text, the locks, and what has text of which tab.
+    What shows loads at once, but for a search, which is not asked again before the user loads it or chooses
+    its tab (`trouble::Trouble::waits`, `StageMove::asks_for`), and every other tab when it is first shown.
+    Where its site leads elsewhere by then, as to a page to sign in at, the page a tab was left at stays kept
+    (`history::Left`). A conversation has its first question in its field, and none is sent. `session.json`
+    holds it (`session`, `session_file`), for one browser at a time; `Tabs::described` and `Tabs::have_again`
+    give it and take it, `BrowserWindow::with_session` has a window keep it;
   - it asks before it quits while more than one tab holds something, by its command and by the frame around
-    the window (`docs/BROWSER.md`, "Quitting");
+    the window, and says what becomes of the tabs (`docs/BROWSER.md`, "Quitting");
   - every button that shows only a sign, the badge, a tab and a desk have a tip while the pointer rests on
     them (`tips`; `docs/BROWSER.md`, "Tips"): what the button is called, with the key that does the same, the
     title and the address of a tab, and how many tabs a desk has. It never lies over a page.
@@ -1094,8 +1103,8 @@ Nothing is on crates.io; every crate has `publish = false`.
     (`ProviderRegistry::configured`), and ends with status 2 for a variable that cannot be used;
   - the composer (`BrowserWindow::open_composer`): one field over the squares for a search, a question to
     one to four services or an address, which says who gets what. `+`, `secondary-t` and `secondary-k` open
-    it, the last one only where the page did not bind that key; and it is there when the browser starts
-    without a URL (`BrowserWindow::start`) and on a desk that is empty;
+    it, the last one only where the page did not bind that key; and it is there when the browser starts with
+    nothing but an empty tab in front (`BrowserWindow::start`) and on a desk that is empty;
   - the address field searches and asks too, and a line below it says what Enter does. It opens with the
     address selected, an empty tab opens it by itself, and what Enter can do nothing with stays in it with
     the reason: `Typing::Refused` has the text, and `address::Refused` is one of four reasons, each with a
@@ -1275,6 +1284,12 @@ Nothing is on crates.io; every crate has `publish = false`.
   whole pixels.
 - `rweb-flow`: escape in a document view where nothing is selected goes on to what is around the view. In
   the browser it closes find there.
+- `rweb-flow`: a document stays at the line that is read as its view gets another width: it moved with each
+  one, by as much as an estimate was off. `Flow::reveal` goes to a place far down in a block that was not
+  laid out yet, where it went past that block. `DocumentFlow::show_at` shows a view at a place that was kept,
+  with the theme that is of, `DocumentFlow::place` is that place while the document is not there yet
+  (`DocumentFlow::is_on_its_way`), and `DocumentFlow::stay` ends the wait. `Flow::show_at` and
+  `Flow::is_shown_at` do the same without a window.
 - `rweb-flow`: a table whose longest words do not fit beside each other breaks those that need the most
   room, and all of it is in the column: its last columns were cut off. Only one with too many columns for a
   few letters in each still is, and there the marks of find and of the selection are cut off with the text.

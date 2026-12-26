@@ -55,6 +55,12 @@ pub(super) fn of_document(size: TextSize) -> rweb_flow::Theme {
     theme.scaled(size.percent().into(), 100)
 }
 
+/// How large the texts are of a document that is laid out by `theme`, one of [`of_document`].
+pub(super) fn size_of(theme: &rweb_flow::Theme) -> TextSize {
+    let is_it = |size: &TextSize| of_document(*size).body_size == theme.body_size;
+    TextSize::all().find(is_it).unwrap_or_default()
+}
+
 /// How far what is in one of the browser's rows is from its sides, how large its text is, and how high a button
 /// with a word on it, in pixels.
 pub(super) const ROW_INSET_PX: f32 = INSET_PX;

@@ -41,6 +41,10 @@
 //! ([`crate::closed`]). [`BrowserWindow::apply_stage`] notes where its page is scrolled to before that goes,
 //! whatever closes it, and loads the page of one that comes back.
 //!
+//! A window can begin with the desks and tabs that another run of the browser left, and keeps its own for the
+//! next one ([`BrowserWindow::with_session`]). A tab that was left waits ([`BrowserTab::waits`]) until
+//! [`BrowserWindow::apply_stage`] has it on screen, whatever the move is, and loads then.
+//!
 //! # Runs and redraws
 //!
 //! A navigation runs as one task per tab; starting another drops (cancels) it. While it runs
@@ -125,7 +129,7 @@
 //! bound in the window's key context, the application's menus on macOS and the sheet of shortcuts are made
 //! from it, and the browser's own menu shows a few of it. A command that cannot be done now does nothing,
 //! wherever it came from. What one does to a page it does to that of the active tab, and brings that on the
-//! stage first if the stage is empty.
+//! stage if the stage is empty.
 //!
 //! GPUI's view sees every key with the command key before the web view does, so the shortcuts work while a
 //! web view has the keyboard focus, whose tab is made the active one first. Cut, copy,
@@ -183,6 +187,7 @@ pub mod page;
 mod quitting;
 mod run;
 mod scroll;
+mod session;
 mod site_icons;
 mod smoke;
 mod stage;
@@ -215,7 +220,7 @@ use gpui_kit::{
     px,
 };
 use rweb_3d::gpui::{FetchFuture, ModelSource, Scene3dOptions, Scene3dView};
-use rweb_flow::fenwick::{ScrollAlign, ScrollAnchor};
+use rweb_flow::fenwick::ScrollAnchor;
 use rweb_flow::gpui::{
     DocumentFlow, DocumentFlowEvent, ScrollLineDown, ScrollLineUp, ScrollPageDown, ScrollPageUp,
     ScrollToBottom, ScrollToTop, TextViews,
@@ -237,7 +242,7 @@ use crate::drag::StageDrag;
 use crate::embedder::BrowserEmbedder;
 use crate::find::PageFind;
 use crate::flight::{Flyer, StageMotion};
-use crate::history::LeftAt;
+use crate::history::{LeftAt, Place};
 use crate::layers::{Overlay, covers};
 use crate::page::PageFrame;
 use crate::press::Presses;
@@ -260,6 +265,7 @@ pub use keys::{
     ToggleEngineInfo, ToggleMenu, ToggleShortcuts, init, menus, shortcut, shortcuts,
 };
 use overlays::{Held, Rows};
+pub use session::WRITE_LATER_AFTER;
 use smoke::Smoke;
 pub use smoke::SmokeReport;
 use standing::Answer;
@@ -488,9 +494,14 @@ struct TabUi {
     links: page::LinksInView,
     /// Where the interactive page shown is scrolled to; `None` while none is shown.
     scrolls: Option<scroll::PageScrolls>,
-    /// The place in the document gone back to that has not arrived yet: it is scrolled to once it
-    /// has, unless the user scrolls or goes to a link before. Moved by [`TabUi::show_document`].
+    /// The place in the document gone back to whose block has not arrived yet: the view is held to it once
+    /// that has ([`DocumentFlow::show_at`]), unless the user scrolls or goes to a link before. Moved by
+    /// [`TabUi::show_document`].
     awaited: Option<LeftAt>,
+    /// Whether an earlier run of the browser left its page where it is shown.
+    is_earlier: bool,
+    /// How wide the window and its page area were when its page was last drawn ([`TabUi::fit`]).
+    widths: Option<(f32, f32)>,
     /// What find found in the interactive page shown, as it is marked there, and where it is in that.
     find: PageFind,
     /// What the browser says where there is no page.
@@ -531,9 +542,9 @@ impl TabUi {
     }
 
     /// Shows the document `output` is in the document view, or adds what is new of the one it shows:
-    /// then what the user does in it goes on. A `new_page` starts at its top, or at `restore` once
-    /// that much of it is here (all there will be, when it is not `growing`). The page area is `size`
-    /// pixels wide and high.
+    /// then what the user does in it goes on. A `new_page` starts at its top, or at `restore` once the block
+    /// of that is here (all there will be, when it is not `growing`), and is held there as more comes. The
+    /// page area is `size` pixels wide and high.
     fn show_document(
         &mut self,
         output: PageOutput,
@@ -546,7 +557,7 @@ impl TabUi {
         if let Some(restore) = new_page {
             self.awaited = restore;
         }
-        let (awaited, text_size) = (&mut self.awaited, self.document_size);
+        let awaited = &mut self.awaited;
         self.document.update(cx, |d, cx| {
             if d.flow().viewport_height() == Lu::ZERO {
                 // One that was never drawn does not know how long its lines are, and a place is in them.
@@ -565,33 +576,67 @@ impl TabUi {
                 d.find_to(None, cx);
                 // The keyboard begins at the top too, also where the page before had the same links.
                 d.leave_link(cx);
-                d.flow_mut().scroll_to(Lu::ZERO);
+                let theme = d.flow().theme().clone();
+                d.show_at(ScrollAnchor::default(), theme, cx);
             } else if d.flow().scroll_offset() != Lu::ZERO || d.keyboard_link_target().is_some() {
                 *awaited = None;
             }
             let here = d.flow().block_count();
             if let Some(left) = awaited.take_if(|left| left.anchor.block < here || !growing) {
                 // It is a place in the lines there were at the size it was left at.
-                d.set_theme(theme::of_document(left.text_size), cx);
-                let ScrollAnchor { block, offset } = left.anchor;
-                d.flow_mut()
-                    .reveal(block, offset, Lu::ZERO, ScrollAlign::Top);
-                d.set_theme(theme::of_document(text_size), cx);
+                d.show_at(left.anchor, theme::of_document(left.text_size), cx);
             }
         });
     }
 
+    /// Its page area is `page` pixels wide now, in a window that is `window` wide. When that is another width
+    /// the user goes on from the line they read. But a window can get another width by itself as the browser
+    /// starts, as one that fills the screen does only once it is open: then a page that an earlier run left at a
+    /// place is where that is in the new width.
+    fn fit(&mut self, window: f32, page: f32, growing: bool, cx: &mut App) {
+        let was = self.widths.replace((window, page));
+        let by_itself = |was: f32| was != window && self.is_earlier;
+        if was.is_some_and(|was| was != (window, page) && !by_itself(was.0)) {
+            self.document.update(cx, |d, _| {
+                // What the user waits for still comes.
+                if !growing || !d.is_on_its_way() {
+                    d.stay();
+                }
+            });
+        }
+    }
+
+    /// Where the page shown is scrolled to, as far as that is kept when the browser quits. Of one that is on
+    /// its way to the place it was left at that is this place.
+    fn place(&self, cx: &App) -> Place {
+        let (anchor, text_size) = match (&self.scrolls, &self.awaited) {
+            (Some(scrolls), _) => scrolls.place(),
+            (None, Some(awaited)) => (awaited.anchor, awaited.text_size),
+            (None, None) => self.place_in_document(cx),
+        };
+        Place::Document(anchor, text_size)
+    }
+
+    /// Where the reader of the document view is, and at which size of its texts that is a place.
+    fn place_in_document(&self, cx: &App) -> (ScrollAnchor, TextSize) {
+        let (anchor, theme) = self.document.read(cx).place();
+        (anchor, theme::size_of(theme))
+    }
+
     /// Where the reader of the page shown is, as its history entry keeps it: `page`, if that is an
-    /// interactive one.
+    /// interactive one. Of a page on its way it is the same place.
     fn left_at(&self, page: Option<&PageFrame>, cx: &App) -> LeftAt {
         match (&self.scrolls, &self.awaited) {
             (Some(scrolls), _) => scrolls.left_at(page),
             (None, Some(awaited)) => awaited.clone(),
-            (None, None) => LeftAt {
-                anchor: self.document.read(cx).flow().anchor(),
-                text_size: self.document_size,
-                spot: None,
-            },
+            (None, None) => {
+                let (anchor, text_size) = self.place_in_document(cx);
+                LeftAt {
+                    anchor,
+                    text_size,
+                    spot: None,
+                }
+            }
         }
     }
 
@@ -743,6 +788,8 @@ pub struct BrowserWindow {
     pill_held: Option<f32>,
     /// What it keeps from one run to the next, if anything ([`BrowserWindow::with_file`]).
     keeping: Option<keeping::Keeping>,
+    /// The same of the desks and tabs ([`BrowserWindow::with_session`]).
+    session: Option<session::Session>,
     quitting: quitting::Quitting,
     /// What the keyboard goes through in what the engine badge says, while that is open.
     stops: Stops,
@@ -865,6 +912,7 @@ impl BrowserWindow {
             pill_pointed: None,
             pill_held: None,
             keeping: None,
+            session: None,
             quitting: quitting::Quitting::new(window, cx),
             services: Services::default(),
             comparison: Comparison::new(cx),
@@ -1104,7 +1152,7 @@ impl BrowserWindow {
     /// Where the interactive page of tab `id` is scrolled to, on whatever desk the tab is.
     pub fn page_scroll_of(&self, id: TabKey) -> Option<ScrollAnchor> {
         let page = self.ui.get(&id)?.scrolls.as_ref()?;
-        Some(page.anchor())
+        Some(page.place().0)
     }
 
     fn active_id(&self) -> TabKey {
@@ -1196,6 +1244,8 @@ impl BrowserWindow {
                     links: page::LinksInView::default(),
                     scrolls: None,
                     awaited: None,
+                    is_earlier: false,
+                    widths: None,
                     find: PageFind::default(),
                     said: no_page::Said::new(cx),
                     focus: scroll::PageFocus::default(),
@@ -1386,6 +1436,7 @@ impl Render for BrowserWindow {
         self.ensure_ui(window, cx);
         self.ensure_composer(window, cx);
         self.watch_window(window, cx);
+        self.watch_session(cx);
         self.over_ground(window, |drag, ground| drag.look_again(ground));
         self.look_at_answers();
         self.settle_stage(now, window, cx);
@@ -1488,16 +1539,16 @@ impl BrowserWindow {
                 this.command(a, window, cx, |this, _, cx| this.reopen_tab(cx))
             }))
             .on_action(cx.listener(|this, a: &Reload, window, cx| {
-                this.page_command(a, window, cx, |this, _, cx| this.reload(cx))
+                this.travel_command(a, window, cx, Self::reload)
             }))
             .on_action(cx.listener(|this, a: &Stop, window, cx| {
                 this.command(a, window, cx, |this, _, cx| this.stop(cx))
             }))
             .on_action(cx.listener(|this, a: &Back, window, cx| {
-                this.page_command(a, window, cx, |this, _, cx| this.back(cx))
+                this.travel_command(a, window, cx, Self::back)
             }))
             .on_action(cx.listener(|this, a: &Forward, window, cx| {
-                this.page_command(a, window, cx, |this, _, cx| this.forward(cx))
+                this.travel_command(a, window, cx, Self::forward)
             }))
             .on_action(cx.listener(|this, a: &FocusUrl, window, cx| {
                 this.page_command(a, window, cx, Self::focus_url)

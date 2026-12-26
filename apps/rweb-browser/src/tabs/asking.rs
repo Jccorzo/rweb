@@ -46,6 +46,7 @@ use crate::ai::{
 };
 use crate::bsp::MAX_STAGE_TILES;
 use crate::desks::{Desk, Desks, StageEffect, StageMove, StageRefused};
+use crate::history::{Engine, OfSearch};
 use crate::providers::{
     AiService, LaunchRefused, LaunchTarget, MAX_LAUNCH_PROVIDERS, MAX_SEARCH_QUERY_BYTES,
     ProviderClass, ProviderId, ProviderLaunch, ProviderRegistry, SecretLookup,
@@ -137,6 +138,15 @@ impl From<ContextRefused> for NotLaunched {
             why => Self::Passage(why),
         }
     }
+}
+
+/// What a search is asked for when the page of a tab is loaded ([`Tabs::asks_a_search`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AsksASearch {
+    /// Its results.
+    ForResults,
+    /// A page on its site that its results led on to.
+    ForWhatItLedTo,
 }
 
 /// Where a link opens.
@@ -341,7 +351,7 @@ impl Tabs {
 
     /// All that the user picks with what square `square` shows: that, and the passages that were looked for
     /// there, for they are in it.
-    fn picked_with(&self, square: TabKey) -> BTreeSet<Piece> {
+    pub(super) fn picked_with(&self, square: TabKey) -> BTreeSet<Piece> {
         let mut pieces = self.looked_for_in(square);
         pieces.insert(self.shows(square));
         pieces
@@ -1047,12 +1057,49 @@ impl Tabs {
         registry: &ProviderRegistry,
     ) -> Result<Ahead, NotAhead> {
         if let MayGo::Link { tab, .. } | MayGo::InView { tab, .. } = &to
-            && let Some(shown) = self.tab(*tab).and_then(BrowserTab::shown_address)
-            && registry.search_of(&shown).is_some()
+            && let Some(page) = self.tab(*tab)
+            && let Some(shown) = page.shown_address()
+            && (page.shows_a_search() || registry.search_of(&shown).is_some())
         {
             return Err(NotAhead::OfResults);
         }
         self.may_go(to)
+    }
+
+    /// Whether to load what tab `tab` is at asks a search something: whatever became of that search, and
+    /// wherever it led.
+    pub fn asks_a_search(&self, tab: TabKey, registry: &ProviderRegistry) -> Option<AsksASearch> {
+        let entry = self.tab(tab)?.history().current()?;
+        let address = entry.kept(None).0;
+        let is_results = entry.search().is_results()
+            || registry.search_of(address).is_some()
+            || self.looked_for.words(address).next().is_some();
+        match is_results {
+            true => Some(AsksASearch::ForResults),
+            // It can have the words of a passage that was looked for.
+            false => {
+                let is_led_on = entry.search() == OfSearch::LedOn;
+                let is_led_on = is_led_on || !self.looked_for_in(tab).is_empty();
+                is_led_on.then_some(AsksASearch::ForWhatItLedTo)
+            }
+        }
+    }
+
+    /// Tab `tab` is on its way somewhere, or has come there. If one of `registry` is asked for that, the tab knows
+    /// from now on that it is results of a search, wherever that leads.
+    pub fn note_search(&mut self, tab: TabKey, registry: &ProviderRegistry) {
+        if let Some(page) = self.tab_mut(tab) {
+            page.note_search(&|address| registry.search_of(address).is_some());
+        }
+    }
+
+    /// The same of every tab with a web view, which goes to other pages by itself. It does not say of one that
+    /// another led to it.
+    pub fn note_searches_in_web_views(&mut self, registry: &ProviderRegistry) {
+        let pages = self.pages.iter_mut().flatten();
+        for page in pages.filter(|page| page.engine() == Some(Engine::Web)) {
+            page.note_results(&|address| registry.search_of(address).is_some());
+        }
     }
 
     /// Follows link `href` of what square `tab` shows. `split`: the user wants it in a square of its own.

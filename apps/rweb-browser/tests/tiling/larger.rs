@@ -30,13 +30,13 @@ pub(super) fn there_and_back() -> impl Iterator<Item = u16> {
         .chain(all().skip(1).take_while(|p| *p <= 100))
 }
 
-fn view_of(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> Entity<DocumentFlow> {
+pub(super) fn view_of(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> Entity<DocumentFlow> {
     let view = h.update(cx, |w, _| w.document_of(tab).cloned());
     view.expect("it was drawn")
 }
 
 /// How large the text of the document in `tab` is, and how wide its column at most.
-fn measures(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> [Lu; 2] {
+pub(super) fn measures(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> [Lu; 2] {
     view_of(h, cx, tab).read_with(cx, |d, _| {
         let theme = d.flow().theme();
         let column = theme.max_content_width.expect("a widest");
@@ -45,7 +45,7 @@ fn measures(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> [Lu; 2] {
 }
 
 /// What [`measures`] says where the text is `percent` large.
-fn large(percent: u16) -> [Lu; 2] {
+pub(super) fn large(percent: u16) -> [Lu; 2] {
     [16, 820].map(|px| Lu::whole_px(px).scale(percent.into(), 100))
 }
 
@@ -55,7 +55,7 @@ fn anchor(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> ScrollAnchor {
 
 /// The first block of the document in `tab` that begins in view, but for a part of a pixel, and how far below
 /// the top of it.
-fn first_block(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> (usize, Lu) {
+pub(super) fn first_block(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> (usize, Lu) {
     view_of(h, cx, tab).read_with(cx, |d, _| {
         let flow = d.flow();
         let mut blocks = flow.visible_blocks();
@@ -66,7 +66,7 @@ fn first_block(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> (usize, Lu)
 }
 
 /// How far block `block` begins below the top of the view.
-fn below(d: &DocumentFlow, block: usize) -> Lu {
+pub(super) fn below(d: &DocumentFlow, block: usize) -> Lu {
     d.flow().virtualizer().block_top(block) - d.flow().scroll_offset()
 }
 

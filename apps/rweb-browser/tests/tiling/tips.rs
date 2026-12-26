@@ -193,7 +193,7 @@ fn shows(h: &Harness, cx: &mut TestAppContext) -> Option<Tip> {
 }
 
 /// The pointer comes to the button of `tip` and rests there.
-fn rests_on(h: &Harness, cx: &mut TestAppContext, tip: Tip) -> TipDrawn {
+pub(super) fn rests_on(h: &Harness, cx: &mut TestAppContext, tip: Tip) -> TipDrawn {
     leaves(h, cx);
     waits(h, cx, AGAIN);
     let at = on(h, cx, tip);

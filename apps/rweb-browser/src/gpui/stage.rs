@@ -40,10 +40,10 @@ use super::theme::{
 use super::tile::{PAGE_PAD_PX, page_area_reporter};
 use super::typed::LINE_PX as TYPED_PX;
 use crate::bsp::{StageFrameMode, StageLayout, TILE_BORDER_PX, TILE_RADIUS_PX, TileRect};
-use crate::desks::{DockEdge, StageEffect, StageMove, StageRefused};
+use crate::desks::{Described, DockEdge, StageEffect, StageMove, StageRefused};
 use crate::flight::{FlightDir, Flyer, StageMotion, TileLook};
 use crate::tab::BrowserTab;
-use crate::tabs::Moved;
+use crate::tabs::{Holds, Moved};
 use crate::web::TabKey;
 
 /// How far the dots of the stage are apart, in pixels.
@@ -78,6 +78,8 @@ enum Place {
 pub(super) struct Before {
     on_screen: Vec<TabKey>,
     front: Option<TabKey>,
+    /// The tab the user asks to see with the move ([`StageMove::asks_for`]).
+    asked_for: Option<TabKey>,
 }
 
 /// The stage of a frame ([`BrowserWindow::settle_stage`]).
@@ -123,7 +125,10 @@ impl BrowserWindow {
             // Its history is kept, to have the tab again.
             self.before_leaving(*tab, cx);
         }
-        let before = self.before();
+        let before = Before {
+            asked_for: mv.asks_for(),
+            ..self.before()
+        };
         let by_itself = mv.opens_by_itself();
         let moved = match cx.reduce_motion() {
             true => self.tabs.apply_at_once(mv)?,
@@ -151,7 +156,21 @@ impl BrowserWindow {
         Before {
             on_screen: self.tabs.desks().on_screen(),
             front: self.front(),
+            asked_for: None,
         }
+    }
+
+    /// Has the tabs that are `left` in the place of those there are, in a window that just started, and all
+    /// that hangs on that follow, as after any move that brings squares on the stage.
+    pub(super) fn begin_with(&mut self, left: Described<Holds>, cx: &mut Context<Self>) {
+        self.tabs.have_again(left, &self.services.registry);
+        // Nothing of it was there.
+        let before = Before {
+            on_screen: Vec::new(),
+            front: None,
+            asked_for: None,
+        };
+        self.carry_out(Moved::default(), before, cx);
     }
 
     /// What is left to the window of a move that was made.
@@ -195,6 +214,16 @@ impl BrowserWindow {
         self.drag.desk_changed(self.tabs.desks().current());
         let on_screen = self.tabs.desks().on_screen();
         let came = on_screen.iter().filter(|t| !before.on_screen.contains(t));
+        for tab in came.clone() {
+            // One that an earlier run of the browser left loads when it is on screen first, whatever brings
+            // it there. But a search is asked only when the user asks to see that very tab, or loads it.
+            let registry = &self.services.registry;
+            let is_asked_for = before.asked_for == Some(*tab);
+            let asks = !is_asked_for && self.tabs.asks_a_search(*tab, registry).is_some();
+            if !asks && self.tabs.tab(*tab).is_some_and(BrowserTab::waits) {
+                self.navigate_with(*tab, cx, BrowserTab::reopen);
+            }
+        }
         let went = before.on_screen.iter().filter(|t| !on_screen.contains(t));
         for ui in went.clone().filter_map(|tab| self.ui.get(tab)) {
             // Its document, or its scene, hears no release while it is not drawn.

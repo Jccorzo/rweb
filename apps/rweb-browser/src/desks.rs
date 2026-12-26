@@ -54,14 +54,22 @@
 //!
 //! What a narrow window showed of a stage is remembered with it.
 //!
+//! # Another window with the same desks
+//!
+//! [`Desks::described`] says what there is without a key, so that it can be kept, and [`Desks::have_again`]
+//! has desks that are what was described, or as near to that as desks can be.
+//!
 //! # What is on screen
 //!
 //! [`Desks::on_screen`]: the squares of the desk in front, and in a narrow window only those its
 //! [`MobileStageMode`] shows. What is drawn, whose web view shows, what is fetched ahead for the pointer, what
 //! find looks through and what may be read across squares all follow it.
 
+mod described;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::Arc;
 
 use crate::bsp::{
     BspNode, DropAction, MAX_STAGE_TILES, SplitAxis, SplitSide, StageFrameMode, StageLayout,
@@ -69,6 +77,8 @@ use crate::bsp::{
 };
 use crate::tab::PageLink;
 use crate::web::TabKey;
+
+pub use described::{Described, DescribedDesk, DescribedTab, MAX_DESCRIBED, TextOf};
 
 /// How many desks a window starts with.
 pub const DEFAULT_DESKS: usize = 3;
@@ -157,7 +167,7 @@ pub struct TabMeta {
     /// The squares it does not read, though they are not locked. One that was closed stays among
     /// them: what was read of it before can still be held, by a conversation that is on screen. So one
     /// that was had again since is there by the key it had: [`Desks::leaves_out`] knows both.
-    pub muted_context: BTreeSet<TabKey>,
+    pub muted_context: Arc<BTreeSet<TabKey>>,
     /// When it last came on the stage, by its desk's count.
     arrived: u64,
     /// When it was last put in the bar, by the same count.
@@ -627,6 +637,16 @@ impl StageMove {
             _ => None,
         }
     }
+
+    /// The tab that is there already and that the user asks to see with it. What else comes on screen by it
+    /// comes with its desk or its stage, or for one that went.
+    pub fn asks_for(&self) -> Option<TabKey> {
+        match self {
+            Self::Focus(tab) | Self::Solo(tab) | Self::BringBack(tab) => Some(*tab),
+            Self::PullToStage { tab, .. } => Some(*tab),
+            _ => None,
+        }
+    }
 }
 
 /// What a move has the window carry out, in this order.
@@ -1074,7 +1094,7 @@ impl Desks {
     }
 
     /// The key that tab `tab` has by now: it can have been closed and had again, more than once.
-    fn by_now(&self, mut tab: TabKey) -> TabKey {
+    pub(crate) fn by_now(&self, mut tab: TabKey) -> TabKey {
         while let Some(again) = self.again.get(&tab) {
             tab = *again;
         }
@@ -1126,8 +1146,8 @@ impl Desks {
         let meta = self.desks.iter_mut().find_map(|desk| desk.meta_mut(to));
         let meta = meta.ok_or(StageRefused::NoSuchTab(to))?;
         // No tab leaves itself out.
-        let others = left_out.into_iter().filter(|square| *square != to);
-        meta.muted_context.extend(others);
+        let others = left_out.iter().copied().filter(|square| *square != to);
+        Arc::make_mut(&mut meta.muted_context).extend(others);
         Ok(())
     }
 
@@ -1224,7 +1244,7 @@ impl Desks {
                 let index = index.min(self.current().len());
                 let meta = TabMeta {
                     locked,
-                    muted_context: leaves_out,
+                    muted_context: Arc::new(leaves_out),
                     ..TabMeta::default()
                 };
                 let tab = self.new_tab_at(index, meta);
@@ -1397,7 +1417,7 @@ impl Desks {
                 }
                 let meta = desk.meta(reader);
                 let meta = meta.ok_or(StageRefused::NoSuchTab(reader))?;
-                let mut left_out = meta.muted_context.clone();
+                let mut left_out = BTreeSet::clone(&meta.muted_context);
                 if self.is_among(square, &left_out) {
                     let now = self.by_now(square);
                     left_out.retain(|other| self.by_now(*other) != now);
@@ -1405,7 +1425,7 @@ impl Desks {
                     left_out.insert(square);
                 }
                 if let Some(meta) = self.current_mut().meta_mut(reader) {
-                    meta.muted_context = left_out;
+                    meta.muted_context = Arc::new(left_out);
                 }
             }
             StageMove::SwitchDesk(to) => {
@@ -1452,10 +1472,14 @@ impl Desks {
         if desk.squares().len() > 1 {
             desk.before = None;
         }
-        // What a narrow window shows now is where the next move starts from.
+        self.note_first();
+        Ok(effects)
+    }
+
+    /// What a narrow window shows now is where the next move starts from.
+    fn note_first(&mut self) {
         let shown = self.is_narrow().then(|| self.on_screen());
         self.current_mut().first = shown.and_then(|shown| shown.first().copied());
-        Ok(effects)
     }
 
     /// Takes desk `desk` away, with the tabs it has, one that was added and is not in front; its tabs. The
@@ -1568,7 +1592,7 @@ mod tests {
     const STAGE: TileRect = TileRect::new(0.0, 0.0, 1000.0, 600.0);
 
     /// Makes a move that is made, and checks what always holds after it.
-    fn go(desks: &mut Desks, mv: StageMove) -> Vec<StageEffect> {
+    pub(super) fn go(desks: &mut Desks, mv: StageMove) -> Vec<StageEffect> {
         let name = format!("{mv:?}");
         let effects = desks.apply(mv);
         holds(desks);
@@ -1582,7 +1606,7 @@ mod tests {
     }
 
     /// A desk whose stage has squares 1 to `n`, opened one after the other, the last one active.
-    fn with_squares(n: TabKey) -> Desks {
+    pub(super) fn with_squares(n: TabKey) -> Desks {
         let mut desks = Desks::new();
         for _ in 1..n {
             go(&mut desks, StageMove::Open { beside: None });
@@ -1646,7 +1670,7 @@ mod tests {
         StageMove::MoveToDesk { tab, desk }
     }
 
-    fn reopen(was: TabKey, desk: usize, index: usize, locked: bool) -> StageMove {
+    pub(super) fn reopen(was: TabKey, desk: usize, index: usize, locked: bool) -> StageMove {
         StageMove::Reopen {
             was,
             desk,
@@ -1669,7 +1693,7 @@ mod tests {
     }
 
     /// What the module documentation says always holds.
-    fn holds(desks: &Desks) {
+    pub(super) fn holds(desks: &Desks) {
         assert!((DEFAULT_DESKS..=MAX_DESKS).contains(&desks.all().len()));
         assert!(!desks.current().is_empty());
         let mut seen = BTreeSet::new();
@@ -1705,6 +1729,31 @@ mod tests {
         assert_eq!(layout.rects.len(), shown.len());
         assert!(shown.iter().all(|t| layout.rects.contains_key(t)));
         assert!(shown.is_empty() || shown.contains(&active(desks)));
+    }
+
+    /// The keys of the tabs, by desk and place.
+    pub(super) fn keys(desks: &Desks) -> Vec<Vec<TabKey>> {
+        desks.all().iter().map(|d| d.tabs().collect()).collect()
+    }
+
+    /// Desks made of what `desks` are described as are the same, but for their keys, and hold together.
+    pub(super) fn are_had_again(desks: &Desks) {
+        let mut described = desks.described();
+        for desk in &mut described.desks {
+            // The only tab of a desk can be in the bar once the others were closed, and is not there again.
+            let is_only = desk.tabs.len() == 1;
+            desk.tree = desk.tree.take().or(is_only.then_some(leaf(0)));
+        }
+        let mut again = Desks::new();
+        let (was_in, _) = again.have_again(described.clone(), || 0);
+        holds(&again);
+        assert_eq!(was_in, keys(desks), "each tab has what was in it");
+        let mut same = again.described();
+        let tabs = same.desks.iter_mut().flat_map(|desk| &mut desk.tabs);
+        for (tab, was_in) in tabs.zip(was_in.into_iter().flatten()) {
+            tab.holds = was_in;
+        }
+        assert_eq!(same, described);
     }
 
     #[test]
@@ -2857,7 +2906,7 @@ mod tests {
         assert_eq!(left_out(&desks, 1), [2, 3]);
         // It is this alone that changed: with the same said again, everything is as before.
         let meta = desks.desks[0].meta_mut(4).unwrap();
-        assert!(meta.muted_context.remove(&2));
+        assert!(Arc::make_mut(&mut meta.muted_context).remove(&2));
         assert_eq!(desks, before);
         // The other way round it does not leave itself out.
         assert_eq!(desks.leave_out_as(4, 1), Ok(()));
@@ -3015,6 +3064,7 @@ mod tests {
                     continue;
                 };
                 holds(&desks);
+                are_had_again(&desks);
                 // It takes long, and what comes next is much like this.
                 if made % 16 == 0 {
                     comes_back(&desks);

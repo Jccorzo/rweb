@@ -213,9 +213,12 @@ impl Composer {
 impl BrowserWindow {
     // --- The composer ----------------------------------------------------------------------------
 
-    /// Shows the composer over an empty window, for a browser that was started without a URL.
+    /// Begins a browser that was started without a URL: with the composer, where there is nothing but an
+    /// empty tab. A window that has its tabs again ([`BrowserWindow::with_session`]) shows them.
     pub fn start(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        self.open_composer(cx);
+        if self.tabs.has_nothing() {
+            self.open_composer(cx);
+        }
     }
 
     /// Opens the composer: the one way it opens. It is empty, or has what was typed when the user left it,

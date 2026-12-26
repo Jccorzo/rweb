@@ -571,10 +571,14 @@ impl BrowserWindow {
                         .submit_on_enter(true)
                 });
                 let typed = self.work.get_mut(&id).and_then(|work| work.typed.take());
-                if let Some(typed) = typed {
+                // What an earlier run of the browser asked is there to be asked again, if the user wants
+                // that. They read what is sent, without what does not show or turns text round.
+                let earlier = || Some(ai::seen(conversation.earlier_question()?).into());
+                if let Some(typed) = typed.or_else(earlier) {
                     field.update(cx, |field, cx| {
                         field.set_value(typed, window, cx);
                         let end = field.text().len();
+                        // It scrolls to where the caret is.
                         field.set_selected_range(end..end, cx);
                     });
                 }

@@ -32,6 +32,11 @@ enum What {
     Conversation,
     /// This passage of that. The user selected it, and it is no more than what it says.
     Passage(Box<What>, String),
+    /// What was told of it in an earlier run of the browser: to a conversation, of which there is no more than
+    /// the question the user typed then, or to a search, whose results are at an address that says what they are
+    /// for. Nobody knows any more what page it was of. Who picks the conversation or the page with that sees
+    /// all there is.
+    Before,
 }
 
 impl fmt::Debug for Piece {
@@ -43,6 +48,7 @@ impl fmt::Debug for Piece {
             What::Page(url) => f.field("page", &url.split(['?', '#']).next().unwrap_or("")),
             What::Conversation => f.field("is", &"conversation"),
             What::Passage(_, text) => f.field("passage", text),
+            What::Before => f.field("is", &"what was told before"),
         };
         f.finish()
     }
@@ -59,6 +65,21 @@ impl Piece {
     pub fn conversation(square: u64) -> Self {
         let what = What::Conversation;
         Self { square, what }
+    }
+
+    /// What was told of the square of tab `square` in an earlier run of the browser.
+    pub(crate) fn before(square: u64) -> Self {
+        let what = What::Before;
+        Self { square, what }
+    }
+
+    /// Whether the user picks it with the page or the conversation that has it.
+    pub(crate) fn goes_with_its_page(&self) -> bool {
+        let what = match &self.what {
+            What::Passage(of, _) => of,
+            what => what,
+        };
+        *what == What::Before
     }
 
     /// The passage `text` of it.
@@ -111,7 +132,7 @@ impl Piece {
         };
         match what {
             What::Page(url) => Some(url),
-            What::Conversation | What::Passage(..) => None,
+            What::Conversation | What::Passage(..) | What::Before => None,
         }
     }
 }
@@ -147,6 +168,7 @@ impl AiConversation {
             passage.came_back(was, now);
         }
         self.picked = came_back(std::mem::take(&mut self.picked), was, now);
+        self.told_before = came_back(std::mem::take(&mut self.told_before), was, now);
     }
 
     /// Whether a text that is of `pieces` may go with a question, as far as that is for the user to pick:
@@ -162,6 +184,7 @@ impl AiConversation {
             What::Conversation => piece.square == own,
             What::Passage(..) => self.passages().any(|p| p.told.contains(piece)),
             What::Page(_) => false,
+            What::Before => true,
         };
         let is_picked = |piece: &Piece| self.picked.contains(piece) || is_its_own(piece);
         let mut pieces = pieces.into_iter();
@@ -198,12 +221,13 @@ impl AiConversation {
             .filter_map(|prompt| prompt.passage.as_ref())
     }
 
-    /// What the texts are of that went with its questions.
+    /// What the texts are of that went with its questions, in this run of the browser and in earlier ones.
     pub(crate) fn told(&self) -> impl Iterator<Item = &Piece> {
         let questions = self.turns.iter().filter_map(AiTurn::question);
         questions
             .flat_map(AiPrompt::told)
             .flat_map(|source| &source.told)
+            .chain(&self.told_before)
     }
 }
 

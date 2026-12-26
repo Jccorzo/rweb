@@ -20,15 +20,19 @@
 //! ([`Tabs::is_off_limits`]). What is said before that is in others, each beside the rule by which it is
 //! done: what goes with the next question of a conversation (`goes`: [`Tabs::goes`]), what of a square can
 //! go to another service (`elsewhere`: [`Tabs::elsewhere`]), what Enter does where the user types (`typed`:
-//! [`Tabs::says`]), and what a service gets that compares answers (`comparing`: [`Tabs::to_compare`]).
+//! [`Tabs::says`]), and what a service gets that compares answers (`comparing`: [`Tabs::to_compare`]). What is
+//! worth keeping of the tabs when the window goes, and how another window begins with that, is in one more
+//! (`described`: [`Tabs::described`]).
 
 mod asking;
 mod comparing;
+mod described;
 mod elsewhere;
 mod goes;
 mod looked_for;
 mod typed;
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use rweb_flow::flow::FindSummary;
@@ -47,10 +51,11 @@ use crate::providers::{ComposerInput, ComposerRefused};
 use crate::tab::{BrowserTab, LoadState, Nav, Revision, Slot};
 use crate::text_size::TextSize;
 use crate::web::{TabKey, WebProfile, WebSurfaces};
-use looked_for::LookedFor;
+use looked_for::{LookedFor, Whose};
 
-pub use asking::{Chip, ChipState, Followed, Has, Launched, NotLaunched, Place};
+pub use asking::{AsksASearch, Chip, ChipState, Followed, Has, Launched, NotLaunched, Place};
 pub use comparing::{Quotable, Quotes, ToCompare};
+pub use described::Holds;
 pub use elsewhere::{Elsewhere, Offer};
 pub use goes::{Extent, Goes, Had};
 pub use typed::{Opens, says_instead};
@@ -104,6 +109,8 @@ pub struct Tabs {
     pages: Vec<Vec<BrowserTab>>,
     closed: ClosedTabs,
     looked_for: LookedFor,
+    /// What follows from the histories and from that, as [`Tabs::described`] worked it out last.
+    whose: RefCell<Whose>,
     find: StageFind,
 }
 
@@ -127,6 +134,7 @@ impl Tabs {
             desks,
             closed: ClosedTabs::default(),
             looked_for: LookedFor::default(),
+            whose: RefCell::default(),
             find: StageFind::Closed,
             runtime,
             web,
@@ -216,7 +224,7 @@ impl Tabs {
             StageMove::Close(tab) => self.desks.current().meta(*tab),
             _ => None,
         };
-        let leaves_out = leaves_out.map(|meta| meta.muted_context.clone());
+        let leaves_out = leaves_out.map(|meta| (*meta.muted_context).clone());
         let mut effects = self.desks.apply(mv)?;
         let opened = effects.iter().find_map(|effect| match effect {
             StageEffect::Opened(tab) | StageEffect::OpenedInBar(tab) => Some(*tab),
@@ -289,7 +297,14 @@ impl Tabs {
                 self.web.set_in_flight(page.web_key(), true);
             }
         }
+        self.follow_the_desks();
+        Ok(moved)
+    }
+
+    /// Tells the surfaces and the pages which tabs are on screen now.
+    fn follow_the_desks(&mut self) {
         self.front();
+        let shown = self.desks.on_screen();
         for (desk, pages) in self.desks.all().iter().zip(&mut self.pages) {
             for (id, tab) in desk.tabs().zip(pages) {
                 let hidden = !shown.contains(&id);
@@ -298,7 +313,6 @@ impl Tabs {
                 }
             }
         }
-        Ok(moved)
     }
 
     /// Desk `from` was in front before a move that had these `effects`. One that was added goes when it is left

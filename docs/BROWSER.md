@@ -14,7 +14,8 @@ page runs as the guest module its server announces, or does not run (see
 The crate builds in two layers:
 
 - Without features (the workspace's minimum Rust): the model. Addresses, the URL bar, history,
-  tabs, [desks and the stage](#desks-and-the-stage), prompts and pills, find,
+  tabs, [desks and the stage](#desks-and-the-stage), what is kept of them
+  [from one start to the next](#starting), prompts and pills, find,
   [search and AI services](#search-and-ai-services), devtools snapshots, the network thread, the
   command line, and which engine shows a page. Its tests (`tests/controller.rs`, `tests/draw.rs` and
   `tests/no_module.rs` against a scripted server whose interactive pages are
@@ -173,9 +174,9 @@ first part is drawn at once; the parts after it are appended (`DocumentFlow::app
 window at a time, while the URL bar says `loading the rest of the page`. What the user does meanwhile
 holds: the page does not move under a scroll, a selection stays, also while it is dragged, and an
 active find counts the matches of each part as it comes, without jumping to them. Going back to a page
-that comes again goes to the place it was left at once that much of it is here, unless the user
-scrolled or went to a link or a match before. A page whose rest does not come stays as far as it came, and a
-row above it says so.
+that comes again goes to the place it was left at once that is here, and has it at the top of the view as soon
+as enough of the page is below it, unless the user scrolled or went to a link or a match before. A page whose
+rest does not come stays as far as it came, and a row above it says so.
 
 Page code of a document or 3D page has nothing to do but produce its value: its function is
 synchronous and every capability method is `async`, so in Rust it can only build the value,
@@ -639,7 +640,9 @@ the comparison and the devtools drawer are the window's.
 
    **Reload**, its key and every "Try again" ask for the address the header shows, also where that did not
    come and an older page still shows. Where a redirect led to another site and its page is not all here, the
-   header shows that site's address (`BrowserTab::asked`), and they go the whole way to it again.
+   header shows that site's address (`BrowserTab::asked`), and they go the whole way to it again. Of a page that
+   an earlier run of the browser left and whose site leads elsewhere now, they ask for the
+   [address that was left](#starting).
 5. **Permission prompt** (see [below](#permissions)).
 6. **What went wrong**, where a page still shows (`rweb_browser::strip::Strip`): what did not come, why, and
    what the user still sees: "Could not open /orders/9999: this page does not exist. You still see /orders."
@@ -787,7 +790,9 @@ another origin closes the runtime tab and opens one for the new origin; back ret
 switch. Back and forward within one runtime tab reuse its kept pages with no network; each entry
 remembers which engine showed it and where its page was scrolled, and restores it. Which engine
 shows an entry is decided again on every visit. A navigation that ends somewhere else after the
-server's redirects records where it ended.
+server's redirects records where it ended, except in a page an earlier run of the browser
+[left](#starting). A place is of the page at its address: one that a site leads to from there begins at its
+top.
 
 A navigation started while another is in flight drops the older one: its response, however
 late, changes nothing, whichever engine either went to.
@@ -813,7 +818,78 @@ where it was left; back and forward go where they went. Nothing that ran in the 
 their code, its web view and what was allowed for a page alone went when it was closed, so a page asks
 again for that, and what was typed in it is gone. For a tab that is not had again nothing is loaded.
 
-What is kept is in memory only and goes with the window.
+What is kept is in memory only and goes with the window: a tab that was closed is not there again at the next
+[start](#starting).
+
+### Starting
+
+Started without an address, the browser has the desks and tabs again that were open when it was used last.
+They are as they were left: the desks and which is in front, the tabs of each in the order of the bar, the
+squares on its stage with their sizes, the active one, which tabs are locked, how large [the text of
+each](#the-size-of-text) is, and which squares each leaves out. Of a tab its history is there, with the place
+in every page it was left at, so back and forward go where they went. A desk with a single tab has that on its
+stage. One that the user added is not there with nothing on it, unless it was in front.
+
+- **What loads.** The squares of the desk in front, and in a narrow window only those that show. Every other
+  tab waits, and loads when it is on screen for the first time; until then nothing is asked of its site. A
+  page is loaded as going back to it is, and scrolled to where it was left, also when it does not come at
+  first and is loaded once more ([Scrolling](#scrolling)). A tab is called what its page
+  [called itself](#titles), or by where that is, until the page is there, also while it loads and when it does
+  not come. A locked tab is locked before anything of it loads.
+- **A search is not asked again** by a start: it is a service, and is asked for what the user asks it for. A
+  square that was left at the results of one says "This search was not repeated", and one at a page that the
+  results for a passage led on to on their site "This page was not loaded". Both have a button to load them
+  (`Trouble::waits`), as `secondary-r` does. One that is not on screen loads as well when the user brings that
+  very tab there: by its pill, with the keys that go from tab to tab, or by dragging it. When it only comes
+  with its desk or its stage, or in the place of a square that went, it goes on waiting, and so does a square
+  that is there already and becomes the active one. A search is known by the address that was asked for
+  (`history::OfSearch`), also where its site led on from there, and where the browser has another search by
+  then. Only where a web view was led on by itself nobody says so.
+- **Where a site leads elsewhere**, as to the page to sign in at, the tab shows that page from its top, and
+  its header and pill say what is there. The page it was left at is not lost by that: with its place and its
+  title it is what is kept for the next start, however many there are, what is loaded again (`secondary-r`),
+  and where back leads once the user went on from there. That is over when that page comes
+  (`history::Left`). A page that moved for good is therefore asked for at its old address with each start,
+  until the user goes on in that tab.
+- **What does not come back** is all that ran or was typed in a page: its state, what is in its fields, what
+  it was allowed. Cookies are [in memory only](#cookies), so a page behind a sign-in asks for that again (a
+  web view on macOS [keeps its own](#storage)). Nor do the [closed tabs](#closed-tabs), what a desk
+  remembers of the stage before, and what is typed in the browser's own fields.
+- **A conversation** comes back as one with the same service in which nothing was asked. Its first question is
+  in [its field](#reading-a-conversation-and-asking-on), and nothing is sent before the user presses Enter.
+  Where the user only had a passage explained the field is empty, for these words are the browser's and mean
+  nothing without the passage. The answers are gone, the questions after the first too, and what went with
+  them. One that was told of a tab that is locked, or was when it was closed, does not come back: what was
+  asked in it can say what that tab does. For the same reason one that does is off limits with the tabs it was
+  told of, as before: when the user locks one of them now, nothing of it goes to another service, and it does
+  not come back the next time.
+- **The results of a search** for a passage that was selected in a tab are off limits with that tab, as
+  before, also when it is locked only now. What they are for is in their address, so that goes for them
+  wherever they are. Where the search is one of the user's own that is not there any more, it goes for the
+  pages at those very addresses, until it is there again. What the results led on to on their site is off
+  limits with that tab too, in the tab where they did, and so is what that leads on to.
+- **A tab that was closed** is not there again, and what it was to the others is: the results for a passage of
+  one that was locked when it was closed stay off limits, and what a conversation left out it goes on leaving
+  out, with the results for a passage of that. (`desks::Described::closed` counts such tabs, and says nothing
+  else of them.) But only what is in the history of an open tab is known as such results. Once no tab has them
+  the next start knows nothing of that passage, and the same words looked for again are the user's own.
+- **A window with nothing** but an empty tab has [the composer](#the-composer), as on a first start.
+- **With an address**, that one page shows alone, and nothing is kept of what is open in that window. What was
+  kept before stays as it is, for the next start without one. The same holds of a smoke run.
+- **Two browsers at once.** The first that is started without an address has the tabs. A second one starts
+  with an empty window, keeps nothing, and says so on the standard error. It waits up to a second before
+  that, for the first one may just be ending: a browser that is quit and started again at once has its tabs.
+- **To start with an empty window**, remove `session.json` ([below](#storage)) while the browser is not
+  running.
+- **An address that does something** when it is asked for, or that is good once, as a link from a mail can be,
+  is asked for again like any other when its square is on screen at a start.
+
+A start takes no longer for the tabs that wait: they are a history and a title, and no page.
+
+`Tabs::described` says all of that plainly (`desks::Described`, with a `tabs::Holds` for each tab), and
+`Tabs::have_again` makes tabs of it, of which none has loaded anything (`BrowserTab::waits`). The desks know
+nothing of a file, and trust nothing of a description: what does not fit is left out. A program that shows a
+`BrowserWindow` has none of this unless it gives the window a file (`BrowserWindow::with_session`).
 
 ### The size of text
 
@@ -824,7 +900,8 @@ a button that has it back to that: "Text 125%, back to normal". In a header with
 host leaves none, the button is left out, and the command does the same.
 
 - **It is the tab's**, and not the page's: whatever address the tab goes to, back, forward, reload, in the bar
-  and on another desk it stays. A tab that was closed has it again when it is [reopened](#closed-tabs).
+  and on another desk it stays. A tab that was closed has it again when it is [reopened](#closed-tabs), and so
+  has each tab when [the browser starts again](#starting).
 - **A new tab** has the size of the one it is opened from: for a link, wherever that opens and however it was
   opened, a result of a search or the source of an answer; for a passage that is looked for or asked about, the
   same question to another service, and what is asked in its address field and opens beside it. Who needs larger
@@ -857,20 +934,22 @@ host leaves none, the button is left out, and the command does the same.
   container and dialog of it, also in one that is out of sight. What scrolls from side to side is as far
   along as it was. What is at its top stays there. A container is not as much higher as its text is longer:
   where the first line of the page is in one, the container has it in sight, whatever it has to scroll for
-  that. Several steps before the next frame are one, and a size that comes back shows what it showed. What is
-  selected, what find found and the hit it is at,
-  the link with the keyboard's ring, and a field with its caret and what is being composed in it are as they
-  were, and nothing scrolls for them.
+  that. Several steps before the next frame are one, and a size that comes back shows what it showed. Where the
+  user went away in between, or quit, the line can have begun a little before its letter: then that much is
+  above it. A document goes on from the place it was gone back to, so that is so once; in an interactive
+  page it can be with each time, until a line begins with the same letter at both sizes. What is selected, what
+  find found and the hit it is at, the link with the keyboard's ring, and a field with its caret and what is
+  being composed in it are as they were, and nothing scrolls for them.
 - **The history** keeps the size with the place in a page ([Scrolling](#scrolling)): a page that is gone
   back to at another size begins with the line it was left at, or with that part of the picture. If that is in
-  a container, it is in sight there.
+  a container, it is in sight there. A size that is chosen while the page is still on its way there changes
+  nothing of that.
 
 The browser's own rows, menus and fields stay as they are, and so does the bar at the side of a page. An arrow
 key and a wheel that turns by lines move an interactive page as far as ever, and a document or a conversation
-by a line of its text, at its size. Nothing of the size is written to a file. `BrowserTab::text_size` says it,
-and `BrowserTab::set_text_size` and `set_text_percent` change it, of which the last refuses what is none of
-the steps. A window's pages are drawn by `BrowserWindow::text_size`, and `BrowserWindow::set_text_size` is
-the way to change that of one.
+by a line of its text, at its size. `BrowserTab::text_size` says the size, and `BrowserTab::set_text_size` and
+`set_text_percent` change it, of which the last refuses what is none of the steps. A window's pages are drawn
+by `BrowserWindow::text_size`, and `BrowserWindow::set_text_size` is the way to change that of one.
 
 ### Scrolling
 
@@ -891,12 +970,28 @@ browser's (`rweb_browser::scroll::Scrolls`): the page is not told, and cannot as
   reached and scrolled with the keyboard, Space included. The focus, or a match, is brought into view in
   every container around it. Where a container is scrolled to is not kept in the history: it is at its top when
   the page is gone back to, but for a line in it that the page begins with at another size of the text.
-- **History.** The place is kept when the page is left, and restored when the user goes back or
-  forward to it, in its history entry, as a document's is. Any other visit begins at the top. In a
-  page with long lists the place is a row and not a number of pixels. Its lengths are the page's own, those at
-  100 percent, and the entry has [the size of the text](#the-size-of-text) too, with the line the page began
-  with, or the part of a picture (`history::LeftAt`): at another size that is where it begins again, if the
-  page still has that text or picture there.
+- **History.** The place is kept when the page is left, and restored when the user goes back or forward to
+  it, in its history entry, as a document's is, or [starts the browser again](#starting). So it is when a
+  page is loaded again of which only a part came, or whose program did not run. Any other visit begins at
+  the top, and so does a whole page that is loaded again. In a page with long lists the place is a row and
+  not a number of pixels. Its lengths are the page's own, those at 100 percent, and the entry has [the size of
+  the text](#the-size-of-text) too, with the line the page began with, or the part of a picture
+  (`history::LeftAt`): at another size that is where it begins again, if the page still has that text or
+  picture there. What the page says there is not in what is kept when the browser quits: an interactive page
+  whose size is another than that of its place is as far down then as it was, in its own lengths.
+- **A place that is not there yet** is waited for. The view is as near to it as it can be, and what is kept is
+  the place and not where the view is meanwhile, so nothing is lost when the user leaves or quits then. An
+  interactive page waits until the row it was left in was drawn, which can be higher than its list says, and
+  until there is enough below the place: a page may get its content only after it started. At another size than
+  it was left at it waits for its line in the same way, also where it ends too soon for that until its text is
+  larger again. A document waits while it [arrives](FLOW.md#a-place-that-was-kept). When the user scrolls, or
+  does something with what is there (as to press in a document, or to go to a link or a match, also one that is
+  in view), the page stays where they have it. A page that has less to it than it had is at its end, and still
+  kept where it was left, until they do.
+- **Another width.** The line at the top of a document stays there when its square gets another width. But
+  one that is shown where an earlier run of the browser left it stays at that place when the window gets
+  another width, until the user scrolls or gives the square another one: a window that fills the screen does
+  so only once it is open. An interactive page keeps its row, or its distance from the top.
 
 **Long lists** (`docs/VIEW.md`, section 16) are drawn as they say: each row at its place, with
 empty room for those that are not there, and the page is asked for rows when one within the height
@@ -1014,10 +1109,21 @@ cannot is no button then: it is faint, no key stops at it, and its label ends wi
 ### Quitting
 
 "Quit rweb" (`secondary-q`, the menu, the sheet of shortcuts, the application's menus) ends the browser, and
-so does the frame around the window when it closes that. Either closes every tab, and none comes back by
-itself. So while more than one tab holds something, on all desks together, the browser asks first: "Quit and
-close 7 tabs?", with "Cancel" and "Quit". A tab in which nothing was opened or asked yet holds nothing. With
-one tab or none that does, it ends at once.
+so does the frame around the window when it closes that. Either closes every tab: what runs in the pages is
+gone, and what is typed in them. So while more than one tab holds something, on all desks together, the
+browser asks first: "Quit and close 7 tabs?", with "Cancel" and "Quit". A tab in which nothing was opened or
+asked yet holds nothing. With one tab or none that does, it ends at once.
+
+Below the question is what becomes of the tabs (`quitting::afterwards`):
+
+- "They open again the next time you start rweb.", as [the next start](#starting) has them, and how many
+  conversations lose their answers: "2 conversations lose their answers.". Where some cannot be kept it says
+  how many are: "Only 5 of them open again the next time you start rweb.". A conversation that was told of a
+  locked tab is not: "1 conversation is closed for good: it was told of a locked tab.";
+- "They are closed for good." of a window that keeps nothing: it was started with an address, or while another
+  browser had the tabs, or the file with them could not be had or was [left as it is](#storage);
+- "They may not open again: what is open could not be saved." while the file cannot be written. It is written
+  as the question comes up, so that this is known.
 
 - "Cancel" has the focus and shows it, so Enter cancels, as Escape and a click beside the question do. The
   focus is then where it was: in the page, in find, on an answer to a prompt or on a button of the browser's.
@@ -1030,8 +1136,9 @@ one tab or none that does, it ends at once.
 
 Nothing is asked when the platform ends the program by itself: "Quit" in the Dock's menu on macOS, the end of
 the user's session there and on Windows. GPUI tells of that only once it is decided. What the
-[window keeps](#storage) is written then too. Of a signal that ends the process nothing is told, and what
-changed in the last two seconds before one is not kept.
+[browser keeps](#storage) is written then too. Of a signal that ends the process nothing is told, and what
+changed in the last two seconds before one is not kept, nor a title that changed in the last quarter of a
+minute.
 
 ## Desks and the stage
 
@@ -1274,7 +1381,7 @@ closed, web views shown and hidden, timers set, a search result loaded.
   down since before the square took off does nothing in it. An address half typed is there again too.
 - **An empty stage** has no active square: the active tab is one in the bar, which nobody sees. No key
   scrolls its page or copies from it, closes it or stops its load. A command for a page (reload, back,
-  forward, the address, find, the engine popover) brings it on the stage first.
+  forward, the address, find, the engine popover) brings it on the stage.
 
 ### The keyboard in the window
 
@@ -1365,11 +1472,11 @@ no address at all.
 
 A field for a search, a question or an address, over the squares. `+` opens it, and `secondary-t`,
 `secondary-k` where the page with the focus did not bind that key for itself, and the button of an empty
-tab. It is there too when the browser starts without a URL, and over a desk that has nothing but an empty
-tab when that comes to the front, or when its last tab was closed or went to another desk; not while something
-is dragged there, or find or another overlay is open. A new tab with its address field is the command New Tab. Find stays open
-below it and what it found stays marked; [the comparison](#comparing-answers) closes
-(`BrowserWindow::open_composer`).
+tab. It is there too when the browser [starts](#starting) with nothing but an empty tab in front, and over a
+desk that has nothing but an empty tab when that comes to the front, or when its last tab was closed or went
+to another desk; not while something is dragged there, or find or another overlay is open. A new tab with
+its address field is the command New Tab. Find stays open below it and what it found stays marked; [the
+comparison](#comparing-answers) closes (`BrowserWindow::open_composer`).
 
 Beside the field is a button that says what Enter does, in two words: "Open", "Search", "Ask Claude",
 "Ask 3". Below it is a row of web searches and one of AI services. A press on one chooses it alone. The `+`
@@ -1440,8 +1547,9 @@ Enter in an empty field closes it.
 
 A conversation (`AiConversation`) is with one service. It is in a square like any other, which can be
 docked, locked, moved and searched, and its tab has the first question for its title, or the name of the
-service while nothing was asked. It has no address and no history. It begins only in an empty tab, and what
-is opened from it opens beside it.
+service while nothing was asked. It has no address and no history, and of it only the service and the first
+question are there at [the next start](#starting). It begins only in an empty tab, and what is opened from
+it opens beside it.
 
 **Its header** has the service on the badge and the first question in the place of the address, in quotation
 marks: whatever was asked, it is not an address the user could take it for. A press on it opens
@@ -1536,6 +1644,11 @@ field is empty it says what it is for: "Ask Claude about 2 squares". Escape goes
 and Tab from there through the links to the field again. Who stops an answer or asks again with the keyboard
 goes on in the field, and so does who leaves the address field with nothing opened.
 
+**What waits in the field** when a conversation opens, as the question that an earlier run of the browser asked
+or what the user typed before the conversation had a field, is there with the caret at its end and in sight,
+also when it is longer than the field. An earlier question has no character that does not show or that turns
+text round: the user reads what Enter sends.
+
 **In a low square** the conversation gives way to what is below it, and then the rows of that go, one after
 the other (`rweb_browser::footer`): first what the service has from before, then who gets what, which is then
 said in a few words beside the field ("to Claude, with 2 squares"), then why a question was not taken, then
@@ -1585,6 +1698,8 @@ says whose one is, and why it does not go, is there before its title.
 - **A conversation beside it** can say what the pages said that it was told of. So it goes only while none
   of these is left out, and over the internet only when they are picked too.
 - **A lock** wins over all of this, also when it is put on after the last frame.
+- **What a conversation was told of** (`AiConversation::squares`) it is locked and left out with, also what it
+  was told of in [an earlier run](#starting) of the browser.
 
 Taking a square out holds for a question that waits with its text, for a key or after a failure: neither
 that question nor a later one is asked then, until the square goes again or another conversation is started.
@@ -2087,7 +2202,8 @@ open.
 
 ## Storage
 
-Two things are written to disk: the bytes of verified guest modules, and how the window was left.
+Three things are written to disk: the bytes of verified guest modules, how the window was left, and what was
+open in it.
 
 The modules (per origin, under `modules/v1/<partition>/`, see [Guest pages](#guest-pages)) are in
 
@@ -2100,9 +2216,10 @@ The guest modules are held to 128 MiB in all. Files an older version of the runt
 the same directory, under `v1/`, are removed when the browser starts
 (`rweb_runtime::cache::sweep_old_layout`): exactly those files and the directories they leave
 empty, at most 4096 entries looked at per start, so a large tree goes over several starts.
-Compiled code and pages fetched ahead are never written. Grants, history, cookies, TLS sessions, each origin's
-key-value store, and [conversations](#a-conversation) with what the user picked for them, live in memory and end
-with the browser. So does what is kept of [closed tabs](#closed-tabs).
+Compiled code and pages fetched ahead are never written. Grants, cookies, TLS sessions, each origin's
+key-value store, and [conversations](#a-conversation), but for [the first question](#starting), with what
+the user picked for them, live in memory and end with the browser. So does what is kept of [closed
+tabs](#closed-tabs).
 
 **How the window was left** is one small file, `window.json`, in
 
@@ -2114,8 +2231,7 @@ It says whether the browser's own rows are light or dark, at which edge the user
 window was while it was neither maximized nor full screen, and whether it was maximized. The next start opens
 the window like that from its first frame on, also when it is given an address. On X11 only the window
 manager can maximize it, once it is there: one that does not know of that leaves it as it opened. Where the
-window was is not kept: it opens in the middle of the screen, no larger than that. Nor is full screen, and
-none of the tabs, desks and addresses are.
+window was is not kept: it opens in the middle of the screen, no larger than that. Nor is full screen.
 
 - **Writing.** The file is written two seconds after the last change and when the browser quits, and only if
   something was changed. A new file beside it takes its place, so it is whole at any time; only the user may
@@ -2131,6 +2247,55 @@ none of the tabs, desks and addresses are.
 - A smoke run neither reads nor writes it, and a program that shows a `BrowserWindow` has none unless it gives
   the window one (`BrowserWindow::with_file`, `gpui::window_options`).
 - To start as the first time, remove the file while the browser is not running.
+
+**What was open** is another file in the same folder, `session.json`, which has what [the next
+start](#starting) shows:
+
+- the desks and which is in front, and of each the tabs in their order, the tree of its squares with their
+  sizes, and the active tab;
+- of each tab the addresses of its history, which of them is the current one, where each page was scrolled
+  to, with the size its text had there, whether the tab is locked, [how large its text is](#the-size-of-text)
+  where that is not as usual, which tabs it leaves out, and what its page [calls itself](#titles), if it does;
+- of a page that a search was asked for, or that the results for a passage led on to, that it is one;
+- of a page that is the results of a search for a passage, and of what these led on to on their site, of which
+  tabs that passage is. One of them can be closed: of such a tab it has whether it was locked, and nothing
+  else;
+- of a conversation the service, the first question, in the user's words, and of which tabs it was told. One
+  that was told of a [locked](#desks-and-the-stage) tab is not there at all.
+
+Nothing else is in it: no answer, no other text of a page, no other question, nothing that was typed and not
+asked, no cookie, no key. A question that waits for the key of its service was asked, and is there. An
+address is there as it is, with its query. That can hold what signs somebody in, and has what was looked
+for: a passage that was selected and looked for stands, word for word, in the address of its results. A
+locked tab is there as any other ([`SECURITY.md`](SECURITY.md#what-was-open)).
+
+- **Writing.** As the other file: a new one takes its place, for this user alone, about two seconds after a
+  change and when the browser quits, and never on the thread that draws the window but then. A change is the
+  user's or a page's: a tab, a square, an address, a place a page is scrolled to. A title alone is written
+  after a quarter of a minute, for a page can change that as often as it likes. If the file cannot be
+  written, that is said once on the standard error, the one from before stays whole, and it is tried again
+  as long after that, and as the browser asks whether to quit. When something else removed the file while
+  the browser runs, or put another in its place, what is open is written there again, at the latest when the
+  browser quits.
+- **Reading.** Once, before the window opens: a regular file of at most 4 MiB. It has a version. What makes
+  no sense in it is left out and the rest stands: a tab without an address the browser opens, a square of no
+  tab, a desk past the ninth. A file that cannot be made sense of is as none, with one line on the standard
+  error, and the next change writes over it. One that may be read another time is left as it is, and the
+  browser starts with an empty window then and keeps nothing: one that a newer version of the browser wrote,
+  or that is larger than this one ever writes, one that the system did not let it read, and a link to a file
+  that is not there, for the disk with it may not be.
+- **Limits.** 4 MiB, 1000 tabs. Of more the entries of the histories go first that are farthest from the
+  current one, then the tabs at the end, and the question before the browser quits says how many open again.
+- **One browser at a time** has the file. It holds a lock on an empty file beside it, `session.lock`, which
+  the system lets go when the browser ends, however it does. That file stays. Where it was removed meanwhile
+  a browser has the lock of the one that is there before it writes. If another browser has that, it writes
+  nothing and says so, and the question before it quits says that the tabs may not open again.
+- A browser that is started with an address and a smoke run read and write neither `session.json` nor
+  `session.lock`.
+- A browser that was stopped as it wrote leaves its new file (`session.json.<number>.new`), which says as much
+  as the other. The next one that has the lock removes it as it starts. Where `session.json` is a link to a
+  file, the new one is beside that and has the name of that.
+- To start with an empty window, remove `session.json` while the browser is not running.
 
 The window can be no smaller than 440 by 300 pixels: the header of one square alone has its address and the
 buttons of its history then.
@@ -2158,7 +2323,8 @@ The browser uses `RuntimeLimits::DEFAULT` (see `RUNTIME.md`). Per tab: 48 MiB so
 hard memory, 64 live tasks per page and chains of at most 10,000 tasks spawned without waiting,
 a 64 KiB console, 50 runtime history entries. Per origin: a 1 MiB key-value store, 64 MiB of
 GPU memory. Per load: 16 MiB server function responses, 32 MiB model files, 8 MiB images. The browser adds: at most 100
-history entries per tab, the histories of the last ten tabs closed in each window, interactive pages within the view format's limits (at most 20,000
+history entries per tab, the histories of the last ten tabs closed in each window, 1000 tabs and 4 MiB in the
+file of [what was open](#storage), interactive pages within the view format's limits (at most 20,000
 nodes nested at most 128 deep, a text node counting as a node and a level; a page past them
 keeps its last good frame with a row that says so, or shows the error page), 6 images of a page loading at
 once and 256 in all, at most 64 queued clipboard, file or
@@ -2178,7 +2344,8 @@ side of a comparison.
 
 Closing a tab closes its runtime tab or its web view: its memory is released, its prompts go,
 and its GPU account is closed, with the scene's models released as its view is dropped. Its history stays
-for as long as it [can be had again](#closed-tabs).
+for as long as it [can be had again](#closed-tabs). A tab that waits since [the start](#starting) has none of
+these yet.
 
 ## The window test
 
@@ -2196,9 +2363,10 @@ through GPUI's key dispatch and the application menu with the web view holding t
 
 ## Not built
 
-Bookmarks and settings are not built, and no tab, desk, address or conversation is kept from one start to the
-next: only [how the window was left](#storage) is. Web views on Windows and Linux are not built. An icon that
-an HTML page names in its head is not read, only the one at `/favicon.ico`, and an SVG is not one.
+Bookmarks and settings are not built. From one start to the next [the tabs](#starting) and [how the window
+was left](#storage) are kept, and of a conversation only its first question. Web views on Windows and Linux
+are not built. An icon that an HTML page names in its head is not read, only the one at `/favicon.ico`, and
+an SVG is not one.
 
 Of the [searches and AI services](#search-and-ai-services):
 

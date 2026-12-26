@@ -12,7 +12,7 @@ use guests::{assert_all, workspace};
 const GUESTS: [(&str, usize); 3] = [
     ("rweb-example-orders-guest", 248 * 1024),
     ("rweb-example-orders-fulfillment-guest", 265 * 1024),
-    ("rweb-fixture-guest", 286 * 1024),
+    ("rweb-fixture-guest", 292 * 1024),
 ];
 
 /// Words a guest never says: it gives up with a number (`docs/GUEST.md`, section 1), and only who

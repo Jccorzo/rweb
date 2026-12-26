@@ -8,16 +8,14 @@
 //! the one a first run has, and the others stand. What of the window's state is to be kept is
 //! [`WindowWatch`]'s to say.
 
-use std::ffi::OsStr;
-use std::fs::{self, File, OpenOptions};
-use std::hash::{BuildHasher as _, RandomState};
-use std::io::{self, Read as _, Write as _};
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
+use std::io::{self, Write as _};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, TryLockError};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use crate::data_file::{lock, read, replace};
 use crate::desks::DockEdge;
 
 /// What the file is called in the browser's data folder.
@@ -43,12 +41,6 @@ pub const WRITE_AFTER: Duration = Duration::from_secs(2);
 /// maximized or to full screen and back, it has others for a moment, and says before or after that what
 /// it is.
 const STANDS_AFTER: Duration = Duration::from_millis(500);
-
-/// How old a new file is that nobody writes any more: far older than any write takes.
-const LEFT_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
-
-/// The most names that are looked at for such files.
-const MOST_NAMES: usize = 4096;
 
 /// What is kept of the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -307,19 +299,14 @@ struct Written {
     complained: bool,
 }
 
-/// A thread that ended with a lock in its hand left nothing half done behind it.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 impl WindowFile {
     /// Reads the file at `path`; and what is to be said if there is one that cannot be read. It is as on a
     /// first run then, as without one.
     pub fn open(path: PathBuf) -> (Self, Option<String>) {
-        let read = match read(&path) {
+        let read = match read(&path, MOST_BYTES) {
             Ok(None) => Ok(KeptWindow::default()),
             Ok(Some(text)) => KeptWindow::from_text(&text),
-            Err(e) => Err(e),
+            Err(e) => Err(e.to_string()),
         };
         let (kept, complaint) = match read {
             Ok(kept) => (kept, None),
@@ -387,7 +374,7 @@ impl Shared {
         }
         // Another browser of the user's may have written it since. What was changed there stands, unless
         // it was changed here too.
-        let there = read(&self.path).ok().flatten();
+        let there = read(&self.path, MOST_BYTES).ok().flatten();
         let there = there.and_then(|text| KeptWindow::from_text(&text).ok());
         let says = there.map_or(kept, |there| kept.changed_in(&written.kept, &there));
         match replace(&self.path, says.to_text().as_bytes()) {
@@ -410,103 +397,12 @@ pub fn complain(complaint: Option<String>) {
     }
 }
 
-/// The bytes of the file at `path`; `None` when there is none.
-fn read(path: &Path) -> Result<Option<Vec<u8>>, String> {
-    let kind = match fs::metadata(path) {
-        Ok(about) => about.file_type(),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e.to_string()),
-    };
-    // To open a pipe would wait for somebody who writes to it.
-    if !kind.is_file() {
-        return Err("it is no regular file".to_owned());
-    }
-    let mut text = Vec::new();
-    let file = File::open(path).map_err(|e| e.to_string())?;
-    let read = file.take(MOST_BYTES + 1).read_to_end(&mut text);
-    read.map_err(|e| e.to_string())?;
-    if text.len() as u64 > MOST_BYTES {
-        return Err(format!("it is larger than {MOST_BYTES} bytes"));
-    }
-    Ok(Some(text))
-}
-
-/// Puts a file with `text` in the place of the one at `path`, which is there whole until then.
-fn replace(path: &Path, text: &[u8]) -> io::Result<()> {
-    // Where a link leads to a file, that is the one: the user keeps it there.
-    let is_file = fs::metadata(path).is_ok_and(|about| about.is_file());
-    let real = is_file.then(|| fs::canonicalize(path).ok()).flatten();
-    let path = real.as_deref().unwrap_or(path);
-    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
-        return Err(io::ErrorKind::InvalidInput.into());
-    };
-    make_folder(folder)?;
-    // Another browser may write its own meanwhile, on another machine even: a number of the process
-    // would not tell the two apart.
-    let mut new = name.to_owned();
-    new.push(format!(".{:016x}{NEW}", RandomState::new().hash_one(())));
-    let new = folder.join(new);
-    let done = write_new(&new, text).and_then(|()| fs::rename(&new, path));
-    match &done {
-        Ok(()) => remove_left(folder, name),
-        Err(_) => {
-            let _ = fs::remove_file(&new);
-        }
-    }
-    done
-}
-
-/// How the name of a file ends that is to take the place of another, after the name of that.
-const NEW: &str = ".new";
-
-/// Whether `called` is a name [`replace`] makes for what is to take the place of the file called `name`.
-fn is_new_for(name: &OsStr, called: &OsStr) -> bool {
-    let rest = called
-        .as_encoded_bytes()
-        .strip_prefix(name.as_encoded_bytes());
-    let number = rest.and_then(|rest| rest.strip_prefix(b".")?.strip_suffix(NEW.as_bytes()));
-    number.is_some_and(|number| number.len() == 16 && number.iter().all(u8::is_ascii_hexdigit))
-}
-
-/// Removes the new files for the one called `name` that were left in `folder` by browsers that were
-/// stopped as they wrote. The folder may be one of the user's own, where a link leads.
-fn remove_left(folder: &Path, name: &OsStr) {
-    for left in fs::read_dir(folder).into_iter().flatten().take(MOST_NAMES) {
-        let Some(left) = left.ok().filter(|left| is_new_for(name, &left.file_name())) else {
-            continue;
-        };
-        let written = left.metadata().and_then(|about| about.modified());
-        let age = written.ok().and_then(|written| written.elapsed().ok());
-        if age.is_some_and(|age| age > LEFT_AFTER) {
-            let _ = fs::remove_file(left.path());
-        }
-    }
-}
-
-/// Makes `folder` if it is not there, for this user alone. One that is there stays as it is.
-fn make_folder(folder: &Path) -> io::Result<()> {
-    let mut make = fs::DirBuilder::new();
-    make.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
-    make.create(folder)
-}
-
-/// Writes a new file for this user alone, down to the disk.
-fn write_new(path: &Path, text: &[u8]) -> io::Result<()> {
-    let mut make = OpenOptions::new();
-    make.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut make, 0o600);
-    let mut file = make.open(path)?;
-    file.write_all(text)?;
-    file.sync_all()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    use std::fs::{self, File};
+    use std::path::Path;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use crate::header::{HeaderPart, HeaderRoom};

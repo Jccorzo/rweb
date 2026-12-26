@@ -500,6 +500,64 @@ fn a_width_change_reuses_shaping() {
     );
 }
 
+/// Where the block is that is read, and how high it is.
+fn read_at(f: &Flow<rweb_flow::shaper::HarfRustShaper>) -> (ScrollAnchor, Lu) {
+    let at = f.anchor();
+    assert_eq!(f.block_height_state(at.block), Some(BlockHeight::Exact));
+    (at, f.virtualizer().tree().height(at.block))
+}
+
+#[test]
+fn what_is_read_stays_where_it_is_as_the_width_changes() {
+    let mut f = flow(article(3000), 500, 600);
+    let mut deep = 0;
+    for down in (0..12_000).step_by(170) {
+        f.set_viewport(Lu::whole_px(500), Lu::whole_px(600));
+        f.scroll_to(Lu::whole_px(down));
+        f.prepare();
+        let (was, height) = read_at(&f);
+        deep += usize::from(was.offset > height / 2);
+        // The lines are the same ones, so nothing is elsewhere, however often it happens.
+        for more in [1, 0, 1, 0] {
+            f.set_viewport(Lu::whole_px(500) + Lu(more), Lu::whole_px(600));
+            f.prepare();
+            assert_eq!(read_at(&f), (was, height), "{down}");
+        }
+        // Others take more room or less, and the same share of that is above.
+        f.set_viewport(Lu::whole_px(380), Lu::whole_px(600));
+        f.prepare();
+        let (now, higher) = read_at(&f);
+        assert_eq!(now.block, was.block);
+        let share = was.offset.scale(higher.0, height.0);
+        assert!(
+            (now.offset - share).0.abs() <= 1,
+            "{down}: {now:?} not {share:?}"
+        );
+    }
+    assert!(deep > 10, "{deep} times it was far down in a block");
+}
+
+#[test]
+fn a_place_far_down_in_a_block_is_gone_to_before_that_was_laid_out() {
+    let mut f = flow(article(3000), 500, 600);
+    let mut past = 0;
+    for down in (0..12_000).step_by(170) {
+        f.scroll_to(Lu::whole_px(down));
+        f.prepare();
+        let (at, _) = read_at(&f);
+        // As a view that comes up now, which knows no block's height.
+        let mut new = flow(article(3000), 500, 600);
+        past += usize::from(at.offset > new.virtualizer().tree().height(at.block));
+        new.reveal(at.block, at.offset, Lu::ZERO, ScrollAlign::Top);
+        new.prepare();
+        assert_eq!(new.anchor(), at, "{down}");
+    }
+    assert!(
+        past > 0,
+        "none was past what its block was thought to be high"
+    );
+}
+
 #[test]
 fn the_cache_stays_within_its_budget() {
     let mut f = flow(article(25_000), 800, 600);
@@ -2652,15 +2710,78 @@ fn an_anchor_is_gone_back_to_at_the_size_it_was_read_at() {
     f.prepare();
     let (at, y) = top_line(&mut f);
     let left = f.anchor();
-    // The document again, larger by now. All before the first frame.
-    let mut again = Flow::new(harfrust_shaper(), at_size(175));
-    again.set_viewport(Lu::whole_px(700), Lu::whole_px(500));
-    again.set_document(doc);
-    again.set_theme(at_size(80));
-    again.reveal(left.block, left.offset, Lu::ZERO, ScrollAlign::Top);
-    again.set_theme(at_size(175));
-    again.prepare();
-    assert_eq!(line_y(&mut again, at), y);
+    // The document again, larger by now, or as large. All before the first frame.
+    for percent in [175, 80] {
+        let theme = at_size(percent);
+        let mut again = Flow::new(harfrust_shaper(), theme.clone());
+        again.set_viewport(Lu::whole_px(700), Lu::whole_px(500));
+        again.set_document(doc.clone());
+        assert!(!again.is_shown_at(left, &at_size(80)));
+        again.show_at(left, &at_size(80));
+        assert_eq!(*again.theme(), theme);
+        again.prepare();
+        assert!(again.is_shown_at(left, &at_size(80)));
+        assert_eq!(line_y(&mut again, at), y, "{percent}");
+        assert_eq!(again.anchor() == left, percent == 80);
+        // One that the document does not have any more is at its end.
+        let gone = ScrollAnchor {
+            block: 100_000,
+            offset: Lu::ZERO,
+        };
+        again.show_at(gone, &at_size(80));
+        assert!(!again.is_shown_at(gone, &at_size(80)));
+        assert_eq!(again.scroll_offset(), again.virtualizer().max_scroll());
+        // And the top is the top at each size.
+        again.show_at(ScrollAnchor::default(), &at_size(80));
+        assert_eq!(again.scroll_offset(), Lu::ZERO);
+    }
+}
+
+#[test]
+fn a_place_that_is_past_all_there_is_lays_out_no_more_than_a_view() {
+    let doc = article(6_000);
+    let last = doc.blocks.len() - 1;
+    for block in [0, 3, last] {
+        for offset in [Lu::whole_px(10_000), Lu(i64::MAX / 4)] {
+            let mut f = flow(doc.clone(), 700, 500);
+            let before = f.stats().blocks_laid_out;
+            let far = ScrollAnchor { block, offset };
+            f.show_at(far, &at_size(150));
+            let laid_out = f.stats().blocks_laid_out - before;
+            assert!(laid_out < 40, "{block} {offset:?}: {laid_out}");
+            // It is the end of its block, which the next one begins after.
+            let begins = |b: usize| f.virtualizer().block_top(b) - f.scroll_offset();
+            match block == last {
+                true => assert_eq!(f.scroll_offset(), f.virtualizer().max_scroll()),
+                false => assert!(begins(block + 1).0.abs() < Lu::whole_px(30).0),
+            }
+        }
+    }
+}
+
+#[test]
+fn a_view_with_too_little_below_a_place_is_as_near_to_its_line_as_it_can_be() {
+    let doc = article(3_000);
+    let mut f = flow(doc.clone(), 700, 1_500);
+    f.scroll_to(Lu::whole_px(4_321));
+    f.prepare();
+    let (at, y) = top_line(&mut f);
+    let left = f.anchor();
+    let (first, rest) = doc.blocks.split_at(left.block + 2);
+    for percent in SIZES {
+        let mut again = Flow::new(harfrust_shaper(), at_size(percent));
+        again.set_viewport(Lu::whole_px(700), Lu::whole_px(1_500));
+        again.set_document(Document::new().blocks(first.to_vec()));
+        again.show_at(left, &at_size(100));
+        // What is there may be enough where it is larger.
+        let is_at_end = again.scroll_offset() == again.virtualizer().max_scroll();
+        assert_eq!(again.is_shown_at(left, &at_size(100)), !is_at_end);
+        assert!(is_at_end || percent > 125, "{percent} %");
+        again.append(rest.to_vec());
+        again.show_at(left, &at_size(100));
+        assert!(again.is_shown_at(left, &at_size(100)));
+        assert_eq!(line_y(&mut again, at), y, "{percent} %");
+    }
 }
 
 #[test]
