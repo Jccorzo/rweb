@@ -1081,7 +1081,8 @@ have the same generation, so what still arrives of an older one is dropped.
 characters is a heading of level 2, and a longer one a paragraph in bold for each of its lines. There is a
 rule before each but the first; `last_question_block` is that rule, where the view goes when a question was
 asked. Below the question is the passage it is about, as a quotation, then in italics who answers and with
-how many squares ("Claude, with 2 squares"), and then the answer, whose headings are two levels down. An
+how many squares ("Claude, with 2 squares", and "Claude, with the start of 1 square" where that was too long to
+go as a whole), and then the answer, whose headings are two levels down. An
 answer that is not the last one and is not whole says so there: "Claude, stopped by you", "Claude, cut at
 its longest answer", or "Claude, no answer". No title of a page is in the document. While an answer grows
 only the blocks at its end change, so the view keeps the layouts of the others, the place and the selection.
@@ -1184,8 +1185,11 @@ that question nor a later one is asked then, until the square goes again or anot
 
 **What is read** (`collect_screen_context`) is what the page draws: the text of a document, of an
 interactive page, or what was said in a conversation, without what the browser says there. It is not what a
-closed disclosure, dialog or menu hides, what stands for an image, or what is in a text field. A 3D page and
-a page in a web view have no text the browser reads. With the text goes the address of the page without its
+closed disclosure, dialog or menu hides, what stands for an image, or what is in a text field; nor text that is
+too small for anybody to read, or in a box that is lower than a line. It is not only what is on screen: of a
+long page it is the text from its beginning, up to 16 KB of a square and 64 KB of all of them, whatever part of
+it shows. Where there is more it ends with an ellipsis, and the line under the question says that only the start
+went. A 3D page and a page in a web view have no text the browser reads. With the text goes the address of the page without its
 query, and for a title its host and path, or the first question of a conversation: never what a page calls
 itself. While another page is on its way to a square, it is the one still there that is read, and it is told
 with its own address.

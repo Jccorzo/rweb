@@ -118,6 +118,8 @@ pub struct PromptSource {
     pub url: String,
     /// Its text.
     pub text: String,
+    /// That is only the start of it, and ends with an ellipsis that says so.
+    pub is_cut: bool,
     /// The ids of the tabs whose text is in it: the one it was taken of and, when that shows a
     /// conversation, those that one was told of ([`AiConversation::squares`]).
     pub squares: BTreeSet<u64>,
@@ -1033,10 +1035,8 @@ impl AiConversation {
     /// answer ended, unless it is the last one and [`AiConversation::standing`] says so.
     fn by_line(&self, at: usize, prompt: &AiPrompt) -> DocBlock {
         let mut line = self.service.id.name().to_owned();
-        match prompt.sources.len() {
-            0 => {}
-            1 => line.push_str(", with 1 square"),
-            n => line.push_str(&format!(", with {n} squares")),
+        if let Some(with) = squares_of(&prompt.sources) {
+            line.push_str(&format!(", with {with}"));
         }
         let is_last = at + 2 == self.turns.len();
         let ended = match self.turns.get(at + 1) {
@@ -1051,6 +1051,21 @@ impl AiConversation {
         }
         DocBlock::paragraph([InlineSpan::emphasis(line)])
     }
+}
+
+/// How many squares `sources` are of, and of how many of them only the start of the text is there.
+fn squares_of(sources: &[PromptSource]) -> Option<String> {
+    let squares = |n| match n {
+        1 => "1 square".to_owned(),
+        n => format!("{n} squares"),
+    };
+    let cut = sources.iter().filter(|source| source.is_cut).count();
+    Some(match (sources.len() - cut, cut) {
+        (0, 0) => return None,
+        (whole, 0) => squares(whole),
+        (0, cut) => format!("the start of {}", squares(cut)),
+        (whole, cut) => format!("{} and the start of {cut} more", squares(whole)),
+    })
 }
 
 /// Whom a conversation is drawn for.
@@ -2116,6 +2131,26 @@ mod tests {
             ..Default::default()
         };
         (1..=n).map(square).collect()
+    }
+
+    #[test]
+    fn of_which_squares_only_the_start_went_is_said() {
+        for (whole, cut, says) in [
+            (0, 0, "Local"),
+            (1, 0, "Local, with 1 square"),
+            (0, 1, "Local, with the start of 1 square"),
+            (0, 2, "Local, with the start of 2 squares"),
+            (2, 1, "Local, with 2 squares and the start of 1 more"),
+        ] {
+            let mut sources = squares(whole + cut);
+            for source in &mut sources[whole as usize..] {
+                source.is_cut = true;
+            }
+            let mut c = talk(ProviderId::Local);
+            let prompt = AiPrompt::new("a").with(sources);
+            let _ = c.ask(prompt, &NONE, &|_| false).unwrap();
+            assert_eq!(c.to_document().blocks[1], by(says));
+        }
     }
 
     #[test]

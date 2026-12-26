@@ -169,12 +169,25 @@ impl PageFrame {
     /// among it. Nor what the user typed, what stands for an image, and what a long list says of the
     /// rows it does not hold.
     pub fn shown_texts(&self) -> impl Iterator<Item = ShownText> + '_ {
-        let mut stack: Vec<NodeId> = self.tree.root().into_iter().collect();
+        self.texts(false)
+    }
+
+    /// Those of its texts that somebody can read who looks at it: not one so small that it is not there to
+    /// the eye, and none in a scroll container that is lower than a line ([`LEAST_TEXT_PX`]).
+    pub(crate) fn legible_texts(&self) -> impl Iterator<Item = ShownText> + '_ {
+        self.texts(true)
+    }
+
+    fn texts(&self, legible: bool) -> impl Iterator<Item = ShownText> + '_ {
+        // Each with how large its text is, where something around it says so.
+        let mut stack: Vec<(NodeId, Option<f32>)> = Vec::new();
+        stack.extend(self.tree.root().map(|root| (root, None)));
         std::iter::from_fn(move || {
-            while let Some(id) = stack.pop() {
+            while let Some((id, around)) = stack.pop() {
                 let Some(n) = self.tree.get(id).filter(|_| !self.hides(id)) else {
                     continue;
                 };
+                let size = n.props().text_size().map(|size| size.value()).or(around);
                 let text = match draw(n) {
                     Draw::Runs(..) => runs(&self.tree, id).into_iter().map(|r| r.text).collect(),
                     Draw::Text(t) | Draw::Code(_, t) | Draw::Option { label: t, .. } => {
@@ -185,12 +198,17 @@ impl PageFrame {
                     | Draw::Picture { .. }
                     | Draw::Input { .. }
                     | Draw::Rest(_) => continue,
+                    Draw::Scroll {
+                        max_height: Some(high),
+                        ..
+                    } if legible && high < LEAST_TEXT_PX => continue,
                     _ => {
-                        stack.extend(n.children().iter().rev());
+                        stack.extend(n.children().iter().rev().map(|child| (*child, size)));
                         continue;
                     }
                 };
-                if !text.is_empty() {
+                let is_legible = size.is_none_or(|size| size >= LEAST_TEXT_PX);
+                if !text.is_empty() && (is_legible || !legible) {
                     return Some(ShownText { node: id, text });
                 }
             }
@@ -206,6 +224,9 @@ impl PageFrame {
         }
     }
 }
+
+/// How large a text is at the least for somebody to read it, and how high what it is seen through, in pixels.
+const LEAST_TEXT_PX: f32 = 4.0;
 
 /// A text a page shows ([`PageFrame::shown_texts`]).
 #[derive(Clone, Debug, PartialEq, Eq)]

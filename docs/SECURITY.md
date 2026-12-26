@@ -514,8 +514,8 @@ module or web view takes part.
   with its chip, or a passage of it, which they selected and asked about. The rule is applied when a square
   is read and again when the request is made (`Tabs::ask`), and goes by the address the request goes to. A
   pick is of the page that was there, and not of what the square shows later. A conversation that was told
-  of a page that is not picked does not go either. What is picked goes with all its text, up to a bound,
-  also what only this user may see.
+  of a page that is not picked does not go either. What is picked goes with all its text, also what is not on
+  screen and what only this user may see, from its beginning up to a bound.
 - To a service on this computer the text of each other square on screen goes with a question that is typed
   in its conversation, unless the user leaves that square out. The one asked when they name none is such a
   service, unless they configured another.
@@ -525,7 +525,7 @@ module or web view takes part.
 - A service that is told of a page gets its host and path as its title, never what the page calls itself,
   and its address without the query and the fragment: they can hold what signs the user in.
 - A page can have text that the user does not see and that tells the service something. What the page does
-  not draw (what is closed, what stands for an image) is not read. The characters that show nothing (such as
+  not draw (what is closed, what stands for an image) is not read, nor text of no size, or in a box of none. The characters that show nothing (such as
   those that turn a text round or fill the place of a letter) and control characters that are no white space
   are taken out of what a service is told: a page's text, its address, a passage, the user's own question,
   which they may have pasted, the answers that are compared, and what goes to a web search, also from the

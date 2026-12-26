@@ -1755,6 +1755,23 @@ fn what_a_service_may_have_is_not_said_to_have_stayed_here() {
 }
 
 #[test]
+fn of_a_long_page_the_start_goes_and_that_is_said() {
+    let mut w = Asking::new();
+    let long = format!("THE-START {} THE-END", "word ".repeat(8000));
+    w.page("/long", &long);
+    w.page("/hats", "a felt hat");
+    let talk = w.talk(ProviderId::Local);
+    w.follow_up(talk, "What is at the end?", "Nothing.");
+    let sent = w.sent_since(0);
+    assert!(sent.contains("THE-START") && !sent.contains("THE-END"));
+    // The service is told that there is more, and the user what it got.
+    assert!(sent.contains("…\\n</source"), "{sent}");
+    let page = w.tabs.tab(talk).unwrap().conversation().unwrap();
+    let says = "Local, with 1 square and the start of 1 more";
+    assert!(format!("{:?}", page.to_document()).contains(says));
+}
+
+#[test]
 fn nothing_is_said_to_go_when_no_question_is_taken() {
     let mut w = Asking::away();
     let goes = |w: &Asking, tab| {
