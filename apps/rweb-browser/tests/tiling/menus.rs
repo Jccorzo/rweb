@@ -257,6 +257,39 @@ async fn a_page_hears_nothing_of_the_right_button(cx: &mut TestAppContext) {
     assert_eq!(h.update(cx, |w, _| w.overlays()), 0);
 }
 
+/// A text field has a menu of its own on its text, which is as high as the field. On the rim beside that the
+/// page's opens. The component library draws the one of a field where the platform has none of its own.
+#[cfg(target_os = "linux")]
+#[gpui_kit::test]
+async fn a_text_field_has_a_menu_wherever_it_is_pressed(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft"]).await;
+    let field = place(&h, cx, tabs[0], "draft");
+    let page = in_square(&h, cx, tabs[0], |s, _| s.find("page").bounds());
+    let beside_it = page.bottom_right() - point(px(30.), px(6.));
+    let (wide, high) = (field.size.width, field.size.height);
+    // Whether the field had the keyboard before that or not.
+    for before in [beside_it, field.center()] {
+        let mut press = |x: Pixels, y: Pixels| {
+            press_at(&h, cx, before);
+            right(&h, cx, field.origin + point(x, y));
+            let opened = ["popup-menu", "about"].map(|id| is_drawn(&h, cx, id));
+            h.press(cx, "escape", 1);
+            assert_ne!(opened[0], opened[1], "one of them at {x}, {y}");
+            opened[0]
+        };
+        for y in [2., 5., 16., 26., 29.] {
+            assert!(press(wide / 2., px(y)), "its own at {y}");
+            for x in [px(3.), wide - px(3.)] {
+                assert!(!press(x, px(y)), "the page's at {x}, {y}");
+            }
+        }
+        for y in [px(0.5), high - px(0.5)] {
+            press(wide / 2., y);
+        }
+    }
+}
+
 #[gpui_kit::test]
 async fn a_link_opens_beside_or_in_the_bar_as_locked_as_its_square(cx: &mut TestAppContext) {
     for (title, locked) in [
