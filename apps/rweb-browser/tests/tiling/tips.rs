@@ -17,7 +17,7 @@ use rweb_webview::scripted::ScriptedSurface;
 use crate::service::{Keys, Service};
 
 use super::asking::{answered, window_with};
-use super::bar::{NOTHING, asks_for_a_frame, resize, untold};
+use super::bar::{NOTHING, Written, asks_for_a_frame, resize, untold};
 use super::web_views::html_tabs;
 use super::*;
 
@@ -1030,4 +1030,35 @@ async fn what_a_page_calls_itself_leaves_its_address_to_be_read(cx: &mut TestApp
             assert_eq!(origin(&h, cx), whole, "{case}");
         }
     }
+}
+
+#[gpui_kit::test]
+async fn a_host_with_no_room_for_all_of_it_shows_its_end(cx: &mut TestAppContext) {
+    let written = Written::default();
+    let cx = &mut written.program(cx);
+    let h = open(cx, Rc::new(scripted::Server::default()));
+    let origin = "https://login.example.com.accounts.evil-host.test:8443";
+    // Whether anything comes of it does not matter: it is where the tab is.
+    h.update(cx, |w, cx| w.open_address(origin, "/signin", cx));
+    stage(&h, cx, StageMove::SetDockEdge(DockEdge::Left));
+    let tab = active(&h, cx);
+    let at = on(&h, cx, Tip::Pill(tab));
+    goes(&h, cx, at);
+    written.new_lines();
+    waits(&h, cx, REST);
+    let tip = drawn_tip(&h, cx).expect("a tip");
+    let address = tip.address.unwrap().map(|part| part.to_string());
+    assert_eq!(address, [origin, "/signin"]);
+    h.frame(cx, |w, _| {
+        let (tip, origin) = (w.find("tip").bounds(), w.find("tip-origin").bounds());
+        assert!(origin.left() >= tip.left() && origin.right() <= tip.right());
+        assert!(origin.size.width > px(150.));
+    });
+    // It is laid out in less room too, to find out how much it needs.
+    let lines = written.new_lines();
+    let cut = lines.iter().filter_map(|line| line.strip_prefix('…'));
+    let longest = cut.max_by_key(|end| end.len()).expect("a line that is cut");
+    assert!(origin.ends_with(longest), "{lines:?}");
+    assert!(longest.ends_with("evil-host.test:8443"), "{lines:?}");
+    cx.quit();
 }

@@ -32,7 +32,7 @@ use super::*;
 /// The fonts of a test window that keep what is written with them: its lines as they were laid out, each
 /// cut where it is cut, those in bold once more, and the colours of all of its letters.
 #[derive(Clone, Default)]
-struct Written {
+pub(super) struct Written {
     lines: Arc<Mutex<Vec<String>>>,
     bold: Arc<Mutex<Vec<String>>>,
     colors: Arc<Mutex<Vec<Hsla>>>,
@@ -42,13 +42,13 @@ impl Written {
     const BOLD: FontId = FontId(700);
 
     /// A program whose windows write with these.
-    fn program(&self, cx: &TestAppContext) -> TestAppContext {
+    pub(super) fn program(&self, cx: &TestAppContext) -> TestAppContext {
         let fonts = Arc::new(self.clone());
         TestAppContext::build_with_text_system(cx.dispatcher.clone(), None, fonts)
     }
 
     /// The lines that are new since this was asked last. One that was there in the frame before is not.
-    fn new_lines(&self) -> Vec<String> {
+    pub(super) fn new_lines(&self) -> Vec<String> {
         std::mem::take(&mut *self.lines.lock().unwrap())
     }
 
