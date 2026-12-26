@@ -179,7 +179,8 @@ pub(super) fn has_the_keyboard_go_to(
 ) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + use<> {
     let field = field.clone();
     move |_, window, cx| {
-        if !field.focus_handle(cx).is_focused(window) {
+        let is_off = field.read(cx).presentation().is_disabled();
+        if !is_off && !field.focus_handle(cx).is_focused(window) {
             field.update(cx, |field, cx| field.focus(window, cx));
         }
     }

@@ -12,6 +12,7 @@ use crate::service::{Keys, NoKeys, Service, chat};
 use super::asking::{
     answered, ask, click_row, conversation, label, launch, said, shows, window_with,
 };
+use super::no_page::pass;
 use super::*;
 
 /// Waits until the conversation of `tab` stands so, and checks that its square says that, beside the
@@ -141,16 +142,17 @@ async fn a_square_says_how_long_it_waits(cx: &mut TestAppContext) {
     launch(&h, cx, "When?", &[ProviderId::Local]);
     let tab = active(&h, cx);
     stands(&h, cx, tab, Standing::Waiting).await;
-    // The clock alone has the window draw.
-    let waits = |h: &Harness, cx: &mut TestAppContext, ms: u64| {
-        cx.executor().advance_clock(Duration::from_millis(ms));
-        cx.run_until_parked();
-        label(h, cx, tab, "answer-stands").unwrap()
-    };
-    assert_eq!(waits(&h, cx, 4_000), "Waiting for Local…");
-    assert_eq!(waits(&h, cx, 1_500), "Waiting for Local… 5 s");
-    assert_eq!(waits(&h, cx, 1_000), "Waiting for Local… 6 s");
-    assert_eq!(waits(&h, cx, 1_000), "Waiting for Local… 7 s");
+    // The clock alone has the window draw, and only when it says something else.
+    for (ms, draws, says) in [
+        (4_000, false, "Waiting for Local…"),
+        (1_500, true, "Waiting for Local… 5 s"),
+        (200, false, "Waiting for Local… 5 s"),
+        (1_000, true, "Waiting for Local… 6 s"),
+        (1_000, true, "Waiting for Local… 7 s"),
+    ] {
+        assert_eq!(pass(&h, cx, ms) > 0, draws, "{says}");
+        assert_eq!(label(&h, cx, tab, "answer-stands").unwrap(), says);
+    }
     part.send(&chat("At noon"));
     stands(&h, cx, tab, Standing::Answering).await;
     // The next one is waited for from its own start.

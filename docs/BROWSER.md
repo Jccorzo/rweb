@@ -934,8 +934,8 @@ be done (`StageRefused`), and then nothing changed. The window keeps no second c
 - **What the stage was before.** When one of several squares gets the stage alone (`StageMove::Solo`), or a
   new tab does (`StageMove::OpenGroup`), the desk remembers the stage: how it was split, with its sizes,
   which square was active and which ones a narrow window showed (`Desk::before`). `StageMove::Spread` puts
-  exactly that back, and the square that
-  was alone goes to the bar if it was not one of them. Closing the only square puts it back too, unless
+  exactly that back, and the square that was alone goes to the bar if it was not one of them. Closing the only
+  square puts it back too, unless
   another one had the stage alone right before that: then this one has it again. So a new tab that is closed
   again leaves the stage as it was, whatever that was. It is remembered while there is one square,
   whichever that is, or none, and forgotten once the user has several there again some other way. A tab
@@ -1110,8 +1110,9 @@ closed, web views shown and hidden, timers set, a search result loaded.
 - **From the keyboard.** `secondary-alt` and an arrow go to the square on that side of the active one, and
   `secondary-alt-enter` shows it alone and then puts the stage back, as a double click on its header does.
   `secondary-d` docks the active one of several squares; beside one alone, or on an empty stage, it brings
-  back the tab that was put away last, so pressed twice it changes nothing. `secondary-shift-d`
-  brings that tab back at any time. `ctrl-tab` goes along the bar to the next tab and round at its end (`Desks::to_step`), and shows each as a click on its pill does, so every tab has
+  back the tab that was put away last, so pressed twice it changes nothing. `secondary-shift-d` brings that
+  tab back at any time. `ctrl-tab` goes along the bar to the next tab and round at its end
+  (`Desks::to_step`), and shows each as a click on its pill does, so every tab has
   its turn. All else that the
   pointer does with squares and with the bar is a [command](#commands): the active square moves to a side,
   or grows and gives way there, has the stage alone, the squares are spread evenly, or the bar goes to an

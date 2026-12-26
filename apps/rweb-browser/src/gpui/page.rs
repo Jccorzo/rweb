@@ -70,6 +70,7 @@ use super::images::{Look, PageImages};
 use super::marks::{Marks, Words};
 use super::overlay::{Layer, Overs, Said, SharedTips, Tipped, Told, Where};
 use super::scroll::{Area, Around, PageFocus, PageScrolls, to_px};
+use super::theme::has_the_keyboard_go_to;
 use crate::find::PageFind;
 use crate::page::{
     BoxStyle, Draw, Flow, Justify, PageFrame, RunLooks, StateLooks, columns, draw, item_mark, runs,
@@ -535,7 +536,7 @@ impl Page<'_> {
 
     /// The text field `field` of text input `id`, which has a menu of its own: the right button opens none
     /// of the page there. That menu is of its text alone, which has the focus once it was pressed. On the
-    /// rim about the text the page's opens.
+    /// rim about the text the page's opens. The left button has the caret in a line wherever it is pressed.
     /// It is a function of its own for the stack, as those that draw the blocks of a text.
     fn with_own_menu(&self, id: NodeId, field: AnyElement) -> gpui_kit::Div {
         let tab = self.tab;
@@ -545,10 +546,17 @@ impl Page<'_> {
                 w.right_pressed_on(tab, None);
             }
         });
+        let written_in = self.cx.listener(move |w, event, window, cx| {
+            let held = w.ui.get(&tab).and_then(|ui| ui.inputs.fields.get(&id));
+            if let Some(Field::Line(line)) = held.map(|held| &held.field) {
+                has_the_keyboard_go_to(line)(event, window, cx);
+            }
+        });
         div()
             .flex_1()
             .min_w_0()
             .on_mouse_down(MouseButton::Right, pressed)
+            .on_mouse_down(MouseButton::Left, written_in)
             .child(field)
     }
 

@@ -1131,9 +1131,9 @@ Nothing is on crates.io; every crate has `publish = false`.
 - `apps/rweb-browser`: `https` has the colour of a connection that is protected only once something came
   back from the site, and until then the badge says that there is no page yet (`EngineBadge::meaning`).
 - `apps/rweb-browser`: the second click of a double click on reload does not stop the load any more.
-- `apps/rweb-browser`: a press beside the text of the address field, or of that of find, has the caret in it: it
-  went to a frame that takes no text. A load that is sent on elsewhere, or a page that goes to another one by
-  itself, does not end the typing of an address any more.
+- `apps/rweb-browser`: a press beside the text of a field, one of the browser's or a line of a page, has the
+  caret in it: it went to a frame that takes no text. A load that is sent on elsewhere, or a page that goes to
+  another one by itself, does not end the typing of an address any more.
 - `apps/rweb-browser`: the row of tabs is one stop of Tab, with keys of its own from there (`around::Step`).
   Every tab was one, and the button that closes it another.
 - `apps/rweb-browser`: the browser's own buttons, tabs, prompts and notices have roles, so assistive

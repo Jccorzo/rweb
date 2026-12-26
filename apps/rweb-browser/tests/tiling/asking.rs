@@ -4627,19 +4627,24 @@ async fn the_comparison_has_the_keyboard_that_a_web_page_had(cx: &mut TestAppCon
     assert_eq!(expanded(&h, cx), Some(true));
 }
 
-/// A press anywhere on one of the browser's fields has the caret in it, also beside its text.
+/// A press anywhere on a field has the caret in it, also beside its text: on one of the browser's, and on a
+/// line of a page.
 #[gpui_kit::test]
 async fn a_field_has_the_keyboard_wherever_it_is_pressed(cx: &mut TestAppContext) {
     let (service, server) = (Service::start(), scripted::Server::default());
     let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
-    document(&h, cx, &server, "/hats", &["A felt hat"]).await;
+    fixture::serve(&server, "/draft", "/draft", CapabilityMask::EMPTY);
+    go(&h, cx, "/draft");
+    h.ready(cx).await;
+    let page = active(&h, cx);
     let tab = talk(&h, cx, ProviderId::Local);
     h.press(cx, "secondary-f", 1);
-    for id in ["question", "find-field", "url-editing"] {
+    for id in ["draft", "question", "find-field", "url-editing"] {
         let place = |h: &Harness, cx: &mut TestAppContext| {
             drawn(h, cx);
             h.frame(cx, |w, _| match id {
                 "find-field" => w.find(id).bounds(),
+                "draft" => w.within(("square", page)).within("page").find(id).bounds(),
                 _ => w.within(("square", tab)).find(id).bounds(),
             })
         };
@@ -4652,12 +4657,17 @@ async fn a_field_has_the_keyboard_wherever_it_is_pressed(cx: &mut TestAppContext
             "find-field" => h.update(cx, |w, _| w.find_field().clone()),
             _ => field_with_focus(&h, cx),
         };
+        let was = in_field(&h, cx, &field).0;
         for (x, y) in [(0., -1.), (0., 1.), (-1., 0.), (1., 0.)] {
             let rim = all.size / 2. - size(px(1.5), px(1.5));
             let at = all.center() + point(rim.width * x, rim.height * y);
             press_at(&h, cx, at);
             h.types(cx, "a");
-            assert_eq!(in_field(&h, cx, &field).0, "a", "{id}: {x}, {y}");
+            assert_eq!(
+                in_field(&h, cx, &field).0.len(),
+                was.len() + 1,
+                "{id}: {x}, {y}"
+            );
             h.press(cx, "backspace", 1);
         }
     }
