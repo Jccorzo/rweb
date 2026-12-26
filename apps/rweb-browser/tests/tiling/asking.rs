@@ -2247,11 +2247,14 @@ async fn chips_that_begin_alike_are_told_apart_where_they_are_narrow(cx: &mut Te
     assert_eq!(shown(&h, cx, pages[0]), ("/7".to_owned(), true));
     assert_eq!(shown(&h, cx, pages[1]).0, "/12345678");
     assert_eq!(fades(&h, cx), (false, true));
-    in_square(&h, cx, tab, |s, cx| {
-        let by = point(px(-1000.), px(0.));
-        s.scroll("chips", ScrollDelta::Pixels(by), cx);
-    });
-    assert_eq!(fades(&h, cx), (true, false));
+    // Out of sight is first only what is empty of the first one.
+    for (by, hides) in [(-9., (false, true)), (-1000., (true, false))] {
+        in_square(&h, cx, tab, |s, cx| {
+            let by = point(px(by), px(0.));
+            s.scroll("chips", ScrollDelta::Pixels(by), cx);
+        });
+        assert_eq!(fades(&h, cx), hides, "{by}");
+    }
     assert_eq!(shown(&h, cx, pages[1]), ("/12345678".to_owned(), true));
     resize(&h, cx, 1600., 900.);
     assert_eq!(fades(&h, cx), (false, false), "all of it is there");

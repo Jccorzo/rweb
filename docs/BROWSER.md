@@ -875,8 +875,10 @@ before it [quits](#quitting). It is drawn over all of the window and has the key
   of it, and no other square becomes the active one. A tooltip goes when it opens.
 - What it is about takes it along: the popover goes with its square, the menu of a tab with the tab, that of
   a page or a link with the square, or when something else takes the place of that page: another one, an HTML
-  page, or what is said of a failure. While that is on its way the menu stays, unless it is of another site:
-  then the page is gone from the start, and a link of it leads nowhere there.
+  page, or what is said of a failure. It goes too when the next address fails and this page shows still, for the
+  tab is not at its address any more, but not when the rest of the page itself does not come. While that is on
+  its way the menu stays, unless it is of another site: then the page is gone from the start, and a link of it
+  leads nowhere there.
 - Then the keyboard is where it was: in the page, or the web view, of the active square, in the field of
   find, on an answer to what the page asks for, on a tab or a button of the browser's, or in an address, which
   is typed on. Where nothing had it the keys are the page's again, and a document that shows has it.
@@ -1154,8 +1156,8 @@ closed, web views shown and hidden, timers set, a search result loaded.
   that may be for the page has the active square land at once, and then does there what it does: what is typed
   or pasted right after a click on a pill reaches the page that was called, and Tab goes on from what had the
   focus in it. The browser's own shortcuts leave it on its way, but for those that bring the user into it (its
-  address, find, a prompt, `f6` to one of these). A key held down since before the square took off does nothing in it.
-  An address half typed is there again too.
+  address, find, a prompt, and `f6` to its address, to a prompt or to the field of a question). A key held
+  down since before the square took off does nothing in it. An address half typed is there again too.
 - **An empty stage** has no active square: the active tab is one in the bar, which nobody sees. No key
   scrolls its page or copies from it, closes it or stops its load. A command for a page (reload, back,
   forward, the address, find, the engine popover) brings it on the stage first.
@@ -1410,13 +1412,14 @@ whether its text goes along (`Tabs::chips`). A press has it go, or not any more 
 second click of a double click never has it go: the chip can have come there since the first one, as when a
 passage was taken out beside it. Then it does nothing to one that goes either. The chip of a page has its
 title, or the end of its path, and always its host, for a page can call itself anything: the title is cut
-before the host, and that at its beginning. Pages whose chips would look the same are told apart by the last
-part of their paths where that is short ("Order /42"), or by a number behind a dot, in the order of the
-squares. The chip of a conversation says before its title which service it is with, by the name and number
-that a [comparison](#several-answers) gives it ("ChatGPT 2: When is high tide?"): several that were asked the
-same have one title. Of one that began with a passage it says how that starts too, for the browser's own
-question about one is always the same. Where the chips have no room side by side the row scrolls, and an end
-of it that hides something fades: what says whose one is, and why it does not go, is there before its title.
+before the host, and that at its beginning. Pages whose chips can look the same where there is little room are
+told apart by the last part of their paths where that is short ("Order /42"), or by a number behind a dot, in
+the order of the squares. The chip of a conversation says before its title which service it is with, by the
+name and number that a [comparison](#several-answers) gives it ("ChatGPT 2: When is high tide?"): several that
+were asked the same have one title. Of one that began with a passage it says how that starts too, for the
+browser's own question about one is always the same. Where the chips have no room side by side the row
+scrolls, and an end of it that hides something fades: what says whose one is, and why it does not go, is there
+before its title.
 
 - **For a service on this computer** the squares go from the start, and a press leaves one out.
 - **Over the internet** none does before the user pressed its chip. That is said by the address the request

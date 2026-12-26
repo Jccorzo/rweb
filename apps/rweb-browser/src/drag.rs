@@ -998,8 +998,13 @@ mod tests {
                         let mut desks = desks.clone();
                         desks.apply(StageMove::SetMobileMode(mode)).unwrap();
                         desks.apply(StageMove::Resized(width)).unwrap();
-                        for tab in 1..=n + 1 {
-                            check_previews(&desks, tab, width);
+                        // Which square is active says which two a narrow window shows, and which one goes.
+                        let two = mode == MobileStageMode::TwoUpSplit;
+                        for active in (1..=n).filter(|active| two || *active == n) {
+                            desks.apply(StageMove::Focus(active)).unwrap();
+                            for tab in 1..=n + 1 {
+                                check_previews(&desks, tab, width);
+                            }
                         }
                     }
                 }
@@ -1053,6 +1058,39 @@ mod tests {
                 said,
                 "{press:?} on {target}"
             );
+        }
+    }
+
+    /// The square that goes to the bar for a tab can be the one a narrow window showed first.
+    #[test]
+    fn a_tab_comes_beside_the_square_it_is_dropped_by_when_the_other_one_goes() {
+        let mut desks = Desks::new();
+        for _ in 0..4 {
+            desks.apply(StageMove::Open { beside: None }).unwrap();
+        }
+        // 1 to 4 beside each other, 1 there for longest, and 5 in the bar.
+        for mv in [
+            StageMove::Solo(1),
+            beside(2, 1, SplitSide::Right, 0.5),
+            beside(3, 2, SplitSide::Right, 0.5),
+            beside(4, 3, SplitSide::Right, 0.5),
+            StageMove::Resized(NARROW_PX),
+            StageMove::SetMobileMode(MobileStageMode::TwoUpSplit),
+            StageMove::Focus(1),
+            StageMove::Focus(2),
+        ] {
+            desks.apply(mv).unwrap();
+        }
+        assert_eq!(desks.on_screen(), [1, 2]);
+        for (side, says, shown) in [
+            (SplitSide::Bottom, "Below", [2, 5]),
+            (SplitSide::Top, "Above", [5, 2]),
+        ] {
+            let action = DropAction::Split(side);
+            assert_eq!(says_in_narrow(5, 2, action, &desks), Some(says));
+            let mut after = desks.clone();
+            after.apply(pull(5, Some((2, action)))).unwrap();
+            assert_eq!(after.on_screen(), shown);
         }
     }
 

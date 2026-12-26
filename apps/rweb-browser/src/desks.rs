@@ -1268,7 +1268,16 @@ impl Desks {
                             // The square that was active: this one is only after it.
                             _ => At::beside(None),
                         };
-                        effects.extend(desk.enter(tab, at, wide).map(AutoDocked));
+                        let evicted = desk.enter(tab, at, wide);
+                        // A narrow window goes on from the square it was dropped by, once the one before that
+                        // is in the bar.
+                        if let Some(target) = at.beside
+                            && evicted.is_some()
+                            && evicted == desk.first
+                        {
+                            desk.first = Some(target);
+                        }
+                        effects.extend(evicted.map(AutoDocked));
                     }
                 }
                 desk.active = Some(tab);

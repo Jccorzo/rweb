@@ -167,12 +167,15 @@ pub enum ChipState {
     NoText,
 }
 
-/// The most letters of the last part of a path that tell a page from another in a chip.
+/// The most letters of the last part of a path that tell a page from another in a chip, where a wide one counts
+/// as two: a site chooses them, and what they take of the chip the host does not get ([`is_short`]).
 const MAX_APART: usize = 8;
 
 /// So many letters at the beginning of a title, and at the end of a host, are in sight in a chip however little
-/// room it has. What is alike in these can look alike there.
-const TITLE_SEEN: usize = 3;
+/// room it has. What is alike in these can look alike there. No sign is in sight that would be the last of a
+/// title that is cut, and nothing of the title where the browser says something in the chip
+/// ([`Chip::says_more`]).
+const TITLE_SEEN: usize = 2;
 const HOST_SEEN: usize = 10;
 
 /// A square beside a conversation, as the conversation's footer names it.
@@ -199,6 +202,26 @@ pub struct Chip {
     pub state: ChipState,
     /// The service has the text of what it shows from before, and gets that again with every question.
     pub had: bool,
+}
+
+impl Chip {
+    /// Whether the browser says something in it beside what the page is called.
+    fn says_more(&self) -> bool {
+        match self.state {
+            ChipState::Goes => false,
+            ChipState::Unpicked | ChipState::Muted => self.had,
+            _ => true,
+        }
+    }
+}
+
+/// Whether the `end` of a path has the room in a chip that is kept for it ([`MAX_APART`]). How wide a letter of
+/// another alphabet is nobody knows here.
+fn is_short(end: &str) -> bool {
+    let is_narrow =
+        |c| matches!(c, 'a'..='l' | 'n'..='v' | 'x'..='z' | '0'..='9' | '-' | '_' | '.');
+    let wide = end.chars().map(|c| if is_narrow(c) { 1 } else { 2 });
+    end.is_ascii() && wide.sum::<usize>() <= MAX_APART
 }
 
 impl Tabs {
@@ -535,26 +558,34 @@ impl Tabs {
         chips
     }
 
-    /// Has each of the `chips` whose pages have titles and hosts that look the same there say which it is
+    /// Has each of the `chips` whose pages have titles and hosts that can look the same there say which it is
     /// ([`Chip::apart`]): the last part of its path where that is short and no two have the same, and else a
     /// number, in the order of the squares.
     fn tell_apart(&self, chips: &mut [Chip]) {
         let end = |chip: &Chip| crate::title::end_of(&self.tab(chip.tab)?.shown_address()?);
+        let seen = |chip: &Chip| {
+            let title: String = chip.title.chars().take(TITLE_SEEN).collect();
+            let title = title.trim_end_matches(|c: char| !c.is_alphanumeric());
+            let host = chip.host.iter().flat_map(|host| host.chars().rev());
+            (host.take(HOST_SEEN).collect::<String>(), title.to_owned())
+        };
+        // One without its title looks like any other one without it, and like those that are called the same.
+        let untitled = chips.iter().filter(|chip| chip.says_more()).map(seen);
+        let untitled: BTreeSet<_> = untitled.collect();
         let mut same: BTreeMap<_, Vec<usize>> = BTreeMap::new();
         for (index, chip) in chips.iter().enumerate() {
             let page = self.tab(chip.tab).and_then(BrowserTab::shown_address);
             if page.is_some() {
-                let title: String = chip.title.chars().take(TITLE_SEEN).collect();
-                let host = chip.host.iter().flat_map(|host| host.chars().rev());
-                let host: String = host.take(HOST_SEEN).collect();
-                same.entry((title, host)).or_default().push(index);
+                let seen = seen(chip);
+                let has_title = !untitled.contains(&seen);
+                let (host, title) = seen;
+                let looks = (host, has_title.then_some(title));
+                same.entry(looks).or_default().push(index);
             }
         }
         for same in same.into_values().filter(|same| same.len() > 1) {
             let ends = same.iter().filter_map(|index| end(&chips[*index]));
-            let ends: Vec<_> = ends
-                .filter(|end| end.chars().count() <= MAX_APART)
-                .collect();
+            let ends: Vec<_> = ends.filter(|end| is_short(end)).collect();
             let are_all = ends.iter().collect::<BTreeSet<_>>().len() == same.len();
             let apart: Vec<_> = match are_all {
                 true => ends.iter().map(|end| format!("/{end}")).collect(),

@@ -94,12 +94,16 @@ const CHIP_SAYS_PX: f32 = 340.0;
 
 /// How narrow it gets where several have little room, before they scroll. One that says what tells it from
 /// another has the room for that besides.
-const CHIP_NARROW_PX: f32 = 144.0;
-const CHIP_APART_PX: f32 = 208.0;
+const CHIP_NARROW_PX: f32 = 152.0;
+const CHIP_APART_PX: f32 = 216.0;
 
-/// How wide the host in it is at most, and what is left of the title before the host gives way too.
+/// How much of it is empty at each end, beside its edge.
+const CHIP_PAD_PX: f32 = 9.0;
+
+/// How wide the host in it is at most, and what is left of the title before the host gives way too: two
+/// letters, however wide, and what stands for the others.
 const HOST_WIDE_PX: f32 = 120.0;
-const TITLE_NARROW_PX: f32 = 32.0;
+const TITLE_NARROW_PX: f32 = 40.0;
 
 /// How faint the host in a chip is, on whatever ground.
 const HOST_OPACITY: f32 = 0.65;
@@ -704,7 +708,11 @@ impl BrowserWindow {
                     .w_full()
                     .mb(px(GAP_PX))
                     .child(row)
-                    .child(fades(question.scroll.clone(), colors.chrome, px(1.))),
+                    .child(fades(
+                        question.scroll.clone(),
+                        colors.chrome,
+                        px(CHIP_PAD_PX + 1.),
+                    )),
             )
         });
         // What there is instead of a whole answer looks as what there is instead of a whole page does.
@@ -1247,14 +1255,14 @@ impl ChipLook {
             .aria_label(SharedString::from(label))
             .h(px(CHIP_PX))
             .max_w(px(widest.min(self.most)))
-            .min_w(px(CHIP_NARROW_PX))
+            .min_w(px(CHIP_NARROW_PX.min(self.most)))
             // It writes over no other one.
             .overflow_hidden()
             .flex()
             .flex_row()
             .items_center()
             .gap(px(5.))
-            .px(px(9.))
+            .px(px(CHIP_PAD_PX))
             .rounded(px(CHIP_PX / 2.))
             .border_1()
             .border_color(line)
@@ -1358,7 +1366,9 @@ fn render_chip(
         .children((chip.state == ChipState::Locked).then(shield))
         // What else is on it has its room before the next chip has any: the row is scrolled.
         .when(chip.service.is_some() || state.is_some(), |d| d.flex_none())
-        .when(chip.apart.is_some(), |d| d.min_w(px(CHIP_APART_PX)))
+        .when(chip.apart.is_some(), |d| {
+            d.min_w(px(CHIP_APART_PX.min(look.most)))
+        })
         // Several of these can have one title, so this is not cut.
         .children(service.map(|service| part("chip-service", service).flex_none()))
         .children(is_named.then(|| {

@@ -1990,6 +1990,41 @@ fn pages_of_one_name_have_chips_of_their_own() {
             ("hats", "")
         ])
     );
+    // Nor has it the room when its letters are wide, or of another alphabet, however few they are.
+    for last in ["WWWWW", "\u{fdfd}"] {
+        let (one, other) = ("a-very-long-way/1", format!("a-very-long-way/{last}"));
+        assert_eq!(
+            names(&[&format!("/{one}"), &format!("/{other}"), "/hats"]),
+            of([(one, "· 1"), (&other, "· 2"), ("hats", "")])
+        );
+    }
+    // A sign that is the last of what is left of a title does not show.
+    assert_eq!(
+        names(&["/c++-a-reference", "/c--a-reference", "/hats"]),
+        of([
+            ("c++-a-reference", "· 1"),
+            ("c--a-reference", "· 2"),
+            ("hats", "")
+        ])
+    );
+}
+
+/// Where the browser says something in a chip it can be that nothing of the title shows.
+#[test]
+fn chips_with_no_room_for_a_title_are_told_apart_without_it() {
+    let mut w = Asking::new();
+    let [hats, coats, _] = ["/hats", "/coats", "/gloves"].map(|path| w.page(path, "a felt one"));
+    let talk = w.talk(ProviderId::ChatGpt);
+    let apart = |w: &Asking| {
+        let chips = w.tabs.chips(talk, &[]).into_iter();
+        chips.map(|chip| chip.apart).collect::<Vec<_>>()
+    };
+    assert_eq!(apart(&w), [None, None, None]);
+    w.go(StageMove::ToggleLock(hats));
+    assert_eq!(apart(&w), [None, None, None], "only one is without");
+    w.go(StageMove::ToggleLock(coats));
+    let [hats, coats] = ["/hats", "/coats"].map(|end| Some(end.to_owned()));
+    assert_eq!(apart(&w), [hats, coats, None]);
 }
 
 #[test]
