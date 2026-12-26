@@ -674,11 +674,11 @@ what only the user is to see. Tabs of one desk with the same title have the last
 
 ### Tips
 
-Every button of the browser that shows only a sign, a tab and a desk say what they are while the pointer rests
-on them: after half a second, and at once on the next one while the pointer goes along them. A button with a
-word on it has no tip. A press, a key, a turn of the wheel, an overlay that opens, a drag and another window
-that comes to the front send the tip away, and it comes back only once the pointer was elsewhere. Which one
-shows is `rweb_browser::tips::ButtonTips`'s to say, and nothing of it moves or fades.
+Every button of the browser that shows only a sign, the badge, a tab and a desk say what they are while the
+pointer rests on them: after half a second, and at once on the next one while the pointer goes along them. A
+button whose word says all has no tip. A press, a key, a turn of the wheel, an overlay that opens, a drag and
+another window that comes to the front send the tip away, and it comes back only once the pointer was
+elsewhere. Which one shows is `rweb_browser::tips::ButtonTips`'s to say, and nothing of it moves or fades.
 These are not the [tooltips](#page-controls) of a page, which are the page's words and lie over it.
 
 - **What it says** is what the button is called for who cannot see it, and nobody is told of it a second
