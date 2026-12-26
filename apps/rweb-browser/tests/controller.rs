@@ -18,10 +18,12 @@ use rweb::doc::{DocBlock, Document, InlineSpan};
 use rweb::scene::{Camera3d, Model3d, Scene3dDesc, wire};
 use rweb_browser::address::{Address, Security};
 use rweb_browser::embedder::{BrowserEmbedder, ServiceRequest};
+use rweb_browser::history::LeftAt;
 use rweb_browser::site_icon::site_of;
 use rweb_browser::tab::PageOutput;
 use rweb_browser::tab::{BrowserTab, LoadState, Nav, PageView, Slot};
 use rweb_browser::tabs::Tabs;
+use rweb_browser::text_size::TextSize;
 use rweb_browser::trouble::{Trouble, Wait, is_not_secure};
 use rweb_browser::urlbar::{Label, Progress, Typing, TypingEvent, UrlBar};
 use rweb_flow::fenwick::ScrollAnchor;
@@ -322,6 +324,18 @@ fn links_and_navigator_go_across_origins_with_one_history() {
     assert_eq!(status(&mut s.tab), "idle");
 }
 
+/// Where the reader of a page was.
+fn left() -> LeftAt {
+    LeftAt {
+        anchor: ScrollAnchor {
+            block: 1,
+            offset: Lu::whole_px(30),
+        },
+        text_size: TextSize::NORMAL.larger(),
+        spot: None,
+    }
+}
+
 #[test]
 fn back_and_forward_restore_the_page_and_its_scroll_position() {
     let mut s = setup();
@@ -331,12 +345,9 @@ fn back_and_forward_restore_the_page_and_its_scroll_position() {
     let PageView::Page { page: a_page, .. } = s.tab.render() else {
         panic!()
     };
-    let anchor = ScrollAnchor {
-        block: 1,
-        offset: Lu::whole_px(30),
-    };
     // The window records the scroll before it leaves the page.
-    s.tab.note_scroll(a_page, anchor);
+    let left = left();
+    s.tab.note_scroll(a_page, left.clone());
     step(&mut s.tab, |t| t.follow_link("/b").unwrap());
     let PageView::Page { page: b_page, .. } = s.tab.render() else {
         panic!()
@@ -353,7 +364,7 @@ fn back_and_forward_restore_the_page_and_its_scroll_position() {
     step(&mut s.tab, |t| t.back().unwrap());
     assert_eq!(requests(&s.server), before);
     assert_eq!(title(&mut s.tab), "A");
-    assert_eq!(s.tab.take_scroll_restore(a_page), Some(anchor));
+    assert_eq!(s.tab.take_scroll_restore(a_page), Some(left));
     assert_eq!(s.tab.take_scroll_restore(a_page), None, "taken once");
     let PageView::Page { page, .. } = s.tab.render() else {
         panic!()
@@ -383,15 +394,12 @@ fn a_page_left_before_its_load_was_wound_up_keeps_its_scroll_position() {
     let PageView::Page { page, .. } = s.tab.render() else {
         panic!()
     };
-    let anchor = ScrollAnchor {
-        block: 1,
-        offset: Lu::whole_px(30),
-    };
-    s.tab.note_scroll(page, anchor);
+    let left = left();
+    s.tab.note_scroll(page, left.clone());
     step(&mut s.tab, |t| t.follow_link("/b").unwrap());
     step(&mut s.tab, |t| t.back().unwrap());
     assert_eq!(title(&mut s.tab), "A");
-    assert_eq!(s.tab.take_scroll_restore(page), Some(anchor));
+    assert_eq!(s.tab.take_scroll_restore(page), Some(left));
 }
 
 #[test]

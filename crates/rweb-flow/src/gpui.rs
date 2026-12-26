@@ -36,8 +36,8 @@
 //!
 //! # Assistive technology
 //!
-//! The view is a [`Document`](accesskit::Role::Document) with the text of each block in view and,
-//! after that, the block's links in view. The one with the ring is its active descendant, and a click
+//! The view is a [`Document`](accesskit::Role::Document), called what its embedder calls it
+//! ([`DocumentFlow::set_name`]), with the text of each block in view and, after that, the block's links in view. The one with the ring is its active descendant, and a click
 //! on one by assistive technology follows it.
 //!
 //! # Selecting past the edges
@@ -50,7 +50,7 @@
 
 mod text;
 
-pub use text::{HEADING_SCALE, TextView, TextViews};
+pub use text::{HEADING_SCALE, LaidText, TextView, TextViews};
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -65,7 +65,7 @@ use gpui_kit::{
     InspectorElementId, InteractiveElement as _, IntoElement, KeyBinding,
     KeyBindingContextPredicate, KeystrokeEvent, LayoutId, Modifiers, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render, RenderImage, Rgba,
-    ScrollEvent, StatefulInteractiveElement as _, Style, Styled as _, Subscription,
+    ScrollEvent, SharedString, StatefulInteractiveElement as _, Style, Styled as _, Subscription,
     TestSupportExt as _, TextRun, Window, WindowTextSystem, actions, div, fill, point, px, size,
 };
 use rweb::doc::{DocBlock, Document};
@@ -370,6 +370,9 @@ pub enum DragState {
     PressedLink {
         /// The link.
         href: String,
+        /// The place in the text that was pressed: a drag selects from there, also when the text was laid
+        /// out anew meanwhile.
+        pos: DocPos,
         /// Where it was pressed (view coordinates).
         origin: Point<Pixels>,
     },
@@ -391,6 +394,8 @@ pub enum DragState {
 pub struct DocumentFlow {
     flow: Flow<GpuiShaper>,
     focus: FocusHandle,
+    /// What it is called to assistive technology.
+    name: SharedString,
     drag: DragState,
     /// The link under the pointer, as last sent in [`DocumentFlowEvent::LinkHovered`].
     hovered: Option<String>,
@@ -438,6 +443,7 @@ impl DocumentFlow {
         Self {
             flow: Flow::new(GpuiShaper::new(window), theme),
             focus,
+            name: "Document".into(),
             drag: DragState::Idle,
             hovered: None,
             images: HashMap::new(),
@@ -447,6 +453,15 @@ impl DocumentFlow {
             shown_at: None,
             followed: false,
             _subscriptions: subscriptions,
+        }
+    }
+
+    /// Has assistive technology call the view `name`, for "Document" says nothing of what is in it.
+    pub fn set_name(&mut self, name: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let name = name.into();
+        if self.name != name {
+            self.name = name;
+            cx.notify();
         }
     }
 
@@ -465,10 +480,16 @@ impl DocumentFlow {
         &self.drag
     }
 
-    /// Changes the theme.
+    /// Changes the theme, for other colours or another size of the text ([`Theme::scaled`]): the reader
+    /// stays where they are, with all they do in the document ([`Flow::set_theme`]). The theme there is
+    /// already asks for no frame, so an embedder may say with every one which it is to be.
     pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
-        self.flow.set_theme(theme);
-        cx.notify();
+        if theme != *self.flow.theme() {
+            self.flow.set_theme(theme);
+            // It was a place in the lines of the theme before. The reader is at the same line of the text.
+            self.shown_at = None;
+            cx.notify();
+        }
     }
 
     /// Shows `doc`; unchanged blocks keep their layout. A no-op for the same document.
@@ -738,9 +759,9 @@ impl DocumentFlow {
     /// the place is even past the end of its block. Or there is too little below it, in a document that is
     /// still arriving. So the view is held to that place: in every frame it is found again from `anchor`, as
     /// near as it can be, and not from where the frame before had it. That ends when the reader scrolls, when
-    /// the embedder says so ([`DocumentFlow::stay`]), with another document, and, while the place is not at the
-    /// top of the view, when the reader goes to a link or a match or presses in the text: nothing moves away
-    /// under their hand.
+    /// the embedder says so ([`DocumentFlow::stay`]), with another document or theme, and, while the place is not
+    /// at the top of the view, when the reader goes to a link or a match or presses in the text: nothing moves
+    /// away under their hand.
     pub fn show_at(&mut self, anchor: ScrollAnchor, cx: &mut Context<Self>) {
         self.reveal(anchor);
         self.shown_at = Some((anchor, self.flow.anchor()));
@@ -794,6 +815,7 @@ impl DocumentFlow {
         } else if let (Some(href), Granularity::Character) = (hit.link, granularity) {
             self.drag = DragState::PressedLink {
                 href,
+                pos: hit.pos,
                 origin: local,
             };
             self.flow.clear_selection();
@@ -808,15 +830,12 @@ impl DocumentFlow {
     fn mouse_drag(&mut self, local: Point<Pixels>, cx: &mut Context<Self>) {
         match &self.drag {
             DragState::Idle | DragState::PressedMiddle { .. } => return,
-            DragState::PressedLink { origin, .. } => {
+            DragState::PressedLink { pos, origin, .. } => {
                 let d = local - *origin;
                 if f32::from(d.x).abs() < DRAG_SLOP && f32::from(d.y).abs() < DRAG_SLOP {
                     return;
                 }
-                let origin = *origin;
-                if let Some(hit) = self.flow.hit_test(lu(origin.x), lu(origin.y)) {
-                    self.flow.begin_selection(hit.pos, Granularity::Character);
-                }
+                self.flow.begin_selection(*pos, Granularity::Character);
             }
             DragState::Selecting { .. } => {}
         }
@@ -954,6 +973,7 @@ impl Render for DocumentFlow {
             .id("document-flow")
             .test_support()
             .role(accesskit::Role::Document)
+            .aria_label(self.name.clone())
             .a11y_synthetic_children(move |builder| of_frame.borrow_mut().push(builder))
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)

@@ -30,7 +30,7 @@ use rweb_webview::scripted::ScriptedFactory;
 
 use crate::service::{CHAT_END, KEY, Keys, NoKeys, Part, Service, chat};
 
-use super::bar::{click_at, double_click_at, tab_to};
+use super::bar::{click_at, double_click_at, on_pill, tab_to};
 use super::commands::{act, resize, rows};
 use super::find::{marks, query};
 use super::keyboard::ring;
@@ -766,14 +766,35 @@ async fn an_answer_goes_on_on_another_desk(cx: &mut TestAppContext) {
             let tabs = w.tabs();
             (tabs.meanwhile(tab), tabs.desks().is_on_screen(tab))
         });
-        assert_eq!(meanwhile, (!shows).then_some(Meanwhile::Loads), "{away:?}");
+        assert_eq!(
+            meanwhile,
+            (!shows).then_some(Meanwhile::Answers),
+            "{away:?}"
+        );
         stage(&h, cx, back);
         assert!(said(&h, cx, tab).ends_with(&text), "{away:?}");
         assert_eq!(active(&h, cx), tab);
     }
+    // It ends in the bar, which says so until it was on screen, on any desk.
+    let bar = |h: &Harness, cx: &mut TestAppContext| {
+        let says = on_pill(h, cx, tab, "pill-dot");
+        (h.update(cx, |w, _| w.tabs().meanwhile(tab)), says)
+    };
+    stage(&h, cx, StageMove::DockToBar(tab));
+    let answers = (Some(Meanwhile::Answers), Some("Answering".to_owned()));
+    assert_eq!(bar(&h, cx), answers);
     part.send(CHAT_END);
-    h.until(cx, "its end", |w, _| !w.active().answering()).await;
+    h.until(cx, "its end", |w, _| {
+        !w.tabs().tab(tab).unwrap().answering()
+    })
+    .await;
     assert_eq!(service.asked().len(), 1);
+    let says = "Answered since you saw it".to_owned();
+    assert_eq!(bar(&h, cx), (Some(Meanwhile::Answered), Some(says)));
+    for go in [StageMove::Solo(tab), StageMove::DockToBar(tab)] {
+        stage(&h, cx, go);
+        assert_eq!(bar(&h, cx), (None, None));
+    }
 }
 
 #[gpui_kit::test]
@@ -2565,6 +2586,52 @@ async fn a_link_of_an_answer_that_is_another_by_now_says_so_before_it_opens(
     turns(&h, cx, px(200.));
     press_at(&h, cx, one);
     assert_eq!(opened_from(&h, cx, tab).as_deref(), Some(there));
+}
+
+/// A low square has no room for where a link leads, so who has the ring on one cannot have read that.
+#[gpui_kit::test]
+async fn a_link_with_the_ring_opens_nothing_where_its_address_has_no_room(cx: &mut TestAppContext) {
+    let named = "See [the bank](https://bank.test/).";
+    let (h, server, _service, tab, _part) = with_links(cx, named).await;
+    resize(&h, cx, 1000., 120.);
+    stage(&h, cx, StageMove::Solo(tab));
+    click_row(&h, cx, tab, "question");
+    let view = h.update(cx, |w, _| w.document_of(tab).cloned()).unwrap();
+    let link = |h: &Harness, cx: &mut TestAppContext| {
+        drawn(h, cx);
+        view.read_with(cx, |d, _| d.keyboard_link_target().map(str::to_owned))
+    };
+    for _ in 0..2 {
+        h.press(cx, "shift-tab", 1);
+    }
+    for _ in 0..12 {
+        if link(&h, cx).is_none() {
+            h.press(cx, "tab", 1);
+        }
+    }
+    assert_eq!(link(&h, cx).as_deref(), Some("https://bank.test/"));
+    let shows = |h: &Harness, cx: &mut TestAppContext| {
+        in_square(h, cx, tab, |s, _| {
+            let square = s.find("footer").bounds();
+            s.try_find("link-leads")
+                .is_some_and(|says| says.visible() && square.contains(&says.bounds().center()))
+        })
+    };
+    assert!(!shows(&h, cx));
+    let before = server.requests.borrow().len();
+    h.press(cx, "enter", 1);
+    assert_eq!(opened_from(&h, cx, tab), None);
+    assert_eq!(server.requests.borrow().len(), before);
+    // Where there is room it is said, and opens then.
+    resize(&h, cx, 1000., 700.);
+    assert_eq!(link(&h, cx).as_deref(), Some("https://bank.test/"));
+    assert!(shows(&h, cx));
+    h.press(cx, "enter", 1);
+    drawn(&h, cx);
+    assert_eq!(
+        opened_from(&h, cx, tab).as_deref(),
+        Some("https://bank.test/")
+    );
 }
 
 #[gpui_kit::test]
@@ -5752,6 +5819,38 @@ async fn what_a_chip_says_stays_in_it_however_narrow_the_square_is(cx: &mut Test
     assert!(on_screen(&h, cx).contains(&one));
 }
 
+/// The host in it gives way to what the browser says, for that is what the user has to know.
+#[gpui_kit::test]
+async fn what_the_browser_says_in_a_chip_is_whole_beside_a_long_host(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(Keys));
+    resize(&h, cx, 1400., 900.);
+    let far = "https://a-long-name-of-a-host.test";
+    let page = document(&h, cx, &server, "/hats", &["A felt hat."]).await;
+    let mut wide = Vec::new();
+    for origin in [ORIGIN, far] {
+        server.answer_url(
+            &format!("{origin}/hats"),
+            lines("/hats", &["A felt hat."], &[]),
+        );
+        h.update(cx, |w, cx| w.open_address(origin, "/hats", cx));
+        h.ready(cx).await;
+        let tab = talk(&h, cx, ProviderId::ChatGpt);
+        asks(&h, cx, &service, tab, "Which hats are there?", "Felt ones.").await;
+        stage(&h, cx, StageMove::ToggleLock(page));
+        drawn(&h, cx);
+        wide.push(in_square(&h, cx, tab, |s, _| {
+            let state = s.within(("chip", page)).find("chip-state");
+            assert_eq!(state.label(), Some("locked, but ChatGPT has it"));
+            state.bounds().size.width
+        }));
+        stage(&h, cx, StageMove::Close(tab));
+        stage(&h, cx, StageMove::ToggleLock(page));
+        assert_eq!(active(&h, cx), page);
+    }
+    assert_eq!(wide[0], wide[1]);
+}
+
 #[gpui_kit::test]
 async fn squares_that_were_asked_the_same_are_told_apart(cx: &mut TestAppContext) {
     use ProviderId::{ChatGpt, Claude, Local};
@@ -5856,6 +5955,14 @@ async fn a_badge_says_what_the_chips_of_its_square_do(cx: &mut TestAppContext) {
         let about = h.frame(cx, |w, _| w.find("engine-info").label().map(str::to_owned));
         assert!(about.as_ref().unwrap().contains(by), "{about:?}");
         h.press(cx, "escape", 1);
+        // The developer tools are about the active square, and say why an answer did not come.
+        stage(&h, cx, StageMove::Focus(tab));
+        h.press(cx, "secondary-alt-i", 1);
+        let about = h.frame(cx, |w, _| {
+            w.find("devtools-host").label().map(str::to_owned)
+        });
+        assert_eq!(about, Some(format!("Conversation with {by}")));
+        h.press(cx, "secondary-alt-i", 1);
     }
 }
 

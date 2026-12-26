@@ -89,7 +89,7 @@ impl BrowserWindow {
             // The tab may be in another one since that was drawn, whose pages have the same numbers.
             let is_there = self.tabs.tab(tab)?.loads_in() == Some(runtime_tab);
             // A scene is not scrolled.
-            (is_there && ui.scene.is_none()).then(|| (page, ui.anchor(cx)))
+            (is_there && ui.scene.is_none()).then(|| (page, ui.place(cx)))
         })
     }
 

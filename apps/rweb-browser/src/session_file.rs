@@ -407,6 +407,7 @@ mod tests {
                 tabs: vec![DescribedTab {
                     holds,
                     locked: false,
+                    text_size: crate::text_size::TextSize::NORMAL,
                     leaves_out: Arc::default(),
                     text_of: Vec::new(),
                 }],

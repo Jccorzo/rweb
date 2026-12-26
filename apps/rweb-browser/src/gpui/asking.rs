@@ -88,6 +88,7 @@ use crate::providers::ProviderId;
 use crate::synthesis::{ContextRefused, Selected};
 use crate::tab::{BrowserTab, shown_title};
 use crate::tabs::{Chip, ChipState, Has, NotLaunched};
+use crate::text_size::TextSize;
 use crate::web::TabKey;
 
 /// How high the footer of a conversation is at the least, in pixels: its field is in it, with the line that is
@@ -138,6 +139,9 @@ const HOST_OPACITY: f32 = 0.65;
 /// So much that the other loses nothing by it, for with a hair less than it needs it is cut.
 const GIVES_WAY: f32 = 1e9;
 
+/// The same of the host in a chip, which gives way after the title.
+const HOST_GIVES_WAY: f32 = 1e4;
+
 /// The most bytes of a selection that is read to see what can be done with it. Of a longer one that is
 /// known, for nobody looks for that much, and it would be read in each frame.
 const MAX_MEASURED_BYTES: usize = 8 * 1024;
@@ -157,6 +161,15 @@ pub(super) struct Talk {
     left_at: ScrollAnchor,
     /// How large its square was then.
     square: (f32, f32),
+}
+
+impl Talk {
+    /// The place the reader is at was `was` and is `now`, though they did not move: the text has another size.
+    pub(super) fn laid_out_anew(&mut self, was: ScrollAnchor, now: ScrollAnchor) {
+        if self.left_at == was {
+            self.left_at = now;
+        }
+    }
 }
 
 /// The field for the next question of a conversation, and what the chips over it are drawn with.
@@ -385,7 +398,8 @@ impl BrowserWindow {
     }
 
     /// The button that asks the last question in tab `id` again was pressed. It is where the one is that
-    /// stops an answer: a press right after that ended was meant for the other.
+    /// stops an answer: a press right after that ended was meant for the other, and so was the second click of
+    /// a double click, whatever the first one was on.
     pub(super) fn again_pressed(
         &mut self,
         id: TabKey,
@@ -393,6 +407,9 @@ impl BrowserWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if goes_on(event) {
+            return;
+        }
         let now = cx.background_executor().now();
         let question = self.ui.get(&id).and_then(|ui| ui.question.as_ref());
         let is_meant = |question: &Question| question.offers.is_meant(&Act::TryAgain, now);
@@ -740,7 +757,9 @@ impl BrowserWindow {
         let refused = kept.or(said).filter(|why| !stands.says_why(why));
         let refused = refused.map(AskRefused::says);
         let link = self.link_to_follow(id, window, cx);
-        question.told.replace(link.clone());
+        // A low square has no row for it.
+        let is_said = |_: &_| question.below.get().has_goes;
+        question.told.replace(link.clone().filter(is_said));
         let line = |id: &'static str, text: String| {
             let text = SharedString::from(text);
             // Where it goes stands out from the rest.
@@ -1120,13 +1139,17 @@ impl BrowserWindow {
         }
     }
 
-    /// The document view of tab `id`, and over it what is offered for the selection in it.
+    /// The document view of tab `id`, by the title of what that shows, and over it what is offered for the
+    /// selection in it.
     pub(super) fn with_offer(
         &self,
         id: TabKey,
         document: Entity<DocumentFlow>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if let Some(tab) = self.tabs.tab(id) {
+            document.update(cx, |d, cx| d.set_name(tab.content_title(), cx));
+        }
         let offer = self.offer(id, cx).map(|offer| OverText {
             document: document.clone(),
             at: At::Selection {
@@ -1143,6 +1166,7 @@ impl BrowserWindow {
     pub(super) fn render_talk(&mut self, id: TabKey, cx: &mut Context<Self>) -> AnyElement {
         let square = self.layout.rects.get(&id);
         let square = square.map_or((0.0, 0.0), |rect| (rect.w, rect.h));
+        let size = self.text_size(id);
         let Some(ui) = self.ui.get_mut(&id) else {
             return div().into_any_element();
         };
@@ -1167,13 +1191,13 @@ impl BrowserWindow {
             document: document.clone(),
             view: self.with_offer(id, document.clone(), cx),
         };
-        let (w, h) = offer::MARK_PX;
+        let (w, h) = offer::mark_px(size);
         let mark = div().id("answer-goes-on").test_support();
         // On paper, as the page is.
         let mark = mark.w(px(w)).h(px(h)).bg(on_paper().faint);
         let mark = comes.then(|| OverText {
             document: document.clone(),
-            at: At::End,
+            at: At::End(size),
             content: mark.into_any_element(),
         });
         // What the view leaves empty is of the page all the same: only what it did not take comes here.
@@ -1388,8 +1412,8 @@ impl ChipLook {
 
     /// Something the browser says in a chip. It begins with what matters most.
     fn state(&self, says: String) -> impl IntoElement + use<> {
-        // It is cut only where there is no title left beside it.
-        part("chip-state", says).italic()
+        // It is cut only where there is no title left beside it, and no host.
+        part("chip-state", says).flex_shrink(1.).italic()
     }
 
     /// The host of what a chip is about. It is fainter than the title, whatever is behind both, and there also
@@ -1397,7 +1421,8 @@ impl ChipLook {
     fn host(&self, host: Option<String>) -> Option<impl IntoElement + use<>> {
         let host = part("chip-host", host?).max_w(px(HOST_WIDE_PX));
         // The end of a host says whose it is, and anyone can choose how theirs begins.
-        Some(host.text_ellipsis_start().opacity(HOST_OPACITY))
+        let host = host.text_ellipsis_start().opacity(HOST_OPACITY);
+        Some(host.flex_shrink(HOST_GIVES_WAY))
     }
 
     /// The same of a page that is called nothing else: all of the chip is for that.
@@ -1722,8 +1747,8 @@ enum At {
         /// Where the button of the pointer was let go last, in the window.
         released: Option<gpui_kit::Point<Pixels>>,
     },
-    /// Behind the last letter, as [`offer::mark`] says.
-    End,
+    /// Behind the last letter of a text of this size, as [`offer::mark`] says.
+    End(TextSize),
 }
 
 impl OverText {
@@ -1754,8 +1779,8 @@ impl OverText {
     }
 
     /// Where the mark behind the last letter goes when the document is at `at`, while that letter is in view.
-    fn end(&self, at: gpui_kit::Point<Pixels>, cx: &mut App) -> Option<(f32, f32)> {
-        let (x, y) = (self.document).update(cx, |d, _| offer::mark(d.flow_mut()))?;
+    fn end(&self, at: gpui_kit::Point<Pixels>, size: TextSize, cx: &mut App) -> Option<(f32, f32)> {
+        let (x, y) = (self.document).update(cx, |d, _| offer::mark(d.flow_mut(), size))?;
         Some((f32::from(at.x) + x, f32::from(at.y) + y))
     }
 }
@@ -1823,7 +1848,7 @@ impl Element for OverText {
         // The document is before it, so it is laid out for this frame.
         let laid = window.layout_bounds(*content);
         let place = match self.at {
-            At::End => self.end(bounds.origin, cx),
+            At::End(size) => self.end(bounds.origin, size, cx),
             At::Selection { released } => {
                 let page = TileRect::new(
                     bounds.origin.x.into(),

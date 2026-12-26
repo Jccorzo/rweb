@@ -13,8 +13,8 @@
 //! square for each tab on screen ([`crate::desks::Desks::on_screen`]). In a square, from the top: its
 //! header, with as much as its width has room for ([`crate::header`]): back, forward, reload or stop, the
 //! engine's badge, how the page came, the address with the host in bold (of a conversation the badge of its
-//! service and its first question), how much find found in it, and what is done with the square (the lock, and
-//! of several alone, into the bar, away); while the user types an address, what Enter does with it; the
+//! service and its first question), how large its texts are where that is not as usual, how much find found in
+//! it, and what is done with the square (the lock, and of several alone, into the bar, away); while the user types an address, what Enter does with it; the
 //! permission prompt; what went wrong while a page still shows ([`crate::strip`]); what the page may do; the
 //! notice line; the page area; and below a conversation its footer. Where a square is low the page area gives
 //! way to those rows, then all but the prompt do, and that scrolls in what is left, with "Deny" in sight; and
@@ -139,9 +139,9 @@
 //! The shortcuts are bound from the one list of keys a page may not bind
 //! ([`rweb_view::vocab::RESERVED_KEYS`]), so an interactive page's own keys (`docs/VIEW.md`,
 //! section 17) are never one of them. The browser's keys that are not on it are ones no page can name (one
-//! with `alt`, a function key, control with Tab or with a key that scrolls), and are taken before any
-//! binding: a text field binds two of them on some platforms. A page's key counts only while the page
-//! has the focus, and does what a click on its node does. One key of the browser's is on no such list and
+//! with `alt`, a function key, plus, minus and equals, control with Tab or with a key that scrolls), and are
+//! taken before any binding: a text field binds two of them on some platforms. A page's key counts only
+//! while the page has the focus, and does what a click on its node does. One key of the browser's is on no such list and
 //! can be named, `secondary-k` for the composer: it is not bound, and the browser takes it only after the
 //! page did not.
 //!
@@ -193,8 +193,10 @@ mod smoke;
 mod stage;
 mod standing;
 mod stops;
+mod text_size;
 mod theme;
 mod tile;
+mod tips;
 mod tools;
 mod topbar;
 mod typed;
@@ -240,11 +242,14 @@ use crate::drag::StageDrag;
 use crate::embedder::BrowserEmbedder;
 use crate::find::PageFind;
 use crate::flight::{Flyer, StageMotion};
+use crate::history::{LeftAt, Place};
 use crate::layers::{Overlay, covers};
+use crate::page::PageFrame;
 use crate::press::Presses;
 use crate::scroll::Key;
 use crate::tab::{BrowserTab, Revision, Slot};
 use crate::tabs::Tabs;
+use crate::text_size::TextSize;
 use crate::urlbar::TypingEvent;
 use crate::web::{TabKey, WebSurfaces};
 
@@ -256,8 +261,8 @@ pub use keys::{
     AskAbout, AskSelection, Back, COMMANDS, CloseTab, Command, CompareAnswers, CopySelection, Cut,
     Dismiss, Find, FocusUrl, Forward, GoToPrompt, Group, KEY_CONTEXT, NewTab, NextPart, OnStage,
     PLAIN_KEYS, Paste, PlainKey, PreviousPart, Quit, Reload, ReopenTab, ScrollBack, ScrollOn,
-    SearchOrAsk, SearchSelection, SelectAll, SetLook, Stop, ToggleDevtools, ToggleEngineInfo,
-    ToggleMenu, ToggleShortcuts, init, menus, shortcut, shortcuts,
+    SearchOrAsk, SearchSelection, SelectAll, SetLook, SizeText, Stop, ToggleDevtools,
+    ToggleEngineInfo, ToggleMenu, ToggleShortcuts, init, menus, shortcut, shortcuts,
 };
 use overlays::{Held, Rows};
 pub use session::WRITE_LATER_AFTER;
@@ -267,6 +272,7 @@ use standing::Answer;
 use stops::Stops;
 use theme::Colors;
 pub use theme::Look;
+pub use tips::TipDrawn;
 pub use topbar::BarPlaces;
 
 /// A window's native web views, when its web view backend puts them in the window (macOS):
@@ -453,6 +459,8 @@ struct TabUi {
     /// Its pill in the bar.
     pill_focus: FocusHandle,
     document: Entity<DocumentFlow>,
+    /// How large the texts of that view are ([`TabUi::size_document`]).
+    document_size: TextSize,
     scene: Option<(TabId, Entity<Scene3dView>)>,
     /// What the tab showed when its page was last drawn: what a find in what is drawn is of.
     drawn: Option<Revision>,
@@ -487,7 +495,7 @@ struct TabUi {
     /// The place in the document gone back to whose block has not arrived yet: the view is held to it once
     /// that has ([`DocumentFlow::show_at`]), unless the user scrolls or goes to a link before. Moved by
     /// [`TabUi::show_document`].
-    awaited: Option<ScrollAnchor>,
+    awaited: Option<LeftAt>,
     /// Whether an earlier run of the browser left its page where it is shown.
     is_earlier: bool,
     /// How wide the window and its page area were when its page was last drawn ([`TabUi::fit`]).
@@ -538,15 +546,16 @@ impl TabUi {
     fn show_document(
         &mut self,
         output: PageOutput,
-        new_page: Option<Option<ScrollAnchor>>,
+        new_page: Option<Option<LeftAt>>,
         growing: bool,
         size: (f32, f32),
         cx: &mut App,
     ) {
+        let is_new = new_page.is_some();
         if let Some(restore) = new_page {
             self.awaited = restore;
         }
-        let awaited = &mut self.awaited;
+        let (awaited, text_size) = (&mut self.awaited, self.document_size);
         self.document.update(cx, |d, cx| {
             if d.flow().viewport_height() == Lu::ZERO {
                 // One that was never drawn does not know how long its lines are, and a place is in them.
@@ -560,7 +569,7 @@ impl TabUi {
                 // No text: each has a view of its own.
                 PageOutput::Scene(_) | PageOutput::Element(_) => return,
             }
-            if new_page.is_some() {
+            if is_new {
                 // No match of the page before is one of this, though both may have the same block.
                 d.find_to(None, cx);
                 // The keyboard begins at the top too, also where the page before had the same links.
@@ -570,8 +579,11 @@ impl TabUi {
                 *awaited = None;
             }
             let here = d.flow().block_count();
-            if let Some(anchor) = awaited.take_if(|a| a.block < here || !growing) {
-                d.show_at(anchor, cx);
+            if let Some(left) = awaited.take_if(|left| left.anchor.block < here || !growing) {
+                // It is a place in the lines there were at the size it was left at.
+                d.set_theme(theme::of_document(left.text_size), cx);
+                d.show_at(left.anchor, cx);
+                d.set_theme(theme::of_document(text_size), cx);
             }
         });
     }
@@ -593,14 +605,26 @@ impl TabUi {
         }
     }
 
-    /// Where the page shown is scrolled to, as its history entry keeps it. Of one that is on its way to the
-    /// place it was left at that is this place.
-    fn anchor(&self, cx: &App) -> ScrollAnchor {
-        match &self.scrolls {
-            Some(page) => page.anchor(),
-            None => match self.awaited {
-                Some(awaited) => awaited,
-                None => self.document.read(cx).place(),
+    /// Where the page shown is scrolled to, as far as that is kept when the browser quits. Of one that is on
+    /// its way to the place it was left at that is this place.
+    fn place(&self, cx: &App) -> Place {
+        match (&self.scrolls, &self.awaited) {
+            (Some(scrolls), _) => Place::Document(scrolls.anchor(), scrolls.text_size()),
+            (None, Some(awaited)) => Place::Document(awaited.anchor, awaited.text_size),
+            (None, None) => Place::Document(self.document.read(cx).place(), self.document_size),
+        }
+    }
+
+    /// Where the reader of the page shown is, as its history entry keeps it: `page`, if that is an
+    /// interactive one. Of a page on its way it is the same place.
+    fn left_at(&self, page: Option<&PageFrame>, cx: &App) -> LeftAt {
+        match (&self.scrolls, &self.awaited) {
+            (Some(scrolls), _) => scrolls.left_at(page),
+            (None, Some(awaited)) => awaited.clone(),
+            (None, None) => LeftAt {
+                anchor: self.document.read(cx).place(),
+                text_size: self.document_size,
+                spot: None,
             },
         }
     }
@@ -697,6 +721,8 @@ pub struct BrowserWindow {
     drag: StageDrag,
     /// What else is known of the pointer.
     pointer: gestures::Pointer,
+    /// The tips of the browser's buttons.
+    tips: tips::Tips,
     /// The browser's overlay that is open ([`BrowserWindow::set_overlay`]).
     overlay: Option<Overlay>,
     /// What holds all of that overlay. Another one has another.
@@ -794,6 +820,9 @@ impl BrowserWindow {
             w.down = None;
             if window.is_window_active() {
                 gpui_kit::base::apply_system_reduce_motion(cx);
+            } else {
+                // The user is elsewhere, wherever the pointer still is.
+                w.button_tip_sent_away(cx);
             }
         });
         let subscriptions = vec![
@@ -848,6 +877,7 @@ impl BrowserWindow {
             width: None,
             drag: StageDrag::default(),
             pointer: gestures::Pointer::default(),
+            tips: tips::Tips::default(),
             overlay: None,
             overlay_focus: cx.focus_handle(),
             held: None,
@@ -1073,6 +1103,12 @@ impl BrowserWindow {
         self.ui.values().find_map(of_page).or(of_browser)
     }
 
+    /// The text field of several lines that node `node` of the active tab's page is.
+    #[cfg(feature = "gpui-test")]
+    pub fn text_area(&self, node: rweb_view::NodeId) -> Option<Entity<TextareaState>> {
+        self.ui.get(&self.active_id())?.inputs.lines_of(node)
+    }
+
     /// The same for the field of the next question of a conversation, which has several lines.
     #[cfg(feature = "gpui-test")]
     pub fn question_with_focus(&self, window: &Window, cx: &App) -> Option<Entity<TextareaState>> {
@@ -1091,7 +1127,7 @@ impl BrowserWindow {
     }
 
     /// Where the active tab's interactive page is scrolled to, while it shows one: what its
-    /// history entry will keep.
+    /// history entry will keep, in the page's own lengths, whatever the size of its text is.
     pub fn page_scroll(&self) -> Option<ScrollAnchor> {
         self.page_scroll_of(self.active_id())
     }
@@ -1124,13 +1160,10 @@ impl BrowserWindow {
             let typed = cx.subscribe_in(&url, window, move |this, url, ev, window, cx| {
                 this.on_url_event(id, url, ev, window, cx)
             });
-            let document = cx.new(|cx| {
-                let theme = rweb_flow::Theme {
-                    max_content_width: Some(Lu::whole_px(theme::TEXT_COLUMN_PX)),
-                    ..Default::default()
-                };
-                DocumentFlow::with_theme(theme, window, cx)
-            });
+            // The first frame that shows it has it as large as the tab's texts are.
+            let document_size = TextSize::NORMAL;
+            let theme = theme::of_document(document_size);
+            let document = cx.new(|cx| DocumentFlow::with_theme(theme, window, cx));
             let read = cx.subscribe(
                 &document,
                 move |this, _, ev: &DocumentFlowEvent, cx| match ev {
@@ -1175,6 +1208,7 @@ impl BrowserWindow {
                     prompt_reached: None,
                     pill_focus: cx.focus_handle().tab_index(1),
                     document,
+                    document_size,
                     scene: None,
                     drawn: None,
                     shown: None,
@@ -1378,6 +1412,7 @@ impl Render for BrowserWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The one time of this frame.
         let now = self.clock(cx);
+        self.begin_tips(now);
         self.ensure_ui(window, cx);
         self.ensure_composer(window, cx);
         self.fit(window, cx);
@@ -1426,6 +1461,8 @@ impl BrowserWindow {
         // A tab on its way is over the squares, and under what the user opened or drags.
         let mut over = self.render_cards(now, window, cx);
         over.extend(self.render_overlay(window, cx));
+        // The buttons of that have tips too, and what is under it hears nothing of the pointer.
+        over.push(self.render_tip(now, window, cx));
         over.extend(self.render_drag(window));
         if self.motion.is_moving(now) {
             window.request_animation_frame();
@@ -1499,6 +1536,9 @@ impl BrowserWindow {
             }))
             .on_action(cx.listener(|this, a: &Find, window, cx| {
                 this.page_command(a, window, cx, Self::open_find)
+            }))
+            .on_action(cx.listener(|this, a: &SizeText, window, cx| {
+                this.page_command(a, window, cx, |this, _, cx| this.step_text_size(a.0, cx))
             }))
             .on_action(cx.listener(|this, a: &ToggleDevtools, window, cx| {
                 this.command(a, window, cx, Self::toggle_devtools)

@@ -587,16 +587,19 @@ the comparison and the devtools drawer are the window's.
 3. **Header.** One row, as high whatever it shows. Back, forward and reload, with stop in the place of reload
    while something loads: always there, fainter where they lead nowhere, and no stop of Tab then; the badge of
    the engine and the URL bar (a conversation has no history, and in the place of reload what asks its service
-   again); while find is open, how much it found in this square (`3 hits`, or `2 of 3`, or
-   that it was `not searched`); some room with nothing on it; the lock (nothing of a locked page goes to a
-   service); and, of several squares, a button that shows this one alone, one that puts it in the bar and one
+   again); some room with nothing on it; [how large the texts of its page are](#the-size-of-text) where that is
+   not as usual (`125%`), which a press undoes; while find is open, how much it found in this square (`3 hits`,
+   or `2 of 3`, or that it was `not searched`); the lock (nothing new of a locked page goes to a service, and
+   nothing new of a locked conversation to another one: its own service gets it with each question, and a
+   conversation that was told of either before keeps what it has); and, of several squares, a button that shows
+   this one alone, one that puts it in the bar and one
    that closes it. One square alone has the bar for that. Of several squares the active one has the header
    that is easiest to read. In a narrow one parts are left out, one after the other
    (`rweb_browser::header::HeaderRoom`): the button for the bar, that for the square alone, the room, the
    button that closes it, the path, forward, how the connection is protected, back with reload, and last the
    button that stops a load. That of a [conversation](#a-conversation) has its first question in the place of
-   the address. What find found has the room of the path, where that is enough for it, and none of the host's:
-   else it is left out. The badge, the host as far as it goes, and the lock are always there. The second click
+   the address. The size of the text and what find found have the room of the path, where that is enough for
+   them, and none of the host's: else the one behind is left out, and then the other. The badge, the host as far as it goes, and the lock are always there. The second click
    of a double click on reload does not stop the load that the first one started.
 4. **URL bar.** Shows which engine shows the page, or which service a conversation is with (a badge: `Rust`,
    `HTML` or the name of the service), a word or two for how the page
@@ -651,22 +654,23 @@ the comparison and the devtools drawer are the window's.
    come first, then what a page had a say in, such as an address, without line ends or characters that turn
    text round, at most three lines of all of it (`rweb_browser::tab::said_in_a_row`).
 9. **Page area.** An empty tab has a button there that opens [the composer](#the-composer). Documents scroll,
-   their text in a column of at most 820 pixels, and so do conversations, each with the [field of its next
-   question](#reading-a-conversation-and-asking-on) below it; interactive pages are laid out in the area's
-   flow, and scroll when they are taller ([Scrolling](#scrolling)); scenes fill it. An interactive page's
-   renders arrive as view batches (a snapshot, then patches), which the tab applies to its tree
-   (`rweb_runtime::view::ViewReader`) within the format's limits; the window draws that tree, each node as one
-   function of its properties says (`page::draw`: a box with its `BoxStyle`, text, or, for an element the
-   browser does not know and has no fallback for, its children in its place; a property it does not know is
-   ignored; the controls as [Page controls](#page-controls) says). A click sends the clicked node's id back to
-   the page. A batch the tree refuses never changes what shows: the last good frame stays, with a row above it
-   saying so, and the tab reads as failed until a render draws again; a page past a limit on its first frame
-   shows the error page. While the page has failed since it last showed, the last good version stays with a
-   row above it saying what failed, also when that is a stream of another protocol major, which is refused at
-   its header (`PROTOCOL.md` section 6). Where there is no page, the browser says why in plain words ([Where
-   there is no page](#where-there-is-no-page)). An HTML page shows in a web view placed exactly over the area
-   (on macOS; elsewhere a page saying this build cannot show it); under the web view, and while it is hidden,
-   the area names the page's title and address.
+   their text in a column of at most 820 pixels at 100 percent ([The size of text](#the-size-of-text)), and so
+   do conversations, each with the [field of its next question](#reading-a-conversation-and-asking-on) below
+   it; interactive pages are laid out in the area's flow, and scroll when they are taller
+   ([Scrolling](#scrolling)); scenes fill it. An interactive page's renders arrive as view batches (a
+   snapshot, then patches), which the tab applies to its tree (`rweb_runtime::view::ViewReader`) within the
+   format's limits; the window draws that tree, each node as one function of its properties says
+   (`page::draw`: a box with its `BoxStyle`, text, or, for an element the browser does not know and has no
+   fallback for, its children in its place; a property it does not know is ignored; the controls as [Page
+   controls](#page-controls) says). A click sends the clicked node's id back to the page. A batch the tree
+   refuses never changes what shows: the last good frame stays, with a row above it saying so, and the tab
+   reads as failed until a render draws again; a page past a limit on its first frame shows the error page.
+   While the page has failed since it last showed, the last good version stays with a row above it saying what
+   failed, also when that is a stream of another protocol major, which is refused at its header (`PROTOCOL.md`
+   section 6). Where there is no page, the browser says why in plain words ([Where there is no
+   page](#where-there-is-no-page)). An HTML page shows in a web view placed exactly over the area (on macOS;
+   elsewhere a page saying this build cannot show it); under the web view, and while it is hidden, the area
+   names the page's title and address.
 10. **Comparison**, while several squares were asked the same: a strip, or, once it was opened, a panel with
     [what they answered](#comparing-answers).
 11. **Devtools drawer**, while open. It takes at most half of what the bar leaves of the window, and less
@@ -683,6 +687,35 @@ nothing, or nothing that can be seen, is called by the last two parts of its pat
 (`orders/42 · shop.example`), or by the host alone. Never by what stands behind a `?` or a `#`, which can hold
 what only the user is to see. Tabs of one desk with the same title have the last part of their path behind it
 (`Tabs::titles`).
+
+### Tips
+
+Every button of the browser that shows only a sign, the badge, a tab and a desk say what they are while the
+pointer rests on them: after half a second, and at once on the next one while the pointer goes along them. A
+button whose word says all has no tip; the one that says how large the texts are has, for it does not say that
+a press undoes that. A press, a key, a turn of the wheel, an overlay that opens, a drag and
+another window that comes to the front send the tip away, and it comes back only once the pointer was
+elsewhere. A turn of the wheel before it shows, or what glides on after one, only has the wait begin anew.
+Which one shows is `rweb_browser::tips::ButtonTips`'s to say, and nothing of it moves or fades.
+These are not the [tooltips](#page-controls) of a page, which are the page's words and lie over it.
+
+- **What it says** is what the button is called for who cannot see it, and nobody is told of it a second
+  time. The shield adds what the lock does: nothing new of a page goes to AI services then, and nothing new
+  of a conversation to others, while its own service gets it with each question. It adds nothing while
+  another lock holds the square back whatever its own is (`Tabs::is_held_back`): that of a square the
+  conversation was told of, or of the one a passage is from whose results it shows. A desk adds how many tabs
+  it has. A tab says the title of its page, of a very long one the beginning, and then the address, whose
+  origin is always there to be read: a long path gives way first and then the title, and a host too long for
+  all of the room is cut at its beginning. A page without a title of its own is called by its address, which
+  is said once.
+- **The key** of a command stands after that where it does the same as a click there: on a button of the
+  active square, and of the stage where its move is the very one of the button. The button that closes a
+  square is called by its key too, which closes the active one: the tip has it on that alone.
+- **Where** (`tips::Room`): never over a page, where a web view would be over it. Below a bar at the top it
+  lies in the row that is there, that of find or the headers. Below the stage and in a rail it stays in the
+  bar, and that of a button in a header, in the row of find, beside a notice or in the first row of the
+  devtools drawer stays in that row, over what else is there. That of a sign in an overlay stays in the
+  overlay, under which no web view shows. The pointer goes through it.
 
 ### Where there is no page
 
@@ -763,9 +796,9 @@ late, changes nothing, whichever engine either went to.
 
 `secondary-shift-t`, or "Reopen Closed Tab", has the tab again that was closed last, however it was
 closed, and then the one closed before it. The last ten are kept (module `closed`): of each its history,
-with the place in every page it was left at, or its conversation; whether it was locked, which squares it
-leaves out, its desk and its place in the bar. A tab that never went anywhere is not kept, nor is a
-conversation in which nothing was asked.
+with the place in every page it was left at, or its conversation; how large its text was, whether it was
+locked, which squares it leaves out, its desk and its place in the bar. A tab that never went anywhere is not
+kept, nor is a conversation in which nothing was asked.
 
 It is a new tab: its desk comes to the front, it is at its place in the bar, or as near to that as there
 is, and it shows beside the squares on the stage, or in the place of the only one. It is locked before
@@ -787,10 +820,10 @@ What is kept is in memory only and goes with the window: a tab that was closed i
 
 Started without an address, the browser has the desks and tabs again that were open when it was used last.
 They are as they were left: the desks and which is in front, the tabs of each in the order of the bar, the
-squares on its stage with their sizes, the active one, which tabs are locked, and which squares each leaves
-out. Of a tab its history is there, with the place in every page it was left at, so back and forward go
-where they went. A desk with a single tab has that on its stage. One that the user added is not there with
-nothing on it, unless it was in front.
+squares on its stage with their sizes, the active one, which tabs are locked, how large [the text of
+each](#the-size-of-text) is, and which squares each leaves out. Of a tab its history is there, with the place
+in every page it was left at, so back and forward go where they went. A desk with a single tab has that on its
+stage. One that the user added is not there with nothing on it, unless it was in front.
 
 - **What loads.** The squares of the desk in front, and in a narrow window only those that show. Every other
   tab waits, and loads when it is on screen for the first time; until then nothing is asked of its site. A
@@ -851,6 +884,62 @@ A start takes no longer for the tabs that wait: they are a history and a title, 
 nothing of a file, and trust nothing of a description: what does not fit is left out. A program that shows a
 `BrowserWindow` has none of this unless it gives the window a file (`BrowserWindow::with_session`).
 
+### The size of text
+
+"Larger Text" (`secondary-=` or `secondary-+`), "Smaller Text" (`secondary--`) and "Normal Size"
+(`secondary-0`) are for the page of the active tab, and are in the [menu](#commands) too. The steps are 50, 67,
+80, 90, 100, 110, 125, 150, 175 and 200 percent (module `text_size`). A header says it while it is not 100, with
+a button that has it back to that: "Text 125%, back to normal". In a header without room for a path, or where the
+host leaves none, the button is left out, and the command does the same.
+
+- **It is the tab's**, and not the page's: whatever address the tab goes to, back, forward, reload, in the bar
+  and on another desk it stays. A tab that was closed has it again when it is [reopened](#closed-tabs), and so
+  has each tab when [the browser starts again](#starting).
+- **A new tab** has the size of the one it is opened from: for a link, wherever that opens and however it was
+  opened, a result of a search or the source of an answer; for a passage that is looked for or asked about, the
+  same question to another service, and what is asked in its address field and opens beside it. Who needs larger
+  text in the one needs it there too. An empty tab, and one for what is asked for in
+  [the composer](#the-composer), or of several services at once, begins at 100. A tab that is there already
+  keeps the size it has: the next result of a search opens in that of the last one, and the composer goes to an
+  empty one.
+- **An HTML page** is shown larger or smaller by its web view, pictures and all. A web view that is made for the
+  tab later, for a reload or after it slept, is so from its first page on. Not every platform has web views
+  that can do that ([`WEBVIEW.md`](WEBVIEW.md#per-platform)): there the three commands are shown and cannot be
+  done now, and the header has no button. The tab keeps its size for the next page.
+- **A document**, and what is said in [a conversation](#a-conversation), has all its text, the room
+  around that and the column it stands in at the size (`FLOW.md`, "Another size of the text"). Its images have
+  the size they have, up to the width of the column.
+- **An interactive page** is the same page, larger or smaller, whether it runs as a guest or on its server:
+  each length it says of a node, its images and controls, and what the browser adds, the room in a button or
+  a tooltip, its dialogs, popovers and menus. A line that is there stays a pixel thick at the least. The
+  page is told nothing of it. `page::Draw::at` is the one place where its lengths become those of the
+  window. Of the toolkit's controls a few lengths are in pixels and stay: the line around a field
+  and its corners, and the switch, of which the nearest of its three sizes is taken. The corners of a checkbox are as round at every
+  size, so it gets no smaller than at 80 percent: it would be a circle then, as a radio button is. A field of
+  several lines that nobody is writing in is as far into its text as it was; where its lines break elsewhere
+  at the size, it is near that.
+- **A scene** stays as it is. What the browser says over it goes with the size. So does all that it says
+  [where there is no page](#where-there-is-no-page).
+- **The reader stays where they are.** The first line in view begins at the same height at the other size, or
+  the line that has its first letter then, for a long text breaks elsewhere. Where no line begins in view, as
+  in front of a picture that fills it, that part of the picture stays. That is so in a document, in a
+  conversation, whose answer is followed on as it comes, in an interactive page and in every scroll
+  container and dialog of it, also in one that is out of sight. What scrolls from side to side is as far
+  along as it was. What is at its top stays there. A container is not as much higher as its text is longer:
+  where the first line of the page is in one, the container has it in sight, whatever it has to scroll for
+  that. Several steps before the next frame are one, and a size that comes back shows what it showed. What is
+  selected, what find found and the hit it is at,
+  the link with the keyboard's ring, and a field with its caret and what is being composed in it are as they
+  were, and nothing scrolls for them.
+- **The history** keeps the size with the place in a page ([Scrolling](#scrolling)): a page that is gone
+  back to at another size begins with the line it was left at, or with that part of the picture.
+
+The browser's own rows, menus and fields stay as they are, and so does the bar at the side of a page. An arrow
+key and a wheel that turns by lines move an interactive page as far as ever, and a document or a conversation
+by a line of its text, at its size. `BrowserTab::text_size` says the size, and `BrowserTab::set_text_size` and
+`set_text_percent` change it, of which the last refuses what is none of the steps. A window's pages are drawn
+by `BrowserWindow::text_size`, and `BrowserWindow::set_text_size` is the way to change that of one.
+
 ### Scrolling
 
 An interactive page taller than the page area scrolls, up and down. Where it is scrolled to is the
@@ -873,7 +962,10 @@ browser's (`rweb_browser::scroll::Scrolls`): the page is not told, and cannot as
   it, in its history entry, as a document's is, or [starts the browser again](#starting). So it is when a
   page is loaded again of which only a part came, or whose program did not run. Any other visit begins at
   the top, and so does a whole page that is loaded again. In a page with long lists the place is a row and
-  not a number of pixels.
+  not a number of pixels. Its lengths are the page's own, those at 100 percent, and the entry has [the size of
+  the text](#the-size-of-text) too, with the line the page began with, or the part of a picture
+  (`history::LeftAt`): at another size that is where it begins again, if the page still has that text or
+  picture there. What the page says there is not in what is kept when the browser quits.
 - **A place that is not there yet** is waited for. The view is as near to it as it can be, and what is kept
   is the place and not where the view is meanwhile, so nothing is lost when the user leaves or quits then.
   An interactive page waits until the row it was left in was drawn, which can be higher than its list says,
@@ -1102,7 +1194,8 @@ be done (`StageRefused`), and then nothing changed. The window keeps no second c
   by nothing but the user: `Tabs::read_square` is what hands one square to another, or to what acts for the
   user, and it refuses (`ContextRefused::SquareLocked`). It refuses too what is not on screen, what the
   reading square was told not to read, and anything to a square that was closed meanwhile or whose desk is
-  not in front.
+  not in front. So nothing new of a locked square goes elsewhere. What a conversation was told of it before
+  stays there, and [its service gets that again](SECURITY.md#ai-services) with each question.
 - **A narrow window** (at most 740 pixels) shows the active square, or it and the next one, one above
   the other; a search result that would not show beside its search is active instead of it. The desk's
   splits stay as they were for when the window is wide again. A bar on the left or the right is at the
@@ -1171,11 +1264,11 @@ closed, web views shown and hidden, timers set, a search result loaded.
   little longer for them; assistive technology is told of all.
 - **What goes on in a tab** shows on its pill while it is not on screen, each by a form of its own: a large
   dot when its page asks for a permission, a `!` when its page did not come, a ring while it loads or the
-  service of its conversation answers, and a small dot when it came since it was last seen
-  (`Tabs::meanwhile`). The request waits, and nothing is granted. The dot of a desk has a ring around it while
-  a page there asks (`Tabs::asks_on`). A locked tab has a shield. The browser draws these after the title. The
-  title, and what stands before it, are all on a pill that a page or its site chooses, and no sign of the
-  browser's ever stands there.
+  service of its conversation answers, and a small dot when the page or the answer came since the tab was last
+  seen (`Tabs::meanwhile`). The request waits, and nothing is granted. The dot of a desk has a ring around it
+  while a page there asks (`Tabs::asks_on`). A locked tab has a shield. The browser draws these after the
+  title. The title, and what stands before it, are all on a pill that a page or its site chooses, and no sign
+  of the browser's ever stands there.
 - **The icon of a site** (module `site_icon`) stands before the title, 16 pixels a side, once it is there.
   Until then, and where a site has none, the first letter of its host stands there, so no title moves. The
   browser asks for `/favicon.ico` on the page's own origin when a page of it came and shows, after the images
@@ -1309,12 +1402,12 @@ closed, web views shown and hidden, timers set, a search result loaded.
   field of the empty tab. `shift-f10` opens the
   [menu](#the-menus-of-the-right-button) of the tab, and the keyboard is on the tab again after that, or on the
   next one if a row took it away; a row that shows the tab gives it to the page.
-- **For who cannot see it** every button has its role and its name, the desks and the tabs are two lists of
-  tabs, and what a page asks for is an alert that says it. A pill is called by the title of its tab alone;
-  that the tab is locked, and what goes on in it, is its description, in the browser's words. A menu
-  is one, with its rows, and what is on or off, as a chip or a service in the composer, is a check box. The
-  list has every tab of the desk, and one can be shown, or an answer given, from there also while it is
-  scrolled out of sight.
+- **For who cannot see it** every stop of Tab that is the browser's has its role and its name, which for a
+  document is its [title](#titles). The desks and the tabs are two lists of tabs, and what a page asks for is
+  an alert that says it. A pill is called by the title of its tab alone; that the tab is locked, and what goes
+  on in it, is its description, in the browser's words. A menu is one, with its rows, and what is on or off,
+  as a chip or a service in the composer, is a check box. The list has every tab of the desk, and one can be
+  shown, or an answer given, from there also while it is scrolled out of sight.
 
 ## Search and AI services
 
@@ -1451,10 +1544,10 @@ Stop, and Try again while `secondary-r` [does that](#how-a-conversation-stands).
 
 **Its requests.** Each question is one request, with everything said before: the questions with what went
 with them, and the answers. The answer is drawn as it comes. It goes on when its square is in the bar,
-behind another desk or locked, and its tab in the bar has a dot. It ends when it is stopped, when its tab or
-the window closes, and when another question is asked meanwhile: what had come of the answer stays then, as
-it does when it is stopped. What came of one that failed stays to be read, and is not sent again: the
-service is not told what it had said then. Nothing is asked again by itself.
+behind another desk or locked, and its tab in the bar shows that, and afterwards that it came. It ends when it
+is stopped, when its tab or the window closes, and when another question is asked meanwhile: what had come of
+the answer stays then, as it does when it is stopped. What came of one that failed stays to be read, and is
+not sent again: the service is not told what it had said then. Nothing is asked again by itself.
 
 The requests go over a network thread of their own (`rweb_browser::ai::network`), which starts with the
 first question: the native fetcher and its TLS, as for pages, but with no cookie jar. It waits up to five
@@ -1549,10 +1642,10 @@ how it stands, where the user can do nothing about that, then the chips, and las
 button for it. The field is always there. No row is drawn in part, and the keyboard comes to nothing in one
 that is not drawn. Of how it stands as many lines are there as there is room for beside the others.
 
-What a press on a chip changes is said below the field, and moves neither the chips nor the field: there is
-room for the longest that the line on who gets what can come to say, and all of that part stays as high as it
-is until the pointer has left what is below the conversation, the user types or asks, or the conversation leaves
-the stage.
+What a press on a chip changes is said below the field, and moves neither that nor the chip that was pressed:
+there is room for the longest that the line on who gets what can come to say, and all of that part stays as
+high as it is until the pointer has left what is below the conversation, the user types or asks, or the
+conversation leaves the stage.
 
 ### What goes with a question
 
@@ -1563,7 +1656,8 @@ Over the field is a chip for each of these squares, which says whether its text 
 A press has it go, or not any more (`Tabs::press_chip`). The second click of a double click never has one go:
 it can have come there since the first, as when a passage was taken out beside it. Then it does nothing to one
 that goes either. The chip of a page has its title, or the end of its path, and always its host, for a page can
-call itself anything: the title is cut before the host, and that at its beginning. Pages whose chips can look
+call itself anything: the title is cut before the host, and that at its beginning, where it is long. What the
+browser says in a chip is cut last. Pages whose chips can look
 the same where there is little room are told apart by the last part of their paths where that is short ("Order
 /42"), or by a number behind a dot, in the order of the squares. On that of another conversation its service
 stands before the question, as several can have been asked the same: "ChatGPT: When is high tide?", with the
@@ -1612,7 +1706,7 @@ conversation and the text of 2 squares." It is made of one count (`Tabs::goes`) 
 of. From the second question on everything said before goes again, with the text of the pages that went with
 it. Without a key it says "Nothing is sent while the key is missing."
 
-When the service has the text of a page from before of which nothing goes now, because its square is locked,
+When the service has the text of a page from before of which nothing new goes, because its square is locked,
 left out, not picked any more, in the bar, closed or at another page, a second line names it: "Claude has the
 text of shop.test/orders from before, and gets it again." It names three at most, and how many more there are,
 and a passage once its square is locked. Several that are called the same are counted: "the text of 2 pages at
@@ -1637,8 +1731,8 @@ buttons have no room.
   "Explain this passage", which is what that says then. It goes with that one question. A press on its chip
   takes it out, and another passage takes its place.
 - **"Search DuckDuckGo"** does look for the text at once, in a square beside. The user's own search is
-  called "Search" there. The results have the words of the passage, so nothing of them goes to a service
-  either while the square it is of is locked.
+  called "Search" there. The results have the words of the passage, so nothing new of them goes
+  elsewhere either while the square it is of is locked.
 
 The user picked the passage by selecting it, for a service on this computer as for one over the internet.
 The page around it does not go for that. The chip of the page and that of the passage have nothing to do
@@ -1742,7 +1836,7 @@ what the service needs first:
 - of any square, a conversation with each AI service beside it. Nothing is asked.
 
 Nothing goes before one is pressed. Of a locked square, and of a conversation that was told of one, the
-popover says "Locked: nothing of it goes to a service" and offers none of these. That is asked again when a
+popover says "Locked: nothing new of it goes elsewhere" and offers none of these. That is asked again when a
 button is pressed (`Tabs::go_elsewhere`), and so is whether the square still shows what was offered.
 
 ### Keys and configuration
@@ -1834,6 +1928,9 @@ marked.
   one do nothing. Of one page the first 100,000 are kept. Where there are as many there may be more, and
   a number that this is about has a `+`: it is that or more (`100000+ hits`; of a hit in a square after such
   a page, `100002+ of 100007+ hits · 2 squares`).
+- **In a narrow window** the field gives way to what the row says, and stays where it is while it is typed in as
+  long as that is no longer than a count of one page. What the row says is cut only once the field is as short
+  as it gets, and then at its end. The buttons are always there.
 - **What is read out.** A screen reader is told what the row says once the user has typed nothing for a
   second (`find::HitsTold`), and else as it changes. What a header says is there to be read and is not told.
 - **What was not searched.** Find sees neither into an HTML page nor into a 3D scene. The header of such a
@@ -1942,7 +2039,8 @@ from it, so a title and a key are said once:
   clicked and clicked with command or control held. The row of a command is a button. The sheet opens wherever the focus is, also in a
   dialog that keeps Tab, so every command is there for who uses the keyboard alone;
 - **the browser's menu**, which the last button of the bar opens: a few of the commands, always the same, in
-  the same places. It has "Reopen Closed Tab", "Find" and "Developer Tools"; "Make Squares Equal" and
+  the same places. It has "Reopen Closed Tab", "Find" and "Developer Tools"; "Larger Text", "Smaller Text" and
+  "Normal Size"; "Make Squares Equal" and
   "Compare the Answers", the one of them that cannot be done yet; the look that is not there now, a sign for
   each edge the bar can be at, and "New Desk"; and "Keyboard Shortcuts" and "Quit rweb". "Go to the Permission
   Prompt" stands above them while the page of the active square asks for something.
@@ -2027,6 +2125,9 @@ The others are about that tab.
 | `secondary-[`, `alt-left` | Back |
 | `secondary-]`, `alt-right` | Forward |
 | `secondary-l` | Open [the address field](#the-address-field), with all of the address selected |
+| `secondary-=`, `secondary-+` | [Larger text](#the-size-of-text), one step |
+| `secondary--` | Smaller text, one step |
+| `secondary-0` | The usual size of text again |
 | `secondary-f` | [Find](#find-and-copy) in every page on the stage |
 | `enter`, `shift-enter` | While typing in the find row: the next match, the previous one |
 | `enter`, `shift-enter` | While typing in the composer, or the next question of a conversation: ask, a new line |
@@ -2056,15 +2157,17 @@ and `space` presses a focused button, disclosure, checkbox or link, and a box th
 button of the browser's has the focus they scroll nothing; the arrows, `home`, `end` and `delete` are keys
 of the row of tabs while it has it ([above](#the-stage-in-the-window)).
 
-On a keyboard where a digit needs Shift, the key of a desk needs it too. A key that a second press undoes
+On a keyboard where a digit needs Shift, the key of a desk needs it too. Where plus is the key of the equals
+sign with Shift, that key makes text larger with it and without, and so does the plus of the pad with the
+digits. A key that a second press undoes
 (`secondary-d`, `secondary-?`, `secondary-alt-i`, `f12`, `secondary-alt-enter`) is one press however long it
 is held down; the others go on, as `ctrl-tab` along the bar. While something is dragged, `escape` and the keys
 of commands do what they do, and no other key does anything.
 
 They are bound from the vocabulary's list of keys no page may bind (`docs/VIEW.md`, section 12), so a
 page that names one of them for itself is refused when it is read. Some are not in it, for a page can
-name none of them: those with `alt`, a function key, and `ctrl` with Tab or a key that scrolls. The
-window takes these before anything else hears of a key, so they do the same in a text field, in a dialog
+name none of them: those with `alt`, a function key, plus, minus and equals, and `ctrl` with Tab or a key that
+scrolls. The window takes these before anything else hears of a key, so they do the same in a text field, in a dialog
 that keeps Tab and, but for `f6`, while something is dragged. A key of the browser's that does nothing now, as that of
 a desk that is not there, reaches no page either. The keys an interactive page may bind (section 17
 there) count while the focus is in the page or nowhere in the window, not while it is in the URL bar, in
@@ -2137,7 +2240,8 @@ start](#starting) shows:
 - the desks and which is in front, and of each the tabs in their order, the tree of its squares with their
   sizes, and the active tab;
 - of each tab the addresses of its history, which of them is the current one, where each page was scrolled
-  to, whether it is locked, which tabs it leaves out, and what its page [calls itself](#titles), if it does;
+  to, with the size its text had there, whether the tab is locked, [how large its text is](#the-size-of-text)
+  where that is not as usual, which tabs it leaves out, and what its page [calls itself](#titles), if it does;
 - of a page that a search was asked for, that it is one;
 - of a page that is the results of a search for a passage, and of what these led on to on their site, of which
   tabs that passage is. One of them can be closed: of such a tab it has whether it was locked, and nothing

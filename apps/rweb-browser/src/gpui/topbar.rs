@@ -16,8 +16,8 @@ use std::time::Duration;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AccessibleAction, AnyElement, App, Bounds, BoxShadow, ClickEvent, Context, FontWeight, Hsla,
-    Orientation, Pixels, Point, Rgba, Role, ScrollHandle, SharedString, TestSupportExt as _,
+    AccessibleAction, AnyElement, App, Bounds, BoxShadow, ClickEvent, Context, Element, FontWeight,
+    Hsla, Orientation, Pixels, Point, Rgba, Role, ScrollHandle, SharedString, TestSupportExt as _,
     Window, canvas, div, px, rgba,
 };
 
@@ -32,6 +32,7 @@ use crate::desks::{DockEdge, MobileStageMode, StageMove};
 use crate::header::BUTTON_PX;
 use crate::layers::Overlay;
 use crate::tabs::Meanwhile;
+use crate::tips::Tip;
 use crate::web::TabKey;
 
 /// How high a pill is, and how wide at least and at most in a bar, in pixels. In a rail it is as wide as that.
@@ -115,8 +116,8 @@ impl PillShows {
 }
 
 /// What a pill is made on.
-trait Pill: StatefulInteractiveElement + Styled + ParentElement + IntoElement {}
-impl<E: StatefulInteractiveElement + Styled + ParentElement + IntoElement> Pill for E {}
+trait Pill: StatefulInteractiveElement + Styled + ParentElement + Element {}
+impl<E: StatefulInteractiveElement + Styled + ParentElement + Element> Pill for E {}
 
 /// How a pill looks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -267,7 +268,7 @@ impl BrowserWindow {
             .on_click(cx.listener(|this, _, _, cx| this.open_composer(cx)));
         bar.child(self.render_desks(window, cx))
             .child(row)
-            .child(new_tab)
+            .child(self.tipped(Tip::NewTab, new_tab))
             .child(div().flex_1())
             .children(self.one_or_two_button(cx))
             .children(self.spread_button(cx))
@@ -522,6 +523,7 @@ impl BrowserWindow {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let _ = this.apply_stage(StageMove::SwitchDesk(desk), cx);
                 }))
+                .map(|button| self.tipped(Tip::Desk(desk), button))
                 .child(ring)
         });
         div()
@@ -614,7 +616,7 @@ impl BrowserWindow {
                     .group_hover(PILL, move |s| s.w(there))
             });
         let close = does(
-            close,
+            self.tipped(Tip::Close(id), close),
             cx.listener(move |this, click: &ClickEvent, window, cx| {
                 if this.is_meant(click) {
                     this.hold_pills();
@@ -651,7 +653,8 @@ impl BrowserWindow {
                     .group_hover(PILL, move |s| s.text_color(colors.text))
             })
             .child(title);
-        let element = element
+        let element = self
+            .tipped(Tip::Pill(id), element)
             .on_hover(cx.listener(move |this, is_on_it: &bool, _, cx| {
                 let is = this.pill_pointed == Some(id);
                 if is != *is_on_it {
@@ -711,8 +714,8 @@ impl BrowserWindow {
         Some(place.child(sign).into_any_element())
     }
 
-    /// The browser's signs on the pill that `shows` a tab, behind its title: the shield of one nothing of which
-    /// goes to a service, and what goes on in one that is not on screen. The pill says so in words.
+    /// The browser's signs on the pill that `shows` a tab, behind its title: the shield of one that is
+    /// locked, and what goes on in one that is not on screen. The pill says so in words.
     fn pill_sign(&self, shows: &PillShows, colors: Colors) -> Vec<AnyElement> {
         let lock = || {
             let lock = div().id("pill-lock").test_support().flex_none();
@@ -727,12 +730,14 @@ impl BrowserWindow {
                     .font_weight(FontWeight::BOLD)
                     .text_color(colors.error)
                     .child("!"),
-                Meanwhile::Loads => sign
+                Meanwhile::Loads | Meanwhile::Answers => sign
                     .size(px(8.))
                     .rounded_full()
                     .border(px(1.5))
                     .border_color(colors.faint),
-                Meanwhile::Done => sign.size(px(5.)).rounded_full().bg(colors.faint),
+                Meanwhile::Done | Meanwhile::Answered => {
+                    sign.size(px(5.)).rounded_full().bg(colors.faint)
+                }
             }
             .into_any_element()
         };
@@ -805,13 +810,14 @@ impl BrowserWindow {
                 let _ = this.apply_stage(mv, cx);
             }
         }));
-        Some(button.into_any_element())
+        Some(self.tipped(Tip::Spread, button).into_any_element())
     }
 
     /// Opens the menu, and closes it. It is the last one at every edge, where the menu stands beside it
     /// ([`BrowserWindow::menu_place`]).
     fn menu_button(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        sign_button("menu-button", "···", "Menu", self.colors())
+        let button = sign_button("menu-button", "···", "Menu", self.colors());
+        self.tipped(Tip::Menu, button)
             .on_any_mouse_down(cx.listener(|this, _, _, _| this.opener_pressed()))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_overlay(Overlay::Menu, cx)))
     }
@@ -836,7 +842,9 @@ fn says(what: Meanwhile) -> &'static str {
         Meanwhile::Asks => "Waits for a permission",
         Meanwhile::Failed => "Something went wrong",
         Meanwhile::Loads => "Loading",
+        Meanwhile::Answers => "Answering",
         Meanwhile::Done => "Loaded since you saw it",
+        Meanwhile::Answered => "Answered since you saw it",
     }
 }
 
@@ -863,7 +871,7 @@ fn caught(left: f32, colors: Colors) -> impl IntoElement {
         .border_color(color)
 }
 
-fn tile(at: Bounds<Pixels>) -> TileRect {
+pub(super) fn tile(at: Bounds<Pixels>) -> TileRect {
     TileRect::new(
         f32::from(at.origin.x),
         f32::from(at.origin.y),

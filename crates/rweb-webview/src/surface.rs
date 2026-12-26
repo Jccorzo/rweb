@@ -12,7 +12,8 @@
 //! [`SurfaceListener::navigation_requested`] answers synchronously; loads, titles and window
 //! requests arrive afterwards as [`SurfaceEvent`]s. There is no stop call and no scroll query
 //! in every backend, so [`WebSurface::stop`] may answer [`SurfaceError::Unsupported`], and the
-//! scroll position arrives as an event when a backend can observe it.
+//! scroll position arrives as an event when a backend can observe it. Not every platform shows a page
+//! larger or smaller either: [`WebSurface::can_zoom`] says so before anybody asks for it.
 //!
 //! Every event and every navigation request carries the [`SurfaceGeneration`] of the surface
 //! that sent it. A tab's surface gets a new generation whenever it is created (and again when
@@ -302,6 +303,9 @@ impl fmt::Display for SurfaceError {
 
 impl std::error::Error for SurfaceError {}
 
+/// What a web view cannot do that [has no zoom](WebSurface::can_zoom).
+pub(crate) const NO_ZOOM: &str = "show its pages larger or smaller";
+
 /// A web surface: one isolated HTML page area. See the module documentation.
 pub trait WebSurface {
     /// The generation stamped on everything it sends.
@@ -328,6 +332,20 @@ pub trait WebSurface {
     /// Shows or hides it (a hidden surface takes no input and is not drawn, and keeps its
     /// page).
     fn set_visible(&mut self, visible: bool) -> Result<(), SurfaceError>;
+
+    /// Whether it can show its pages larger or smaller ([`WebSurface::set_zoom`]). It says so from the
+    /// start, also while its web view is still to be made.
+    fn can_zoom(&self) -> bool {
+        false
+    }
+
+    /// Shows its pages `factor` times as large as they are by themselves, which is 1: the one it shows, and
+    /// each that it goes to, until it is given another factor. A backend whose platform forgets the factor
+    /// with a navigation sets it again by itself.
+    fn set_zoom(&mut self, factor: f64) -> Result<(), SurfaceError> {
+        let _ = factor;
+        Err(SurfaceError::Unsupported(NO_ZOOM))
+    }
 
     /// Gives it the keyboard focus.
     fn focus(&mut self) -> Result<(), SurfaceError>;
@@ -488,6 +506,63 @@ mod tests {
             "cut at a character boundary"
         );
         assert_eq!(PageTitle::new("").as_str(), "");
+    }
+
+    /// A backend that says nothing of a zoom.
+    struct Plain;
+
+    impl WebSurface for Plain {
+        fn generation(&self) -> SurfaceGeneration {
+            SurfaceGeneration::new(1)
+        }
+        fn navigate(&mut self, _: &str) -> Result<(), SurfaceError> {
+            Ok(())
+        }
+        fn reload(&mut self) -> Result<(), SurfaceError> {
+            Ok(())
+        }
+        fn stop(&mut self) -> Result<(), SurfaceError> {
+            Ok(())
+        }
+        fn go_back(&mut self) -> Result<(), SurfaceError> {
+            Ok(())
+        }
+        fn go_forward(&mut self) -> Result<(), SurfaceError> {
+            Ok(())
+        }
+        fn set_bounds(&mut self, _: SurfaceBounds) -> Result<(), SurfaceError> {
+            Ok(())
+        }
+        fn set_visible(&mut self, _: bool) -> Result<(), SurfaceError> {
+            Ok(())
+        }
+        fn focus(&mut self) -> Result<(), SurfaceError> {
+            Ok(())
+        }
+        fn cookies_for_url(&self, _: &str) -> Result<Vec<WebCookie>, SurfaceError> {
+            Ok(Vec::new())
+        }
+        fn cookies(&self) -> Result<Vec<WebCookie>, SurfaceError> {
+            Ok(Vec::new())
+        }
+        fn set_cookie(&mut self, _: &WebCookie) -> Result<(), SurfaceError> {
+            Ok(())
+        }
+        fn delete_cookie(&mut self, _: &WebCookie) -> Result<(), SurfaceError> {
+            Ok(())
+        }
+        fn open_devtools(&mut self) -> Result<(), SurfaceError> {
+            Ok(())
+        }
+        fn close(&mut self) {}
+    }
+
+    #[test]
+    fn a_backend_that_says_nothing_of_a_zoom_has_none() {
+        let mut surface = Plain;
+        assert!(!surface.can_zoom());
+        let refused = SurfaceError::Unsupported("show its pages larger or smaller");
+        assert_eq!(surface.set_zoom(1.5), Err(refused));
     }
 
     #[test]

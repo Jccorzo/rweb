@@ -6,8 +6,9 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui_kit::{
-    AnyElement, App, AvailableSpace, Bounds, Element, ElementId, FontStyle, GlobalElementId, Hsla,
-    InspectorElementId, IntoElement, LayoutId, Pixels, Point, Rgba, Style, Window, point, px, size,
+    AnyElement, App, AvailableSpace, Bounds, DefiniteLength, Element, ElementId, FontStyle,
+    GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId, Pixels, Rgba, Style, Window,
+    point, px, size,
 };
 
 use super::{GpuiPainter, GpuiShaper, lu, to_px};
@@ -38,8 +39,28 @@ const CODE_SCALE: f32 = 0.875;
 /// covers (0 for the first: a part on two lines has two) and that rectangle's size.
 type Over = Box<dyn Fn(usize, gpui_kit::Size<Pixels>) -> AnyElement>;
 
-/// What is told how the text is laid out, and where its top left is in the window.
-type OnPlaced = Box<dyn Fn(&TextLayout, Point<Pixels>, &mut Window, &mut App)>;
+/// What is told how the text is laid out, and the id its box has in the window's layout.
+type OnLaid = Box<dyn Fn(&LaidText, LayoutId)>;
+
+/// What is told how the text is laid out, and where its box is in the window.
+type OnPlaced = Box<dyn Fn(&LaidText, Bounds<Pixels>)>;
+
+/// The text of a [`TextView`] as a frame lays it out. Nothing is worked out before it is asked for. Cheap to
+/// clone: every clone is the same one.
+#[derive(Clone)]
+pub struct LaidText {
+    views: TextViews,
+    text: Rc<StyledText>,
+    theme: Rc<Theme>,
+}
+
+impl LaidText {
+    /// Where its lines are in a box `width` wide.
+    pub fn in_width(&self, width: Pixels) -> TextLayout {
+        let mut flow = self.views.0.borrow_mut();
+        flow.layout(&self.text, &self.theme, Some(lu(width)))
+    }
+}
 
 /// A paragraph or heading as one element: its text takes the font, size, line height and
 /// colour of the element around it, wraps to its width as one flow, and is as high as its
@@ -55,6 +76,7 @@ pub struct TextView {
     over: Vec<(usize, Over)>,
     marks: Vec<Range<u32>>,
     current: Option<usize>,
+    on_laid: Option<OnLaid>,
     on_placed: Option<OnPlaced>,
 }
 
@@ -74,6 +96,7 @@ impl TextView {
             over: Vec::new(),
             marks: Vec::new(),
             current: None,
+            on_laid: None,
             on_placed: None,
         }
     }
@@ -113,24 +136,39 @@ impl TextView {
         self
     }
 
-    /// Tells `on_placed` where the text is, with each frame before anything is painted: how it is laid
-    /// out, and where its top left is in the window. So who scrolls to a part of it knows where that is.
+    /// Tells `on_laid` of the text while a frame asks for its layout, before anything of that is worked out:
+    /// how it is laid out, and by which id the window's layout says where its box is. So who decides how far
+    /// something is scrolled, once all of it is laid out, can go by a line of a text in it.
     #[must_use]
-    pub fn on_placed(
-        mut self,
-        on_placed: impl Fn(&TextLayout, Point<Pixels>, &mut Window, &mut App) + 'static,
-    ) -> Self {
+    pub fn on_laid(mut self, on_laid: impl Fn(&LaidText, LayoutId) + 'static) -> Self {
+        self.on_laid = Some(Box::new(on_laid));
+        self
+    }
+
+    /// Tells `on_placed` where the text is, with each frame before anything is painted: how it is laid
+    /// out, and where its box is in the window. So who scrolls to a part of it knows where that is.
+    #[must_use]
+    pub fn on_placed(mut self, on_placed: impl Fn(&LaidText, Bounds<Pixels>) + 'static) -> Self {
         self.on_placed = Some(Box::new(on_placed));
         self
     }
 
+    fn laid(&self, theme: &Rc<Theme>) -> LaidText {
+        LaidText {
+            views: self.views.clone(),
+            text: self.text.clone(),
+            theme: theme.clone(),
+        }
+    }
+
     /// The theme its text is laid out with: a document's, at the size and in the font and
-    /// colour of the text around it.
+    /// colour of the text around it. The tab stops and the lines under links are at that size too.
     fn theme(&self, window: &Window) -> Theme {
         let s = window.text_style();
         let rem = window.rem_size();
-        let mut theme = Theme::default();
         let around = f32::from(s.font_size.to_pixels(rem));
+        let of_document = Theme::default();
+        let mut theme = of_document.scaled(Lu::px(around).0, of_document.body_size.0);
         let level = self.heading.map(|l| usize::from(l.clamp(1, 6)) - 1);
         let scale = match level {
             Some(l) if !self.sized => HEADING_SCALE[l],
@@ -139,10 +177,14 @@ impl TextView {
         theme.body_font.family = s.font_family.to_string();
         theme.body_font.weight = s.font_weight.0.clamp(100.0, 900.0) as u16;
         theme.body_font.italic = s.font_style != FontStyle::Normal;
-        theme.body_size = Lu::px(around);
         theme.code_size = Lu::px(around * CODE_SCALE);
         theme.heading_sizes = [Lu::px(around * scale); 6];
-        let line = f32::from(s.line_height_in_pixels(rem));
+        // As a share of the text's size it is a whole number of pixels, as that of the toolkit's own texts
+        // beside it is. As a length it is not rounded so: an embedder can have it go with the size.
+        let line = f32::from(match s.line_height {
+            DefiniteLength::Absolute(line) => line.to_pixels(rem),
+            DefiniteLength::Fraction(_) => s.line_height_in_pixels(rem),
+        });
         theme.line_height_percent =
             (line * 100.0 / around.max(1.0)).round().clamp(1.0, 1000.0) as u16;
         theme.colors.text = color(s.color);
@@ -203,6 +245,9 @@ impl Element for TextView {
                 to_px(l.height()),
             )
         });
+        if let Some(on_laid) = &self.on_laid {
+            on_laid(&self.laid(&theme), id);
+        }
         (id, theme)
     }
 
@@ -215,14 +260,14 @@ impl Element for TextView {
         window: &mut Window,
         cx: &mut App,
     ) -> Vec<AnyElement> {
-        if self.over.is_empty() && self.on_placed.is_none() {
+        let laid = self.laid(theme);
+        if let Some(on_placed) = &self.on_placed {
+            on_placed(&laid, bounds);
+        }
+        if self.over.is_empty() {
             return Vec::new();
         }
-        let l = self
-            .views
-            .0
-            .borrow_mut()
-            .layout(&self.text, theme, Some(lu(bounds.size.width)));
+        let l = laid.in_width(bounds.size.width);
         let mut out = Vec::new();
         for (run, over) in &self.over {
             for (i, r) in l.rects(self.text.run(*run)).into_iter().enumerate() {
@@ -236,9 +281,6 @@ impl Element for TextView {
                 );
                 out.push(el);
             }
-        }
-        if let Some(on_placed) = &self.on_placed {
-            on_placed(&l, bounds.origin, window, cx);
         }
         out
     }

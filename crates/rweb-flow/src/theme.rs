@@ -121,6 +121,8 @@ pub struct Theme {
     pub max_content_width: Option<Lu>,
     /// Indent per list level.
     pub list_indent: Lu,
+    /// Space between a list marker and the text it is beside.
+    pub marker_gap: Lu,
     /// Indent per quotation level.
     pub quote_indent: Lu,
     /// Width of the quotation bar.
@@ -131,6 +133,12 @@ pub struct Theme {
     pub cell_padding: Lu,
     /// Width of rules and table borders.
     pub rule_width: Lu,
+    /// Width of the line under a link, and of the one through struck text.
+    pub underline_width: Lu,
+    /// How far below the baseline the line under a link begins.
+    pub underline_offset: Lu,
+    /// Width of the ring around the link the keyboard is at.
+    pub link_ring_width: Lu,
     /// How code blocks wrap.
     pub code_wrap: CodeWrap,
     /// The distance between tab stops (a tab advances to the next one).
@@ -159,11 +167,15 @@ impl Default for Theme {
             page_padding: px(24),
             max_content_width: Some(px(760)),
             list_indent: px(26),
+            marker_gap: px(6),
             quote_indent: px(18),
             quote_bar_width: px(3),
             code_padding: px(12),
             cell_padding: px(8),
             rule_width: px(1),
+            underline_width: px(1),
+            underline_offset: px(2),
+            link_ring_width: px(2),
             code_wrap: CodeWrap::Soft,
             tab_width: px(32),
             image_placeholder_height: px(180),
@@ -194,5 +206,163 @@ impl Theme {
     /// The line height of text at `size`.
     pub fn line_height(&self, size: Lu) -> Lu {
         size.scale(i64::from(self.line_height_percent), 100)
+    }
+
+    /// This theme at another size: every length times `num / den`, the width of the column with the rest,
+    /// so 5 / 4 is the same page a quarter larger. A line that is there never gets thinner than a pixel, or
+    /// than it was if that was less: one that vanished would take what it says with it. One that is a whole
+    /// number of pixels thick stays that, or some of the lines of a table would be drawn thicker than others,
+    /// as they fall between the pixels of the display.
+    #[must_use]
+    pub fn scaled(&self, num: i64, den: i64) -> Theme {
+        let by = |length: Lu| length.scale(num, den);
+        let line = |width: Lu| {
+            let thick = match width.is_whole_px() {
+                true => by(width).round_px(),
+                false => by(width),
+            };
+            thick.max(width.min(Lu::whole_px(1)))
+        };
+        // Every field by its name: who adds a length to the theme has to say here what becomes of it.
+        let Theme {
+            body_font,
+            mono_font,
+            body_size,
+            code_size,
+            heading_sizes,
+            line_height_percent,
+            block_spacing,
+            heading_spacing,
+            page_padding,
+            max_content_width,
+            list_indent,
+            marker_gap,
+            quote_indent,
+            quote_bar_width,
+            code_padding,
+            cell_padding,
+            rule_width,
+            underline_width,
+            underline_offset,
+            link_ring_width,
+            code_wrap,
+            tab_width,
+            image_placeholder_height,
+            estimate_char_width_percent,
+            colors,
+        } = self;
+        Theme {
+            body_font: body_font.clone(),
+            mono_font: mono_font.clone(),
+            body_size: by(*body_size),
+            code_size: by(*code_size),
+            heading_sizes: heading_sizes.map(by),
+            line_height_percent: *line_height_percent,
+            block_spacing: by(*block_spacing),
+            heading_spacing: by(*heading_spacing),
+            page_padding: by(*page_padding),
+            max_content_width: max_content_width.map(by),
+            list_indent: by(*list_indent),
+            marker_gap: by(*marker_gap),
+            quote_indent: by(*quote_indent),
+            quote_bar_width: line(*quote_bar_width),
+            code_padding: by(*code_padding),
+            cell_padding: by(*cell_padding),
+            rule_width: line(*rule_width),
+            underline_width: line(*underline_width),
+            underline_offset: by(*underline_offset),
+            link_ring_width: line(*link_ring_width),
+            code_wrap: *code_wrap,
+            tab_width: by(*tab_width),
+            image_placeholder_height: by(*image_placeholder_height),
+            estimate_char_width_percent: *estimate_char_width_percent,
+            colors: colors.clone(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The numbers of a theme's lengths in the order of its fields, and all else it says. Each length says
+    /// of itself that it is one, so one that is added to the theme is among them.
+    fn lengths(theme: &Theme) -> (Vec<i64>, String) {
+        let said = format!("{theme:?}");
+        let mut rest = String::new();
+        let mut lengths = Vec::new();
+        let mut parts = said.split("lu(");
+        let mut part = parts.next().unwrap_or_default();
+        for next in parts {
+            let start = part.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+            lengths.push(part[start..].parse().expect("a length is a number"));
+            rest.push_str(&part[..start]);
+            part = next.split_once(')').expect("with its pixels after it").1;
+        }
+        (lengths, rest + part)
+    }
+
+    #[test]
+    fn every_length_of_a_theme_is_at_the_other_size() {
+        // No other length of it is as long as a line is thick.
+        let theme = Theme {
+            underline_offset: Lu::whole_px(5),
+            ..Theme::default()
+        };
+        let (at_100, rest) = lengths(&theme);
+        // They are read: the first and the last that is written there, and the column that may be none.
+        let column = theme.max_content_width.expect("a column");
+        for length in [theme.body_size, theme.image_placeholder_height, column] {
+            assert!(at_100.contains(&length.0), "{theme:#?}");
+        }
+        for (num, den) in [(2, 1), (5, 4), (67, 100), (1, 2), (1, 1)] {
+            let (there, other) = lengths(&theme.scaled(num, den));
+            // Its lines are a whole number of pixels thick, and one at the least.
+            let lines = [
+                theme.rule_width,
+                theme.underline_width,
+                theme.quote_bar_width,
+                theme.link_ring_width,
+            ];
+            let thick = at_100.iter().filter(|at| lines.contains(&Lu(**at)));
+            assert_eq!(thick.count(), lines.len());
+            let expected = at_100.iter().map(|at| {
+                let is = Lu(at * num / den);
+                match lines.contains(&Lu(*at)) {
+                    true => is.round_px().max(Lu::whole_px(1)).0,
+                    false => is.0,
+                }
+            });
+            assert_eq!(there, expected.collect::<Vec<i64>>(), "times {num} / {den}");
+            // Nothing else is another one: what is a share of a length follows it by itself.
+            assert_eq!(other, rest);
+        }
+    }
+
+    #[test]
+    fn a_line_that_is_there_stays_and_none_appears() {
+        let theme = Theme {
+            rule_width: Lu::ZERO,
+            underline_width: Lu::px(0.5),
+            ..Theme::default()
+        };
+        let small = theme.scaled(1, 4);
+        let of = |theme: &Theme| {
+            [
+                theme.rule_width,
+                theme.underline_width,
+                theme.quote_bar_width,
+                theme.link_ring_width,
+            ]
+        };
+        let one = Lu::whole_px(1);
+        assert_eq!(of(&small), [Lu::ZERO, Lu::px(0.5), one, one]);
+        let large = [Lu::ZERO, one, Lu::whole_px(6), Lu::whole_px(4)];
+        assert_eq!(of(&theme.scaled(2, 1)), large);
+        // As many whole pixels as are nearest, of a line that was so many.
+        let thick = |percent| of(&Theme::default().scaled(percent, 100)).map(Lu::floor_px);
+        assert_eq!(thick(125), [1, 1, 4, 3]);
+        assert_eq!(thick(150), [2, 2, 5, 3]);
+        assert_eq!(theme.scaled(3, 1).underline_width, Lu::px(1.5));
     }
 }

@@ -36,6 +36,7 @@ use crate::desks::DockEdge;
 use crate::layers::Overlay;
 use crate::scroll::Key;
 use crate::tab::Slot;
+use crate::tips::Tip;
 use crate::web::TabKey;
 
 /// How far below the top of a square what is said of its page is shown, in pixels: below the badge in its
@@ -186,6 +187,11 @@ const MENU: &[&[Shown]] = &[
         Shown::Command("Reopen Closed Tab"),
         Shown::Command("Find"),
         Shown::Command("Developer Tools"),
+    ],
+    &[
+        Shown::Command("Larger Text"),
+        Shown::Command("Smaller Text"),
+        Shown::Command("Normal Size"),
     ],
     &[
         Shown::Command("Make Squares Equal"),
@@ -860,11 +866,13 @@ impl BrowserWindow {
         if !is_there && !(command.offered)(self, window, cx) {
             let label = not_now(command.title.to_owned());
             let button = button.aria_label(label).text_color(colors.faint);
-            return Some(button.into_any_element());
+            return Some(self.tipped(Tip::BarAt(edge), button).into_any_element());
         }
         let action = command.action;
         let focus = self.rows.handle(command.title.into(), cx);
-        let button = of_chrome(button.aria_label(command.title).track_focus(focus), colors)
+        let button = of_chrome(button.aria_label(command.title).track_focus(focus), colors);
+        let button = self
+            .tipped(Tip::BarAt(edge), button)
             .rounded(px(4.))
             .hover(move |s| s.bg(colors.line))
             .when(is_there, |d| d.bg(colors.line_strong))

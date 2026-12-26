@@ -121,6 +121,14 @@ async fn who_opens_the_comparison_has_no_service_asked(cx: &mut TestAppContext) 
     double_click(&h, cx, stop);
     assert!(matches!(state(&h, cx), ConsensusState::Open { .. }));
     assert_eq!(service.asked().len(), asked + 1);
+    // Nor does the second of two presses ask one where the first closed what lay over the button.
+    let ask = h.frame(cx, |w, _| w.find("ask-to-compare").bounds().center());
+    h.press(cx, "shift-f10", 1);
+    assert!(menus::is_open(&h, cx));
+    double_click(&h, cx, ask);
+    assert!(!menus::is_open(&h, cx));
+    assert!(matches!(state(&h, cx), ConsensusState::Open { .. }));
+    assert_eq!(service.asked().len(), asked + 1);
     // Where the button is that closes it a square is again.
     stage(&h, cx, StageMove::Focus(first));
     let close = h.frame(cx, |w, _| w.find("comparison-close").bounds().center());
@@ -158,6 +166,19 @@ async fn who_stops_an_answer_does_not_ask_again(cx: &mut TestAppContext) {
         drop(part);
         stands(&h, cx, tab, Standing::Cut).await;
         press_again(&h, cx, at, 1);
+        stands(&h, cx, tab, Standing::Cut).await;
+        // Nor by the second press of who wanted to stop it: that one is no more for this button.
+        press_again(&h, cx, at, 1);
+        in_a_moment(&h, cx);
+        press_again(&h, cx, at, 2);
+        stands(&h, cx, tab, Standing::Cut).await;
+        // Nor by the second of two where the first one closed what lay over it.
+        in_a_moment(&h, cx);
+        let at_again = middle(&h, cx, tab, again);
+        h.press(cx, "secondary-t", 1);
+        assert!(h.update(cx, |w, _| w.composer_open()));
+        double_click(&h, cx, at_again);
+        assert!(!h.update(cx, |w, _| w.composer_open()));
         stands(&h, cx, tab, Standing::Cut).await;
         assert!(said(&h, cx, tab).ends_with("At six"));
         assert_eq!(service.asked().len(), asked + 2);

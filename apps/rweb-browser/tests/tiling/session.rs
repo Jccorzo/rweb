@@ -10,6 +10,7 @@ use rweb_browser::session::from_text;
 use rweb_browser::session_file::{FILE, SessionFile};
 use rweb_browser::tab::Slot;
 use rweb_browser::tabs::Holds;
+use rweb_browser::tips::Tip;
 use rweb_browser::web::{WebProfile, WebSurfaces};
 use rweb_browser::window_file::WRITE_AFTER;
 use rweb_flow::fenwick::ScrollAnchor;
@@ -56,7 +57,7 @@ impl Folder {
         self
     }
 
-    fn text(&self) -> Option<String> {
+    pub(super) fn text(&self) -> Option<String> {
         std::fs::read_to_string(self.0.join(FILE)).ok()
     }
 
@@ -240,7 +241,8 @@ pub(super) fn kept_place(on: &Computer, desk: usize, n: usize) -> Option<ScrollA
     let Holds::Page { history, .. } = tab.holds else {
         panic!("{tab:?}")
     };
-    history.current().expect("a page").scroll()
+    let left = history.current().expect("a page").scroll();
+    left.map(|left| left.anchor)
 }
 
 /// Draws until all that can be answered was, and is drawn.
@@ -1027,6 +1029,10 @@ async fn a_search_is_not_asked_again_by_a_start(test: &mut TestAppContext) {
         assert!(waits(&h, cx, tab) && desks(&h, cx).is_on_screen(tab));
     }
     assert_eq!(titled(&h, cx, results), "Tides, found");
+    // What a tab is called has its address to be read, also before its page is there.
+    let tip = super::tips::rests_on(&h, cx, Tip::Pill(results));
+    let address = tip.address.expect("where it is");
+    assert_eq!((&*tip.says, &*address[1]), ("Tides, found", "/find?q=tide"));
     // It says so, and the user loads it, where they left it. The second click of a double click is no press.
     let says = "This search was not repeated. localhost:4000 is asked again when you load it.";
     assert_eq!(label(&h, cx, results, "page-error").as_deref(), Some(says));

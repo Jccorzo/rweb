@@ -152,6 +152,107 @@ async fn a_place_is_the_same_over_any_number_of_starts_in_a_window_that_grows(
     }
 }
 
+/// The size of the text is the tab's, over any number of starts, and a place is one at the size it was left at.
+#[gpui_kit::test]
+async fn a_page_with_larger_text_is_as_large_again_and_where_it_was_left(
+    test: &mut TestAppContext,
+) {
+    let (small, large) = ((1000., 700.), (1400., 900.));
+    let left = one_desk(&[tab_at("/read", 0), tab_at("/beside", 0)], 2);
+    let mut on = Computer::new(Folder::new("larger").with(&left));
+    on.size = large;
+    let pages = |on: &Computer| {
+        on.has_long("/read");
+        on.has_page("/rows", CapabilityMask::EMPTY);
+    };
+    let percent_of = |h: &Harness, cx: &mut TestAppContext, tab: TabKey| {
+        h.update(cx, |w, _| w.text_size(tab).percent())
+    };
+    pages(&on);
+    on.has_long("/beside");
+    let (mut now, h) = on.run(test);
+    let cx = &mut now;
+    let [read, beside] = all_tabs(&h, cx)[..] else {
+        panic!()
+    };
+    comes(&h, cx, read).await;
+    // The document at a size, then further on, and the interactive page beside it at another.
+    larger::set(&h, cx, read, 150);
+    scroll(&h, cx, read, 7_400);
+    stage(&h, cx, StageMove::Focus(beside));
+    visit(&h, cx, "/rows").await;
+    larger::set(&h, cx, beside, 67);
+    read_on(&h, cx, beside, 9_000.);
+    for _ in 0..5 {
+        settle(&h, cx);
+    }
+    let was = [read, beside].map(|tab| place_of(&h, cx, tab));
+    assert!(was[0].block > 100 && was[1].block > 100, "{was:?}");
+    let first = larger::first_block(&h, cx, read);
+    quit(now, h);
+    let kept = |on: &Computer| [0, 1].map(|n| kept_place(on, 0, n).unwrap());
+    assert_eq!(kept(&on), was);
+
+    on.size = small;
+    for grows in [true, false, true] {
+        pages(&on);
+        let (mut now, h) = on.start(test);
+        let cx = &mut now;
+        let [read, beside] = all_tabs(&h, cx)[..] else {
+            panic!()
+        };
+        if !grows {
+            resize(&h, cx, large.0, large.1);
+        }
+        for (tab, percent) in [(read, 150), (beside, 67)] {
+            comes(&h, cx, tab).await;
+            assert_eq!(percent_of(&h, cx, tab), percent);
+        }
+        assert_eq!(larger::measures(&h, cx, read), larger::large(150));
+        if grows {
+            resize(&h, cx, large.0, large.1);
+        }
+        for _ in 0..5 {
+            settle(&h, cx);
+        }
+        assert_eq!([read, beside].map(|tab| place_of(&h, cx, tab)), was);
+        assert_eq!(larger::first_block(&h, cx, read), first, "the same line");
+        quit(now, h);
+        assert_eq!(kept(&on), was, "{grows}");
+    }
+
+    // The tab gets another size. What is behind its page was left at the one before, and has its line still.
+    pages(&on);
+    on.size = large;
+    let (mut now, h) = on.run(test);
+    let cx = &mut now;
+    let [read, _] = all_tabs(&h, cx)[..] else {
+        panic!()
+    };
+    comes(&h, cx, read).await;
+    stage(&h, cx, StageMove::Focus(read));
+    on.has_long("/next");
+    visit(&h, cx, "/next").await;
+    larger::set(&h, cx, read, 80);
+    quit(now, h);
+    assert!(on.folder.text().unwrap().contains(r#""text_size":80"#));
+    on.has_long("/next");
+    on.has_page("/rows", CapabilityMask::EMPTY);
+    let (mut now, h) = on.run(test);
+    let cx = &mut now;
+    let read = active(&h, cx);
+    comes(&h, cx, read).await;
+    on.has_long("/read");
+    h.press(cx, "secondary-[", 1);
+    comes(&h, cx, read).await;
+    settle(&h, cx);
+    assert_eq!(percent_of(&h, cx, read), 80);
+    let view = larger::view_of(&h, cx, read);
+    let below = view.read_with(cx, |d, _| larger::below(d, first.0));
+    assert_eq!(below, first.1, "where that line was");
+    quit(now, h);
+}
+
 /// The place is awaited until as much is below it as the view is high.
 #[gpui_kit::test]
 async fn a_document_that_comes_in_parts_ends_where_it_was_left(test: &mut TestAppContext) {

@@ -22,9 +22,9 @@ use crate::navigation::{NavigationVerdict, judge_navigation};
 use crate::origins::KnownRustOrigins;
 use crate::policy::WebFallbackPolicy;
 use crate::surface::{
-    Frame, LoadMark, NavigationRequest, NavigationResponse, PageTitle, Scroll, SurfaceBounds,
-    SurfaceConfig, SurfaceError, SurfaceEvent, SurfaceGeneration, SurfaceListener, WebSurface,
-    WebSurfaceFactory,
+    Frame, LoadMark, NO_ZOOM, NavigationRequest, NavigationResponse, PageTitle, Scroll,
+    SurfaceBounds, SurfaceConfig, SurfaceError, SurfaceEvent, SurfaceGeneration, SurfaceListener,
+    WebSurface, WebSurfaceFactory,
 };
 
 /// A call made on a [`ScriptedSurface`].
@@ -44,6 +44,8 @@ pub enum Call {
     SetBounds(SurfaceBounds),
     /// [`WebSurface::set_visible`].
     SetVisible(bool),
+    /// [`WebSurface::set_zoom`].
+    SetZoom(f64),
     /// [`WebSurface::focus`].
     Focus,
     /// [`WebSurface::cookies_for_url`].
@@ -91,6 +93,8 @@ struct Inner {
     /// Index of the current entry in `history`.
     at: usize,
     visible: bool,
+    /// How large it shows its pages; `None` when it has no zoom.
+    zoom: Option<f64>,
     bounds: SurfaceBounds,
     title: Option<PageTitle>,
     scroll: Scroll,
@@ -131,6 +135,7 @@ impl ScriptedSurface {
         Self {
             inner: Rc::new(RefCell::new(Inner {
                 visible: config.visible,
+                zoom: Some(1.0),
                 bounds: config.bounds,
                 scroll: config.scroll,
                 cookies: config.cookies.clone(),
@@ -186,6 +191,11 @@ impl ScriptedSurface {
     /// Whether it is shown.
     pub fn is_visible(&self) -> bool {
         self.inner.borrow().visible
+    }
+
+    /// How many times as large as they are by themselves it shows its pages.
+    pub fn zoom(&self) -> f64 {
+        self.inner.borrow().zoom.unwrap_or(1.0)
     }
 
     /// Where it is.
@@ -444,6 +454,18 @@ impl WebSurface for ScriptedSurface {
         Ok(())
     }
 
+    fn can_zoom(&self) -> bool {
+        self.inner.borrow().zoom.is_some()
+    }
+
+    fn set_zoom(&mut self, factor: f64) -> Result<(), SurfaceError> {
+        match &mut self.call(Call::SetZoom(factor))?.zoom {
+            Some(zoom) => *zoom = factor,
+            None => return Err(SurfaceError::Unsupported(NO_ZOOM)),
+        }
+        Ok(())
+    }
+
     fn focus(&mut self) -> Result<(), SurfaceError> {
         self.call(Call::Focus).map(|_| ())
     }
@@ -498,12 +520,20 @@ impl WebSurface for ScriptedSurface {
 #[derive(Clone, Debug, Default)]
 pub struct ScriptedFactory {
     made: Rc<RefCell<Vec<ScriptedSurface>>>,
+    no_zoom: bool,
 }
 
 impl ScriptedFactory {
     /// A factory that has made nothing.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The same, for a platform whose web views have no zoom: its surfaces say so, and refuse one.
+    #[must_use]
+    pub fn without_zoom(mut self) -> Self {
+        self.no_zoom = true;
+        self
     }
 
     /// Every surface made so far, in order.
@@ -526,6 +556,9 @@ impl WebSurfaceFactory for ScriptedFactory {
         listener: Rc<dyn SurfaceListener>,
     ) -> Result<ScriptedSurface, SurfaceError> {
         let surface = ScriptedSurface::new(config, listener);
+        if self.no_zoom {
+            surface.inner.borrow_mut().zoom = None;
+        }
         self.made.borrow_mut().push(surface.clone());
         Ok(surface)
     }
@@ -880,6 +913,28 @@ mod tests {
             NavigationResponse::Cancel
         );
         assert_eq!(listener.events().len(), heard, "nothing more is sent");
+    }
+
+    #[test]
+    fn a_zoom_is_the_surface_s_and_stays_when_it_goes_on_or_is_refused() {
+        let listener = Rc::new(RecordingListener::allowing());
+        let mut factory = ScriptedFactory::new();
+        let page = || config("https://a.test/");
+        let mut s = factory.create(page(), listener.clone()).unwrap();
+        assert!(s.can_zoom() && s.zoom() == 1.0);
+        s.set_zoom(1.25).unwrap();
+        s.run_pending();
+        s.follow("https://a.test/next");
+        assert_eq!(s.zoom(), 1.25);
+        assert_eq!(s.calls(), [Call::SetZoom(1.25)]);
+
+        let mut factory = factory.without_zoom();
+        let mut s = factory.create(page(), listener).unwrap();
+        assert!(!s.can_zoom());
+        assert_eq!(s.set_zoom(1.25), Err(SurfaceError::Unsupported(NO_ZOOM)));
+        assert_eq!(s.zoom(), 1.0);
+        s.close();
+        assert_eq!(s.set_zoom(1.25), Err(SurfaceError::Closed));
     }
 
     #[test]

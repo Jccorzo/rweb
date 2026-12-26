@@ -16,12 +16,13 @@
 //!         "pages": [
 //!           {
 //!             "address": "https://a.test/?q=tide", "search": true,
-//!             "block": 12, "offset": 640, "text_of": [2, 3]
+//!             "block": 12, "offset": 640, "text_size": 90, "text_of": [2, 3]
 //!           },
 //!           {"address": "https://b.test/", "x": 0.0, "y": 812.5}
 //!         ],
 //!         "title": "The B",
 //!         "locked": true,
+//!         "text_size": 125,
 //!         "leaves_out": [1]
 //!       },
 //!       {"service": "claude", "question": "When is high tide?", "text_of": [0, 2]},
@@ -38,12 +39,13 @@
 //!   has, whose halves are the same again. A desk with an empty stage has none.
 //! - Of a tab with pages: where it was, oldest first, and which of them it is `at`. Each has the place it
 //!   was scrolled to, where that is known: `block` and `offset`, in sixty-fourths of a pixel
-//!   ([`ScrollAnchor`]), or `x` and `y`, in pixels, of an HTML page ([`Scroll`]). One that a search was asked
-//!   for is a `search`, whatever its address is. The `title` is what the page it is at calls itself
-//!   ([`crate::title`]).
+//!   ([`ScrollAnchor`]), with the `text_size` it was left at, or `x` and `y`, in pixels, of an HTML page
+//!   ([`Scroll`]). One that a search was asked for is a `search`, whatever its address is. The `title` is what
+//!   the page it is at calls itself ([`crate::title`]).
 //! - Of a conversation: the `service`, and its first `question`.
 //! - A tab with neither was nowhere yet.
-//! - Of any tab: whether it is `locked`, and which tabs it `leaves_out`, by their numbers through all desks
+//! - Of any tab: whether it is `locked`, how large its texts are, in percent (`text_size`, as that of a place,
+//!   which can be another one), and which tabs it `leaves_out`, by their numbers through all desks
 //!   ([`crate::desks::DescribedTab`]).
 //! - Of a page that is the results for a passage, and of a conversation: the tabs it has text of (`text_of`),
 //!   by their numbers too ([`crate::desks::TextOf`]). Of a page that such results led on to these are the tabs
@@ -79,6 +81,7 @@ use crate::history::{Earlier, Entry, History, Place};
 use crate::providers::ProviderId;
 use crate::tab::shown_title;
 use crate::tabs::Holds;
+use crate::text_size::TextSize;
 use crate::web::TabKey;
 
 /// The most bytes the text has.
@@ -134,7 +137,7 @@ impl std::error::Error for Unread {}
 /// Whether a page can be scrolled there.
 fn is_place(place: &Place) -> bool {
     match place {
-        Place::Document(ScrollAnchor { block, offset }) => {
+        Place::Document(ScrollAnchor { block, offset }, _) => {
             let block = i64::try_from(*block);
             block.is_ok_and(|block| block <= FURTHEST) && (0..=FURTHEST).contains(&offset.0)
         }
@@ -241,7 +244,7 @@ fn tab_says(tab: &DescribedTab<Holds>) -> Value {
                     say("at", pages.len().into());
                 }
                 let now = now.filter(|(of, _)| *of == n);
-                let (address, place) = entry.kept(now.map(|(_, anchor)| anchor));
+                let (address, place) = entry.kept(now.map(|(_, place)| place));
                 if comes_back(address) {
                     let mut page = page_says(address, place, entry.is_search());
                     say_text_of(&mut page, tab, n);
@@ -263,6 +266,9 @@ fn tab_says(tab: &DescribedTab<Holds>) -> Value {
     }
     if tab.locked {
         say("locked", true.into());
+    }
+    if let Some(size) = text_size_says(tab.text_size) {
+        say("text_size", size);
     }
     if !tab.leaves_out.is_empty() {
         say("leaves_out", json!(*tab.leaves_out));
@@ -289,6 +295,11 @@ fn say_text_of(says: &mut Map<String, Value>, tab: &DescribedTab<Holds>, page: u
     }
 }
 
+/// What says how large texts are, in percent, where that is not as usual.
+fn text_size_says(size: TextSize) -> Option<Value> {
+    (!size.is_normal()).then(|| size.percent().into())
+}
+
 fn page_says(address: &Address, place: Option<Place>, is_search: bool) -> Map<String, Value> {
     let mut says = Map::new();
     let mut say = |name: &str, value: Value| says.insert(name.to_owned(), value);
@@ -298,9 +309,12 @@ fn page_says(address: &Address, place: Option<Place>, is_search: bool) -> Map<St
     }
     match place.filter(is_place) {
         None => {}
-        Some(Place::Document(ScrollAnchor { block, offset })) => {
+        Some(Place::Document(ScrollAnchor { block, offset }, size)) => {
             say("block", block.into());
             say("offset", offset.0.into());
+            if let Some(size) = text_size_says(size) {
+                say("text_size", size);
+            }
         }
         Some(Place::Web(Scroll { x, y })) => {
             // As exact as a document's place. With all the digits a number can have it might not be read as
@@ -317,7 +331,7 @@ fn page_says(address: &Address, place: Option<Place>, is_search: bool) -> Map<St
 
 /// No less than the bytes that stand around the address of a page: its place, that it is a search, and the
 /// names of all that.
-const PAGE_BYTES: usize = 120;
+const PAGE_BYTES: usize = 136;
 
 /// No less than the bytes that stand around what is counted of a tab, of a desk and of the whole, and than
 /// those of a square with its split.
@@ -468,7 +482,7 @@ fn cut(mut tab: DescribedTab<Holds>, stays: Range<usize>) -> DescribedTab<Holds>
     let pages = pages.map(|entry| entry.as_earlier(None));
     *history = History::earlier(pages, at - stays.start);
     let page = |before: usize| stays.contains(&before).then(|| before - stays.start);
-    *now = now.and_then(|(of, anchor)| Some((page(of)?, anchor)));
+    *now = now.and_then(|(of, place)| Some((page(of)?, place)));
     let text_of = std::mem::take(&mut tab.text_of).into_iter();
     let text_of = text_of.filter_map(|of| {
         let page = page(of.page)?;
@@ -587,6 +601,7 @@ fn tab(said: &Value) -> DescribedTab<Option<Holds>> {
     DescribedTab {
         holds,
         locked: is_locked(said),
+        text_size: text_size(said),
         leaves_out: Arc::new(numbers(said, "leaves_out")),
         text_of: text_of.unwrap_or_default(),
     }
@@ -641,12 +656,17 @@ fn page(said: &Value) -> Option<Earlier> {
     })
 }
 
+/// How large `said` has its texts: as usual, where it says nothing of that or no size there is.
+fn text_size(said: &Value) -> TextSize {
+    let percent = number(said, "text_size").and_then(|percent| u16::try_from(percent).ok());
+    let size = percent.and_then(TextSize::of_percent);
+    size.unwrap_or_default()
+}
+
 fn place(said: &Value) -> Option<Place> {
     let place = if let (Some(block), Some(offset)) = (number(said, "block"), said.get("offset")) {
-        Place::Document(ScrollAnchor {
-            block,
-            offset: Lu(offset.as_i64()?),
-        })
+        let offset = Lu(offset.as_i64()?);
+        Place::Document(ScrollAnchor { block, offset }, text_size(said))
     } else {
         let px = |name| said.get(name).and_then(Value::as_f64);
         Place::Web(Scroll {
@@ -699,7 +719,7 @@ mod tests {
     use rweb_runtime::{PageId, TabId};
 
     use crate::ai::{AiConversation, AiEvent, AiPrompt, Ending, PromptSource};
-    use crate::history::MAX_ENTRIES;
+    use crate::history::{LeftAt, MAX_ENTRIES};
     use crate::providers::{ProviderClass, ProviderRegistry, Secret, SecretLookup};
 
     /// What the module documentation shows.
@@ -715,12 +735,13 @@ mod tests {
                     "pages": [
                         {
                             "address": "https://a.test/?q=tide", "search": true,
-                            "block": 12, "offset": 640, "text_of": [2, 3]
+                            "block": 12, "offset": 640, "text_size": 90, "text_of": [2, 3]
                         },
                         {"address": "https://b.test/", "x": 0.0, "y": 812.5}
                     ],
                     "title": "The B",
                     "locked": true,
+                    "text_size": 125,
                     "leaves_out": [1]
                 },
                 {"service": "claude", "question": "When is high tide?", "text_of": [0, 2]},
@@ -736,7 +757,17 @@ mod tests {
 
     fn at_block(block: usize, offset: i64) -> Place {
         let offset = Lu(offset);
-        Place::Document(ScrollAnchor { block, offset })
+        Place::Document(ScrollAnchor { block, offset }, TextSize::NORMAL)
+    }
+
+    /// `place` with texts that were `percent` of their usual size.
+    fn at_size(place: Place, percent: u16) -> Place {
+        match place {
+            Place::Document(anchor, _) => {
+                Place::Document(anchor, TextSize::of_percent(percent).unwrap())
+            }
+            Place::Web(_) => place,
+        }
     }
 
     fn at_px(x: f64, y: f64) -> Place {
@@ -747,6 +778,7 @@ mod tests {
         DescribedTab {
             holds,
             locked: false,
+            text_size: TextSize::NORMAL,
             leaves_out: Arc::default(),
             text_of: Vec::new(),
         }
@@ -800,7 +832,10 @@ mod tests {
     /// What [`SHOWN`] says.
     fn shown() -> Described<Holds> {
         let pages = [
-            ("https://a.test/?q=tide", Some(at_block(12, 640))),
+            (
+                "https://a.test/?q=tide",
+                Some(at_size(at_block(12, 640), 90)),
+            ),
             ("https://b.test/", Some(at_px(0.0, 812.5))),
         ];
         let mut first = tab_with(page_tab(&pages, 1));
@@ -808,6 +843,7 @@ mod tests {
             *title = Some("The B".to_owned());
         }
         first.locked = true;
+        first.text_size = TextSize::of_percent(125).unwrap();
         (first.leaves_out, first.text_of) = (vec![1].into(), vec![of(0, [2, 3])]);
         let asked = Holds::Conversation {
             service: ProviderId::Claude,
@@ -866,11 +902,17 @@ mod tests {
             self.below(one_in) == 0
         }
 
-        fn anchor(&mut self) -> ScrollAnchor {
-            ScrollAnchor {
+        fn size(&mut self) -> TextSize {
+            let sizes: Vec<_> = TextSize::all().collect();
+            sizes[self.below(sizes.len())]
+        }
+
+        fn at_block(&mut self) -> Place {
+            let anchor = ScrollAnchor {
                 block: self.below(5000),
                 offset: Lu(self.below(100_000) as i64),
-            }
+            };
+            Place::Document(anchor, self.size())
         }
 
         fn px(&mut self) -> f64 {
@@ -892,8 +934,15 @@ mod tests {
                     1 => {
                         let (tab, page) = (TabId(1), PageId(n as u64));
                         history.shown_by(tab, page);
-                        if self.is(2) {
-                            history.note_scroll(tab, page, self.anchor());
+                        if self.is(2)
+                            && let Place::Document(anchor, text_size) = self.at_block()
+                        {
+                            let left = LeftAt {
+                                anchor,
+                                text_size,
+                                spot: None,
+                            };
+                            history.note_scroll(tab, page, left);
                         }
                     }
                     _ => {
@@ -921,7 +970,7 @@ mod tests {
                 _ => {
                     let history = self.history();
                     let of = self.below(history.entries().len());
-                    let now = self.is(2).then(|| (of, self.anchor()));
+                    let now = self.is(2).then(|| (of, self.at_block()));
                     let titles = [None, Some("The \"B\""), Some("Ü"), Some("a\\b")];
                     Holds::Page {
                         history,
@@ -971,6 +1020,7 @@ mod tests {
             let all = described.len() + described.closed.len() + 1;
             for tab in described.desks.iter_mut().flat_map(|desk| &mut desk.tabs) {
                 tab.locked = self.is(3);
+                tab.text_size = self.size();
                 tab.leaves_out = Arc::new((0..all).filter(|_| self.is(9)).collect());
                 let (pages, kinds) = match &tab.holds {
                     Holds::Nothing => (0, 0),
@@ -1002,7 +1052,7 @@ mod tests {
                 return Some(holds);
             };
             let place = |(n, entry): (usize, &Entry)| match now {
-                Some((of, anchor)) if of == n => Some(Place::Document(anchor)),
+                Some((of, place)) if of == n => Some(place),
                 _ => entry.place(),
             };
             let pages = history.entries().iter().enumerate();
@@ -1163,7 +1213,21 @@ mod tests {
                 })
             };
             let (a, b) = ("https://a.test/?q=tide", "https://b.test/");
-            let (in_a, in_b) = (Some(at_block(12, 640)), Some(at_px(0.0, 812.5)));
+            let in_b = Some(at_px(0.0, 812.5));
+            let in_a = |percent| Some(at_size(at_block(12, 640), percent));
+            // Of a size there is not it is as usual, there as well as of the tab.
+            let size = value.as_u64().and_then(|n| u16::try_from(n).ok());
+            let size = size.and_then(TextSize::of_percent);
+            let size = size.unwrap_or_default();
+            let read = first_with("/pages/0/text_size", value.clone());
+            assert_eq!(
+                read,
+                pages(&[(a, in_a(size.percent())), (b, in_b)], 1),
+                "{says}"
+            );
+            let read = first_with("/text_size", value.clone());
+            assert_eq!(read.map(|tab| tab.text_size), Some(size), "{says}");
+            let in_a = in_a(90);
             for path in ["/pages/0/block", "/pages/0/offset"] {
                 let read = first_with(path, value.clone());
                 assert_eq!(read, pages(&[(a, None), (b, in_b)], 1), "{path}: {says}");
@@ -1545,7 +1609,7 @@ mod tests {
             let mut history = History::new();
             pages.into_iter().for_each(|page| history.push(page));
             history.go(back);
-            let now = history.cursor().map(|at| (at, ScrollAnchor::default()));
+            let now = history.cursor().map(|at| (at, at_block(0, 0)));
             desk([Holds::Page {
                 history,
                 now,
@@ -1796,11 +1860,13 @@ mod tests {
             "pages.offset",
             "pages.search",
             "pages.text_of",
+            "pages.text_size",
             "pages.x",
             "pages.y",
             "tabs.at",
             "tabs.leaves_out",
             "tabs.text_of",
+            "tabs.text_size",
             "tabs.locked",
             "tabs.pages",
             "tabs.question",
@@ -1834,7 +1900,7 @@ mod tests {
         let pages = (0..n).map(|n| (address(&url(n)), Some(at_block(n, FURTHEST))));
         Holds::Page {
             history: History::earlier(pages, cursor),
-            now: Some((cursor, ScrollAnchor::default())),
+            now: Some((cursor, at_block(0, 0))),
             title: Some("\"".repeat(5000)),
         }
     }
@@ -1874,8 +1940,15 @@ mod tests {
     #[test]
     fn the_most_a_part_can_have_is_counted() {
         let most = usize::try_from(FURTHEST).unwrap();
+        let offset = Lu(FURTHEST);
+        let furthest = ScrollAnchor {
+            block: most,
+            offset,
+        };
+        let largest = TextSize::all().next_back().unwrap();
         for place in [
             at_block(most, FURTHEST),
+            Place::Document(furthest, largest),
             at_px(-FURTHEST_PX + 0.015625, -FURTHEST_PX + 0.015625),
             at_px(-0.015625, -0.0),
         ] {
@@ -1920,7 +1993,8 @@ mod tests {
         for others in [few, (0..5000).collect()] {
             for holds in &both {
                 tab.holds = holds.clone();
-                (tab.locked, tab.leaves_out) = (true, others.clone().into());
+                (tab.locked, tab.text_size) = (true, largest);
+                tab.leaves_out = others.clone().into();
                 tab.text_of = vec![of(0, others.iter().copied())];
                 let (_, bytes) = alone(tab).unwrap();
                 assert!(tab_says(tab).to_string().len() + 1 < bytes);

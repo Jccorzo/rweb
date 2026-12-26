@@ -16,8 +16,8 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, Entity, EntityInputHandler as _, FocusHandle, FontWeight,
-    Rgba, Role, SharedString, Subscription, TestSupportExt as _, Window, div, px,
+    AnyElement, App, ClickEvent, Context, Element, Entity, EntityInputHandler as _, FocusHandle,
+    FontWeight, Rgba, Role, SharedString, Subscription, TestSupportExt as _, Window, div, px,
 };
 use rweb_runtime::transport::Fetcher;
 
@@ -25,6 +25,7 @@ use super::overlays::MARGIN_PX;
 use super::stage::{Before, window_rect};
 use super::stops::{Parts, Stops};
 use super::theme::{Colors, of_chrome, on_paper, told};
+use super::tips::Tips;
 use super::topbar::ring;
 use super::{BrowserWindow, has_focus, is_composing};
 use crate::address::Address;
@@ -36,6 +37,7 @@ use crate::providers::{
     ProviderLaunch, ProviderRegistry, Secret, SecretLookup,
 };
 use crate::tabs::{Launched, NotLaunched, Place, says_instead};
+use crate::tips::Tip;
 use crate::web::TabKey;
 
 /// How wide the composer is where there is room for it, in pixels.
@@ -485,7 +487,8 @@ impl BrowserWindow {
             let is_of_row = |id: &&ProviderId| (id.class() == ProviderClass::Web) == is_search;
             for id in services.iter().filter(is_of_row) {
                 let lacks = lacks.iter().any(|(lacking, _)| lacking == id);
-                let (pill, stops) = service_pill(*id, lacks, &chosen, stops, colors, cx);
+                let (pill, stops) =
+                    service_pill(*id, lacks, &chosen, stops, &self.tips, colors, cx);
                 below.push(pill.mr(px(4.)).mb(px(GAP_PX)), &stops);
             }
             // The next one begins a row.
@@ -767,6 +770,7 @@ fn service_pill(
     lacks: bool,
     chosen: &[ProviderId],
     stops: &mut Stops,
+    tips: &Tips,
     colors: Colors,
     cx: &mut Context<BrowserWindow>,
 ) -> (gpui_kit::Div, Vec<SharedString>) {
@@ -796,7 +800,9 @@ fn service_pill(
         false => ("+", format!("Add {name}")),
     };
     let add = service_id("composer-add", id);
-    let button = pill_part(add.clone(), says, on, colors)
+    let button = pill_part(add.clone(), says, on, colors);
+    let button = tips
+        .on(Tip::Service(id), button)
         .track_focus(&stops.focus(&add, cx))
         .pl(px(2.))
         .pr(px(7.))
@@ -824,7 +830,7 @@ fn pill_part(
     says: String,
     on: bool,
     colors: Colors,
-) -> impl StatefulInteractiveElement + Styled + ParentElement + IntoElement {
+) -> impl StatefulInteractiveElement + Styled + ParentElement + Element {
     let button = div().id(id).test_support().role(Role::Button);
     of_chrome(button.aria_label(says), colors)
         .focus_visible(move |s| s.shadow(ring(colors)))

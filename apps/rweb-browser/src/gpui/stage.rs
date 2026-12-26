@@ -553,6 +553,19 @@ impl BrowserWindow {
         (square.w - frame, (square.h - frame - HEADER_PX).max(0.0))
     }
 
+    /// Where in the window the header of square `id` is at `now`, while the square is drawn.
+    pub(super) fn header_rect(&self, id: TabKey, now: Duration) -> Option<TileRect> {
+        let (at, to) = self.look_of(id, now)?;
+        let (rect, frame) = (at.rect, border_px(to.radius));
+        let wide = rect.w.min(to.rect.w) - 2.0 * frame;
+        Some(TileRect::new(
+            rect.x + frame,
+            rect.y + frame,
+            wide,
+            HEADER_PX,
+        ))
+    }
+
     /// The pages of the squares that are drawn at `now`.
     pub(super) fn render_pages(
         &mut self,
@@ -652,7 +665,8 @@ impl BrowserWindow {
     /// interactive page has some.
     fn beside_page(&self, id: TabKey, cx: &App) -> Option<impl IntoElement + use<>> {
         let page = self.ui.get(&id).and_then(|ui| ui.scrolls.clone());
-        let beside = page_ground(self.ground_of(id, cx)?, page, PAGE_PAD_PX);
+        let pad = self.text_size(id).length(PAGE_PAD_PX);
+        let beside = page_ground(self.ground_of(id, cx)?, page, pad, pad);
         Some(beside.left_0().w_full())
     }
 
@@ -660,8 +674,9 @@ impl BrowserWindow {
     /// under the page, whose ground may let through what is under it.
     fn beside_page_within(&self, id: TabKey, cx: &App) -> Option<impl IntoElement + use<>> {
         let page = self.ui.get(&id)?.scrolls.clone()?;
-        let beside = page_ground(self.ground_of(id, cx)?, Some(page), 0.);
-        Some(beside.right_0().w(px(PAGE_PAD_PX)))
+        let pad = self.text_size(id).length(PAGE_PAD_PX);
+        let beside = page_ground(self.ground_of(id, cx)?, Some(page), pad, 0.);
+        Some(beside.right_0().w(px(pad)))
     }
 
     /// The square of tab `id`: the rows of the browser about it, and its `page`. Its id never says how the
@@ -764,7 +779,7 @@ impl BrowserWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let header = self.render_header(id, width, cx);
+        let header = self.render_header(id, width, window, cx);
         // What Enter does with an address that is typed stands right below that.
         let typed = self.render_typed(id, cx);
         let left = height - HEADER_PX - typed.as_ref().map_or(0.0, |_| TYPED_PX);
@@ -802,7 +817,7 @@ impl BrowserWindow {
             .overflow_hidden()
             .bg(rgba(PAPER))
             .text_color(rgba(INK))
-            .text_size(px(PAGE_TEXT_PX))
+            .text_size(px(self.text_size(id).length(PAGE_TEXT_PX)))
             .children(wider.then(|| self.beside_page_within(id, cx)).flatten())
             .child(page)
             .children(web)
@@ -1002,10 +1017,11 @@ fn frame(radius: f32, stage: Rgba, line: Rgba) -> impl IntoElement {
 }
 
 /// The `ground` of a page as if it went on over all of this but `sides` pixels at either side: as high as
-/// `page`, one that scrolls, or else all of it.
+/// `page`, one that scrolls and has `pad` pixels of paper around it, or else all of it.
 fn page_ground(
     ground: Rgba,
     page: Option<PageScrolls>,
+    pad: f32,
     sides: f32,
 ) -> impl Styled + IntoElement + use<> {
     let ground = canvas(
@@ -1013,7 +1029,7 @@ fn page_ground(
         move |all, (), window, _| {
             // By what this frame laid out: the page was before this is painted.
             let part = page.map_or(all, |page| {
-                let (pad, (top, bottom)) = (px(PAGE_PAD_PX), page.page_span());
+                let (pad, (top, bottom)) = (px(pad), page.page_span());
                 let from = point(all.left() + px(sides), top + pad);
                 let to = point(all.right() - px(sides), bottom - pad);
                 Bounds::from_corners(from, to).intersect(&all)

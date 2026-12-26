@@ -34,7 +34,7 @@ use super::*;
 /// The fonts of a test window that keep what is written with them: its lines as they were laid out, each
 /// cut where it is cut, those in bold once more, and the colours of all of its letters.
 #[derive(Clone, Default)]
-struct Written {
+pub(super) struct Written {
     lines: Arc<Mutex<Vec<String>>>,
     bold: Arc<Mutex<Vec<String>>>,
     colors: Arc<Mutex<Vec<Hsla>>>,
@@ -44,13 +44,13 @@ impl Written {
     const BOLD: FontId = FontId(700);
 
     /// A program whose windows write with these.
-    fn program(&self, cx: &TestAppContext) -> TestAppContext {
+    pub(super) fn program(&self, cx: &TestAppContext) -> TestAppContext {
         let fonts = Arc::new(self.clone());
         TestAppContext::build_with_text_system(cx.dispatcher.clone(), None, fonts)
     }
 
     /// The lines that are new since this was asked last. One that was there in the frame before is not.
-    fn new_lines(&self) -> Vec<String> {
+    pub(super) fn new_lines(&self) -> Vec<String> {
         std::mem::take(&mut *self.lines.lock().unwrap())
     }
 
@@ -214,7 +214,12 @@ pub(super) fn double_click_at(h: &Harness, cx: &mut TestAppContext, at: Point<Pi
 }
 
 /// How strong the border around button `id` of square `tab` is: 1 while the keyboard has it.
-fn border(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: impl Into<ElementId>) -> f32 {
+pub(super) fn border(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    tab: TabKey,
+    id: impl Into<ElementId>,
+) -> f32 {
     drawn(h, cx);
     h.frame(cx, |w, _| {
         let at = w.within(("square", tab)).find(id).bounds();
@@ -588,7 +593,7 @@ fn failing(message: &str) -> Vec<u8> {
     enc.finish().unwrap()
 }
 
-async fn until_it_failed(h: &Harness, cx: &mut TestAppContext) {
+pub(super) async fn until_it_failed(h: &Harness, cx: &mut TestAppContext) {
     h.until(cx, "the failure", |w, _| {
         matches!(w.active().load_state(), LoadState::Failed { .. })
     })
@@ -1826,7 +1831,12 @@ pub(super) fn label_on(h: &Harness, cx: &mut TestAppContext, id: impl Into<Eleme
 }
 
 /// What the pill of `tab` says besides its title, if it has the sign `id`.
-fn on_pill(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'static str) -> Option<String> {
+pub(super) fn on_pill(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    tab: TabKey,
+    id: &'static str,
+) -> Option<String> {
     drawn(h, cx);
     h.frame(cx, |w, _| {
         let has = w.within(("pill", tab)).try_find(id).is_some();
@@ -3515,7 +3525,7 @@ fn goes_to(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> TileRect {
 
 /// Draws a frame, and has what waited for the next one run: how often the window was told to draw one
 /// more, and how much ran.
-fn asks_for_a_frame(h: &Harness, cx: &mut TestAppContext) -> (usize, usize) {
+pub(super) fn asks_for_a_frame(h: &Harness, cx: &mut TestAppContext) -> (usize, usize) {
     let told = Rc::new(Cell::new(0));
     let count = told.clone();
     let watch = cx.update(|cx| cx.observe(&h.view, move |_, _| count.set(count.get() + 1)));
@@ -3856,6 +3866,8 @@ async fn a_menu_of_a_page_stays_open_while_its_square_grows(cx: &mut TestAppCont
         turn(&h, cx, 10);
     }
     assert!(without > 1, "{without}");
+    // It is below that, where the square may end for now.
+    turn(&h, cx, 10);
     assert!(shows(&h, cx, "choices"));
     rest(&h, cx);
     assert!(shows(&h, cx, "choices"));
@@ -4982,29 +4994,36 @@ async fn a_ground_that_lets_something_through_is_painted_once(cx: &mut TestAppCo
         colors[from.expect("the ground")..].to_vec()
     };
     let once = vec![rgba(0x3366_9980).into(), rgba(0xffff_ffff).into()];
-    // In the middle of the page, and over the paper at its right and beyond it while its square is wider.
-    let mut wider = 0;
-    begin(&h, cx, pull(tabs[0]));
-    for ms in [0, 40, 40, 40, 1000] {
-        turn(&h, cx, ms);
-        let at = square(&h, cx, half).unwrap();
-        h.frame(cx, |w, _| {
-            let quads = w.painted_quads();
-            let page = tile(w.within(("square", half)).find("page").bounds());
-            let (middle, end) = (page.y + page.h / 2., page.x + page.w);
-            let is_wider = at.x + at.w > end + 12.;
-            let beside = [end - 4., end + 6.].into_iter().filter(|_| is_wider);
-            for x in std::iter::once(page.x + page.w / 2.).chain(beside) {
-                assert_eq!(
-                    ground(colors_at(w, &quads, (x, middle))),
-                    once,
-                    "at {x} of {page:?}"
-                );
-            }
-            wider += usize::from(is_wider);
-        });
+    // In the middle of the page, and at its right end, over the paper there and beyond it while its square is
+    // wider. The paper is as wide as the text is large.
+    for percent in [100, 200, 50] {
+        super::larger::set(&h, cx, half, percent);
+        let pad = 8. * f32::from(percent) / 100.;
+        let mut wider = 0;
+        begin(&h, cx, pull(tabs[0]));
+        for ms in [0, 40, 40, 40, 1000] {
+            turn(&h, cx, ms);
+            let at = square(&h, cx, half).unwrap();
+            h.frame(cx, |w, _| {
+                let quads = w.painted_quads();
+                let page = tile(w.within(("square", half)).find("page").bounds());
+                let (middle, end) = (page.y + page.h / 2., page.x + page.w);
+                let is_wider = at.x + at.w > end + 12.;
+                let beside = [end - pad - 2., end - pad + 2., end - 1., end + 6.];
+                let beside = beside.into_iter().filter(|_| is_wider);
+                for x in std::iter::once(page.x + page.w / 2.).chain(beside) {
+                    assert_eq!(
+                        ground(colors_at(w, &quads, (x, middle))),
+                        once,
+                        "at {x} of {page:?} at {percent}"
+                    );
+                }
+                wider += usize::from(is_wider);
+            });
+        }
+        assert!(wider >= 2, "{wider}");
+        stage(&h, cx, StageMove::Solo(half));
     }
-    assert!(wider >= 2, "{wider}");
 }
 
 /// How wide the border of the square of `tab` is: none while its corners are not round.

@@ -10,11 +10,12 @@ use std::rc::Rc;
 use rweb_browser::address::Address;
 use rweb_browser::ahead::{MayGo, NotAhead};
 use rweb_browser::desks::StageMove;
-use rweb_browser::history::{Entry, Place};
+use rweb_browser::history::{Entry, LeftAt, Place};
 use rweb_browser::providers::{ProviderId, ProviderRegistry, vars};
 use rweb_browser::session::{from_text, to_text};
 use rweb_browser::tab::{BrowserTab, Finished, LoadState, PageOutput, PageView};
 use rweb_browser::tabs::{AsksASearch, Holds, Tabs};
+use rweb_browser::text_size::TextSize;
 use rweb_flow::fenwick::ScrollAnchor;
 use rweb_flow::units::Lu;
 use rweb_runtime::transport::{FetchError, Fetcher, LocalFuture, Request, Response};
@@ -29,6 +30,19 @@ fn anchor(block: usize) -> ScrollAnchor {
     ScrollAnchor {
         block,
         offset: Lu::whole_px(30),
+    }
+}
+
+/// That place in a page, as the file has it.
+fn document(block: usize) -> Place {
+    Place::Document(anchor(block), TextSize::NORMAL)
+}
+
+/// The same as an entry of a history has it.
+fn reader_at(block: usize) -> LeftAt {
+    LeftAt {
+        anchor: anchor(block),
+        ..LeftAt::default()
     }
 }
 
@@ -67,10 +81,10 @@ fn a_page_is_loaded_again_where_it_was_left_when_its_tab_is_told_to() {
     // It went from the first page to the third and back to the second, where the user reads on.
     visit(tabs.active_mut(), |t| t.submit(&site.url("/1")));
     let (page, _) = shows(tabs.active_mut());
-    tabs.active_mut().note_scroll(page, anchor(1));
+    tabs.active_mut().note_scroll(page, reader_at(1));
     visit(tabs.active_mut(), |t| t.submit(&site.url("/2")));
     let (page, _) = shows(tabs.active_mut());
-    tabs.active_mut().note_scroll(page, anchor(2));
+    tabs.active_mut().note_scroll(page, reader_at(2));
     visit(tabs.active_mut(), |t| t.submit(&site.url("/3")));
     visit(tabs.active_mut(), BrowserTab::back);
     let (reads, _) = shows(tabs.active_mut());
@@ -81,11 +95,12 @@ fn a_page_is_loaded_again_where_it_was_left_when_its_tab_is_told_to() {
     view.run_pending();
     view.set_title("Orders of today");
     let offset = Scroll { x: 0.0, y: 300.0 };
+    tabs.active_mut().set_text_percent(150).unwrap();
     view.scroll_to(offset);
     view.run_pending();
     assert!(tabs.serve_web().is_empty());
 
-    let now = |tab| (tab == 1).then_some((reads, anchor(9)));
+    let now = |tab| (tab == 1).then_some((reads, document(9)));
     let described = tabs.described(&now);
     assert_eq!(tabs.described(&now), described, "nothing moved for that");
     let held: Vec<_> = described.tabs().map(|tab| tab.holds.clone()).collect();
@@ -106,7 +121,7 @@ fn a_page_is_loaded_again_where_it_was_left_when_its_tab_is_told_to() {
     };
     assert_eq!(
         (history, *place, its_own.as_str()),
-        (tabs.tab(1).unwrap().history(), anchor(9), "/2")
+        (tabs.tab(1).unwrap().history(), document(9), "/2")
     );
     assert_eq!(title, "Orders of today");
     drop((tabs, first));
@@ -118,7 +133,7 @@ fn a_page_is_loaded_again_where_it_was_left_when_its_tab_is_told_to() {
     let mut tabs = browser.tabs();
     tabs.have_again(described, &ProviderRegistry::default());
     let ids: Vec<_> = tabs.ids().collect();
-    let documents = [1, 9].map(|block| Some(Place::Document(anchor(block))));
+    let documents = [1, 9].map(|block| Some(document(block)));
     assert_eq!(places(tabs.tab(ids[0]).unwrap())[..2], documents);
     assert_eq!(tabs.tab(ids[1]).unwrap().title(), "Orders of today");
     let typed = |tabs: &Tabs| tabs.may_go(MayGo::Typed(&site.url("/2"))).map(|_| ());
@@ -129,7 +144,7 @@ fn a_page_is_loaded_again_where_it_was_left_when_its_tab_is_told_to() {
     visit(tab, BrowserTab::reopen);
     let (page, title) = shows(tab);
     assert_eq!((title.as_str(), tab.is_reached()), ("/2", true));
-    assert_eq!(tab.take_scroll_restore(page), Some(anchor(9)));
+    assert_eq!(tab.take_scroll_restore(page), Some(reader_at(9)));
     assert_eq!(site.seen().len(), seen + 1);
     assert_eq!(site.seen().last().unwrap().path(), "/2");
     // The site was heard from now, and back leads where it led.
@@ -138,7 +153,7 @@ fn a_page_is_loaded_again_where_it_was_left_when_its_tab_is_told_to() {
     visit(tab, BrowserTab::back);
     let (page, title) = shows(tab);
     assert_eq!(title, "/1");
-    assert_eq!(tab.take_scroll_restore(page), Some(anchor(1)));
+    assert_eq!(tab.take_scroll_restore(page), Some(reader_at(1)));
     visit(tab, BrowserTab::forward);
     visit(tab, BrowserTab::forward);
     assert_eq!(shows(tab).1, "/3");
@@ -150,6 +165,7 @@ fn a_page_is_loaded_again_where_it_was_left_when_its_tab_is_told_to() {
     visit(tab, BrowserTab::reopen);
     let view = factory.last().unwrap();
     assert_eq!((factory.surfaces().len(), view.scroll()), (1, offset));
+    assert_eq!(view.zoom(), 1.5, "as large as it was");
     assert_eq!(tab.title(), "Orders of today");
     view.run_pending();
     assert!(tab.serve_web().is_none());
@@ -207,9 +223,9 @@ fn a_page_that_leads_to_a_sign_in_is_what_the_tab_was_left_at_over_any_number_of
             assert!(tab.title() == "Sign in" && tab.is_reached());
             assert_eq!(tab.history().entries().len(), 2, "back is no trap");
             // Wherever that is scrolled to.
-            tab.note_scroll(page, anchor(2));
+            tab.note_scroll(page, reader_at(2));
             assert_eq!(says(&tabs), left);
-            let now = to_text(&tabs.described(&|_| Some((page, anchor(3)))));
+            let now = to_text(&tabs.described(&|_| Some((page, document(3)))));
             assert_eq!(now, left);
             // Loaded again it is the page that was left, which leads there again.
             let asked = site.seen_at("/1").len();
@@ -233,7 +249,7 @@ fn a_page_that_leads_to_a_sign_in_is_what_the_tab_was_left_at_over_any_number_of
         visit(tab, BrowserTab::back);
         let (page, title) = shows(tab);
         assert_eq!(title, "/1");
-        assert_eq!(tab.take_scroll_restore(page).unwrap().block, 40);
+        assert_eq!(tab.take_scroll_restore(page).unwrap().anchor.block, 40);
         // It is a page as any other from then on: one that leads elsewhere is where that is.
         site.answer("/1", Reply::redirect(302, &to));
         visit(tab, BrowserTab::reload);
@@ -267,7 +283,7 @@ fn a_page_that_comes_after_a_way_round_is_where_it_was_left() {
     visit(tab, BrowserTab::reopen);
     let (page, title) = shows(tab);
     assert_eq!((title.as_str(), idp.seen().len()), ("/1", 1));
-    assert_eq!(tab.take_scroll_restore(page).unwrap().block, 40);
+    assert_eq!(tab.take_scroll_restore(page).unwrap().anchor.block, 40);
     assert_eq!(tab.history().current().unwrap().left, None);
 }
 
@@ -336,6 +352,50 @@ fn a_search_that_led_elsewhere_is_one_after_any_start() {
             let asks = tabs.asks_a_search(tab, registry);
             assert_eq!(asks, Some(AsksASearch::ForResults), "{to}");
         }
+    }
+}
+
+/// The results an earlier run left are on another site by now, and nothing landed there: what the user opens there
+/// then is of the same passage, and a search as they were.
+#[test]
+fn results_that_lead_elsewhere_without_landing_are_what_they_were() {
+    let (site, www) = (site(), Site::start("localhost"));
+    let there = www.url("/find?of=tide");
+    site.answer("/find", Reply::redirect(302, &there));
+    www.answer("/find", Reply::not_found());
+    let results = format!(
+        r#"{{"pages":[{{"address":"{}","search":true,"text_of":[0]}}]}}"#,
+        site.url("/find?q=tide")
+    );
+    let read = format!(r#"{{"pages":[{{"address":"{}"}}]}}"#, site.url("/1"));
+    let text = format!(r#"{{"version":1,"desks":[{{"tabs":[{read},{results}]}}]}}"#);
+    let browser = Browser::scripted(&ScriptedFactory::new());
+    let mut tabs = started(&browser, &text);
+    let [read, results] = tabs.ids().collect::<Vec<_>>()[..] else {
+        panic!("two tabs")
+    };
+    let tab = tabs.tab_mut(results).unwrap();
+    assert!(matches!(
+        visit(tab, BrowserTab::reopen),
+        LoadState::Failed { .. }
+    ));
+    assert_eq!(tab.address().unwrap().url(), site.url("/find?q=tide"));
+    let page = Reply::frames(sites::document("/find", "Found", &[]));
+    www.answer("/find", page);
+    visit(tab, |t| t.submit(&there));
+    assert_eq!(shows(tab).1, "Found");
+    for _ in 0..2 {
+        assert!(!tabs.is_off_limits(results));
+        tabs.apply(StageMove::ToggleLock(read)).unwrap();
+        assert!(tabs.is_off_limits(results));
+        tabs.apply(StageMove::ToggleLock(read)).unwrap();
+        let registry = ProviderRegistry::default();
+        let asks = tabs.asks_a_search(results, &registry);
+        assert_eq!(asks, Some(AsksASearch::ForResults));
+        let text = says(&tabs);
+        assert_eq!(text.matches(r#""search":true"#).count(), 2, "{text}");
+        tabs = started(&browser, &text);
+        assert!(tabs.ids().eq([read, results]));
     }
 }
 
@@ -598,7 +658,7 @@ fn the_first_frame_of_another_page_is_not_scrolled_to_the_place_that_was_left() 
         let runtime = Runtime::new(net, embedder, RuntimeLimits::DEFAULT);
         let engine = rweb_guest::WasmtimeEngine::with_time_held().unwrap();
         let runtime = runtime.with_guest_engine(Rc::new(engine));
-        let place = scrolled.then(|| Place::Document(anchor(3)));
+        let place = scrolled.then(|| document(3));
         let at = Address {
             origin: frames::ORIGIN.into(),
             path: "/app".into(),
@@ -620,7 +680,7 @@ fn the_first_frame_of_another_page_is_not_scrolled_to_the_place_that_was_left() 
         pipe.push(&page.input);
         assert_eq!(frames::poll_on(&mut nav.future).is_none(), has_module);
         let page = shown(&mut tab).expect("its first frame");
-        let expected = (led_to == "/app").then(|| anchor(3));
+        let expected = (led_to == "/app").then(|| reader_at(3));
         assert_eq!(tab.take_scroll_restore(page), expected, "{led_to}");
     }
 }
@@ -653,9 +713,9 @@ fn the_entry_a_page_is_of_is_known_as_soon_as_the_page_is_there() {
     );
     assert_eq!(*tab.history(), before);
     // What is noted then is for the same entries.
-    tab.note_scroll(two, anchor(2));
-    tab.note_scroll(one, anchor(1));
-    let documents = [1, 2].map(|block| Some(Place::Document(anchor(block))));
+    tab.note_scroll(two, reader_at(2));
+    tab.note_scroll(one, reader_at(1));
+    let documents = [1, 2].map(|block| Some(document(block)));
     assert_eq!(places(&tab), documents);
     assert!(tab.finished(nav.generation, result).taken());
     assert_eq!(
@@ -688,7 +748,7 @@ fn a_page_that_was_stopped_has_no_place_of_the_one_that_is_still_there() {
     tabs.active_mut().stop();
     drop((nav, held));
     assert_eq!(shows(tabs.active_mut()).0, one);
-    let now = |_| Some((one, anchor(5)));
+    let now = |_| Some((one, document(5)));
     let kept = |tabs: &Tabs| {
         let described = from_text(to_text(&tabs.described(&now)).as_bytes()).unwrap();
         let tab = described.tabs().next().unwrap().holds.clone();
@@ -699,13 +759,13 @@ fn a_page_that_was_stopped_has_no_place_of_the_one_that_is_still_there() {
         let pages = pages.map(|e| (e.address.path.clone(), e.place()));
         (pages.collect::<Vec<_>>(), title)
     };
-    let first = ("/1".to_owned(), Some(Place::Document(anchor(5))));
+    let first = ("/1".to_owned(), Some(document(5)));
     let expected = (vec![first, ("/2".to_owned(), None)], None);
     assert_eq!(kept(&tabs), expected);
     // Nor once the window noted where the one that is there was scrolled to, as it does before all that
     // leaves it. What is loaded again is what was stopped.
     let tab = tabs.active_mut();
-    tab.note_scroll(one, anchor(5));
+    tab.note_scroll(one, reader_at(5));
     assert_eq!(tab.entry_shown(one), Some(0));
     assert_eq!(tab.address().unwrap().path, "/2");
     assert_eq!(kept(&tabs), expected);
@@ -801,7 +861,7 @@ fn a_frame_that_does_not_show_yet_does_not_say_what_the_tab_is_called() {
     let PageView::Page { page: app, .. } = tab.render() else {
         panic!("its first frame")
     };
-    tab.note_scroll(app, anchor(3));
+    tab.note_scroll(app, reader_at(3));
     let mut nav = tab.open(on_frames("/doc"));
     let done = frames::poll_on(&mut nav.future).unwrap();
     assert!(tab.finished(nav.generation, done).taken());
@@ -841,7 +901,7 @@ fn what_was_left_has_its_title_when_the_user_comes_back_to_it() {
     assert_eq!(tab.kept_title().as_deref(), Some("Report"));
     let (at, place) = tab.history().current().unwrap().kept(None);
     assert_eq!(at.url(), site.url("/1"));
-    assert!(matches!(place, Some(Place::Document(at)) if at.block == 9));
+    assert!(matches!(place, Some(Place::Document(at, _)) if at.block == 9));
 }
 
 /// A page whose program does not come shows its first frame. To load it again is to go on with it there.
@@ -877,10 +937,10 @@ fn a_page_whose_program_did_not_come_is_loaded_again_where_it_is_read() {
     let app = loads(&mut tab, nav);
     assert_eq!(tab.take_scroll_restore(app), None);
     for _ in 0..2 {
-        tab.note_scroll(app, anchor(3));
+        tab.note_scroll(app, reader_at(3));
         has_page();
         let nav = tab.reload().unwrap();
         let app = loads(&mut tab, nav);
-        assert_eq!(tab.take_scroll_restore(app), Some(anchor(3)));
+        assert_eq!(tab.take_scroll_restore(app), Some(reader_at(3)));
     }
 }

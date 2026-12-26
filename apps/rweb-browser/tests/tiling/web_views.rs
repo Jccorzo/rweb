@@ -14,8 +14,17 @@ pub(super) fn html_window(
     fetcher: Rc<dyn Fetcher>,
 ) -> (Harness, ScriptedFactory) {
     let factory = ScriptedFactory::new();
-    let maker = factory.clone();
-    let h = open_made(
+    let h = html_window_by(cx, fetcher, factory.clone());
+    (h, factory)
+}
+
+/// The same with the web views that `factory` makes.
+fn html_window_by(
+    cx: &mut TestAppContext,
+    fetcher: Rc<dyn Fetcher>,
+    factory: ScriptedFactory,
+) -> Harness {
+    open_made(
         cx,
         fetcher,
         RuntimeLimits::DEFAULT,
@@ -23,10 +32,9 @@ pub(super) fn html_window(
         move |w, embedder| {
             let mode = WebFallbackMode::UnrestrictedPublic;
             let profile = WebProfile::new::<&str>(mode, [], CookieJar::default()).unwrap();
-            w.with_web(WebSurfaces::new(Rc::new(profile), embedder).with_backend(maker))
+            w.with_web(WebSurfaces::new(Rc::new(profile), embedder).with_backend(factory))
         },
-    );
-    (h, factory)
+    )
 }
 
 /// A window with an HTML page in each of two squares, the second one active; and their web views.
@@ -49,7 +57,16 @@ pub(super) async fn html_tabs<const N: usize>(
     cx: &mut TestAppContext,
     server: &scripted::Server,
 ) -> (Harness, [(TabKey, ScriptedSurface); N]) {
-    let (h, factory) = html_window(cx, Rc::new(server.clone()));
+    html_tabs_by(cx, server, ScriptedFactory::new()).await
+}
+
+/// The same with the web views that `factory` makes.
+pub(super) async fn html_tabs_by<const N: usize>(
+    cx: &mut TestAppContext,
+    server: &scripted::Server,
+    factory: ScriptedFactory,
+) -> (Harness, [(TabKey, ScriptedSurface); N]) {
+    let h = html_window_by(cx, Rc::new(server.clone()), factory.clone());
     let mut open = Vec::new();
     for path in (1..=N).map(|n| format!("/{n}")) {
         if !open.is_empty() {

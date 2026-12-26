@@ -240,7 +240,8 @@ fn the_application_s_menus_are_every_command() {
             ),
             (
                 "View",
-                "Reload, Stop, -, Go to the Permission Prompt, About This Page, Developer Tools, -, \
+                "Reload, Stop, -, Larger Text, Smaller Text, Normal Size, -, \
+                 Go to the Permission Prompt, About This Page, Developer Tools, -, \
                  Compare the Answers, -, Keyboard Shortcuts, Light Look, Dark Look, -, \
                  Bar at Top, Bar at Left, Bar at Bottom, Bar at Right"
             ),
@@ -277,6 +278,9 @@ async fn the_menu_is_a_short_list_with_fixed_places(cx: &mut TestAppContext) {
             "Reopen Closed Tab",
             "Find",
             "Developer Tools",
+            "Larger Text",
+            "Smaller Text",
+            "Normal Size",
             "Make Squares Equal",
             "Compare the Answers",
             look,

@@ -10,13 +10,16 @@ use std::rc::Rc;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AccessibleAction, App, BorderStyle, Bounds, ClickEvent, Corners, ElementId, Entity, Focusable,
-    Hsla, MouseDownEvent, Pixels, Rgba, Role, ScrollHandle, SharedString, TestSupportExt as _,
-    Window, canvas, div, fill, linear_color_stop, linear_gradient, outline, point, px, rgba, size,
+    AccessibleAction, App, BorderStyle, Bounds, ClickEvent, Corners, Element, ElementId, Entity,
+    Focusable, Hsla, MouseDownEvent, Pixels, Rgba, Role, ScrollHandle, SharedString,
+    TestSupportExt as _, Window, canvas, div, fill, linear_color_stop, linear_gradient, outline,
+    point, px, rgba, size,
 };
+use rweb_flow::units::Lu;
 
 use crate::bsp::TILE_BORDER_PX;
 use crate::header::{BUTTON_PX, INSET_PX};
+use crate::text_size::TextSize;
 
 /// How high the bar is while it is above or below the stage, in pixels.
 pub(super) const BAR_PX: f32 = 40.0;
@@ -41,7 +44,16 @@ pub(super) const ASKING_PX: f32 = HEADER_PX + 2.0 * TILE_BORDER_PX + 26.0;
 pub(super) const DEVTOOLS_PX: f32 = 300.0;
 
 /// How wide the column of a document's text is at most, in pixels.
-pub(super) const TEXT_COLUMN_PX: i64 = 820;
+const TEXT_COLUMN_PX: i64 = 820;
+
+/// What a document is laid out by whose texts are `size` large: all of it is, its column too.
+pub(super) fn of_document(size: TextSize) -> rweb_flow::Theme {
+    let theme = rweb_flow::Theme {
+        max_content_width: Some(Lu::whole_px(TEXT_COLUMN_PX)),
+        ..Default::default()
+    };
+    theme.scaled(size.percent().into(), 100)
+}
 
 /// How far what is in one of the browser's rows is from its sides, how large its text is, and how high a button
 /// with a word on it, in pixels.
@@ -51,6 +63,9 @@ pub(super) const WORD_BUTTON_PX: f32 = 24.0;
 
 /// How large the text of a page is that says nothing of it, in pixels.
 pub(super) const PAGE_TEXT_PX: f32 = 14.0;
+
+/// How round the corners of a button are, in pixels.
+const BUTTON_RADIUS_PX: f32 = 5.0;
 
 /// What a page is drawn on, in both looks.
 pub(super) const PAPER: u32 = 0xffff_ffff;
@@ -258,12 +273,12 @@ fn button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     colors: Colors,
-) -> impl StatefulInteractiveElement + Styled + ParentElement + IntoElement {
+) -> impl StatefulInteractiveElement + Styled + ParentElement + Element {
     // Without a role nobody is told of it who cannot see it, whatever its label is.
     let button = div().id(id).test_support().role(Role::Button);
     of_chrome(button.aria_label(label.into()), colors)
         .flex_none()
-        .rounded(px(5.))
+        .rounded(px(BUTTON_RADIUS_PX))
 }
 
 /// The button `id` of the browser's that shows `text`, and is `label` to who cannot see it.
@@ -272,11 +287,23 @@ pub(super) fn chrome_button(
     text: impl Into<SharedString>,
     label: impl Into<SharedString>,
     colors: Colors,
-) -> impl StatefulInteractiveElement + Styled + ParentElement + IntoElement {
+) -> impl StatefulInteractiveElement + Styled + ParentElement + Element {
+    button_at(id, text, label, colors, TextSize::NORMAL)
+}
+
+/// The same where the texts around it are of `size`: in the place of a page.
+pub(super) fn button_at(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    colors: Colors,
+    size: TextSize,
+) -> impl StatefulInteractiveElement + Styled + ParentElement + Element {
     button(id, label, colors)
         .hover(move |s| s.bg(colors.line))
-        .px(px(7.))
-        .py(px(1.))
+        .rounded(px(size.length(BUTTON_RADIUS_PX)))
+        .px(px(size.length(7.)))
+        .py(px(size.length(1.)))
         .child(text.into())
 }
 
@@ -305,7 +332,7 @@ pub(super) fn sign_button(
     sign: impl IntoElement,
     label: impl Into<SharedString>,
     colors: Colors,
-) -> impl StatefulInteractiveElement + Styled + ParentElement + IntoElement {
+) -> impl StatefulInteractiveElement + Styled + ParentElement + Element {
     plain_sign(id, sign, label, colors).hover(move |s| s.bg(colors.line))
 }
 
@@ -315,7 +342,7 @@ pub(super) fn plain_sign(
     sign: impl IntoElement,
     label: impl Into<SharedString>,
     colors: Colors,
-) -> impl StatefulInteractiveElement + Styled + ParentElement + IntoElement {
+) -> impl StatefulInteractiveElement + Styled + ParentElement + Element {
     button(id, label, colors)
         .size(px(BUTTON_PX))
         .flex()

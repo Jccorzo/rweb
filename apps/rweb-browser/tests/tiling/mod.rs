@@ -14,6 +14,8 @@ mod given_back;
 mod icons;
 mod keeping;
 mod keyboard;
+mod larger;
+mod larger_pages;
 mod links;
 mod menu_keys;
 mod menus;
@@ -26,6 +28,9 @@ mod remembers;
 mod rooms;
 mod session;
 mod talk;
+mod text_size;
+mod tips;
+mod told;
 mod web_views;
 
 use std::ops::Range;

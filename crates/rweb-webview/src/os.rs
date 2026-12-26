@@ -7,7 +7,7 @@
 //! [`MacWebViews::attach_pending`], given anything that has a window handle (GPUI's `Window`
 //! does). [`MacWebViews::on_pending`] tells the window that a surface waits. Everything the
 //! browser asked of a pending surface is applied when it is built: the cookies first, then the
-//! bounds and visibility, then the first page.
+//! bounds, the visibility and the zoom, then the first page.
 //!
 //! Several may be visible at once, each with a frame of its own. At most one has the keyboard
 //! focus, and [`MacWebViews::has_focus`] and [`MacWebViews::release_focus`] look at all of them.
@@ -28,6 +28,9 @@
 //!   without its leading dot, so a cookie read here is taken as host-only, and wry reports an
 //!   unspecified `SameSite` as `None`, which is read here as unspecified (`Lax`): both narrow,
 //!   never widen, what crosses the bridge.
+//! - **Zoom** is the web view's own (`pageZoom`), which macOS has from version 11 on: an older one
+//!   says that its web views have none. It is the web view's and not the page's, so it stays when the
+//!   web view goes to another page, and nothing has to be set again.
 //! - **Storage**: an ephemeral surface uses a non-persistent data store of its own; any other
 //!   uses the platform's default store for this program.
 //! - **Not offered**: stopping a load (wry has no call for it), the page's scroll offset, a
@@ -56,8 +59,8 @@ use wry::{
 use crate::cookie_bridge::WebCookie;
 use crate::handover::{Callbacks, Handover, NativeView, Queued};
 use crate::surface::{
-    Frame, NavigationResponse, SurfaceBounds, SurfaceConfig, SurfaceError, SurfaceGeneration,
-    SurfaceListener, WebSurface, WebSurfaceFactory,
+    Frame, NO_ZOOM, NavigationResponse, SurfaceBounds, SurfaceConfig, SurfaceError,
+    SurfaceGeneration, SurfaceListener, WebSurface, WebSurfaceFactory,
 };
 
 fn backend(e: wry::Error) -> SurfaceError {
@@ -223,6 +226,18 @@ impl NativeView for WryView {
         self.webview.set_visible(visible).map_err(backend)
     }
 
+    fn can_zoom() -> bool {
+        objc2::available!(macos = 11.0)
+    }
+
+    fn set_zoom(&self, factor: f64) -> Result<(), SurfaceError> {
+        // Without this an older macOS would be sent a message its web views do not know.
+        if !Self::can_zoom() {
+            return Err(SurfaceError::Unsupported(NO_ZOOM));
+        }
+        self.webview.zoom(factor).map_err(backend)
+    }
+
     fn focus(&self) -> Result<(), SurfaceError> {
         self.in_window()?;
         self.webview.focus().map_err(backend)
@@ -325,6 +340,12 @@ impl WebSurface for MacSurface {
     }
     fn set_visible(&mut self, visible: bool) -> Result<(), SurfaceError> {
         self.with(|h| h.set_visible(visible))
+    }
+    fn can_zoom(&self) -> bool {
+        WryView::can_zoom()
+    }
+    fn set_zoom(&mut self, factor: f64) -> Result<(), SurfaceError> {
+        self.with(|h| h.set_zoom(factor))
     }
     fn focus(&mut self) -> Result<(), SurfaceError> {
         self.with(Handover::focus)

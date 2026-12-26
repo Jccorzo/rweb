@@ -112,12 +112,17 @@ providers must be configured to return to the application with a redirect.
 ## The seam
 
 A backend implements `WebSurface` (navigate, reload, stop, back and forward, bounds,
-visibility, focus, read the cookies that would go to a URL, read all cookies, set and delete a
+visibility, zoom, focus, read the cookies that would go to a URL, read all cookies, set and delete a
 cookie, developer tools, close) and `WebSurfaceFactory` (make one from a `SurfaceConfig`: its
 generation, first address, scroll offset, visibility, bounds, whether its storage is ephemeral,
 whether developer tools may open, and the cookies to put in its store before the first load).
 Bounds are plain numbers in the window's logical pixels; no
 GUI type appears. An operation a backend cannot perform answers `SurfaceError::Unsupported`.
+
+`WebSurface::set_zoom` shows a surface's pages so many times as large as they are by themselves: the one
+it shows and each that it goes to, until it is given another factor. Not every platform can do that, and
+whoever offers it has to know before it is asked for, so `WebSurface::can_zoom` says it, from the start and
+also while a web view is still to be made. A backend that says nothing of either has no zoom.
 
 A surface talks to a `SurfaceListener`. Before a navigation, the listener is asked and answers
 at once (allow or cancel), because that is how platform web views ask; loads starting and
@@ -206,13 +211,14 @@ that needs the window returns a `handover::Handover`, a surface whose state is o
 | reload | `Ok`, nothing to reload yet | reloaded (marked) | the error | `Closed` |
 | stop, back, forward | `Ok`, nothing loads yet and there is no history | the platform's answer | the error | `Closed` |
 | bounds, visibility, focus | kept for the build | applied | the error | `Closed` |
+| zoom | kept for the build, or `Unsupported` where the platform has none | applied | the error | `Closed` |
 | cookies | the cookies kept for the build | the platform's store | the error | `Closed` |
 | developer tools | kept, or `Unsupported` when not allowed | opened, or `Unsupported` | the error | `Closed` |
 
 Building applies what was kept in order: the cookies into the web view's store first, then the
-bounds and visibility, then the first page as the browser's own load (`LoadMark`), then focus
-and developer tools if asked for. If the platform refuses the web view or one of those steps,
-the surface is `Failed`, its listener hears `SurfaceEvent::Failed`, and the tab shows that the
+bounds, the visibility and the zoom, then the first page as the browser's own load (`LoadMark`), then
+focus and developer tools if asked for. If the platform refuses the web view or one of those steps but
+the zoom, without which the page shows all the same, the surface is `Failed`, its listener hears `SurfaceEvent::Failed`, and the tab shows that the
 page could not be shown (the same outcome as a backend that refuses at once); reload tries
 again with a new surface.
 
@@ -246,6 +252,9 @@ a child view of the window, built with wry; nothing in the crate uses `unsafe`.
   a domain cookie over without its leading dot, so a cookie read back is taken as host-only; and
   wry reports an unspecified `SameSite` as `None`, which is read as unspecified (`Lax`). Both
   narrow what crosses the bridge, never widen it.
+- **Zoom** is the web view's own (`WKWebView`'s `pageZoom`), which macOS has from version 11 on; on an
+  older one `can_zoom` says that there is none. It is a property of the web view and not of the page in
+  it, so it stays when that goes to another page.
 - **Storage.** An ephemeral profile gives each web view a non-persistent data store of its own;
   otherwise web views use the platform's default store for the program.
 - **Developer tools** open only when the surface's config allows them; the browser allows them
@@ -286,11 +295,11 @@ until frames can be told apart.
 
 ### Per platform
 
-| platform | web view | state |
-|---|---|---|
-| macOS | WebKit (`WKWebView`) through wry | built: `os::MacWebViews` |
-| Windows | WebView2 | not built: HTML pages say this build cannot show them |
-| Linux | WebKitGTK | not built: HTML pages say this build cannot show them |
+| platform | web view | state | zoom |
+|---|---|---|---|
+| macOS | WebKit (`WKWebView`) through wry | built: `os::MacWebViews` | from macOS 11 on |
+| Windows | WebView2 | not built: HTML pages say this build cannot show them | wry offers one |
+| Linux | WebKitGTK | not built: HTML pages say this build cannot show them | wry offers one |
 
 ## For tests
 
@@ -298,7 +307,7 @@ Feature `test-support` adds `scripted::ScriptedSurface`, a surface without a web
 records every call, keeps its own cookie store (fed by `store_set_cookie` as a web view would
 be by responses) and lets a test play the platform: ask the listener about a navigation, load a
 page, set a title, scroll, ask for a window. `ScriptedFactory` keeps a handle to every surface
-it made, and `RecordingListener` answers navigations with a function or with the navigation
+it made (`without_zoom` makes those of a platform whose web views have none), and `RecordingListener` answers navigations with a function or with the navigation
 rule and records everything it hears.
 
 ```sh
@@ -375,6 +384,11 @@ gets the place of that one and shows at once.
   areas: an overlay of its own (the engine popover of the URL bar's badge, the menu, the sheet of
   shortcuts), and a tab, a square or the bar while the user drags it. Meanwhile `WebSurfaces::set_overlays` hides the web views, and the window's placeholder (title and
   address, no image of the page) shows in their place. See `docs/BROWSER.md`.
+- **The size of text** is a tab's (`docs/BROWSER.md`, "The size of text"). The tab tells the one surface it has
+  (`WebSurfaces::set_zoom`), which keeps it for each web view that is made for it, also one that is made
+  because the last one slept. A web view is told once for each change, and one whose tab has the usual size is
+  told nothing. `WebSurfaces::can_zoom` asks the web view that is there: where that has no zoom the browser
+  offers no command for it, and the tab keeps its size.
 - **The command line** sets the policy for the process (`--web-policy`, `--primary-origin`,
   `--allow-html`, `--rust-only`, `--rust-origin`, `--unlisted-html`, `--web-ephemeral`; see
   `docs/BROWSER.md`), checked by `WebFallbackPolicy::new` before the window opens; the default

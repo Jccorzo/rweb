@@ -9,9 +9,10 @@ use gpui_kit::{
 
 use super::BrowserWindow;
 use super::stops::Parts;
-use super::theme::{ROW_INSET_PX, ROW_TEXT_PX, sign_button, word_button};
+use super::theme::{ROW_INSET_PX, ROW_TEXT_PX, sign_button, told, word_button};
 use crate::address::{Address, Security};
 use crate::devtools::{Snapshot, bytes_text};
+use crate::tips::Tip;
 use crate::urlbar::{Badge, EngineBadge};
 use crate::web::TabKey;
 
@@ -58,7 +59,9 @@ impl BrowserWindow {
             && self.native.is_some();
         let mut parts = Parts::default();
         let [inspect, close] = ["open-web-inspector", "engine-info-close"].map(SharedString::from);
-        let closes = sign_button(close.clone(), "×", "Close", colors)
+        let closes = sign_button(close.clone(), "×", "Close", colors);
+        let closes = self
+            .tipped(Tip::CloseBadge, closes)
             .track_focus(&self.stops.focus(&close, cx))
             .on_click(cx.listener(|this, _, _, cx| this.set_overlay(None, cx)));
         // What closes it is at the end of the first line, in the corner of all of it.
@@ -187,9 +190,13 @@ impl BrowserWindow {
                 false => d.flex_col().overflow_y_scroll(),
             })
             .children(columns);
-        // Which page all of it is about.
-        let address = self.tabs.active().asked();
-        let host = address.map_or("No page", Address::host).to_owned();
+        // Which page all of it is about, or whose conversation.
+        let active = self.tabs.active();
+        let (address, with) = (active.asked(), self.tabs.name_of(self.active_id()));
+        let host = match with {
+            Some(service) => format!("Conversation with {service}"),
+            None => address.map_or("No page", Address::host).to_owned(),
+        };
         let path = address.map(|address| {
             let path = div()
                 .id("devtools-path")
@@ -199,7 +206,9 @@ impl BrowserWindow {
             path.text_color(colors.faint)
                 .child(SharedString::from(address.path.clone()))
         });
-        let close = sign_button("devtools-close", "×", "Close Developer Tools", colors)
+        let close = sign_button("devtools-close", "×", "Close Developer Tools", colors);
+        let close = self
+            .tipped(Tip::CloseDevtools, close)
             .on_click(cx.listener(|this, _, window, cx| this.toggle_devtools(window, cx)));
         let about = div()
             .flex_none()
@@ -210,9 +219,7 @@ impl BrowserWindow {
             .pl(px(ROW_INSET_PX))
             .pr(px(4.))
             .child(
-                div()
-                    .id("devtools-host")
-                    .test_support()
+                told(div().id("devtools-host").test_support(), host.clone())
                     .flex_none()
                     .font_weight(FontWeight::BOLD)
                     .child(SharedString::from(host)),

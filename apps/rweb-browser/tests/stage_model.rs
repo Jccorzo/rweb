@@ -25,8 +25,10 @@ use rweb_browser::find::{
     NotSearched, STAGE_FIND, Searched, StageFind, StageFindEvent, StageSearch, StepTo, find_in_page,
 };
 use rweb_browser::flight::FlightDir;
+use rweb_browser::history::LeftAt;
 use rweb_browser::tab::{BrowserTab, PageOutput, PageView, Slot};
 use rweb_browser::tabs::{Meanwhile, Tabs};
+use rweb_browser::text_size::{NoSuchSize, TextSize};
 use rweb_browser::urlbar::TypingEvent;
 use rweb_browser::web::TabKey;
 use rweb_flow::fenwick::ScrollAnchor;
@@ -531,9 +533,13 @@ fn a_closed_tab_is_had_again_with_its_history_its_places_and_its_lock() {
     let site = site("127.0.0.1", &["/1", "/2", "/3", "/beside"]);
     let b = Browser::scripted(&ScriptedFactory::new());
     let mut tabs = stage_of(&b, &site, &["/1", "/beside"]);
-    let left_at = |block| ScrollAnchor {
-        block,
-        offset: Lu::whole_px(30),
+    let left_at = |block| LeftAt {
+        anchor: ScrollAnchor {
+            block,
+            offset: Lu::whole_px(30),
+        },
+        text_size: TextSize::NORMAL.smaller(),
+        spot: None,
     };
     for (n, next) in ["/2", "/3"].into_iter().enumerate() {
         let page = page_of(&mut tabs, 1);
@@ -657,6 +663,151 @@ fn an_html_page_is_had_again_in_another_web_view_where_it_was_left() {
     visit(tabs.active_mut(), BrowserTab::reopen);
     assert_eq!(factory.surfaces().len(), made + 1);
     assert_eq!(factory.last().unwrap().scroll(), offset);
+}
+
+/// How large the texts of tab `id` are, in percent.
+fn percent(tabs: &Tabs, id: TabKey) -> u16 {
+    tabs.tab(id).expect("a tab").text_size().percent()
+}
+
+/// Opens a tab with `mv`: how large its texts are, in percent.
+fn opens_at(tabs: &mut Tabs, mv: StageMove) -> u16 {
+    let effects = go(tabs, mv);
+    let opened = effects.iter().find_map(|effect| match effect {
+        StageEffect::Opened(tab) | StageEffect::OpenedInBar(tab) => Some(*tab),
+        _ => None,
+    });
+    percent(tabs, opened.expect("a tab was opened"))
+}
+
+#[test]
+fn a_tab_opened_from_another_one_has_its_size_and_every_other_the_usual_one() {
+    let site = site("127.0.0.1", &["/1", "/2", "/next"]);
+    let b = Browser::scripted(&ScriptedFactory::new());
+    // Not the active one, whose size is another one and must not matter.
+    let two = || {
+        let mut tabs = stage_of(&b, &site, &["/1", "/2"]);
+        tabs.tab_mut(1).unwrap().set_text_percent(150).unwrap();
+        tabs.tab_mut(2).unwrap().set_text_percent(80).unwrap();
+        tabs
+    };
+    let link = two().tab_mut(1).unwrap().read_link("/next").unwrap();
+    let from = |docked| StageMove::OpenLink {
+        from: 1,
+        link: link.clone(),
+        docked,
+    };
+    let result = StageMove::OpenSearchResult {
+        search: 1,
+        link: link.clone(),
+        force_split: false,
+    };
+    for mv in [
+        StageMove::Open { beside: Some(1) },
+        from(false),
+        from(true),
+        result.clone(),
+    ] {
+        assert_eq!(opens_at(&mut two(), mv.clone()), 150, "{mv:?}");
+    }
+    for mv in [
+        StageMove::Open { beside: None },
+        StageMove::OpenGroup(1),
+        StageMove::OpenGroup(3),
+        StageMove::SwitchDesk(1),
+        StageMove::AddDesk,
+    ] {
+        assert_eq!(opens_at(&mut two(), mv.clone()), 100, "{mv:?}");
+    }
+    // The last tab leaves an empty one, whether it was closed or went to another desk.
+    let mut tabs = two();
+    go(&mut tabs, StageMove::Close(2));
+    assert_eq!(opens_at(&mut tabs, StageMove::Close(1)), 100);
+    let mut tabs = two();
+    go(&mut tabs, StageMove::Close(2));
+    let away = StageMove::MoveToDesk { tab: 1, desk: 1 };
+    assert_eq!(opens_at(&mut tabs, away), 100);
+    assert_eq!(percent(&tabs, 1), 150);
+
+    // The next result opens in the tab of the last one, which has a size of its own by now.
+    let mut tabs = two();
+    go(&mut tabs, result.clone());
+    tabs.tab_mut(3).unwrap().set_text_percent(110).unwrap();
+    tabs.tab_mut(1).unwrap().set_text_percent(200).unwrap();
+    go(&mut tabs, result);
+    assert_eq!((tabs.len(), percent(&tabs, 3)), (3, 110));
+}
+
+#[test]
+fn a_tab_has_its_size_whatever_page_it_goes_to_and_wherever_it_is() {
+    let paths = ["/1", "/2", "/next"];
+    let site = site("127.0.0.1", &paths);
+    let b = Browser::scripted(&ScriptedFactory::new());
+    let mut tabs = stage_of(&b, &site, &["/1", "/2"]);
+    assert_eq!([1, 2].map(|id| percent(&tabs, id)), [100, 100]);
+    assert!(
+        tabs.tab_mut(1)
+            .unwrap()
+            .set_text_size(TextSize::NORMAL.larger())
+    );
+    let sizes = |tabs: &Tabs| [1, 2].map(|id| percent(tabs, id));
+    assert_eq!(sizes(&tabs), [110, 100], "the other one stays as it is");
+    let page = tabs.tab_mut(1).unwrap();
+    visit(page, |t| t.follow_link("/next").ok());
+    visit(page, |t| t.submit(&site.url("/2")));
+    for goes in [BrowserTab::back, BrowserTab::reload, BrowserTab::forward] {
+        visit(page, goes);
+        assert_eq!(page.text_size().percent(), 110);
+    }
+    for mv in [
+        StageMove::DockToBar(1),
+        StageMove::Solo(1),
+        StageMove::Spread,
+        StageMove::MoveToDesk { tab: 1, desk: 1 },
+        StageMove::SwitchDesk(1),
+        StageMove::SwitchDesk(0),
+    ] {
+        go(&mut tabs, mv.clone());
+        assert_eq!(sizes(&tabs), [110, 100], "{mv:?}");
+    }
+}
+
+#[test]
+fn the_size_of_a_tab_is_a_step_and_what_is_none_is_refused() {
+    let b = Browser::scripted(&ScriptedFactory::new());
+    let mut tab = b.tab();
+    for size in TextSize::all() {
+        assert_eq!(tab.set_text_percent(size.percent()), Ok(()));
+        assert_eq!(tab.text_size(), size);
+        assert!(!tab.set_text_size(size), "it is that large already");
+    }
+    tab.set_text_percent(67).unwrap();
+    for percent in [0, 66, 120, 201, u16::MAX] {
+        let refused = Err(NoSuchSize { percent });
+        assert_eq!(tab.set_text_percent(percent), refused);
+        assert_eq!(tab.text_size().percent(), 67);
+    }
+}
+
+#[test]
+fn a_tab_that_was_closed_has_its_size_again() {
+    let paths = ["/1", "/2", "/3"];
+    let site = site("127.0.0.1", &paths);
+    let b = Browser::scripted(&ScriptedFactory::new());
+    let mut tabs = stage_of(&b, &site, &paths);
+    for (id, percent) in [(1, 200), (2, 67)] {
+        let tab = tabs.tab_mut(id).unwrap();
+        tab.set_text_percent(percent).unwrap();
+    }
+    for id in 1..=3 {
+        go(&mut tabs, StageMove::Close(id));
+    }
+    let mut back = || {
+        let mv = tabs.to_reopen().unwrap();
+        go(&mut tabs, mv);
+        percent(&tabs, active(&tabs))
+    };
+    assert_eq!([back(), back(), back()], [100, 67, 200]);
 }
 
 /// The pages follow the desks whatever is done: each tab keeps the page it was opened with, on its

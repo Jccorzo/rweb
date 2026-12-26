@@ -165,10 +165,11 @@ use crate::guest::{
     First, FrameMove, FramePhase, GuestCell, GuestMove, GuestPhase, GuestStep, HeldShow, Inert,
     TakenBy,
 };
-use crate::history::{Engine, Entry, History};
+use crate::history::{Engine, Entry, History, LeftAt, is_same_page};
 use crate::page::PageFrame;
 use crate::providers::AiService;
 use crate::strip::Strip;
+use crate::text_size::{NoSuchSize, TextSize};
 use crate::trouble::{Wait, in_a_word};
 use crate::urlbar::{Badge, EngineBadge, Label, Progress, Typing, TypingEvent, UrlBar};
 use crate::web::{Inbound, TabKey, WebProfile, WebSurfaces};
@@ -652,7 +653,7 @@ pub struct Revision {
 struct Restore {
     /// The address of that page: it is the place of no other one.
     of: Address,
-    place: ScrollAnchor,
+    place: LeftAt,
     /// Whether an earlier run of the browser left it there, in a window of another width perhaps.
     is_earlier: bool,
 }
@@ -688,8 +689,8 @@ pub struct BrowserTab {
     restarted: bool,
     /// Whether the tab is hidden: it does nothing ahead then.
     hidden: bool,
-    /// How many of its pages came, and how many had when it was hidden or shown last
-    /// ([`BrowserTab::has_news`]).
+    /// How many of its pages came, and how many of them, or of the answers in its conversation, had when it
+    /// was hidden or shown last ([`BrowserTab::has_news`]).
     came: u64,
     seen: u64,
     /// How often the browser itself opened or closed a part of its page ([`Revision`]).
@@ -699,6 +700,8 @@ pub struct BrowserTab {
     /// How often its conversation may have changed ([`Revision`]). It never starts over, so no two
     /// conversations of the tab show as the same.
     talk: u64,
+    /// How large its texts are.
+    text_size: TextSize,
 }
 
 impl std::fmt::Debug for BrowserTab {
@@ -746,6 +749,7 @@ impl BrowserTab {
             opened: 0,
             own_title: RefCell::default(),
             talk: 0,
+            text_size: TextSize::NORMAL,
         }
     }
 
@@ -1019,6 +1023,35 @@ impl BrowserTab {
         self.history.had_words(at, words);
     }
 
+    /// The passages of other squares that `to` can have, which is gone to from what the tab shows
+    /// ([`History::words_at`]). A redirect can have led to another site: until something lands there the
+    /// entry is still at the address before, and its words are at both.
+    fn words_for(&self, to: &Address) -> BTreeSet<Piece> {
+        let mut words = self.history.words_at(self.shown_address().as_ref(), to);
+        if self
+            .led_to
+            .as_ref()
+            .is_some_and(|led| led.origin == to.origin)
+        {
+            let entry = self.history.current().into_iter();
+            words.extend(entry.flat_map(|entry| entry.words.iter().cloned()));
+        }
+        words
+    }
+
+    /// Whether `to`, which is gone to from what the tab shows, is more of the results of a search
+    /// ([`History::is_more_results`]), also where that led to another site and nothing landed there yet.
+    fn is_more_results(&self, to: &Address) -> bool {
+        let leads_there = |led: &Address| {
+            let entry = self.history.current();
+            entry.is_some_and(Entry::is_search) && is_same_page(led, to)
+        };
+        self.led_to.as_ref().is_some_and(leads_there)
+            || self
+                .history
+                .is_more_results(self.shown_address().as_ref(), to)
+    }
+
     /// The passages of other squares that were looked for in what the tab shows, or is about to show.
     pub(crate) fn looked_for(&self) -> BTreeSet<Piece> {
         let shown = self.shown_address();
@@ -1124,6 +1157,12 @@ impl BrowserTab {
             && self
                 .runtime_tab()
                 .is_some_and(|tab| loaded_page(tab).is_none())
+    }
+
+    /// Whether [`BrowserTab::title`] is what the page calls itself, or did in an earlier run of the browser as
+    /// long as it is to come, and not what the browser calls it by its address.
+    pub fn calls_itself(&self) -> bool {
+        self.conversation().is_none() && self.called_at(self.asked()).is_some()
     }
 
     /// The same where the host of the page is said beside it, and that: of a page that does not call itself
@@ -1660,20 +1699,68 @@ impl BrowserTab {
         }
     }
 
+    /// How large its texts are ([`crate::text_size`]). It is the tab's, whatever page it goes to.
+    pub fn text_size(&self) -> TextSize {
+        self.text_size
+    }
+
+    /// Has its texts be `size` large from now on, on whatever page. Returns whether they were not before.
+    /// The web view of an HTML page is told; of all else what draws it asks.
+    pub fn set_text_size(&mut self, size: TextSize) -> bool {
+        if self.text_size == size {
+            return false;
+        }
+        self.text_size = size;
+        self.zoom_web_view();
+        true
+    }
+
+    /// The same for `percent` of the usual size, as it comes from somewhere it was kept. What is none of the
+    /// steps is refused, and changes nothing.
+    pub fn set_text_percent(&mut self, percent: u16) -> Result<(), NoSuchSize> {
+        let size = TextSize::of_percent(percent).ok_or(NoSuchSize { percent })?;
+        self.set_text_size(size);
+        Ok(())
+    }
+
+    /// Whether what it shows follows that size. Where it does not nothing is offered for it, and the tab
+    /// keeps the size for what it shows next.
+    pub fn follows_text_size(&self) -> bool {
+        match &self.slot {
+            Slot::Web(w) => self.web.can_zoom(w.surface),
+            // All else is the window's to draw, also what it says where there is no page.
+            _ => true,
+        }
+    }
+
+    /// Has the web view of an HTML page show it as large as the tab's texts are.
+    fn zoom_web_view(&self) {
+        if let Slot::Web(w) = &self.slot {
+            let factor = f64::from(self.text_size.percent()) / 100.0;
+            self.web.set_zoom(w.surface, factor);
+        }
+    }
+
     /// Says whether the tab is hidden (it is not on screen, or its window is not): a hidden
     /// tab does nothing ahead, its page's timers wait until it is shown, and its page leaves no
     /// request with its server.
     pub fn set_hidden(&mut self, hidden: bool) {
         self.hidden = hidden;
-        self.seen = self.came;
+        self.seen = self.how_many_came();
         if let Some(page) = self.guest_page() {
             page.set_shown(!hidden);
         }
     }
 
-    /// Whether a page came while the tab is hidden: the user has not seen it.
+    /// Whether a page, or the rest of an answer, came while the tab is hidden: the user has not seen it.
     pub fn has_news(&self) -> bool {
-        self.hidden && self.came != self.seen
+        self.hidden && self.how_many_came() != self.seen
+    }
+
+    /// How many pages came, or in a conversation how many answers did.
+    fn how_many_came(&self) -> u64 {
+        self.conversation()
+            .map_or(self.came, AiConversation::how_many_came)
     }
 
     /// Whether the tab is hidden ([`BrowserTab::set_hidden`]).
@@ -1755,9 +1842,7 @@ impl BrowserTab {
                 Decision::Blocked(reason) => return Err(reason.explain().to_owned()),
             }
         };
-        let words = self
-            .history
-            .words_at(self.shown_address().as_ref(), &address);
+        let words = self.words_for(&address);
         Ok(PageLink {
             address,
             from,
@@ -1964,9 +2049,13 @@ impl BrowserTab {
         self.notice = None;
         self.restarted = false;
         if how == How::Push {
+            let words = self.words.take();
+            let words = words.unwrap_or_else(|| self.words_for(&address));
+            let is_search = self.is_more_results(&address);
             self.history.push(address.clone());
-            if let Some(words) = self.words.take() {
-                self.history.looks_for(words);
+            self.history.looks_for(words);
+            if is_search {
+                self.history.asks_a_search();
             }
         }
         self.led_to = (how == How::Redirect).then(|| address.clone());
@@ -2299,6 +2388,7 @@ impl BrowserTab {
                     phase: WebPhase::Opening,
                     title: None,
                 });
+                self.zoom_web_view();
                 self.history.shown_on_web();
             }
             Err(e) => {
@@ -2584,10 +2674,10 @@ impl BrowserTab {
         self.notice = None;
     }
 
-    /// Where page `page` should scroll to after a back or forward, taken once. It is the place
+    /// Where the reader of page `page` is to be after a back or forward, taken once. It is the place
     /// of the page gone back to: while that one loads, the page shown meanwhile has none. Nor has one that
     /// came at another address, where the site led to.
-    pub fn take_scroll_restore(&mut self, page: PageId) -> Option<ScrollAnchor> {
+    pub fn take_scroll_restore(&mut self, page: PageId) -> Option<LeftAt> {
         let meanwhile = self.runtime_tab().is_some_and(|t| {
             let t = t.borrow();
             !t.state().is_loaded() && t.state().shown() == Some(page)
@@ -2610,7 +2700,7 @@ impl BrowserTab {
     /// the place of. That is known once the load says where it ended, close behind the page's first frame:
     /// until then the frame does not show.
     fn is_to_land(&self) -> bool {
-        let is_to_scroll = |restore: &Restore| restore.place != ScrollAnchor::default();
+        let is_to_scroll = |restore: &Restore| restore.place.anchor != ScrollAnchor::default();
         let on_its_way =
             |t: &TabHandle| matches!(t.borrow().state(), TabState::AwaitingInput { .. });
         self.scroll_restore.as_ref().is_some_and(is_to_scroll)
@@ -2642,10 +2732,10 @@ impl BrowserTab {
         is_there.then_some(at)
     }
 
-    /// Records where the shown document page is scrolled to, for back and forward. A page may
+    /// Records where the reader of the shown page is, for back and forward. A page may
     /// be drawn, and left, before its load reported back ([`BrowserTab::finished`]): its
     /// history entry takes it here then.
-    pub fn note_scroll(&mut self, page: PageId, anchor: ScrollAnchor) {
+    pub fn note_scroll(&mut self, page: PageId, at: LeftAt) {
         let Some(h) = self.runtime_tab().cloned() else {
             return;
         };
@@ -2655,7 +2745,7 @@ impl BrowserTab {
         {
             self.enter_page(&ctx, page, landed);
         }
-        self.history.note_scroll(ctx.tab, page, anchor);
+        self.history.note_scroll(ctx.tab, page, at);
     }
 
     /// Renders the page: what the page area shows. A panic closes the runtime tab (see the
@@ -4289,18 +4379,25 @@ mod tests {
             block: 40,
             offset: rweb_flow::units::Lu::whole_px(5),
         };
-        let page = (at("https://a.test/"), Some(Place::Document(place)));
+        let size = TextSize::NORMAL.larger();
+        let page = (at("https://a.test/"), Some(Place::Document(place, size)));
+        let place = LeftAt {
+            anchor: place,
+            text_size: size,
+            spot: None,
+        };
         let mut tab = net.tab().with_history(History::earlier([page], 0));
         // Also when it did not come and the user tries again.
         for load in [BrowserTab::reload, BrowserTab::reopen, BrowserTab::reload] {
             assert!(load(&mut tab).is_some());
             let restore = tab.scroll_restore.clone().unwrap();
-            assert_eq!((restore.of, restore.place), (at("https://a.test/"), place));
+            assert_eq!(restore.of, at("https://a.test/"));
+            assert_eq!(restore.place, place);
             assert!(restore.is_earlier);
         }
         // Once some of it was there, and not yet all, that is where the user reads it now.
         tab.history.shown_by(TabId(9), PageId(1));
-        assert_eq!(tab.history.current().unwrap().scroll(), Some(place));
+        assert_eq!(tab.history.current().unwrap().scroll(), Some(place.clone()));
         assert!(tab.reload().is_some());
         let restore = tab.scroll_restore.clone().unwrap();
         assert_eq!((restore.place, restore.is_earlier), (place, false));

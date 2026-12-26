@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 use super::{DEFAULT_DESKS, Desk, Desks, MAX_DESKS, TabMeta};
 use crate::bsp::{BspNode, MAX_STAGE_TILES, SplitAxis};
+use crate::text_size::TextSize;
 use crate::web::TabKey;
 
 /// The most tabs of a window that are described, on all its desks together. Those after them are left out.
@@ -55,6 +56,9 @@ pub struct DescribedTab<T> {
     pub holds: T,
     /// Whether it is locked.
     pub locked: bool,
+    /// How large its texts are ([`crate::tab::BrowserTab::text_size`]), of which the desks themselves know
+    /// nothing.
+    pub text_size: TextSize,
     /// The tabs it leaves out ([`crate::desks::TabMeta::muted_context`]), by their number: the tabs of
     /// all desks are counted through, from 0, those of the first desk first, and then those that are closed.
     pub leaves_out: Arc<Vec<usize>>,
@@ -83,6 +87,7 @@ impl<T> DescribedTab<T> {
         Some(DescribedTab {
             holds: f(self.holds)?,
             locked: self.locked,
+            text_size: self.text_size,
             leaves_out: self.leaves_out,
             text_of: self.text_of,
         })
@@ -264,6 +269,7 @@ impl Desks {
         let tab = |(key, meta): &(TabKey, TabMeta)| DescribedTab {
             holds: *key,
             locked: meta.locked,
+            text_size: TextSize::NORMAL,
             leaves_out: Arc::default(),
             text_of: Vec::new(),
         };
@@ -451,6 +457,7 @@ mod tests {
         DescribedTab {
             holds,
             locked: false,
+            text_size: TextSize::NORMAL,
             leaves_out: Arc::default(),
             text_of: Vec::new(),
         }
@@ -521,6 +528,7 @@ mod tests {
         let tab = |holds, locked, leaves_out: &[usize]| DescribedTab {
             holds,
             locked,
+            text_size: TextSize::NORMAL,
             leaves_out: Arc::new(leaves_out.to_vec()),
             text_of: Vec::new(),
         };
@@ -868,6 +876,7 @@ mod tests {
                 let tab = |_| DescribedTab {
                     holds: (),
                     locked: any(4) == 0,
+                    text_size: TextSize::NORMAL,
                     leaves_out: Arc::new((0..any(4)).map(|_| any(40) as usize).collect()),
                     text_of: (0..any(3) as usize)
                         .map(|page| {
@@ -1004,6 +1013,7 @@ mod tests {
         let tab = |holds: &str, locked, leaves_out: &[usize]| DescribedTab {
             holds: holds.to_owned(),
             locked,
+            text_size: TextSize::NORMAL,
             leaves_out: Arc::new(leaves_out.to_vec()),
             text_of: Vec::new(),
         };

@@ -10,14 +10,13 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use rweb_flow::fenwick::ScrollAnchor;
 use rweb_runtime::PageId;
 
 use super::Tabs;
 use super::looked_for::Whose;
 use crate::ai::{AiConversation, Piece};
 use crate::desks::{Described, Desk, MAX_DESCRIBED, MAX_DESKS, TextOf};
-use crate::history::History;
+use crate::history::{History, Place};
 use crate::providers::{ProviderId, ProviderRegistry, ProviderSpec};
 use crate::tab::BrowserTab;
 use crate::web::TabKey;
@@ -33,7 +32,7 @@ pub enum Holds {
         history: History,
         /// Where the page that shows is scrolled to now, and the index of its entry in `history`, which has
         /// the place it was left at before.
-        now: Option<(usize, ScrollAnchor)>,
+        now: Option<(usize, Place)>,
         /// What the page calls itself, where the tab is called that ([`crate::tab::BrowserTab::title`]).
         title: Option<String>,
     },
@@ -55,17 +54,14 @@ impl Tabs {
     ///
     /// A conversation that was told of a tab the user locked is not among them. What is said in it, by the user
     /// too, can say what that tab does ([`Tabs::is_off_limits`]).
-    pub fn described(
-        &self,
-        now: &dyn Fn(TabKey) -> Option<(PageId, ScrollAnchor)>,
-    ) -> Described<Holds> {
+    pub fn described(&self, now: &dyn Fn(TabKey) -> Option<(PageId, Place)>) -> Described<Holds> {
         let mut whose = self.whose.borrow_mut();
         whose.look_at(&self.looked_for, &self.desks);
         let (mut keys, mut told_of) = (Vec::new(), Vec::new());
         // Both go through the tabs desk by desk, in the bar's order.
         let mut pages = self.pages.iter().flatten();
         let mut lists = self.desks.left_out();
-        let mut left_out = Vec::new();
+        let (mut left_out, mut text_sizes) = (Vec::new(), Vec::new());
         let mut described = self.desks.outlined().pick(|tab| {
             let (page, list) = (pages.next()?, lists.next()?);
             let of = page.conversation();
@@ -80,7 +76,7 @@ impl Tabs {
                 },
                 None if page.address().is_none() => Holds::Nothing,
                 None => {
-                    let place = |(page_id, anchor)| Some((page.entry_to_keep(page_id)?, anchor));
+                    let place = |(page_id, place)| Some((page.entry_to_keep(page_id)?, place));
                     Holds::Page {
                         history: page.history().clone(),
                         now: now(tab).and_then(place),
@@ -89,14 +85,16 @@ impl Tabs {
                 }
             };
             left_out.push(list);
+            text_sizes.push(page.text_size());
             keys.push(tab);
             told_of.push(of.map(|(told_of, _)| told_of));
             Some(holds)
         });
         self.say_whose_text(&mut described, &mut whose, &keys, &told_of);
         let tabs = described.desks.iter_mut().flat_map(|desk| &mut desk.tabs);
-        for (tab, left_out) in tabs.zip(left_out) {
+        for ((tab, left_out), text_size) in tabs.zip(left_out).zip(text_sizes) {
             tab.leaves_out = whose.numbers_of(left_out, &self.desks);
+            tab.text_size = text_size;
         }
         described
     }
@@ -178,6 +176,11 @@ impl Tabs {
         let on_desks: usize = on_desks.map(|desk| desk.tabs.len()).sum();
         let mut room = 0..on_desks.min(MAX_DESCRIBED);
         let described = described.pick(|holds| room.next().and_then(|_| page_of(holds)));
+        // Before anything of it is laid out: where a page was scrolled to is at that size.
+        let mut described = described;
+        for tab in described.desks.iter_mut().flat_map(|desk| &mut desk.tabs) {
+            tab.holds.set_text_size(tab.text_size);
+        }
         let mut with_words = Vec::new();
         let mut told = Vec::new();
         for (number, tab) in described.tabs().enumerate() {
@@ -261,11 +264,11 @@ impl Tabs {
 
 /// `history` as the run of the browser that had it left it: with the place of each page, `now` for the entry
 /// that it is of, and nothing of what showed them.
-fn left(history: &History, now: Option<(usize, ScrollAnchor)>) -> History {
+fn left(history: &History, now: Option<(usize, Place)>) -> History {
     let entries = history.entries().iter().enumerate();
     let pages = entries.map(|(at, entry)| {
         let now = now.filter(|(of, _)| *of == at);
-        entry.as_earlier(now.map(|(_, anchor)| anchor))
+        entry.as_earlier(now.map(|(_, place)| place))
     });
     History::earlier(pages, history.cursor().unwrap_or(0))
 }
@@ -275,6 +278,7 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
+    use rweb_flow::fenwick::ScrollAnchor;
     use rweb_flow::units::Lu;
     use rweb_runtime::transport::{
         FetchError, Fetcher, LocalFuture, NotConnected, Request, Response,
@@ -288,10 +292,11 @@ mod tests {
     use crate::ai::{AiPrompt, AiTurn, EXPLAIN, PromptSource};
     use crate::bsp::BspNode;
     use crate::desks::{DescribedDesk, DescribedTab, StageMove};
-    use crate::history::Place;
+    use crate::history::LeftAt;
     use crate::providers::{LaunchTarget, Secret, SecretLookup, vars};
     use crate::session::{fitting, from_text, to_text};
     use crate::tabs::{ChipState, Elsewhere, Offer};
+    use crate::text_size::TextSize;
 
     /// A network where nobody ever answers. It keeps where a request went, or a connection was opened to.
     #[derive(Clone, Default)]
@@ -377,6 +382,7 @@ mod tests {
         DescribedTab {
             holds,
             locked: false,
+            text_size: TextSize::NORMAL,
             leaves_out: Arc::default(),
             text_of: Vec::new(),
         }
@@ -401,7 +407,7 @@ mod tests {
         }
     }
 
-    fn nowhere(_: TabKey) -> Option<(PageId, ScrollAnchor)> {
+    fn nowhere(_: TabKey) -> Option<(PageId, Place)> {
         None
     }
 
@@ -409,7 +415,7 @@ mod tests {
     fn a_window_begins_with_the_tabs_there_were_and_asks_nobody_for_anything() {
         let net = Net::default();
         let read = went(&[
-            ("/1", Some(Place::Document(anchor(3)))),
+            ("/1", Some(Place::Document(anchor(3), TextSize::NORMAL))),
             ("/2", Some(Place::Web(Scroll { x: 0.0, y: 812.5 }))),
             ("/3", None),
         ]);
@@ -472,7 +478,10 @@ mod tests {
     #[test]
     fn a_page_is_asked_for_when_its_tab_loads_it_and_no_site_was_heard_from_before() {
         let net = Net::default();
-        let history = went(&[("/1", None), ("/2", Some(Place::Document(anchor(3))))]);
+        let history = went(&[
+            ("/1", None),
+            ("/2", Some(Place::Document(anchor(3), TextSize::NORMAL))),
+        ]);
         let two = vec![page(history.clone(), None), page(history, None)];
         let mut tabs = net.started(one_desk(two));
         let typed = |tabs: &Tabs| tabs.may_go(MayGo::Typed("https://a.test/2")).unwrap_err();
@@ -952,6 +961,42 @@ mod tests {
     fn state(tabs: &Tabs, reader: TabKey, of: TabKey) -> ChipState {
         let chips = tabs.chips(reader, &[]);
         chips.iter().find(|chip| chip.tab == of).unwrap().state
+    }
+
+    /// It is the tab's, whatever is in it.
+    #[test]
+    fn how_large_the_texts_of_a_tab_are_goes_on() {
+        let size = |percent| TextSize::of_percent(percent).unwrap();
+        let net = Net::default();
+        let there = vec![
+            page(went(&[("/1", None), ("/2", None)]), None),
+            talk(ProviderId::Claude, "Why?"),
+            Holds::Nothing,
+            page(went(&[("/1", None)]), None),
+        ];
+        let mut tabs = net.started(one_desk(there));
+        let ids: Vec<_> = tabs.ids().collect();
+        let percents = [150, 67, 200, 100];
+        for (tab, percent) in ids.iter().zip(percents) {
+            let page = tabs.tab_mut(*tab).unwrap();
+            assert_eq!(page.set_text_percent(percent), Ok(()));
+        }
+        for _ in 0..3 {
+            let text = to_text(&fitting(tabs.described(&nowhere)));
+            assert_eq!(text.matches("text_size").count(), 3, "{text}");
+            tabs = net.started(from_text(text.as_bytes()).unwrap());
+            let now = tabs.ids().map(|tab| tabs.tab(tab).unwrap().text_size());
+            assert!(now.eq(percents.map(size)));
+        }
+        // Of a size there is not it is as usual.
+        for says in [
+            "99", "0", "-150", "1e9", "150.5", "\"150\"", "null", "[150]",
+        ] {
+            let tab = format!(r#"{{"text_size":{says}}}"#);
+            let text = format!(r#"{{"version":1,"desks":[{{"tabs":[{tab}]}}]}}"#);
+            let tabs = net.started(from_text(text.as_bytes()).unwrap());
+            assert!(tabs.active().text_size().is_normal(), "{says}");
+        }
     }
 
     /// Two conversations beside each other are each told what the other says, and so of themselves.
@@ -1442,12 +1487,17 @@ mod tests {
         for (n, path) in ["/1", "/2", "/3"].into_iter().enumerate() {
             history.push(at(&format!("https://a.test{path}")));
             history.shown_by(TabId(1), PageId(n as u64));
-            history.note_scroll(TabId(1), PageId(n as u64), anchor(n));
+            let left = LeftAt {
+                anchor: anchor(n),
+                ..LeftAt::default()
+            };
+            history.note_scroll(TabId(1), PageId(n as u64), left);
         }
         history.push(at("https://a.test/html"));
         history.shown_on_web();
         history.go(-2);
-        let now = Some((1, anchor(40)));
+        let document = |block| Place::Document(anchor(block), TextSize::NORMAL);
+        let now = Some((1, document(40)));
         let holds = Holds::Page {
             history,
             now,
@@ -1458,9 +1508,9 @@ mod tests {
         let left = tabs.active().history();
         assert_eq!((left.cursor(), left.entries().len()), (Some(1), 4));
         let places: Vec<_> = left.entries().iter().map(|entry| entry.place()).collect();
-        let document = |block| Some(Place::Document(anchor(block)));
-        let html = Some(Place::Web(Scroll::default()));
-        assert_eq!(places, [document(0), document(40), document(2), html]);
+        let html = Place::Web(Scroll::default());
+        let kept = [document(0), document(40), document(2), html];
+        assert_eq!(places, kept.map(Some));
         assert!(!left.has_shown("https://a.test"));
         assert!(left.entries().iter().all(|entry| entry.page().is_none()));
         // One with nothing in it is an empty tab.

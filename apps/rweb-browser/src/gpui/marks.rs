@@ -1,10 +1,15 @@
-//! What find found in an interactive page, on the page's texts ([`Marks`]): behind each match the
-//! colour a document gives it. Marks move nothing on the page. While find is open it is noted too what of
-//! each text is ahead of the reader, and where the current match is ([`PageScrolls`]): by these find knows
-//! which match is the first from where the reader is, and what to bring into view.
+//! The texts of an interactive page as a frame draws them ([`Marks`]). Where each is and where its lines
+//! are is noted ([`PageScrolls`]), for the reader is at one of these.
+//!
+//! What find found is on them: behind each match the colour a document gives it. Marks move nothing on the
+//! page. While find is open it is noted too what of each text is ahead of the reader, and where the current
+//! match is: by these find knows which match is the first from where the reader is, and what to bring into
+//! view.
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::prelude::*;
@@ -14,11 +19,14 @@ use gpui_kit::{
     WrapBoundary, WrappedLineLayout, fill, point, rgba, size,
 };
 use rweb_flow::Theme;
-use rweb_flow::gpui::TextView;
+use rweb_flow::gpui::{LaidText, TextView};
+use rweb_flow::text::TextLayout as StyledLayout;
+use rweb_flow::units::Lu;
 use rweb_view::NodeId;
 
-use super::scroll::{PageScrolls, lu, to_px};
+use super::scroll::{InWidth, PageScrolls, lu, to_px};
 use crate::find::PageFind;
+use crate::scroll::TextLines;
 
 /// A text of a page, as it is drawn without marks.
 pub(super) enum Words {
@@ -41,19 +49,20 @@ impl Words {
     }
 }
 
-/// What a frame marks in the texts of a page, while find is open.
+/// What a frame notes of the texts of a page, and marks in them while find is open.
 pub(super) struct Marks<'a> {
-    find: &'a PageFind,
+    find: Option<&'a PageFind>,
     /// Which of the matches each text has: they are next to each other.
     of: HashMap<NodeId, Range<usize>>,
     scrolls: &'a PageScrolls,
 }
 
 impl<'a> Marks<'a> {
-    pub(super) fn new(find: &'a PageFind, scrolls: &'a PageScrolls) -> Self {
+    pub(super) fn new(find: Option<&'a PageFind>, scrolls: &'a PageScrolls) -> Self {
         let mut of = HashMap::new();
         let mut from = 0;
-        for text in find.matches().chunk_by(|a, b| a.node == b.node) {
+        let matches = find.map_or(&[][..], PageFind::matches);
+        for text in matches.chunk_by(|a, b| a.node == b.node) {
             of.insert(text[0].node, from..from + text.len());
             from += text.len();
         }
@@ -63,15 +72,17 @@ impl<'a> Marks<'a> {
     /// The text of node `id` with its marks, noted where it is drawn.
     pub(super) fn on(&self, id: NodeId, words: Words) -> AnyElement {
         let of = self.of.get(&id).cloned().unwrap_or_default();
-        let current = self.find.current().filter(|n| of.contains(n));
-        let current = current.map(|n| n - of.start);
-        let place = self.find.place().filter(|place| place.node == id);
+        let current = self.find.and_then(PageFind::current);
+        let current = current.filter(|n| of.contains(n)).map(|n| n - of.start);
+        let place = self.find.and_then(PageFind::place);
+        let place = place.filter(|place| place.node == id);
         let noted = NotedText {
             node: id,
             place: place.map(|place| place.range.clone()),
             scrolls: self.scrolls.clone(),
         };
-        let ranges = self.find.matches()[of].iter().map(|m| m.range.clone());
+        let matches = self.find.map_or(&[][..], PageFind::matches);
+        let ranges = matches[of].iter().map(|m| m.range.clone());
         match words {
             Words::Plain(text) => {
                 let element = StyledText::new(text);
@@ -87,8 +98,14 @@ impl<'a> Marks<'a> {
             Words::Styled(view) => {
                 // No text is longer, and a mark past the end of one marks nothing.
                 let at = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+                let noted = Rc::new(noted);
+                let laid = noted.clone();
                 view.marks(ranges.map(|r| at(r.start)..at(r.end)), current)
-                    .on_placed(move |text, origin, _, _| noted.styled(text, origin))
+                    .on_laid(move |text, id| {
+                        let text = text.clone();
+                        laid.laid(id, || Box::new(move |width| Box::new(text.in_width(width))));
+                    })
+                    .on_placed(move |text, bounds| noted.styled(text, bounds))
                     .into_any_element()
             }
         }
@@ -104,33 +121,87 @@ struct NotedText {
 }
 
 impl NotedText {
-    /// It is `text`, drawn at `origin` by the document engine.
-    fn styled(&self, text: &rweb_flow::text::TextLayout, origin: Point<Pixels>) {
-        let bounds = Bounds::new(origin, size(to_px(text.width()), to_px(text.height())));
-        self.scrolls.text(self.node, bounds, |y| {
-            let (byte, _) = text.line_below(lu(y - origin.y))?;
-            Some(byte as usize)
-        });
+    /// Its box is `id` in the layout this frame asks for, and `lines` answers with its lines in that.
+    fn laid(&self, id: LayoutId, lines: impl FnOnce() -> InWidth) {
+        self.scrolls.lays(self.node, id, || Some(lines()));
+    }
+
+    /// The document engine draws it as `text` at `bounds`.
+    fn styled(&self, text: &LaidText, bounds: Bounds<Pixels>) {
+        let text = StyledLines {
+            of: text,
+            width: bounds.size.width,
+            laid: OnceCell::new(),
+        };
+        self.scrolls.text(self.node, bounds, &text);
         let place = self.place.as_ref().and_then(|place| {
             let end = u32::try_from(place.end).ok()?;
-            text.rects(place.start as u32..end).first().copied()
+            let rects = text.laid().rects(place.start as u32..end);
+            rects.first().copied()
         });
         if let Some(at) = place {
             let at = Bounds::new(
                 point(to_px(at.x), to_px(at.y)),
                 size(to_px(at.w), to_px(at.h)),
             );
-            self.scrolls.find_at(at + origin);
+            self.scrolls.find_at(at + bounds.origin);
         }
     }
 
-    /// The toolkit draws it at `bounds`, on what `lines` answers.
-    fn plain(&self, bounds: Bounds<Pixels>, lines: impl Fn() -> Lines) {
-        self.scrolls
-            .text(self.node, bounds, |y| lines().first_below(y));
-        if let Some(at) = self.place.as_ref().and_then(|place| lines().begins(place)) {
+    /// The toolkit draws `text` at `bounds`.
+    fn plain(&self, bounds: Bounds<Pixels>, text: &PlainLines<'_>) {
+        self.scrolls.text(self.node, bounds, text);
+        let place = self.place.as_ref();
+        if let Some(at) = place.and_then(|place| text.lines().begins(place)) {
             self.scrolls.find_at(at);
         }
+    }
+}
+
+/// The lines of a text of the document engine. They are worked out when they are asked for: of most texts
+/// of a page nobody does, for these are out of view.
+struct StyledLines<'a> {
+    of: &'a LaidText,
+    width: Pixels,
+    laid: OnceCell<StyledLayout>,
+}
+
+impl StyledLines<'_> {
+    fn laid(&self) -> &StyledLayout {
+        self.laid.get_or_init(|| self.of.in_width(self.width))
+    }
+}
+
+impl TextLines for StyledLines<'_> {
+    fn first_from(&self, y: Lu) -> Option<(usize, Lu)> {
+        self.laid().first_from(y)
+    }
+
+    fn line_with(&self, byte: usize) -> Option<Range<Lu>> {
+        TextLines::line_with(self.laid(), byte)
+    }
+}
+
+/// The same of a text the toolkit draws.
+struct PlainLines<'a> {
+    layout: &'a TextLayout,
+    align: TextAlign,
+}
+
+impl PlainLines<'_> {
+    /// They are laid out, and it is known where.
+    fn lines(&self) -> Lines {
+        Lines::new(self.layout, self.layout.bounds(), self.align)
+    }
+}
+
+impl TextLines for PlainLines<'_> {
+    fn first_from(&self, y: Lu) -> Option<(usize, Lu)> {
+        self.lines().first_from(y)
+    }
+
+    fn line_with(&self, byte: usize) -> Option<Range<Lu>> {
+        self.lines().line_with(byte)
     }
 }
 
@@ -146,12 +217,9 @@ struct Marked {
 }
 
 impl Marked {
-    /// Its lines, once it is laid out.
-    fn lines(&self, window: &Window) -> Lines {
-        Lines {
-            laid: self.layout.line_layouts().into_iter().collect(),
-            bounds: self.layout.bounds(),
-            height: self.layout.line_height(),
+    fn plain(&self, window: &Window) -> PlainLines<'_> {
+        PlainLines {
+            layout: &self.layout,
             align: window.text_style().text_align,
         }
     }
@@ -184,7 +252,15 @@ impl Element for Marked {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
-        (self.element.request_layout(window, cx), ())
+        let laid = self.element.request_layout(window, cx);
+        self.noted.laid(laid, || {
+            let (layout, align) = (self.layout.clone(), window.text_style().text_align);
+            Box::new(move |width| {
+                let bounds = Bounds::new(Point::default(), size(width, Pixels::ZERO));
+                Box::new(Lines::new(&layout, bounds, align))
+            })
+        });
+        (laid, ())
     }
 
     fn prepaint(
@@ -197,7 +273,7 @@ impl Element for Marked {
         cx: &mut App,
     ) {
         self.element.prepaint(window, cx);
-        self.noted.plain(bounds, || self.lines(window));
+        self.noted.plain(bounds, &self.plain(window));
     }
 
     fn paint(
@@ -212,7 +288,7 @@ impl Element for Marked {
     ) {
         if !self.ranges.is_empty() {
             let seen = window.content_mask().bounds;
-            let lines = self.lines(window);
+            let lines = self.plain(window).lines();
             let marks = lines.marks(seen.top()..seen.bottom(), &self.ranges, self.current);
             let colors = Theme::default().colors;
             // The current one is seen whole, also where others overlap it.
@@ -261,7 +337,31 @@ struct Line<'a> {
     top: Pixels,
 }
 
+impl TextLines for Lines {
+    fn first_from(&self, y: Lu) -> Option<(usize, Lu)> {
+        let (byte, y) = self.first_below(self.bounds.top() + to_px(y))?;
+        Some((byte, lu(y - self.bounds.top())))
+    }
+
+    fn line_with(&self, byte: usize) -> Option<Range<Lu>> {
+        let seen = self.part_with(byte)?;
+        let line = seen.lines(self.height).next()?;
+        let top = lu(line.top - self.bounds.top());
+        Some(top..top + lu(self.height))
+    }
+}
+
 impl Lines {
+    /// Those of a text that is laid out as `layout`, at `bounds`.
+    fn new(layout: &TextLayout, bounds: Bounds<Pixels>, align: TextAlign) -> Self {
+        Self {
+            laid: layout.line_layouts().into_iter().collect(),
+            bounds,
+            height: layout.line_height(),
+            align,
+        }
+    }
+
     /// Those with something between the heights `view` of the window.
     fn between(&self, view: Range<Pixels>) -> impl Iterator<Item = Seen<'_>> {
         let (mut top, mut from) = (self.bounds.top(), 0);
@@ -280,20 +380,20 @@ impl Lines {
         })
     }
 
-    /// The first byte of the first line that begins at height `y` of the window or below.
-    fn first_below(&self, y: Pixels) -> Option<usize> {
-        let seen = self.between(y..self.bounds.bottom() + self.height);
+    /// The first line that begins at height `y` of the window or below: its first byte, and where it begins.
+    fn first_below(&self, y: Pixels) -> Option<(usize, Pixels)> {
+        let seen = self.between(y..Pixels::MAX);
         let mut lines = seen.flat_map(|seen| seen.lines(self.height));
         let line = lines.find(|line| line.top >= y)?;
         let first = line.glyphs().map(|g| g.index).min();
-        Some(line.from + first.unwrap_or(0))
+        Some((line.from + first.unwrap_or(0), line.top))
     }
 
-    /// Where `range` of the text begins: its first letter, or what it is a part of.
-    fn begins(&self, range: &Range<usize>) -> Option<Bounds<Pixels>> {
+    /// The part with byte `byte` of the text, alone.
+    fn part_with(&self, byte: usize) -> Option<Seen<'_>> {
         let (mut top, mut from) = (self.bounds.top(), 0);
         for of in &self.laid {
-            if range.start > from + of.len() {
+            if byte > from + of.len() {
                 top += self.height * (of.wrap_boundaries.len() + 1);
                 from += of.len() + 1;
                 continue;
@@ -304,23 +404,30 @@ impl Lines {
                 let glyphs = run.glyphs.iter().enumerate();
                 glyphs.map(move |(glyph_ix, g)| (WrapBoundary { run_ix, glyph_ix }, g.index))
             });
-            let before = glyphs.filter(|(_, index)| from + index <= range.start);
-            let (at, _) = before.max_by_key(|(_, index)| *index)?;
-            let part = of.wrap_boundaries.partition_point(|b| *b <= at);
-            let seen = Seen {
+            let before = glyphs.filter(|(_, index)| from + index <= byte);
+            // An empty line has none.
+            let at = before.max_by_key(|(_, index)| *index);
+            let part = at.map_or(0, |(at, _)| {
+                of.wrap_boundaries.partition_point(|b| *b <= at)
+            });
+            return Some(Seen {
                 of,
                 from,
                 top,
                 parts: part..part + 1,
-            };
-            let starts = seen.starts();
-            let is_in = |glyph: Range<usize>| glyph.start < range.end && range.start < glyph.end;
-            return seen.lines(self.height).next().and_then(|line| {
-                let first = line.covered(self, &starts, is_in).into_iter().next();
-                first.map(|x| self.on(&line, x))
             });
         }
         None
+    }
+
+    /// Where `range` of the text begins: its first letter, or what it is a part of.
+    fn begins(&self, range: &Range<usize>) -> Option<Bounds<Pixels>> {
+        let seen = self.part_with(range.start)?;
+        let starts = seen.starts();
+        let is_in = |glyph: Range<usize>| glyph.start < range.end && range.start < glyph.end;
+        let line = seen.lines(self.height).next()?;
+        let first = line.covered(self, &starts, is_in).into_iter().next();
+        first.map(|x| self.on(&line, x))
     }
 
     /// Where `ranges` are between the heights `view` of the window: the others, and the one at `current`.
@@ -725,11 +832,45 @@ mod tests {
         // The current one splits the first of three lines, of which two are in view in part.
         assert_eq!(count(1010.0..1050.), [4, 1]);
         assert_eq!(count(9_000.0..9_100.), [5, 0]);
-        // From a height on: the byte the first line that begins there or below does with.
-        assert_eq!(of.first_below(px(1000.)), Some(0));
-        assert_eq!(of.first_below(px(1001.)), Some(5));
-        assert_eq!(of.first_below(px(1040.)), Some(11));
-        assert_eq!(of.first_below(px(40_980.)), Some(999 * 11 + 5));
-        assert_eq!(of.first_below(px(40_981.)), None);
+    }
+
+    /// A line is known by the byte it begins with, wherever that is seen on it, and by each other one on it.
+    #[test]
+    fn a_line_is_found_by_its_height_and_by_a_letter_on_it() {
+        let letters: Vec<usize> = (0..10).collect();
+        let laid = (0..1000).map(|_| line(10, &letters, &[5])).collect();
+        let of = lines(laid, TextAlign::Left);
+        // The first line that begins at a height or below.
+        let below = |y: f32| of.first_below(px(y)).map(|(byte, y)| (byte, f32::from(y)));
+        assert_eq!(below(1000.), Some((0, 1000.)));
+        assert_eq!(below(1001.), Some((5, 1020.)));
+        assert_eq!(below(1040.), Some((11, 1040.)));
+        assert_eq!(below(40_980.), Some((999 * 11 + 5, 40_980.)));
+        assert_eq!(below(40_981.), None);
+        // The same from the top of the text on, and back.
+        let whole = |n: i64| Lu::whole_px(20 * n);
+        let whole_line = |n: i64| Some(whole(n)..whole(n + 1));
+        assert_eq!(of.first_from(whole(1)), Some((5, whole(1))));
+        for (byte, line) in [
+            (0, 0),
+            (4, 0),
+            (5, 1),
+            (9, 1),
+            (11, 2),
+            (999 * 11 + 7, 1999),
+        ] {
+            assert_eq!(of.line_with(byte), whole_line(line), "{byte}");
+        }
+        assert_eq!(of.line_with(11_000), None);
+        // An empty line, and lines that are read from right to left: the first letter is on the last of them.
+        let turned = line(8, &[6, 4, 2, 0], &[2]);
+        let of = lines(vec![line(0, &[], &[]), turned], TextAlign::Left);
+        for (byte, line) in [(0, 0), (1, 2), (3, 2), (5, 1), (7, 1)] {
+            assert_eq!(of.line_with(byte), whole_line(line), "{byte}");
+        }
+        for n in 0..3 {
+            let (byte, y) = of.first_from(whole(n)).unwrap();
+            assert_eq!((of.line_with(byte), y), (whole_line(n), whole(n)));
+        }
     }
 }

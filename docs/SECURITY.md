@@ -325,9 +325,9 @@ The browser carries these out, and a page gains nothing by them it could not hav
 - **No key is taken from the browser.** What a page may bind is a short list, and the keys the browser and
   web browsers use are on another, in the vocabulary; a batch that names one of those is refused whole.
   The browser binds its own shortcuts from the same list, and those that are not on it are keys no page
-  can name: a function key, one with `alt`, control with Tab or with a key that scrolls. A key
-  counts only while the focus is in the page, so what is typed in the URL bar or in find never reaches it,
-  and what is typed in a text input is text.
+  can name: a function key, one with `alt`, plus, minus and equals, control with Tab or with a key that
+  scrolls. A key counts only while the focus is in the page, so what is typed in the URL bar or in find never
+  reaches it, and what is typed in a text input is text.
 - **A look moves nothing.** A state's style is colors and an opacity, of the node's own box. The ring
   that shows the focus stays the browser's.
 - **The declared is bounded**: styles of states, disclosures and keys in a tree, and the longest quiet
@@ -650,9 +650,10 @@ module or web view takes part.
 - A conversation shows some of what it was told of other squares, and its answers can say any of it. So it
   is locked for as long as one of those is, wherever that one is and also once it was closed
   (`Desks::is_locked`), and so is a conversation that was told of it in turn: no other service gets anything
-  of them, and their answers are compared with none.
+  new of them, and their answers are compared with none.
 - Text that was read for a question before the square was locked stays in that conversation, and its own
-  service gets it again with each later question. A service that is not known to have it does not get it any
+  service gets it again with each later question. So what the browser says of a locked square is that nothing
+  new of it goes elsewhere. A service that is not known to have it does not get it any
   more, as when the question waited for a key or its request failed: neither that question nor a later one
   is asked then (`AskRefused::Locked`). That a service is not known to have it does not say that it has not,
   and nor does the browser: where a request went out the chip says that the service may have it (`Has`).
@@ -660,13 +661,14 @@ module or web view takes part.
   without it.
 - Of a locked square, and of a conversation that was told of one, nothing goes from its badge either: not
   the words of a search to another search, nor a question to another service (`Tabs::go_elsewhere`).
-- The results of a search for a selected passage have its words in their address and in their text. So they
-  are off limits while the square of the passage is locked, or one that its conversation was told of: their
-  words go to no other search, and their text goes with no question. That holds for whatever the tab shows
-  of the search's site (`Tabs::is_off_limits`), back and forward too, and after a [start](#what-was-open),
-  until the user types a search of their own there; and for the results for that passage in any other tab,
-  of whatever search and however the user came there. The search that was asked has the passage by then. A
-  page of another site that was found with the words is not locked for them.
+- The results of a search for a selected passage have its words in their address and in their text. So they are
+  off limits while the square of the passage is locked, or one that its conversation was told of: their words go
+  to no other search, and nothing new of their text goes with a question. That holds for whatever the tab
+  shows of the search's site, or of one that the search led on to (`Tabs::is_off_limits`), back and forward
+  too, and after a [start](#what-was-open), until the user types a search of their own there; and for the
+  results for that passage in any other tab, of whatever search and however the user came there. The search
+  that was asked has the passage by then. A page of another site that was found with the words is not locked
+  for them.
 - Where a link leads can say what the square held. So another square that a link of a locked one opens in is
   locked too, before anything loads there (`Tabs::follow`).
 - In a conversation that the user locked itself they go on asking: its service said and heard all of it.
