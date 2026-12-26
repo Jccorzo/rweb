@@ -3,6 +3,9 @@
 //!
 //! What draws the page area of a tab asks [`BrowserWindow::text_size`], with every frame. Everything in the
 //! window that changes the size goes through [`BrowserWindow::set_text_size`].
+//!
+//! The document view, which draws documents and conversations, takes the size as another theme
+//! ([`TabUi::size_document`]): it keeps the reader at the line they are at, and all they do there.
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -10,8 +13,8 @@ use gpui_kit::{
     LayoutId, Pixels, Window, px,
 };
 
-use super::BrowserWindow;
-use super::theme::chrome_button;
+use super::theme::{chrome_button, of_document};
+use super::{BrowserWindow, TabUi};
 use crate::tab::BrowserTab;
 use crate::text_size::{TextSize, TextStep};
 use crate::web::TabKey;
@@ -72,6 +75,25 @@ impl BrowserWindow {
             }));
         let button = InSight(button.into_any_element());
         Some(button.into_any_element())
+    }
+}
+
+impl TabUi {
+    /// Has the texts of the document view be `size` large, whatever it shows.
+    pub(super) fn size_document(&mut self, size: TextSize, cx: &mut App) {
+        if self.document_size == size {
+            return;
+        }
+        self.document_size = size;
+        let talk = &mut self.talk;
+        self.document.update(cx, |d, cx| {
+            let was = d.flow().anchor();
+            d.set_theme(of_document(size), cx);
+            // That was no step of the reader's: they are followed on in a conversation as they were.
+            if let Some(talk) = talk {
+                talk.laid_out_anew(was, d.flow().anchor());
+            }
+        });
     }
 }
 

@@ -14,8 +14,10 @@ use gpui_kit::{
     Role, SharedString, TestSupportExt as _, Window, canvas, div, fill, outline, point, px, rgba,
     size,
 };
+use rweb_flow::units::Lu;
 
 use crate::bsp::TILE_BORDER_PX;
+use crate::text_size::TextSize;
 
 /// How high the bar is while it is above or below the stage, in pixels.
 pub(super) const BAR_PX: f32 = 40.0;
@@ -37,7 +39,16 @@ pub(super) const ASKING_PX: f32 = HEADER_PX + 2.0 * TILE_BORDER_PX + 26.0;
 pub(super) const DEVTOOLS_PX: f32 = 300.0;
 
 /// How wide the column of a document's text is at most, in pixels.
-pub(super) const TEXT_COLUMN_PX: i64 = 820;
+const TEXT_COLUMN_PX: i64 = 820;
+
+/// What a document is laid out by whose texts are `size` large: all of it is, its column too.
+pub(super) fn of_document(size: TextSize) -> rweb_flow::Theme {
+    let theme = rweb_flow::Theme {
+        max_content_width: Some(Lu::whole_px(TEXT_COLUMN_PX)),
+        ..Default::default()
+    };
+    theme.scaled(size.percent().into(), 100)
+}
 
 /// How large the text of a page is that says nothing of it, in pixels.
 pub(super) const PAGE_TEXT_PX: f32 = 14.0;

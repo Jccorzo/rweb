@@ -48,6 +48,10 @@ impl BrowserWindow {
 
     fn page_of(&mut self, id: TabKey, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let size = self.page_size(id);
+        let text_size = self.text_size(id);
+        if let Some(ui) = self.ui.get_mut(&id) {
+            ui.size_document(text_size, cx);
+        }
         // The document page drawn before, and how much of it.
         let drawn = self.ui.get(&id).and_then(|ui| {
             let (tab, page) = ui.shown?;
@@ -193,7 +197,9 @@ impl BrowserWindow {
                 // Without these it would count as a document, and that be given the focus.
                 let scrolls = ui
                     .scrolls
-                    .get_or_insert_with(|| scroll::PageScrolls::new(restore))
+                    .get_or_insert_with(|| {
+                        scroll::PageScrolls::new(restore.map(|left| left.anchor))
+                    })
                     .clone();
                 // What of it is gone has no handle any more, and what the page wants the focus for
                 // goes before what had it.

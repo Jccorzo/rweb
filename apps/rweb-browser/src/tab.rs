@@ -124,7 +124,6 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use rweb::data::PageData;
-use rweb_flow::fenwick::ScrollAnchor;
 use rweb_protocol::cookie::SiteContext;
 use rweb_runtime::ahead::{Held, HeldPage};
 use rweb_runtime::caps::{Ask, GrantScope, Prompt};
@@ -150,7 +149,7 @@ use crate::guest::{
     First, FrameMove, FramePhase, GuestCell, GuestMove, GuestPhase, GuestStep, HeldShow, Inert,
     TakenBy,
 };
-use crate::history::{Engine, History};
+use crate::history::{Engine, History, LeftAt};
 use crate::page::PageFrame;
 use crate::providers::AiService;
 use crate::text_size::{NoSuchSize, TextSize};
@@ -642,7 +641,7 @@ pub struct BrowserTab {
     /// address once something lands there, and this is `None` then, as it is for every other load.
     led_to: Option<Address>,
     typing: Typing,
-    scroll_restore: Option<ScrollAnchor>,
+    scroll_restore: Option<LeftAt>,
     notice: Option<String>,
     diagnostics: Vec<Diagnostic>,
     /// The guest of the page shown, if it announced one (see [`crate::guest`]).
@@ -2260,9 +2259,9 @@ impl BrowserTab {
         self.notice = None;
     }
 
-    /// Where page `page` should scroll to after a back or forward, taken once. It is the place
+    /// Where the reader of page `page` is to be after a back or forward, taken once. It is the place
     /// of the page gone back to: while that one loads, the page shown meanwhile has none.
-    pub fn take_scroll_restore(&mut self, page: PageId) -> Option<ScrollAnchor> {
+    pub fn take_scroll_restore(&mut self, page: PageId) -> Option<LeftAt> {
         let meanwhile = self.runtime_tab().is_some_and(|t| {
             let t = t.borrow();
             !t.state().is_loaded() && t.state().shown() == Some(page)
@@ -2273,10 +2272,10 @@ impl BrowserTab {
         self.scroll_restore.take()
     }
 
-    /// Records where the shown document page is scrolled to, for back and forward. A page may
+    /// Records where the reader of the shown page is, for back and forward. A page may
     /// be drawn, and left, before its load reported back ([`BrowserTab::finished`]): its
     /// history entry takes it here then.
-    pub fn note_scroll(&mut self, page: PageId, anchor: ScrollAnchor) {
+    pub fn note_scroll(&mut self, page: PageId, at: LeftAt) {
         let Some(h) = self.runtime_tab().cloned() else {
             return;
         };
@@ -2286,7 +2285,7 @@ impl BrowserTab {
         {
             self.enter_page(&ctx, page, landed);
         }
-        self.history.note_scroll(ctx.tab, page, anchor);
+        self.history.note_scroll(ctx.tab, page, at);
     }
 
     /// Renders the page: what the page area shows. A panic closes the runtime tab (see the

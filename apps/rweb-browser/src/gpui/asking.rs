@@ -117,6 +117,15 @@ pub(super) struct Talk {
     left_at: ScrollAnchor,
 }
 
+impl Talk {
+    /// The place the reader is at was `was` and is `now`, though they did not move: the text has another size.
+    pub(super) fn laid_out_anew(&mut self, was: ScrollAnchor, now: ScrollAnchor) {
+        if self.left_at == was {
+            self.left_at = now;
+        }
+    }
+}
+
 /// The field for the next question of a conversation, and what the chips over it are drawn with.
 pub(super) struct Question {
     pub(super) field: Entity<InputState>,

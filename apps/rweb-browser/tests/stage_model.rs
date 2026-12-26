@@ -25,6 +25,7 @@ use rweb_browser::find::{
     NotSearched, STAGE_FIND, Searched, StageFind, StageFindEvent, StageSearch, StepTo, find_in_page,
 };
 use rweb_browser::flight::FlightDir;
+use rweb_browser::history::LeftAt;
 use rweb_browser::tab::{BrowserTab, PageOutput, PageView, Slot};
 use rweb_browser::tabs::{Meanwhile, Tabs};
 use rweb_browser::text_size::{NoSuchSize, TextSize};
@@ -474,9 +475,12 @@ fn a_closed_tab_is_had_again_with_its_history_its_places_and_its_lock() {
     let site = site("127.0.0.1", &["/1", "/2", "/3", "/beside"]);
     let b = Browser::scripted(&ScriptedFactory::new());
     let mut tabs = stage_of(&b, &site, &["/1", "/beside"]);
-    let left_at = |block| ScrollAnchor {
-        block,
-        offset: Lu::whole_px(30),
+    let left_at = |block| LeftAt {
+        anchor: ScrollAnchor {
+            block,
+            offset: Lu::whole_px(30),
+        },
+        text_size: TextSize::NORMAL.smaller(),
     };
     for (n, next) in ["/2", "/3"].into_iter().enumerate() {
         let page = page_of(&mut tabs, 1);

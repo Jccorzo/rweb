@@ -224,10 +224,12 @@ use crate::drag::StageDrag;
 use crate::embedder::BrowserEmbedder;
 use crate::find::PageFind;
 use crate::flight::{Flyer, StageMotion};
+use crate::history::LeftAt;
 use crate::layers::{Overlay, covers};
 use crate::scroll::Key;
 use crate::tab::{BrowserTab, Revision, Slot};
 use crate::tabs::Tabs;
+use crate::text_size::TextSize;
 use crate::urlbar::TypingEvent;
 use crate::web::{TabKey, WebSurfaces};
 
@@ -431,6 +433,8 @@ struct TabUi {
     /// How wide that is in a bar.
     pill_width: Option<topbar::PillWidth>,
     document: Entity<DocumentFlow>,
+    /// How large the texts of that view are ([`TabUi::size_document`]).
+    document_size: TextSize,
     scene: Option<(TabId, Entity<Scene3dView>)>,
     /// What the tab showed when its page was last drawn: what a find in what is drawn is of.
     drawn: Option<Revision>,
@@ -458,7 +462,7 @@ struct TabUi {
     scrolls: Option<scroll::PageScrolls>,
     /// The place in the document gone back to that has not arrived yet: it is scrolled to once it
     /// has, unless the user scrolls or goes to a link before. Moved by [`TabUi::show_document`].
-    awaited: Option<ScrollAnchor>,
+    awaited: Option<LeftAt>,
     /// What find found in the interactive page shown, as it is marked there, and where it is in that.
     find: PageFind,
     /// What the browser says where there is no page.
@@ -505,7 +509,7 @@ impl TabUi {
     fn show_document(
         &mut self,
         output: PageOutput,
-        new_page: Option<Option<ScrollAnchor>>,
+        new_page: Option<Option<LeftAt>>,
         growing: bool,
         size: (f32, f32),
         cx: &mut App,
@@ -513,7 +517,7 @@ impl TabUi {
         if let Some(restore) = new_page {
             self.awaited = restore;
         }
-        let awaited = &mut self.awaited;
+        let (awaited, text_size) = (&mut self.awaited, self.document_size);
         self.document.update(cx, |d, cx| {
             if d.flow().viewport_height() == Lu::ZERO {
                 // One that was never drawn does not know how long its lines are, and a place is in them.
@@ -537,21 +541,27 @@ impl TabUi {
                 *awaited = None;
             }
             let here = d.flow().block_count();
-            if let Some(anchor) = awaited.take_if(|a| a.block < here || !growing) {
+            if let Some(left) = awaited.take_if(|left| left.anchor.block < here || !growing) {
+                // It is a place in the lines there were at the size it was left at.
+                d.set_theme(theme::of_document(left.text_size), cx);
+                let ScrollAnchor { block, offset } = left.anchor;
                 d.flow_mut()
-                    .reveal(anchor.block, anchor.offset, Lu::ZERO, ScrollAlign::Top);
+                    .reveal(block, offset, Lu::ZERO, ScrollAlign::Top);
+                d.set_theme(theme::of_document(text_size), cx);
             }
         });
     }
 
-    /// Where the page shown is scrolled to, as its history entry keeps it.
-    fn anchor(&self, cx: &App) -> ScrollAnchor {
-        match &self.scrolls {
-            Some(page) => page.anchor(),
-            None => match self.awaited {
-                Some(awaited) => awaited,
-                None => self.document.read(cx).flow().anchor(),
-            },
+    /// Where the reader of the page shown is, as its history entry keeps it.
+    fn left_at(&self, cx: &App) -> LeftAt {
+        let anchor = match (&self.scrolls, self.awaited) {
+            (Some(page), _) => page.anchor(),
+            (None, Some(awaited)) => return awaited,
+            (None, None) => self.document.read(cx).flow().anchor(),
+        };
+        LeftAt {
+            anchor,
+            text_size: self.document_size,
         }
     }
 
@@ -1041,13 +1051,10 @@ impl BrowserWindow {
             let typed = cx.subscribe_in(&url, window, move |this, url, ev, window, cx| {
                 this.on_url_event(id, url, ev, window, cx)
             });
-            let document = cx.new(|cx| {
-                let theme = rweb_flow::Theme {
-                    max_content_width: Some(Lu::whole_px(theme::TEXT_COLUMN_PX)),
-                    ..Default::default()
-                };
-                DocumentFlow::with_theme(theme, window, cx)
-            });
+            // The first frame that shows it has it as large as the tab's texts are.
+            let document_size = TextSize::NORMAL;
+            let theme = theme::of_document(document_size);
+            let document = cx.new(|cx| DocumentFlow::with_theme(theme, window, cx));
             let read = cx.subscribe(
                 &document,
                 move |this, _, ev: &DocumentFlowEvent, cx| match ev {
@@ -1091,6 +1098,7 @@ impl BrowserWindow {
                     pill_focus: cx.focus_handle().tab_index(1),
                     pill_width: None,
                     document,
+                    document_size,
                     scene: None,
                     drawn: None,
                     shown: None,

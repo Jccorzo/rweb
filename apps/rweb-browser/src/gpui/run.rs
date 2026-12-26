@@ -249,9 +249,9 @@ impl BrowserWindow {
     pub(super) fn before_leaving(&mut self, id: TabKey, cx: &Context<Self>) {
         let Some(ui) = self.ui.get(&id) else { return };
         if let Some((_, page)) = ui.shown {
-            let anchor = ui.anchor(cx);
+            let at = ui.left_at(cx);
             if let Some(tab) = self.tabs.tab_mut(id) {
-                tab.note_scroll(page, anchor);
+                tab.note_scroll(page, at);
             }
         }
     }

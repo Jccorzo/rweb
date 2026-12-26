@@ -1,9 +1,9 @@
 //! The tabs of a window that were closed last, to be had again ([`ClosedTabs`]).
 //!
 //! What is kept of one is what the user would miss: where it went, with the place in each page it was
-//! left at, how large its texts were, whether it was locked, and where it was. All that ran in it went when it was closed (its
-//! pages and their code, its web view, what it was allowed), so having it again is a new tab that loads
-//! its page as going back to that does ([`crate::tab::BrowserTab::reopen`]).
+//! left at, how large its texts were, whether it was locked, and where it was. All that ran in it went when
+//! it was closed (its pages and their code, its web view, what it was allowed), so having it again is a new
+//! tab that loads its page as going back to that does ([`crate::tab::BrowserTab::reopen`]).
 //!
 //! It is in memory only and goes with the window. Nothing reads it but what opens such a tab again
 //! ([`crate::tabs::Tabs::to_reopen`]): nothing is loaded for a tab that stays closed, and nothing of a
