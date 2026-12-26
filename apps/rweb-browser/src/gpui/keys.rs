@@ -1286,9 +1286,9 @@ impl BrowserWindow {
     }
 
     /// Gives the focus to square `id`, the active one: to what an overlay took it from, else to the field of
-    /// its address while the user types in it, and in an empty tab, else to what had it there last, else to
-    /// the field of the next question of a conversation, else to its document, else to what stands for the
-    /// square.
+    /// its address while the user types in it, and in an empty tab, else to what had it there last, unless
+    /// nothing had it when the overlay opened, else to the field of the next question of a conversation, else
+    /// to its document, else to what stands for the square.
     pub(super) fn give_focus(&mut self, id: TabKey, window: &mut Window, cx: &mut Context<Self>) {
         self.refocus = false;
         self.open_empty_address(id);
@@ -1324,7 +1324,9 @@ impl BrowserWindow {
     fn place_of_focus(&self, id: TabKey, window: &Window, cx: &App) -> Option<FocusHandle> {
         let (tab, ui) = (self.tabs.tab(id)?, self.ui.get(&id)?);
         let question = ui.question.as_ref().map(|q| q.field.focus_handle(cx));
-        let had = ui.had_focus.as_ref().filter(|had| ui.holds(had, cx));
+        let had_none = self.held == Some(Held::Nothing(id));
+        let had = ui.had_focus.as_ref().filter(|_| !had_none);
+        let had = had.filter(|had| ui.holds(had, cx));
         Some(if let Some(held) = self.held_in(Some(id), window) {
             held
         } else if tab.typing().is_text() || tab.is_blank() {

@@ -854,7 +854,7 @@ before it [quits](#quitting). It is drawn over all of the window and has the key
   page, or what is said of a failure. While that is on its way the menu stays.
 - Then the keyboard is where it was: in the page, or the web view, of the active square, in the field of
   find, on an answer to what the page asks for, on a tab or a button of the browser's, or in an address, which
-  is typed on.
+  is typed on. Where nothing had it the keys are the page's again, and a document that shows has it.
 - A [command](#commands) closes it and gives the focus back before it does anything, whether it comes by
   its key, by a row of the overlay or from the application's menus. So it does what it does with none
   open. One that cannot be done now does nothing, and the overlay stays. A key that opens an overlay
