@@ -21,6 +21,8 @@
 
 use std::fmt;
 
+use rweb_flow::units::Lu;
+
 /// The steps, in percent of the size that texts have by themselves.
 const PERCENTS: [u16; 10] = [50, 67, 80, 90, 100, 110, 125, 150, 175, 200];
 
@@ -68,6 +70,28 @@ impl TextSize {
         f32::from(self.percent()) / 100.0
     }
 
+    /// How long in the window a length of a page is that is `px` pixels long by itself.
+    pub fn length(self, px: f32) -> f32 {
+        px * self.factor()
+    }
+
+    /// How thick in the window a line is that is `px` pixels thick by itself: one that is there is never
+    /// thinner than a pixel, or than it is by itself where that is less.
+    pub fn line(self, px: f32) -> f32 {
+        self.length(px).max(px.min(1.0))
+    }
+
+    /// How long in the window is what is `page` long in the page's own lengths, which are those it has with
+    /// texts as large as by themselves.
+    pub fn in_window(self, page: Lu) -> Lu {
+        share(page, self.percent(), 100)
+    }
+
+    /// How long in the page's own lengths is what is `window` long in the window.
+    pub fn in_page(self, window: Lu) -> Lu {
+        share(window, 100, self.percent())
+    }
+
     /// Whether texts are as large as they are by themselves.
     pub fn is_normal(self) -> bool {
         self == Self::NORMAL
@@ -77,6 +101,14 @@ impl TextSize {
     pub fn undoing(self) -> String {
         format!("Text {self}, back to normal")
     }
+}
+
+/// So many parts of `length` as it has `of`. To the nearest unit, so that there and back again it is the same
+/// after the first time.
+fn share(length: Lu, parts: u16, of: u16) -> Lu {
+    let (parts, of) = (i128::from(parts), i128::from(of));
+    let twice = 2 * i128::from(length.0) * parts + of;
+    Lu(twice.div_euclid(2 * of) as i64)
 }
 
 impl Default for TextSize {
@@ -181,6 +213,30 @@ mod tests {
         }
         let why = NoSuchSize { percent: 120 }.to_string();
         assert_eq!(why, "text cannot be 120% as large");
+    }
+
+    #[test]
+    fn a_length_of_a_page_is_as_much_larger_and_a_line_never_gone() {
+        let at = |percent| TextSize::of_percent(percent).unwrap();
+        assert_eq!((at(200).length(7.0), at(50).length(7.0)), (14.0, 3.5));
+        assert_eq!(TextSize::NORMAL.length(7.3), 7.3);
+        let lines = |percent| [0.0, 0.5, 1.0, 3.0].map(|px| at(percent).line(px));
+        assert_eq!(lines(50), [0.0, 0.5, 1.0, 1.5]);
+        assert_eq!(lines(200), [0.0, 1.0, 2.0, 6.0]);
+        for size in TextSize::all() {
+            for n in (-70..70).chain([12_345, -98_765, 1 << 40]) {
+                let page = Lu(n);
+                let window = size.in_window(page);
+                // As near as whole units are, whatever side of zero it is.
+                let exact = n as f64 * f64::from(size.percent()) / 100.0;
+                assert!((window.0 as f64 - exact).abs() <= 0.5, "{size}: {n}");
+                // What is worked out anew with each frame is the same in all of them.
+                let again = size.in_window(size.in_page(window));
+                assert_eq!(again, window, "{size}: {n}");
+            }
+        }
+        assert_eq!(at(200).in_window(Lu::whole_px(3)), Lu::whole_px(6));
+        assert_eq!(at(200).in_page(Lu::whole_px(3)), Lu::px(1.5));
     }
 
     #[test]

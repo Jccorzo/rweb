@@ -1661,7 +1661,7 @@ impl BrowserTab {
         self.led_to = (how == How::Redirect).then(|| address.clone());
         let entry = self.history.current().cloned();
         self.scroll_restore = match how {
-            How::Traverse(_) => entry.as_ref().and_then(|e| e.scroll()),
+            How::Traverse(_) => entry.as_ref().and_then(|e| e.scroll()).cloned(),
             _ => None,
         };
         let site = start.site;

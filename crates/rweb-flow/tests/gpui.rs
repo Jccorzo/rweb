@@ -5,16 +5,17 @@
 use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable as _,
-    InputEvent as _, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, Modifiers,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point,
-    Render, ScrollDelta, ScrollEvent, Styled as _, TestAppContext, TouchPhase, Window,
-    WindowBounds, WindowHandle, WindowOptions, div, point, px, size,
+    InputEvent as _, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, LayoutId,
+    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _,
+    Pixels, Point, Render, ScrollDelta, ScrollEvent, Styled as _, TestAppContext, TouchPhase,
+    Window, WindowBounds, WindowHandle, WindowOptions, canvas, div, point, px, size,
 };
 use rweb::doc::{DocBlock, Document, InlineSpan};
 use rweb_flow::find::FindOptions;
 use rweb_flow::flow::{BlockHeight, FindSummary, Painter};
 use rweb_flow::gpui::{
-    DocumentFlow, DocumentFlowEvent, DragState, OpenLink, TextView, TextViews, init as bind_keys,
+    DocumentFlow, DocumentFlowEvent, DragState, LaidText, OpenLink, TextView, TextViews,
+    init as bind_keys,
 };
 use rweb_flow::paragraph::Glyph;
 use rweb_flow::selection::{DocPos, Granularity, SelectionRange};
@@ -1725,7 +1726,8 @@ impl Render for Marked {
                 red.into_any_element()
             })
             .marks(self.marks.iter().map(|m| m.0..m.1), self.current)
-            .on_placed(move |text, at, _, _| {
+            .on_placed(move |text, at| {
+                let (text, at) = (text.in_width(at.size.width), at.origin);
                 let first = current.and_then(|(from, to)| text.rects(from..to).first().copied());
                 told.borrow_mut().extend(first.map(|r| {
                     let place = at + point(to_px(r.x), to_px(r.y));
@@ -1833,7 +1835,8 @@ impl Render for AtSize {
         use rweb_flow::flat::style::{CODE, LINK};
         let told = self.told.clone();
         let runs = [("a\t", CODE), ("link\n", LINK), ("struck", 0)];
-        let text = TextView::new(&self.views, None, runs).on_placed(move |text, _, _, _| {
+        let text = TextView::new(&self.views, None, runs).on_placed(move |text, at| {
+            let text = text.in_width(at.size.width);
             let all = Rect::new(Lu::ZERO, Lu::ZERO, text.width(), text.height());
             *told.borrow_mut() = [text.rects(1..2), text.rects(2..6), vec![all]].concat();
         });
@@ -1894,4 +1897,66 @@ fn all_of_a_text_is_as_large_as_the_text_around_it(cx: &mut TestAppContext) {
     let (parts, ..) = draw(cx, 15., gpui_kit::relative(1.7));
     let off = parts[2].h - Lu::whole_px(26) * 2;
     assert!(off.0.abs() <= 10, "{off:?}");
+}
+
+/// Where a text is, and how high its lines are together.
+type Placed = (Bounds<Pixels>, Lu);
+
+/// Something and below it a text, which is told of while the layout is asked for.
+struct Told {
+    views: TextViews,
+    /// The text, and the id its box has in the window's layout.
+    laid: std::rc::Rc<std::cell::RefCell<Option<(LaidText, LayoutId)>>>,
+    /// As the box above it finds it, and as the text says it of itself.
+    seen: std::rc::Rc<std::cell::RefCell<Vec<Placed>>>,
+}
+
+impl Render for Told {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let (laid, found) = (self.laid.clone(), self.seen.clone());
+        let above = canvas(
+            move |_, window, _| {
+                let (text, id) = laid.borrow_mut().take().expect("the text was laid out");
+                let at = window.layout_bounds(id);
+                let height = text.in_width(at.size.width).height();
+                found.borrow_mut().push((at, height));
+            },
+            |_, _, _, _| {},
+        );
+        let (laid, said) = (self.laid.clone(), self.seen.clone());
+        let words = "one two three four five six seven eight";
+        let text = TextView::new(&self.views, None, [(words, 0)])
+            .on_laid(move |text, id| *laid.borrow_mut() = Some((text.clone(), id)))
+            .on_placed(move |text, at| {
+                let height = text.in_width(at.size.width).height();
+                said.borrow_mut().push((at, height));
+            });
+        let column = div().p(px(11.)).w(px(120.)).flex().flex_col();
+        column.child(above.h(px(30.))).child(text)
+    }
+}
+
+/// Who is drawn before a text can go by its lines: where these will be is known as soon as all is laid out.
+#[gpui_kit::test]
+fn a_text_is_told_of_before_anything_is_placed(cx: &mut TestAppContext) {
+    let seen = std::rc::Rc::<std::cell::RefCell<Vec<_>>>::default();
+    let told = seen.clone();
+    let handle = cx.open_window(size(px(W), px(H)), move |window, _| Told {
+        views: TextViews::new(window),
+        laid: Default::default(),
+        seen: told,
+    });
+    cx.update_window(handle.into(), |_, w, cx| {
+        seen.borrow_mut().clear();
+        w.render_frame(cx);
+    })
+    .unwrap();
+    let seen = seen.borrow();
+    let [(found, height), said] = seen[..] else {
+        panic!("{seen:?}");
+    };
+    assert_eq!((found, height), said);
+    assert_eq!(found.origin, point(px(11.), px(41.)));
+    assert!((found.size.height - px(height.to_px())).abs() <= px(1.));
+    assert!(found.size.height > px(40.), "on several lines: {found:?}");
 }

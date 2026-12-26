@@ -11,7 +11,7 @@ use core::ops::Range;
 use std::collections::HashMap;
 
 use crate::flat::{InlineRun, Segment, SegmentKind};
-use crate::flow::{Marks, PaintStats, Painter, block_rects, line_below, paint_paras};
+use crate::flow::{Marks, PaintStats, Painter, block_rects, line_below, line_with, paint_paras};
 use crate::layout::{Align, BlockLayout, Fonts, ImageSizes, LayoutEnv, ParaBox};
 use crate::shaper::{ShapeCache, Shaper};
 use crate::theme::{Colors, FontSpec, Theme};
@@ -177,6 +177,13 @@ impl TextLayout {
     pub fn line_below(&self, y: Lu) -> Option<(u32, Lu)> {
         let line = line_below(self.para(), y)?;
         Some((line.bytes.start, self.para().y + line.top))
+    }
+
+    /// The top of the line with byte `byte` of the text, wherever on it that is; of the last one for a byte
+    /// past the text's end.
+    pub fn line_with(&self, byte: u32) -> Option<Lu> {
+        let line = line_with(self.para(), byte)?;
+        Some(self.para().y + line.top)
     }
 
     /// Paints what is between the heights `view` of it, its top left at the painter's origin, with

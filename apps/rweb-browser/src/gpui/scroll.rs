@@ -10,6 +10,11 @@
 //! to is brought into view in the same way. After each frame the page is asked for the rows one of its
 //! lists needs, if one does (`BrowserWindow::page_viewport`): at most once a frame, by where that frame
 //! drew it.
+//!
+//! What a frame draws of the texts is noted too, as far as it says at which line the reader of each area is.
+//! In the first frame with texts of another size the areas are scrolled so that these lines are where they
+//! were (`State::put_back`): all of the page is laid out before any of it is placed, so that is one frame,
+//! and nobody sees the page anywhere else.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -28,9 +33,11 @@ use rweb_view::{Limits, NodeId, RowRange, Tree};
 
 use super::BrowserWindow;
 use super::page::{Holds, holds_focus};
+use crate::history::{LeftAt, LeftLine};
 use crate::kept::Kept;
 use crate::page::PageFrame;
-use crate::scroll::{AreaId, Axis, Key, LINE, Scrolls};
+use crate::scroll::{AreaId, Axis, Key, LINE, Scrolls, TextLines};
+use crate::text_size::TextSize;
 
 pub(super) fn lu(p: Pixels) -> Lu {
     Lu::px(p.into())
@@ -85,9 +92,27 @@ struct Listed {
     rows: Vec<(u32, LayoutId)>,
 }
 
+/// The lines of a text in the width that the layout of a frame gives it.
+pub(super) type InWidth = Box<dyn Fn(Pixels) -> Box<dyn TextLines>>;
+
+/// What a frame lays out, noted while it asks for that, when an area is to be brought back to a line of it.
+#[derive(Default)]
+struct Laying {
+    /// The areas it is inside of, the innermost last.
+    within: Vec<AreaId>,
+    /// Each area, its own box and that of its content: those in it before it.
+    areas: Vec<(AreaId, Axis, LayoutId, LayoutId)>,
+    /// The nodes of the texts these lines are in.
+    wanted: Vec<NodeId>,
+    /// Of each that is there its box, the areas around that, and its lines.
+    texts: HashMap<NodeId, (LayoutId, Vec<AreaId>, InWidth)>,
+}
+
 #[derive(Default)]
 struct State {
     scrolls: Scrolls,
+    /// While an area is to be brought back to a line.
+    laying: Option<Laying>,
     /// The areas the frame being drawn is inside of, the innermost last.
     drawing: Vec<AreaId>,
     /// The areas the last frame drew, each before those in it.
@@ -108,6 +133,64 @@ struct State {
 }
 
 impl State {
+    /// This frame laid area `id` out: its own box is at `view` and that of its content at `content`. Returns
+    /// how far the content is scrolled.
+    fn laid(
+        &mut self,
+        id: AreaId,
+        axis: Axis,
+        view: Bounds<Pixels>,
+        content: Bounds<Pixels>,
+        window: &mut Window,
+    ) -> Lu {
+        for list in self.scrolls.lists_of(id) {
+            let Some(Listed {
+                laid: Some((laid, border)),
+                rows,
+            }) = self.listed.remove(&list)
+            else {
+                continue;
+            };
+            let top = window.layout_bounds(laid).origin.y - content.origin.y;
+            let rows = rows
+                .into_iter()
+                .map(|(row, laid)| (row, lu(window.layout_bounds(laid).size.height)));
+            self.scrolls.listed(list, lu(top) + border, rows);
+        }
+        let long = match axis {
+            Axis::Vertical => content.size.height,
+            Axis::Horizontal => content.size.width,
+        };
+        let before = self.scrolls.thumb(id);
+        let at = self.scrolls.laid(id, rect(view), lu(long));
+        let thumb = self.scrolls.thumb(id);
+        self.stops |= id != AreaId::Page && before.is_some() != thumb.is_some();
+        at
+    }
+
+    /// Scrolls each area whose reader is to be at a line again so that this is where it was, by what the
+    /// frame laid out: `laying`. One in another goes first, for where a line of it is in that depends on
+    /// how far the inner one is scrolled.
+    fn put_back(&mut self, laying: Laying, window: &mut Window) {
+        let wanted = self.scrolls.wanted_lines();
+        for (id, axis, own, content) in laying.areas {
+            let content = window.layout_bounds(content);
+            let own = window.layout_bounds(own);
+            self.laid(id, axis, own, content, window);
+            let Some((.., node, byte)) = wanted.iter().find(|(area, ..)| *area == id) else {
+                continue;
+            };
+            let y = laying.texts.get(node).and_then(|(text, within, lines)| {
+                let (_, inner) = within.split_at(within.iter().position(|a| *a == id)? + 1);
+                let text = window.layout_bounds(*text);
+                let line = lines(text.size.width).top_of(*byte)?;
+                let scrolled: Lu = inner.iter().map(|a| self.scrolls.down(*a)).sum();
+                Some(lu(text.origin.y - content.origin.y) + line - scrolled)
+            });
+            self.scrolls.put(id, y);
+        }
+    }
+
     /// What the frame draws now at `bounds`, and the areas it is in.
     fn placed(&self, bounds: Bounds<Pixels>) -> Placed {
         Placed {
@@ -123,21 +206,52 @@ impl State {
 pub(super) struct PageScrolls(Rc<RefCell<State>>);
 
 impl PageScrolls {
-    /// A page, at the place its history entry kept, or at its top.
-    pub(super) fn new(at: Option<ScrollAnchor>) -> Self {
-        let new = Self::default();
-        if let Some(at) = at {
-            new.0.borrow_mut().scrolls.restore(at);
+    /// `page` with texts of `size`, at its top, or where its history entry says its reader was.
+    pub(super) fn new(left: Option<LeftAt>, page: &PageFrame, size: TextSize) -> Self {
+        let mut state = State::default();
+        state.scrolls.resize(size);
+        if let Some(left) = left {
+            state.scrolls.restore(left.anchor);
+            // At the same size how far it was scrolled says all, and it may show something else by now.
+            let line = left.line.filter(|_| left.text_size != size);
+            let line = line.filter(|left| {
+                let mut texts = page.shown_texts();
+                texts.any(|text| text.node == left.line.node && *text.text == *left.text)
+            });
+            if let Some(LeftLine { line, .. }) = line {
+                state.scrolls.restore_line(line);
+            }
         }
-        new
+        Self(Rc::new(RefCell::new(state)))
     }
 
-    /// The page is `page` in this frame.
-    pub(super) fn sync(&self, page: &PageFrame) {
+    /// The page is `page` in this frame, with texts of `size`.
+    pub(super) fn sync(&self, page: &PageFrame, size: TextSize) {
         let state = &mut *self.0.borrow_mut();
         state.modal = page.controls().modal(page.tree());
         let scrolls = &mut state.scrolls;
+        scrolls.resize(size);
         scrolls.sync(page.tree(), page.hidden(), page.is_interactive());
+        let wanted: Vec<_> = scrolls
+            .wanted_lines()
+            .iter()
+            .map(|(_, node, _)| *node)
+            .collect();
+        state.laying = (!wanted.is_empty()).then(|| Laying {
+            wanted,
+            ..Laying::default()
+        });
+    }
+
+    /// This frame asks for the layout of the text of node `node`, whose box is `laid` there. `lines` answers
+    /// with its lines once all is laid out.
+    pub(super) fn lays_text(&self, node: NodeId, laid: LayoutId, lines: impl FnOnce() -> InWidth) {
+        if let Some(laying) = &mut self.0.borrow_mut().laying
+            && laying.wanted.contains(&node)
+        {
+            let text = (laid, laying.within.clone(), lines());
+            laying.texts.insert(node, text);
+        }
     }
 
     /// The page was started again: it knows of nothing its lists asked for.
@@ -201,6 +315,21 @@ impl PageScrolls {
         self.0.borrow().scrolls.anchor()
     }
 
+    /// All that the entry keeps of where its reader is. `page` is what it shows.
+    pub(super) fn left_at(&self, page: Option<&PageFrame>) -> LeftAt {
+        let scrolls = &self.0.borrow().scrolls;
+        let line = scrolls.line(AreaId::Page).and_then(|line| {
+            let text = page?.shown_texts().find(|text| text.node == line.node)?;
+            let text = text.text.into();
+            Some(LeftLine { line, text })
+        });
+        LeftAt {
+            anchor: scrolls.anchor(),
+            text_size: scrolls.text_size(),
+            line,
+        }
+    }
+
     /// The user pressed `key`, with the focus where the last frame drew it: whether something
     /// moved.
     pub(super) fn key(&self, key: Key) -> bool {
@@ -235,25 +364,21 @@ impl PageScrolls {
         }
     }
 
-    /// This frame draws the text of node `node` at `bounds`. Where the reader is in the middle of it,
-    /// `line_below` answers with which byte its first line from a height in the window on begins.
-    pub(super) fn text(
-        &self,
-        node: NodeId,
-        bounds: Bounds<Pixels>,
-        line_below: impl FnOnce(Pixels) -> Option<usize>,
-    ) {
+    /// This frame draws the text of node `node` at `bounds`, with these `lines`, which are asked for what
+    /// is in the middle of it only.
+    pub(super) fn text(&self, node: NodeId, bounds: Bounds<Pixels>, lines: &dyn TextLines) {
         let state = &mut *self.0.borrow_mut();
-        let Placed { at, within } = state.placed(bounds);
+        let (at, within) = (rect(bounds), &state.drawing);
+        state.scrolls.drew(node, at, within, lines);
         let Some(ahead) = state.finding.as_mut().and_then(|f| f.ahead.as_mut()) else {
             return;
         };
-        let from = state.scrolls.ahead(at, &within);
+        let from = state.scrolls.ahead(at, within);
         let from = from.and_then(|y| {
             if y <= at.y {
                 Some(0)
             } else {
-                line_below(to_px(y))
+                Some(lines.first_from(y - at.y)?.0)
             }
         });
         ahead.extend(from.map(|from| (node, from)));
@@ -496,8 +621,14 @@ impl Element for Area {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, LayoutId) {
-        if self.id == AreaId::Page {
-            self.around.scrolls.0.borrow_mut().listed.clear();
+        {
+            let state = &mut *self.around.scrolls.0.borrow_mut();
+            if self.id == AreaId::Page {
+                state.listed.clear();
+            }
+            if let Some(laying) = &mut state.laying {
+                laying.within.push(self.id);
+            }
         }
         let content = self.content.request_layout(window, cx);
         let mut style = Style {
@@ -520,7 +651,12 @@ impl Element for Area {
             // As high as its content, or as its box lets it be.
             style.flex_grow = 1.;
         }
-        (window.request_layout(style, [content], cx), content)
+        let own = window.request_layout(style, [content], cx);
+        if let Some(laying) = &mut self.around.scrolls.0.borrow_mut().laying {
+            laying.within.pop();
+            laying.areas.push((self.id, self.axis, own, content));
+        }
+        (own, content)
     }
 
     fn prepaint(
@@ -534,13 +670,13 @@ impl Element for Area {
     ) -> Option<Bounds<Pixels>> {
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let content = window.layout_bounds(*content);
-        let long = match self.axis {
-            Axis::Vertical => content.size.height,
-            Axis::Horizontal => content.size.width,
-        };
         let (at, thumb) = {
             let state = &mut *self.around.scrolls.0.borrow_mut();
             if self.id == AreaId::Page {
+                if let Some(laying) = state.laying.take() {
+                    state.put_back(laying, window);
+                }
+                state.scrolls.draws();
                 state.drawing.clear();
                 state.drawn.clear();
                 state.focused = None;
@@ -551,25 +687,8 @@ impl Element for Area {
             }
             state.drawing.push(self.id);
             state.drawn.push((self.id, hitbox));
-            for list in state.scrolls.lists_of(self.id) {
-                let Some(Listed {
-                    laid: Some((laid, border)),
-                    rows,
-                }) = state.listed.remove(&list)
-                else {
-                    continue;
-                };
-                let top = window.layout_bounds(laid).origin.y - content.origin.y;
-                let rows = rows
-                    .into_iter()
-                    .map(|(row, laid)| (row, lu(window.layout_bounds(laid).size.height)));
-                state.scrolls.listed(list, lu(top) + border, rows);
-            }
-            let before = state.scrolls.thumb(self.id);
-            let at = state.scrolls.laid(self.id, rect(bounds), lu(long));
-            let thumb = state.scrolls.thumb(self.id);
-            state.stops |= self.id != AreaId::Page && before.is_some() != thumb.is_some();
-            (at, thumb)
+            let at = state.laid(self.id, self.axis, bounds, content, window);
+            (at, state.scrolls.thumb(self.id))
         };
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             let at = match self.axis {

@@ -4509,29 +4509,36 @@ async fn a_ground_that_lets_something_through_is_painted_once(cx: &mut TestAppCo
         colors[from.expect("the ground")..].to_vec()
     };
     let once = vec![rgba(0x3366_9980).into(), rgba(0xffff_ffff).into()];
-    // In the middle of the page, and over the paper at its right and beyond it while its square is wider.
-    let mut wider = 0;
-    begin(&h, cx, pull(tabs[0]));
-    for ms in [0, 40, 40, 40, 1000] {
-        turn(&h, cx, ms);
-        let at = square(&h, cx, half).unwrap();
-        h.frame(cx, |w, _| {
-            let quads = w.painted_quads();
-            let page = tile(w.within(("square", half)).find("page").bounds());
-            let (middle, end) = (page.y + page.h / 2., page.x + page.w);
-            let is_wider = at.x + at.w > end + 12.;
-            let beside = [end - 4., end + 6.].into_iter().filter(|_| is_wider);
-            for x in std::iter::once(page.x + page.w / 2.).chain(beside) {
-                assert_eq!(
-                    ground(colors_at(w, &quads, (x, middle))),
-                    once,
-                    "at {x} of {page:?}"
-                );
-            }
-            wider += usize::from(is_wider);
-        });
+    // In the middle of the page, and at its right end, over the paper there and beyond it while its square is
+    // wider. The paper is as wide as the text is large.
+    for percent in [100, 200, 50] {
+        super::larger::set(&h, cx, half, percent);
+        let pad = 8. * f32::from(percent) / 100.;
+        let mut wider = 0;
+        begin(&h, cx, pull(tabs[0]));
+        for ms in [0, 40, 40, 40, 1000] {
+            turn(&h, cx, ms);
+            let at = square(&h, cx, half).unwrap();
+            h.frame(cx, |w, _| {
+                let quads = w.painted_quads();
+                let page = tile(w.within(("square", half)).find("page").bounds());
+                let (middle, end) = (page.y + page.h / 2., page.x + page.w);
+                let is_wider = at.x + at.w > end + 12.;
+                let beside = [end - pad - 2., end - pad + 2., end - 1., end + 6.];
+                let beside = beside.into_iter().filter(|_| is_wider);
+                for x in std::iter::once(page.x + page.w / 2.).chain(beside) {
+                    assert_eq!(
+                        ground(colors_at(w, &quads, (x, middle))),
+                        once,
+                        "at {x} of {page:?} at {percent}"
+                    );
+                }
+                wider += usize::from(is_wider);
+            });
+        }
+        assert!(wider >= 2, "{wider}");
+        stage(&h, cx, StageMove::Solo(half));
     }
-    assert!(wider >= 2, "{wider}");
 }
 
 /// How wide the border of the square of `tab` is: none while its corners are not round.

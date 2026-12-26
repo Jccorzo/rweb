@@ -14,6 +14,7 @@ mod icons;
 mod keeping;
 mod keyboard;
 mod larger;
+mod larger_pages;
 mod links;
 mod menu_keys;
 mod menus;

@@ -4,13 +4,17 @@
 //! What draws the page area of a tab asks [`BrowserWindow::text_size`], with every frame. Everything in the
 //! window that changes the size goes through [`BrowserWindow::set_text_size`].
 //!
+//! An interactive page, and what the browser itself says in the page area, is drawn with every length of it
+//! as much larger ([`TextSize::length`]), and in an element that has the toolkit's own be so too
+//! ([`Larger`]).
+//!
 //! The document view, which draws documents and conversations, takes the size as another theme
 //! ([`TabUi::size_document`]): it keeps the reader at the line they are at, and all they do there.
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Bounds, Context, Element, ElementId, GlobalElementId, InspectorElementId,
-    LayoutId, Pixels, Window, px,
+    LayoutId, Pixels, Window, phi, px,
 };
 
 use super::theme::{chrome_button, of_document};
@@ -94,6 +98,94 @@ impl TabUi {
                 talk.laid_out_anew(was, d.flow().anchor());
             }
         });
+    }
+}
+
+/// `d` with text that is `text` pixels large in the window, in a page whose texts are of `size`. Its lines
+/// are as high as the toolkit has them at 100 percent, which is a whole number of pixels, and as much
+/// higher as the text is larger. The toolkit's own would be rounded anew at each size: the lines of a long
+/// text would not be where the rest of the page is.
+pub(super) fn with_text<E: Styled>(d: E, text: f32, size: TextSize) -> E {
+    let by_itself = px(text / size.factor());
+    let line = phi().to_pixels(by_itself.into(), px(0.)).round();
+    d.text_size(px(text)).line_height(line * size.factor())
+}
+
+/// An element whose text is of `size`: the toolkit's components in it, which take their lengths from the
+/// window's rem size, are as much larger.
+pub(super) struct Larger {
+    pub(super) size: TextSize,
+    pub(super) element: AnyElement,
+}
+
+impl Larger {
+    /// Does `f` for the element in it.
+    fn within<R>(
+        &mut self,
+        window: &mut Window,
+        f: impl FnOnce(&mut AnyElement, &mut Window) -> R,
+    ) -> R {
+        let rem = window.rem_size() * self.size.factor();
+        window.with_rem_size(Some(rem), |window| f(&mut self.element, window))
+    }
+}
+
+impl IntoElement for Larger {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for Larger {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let laid = self.within(window, |element, window| element.request_layout(window, cx));
+        (laid, ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.within(window, |element, window| {
+            element.prepaint(window, cx);
+        });
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        (): &mut (),
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.within(window, |element, window| element.paint(window, cx));
     }
 }
 

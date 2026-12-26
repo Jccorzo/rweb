@@ -30,6 +30,11 @@
 //! While find is open every text the page shows ([`PageFrame::shown_texts`]) has the marks of what was
 //! found in it, all through one function (`Page::shown_text`).
 //!
+//! All of it is as large as the texts of the tab are ([`TextSize`]). What the page says of a length is that
+//! already ([`crate::page::Draw::at`], which `Page::draw` goes through), and what the browser adds goes
+//! through `Page::px` and `Page::line`. The browser's own components take the lengths they have from the
+//! window's rem size, which the element around the page sets ([`super::text_size::Larger`]).
+//!
 //! What can be clicked can be reached with Tab, in tree order, and pressed with Enter or
 //! Space; disabled controls are skipped.
 //!
@@ -44,18 +49,19 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
-use gpui_kit::component::Disableable as _;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{
     IndentInline, Input, InputState, OutdentInline, Textarea, TextareaState,
 };
 use gpui_kit::component::radio::Radio;
 use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{Disableable as _, Sizable as _, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, BoxShadow, Context, ElementId, Entity, EntityInputHandler as _, FocusHandle,
-    Focusable as _, FontWeight, MouseButton, ObjectFit, Role, SharedString, StyleRefinement,
-    Subscription, TestSupportExt as _, WeakEntity, Window, canvas, div, img, px, rgba,
+    Focusable as _, FontWeight, MouseButton, ObjectFit, Pixels, Role, SharedString,
+    StyleRefinement, Subscription, TestSupportExt as _, WeakEntity, Window, canvas, div, img, px,
+    rgba,
 };
 use rweb_flow::flat::style as text_style;
 use rweb_flow::gpui::{TextView, TextViews};
@@ -70,12 +76,14 @@ use super::images::{Look, PageImages};
 use super::marks::{Marks, Words};
 use super::overlay::{Layer, Overs, Said, SharedTips, Tipped, Told, Where};
 use super::scroll::{Area, Around, PageFocus, PageScrolls, to_px};
+use super::text_size::with_text;
 use crate::find::PageFind;
 use crate::page::{
     BoxStyle, Draw, Flow, Justify, PageFrame, RunLooks, StateLooks, columns, draw, item_mark, runs,
     text_under,
 };
 use crate::scroll::{AreaId, Axis};
+use crate::text_size::TextSize;
 
 use super::BrowserWindow;
 
@@ -394,6 +402,8 @@ pub(super) fn image_sources(tree: &Tree) -> Vec<&str> {
 /// What the window keeps for a page across its frames, which each frame draws with.
 #[derive(Clone, Copy)]
 pub(super) struct Drawn<'a> {
+    /// How large its texts are, and all of it with them.
+    pub(super) size: TextSize,
     /// Its text inputs' fields.
     pub(super) inputs: &'a PageInputs,
     /// Its images.
@@ -457,7 +467,7 @@ pub(super) fn element(
             .filter(|(_, o)| o.kind != OverlayKind::Dialog)
             .flat_map(|(_, o)| [o.anchor, o.opener])
             .collect(),
-        marks: (drawn.found).map(|found| Marks::new(found, drawn.scrolls)),
+        marks: Marks::new(drawn.found, drawn.scrolls),
     };
     if let Some(root) = tree.root() {
         page.node(tree, root, &mut out);
@@ -494,11 +504,26 @@ struct Page<'a> {
     modal: Option<NodeId>,
     /// What the popovers and menus that are open are beside, and what opened them.
     noted: BTreeSet<NodeId>,
-    /// What find marks, while it is open.
-    marks: Option<Marks<'a>>,
+    /// What notes and marks its texts.
+    marks: Marks<'a>,
 }
 
 impl Page<'_> {
+    /// What node `n` draws at the size of the tab's texts.
+    fn draw<'n>(&self, n: &'n Node) -> Draw<'n> {
+        draw(n).at(self.drawn.size)
+    }
+
+    /// `length` pixels of the browser's own in the page, at that size.
+    fn px(&self, length: f32) -> Pixels {
+        px(self.drawn.size.length(length))
+    }
+
+    /// A line `width` pixels thick of the browser's own, at that size.
+    fn line(&self, width: f32) -> Pixels {
+        px(self.drawn.size.line(width))
+    }
+
     /// Draws node `id` into `out`. Recurses once per level of the tree, which the tree's
     /// limits keep within [`rweb_view::Limits::max_depth`].
     fn node(&self, tree: &Tree, id: NodeId, out: &mut Vec<AnyElement>) {
@@ -548,12 +573,10 @@ impl Page<'_> {
     }
 
     /// The text of node `id`, which the page shows. Each that [`PageFrame::shown_texts`] tells of is
-    /// drawn through here and no other text is, so what is counted is what is marked.
+    /// drawn through here and no other text is, so what is counted is what is marked, and what the reader can
+    /// be at.
     fn shown_text(&self, id: NodeId, words: Words) -> AnyElement {
-        match &self.marks {
-            Some(marks) => marks.on(id, words),
-            None => words.element(),
-        }
+        self.marks.on(id, words)
     }
 
     fn around(&self) -> Around {
@@ -578,7 +601,7 @@ impl Page<'_> {
         // It calls itself for each level of a page, and the page says how many there are. A stack that is
         // full ends the browser, with nothing left to say why. So every kind that takes more than a few
         // words is drawn by a function of its own, whose room is not held while the levels below are drawn.
-        match draw(n) {
+        match self.draw(n) {
             Draw::Runs(style, heading) => {
                 let d = self.text(tree, n, id, &style, heading);
                 out.push(in_states(d, &looks, false).into_any_element());
@@ -699,7 +722,8 @@ impl Page<'_> {
             Some(label) => label.to_owned(),
             None => text_under(tree, id),
         };
-        let d = styled(div(), style)
+        let d = self
+            .styled(style)
             .relative()
             .id(element_id(n, id))
             .test_support()
@@ -719,17 +743,18 @@ impl Page<'_> {
         id: NodeId,
         style: &BoxStyle,
         src: &str,
-        (width, height): (u32, u32),
+        (width, height): (f32, f32),
         alt: &str,
     ) -> AnyElement {
         let name = n.props().label().unwrap_or(alt);
-        let mut d = styled(div(), style)
+        let mut d = self
+            .styled(style)
             .id(element_id(n, id))
             .test_support()
             .flex_none()
-            .w(px(width as f32))
+            .w(px(width))
             .max_w_full()
-            .h(px(height as f32))
+            .h(px(height))
             .overflow_hidden();
         if !name.is_empty() {
             d = d
@@ -772,7 +797,7 @@ impl Page<'_> {
         let mut d = self.button(tree, n, id, style, disabled || pending, kids);
         if pending {
             // Busy: shown so, and it takes no click.
-            d = d.child(div().pl(px(6.)).child("…"));
+            d = d.child(div().pl(self.px(6.)).child("…"));
         }
         d.into_any_element()
     }
@@ -805,12 +830,19 @@ impl Page<'_> {
         });
         let held = self.drawn.inputs.fields.get(&id);
         let field: AnyElement = match held.map(|held| &held.field) {
-            Some(Field::Line(s)) => match name {
-                Some(name) => Input::new(s).aria_label(name).into_any_element(),
-                None => Input::new(s).into_any_element(),
-            },
+            Some(Field::Line(s)) => {
+                // Its height is the toolkit's, which goes with the size of the text, and the text is in the
+                // middle of it. The room beside that the toolkit says in pixels.
+                let beside = Size::Medium.input_px() * self.drawn.size.factor();
+                let t = Input::new(s).px(beside).py_0();
+                match name {
+                    Some(name) => t.aria_label(name),
+                    None => t,
+                }
+                .into_any_element()
+            }
             Some(Field::Lines(s)) => {
-                let t = Textarea::new(s).h(px(72.));
+                let t = Textarea::new(s).h(self.px(72.));
                 let t = match name {
                     Some(name) => t.aria_label(name),
                     None => t,
@@ -834,12 +866,13 @@ impl Page<'_> {
                 .child(SharedString::from(n.text().unwrap_or("").to_owned()))
                 .into_any_element(),
         };
-        let mut d = styled(div(), style)
+        let mut d = self
+            .styled(style)
             .id(element_id(n, id))
             .test_support()
             .flex()
             .flex_row()
-            .gap(px(4.))
+            .gap(self.px(4.))
             .child(self.with_own_menu(field));
         if required {
             d = d.child(div().text_color(rgba(crate::page::ALERT_TEXT)).child("*"));
@@ -879,6 +912,7 @@ impl Page<'_> {
         });
         let mark: AnyElement = if switch {
             Switch::new(mark)
+                .with_size(switch_size(self.drawn.size))
                 .checked(checked)
                 .disabled(disabled)
                 .accessibility_label(name)
@@ -892,13 +926,14 @@ impl Page<'_> {
                 .on_click(flip)
                 .into_any_element()
         };
-        let mut d = styled(div(), style)
+        let mut d = self
+            .styled(style)
             .id(element_id(n, id))
             .test_support()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(6.))
+            .gap(self.px(6.))
             .child(self.focus(n, id).around(mark))
             .children(kids);
         if !disabled {
@@ -949,9 +984,9 @@ impl Page<'_> {
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(6.))
-                .px(px(6.))
-                .py(px(2.));
+                .gap(self.px(6.))
+                .px(self.px(6.))
+                .py(self.px(2.));
             let choose =
                 move |this: &mut BrowserWindow, value: &str, cx: &mut Context<BrowserWindow>| {
                     let action = Action::Choose {
@@ -997,7 +1032,8 @@ impl Page<'_> {
             }
             rows.push(row.into_any_element());
         }
-        let mut d = styled(div(), style)
+        let mut d = self
+            .styled(style)
             .id(element_id(n, id))
             .test_support()
             .role(if select {
@@ -1009,8 +1045,8 @@ impl Page<'_> {
             .flex_col();
         if select {
             d = d
-                .border(px(1.))
-                .rounded(px(4.))
+                .border(self.line(1.))
+                .rounded(self.px(4.))
                 .border_color(rgba(0x8a8a_8aff));
         }
         if let Some(label) = n.props().label() {
@@ -1111,7 +1147,8 @@ impl Page<'_> {
         kids: Vec<AnyElement>,
     ) -> AnyElement {
         let tab = self.tab;
-        let mut d = styled(div(), style)
+        let mut d = self
+            .styled(style)
             .id(element_id(n, id))
             .test_support()
             .role(Role::MenuItemCheckBox)
@@ -1122,7 +1159,7 @@ impl Page<'_> {
             .child(
                 div()
                     .flex_none()
-                    .w(px(20.))
+                    .w(self.px(20.))
                     .child(if on { "✓" } else { "" }),
             )
             .children(kids);
@@ -1154,15 +1191,16 @@ impl Page<'_> {
             .role(Role::Tooltip)
             .aria_label(SharedString::from(says.to_owned()))
             .flex_none()
-            .max_w(px(320.))
-            .my(px(4.))
-            .px(px(8.))
-            .py(px(4.))
-            .rounded(px(4.))
+            .max_w(self.px(320.))
+            .my(self.px(4.))
+            .px(self.px(8.))
+            .py(self.px(4.))
+            .rounded(self.px(4.))
             .bg(rgba(0x1818_1bff))
             .text_color(rgba(0xffff_ffff))
-            .text_size(px(13.))
             .child(SharedString::from(says.to_owned()));
+        let size = self.drawn.size;
+        let d = with_text(d, size.length(13.), size);
         let overs = self.drawn.overs.clone();
         // Its margin is part of it, so it is a little off its node.
         let d = div().max_w_full().child(d);
@@ -1176,7 +1214,7 @@ impl Page<'_> {
             kind,
             style,
             content,
-        } = draw(n)
+        } = self.draw(n)
         else {
             return None;
         };
@@ -1185,8 +1223,9 @@ impl Page<'_> {
             self.node(tree, c, &mut kids);
         }
         let around = self.around();
-        let content = styled(div(), &content).flex_none().w_full().children(kids);
-        let mut d = styled(div(), &style)
+        let content = self.styled(&content).flex_none().w_full().children(kids);
+        let mut d = self
+            .styled(&style)
             .id(element_id(n, id))
             .test_support()
             .flex_none()
@@ -1194,7 +1233,8 @@ impl Page<'_> {
             .max_h_full()
             .overflow_hidden()
             .shadow(vec![
-                BoxShadow::new(px(0.), px(2.), rgba(0x0000_0040).into()).blur_radius(px(12.)),
+                BoxShadow::new(px(0.), self.px(2.), rgba(0x0000_0040).into())
+                    .blur_radius(self.px(12.)),
             ])
             .child(Area::new(
                 AreaId::Node(id),
@@ -1253,17 +1293,18 @@ impl Page<'_> {
         kids: Vec<AnyElement>,
     ) -> impl StatefulInteractiveElement + ParentElement + Styled + IntoElement + use<> {
         let tab = self.tab;
-        let mut d = styled(div(), style)
+        let mut d = self
+            .styled(style)
             .id(element_id(n, id))
             .test_support()
             .role(match item(tree, id) {
                 Some(_) => Role::MenuItem,
                 None => Role::Button,
             })
-            .px(px(10.))
-            .py(px(4.))
-            .border(px(1.))
-            .rounded(px(4.))
+            .px(self.px(10.))
+            .py(self.px(4.))
+            .border(self.line(1.))
+            .rounded(self.px(4.))
             .border_color(rgba(0x8a8a_8aff))
             .children(kids);
         if style.background.is_none() {
@@ -1348,7 +1389,8 @@ impl Page<'_> {
             });
         }
         let name: String = runs.iter().map(|r| r.text.as_str()).collect();
-        let d = styled(div(), style)
+        let d = self
+            .styled(style)
             .id(element_id(n, id))
             .test_support()
             .aria_label(match n.props().label() {
@@ -1372,7 +1414,8 @@ impl Page<'_> {
         alt: &str,
     ) -> AnyElement {
         let name = n.props().label().unwrap_or(alt);
-        let mut d = styled(div(), style)
+        let mut d = self
+            .styled(style)
             .id(element_id(n, id))
             .test_support()
             .max_w_full();
@@ -1383,9 +1426,13 @@ impl Page<'_> {
         }
         let d = in_states(d, &StateLooks::of(n), false);
         match src.map(|src| self.drawn.images.look(src)) {
-            Some(Look::Pixels(image)) => d
-                .child(img(image).max_w_full().id("rweb-pixels").test_support())
-                .into_any_element(),
+            Some(Look::Pixels(image)) => {
+                // As wide as it is by itself, and as high as that makes it.
+                let wide = self.px(image.size(0).width.0 as f32);
+                let image = img(image).w(wide).max_w_full();
+                d.child(image.id("rweb-pixels").test_support())
+                    .into_any_element()
+            }
             // Its room is not known: its text has it until its bytes are there. That of a picture that
             // has no bytes to come is a text of the page.
             look @ (Some(Look::Coming | Look::Alt) | None) => {
@@ -1403,16 +1450,17 @@ impl Page<'_> {
     /// Code block `id`, its text as it is written.
     fn code_block(&self, n: &Node, id: NodeId, style: &BoxStyle, code: &str) -> AnyElement {
         let view = TextView::new(self.drawn.texts, None, [(code, text_style::CODE)]);
-        let mut d = styled(div(), style)
+        let mut d = self
+            .styled(style)
             .id(element_id(n, id))
             .test_support()
             .role(Role::Code)
             .aria_label(SharedString::from(
                 n.props().label().unwrap_or(code).to_owned(),
             ))
-            .px(px(10.))
-            .py(px(8.))
-            .rounded(px(4.));
+            .px(self.px(10.))
+            .py(self.px(8.))
+            .rounded(self.px(4.));
         if style.background.is_none() {
             d = d.bg(rgba(0xf4f4_f5ff));
         }
@@ -1446,11 +1494,11 @@ impl Page<'_> {
             }
             let mark = SharedString::from(item_mark(start, index));
             index += 1;
-            items.push(marked(c, mark, item));
+            items.push(self.marked(c, mark, item));
         }
         let d = self
             .block(n, id, style, Role::List)
-            .pl(px(10.))
+            .pl(self.px(10.))
             .children(items);
         in_states(d, &StateLooks::of(n), false).into_any_element()
     }
@@ -1459,8 +1507,8 @@ impl Page<'_> {
     fn quote(&self, n: &Node, id: NodeId, style: &BoxStyle, kids: Vec<AnyElement>) -> AnyElement {
         let mut d = self
             .block(n, id, style, Role::Blockquote)
-            .border_l(px(3.))
-            .pl(px(12.))
+            .border_l(self.line(3.))
+            .pl(self.px(12.))
             .children(kids);
         if style.border_color.is_none() {
             d = d.border_color(rgba(LINE));
@@ -1476,7 +1524,7 @@ impl Page<'_> {
             if self.frame.hides(c) {
                 continue;
             }
-            match tree.get(c).map(|row| (row, draw(row))) {
+            match tree.get(c).map(|row| (row, self.draw(row))) {
                 Some((row, Draw::TableRow { style, header })) => {
                     let row = self.table_row(tree, row, c, &style, header, columns);
                     rows.push(self.noted(c, row));
@@ -1486,7 +1534,7 @@ impl Page<'_> {
         }
         let d = self
             .block(n, id, style, Role::Table)
-            .border(px(1.))
+            .border(self.line(1.))
             .border_color(rgba(LINE))
             .children(rows);
         in_states(d, &StateLooks::of(n), false).into_any_element()
@@ -1496,8 +1544,8 @@ impl Page<'_> {
     fn rule(&self, n: &Node, id: NodeId, style: &BoxStyle) -> AnyElement {
         let mut d = self
             .block(n, id, style, Role::Splitter)
-            .my(px(12.))
-            .h(px(1.));
+            .my(self.px(12.))
+            .h(self.line(1.));
         if style.background.is_none() {
             d = d.bg(rgba(LINE));
         }
@@ -1512,7 +1560,8 @@ impl Page<'_> {
         style: &BoxStyle,
         role: Role,
     ) -> impl StatefulInteractiveElement + Styled + ParentElement + IntoElement + use<> {
-        let mut d = styled(div(), style)
+        let mut d = self
+            .styled(style)
             .id(element_id(n, id))
             .test_support()
             .role(role);
@@ -1537,7 +1586,7 @@ impl Page<'_> {
             .block(n, id, style, Role::Row)
             .flex()
             .flex_row()
-            .border_b(px(1.))
+            .border_b(self.line(1.))
             .border_color(rgba(LINE));
         if header {
             row = row.font_weight(FontWeight::BOLD);
@@ -1545,7 +1594,7 @@ impl Page<'_> {
                 row = row.bg(rgba(0xf4f4_f5ff));
             }
         }
-        let room = |d: gpui_kit::Div| d.flex_1().min_w_0().px(px(8.)).py(px(4.));
+        let room = |d: gpui_kit::Div| d.flex_1().min_w_0().px(self.px(8.)).py(self.px(4.));
         let mut drawn = 0;
         for &c in n.children() {
             if self.frame.hides(c) {
@@ -1570,7 +1619,7 @@ impl Page<'_> {
             } else {
                 Role::Cell
             };
-            let of = BoxStyle::of(cell.props());
+            let of = BoxStyle::of(cell.props()).at(self.drawn.size);
             let inside = self.block(cell, c, &of, role).children(kids);
             let inside = in_states(inside, &StateLooks::of(cell), false).into_any_element();
             row = row.child(d.child(self.noted(c, inside)));
@@ -1591,7 +1640,7 @@ impl Page<'_> {
         children: Vec<AnyElement>,
     ) -> AnyElement {
         let tab = self.tab;
-        let d = styled(div(), s);
+        let d = self.styled(s);
         let p = n.props();
         let clickable = takes_clicks(n);
         let label = p.label();
@@ -1634,7 +1683,7 @@ impl Page<'_> {
         max_height: Option<f32>,
         children: Vec<AnyElement>,
     ) -> AnyElement {
-        let content = styled(div(), content).flex_none();
+        let content = self.styled(content).flex_none();
         let content = match axis {
             Axis::Vertical => content.w_full().children(children),
             // Each as wide as it asks to be, and all as high as the highest.
@@ -1649,7 +1698,8 @@ impl Page<'_> {
             window: self.cx.weak_entity(),
             tab: self.tab,
         };
-        let d = styled(div(), style)
+        let d = self
+            .styled(style)
             .id(element_id(n, id))
             .test_support()
             .overflow_hidden()
@@ -1690,7 +1740,8 @@ impl Page<'_> {
             self.node(tree, c, &mut kids);
         }
         room(&mut kids);
-        let d = styled(div(), style)
+        let d = self
+            .styled(style)
             .flex_none()
             .id(element_id(n, id))
             .test_support()
@@ -1715,7 +1766,8 @@ impl Page<'_> {
         index: u32,
         children: Vec<AnyElement>,
     ) -> AnyElement {
-        let d = styled(div(), style)
+        let d = self
+            .styled(style)
             .flex_none()
             .id(element_id(n, id))
             .test_support()
@@ -1735,12 +1787,34 @@ impl Page<'_> {
         self.drawn.scrolls.row(list, index, d).into_any_element()
     }
 
+    /// Item `id` of a list: its mark, then what is in it.
+    fn marked(&self, id: NodeId, mark: SharedString, item: Vec<AnyElement>) -> AnyElement {
+        div()
+            .id(ElementId::NamedInteger(
+                "rweb-item".into(),
+                u64::from(id.get()),
+            ))
+            .role(Role::ListItem)
+            .flex()
+            .flex_row()
+            .gap(self.px(8.))
+            .child(div().flex_none().min_w(self.px(14.)).child(mark))
+            .child(div().flex_1().min_w_0().children(item))
+            .into_any_element()
+    }
+
+    /// A box of style `s`, whose lengths are at the size of the tab's texts.
+    fn styled(&self, s: &BoxStyle) -> gpui_kit::Div {
+        styled(div(), s, self.drawn.size)
+    }
+
     /// The focus of node `id`, which is `n`.
     fn focus(&self, n: &Node, id: NodeId) -> NodeFocus {
         let page = self.frame;
         let inert = self.modal.is_some() && page.controls().is_inert(page.tree(), id);
         NodeFocus {
             node: id,
+            size: self.drawn.size,
             looks: StateLooks::of(n).focus,
             handle: self.drawn.focus.get(id).filter(|_| !inert).cloned(),
             has_it: (self.drawn.focused == Some(id)).then(|| self.drawn.scrolls.clone()),
@@ -1851,6 +1925,7 @@ fn takes_focus_inside(page: &PageFrame, n: &Node) -> bool {
 #[derive(Clone)]
 struct NodeFocus {
     node: NodeId,
+    size: TextSize,
     /// What the page declares of the node while it has the focus and the browser shows it.
     looks: StateStyle,
     handle: Option<FocusHandle>,
@@ -1866,9 +1941,9 @@ impl NodeFocus {
     {
         let Some(handle) = &self.handle else { return d };
         let handle = handle.clone().tab_index(0).tab_stop(stop);
-        let looks = self.looks;
+        let (looks, size) = (self.looks, self.size);
         let d = d.track_focus(&handle);
-        self.noted(d.focus_visible(move |s| lay(focus_ring(s), &looks)))
+        self.noted(d.focus_visible(move |s| lay(focus_ring(s, size), &looks)))
     }
 
     /// A box around `mark`, which takes the focus by itself.
@@ -1891,25 +1966,20 @@ impl NodeFocus {
 
 /// How an element the keyboard moved the focus to is drawn. A page can give it another
 /// background, and has no style that takes the ring away.
-fn focus_ring(s: StyleRefinement) -> StyleRefinement {
-    let ring = BoxShadow::new(px(0.), px(0.), rgba(0x2f6f_ebff).into()).spread_radius(px(2.));
+fn focus_ring(s: StyleRefinement, size: TextSize) -> StyleRefinement {
+    let ring = BoxShadow::new(px(0.), px(0.), rgba(0x2f6f_ebff).into());
+    let ring = ring.spread_radius(px(size.line(2.)));
     s.bg(rgba(0xdbe9_ffff)).shadow(vec![ring])
 }
 
-/// Item `id` of a list: its mark, then what is in it.
-fn marked(id: NodeId, mark: SharedString, item: Vec<AnyElement>) -> AnyElement {
-    div()
-        .id(ElementId::NamedInteger(
-            "rweb-item".into(),
-            u64::from(id.get()),
-        ))
-        .role(Role::ListItem)
-        .flex()
-        .flex_row()
-        .gap(px(8.))
-        .child(div().flex_none().min_w(px(14.)).child(mark))
-        .child(div().flex_1().min_w_0().children(item))
-        .into_any_element()
+/// Which of the sizes the toolkit's switch has is the nearest to a usual one with texts of `size`: it has
+/// three and none between them, in pixels.
+fn switch_size(size: TextSize) -> Size {
+    match size.percent() {
+        ..90 => Size::Small,
+        90..=110 => Size::Medium,
+        _ => Size::Large,
+    }
 }
 
 /// `d` as it looks under the pointer and pressed, and while the user cannot use it: what the page
@@ -1993,8 +2063,8 @@ fn element_id(n: &Node, id: NodeId) -> ElementId {
     }
 }
 
-/// `d` with box style `s`.
-fn styled(mut d: gpui_kit::Div, s: &BoxStyle) -> gpui_kit::Div {
+/// `d` with box style `s`, which is that of a page whose texts are of `size`.
+fn styled(mut d: gpui_kit::Div, s: &BoxStyle, size: TextSize) -> gpui_kit::Div {
     match s.flow {
         Flow::Block => {}
         Flow::Row => d = d.flex().flex_row(),
@@ -2022,8 +2092,8 @@ fn styled(mut d: gpui_kit::Div, s: &BoxStyle) -> gpui_kit::Div {
         Some(Justify::Center) => d = d.justify_center(),
         None => {}
     }
-    if let Some(size) = s.text_px {
-        d = d.text_size(px(size));
+    if let Some(text) = s.text_px {
+        d = with_text(d, text, size);
     }
     if s.bold {
         d = d.font_weight(FontWeight::BOLD);
@@ -2047,4 +2117,23 @@ fn styled(mut d: gpui_kit::Div, s: &BoxStyle) -> gpui_kit::Div {
         d = d.border_color(rgba(c));
     }
     d
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What nobody can see in a test of the window: a ring is a shadow, and the switch is the toolkit's.
+    #[test]
+    fn a_ring_and_a_switch_go_with_the_size() {
+        let at = |percent| TextSize::of_percent(percent).unwrap();
+        let ring = |percent| {
+            let style = focus_ring(StyleRefinement::default(), at(percent));
+            style.box_shadow.unwrap()[0].spread_radius
+        };
+        assert_eq!([50, 100, 175].map(ring), [px(1.), px(2.), px(3.5)]);
+        let switches = [50, 80, 90, 110, 125, 200].map(|percent| switch_size(at(percent)));
+        let (small, medium, large) = (Size::Small, Size::Medium, Size::Large);
+        assert_eq!(switches, [small, small, medium, medium, large, large]);
+    }
 }

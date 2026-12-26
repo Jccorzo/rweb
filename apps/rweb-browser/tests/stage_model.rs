@@ -481,6 +481,7 @@ fn a_closed_tab_is_had_again_with_its_history_its_places_and_its_lock() {
             offset: Lu::whole_px(30),
         },
         text_size: TextSize::NORMAL.smaller(),
+        line: None,
     };
     for (n, next) in ["/2", "/3"].into_iter().enumerate() {
         let page = page_of(&mut tabs, 1);

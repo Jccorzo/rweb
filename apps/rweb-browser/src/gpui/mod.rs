@@ -226,6 +226,7 @@ use crate::find::PageFind;
 use crate::flight::{Flyer, StageMotion};
 use crate::history::LeftAt;
 use crate::layers::{Overlay, covers};
+use crate::page::PageFrame;
 use crate::scroll::Key;
 use crate::tab::{BrowserTab, Revision, Slot};
 use crate::tabs::Tabs;
@@ -514,6 +515,7 @@ impl TabUi {
         size: (f32, f32),
         cx: &mut App,
     ) {
+        let is_new = new_page.is_some();
         if let Some(restore) = new_page {
             self.awaited = restore;
         }
@@ -531,7 +533,7 @@ impl TabUi {
                 // No text: each has a view of its own.
                 PageOutput::Scene(_) | PageOutput::Element(_) => return,
             }
-            if new_page.is_some() {
+            if is_new {
                 // No match of the page before is one of this, though both may have the same block.
                 d.find_to(None, cx);
                 // The keyboard begins at the top too, also where the page before had the same links.
@@ -552,16 +554,17 @@ impl TabUi {
         });
     }
 
-    /// Where the reader of the page shown is, as its history entry keeps it.
-    fn left_at(&self, cx: &App) -> LeftAt {
-        let anchor = match (&self.scrolls, self.awaited) {
-            (Some(page), _) => page.anchor(),
-            (None, Some(awaited)) => return awaited,
-            (None, None) => self.document.read(cx).flow().anchor(),
-        };
-        LeftAt {
-            anchor,
-            text_size: self.document_size,
+    /// Where the reader of the page shown is, as its history entry keeps it: `page`, if that is an
+    /// interactive one.
+    fn left_at(&self, page: Option<&PageFrame>, cx: &App) -> LeftAt {
+        match (&self.scrolls, &self.awaited) {
+            (Some(scrolls), _) => scrolls.left_at(page),
+            (None, Some(awaited)) => awaited.clone(),
+            (None, None) => LeftAt {
+                anchor: self.document.read(cx).flow().anchor(),
+                text_size: self.document_size,
+                line: None,
+            },
         }
     }
 
@@ -1018,7 +1021,7 @@ impl BrowserWindow {
     }
 
     /// Where the active tab's interactive page is scrolled to, while it shows one: what its
-    /// history entry will keep.
+    /// history entry will keep, in the page's own lengths, whatever the size of its text is.
     pub fn page_scroll(&self) -> Option<ScrollAnchor> {
         self.page_scroll_of(self.active_id())
     }

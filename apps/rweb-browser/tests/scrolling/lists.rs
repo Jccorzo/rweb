@@ -3,7 +3,8 @@
 
 use std::sync::Arc;
 
-use gpui_kit::{ElementId, SharedString};
+use gpui_kit::{ElementId, InputEvent as _, ScrollEvent, SharedString};
+use rweb_browser::text_size::TextSize;
 use rweb_fixture_guest::ROWS;
 use rweb_view::Element;
 
@@ -243,6 +244,66 @@ async fn scroll_through_the_rows(cx: &mut TestAppContext, on: On) {
 /// Whether the page shows what its list says of the rows it does not hold.
 fn says_more(h: &Harness, cx: &mut TestAppContext) -> bool {
     h.frame(cx, |w, _| w.within("page").try_find("more").is_some())
+}
+
+/// At another size all the rows are as much higher, those too that were never drawn, and the reader is at the
+/// line of the row they were at.
+#[gpui_kit::test]
+async fn a_long_list_at_another_size_has_every_row_at_its_place(cx: &mut TestAppContext) {
+    for (on, route, area) in [
+        (On::Guest, "/rows", "page"),
+        (On::Guest, "/boxed", "around"),
+        (On::Server, "/rows", "page"),
+    ] {
+        let page = open_list(cx, on, route).await;
+        let h = &page.h;
+        let bounds = |h: &Harness, cx: &mut TestAppContext, id: ElementId| {
+            h.frame(cx, |w, _| match area {
+                "page" if id == ElementId::from("page") => w.find("page").bounds(),
+                _ => w.within("page").find(id).bounds(),
+            })
+        };
+        let over = bounds(h, cx, area.into());
+        h.frame(cx, |w, cx| {
+            let turned = ScrollEvent {
+                position: over.center(),
+                delta: ScrollDelta::Pixels(point(px(0.), px(-20_000.))),
+                ..Default::default()
+            };
+            w.dispatch_event(turned.to_platform_input(), cx);
+        });
+        let rows = full(h, cx, area).await;
+        // How far the words of a row are below the top of what it scrolls in.
+        let words = |h: &Harness, cx: &mut TestAppContext, row: u32| {
+            let link = SharedString::from(format!("link-{row}"));
+            bounds(h, cx, link.into()).top() - bounds(h, cx, area.into()).top()
+        };
+        let begins: Vec<_> = rows.iter().map(|(n, _)| (*n, words(h, cx, *n))).collect();
+        let (reads, y) = *begins.iter().find(|(_, y)| *y >= px(0.)).unwrap();
+        let list = bounds(h, cx, "list".into()).size.height;
+        let one = bounds(h, cx, row(reads)).size.height;
+        let tab = h.update(cx, |w, _| w.tabs().id(0).unwrap());
+        for percent in [200, 125, 50, 100] {
+            let size = TextSize::of_percent(percent).unwrap();
+            h.update(cx, |w, cx| w.set_text_size(tab, size, cx));
+            let share = |all: Pixels| all * (f32::from(percent) / 100.);
+            // In the first frame, before the page answered for any others.
+            assert!(near(words(h, cx, reads), y), "{route} at {percent}");
+            let high = bounds(h, cx, row(reads)).size.height;
+            assert!(near(high, share(one)), "{route} at {percent}: {high:?}");
+            if percent != 100 {
+                // Each of the rows it holds may be a part of a pixel off.
+                let all = bounds(h, cx, "list".into()).size.height;
+                let rows = h.update(cx, |w, _| held(w)).len() as f32;
+                let off = (all - share(list)).abs();
+                assert!(off <= px(rows), "{route} at {percent}: {all:?} of {list:?}");
+            }
+            // Then the rows are there that this size needs, which turn out higher than they were thought to
+            // be.
+            full(h, cx, area).await;
+            assert!(near(words(h, cx, reads), y), "{route} at {percent}");
+        }
+    }
 }
 
 #[gpui_kit::test]

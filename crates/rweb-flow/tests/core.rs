@@ -1556,6 +1556,13 @@ fn a_text_paints_what_is_in_view() {
     assert_eq!(layout.line_below(line * 2 - Lu(1)), Some((12, line * 2)));
     assert_eq!(layout.line_below(line * 2 + Lu(1)), Some((18, line * 3)));
     assert_eq!(layout.line_below(line * 200), None);
+    // Where the line with a byte of the text is, wherever on it that is.
+    let tops = [0, 5, 6, 17, 18].map(|byte| layout.line_with(byte));
+    assert_eq!(tops, [0, 0, 1, 2, 3].map(|n| Some(line * n)));
+    let last = text.text().len() as u32;
+    let of_last = layout.line_with(last);
+    assert!(of_last >= Some(line * 99), "{of_last:?}");
+    assert_eq!(layout.line_with(last + 100), of_last);
 }
 
 /// A mark is where letters are: also in a table wider than the column, whose text is cut there.

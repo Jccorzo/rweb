@@ -380,10 +380,16 @@ nothing by itself: `TextView::marks` marks what the embedder found, as byte rang
 the number of the current one, in the colors of a document's matches. The ranges begin in the order they
 are in and end in it too, so none lies within another: matches of one query do. The marks are behind
 the text and over the backgrounds of inline code and what was laid over the runs, and change nothing of
-the layout; a range that goes past the end of the text marks nothing. `TextView::on_placed` tells before
-each frame is painted how the text is laid out and where it is in the window, for an embedder that
-scrolls to a part of it: `TextLayout::rects` says where that is, and `TextLayout::line_below` which line
-is the first from some height on. Of the text and its marks only the lines in view are painted.
+the layout; a range that goes past the end of the text marks nothing. Of the text and its marks only the
+lines in view are painted.
+
+An embedder that scrolls to a part of a text is told where it is. `TextView::on_placed` says before each
+frame is painted where its box is in the window. `TextView::on_laid` says which box that is in the layout the
+frame asks for, so an embedder can go by a line of it before it places anything: at another size, say, where a
+document does that by itself. Both hand over a `LaidText`, which works out the lines in a width when it is
+asked, and so not for a text out of view. In the `TextLayout` it answers with, `rects` says where a part of
+the text is, `line_below` which line is the first from some height on, and `line_with` where the line with
+some byte begins.
 
 ## Known limits
 

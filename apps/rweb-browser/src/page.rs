@@ -38,6 +38,10 @@
 //! list its rows, each at its place among all the list has ([`Draw::Rows`]). Where they are
 //! scrolled to is the browser's alone ([`crate::scroll`]).
 //!
+//! Every length of what a node draws goes with the size of the tab's texts, in one place
+//! ([`Draw::at`]): a page at another size is the same page, larger or smaller. What else the window draws of
+//! it (the paddings of a button, a tooltip) it takes at that size too.
+//!
 //! The tree enforces the bounds (depth, nodes, text and bytes), so a hostile page cannot
 //! exhaust the stack or the layout engine: a render past one never reaches the tree.
 
@@ -54,6 +58,7 @@ use rweb_view::{
 };
 
 use crate::scroll::{Axis, axis};
+use crate::text_size::TextSize;
 
 /// How children are laid out.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -403,7 +408,7 @@ pub enum Draw<'a> {
         /// Where its bytes are.
         src: &'a str,
         /// Its width and height, in pixels, before its bytes are there.
-        size: (u32, u32),
+        size: (f32, f32),
         /// The text that stands for it.
         alt: &'a str,
     },
@@ -542,6 +547,135 @@ pub enum Draw<'a> {
     },
 }
 
+impl Draw<'_> {
+    /// The same with texts of `size`: the one place where the lengths of a page become those of the window.
+    /// Each field is named, so that whoever adds one decides here whether it is a length.
+    #[must_use]
+    pub fn at(self, size: TextSize) -> Self {
+        match self {
+            Self::Runs(style, level) => Self::Runs(style.at(size), level),
+            Self::Link { style, href } => Self::Link {
+                style: style.at(size),
+                href,
+            },
+            Self::Image {
+                style,
+                src,
+                size: (width, height),
+                alt,
+            } => Self::Image {
+                style: style.at(size),
+                src,
+                size: (size.length(width), size.length(height)),
+                alt,
+            },
+            Self::Picture { style, src, alt } => Self::Picture {
+                style: style.at(size),
+                src,
+                alt,
+            },
+            Self::Code(style, text) => Self::Code(style.at(size), text),
+            Self::Items { style, start } => Self::Items {
+                style: style.at(size),
+                start,
+            },
+            Self::Item(style) => Self::Item(style.at(size)),
+            Self::Quote(style) => Self::Quote(style.at(size)),
+            Self::Table(style) => Self::Table(style.at(size)),
+            Self::TableRow { style, header } => Self::TableRow {
+                style: style.at(size),
+                header,
+            },
+            Self::Cell { style, align } => Self::Cell {
+                style: style.at(size),
+                align,
+            },
+            Self::Rule(style) => Self::Rule(style.at(size)),
+            Self::Box(style) => Self::Box(style.at(size)),
+            Self::Text(text) => Self::Text(text),
+            Self::Children => Self::Children,
+            Self::Button {
+                style,
+                disabled,
+                pending,
+            } => Self::Button {
+                style: style.at(size),
+                disabled,
+                pending,
+            },
+            Self::Disclosure { style, disabled } => Self::Disclosure {
+                style: style.at(size),
+                disabled,
+            },
+            Self::Input {
+                style,
+                multi_line,
+                placeholder,
+                disabled,
+                read_only,
+                required,
+            } => Self::Input {
+                style: style.at(size),
+                multi_line,
+                placeholder,
+                disabled,
+                read_only,
+                required,
+            },
+            Self::Check {
+                style,
+                switch,
+                disabled,
+            } => Self::Check {
+                style: style.at(size),
+                switch,
+                disabled,
+            },
+            Self::List {
+                style,
+                select,
+                disabled,
+            } => Self::List {
+                style: style.at(size),
+                select,
+                disabled,
+            },
+            Self::Option {
+                label,
+                value,
+                disabled,
+            } => Self::Option {
+                label,
+                value,
+                disabled,
+            },
+            Self::Scroll {
+                style,
+                content,
+                axis,
+                max_height,
+            } => Self::Scroll {
+                style: style.at(size),
+                content: content.at(size),
+                axis,
+                max_height: max_height.map(|most| size.length(most)),
+            },
+            Self::Rows(style) => Self::Rows(style.at(size)),
+            Self::Row(style, index) => Self::Row(style.at(size), index),
+            Self::Rest(style) => Self::Rest(style.at(size)),
+            Self::Over {
+                kind,
+                style,
+                content,
+            } => Self::Over {
+                kind,
+                style: style.at(size),
+                content: content.at(size),
+            },
+        }
+    }
+}
+
 /// What `node` draws: the one function of a node's kind and properties the window uses.
 pub fn draw(node: &Node) -> Draw<'_> {
     let p = node.props();
@@ -571,7 +705,10 @@ pub fn draw(node: &Node) -> Draw<'_> {
         Some(Element::Image) => Draw::Image {
             style: style(),
             src: p.src().map_or("", |u| u.as_str()),
-            size: (p.image_width().unwrap_or(0), p.image_height().unwrap_or(0)),
+            size: (
+                p.image_width().unwrap_or(0) as f32,
+                p.image_height().unwrap_or(0) as f32,
+            ),
             alt: node.text().unwrap_or(""),
         },
         Some(Element::Picture) => Draw::Picture {
@@ -743,6 +880,47 @@ impl BoxStyle {
                 .map(|c| c.rgba())
                 .or(alert.then_some(ALERT_TEXT)),
             border_color: p.border_color().map(|c| c.rgba()),
+        }
+    }
+
+    /// The same with texts of `size` ([`Draw::at`]). A border that is there does not go away.
+    #[must_use]
+    pub fn at(self, size: TextSize) -> Self {
+        let Self {
+            flow,
+            padding,
+            gap,
+            grow,
+            full_width,
+            full_height,
+            center_items,
+            justify,
+            text_px,
+            bold,
+            border_width,
+            radius,
+            pointer,
+            background,
+            text_color,
+            border_color,
+        } = self;
+        Self {
+            flow,
+            padding: padding.map(|side| size.length(side)),
+            gap: size.length(gap),
+            grow,
+            full_width,
+            full_height,
+            center_items,
+            justify,
+            text_px: text_px.map(|text| size.length(text)),
+            bold,
+            border_width: size.line(border_width),
+            radius: size.length(radius),
+            pointer,
+            background,
+            text_color,
+            border_color,
         }
     }
 
@@ -994,7 +1172,7 @@ mod tests {
             Draw::Image {
                 style: BoxStyle::default(),
                 src: "/chair.png",
-                size: (320, 200),
+                size: (320.0, 200.0),
                 alt: "A chair"
             }
         );
@@ -1232,6 +1410,96 @@ mod tests {
             .unwrap();
         let f = PageFrame::with_controls(t, controls);
         assert!(f.hides(more) && !f.hides(button));
+    }
+
+    /// Every kind of node there is, where one can be, as nodes 1 to 40, and what opens three of them.
+    const EVERYTHING: &str = "create 1 box\nroot 1\n\
+        create 2 text\ninsert 1 0 2\ncreate 3 form fallback=box\ninsert 1 1 3\n\
+        create 4 button fallback=box\ninsert 3 0 4\ncreate 5 text_input fallback=text\ninsert 3 1 5\n\
+        create 6 text_area fallback=text\ninsert 3 2 6\ncreate 7 checkbox fallback=box\ninsert 3 3 7\n\
+        create 8 switch fallback=box\ninsert 3 4 8\ncreate 9 radio_group fallback=box\ninsert 3 5 9\n\
+        create 10 option fallback=text\nset 10 value=\"a\"\ninsert 9 0 10\n\
+        create 11 select fallback=box\ninsert 3 6 11\n\
+        create 12 option fallback=text\nset 12 value=\"b\"\ninsert 11 0 12\n\
+        create 13 paragraph fallback=box\ninsert 1 2 13\ncreate 14 strong fallback=text\ninsert 13 0 14\n\
+        create 15 emphasis fallback=text\ninsert 13 1 15\ncreate 16 code fallback=text\ninsert 13 2 16\n\
+        create 17 link fallback=text\nset 17 href=\"/a\"\ninsert 13 3 17\n\
+        create 18 struck\ninsert 13 4 18\ncreate 19 heading fallback=box\nset 19 heading_level=2\ninsert 1 3 19\n\
+        create 20 image fallback=text\nset 20 src=\"/a.png\" image_width=321 image_height=123\ninsert 1 4 20\n\
+        create 21 link_box fallback=box\nset 21 href=\"/b\"\ninsert 1 5 21\n\
+        create 22 disclosure fallback=box\nset 22 checked=true toggles=\"it\"\ninsert 1 6 22\n\
+        create 23 scroll fallback=box\nset 23 key=\"it\"\ninsert 1 7 23\n\
+        create 24 list fallback=box\nset 24 total_rows=9 row_height=20\ninsert 1 8 24\n\
+        create 25 row fallback=box\nset 25 row_index=0\ninsert 24 0 25\n\
+        create 26 list_rest fallback=box\ninsert 24 1 26\n\
+        create 27 dialog fallback=box\nset 27 key=\"d\"\ninsert 1 9 27\n\
+        create 28 popover fallback=box\nset 28 key=\"p\"\ninsert 1 10 28\n\
+        create 29 menu fallback=box\nset 29 key=\"m\"\ninsert 1 11 29\n\
+        create 30 article\ninsert 1 12 30\ncreate 31 item_list\ninsert 30 0 31\n\
+        create 32 item\ninsert 31 0 32\ncreate 33 quote\ninsert 30 1 33\n\
+        create 34 code_block\ninsert 30 2 34\ncreate 35 table\ninsert 30 3 35\n\
+        create 36 table_row\ninsert 35 0 36\ncreate 37 table_cell\ninsert 36 0 37\n\
+        create 38 rule\ninsert 30 4 38\ncreate 39 figure\ninsert 30 5 39\n\
+        create 40 picture\ninsert 39 0 40\n\
+        create 41 disclosure fallback=box\nset 41 checked=false toggles=\"d\"\ninsert 1 13 41\n\
+        create 42 disclosure fallback=box\nset 42 checked=false toggles=\"p\"\ninsert 1 14 42\n\
+        create 43 disclosure fallback=box\nset 43 checked=false toggles=\"m\"\ninsert 1 15 43\n";
+
+    /// The lengths of a page are the only numbers with a point in what a node draws: at another size each
+    /// of them is another one, and nothing else is.
+    #[test]
+    fn every_length_a_node_draws_is_at_the_other_size() {
+        use rweb_view::vocab::{Prop, ValueType};
+        use std::collections::BTreeSet;
+        let lengths = Prop::ALL.map(|p| (p, p.ty()));
+        let lengths = lengths.into_iter().filter(|(_, t)| *t == ValueType::Length);
+        // Each with a number of its own.
+        let set: Vec<(&str, f32)> = lengths
+            .enumerate()
+            .map(|(n, (prop, _))| (prop.name(), 3.25 + n as f32))
+            .collect();
+        assert!(!set.is_empty());
+        let all: String = set.iter().map(|(p, n)| format!(" {p}={n}px")).collect();
+        let ops: String = (1..=40).map(|id| format!("set {id}{all}\n")).collect();
+        let t = tree(&format!("{EVERYTHING}{ops}"));
+        let numbers = |d: Draw<'_>| -> (Vec<f32>, String) {
+            let text = format!("{d:?}");
+            let is_number = |part: &&str| part.contains('.') && part.parse::<f32>().is_ok();
+            let parts = text.split(|c: char| !c.is_ascii_digit() && c != '.');
+            let numbers: Vec<_> = parts.filter(is_number).collect();
+            let rest = (numbers.iter()).fold(text.clone(), |rest, n| rest.replacen(n, "_", 1));
+            let numbers = numbers.iter().map(|n| n.parse().unwrap()).collect();
+            (numbers, rest)
+        };
+        let twice = TextSize::of_percent(200).unwrap();
+        let (mut kinds, mut drawn) = (BTreeSet::new(), Vec::new());
+        for (_, node, _) in t.walk() {
+            kinds.extend(node.kind().drawn().map(Element::tag));
+            let (by_itself, rest) = numbers(draw(node));
+            let (larger, same) = numbers(draw(node).at(twice));
+            let doubled: Vec<f32> = by_itself.iter().map(|n| n * 2.0).collect();
+            assert_eq!(larger, doubled, "{:?}", draw(node));
+            assert_eq!(rest, same);
+            assert_eq!(draw(node).at(TextSize::NORMAL), draw(node));
+            drawn.extend(by_itself);
+        }
+        let every: BTreeSet<_> = Element::ALL.iter().map(|e| e.tag()).collect();
+        assert_eq!(kinds, every, "a kind of node that is not looked at");
+        // Each length is drawn by some of them.
+        for (prop, n) in set {
+            assert!(drawn.contains(&n), "{prop}");
+        }
+        assert!(drawn.contains(&321.0) && drawn.contains(&123.0));
+        // A border that is there is seen at each size.
+        let half = TextSize::of_percent(50).unwrap();
+        let border = |border_width| {
+            let style = BoxStyle {
+                border_width,
+                ..BoxStyle::default()
+            };
+            style.at(half).border_width
+        };
+        assert_eq!([0.0, 1.0, 4.0].map(border), [0.0, 1.0, 2.0]);
     }
 
     #[test]

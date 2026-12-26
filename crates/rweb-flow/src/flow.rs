@@ -202,12 +202,9 @@ impl Spot {
     /// How far below the block's top it is.
     fn y(self, layout: &BlockLayout) -> Lu {
         match self {
-            Self::Line(byte) => text_at(layout, byte).map_or(Lu::ZERO, |p| {
-                // The last one that begins there or before.
-                let lines = &p.lines.lines;
-                let below = lines.partition_point(|l| p.base + l.bytes.start <= byte);
-                p.y + lines[below.max(1) - 1].top
-            }),
+            Self::Line(byte) => text_at(layout, byte)
+                .and_then(|p| Some(p.y + line_with(p, byte)?.top))
+                .unwrap_or_default(),
             Self::Part(part, of) => layout.height.scale(part.0, of.0),
         }
     }
@@ -1422,6 +1419,13 @@ fn lines_in(p: &ParaBox, view: Range<Lu>) -> Range<usize> {
 pub(crate) fn line_below(p: &ParaBox, y: Lu) -> Option<&Line> {
     let lines = &p.lines.lines;
     lines.get(lines.partition_point(|l| p.y + l.top < y))
+}
+
+/// The line of `p` with byte `byte` of its block's text: the last one that begins there or before.
+pub(crate) fn line_with(p: &ParaBox, byte: u32) -> Option<&Line> {
+    let lines = &p.lines.lines;
+    let below = lines.partition_point(|l| p.base + l.bytes.start <= byte);
+    lines.get(below.checked_sub(1)?)
 }
 
 /// A part of a block's text that is marked.

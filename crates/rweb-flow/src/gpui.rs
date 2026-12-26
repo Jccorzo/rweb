@@ -50,7 +50,7 @@
 
 mod text;
 
-pub use text::{HEADING_SCALE, TextView, TextViews};
+pub use text::{HEADING_SCALE, LaidText, TextView, TextViews};
 
 use std::cell::RefCell;
 use std::collections::HashMap;

@@ -18,8 +18,10 @@ use rweb_webview::surface::SurfaceBounds;
 
 use super::gestures::{Handle, grabs};
 use super::no_page::{heading, said_on_paper};
+use super::text_size::{Larger, with_text};
 use super::theme::{
-    Colors, HEADER_PX, Icon, chrome_button, does, goes_on, icon, of_chrome, on_paper, sign_button,
+    Colors, HEADER_PX, Icon, PAGE_TEXT_PX, chrome_button, does, goes_on, icon, of_chrome, on_paper,
+    sign_button,
 };
 use super::{BrowserWindow, TabModels, images, page, scroll};
 use crate::address::{Address, Security};
@@ -41,9 +43,12 @@ impl BrowserWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let page = self.page_of(id, window, cx);
+        let page = Larger {
+            size: self.text_size(id),
+            element: self.page_of(id, window, cx),
+        };
         self.focus_asked(id, window, cx);
-        page
+        page.into_any_element()
     }
 
     fn page_of(&mut self, id: TabKey, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -197,9 +202,7 @@ impl BrowserWindow {
                 // Without these it would count as a document, and that be given the focus.
                 let scrolls = ui
                     .scrolls
-                    .get_or_insert_with(|| {
-                        scroll::PageScrolls::new(restore.map(|left| left.anchor))
-                    })
+                    .get_or_insert_with(|| scroll::PageScrolls::new(restore, &frame, text_size))
                     .clone();
                 // What of it is gone has no handle any more, and what the page wants the focus for
                 // goes before what had it.
@@ -214,7 +217,7 @@ impl BrowserWindow {
                 let sources = page::image_sources(frame.tree());
                 // Its tree holds no more than may load.
                 ui.images.sync(&sources, 0, id, tab, window, cx);
-                scrolls.sync(&frame);
+                scrolls.sync(&frame, text_size);
                 scrolls.finding(finding);
                 let focused = ui.inputs.focused(window, cx);
                 let focused = focused.or_else(|| ui.focus.node(window, cx));
@@ -226,6 +229,7 @@ impl BrowserWindow {
                     tips.shown(cx.background_executor().now())
                 };
                 let drawn = page::Drawn {
+                    size: text_size,
                     inputs: &ui.inputs,
                     images: &ui.images,
                     texts: &ui.texts,
@@ -245,8 +249,9 @@ impl BrowserWindow {
                     tab: id,
                 };
                 let page::Elements { page, layers } = page::element(&frame, drawn, id, cx);
-                let content = div().flex_none().w_full().p(px(PAGE_PAD_PX)).child(page);
-                div()
+                let pad = px(text_size.length(PAGE_PAD_PX));
+                let content = div().flex_none().w_full().p(pad).child(page);
+                with_text(div(), text_size.length(PAGE_TEXT_PX), text_size)
                     .size_full()
                     .relative()
                     .child(scroll::Area::new(

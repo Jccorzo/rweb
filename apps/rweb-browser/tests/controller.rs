@@ -330,6 +330,7 @@ fn left() -> LeftAt {
             offset: Lu::whole_px(30),
         },
         text_size: TextSize::NORMAL.larger(),
+        line: None,
     }
 }
 
@@ -344,7 +345,7 @@ fn back_and_forward_restore_the_page_and_its_scroll_position() {
     };
     // The window records the scroll before it leaves the page.
     let left = left();
-    s.tab.note_scroll(a_page, left);
+    s.tab.note_scroll(a_page, left.clone());
     step(&mut s.tab, |t| t.follow_link("/b").unwrap());
     let PageView::Page { page: b_page, .. } = s.tab.render() else {
         panic!()
@@ -392,7 +393,7 @@ fn a_page_left_before_its_load_was_wound_up_keeps_its_scroll_position() {
         panic!()
     };
     let left = left();
-    s.tab.note_scroll(page, left);
+    s.tab.note_scroll(page, left.clone());
     step(&mut s.tab, |t| t.follow_link("/b").unwrap());
     step(&mut s.tab, |t| t.back().unwrap());
     assert_eq!(title(&mut s.tab), "A");
