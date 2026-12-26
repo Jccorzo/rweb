@@ -95,7 +95,10 @@ The options set the HTML fallback policy for the process (see [`WEBVIEW.md`](WEB
 | `--web-ephemeral` | web surfaces keep nothing once a sign-in is handed back |
 
 The policy is checked before the window opens; a bad one prints what is wrong and the usage,
-and exits with status 2.
+and exits with status 2. So it is with the variables of the environment that say which
+[searches and AI services](#keys-and-configuration) there are.
+
+Without a URL the window opens with an empty tab and [the composer](#the-composer) over it.
 
 `--smoke-click KEY` makes a smoke run go on past each page's first frame: once the page runs, it
 clicks the element of key `KEY` (a widget id of the page), waits until what the page drew in
@@ -226,7 +229,8 @@ the navigation finds the name resolved, the TCP connection made and TLS negotiat
 - **When.** When the pointer has rested (80 ms) on a link of a document or of an interactive page
   to another origin, if the policy lets that link be followed in this browser; and when the text
   in the URL bar is an address on an origin a tab of the window has shown a page of (its history
-  says so), as Enter would open it. Only for a tab on screen, and never for links that are only in view.
+  says so), as Enter would open it. Only for a tab on screen, and never for links that are only in
+  view, nor for a link of an answer of an AI service.
 - **What.** The handshake, to the origin only. No request, no cookie, and no TLS session that
   would tell the server who the user is.
 - **Then.** A navigation to that origin takes the connection, or waits for it while it opens.
@@ -476,8 +480,9 @@ document's are, whether the page runs as a guest or on its server.
   around it, unless the page sets one. The text of a page can be found ([Find and copy](#find-and-copy)),
   not selected.
 - **Links.** A click on a link, or Enter or Space on one with the focus, is followed by the browser
-  as a document's link is, by the same call (`BrowserTab::follow_link`): the same checks, the same
-  place in the history, another site as another site. The page is told nothing, not even that there
+  as a document's link is, by the same call (`Tabs::follow`, see [Links beside](#links-beside)): the same
+  checks, the same place in the history, another site as another site. The page is
+  told nothing, not even that there
   was a click, also when the link is in a box that takes clicks, and also when the page is slow,
   has stopped or never ran. A link in the server's first frame is followed at once: it waits for no
   module. A relative link, or image, is read from the page's own path (of a page fetched ahead, from
@@ -556,12 +561,13 @@ always does, and changes while you look.
 ## Chrome
 
 From the top of the window, where one tab shows. Where a [stage](#desks-and-the-stage) has several
-squares on screen, each has its own header, prompts, notice and page area, and the bar, the find row and
-the devtools drawer are the window's.
+squares on screen, each has its own header, prompts, notice and page area, and the bar, the find row,
+the comparison and the devtools drawer are the window's.
 
 1. **Bar.** The desks, a dot each, the one in front a longer one; then the tabs of that desk, a pill
-   each, with the host and path (an HTML page's own title) and a button that closes it; and `+`, which
-   opens [the composer](#the-composer). The pill of a tab on screen is filled, that of the active one
+   each, with the host and path (an HTML page's own title, a conversation's first question) and a button that
+   closes it; and `+`, which opens [the composer](#the-composer). The pill of a tab on
+   screen is filled, that of the active one
    most, and that of a docked tab is an outline. A click on it shows the tab
    ([below](#the-stage-in-the-window)), and one with the middle button closes it. Closing the last tab
    leaves one empty tab, with the composer open over it. At the end of the bar is a button that brings
@@ -581,14 +587,16 @@ the devtools drawer are the window's.
    find and devtools, the button for the bar, that for the square alone, the path, back, forward and
    reload, the security state. What find found has the room of the path, where that is enough for it, and
    none of the host's: else it is left out. The badge, the host as far as it goes, and the lock are always
-   there.
-4. **URL bar.** Shows which engine shows the page (a badge, `Rust` or `HTML`), the security
-   state (`https`, or `dev http` for plain HTTP to loopback), the host in bold and the path
-   after it. The badge is derived from the tab each time it is drawn. Clicking it opens a
+   there. That of a [conversation](#a-conversation) has its first question in the place of the address, no
+   back and no forward.
+4. **URL bar.** Shows which engine shows the page, or which service a conversation is with (a badge: `Rust`,
+   `HTML` or the name of the service), the security state (`https`, or `dev http` for plain HTTP to
+   loopback), the host in bold and the path after it. The badge is derived from the
+   tab each time it is drawn. Clicking it opens a
    popover naming the engine (`Rust page, shown by the Rust engine` or `HTML page, shown by the
    system web view`), the fallback policy's mode and the number of known Rust origins; in a debug
    build, an HTML page's popover offers "Open web inspector". Below that is
-   [what of the page can go to another service](#from-a-badge). Escape, Close or a click beside it
+   [what of the square can go to another service](#from-a-badge). Escape, Close or a click beside it
    closes it, and so does its square's leaving the screen; [Overlays](#overlays) says what it does to
    the keyboard. The URL bar is in one of four states, derived each time from what
    the user is typing and how the tab's load stands, never stored:
@@ -605,10 +613,13 @@ the devtools drawer are the window's.
 6. **Notice line.** Says that the site was updated and the page loaded again, or that the page
    is out of date (see [Guest pages](#guest-pages), Stale); why a page's module did not run;
    that an address opened in the system browser; that an HTML page's navigation or frame was
-   not allowed.
-7. **Page area.** An empty tab has a button there that opens [the composer](#the-composer). Documents scroll, their text in a column of at most 820 pixels; interactive pages are laid out in the area's flow, and scroll
-   when they are taller ([Scrolling](#scrolling)); scenes fill it. An interactive page's renders arrive as view batches (a snapshot, then patches),
-   which the tab applies to its tree (`rweb_runtime::view::ViewReader`) within the format's
+   not allowed; why a link leads nowhere, or why nothing of the square could be asked.
+7. **Page area.** An empty tab has a button there that opens [the composer](#the-composer). Documents
+   scroll, their text in a column of at most 820 pixels, and so do conversations, each with the
+   [field of its next question](#reading-a-conversation-and-asking-on) below it; interactive pages are laid
+   out in the area's flow, and scroll when they are taller ([Scrolling](#scrolling)); scenes fill it. An
+   interactive page's renders arrive as view batches (a snapshot, then patches), which the tab
+   applies to its tree (`rweb_runtime::view::ViewReader`) within the format's
    limits; the window draws that tree, each node as one function of its properties says
    (`page::draw`: a box with its `BoxStyle`, text, or, for an element the browser does not know
    and has no fallback for, its children in its place; a property it does not know is
@@ -623,7 +634,9 @@ the devtools drawer are the window's.
    An HTML page shows in a web view placed exactly over the area (on macOS; elsewhere a page
    saying this build cannot show it); under the web view, and while it is hidden, the area
    names the page's title and address.
-8. **Devtools drawer**, while open. In a short window it gives way to the rows above the page.
+8. **Comparison**, while several squares were asked the same: a strip, or, once it was opened, a panel with
+   [what they answered](#comparing-answers).
+9. **Devtools drawer**, while open. In a short window it gives way to the rows above the page.
 
 Plain HTTP is refused off loopback, in the URL bar and in links and `Navigator.go`.
 
@@ -850,6 +863,7 @@ be done (`StageRefused`), and then nothing changed. The window keeps no second c
   (`BrowserTab::open_link`), so it carries the cookies a link carries: to another site, none that is
   `SameSite=Strict`. This is for a search page the Rust engine shows. The links of an HTML page are
   its web view's: `read_link` refuses, and a result clicked there opens in the search's own square.
+  Which link of a square opens this way is in [Links beside](#links-beside).
 - **The lock.** A locked square is read by nothing but the user: `Tabs::read_square` is what hands one
   square to another, or to what acts for the user, and it refuses (`ContextRefused::SquareLocked`). It
   refuses too what is not on screen, what the reading square was told not to read, and anything to a
@@ -880,8 +894,9 @@ closed, web views shown and hidden, timers set, a search result loaded.
   fills all that the bar and the find row leave of the window, as [Chrome](#chrome) says. Several are framed, where
   `Desks::layout` says (`BrowserWindow::stage_layout` in the window). That is worked out from the window's
   size and not measured, so the first frame after a move is right. The find row is above the stage and
-  has a fixed height. The devtools drawer is below it and takes at most half of what these leave, so that
-  in a short window too the headers and prompts are there.
+  has a fixed height. [The comparison](#comparing-answers) of answers and the devtools drawer are below it and
+  take at most half of what these leave, so that in a short window too the headers and prompts are there: the
+  drawer gives way to the comparison.
 - **The bar** has a fixed height, or a fixed width as a rail (`Desks::bar_edge` says at which edge it is).
   Its pills are as wide as their titles, up to a limit, and as the rail; a title that does not fit is cut.
   Where there are more than fit they scroll, and the rest of the bar stays in sight. The pill of the
@@ -891,7 +906,8 @@ closed, web views shown and hidden, timers set, a search result loaded.
   there is, or beside several (`Desks::to_show`); with command (control on Linux) held it comes beside in
   any case. A click on a dot brings that desk to the front, with its squares and what was active on it.
 - **What a tab waits for** shows on its pill while it is not on screen: a bright dot when its page asks for a
-  permission, a faint one while it loads (`Tabs::meanwhile`). The request waits, and nothing is granted.
+  permission, a faint one while it loads or the service of its conversation answers
+  (`Tabs::meanwhile`). The request waits, and nothing is granted.
   The dot of a desk has a ring while a page there asks (`Tabs::asks_on`). A locked tab has a shield. These
   are drawn by the browser beside the title, which is the one thing on a pill that a page chooses.
 - **A page stays.** What belongs to a page (where it is scrolled to, its selection, the text and the
@@ -921,63 +937,65 @@ closed, web views shown and hidden, timers set, a search result loaded.
 
 ## Search and AI services
 
-The model of a query that goes to web searches and AI services is in `rweb_browser::providers`,
-`rweb_browser::ai` and `rweb_browser::synthesis`. In the window the user asks from
-[the composer](#the-composer), from [the address field](#the-address-field) and
-[from a badge](#from-a-badge).
+The user can ask web searches and AI services from [the composer](#the-composer), from
+[the address field](#the-address-field), [in a conversation](#a-conversation), about
+[a selected passage](#a-selected-passage) and [from a badge](#from-a-badge). A search opens its results as
+any page opens. An AI service is asked by the browser itself, and answers in a conversation that has a
+square of its own. Nobody is asked anything before the user has that done, and who gets what stands there
+before they do. What no service is told, whatever the user presses, is in
+[`SECURITY.md`](SECURITY.md#ai-services).
 
-| Service | Prefix | Its key | Its model |
-|---|---|---|---|
-| Kagi | `!kagi` | | |
-| Google | `!g` | | |
-| DuckDuckGo | `!ddg` | | |
-| a search of the user's own, `RWEB_SEARCH_URL` | `!search` | | |
-| Claude | `@claude` | `ANTHROPIC_API_KEY` | `RWEB_CLAUDE_MODEL` |
-| Gemini | `@gemini` | `GEMINI_API_KEY` | `RWEB_GEMINI_MODEL` |
-| ChatGPT | `@gpt` | `OPENAI_API_KEY` | `RWEB_CHATGPT_MODEL` |
-| a service on this computer, `RWEB_LOCAL_URL` | `@local` | | `RWEB_LOCAL_MODEL` |
+| Service | Prefix | What it is |
+|---|---|---|
+| Kagi | `!kagi` | a web search |
+| Google | `!g` | a web search |
+| DuckDuckGo | `!ddg` | a web search |
+| Search | `!search` | a web search of the user's own, once they [say where it is](#keys-and-configuration) |
+| Claude | `@claude` | an AI service, which needs a key |
+| Gemini | `@gemini` | an AI service, which needs a key |
+| ChatGPT | `@gpt` | an AI service, which needs a key |
+| Local | `@local` | an AI service on this computer, which gets no key |
 
-`ProviderRegistry::configured` reads the variables that start with `RWEB_`; one that cannot be used
-is an error that names it. Without them each service has the address and the model of
-`rweb_browser::providers`, where each model's name stands once. A search is a URL with `{q}` in its
-path or query, `https` or on this computer (`http://127.0.0.1:4000/find?q={q}`), so a rweb site can be
-one. The service on this computer speaks OpenAI's chat completions, as most such programs do; its
-address is a loopback one (`http://127.0.0.1:11434/v1/chat/completions` unless configured), and it
-gets no key. `RWEB_AI` (`claude`, `gemini`, `chatgpt` or `local`) names the AI service that is asked
-when the user names none: `local`, unless they choose another.
+Where the user names no search it is the one of their own that is asked, or DuckDuckGo while they have none
+(`ProviderRegistry::search`). Where they name no AI service it is the one on this computer, unless they
+[choose another](#keys-and-configuration) (`ProviderRegistry::ai`).
+
+The model of all this needs no window: `rweb_browser::providers` has the services and what typed text means,
+`rweb_browser::ai` the conversations, `rweb_browser::synthesis` what of a square is read and how answers are
+compared, and `Tabs` what opens where and what goes along.
 
 **What typed text means** is decided in one place, `ComposerInput::parse`:
 
-- prefixes at its start name the services the rest goes to, whatever is selected; a word that only
-  looks like one (`@property`) is part of the query;
+- prefixes at its start name the services the rest goes to, whatever is selected; a word that only looks
+  like one (`@property`) is part of the query;
 - without a prefix, and with one service selected at most, whichever that is, one word that reads as an
-  address is opened: a scheme with `//`, a loopback host, an IPv4 address (`0.13.6.1` is a
-  version), a name whose last part is letters (`shop.test/orders`, not `1.100` or `and/or`), or any
-  name with a port and a slash after it (`printer:631/`; `john3:16` and `16:9` are looked for). Text
-  that starts with a scheme and has a space in it is refused like any URL the browser cannot open, unless
-  an AI service is selected: a search is not told a URL by mistake;
-- all else is a query for one to four services. A search's results open as any page does.
+  address is opened: a scheme with `//`, a loopback host, an IPv4 address (`0.13.6.1` is a version), a name
+  whose last part is letters (`shop.test/orders`, not `1.100` or `and/or`), or any name with a port and a
+  slash after it (`printer:631/`; `john3:16` and `16:9` are looked for). Text that starts with a scheme and
+  has a space in it is refused like any URL the browser cannot open, unless an AI service is selected: a
+  search is not told a URL by mistake;
+- all else is a query for one to four services.
 
 An address that is refused has a sentence of its own for each reason (`address::Refused`): plain HTTP to
-another computer, with the same address over HTTPS to try; another scheme than those of the web; and what
-is no address at all.
+another computer, with the same address over HTTPS to try; another scheme than those of the web; and what is
+no address at all.
 
 ### The composer
 
 A field for a search, a question or an address, over the squares. `+` opens it, and `secondary-t`,
 `secondary-k` where the page with the focus did not bind that key for itself, and the button of an empty
 tab. It is there too when the browser starts without a URL, and over a desk that has nothing but an empty
-tab when that comes to the front or its last tab was closed. A new tab with its address field is the
-command New Tab. Find closes for it when the user opens it (`BrowserWindow::open_composer`); while find
-is open it does not come by itself, for it would take the keyboard from who types there.
+tab when that comes to the front or its last tab was closed. A new tab with its address field is the command
+New Tab. Find and [the comparison](#comparing-answers) close for it when the user opens it
+(`BrowserWindow::open_composer`). While find is open it does not come by itself, for it would take the
+keyboard from who types there.
 
 Beside the field is a button that says what Enter does, in two words: "Open", "Search", "Ask Claude",
-"Ask 3". Below it is a row of web searches and one of AI services. A press on one chooses it alone. The
-`+` on it, or a press with command (control on Linux), adds it to the others, four at most, and `−` takes
-it out again; one always is chosen. At first that is the user's own search, or DuckDuckGo where there is
-none. An AI service that needs a key and has none says so there. **What is lit is who gets what is
-typed**, as `ComposerInput::parse` has it: with `@claude` before a question that one alone, whatever was
-chosen.
+"Ask 3". Below it is a row of web searches and one of AI services. A press on one chooses it alone. The `+`
+on it, or a press with command (control on Linux), adds it to the others, four at most, and `−` takes it out
+again; one always is chosen. At first that is the user's own search, or DuckDuckGo where there is none. An
+AI service that needs a key and has none says so there. **What is lit is who gets what is typed**, as
+`ComposerInput::parse` has it: with `@claude` before a question that one alone, whatever was chosen.
 
 Before anything is sent a line says all of what Enter does:
 
@@ -992,30 +1010,32 @@ Whether a key is there is looked up when the composer opens, once for each servi
 is kept.
 
 Until Enter is pressed nobody is asked anything: there are no suggestions, and no connection is made ahead
-for what is typed. Then an address or one service opens in the active tab if that is empty, else in a
-square beside it. Several services take the stage, a square each, and the squares that were there go to the
-bar. "On a fresh desk" has it open on a desk with nothing on it, a new one if there is none. The focus goes
-to the new square. When it is refused, the composer stays, with the reason and with what was typed.
+for what is typed. Then an address or one service opens in the active tab if that is empty, else in a square
+beside it. Several services take the stage, a square each, and the squares that were there go to the bar.
+"On a fresh desk" has it open on a desk with nothing on it, a new one if there is none. The focus goes to
+the new square. A service without its key says in its square which one is missing, and the others are asked.
+When nothing can open, the composer stays, with the reason and with what was typed.
 
 A question can have several lines: Shift and Enter make one, and what is pasted keeps its own. The field
-grows with them, up to six and as long as the window has room. The Enter by which an input method ends a
-composition only does that.
+grows with them, up to six and as long as the window has room. A search looks for them as one line. The
+Enter by which an input method ends a composition only does that.
 
 Escape closes the composer and drops what is in it. A click beside it, or whatever else takes its place,
 only leaves it: what was typed is there when it opens again, all of it selected, and what was chosen. No
-page can open it, type in it or press in it. It is near the top of the window and as wide as fits; where
-the window is low, what is below the field scrolls and the field stays.
+page can open it, type in it or press in it. It is near the top of the window and as wide as fits, up to a
+limit; where the window is low, what is below the field scrolls and the field stays.
 
 ### The address field
 
 A click on the address, `secondary-l` and Enter on it open the field with all of the address selected, so
 that what is typed takes its place; `secondary-l` again selects what is typed. A press in the open field is
-one in a text: it places the caret, and nothing is selected any more. An empty tab opens its field
-by itself when it becomes the active one, unless the composer opens over it, and once that is closed.
+one in a text: it places the caret, and nothing is selected any more. An empty tab opens its field by itself
+when it becomes the active one, unless the composer opens over it, and once that is closed.
 
 What is typed there is an address, a search or a question, as `ComposerInput::parse` says with the user's
-own search selected, and `Tabs::says` puts in a line below the header what Enter does with it, by the same
-rule. Nobody is told of it before: a connection is [made ahead](#connecting-ahead) only for an address.
+own search selected, or DuckDuckGo while they have none. `Tabs::says` puts in a line below the header what
+Enter does with it, by the same rule, and what a service lacks that it names. Nobody is told of it before: a
+connection is [made ahead](#connecting-ahead) only for an address.
 
 | The square shows | An address, a search | An AI service (`@claude ...`) |
 |---|---|---|
@@ -1028,43 +1048,50 @@ field (`Typing::Refused`), with the caret behind it and the reason in the line, 
 leaves the field; for plain HTTP to another computer there is a button that opens the address with HTTPS.
 Enter in an empty field closes it.
 
-### From a badge
+### A conversation
 
-The popover of a badge has a button for each thing of its square that can go to another service
-(`Tabs::elsewhere`). Each says who gets what, whether that is over the internet or on this computer, and
-what the service needs first:
+A conversation (`AiConversation`) is with one service. It is in a square like any other, which can be
+docked, locked, moved and searched, and its tab has the first question for its title, or the name of the
+service while nothing was asked. It has no address and no history. It begins only in an empty tab, and what
+is opened from it opens beside it.
 
-- of the results of a web search, the same words with each other search, in the same square. Which search
-  they are of is known by the address (`ProviderRegistry::search_of`);
-- of a conversation, the question it began with, to each other AI service, in a new square: the question
-  and the passage it was about, and nothing else of what the first service was told;
-- of any square, a conversation with each AI service beside it. Nothing is asked.
+**Its header** has the service on the badge and the first question in the place of the address, in quotation
+marks: whatever was asked, it is not an address the user could take it for. A press on it opens
+[the address field](#the-address-field). There is no back and no forward. While an answer comes there is
+Stop, and Try again while `secondary-r` [does that](#how-a-conversation-stands).
 
-Nothing goes before one is pressed. Of a locked square, and of a conversation that was told of one, the
-popover says "Locked: nothing of it goes to a service" and offers none of these. That is asked again when a
-button is pressed (`Tabs::go_elsewhere`), and so is whether the square still shows what was offered.
+**Its requests.** Each question is one request, with everything said before: the questions with what went
+with them, and the answers. The answer is drawn as it comes. It goes on when its square is in the bar,
+behind another desk or locked, and its tab in the bar has a dot. It ends when it is stopped, when its tab or
+the window closes, and when another question is asked meanwhile: what had come of the answer stays then, as
+it does when it is stopped. What came of one that failed is there to read until the next question, and is
+not sent again. Nothing is asked again by itself.
 
-### Conversations and answers
+The requests go over a network thread of their own (`rweb_browser::ai::network`), which starts with the
+first question: the native fetcher and its TLS, as for pages, but with no cookie jar. It waits up to five
+minutes for an answer to begin and for each next part of it, as a model may have to be read from the disk
+first.
 
-**A conversation** (`AiConversation`) is with one service. `ask` makes a request with everything said
-before and `Ask::send` sends it; the `AnswerStream` that returns brings events for `apply`, the
-answer's text as it comes among them. `to_document` gives the conversation as a document, so the
-document view draws it, with selection, copy and find. A request has a generation: another question
-while an answer comes stops that answer, keeps what had come, and what still arrives of it is
-dropped. No two requests have the same generation, so what arrives for a conversation that another
-took the place of is not taken for the other's. Dropping the stream ends the request.
+For a program `AiConversation::ask` makes a request (`Ask`), `Ask::send` sends it, and what the
+`AnswerStream` brings goes to `AiConversation::apply`. Dropping the stream ends the request. No two requests
+have the same generation, so what still arrives of an older one is dropped.
 
-**Who speaks** is said in the document, and nothing else of the browser's is. A question of one line with at
-most 120 characters is a heading of level 2, and a longer one a paragraph in bold for each of its lines.
-There is a rule before each but the first; `last_question_block` is that rule, where the view goes when a
-question was asked. Below the question is the passage it is about, as a quotation, then in italics who
-answers and with how many squares ("Claude, with 2 squares"), and then the answer, whose headings are two
-levels down. An answer that is not the last one and is not whole says so there: "Claude, stopped by you",
-"Claude, cut at its longest answer", or "Claude, no answer". No title of a page is in the document. While an
-answer grows only the blocks at its end change, so the view keeps the layouts of the others, the place and
-the selection. Another service that is told of a conversation gets what was said without these lines.
+**Who speaks** is said in the document, and nothing else of the browser's is. The conversation is a document
+(`to_document`), so it is selected, copied and searched as one. A question of one line with at most 120
+characters is a heading of level 2, and a longer one a paragraph in bold for each of its lines. There is a
+rule before each but the first; `last_question_block` is that rule, where the view goes when a question was
+asked. Below the question is the passage it is about, as a quotation, then in italics who answers and with
+how many squares ("Claude, with 2 squares"), and then the answer, whose headings are two levels down. An
+answer that is not the last one and is not whole says so there: "Claude, stopped by you", "Claude, cut at
+its longest answer", or "Claude, no answer". No title of a page is in the document. While an answer grows
+only the blocks at its end change, so the view keeps the layouts of the others, the place and the selection.
 
-**How it stands** is `AiConversation::standing`: one `Standing`, made each time of what the conversation holds.
+**An answer** is read as Markdown: headings, lists, tables, code, quotations and links to addresses the
+browser opens. HTML in it is text, and an image is a link, never loaded.
+
+### How a conversation stands
+
+`AiConversation::standing` is one `Standing`, made each time of what the conversation holds.
 `Standing::says` has the words for it, a sentence or two, and `Standing::act` what the user can do: stop,
 try again or start another. The words go by the kind of what happened and have nothing in them that the
 service or the system said, which is in the [developer tools](#devtools) of the tab and nowhere else. The
@@ -1086,115 +1113,237 @@ changes, but not of each second.
 | a square whose text would go with the question is locked or left out now | that, in the place of how the last answer ended (`Standing::for_who_asks`) | Start another |
 
 "Try again" (`retry`) asks the last question again when it has no whole answer. What there is of one goes
-then, whether the user stopped it, it broke off, or it was cut at the longest the service gives or the browser
-keeps; a whole answer is never dropped. When the question cannot be asked, for its key or for a square that
-was locked or left out since, what there is stays.
+then, whether the user stopped it, it broke off, or it was cut at the longest the service gives or the
+browser keeps; a whole answer is never dropped. When the question cannot be asked, for its key or for a
+square that was locked or left out since, what there is stays. A question without a key waits in the
+conversation, and goes with `retry` or with the next one once there is a key.
 
-`secondary-r`, its command and the button in the header do the same, except for an answer that was cut at the
-longest (`can_reload`): there they do nothing, and the button is not there. That is a long text which does not
-come back, and a reload is a habit. "Try again" beside the words that say so drops it.
+`secondary-r`, its command and the button in the header ask it again too, also where the strip has no button
+for that. They do not when the answer was cut at the longest (`can_reload`), and the button is not there
+then. That is a long text which does not come back, and a reload is a habit. "Try again" beside the words
+that say so drops it.
 
-**What is read keeps its place.** A new question goes to the top of the view as soon as there is enough below
-it, unless the user scrolls meanwhile. Nothing else moves the text: not an answer that comes, and not what
-comes and goes below the conversation. When the strip goes, its room stays empty for who reads the end, until
-they scroll or the square changes its size. While an answer comes a mark stands behind its last word. It is
-drawn over the document and is not in its text, so nobody copies it; it does not blink, and the window draws
-nothing while nothing comes, but for the seconds of a long wait.
+"Start another" (`Tabs::start_another`) opens an empty conversation with the same service beside this one.
+It is told nothing of this one unless the user has that go along, leaves out what this one leaves out, and
+begins with nothing picked. What is typed goes over to it, and a passage that waits.
 
-**The field of the next question** grows with what is typed, up to six lines, or fewer in a low square.
-`shift-enter` makes a line, and pasted text keeps its lines. Enter asks: while an answer comes it stops that.
+### Reading a conversation and asking on
+
+**What is read keeps its place.** A new question goes to the top of the view as soon as there is enough
+below it, unless the user scrolls meanwhile. Nothing else moves the text: not an answer that comes, and not
+what comes and goes below the conversation. When the strip goes, its room stays empty for who reads the end,
+until they scroll or the square changes its size. While an answer comes a mark stands behind its last word.
+It is drawn over the document and is not in its text, so nobody copies it; it does not blink, and the window
+draws nothing while nothing comes, but for the seconds of a long wait.
+
+**The field of the next question** has the focus when the conversation opens. It grows with what is typed,
+up to six lines, or fewer in a low square. `shift-enter` makes a line, and pasted text keeps its lines.
+Enter asks: while an answer comes it stops that. What is not taken stays in the field, with why. While the
+field is empty it says what it is for: "Ask Claude about 2 squares". Escape goes from it to the text above,
+and Tab from there through the links to the field again. Who stops an answer or asks again with the keyboard
+goes on in the field.
 
 **In a low square** the conversation gives way to what is below it, and then the rows of that go, one after
-the other (`rweb_browser::footer`): first what the service has from before, who gets what and why a question
-was not taken, then the chips, then how it stands, unless there is a button with that: then it goes after the
-chips. The field is always there. No row is drawn in part, and the keyboard comes to nothing in one that is
-not drawn. Of how it stands as many lines are there as there is room for beside the others.
-
-- An answer is read as Markdown: headings, lists, tables, code, quotations and links to addresses the
-  browser opens. HTML in it is text, and an image is a link, never loaded
-  ([`SECURITY.md`](SECURITY.md#ai-services)).
-  Where a link leads stands in the place of the line on who gets what, while the pointer is on it or the
-  keyboard is at it: its address, whatever the answer calls it.
-- Without a key the question waits, and goes with the next one or with `retry` once there is one.
-- The requests go over a network thread of their own (`rweb_browser::ai::network`): the native
-  fetcher and its TLS, as for pages, but with no cookie jar, and it waits up to five minutes for the
-  next part of an answer, as a model may have to be read from the disk first.
-
-**What the user has open** can go with a question, [as they say](#what-goes-with-a-question).
-`collect_screen_context` reads the squares on screen beside the one that asks, except those the user
-locked or left out, and `select_passage` takes a passage they selected. A locked square is never read. The
-service gets a square's host and path as its title, its address without the query, and its text: a
-document's, an interactive page's, or a conversation's. The text is what the page draws: not what a closed
-disclosure, dialog or menu hides, what stands for an image, or what is in a text field. A 3D page and
-a page in a web view have none the browser reads; the snapshot names them. While another page is on its
-way to a square, it is the one still there that is read, and it is told with its own address.
-
-A conversation knows the squares it was told of (`AiConversation::squares`), and is locked and left out
-with them. It also asks nothing that would give its service text of a locked square for the first
-time. `Desks::is_locked` says of any tab's id whether it is locked, on screen or not, and still yes for
-one that was closed while it was locked; a `ScreenSquareSource`, an `AiSquare` and `ask` are given it.
+the other (`rweb_browser::footer`): first what the service has from before, then who gets what, then why a
+question was not taken, then how it stands, where the user can do nothing about that, then the chips, and
+last how it stands with the button for it. The field is always there. No row is drawn in part, and the
+keyboard comes to nothing in one that is not drawn. Of how it stands as many lines are there as there is
+room for beside the others.
 
 ### What goes with a question
 
-Over the field of the next question in a conversation is a chip for each square beside it, which says
-whether its text goes along (`Tabs::chips`). A press has it go, or not any more (`Tabs::press_chip`).
+A question typed in a conversation can go with the text of the other squares on screen. One that is asked
+from the composer, from the address field or from a badge has none of that.
+
+Over the field is a chip for each of these squares, which says whether its text goes along (`Tabs::chips`).
+A press has it go, or not any more (`Tabs::press_chip`).
+
+| The chip | What it says of the square |
+|---|---|
+| filled, with `✓` | its text goes with the next question |
+| an outline, with `+` | nothing of it goes, and a press has it go |
+| dashed, "told of a page that is off" | it is a conversation that was told of a page which does not go |
+| dashed, "locked" | the user locked it, or one that it was told of |
+| dashed, "no text" | the browser reads no text there |
 
 - **For a service on this computer** the squares go from the start, and a press leaves one out.
 - **Over the internet** none does before the user pressed its chip. That is said by the address the request
   goes to (`AiService::stays_here`) and not by the name of the service. What the user picks is the page the
   square shows then, at its whole address, for that conversation alone. It goes with each question there
-  until they take it back, and while the square is on screen. What the square shows next was not picked; back
-  at the page, it goes again. Another conversation begins with nothing picked, also one that is started in
-  the place of this one.
-- **A conversation beside it** can say what the pages said that it was told of. So over the internet it goes
-  only when these are picked too, and its chip says "told of a page that is off" until they are.
-- A lock wins over all of this, also when it is put on after the last frame. The chip says "locked".
+  until they take it back, and while the square is on screen. What the square shows next was not picked;
+  back at the page, it goes again. Another conversation begins with nothing picked, also one that is started
+  in the place of this one.
+- **A conversation beside it** can say what the pages said that it was told of. So it goes only while none
+  of these is left out, and over the internet only when they are picked too.
+- **A lock** wins over all of this, also when it is put on after the last frame.
 
 Taking a square out holds for a question that waits with its text, for a key or after a failure: neither
 that question nor a later one is asked then, until the square goes again or another conversation is started.
-It does not hold for a passage, which the user picked by selecting it.
 
-**A passage.** "Ask Claude…" at a selected text sends nothing. The passage waits as a chip over the field of
-the conversation beside it, or of a new one, with the caret in the field (`Tabs::have_wait`). Enter asks about
-it: what the user typed, or, in the empty field, "Explain this passage", which is what that says then. It
-goes with that one question, and the page around it does not for that. The chip of the page and that of the
-passage have nothing to do with each other, for a service on this computer as for one over the internet: with
-the page's off the passage goes, and nothing else of the page. A press on its own chip takes it out. Only while
-its square is locked, or one its conversation was told of, it goes nowhere. It has 1024 bytes at most; a
-longer one is cut and ends with an ellipsis. "Search DuckDuckGo" beside it does look for the text at once, one
-of up to 280 characters.
+**What is read** (`collect_screen_context`) is what the page draws: the text of a document, of an
+interactive page, or what was said in a conversation, without what the browser says there. It is not what a
+closed disclosure, dialog or menu hides, what stands for an image, or what is in a text field. A 3D page and
+a page in a web view have no text the browser reads. With the text goes the address of the page without its
+query, and for a title its host and path, or the first question of a conversation: never what a page calls
+itself. While another page is on its way to a square, it is the one still there that is read, and it is told
+with its own address.
 
 **A line below the field** says who gets what: "Goes to Claude, over the internet: your question, this
 conversation and the text of 2 squares." It is made of one count (`Tabs::goes`) of what the request is made
 of. From the second question on everything said before goes again, with the text of the pages that went with
-it. When the service has the text of a page from before of which nothing goes now, because its square is
-locked, left out, not picked any more, in the bar, closed or at another page, a second line names it: "Claude
-has the text of shop.test/orders from before, and gets it again." The button beside that, "Start another",
-opens a conversation with the same service that is told nothing of this one, and takes what is typed along.
-Without a key it says "Nothing is sent while the key is missing."
+it. Without a key it says "Nothing is sent while the key is missing."
 
-### Several answers
+When the service has the text of a page from before of which nothing goes now, because its square is locked,
+left out, not picked any more, in the bar, closed or at another page, a second line names it: "Claude has
+the text of shop.test/orders from before, and gets it again." It names three at most, and how many more
+there are, and a passage once its square is locked. Beside it is "Start another". The chip of such a page
+says it too: "Claude has it", or "locked, but Claude has it".
 
-**The answers of several services to one question** can be compared (`Consensus`): what all say, and
-what not all say. Conversations about a passage were asked the same only if it is the same passage. An
-answer that was stopped or cut is not compared, and the summary names those that were. The browser
-compares them itself, by their words: statements with nearly all of the same words, the same numbers
-and as many negations are one. It knows what is said alike, not what means the same. Or an AI service
-compares them; when that fails, the browser's own comparison stands in for it and says why.
+### A selected passage
 
-Two answers of one service are told apart by a number, in the order of their squares: "Local 1" and "Local 2"
-(`Answerer`), in what is shown of them, in the line on what goes and to the service that compares them. The
-numbers are of all that were asked the same, so they stay when another one answers.
+At a text that is selected in a document or in a conversation are two buttons, above it, or below it where
+there is no room above. They are never over the selected text, nor where the pointer was let go
+(`rweb_browser::offer`), and go once one was pressed, until something else is selected. The commands
+"Ask About the Selection…" and "Search for the Selection" do the same, for the keyboard and where the
+buttons have no room.
 
-Beside the button that has a service compare the answers is what that gets (`ToCompare::says`): "It gets the
-question and the 2 answers, over the internet. The answer of Local can quote shop.test/orders." The second
-sentence is there when the service is over the internet and an answer was told of something that the user did
-not pick to go there. It names up to three pages, by host and path, or conversations, and how many more there
-are. All of it shows, on as many lines as it takes, and the press sends what it says or nothing
-([`SECURITY.md`](SECURITY.md#ai-services)).
+- **"Ask Claude…" sends nothing.** The passage waits as a chip over the field of a conversation
+  (`Tabs::have_wait`), with the caret in the field. That is the first conversation beside it which takes a
+  question and is not answering, or a new one with the AI service the user has for that (`Tabs::ask_place`):
+  the button names it. Enter asks about the passage what the user typed, or, in the empty field,
+  "Explain this passage", which is what that says then. It goes with that one question. A press on its chip
+  takes it out.
+- **"Search DuckDuckGo"** does look for the text at once, in a square beside. The user's own search is
+  called "Search" there.
 
-The tests ask services on a loopback port that speak each format. No request has been made to the
-real ones.
+The user picked the passage by selecting it, for a service on this computer as for one over the internet.
+The page around it does not go for that. The chip of the page and that of the passage have nothing to do
+with each other: with the page's off the passage goes, and nothing else of the page. Only while its square
+is locked, or one its conversation was told of, it goes nowhere: it stays where it waits, and a question
+goes without it.
+
+A passage has 1024 bytes at most; a longer one is cut and ends with an ellipsis, and its chip says "cut". A
+search takes up to 280 characters: at a longer text there is no button for one. In a locked square it says
+"Locked" in the place of the buttons.
+
+### Links beside
+
+A link opens where `Tabs::follow` says, whether it is of a document, of an interactive page or of an answer:
+
+| The square shows | The link | It opens |
+|---|---|---|
+| results of a web search | a page of results of the same search | in the same square |
+| results of a web search | any other | beside them, in the square where the result before did |
+| a conversation | any | in a new square beside it |
+| any other page | any | in the same square |
+
+With the middle button, or with command (control on Linux) held, a link opens in a new square beside,
+whatever the square shows. So it does with `secondary-enter` where the keyboard is at it, unless an
+interactive page has that key for itself. Then the user goes on in the square they read, which stays the
+active one. In a window so narrow that it shows one square, the new one is a tab in the bar for them.
+
+**The results of a search** open one after the other in one square, the search's companion, whose history
+goes back to the result before, and the search stays the active square. It is by the address that the
+browser knows which page has results, and of what (`ProviderRegistry::search_of`), so it does not matter how
+the user came there. The links of an HTML page are not the browser's to open: [there](#not-built) a result
+opens in the search's own square.
+
+**A link of an answer** leads only to a whole address that the browser opens; any other is the text it has.
+Where it leads stands in the place of the line on who gets what, while the pointer is on it or the keyboard
+is at it: its address, whatever the answer calls it. It opens as a link of a site nobody knows, in a square
+that is the active one then, and nothing is [fetched](#fetching-ahead) or [connected](#connecting-ahead)
+ahead for it.
+
+Another square that a link of a locked one opens in is locked too, before anything loads there. A link that
+leads nowhere, or out of the browser, says so on the notice line of its own square.
+
+### Comparing answers
+
+When conversations on screen began with the same question, a strip below the squares says who was asked:
+"Asked the same: Claude, Local". Its button, "Compare the Answers", opens a panel in its place. The command
+of that name does it too, and a button beside the field of each of these conversations that is wide enough.
+While fewer than two have answered the strip waits for that, and nothing opens.
+
+The same question is one with the same words, whatever their case and the spaces between them, and about the
+same passage if about one. What is compared is the answer to that first question. One that was stopped, cut
+or has not come is left out, and the panel names those that are there: "2 of 3 answers: Claude, Local". A
+conversation that is locked, or was told of a locked square, is compared with none. Where several questions
+were asked more than once, it is about the one that most of the conversations have.
+
+**The browser compares them itself** (`synthesis::compare`), by their words, on this computer: statements
+with nearly all of the same words, the same numbers and as many negations are one. It knows what is said
+alike, not what means the same, and says so. On the left is what is in all answers, on the right what is not
+in all, each with whose it is, and eight of each at most. When another of these conversations answers, it is
+made again with that answer. One by a service goes then, for it is of fewer.
+
+**An AI service compares them** when the user presses the button that names it, "Ask Claude to compare". It
+is the one that is asked when they name none. Meanwhile the browser's own comparison is there to read, and
+Stop goes back to it. Then there is what the service says that all of them say, and where they differ. When
+it does not answer with a comparison or cannot be asked, the browser's own stays, and a line over it says
+why in the browser's words. It is not asked when one of the answers was told of a square that one of these
+conversations leaves out.
+
+Beside that button is what the service gets (`ToCompare::says`): "It gets the question and the 2 answers,
+over the internet. The answer of Local can quote shop.test/orders." The second sentence is there when the
+service is over the internet and an answer was told of something that the user did not pick to go there. It
+names up to three pages, by host and path, or conversations, and how many more there are. All of it shows,
+on as many lines as it takes, and the press sends what it says or nothing.
+
+Two answers of one service are told apart by a number, in the order of their squares: "Local 1" and
+"Local 2" (`Answerer`), in what is shown of them, in the line on what goes and to the service that compares
+them. The numbers are of all that were asked the same, so they stay when another one answers.
+
+The panel takes its room from the squares and lies over none of them: at most two fifths of what the bar and
+the find row leave. In a low window the developer tools give way to it. `up`, `down`, `pageup`, `pagedown`,
+`home` and `end` scroll it while it has the focus, which it gets when the command came from the keyboard.
+Escape and Close close it, and so does the composer when it opens. Whatever takes one of the squares away (a
+lock, the bar, a closed tab) ends the comparison, with the request of a service that is making one.
+
+### From a badge
+
+The popover of a badge has a button for each thing of its square that can go to another service
+(`Tabs::elsewhere`). Each says who gets what, whether that is over the internet or on this computer, and
+what the service needs first:
+
+- of the results of a web search, the same words with each other search, in the same square;
+- of a conversation, the question it began with, to each other AI service, in a new square: the question and
+  the passage it was about, and nothing else of what the first service was told;
+- of any square, a conversation with each AI service beside it. Nothing is asked.
+
+Nothing goes before one is pressed. Of a locked square, and of a conversation that was told of one, the
+popover says "Locked: nothing of it goes to a service" and offers none of these. That is asked again when a
+button is pressed (`Tabs::go_elsewhere`), and so is whether the square still shows what was offered.
+
+### Keys and configuration
+
+Which services there are, and their keys, is said by variables of the environment the browser is started in:
+
+| Variable | What it says | Without it |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | the key of Claude | Claude cannot be asked |
+| `GEMINI_API_KEY` | the key of Gemini | Gemini cannot be asked |
+| `OPENAI_API_KEY` | the key of ChatGPT | ChatGPT cannot be asked |
+| `RWEB_AI` | which AI service is asked where the user names none: `claude`, `gemini`, `chatgpt` or `local` | `local` |
+| `RWEB_SEARCH_URL` | a web search of the user's own: a URL with `{q}` where the words go, once in its path or query | there is none |
+| `RWEB_LOCAL_URL` | where the AI service of this computer answers | `http://127.0.0.1:11434/v1/chat/completions` |
+| `RWEB_CLAUDE_MODEL`, `RWEB_GEMINI_MODEL`, `RWEB_CHATGPT_MODEL`, `RWEB_LOCAL_MODEL` | the model that is asked for | the ones in `rweb_browser::providers::models` |
+
+```sh
+RWEB_SEARCH_URL='http://127.0.0.1:4000/find?q={q}' RWEB_LOCAL_MODEL=some-model \
+  cargo run -p rweb-browser --features gpui
+```
+
+A search URL is `https`, or `http` to this computer, so a rweb site can be one. `RWEB_LOCAL_URL` is of this
+computer in any case; what listens there speaks OpenAI's chat completions, as most such programs do, and
+gets no key.
+
+A variable that is empty counts as not there. One of those that begin with `RWEB_` that cannot be used ends
+the program before it opens a window, also in a smoke run: it prints which one it is, what is wrong with it
+and the usage, and exits with status 2 (`ProviderRegistry::configured`). A key that is missing, or cannot be
+one, ends nothing: that is said where its service would be asked. It is looked up there, and when the
+service is asked (`SecretLookup`, here `EnvSecrets`).
+
+The tests ask services on a loopback port that speak each format. No request has been made to the real ones.
 
 ## Permissions
 
@@ -1231,7 +1380,8 @@ when it is open. What the field holds from before is selected, and is searched f
 opens.
 
 There is one query for every square on the [stage](#desks-and-the-stage). It is looked for in each
-document and each interactive page on screen, whatever the case of the letters, and all that is found is
+document, a [conversation](#a-conversation) among them, and each interactive page
+on screen, whatever the case of the letters, and all that is found is
 marked.
 
 - **What was found.** The find row says `3 of 7` where one square is on screen, or `7 hits` while none
@@ -1321,7 +1471,8 @@ and grants the page nothing:
 - **Diagnostics.** The current error and the page's recent diagnostics. Of a conversation, why its last
   question has no whole answer: the host that was asked, the status and what the service said, or what the
   system says of the connection (`api.example.com: the service answered 429: Slow down`), on one line of a
-  bounded length, with an ellipsis for a word that has a part of the key in it.
+  bounded length, with an ellipsis for a word that has a part of the key in it. Its requests are not under
+  Network.
 
 The console of a guest page shows its `log` records: lines of output as `out`, lines of error
 output and panic messages (`panicked: …`) as `err`, at most 64 lines per call and 4096 bytes per
@@ -1348,6 +1499,9 @@ offers nothing that would be refused. These have no key of their own:
 | Command | What it does |
 |---|---|
 | New Tab | Opens an empty tab alone on the stage, with the focus in its URL bar |
+| Ask About the Selection… | Has [the selected passage](#a-selected-passage) wait for a question about it to an AI service |
+| Search for the Selection | Looks for it, in a square beside |
+| Compare the Answers | Opens [the comparison](#comparing-answers) of what several squares answered, or closes it |
 | Next Square | The next square on screen is the active one, after the last one the first |
 | This Square Alone | Docks the others |
 | Spread | Brings tabs from the bar while there is room, and spreads the squares evenly |
@@ -1375,16 +1529,17 @@ does in the active tab.
 | `secondary-t` | [The composer](#the-composer): search, ask, or open an address |
 | `secondary-k` | The same, where the page with the focus did not bind it |
 | `secondary-w` | Close tab |
-| `secondary-r` | Reload (try again after a failure or a stop). In a conversation [try again](#conversations-and-answers), unless that drops an answer cut at its longest |
-| `secondary-.` | Stop |
+| `secondary-r` | Reload (try again after a failure or a stop). In a conversation [try again](#how-a-conversation-stands), unless that drops an answer cut at its longest |
+| `secondary-.` | Stop the load, or the answer of an AI service |
 | `secondary-[`, `alt-left` | Back |
 | `secondary-]`, `alt-right` | Forward |
 | `secondary-l` | Open the address field, with all of the address selected |
 | `secondary-f` | Find in every page on the stage |
 | `enter`, `shift-enter` | While typing in the find row: the next match, the previous one |
+| `enter`, `shift-enter` | While typing in the composer, or the next question of a conversation: ask, a new line |
 | `tab`, `shift-tab` | In a document: the next link, the previous one; after the last and before the first, what comes next in the window |
 | `enter` | In a document: open the link with the ring; without one, while find is open, the next match |
-| `secondary-enter` | In a document: open the link with the ring in a square beside, as the middle button does |
+| `secondary-enter` | Open the link the keyboard is at [in a square beside](#links-beside), as the middle button does; in an interactive page where the page did not bind it |
 | `secondary-alt-i` | Devtools |
 | `secondary-?` | The sheet of shortcuts |
 | `secondary-d` | Dock the active square, or bring a tab back from the bar: with one square on the stage and a tab in the bar, that tab comes beside it |
@@ -1393,7 +1548,7 @@ does in the active tab.
 | `secondary-c` | Copy |
 | `secondary-x`, `secondary-v`, `secondary-a` | Cut, paste, select all, in a web page (macOS) |
 | `secondary-q` | Quit (macOS) |
-| `escape` | Close what is open, one thing at a time: a dialog, popover or menu of the page with the focus, an overlay of the browser's, find, the comparison, the address being typed; with none open, clear the selection of the document that has the focus |
+| `escape` | Close what is open, one thing at a time: a dialog, popover or menu of the page with the focus, an overlay of the browser's, find, the comparison, the address being typed; with none open, go from the field of the next question to the conversation, or clear the selection of the document that has the focus |
 | `up`, `down` | Scroll the page by a line |
 | `pageup`, `pagedown`, `shift-space`, `space` | Scroll the page by the height of the view, less two lines |
 | `home`, `end`, `secondary-up`, `secondary-down` | Scroll to the beginning, to the end |
@@ -1433,8 +1588,9 @@ The guest modules are held to 128 MiB in all. Files an older version of the runt
 the same directory, under `v1/`, are removed when the browser starts
 (`rweb_runtime::cache::sweep_old_layout`): exactly those files and the directories they leave
 empty, at most 4096 entries looked at per start, so a large tree goes over several starts.
-Compiled code and pages fetched ahead are never written. Grants, history, cookies, TLS sessions and each origin's key-value
-store live in memory and end with the browser.
+Compiled code and pages fetched ahead are never written. Grants, history, cookies, TLS sessions, each origin's
+key-value store, and [conversations](#a-conversation) with what the user picked for them, live in memory and
+end with the browser.
 
 Web views on macOS keep their own storage, apart from all of that: with `--web-ephemeral` each
 web view has a non-persistent store that ends with it; without it, web views use WebKit's
@@ -1471,9 +1627,11 @@ origin and 32 in all, each closed after 30 s unused, and opens few ahead
 ([Connecting ahead](#connecting-ahead)). Guest pages: a module of at most 16 MiB, one compiling at a
 time per process, and the guest contract's limits per page (`GUEST.md`, section 6). The
 cookie jar holds at most 50 cookies per domain and 3000
-in all. AI services: 64 turns per conversation of at most 256 KiB each, a query of at most 16 KiB (2 KiB
-for a web search), 16 KiB of a square's text and 64 KiB of all, 1 MiB for one event of an answer, and
-eight entries for each side of a comparison.
+in all. Searches and AI services: a query for at most four services, of at most 16 KiB (2 KiB with a web
+search among them); 64 turns per conversation, questions and answers, of at most 256 KiB each; 16 KiB of a
+square's text and 64 KiB of all; a passage of 4 to 1024 bytes, and of at most 280 characters to look for;
+1 MiB for one event of an answer; five minutes until an answer begins or goes on; and eight entries for each
+side of a comparison.
 
 Closing a tab closes its runtime tab or its web view: its memory is released, its prompts go,
 and its GPU account is closed, with the scene's models released as its view is dropped.
@@ -1494,6 +1652,16 @@ through GPUI's key dispatch and the application menu with the web view holding t
 
 ## Not built
 
-Bookmarks and settings are not built. Web views on Windows and Linux are not built. The keys of the
-[AI services](#search-and-ai-services) are read from the environment only (`EnvSecrets`), not from the operating system's key store: `SecretLookup` is where
-another place would go.
+Bookmarks and settings are not built. Web views on Windows and Linux are not built.
+
+Of the [searches and AI services](#search-and-ai-services):
+
+- A result opens [beside its search](#links-beside) only where the Rust engine shows the results. The searches
+  that come with the browser answer with HTML pages, whose links are their web view's: there a result opens in
+  the search's own square. Where there is no web view their results do not show at all.
+- Only at a text that is selected in a document or in a conversation can the user ask about it. An interactive
+  page has [no selection](#text-links-and-images), and that of an HTML page is its web view's. The text of an
+  interactive page goes with a question as a whole.
+- Nothing is kept between runs: no conversation, nothing that was picked, locked or typed.
+- The keys are read from the environment only (`EnvSecrets`), not from the operating system's key store:
+  `SecretLookup` is where another place would go.
