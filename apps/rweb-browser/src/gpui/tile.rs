@@ -20,10 +20,11 @@ use rweb_webview::surface::SurfaceBounds;
 
 use super::gestures::{Handle, grabs};
 use super::no_page::{heading, said_on_paper};
+use super::text_size::{Larger, said_size, with_text};
 use super::theme::{
-    Colors, HEADER_PX, Icon, ROW_INSET_PX, ROW_TEXT_PX, WORD_BUTTON_PX, chrome_button, does,
-    goes_on, has_the_keyboard_go_to, icon, of_chrome, on_paper, plain_sign, sign_button,
-    word_button,
+    Colors, HEADER_PX, Icon, PAGE_TEXT_PX, ROW_INSET_PX, ROW_TEXT_PX, WORD_BUTTON_PX,
+    chrome_button, does, goes_on, has_the_keyboard_go_to, icon, of_chrome, on_paper, plain_sign,
+    sign_button, word_button,
 };
 use super::{BrowserWindow, TabModels, images, page, scroll};
 use crate::address::{Address, Security};
@@ -35,6 +36,7 @@ use crate::header::{
 };
 use crate::scroll::{AreaId, Axis};
 use crate::tab::{BrowserTab, LoadState, PageOutput, PageView, said_in_a_row};
+use crate::text_size::TextSize;
 use crate::urlbar::{Badge, Label, UrlBar};
 use crate::web::{TabKey, WebSurfaces};
 
@@ -43,7 +45,11 @@ pub(super) const PAGE_PAD_PX: f32 = 8.0;
 
 /// What has the focus while a button of the browser's in a square does, which goes with its press: `key` says
 /// which one it is.
-fn kept_focus(key: (TabKey, SharedString), window: &mut Window, cx: &mut App) -> FocusHandle {
+pub(super) fn kept_focus(
+    key: (TabKey, SharedString),
+    window: &mut Window,
+    cx: &mut App,
+) -> FocusHandle {
     let key = SharedString::from(format!("focus-{}-{}", key.0, key.1));
     let kept = window.use_keyed_state(key, cx, |_, cx| {
         cx.focus_handle().tab_index(1).tab_stop(true)
@@ -59,13 +65,20 @@ impl BrowserWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let page = self.page_of(id, window, cx);
+        let page = Larger {
+            by: self.text_size(id).factor(),
+            element: self.page_of(id, window, cx),
+        };
         self.focus_asked(id, window, cx);
-        page
+        page.into_any_element()
     }
 
     fn page_of(&mut self, id: TabKey, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let size = self.page_size(id);
+        let text_size = self.text_size(id);
+        if let Some(ui) = self.ui.get_mut(&id) {
+            ui.size_document(text_size, cx);
+        }
         // The document page drawn before, and how much of it.
         let drawn = self.ui.get(&id).and_then(|ui| {
             let (tab, page) = ui.shown?;
@@ -139,7 +152,8 @@ impl BrowserWindow {
                 ..
             } => {
                 ui.no_page();
-                return web_placeholder(&url, title.as_deref(), loading).into_any_element();
+                let title = title.as_deref();
+                return web_placeholder(&url, title, loading, text_size).into_any_element();
             }
             PageView::Page { page, output, .. } => (page, output),
         };
@@ -223,12 +237,12 @@ impl BrowserWindow {
                 scene.into_any_element()
             }
             PageOutput::Element(frame) => {
-                ui.inputs.sync(&frame, id, window, cx);
+                ui.inputs.sync(&frame, id, text_size, window, cx);
                 ui.focus.sync(frame.tree(), cx);
                 // Without these it would count as a document, and that be given the focus.
                 let scrolls = ui
                     .scrolls
-                    .get_or_insert_with(|| scroll::PageScrolls::new(restore))
+                    .get_or_insert_with(|| scroll::PageScrolls::new(restore, &frame, text_size))
                     .clone();
                 // What of it is gone has no handle any more, and what the page wants the focus for
                 // goes before what had it.
@@ -243,7 +257,7 @@ impl BrowserWindow {
                 let sources = page::image_sources(frame.tree());
                 // Its tree holds no more than may load.
                 ui.images.sync(&sources, 0, id, tab, window, cx);
-                scrolls.sync(&frame);
+                scrolls.sync(&frame, text_size);
                 scrolls.finding(finding);
                 let focused = ui.inputs.focused(window, cx);
                 let focused = focused.or_else(|| ui.focus.node(window, cx));
@@ -255,6 +269,7 @@ impl BrowserWindow {
                     tips.shown(cx.background_executor().now())
                 };
                 let drawn = page::Drawn {
+                    size: text_size,
                     inputs: &ui.inputs,
                     images: &ui.images,
                     texts: &ui.texts,
@@ -274,8 +289,9 @@ impl BrowserWindow {
                     tab: id,
                 };
                 let page::Elements { page, layers } = page::element(&frame, drawn, id, cx);
-                let content = div().flex_none().w_full().p(px(PAGE_PAD_PX)).child(page);
-                div()
+                let pad = px(text_size.length(PAGE_PAD_PX));
+                let content = div().flex_none().w_full().p(pad).child(page);
+                with_text(div(), text_size.length(PAGE_TEXT_PX), text_size)
                     .size_full()
                     .relative()
                     .child(scroll::Area::new(
@@ -308,6 +324,7 @@ impl BrowserWindow {
         &self,
         id: TabKey,
         width: f32,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let colors = self.colors();
@@ -332,9 +349,10 @@ impl BrowserWindow {
         let missing = tab
             .asked()
             .map_or(0.0, |a| host_px(a.host()) + longer - address_px);
-        let least = match self.tabs.searched(id) {
-            Some(_) => LEAST_HANDLE_PX,
-            None => (HANDLE_PX - missing.max(0.0)).max(LEAST_HANDLE_PX),
+        let is_beside = self.tabs.searched(id).is_some() || said_size(tab).is_some();
+        let least = match is_beside {
+            true => LEAST_HANDLE_PX,
+            false => (HANDLE_PX - missing.max(0.0)).max(LEAST_HANDLE_PX),
         };
         // Nothing is on it: this is where a header is taken hold of.
         let handle = div()
@@ -378,7 +396,7 @@ impl BrowserWindow {
                 d.children(self.history_buttons(id, tab, room, loading, cx))
             })
             .children(self.engine_badge_button(id, tab, cx))
-            .child(self.hits_beside(id, tab, room, address))
+            .child(self.beside_address(id, tab, room, address, window, cx))
             .children(self.square_buttons(id, room, several, cx))
             .children(progress);
         Some(header.into_any_element())
@@ -607,7 +625,13 @@ impl BrowserWindow {
             .rounded(px(5.))
             .cursor_text()
             .hover(move |s| s.bg(colors.line))
-            .on_click(cx.listener(move |this, _, window, cx| this.focus_url_of(id, window, cx)))
+            .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
+                // One opens it, so there is no second: the first one of a double click may have been on the size
+                // of the text, in whose place the path is then.
+                if !goes_on(click) {
+                    this.focus_url_of(id, window, cx);
+                }
+            }))
             .children(about)
             .children(host)
             .children(path)
@@ -987,7 +1011,7 @@ impl BrowserWindow {
 
     /// The button that has this `focus` goes with a press of it. Who has the keyboard on it, however they
     /// pressed it, goes on where they were in the page, and else the focus stays where it is.
-    fn goes_with(&mut self, focus: &FocusHandle, window: &Window) {
+    pub(super) fn goes_with(&mut self, focus: &FocusHandle, window: &Window) {
         if focus.is_focused(window) {
             self.refocus = true;
             // An address that is half typed has it before the page.
@@ -1180,18 +1204,30 @@ fn gives_way(row: impl Styled + IntoElement) -> AnyElement {
 
 /// Where a web surface shows an HTML page: the page area names the address while the web
 /// view (a backend's, placed over this area) draws it.
-fn web_placeholder(url: &str, title: Option<&str>, loading: bool) -> impl IntoElement {
+fn web_placeholder(
+    url: &str,
+    title: Option<&str>,
+    loading: bool,
+    size: TextSize,
+) -> impl IntoElement {
     let state = if loading { "loading" } else { "shown" };
     let label = format!("HTML page ({state}): {url}");
     let title = title.unwrap_or("HTML page").to_owned();
-    said_on_paper()
+    said_on_paper(size)
         .id("page-web")
         .test_support()
         .role(Role::Group)
         .aria_label(SharedString::from(label))
-        .child(heading(title))
         .child(
             div()
+                .id("page-web-title")
+                .test_support()
+                .child(heading(title, size)),
+        )
+        .child(
+            div()
+                .id("page-web-address")
+                .test_support()
                 .text_color(on_paper().faint)
                 .child(SharedString::from(format!(
                     "This page is HTML, shown by the web view: {url}"

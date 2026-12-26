@@ -7,8 +7,11 @@
 //! forward in is this one. Each entry remembers what showed it ([`Shown`]): the runtime tab
 //! and page (while that page lives) and the document's scroll anchor when the page was left,
 //! or a web surface and its scroll offset. Going back to a document puts the reader where they
-//! were; going back to an HTML page opens a surface scrolled where it was. Which engine shows
-//! an entry is decided again on every visit (the server may have changed what it serves).
+//! were, also when its texts have another size since ([`LeftAt`]); going back to an HTML page opens a
+//! surface scrolled where it was. Which engine shows an entry is decided again on every visit (the server may
+//! have changed what it serves).
+
+use std::rc::Rc;
 
 use std::collections::BTreeSet;
 
@@ -18,6 +21,8 @@ use rweb_webview::surface::Scroll;
 
 use crate::address::Address;
 use crate::ai::Piece;
+use crate::scroll::Spot;
+use crate::text_size::TextSize;
 
 /// The most entries a tab's history keeps (the oldest go first).
 pub const MAX_ENTRIES: usize = 100;
@@ -41,8 +46,30 @@ impl Engine {
     }
 }
 
+/// Where the reader of a page was when they left it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LeftAt {
+    /// Where it was scrolled to, with its texts as large as they were.
+    pub anchor: ScrollAnchor,
+    /// How large they were. At another size the same place is somewhere else, for the lines break elsewhere.
+    pub text_size: TextSize,
+    /// In an interactive page the line they were at, or the part of a picture. A document has it in the anchor.
+    pub spot: Option<LeftSpot>,
+}
+
+/// What the reader of an interactive page was at.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LeftSpot {
+    /// Which it was.
+    pub spot: Spot,
+    /// What its node showed ([`PageFrame::shows`]). That may be something else when the page is loaded again.
+    ///
+    /// [`PageFrame::shows`]: crate::page::PageFrame::shows
+    pub shows: Rc<str>,
+}
+
 /// What last showed an entry.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Shown {
     /// Nothing yet (it is loading, or failed).
     Nothing,
@@ -50,8 +77,8 @@ pub enum Shown {
     Rust {
         /// The runtime tab and page, while that page lives.
         page: Option<(TabId, PageId)>,
-        /// Where the document was scrolled to, last seen.
-        scroll: Option<ScrollAnchor>,
+        /// Where its reader was, last seen.
+        scroll: Option<LeftAt>,
     },
     /// A web surface.
     Web {
@@ -103,10 +130,10 @@ impl Entry {
         }
     }
 
-    /// Where a document page was scrolled to, last seen.
-    pub fn scroll(&self) -> Option<ScrollAnchor> {
-        match self.shown {
-            Shown::Rust { scroll, .. } => scroll,
+    /// Where the reader of a page of the Rust engine was, last seen.
+    pub fn scroll(&self) -> Option<&LeftAt> {
+        match &self.shown {
+            Shown::Rust { scroll, .. } => scroll.as_ref(),
             _ => None,
         }
     }
@@ -262,12 +289,12 @@ impl History {
         self.entries.get(i)
     }
 
-    /// Records that the current entry is shown by `page` of runtime tab `tab` (the document
-    /// scroll anchor it had is kept).
+    /// Records that the current entry is shown by `page` of runtime tab `tab` (where its reader was is
+    /// kept).
     pub fn shown_by(&mut self, tab: TabId, page: PageId) {
         if let Some(c) = self.cursor {
             let e = &mut self.entries[c];
-            let scroll = e.scroll();
+            let scroll = e.scroll().cloned();
             e.shown = Shown::Rust {
                 page: Some((tab, page)),
                 scroll,
@@ -285,9 +312,9 @@ impl History {
         }
     }
 
-    /// Records the scroll anchor of the document `page` of runtime tab `tab` shows, on the
-    /// entry that page shows (if any still does).
-    pub fn note_scroll(&mut self, tab: TabId, page: PageId, anchor: ScrollAnchor) {
+    /// Records where the reader of `page` of runtime tab `tab` is, on the entry that page shows (if any
+    /// still does).
+    pub fn note_scroll(&mut self, tab: TabId, page: PageId, at: LeftAt) {
         if let Some(e) = self
             .entries
             .iter_mut()
@@ -295,7 +322,7 @@ impl History {
             .find(|e| e.page() == Some((tab, page)))
             && let Shown::Rust { scroll, .. } = &mut e.shown
         {
-            *scroll = Some(anchor);
+            *scroll = Some(at);
         }
     }
 
@@ -365,17 +392,22 @@ mod tests {
             block: 40,
             offset: Lu::whole_px(12),
         };
+        let left = LeftAt {
+            anchor,
+            text_size: TextSize::NORMAL.larger(),
+            spot: None,
+        };
         // The old page is still on screen while the next one loads: its scroll lands on its
         // own entry, not on the new current one.
-        h.note_scroll(TabId(1), PageId(1), anchor);
+        h.note_scroll(TabId(1), PageId(1), left.clone());
         assert_eq!(h.current().unwrap().scroll(), None);
-        assert_eq!(h.go(-1).unwrap().scroll(), Some(anchor));
+        assert_eq!(h.go(-1).unwrap().scroll(), Some(&left));
         // An unknown page changes nothing.
-        h.note_scroll(TabId(2), PageId(1), ScrollAnchor::default());
-        assert_eq!(h.current().unwrap().scroll(), Some(anchor));
+        h.note_scroll(TabId(2), PageId(1), LeftAt::default());
+        assert_eq!(h.current().unwrap().scroll(), Some(&left));
         // Shown by another page later, the entry keeps where it was scrolled.
         h.shown_by(TabId(3), PageId(1));
-        assert_eq!(h.current().unwrap().scroll(), Some(anchor));
+        assert_eq!(h.current().unwrap().scroll(), Some(&left));
     }
 
     #[test]
@@ -415,9 +447,14 @@ mod tests {
             block: 3,
             offset: Lu::whole_px(7),
         };
+        let at = LeftAt {
+            anchor,
+            text_size: TextSize::NORMAL.smaller(),
+            spot: None,
+        };
         h.push(a("/doc"));
         h.shown_by(TabId(1), PageId(1));
-        h.note_scroll(TabId(1), PageId(1), anchor);
+        h.note_scroll(TabId(1), PageId(1), at.clone());
         h.push(a("/html"));
         h.shown_on_web();
         let offset = Scroll { x: 0.0, y: 300.0 };
@@ -429,11 +466,11 @@ mod tests {
         assert_eq!(left.current().unwrap().web_scroll(), offset);
         assert_eq!(left.go(1).unwrap().engine(), None);
         let doc = left.go(-2).unwrap();
-        assert_eq!((doc.scroll(), doc.page()), (Some(anchor), None));
+        assert_eq!((doc.scroll(), doc.page()), (Some(&at), None));
         assert_eq!(doc.engine(), Some(Engine::Rust));
         // The page of another tab takes the place over when it shows the entry.
         left.shown_by(TabId(2), PageId(1));
-        assert_eq!(left.current().unwrap().scroll(), Some(anchor));
+        assert_eq!(left.current().unwrap().scroll(), Some(&at));
     }
 
     #[test]

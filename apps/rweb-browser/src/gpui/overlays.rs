@@ -188,6 +188,11 @@ const MENU: &[&[Shown]] = &[
         Shown::Command("Developer Tools"),
     ],
     &[
+        Shown::Command("Larger Text"),
+        Shown::Command("Smaller Text"),
+        Shown::Command("Normal Size"),
+    ],
+    &[
         Shown::Command("Make Squares Equal"),
         Shown::Command(super::comparison::TITLE),
     ],

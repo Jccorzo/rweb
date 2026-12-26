@@ -51,6 +51,7 @@ pub mod strip;
 pub mod synthesis;
 pub mod tab;
 pub mod tabs;
+pub mod text_size;
 pub mod tip;
 pub mod title;
 pub mod trouble;

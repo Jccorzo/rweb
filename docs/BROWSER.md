@@ -586,16 +586,17 @@ the comparison and the devtools drawer are the window's.
 3. **Header.** One row, as high whatever it shows. Back, forward and reload, with stop in the place of reload
    while something loads: always there, fainter where they lead nowhere, and no stop of Tab then; the badge of
    the engine and the URL bar (a conversation has no history, and in the place of reload what asks its service
-   again); while find is open, how much it found in this square (`3 hits`, or `2 of 3`, or
-   that it was `not searched`); some room with nothing on it; the lock (nothing of a locked page goes to a
-   service); and, of several squares, a button that shows this one alone, one that puts it in the bar and one
+   again); some room with nothing on it; [how large the texts of its page are](#the-size-of-text) where that is
+   not as usual (`125%`), which a press undoes; while find is open, how much it found in this square (`3 hits`,
+   or `2 of 3`, or that it was `not searched`); the lock (nothing of a locked page goes to a service); and, of
+   several squares, a button that shows this one alone, one that puts it in the bar and one
    that closes it. One square alone has the bar for that. Of several squares the active one has the header
    that is easiest to read. In a narrow one parts are left out, one after the other
    (`rweb_browser::header::HeaderRoom`): the button for the bar, that for the square alone, the room, the
    button that closes it, the path, forward, how the connection is protected, back with reload, and last the
    button that stops a load. That of a [conversation](#a-conversation) has its first question in the place of
-   the address. What find found has the room of the path, where that is enough for it, and none of the host's:
-   else it is left out. The badge, the host as far as it goes, and the lock are always there. The second click
+   the address. The size of the text and what find found have the room of the path, where that is enough for
+   them, and none of the host's: else the one behind is left out, and then the other. The badge, the host as far as it goes, and the lock are always there. The second click
    of a double click on reload does not stop the load that the first one started.
 4. **URL bar.** Shows which engine shows the page, or which service a conversation is with (a badge: `Rust`,
    `HTML` or the name of the service), a word or two for how the page
@@ -758,9 +759,9 @@ late, changes nothing, whichever engine either went to.
 
 `secondary-shift-t`, or "Reopen Closed Tab", has the tab again that was closed last, however it was
 closed, and then the one closed before it. The last ten are kept (module `closed`): of each its history,
-with the place in every page it was left at, or its conversation; whether it was locked, which squares it
-leaves out, its desk and its place in the bar. A tab that never went anywhere is not kept, nor is a
-conversation in which nothing was asked.
+with the place in every page it was left at, or its conversation; how large its text was, whether it was
+locked, which squares it leaves out, its desk and its place in the bar. A tab that never went anywhere is not
+kept, nor is a conversation in which nothing was asked.
 
 It is a new tab: its desk comes to the front, it is at its place in the bar, or as near to that as there
 is, and it shows beside the squares on the stage, or in the place of the only one. It is locked before
@@ -776,6 +777,60 @@ their code, its web view and what was allowed for a page alone went when it was 
 again for that, and what was typed in it is gone. For a tab that is not had again nothing is loaded.
 
 What is kept is in memory only and goes with the window.
+
+### The size of text
+
+"Larger Text" (`secondary-=` or `secondary-+`), "Smaller Text" (`secondary--`) and "Normal Size"
+(`secondary-0`) are for the page of the active tab, and are in the [menu](#commands) too. The steps are 50, 67,
+80, 90, 100, 110, 125, 150, 175 and 200 percent (module `text_size`). A header says it while it is not 100, with
+a button that has it back to that: "Text 125%, back to normal". In a header without room for a path, or where the
+host leaves none, the button is left out, and the command does the same.
+
+- **It is the tab's**, and not the page's: whatever address the tab goes to, back, forward, reload, in the bar
+  and on another desk it stays. A tab that was closed has it again when it is [reopened](#closed-tabs).
+- **A new tab** has the size of the one it is opened from: for a link, wherever that opens and however it was
+  opened, a result of a search or the source of an answer; for a passage that is looked for or asked about, the
+  same question to another service, and what is asked in its address field and opens beside it. Who needs larger
+  text in the one needs it there too. An empty tab, and one for what is asked for in
+  [the composer](#the-composer), or of several services at once, begins at 100. A tab that is there already
+  keeps the size it has: the next result of a search opens in that of the last one, and the composer goes to an
+  empty one.
+- **An HTML page** is shown larger or smaller by its web view, pictures and all. A web view that is made for the
+  tab later, for a reload or after it slept, is so from its first page on. Not every platform has web views
+  that can do that ([`WEBVIEW.md`](WEBVIEW.md#per-platform)): there the three commands are shown and cannot be
+  done now, and the header has no button. The tab keeps its size for the next page.
+- **A document**, and what is said in [a conversation](#conversations-and-answers), has all its text, the room
+  around that and the column it stands in at the size (`FLOW.md`, "Another size of the text"). Its images have
+  the size they have, up to the width of the column.
+- **An interactive page** is the same page, larger or smaller, whether it runs as a guest or on its server:
+  each length it says of a node, its images and controls, and what the browser adds, the room in a button or
+  a tooltip, its dialogs, popovers and menus. A line that is there stays a pixel thick at the least. The
+  page is told nothing of it. `page::Draw::at` is the one place where its lengths become those of the
+  window. Of the toolkit's controls a few lengths are in pixels and stay: the line around a field
+  and its corners, and the switch, of which the nearest of its three sizes is taken. The corners of a checkbox are as round at every
+  size, so it gets no smaller than at 80 percent: it would be a circle then, as a radio button is. A field of
+  several lines that nobody is writing in is as far into its text as it was.
+- **A scene** stays as it is. What the browser says over it goes with the size. So does all that it says
+  [where there is no page](#where-there-is-no-page).
+- **The reader stays where they are.** The first line in view begins at the same height at the other size, or
+  the line that has its first letter then, for a long text breaks elsewhere. Where no line begins in view, as
+  in front of a picture that fills it, that part of the picture stays. That is so in a document, in a
+  conversation, whose answer is followed on as it comes, in an interactive page and in every scroll
+  container and dialog of it, also in one that is out of sight. What scrolls from side to side is as far
+  along as it was. What is at its top stays there. A container is not as much higher as its text is longer:
+  where the first line of the page is in one, the container has it in sight, whatever it has to scroll for
+  that. Several steps before the next frame are one, and a size that comes back shows what it showed. What is
+  selected, what find found and the hit it is at,
+  the link with the keyboard's ring, and a field with its caret and what is being composed in it are as they
+  were, and nothing scrolls for them.
+- **The history** keeps the size with the place in a page ([Scrolling](#scrolling)): a page that is gone
+  back to at another size begins with the line it was left at, or with that part of the picture.
+
+The browser's own rows, menus and fields stay as they are, and a wheel, an arrow key and the bar at the side
+of a page move it as far as ever. Nothing of the size is written to a file. `BrowserTab::text_size` says it,
+and `BrowserTab::set_text_size` and `set_text_percent` change it, of which the last refuses what is none of
+the steps. A window's pages are drawn by `BrowserWindow::text_size`, and `BrowserWindow::set_text_size` is
+the way to change that of one.
 
 ### Scrolling
 
@@ -797,7 +852,10 @@ browser's (`rweb_browser::scroll::Scrolls`): the page is not told, and cannot as
   every container around it. Where a container is scrolled to is not kept in the history.
 - **History.** The place is kept when the page is left, and restored when the user goes back or
   forward to it, in its history entry, as a document's is. Any other visit begins at the top. In a
-  page with long lists the place is a row and not a number of pixels.
+  page with long lists the place is a row and not a number of pixels. Its lengths are the page's own, those at
+  100 percent, and the entry has [the size of the text](#the-size-of-text) too, with the line the page began
+  with, or the part of a picture (`history::LeftAt`): at another size that is where it begins again, if the
+  page still has that text or picture there.
 
 **Long lists** (`docs/VIEW.md`, section 16) are drawn as they say: each row at its place, with
 empty room for those that are not there, and the page is asked for rows when one within the height
@@ -1727,6 +1785,9 @@ marked.
   one do nothing. Of one page the first 100,000 are kept. Where there are as many there may be more, and
   a number that this is about has a `+`: it is that or more (`100000+ hits`; of a hit in a square after such
   a page, `100002+ of 100007+ hits · 2 squares`).
+- **In a narrow window** the field gives way to what the row says, and stays where it is while it is typed in as
+  long as that is no longer than a count of one page. What the row says is cut only once the field is as short
+  as it gets, and then at its end. The buttons are always there.
 - **What is read out.** A screen reader is told what the row says once the user has typed nothing for a
   second (`find::HitsTold`), and else as it changes. What a header says is there to be read and is not told.
 - **What was not searched.** Find sees neither into an HTML page nor into a 3D scene. The header of such a
@@ -1835,7 +1896,8 @@ from it, so a title and a key are said once:
   clicked and clicked with command or control held. The row of a command is a button. The sheet opens wherever the focus is, also in a
   dialog that keeps Tab, so every command is there for who uses the keyboard alone;
 - **the browser's menu**, which the last button of the bar opens: a few of the commands, always the same, in
-  the same places. It has "Reopen Closed Tab", "Find" and "Developer Tools"; "Make Squares Equal" and
+  the same places. It has "Reopen Closed Tab", "Find" and "Developer Tools"; "Larger Text", "Smaller Text" and
+  "Normal Size"; "Make Squares Equal" and
   "Compare the Answers", the one of them that cannot be done yet; the look that is not there now, a sign for
   each edge the bar can be at, and "New Desk"; and "Keyboard Shortcuts" and "Quit rweb". "Go to the Permission
   Prompt" stands above them while the page of the active square asks for something.
@@ -1920,6 +1982,9 @@ The others are about that tab.
 | `secondary-[`, `alt-left` | Back |
 | `secondary-]`, `alt-right` | Forward |
 | `secondary-l` | Open [the address field](#the-address-field), with all of the address selected |
+| `secondary-=`, `secondary-+` | [Larger text](#the-size-of-text), one step |
+| `secondary--` | Smaller text, one step |
+| `secondary-0` | The usual size of text again |
 | `secondary-f` | [Find](#find-and-copy) in every page on the stage |
 | `enter`, `shift-enter` | While typing in the find row: the next match, the previous one |
 | `enter`, `shift-enter` | While typing in the composer, or the next question of a conversation: ask, a new line |
@@ -1949,15 +2014,17 @@ and `space` presses a focused button, disclosure, checkbox or link, and a box th
 button of the browser's has the focus they scroll nothing; the arrows, `home`, `end` and `delete` are keys
 of the row of tabs while it has it ([above](#the-stage-in-the-window)).
 
-On a keyboard where a digit needs Shift, the key of a desk needs it too. A key that a second press undoes
+On a keyboard where a digit needs Shift, the key of a desk needs it too. Where plus is the key of the equals
+sign with Shift, that key makes text larger with it and without, and so does the plus of the pad with the
+digits. A key that a second press undoes
 (`secondary-d`, `secondary-?`, `secondary-alt-i`, `f12`, `secondary-alt-enter`) is one press however long it
 is held down; the others go on, as `ctrl-tab` along the bar. While something is dragged, `escape` and the keys
 of commands do what they do, and no other key does anything.
 
 They are bound from the vocabulary's list of keys no page may bind (`docs/VIEW.md`, section 12), so a
 page that names one of them for itself is refused when it is read. Some are not in it, for a page can
-name none of them: those with `alt`, a function key, and `ctrl` with Tab or a key that scrolls. The
-window takes these before anything else hears of a key, so they do the same in a text field, in a dialog
+name none of them: those with `alt`, a function key, plus, minus and equals, and `ctrl` with Tab or a key that
+scrolls. The window takes these before anything else hears of a key, so they do the same in a text field, in a dialog
 that keeps Tab and, but for `f6`, while something is dragged. A key of the browser's that does nothing now, as that of
 a desk that is not there, reaches no page either. The keys an interactive page may bind (section 17
 there) count while the focus is in the page or nowhere in the window, not while it is in the URL bar, in

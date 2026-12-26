@@ -805,6 +805,9 @@ impl Asking {
     }
 
     /// The bodies of the requests the services got after the first `before`.
+    ///
+    /// The addresses of pages are in it, with the port of the test's own server: a number that is not to be in it
+    /// has to be one that no port is a part of.
     fn sent_since(&self, before: usize) -> String {
         let asked = self.service.asked();
         asked[before..].iter().map(|a| a.body.to_string()).collect()
@@ -1350,33 +1353,33 @@ fn a_locked_square_is_not_read_by_any_way_in() {
 #[test]
 fn the_results_for_a_passage_are_locked_with_the_square_it_is_from() {
     let mut w = Asking::new();
-    let bank = w.page("/bank", "Balance 4711 EUR");
-    w.has("/find", "Results for 4711", &[]);
-    let quote = || "Balance\n4711 EUR".to_owned();
+    let bank = w.page("/bank", "Balance 94711 EUR");
+    w.has("/find", "Results for 94711", &[]);
+    let quote = || "Balance\n94711 EUR".to_owned();
     let found = w.tabs.search_passage(bank, quote, &w.registry).unwrap();
     let results = w.load(&found);
     // The other pages of them, however the user came there, and what else was looked for.
-    let next = w.visit("/find?q=Balance+4711%20EUR&page=2");
+    let next = w.visit("/find?q=Balance+94711%20EUR&page=2");
     let tide = w.visit("/find?q=tide");
     // A conversation is told of what they show.
     w.go(StageMove::Solo(results));
     let told = w.talk(ProviderId::Local);
-    w.follow_up(told, "What is this?", "It is 4711.");
-    assert!(w.sent_since(0).contains("Results for 4711"));
+    w.follow_up(told, "What is this?", "It is 94711.");
+    assert!(w.sent_since(0).contains("Results for 94711"));
     let all = [results, next, told];
     assert!(all.iter().all(|tab| !w.tabs.is_off_limits(*tab)));
     // A service that is told only what the user picks gets them with their chip.
     let mut away = Asking::away();
-    let page = away.page("/bank", "Balance 4711 EUR");
-    away.has("/find", "Results for 4711", &[]);
+    let page = away.page("/bank", "Balance 94711 EUR");
+    away.has("/find", "Results for 94711", &[]);
     let found = (away.tabs).search_passage(page, quote, &away.registry);
     let found = away.load(&found.unwrap());
     let cloud = away.talk(ProviderId::Claude);
     assert_eq!(away.state(cloud, found), ChipState::Unpicked);
     assert_eq!(away.press(cloud, found), ChipState::Goes);
-    away.follow_up(cloud, "What is this?", "It is 4711.");
+    away.follow_up(cloud, "What is this?", "It is 94711.");
     let sent = away.sent_since(0);
-    assert!(sent.contains("Results for 4711") && !sent.contains("Balance 4711 EUR\n"));
+    assert!(sent.contains("Results for 94711") && !sent.contains("Balance 94711 EUR\n"));
 
     w.go(StageMove::ToggleLock(bank));
     for tab in all {
@@ -3925,6 +3928,84 @@ fn what_a_locked_square_opens_is_locked() {
     assert!(is_locked(&w, beside) && !is_locked(&w, talk));
 }
 
+/// Who needs larger text on a page needs it in what they open from there. What they ask for in the composer
+/// has nothing to do with that page.
+#[test]
+fn what_is_opened_from_a_tab_has_the_size_of_its_texts_and_what_the_composer_opens_has_not() {
+    let mut w = Asking::new();
+    w.has("/find", "Results", &["/a"]);
+    w.has("/a", "a felt hat", &["/next"]);
+    w.has("/next", "Next", &[]);
+    let percent = |w: &Asking, tab| w.tabs.tab(tab).unwrap().text_size().percent();
+    let make = |w: &mut Asking, tab, percent| {
+        let tab = w.tabs.tab_mut(tab).unwrap();
+        tab.set_text_percent(percent).unwrap();
+    };
+    let page = w.visit("/a");
+    make(&mut w, page, 150);
+    // A link of a page, a result of a search and the source of an answer.
+    let beside = w.follow(page, "/next", true);
+    assert_eq!(percent(&w, beside), 150);
+    let search = w.visit("/find?q=tide");
+    assert_eq!(percent(&w, search), 100, "it was asked for");
+    make(&mut w, search, 80);
+    let result = w.follow(search, "/a", false);
+    assert_eq!(percent(&w, result), 80);
+    let talk = w.talk(ProviderId::Local);
+    assert_eq!(percent(&w, talk), 100);
+    make(&mut w, talk, 200);
+    let source = w.site.url("/next");
+    let source = w.follow(talk, &source, false);
+    assert_eq!(percent(&w, source), 200);
+    // In the same square it is the same tab.
+    assert_eq!(w.follow(page, "/next", false), page);
+    assert_eq!(percent(&w, page), 150);
+
+    // A passage that is looked for, and a conversation about a page or after another one.
+    w.go(StageMove::Solo(page));
+    w.go_to(page, "/a", "a felt hat");
+    let quote = || "a felt hat".into();
+    let found = w.tabs.search_passage(page, quote, &w.registry).unwrap();
+    let service = w.ai(ProviderId::Local);
+    let about = w.tabs.open_ai_beside(Some(page), service).unwrap();
+    w.go(StageMove::Solo(talk));
+    let another = w.tabs.start_another(talk).unwrap();
+    for (opened, size) in [(found, 150), (about, 150), (another, 200)] {
+        assert_eq!(percent(&w, opened.opens[0].0), size, "{opened:?}");
+    }
+
+    // What is asked in the address field of a page, and opens beside it; of several services as in the composer.
+    for (text, size) in [("@local why", 150), ("@local !search why", 100)] {
+        w.go(StageMove::Solo(page));
+        let launched = w.type_in(text, Place::Here(page)).unwrap();
+        for (tab, _) in &launched.opens {
+            assert_ne!(*tab, page);
+            assert_eq!(percent(&w, *tab), size, "{text}");
+        }
+    }
+    // An empty tab is there already.
+    w.go(StageMove::OpenGroup(1));
+    let blank = w.tabs.desks().current().active().unwrap();
+    make(&mut w, blank, 175);
+    let launched = w.type_in("@local why", Place::Beside).unwrap();
+    assert_eq!((launched.opens[0].0, percent(&w, blank)), (blank, 175));
+
+    // The composer: beside the active square, on a desk of its own, for several services.
+    for (text, place, squares) in [
+        ("tide", Place::Beside, 1),
+        ("tide", Place::FreshDesk, 1),
+        ("@local !search tide", Place::Beside, 2),
+    ] {
+        w.go(StageMove::SwitchDesk(0));
+        w.go(StageMove::Solo(page));
+        let launched = w.type_in(text, place).unwrap();
+        assert_eq!(launched.opens.len(), squares, "{text}");
+        for (tab, _) in &launched.opens {
+            assert_eq!(percent(&w, *tab), 100, "{text} {place:?}");
+        }
+    }
+}
+
 #[test]
 fn another_page_of_the_results_stays_and_a_result_opens_beside() {
     let mut w = Asking::new();
@@ -4036,7 +4117,7 @@ fn a_link_of_an_answer_opens_beside_and_takes_no_strict_cookie() {
 fn a_conversation_that_was_closed_comes_back_as_it_was_and_asks_nothing() {
     let mut w = Asking::new();
     let tides = w.page("/tides", "Low water at six");
-    let bank = w.page("/bank", "Balance 4711 EUR");
+    let bank = w.page("/bank", "Balance 94711 EUR");
     let talk = w.talk(ProviderId::Local);
     w.leave_out(talk, bank);
     w.follow_up(
@@ -4045,6 +4126,8 @@ fn a_conversation_that_was_closed_comes_back_as_it_was_and_asks_nothing() {
         "At [six](https://tides.test/6).",
     );
     w.waits(talk, tides, "Low water");
+    let page = w.tabs.tab_mut(talk).unwrap();
+    page.set_text_percent(150).unwrap();
     let had = w.tabs.tab(talk).unwrap().conversation().unwrap().clone();
     let ask = w.tabs.ask(talk, AiPrompt::new("And high?"), &Keys).unwrap();
     let n = ask.generation();
@@ -4070,6 +4153,7 @@ fn a_conversation_that_was_closed_comes_back_as_it_was_and_asks_nothing() {
     assert!(!w.tabs.apply_answer(again, text(" noon.")));
     let tab = w.tabs.tab(again).unwrap();
     assert!(!tab.answering());
+    assert_eq!(tab.text_size().percent(), 150);
     let conversation = tab.conversation().unwrap();
     let turns = conversation.turns();
     assert_eq!(turns[..2], *had.turns());
@@ -4081,7 +4165,7 @@ fn a_conversation_that_was_closed_comes_back_as_it_was_and_asks_nothing() {
     assert_eq!(w.service.asked().len(), asked + 1);
     let sent = w.sent_since(asked);
     assert!(sent.contains("When is low water?") && sent.contains("Low water at six"));
-    assert!(!sent.contains("4711"), "{sent}");
+    assert!(!sent.contains("94711"), "{sent}");
     // A lock on a page it was told of holds it back, also on one that was had again since.
     w.go(StageMove::Close(tides));
     let mv = w.tabs.to_reopen().unwrap();

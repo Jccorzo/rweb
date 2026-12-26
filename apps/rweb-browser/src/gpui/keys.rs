@@ -10,9 +10,9 @@
 //!
 //! Most of the keys are on the vocabulary's list of those a page may not have
 //! ([`rweb_view::vocab::RESERVED_KEYS`]), from which they are bound. The others are ones a page cannot name
-//! at all: with `alt`, a function key, control with Tab or with a key that scrolls. These are taken before
-//! anything else hears of a key ([`BrowserWindow::key_taken`]). They are bound too, for a platform's menus
-//! show the first key that is bound to what an item does.
+//! at all: with `alt`, a function key, plus, minus and equals, control with Tab or with a key that scrolls.
+//! These are taken before anything else hears of a key ([`BrowserWindow::key_taken`]). They are bound too, for
+//! a platform's menus show the first key that is bound to what an item does.
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -20,8 +20,8 @@ use std::time::Duration;
 use gpui_kit::component::input;
 use gpui_kit::{
     Action, App, Context, Entity, EntityInputHandler as _, FocusHandle, Focusable as _, KeyBinding,
-    KeyBindingContextPredicate, KeyContext, KeyDownEvent, Keystroke, KeystrokeEvent, Menu,
-    MenuItem, OsAction, Window, actions,
+    KeyBindingContextPredicate, KeyContext, KeyDownEvent, KeybindingKeystroke, Keystroke,
+    KeystrokeEvent, Menu, MenuItem, OsAction, Window, actions,
 };
 use rweb_flow::gpui::{
     DocumentFlow, ScrollLineDown, ScrollLineUp, ScrollPageDown, ScrollPageUp, ScrollToBottom,
@@ -39,6 +39,7 @@ use crate::layers::{Layer, Open, Overlay};
 use crate::page::PageFrame;
 use crate::scroll::Key;
 use crate::tab::{BrowserTab, PageOutput, PageView};
+use crate::text_size::TextStep;
 use crate::urlbar::TypingEvent;
 use crate::web::TabKey;
 
@@ -117,6 +118,11 @@ pub struct OnStage(pub StageCommand);
 #[action(namespace = rweb_browser, no_json)]
 pub struct SetLook(pub Look);
 
+/// Has the texts of a page be larger, smaller or as large as usual.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Action)]
+#[action(namespace = rweb_browser, no_json)]
+pub struct SizeText(pub TextStep);
+
 /// What a command is about. Those of one group stand together, wherever commands are shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Group {
@@ -132,6 +138,8 @@ pub enum Group {
     Find,
     /// The load of a page.
     Load,
+    /// How large its texts are.
+    TextSize,
     /// What the browser shows about a page.
     About,
     /// What several conversations answered.
@@ -164,7 +172,12 @@ impl Group {
         match self {
             Self::Tabs | Self::Address => "File",
             Self::Edit | Self::Selection | Self::Find => "Edit",
-            Self::Load | Self::About | Self::Answers | Self::Browser | Self::Bar => "View",
+            Self::Load
+            | Self::TextSize
+            | Self::About
+            | Self::Answers
+            | Self::Browser
+            | Self::Bar => "View",
             Self::History => "History",
             Self::Squares | Self::Place | Self::Size | Self::Lock | Self::Narrow => "Squares",
             Self::Desks => "Desks",
@@ -260,6 +273,14 @@ macro_rules! on_stage {
     };
 }
 
+/// A command that changes how large the texts of a page are: it is offered exactly while it would.
+macro_rules! text_size {
+    ($title:expr, $keys:expr, $step:expr) => {
+        command(Group::TextSize, $title, $keys, || Box::new(SizeText($step)))
+            .when(|w, _, _| w.text_size_after($step).is_some())
+    };
+}
+
 /// Every command, in the order they are shown.
 #[rustfmt::skip] // One line for each.
 pub const COMMANDS: &[Command] = &{
@@ -295,6 +316,10 @@ pub const COMMANDS: &[Command] = &{
             .when(|w, _, _| w.can_reload()),
         command(Load, "Stop", &["secondary-."], || Box::new(Stop))
             .when(|w, _, _| w.is_loading()),
+        // On many keyboards plus is the key of the equals sign with Shift: that does this without it too.
+        text_size!("Larger Text", &["secondary-=", "secondary-+"], TextStep::Larger),
+        text_size!("Smaller Text", &["secondary--"], TextStep::Smaller),
+        text_size!("Normal Size", &["secondary-0"], TextStep::Normal),
         command(About, "Go to the Permission Prompt", &[], || Box::new(GoToPrompt))
             .when(|w, _, _| w.asks()),
         command(About, "About This Page", &[], || Box::new(ToggleEngineInfo)),
@@ -450,9 +475,11 @@ fn unnamed_keys() -> impl Iterator<Item = &'static str> {
     all.filter(|keys| !is_reserved(keys) && *keys != LEFT_TO_PAGES)
 }
 
-/// Whether the user pressed `keys`.
+/// Whether the user pressed `keys`, by the rule GPUI finds a binding with. A key can be called otherwise than
+/// what it types: the plus and the minus of the pad with the digits are.
 pub(super) fn is_pressed(keys: &str, pressed: &Keystroke, cx: &App) -> bool {
-    keystroke(keys, cx).is_some_and(|k| k.key == pressed.key && k.modifiers == pressed.modifiers)
+    let bound = keystroke(keys, cx).map(KeybindingKeystroke::from_keystroke);
+    bound.is_some_and(|bound| pressed.should_match(&bound))
 }
 
 /// Whether `pressed` is a key of a command.

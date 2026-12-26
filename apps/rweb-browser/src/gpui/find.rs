@@ -35,6 +35,10 @@ use crate::page::PageFrame;
 use crate::tab::{BrowserTab, Slot};
 use crate::web::TabKey;
 
+/// How much room the find row has for what was found in one page, in pixels, where the field gives way for
+/// nothing: "1 of 200+".
+const COUNT_PX: f32 = 60.0;
+
 /// Where find goes.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Goes {
@@ -386,8 +390,9 @@ impl BrowserWindow {
     }
 
     /// The find row, while find has one: above the stage, of the same height always. What was found is
-    /// said before the field, so that this stays where it is while it is typed in; both give way in a
-    /// narrow window, and the buttons do not.
+    /// said before the field, which stays where it is while it is typed in, whatever is found, as long as
+    /// that is no more than there is room for ([`COUNT_PX`]). For more, and in a narrow window, the field gives
+    /// way first, then what is said, from its end, and the buttons do not.
     pub(super) fn render_find(
         &mut self,
         window: &mut Window,
@@ -405,11 +410,16 @@ impl BrowserWindow {
         let told = Some(SharedString::from(told.to_owned())).filter(|told| !told.is_empty());
         let total = self.tabs.find_total();
         let hits = total.is_some_and(|total| total.hits > 0);
+        // As wide as the room for it at the least, so that it goes on beyond the end of that, and not
+        // beyond its beginning, where there is more of it.
         let said = total.map(|total| {
             div()
+                .id("find-said")
+                .test_support()
                 .flex()
                 .flex_row()
                 .justify_end()
+                .min_w_full()
                 .child(
                     div()
                         .when(total.is_nothing(), |d| d.text_color(colors.error))
@@ -450,11 +460,16 @@ impl BrowserWindow {
                         .test_support()
                         .role(Role::Status)
                         .when_some(told, |d, told| d.aria_label(told.clone()).aria_value(told))
-                        .flex_1()
+                        .flex_grow(1.)
+                        .flex_shrink(1.)
                         .min_w_0()
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_size(px(12.))
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .child(div().w(px(COUNT_PX)))
                         .children(said),
                 ))
                 .child(
@@ -463,6 +478,7 @@ impl BrowserWindow {
                         .test_support()
                         .w(px(240.))
                         .min_w(px(60.))
+                        .flex_shrink(1000.)
                         .text_color(on_paper().text)
                         .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
                         .on_any_mouse_down(has_the_keyboard_go_to(&self.find_input))
@@ -515,16 +531,24 @@ impl BrowserWindow {
     }
 
     /// The `address` in the header of square `id`, with the room to take hold of the header, and beside it
-    /// how much find found there. For that the path gives way and nothing else does: where the room it has
-    /// is not enough, it is as if find had nothing to say. The host never gets shorter for it.
-    pub(super) fn hits_beside(
+    /// how large the texts of its page are, where that is not as usual, and how much find found there. For
+    /// these the path gives way and nothing else does: where the room it has is not enough for one, it is as if
+    /// there was nothing to say of that. The host never gets shorter for them.
+    pub(super) fn beside_address(
         &self,
         id: TabKey,
         tab: &BrowserTab,
         room: HeaderRoom,
         address: impl IntoIterator<Item = AnyElement>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
         let has_path = room.has(HeaderPart::Path);
+        // A narrow header keeps no room to be taken hold of, whatever is said in it.
+        let handle = match room.has(HeaderPart::Handle) {
+            true => LEAST_HANDLE_PX,
+            false => 0.0,
+        };
         // All of the address but the path is as wide as this, which is not seen: its words, and what is
         // around them. By that it is seen what fits beside it.
         let words = tab.asked().zip(tab.label()).map(|(address, label)| {
@@ -534,7 +558,7 @@ impl BrowserWindow {
                 .h(px(0.))
                 .whitespace_nowrap()
                 .font_weight(FontWeight::BOLD)
-                .pr(px(ADDRESS_PX + LEAST_HANDLE_PX))
+                .pr(px(ADDRESS_PX + handle))
                 .child(format!("{label}{}", address.host()))
         });
         let address = div()
@@ -556,6 +580,7 @@ impl BrowserWindow {
                     .gap(px(4.))
                     .children(address),
             );
+        let size = self.text_size_button(id, tab, window, cx);
         // What does not fit goes on a second line, which is out of sight.
         div()
             .flex_1()
@@ -568,6 +593,7 @@ impl BrowserWindow {
             .items_center()
             .gap_x(px(4.))
             .child(address)
+            .children(size.filter(|_| has_path))
             .children(self.render_hits(id).filter(|_| has_path))
             .into_any_element()
     }

@@ -22,6 +22,9 @@
 //! that the window draws, so it shows when its tab was placed, not before. Only where one tab alone
 //! comes for another that was alone does it show at once: it is where that one was.
 //!
+//! How large a surface shows its pages is said of that surface, by the tab that has it
+//! ([`WebSurfaces::set_zoom`]), and holds for each web view that is made for it.
+//!
 //! # What surfaces send
 //!
 //! A surface calls its listener from inside platform callbacks, where the tab may be borrowed.
@@ -337,6 +340,8 @@ struct Backend {
     page_area: Placement,
     /// Where each tab placed on its own is, while it is shown or has a surface.
     placements: BTreeMap<TabKey, Placement>,
+    /// How many times as large as by themselves the surfaces show their pages that do not show them so.
+    zooms: BTreeMap<SurfaceId, f64>,
     devtools: bool,
 }
 
@@ -380,6 +385,7 @@ impl Backend {
     /// Surface `id` is closed: no tab has it any more.
     fn disown(&mut self, id: SurfaceId) {
         self.owners.remove(&id);
+        self.zooms.remove(&id);
         self.forget_places();
     }
 
@@ -450,6 +456,7 @@ impl WebSurfaces {
             places_tabs: false,
             page_area: Placement::default(),
             placements: BTreeMap::new(),
+            zooms: BTreeMap::new(),
             devtools: cfg!(debug_assertions),
         });
         self
@@ -594,6 +601,34 @@ impl WebSurfaces {
             None,
         )
         .map(|_| ())
+    }
+
+    /// Whether surface `id` can show its pages larger or smaller ([`WebSurfaces::set_zoom`]). It is its web
+    /// view that says so: while it has none, nothing can.
+    pub fn can_zoom(&self, id: SurfaceId) -> bool {
+        let guard = self.backend.borrow();
+        let surface = guard.as_ref().and_then(|b| b.live.get(&id));
+        surface.is_some_and(|s| s.can_zoom())
+    }
+
+    /// Surface `id` shows its pages `factor` times as large as they are by themselves from now on, whichever
+    /// it goes to, and also in a web view that is made for it later. A web view is told once for each change.
+    pub fn set_zoom(&self, id: SurfaceId, factor: f64) {
+        let mut guard = self.backend.borrow_mut();
+        let Some(b) = guard.as_mut().filter(|b| b.owners.contains_key(&id)) else {
+            return;
+        };
+        let before = if factor == 1.0 {
+            b.zooms.remove(&id)
+        } else {
+            b.zooms.insert(id, factor)
+        };
+        if before.unwrap_or(1.0) != factor
+            && let Some(s) = b.live.get_mut(&id)
+        {
+            // One that cannot shows its pages as they are, and says so before anybody asks.
+            let _ = s.set_zoom(factor);
+        }
     }
 
     /// Closes surface `id` for good (its tab closed, or went back to the Rust engine).
@@ -835,7 +870,11 @@ impl WebSurfaces {
                         embedder: self.embedder.clone(),
                     });
                     match b.maker.make(config, relay) {
-                        Ok(surface) => {
+                        Ok(mut surface) => {
+                            if let Some(factor) = b.zooms.get(id) {
+                                // As in [`WebSurfaces::set_zoom`].
+                                let _ = surface.set_zoom(*factor);
+                            }
                             if let Some(mut old) = b.live.insert(*id, surface) {
                                 old.close();
                             }

@@ -44,6 +44,8 @@ it.** That is its only representation; the pixel offset is derived. Consequences
   document with no block in common with the previous one starts at the top.
 - A width change re-estimates every block and keeps the anchor block, scaling the offset into
   it by the block's new height over its old one.
+- Another theme lays all text out anew too, and the anchor is found again from the line the reader is at
+  (see [Another size of the text](#another-size-of-the-text)).
 
 ## Laziness
 
@@ -56,8 +58,49 @@ of blocks more than three overscans away are dropped; their exact heights stay.
 
 Anything that needs geometry off screen lays the block out on demand: hit testing during a
 drag, selection rectangles, and jumps. `Flow::reveal` (used by find) scrolls to a target and
-lays out the blocks that come into view, repeating until none of them is an estimate, so the
-target lands where asked even when the estimates above it were off.
+lays out the blocks that come into view, those nearest to the target first, repeating until none of them
+is an estimate, so the target lands where asked even when the estimates above it were off, and nothing is
+laid out that is not in view then.
+
+## Another size of the text
+
+`Theme::scaled(num, den)` is a theme at another size: every length of it times `num / den`, the width of
+the column with the rest, so a page in it is the same one, larger or smaller, where the view has the room.
+A line that is there (a rule, the border of a table, the bar of a quotation, the line under a link, the ring
+around one) never gets thinner than a pixel, or than it was if that was less, and one that is a whole number
+of pixels thick stays that, the nearest: else some lines of a table would be drawn thicker than others. Scale
+the theme of the normal size each time and not the one shown, and a size that comes back is the one it was.
+What is no length of the theme stays as it is: an image has its own size, up to the width of the column, and
+the scrollbar is the view's.
+
+`Flow::set_theme` shows the document in another theme. It lays all text out anew: every block gets a new
+estimate, and what is in view is laid out. The reader stays where they are:
+
+- **The place.** It is the first line in view, all of it (a line that less than a pixel is missing of is),
+  by its first byte. After the change the line that has that byte begins at the same height of the view,
+  also in the middle of a long paragraph whose lines break elsewhere now. Above it is as much as there is
+  room for: at a smaller size a line may come into view there that was not.
+- Where no line begins in the view, the line counts that goes on into it, and where there is none
+  either, as in an image higher than the view, the part of the block that is at the top stays there. The
+  description of an image does not count, for the image is drawn over it.
+- A view that shows the top of the document goes on showing it, and nothing is laid out for that before
+  the next frame.
+- **The place is held.** The line that has the byte may begin before it, so a place that was read again
+  with each change would go up in the text a little every time. It stays the one that was read first while
+  the line is where it was put, so several changes before a frame are one, and a size that comes back
+  shows what it showed. That is also so when the document had too little above or below the place in
+  between, at a size where all of it fits into the view, say. Once the reader scrolls, or goes to a match or
+  a link that was not in view, the next change reads where they are then; `Flow::scroll_to` says so even
+  where it moves nothing.
+- The selection, the find with its matches and the current one, the link the keyboard is at and the sizes of
+  the images are not touched: the first are places in the text. None of them scrolls anything.
+- Blocks that arrive afterwards are laid out as the rest is.
+
+The theme that is there already changes nothing.
+
+An anchor (`Flow::anchor`) counts at the size it was read at. An embedder that keeps one, to go back to the
+document later, keeps that size with it: it sets that theme, goes to the anchor (`Flow::reveal`), and sets the
+theme of now, all before a frame.
 
 ## Document updates
 
@@ -251,12 +294,12 @@ cluster boundary (positions are snapped when made).
   else has the keyboard. When that comes back, `Flow::come_back` keeps the link while it is in view, and
   else there is none: the reader has gone on to another place meanwhile. `Flow::come_to_link(forward)`
   goes on to one then, as `step_link` does.
-- `Flow::paint` shows it while the view has the keyboard's focus, which its caller says: a ring 2 px
-  wide around each of its lines (`Colors::link_ring`) and a ground in that (`Colors::link_ground`), all
-  rings before all grounds. So where two lines of a link touch there is no ring between them, and the
-  text is over all of it. Where the page has no room around the text, above its first line, the ring is on
-  the ground. Where the text of a table is cut off (see [Known limits](#known-limits)), so are the ring
-  and the ground, and the marks of find and of the selection.
+- `Flow::paint` shows it while the view has the keyboard's focus, which its caller says: a ring around
+  each of its lines (`Theme::link_ring_width`, `Colors::link_ring`) and a ground in that
+  (`Colors::link_ground`), all rings before all grounds. So where two lines of a link touch there is no ring
+  between them, and the text is over all of it. Where the page has no room around the text, above its first
+  line, the ring is on the ground. Where the text of a table is cut off (see [Known limits](#known-limits)),
+  so are the ring and the ground, and the marks of find and of the selection.
 
 ## The GPUI element
 
@@ -285,8 +328,9 @@ cluster boundary (positions are snapped when made).
   `DocumentFlow::keyboard_link_target` is for one that shows where it leads.
 - Mouse: click, double click (word), triple click (paragraph), shift-click extends; the wheel
   scrolls; the cursor is an I-beam over text and a hand over links.
-- Pointer state is one enum, `DragState`: `Idle`, `PressedLink { href, origin }` (a release is
-  a click; moving four pixels turns it into a selection), `Selecting { pointer }` and, for the middle
+- Pointer state is one enum, `DragState`: `Idle`, `PressedLink { href, pos, origin }` (a release is
+  a click; moving four pixels turns it into a selection from the letter that was pressed, wherever that
+  is by then), `Selecting { pointer }` and, for the middle
   button, `PressedMiddle { href }` (a release on the same link is a click; nothing is selected). The
   element captures the pointer while the left button is held. A release is heard only while the
   element is drawn: an embedder that stops drawing it calls `DocumentFlow::end_drag`, which leaves the
@@ -312,7 +356,9 @@ cluster boundary (positions are snapped when made).
   it is painted at its size (scaled down to the column), and the block's height is updated
   under the anchoring rule.
 - Theming: `Theme` is a plain input struct (fonts, sizes, spacing, widths, wrap mode for code,
-  and every color); `DocumentFlow::with_theme` and `set_theme`.
+  and every color); `DocumentFlow::with_theme` and `set_theme`. The second may be called with every frame:
+  only another theme asks for one. For another [size of the text](#another-size-of-the-text) it gets the
+  theme of the normal size scaled. A drag goes on through that, from the same letter.
 - Accessibility: the element has the `Document` role, with one synthetic `Paragraph` node per
   visible block carrying its text, and after that one `Link` node per link of the block that is in
   view, with its text, its target and a click, which follows it as the pointer's does. The link the
@@ -325,16 +371,26 @@ A paragraph or heading of an interactive page is laid out by the same code, with
 `text::StyledText` is one text made of runs (their style: plain, strong, emphasis, code, link),
 `text::TextFlow` shapes it, breaks its lines and says where each run is on them, keeping what it
 laid out, and the GPUI element `gpui::TextView` draws it with the size, font and colour of the
-text around it (`gpui::HEADING_SCALE` for a heading's level). An embedder lays elements over a
+text around it (`gpui::HEADING_SCALE` for a heading's level). Its tab stops and the lines under its links
+go with that size, as in a document at another size. Its line height, where it is given as a share of the
+size, is a whole number of pixels, as that of the toolkit's own texts is, and one that is given as a length is
+not rounded so. The width it takes is a whole number of pixels too, and so is what its lines are broken at,
+as in a document. An embedder lays elements over a
 run, one per line the run is on: the browser's links. There is no selection in it, and it searches
 nothing by itself: `TextView::marks` marks what the embedder found, as byte ranges of the whole text and
 the number of the current one, in the colors of a document's matches. The ranges begin in the order they
 are in and end in it too, so none lies within another: matches of one query do. The marks are behind
 the text and over the backgrounds of inline code and what was laid over the runs, and change nothing of
-the layout; a range that goes past the end of the text marks nothing. `TextView::on_placed` tells before
-each frame is painted how the text is laid out and where it is in the window, for an embedder that
-scrolls to a part of it: `TextLayout::rects` says where that is, and `TextLayout::line_below` which line
-is the first from some height on. Of the text and its marks only the lines in view are painted.
+the layout; a range that goes past the end of the text marks nothing. Of the text and its marks only the
+lines in view are painted.
+
+An embedder that scrolls to a part of a text is told where it is. `TextView::on_placed` says before each
+frame is painted where its box is in the window. `TextView::on_laid` says which box that is in the layout the
+frame asks for, so an embedder can go by a line of it before it places anything: at another size, say, where a
+document does that by itself. Both hand over a `LaidText`, which works out the lines in a width when it is
+asked, and so not for a text out of view. In the `TextLayout` it answers with, `rects` says where a part of
+the text is, `line_below` which line is the first from some height on, and `line_with` between which heights
+the line with some byte is.
 
 ## Known limits
 

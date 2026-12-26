@@ -4,9 +4,9 @@
 use proptest::prelude::*;
 use rweb::doc::content::{Content, ContentReader};
 use rweb::doc::{CodeBlock, DocBlock, Document, ImageBlock, InlineSpan, ListBlock, TableBlock};
-use rweb_flow::fenwick::{HeightTree, ScrollAnchor, Virtualizer};
+use rweb_flow::fenwick::{HeightTree, ScrollAlign, ScrollAnchor, Virtualizer};
 use rweb_flow::find::{CaseMode, FindMatch, FindOptions, FindState, Finder, search};
-use rweb_flow::flat::DocIndex;
+use rweb_flow::flat::{DocIndex, SegmentKind};
 use rweb_flow::flow::{BlockHeight, FindSummary, Flow, Painter};
 use rweb_flow::paragraph::{Glyph, StyleRun, break_paragraph, shape_paragraph};
 use rweb_flow::selection::{DocPos, Granularity, SelectionRange, copy_markdown, copy_text};
@@ -1556,6 +1556,16 @@ fn a_text_paints_what_is_in_view() {
     assert_eq!(layout.line_below(line * 2 - Lu(1)), Some((12, line * 2)));
     assert_eq!(layout.line_below(line * 2 + Lu(1)), Some((18, line * 3)));
     assert_eq!(layout.line_below(line * 200), None);
+    // Where the line with a byte of the text is, wherever on it that is.
+    let lines = [0, 5, 6, 17, 18].map(|byte| layout.line_with(byte));
+    assert_eq!(
+        lines,
+        [0, 0, 1, 2, 3].map(|n| Some(line * n..line * (n + 1)))
+    );
+    let last = text.text().len() as u32;
+    let of_last = layout.line_with(last).unwrap();
+    assert!(of_last.start >= line * 99, "{of_last:?}");
+    assert_eq!(layout.line_with(last + 100), Some(of_last));
 }
 
 /// A mark is where letters are: also in a table wider than the column, whose text is cut there.
@@ -2482,4 +2492,391 @@ fn a_document_that_grows_from_nothing_starts_at_the_top() {
     f.prepare();
     assert_eq!(f.scroll_offset(), Lu::ZERO);
     assert_eq!(f.visible_blocks().start, 0);
+}
+
+// --- Another size ------------------------------------------------------------------------------
+
+/// The sizes text can have, in percent.
+const SIZES: [i64; 10] = [50, 67, 80, 90, 100, 110, 125, 150, 175, 200];
+
+/// The sizes from 100 % up to the largest, down to the smallest and back to 100 %.
+fn up_and_down() -> impl Iterator<Item = i64> {
+    let (up, down) = (SIZES[5..].iter(), SIZES[..9].iter().rev());
+    up.chain(down).chain(&SIZES[1..5]).copied()
+}
+
+/// The default theme at `percent`.
+fn at_size(percent: i64) -> Theme {
+    Theme::default().scaled(percent, 100)
+}
+
+/// How far below the top of the view the line begins that has the letter at `at`.
+fn line_y(f: &mut HeadlessFlow, at: DocPos) -> Lu {
+    let text = &f.index().blocks[at.block].text[at.offset as usize..];
+    let letter = text.chars().next().map_or(0, char::len_utf8) as u32;
+    // Where a line was wrapped, the place between its last letter and the next is on it.
+    let line = f.line_rect(DocPos::new(at.block, at.offset + letter));
+    line.expect("a line").y - f.scroll_offset()
+}
+
+/// The first letter of the first line in view, all of it, and how far below the top of the view that
+/// line begins, by where each letter is that is not one of an image's description.
+fn top_line(f: &mut HeadlessFlow) -> (DocPos, Lu) {
+    let mut first: Option<(DocPos, Lu)> = None;
+    for block in f.visible_blocks() {
+        let text = f.index().blocks[block].clone();
+        for (at, c) in text.text.char_indices() {
+            let at = DocPos::new(block, at as u32);
+            let kind = text.segment_at(at.offset).map(|s| text.segments[s].kind);
+            if c == '\n' || matches!(kind, Some(SegmentKind::ImageAlt { .. })) {
+                continue;
+            }
+            let y = line_y(f, at);
+            if y >= -Lu::whole_px(1) && first.is_none_or(|(_, top)| y < top) {
+                first = Some((at, y));
+            }
+        }
+    }
+    first.expect("a line in view")
+}
+
+/// All that is painted: the rectangles, and where each glyph is and its size.
+#[derive(Default)]
+struct Painted {
+    quads: Vec<(Rect, Color)>,
+    glyphs: Vec<(Lu, Lu, Lu)>,
+}
+
+impl Painter for Painted {
+    fn quad(&mut self, rect: Rect, color: Color) {
+        self.quads.push((rect, color));
+    }
+    fn glyph(&mut self, x: Lu, baseline: Lu, _: &Glyph, size: Lu, _: Color) {
+        self.glyphs.push((x, baseline, size));
+    }
+    fn image(&mut self, _: Rect, _: &str) {}
+}
+
+#[test]
+fn a_document_at_twice_the_size_is_the_same_twice_as_large() {
+    let struck = InlineSpan::Strikethrough(vec![InlineSpan::text("struck")]);
+    let doc = every_kind().block(DocBlock::paragraph([struck]));
+    let painted = |scale: i64| {
+        let mut f = Flow::new(harfrust_shaper(), Theme::default().scaled(scale, 1));
+        f.set_viewport(Lu::whole_px(800) * scale, Lu::whole_px(2000) * scale);
+        f.set_document(doc.clone());
+        assert!(f.step_link(true));
+        f.prepare();
+        let mut painted = Painted::default();
+        f.paint(&mut painted, true);
+        painted
+    };
+    let (one, two) = (painted(1), painted(2));
+    // An advance is a whole number of units at each size, and a column of a table one of pixels: that adds
+    // up along a line. Nothing does from line to line.
+    let across = |a: Lu, b: Lu| (a.0 * 2 - b.0).abs() < 4 * Lu::PER_PX;
+    let down = |a: Lu, b: Lu| (a.0 * 2 - b.0).abs() < 8;
+    assert_eq!(one.quads.len(), two.quads.len());
+    for ((a, color), (b, other)) in one.quads.iter().zip(&two.quads) {
+        assert_eq!(color, other);
+        let is_twice = across(a.x, b.x) && across(a.w, b.w) && down(a.y, b.y) && down(a.h, b.h);
+        assert!(is_twice, "{a:?} {b:?} {color:x?}");
+    }
+    assert_eq!(one.glyphs.len(), two.glyphs.len());
+    for (a, b) in one.glyphs.iter().zip(&two.glyphs) {
+        assert!(across(a.0, b.0) && down(a.1, b.1), "{a:?} {b:?}");
+        assert_eq!(a.2 * 2, b.2);
+    }
+}
+
+#[test]
+fn the_line_at_the_top_stays_through_every_size() {
+    // Paragraphs of a few lines, and one that is longer than the view and has another width of line at
+    // every size.
+    let long = article(2_000).blocks.into_iter().filter_map(|b| match b {
+        DocBlock::Paragraph(spans) => Some(spans),
+        _ => None,
+    });
+    let long = DocBlock::Paragraph(long.flatten().collect());
+    let mut mixed = article(3_000);
+    mixed.blocks.insert(20, long);
+    for (width, height) in [(800, 600), (380, 500)] {
+        for start in [1_500, 2_507, 4_001, 5_290, 9_999] {
+            let mut f = flow(mixed.clone(), width, height);
+            f.scroll_to(Lu::whole_px(start) + Lu(17));
+            f.prepare();
+            let (at, y) = top_line(&mut f);
+            let began = f.anchor();
+            for percent in up_and_down() {
+                f.set_theme(at_size(percent));
+                assert_eq!(line_y(&mut f, at), y, "{start} at {percent} %");
+                // The frame moves nothing either.
+                f.prepare();
+                assert_eq!(line_y(&mut f, at), y, "{start} at {percent} %");
+            }
+            assert_eq!(f.anchor(), began, "{start}");
+        }
+    }
+}
+
+#[test]
+fn several_sizes_before_a_frame_are_one_change() {
+    let mut f = flow(article(3_000), 700, 500);
+    f.scroll_to(Lu::whole_px(4_321));
+    f.prepare();
+    let mut once = flow(article(3_000), 700, 500);
+    once.scroll_to(Lu::whole_px(4_321));
+    once.prepare();
+    for percent in [110, 125, 150, 175, 200, 175, 150] {
+        f.set_theme(at_size(percent));
+    }
+    once.set_theme(at_size(150));
+    f.prepare();
+    once.prepare();
+    assert_eq!(f.anchor(), once.anchor());
+    // Who has gone on is somewhere else, and stays there.
+    once.scroll_by(Lu::whole_px(333));
+    once.prepare();
+    let (at, y) = top_line(&mut once);
+    once.set_theme(at_size(80));
+    once.prepare();
+    assert_eq!(line_y(&mut once, at), y);
+}
+
+#[test]
+fn an_anchor_is_gone_back_to_at_the_size_it_was_read_at() {
+    let doc = article(3_000);
+    let mut f = flow(doc.clone(), 700, 500);
+    f.set_theme(at_size(80));
+    f.scroll_to(Lu::whole_px(4_321));
+    f.prepare();
+    let (at, y) = top_line(&mut f);
+    let left = f.anchor();
+    // The document again, larger by now. All before the first frame.
+    let mut again = Flow::new(harfrust_shaper(), at_size(175));
+    again.set_viewport(Lu::whole_px(700), Lu::whole_px(500));
+    again.set_document(doc);
+    again.set_theme(at_size(80));
+    again.reveal(left.block, left.offset, Lu::ZERO, ScrollAlign::Top);
+    again.set_theme(at_size(175));
+    again.prepare();
+    assert_eq!(line_y(&mut again, at), y);
+}
+
+#[test]
+fn a_view_at_the_top_stays_there_at_another_size() {
+    let mut f = flow(article(3_000), 700, 500);
+    let laid_out = f.stats().blocks_laid_out;
+    for percent in up_and_down() {
+        f.set_theme(at_size(percent));
+        assert_eq!(f.scroll_offset(), Lu::ZERO);
+    }
+    // For that nothing has to be laid out before there is a frame.
+    assert_eq!(f.stats().blocks_laid_out, laid_out);
+    f.prepare();
+    assert_eq!(f.scroll_offset(), Lu::ZERO);
+    // The theme it has already is no change.
+    let before = (f.stats().blocks_laid_out, f.stats().retained_layouts);
+    f.set_theme(at_size(100));
+    let after = (f.stats().blocks_laid_out, f.stats().retained_layouts);
+    assert_eq!(after, before);
+    // One that shows nothing yet, or has no room.
+    let mut empty = Flow::new(harfrust_shaper(), Theme::default());
+    empty.set_theme(at_size(200));
+    empty.prepare();
+    assert_eq!(empty.scroll_offset(), Lu::ZERO);
+}
+
+#[test]
+fn another_size_lays_out_what_is_in_view() {
+    let mut f = flow(article(6_000), 700, 500);
+    for start in (500..20_000).step_by(1_700) {
+        f.scroll_to(Lu::whole_px(start));
+        for percent in [200, 50, 100] {
+            f.prepare();
+            f.set_theme(at_size(percent));
+            let exact = |b: &usize| f.block_height_state(*b) == Some(BlockHeight::Exact);
+            let laid_out: Vec<usize> = (0..f.block_count()).filter(exact).collect();
+            let in_view: Vec<usize> = f.visible_blocks().collect();
+            assert_eq!(laid_out, in_view, "{start} at {percent} %");
+        }
+    }
+}
+
+#[test]
+fn what_the_document_has_no_room_for_is_shown_again_at_the_size_it_was() {
+    // Smaller, all of the first fits into the view, and the second ends sooner.
+    for (lines, start) in [(30, 300), (300, 10_500), (300, 100_000)] {
+        let text = |i| DocBlock::text(format!("Line {i} of so many that have to be said"));
+        let mut f = flow(Document::new().blocks((0..lines).map(text)), 600, 700);
+        f.scroll_to(Lu::whole_px(start));
+        f.prepare();
+        let began = f.anchor();
+        assert!(f.scroll_offset() > Lu::ZERO);
+        for percent in [67, 50] {
+            f.set_theme(at_size(percent));
+            f.prepare();
+            assert_eq!(f.scroll_offset(), f.virtualizer().max_scroll());
+        }
+        // A wheel that moves nothing is no place to go to, and neither is a view that is lower for a while.
+        let at_the_end = f.anchor();
+        f.scroll_by(Lu::whole_px(50));
+        for height in [600, 700] {
+            f.set_viewport(Lu::whole_px(600), Lu::whole_px(height));
+            f.prepare();
+        }
+        f.set_theme(at_size(67));
+        f.set_theme(at_size(50));
+        assert_eq!(f.anchor(), at_the_end);
+        f.set_theme(at_size(100));
+        f.prepare();
+        assert_eq!(f.anchor(), began, "{lines} lines from {start}");
+    }
+    // Who asks for the top is there from then on, also where that moves nothing.
+    let mut f = flow(every_kind(), 600, 400);
+    f.scroll_to(Lu::whole_px(300));
+    f.set_viewport(Lu::whole_px(600), Lu::whole_px(700));
+    f.set_theme(at_size(50));
+    f.prepare();
+    assert_eq!(f.scroll_offset(), Lu::ZERO);
+    f.scroll_to(Lu::ZERO);
+    f.set_theme(at_size(100));
+    assert_eq!(f.scroll_offset(), Lu::ZERO);
+}
+
+#[test]
+fn a_line_without_letters_a_table_and_an_image_keep_their_place() {
+    let filler = || (0..40).map(|i| DocBlock::text(format!("before or after {i}")));
+    let sized = |doc: DocBlock, y: i64, view: i64| {
+        let mut f = flow(Document::new().blocks(filler()).block(doc), 600, view);
+        f.append(filler().collect());
+        f.set_image_size("/tall.png", Lu::whole_px(300), Lu::whole_px(5_000));
+        f.reveal(40, Lu::whole_px(y), Lu::ZERO, ScrollAlign::Top);
+        f.prepare();
+        assert_eq!((f.anchor().block, f.anchor().offset), (40, Lu::whole_px(y)));
+        f
+    };
+    let from_top = |f: &HeadlessFlow| f.virtualizer().block_top(40) - f.scroll_offset();
+    // Code that shows an empty line first: the third of it, after its padding.
+    let code: DocBlock = CodeBlock::new("one\ntwo\n\nfour\nfive\nsix").into();
+    let theme = Theme::default();
+    let line = |theme: &Theme, n: i64| theme.code_padding + theme.line_height(theme.code_size) * n;
+    let mut f = sized(code, (line(&theme, 2)).floor_px(), 400);
+    let y = from_top(&f) + line(&theme, 2);
+    for percent in up_and_down() {
+        f.set_theme(at_size(percent));
+        assert_eq!(from_top(&f) + line(&at_size(percent), 2), y, "{percent} %");
+    }
+    // The second row of a table, whose first cell has more lines than the view.
+    let words = "so many words ".repeat(200);
+    let table = TableBlock::new(["A", "B"]).row([words.as_str(), "few"]);
+    let mut f = sized(table.into(), 900, 400);
+    let (at, y) = top_line(&mut f);
+    assert!(at.block == 40 && at.offset > 100);
+    for percent in up_and_down() {
+        f.set_theme(at_size(percent));
+        assert_eq!(line_y(&mut f, at), y, "{percent} %");
+    }
+    // An image that is higher than the view: the same part of it, though its description is a text. One is
+    // as wide as the column, and so another height at every size.
+    for (size, part) in [
+        ((300, 5_000), 1_000),
+        ((300, 5_000), 2_400),
+        ((2_000, 9_000), 700),
+    ] {
+        let image = DocBlock::Image(ImageBlock::new("/tall.png", "tall"));
+        let mut f = sized(image, 0, 400);
+        f.set_image_size("/tall.png", Lu::whole_px(size.0), Lu::whole_px(size.1));
+        f.reveal(40, Lu::whole_px(part), Lu::ZERO, ScrollAlign::Top);
+        f.prepare();
+        let began = f.anchor();
+        let of = |f: &HeadlessFlow| {
+            assert_eq!(f.anchor().block, 40);
+            let height = f.virtualizer().tree().height(40) - f.theme().block_spacing;
+            f.anchor().offset.0 as f64 / height.0 as f64
+        };
+        let share = of(&f);
+        for percent in up_and_down() {
+            f.set_theme(at_size(percent));
+            let there = of(&f);
+            assert!((there - share).abs() < 0.01, "{share} {there} {percent} %");
+        }
+        assert_eq!(f.anchor(), began);
+    }
+    // Below its end is a text the reader reads, and that stays: not the description in the middle of it.
+    let image = DocBlock::Image(ImageBlock::new("/wide.png", "wide"));
+    let mut f = sized(image, 0, 400);
+    f.set_image_size("/wide.png", Lu::whole_px(2_000), Lu::whole_px(1_500));
+    f.reveal(40, Lu::whole_px(150), Lu::ZERO, ScrollAlign::Top);
+    let (at, y) = top_line(&mut f);
+    assert_eq!(at, DocPos::new(41, 0));
+    for percent in up_and_down() {
+        f.set_theme(at_size(percent));
+        assert_eq!(line_y(&mut f, at), y, "{percent} %");
+    }
+    // A view that is lower than a line shows the same one, cut above and below.
+    let mut f = sized(DocBlock::text("so many words ".repeat(200)), 610, 12);
+    let cut = f.anchor();
+    let shown = |f: &mut HeadlessFlow| f.hit_test(f.column_x(), Lu::whole_px(6)).unwrap().pos;
+    let at = shown(&mut f);
+    for percent in [110, 125, 150] {
+        f.set_theme(at_size(percent));
+        let line = line_y(&mut f, at);
+        assert!(line <= Lu::ZERO && line > -Lu::whole_px(24), "{line:?}");
+    }
+    f.set_theme(at_size(100));
+    assert_eq!(f.anchor(), cut);
+}
+
+#[test]
+fn what_the_user_does_stays_at_another_size() {
+    let doc = article(3_000);
+    let (mut f, rest) = begun(&doc, 40);
+    f.find("the", FindOptions::default());
+    f.find_next();
+    f.find_next();
+    f.scroll_to(Lu::whole_px(1_000));
+    f.prepare();
+    assert!(f.step_link(true));
+    let (from, to) = (DocPos::new(3, 4), DocPos::new(35, 5));
+    f.begin_selection(from, Granularity::Character);
+    f.extend_selection(to);
+    let does = |f: &HeadlessFlow| {
+        let found = (f.finder().state().clone(), f.current_match().cloned());
+        (f.selection().clone(), found, f.keyboard_link().cloned())
+    };
+    let before = does(&f);
+    assert!(f.current_match().is_some() && f.keyboard_link().is_some());
+    let (at, y) = top_line(&mut f);
+    for percent in up_and_down() {
+        f.set_theme(at_size(percent));
+        f.prepare();
+        assert_eq!(does(&f), before);
+        assert_eq!(line_y(&mut f, at), y);
+    }
+    // They are marked where the text is now.
+    f.set_theme(at_size(125));
+    f.find_to(before.1.1.as_ref().map(|_| 2));
+    f.prepare();
+    let current = f.current_match().unwrap().clone();
+    let end = DocPos::new(current.block, current.range.end);
+    let place = f.range_rects(SelectionRange::new(current.start(), end))[0];
+    let mut painted = Painted::default();
+    f.paint(&mut painted, false);
+    let color = Theme::default().colors.find_current;
+    let marked = painted.quads.iter().find(|(_, c)| *c == color).unwrap().0;
+    let place = place.offset(f.column_x(), -f.scroll_offset());
+    assert_eq!(marked, place);
+    // What arrives then is as large as the rest, and moves nothing.
+    let anchor = f.anchor();
+    f.append(rest);
+    f.prepare();
+    assert_eq!(f.anchor(), anchor);
+    let mut whole = Flow::new(harfrust_shaper(), at_size(125));
+    whole.set_viewport(Lu::whole_px(600), Lu::whole_px(400));
+    whole.set_document(doc);
+    assert_eq!(f.block_count(), whole.block_count());
+    for b in 0..whole.block_count() {
+        assert_eq!(f.layout(b).height, whole.layout(b).height);
+    }
 }

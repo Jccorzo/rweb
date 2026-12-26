@@ -988,9 +988,9 @@ Nothing is on crates.io; every crate has `publish = false`.
     `secondary-alt-enter` is for one square alone and the stage as it was. The buttons of the mouse that go back and
     forward do so in the square under the pointer;
   - `secondary-shift-t` opens the tab closed last again (`closed`; `docs/BROWSER.md`, "Closed tabs"): the
-    last ten, with their history and the place in each page, or their conversation, the lock, the squares
-    they leave out, the desk and the place in the bar (`Tabs::to_reopen`, `StageMove::Reopen`,
-    `BrowserTab::reopen`). It is in memory only. What was locked or left out by the key such a tab had is by
+    last ten, with their history and the place in each page, or their conversation, the size of their text,
+    the lock, the squares they leave out, the desk and the place in the bar (`Tabs::to_reopen`,
+    `StageMove::Reopen`, `BrowserTab::reopen`). It is in memory only. What was locked or left out by the key such a tab had is by
     the one it has now, and the other way round (`Desks::is_locked`, `Desks::leaves_out`); what was picked of
     it for a conversation, and what one was told of it, is of the tab it is now (`AiConversation::came_back`);
   - the right button, or `shift-f10`, opens a menu of what it is pressed on (`about`; `docs/BROWSER.md`,
@@ -1053,7 +1053,8 @@ Nothing is on crates.io; every crate has `publish = false`.
     for them;
   - `find::search_text` searches one text as a document is searched;
   - `gpui::TextView::marks` marks parts of a text outside a document as matches, and
-    `TextView::on_placed` tells how the text is laid out and where it is in the window;
+    `TextView::on_placed` tells how the text is laid out and where it is in the window, and
+    `TextView::on_laid` which box it has in the layout a frame asks for (`LaidText`);
   - `DocumentFlow::end_drag` ends a drag whose release the view does not hear, since it is not drawn any
     more: the selection stays, and no link is followed;
   - `DocumentFlowEvent::LinkClicked` has `split`: the link was clicked with the middle button, which did
@@ -1073,6 +1074,11 @@ Nothing is on crates.io; every crate has `publish = false`.
     keyboard is at, and can click it. The view itself is told as what has the focus: the whole window was;
   - `Flow` and `DocumentFlow`: `step_link`, `leave_link` and `keyboard_link_target`; `Flow::come_back`,
     `come_to_link`, `keyboard_link` and `links_in_view`; the module `links`; `Colors::link_ring` and `link_ground`.
+- `rweb-flow`: a document in larger or smaller text (`docs/FLOW.md`, "Another size of the text").
+  `Theme::scaled` is a theme at another size, with every length of it, the width of the column too. Its lines
+  are a whole number of pixels thick, as `Lu::round_px` has it.
+  `Theme` has `marker_gap`, `underline_width`, `underline_offset` and `link_ring_width`, which were numbers
+  in the layout and in what paints.
 - `apps/rweb-browser`: web searches and AI services (`docs/BROWSER.md`, "Search and AI services";
   `docs/SECURITY.md`, "AI services"): Kagi, Google, DuckDuckGo and a search of the user's own; Claude,
   Gemini, ChatGPT and a service on this computer. Nobody is asked anything before the user has that done,
@@ -1128,6 +1134,23 @@ Nothing is on crates.io; every crate has `publish = false`.
     first question of a conversation, and a conversation beside it (`Tabs::elsewhere`);
   - `synthesis`: what of a square is read for all this: a locked one is not, nor a conversation that was told of
     it. The characters that nobody sees, and the query of an address, are told to no service.
+- `rweb-webview`: `WebSurface::set_zoom` shows a surface's pages larger or smaller, the one it shows and each
+  that it goes to, and `WebSurface::can_zoom` says beforehand whether it can (`docs/WEBVIEW.md`, "The seam"). A
+  backend that says nothing of them has no zoom. The one for macOS uses the web view's own, from macOS 11 on.
+- `apps/rweb-browser`: the text of a page can be made larger and smaller (`docs/BROWSER.md`, "The size of
+  text"): "Larger Text" (`secondary-=`, `secondary-+`), "Smaller Text" (`secondary--`) and "Normal Size"
+  (`secondary-0`), in ten steps from 50 to 200 percent. `secondary-0` did nothing before. The size is the
+  tab's (`text_size::TextSize`, `BrowserTab::text_size`): it stays wherever the tab goes, a tab opened from
+  it has it too, and a closed one has it again. While it is not 100 percent a button in the header says it
+  and undoes it. `BrowserWindow::set_text_size` does the same for a program.
+  - Documents, the answers of a conversation, interactive pages with all that is on them, what the browser
+    says in the place of a page and, where the platform's web views can do that, HTML pages follow it. A
+    scene does not.
+  - The reader stays at the line they are at, in the page and in each of its scroll containers, or at the
+    part of a picture where no line begins in view, and so do a page that is gone back to and an answer that is
+    followed as it comes. The history has the size with the place in a page (`history::LeftAt`).
+  - `page::Draw::at` and `page::BoxStyle::at` are what a node of an interactive page draws at a size, and
+    `scroll::Scrolls` has the page at one. The size of an image in `page::Draw` is in fractions of a pixel.
 
 ### Changed
 
@@ -1200,6 +1223,8 @@ Nothing is on crates.io; every crate has `publish = false`.
   is told apart from "this computer", which was "this machine". A guest that did not run failed at one of two
   more steps: `GuestStep::Newer` where the page needs a newer browser, as `guest::check_offer` says, and
   `GuestStep::Request` where the request for its module did not complete.
+- `apps/rweb-browser`: the lines of a text of an interactive page are as high on every display: a whole
+  number of pixels at 100 percent. On one with finer pixels some were half a pixel less.
 - `rweb-runtime`: a request that failed has a kind, so that nobody has to read its text:
   - `transport::FetchError` is made with `FetchError::new(kind, message)` and has `kind()`; it was a tuple
     of its text, which `to_string()` still is. `FetchErrorKind` is `Refused`, `NameUnknown`, `TimedOut`,
@@ -1231,6 +1256,14 @@ Nothing is on crates.io; every crate has `publish = false`.
   be others: then who types past the last one stays where they are. The descriptions of images are not
   searched. A frame marks what is in view, not all that was found or selected in a long block, the current
   match over those that overlap it, and nothing where a cell's text is cut.
+- `rweb-flow`: the reader stays at the line they are at when a document is shown in another theme, and is
+  there again when the theme comes back: it kept the block and about the part of it. `set_theme` of `Flow`
+  and `DocumentFlow` does nothing for the theme there is.
+- `rweb-flow`: a drag that begins on a link selects from the letter that was pressed, also when the text
+  under the pointer is another one by then (`DragState::PressedLink` has `pos`).
+- `rweb-flow`: the tab stops and the underlines of a `gpui::TextView` go with the size of the text around
+  it: they had the size they have in a document. A line height that is given as a length is not rounded to
+  whole pixels.
 - `rweb-flow`: escape in a document view where nothing is selected goes on to what is around the view. In
   the browser it closes find there.
 - `rweb-flow`: a table whose longest words do not fit beside each other breaks those that need the most
@@ -1458,6 +1491,8 @@ Nothing is on crates.io; every crate has `publish = false`.
   again, and showed an error where nobody answered.
 - `apps/rweb-browser`: what find marked goes from every page when find closes. The marks stayed in a tab
   that was not the active one any more.
+- `apps/rweb-browser`: in a narrow window find's row cut what it says at the beginning: "2 of 96" was "96".
+  The field gives way first now, and what is cut after that is the end.
 - `rweb-flow`: a match and a selection show in the inline code of a document. The background of the code
   hid them.
 - `apps/rweb-wasm-shell`: an answer of a page's server that holds many outputs no longer keeps the

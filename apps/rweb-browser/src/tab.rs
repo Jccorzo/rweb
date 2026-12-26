@@ -125,7 +125,6 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use rweb::data::PageData;
-use rweb_flow::fenwick::ScrollAnchor;
 use rweb_protocol::cookie::SiteContext;
 use rweb_runtime::ahead::{Held, HeldPage};
 use rweb_runtime::caps::{Ask, GrantScope, Prompt};
@@ -152,10 +151,11 @@ use crate::guest::{
     First, FrameMove, FramePhase, GuestCell, GuestMove, GuestPhase, GuestStep, HeldShow, Inert,
     TakenBy,
 };
-use crate::history::{Engine, History};
+use crate::history::{Engine, History, LeftAt};
 use crate::page::PageFrame;
 use crate::providers::AiService;
 use crate::strip::Strip;
+use crate::text_size::{NoSuchSize, TextSize};
 use crate::trouble::{Wait, in_a_word};
 use crate::urlbar::{Badge, EngineBadge, Label, Progress, Typing, TypingEvent, UrlBar};
 use crate::web::{Inbound, TabKey, WebProfile, WebSurfaces};
@@ -650,7 +650,7 @@ pub struct BrowserTab {
     /// address once something lands there, and this is `None` then, as it is for every other load.
     led_to: Option<Address>,
     typing: Typing,
-    scroll_restore: Option<ScrollAnchor>,
+    scroll_restore: Option<LeftAt>,
     notice: Option<String>,
     diagnostics: Vec<Diagnostic>,
     /// The guest of the page shown, if it announced one (see [`crate::guest`]).
@@ -674,6 +674,8 @@ pub struct BrowserTab {
     /// How often its conversation may have changed ([`Revision`]). It never starts over, so no two
     /// conversations of the tab show as the same.
     talk: u64,
+    /// How large its texts are.
+    text_size: TextSize,
 }
 
 impl std::fmt::Debug for BrowserTab {
@@ -721,6 +723,7 @@ impl BrowserTab {
             opened: 0,
             own_title: RefCell::default(),
             talk: 0,
+            text_size: TextSize::NORMAL,
         }
     }
 
@@ -1536,6 +1539,48 @@ impl BrowserTab {
         }
     }
 
+    /// How large its texts are ([`crate::text_size`]). It is the tab's, whatever page it goes to.
+    pub fn text_size(&self) -> TextSize {
+        self.text_size
+    }
+
+    /// Has its texts be `size` large from now on, on whatever page. Returns whether they were not before.
+    /// The web view of an HTML page is told; of all else what draws it asks.
+    pub fn set_text_size(&mut self, size: TextSize) -> bool {
+        if self.text_size == size {
+            return false;
+        }
+        self.text_size = size;
+        self.zoom_web_view();
+        true
+    }
+
+    /// The same for `percent` of the usual size, as it comes from somewhere it was kept. What is none of the
+    /// steps is refused, and changes nothing.
+    pub fn set_text_percent(&mut self, percent: u16) -> Result<(), NoSuchSize> {
+        let size = TextSize::of_percent(percent).ok_or(NoSuchSize { percent })?;
+        self.set_text_size(size);
+        Ok(())
+    }
+
+    /// Whether what it shows follows that size. Where it does not nothing is offered for it, and the tab
+    /// keeps the size for what it shows next.
+    pub fn follows_text_size(&self) -> bool {
+        match &self.slot {
+            Slot::Web(w) => self.web.can_zoom(w.surface),
+            // All else is the window's to draw, also what it says where there is no page.
+            _ => true,
+        }
+    }
+
+    /// Has the web view of an HTML page show it as large as the tab's texts are.
+    fn zoom_web_view(&self) {
+        if let Slot::Web(w) = &self.slot {
+            let factor = f64::from(self.text_size.percent()) / 100.0;
+            self.web.set_zoom(w.surface, factor);
+        }
+    }
+
     /// Says whether the tab is hidden (it is not on screen, or its window is not): a hidden
     /// tab does nothing ahead, its page's timers wait until it is shown, and its page leaves no
     /// request with its server.
@@ -1839,7 +1884,7 @@ impl BrowserTab {
         self.led_to = (how == How::Redirect).then(|| address.clone());
         let entry = self.history.current().cloned();
         self.scroll_restore = match how {
-            How::Traverse(_) => entry.as_ref().and_then(|e| e.scroll()),
+            How::Traverse(_) => entry.as_ref().and_then(|e| e.scroll()).cloned(),
             _ => None,
         };
         let site = start.site;
@@ -2149,6 +2194,7 @@ impl BrowserTab {
                     phase: WebPhase::Opening,
                     title: None,
                 });
+                self.zoom_web_view();
                 self.history.shown_on_web();
             }
             Err(e) => {
@@ -2427,9 +2473,9 @@ impl BrowserTab {
         self.notice = None;
     }
 
-    /// Where page `page` should scroll to after a back or forward, taken once. It is the place
+    /// Where the reader of page `page` is to be after a back or forward, taken once. It is the place
     /// of the page gone back to: while that one loads, the page shown meanwhile has none.
-    pub fn take_scroll_restore(&mut self, page: PageId) -> Option<ScrollAnchor> {
+    pub fn take_scroll_restore(&mut self, page: PageId) -> Option<LeftAt> {
         let meanwhile = self.runtime_tab().is_some_and(|t| {
             let t = t.borrow();
             !t.state().is_loaded() && t.state().shown() == Some(page)
@@ -2440,10 +2486,10 @@ impl BrowserTab {
         self.scroll_restore.take()
     }
 
-    /// Records where the shown document page is scrolled to, for back and forward. A page may
+    /// Records where the reader of the shown page is, for back and forward. A page may
     /// be drawn, and left, before its load reported back ([`BrowserTab::finished`]): its
     /// history entry takes it here then.
-    pub fn note_scroll(&mut self, page: PageId, anchor: ScrollAnchor) {
+    pub fn note_scroll(&mut self, page: PageId, at: LeftAt) {
         let Some(h) = self.runtime_tab().cloned() else {
             return;
         };
@@ -2453,7 +2499,7 @@ impl BrowserTab {
         {
             self.enter_page(&ctx, page, landed);
         }
-        self.history.note_scroll(ctx.tab, page, anchor);
+        self.history.note_scroll(ctx.tab, page, at);
     }
 
     /// Renders the page: what the page area shows. A panic closes the runtime tab (see the

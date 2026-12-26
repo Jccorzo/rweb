@@ -243,11 +243,12 @@ impl BrowserWindow {
     /// Tab `id` is about to leave what it shows, or to be closed: its history keeps where the page is
     /// scrolled to. Nothing leads back to a conversation.
     pub(super) fn before_leaving(&mut self, id: TabKey, cx: &Context<Self>) {
+        let frame = self.interactive_page(id);
         let Some(ui) = self.ui.get(&id) else { return };
         if let Some((_, page)) = ui.shown {
-            let anchor = ui.anchor(cx);
+            let at = ui.left_at(frame.as_ref(), cx);
             if let Some(tab) = self.tabs.tab_mut(id) {
-                tab.note_scroll(page, anchor);
+                tab.note_scroll(page, at);
             }
         }
     }

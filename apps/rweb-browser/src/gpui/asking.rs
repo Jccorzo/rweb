@@ -88,6 +88,7 @@ use crate::providers::ProviderId;
 use crate::synthesis::{ContextRefused, Selected};
 use crate::tab::{BrowserTab, shown_title};
 use crate::tabs::{Chip, ChipState, Has, NotLaunched};
+use crate::text_size::TextSize;
 use crate::web::TabKey;
 
 /// How high the footer of a conversation is at the least, in pixels: its field is in it, with the line that is
@@ -160,6 +161,15 @@ pub(super) struct Talk {
     left_at: ScrollAnchor,
     /// How large its square was then.
     square: (f32, f32),
+}
+
+impl Talk {
+    /// The place the reader is at was `was` and is `now`, though they did not move: the text has another size.
+    pub(super) fn laid_out_anew(&mut self, was: ScrollAnchor, now: ScrollAnchor) {
+        if self.left_at == was {
+            self.left_at = now;
+        }
+    }
 }
 
 /// The field for the next question of a conversation, and what the chips over it are drawn with.
@@ -1148,6 +1158,7 @@ impl BrowserWindow {
     pub(super) fn render_talk(&mut self, id: TabKey, cx: &mut Context<Self>) -> AnyElement {
         let square = self.layout.rects.get(&id);
         let square = square.map_or((0.0, 0.0), |rect| (rect.w, rect.h));
+        let size = self.text_size(id);
         let Some(ui) = self.ui.get_mut(&id) else {
             return div().into_any_element();
         };
@@ -1172,13 +1183,13 @@ impl BrowserWindow {
             document: document.clone(),
             view: self.with_offer(id, document.clone(), cx),
         };
-        let (w, h) = offer::MARK_PX;
+        let (w, h) = offer::mark_px(size);
         let mark = div().id("answer-goes-on").test_support();
         // On paper, as the page is.
         let mark = mark.w(px(w)).h(px(h)).bg(on_paper().faint);
         let mark = comes.then(|| OverText {
             document: document.clone(),
-            at: At::End,
+            at: At::End(size),
             content: mark.into_any_element(),
         });
         // What the view leaves empty is of the page all the same: only what it did not take comes here.
@@ -1728,8 +1739,8 @@ enum At {
         /// Where the button of the pointer was let go last, in the window.
         released: Option<gpui_kit::Point<Pixels>>,
     },
-    /// Behind the last letter, as [`offer::mark`] says.
-    End,
+    /// Behind the last letter of a text of this size, as [`offer::mark`] says.
+    End(TextSize),
 }
 
 impl OverText {
@@ -1760,8 +1771,8 @@ impl OverText {
     }
 
     /// Where the mark behind the last letter goes when the document is at `at`, while that letter is in view.
-    fn end(&self, at: gpui_kit::Point<Pixels>, cx: &mut App) -> Option<(f32, f32)> {
-        let (x, y) = (self.document).update(cx, |d, _| offer::mark(d.flow_mut()))?;
+    fn end(&self, at: gpui_kit::Point<Pixels>, size: TextSize, cx: &mut App) -> Option<(f32, f32)> {
+        let (x, y) = (self.document).update(cx, |d, _| offer::mark(d.flow_mut(), size))?;
         Some((f32::from(at.x) + x, f32::from(at.y) + y))
     }
 }
@@ -1829,7 +1840,7 @@ impl Element for OverText {
         // The document is before it, so it is laid out for this frame.
         let laid = window.layout_bounds(*content);
         let place = match self.at {
-            At::End => self.end(bounds.origin, cx),
+            At::End(size) => self.end(bounds.origin, size, cx),
             At::Selection { released } => {
                 let page = TileRect::new(
                     bounds.origin.x.into(),

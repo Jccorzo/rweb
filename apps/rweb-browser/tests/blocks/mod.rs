@@ -77,13 +77,15 @@ pub(super) fn module(route: &str, ops: &str) -> Vec<u8> {
     leb(&mut record, batch.len());
     record.extend_from_slice(&batch);
     let size = record.len();
+    // What it is given goes behind that.
+    let (pages, free) = (size / 0x1_0000 + 2, (size / 0x1_0000 + 1) * 0x1_0000);
     let record: String = record.iter().map(|b| format!("\\{b:02x}")).collect();
     let mut bytes = wat::parse_str(format!(
         r#"(module
   (import "rweb" "output" (func $output (param i32 i32)))
-  (memory (export "memory") 1)
+  (memory (export "memory") {pages})
   (data (i32.const 0) "{record}")
-  (func (export "rweb_alloc") (param i32) (result i32) (i32.const 32768))
+  (func (export "rweb_alloc") (param i32) (result i32) (i32.const {free}))
   (func (export "rweb_start") (param i32 i32) (result i32)
     (call $output (i32.const 0) (i32.const {size})) (i32.const 0))
   (func (export "rweb_input") (param i32 i32) (result i32) (i32.const 0)))"#

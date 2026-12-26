@@ -592,10 +592,10 @@ module or web view takes part.
 - The results of a search for a selected passage have its words in their address and in their text. So they are
   off limits while the square of the passage is locked, or one that its conversation was told of: their words go
   to no other search, and their text goes with no question. That holds for whatever the tab shows of the
-  search's site (`Tabs::is_off_limits`), back and forward too, until the user types a search of their own there;
-  and for the results for that passage in any other tab, of whatever search and however the user came there. The
-  search that was asked has the passage by then. A page of another site that was found with the words is not
-  locked for them.
+  search's site, or of one that the search led on to (`Tabs::is_off_limits`), back and forward too, until the
+  user types a search of their own there; and for the results for that passage in any other tab, of whatever
+  search and however the user came there. The search that was asked has the passage by then. A page of another
+  site that was found with the words is not locked for them.
 - Where a link leads can say what the square held. So another square that a link of a locked one opens in is
   locked too, before anything loads there (`Tabs::follow`).
 - In a conversation that the user locked itself they go on asking: its service said and heard all of it.

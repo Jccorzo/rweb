@@ -1,10 +1,11 @@
 //! The tabs of a window that were closed last, to be had again ([`ClosedTabs`]).
 //!
-//! What is kept of one is what the user would miss ([`Kept`]), whether it was locked, what it was told to
-//! leave out, and where it was. All that ran in it went when it was closed (its pages and their code, its
-//! web view, what it was allowed, an answer that was under way), so having it again is a new tab that
-//! loads its page as going back to that does ([`crate::tab::BrowserTab::reopen`]). A conversation is there
-//! as it was, and its service is asked nothing for it.
+//! What is kept of one is what the user would miss ([`Kept`]), how large its texts were, whether it was
+//! locked, what it was told to leave out, and where it was. All that ran in it went when it was closed (its
+//! pages and their code, its web view, what it was allowed, an answer that was under way), so having it
+//! again is a new tab that loads its page as going back to that does
+//! ([`crate::tab::BrowserTab::reopen`]). A conversation is there as it was, and its service is asked
+//! nothing for it.
 //!
 //! It is in memory only and goes with the window. Nothing reads it but what opens such a tab again
 //! ([`crate::tabs::Tabs::to_reopen`]): nothing is loaded for a tab that stays closed, and nothing of a
@@ -14,6 +15,7 @@ use std::collections::{BTreeSet, VecDeque};
 
 use crate::ai::AiConversation;
 use crate::history::History;
+use crate::text_size::TextSize;
 use crate::web::TabKey;
 
 /// The most closed tabs a window keeps (the oldest go first).
@@ -46,6 +48,8 @@ pub struct ClosedTab {
     pub tab: TabKey,
     /// What it had.
     pub kept: Kept,
+    /// How large its texts were.
+    pub text_size: TextSize,
     /// Whether it was locked.
     pub locked: bool,
     /// The squares it was told to leave out ([`crate::desks::TabMeta::muted_context`]).
@@ -125,6 +129,7 @@ mod tests {
         ClosedTab {
             tab: n as TabKey,
             kept: Kept::History(history),
+            text_size: TextSize::NORMAL.larger(),
             locked: n.is_multiple_of(2),
             leaves_out: BTreeSet::new(),
             desk: Some(n),

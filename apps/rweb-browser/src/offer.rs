@@ -13,6 +13,7 @@ use rweb_flow::shaper::Shaper;
 use rweb_flow::units::Rect;
 
 use crate::bsp::TileRect;
+use crate::text_size::TextSize;
 
 /// How far from the text they are, and from the edges of the page, in pixels. As far they are from where the
 /// button was let go at the least, for no hand is that still: so when that was on the text they are never
@@ -44,17 +45,24 @@ pub fn place(
     places.next()
 }
 
-/// How wide and how high the mark is at the end of a text that goes on, in pixels, and how far it is from that.
-pub const MARK_PX: (f32, f32) = (7.0, 16.0);
+/// How wide and how high the mark is at the end of a text that goes on, in pixels, and how far it is from that,
+/// where the text is as large as usual.
+const MARK_PX: (f32, f32) = (7.0, 16.0);
 const MARK_APART_PX: f32 = 2.0;
+
+/// How wide and how high it is behind a text of `size`: it is as large as that is.
+pub fn mark_px(size: TextSize) -> (f32, f32) {
+    let (w, h) = MARK_PX;
+    (size.length(w), size.length(h))
+}
 
 /// The most bytes of a text that are looked at to see where its last line begins. One that is longer than that
 /// is not seen as a whole anyway, and a text of many lines would be gone through in each frame.
 const MAX_LINE_BYTES: u32 = 4 * 1024;
 
-/// Where the top left corner of that mark goes in the view of `flow`: behind the last letter there. `None`
-/// while that is not in view. Nothing is laid out to find it.
-pub fn mark<S: Shaper>(flow: &mut Flow<S>) -> Option<(f32, f32)> {
+/// Where the top left corner of that mark goes in the view of `flow`, whose text is of `size`: behind the last
+/// letter there. `None` while that is not in view. Nothing is laid out to find it.
+pub fn mark<S: Shaper>(flow: &mut Flow<S>, size: TextSize) -> Option<(f32, f32)> {
     let blocks = &flow.index().blocks;
     // A line across the page, for one, has no letters.
     let block = blocks.iter().rposition(|b| !b.text.trim().is_empty())?;
@@ -83,7 +91,13 @@ pub fn mark<S: Shaper>(flow: &mut Flow<S>) -> Option<(f32, f32)> {
         (from.min(part.x), to.max(part.right()))
     });
     let line = Rect::new(ends.0, at.y, ends.1 - ends.0, at.h);
-    Some(mark_at(in_px(at), before.map(in_px), in_px(line), edge))
+    Some(mark_at(
+        in_px(at),
+        before.map(in_px),
+        in_px(line),
+        edge,
+        size,
+    ))
 }
 
 fn in_px(rect: Rect) -> TileRect {
@@ -96,9 +110,16 @@ fn in_px(rect: Rect) -> TileRect {
 /// is at no end of the line, a word is last there that is read the other way than the line: the mark goes
 /// where the line goes on, and over no letter. `before` is the letter before the last one. No line goes on past
 /// `edge`, the right one of its column, as far as it can be seen.
-fn mark_at(last: TileRect, before: Option<TileRect>, line: TileRect, edge: f32) -> (f32, f32) {
+fn mark_at(
+    last: TileRect,
+    before: Option<TileRect>,
+    line: TileRect,
+    edge: f32,
+    size: TextSize,
+) -> (f32, f32) {
     const SAME_PX: f32 = 0.5;
-    let (w, h) = MARK_PX;
+    let (w, h) = mark_px(size);
+    let apart = size.length(MARK_APART_PX);
     let end = line.x + line.w;
     let word_is_to_the_left = before.is_some_and(|before| last.x < before.x);
     let is_to_the_left = if last.x + last.w > end - SAME_PX {
@@ -109,8 +130,8 @@ fn mark_at(last: TileRect, before: Option<TileRect>, line: TileRect, edge: f32) 
         !word_is_to_the_left
     };
     let x = match is_to_the_left {
-        true => line.x - MARK_APART_PX - w,
-        false => end.min(edge) + MARK_APART_PX,
+        true => line.x - apart - w,
+        false => end.min(edge) + apart,
     };
     (x, last.y + (last.h - h) / 2.0)
 }
@@ -314,30 +335,37 @@ mod tests {
             let mut flow = text(vec![DocBlock::text("Before"), DocBlock::text(says)]);
             let top = flow.virtualizer().block_top(1).to_px();
             // In the middle of a line that is 24 pixels high.
-            assert_eq!(mark(&mut flow), Some((x, top + 4.0)), "{says}");
+            assert_eq!(
+                mark(&mut flow, TextSize::NORMAL),
+                Some((x, top + 4.0)),
+                "{says}"
+            );
         }
         // On the last line of several.
         let lines = "noon ".repeat(12);
         for (more, x) in [("", behind(9)), ("שלום", behind(14))] {
             let mut flow = text(vec![DocBlock::text(format!("{lines}{more}"))]);
-            assert_eq!(mark(&mut flow), Some((x, 28.0)), "{more}");
+            assert_eq!(mark(&mut flow, TextSize::NORMAL), Some((x, 28.0)), "{more}");
         }
         // A line across the page is no end of a text, and without a letter there is none.
         let mut flow = text(vec![DocBlock::text("At noon."), DocBlock::Rule]);
-        assert_eq!(mark(&mut flow), Some((behind(8), 4.0)));
-        assert_eq!(mark(&mut text(vec![DocBlock::Rule])), None);
-        assert_eq!(mark(&mut text(Vec::new())), None);
+        assert_eq!(mark(&mut flow, TextSize::NORMAL), Some((behind(8), 4.0)));
+        assert_eq!(
+            mark(&mut text(vec![DocBlock::Rule]), TextSize::NORMAL),
+            None
+        );
+        assert_eq!(mark(&mut text(Vec::new()), TextSize::NORMAL), None);
     }
 
     #[test]
     fn nothing_is_laid_out_to_find_the_end_of_a_text() {
         let mut flow = text(vec![DocBlock::text("noon"); 200]);
         let laid_out = flow.stats().blocks_laid_out;
-        assert_eq!(mark(&mut flow), None);
+        assert_eq!(mark(&mut flow, TextSize::NORMAL), None);
         assert_eq!(flow.stats().blocks_laid_out, laid_out);
         flow.scroll_to(flow.content_height());
         flow.prepare();
-        let (_, y) = mark(&mut flow).expect("it is in view");
+        let (_, y) = mark(&mut flow, TextSize::NORMAL).expect("it is in view");
         assert!((0.0..300.0).contains(&y), "{y}");
     }
 
@@ -345,7 +373,15 @@ mod tests {
     fn the_mark_is_where_its_line_goes_on() {
         let letter = |x| TileRect::new(x, 200.0, 8.0, 20.0);
         let line = |from: f32, to: f32| TileRect::new(from, 200.0, to - from, 20.0);
-        let at = |last, before, line| mark_at(letter(last), Some(letter(before)), line, 900.0);
+        let at = |last, before, line| {
+            mark_at(
+                letter(last),
+                Some(letter(before)),
+                line,
+                900.0,
+                TextSize::NORMAL,
+            )
+        };
         let (behind, before) = ((610.0, 202.0), (571.0, 202.0));
         let to_608 = line(580.0, 608.0);
         assert_eq!(at(600.0, 592.0, to_608), behind);
@@ -355,15 +391,38 @@ mod tests {
         assert_eq!(at(590.0, 598.0, to_608), behind);
         assert_eq!(at(590.0, 582.0, to_608), before);
         // One letter is all there is of it.
-        let one = mark_at(letter(600.0), None, line(600.0, 608.0), 900.0);
+        let one = mark_at(
+            letter(600.0),
+            None,
+            line(600.0, 608.0),
+            900.0,
+            TextSize::NORMAL,
+        );
         assert_eq!(one, behind);
         // The part of one that is longer than its column is wide is not seen past that.
         for last in [2000.0, 892.0] {
-            let long = mark_at(letter(last), None, line(580.0, last + 8.0), 900.0);
+            let long = mark_at(
+                letter(last),
+                None,
+                line(580.0, last + 8.0),
+                900.0,
+                TextSize::NORMAL,
+            );
             assert_eq!(long.0, 902.0);
         }
         // As the letters are high.
         let low = TileRect::new(0.0, 0.0, 8.0, 12.0);
-        assert_eq!(mark_at(low, None, low, 900.0).1, -2.0);
+        assert_eq!(mark_at(low, None, low, 900.0, TextSize::NORMAL).1, -2.0);
+        // Behind a text that is twice as large all of it is.
+        let twice = |rect: TileRect| {
+            let TileRect { x, y, w, h } = rect;
+            TileRect::new(2.0 * x, 2.0 * y, 2.0 * w, 2.0 * h)
+        };
+        let size = TextSize::of_percent(200).expect("a step");
+        for (last, before, at) in [(600.0, 592.0, behind), (580.0, 588.0, before)] {
+            let (last, before) = (twice(letter(last)), twice(letter(before)));
+            let large = mark_at(last, Some(before), twice(to_608), 1800.0, size);
+            assert_eq!(large, (2.0 * at.0, 2.0 * at.1));
+        }
     }
 }

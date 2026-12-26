@@ -14,6 +14,22 @@
 //! geometry off screen (hit testing during a drag, jumping to a find match, selection
 //! rectangles) lays it out on demand.
 //!
+//! # Another theme
+//!
+//! [`Flow::set_theme`] lays all text out anew: every block is estimated again, and the lines break
+//! elsewhere. The reader stays where they are. The first line in view, all of it, is what they are at: the
+//! line that has its first byte afterwards begins at the same height of the view, also in the middle of a
+//! long text. Where no line begins in the view, the one that goes on into it counts, and in a tall image
+//! the part of it that is at the top. A view that shows the top of the document goes on doing so.
+//!
+//! The line that has that byte may begin before it, so who read the place again each time would go up a
+//! little with every change. So it is held as it was first read while nothing moves the reader: several
+//! changes are one, and a theme that comes back shows what it showed. That is also so where the document
+//! has too little below the place or above it, and shows its end or its top instead.
+//!
+//! The selection, what find found and the link the keyboard is at are places in the text and stay what they
+//! are, and so do the sizes of the images. Nothing scrolls for them.
+//!
 //! # Document updates
 //!
 //! [`Flow::set_document`] compares block content hashes: the common prefix and suffix are kept
@@ -160,6 +176,40 @@ pub struct FindSummary {
     pub current: Option<usize>,
 }
 
+/// Where the reader is, to be there again in another theme.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Place {
+    /// The block it is in.
+    block: usize,
+    /// Where in that block.
+    spot: Spot,
+    /// How far below the top of the view that is to be.
+    y: Lu,
+    /// How far it was when it was put there. That is not `y` where the document ends or begins too soon.
+    put: Lu,
+}
+
+/// A place in a block, however that is laid out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Spot {
+    /// The top of the line that has this byte of the block's text.
+    Line(u32),
+    /// So much of a height, of so much in all.
+    Part(Lu, Lu),
+}
+
+impl Spot {
+    /// How far below the block's top it is.
+    fn y(self, layout: &BlockLayout) -> Lu {
+        match self {
+            Self::Line(byte) => text_at(layout, byte)
+                .and_then(|p| Some(p.y + line_with(p, byte)?.top))
+                .unwrap_or_default(),
+            Self::Part(part, of) => layout.height.scale(part.0, of.0),
+        }
+    }
+}
+
 /// The document view's state. See the module documentation.
 pub struct Flow<S: Shaper> {
     shaper: S,
@@ -179,6 +229,9 @@ pub struct Flow<S: Shaper> {
     finder: Finder,
     /// The link the keyboard is at.
     link: Option<DocLink>,
+    /// Where the reader was when the theme changed last. They still are if it is where it was put
+    /// ([`Flow::held`]).
+    place: Option<Place>,
     laid_out: u64,
 }
 
@@ -216,6 +269,7 @@ impl<S: Shaper> Flow<S> {
             selection: Selection::None,
             finder: Finder::new(),
             link: None,
+            place: None,
             laid_out: 0,
         }
     }
@@ -236,14 +290,18 @@ impl<S: Shaper> Flow<S> {
         &self.theme
     }
 
-    /// Changes the theme: fonts resolved again, every block estimated again.
+    /// Changes the theme, for other colours or another size of the text ([`Theme::scaled`]). The reader
+    /// stays where they are (see the module documentation). The theme there is already changes nothing.
     pub fn set_theme(&mut self, theme: Theme) {
+        if theme == self.theme {
+            return;
+        }
+        let place = self.reader();
         self.theme = theme;
         self.fonts = Fonts::resolve(&mut self.shaper, &self.theme);
-        let w = self.viewport_width;
-        self.viewport_width = Lu(-1);
-        self.set_viewport_width(w);
+        self.column = self.column_within(self.viewport_width);
         self.reestimate_all();
+        self.go_to(place);
     }
 
     /// The document.
@@ -447,15 +505,18 @@ impl<S: Shaper> Flow<S> {
             return;
         }
         self.viewport_width = width;
-        let pad = self.theme.page_padding.min(width / 2);
-        let mut column = (width - pad * 2).max(Lu::whole_px(1));
-        if let Some(max) = self.theme.max_content_width {
-            column = column.min(max);
-        }
+        let column = self.column_within(width);
         if column != self.column {
             self.column = column;
             self.reestimate_all();
         }
+    }
+
+    /// The width of the text in a view of `width`.
+    fn column_within(&self, width: Lu) -> Lu {
+        let pad = self.theme.page_padding.min(width / 2);
+        let room = (width - pad * 2).max(Lu::whole_px(1));
+        self.theme.max_content_width.map_or(room, |w| room.min(w))
     }
 
     fn reestimate_all(&mut self) {
@@ -505,6 +566,8 @@ impl<S: Shaper> Flow<S> {
 
     /// Scrolls to offset `y`.
     pub fn scroll_to(&mut self, y: Lu) {
+        // The reader goes there, also where that moves nothing.
+        self.place = None;
         self.virt.scroll_to(y);
     }
 
@@ -587,6 +650,80 @@ impl<S: Shaper> Flow<S> {
         l
     }
 
+    // --- Another theme -------------------------------------------------------------------
+
+    /// Where the reader is, before the theme changes: where they were held, or the first line in view.
+    /// `None` at the top of the document.
+    fn reader(&mut self) -> Option<Place> {
+        let held = self.held();
+        if held.is_some() || self.scroll_offset() == Lu::ZERO {
+            return held;
+        }
+        // What is in view has the height it has.
+        let ScrollAnchor { block, offset } = self.anchor();
+        self.reveal(block, offset, Lu::ZERO, ScrollAlign::Top);
+        let mut lines = Vec::new();
+        for block in self.visible_blocks() {
+            let layout = self.layout(block);
+            let top = self.virt.block_top(block) - self.scroll_offset();
+            // Of a view with no height at all, the line it begins with.
+            let view = -top..self.viewport_height().max(Lu(1)) - top;
+            for p in layout.paras.iter().filter(|p| self.is_read(block, p)) {
+                let seen = &p.lines.lines[lines_in(p, view.clone())];
+                lines.extend(seen.iter().map(|l| Place {
+                    block,
+                    spot: Spot::Line(p.base + l.bytes.start),
+                    y: top + p.y + l.top,
+                    put: top + p.y + l.top,
+                }));
+            }
+        }
+        // One that is cut only where none begins in the view. The cells of a row are beside each other.
+        let first = lines.into_iter().min_by_key(|line| (line.y < -CUT, line.y));
+        first.or_else(|| {
+            let ScrollAnchor { block, offset } = self.anchor();
+            Some(Place {
+                block,
+                spot: Spot::Part(offset, self.virt.tree().height(block)),
+                y: Lu::ZERO,
+                put: Lu::ZERO,
+            })
+        })
+    }
+
+    /// Whether `p` of `block` is text the reader reads: no list marker, and not the description of an
+    /// image, which the image is drawn over.
+    fn is_read(&self, block: usize, p: &ParaBox) -> bool {
+        let segment = p
+            .segment
+            .map(|s| self.index.blocks[block].segments[s as usize].kind);
+        segment.is_some_and(|kind| !matches!(kind, SegmentKind::ImageAlt { .. }))
+    }
+
+    /// Where the reader was when the theme changed last, while they still are.
+    fn held(&self) -> Option<Place> {
+        (self.place).filter(|place| self.y_of(place) == Some(place.put))
+    }
+
+    /// Brings the reader to `place`, and holds them there. What is in view then is laid out.
+    fn go_to(&mut self, place: Option<Place>) {
+        if let Some(Place { block, spot, y, .. }) = place {
+            let top = spot.y(&self.layout(block)) - y;
+            self.reveal(block, top, Lu::ZERO, ScrollAlign::Top);
+        }
+        self.place = place.and_then(|place| {
+            let put = self.y_of(&place)?;
+            Some(Place { put, ..place })
+        });
+    }
+
+    /// How far `place` is below the top of the view. `None` if its block is not laid out, as none is that is
+    /// far from the view.
+    fn y_of(&self, place: &Place) -> Option<Lu> {
+        let y = place.spot.y(self.layouts.get(&place.block)?);
+        Some(self.virt.block_top(place.block) + y - self.scroll_offset())
+    }
+
     // --- Painting -----------------------------------------------------------------------
 
     /// Paints the viewport: the retained layouts of the visible blocks (call
@@ -620,8 +757,9 @@ impl<S: Shaper> Flow<S> {
                 // Every ring first: what of one is within the link, where its lines touch, is
                 // covered by the ground of the other line.
                 let rects = block_rects(layout, link.range.clone());
-                let ring = |r: &Rect| r.grown(LINK_RING).within(page);
-                let ground = |r: &Rect| r.within(ring(r).grown(-LINK_RING));
+                let wide = self.theme.link_ring_width;
+                let ring = |r: &Rect| r.grown(wide).within(page);
+                let ground = |r: &Rect| r.within(ring(r).grown(-wide));
                 let colors = &self.theme.colors;
                 behind.extend(rects.iter().map(|r| (ring(r), colors.link_ring)));
                 behind.extend(rects.iter().map(|r| (ground(r), colors.link_ground)));
@@ -780,8 +918,7 @@ impl<S: Shaper> Flow<S> {
     pub fn line_rect(&mut self, pos: DocPos) -> Option<Rect> {
         self.index.blocks.get(pos.block)?;
         let layout = self.layout(pos.block);
-        let mut texts = layout.paras.iter().filter(|p| p.segment.is_some());
-        let p = texts.find(|p| (p.base..=p.base + p.shaped.text_len).contains(&pos.offset))?;
+        let p = text_at(&layout, pos.offset)?;
         let line = p.lines.line_of_offset(pos.offset - p.base);
         let l = p.lines.lines.get(line)?;
         let (x, y) = (p.x + p.line_x(line), p.y + l.top);
@@ -1157,9 +1294,7 @@ impl<S: Shaper> Flow<S> {
     /// Where the line with the letter at `at` begins in its block, and how high it is.
     fn line_at(&mut self, at: DocPos) -> (Lu, Lu) {
         let layout = self.layout(at.block);
-        let mut texts = layout.paras.iter().filter(|p| p.segment.is_some());
-        let of_text = texts.find(|p| (p.base..=p.base + p.shaped.text_len).contains(&at.offset));
-        of_text.map_or((Lu::ZERO, layout.height), |p| {
+        text_at(&layout, at.offset).map_or((Lu::ZERO, layout.height), |p| {
             // Where a line ends the letter there is the first of the next one.
             let lines = &p.lines.lines;
             let line = lines.partition_point(|l| l.bytes.end <= at.offset - p.base);
@@ -1179,19 +1314,21 @@ impl<S: Shaper> Flow<S> {
         // Each pass lays out at least one more block, so this ends; the viewport holds few.
         loop {
             self.virt.scroll_into_view(block, y, height, align);
-            let missing: Vec<usize> = self
-                .virt
-                .visible_blocks(Lu::ZERO)
-                .filter(|b| self.heights[*b] == BlockHeight::Estimated)
-                .collect();
-            if missing.is_empty() {
+            let view = self.visible_blocks();
+            // The nearest first: whether one further on is in view depends on how high those before it are.
+            let missing = view.filter(|b| self.heights[*b] == BlockHeight::Estimated);
+            let Some(next) = missing.min_by_key(|b| b.abs_diff(block)) else {
                 break;
-            }
-            for b in missing {
-                self.layout(b);
-            }
+            };
+            self.layout(next);
         }
     }
+}
+
+/// The paragraph that has the letter at byte `offset` of its block's text, or that ends there.
+fn text_at(layout: &BlockLayout, offset: u32) -> Option<&ParaBox> {
+    let mut texts = layout.paras.iter().filter(|p| p.segment.is_some());
+    texts.find(|p| (p.base..=p.base + p.shaped.text_len).contains(&offset))
 }
 
 /// Rectangles (block coordinates) covering bytes `range` of a block's text.
@@ -1254,9 +1391,6 @@ fn rect_on(p: &ParaBox, li: usize, (from, to): (Lu, Lu)) -> Option<Rect> {
 /// it. A touchpad scrolls by parts of a pixel.
 const CUT: Lu = Lu::whole_px(1);
 
-/// How far the ring around the link the keyboard is at goes beyond the text's rectangle.
-const LINK_RING: Lu = Lu::whole_px(2);
-
 /// The top of the first line of `p` that has some of bytes `range` of its block's text, and the
 /// bottom of the last (block coordinates).
 fn lines_extent(p: &ParaBox, range: &Range<u32>) -> (Lu, Lu) {
@@ -1285,6 +1419,13 @@ fn lines_in(p: &ParaBox, view: Range<Lu>) -> Range<usize> {
 pub(crate) fn line_below(p: &ParaBox, y: Lu) -> Option<&Line> {
     let lines = &p.lines.lines;
     lines.get(lines.partition_point(|l| p.y + l.top < y))
+}
+
+/// The line of `p` with byte `byte` of its block's text: the last one that begins there or before.
+pub(crate) fn line_with(p: &ParaBox, byte: u32) -> Option<&Line> {
+    let lines = &p.lines.lines;
+    let below = lines.partition_point(|l| p.base + l.bytes.start <= byte);
+    lines.get(below.checked_sub(1)?)
 }
 
 /// A part of a block's text that is marked.
@@ -1447,9 +1588,10 @@ fn paint_para(
         let baseline = top + p.y + l.top + l.baseline;
         for (run, r) in run_rects(p, li, |run| run.underline || run.strike) {
             let r = r.offset(cx, top);
-            let thick = Lu(64);
+            let thick = p.underline.width;
             if run.underline {
-                painter.quad(Rect::new(r.x, baseline + Lu(128), r.w, thick), run.color);
+                let y = baseline + p.underline.offset;
+                painter.quad(Rect::new(r.x, y, r.w, thick), run.color);
                 stats.quads += 1;
             }
             if run.strike {

@@ -1,7 +1,7 @@
 //! How much room the squares have: below the bar, above the devtools drawer, in a window of any size.
 
 use gpui_kit::{ScrollDelta, SharedString, point};
-use rweb_browser::desks::DockEdge;
+use rweb_browser::desks::{DockEdge, MobileStageMode};
 
 use super::*;
 
@@ -155,6 +155,51 @@ async fn the_find_row_is_at_the_end_and_can_be_closed_in_any_window(cx: &mut Tes
     h.frame(cx, |w, cx| w.click("find-close", cx));
     drawn(&h, cx);
     assert!(h.frame(cx, |w, _| w.try_find("find-bar").is_none()));
+}
+
+/// What was found is whole as long as the field can give way to it, and what of it there is no room for then is
+/// its end.
+#[gpui_kit::test]
+async fn the_field_of_find_gives_way_before_what_was_found_is_cut(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, _) = squares(cx, &server, &["/draft"]).await;
+    server.answer("/long", scripted::Answer::frames(&long_document("/long")));
+    beside(&h, cx, "/long").await;
+    let row = |h: &Harness, cx: &mut TestAppContext| {
+        h.frame(cx, |w, _| {
+            ["find-count", "find-said", "find-field", "find-close"].map(|id| w.find(id).bounds())
+        })
+    };
+    let mut cut = Vec::new();
+    for (mode, says) in [
+        (MobileStageMode::OneUp, "1 of 300"),
+        (MobileStageMode::TwoUpSplit, "1 of 300 hits · 1 square"),
+    ] {
+        stage(&h, cx, StageMove::SetMobileMode(mode));
+        for width in [700., 420., 375., 300., 260., 240.] {
+            resize(&h, cx, width, 700.);
+            h.update(cx, |w, cx| w.find_text("number", cx));
+            drawn(&h, cx);
+            let found = h.update(cx, |w, _| w.tabs().find_label());
+            assert_eq!(found, says);
+            let [count, said, field, close] = row(&h, cx);
+            assert!(said.left() >= count.left(), "{width}: {said:?} {count:?}");
+            assert!(count.right() <= field.left() && field.right() <= close.left());
+            assert!(close.right() <= px(width), "{width}");
+            let is_cut = said.right() > count.right() + px(0.5);
+            if is_cut {
+                assert_eq!(field.size.width, px(60.), "{width}");
+            } else {
+                // It stands right before the field.
+                assert!((count.right() - said.right()).abs() < px(1.), "{width}");
+            }
+            cut.push((width, is_cut));
+        }
+    }
+    let of_one = &cut[..6];
+    assert!(of_one.iter().all(|(_, is_cut)| !is_cut), "{of_one:?}");
+    let of_two: Vec<bool> = cut[6..].iter().map(|(_, is_cut)| *is_cut).collect();
+    assert!(!of_two[2] && of_two[5], "{of_two:?}");
 }
 
 /// The rows above a page keep their height, and the drawer gives way: what is asked can be answered.
