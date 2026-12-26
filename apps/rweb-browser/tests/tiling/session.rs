@@ -570,7 +570,8 @@ async fn a_tab_that_waits_loads_once_whatever_brings_it_on_screen(test: &mut Tes
         rest(&h, cx);
         assert!(desks(&h, cx).is_on_screen(waits), "{what}");
         assert_eq!(place_of(&h, cx, waits), at(40, 5), "{what}");
-        // And it stays what it is, wherever it goes.
+        // And it stays what it is, wherever it goes. The only tab of a desk would not leave the stage.
+        stage(&h, cx, StageMove::Open { beside: None });
         for mv in [
             StageMove::DockToBar(waits),
             StageMove::Solo(waits),
