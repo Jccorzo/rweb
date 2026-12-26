@@ -807,13 +807,15 @@ nothing on it, unless it was in front.
   wherever they are. Where the search is one of the user's own that is not there any more, it goes for the
   pages at those very addresses, until it is there again.
 - **A window with nothing** but an empty tab has [the composer](#the-composer), as on a first start.
-- **With an address**, that one page shows alone, and nothing is kept of that window. What was kept before
-  stays as it is, for the next start without one. The same holds of a smoke run.
+- **With an address**, that one page shows alone, and nothing is kept of what is open in that window. What was
+  kept before stays as it is, for the next start without one. The same holds of a smoke run.
 - **Two browsers at once.** The first that is started without an address has the tabs. A second one starts
   with an empty window, keeps nothing, and says so on the standard error. It waits up to a second before
   that, for the first one may just be ending: a browser that is quit and started again at once has its tabs.
 - **To start with an empty window**, remove `session.json` ([below](#storage)) while the browser is not
   running.
+- **An address that does something** when it is asked for, or that is good once, as a link from a mail can be,
+  is asked for again like any other when its square is on screen at a start.
 
 A start takes no longer for the tabs that wait: they are a history and a title, and no page.
 
@@ -981,8 +983,8 @@ Below the question is what becomes of the tabs (`quitting::afterwards`):
 - "They open again the next time you start rweb.", as [the next start](#starting) has them, and how many
   conversations lose their answers: "2 conversations lose their answers.". Where some cannot be kept it says
   how many are: "Only 5 of them open again the next time you start rweb.";
-- "They are closed for good." of a window that keeps nothing, because it was started with an address, or
-  while another browser had the tabs;
+- "They are closed for good." of a window that keeps nothing: it was started with an address, or while another
+  browser had the tabs, or the file with them could not be had or was [left as it is](#storage);
 - "They may not open again: what is open could not be saved." while the file cannot be written. It is written
   as the question comes up, so that this is known.
 
@@ -998,7 +1000,8 @@ Below the question is what becomes of the tabs (`quitting::afterwards`):
 Nothing is asked when the platform ends the program by itself: "Quit" in the Dock's menu on macOS, the end of
 the user's session there and on Windows. GPUI tells of that only once it is decided. What the
 [browser keeps](#storage) is written then too. Of a signal that ends the process nothing is told, and what
-changed in the last two seconds before one is not kept.
+changed in the last two seconds before one is not kept, nor a title that changed in the last quarter of a
+minute.
 
 ## Desks and the stage
 
@@ -1928,10 +1931,11 @@ start](#starting) shows:
 - of a conversation the service, the first question, in the user's words, and of which tabs it was told. One
   that was told of a [locked](#desks-and-the-stage) tab is not there at all.
 
-Nothing else is in it: no answer, no text of a page, no other question, nothing that was typed and not sent,
-no cookie, no key. An address is there as it is, with its query. That can hold what signs somebody in, and
-has what was looked for: a passage that was selected and looked for stands, word for word, in the address of
-its results. A locked tab is there as any other ([`SECURITY.md`](SECURITY.md#what-was-open)).
+Nothing else is in it: no answer, no other text of a page, no other question, nothing that was typed and not
+asked, no cookie, no key. A question that waits for the key of its service was asked, and is there. An
+address is there as it is, with its query. That can hold what signs somebody in, and has what was looked
+for: a passage that was selected and looked for stands, word for word, in the address of its results. A
+locked tab is there as any other ([`SECURITY.md`](SECURITY.md#what-was-open)).
 
 - **Writing.** As the other file: a new one takes its place, for this user alone, about two seconds after a
   change and when the browser quits, and never on the thread that draws the window but then. A change is the
@@ -1954,7 +1958,10 @@ its results. A locked tab is there as any other ([`SECURITY.md`](SECURITY.md#wha
   the system lets go when the browser ends, however it does. That file stays. Where it was removed meanwhile
   a browser has the lock of the one that is there before it writes. If another browser has that, it writes
   nothing and says so, and the question before it quits says that the tabs may not open again.
-- A browser that is started with an address and a smoke run read and write neither of the two.
+- A browser that is started with an address and a smoke run read and write neither `session.json` nor
+  `session.lock`.
+- A browser that was stopped as it wrote leaves its new file (`session.json.<number>.new`), which says as much
+  as the other. The next one that has the lock removes it as it starts.
 - To start with an empty window, remove `session.json` while the browser is not running.
 
 The window can be no smaller than 440 by 300 pixels: the header of one square alone has its address and the

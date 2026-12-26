@@ -152,7 +152,7 @@ pub(crate) fn replace_stamped(path: &Path, text: &[u8]) -> io::Result<Stamp> {
     let new = folder.join(new);
     let done = write_new(&new, text).and_then(|stamp| fs::rename(&new, path).map(|()| stamp));
     match &done {
-        Ok(_) => remove_left(folder, name),
+        Ok(_) => remove_new(folder, name, |age| age.is_some_and(|age| age > LEFT_AFTER)),
         Err(_) => {
             let _ = fs::remove_file(&new);
         }
@@ -169,16 +169,24 @@ fn is_new_for(name: &OsStr, called: &OsStr) -> bool {
     number.is_some_and(|number| number.len() == 16 && number.iter().all(u8::is_ascii_hexdigit))
 }
 
-/// Removes the new files for the one called `name` that were left in `folder` by browsers that were
-/// stopped as they wrote. The folder may be one of the user's own, where a link leads.
-fn remove_left(folder: &Path, name: &OsStr) {
+/// Removes what browsers that were stopped as they wrote left beside the file at `path`, however new that is.
+/// For one that knows that nobody else writes the file now.
+pub(crate) fn remove_left(path: &Path) {
+    if let (Some(folder), Some(name)) = (path.parent(), path.file_name()) {
+        remove_new(folder, name, |_| true);
+    }
+}
+
+/// Removes the new files for the one called `name` that were left in `folder`: those of which `is_left` says
+/// so by their age, if that is known. The folder may be one of the user's own, where a link leads.
+fn remove_new(folder: &Path, name: &OsStr, is_left: impl Fn(Option<Duration>) -> bool) {
     for left in fs::read_dir(folder).into_iter().flatten().take(MOST_NAMES) {
         let Some(left) = left.ok().filter(|left| is_new_for(name, &left.file_name())) else {
             continue;
         };
         let written = left.metadata().and_then(|about| about.modified());
         let age = written.ok().and_then(|written| written.elapsed().ok());
-        if age.is_some_and(|age| age > LEFT_AFTER) {
+        if is_left(age) {
             let _ = fs::remove_file(left.path());
         }
     }

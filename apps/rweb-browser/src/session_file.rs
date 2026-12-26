@@ -4,7 +4,8 @@
 //! [`SessionFile`] reads it once, before there is a window, and writes it when something else is to be kept
 //! than it has. A new file takes the place of the old one, so it is whole at any time, and only the user may
 //! read it. When something removed or replaced the file that this browser read or wrote last, what it is to
-//! say is written once more, at the latest when the browser quits.
+//! say is written once more, at the latest when the browser quits. What a browser that was stopped as it
+//! wrote left beside it, which says as much as the file, is removed by the next one that has the lock.
 //!
 //! One browser at a time has it, for two would write over each other: it holds the lock of [`LOCK`] beside
 //! it for as long as it runs, however it ends. Another one that is started meanwhile starts without what is
@@ -24,7 +25,7 @@ use std::time::Duration;
 
 use crate::data_file::{
     Stamp, Unreadable, is_at, is_there, leads_nowhere, lock, make_folder, read_stamped,
-    replace_stamped,
+    remove_left, replace_stamped,
 };
 use crate::desks::Described;
 use crate::session::{MOST_BYTES, Unread, fitting, from_text, to_text};
@@ -171,6 +172,8 @@ impl SessionFile {
                 ));
             }
         };
+        // Who has the lock is the only one that writes.
+        remove_left(&path);
         let keeps_none = |why: String| {
             without(format!(
                 "{} is left as it is, so rweb starts without the tabs of the last time and keeps none: \
@@ -871,27 +874,37 @@ mod tests {
     }
 
     #[test]
-    fn what_a_browser_left_that_was_stopped_as_it_wrote_goes_after_a_while() {
-        let folder = Folder::new("left").with("");
+    fn what_a_browser_left_that_was_stopped_as_it_wrote_goes_with_the_next_start() {
+        let folder = Folder::new("left").with(to_text(&at(1)));
         let day = Duration::from_secs(24 * 60 * 60);
-        for (name, age) in [
-            ("session.json.0123456789abcdef.new", day * 2),
-            ("session.json.1123456789abcdef.new", day / 2),
-            ("window.json.2123456789abcdef.new", day * 2),
-        ] {
+        let (new, old) = (
+            "session.json.0123456789abcdef.new",
+            "session.json.1123456789abcdef.new",
+        );
+        let other = "window.json.2123456789abcdef.new";
+        let leave = |name, age| {
             let left = File::create(folder.data().join(name)).unwrap();
             left.set_modified(SystemTime::now() - age).unwrap();
-        }
-        let file = SessionFile::open(&folder.data()).file.unwrap();
-        file.keep(at(1));
+        };
+        leave(new, Duration::ZERO);
+        leave(old, day * 2);
+        leave(other, day * 2);
+        let file = open(&folder);
+        assert_eq!(folder.names(), [FILE, LOCK, other]);
+        // One that has no lock leaves alone what the other one may be writing.
+        leave(new, Duration::ZERO);
+        folder.keeps_none("Another rweb");
+        assert_eq!(folder.names(), [FILE, new, LOCK, other]);
+        // One that is there while the file is written goes once it is old.
+        leave(old, day * 2);
+        file.keep(at(2));
         assert_eq!(file.write(), None);
-        let stay = [
-            FILE,
-            "session.json.1123456789abcdef.new",
-            LOCK,
-            "window.json.2123456789abcdef.new",
-        ];
-        assert_eq!(folder.names(), stay);
+        assert_eq!(folder.names(), [FILE, new, LOCK, other]);
+        // It goes too where the file itself is left as it is.
+        drop(file);
+        fs::write(folder.file(), r#"{"version":2}"#).unwrap();
+        folder.keeps_none("version");
+        assert_eq!(folder.names(), [FILE, LOCK, other]);
     }
 
     #[cfg(unix)]

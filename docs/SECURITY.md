@@ -466,27 +466,35 @@ The browser keeps which tabs are open in a file of its data folder, `session.jso
 tabs. **It tells where the user was**: the addresses of the histories of all open tabs, whole, with their
 queries. An address can hold what signs somebody in, as a link from a mail does, or what was looked for. **A
 passage that was selected in a page and looked for is in the address of its results, word for word**, also
-when that page is locked. The file has what the page of each tab calls itself, which is its title or its first
-heading and can name the user, and the first question of each conversation with an AI service, in clear, as it
-was typed. A locked tab is in it as
-any other: the lock keeps a square from services, not from this disk. A conversation that was told of a locked
-tab is not in it, for its question can say what that tab does. The file has no answer of a service, no other
-text of a page, no later question, nothing typed and not sent, no cookie and no key.
+when that page is locked. The file has what the page of each tab calls itself, which is its title or its
+first heading and can name the user, and the first question of each conversation with an AI service, in
+clear, as it was typed. A locked tab is in it as any other: the lock keeps a square from services, not from
+this disk. A conversation that was told of a locked tab is not in it, for its question can say what that tab
+does. The file has no answer of a service, no other text of a page, no later question, nothing typed and not
+asked, no cookie and no key. A question that waits for the key of its service is in it, though nobody was
+sent it.
 
 - **Who can read it.** On Unix the user alone: the file is made so each time it is written, whatever it was
-  before, and so is a new one beside it that a browser left which was stopped as it wrote (removed after a
-  day). It is not encrypted: whoever has the user's account, their disk or a copy of it can read it, and so
-  can the user's other programs. Where the user has it as a link to a file on another disk, which may be an
-  encrypted one, and that is not there, nothing is written in its place. Nothing of it goes anywhere by
-  itself. A tab that is closed is out of the file with the next time it is written, about two seconds later,
-  but what a disk or a backup holds of the file before is not wiped.
+  before, and so is a new one beside it (`session.json.<number>.new`) that a browser left which was stopped
+  as it wrote. That says as much, and the next browser that has the lock removes it as it starts. It is not
+  encrypted: whoever has the user's account, their disk or a copy of it can read it, and so can the user's
+  other programs. Where the user has it as a link to a file on another disk, which may be an encrypted one,
+  and that is not there, nothing is written in its place. The file goes nowhere; what is asked for of the
+  addresses in it is said below. A tab that is closed is out of the file with the next time it is written,
+  about two seconds later, but what a disk or a backup holds of the file before is not wiped.
 - **What is not there again.** Cookies are never written, so a page behind a sign-in asks for that again,
   and whoever takes the file has no session of the user's but what an address holds. (On macOS a web view
   keeps a store of its own, unless `--web-ephemeral` is given.) Where a site leads elsewhere for that, the
-  header says where that is, as for any page. The address the tab was left at is kept beside it, and is
-  asked for once more when the user reloads or comes back.
-- **To leave nothing.** A browser that was started with an address keeps nothing of what it shows and does
-  not touch the file. Without one, close the tabs before quitting, or remove the file.
+  header says where that is, as for any page. The address the tab was left at is kept beside it with its
+  title, for as many starts as that goes on, and is asked for once more when the user reloads or comes back.
+- **What a title says.** Of the page each tab is at, not of the others in its history, one line of at most 200
+  bytes, without what does not show or turns text round. It is there also of a locked tab and of a page behind
+  a sign-in, and a page that changes its heading changes it.
+- **To leave nothing in it.** A browser that was started with an address writes nothing of what it shows to the
+  file, and does not touch it. Without one, close the tabs before quitting, or remove `session.json` and any
+  new file beside it while the browser is not running: one that runs writes it again. What else is on the disk
+  stays all the same: the modules of the interactive pages (above), how the window was left, and what a web
+  view on macOS keeps.
 - **Reading it.** No page can write it, but other programs of the user's can, so it is read as anything may
   stand in it: only a regular file, at most 4 MiB, of a version the browser knows, each number in its range,
   at most nine desks and 1000 tabs, a tree of at most four squares, and an address only if it is one the
@@ -496,9 +504,11 @@ text of a page, no later question, nothing typed and not sent, no cookie and no 
   allows a page anything, and a question in it is not sent: it stands in a field until the user presses Enter.
   At worst the window opens with tabs that whoever wrote the file chose. Each of them shows its address as any
   does, and its header says that a connection is protected only once its site answered in this run.
-- **What a start tells.** The sites of the squares on screen are asked for their pages, without the cookies
-  of the last time, and no other: a tab in the bar or on another desk is asked for when it is first shown,
-  and nothing is connected to ahead for one only an earlier run was at. No AI service is asked anything.
+- **What a start tells.** The sites of the squares on screen are asked for their pages, each at its whole
+  address, without the cookies of the last time. That is so too of an address that is good once or does
+  something when it is asked for. No other site is asked: a tab in the bar or on another desk is asked for
+  when it is first shown, and nothing is connected to ahead for one only an earlier run was at. No AI
+  service is asked anything.
 - **What was to go to nobody.** The lock of a tab is in the file, and so is what has text of which tabs: each
   page that is the results of a search for a passage, and each conversation. The next start keeps these from
   services as this one did, with the tabs that are locked, and with one that the user locks later. What else

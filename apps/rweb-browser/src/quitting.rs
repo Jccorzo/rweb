@@ -30,7 +30,8 @@ pub fn question(tabs: &Tabs) -> String {
 /// What the browser keeps of its tabs when it quits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Keeps {
-    /// Nothing: it was started for one page, or another browser has the tabs that are kept.
+    /// Nothing: it was started for one page, another browser has the tabs that are kept, or the file with these
+    /// is left as it is ([`crate::session_file`]).
     Nothing,
     /// It would, but it could not write that when it tried last.
     Failing,
