@@ -8,8 +8,8 @@
 //! and page (while that page lives) and the document's scroll anchor when the page was left,
 //! or a web surface and its scroll offset. Going back to a document puts the reader where they
 //! were, also when its texts have another size since ([`LeftAt`]); going back to an HTML page opens a
-//! surface scrolled where it was. Which engine shows
-//! an entry is decided again on every visit (the server may have changed what it serves).
+//! surface scrolled where it was. Which engine shows an entry is decided again on every visit (the server may
+//! have changed what it serves).
 
 use std::rc::Rc;
 

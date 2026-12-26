@@ -32,8 +32,8 @@
 //!
 //! All of it is as large as the texts of the tab are ([`TextSize`]). What the page says of a length is that
 //! already ([`crate::page::Draw::at`], which `Page::draw` goes through), and what the browser adds goes
-//! through `Page::px` and `Page::line`. The browser's own components take the lengths they have from the
-//! window's rem size, which the element around the page sets ([`super::text_size::Larger`]).
+//! through `Page::px` and `Page::line`. The toolkit's controls take most of theirs from the window's rem size,
+//! which the element around the page sets (`text_size::Larger`).
 //!
 //! What can be clicked can be reached with Tab, in tree order, and pressed with Enter or
 //! Space; disabled controls are skipped.
