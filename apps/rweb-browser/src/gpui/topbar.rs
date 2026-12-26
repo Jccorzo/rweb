@@ -18,13 +18,14 @@ use gpui_kit::prelude::*;
 use gpui_kit::{
     AccessibleAction, AnyElement, App, Bounds, BoxShadow, ClickEvent, Context, FontWeight, Hsla,
     Orientation, Pixels, Point, Rgba, Role, ScrollHandle, SharedString, TestSupportExt as _,
-    Window, canvas, div, fill, linear_color_stop, linear_gradient, point, px, rgba, size,
+    Window, canvas, div, px, rgba,
 };
 
 use super::BrowserWindow;
 use super::gestures::{Handle, grabs};
 use super::theme::{
-    BAR_PX, Colors, Icon, RAIL_PX, chrome_button, does, icon, of_chrome, plain_sign, sign_button,
+    BAR_PX, Colors, Icon, RAIL_PX, chrome_button, does, fades, icon, of_chrome, plain_sign,
+    sign_button,
 };
 use crate::bsp::TileRect;
 use crate::desks::{DockEdge, MobileStageMode, StageMove};
@@ -46,9 +47,6 @@ const PILL_ROOMY_PX: f32 = 110.0;
 /// pixels.
 const ROW_GAP_PX: f32 = 6.0;
 const ROW_PAD_PX: f32 = 2.0;
-
-/// How wide the fade is at an end of the row that hides something, in pixels.
-const FADE_PX: f32 = 24.0;
 
 /// How large the place of a site's icon is, in pixels.
 pub(super) const ICON_PX: f32 = 16.0;
@@ -249,7 +247,11 @@ impl BrowserWindow {
                     .min_w_0()
                     .max_w(px(most))
                     .child(row.w_full().flex_row().overflow_x_scroll())
-                    .child(fades(self.bar_scroll.clone(), colors))
+                    .child(fades(
+                        self.bar_scroll.clone(),
+                        colors.chrome,
+                        px(ROW_PAD_PX + 1.),
+                    ))
                     .into_any_element(),
                 line.left_0().right_0().h(px(1.)),
             ),
@@ -836,35 +838,6 @@ fn says(what: Meanwhile) -> &'static str {
         Meanwhile::Loads => "Loading",
         Meanwhile::Done => "Loaded since you saw it",
     }
-}
-
-/// What lies over the ends of a row of pills, scrolled with `scroll`, that hide something: they fade into the
-/// bar there.
-fn fades(scroll: ScrollHandle, colors: Colors) -> impl IntoElement {
-    let paint = move |row: Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
-        let (offset, most) = (scroll.offset().x, scroll.max_offset().x);
-        let clear = Rgba {
-            a: 0.,
-            ..colors.chrome
-        };
-        let width = px(FADE_PX).min(row.size.width);
-        let mut fade = |from: Pixels, angle: f32| {
-            let at = Bounds::new(point(from, row.top()), size(width, row.size.height));
-            let [whole, clear] =
-                [(colors.chrome, 0.), (clear, 1.)].map(|(color, at)| linear_color_stop(color, at));
-            window.paint_quad(fill(at, linear_gradient(angle, whole, clear)));
-        };
-        // Nothing is hidden where only the room around the pills is.
-        let around = px(ROW_PAD_PX + 1.);
-        if -offset > around {
-            fade(row.left(), 90.);
-        }
-        if most + offset > around {
-            fade(row.right() - width, 270.);
-        }
-    };
-    let fades = canvas(|_, _, _| (), paint);
-    fades.absolute().top_0().left_0().size_full()
 }
 
 /// The line around a pill the keyboard has, at some distance: on the ground of one that is on screen

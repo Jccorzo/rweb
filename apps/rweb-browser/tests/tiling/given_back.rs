@@ -241,6 +241,63 @@ async fn the_page_has_the_keyboard_after_a_button_that_goes_with_its_press(
     press_at(&h, cx, at.center());
     assert!(!is_drawn(&h, cx, "notice-dismiss"));
     assert_eq!(ring_now(&h, cx), "url");
+    // But where that is on the button itself it goes with it, however it was pressed.
+    h.update(cx, |w, cx| {
+        w.active_mut().set_notice("The site was updated.".into());
+        cx.notify();
+    });
+    for _ in 0..10 {
+        if ring(&h, cx) == "notice-dismiss" {
+            break;
+        }
+        h.press(cx, "tab", 1);
+    }
+    assert_eq!(ring(&h, cx), "notice-dismiss");
+    let at = in_square(&h, cx, page, |s, _| s.find("notice-dismiss").bounds());
+    press_at(&h, cx, at.center());
+    assert!(!is_drawn(&h, cx, "notice-dismiss"));
+    assert_eq!(field_with_focus(&h, cx), field);
+}
+
+/// And so has the web view of an HTML page.
+#[gpui_kit::test]
+async fn a_web_view_has_the_keyboard_after_a_notice_is_taken_away(cx: &mut TestAppContext) {
+    let (h, views) = html_squares(cx).await;
+    let (_, view) = &views[1];
+    for key in ["enter", "space"] {
+        h.update(cx, |w, cx| {
+            w.active_mut().set_notice("It did not open.".into());
+            cx.notify();
+        });
+        h.press(cx, "f6", 1);
+        while ring(&h, cx) != "notice-dismiss" {
+            h.press(cx, "tab", 1);
+        }
+        view.take_calls();
+        h.press(cx, key, 1);
+        assert!(!is_drawn(&h, cx, "notice-dismiss"));
+        assert!(view.take_calls().contains(&Call::Focus), "{key}");
+    }
+    // An address that is half typed has it before that.
+    h.update(cx, |w, cx| {
+        w.active_mut().set_notice("It did not open.".into());
+        cx.notify();
+    });
+    h.press(cx, "secondary-l", 1);
+    h.types(cx, "x");
+    while ring(&h, cx) != "notice-dismiss" {
+        h.press(cx, "tab", 1);
+    }
+    let typed = |h: &Harness, cx: &mut TestAppContext| {
+        h.update(cx, |w, _| w.active().typing().text().map(str::to_owned))
+    };
+    if typed(&h, cx).is_some() {
+        view.take_calls();
+        h.press(cx, "enter", 1);
+        assert!(!view.take_calls().contains(&Call::Focus));
+        assert_eq!(ring(&h, cx), "url-field");
+        assert_eq!(typed(&h, cx).as_deref(), Some("x"));
+    }
 }
 
 /// Its page is an HTML one, and the overlay takes the keyboard from its web view.

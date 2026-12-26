@@ -10,8 +10,8 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::Input;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, Div, FontWeight, HighlightStyle, Point, Rgba, Role,
-    SharedString, StyledText, TestSupportExt as _, Window, canvas, div, px,
+    AnyElement, App, ClickEvent, Context, Div, FocusHandle, FontWeight, HighlightStyle, Point,
+    Rgba, Role, SharedString, StyledText, TestSupportExt as _, Window, canvas, div, px,
 };
 use rweb_3d::gpui::{ModelSource, Scene3dView};
 use rweb_runtime::TabId;
@@ -40,6 +40,16 @@ use crate::web::{TabKey, WebSurfaces};
 /// How much paper there is around an interactive page, in pixels.
 pub(super) const PAGE_PAD_PX: f32 = 8.0;
 
+/// What has the focus while a button of the browser's in a square does, which goes with its press: `key` says
+/// which one it is.
+fn kept_focus(key: (TabKey, SharedString), window: &mut Window, cx: &mut App) -> FocusHandle {
+    let key = SharedString::from(format!("focus-{}-{}", key.0, key.1));
+    let kept = window.use_keyed_state(key, cx, |_, cx| {
+        cx.focus_handle().tab_index(1).tab_stop(true)
+    });
+    kept.read(cx).clone()
+}
+
 impl BrowserWindow {
     /// What the page area of tab `id` shows. The active one takes the focus, if it is to be given.
     pub(super) fn render_page(
@@ -66,7 +76,11 @@ impl BrowserWindow {
         let view = tab.render_after(drawn);
         // Drawing may have changed it.
         let (revision, generation) = (tab.revision(), tab.generation());
-        let loads = matches!(tab.load_state(), LoadState::Loading { .. });
+        let state = tab.load_state();
+        let loads = matches!(state, LoadState::Loading { .. });
+        // One of another address is there still, for that of the tab failed.
+        let last_good = matches!(state, LoadState::Failed { last_good, .. } if last_good)
+            && !tab.shows_its_page();
         let lives_in = tab.loads_in();
         // The page's context: a running guest's, or the runtime tab's.
         let runtime_ctx = tab.page_context();
@@ -79,9 +93,10 @@ impl BrowserWindow {
             work.page_left();
         }
         // What stands there instead of a page is another thing once it is of another kind, or of another
-        // navigation. While nothing came of a load that is what was there before it. Whether one page is
-        // the same as another is told below.
-        let instead = (!shows_page).then(|| (discriminant(&view), generation));
+        // navigation. While nothing came of a load that is what was there before it. The last good page is
+        // one of these, unless it is the one of this address: whose rest did not come, or whose program
+        // stopped. Whether one page is the same as another is told below.
+        let instead = (!shows_page || last_good).then(|| (discriminant(&view), generation));
         let nothing_yet = loads && matches!(view, PageView::Blank);
         let is_other = self.ui.get_mut(&id).is_some_and(|ui| {
             // Of one from another site nothing is left, whether something came of it or not.
@@ -878,7 +893,12 @@ impl BrowserWindow {
     }
 
     /// The permissions the page of tab `id` has, if there are any, each with a button that takes it away.
-    pub(super) fn render_grants(&self, id: TabKey, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_grants(
+        &self,
+        id: TabKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let colors = self.colors();
         let tab = self.tabs.tab(id)?;
         let grants = tab.grants();
@@ -896,13 +916,16 @@ impl BrowserWindow {
             let about = SharedString::from(format!("{origin} can {ask}"));
             let origin = origin.clone();
             let stop = SharedString::from(format!("pill-{i}"));
-            let stop = word_button(stop, "Stop allowing", colors).aria_description(says.clone());
+            let focus = kept_focus((id, about.clone()), window, cx);
+            let stop = word_button(stop, "Stop allowing", colors)
+                .track_focus(&focus)
+                .aria_description(says.clone());
             let stop = does(
                 stop,
-                cx.listener(move |this, click: &ClickEvent, _, cx| {
+                cx.listener(move |this, click: &ClickEvent, window, cx| {
                     if !goes_on(click) {
                         this.revoke(&origin, &ask, cx);
-                        this.goes_with(click);
+                        this.goes_with(&focus, window);
                     }
                 }),
             );
@@ -918,6 +941,7 @@ impl BrowserWindow {
                 .child(text)
                 .child(stop)
         });
+        let grants: Vec<_> = grants.collect();
         Some(gives_way(
             row_below(colors.chrome, colors.line)
                 .on_any_mouse_down(cx.listener(|w, _, window, cx| w.chrome_pressed(window, cx)))
@@ -952,17 +976,29 @@ impl BrowserWindow {
         ))
     }
 
-    /// The button of this `click` goes with it: who pressed it with a key, and so had the focus on it, goes on
-    /// where they were in the page.
-    fn goes_with(&mut self, click: &ClickEvent) {
-        self.refocus |= matches!(click, ClickEvent::Keyboard(_));
+    /// The button that has this `focus` goes with a press of it. Who has the keyboard on it, however they
+    /// pressed it, goes on where they were in the page, and else the focus stays where it is.
+    fn goes_with(&mut self, focus: &FocusHandle, window: &Window) {
+        if focus.is_focused(window) {
+            self.refocus = true;
+            // An address that is half typed has it before the page.
+            if !self.active().typing().is_text() {
+                self.hand_to_web_view();
+            }
+        }
     }
 
     /// What the browser has to say to the user of tab `id`, if anything: a few lines at most, however
     /// much a page or its server had a say in it, and from their beginning, which is the browser's.
-    pub(super) fn render_notice(&self, id: TabKey, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_notice(
+        &self,
+        id: TabKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let colors = self.colors();
         let notice = SharedString::from(said_in_a_row(self.tabs.tab(id)?.notice()?));
+        let focus = kept_focus((id, "dismiss".into()), window, cx);
         Some(gives_way(
             row_below(colors.raised, colors.line)
                 .id("notice")
@@ -984,12 +1020,12 @@ impl BrowserWindow {
                         .child(notice),
                 )
                 .child(does(
-                    sign_button("notice-dismiss", "×", "Dismiss", colors),
-                    cx.listener(move |this, click: &ClickEvent, _, cx| {
+                    sign_button("notice-dismiss", "×", "Dismiss", colors).track_focus(&focus),
+                    cx.listener(move |this, _: &ClickEvent, window, cx| {
                         if let Some(tab) = this.tabs.tab_mut(id) {
                             tab.dismiss_notice();
                         }
-                        this.goes_with(click);
+                        this.goes_with(&focus, window);
                         cx.notify();
                     }),
                 )),
