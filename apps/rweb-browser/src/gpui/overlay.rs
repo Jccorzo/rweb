@@ -20,8 +20,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::{
     AlignItems, AnyElement, App, Bounds, ContentMask, DispatchPhase, Element, ElementId,
     GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, JustifyContent, LayoutId,
-    MouseMoveEvent, Pixels, Point, Position, Role, Style, Window, accesskit, canvas, fill, point,
-    px, relative, rgba, size,
+    MouseMoveEvent, Pixels, Point, Position, Role, Style, Window, accesskit, fill, point, px,
+    relative, rgba, size,
 };
 use rweb_view::NodeId;
 use rweb_view::overlay::{Rect, place};
@@ -49,7 +49,7 @@ struct State {
     before: BTreeMap<NodeId, Anchor>,
     /// What had no anchor in the last frame.
     lost: BTreeSet<NodeId>,
-    /// The layers' boxes, the last opened last, each before what in it takes no press.
+    /// The layers' boxes, the last opened last.
     boxes: Vec<(NodeId, Hitbox)>,
     /// The disclosures of what is open.
     openers: Vec<(NodeId, Hitbox)>,
@@ -96,24 +96,6 @@ impl Overs {
             element,
         }
         .into_any_element()
-    }
-
-    /// What is over control `node` that takes no press, where the toolkit would keep one from all of the
-    /// window: the press is on that node, and goes on to who hears of each.
-    pub(super) fn cover(&self, node: NodeId) -> impl IntoElement + use<> {
-        let overs = self.clone();
-        canvas(
-            move |bounds, window, _| {
-                let behavior = HitboxBehavior::BlockMouseExceptScroll;
-                let hitbox = window.insert_hitbox(bounds, behavior);
-                overs.0.borrow_mut().boxes.push((node, hitbox));
-            },
-            |_, (), _, _| {},
-        )
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
     }
 
     /// Node `node`, which something may be beside, is at `at` in this frame.

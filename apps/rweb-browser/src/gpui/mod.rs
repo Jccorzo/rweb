@@ -1066,6 +1066,12 @@ impl BrowserWindow {
         self.ui.values().find_map(of_page).or(of_browser)
     }
 
+    /// The text field of one line that node `node` of the active tab's page is.
+    #[cfg(feature = "gpui-test")]
+    pub fn text_line(&self, node: rweb_view::NodeId) -> Option<Entity<InputState>> {
+        self.ui.get(&self.active_id())?.inputs.line_of(node)
+    }
+
     /// The text field of several lines that node `node` of the active tab's page is.
     #[cfg(feature = "gpui-test")]
     pub fn text_area(&self, node: rweb_view::NodeId) -> Option<Entity<TextareaState>> {

@@ -416,16 +416,19 @@ place, `rweb_view::Controls`, and everything the window draws of a control is re
 - **Text inputs** are the window's text fields, one per node, kept while the page changes
   around them. The field owns the caret, the selection, the undo history, scrolling and an
   input method's uncommitted text; the page is told of committed changes only, and the Enter that
-  commits one is no Enter of the page's. One that is disabled takes no focus from a press. A page's write
+  commits one is no Enter of the page's. One that is disabled takes no focus, from a
+  press or from Tab: it is a place in what is around it, which has the press, and the wheel goes through its
+  text. A page's write
   reaches a field only when it applied and the field does not have the focus. A single-line
   input takes no character past the page's length bound; other text the page's bounds refuse is
   taken back out of the field. A required one has a mark beside it and says so in its name;
   nothing is enforced. Enter submits from a single-line input and adds a line in one
   of several lines.
 - **Buttons** show hover, pressed, disabled and busy (while the page says the button is
-  pending). A disabled or busy one takes no click. To assistive technology a button is called its label, or
-  the text in it, as a link and a checkbox are; a text that is in none of these and in no paragraph is
-  read by itself. What a page declares for a state (`VIEW.md`,
+  pending). A disabled or busy one takes no click. To assistive technology a button, a link, a checkbox,
+  a switch and a clickable box in a menu are called their label, or else what is in them, of which each says
+  its own label or its text; one with no words in it has no name. A text that is in none of these and in no
+  paragraph is read by itself. What a page declares for a state (`VIEW.md`,
   section 17) is laid over what it is drawn with, by the window's own hover, pressed and focus.
 - **Disclosures** are buttons that say whether they are expanded. What a closed one hides is not
   laid out, takes no focus and is not told to assistive technology. One works before the page's

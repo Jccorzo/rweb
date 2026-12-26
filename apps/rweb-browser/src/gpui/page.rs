@@ -60,11 +60,11 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable as _, Sizable as _, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Bounds, BoxShadow, Context, Element, ElementId, Entity,
+    AnyElement, App, Bounds, BoxShadow, ContentMask, Context, Element, ElementId, Entity,
     EntityInputHandler as _, FocusHandle, Focusable as _, FontWeight, GlobalElementId,
-    InspectorElementId, LayoutId, MouseButton, ObjectFit, Pixels, Role, SharedString, Style,
-    StyleRefinement, Subscription, TestSupportExt as _, WeakEntity, Window, accesskit, canvas, div,
-    img, point, px, rgba,
+    InspectorElementId, LayoutId, MouseButton, ObjectFit, Pixels, Role, ScrollDelta, ScrollEvent,
+    SharedString, Style, StyleRefinement, Subscription, TestSupportExt as _, WeakEntity, Window,
+    accesskit, canvas, div, img, point, px, rgba,
 };
 use rweb_flow::flat::style as text_style;
 use rweb_flow::gpui::{TextView, TextViews};
@@ -131,7 +131,122 @@ struct Held {
     node: Rc<Cell<NodeId>>,
     /// The caret was in view when the text got another size, and is to be once the field is laid out at that.
     follows: bool,
+    /// Where its text was when it was drawn, and where the wheel has it since: of one that is off
+    /// ([`Held::turn`]).
+    turned: Option<(Pixels, Pixels)>,
     _events: Subscription,
+}
+
+impl Held {
+    /// The wheel was turned by `delta` over the field, which does not hear of it as its page has it off. Whether
+    /// it has more text that way than shows, and keeps the wheel to itself as one that is on does: also where
+    /// its text ends.
+    fn turn(&mut self, delta: ScrollDelta, cx: &mut App) -> bool {
+        let line = match &self.field {
+            Field::Line(s) => s.read(cx).line_height(),
+            Field::Lines(s) => s.read(cx).line_height(),
+        };
+        let Some(line) = line else { return false };
+        let by = delta.pixel_delta(line);
+        let goes_down = by.y.abs() >= by.x.abs();
+        // How long the text is, how much of that has room, and where it is.
+        let (by, long, view, at) = match &self.field {
+            Field::Line(s) if !goes_down => {
+                let s = s.read(cx);
+                let all = s.range_to_bounds(&(0..s.value().len()));
+                let long = all.map_or(px(0.), |all| all.size.width + px(CARET_ROOM_PX));
+                (by.x, long, s.input_bounds().size.width, s.scroll_offset().x)
+            }
+            Field::Lines(s) if goes_down => {
+                let s = s.read(cx);
+                let long = line * s.display_map().wrap_row_count() as f32;
+                (
+                    by.y,
+                    long,
+                    s.input_bounds().size.height,
+                    s.scroll_offset().y,
+                )
+            }
+            _ => return false,
+        };
+        if by == px(0.) || long - view < px(1.) {
+            return false;
+        }
+        // It goes there with the next frame, and the wheel can be turned on before that.
+        let since = self.turned.filter(|(was, _)| *was == at);
+        let from = since.map_or(at, |(_, to)| to);
+        let to = (from + by).clamp(view - long, px(0.));
+        self.turned = Some((at, to));
+        match &self.field {
+            Field::Line(s) => s.update(cx, |s, cx| s.set_scroll_offset(point(to, px(0.)), cx)),
+            Field::Lines(s) => s.update(cx, |s, cx| s.set_scroll_offset(point(px(0.), to), cx)),
+        }
+        true
+    }
+}
+
+/// A text field that its page has off, as the toolkit draws it. Nothing of it is under the pointer: the toolkit
+/// would keep each press over it from all of the window, and such a field is a place on the page as any other, for
+/// what is around it to be pressed there and to have the pointer in it.
+struct OutOfReach(AnyElement);
+
+impl IntoElement for OutOfReach {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for OutOfReach {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.0.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let nowhere = ContentMask {
+            bounds: Bounds::new(bounds.origin, gpui_kit::Size::default()),
+        };
+        window.with_content_mask(Some(nowhere), |window| self.0.prepaint(window, cx));
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        (): &mut (),
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.0.paint(window, cx);
+    }
 }
 
 /// The text fields of the page shown, by node, kept across frames so a field keeps its caret,
@@ -233,6 +348,7 @@ impl PageInputs {
                     size,
                     node,
                     follows: false,
+                    turned: None,
                     _events: events,
                 }
             });
@@ -366,6 +482,15 @@ impl PageInputs {
     #[cfg(feature = "gpui-test")]
     pub(super) fn line_with_focus(&self, window: &Window, cx: &App) -> Option<Entity<InputState>> {
         match &self.fields.get(&self.focused(window, cx)?)?.field {
+            Field::Line(s) => Some(s.clone()),
+            Field::Lines(_) => None,
+        }
+    }
+
+    /// The field of node `id`, if that is one of one line.
+    #[cfg(feature = "gpui-test")]
+    pub(super) fn line_of(&self, id: NodeId) -> Option<Entity<InputState>> {
+        match &self.fields.get(&id)?.field {
             Field::Line(s) => Some(s.clone()),
             Field::Lines(_) => None,
         }
@@ -654,13 +779,21 @@ impl Page<'_> {
     /// of the page there. That menu is of its text alone, which has the focus once it was pressed. On the
     /// rim about the text the page's opens. The left button has the caret in it wherever it is pressed.
     /// It is a function of its own for the stack, as those that draw the blocks of a text.
-    /// One that the page has `off` takes no press, and has none of this.
+    /// One that the page has `off` is no more than what is drawn there ([`OutOfReach`]), but that the wheel goes
+    /// through its text.
     fn with_own_menu(&self, id: NodeId, off: bool, field: AnyElement) -> gpui_kit::Div {
-        if off {
-            let field = div().relative().flex_1().min_w_0().child(field);
-            return field.child(self.drawn.overs.cover(id));
-        }
         let tab = self.tab;
+        if off {
+            let turned = self.cx.listener(move |w, event: &ScrollEvent, _, cx| {
+                let ui = w.ui.get_mut(&tab);
+                let held = ui.and_then(|ui| ui.inputs.fields.get_mut(&id));
+                if held.is_some_and(|held| held.turn(event.delta, cx)) {
+                    cx.stop_propagation();
+                }
+            });
+            let place = div().flex_1().min_w_0().on_scroll(turned);
+            return place.child(OutOfReach(field));
+        }
         let pressed = self.cx.listener(move |w, _, window, cx| {
             let inputs = w.ui.get(&tab).map(|ui| &ui.inputs);
             if inputs.and_then(|inputs| inputs.focused(window, cx)) == Some(id) {
@@ -713,8 +846,8 @@ impl Page<'_> {
     /// What control `n`, node `id`, is called: its label, or what it holds, of which each says its own label or
     /// its text.
     fn named(&self, tree: &Tree, n: &Node, id: NodeId) -> Option<SharedString> {
-        if let Some(label) = n.props().label() {
-            return Some(SharedString::from(label.to_owned()));
+        if let Some(label) = n.props().label().and_then(read_out) {
+            return Some(label);
         }
         let mut words = Vec::new();
         let mut left = vec![id];
@@ -722,7 +855,7 @@ impl Page<'_> {
             let Some(n) = tree.get(id).filter(|_| !self.frame.hides(id)) else {
                 continue;
             };
-            let label = n.props().label();
+            let label = n.props().label().filter(|label| !label.trim().is_empty());
             words.extend(label.or(n.text()).filter(|says| !says.trim().is_empty()));
             if label.is_none() {
                 left.extend(n.children().iter().rev());
@@ -875,7 +1008,7 @@ impl Page<'_> {
         href: &str,
         kids: Vec<AnyElement>,
     ) -> AnyElement {
-        let name = self.named(tree, n, id).unwrap_or_default().to_string();
+        let name = self.named(tree, n, id);
         let d = self
             .styled(style)
             .relative()
@@ -1064,7 +1197,7 @@ impl Page<'_> {
         let (tab, cx) = (self.tab, self.cx);
         let looks = StateLooks::of(n);
         let checked = matches!(self.frame.shown(id), Some(ControlValue::Checked(true)));
-        let name = self.named(tree, n, id).unwrap_or_default();
+        let name = self.named(tree, n, id);
         if item(tree, id).is_some() {
             return self.check_item(n, (id, name), style, checked, disabled, kids);
         }
@@ -1080,14 +1213,14 @@ impl Page<'_> {
                 .with_size(switch_size(self.drawn.size))
                 .checked(checked)
                 .disabled(disabled)
-                .accessibility_label(name)
+                .when_some(name, |mark, name| mark.accessibility_label(name))
                 .on_click(flip)
                 .into_any_element()
         } else {
             let mark = Checkbox::new(mark)
                 .checked(checked)
                 .disabled(disabled)
-                .accessibility_label(name)
+                .when_some(name, |mark, name| mark.accessibility_label(name))
                 .on_click(flip);
             let larger = Larger {
                 by: check_by(self.drawn.size),
@@ -1236,7 +1369,7 @@ struct Link {
     /// It is an item of a menu.
     item: bool,
     href: Rc<str>,
-    name: SharedString,
+    name: Option<SharedString>,
     links: LinksInView,
 }
 
@@ -1247,14 +1380,16 @@ impl Link {
     where
         E: StatefulInteractiveElement + ParentElement + Styled,
     {
-        self.pointer(d)
-            .role(if self.item {
-                Role::MenuItem
-            } else {
-                Role::Link
-            })
-            .aria_label(self.name.clone())
-            .child(self.links.note(&self.href))
+        let d = self.pointer(d).role(if self.item {
+            Role::MenuItem
+        } else {
+            Role::Link
+        });
+        let d = match &self.name {
+            Some(name) => d.aria_label(name.clone()),
+            None => d,
+        };
+        d.child(self.links.note(&self.href))
     }
 
     /// `d` as a part of the link under the pointer: a click follows it, beside its square when the
@@ -1309,7 +1444,7 @@ impl Page<'_> {
     fn check_item(
         &self,
         n: &Node,
-        (id, name): (NodeId, SharedString),
+        (id, name): (NodeId, Option<SharedString>),
         style: &BoxStyle,
         on: bool,
         disabled: bool,
@@ -1321,7 +1456,7 @@ impl Page<'_> {
             .id(element_id(n, id))
             .test_support()
             .role(Role::MenuItemCheckBox)
-            .aria_label(name)
+            .when_some(name, |d, name| d.aria_label(name))
             .aria_toggled(on.into())
             .flex()
             .flex_row()
@@ -1492,14 +1627,14 @@ impl Page<'_> {
         )
     }
 
-    fn link(&self, tree: &Tree, id: NodeId, href: &str, name: String) -> Link {
+    fn link(&self, tree: &Tree, id: NodeId, href: &str, name: Option<SharedString>) -> Link {
         Link {
             window: self.cx.weak_entity(),
             tab: self.tab,
             node: id,
             item: item(tree, id).is_some(),
             href: Rc::from(href),
-            name: SharedString::from(name),
+            name,
             links: self.drawn.links.clone(),
         }
     }
@@ -1538,7 +1673,8 @@ impl Page<'_> {
             let (Some(href), Some(link)) = (r.href, tree.get(r.node)) else {
                 continue;
             };
-            let name = link.props().label().unwrap_or(&r.text).to_owned();
+            let label = link.props().label().and_then(read_out);
+            let name = label.or_else(|| read_out(&r.text));
             let (key, node) = (element_id(link, r.node), r.node);
             let (link, focus) = (self.link(tree, node, href, name), self.focus(link, node));
             view = view.over(i, move |part, size| {

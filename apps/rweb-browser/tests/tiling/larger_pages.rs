@@ -672,7 +672,8 @@ async fn a_page_left_in_a_container_is_gone_back_to_there(cx: &mut TestAppContex
     }
 }
 
-/// What is above a container stays above it: the line that is gone back to is the first in it again.
+/// What is above a container stays above it: a line that did not show at the top of that is the first in it
+/// again.
 #[gpui_kit::test]
 async fn a_container_below_a_picture_is_gone_back_to_there(cx: &mut TestAppContext) {
     let mut p = Page::default();
@@ -1229,8 +1230,13 @@ async fn the_controls_of_a_page_are_called_what_is_in_them(cx: &mut TestAppConte
         p.text(one, "text", "", says);
     }
     let picture = "src=\"/none.png\" image_width=9 image_height=9";
-    for (key, label, says) in [("bin", "label=\"Delete\"", "a bin"), ("mute", "", "")] {
-        let one = p.add(root, "button", &format!("key=\"{key}\""));
+    for (kind, key, set, label, says) in [
+        ("button", "bin", "", "label=\"Delete\"", "a bin"),
+        ("button", "mute", "", "", ""),
+        ("button", "blank", "label=\" \"", "", ""),
+        ("link_box", "mute-card", "href=\"/m\"", "", ""),
+    ] {
+        let one = p.add(root, kind, &format!("key=\"{key}\" {set}"));
         p.text(one, "image", &format!("{picture} {label}"), says);
     }
     let over = p.add(root, "menu", "key=\"over\"");
@@ -1259,15 +1265,17 @@ async fn the_controls_of_a_page_are_called_what_is_in_them(cx: &mut TestAppConte
     ] {
         assert_eq!(called(&h, cx, id).as_deref(), Some(says));
     }
-    // It has no name, and is not said to have one.
-    assert_eq!(called(&h, cx, "mute"), None);
+    // They have no name, and are not said to have one.
+    for id in ["mute", "blank", "mute-card"] {
+        assert_eq!(called(&h, cx, id), None, "{id}");
+    }
     click(&h, cx, tab, "opens");
     for (id, says) in [("keep", "To keep"), ("tell", "To tell"), ("go", "To go")] {
         assert_eq!(called(&h, cx, id).as_deref(), Some(says));
     }
 }
 
-/// A field of several lines that its page has off is off in each frame, and a press leaves the caret where it is.
+/// A field of several lines that its page has off is off in each frame, and no press has the caret in it.
 #[gpui_kit::test]
 async fn a_field_of_several_lines_can_be_off(cx: &mut TestAppContext) {
     let mut p = Page::default();
@@ -1307,7 +1315,111 @@ fn with_fields_off() -> Page {
     let set = "key=\"over\" anchor=\"opens\" side=right padding_left=9px";
     let over = p.add(root, "popover", set);
     p.add(over, "text_input", "key=\"in-it\" disabled=true");
+    let card = p.add(
+        root,
+        "box",
+        "key=\"card\" padding_top=9px hover_background=#eeddccff",
+    );
+    p.add(card, "text_input", "key=\"in-card\" disabled=true");
+    let lines: Vec<String> = (0..40).map(|n| format!("line {n}")).collect();
+    let set = "key=\"long\" disabled=true";
+    p.text(root, "text_area", set, &lines.join("\\n"));
+    let set = "key=\"wide\" disabled=true";
+    p.text(root, "text_input", set, &lines.concat());
+    let ask = p.add(root, "disclosure", "key=\"ask\" toggles=\"sheet\"");
+    p.text(ask, "text", "", "Ask");
+    let sheet = p.add(root, "dialog", "key=\"sheet\" padding_top=8px");
+    p.add(sheet, "text_input", "key=\"asked\"");
+    p.add(sheet, "text_input", "key=\"asked-off\" disabled=true");
+    p.add(root, "image", MORE);
     p
+}
+
+/// Such a field is a place in what is around it: that has the pointer in it, and takes the focus of a press.
+#[gpui_kit::test]
+async fn a_field_that_is_off_is_a_place_in_what_is_around_it(cx: &mut TestAppContext) {
+    let (h, _, tab) = open_page(cx, &with_fields_off()).await;
+    resize(&h, cx, 1000., 1100.);
+    let is_over = |h: &Harness, cx: &mut TestAppContext| {
+        let card = place(h, cx, tab, "card");
+        h.frame(cx, |w, _| {
+            let card = card.scale(w.scale_factor());
+            let over = Hsla::from(rgba(0xeedd_ccff)).into();
+            let mut drawn = w.painted_quads().into_iter();
+            drawn.any(|q| q.bounds == card && q.background == over)
+        })
+    };
+    assert!(!is_over(&h, cx));
+    rest_on(&h, cx, tab, "in-card");
+    assert!(is_over(&h, cx));
+    rest_on(&h, cx, tab, "one");
+    assert!(!is_over(&h, cx));
+
+    // A press on the page, and what was typed in is no longer.
+    for id in ["off", "off-too", "in-card"] {
+        click(&h, cx, tab, "one");
+        assert!(focused(&h, cx, tab, "one"));
+        click(&h, cx, tab, id);
+        assert!(
+            !focused(&h, cx, tab, "one") && !focused(&h, cx, tab, id),
+            "{id}"
+        );
+    }
+    // In a dialog the keyboard stays there.
+    click(&h, cx, tab, "ask");
+    click(&h, cx, tab, "asked");
+    click(&h, cx, tab, "asked-off");
+    assert!(draws(&h, cx, tab, "sheet") && !focused(&h, cx, tab, "asked-off"));
+    h.press(cx, "tab", 1);
+    assert!(focused(&h, cx, tab, "asked"));
+}
+
+/// The wheel goes through the text of a field that is off, as through that of any other, and past one that has
+/// no more of it than shows.
+#[gpui_kit::test]
+async fn the_wheel_goes_through_a_field_that_is_off(cx: &mut TestAppContext) {
+    let (h, _, tab) = open_page(cx, &with_fields_off()).await;
+    resize(&h, cx, 1000., 1100.);
+    let page = |h: &Harness, cx: &mut TestAppContext| h.update(cx, |w, _| w.page_scroll()).unwrap();
+    let long = node(&h, cx, "long");
+    let long = h.update(cx, |w, _| w.text_area(long)).expect("its field");
+    let down = |cx: &mut TestAppContext| long.read_with(cx, |f, _| f.scroll_offset().y);
+    let at_top = page(&h, cx);
+    wheel(&h, cx, tab, Some("long"), 40.);
+    assert_eq!(down(cx), px(-40.));
+    // Also before the next frame shows where it is.
+    let position = place(&h, cx, tab, "long").center();
+    h.frame(cx, |w, cx| {
+        for _ in 0..3 {
+            let turned = ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(1.), px(-10.))),
+                ..Default::default()
+            };
+            w.dispatch_event(turned.to_platform_input(), cx);
+        }
+    });
+    drawn(&h, cx);
+    assert_eq!(down(cx), px(-70.));
+    wheel(&h, cx, tab, Some("long"), 9000.);
+    let end = down(cx);
+    assert!(end < px(-300.), "{end:?}");
+    wheel(&h, cx, tab, Some("long"), 40.);
+    assert_eq!((down(cx), page(&h, cx)), (end, at_top));
+    wheel(&h, cx, tab, Some("long"), -9000.);
+    assert_eq!(down(cx), px(0.));
+
+    let wide = node(&h, cx, "wide");
+    let wide = h.update(cx, |w, _| w.text_line(wide)).expect("its field");
+    turn_wheel(&h, cx, tab, Some("wide"), point(px(50.), px(2.)));
+    assert_eq!(wide.read_with(cx, |f, _| f.scroll_offset().x), px(-50.));
+    assert_eq!(page(&h, cx), at_top);
+    // Up and down is the page's there, and where all of a text shows.
+    for id in ["wide", "off-too"] {
+        let was = page(&h, cx);
+        wheel(&h, cx, tab, Some(id), 11.);
+        assert_ne!(page(&h, cx), was, "{id}");
+    }
 }
 
 /// Tab goes past the fields that are off, both ways, from a field of one line and from one of several.
