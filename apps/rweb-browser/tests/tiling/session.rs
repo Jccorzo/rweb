@@ -86,6 +86,8 @@ pub(super) struct Computer {
     services: ProviderRegistry,
     keys: Rc<dyn SecretLookup>,
     pub(super) size: (f32, f32),
+    /// The timers of the pages go by the clock the test turns.
+    has_clock: bool,
 }
 
 impl Computer {
@@ -97,6 +99,15 @@ impl Computer {
             services: ProviderRegistry::default(),
             keys: Rc::new(NoKeys),
             size: (1000., 700.),
+            has_clock: false,
+        }
+    }
+
+    /// One whose pages have timers, which go by the clock the test turns.
+    pub(super) fn with_clock(folder: Folder) -> Self {
+        Self {
+            has_clock: true,
+            ..Self::new(folder)
         }
     }
 
@@ -117,7 +128,14 @@ impl Computer {
         assert_eq!(opened.complaint, None);
         let (file, left) = (opened.file.expect("the lock"), opened.left);
         let embedder = Rc::new(BrowserEmbedder::new());
-        let runtime = fixture::runtime(&self.server, embedder.clone());
+        let mut runtime = fixture::runtime(&self.server, embedder.clone());
+        if self.has_clock {
+            let executor = cx.executor();
+            let start = executor.now();
+            let clock = Rc::new(move || executor.now().duration_since(start));
+            let own = Rc::into_inner(runtime).expect("nobody else has it yet");
+            runtime = Rc::new(own.with_clock(clock).with_fetch_ahead(false));
+        }
         let (rt, views) = (runtime.clone(), self.views.clone());
         let (services, keys) = (self.services.clone(), self.keys.clone());
         let bounds = Bounds::new(Point::default(), size(px(self.size.0), px(self.size.1)));

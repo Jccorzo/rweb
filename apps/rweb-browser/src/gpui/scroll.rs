@@ -110,11 +110,16 @@ struct Laying {
     wanted: Vec<NodeId>,
     /// Those of them that are there.
     shown: HashMap<NodeId, Shown>,
+    /// The page was left at a text or a picture that it does not have, or not yet: whatever is at its node is
+    /// another one.
+    lacks: bool,
 }
 
 #[derive(Default)]
 struct State {
     scrolls: Scrolls,
+    /// Where the page was left, while it is on its way there.
+    left: Option<LeftAt>,
     /// While an area is to be brought back to a line, or to a part of a picture.
     laying: Option<Laying>,
     /// The areas the frame being drawn is inside of, the innermost last.
@@ -137,6 +142,11 @@ struct State {
 }
 
 impl State {
+    /// Where the page was left, if it is still on its way there.
+    fn left_at(&self) -> Option<&LeftAt> {
+        self.left.as_ref().filter(|_| self.scrolls.is_on_its_way())
+    }
+
     /// This frame laid area `id` out: its own box is at `view` and that of its content at `content`. Returns
     /// how far the content is scrolled.
     fn laid(
@@ -184,7 +194,9 @@ impl State {
             let Some((_, spot)) = wanted.iter().find(|(area, _)| *area == id) else {
                 continue;
             };
-            let at = laying.shown.get(&spot.node).and_then(|shown| {
+            let shown = laying.shown.get(&spot.node);
+            let shown = shown.filter(|_| !(laying.lacks && id == AreaId::Page));
+            let at = shown.and_then(|shown| {
                 let (own, within, lines) = shown;
                 let (_, inner) = within.split_at(within.iter().position(|a| *a == id)? + 1);
                 let own = window.layout_bounds(*own);
@@ -213,22 +225,14 @@ impl State {
 pub(super) struct PageScrolls(Rc<RefCell<State>>);
 
 impl PageScrolls {
-    /// `page` with texts of `size`, at its top, or where its history entry says its reader was.
-    pub(super) fn new(left: Option<LeftAt>, page: &PageFrame, size: TextSize) -> Self {
+    /// A page at its top, or where its history entry says its reader was. It is drawn with texts of `size`.
+    pub(super) fn new(left: Option<LeftAt>, size: TextSize) -> Self {
         let mut state = State::default();
         state.scrolls.resize(size);
-        if let Some(left) = left {
+        if let Some(left) = &left {
             state.scrolls.restore(left.anchor);
-            // At the same size how far it was scrolled says all, and it may show something else by now.
-            let left_at = left.spot.filter(|_| left.text_size != size);
-            let is_there = |left: &LeftSpot| {
-                page.shows(left.spot.node)
-                    .is_some_and(|s| *s == *left.shows)
-            };
-            if let Some(LeftSpot { spot, .. }) = left_at.filter(is_there) {
-                state.scrolls.restore_spot(spot);
-            }
         }
+        state.left = left;
         Self(Rc::new(RefCell::new(state)))
     }
 
@@ -239,6 +243,19 @@ impl PageScrolls {
         let scrolls = &mut state.scrolls;
         scrolls.resize(size);
         scrolls.sync(page.tree(), page.hidden(), page.is_interactive());
+        let left = &mut state.left;
+        left.take_if(|_| !scrolls.is_on_its_way());
+        // At the same size how far it was scrolled says all, and it may show something else by now.
+        let left = left.as_ref().filter(|left| left.text_size != size);
+        let left = left.and_then(|left| left.spot.as_ref());
+        if let Some(left) = left.filter(|_| !scrolls.awaits_spot()) {
+            scrolls.restore_spot(left.spot);
+        }
+        let is_there = |left: &LeftSpot| {
+            let shows = page.shows(left.spot.node);
+            shows.is_some_and(|shows| *shows == *left.shows)
+        };
+        let lacks = left.is_some_and(|left| !is_there(left));
         let wanted: Vec<_> = scrolls
             .wanted_spots()
             .iter()
@@ -246,6 +263,7 @@ impl PageScrolls {
             .collect();
         state.laying = (!wanted.is_empty()).then(|| Laying {
             wanted,
+            lacks,
             ..Laying::default()
         });
     }
@@ -331,19 +349,23 @@ impl PageScrolls {
         }
     }
 
-    /// Where the page is scrolled to, as its history entry keeps it.
-    pub(super) fn anchor(&self) -> ScrollAnchor {
-        self.0.borrow().scrolls.anchor()
-    }
-
-    /// How large its texts are, as last drawn.
-    pub(super) fn text_size(&self) -> TextSize {
-        self.0.borrow().scrolls.text_size()
+    /// Where the page is scrolled to, as its history entry keeps it, and how large its texts are there. Of one
+    /// that is on its way to where it was left that is this place.
+    pub(super) fn place(&self) -> (ScrollAnchor, TextSize) {
+        let state = self.0.borrow();
+        match state.left_at() {
+            Some(left) => (left.anchor, left.text_size),
+            None => (state.scrolls.anchor(), state.scrolls.text_size()),
+        }
     }
 
     /// All that the entry keeps of where its reader is. `page` is what it shows.
     pub(super) fn left_at(&self, page: Option<&PageFrame>) -> LeftAt {
-        let scrolls = &self.0.borrow().scrolls;
+        let state = self.0.borrow();
+        if let Some(left) = state.left_at() {
+            return left.clone();
+        }
+        let scrolls = &state.scrolls;
         let spot = scrolls.spot(AreaId::Page).and_then(|spot| {
             let shows = page?.shows(spot.node)?.into();
             Some(LeftSpot { spot, shows })
@@ -472,7 +494,8 @@ impl PageScrolls {
 
     /// The last frame is drawn, and the last thing the user did was with the keyboard or not.
     /// Whatever got the focus since the frame before is brought into view, unless the pointer
-    /// gave it: what was clicked stays under it. So is the match that was `gone_to`, whatever the user
+    /// gave it: what was clicked stays under it. Who went there with the keyboard is there from then on, also
+    /// where it is in view already. So is the match that was `gone_to`, whatever the user
     /// did, unless it is in view already. Returns whether something moved: then the page is to be drawn
     /// again.
     fn drawn(&self, keyboard: bool, gone_to: bool) -> bool {
@@ -487,7 +510,10 @@ impl PageScrolls {
             return !state.scrolls.shows(at.at, &at.within)
                 && state.scrolls.reveal(at.at, &at.within);
         }
-        new.is_some_and(|to| state.scrolls.reveal(to.place.at, &to.place.within))
+        new.is_some_and(|to| {
+            state.scrolls.stay();
+            state.scrolls.reveal(to.place.at, &to.place.within)
+        })
     }
 
     /// Where a menu of the element with the focus stands in the window: right below where the last frame

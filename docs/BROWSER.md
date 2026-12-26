@@ -929,12 +929,15 @@ host leaves none, the button is left out, and the command does the same.
   container and dialog of it, also in one that is out of sight. What scrolls from side to side is as far
   along as it was. What is at its top stays there. A container is not as much higher as its text is longer:
   where the first line of the page is in one, the container has it in sight, whatever it has to scroll for
-  that. Several steps before the next frame are one, and a size that comes back shows what it showed. What is
-  selected, what find found and the hit it is at,
-  the link with the keyboard's ring, and a field with its caret and what is being composed in it are as they
-  were, and nothing scrolls for them.
+  that. Several steps before the next frame are one, and a size that comes back shows what it showed. Where the
+  user went away in between, or quit, the line can have begun a little before its letter: then that much is
+  above it. A document goes on from the place it was gone back to, so that is so once; in an interactive
+  page it can be with each time, until a line begins with the same letter at both sizes. What is selected, what
+  find found and the hit it is at, the link with the keyboard's ring, and a field with its caret and what is
+  being composed in it are as they were, and nothing scrolls for them.
 - **The history** keeps the size with the place in a page ([Scrolling](#scrolling)): a page that is gone
-  back to at another size begins with the line it was left at, or with that part of the picture.
+  back to at another size begins with the line it was left at, or with that part of the picture. A size that
+  is chosen while the page is still on its way there changes nothing of that.
 
 The browser's own rows, menus and fields stay as they are, and so does the bar at the side of a page. An arrow
 key and a wheel that turns by lines move an interactive page as far as ever, and a document or a conversation
@@ -967,15 +970,17 @@ browser's (`rweb_browser::scroll::Scrolls`): the page is not told, and cannot as
   not a number of pixels. Its lengths are the page's own, those at 100 percent, and the entry has [the size of
   the text](#the-size-of-text) too, with the line the page began with, or the part of a picture
   (`history::LeftAt`): at another size that is where it begins again, if the page still has that text or
-  picture there. What the page says there is not in what is kept when the browser quits.
-- **A place that is not there yet** is waited for. The view is as near to it as it can be, and what is kept
-  is the place and not where the view is meanwhile, so nothing is lost when the user leaves or quits then.
-  An interactive page waits until the row it was left in was drawn, which can be higher than its list says,
-  and until there is enough below the place: a page may get its content only after it started. A document
-  waits while it [arrives](FLOW.md#a-place-that-was-kept). When the user scrolls, or does something with
-  what is there (as to press in a document, or to go to a link or a match, also one that is in view), the
-  page stays where they have it. A page that has less to it than it had is at its end, and still kept where
-  it was left, until they do.
+  picture there. What the page says there is not in what is kept when the browser quits: an interactive page
+  whose size is another than that of its place is as far down then as it was, in its own lengths.
+- **A place that is not there yet** is waited for. The view is as near to it as it can be, and what is kept is
+  the place and not where the view is meanwhile, so nothing is lost when the user leaves or quits then. An
+  interactive page waits until the row it was left in was drawn, which can be higher than its list says, and
+  until there is enough below the place: a page may get its content only after it started. At another size than
+  it was left at it waits for its line in the same way, also where it ends too soon for that until its text is
+  larger again. A document waits while it [arrives](FLOW.md#a-place-that-was-kept). When the user scrolls, or
+  does something with what is there (as to press in a document, or to go to a link or a match, also one that is
+  in view), the page stays where they have it. A page that has less to it than it had is at its end, and still
+  kept where it was left, until they do.
 - **Another width.** The line at the top of a document stays there when its square gets another width. But
   one that is shown where an earlier run of the browser left it stays at that place when the window gets
   another width, until the user scrolls or gives the square another one: a window that fills the screen does

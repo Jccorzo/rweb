@@ -555,7 +555,7 @@ impl TabUi {
         if let Some(restore) = new_page {
             self.awaited = restore;
         }
-        let (awaited, text_size) = (&mut self.awaited, self.document_size);
+        let awaited = &mut self.awaited;
         self.document.update(cx, |d, cx| {
             if d.flow().viewport_height() == Lu::ZERO {
                 // One that was never drawn does not know how long its lines are, and a place is in them.
@@ -574,16 +574,15 @@ impl TabUi {
                 d.find_to(None, cx);
                 // The keyboard begins at the top too, also where the page before had the same links.
                 d.leave_link(cx);
-                d.show_at(ScrollAnchor::default(), cx);
+                let theme = d.flow().theme().clone();
+                d.show_at(ScrollAnchor::default(), theme, cx);
             } else if d.flow().scroll_offset() != Lu::ZERO || d.keyboard_link_target().is_some() {
                 *awaited = None;
             }
             let here = d.flow().block_count();
             if let Some(left) = awaited.take_if(|left| left.anchor.block < here || !growing) {
                 // It is a place in the lines there were at the size it was left at.
-                d.set_theme(theme::of_document(left.text_size), cx);
-                d.show_at(left.anchor, cx);
-                d.set_theme(theme::of_document(text_size), cx);
+                d.show_at(left.anchor, theme::of_document(left.text_size), cx);
             }
         });
     }
@@ -598,7 +597,7 @@ impl TabUi {
         if was.is_some_and(|was| was != (window, page) && !by_itself(was.0)) {
             self.document.update(cx, |d, _| {
                 // What the user waits for still comes.
-                if !growing || d.place() == d.flow().anchor() {
+                if !growing || !d.is_on_its_way() {
                     d.stay();
                 }
             });
@@ -608,11 +607,18 @@ impl TabUi {
     /// Where the page shown is scrolled to, as far as that is kept when the browser quits. Of one that is on
     /// its way to the place it was left at that is this place.
     fn place(&self, cx: &App) -> Place {
-        match (&self.scrolls, &self.awaited) {
-            (Some(scrolls), _) => Place::Document(scrolls.anchor(), scrolls.text_size()),
-            (None, Some(awaited)) => Place::Document(awaited.anchor, awaited.text_size),
-            (None, None) => Place::Document(self.document.read(cx).place(), self.document_size),
-        }
+        let (anchor, text_size) = match (&self.scrolls, &self.awaited) {
+            (Some(scrolls), _) => scrolls.place(),
+            (None, Some(awaited)) => (awaited.anchor, awaited.text_size),
+            (None, None) => self.place_in_document(cx),
+        };
+        Place::Document(anchor, text_size)
+    }
+
+    /// Where the reader of the document view is, and at which size of its texts that is a place.
+    fn place_in_document(&self, cx: &App) -> (ScrollAnchor, TextSize) {
+        let (anchor, theme) = self.document.read(cx).place();
+        (anchor, theme::size_of(theme))
     }
 
     /// Where the reader of the page shown is, as its history entry keeps it: `page`, if that is an
@@ -621,11 +627,14 @@ impl TabUi {
         match (&self.scrolls, &self.awaited) {
             (Some(scrolls), _) => scrolls.left_at(page),
             (None, Some(awaited)) => awaited.clone(),
-            (None, None) => LeftAt {
-                anchor: self.document.read(cx).place(),
-                text_size: self.document_size,
-                spot: None,
-            },
+            (None, None) => {
+                let (anchor, text_size) = self.place_in_document(cx);
+                LeftAt {
+                    anchor,
+                    text_size,
+                    spot: None,
+                }
+            }
         }
     }
 
@@ -1135,7 +1144,7 @@ impl BrowserWindow {
     /// Where the interactive page of tab `id` is scrolled to, on whatever desk the tab is.
     pub fn page_scroll_of(&self, id: TabKey) -> Option<ScrollAnchor> {
         let page = self.ui.get(&id)?.scrolls.as_ref()?;
-        Some(page.anchor())
+        Some(page.place().0)
     }
 
     fn active_id(&self) -> TabKey {

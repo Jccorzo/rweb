@@ -390,6 +390,21 @@ pub enum DragState {
     },
 }
 
+/// A place the view is held to.
+#[derive(Clone)]
+struct ShownAt {
+    place: ScrollAnchor,
+    /// The theme the view had that place in.
+    of: Theme,
+    /// Where the view is for that.
+    now: ScrollAnchor,
+    /// By what it was found, where that was in another theme than its own.
+    by: Option<FoundBy>,
+}
+
+/// How wide and high the view is, which document it shows, and how high that is.
+type FoundBy = (Lu, Lu, u64, Lu);
+
 /// The document view. See the module documentation.
 pub struct DocumentFlow {
     flow: Flow<GpuiShaper>,
@@ -405,9 +420,9 @@ pub struct DocumentFlow {
     autoscroll: AutoscrollParams,
     /// Where in the window the view was last drawn.
     origin: Point<Pixels>,
-    /// The place the view was shown at last ([`DocumentFlow::show_at`]), and where that brought it. It counts
-    /// while the view is there ([`DocumentFlow::held`]).
-    shown_at: Option<(ScrollAnchor, ScrollAnchor)>,
+    /// The place the view was shown at last ([`DocumentFlow::show_at`]). It counts while the view is where that
+    /// brought it ([`DocumentFlow::held`]).
+    shown_at: Option<ShownAt>,
     /// A link was followed with a key that has not gone up since. While it is held it comes again and
     /// again, and not every system says so: it follows no other link until it is pressed anew.
     followed: bool,
@@ -481,13 +496,15 @@ impl DocumentFlow {
     }
 
     /// Changes the theme, for other colours or another size of the text ([`Theme::scaled`]): the reader
-    /// stays where they are, with all they do in the document ([`Flow::set_theme`]). The theme there is
-    /// already asks for no frame, so an embedder may say with every one which it is to be.
+    /// stays where they are, with all they do in the document ([`Flow::set_theme`]), and a view that is held to
+    /// a place ([`DocumentFlow::show_at`]) goes on to that. The theme there is already asks for no frame, so an
+    /// embedder may say with every one which it is to be.
     pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
         if theme != *self.flow.theme() {
+            let is_held = self.held().is_some();
             self.flow.set_theme(theme);
-            // It was a place in the lines of the theme before. The reader is at the same line of the text.
-            self.shown_at = None;
+            self.shown_at = self.shown_at.take().filter(|_| is_held);
+            self.find_place(true);
             cx.notify();
         }
     }
@@ -753,26 +770,41 @@ impl DocumentFlow {
         cx.notify();
     }
 
-    /// Scrolls so that `anchor`, a place the view had before, is at its top again.
+    /// Scrolls so that `anchor`, a place the view had before in the theme `of`, is at its top again. In another
+    /// theme the reader is at the line they were at then ([`Flow::show_at`]).
     ///
     /// It may not be found at once. The view is not as wide yet as it was, so that the lines are others and
     /// the place is even past the end of its block. Or there is too little below it, in a document that is
-    /// still arriving. So the view is held to that place: in every frame it is found again from `anchor`, as
-    /// near as it can be, and not from where the frame before had it. That ends when the reader scrolls, when
-    /// the embedder says so ([`DocumentFlow::stay`]), with another document or theme, and, while the place is not
-    /// at the top of the view, when the reader goes to a link or a match or presses in the text: nothing moves
-    /// away under their hand.
-    pub fn show_at(&mut self, anchor: ScrollAnchor, cx: &mut Context<Self>) {
-        self.reveal(anchor);
-        self.shown_at = Some((anchor, self.flow.anchor()));
+    /// still arriving. So the view is held to that place: whenever something changed it is found again from
+    /// `anchor`, as near as it can be, and not from where the frame before had it. That ends when the reader
+    /// scrolls, when the embedder says so ([`DocumentFlow::stay`]), with another document, and, while the view
+    /// is only near the place, when the reader goes to a link or a match or presses in the text: nothing moves
+    /// away under their hand. A view at its top is held to nothing: it stays there by itself.
+    pub fn show_at(&mut self, anchor: ScrollAnchor, of: Theme, cx: &mut Context<Self>) {
+        self.shown_at = Some(ShownAt {
+            place: anchor,
+            of,
+            now: anchor,
+            by: None,
+        });
+        self.find_place(true);
+        self.shown_at = (self.shown_at.take()).filter(|_| anchor != ScrollAnchor::default());
         cx.notify();
     }
 
-    /// Where the reader is, for an embedder that keeps it: the place the view was shown at
-    /// ([`DocumentFlow::show_at`]) for as long as it is held to that, however near it is, and else what is at
-    /// the top of the view.
-    pub fn place(&self) -> ScrollAnchor {
-        self.held().unwrap_or_else(|| self.flow.anchor())
+    /// Where the reader is, for an embedder that keeps it, and the theme that is a place in: the place the view
+    /// was shown at ([`DocumentFlow::show_at`]) for as long as it is held to that, however near it is, and
+    /// else what is at the top of the view.
+    pub fn place(&self) -> (ScrollAnchor, &Theme) {
+        match self.held() {
+            Some(shown) => (shown.place, &shown.of),
+            None => (self.flow.anchor(), self.flow.theme()),
+        }
+    }
+
+    /// Whether the view is held to a place, and is only near that yet.
+    pub fn is_on_its_way(&self) -> bool {
+        self.held().is_some_and(|shown| !self.is_there(shown))
     }
 
     /// The reader goes on from what is at the top of the view now, as if they had scrolled there: in another
@@ -782,16 +814,48 @@ impl DocumentFlow {
     }
 
     /// The place the view is held to.
-    fn held(&self) -> Option<ScrollAnchor> {
-        let (place, now) = self.shown_at?;
+    fn held(&self) -> Option<&ShownAt> {
+        let shown = self.shown_at.as_ref()?;
         let is_in_use = self.drag != DragState::Idle
             || self.flow.keyboard_link().is_some()
             || self.flow.finder().current().is_some();
-        (now == self.flow.anchor() && (now == place || !is_in_use)).then_some(place)
+        let is_held = shown.now == self.flow.anchor() && (!is_in_use || self.is_there(shown));
+        is_held.then_some(shown)
     }
 
-    fn reveal(&mut self, ScrollAnchor { block, offset }: ScrollAnchor) {
-        self.flow.reveal(block, offset, Lu::ZERO, ScrollAlign::Top);
+    fn is_there(&self, shown: &ShownAt) -> bool {
+        self.flow.is_shown_at(shown.place, &shown.of)
+    }
+
+    /// By what a place is found.
+    fn found_by(&self) -> FoundBy {
+        let flow = &self.flow;
+        (
+            flow.viewport_width(),
+            flow.viewport_height(),
+            flow.document_generation(),
+            flow.content_height(),
+        )
+    }
+
+    /// Has the view at the place it is held to, as near as it can be. In another theme than that is of all is
+    /// laid out twice to find it, so that is done only for what `is_new`, and where it can be somewhere else.
+    fn find_place(&mut self, is_new: bool) {
+        let Some(shown) = self.shown_at.take() else {
+            return;
+        };
+        // In another width it may be another line, also where the lines of the view are the same ones.
+        let is_known = || {
+            let (now, by) = (self.found_by(), shown.by);
+            by == Some(now) || by.is_some_and(|by| by.0 == now.0) && self.is_there(&shown)
+        };
+        if is_new || shown.of == *self.flow.theme() || !is_known() {
+            self.flow.show_at(shown.place, &shown.of);
+        }
+        self.shown_at = Some(ShownAt {
+            now: self.flow.anchor(),
+            ..shown
+        });
     }
 
     /// Scrolls by `dy` (positive moves the content up).
@@ -1247,16 +1311,16 @@ impl Element for FlowElement {
     ) -> Hitbox {
         let keep_scrolling = self.view.update(cx, |this, _| {
             this.origin = bounds.origin;
-            let held = this.held();
+            let is_held = this.held().is_some();
             this.flow
                 .set_viewport(lu(bounds.size.width), lu(bounds.size.height));
-            if let Some(place) = held {
-                this.reveal(place);
-            }
+            this.shown_at = this.shown_at.take().filter(|_| is_held);
+            this.find_place(false);
             let scrolled = this.autoscroll_tick();
             this.flow.prepare();
-            let held = held.filter(|_| !scrolled);
-            this.shown_at = held.map(|place| (place, this.flow.anchor()));
+            let (now, by) = (this.flow.anchor(), Some(this.found_by()));
+            let shown = this.shown_at.take().filter(|_| !scrolled);
+            this.shown_at = shown.map(|shown| ShownAt { now, by, ..shown });
             scrolled
         });
         if keep_scrolling {

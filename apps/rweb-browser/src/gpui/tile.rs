@@ -246,7 +246,7 @@ impl BrowserWindow {
                 // Without these it would count as a document, and that be given the focus.
                 let scrolls = ui
                     .scrolls
-                    .get_or_insert_with(|| scroll::PageScrolls::new(restore, &frame, text_size))
+                    .get_or_insert_with(|| scroll::PageScrolls::new(restore, text_size))
                     .clone();
                 // What of it is gone has no handle any more, and what the page wants the focus for
                 // goes before what had it.

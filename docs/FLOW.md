@@ -66,15 +66,21 @@ out that is not in view then.
 ## A place that was kept
 
 `DocumentFlow::show_at` has a view at a place it had before: the reader comes back to a document, now or in
-another run of the program. The place is an anchor, so its pixels are of the width it was kept in, and the view
-may not be able to be there yet: it is narrower or wider for a moment, or the document is still arriving
-and there is too little below the place. So the view is held to it. In every frame it is found again from the
-anchor as it was kept, never from where the frame before had it, and the view is as near to it as it can be.
-That way a view that gets its real width late shows the line that was read, and nothing creeps from one
-start to the next. `DocumentFlow::place` is what an embedder keeps: the place the view is held to, as long as
-it is, else the anchor.
+another run of the program. The place is an anchor, so its pixels are of the width it was kept in, and of the
+theme, which is told with it. The view may not be able to be there yet: it is narrower or wider for a moment,
+or the document is still arriving and there is too little below the place. So the view is held to it. Whenever
+something changed it is found again from the anchor as it was kept, never from where the frame before had it,
+and the view is as near to it as it can be. That way a view that gets its real width late shows the line that
+was read, and nothing creeps from one start to the next. `DocumentFlow::place` is what an embedder keeps: the
+place the view is held to, and its theme, as long as it is, else the anchor and the theme there is.
+`DocumentFlow::is_on_its_way` says whether the view is only near it yet.
 
-It ends when the reader scrolls, and with another theme, in which they stay at the line they are at. While the place is not at the top of the view it also ends when they go to a
+In another theme the view is held to the line that was read at the place, at the height it had, as if the
+theme had changed there (`Flow::show_at`). Nor does a theme that changes later end it: the view goes on to the
+same place in that. To find it all is estimated twice, so that is done only for a new theme or width, and as
+long as the view is not there for what arrives.
+
+It ends when the reader scrolls. While the view is only near the place it also ends when they go to a
 link or a match, or press in the text, so nothing moves away under their hand. `DocumentFlow::stay` ends it for
 an embedder that lets the reader change the width: from then on the line at the top stays there, as in any
 view. In a width it was not kept in the anchor is another line, the same number of pixels down in its block;
@@ -117,8 +123,8 @@ estimate, and what is in view is laid out. The reader stays where they are:
 The theme that is there already changes nothing.
 
 An anchor (`Flow::anchor`) counts at the size it was read at. An embedder that keeps one, to go back to the
-document later, keeps that size with it: it sets that theme, goes to the anchor (`Flow::reveal`,
-`DocumentFlow::show_at`), and sets the theme of now, all before a frame.
+document later, keeps that size with it and tells both: `Flow::show_at`, or for a view
+`DocumentFlow::show_at` (see [A place that was kept](#a-place-that-was-kept)).
 
 ## Document updates
 

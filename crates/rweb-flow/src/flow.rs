@@ -297,12 +297,17 @@ impl<S: Shaper> Flow<S> {
             return;
         }
         let place = self.reader();
+        self.lay_out_in(theme);
+        self.go_to(place);
+    }
+
+    /// Estimates all blocks by `theme`. Who is at the top stays there, and where any other is, is known better
+    /// than by the anchor.
+    fn lay_out_in(&mut self, theme: Theme) {
         self.theme = theme;
         self.fonts = Fonts::resolve(&mut self.shaper, &self.theme);
         self.column = self.column_within(self.viewport_width);
-        // Who is at the top stays there, and where any other is, is known better than by the anchor.
         self.reestimate_all(false);
-        self.go_to(place);
     }
 
     /// The document.
@@ -417,7 +422,7 @@ impl<S: Shaper> Flow<S> {
         }
         if prefix == 0 && suffix == 0 {
             // Nothing in common: a different document, read from the top.
-            self.virt.scroll_to(Lu::ZERO);
+            self.scroll_to(Lu::ZERO);
         }
         self.selection.remap(old.clone(), new.len());
         self.link = self.link.take().and_then(|link| {
@@ -578,6 +583,11 @@ impl<S: Shaper> Flow<S> {
         self.virt.scroll_to(y);
     }
 
+    /// The viewport's width.
+    pub fn viewport_width(&self) -> Lu {
+        self.viewport_width
+    }
+
     /// The viewport's height.
     pub fn viewport_height(&self) -> Lu {
         self.virt.viewport_height()
@@ -669,12 +679,28 @@ impl<S: Shaper> Flow<S> {
         // What is in view has the height it has.
         let ScrollAnchor { block, offset } = self.anchor();
         self.reveal(block, offset, Lu::ZERO, ScrollAlign::Top);
+        self.first_read(self.anchor())
+    }
+
+    /// Where the reader of a view is that has `at` at its top, also if this one cannot have it there, for there
+    /// is too little below. What is past the end of its block is at that end, however far it is: nothing is
+    /// laid out but what a view has room for. `None` if the document has no such block.
+    fn first_read(&mut self, at: ScrollAnchor) -> Option<Place> {
+        if at.block >= self.index.len() {
+            return None;
+        }
+        // Of a view with no height at all, the line it begins with.
+        let height = self.viewport_height().max(Lu(1));
+        let long = self.layout(at.block).height;
+        let part = at.offset.min(long);
         let mut lines = Vec::new();
-        for block in self.visible_blocks() {
+        let mut top = -part;
+        for block in at.block..self.index.len() {
+            if top >= height {
+                break;
+            }
             let layout = self.layout(block);
-            let top = self.virt.block_top(block) - self.scroll_offset();
-            // Of a view with no height at all, the line it begins with.
-            let view = -top..self.viewport_height().max(Lu(1)) - top;
+            let view = -top..height - top;
             for p in layout.paras.iter().filter(|p| self.is_read(block, p)) {
                 let seen = &p.lines.lines[lines_in(p, view.clone())];
                 lines.extend(seen.iter().map(|l| Place {
@@ -684,18 +710,46 @@ impl<S: Shaper> Flow<S> {
                     put: top + p.y + l.top,
                 }));
             }
+            top += layout.height;
         }
         // One that is cut only where none begins in the view. The cells of a row are beside each other.
         let first = lines.into_iter().min_by_key(|line| (line.y < -CUT, line.y));
-        first.or_else(|| {
-            let ScrollAnchor { block, offset } = self.anchor();
-            Some(Place {
-                block,
-                spot: Spot::Part(offset, self.virt.tree().height(block)),
-                y: Lu::ZERO,
-                put: Lu::ZERO,
-            })
-        })
+        first.or(Some(Place {
+            block: at.block,
+            spot: Spot::Part(part, long),
+            y: Lu::ZERO,
+            put: Lu::ZERO,
+        }))
+    }
+
+    /// Has `at` at the top of the view, a place it had there in the theme `of`, or is as near to that as the
+    /// document has room for. In another theme the reader is at the line they were at, at the height it had, as
+    /// if the theme had changed there ([`Flow::set_theme`]).
+    pub fn show_at(&mut self, at: ScrollAnchor, of: &Theme) {
+        // Who was held somewhere is not there any more, also where a line is as high as that was.
+        self.place = None;
+        if at == ScrollAnchor::default() {
+            return self.scroll_to(Lu::ZERO);
+        }
+        let mut place = None;
+        if *of != self.theme {
+            let theme = self.theme.clone();
+            self.lay_out_in(of.clone());
+            place = self.first_read(at);
+            self.lay_out_in(theme);
+        }
+        match place {
+            Some(_) => self.go_to(place),
+            None => self.reveal(at.block, at.offset, Lu::ZERO, ScrollAlign::Top),
+        }
+    }
+
+    /// Whether the reader is where [`Flow::show_at`] was to have them by `at` and `of`, and not only near that.
+    pub fn is_shown_at(&self, at: ScrollAnchor, of: &Theme) -> bool {
+        match *of == self.theme {
+            true => self.anchor() == at,
+            false => self.held().is_some_and(|place| place.put == place.y),
+        }
     }
 
     /// Whether `p` of `block` is text the reader reads: no list marker, and not the description of an

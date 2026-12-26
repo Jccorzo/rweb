@@ -335,6 +335,8 @@ pub struct Scrolls {
     /// Whether the page takes what the user does, and so answers for the rows its lists do not
     /// hold.
     live: bool,
+    /// The page waits for the line its reader left it at ([`Scrolls::restore_spot`]).
+    awaits_spot: bool,
 }
 
 impl Default for Scrolls {
@@ -352,6 +354,7 @@ impl Scrolls {
             boxes: Kept::default(),
             lists: Kept::default(),
             live: true,
+            awaits_spot: false,
         }
     }
 
@@ -374,13 +377,26 @@ impl Scrolls {
         self.page.place = Place::Kept(anchor);
     }
 
-    /// The reader of the page was at `spot` when its texts had another size, and is to be there again with
-    /// the next layout, if that has it. Told after the page was restored.
+    /// The reader of the page was at `spot` when its texts had another size, and is to be there again: with the
+    /// first layout that has it, and enough below it. A page may get its texts only after it started, or end too
+    /// soon at this size, so that can be a later one, or one at another size. Until then the page is as near to
+    /// that as it can be, unless the user does something with it. Told after the page was restored.
     pub fn restore_spot(&mut self, spot: Spot) {
         self.page.keeps = Keeps::Wants(Reader {
             place: self.page.place,
             spot: Some(spot),
         });
+        self.awaits_spot = true;
+    }
+
+    /// Whether the page waits for the line that [`Scrolls::restore_spot`] told of.
+    pub fn awaits_spot(&self) -> bool {
+        self.awaits_spot
+    }
+
+    /// Whether the page is still on its way to where its reader left it, by the place or by the line.
+    pub fn is_on_its_way(&self) -> bool {
+        self.awaits_spot || matches!(self.page.place, Place::Kept(_))
     }
 
     /// Where the page is scrolled to, as its history entry keeps it: block 0 is the top of the
@@ -596,6 +612,7 @@ impl Scrolls {
         for area in self.areas_mut() {
             (area.first, area.keeps) = (None, Keeps::Nothing);
         }
+        self.awaits_spot = false;
     }
 
     /// The page, and what scrolls in it.
@@ -695,7 +712,7 @@ impl Scrolls {
 
     /// By this layout what `area` wants is between the heights `at` of its content: the area is scrolled so
     /// that it is where it was. `None`: that is not there any more, and the area is as far into its content as
-    /// it was. Told after the area was [`Scrolls::laid`].
+    /// it was; or not there yet, in a page that waits for it. Told after the area was [`Scrolls::laid`].
     pub fn put(&mut self, area: AreaId, at: Option<Range<Lu>>) {
         let Some((a, Keeps::Wants(reader))) = self.area(area).map(|a| (a, a.keeps)) else {
             return;
@@ -711,12 +728,23 @@ impl Scrolls {
             };
             (at.start - y, at)
         });
-        // One that is not yet where the user left it goes on to that place while there is too little below.
-        let is_short = |to: Lu| matches!(a.place, Place::Kept(_)) && to > a.end();
-        let keeps = match to.filter(|(to, _)| !is_short(*to)) {
+        let (end, room, was) = (a.end(), a.room(), a.at);
+        if area == AreaId::Page && self.awaits_spot {
+            let is_kept = matches!(a.place, Place::Kept(_));
+            match &to {
+                Some((to, _)) if *to <= end => self.awaits_spot = false,
+                // One that is on its way to a place is as near to that as it can be.
+                Some((to, _)) if !is_kept => {
+                    self.go(area, *to);
+                    return;
+                }
+                _ => return,
+            }
+        }
+        let keeps = match to {
             Some((to, at)) => {
                 let is_at_top = reader.place == Place::From(Lu::ZERO);
-                if !is_at_top || at.end > a.room() {
+                if !is_at_top || at.end > room {
                     self.go(area, to);
                 }
                 if area == AreaId::Page {
@@ -733,7 +761,7 @@ impl Scrolls {
                     spot: None,
                     ..reader
                 },
-                put: a.at,
+                put: was,
                 now: None,
             },
         };
@@ -894,8 +922,13 @@ impl Scrolls {
     }
 
     /// The user does something with the page as it is, and goes on from there: it does not go to the place
-    /// it was left at any more.
+    /// it was left at any more, nor to the line, and not at another size either.
     pub fn stay(&mut self) {
+        if !self.is_on_its_way() {
+            return;
+        }
+        self.awaits_spot = false;
+        self.page.keeps = Keeps::Nothing;
         if let Place::Kept(_) = self.page.place {
             self.place_at(AreaId::Page, self.offset(AreaId::Page));
         }
@@ -979,16 +1012,24 @@ impl Scrolls {
             });
         if let Some(a) = self.area_mut(area) {
             (a.place, a.at) = (place, in_page);
+            // Who waited for a place does so no more, at no other size either.
+            if let Keeps::Wants(reader) | Keeps::Held { reader, .. } = &mut a.keeps
+                && let Place::Kept(_) = reader.place
+            {
+                reader.place = place;
+            }
         }
     }
 
     /// The user has `area` scrolled so far: its reader is there from now on, and held nowhere, also where that
-    /// moves nothing. Returns whether it moved.
+    /// moves nothing; but a page that waits for its line goes on with that then. Returns whether it moved.
     fn read_on(&mut self, area: AreaId, to: Lu) -> bool {
         let before = self.offset(area);
         let moved = self.go(area, to);
         let by = self.offset(area) - before;
-        if let Some(a) = self.area_mut(area) {
+        let goes_on = area == AreaId::Page && self.awaits_spot && !moved;
+        self.awaits_spot &= area != AreaId::Page || goes_on;
+        if let Some(a) = self.area_mut(area).filter(|_| !goes_on) {
             a.keeps = Keeps::Nothing;
             // Until the next frame says it anew.
             a.first = a.first.map(|spot| Spot {
@@ -2717,8 +2758,8 @@ mod tests {
         // It waits for nothing then: what comes below moves nothing.
         let there = back.offset(page);
         assert_eq!(back.laid(page, VIEW, px(20_000)), there);
-        // While there is too little below that line the page goes on to where it was left, and is there once the
-        // rest came.
+        // While there is too little below that line, or the text is not there yet, the page is as near to where it
+        // was left as it can be, and at the line once the rest came.
         let mut early = Scrolls::new();
         early.resize(at(150));
         early.restore(anchor);
@@ -2731,7 +2772,11 @@ mod tests {
             early.laid(page, VIEW, px(20_000)),
             at(150).in_window(px(1_217))
         );
-        assert_eq!(early.anchor(), anchor);
+        early.put(page, None);
+        assert!(early.is_on_its_way());
+        texts.frame(&mut early, at(150));
+        assert_eq!(early.offset(page), stayed.offset(page));
+        assert!(!early.is_on_its_way());
         // Of a text that is gone it is as far into the page as it was.
         let mut without = Scrolls::new();
         without.resize(at(150));
@@ -2744,8 +2789,137 @@ mod tests {
         without.laid(page, VIEW, px(5_000));
         without.put(page, None);
         assert_eq!(without.offset(page), at(150).in_window(px(1_217)));
+        assert!(without.is_on_its_way());
         // A page that was started again may have other nodes: none of its lines is known any more.
         stayed.restarted();
         assert_eq!(stayed.spot(page), None);
+    }
+
+    #[test]
+    fn a_line_that_a_page_ends_too_soon_for_is_there_at_a_size_that_has_room_for_it() {
+        let texts = Texts {
+            above: 100,
+            letters: vec![900, 3, 1_500, 77, 2_000, 800],
+            most: None,
+        };
+        let page = AreaId::Page;
+        // Near the end, where the page is as long as its place says at the smaller size, or not even that.
+        for down in [2_300, 2_490] {
+            let left = scrolled(&texts, down);
+            let (anchor, line) = (left.anchor(), left.spot(page).unwrap());
+            let gone_back = |size| {
+                let mut back = Scrolls::new();
+                back.resize(size);
+                back.restore(anchor);
+                back.restore_spot(line);
+                back.sync(&tree(CONTAINER), &NONE, true);
+                texts.frame(&mut back, size);
+                back
+            };
+            let line_at = |s: &Scrolls, size| {
+                let n = line.node.get() as usize - 10;
+                let y = texts.text(n, size).line_with(byte_of(line)).unwrap().start;
+                texts.layout(size).0[n] + y - s.offset(page)
+            };
+            let mut small = gone_back(at(50));
+            let (_, _, all) = texts.layout(at(50));
+            assert_eq!(small.offset(page), all - VIEW.h, "{down}: its end");
+            assert!(small.is_on_its_way());
+            for _ in 0..2 {
+                texts.frame(&mut small, at(50));
+                assert_eq!(small.offset(page), all - VIEW.h);
+            }
+            // Who scrolls where nothing moves for it goes nowhere.
+            assert!(!small.wheel(&[page], (px(0), px(10))));
+            for percent in [67, 150, 100, 200] {
+                let mut s = small.clone();
+                texts.frame(&mut s, at(percent));
+                let is_there = near(line_at(&s, at(percent)), line.y);
+                assert!(is_there || percent == 67, "{down} at {percent}");
+                assert_eq!(s.is_on_its_way(), !is_there);
+                // Who does something, or scrolls, is where they are from then on.
+                for scrolls in [false, true] {
+                    let mut s = small.clone();
+                    match scrolls {
+                        true => assert!(s.wheel(&[page], (px(0), px(-40)))),
+                        false => s.stay(),
+                    }
+                    assert!(!s.is_on_its_way());
+                    let mut stays = s.clone();
+                    texts.frame(&mut stays, at(50));
+                    assert_eq!(stays.offset(page), s.offset(page));
+                    texts.frame(&mut s, at(percent));
+                    let there = line_at(&s, at(percent));
+                    assert!(!near(there, line.y), "{down} at {percent}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_page_that_was_where_it_was_left_goes_there_no_more() {
+        let page = AreaId::Page;
+        let texts = Texts {
+            above: 100,
+            letters: vec![900, 3, 1_500, 77, 2_000, 800],
+            most: None,
+        };
+        let left = scrolled(&texts, 1_217);
+        for by_line in [false, true] {
+            let mut s = Scrolls::new();
+            s.resize(at(150));
+            if by_line {
+                // Much was above it that is not there any more.
+                s.restore(ScrollAnchor {
+                    block: 0,
+                    offset: px(9_000),
+                });
+                s.restore_spot(left.spot(page).unwrap());
+                texts.frame(&mut s, at(150));
+            } else {
+                // It has less to it, and gets another size before the rest is there.
+                s.restore(left.anchor());
+                s.laid(page, VIEW, px(700));
+            }
+            texts.frame(&mut s, at(125));
+            assert!(!s.is_on_its_way(), "by its line {by_line}");
+            // Its texts are others now, and few; then there are more of them.
+            s.resize(at(100));
+            for (long, down) in [(700, 400), (5_000, 400)] {
+                s.laid(page, VIEW, px(long));
+                s.put(page, None);
+                assert_eq!(s.laid(page, VIEW, px(long)), px(down), "{by_line}");
+                assert!(!s.is_on_its_way());
+            }
+        }
+    }
+
+    #[test]
+    fn who_does_something_while_a_page_waits_goes_on_from_there_at_every_size() {
+        let page = AreaId::Page;
+        for resizes in [false, true] {
+            let mut s = left_at(2_000).0;
+            assert_eq!(s.laid(page, VIEW, px(700)), px(400));
+            let mut size = at(100);
+            if resizes {
+                size = at(110);
+                s.resize(size);
+                s.laid(page, VIEW, size.in_window(px(700)));
+                assert!(s.is_on_its_way());
+            }
+            s.stay();
+            let stays = s.anchor();
+            assert!(stays.offset < px(500), "{stays:?}");
+            for percent in [125, 100, 110] {
+                s.laid(page, VIEW, size.in_window(px(700)));
+                size = at(percent);
+                s.resize(size);
+                s.laid(page, VIEW, size.in_window(px(700)));
+                assert!(!s.is_on_its_way());
+            }
+            // More comes than there was.
+            let far = |s: &mut Scrolls| s.laid(page, VIEW, size.in_window(px(5_000)));
+            assert!(far(&mut s) < px(600), "{resizes}: {:?}", s.anchor());
+        }
     }
 }

@@ -2710,15 +2710,78 @@ fn an_anchor_is_gone_back_to_at_the_size_it_was_read_at() {
     f.prepare();
     let (at, y) = top_line(&mut f);
     let left = f.anchor();
-    // The document again, larger by now. All before the first frame.
-    let mut again = Flow::new(harfrust_shaper(), at_size(175));
-    again.set_viewport(Lu::whole_px(700), Lu::whole_px(500));
-    again.set_document(doc);
-    again.set_theme(at_size(80));
-    again.reveal(left.block, left.offset, Lu::ZERO, ScrollAlign::Top);
-    again.set_theme(at_size(175));
-    again.prepare();
-    assert_eq!(line_y(&mut again, at), y);
+    // The document again, larger by now, or as large. All before the first frame.
+    for percent in [175, 80] {
+        let theme = at_size(percent);
+        let mut again = Flow::new(harfrust_shaper(), theme.clone());
+        again.set_viewport(Lu::whole_px(700), Lu::whole_px(500));
+        again.set_document(doc.clone());
+        assert!(!again.is_shown_at(left, &at_size(80)));
+        again.show_at(left, &at_size(80));
+        assert_eq!(*again.theme(), theme);
+        again.prepare();
+        assert!(again.is_shown_at(left, &at_size(80)));
+        assert_eq!(line_y(&mut again, at), y, "{percent}");
+        assert_eq!(again.anchor() == left, percent == 80);
+        // One that the document does not have any more is at its end.
+        let gone = ScrollAnchor {
+            block: 100_000,
+            offset: Lu::ZERO,
+        };
+        again.show_at(gone, &at_size(80));
+        assert!(!again.is_shown_at(gone, &at_size(80)));
+        assert_eq!(again.scroll_offset(), again.virtualizer().max_scroll());
+        // And the top is the top at each size.
+        again.show_at(ScrollAnchor::default(), &at_size(80));
+        assert_eq!(again.scroll_offset(), Lu::ZERO);
+    }
+}
+
+#[test]
+fn a_place_that_is_past_all_there_is_lays_out_no_more_than_a_view() {
+    let doc = article(6_000);
+    let last = doc.blocks.len() - 1;
+    for block in [0, 3, last] {
+        for offset in [Lu::whole_px(10_000), Lu(i64::MAX / 4)] {
+            let mut f = flow(doc.clone(), 700, 500);
+            let before = f.stats().blocks_laid_out;
+            let far = ScrollAnchor { block, offset };
+            f.show_at(far, &at_size(150));
+            let laid_out = f.stats().blocks_laid_out - before;
+            assert!(laid_out < 40, "{block} {offset:?}: {laid_out}");
+            // It is the end of its block, which the next one begins after.
+            let begins = |b: usize| f.virtualizer().block_top(b) - f.scroll_offset();
+            match block == last {
+                true => assert_eq!(f.scroll_offset(), f.virtualizer().max_scroll()),
+                false => assert!(begins(block + 1).0.abs() < Lu::whole_px(30).0),
+            }
+        }
+    }
+}
+
+#[test]
+fn a_view_with_too_little_below_a_place_is_as_near_to_its_line_as_it_can_be() {
+    let doc = article(3_000);
+    let mut f = flow(doc.clone(), 700, 1_500);
+    f.scroll_to(Lu::whole_px(4_321));
+    f.prepare();
+    let (at, y) = top_line(&mut f);
+    let left = f.anchor();
+    let (first, rest) = doc.blocks.split_at(left.block + 2);
+    for percent in SIZES {
+        let mut again = Flow::new(harfrust_shaper(), at_size(percent));
+        again.set_viewport(Lu::whole_px(700), Lu::whole_px(1_500));
+        again.set_document(Document::new().blocks(first.to_vec()));
+        again.show_at(left, &at_size(100));
+        // What is there may be enough where it is larger.
+        let is_at_end = again.scroll_offset() == again.virtualizer().max_scroll();
+        assert_eq!(again.is_shown_at(left, &at_size(100)), !is_at_end);
+        assert!(is_at_end || percent > 125, "{percent} %");
+        again.append(rest.to_vec());
+        again.show_at(left, &at_size(100));
+        assert!(again.is_shown_at(left, &at_size(100)));
+        assert_eq!(line_y(&mut again, at), y, "{percent} %");
+    }
 }
 
 #[test]

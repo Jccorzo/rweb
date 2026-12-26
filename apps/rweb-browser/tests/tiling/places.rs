@@ -695,3 +695,359 @@ async fn a_document_gone_back_to_keeps_its_line_in_another_width(test: &mut Test
         is_near(*back, *scrolled);
     }
 }
+
+/// `lines` paragraphs, each of one line.
+fn lines(lines: usize) -> Document {
+    let text = |n| DocBlock::text(format!("Paragraph {n}."));
+    Document::new().blocks((0..lines).map(text))
+}
+
+/// How far below the top of its view block `block` of the document in `tab` begins.
+fn below(h: &Harness, cx: &mut TestAppContext, tab: TabKey, block: usize) -> Lu {
+    larger::view_of(h, cx, tab).read_with(cx, |d, _| larger::below(d, block))
+}
+
+/// A tab comes back at one size, and was left at a place of another, or gets another while it waits: the line
+/// that was read is where it was, once there is enough below it.
+#[gpui_kit::test]
+async fn a_document_that_comes_in_parts_ends_at_its_line_at_another_size(
+    test: &mut TestAppContext,
+) {
+    let parts = scripted::content_parts("/read", &lines(300), &[42]);
+    let mut there = None;
+    for (n, (size, steps, is_cut)) in [
+        (100, &[][..], false),
+        (150, &[], false),
+        (67, &[], false),
+        (100, &[110], false),
+        (150, &[175, 100, 125], false),
+        (100, &[110, 100], false),
+        (150, &[], true),
+        (100, &[110], true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let what = format!("{size} {steps:?} {is_cut}");
+        let tab = tab_at("/read", 40).replacen('{', &format!(r#"{{"text_size":{size},"#), 1);
+        let on = Computer::new(Folder::new(&format!("sized-{n}")).with(&one_desk(&[tab], 1)));
+        let (answer, body) = scripted::Answer::fed();
+        on.answers("/read", answer);
+        let (mut now, h) = on.run(test);
+        let cx = &mut now;
+        let read = active(&h, cx);
+        body.push(&parts[0]);
+        body.push(&parts[1]);
+        h.until(cx, "a part of it", |w, cx| {
+            let view = w.document_of(read);
+            view.is_some_and(|d| d.read(cx).flow().block_count() == 42)
+        })
+        .await;
+        drawn(&h, cx);
+        for percent in steps {
+            larger::set(&h, cx, read, *percent);
+        }
+        pass(cx, WRITE_AFTER);
+        assert_eq!(kept_place(&on, 0, 0), Some(at(40, 5)), "{what}");
+        if is_cut {
+            // It ends there, and is loaded again.
+            body.close();
+            h.until(cx, "the end of it", |w, _| {
+                matches!(w.active().load_state(), LoadState::Failed { .. })
+            })
+            .await;
+            drawn(&h, cx);
+            on.answers("/read", scripted::Answer::frames(&parts.concat()));
+            h.press(cx, "secondary-r", 1);
+        } else {
+            for part in &parts[2..] {
+                body.push(part);
+            }
+            body.close();
+        }
+        comes(&h, cx, read).await;
+        settle(&h, cx);
+        // The first line that is not cut there.
+        let y = below(&h, cx, read, 41);
+        assert_eq!(y, *there.get_or_insert(y), "{what}");
+        // It is the place itself at the size that is of.
+        larger::set(&h, cx, read, 100);
+        let view = larger::view_of(&h, cx, read);
+        let anchor = view.read_with(cx, |d, _| d.flow().anchor());
+        assert_eq!(anchor, at(40, 5), "{what}");
+        quit(now, h);
+        assert_eq!(kept_place(&on, 0, 0), Some(at(40, 5)), "{what}");
+    }
+}
+
+/// The window gets its real width only once it is open, and the place is of another size than the tab has.
+#[gpui_kit::test]
+async fn a_place_of_another_size_is_the_same_in_a_window_that_grows(test: &mut TestAppContext) {
+    let mut seen = Vec::new();
+    for grows in [false, true] {
+        let read = tab_at("/read", 8).replace("320", &Lu::whole_px(150).0.to_string());
+        let read = read.replacen('{', r#"{"text_size":125,"#, 1);
+        let left = one_desk(&[read, tab_at("/beside", 0)], 2);
+        let folder = Folder::new(if grows { "grows-larger" } else { "wide-larger" });
+        let mut on = Computer::new(folder.with(&left));
+        on.size = if grows { (1000., 700.) } else { (1400., 900.) };
+        has_paragraphs(&on, "/read");
+        on.has_long("/beside");
+        let (mut now, h) = on.run(test);
+        let cx = &mut now;
+        let tab = active(&h, cx);
+        comes(&h, cx, tab).await;
+        settle(&h, cx);
+        resize(&h, cx, 1400., 900.);
+        settle(&h, cx);
+        seen.push(below(&h, cx, tab, 9));
+        quit(now, h);
+        assert_eq!(kept_place(&on, 0, 0), Some(at(8, 150)));
+    }
+    assert_eq!(seen[0], seen[1]);
+}
+
+/// The next page is no place of the one before, also where that was held at a line while all of it showed.
+#[gpui_kit::test]
+async fn a_page_at_its_top_stays_there_when_its_text_gets_larger(test: &mut TestAppContext) {
+    let on = Computer::new(Folder::new("top").with(&one_desk(&["{}".to_owned()], 1)));
+    let (mut now, h) = on.run(test);
+    let cx = &mut now;
+    leave_composer(&h, cx);
+    let has = |path: &str| {
+        let parts = scripted::content_parts(path, &lines(30), &[]);
+        on.answers(path, scripted::Answer::frames(&parts.concat()));
+    };
+    has("/short");
+    let tab = visit(&h, cx, "/short").await;
+    for next in ["/short", "/other"] {
+        larger::set(&h, cx, tab, 100);
+        scroll(&h, cx, tab, 300);
+        assert_ne!(place_of(&h, cx, tab), at(0, 0));
+        larger::set(&h, cx, tab, 50);
+        has(next);
+        if next == "/short" {
+            h.press(cx, "secondary-r", 1);
+            comes(&h, cx, tab).await;
+        } else {
+            visit(&h, cx, next).await;
+        }
+        settle(&h, cx);
+        assert_eq!(place_of(&h, cx, tab), at(0, 0), "{next}");
+        larger::set(&h, cx, tab, 100);
+        assert_eq!(place_of(&h, cx, tab), at(0, 0), "{next}");
+    }
+    quit(now, h);
+}
+
+/// A line that begins elsewhere at another size is found from the letter it began with. From start to start
+/// that goes up by what is before that in its line once, and not again each time.
+#[gpui_kit::test]
+async fn sizes_that_come_back_over_starts_show_the_same_line(test: &mut TestAppContext) {
+    let mut on = Computer::new(Folder::new("creeps").with(&one_desk(&["{}".to_owned()], 1)));
+    on.size = (700., 600.);
+    let (mut now, mut h) = on.run(test);
+    leave_composer(&h, &mut now);
+    has_paragraphs(&on, "/read");
+    let mut tab = visit(&h, &mut now, "/read").await;
+    scroll(&h, &mut now, tab, 4_400);
+    let mut seen = Vec::new();
+    let mut files = Vec::new();
+    for percent in [125, 100, 125, 100, 90, 100, 90, 100, 150, 100] {
+        larger::set(&h, &mut now, tab, percent);
+        quit(now, h);
+        files.push(kept_place(&on, 0, 0));
+        has_paragraphs(&on, "/read");
+        (now, h) = on.run(test);
+        tab = active(&h, &mut now);
+        comes(&h, &mut now, tab).await;
+        settle(&h, &mut now);
+        if percent == 100 {
+            let view = larger::view_of(&h, &mut now, tab);
+            seen.push(view.read_with(&now, |d, _| d.flow().anchor()));
+        }
+    }
+    assert!(seen.iter().all(|at| at == &seen[0]), "{seen:?}");
+    assert!(files.iter().all(|at| at == &files[0]), "{files:?}");
+    quit(now, h);
+}
+
+/// Each word of the page `/late` in `tab` that begins in the page area, and how far below its top.
+fn words_in(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> Vec<(usize, f32)> {
+    in_square(h, cx, tab, |s, _| {
+        let area = s.find("page").bounds();
+        let page = s.within("page");
+        let elements = page.elements();
+        let words = elements.iter().filter_map(|e| {
+            let Some(gpui_kit::ElementId::Name(name)) = e.path().last() else {
+                return None;
+            };
+            let n = name.strip_prefix("w-")?.parse().ok()?;
+            let y = f32::from(e.bounds().top() - area.top());
+            (y >= -1. && y < f32::from(area.size.height)).then_some((n, y))
+        });
+        words.collect()
+    })
+}
+
+/// How far below the top of the page area word `n` is, where it is in that.
+fn word_at(h: &Harness, cx: &mut TestAppContext, tab: TabKey, n: usize) -> Option<f32> {
+    let words = words_in(h, cx, tab);
+    words.iter().find(|(word, _)| *word == n).map(|(_, y)| *y)
+}
+
+/// The rest of the page `/late` comes.
+fn all_comes(h: &Harness, cx: &mut TestAppContext) {
+    for _ in 0..2 {
+        pass(cx, rweb_fixture_guest::LATE);
+        settle(h, cx);
+    }
+}
+
+/// A page is gone back to at another size, and its line is not there at once: the text comes later, or the page
+/// ends too soon for it until its text is larger again.
+#[gpui_kit::test]
+async fn an_interactive_page_goes_on_to_its_line_at_another_size(test: &mut TestAppContext) {
+    for (from, to, then) in [(100, 150, 125), (150, 80, 150), (100, 50, 200)] {
+        for far in [2_500., 1e6] {
+            let what = format!("{from} to {to} at {far}");
+            let on =
+                Computer::with_clock(Folder::new("line").with(&one_desk(&["{}".to_owned()], 1)));
+            let (mut now, h) = on.run(test);
+            let cx = &mut now;
+            leave_composer(&h, cx);
+            on.has_page("/late", CapabilityMask::EMPTY);
+            let tab = visit(&h, cx, "/late").await;
+            all_comes(&h, cx);
+            larger::set(&h, cx, tab, from);
+            read_on(&h, cx, tab, far);
+            // Not the very end, where it could be at the top at no size.
+            read_on(&h, cx, tab, -100.);
+            settle(&h, cx);
+            let left = place_of(&h, cx, tab);
+            let (word, y) = words_in(&h, cx, tab)[0];
+            on.has_long("/next");
+            visit(&h, cx, "/next").await;
+            larger::set(&h, cx, tab, to);
+            on.has_page("/late", CapabilityMask::EMPTY);
+            h.press(cx, "secondary-[", 1);
+            comes(&h, cx, tab).await;
+            settle(&h, cx);
+            assert_eq!(
+                word_at(&h, cx, tab, word),
+                None,
+                "{what}: it is not there yet"
+            );
+            // Until it is there the place is the one it was left at, also for who goes away and back again.
+            assert_eq!(place_of(&h, cx, tab), left, "{what}");
+            on.has_long("/next");
+            h.press(cx, "secondary-]", 1);
+            comes(&h, cx, tab).await;
+            on.has_page("/late", CapabilityMask::EMPTY);
+            h.press(cx, "secondary-[", 1);
+            comes(&h, cx, tab).await;
+            settle(&h, cx);
+            assert_eq!(place_of(&h, cx, tab), left, "{what}");
+            all_comes(&h, cx);
+            let is_there = |cx: &mut TestAppContext| {
+                let now = word_at(&h, cx, tab, word);
+                now.is_some_and(|now| (now - y).abs() < 1.)
+            };
+            // Smaller, the page can end too soon for it, and shows its end.
+            let is_short = !is_there(cx);
+            assert_eq!(place_of(&h, cx, tab) == left, is_short, "{what}");
+            assert!(!is_short || word_at(&h, cx, tab, 1_199).is_some(), "{what}");
+            assert!(is_short == (to < from) || far < 1e6, "{what}");
+            larger::set(&h, cx, tab, then);
+            settle(&h, cx);
+            assert!(is_there(cx), "{what} and {then}");
+            quit(now, h);
+        }
+    }
+}
+
+/// What is at the node of the line it was left at says something else now: that is no line of the reader's.
+#[gpui_kit::test]
+async fn an_interactive_page_that_is_another_one_now_goes_to_no_line(test: &mut TestAppContext) {
+    let on = Computer::new(Folder::new("other").with(&one_desk(&["{}".to_owned()], 1)));
+    let (mut now, h) = on.run(test);
+    let cx = &mut now;
+    leave_composer(&h, cx);
+    on.has_page("/rows", CapabilityMask::EMPTY);
+    let tab = visit(&h, cx, "/rows").await;
+    // The first line in view is that of the button "Open".
+    read_on(&h, cx, tab, 10.);
+    settle(&h, cx);
+    let left = place_of(&h, cx, tab);
+    assert_eq!(left, at(0, 10));
+    on.has_long("/next");
+    visit(&h, cx, "/next").await;
+    larger::set(&h, cx, tab, 150);
+    // It has another button at that node now.
+    let other = fixture::page_stream("/tall", CapabilityMask::EMPTY);
+    on.answers("/rows", scripted::Answer::frames(&other));
+    h.press(cx, "secondary-[", 1);
+    comes(&h, cx, tab).await;
+    settle(&h, cx);
+    assert_eq!(place_of(&h, cx, tab), left);
+    // It is as far down as it was, in the page's own lengths.
+    let below_top = |cx: &mut TestAppContext| {
+        let button = in_square(&h, cx, tab, |s, _| {
+            let page = s.find("page").bounds();
+            s.within("page").find("first").bounds().top() - page.top()
+        });
+        f32::from(button)
+    };
+    let larger = below_top(cx);
+    larger::set(&h, cx, tab, 100);
+    let by_itself = below_top(cx);
+    assert!(
+        (larger - by_itself * 1.5).abs() < 1.,
+        "{larger} {by_itself}"
+    );
+    quit(now, h);
+}
+
+/// Who goes to a link with the keyboard reads on from there, though it is in view already.
+#[gpui_kit::test]
+async fn a_link_the_keyboard_goes_to_is_not_scrolled_away(test: &mut TestAppContext) {
+    let far = Lu::whole_px(2_500).0.to_string();
+    let left = one_desk(&[tab_at("/late", 0).replace("320", &far)], 1);
+    let on = Computer::with_clock(Folder::new("ring").with(&left));
+    for tabs in [false, true] {
+        on.folder.write(&left);
+        on.has_page("/late", CapabilityMask::EMPTY);
+        let (mut now, h) = on.run(test);
+        let cx = &mut now;
+        let tab = active(&h, cx);
+        comes(&h, cx, tab).await;
+        settle(&h, cx);
+        let early = words_in(&h, cx, tab)[0];
+        let has_link = |cx: &mut TestAppContext| {
+            in_square(&h, cx, tab, |s, _| {
+                let page = s.within("page");
+                let elements = page.elements();
+                elements.iter().any(|e| {
+                    let is_word = matches!(e.path().last(), Some(gpui_kit::ElementId::Name(name)) if name.starts_with("w-"));
+                    is_word && e.focused() == Some(true)
+                })
+            })
+        };
+        if tabs {
+            for _ in 0..12 {
+                if has_link(cx) {
+                    break;
+                }
+                h.press(cx, "shift-tab", 1);
+                settle(&h, cx);
+            }
+            assert!(has_link(cx));
+        }
+        let was = words_in(&h, cx, tab)[0];
+        assert!(tabs || was == early);
+        all_comes(&h, cx);
+        assert_eq!(words_in(&h, cx, tab)[0] == was, tabs);
+        assert_eq!(place_of(&h, cx, tab).offset == Lu::whole_px(2_500), !tabs);
+        quit(now, h);
+    }
+}
