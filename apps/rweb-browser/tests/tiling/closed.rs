@@ -48,7 +48,7 @@ async fn visit(h: &Harness, cx: &mut TestAppContext, server: &scripted::Server, 
 }
 
 /// Where the page of `tab` is scrolled to.
-fn place_of(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> ScrollAnchor {
+pub(super) fn place_of(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> ScrollAnchor {
     h.update(cx, |w, cx| match w.page_scroll_of(tab) {
         Some(place) => place,
         None => w.document_of(tab).unwrap().read(cx).flow().anchor(),

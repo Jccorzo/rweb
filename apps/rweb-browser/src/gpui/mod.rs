@@ -38,6 +38,10 @@
 //! ([`crate::closed`]). [`BrowserWindow::apply_stage`] notes where its page is scrolled to before that goes,
 //! whatever closes it, and loads the page of one that comes back.
 //!
+//! A window can begin with the desks and tabs that another run of the browser left, and keeps its own for the
+//! next one ([`BrowserWindow::with_session`]). A tab that was left waits ([`BrowserTab::waits`]) until
+//! [`BrowserWindow::apply_stage`] has it on screen, whatever the move is, and loads then.
+//!
 //! # Runs and redraws
 //!
 //! A navigation runs as one task per tab; starting another drops (cancels) it. While it runs
@@ -119,7 +123,7 @@
 //! bound in the window's key context, the application's menus on macOS and the sheet of shortcuts are made
 //! from it, and the browser's own menu shows a few of it. A command that cannot be done now does nothing,
 //! wherever it came from. What one does to a page it does to that of the active tab, and brings that on the
-//! stage first if the stage is empty.
+//! stage if the stage is empty.
 //!
 //! GPUI's view sees every key with the command key before the web view does, so the shortcuts work while a
 //! web view has the keyboard focus, whose tab is made the active one first. Cut, copy,
@@ -176,6 +180,7 @@ pub mod page;
 mod quitting;
 mod run;
 mod scroll;
+mod session;
 mod site_icons;
 mod smoke;
 mod stage;
@@ -683,6 +688,8 @@ pub struct BrowserWindow {
     row_was: topbar::Row,
     /// What it keeps from one run to the next, if anything ([`BrowserWindow::with_file`]).
     keeping: Option<keeping::Keeping>,
+    /// The same of the desks and tabs ([`BrowserWindow::with_session`]).
+    session: Option<session::Session>,
     quitting: quitting::Quitting,
     /// What the keyboard goes through in what the engine badge says, while that is open.
     stops: Stops,
@@ -794,6 +801,7 @@ impl BrowserWindow {
             desk_focus: [(); MAX_DESKS].map(|()| cx.focus_handle().tab_index(1)),
             row_was: topbar::Row::default(),
             keeping: None,
+            session: None,
             quitting: quitting::Quitting::new(window, cx),
             services: Services::default(),
             comparison: Comparison::new(cx),
@@ -1290,6 +1298,7 @@ impl Render for BrowserWindow {
         self.ensure_composer(window, cx);
         self.fit(window, cx);
         self.watch_window(window, cx);
+        self.watch_session(cx);
         self.over_ground(window, |drag, ground| drag.look_again(ground));
         self.settle_stage(now, window, cx);
         self.look_at_answers();
@@ -1390,16 +1399,16 @@ impl BrowserWindow {
                 this.command(a, window, cx, |this, _, cx| this.reopen_tab(cx))
             }))
             .on_action(cx.listener(|this, a: &Reload, window, cx| {
-                this.page_command(a, window, cx, |this, _, cx| this.reload(cx))
+                this.travel_command(a, window, cx, Self::reload)
             }))
             .on_action(cx.listener(|this, a: &Stop, window, cx| {
                 this.command(a, window, cx, |this, _, cx| this.stop(cx))
             }))
             .on_action(cx.listener(|this, a: &Back, window, cx| {
-                this.page_command(a, window, cx, |this, _, cx| this.back(cx))
+                this.travel_command(a, window, cx, Self::back)
             }))
             .on_action(cx.listener(|this, a: &Forward, window, cx| {
-                this.page_command(a, window, cx, |this, _, cx| this.forward(cx))
+                this.travel_command(a, window, cx, Self::forward)
             }))
             .on_action(cx.listener(|this, a: &FocusUrl, window, cx| {
                 this.page_command(a, window, cx, Self::focus_url)

@@ -37,10 +37,10 @@ use super::theme::{
 };
 use super::tile::{PAGE_PAD_PX, page_area_reporter};
 use crate::bsp::{StageFrameMode, StageLayout, TILE_BORDER_PX, TILE_RADIUS_PX, TileRect};
-use crate::desks::{DockEdge, StageEffect, StageMove, StageRefused};
+use crate::desks::{Described, DockEdge, StageEffect, StageMove, StageRefused};
 use crate::flight::{FlightDir, Flyer, StageMotion, TileLook};
 use crate::tab::BrowserTab;
-use crate::tabs::Moved;
+use crate::tabs::{Holds, Moved};
 use crate::web::TabKey;
 
 /// How far the dots of the stage are apart, in pixels.
@@ -123,6 +123,19 @@ impl BrowserWindow {
         }
     }
 
+    /// Has the tabs that are `left` in the place of those there are, in a window that just started, and all
+    /// that hangs on that follow, as after any move that brings squares on the stage.
+    pub(super) fn begin_with(&mut self, left: Described<Holds>, cx: &mut Context<Self>) {
+        self.tabs.have_again(left, &self.services.registry);
+        // Nothing of it was there.
+        let before = Before {
+            desk: self.tabs.desks().current_index(),
+            on_screen: Vec::new(),
+            front: None,
+        };
+        self.carry_out(Moved::default(), before, cx);
+    }
+
     /// What is left to the window of a move that was made.
     pub(super) fn carry_out(&mut self, moved: Moved, before: Before, cx: &mut Context<Self>) {
         if self.tabs.desks().current_index() != before.desk {
@@ -164,6 +177,13 @@ impl BrowserWindow {
         self.drag.desk_changed(self.tabs.desks().current());
         let on_screen = self.tabs.desks().on_screen();
         let came = on_screen.iter().filter(|t| !before.on_screen.contains(t));
+        for tab in came.clone() {
+            // One that an earlier run of the browser left loads when it is on screen first, whatever brings
+            // it there.
+            if self.tabs.tab(*tab).is_some_and(BrowserTab::waits) {
+                self.navigate_with(*tab, cx, BrowserTab::reopen);
+            }
+        }
         let went = before.on_screen.iter().filter(|t| !on_screen.contains(t));
         for ui in went.clone().filter_map(|tab| self.ui.get(tab)) {
             // Its document, or its scene, hears no release while it is not drawn.

@@ -93,7 +93,7 @@ fn held(from: Point<Pixels>, to: Point<Pixels>) -> [Hand; 3] {
 }
 
 /// Drags from `from` and lets go at `to`.
-fn drag(h: &Harness, cx: &mut TestAppContext, from: Point<Pixels>, to: Point<Pixels>) {
+pub(super) fn drag(h: &Harness, cx: &mut TestAppContext, from: Point<Pixels>, to: Point<Pixels>) {
     slowly(h, cx, &held(from, to));
     slowly(h, cx, &[Release(to, 1)]);
 }
@@ -129,7 +129,7 @@ fn square(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> Bounds<Pixels> {
 }
 
 /// The point of `bounds` at this share of its width and of its height.
-fn spot(bounds: Bounds<Pixels>, x: f32, y: f32) -> Point<Pixels> {
+pub(super) fn spot(bounds: Bounds<Pixels>, x: f32, y: f32) -> Point<Pixels> {
     bounds.origin + point(bounds.size.width * x, bounds.size.height * y)
 }
 
@@ -140,7 +140,7 @@ fn header(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> Point<Pixels> {
 }
 
 /// The pill of `tab` in the bar, in the middle of what is seen of it.
-fn pill(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> Point<Pixels> {
+pub(super) fn pill(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> Point<Pixels> {
     let seen = bounds(h, cx, ("pill", tab)).intersect(&bounds(h, cx, "pills"));
     assert!(
         seen.size.width > px(8.) && seen.size.height > px(8.),

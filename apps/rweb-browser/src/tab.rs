@@ -158,7 +158,7 @@ use crate::guest::{
     First, FrameMove, FramePhase, GuestCell, GuestMove, GuestPhase, GuestStep, HeldShow, Inert,
     TakenBy,
 };
-use crate::history::{Engine, History};
+use crate::history::{Engine, Entry, History, Shown};
 use crate::page::PageFrame;
 use crate::providers::AiService;
 use crate::trouble::{Wait, in_a_word};
@@ -1650,7 +1650,13 @@ impl BrowserTab {
         self.led_to = (how == How::Redirect).then(|| address.clone());
         let entry = self.history.current().cloned();
         self.scroll_restore = match how {
-            How::Traverse(_) => entry.as_ref().and_then(|e| e.scroll()),
+            How::Traverse(_) => entry.as_ref().and_then(Entry::scroll),
+            // Nobody saw the page in this run of the browser yet: it is read where an earlier one left it,
+            // also if the user has it loaded once more because it did not come.
+            How::Reload => entry
+                .as_ref()
+                .filter(|e| matches!(e.shown, Shown::Earlier(_)))
+                .and_then(Entry::scroll),
             _ => None,
         };
         let site = start.site;
@@ -3617,6 +3623,7 @@ mod tests {
     use crate::ai::{AiError, AiEvent, AiExchange, AiPrompt, AiTurn, Ending};
     use crate::desks::StageMove;
     use crate::embedder::ServiceRequest;
+    use crate::history::Place;
     use crate::providers::{ProviderId, ProviderRegistry, Secret, SecretLookup};
     use crate::tabs::Tabs;
 
@@ -3771,6 +3778,27 @@ mod tests {
         assert_eq!(net.0.borrow().len(), 4, "each asked once, for one page");
         // An empty tab waits for nothing, nor does one with a conversation.
         assert!(!net.tab().waits() && !talking(&net).waits());
+    }
+
+    #[test]
+    fn a_page_an_earlier_run_left_is_read_there_however_it_is_loaded() {
+        let net = Net::default();
+        let place = ScrollAnchor {
+            block: 40,
+            offset: rweb_flow::units::Lu::whole_px(5),
+        };
+        let page = (at("https://a.test/"), Some(Place::Document(place)));
+        let mut tab = net.tab().with_history(History::earlier([page], 0));
+        // Also when it did not come and the user tries again.
+        for load in [BrowserTab::reload, BrowserTab::reopen, BrowserTab::reload] {
+            assert!(load(&mut tab).is_some());
+            assert_eq!(tab.scroll_restore, Some(place));
+        }
+        // Once it was there, to load it again begins at its top.
+        tab.history.shown_by(TabId(9), PageId(1));
+        assert_eq!(tab.history.current().unwrap().scroll(), Some(place));
+        assert!(tab.reload().is_some());
+        assert_eq!(tab.scroll_restore, None);
     }
 
     #[test]

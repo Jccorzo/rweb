@@ -11,6 +11,7 @@ use rweb_browser::embedder::BrowserEmbedder;
 use rweb_browser::gpui::{BrowserWindow, PlatformFilePicker, window_options};
 use rweb_browser::net::ThreadedFetcher;
 use rweb_browser::providers::{EnvSecrets, ProviderRegistry};
+use rweb_browser::session_file::{Opened, SessionFile};
 use rweb_browser::web::WebSurfaces;
 use rweb_browser::window_file::{self, WindowFile, complain};
 use rweb_runtime::RuntimeLimits;
@@ -103,6 +104,18 @@ fn main() {
         complain(complaint);
         file
     });
+    // The desks and tabs that were open. With an address the browser shows that alone, and what is kept
+    // stays as it is for the next start without one.
+    let folder = url.is_none().then(data_dir).flatten();
+    let session = folder.and_then(|folder| {
+        let Opened {
+            file,
+            left,
+            complaint,
+        } = SessionFile::open(&folder);
+        complain(complaint);
+        Some((file?, left))
+    });
     gpui_kit::application().run(move |cx| {
         rweb_browser::gpui::init(cx);
         let embedder = Rc::new(BrowserEmbedder::new());
@@ -146,6 +159,9 @@ fn main() {
                 }
                 if !smoke_run {
                     w = w.with_site_icons();
+                }
+                if let Some((file, left)) = session {
+                    w = w.with_session(file, left, window, cx);
                 }
                 match (&first, smoke_run) {
                     (Some(_), true) => {

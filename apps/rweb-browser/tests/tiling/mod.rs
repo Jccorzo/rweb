@@ -21,6 +21,7 @@ mod pointer;
 mod quitting;
 mod remembers;
 mod rooms;
+mod session;
 mod talk;
 mod web_views;
 

@@ -89,6 +89,7 @@ impl BrowserWindow {
             return false;
         }
         self.keep_window(window, cx);
+        self.keep_session(cx);
         true
     }
 
@@ -116,7 +117,7 @@ impl BrowserWindow {
     }
 
     /// Ends the program, by the same command, which nothing keeps now. What is still to be written is
-    /// written then ([`BrowserWindow::with_file`]).
+    /// written then ([`BrowserWindow::with_file`], [`BrowserWindow::with_session`]).
     fn end(&mut self, cx: &mut Context<Self>) {
         self.quitting.ends.set(true);
         cx.defer(|cx| cx.dispatch_action(&Quit));

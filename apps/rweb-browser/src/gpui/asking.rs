@@ -450,7 +450,10 @@ impl BrowserWindow {
             } else {
                 let field = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
                 let typed = self.work.get_mut(&id).and_then(|work| work.typed.take());
-                if let Some(typed) = typed {
+                // What an earlier run of the browser asked is there to be asked again, if the user wants
+                // that. The field has one line, and would run what is on several into each other.
+                let earlier = || Some(ai::one_line(conversation.earlier_question()?).into());
+                if let Some(typed) = typed.or_else(earlier) {
                     field.update(cx, |field, cx| {
                         field.set_value(typed, window, cx);
                         let end = field.text().len();
