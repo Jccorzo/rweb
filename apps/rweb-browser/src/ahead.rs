@@ -91,6 +91,8 @@ pub enum NotAhead {
     NotShowing,
     /// The link is in an answer of an AI service.
     OfAnAnswer,
+    /// The link is in the results of a web search.
+    OfResults,
     /// The link does not resolve (why).
     BadLink(String),
     /// The policy does not let the link go there in this browser.
@@ -109,6 +111,9 @@ impl fmt::Display for NotAhead {
             Self::NotShowing => f.write_str("the tab shows no page"),
             Self::OfAnAnswer => f.write_str(
                 "the link is of an answer: only the user's click asks its host anything",
+            ),
+            Self::OfResults => f.write_str(
+                "the link is of the results of a search: that is asked only for what the user asks it for",
             ),
             Self::BadLink(why) => write!(f, "the link does not resolve: {why}"),
             Self::NotAllowed => f.write_str("the policy does not let the link go there"),

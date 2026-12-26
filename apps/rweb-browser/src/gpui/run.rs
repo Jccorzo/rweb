@@ -29,11 +29,11 @@ const IDLE_LINKS: usize = 4;
 impl BrowserWindow {
     // --- Ahead of a navigation ---------------------------------------------------------------
 
-    /// The user may go to `to` next: whatever sees that calls this, and [`Tabs::may_go`]
+    /// The user may go to `to` next: whatever sees that calls this, and [`Tabs::may_go_with`]
     /// decides what is done about it. The returned task is what it started (dropping it
     /// abandons that), and devtools redraw when it ends. `None` when nothing was started.
     pub(super) fn may_go(&mut self, to: MayGo<'_>, cx: &mut Context<Self>) -> Option<Task<()>> {
-        let ahead = self.tabs.may_go(to).ok()?;
+        let ahead = self.tabs.may_go_with(to, &self.services.registry).ok()?;
         Some(cx.spawn(async move |this, cx| {
             ahead.done().await;
             let _ = this.update(cx, |_, cx| cx.notify());

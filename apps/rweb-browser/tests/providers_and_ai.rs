@@ -14,6 +14,7 @@ use rweb::data::PageData;
 use rweb::doc::{DocBlock, Document, InlineSpan};
 use rweb::scene::{Camera3d, Scene3dDesc};
 use rweb_browser::address::Address;
+use rweb_browser::ahead::{MayGo, NotAhead};
 use rweb_browser::ai::{
     self, AiConversation, AiError, AiEvent, AiExchange, AiPrompt, AiTurn, AnswerStream, Ask,
     AskRefused, Ending, Piece, Standing,
@@ -3192,6 +3193,33 @@ fn the_results_of_a_search_for_a_passage_are_picked_with_it() {
     assert_eq!(w.state(talk, results), ChipState::Goes);
     assert_eq!(w.press(talk, page), ChipState::Muted);
     assert_eq!(w.state(talk, results), ChipState::HoldsMuted);
+}
+
+#[test]
+fn nothing_is_done_ahead_for_a_link_of_the_results_of_a_search() {
+    let mut w = Asking::new();
+    let links = ["/find?q=tide&page=2", "/click?to=1"];
+    w.has("/find", "Results", &links);
+    w.has("/hats", "a felt hat", &links);
+    let ahead = |w: &Asking, tab, href| {
+        let link = MayGo::Link { tab, href };
+        let in_view = MayGo::InView { tab, href };
+        [link, in_view].map(|to| w.tabs.may_go_with(to, &w.registry).err())
+    };
+    let results = w.visit("/find?q=tide");
+    for href in links {
+        let refused = [Some(NotAhead::OfResults), Some(NotAhead::OfResults)];
+        assert_eq!(ahead(&w, results, href), refused, "{href}");
+    }
+    // While another page is on its way the results are still there.
+    let (nav, _hold) = w.on_its_way(results, "/hats", "a felt hat");
+    assert_eq!(ahead(&w, results, links[1])[0], Some(NotAhead::OfResults));
+    drop(nav);
+    // Of any other page of the same site it is fetched.
+    let page = w.page("/hats", "a felt hat");
+    assert_eq!(ahead(&w, page, "/click?to=1")[0], None);
+    let typed = w.tabs.may_go_with(MayGo::Typed("tide"), &w.registry);
+    assert!(matches!(typed, Err(NotAhead::NoAddress(_))));
 }
 
 #[test]

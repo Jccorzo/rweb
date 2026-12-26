@@ -39,6 +39,7 @@ use std::fmt;
 
 use super::{Moved, Tabs};
 use crate::address::{Address, host_and_path};
+use crate::ahead::{Ahead, MayGo, NotAhead};
 use crate::ai::{
     Act, AiConversation, AiEvent, AiPrompt, Ask, AskRefused, Passage, Piece, Standing, seen,
 };
@@ -916,6 +917,23 @@ impl Tabs {
     }
 
     // --- Links ---------------------------------------------------------------------------------
+
+    /// What is done ahead of `to` ([`Tabs::may_go`]) in a browser with the searches of `registry`: nothing for
+    /// a link in the results of one. A search is a service, and is asked for what the user asks it for: not for
+    /// more results because they are in view, nor for the address by which it counts what was chosen.
+    pub fn may_go_with(
+        &self,
+        to: MayGo<'_>,
+        registry: &ProviderRegistry,
+    ) -> Result<Ahead, NotAhead> {
+        if let MayGo::Link { tab, .. } | MayGo::InView { tab, .. } = &to
+            && let Some(shown) = self.tab(*tab).and_then(BrowserTab::shown_address)
+            && registry.search_of(&shown).is_some()
+        {
+            return Err(NotAhead::OfResults);
+        }
+        self.may_go(to)
+    }
 
     /// Follows link `href` of what square `tab` shows. `split`: the user wants it in a square of its own.
     ///

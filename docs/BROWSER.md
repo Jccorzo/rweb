@@ -192,7 +192,8 @@ once, and only from the page's own origin:
   images](#text-links-and-images)), by the same rules; and those of an interactive page again
   half a second after it was last scrolled. Only for a tab on screen: a tab behind
   another fetches nothing ahead. Where a [stage](#desks-and-the-stage) has several squares on
-  screen: for the pointer in any of them, for links in view in the active one. Never for the page shown, a link to another origin, or anything
+  screen: for the pointer in any of them, for links in view in the active one. Never for the page shown, a
+  link in the results of a web search or in an answer of an AI service, a link to another origin, or anything
   but a page (no module, image, server call or form). The keyboard's focus on a link starts no
   fetch.
 - **What.** The page's frame-only answer, marked as fetched ahead (`PROTOCOL.md` section 4.8):
@@ -1255,7 +1256,8 @@ active one. In a window so narrow that it shows one square, the new one is a tab
 goes back to the result before, and the search stays the active square. It is by the address that the
 browser knows which page has results, and of what (`ProviderRegistry::search_of`), so it does not matter how
 the user came there. The links of an HTML page are not the browser's to open: [there](#not-built) a result
-opens in the search's own square.
+opens in the search's own square. Nothing is [fetched](#fetching-ahead) or [connected](#connecting-ahead) ahead for a link of theirs,
+as the search would be asked for more, or told of a choice, that nobody made.
 
 **A link of an answer** leads only to a whole address that the browser opens; any other is the text it has.
 Where it leads stands in the place of the line on who gets what, while the pointer is on it or the keyboard

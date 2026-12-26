@@ -2257,6 +2257,32 @@ async fn a_link_that_leads_nowhere_says_why_in_its_own_square(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
+async fn the_results_of_a_search_ask_it_for_no_more_by_themselves(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
+    let links = ["/find?q=tides&page=2", "/click?to=1"];
+    for (path, links) in [
+        ("/find?q=tides", &links[..]),
+        (links[0], &[]),
+        (links[1], &[]),
+    ] {
+        let url = format!("{}{path}", service.origin);
+        server.answer_url(&url, lines(path, &["Looked for tides"], links));
+    }
+    launch(&h, cx, "tides", &[ProviderId::Custom]);
+    h.ready(cx).await;
+    let results = active(&h, cx);
+    let at = words(&h, cx, results, "/click").center();
+    for _ in 0..3 {
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        // Nor when the pointer rests on one.
+        rest_on(&h, cx, at);
+    }
+    assert_eq!(server.requests.borrow().len(), 1);
+}
+
+#[gpui_kit::test]
 async fn an_answer_s_link_opens_only_by_a_click_and_shows_its_address(cx: &mut TestAppContext) {
     let (service, net) = (Service::start(), Connects::default());
     let (server, registry) = (net.server.clone(), service.registry());

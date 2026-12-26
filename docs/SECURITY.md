@@ -478,7 +478,8 @@ module or web view takes part.
   with what is said of it (`rweb_browser::press`).
 - What is typed in the composer or in the address field goes to nobody before Enter: no suggestions are
   asked for, and a connection is made ahead only for what is an address in the address field, never for a
-  word that is looked for. Text that begins with a scheme goes to no search unless the user says so, for the
+  word that is looked for. The results of a search ask it for nothing more by themselves either: nothing is
+  fetched ahead for a link in them (`Tabs::may_go_with`). Text that begins with a scheme goes to no search unless the user says so, for the
   rest of a URL can hold what signs the user in.
 - Who gets what stands there before each of these, and of an AI service whether that is over the internet or
   on this computer: that goes by the address it is asked at. What goes with a question is said from the same
