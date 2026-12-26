@@ -611,6 +611,8 @@ pub struct AiConversation {
     picked: BTreeSet<Piece>,
     /// What the next question is about, when the user selected it for that.
     passage: Option<Passage>,
+    /// The question it began with in an earlier run of the browser.
+    earlier: Option<String>,
 }
 
 impl AiConversation {
@@ -623,7 +625,17 @@ impl AiConversation {
             had: 0,
             picked: BTreeSet::new(),
             passage: None,
+            earlier: None,
         }
+    }
+
+    /// The same begun again with the first `question` of one an earlier run of the browser had. Nothing is
+    /// asked by that ([`AiConversation::earlier_question`]). A question that cannot be asked is none.
+    #[must_use]
+    pub fn begun_with(mut self, question: Option<String>) -> Self {
+        let can_be = |q: &String| !seen(q).trim().is_empty() && q.len() <= MAX_TURN_BYTES;
+        self.earlier = question.filter(can_be);
+        self
     }
 
     /// The service.
@@ -649,6 +661,29 @@ impl AiConversation {
     /// What the conversation is about: its first question.
     pub fn query(&self) -> Option<&str> {
         self.first().map(|prompt| prompt.question.trim())
+    }
+
+    /// The question it began with in an earlier run of the browser, as long as nothing is asked in this one.
+    /// It is there for the user, who may ask it again. No service is told of it before they do, for it is no
+    /// turn and [`AiConversation::query`] knows nothing of it.
+    pub fn earlier_question(&self) -> Option<&str> {
+        self.earlier.as_deref().filter(|_| self.turns.is_empty())
+    }
+
+    /// What the user knows it by: its first question, asked in this run of the browser or in an earlier one.
+    pub(crate) fn began_with(&self) -> Option<&str> {
+        self.query().or_else(|| self.earlier_question())
+    }
+
+    /// Whether anything was said in it after its first question: an answer, all of it or a part, one that is
+    /// on its way, or another question. An earlier run of the browser leaves none of that.
+    pub fn has_answers(&self) -> bool {
+        let comes = match &self.exchange {
+            AiExchange::Idle | AiExchange::Unconfigured { .. } => false,
+            AiExchange::Streaming { .. } => true,
+            AiExchange::Failed { partial, .. } => !partial.trim().is_empty(),
+        };
+        comes || self.turns.len() > 1
     }
 
     /// The first question, with what went with it.
@@ -1321,6 +1356,88 @@ mod tests {
         assert_eq!(c.turns()[1], answer("At noon.", Ending::Whole));
         assert_eq!(c.query(), Some("When is high tide?"));
         assert_eq!(c.answer_to_query(), Some("At noon."));
+    }
+
+    #[test]
+    fn the_question_an_earlier_run_left_is_there_until_something_is_asked() {
+        let left = |question: &str| talk(ProviderId::Local).begun_with(Some(question.into()));
+        let mut c = left("When is high tide?");
+        assert_eq!(c.earlier_question(), Some("When is high tide?"));
+        // Nobody asked it: it is no turn, it cannot be asked again as one, and nothing shows it as said.
+        assert_eq!((c.query(), c.turns(), c.had), (None, &[][..], 0));
+        assert_eq!(
+            (c.exchange(), c.standing()),
+            (&AiExchange::Idle, Standing::Settled)
+        );
+        assert!(!c.can_retry() && !c.can_reload() && !c.has_answers());
+        assert_eq!(c.retry(&NONE, &|_| false).unwrap_err(), AskRefused::Nothing);
+        assert_eq!(
+            (c.to_document(), c.said()),
+            (Document::new(), Document::new())
+        );
+        // One that is refused is not asked.
+        let refused = c.ask(AiPrompt::new(" "), &NONE, &|_| false);
+        assert_eq!(refused.unwrap_err(), AskRefused::Nothing);
+        assert_eq!(c.began_with(), Some("When is high tide?"));
+        // Another one takes its place, and that alone goes to the service.
+        let _ = c.ask(AiPrompt::new("And low tide?"), &NONE, &|_| false);
+        assert_eq!(
+            (c.earlier_question(), c.query()),
+            (None, Some("And low tide?"))
+        );
+        assert_eq!(c.began_with(), Some("And low tide?"));
+        assert_eq!(c.messages(), [(Side::User, "And low tide?".to_owned())]);
+
+        // What could not be asked is no question.
+        for odd in [
+            "",
+            " \n",
+            "\u{200b}\u{202e}",
+            &"a".repeat(MAX_TURN_BYTES + 1),
+        ] {
+            assert_eq!(left(odd).earlier_question(), None);
+        }
+        let longest = "a".repeat(MAX_TURN_BYTES);
+        assert_eq!(left(&longest).earlier_question(), Some(&*longest));
+        assert_eq!(talk(ProviderId::Local).began_with(), None);
+    }
+
+    #[test]
+    fn a_conversation_has_answers_once_more_was_said_than_its_first_question() {
+        let ask = |c: &mut AiConversation| {
+            let asked = c.ask(AiPrompt::new("a"), &NONE, &|_| false);
+            asked.unwrap().generation()
+        };
+        let fails = |generation| AiEvent::Failed {
+            generation,
+            error: AiError::Cut,
+        };
+        let mut c = talk(ProviderId::Local);
+        assert!(!c.has_answers());
+        let n = ask(&mut c);
+        assert!(c.has_answers(), "one is on its way");
+        c.apply(fails(n));
+        assert!(!c.has_answers(), "nothing came of it");
+        // A part of one, whether the request failed then or was stopped.
+        let again = c.retry(&NONE, &|_| false).unwrap().generation();
+        c.apply(text(again, "At"));
+        c.apply(fails(again));
+        assert!(c.has_answers());
+        let mut c = talk(ProviderId::Local);
+        let n = ask(&mut c);
+        c.stop();
+        assert!(!c.has_answers(), "it was stopped before anything came");
+        assert!(!c.apply(text(n, "late")));
+        // Another question, though there is no answer to either.
+        let n = ask(&mut c);
+        c.apply(fails(n));
+        assert!(c.has_answers());
+        // Without a key it is only asked.
+        let mut c = talk(ProviderId::Claude);
+        assert!(c.ask(AiPrompt::new("a"), &NONE, &|_| false).is_err());
+        assert!(!c.has_answers() && c.query().is_some());
+        exchange(&mut c, "b", "c");
+        assert!(c.has_answers());
     }
 
     #[test]

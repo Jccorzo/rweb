@@ -77,12 +77,20 @@
 //! opens an address. It begins only in an empty tab that was nowhere yet, so "back" leads to pages
 //! alone. Whatever changes it goes through one function, which moves the tab's [`Revision`].
 //!
+//! # A tab that waits
+//!
+//! A tab can be made with a history of which it has loaded nothing ([`BrowserTab::with_history`]): that of a
+//! tab that was closed, or that an earlier run of the browser left. It waits then ([`BrowserTab::waits`]),
+//! which follows from its empty slot and is noted nowhere. It has an address and no page, asks nobody for
+//! anything, and is called what it was called before, until it is told to load ([`BrowserTab::reopen`]) or to
+//! go anywhere else.
+//!
 //! # The slot
 //!
 //! The moves of [`Slot`], and the function that makes each:
 //!
 //! ```text
-//!   Empty, never anywhere ──▶ Conversation                       (begin_conversation)
+//!   Empty, never anywhere ──▶ Conversation                       (have_conversation)
 //!   Empty | Blocked | Crashed | Web | Conversation | Open(other origin) ──go──▶ Open   (go)
 //!   Open ──finished(frames)──▶ Open                               (finished)
 //!   Open ──finished(HTML, shown)──▶ Web                           (show_on_web)
@@ -635,6 +643,8 @@ pub struct BrowserTab {
     key: TabKey,
     slot: Slot,
     history: History,
+    /// What its page called itself in an earlier run of the browser, until it goes anywhere.
+    earlier_title: Option<String>,
     generation: u64,
     started: Option<(u64, Start)>,
     /// Where a redirect to another origin led the load of the current entry. The entry takes that
@@ -689,6 +699,7 @@ impl BrowserTab {
             web,
             slot: Slot::Empty,
             history: History::new(),
+            earlier_title: None,
             generation: 0,
             started: None,
             led_to: None,
@@ -705,11 +716,23 @@ impl BrowserTab {
         }
     }
 
-    /// The same with `history`, that of a tab that was closed. It shows nothing until its page is loaded
-    /// ([`BrowserTab::reopen`]).
+    /// The same with `history`, that of a tab that was closed or that an earlier run of the browser left. It
+    /// shows nothing until its page is loaded ([`BrowserTab::reopen`]).
     pub fn with_history(mut self, history: History) -> Self {
         self.history = history;
         self
+    }
+
+    /// The same with the title its page gave itself ([`BrowserTab::own_title`]) in an earlier run of the
+    /// browser. It has that while it waits.
+    pub fn with_earlier_title(mut self, title: Option<String>) -> Self {
+        self.earlier_title = title;
+        self
+    }
+
+    /// Whether the tab has a history and nothing of it was loaded yet: see the module documentation.
+    pub fn waits(&self) -> bool {
+        matches!(self.slot, Slot::Empty) && self.address().is_some()
     }
 
     /// Moves the tab to `web` (another window's surfaces, or a profile set after the window
@@ -770,10 +793,15 @@ impl BrowserTab {
     /// Begins an empty conversation with `service`, and says whether it did: only in a blank tab
     /// ([`BrowserTab::is_blank`]).
     pub(crate) fn begin_conversation(&mut self, service: AiService) -> bool {
+        self.have_conversation(AiConversation::new(service))
+    }
+
+    /// Shows `conversation`, where one can begin ([`BrowserTab::begin_conversation`]).
+    pub(crate) fn have_conversation(&mut self, conversation: AiConversation) -> bool {
         if !self.is_blank() {
             return false;
         }
-        self.slot = Slot::Conversation(Box::new(AiConversation::new(service)));
+        self.slot = Slot::Conversation(Box::new(conversation));
         self.talk += 1;
         // As when a tab goes to a page: what was typed for it, or said of it, is over.
         self.typing.apply(TypingEvent::Navigated);
@@ -799,10 +827,10 @@ impl BrowserTab {
     }
 
     /// Whether the user would miss something with the tab: it went somewhere, or shows a conversation in
-    /// which something was asked.
+    /// which something was asked, in this run of the browser or in an earlier one.
     pub fn holds_something(&self) -> bool {
-        let asked = |conversation: &AiConversation| !conversation.turns().is_empty();
-        self.address().is_some() || self.conversation().is_some_and(asked)
+        let asked = self.conversation().and_then(AiConversation::began_with);
+        self.address().is_some() || asked.is_some()
     }
 
     /// The conversation the tab shows, to change: the one way to do so, and whoever takes it is taken
@@ -934,9 +962,9 @@ impl BrowserTab {
     }
 
     /// The page's title: an HTML page's own title, or the host and path, a long host without its
-    /// beginning; a conversation's first question, or the service while there is none. The browser shows
-    /// it as it is, beside words and signs of its own, so it is one short line that turns no text round
-    /// and holds nothing that does not show.
+    /// beginning; a conversation's first question, in this run of the browser or in an earlier one, or the
+    /// service while there is none. The browser shows it as it is, beside words and signs of its own, so it
+    /// is one short line that turns no text round and holds nothing that does not show.
     pub fn title(&self) -> String {
         self.title_at(self.address())
     }
@@ -947,20 +975,25 @@ impl BrowserTab {
         self.title_at(self.shown_address().as_ref())
     }
 
+    /// What an HTML page calls itself, as a title is shown ([`BrowserTab::title`]): the one that is there or,
+    /// while the tab waits, the one it had. `None` when that is nothing.
+    pub fn own_title(&self) -> Option<String> {
+        let title = match &self.slot {
+            Slot::Web(web) => web.title.as_deref(),
+            _ if self.waits() => self.earlier_title.as_deref(),
+            _ => None,
+        };
+        title.map(shown_title).filter(|title| !title.is_empty())
+    }
+
     fn title_at(&self, address: Option<&Address>) -> String {
         if let Some(conversation) = self.conversation() {
-            let query = conversation.query().map(shown_title);
-            let query = query.filter(|title| !title.is_empty());
-            return query.unwrap_or_else(|| conversation.provider().name().to_owned());
+            let question = conversation.began_with().map(shown_title);
+            let question = question.filter(|title| !title.is_empty());
+            return question.unwrap_or_else(|| conversation.provider().name().to_owned());
         }
-        if let Slot::Web(WebSlot {
-            title: Some(title), ..
-        }) = &self.slot
-        {
-            let title = shown_title(title);
-            if !title.is_empty() {
-                return title;
-            }
+        if let Some(title) = self.own_title() {
+            return title;
         }
         match address {
             Some(a) => shown_title(&format!("{}{}", shown_host(a.host()), a.path)),
@@ -1609,6 +1642,7 @@ impl BrowserTab {
         self.generation += 1;
         self.typing.apply(TypingEvent::Navigated);
         self.notice = None;
+        self.earlier_title = None;
         self.restarted = false;
         if how == How::Push {
             self.history.push(address.clone());
@@ -2224,6 +2258,18 @@ impl BrowserTab {
             return None;
         }
         self.scroll_restore.take()
+    }
+
+    /// The index of the history's entry that `page` of the tab's runtime tab shows, if one does: the one
+    /// [`BrowserTab::note_scroll`] would note a place for. This one changes nothing.
+    pub fn entry_shown(&self, page: PageId) -> Option<usize> {
+        let tab = self.runtime_tab()?;
+        let came = loaded_page(tab).is_some_and(|(loaded, _)| loaded == page);
+        if came {
+            // It is of the current entry, also before its load reported back.
+            return self.history.cursor();
+        }
+        self.history.entry_of(tab.context().tab, page)
     }
 
     /// Records where the shown document page is scrolled to, for back and forward. A page may
@@ -3681,6 +3727,75 @@ mod tests {
         tab.set_web(net.tab().web().clone());
         assert!(tab.answering());
         assert!(net.0.borrow().is_empty(), "nothing was sent for it");
+    }
+
+    #[test]
+    fn a_tab_that_waits_is_called_as_it_was_and_asks_nobody_until_it_goes_on() {
+        let net = Net::default();
+        let left = |title: Option<&str>| {
+            let pages = ["https://a.test/1", "https://a.test/2?q"].map(at);
+            let history = History::earlier(pages.map(|page| (page, None)), 1);
+            let tab = net.tab().with_history(history);
+            tab.with_earlier_title(title.map(str::to_owned))
+        };
+        let tab = left(Some(" Orders\n of\u{202e} today"));
+        assert!(tab.waits() && tab.holds_something() && !tab.is_busy() && !tab.is_reached());
+        assert_eq!(tab.load_state(), LoadState::Blank);
+        assert_eq!((tab.engine(), tab.badge()), (None, None));
+        assert_eq!(tab.address(), Some(&at("https://a.test/2?q")));
+        assert_eq!(tab.title(), "Orders of today");
+        assert_eq!(tab.own_title().as_deref(), Some("Orders of today"));
+        // One that shows nothing is none, as of a page that is there.
+        for none in [None, Some(""), Some("\u{200b} ")] {
+            let tab = left(none);
+            assert_eq!((tab.own_title(), tab.title()), (None, "a.test/2?q".into()));
+        }
+        assert!(net.0.borrow().is_empty());
+
+        // Wherever it goes, the title was that of a page that is gone. It waits no more.
+        let on = |go: fn(&mut BrowserTab) -> Option<Nav>, title: &str| {
+            let mut tab = left(Some("Orders"));
+            let nav = go(&mut tab);
+            assert!(nav.is_some() && !tab.waits(), "{title}");
+            assert_eq!((tab.own_title(), tab.title()), (None, title.to_owned()));
+            tab.stop();
+            assert!(!tab.waits() && tab.own_title().is_none());
+            // Not even in a tab that has nothing again.
+            tab.close();
+            assert_eq!(tab.title(), title);
+        };
+        on(BrowserTab::reopen, "a.test/2?q");
+        on(BrowserTab::reload, "a.test/2?q");
+        on(BrowserTab::back, "a.test/1");
+        on(|tab| tab.submit("https://b.test/"), "b.test/");
+        assert_eq!(net.0.borrow().len(), 4, "each asked once, for one page");
+        // An empty tab waits for nothing, nor does one with a conversation.
+        assert!(!net.tab().waits() && !talking(&net).waits());
+    }
+
+    #[test]
+    fn a_conversation_that_is_begun_again_is_called_by_its_question() {
+        let net = Net::default();
+        let left = |question: &str| {
+            let mut tab = net.tab();
+            let conversation = AiConversation::new(service(ProviderId::Local));
+            let conversation = conversation.begun_with(Some(question.to_owned()));
+            assert!(tab.have_conversation(conversation));
+            tab
+        };
+        let mut tab = left(" When is\nhigh tide?");
+        assert_eq!(tab.title(), "When is high tide?");
+        assert!(tab.holds_something() && !tab.may_have_text() && !tab.can_reload());
+        assert!(matches!(tab.render(), PageView::Conversation));
+        ask(&mut tab, "Where?");
+        assert_eq!(tab.title(), "Where?");
+        // One that nothing was asked in is as ever.
+        let tab = left(" ");
+        assert_eq!(
+            (tab.title(), tab.holds_something()),
+            ("Local".into(), false)
+        );
+        assert!(net.0.borrow().is_empty());
     }
 
     #[test]
