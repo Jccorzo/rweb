@@ -114,6 +114,17 @@ impl<'a> ScreenSquareSource<'a> {
         source
     }
 
+    /// It shows the results for what the user selected in the squares `squares` and looked for: it holds
+    /// text of them, and is locked and left out with them.
+    #[must_use]
+    pub fn results_of(mut self, squares: impl IntoIterator<Item = u64>) -> Self {
+        for square in squares {
+            self.holds.insert(square);
+            self.told.insert(Piece::looked_for(square));
+        }
+        self
+    }
+
     /// Whether it is locked, when `locked` says of a tab's id whether the user locked it
     /// ([`Desks::is_locked`](crate::desks::Desks::is_locked)). It is asked of other tabs too, on
     /// screen or not. For one that was closed while it was locked the answer is still yes.

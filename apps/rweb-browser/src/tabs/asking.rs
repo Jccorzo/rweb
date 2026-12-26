@@ -188,20 +188,36 @@ impl Tabs {
     // --- What no service is told ---------------------------------------------------------------
 
     /// Whether nothing of what tab `tab` shows goes to a service: the user locked it, or it shows a
-    /// conversation that was told of a square they locked, on whatever desk that is, and also when it
-    /// was closed since. Every way from a square to a service or a search asks this, before anything of
+    /// conversation that was told of a square they locked, or the results for a passage of one, on
+    /// whatever desk that is, and also when it was closed since. Every way from a square to a service or a search asks this, before anything of
     /// the square is read.
     pub fn is_off_limits(&self, tab: TabKey) -> bool {
         let mut held = self.held_by(tab).into_iter();
         held.any(|square| self.desks.is_locked(square))
     }
 
-    /// The tabs whose text can be in what `tab` shows: its own, and those a conversation was told of.
+    /// The tabs whose text can be in what `tab` shows: its own, those a conversation was told of, and those
+    /// a passage is from whose results it has ([`LookedFor`](super::looked_for::LookedFor)).
     fn held_by(&self, tab: TabKey) -> BTreeSet<TabKey> {
         let mut held = BTreeSet::from([tab]);
-        let conversation = self.tab(tab).and_then(BrowserTab::conversation);
-        held.extend(conversation.into_iter().flat_map(AiConversation::squares));
+        let Some(page) = self.tab(tab) else {
+            return held;
+        };
+        let told = page.conversation().into_iter();
+        held.extend(told.flat_map(AiConversation::squares));
+        held.extend(self.has_results_of(page));
         held
+    }
+
+    /// The tabs a passage is from whose results `page` shows.
+    fn has_results_of(&self, page: &BrowserTab) -> BTreeSet<TabKey> {
+        // While another page is on its way what shows is still the one before it.
+        let addresses = page.address().cloned().into_iter();
+        let mut squares = BTreeSet::new();
+        for address in addresses.chain(page.shown_address()) {
+            squares.extend(self.looked_for.squares(&address));
+        }
+        squares
     }
 
     /// The other squares on screen, for the one of tab `reader`: none while its desk is not in front.
@@ -239,6 +255,8 @@ impl Tabs {
             Some(conversation) => ScreenSquareSource::conversation(tab, title, conversation),
             None => ScreenSquareSource::new(tab, title, self.url_of(tab), move || text.clone()),
         };
+        let of = self.tab(tab).map(|page| self.has_results_of(page));
+        let source = source.results_of(of.unwrap_or_default());
         source.locked(|square| self.desks.is_locked(square))
     }
 
@@ -562,7 +580,10 @@ impl Tabs {
         // All of it is what to look for: a prefix in it names no service.
         let query = synthesis::searched(&self.selection(tab, quote)?)?;
         let target = registry.target(registry.search(), &query)?;
-        Ok(self.open_beside(tab, target)?)
+        let launched = self.open_beside(tab, target)?;
+        let of = self.held_by(tab);
+        self.looked_for.keep(query, of, registry);
+        Ok(launched)
     }
 
     /// Where a question about a passage of square `source` is asked, and with which service: in the first
@@ -631,7 +652,8 @@ impl Tabs {
         let address = self.tab(tab).and_then(BrowserTab::address);
         let results = address.and_then(|address| registry.search_of(address));
         let (_, query) = results.ok_or(NotLaunched::NotThere)?;
-        let target = registry.target(id, &query)?;
+        // A link of a page can have something in it that the user does not see.
+        let target = registry.target(id, &one_line(&seen(&query)))?;
         Ok(self.open_all(vec![target], Place::Here(tab))?)
     }
 

@@ -1385,7 +1385,8 @@ passage have nothing to do with each other, for a service on this computer as fo
 the page's off the passage goes, and nothing else of the page. A press on its own chip takes it out. Only while
 its square is locked, or one its conversation was told of, it goes nowhere. It has 1024 bytes at most; a
 longer one is cut and ends with an ellipsis. "Search DuckDuckGo" beside it does look for the text at once, one
-of up to 280 characters.
+of up to 280 characters. While the square it is from is locked, so are the results
+([`SECURITY.md`](SECURITY.md#ai-services)).
 
 **A line below the field** says who gets what: "Goes to Claude, over the internet: your question, this
 conversation and the text of 2 squares." It is made of one count (`Tabs::goes`) of what the request is made
@@ -1414,7 +1415,9 @@ question and the 2 answers, over the internet. The answer of Local can quote sho
 sentence is there when the service is over the internet and an answer was told of something that the user did
 not pick to go there. It names up to three pages, by host and path, or conversations, and how many more there
 are. All of it shows, on as many lines as it takes, and the press sends what it says or nothing
-([`SECURITY.md`](SECURITY.md#ai-services)).
+([`SECURITY.md`](SECURITY.md#ai-services)). The second click of a double click sends nothing: the first one can
+have opened this in the place of the button it was on. In the same way one double click on "Stop" does not ask
+again, nor one on "Try again" stop what it asked.
 
 The tests ask services on a loopback port that speak each format. No request has been made to the
 real ones.

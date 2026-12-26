@@ -1091,7 +1091,9 @@ Nothing is on crates.io; every crate has `publish = false`.
     before;
   - a service over the internet that is to compare answers gets what an answer from this computer quotes: the
     line beside its button names the pages that can be (`Tabs::to_compare`), and the press sends that or
-    nothing. Two answers of one service have a number each (`synthesis::Answerer`).
+    nothing. Two answers of one service have a number each (`synthesis::Answerer`);
+  - the results of a search for a selected passage are locked with the square it is from, and a search is told
+    only what the user sees of what they typed, pasted or selected.
 - `apps/rweb-browser`: the model of searches and AI services, which needs no window (`docs/BROWSER.md`,
   "Search and AI services"; `docs/SECURITY.md`, "AI services"):
   - `providers`: Kagi, Google, DuckDuckGo and a search of the user's own; Claude, Gemini, ChatGPT and a

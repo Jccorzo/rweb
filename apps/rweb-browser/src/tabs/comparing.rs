@@ -138,7 +138,9 @@ impl Tabs {
         let quotes = compared.iter().filter_map(|(by, _, conversation)| {
             let mut of = Vec::new();
             for source in conversation.told_for_query() {
-                let told = source.told.iter().filter(|piece| !is_picked(piece));
+                let told = source.told.iter();
+                // Of results the page says what they are for.
+                let told = told.filter(|piece| !is_picked(piece) && !piece.goes_with_its_page());
                 for one in told.map(|piece| self.quotable(source, piece)) {
                     if !of.contains(&one) {
                         of.push(one);

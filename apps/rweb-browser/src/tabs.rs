@@ -25,6 +25,7 @@ mod asking;
 mod comparing;
 mod elsewhere;
 mod goes;
+mod looked_for;
 mod typed;
 
 use std::rc::Rc;
@@ -43,6 +44,7 @@ use crate::flight::{FlightDir, flights};
 use crate::providers::{ComposerInput, ComposerRefused};
 use crate::tab::{BrowserTab, Nav, Revision, Slot};
 use crate::web::{TabKey, WebProfile, WebSurfaces};
+use looked_for::LookedFor;
 
 pub use asking::{Chip, ChipState, Followed, Launched, NotLaunched, Place};
 pub use comparing::{Quotable, Quotes, ToCompare};
@@ -88,6 +90,7 @@ pub struct Tabs {
     /// The tabs' pages: of each desk, in its bar's order.
     pages: Vec<Vec<BrowserTab>>,
     closed: ClosedTabs,
+    looked_for: LookedFor,
     find: StageFind,
 }
 
@@ -110,6 +113,7 @@ impl Tabs {
             pages: pages.collect(),
             desks,
             closed: ClosedTabs::default(),
+            looked_for: LookedFor::default(),
             find: StageFind::Closed,
             runtime,
             web,

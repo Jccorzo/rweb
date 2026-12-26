@@ -23,8 +23,8 @@ use rweb_browser::flight::FlightDir;
 use rweb_browser::guest::FramePhase;
 use rweb_browser::net::ThreadedFetcher;
 use rweb_browser::providers::{
-    AiService, ComposerInput, Endpoint, LaunchRefused, LaunchTarget, ProviderId, ProviderKind,
-    ProviderRegistry, ProviderSpec, SearchTemplate, vars,
+    AiService, ComposerInput, ComposerRefused, Endpoint, LaunchRefused, LaunchTarget, ProviderId,
+    ProviderKind, ProviderRegistry, ProviderSpec, SearchTemplate, vars,
 };
 use rweb_browser::synthesis::{
     AiSquare, Answerer, ComparedBy, Consensus, ConsensusState, ContextRefused, MAX_SEARCHED_CHARS,
@@ -1134,7 +1134,23 @@ fn what_enter_does_is_said_as_it_is_done() {
     // What is looked for is one line, however it was typed.
     let opened = w.type_in("high\n  tide", Place::Beside).unwrap();
     let results = Address::parse(&w.site.url("/find?q=high%20tide")).unwrap();
-    assert_eq!(opened.opens[0].1, LaunchTarget::Results(results));
+    assert_eq!(opened.opens[0].1, LaunchTarget::Results(results.clone()));
+    // Nobody is told what the user does not see of it, and nothing is looked for when that is all.
+    let hidden = "hi\u{200b}gh \u{e0034}\u{e0037}tide\u{202e}";
+    let opened = w.type_in(hidden, Place::Beside).unwrap();
+    assert_eq!(opened.opens[0].1, LaunchTarget::Results(results.clone()));
+    let to_all = [ProviderId::Custom, ProviderId::Claude];
+    let Ok(ComposerInput::Launch(launch)) = ComposerInput::parse(hidden, &to_all) else {
+        panic!("a question");
+    };
+    assert_eq!(launch.query(), "high tide");
+    let nothing = ComposerInput::parse("\u{200b}\u{e0034}", &to_all);
+    assert_eq!(nothing, Err(ComposerRefused::Empty));
+    // Nor when it was in the address of the results, where a link of a page can have it.
+    w.has("/find", "Results", &[]);
+    let found = w.visit("/find?q=high%E2%80%8B%20tide");
+    let again = w.tabs.search_again(found, ProviderId::Custom, &w.registry);
+    assert_eq!(again.unwrap().opens[0].1, LaunchTarget::Results(results));
     // What cannot be asked is not said to be.
     w.registry = ProviderRegistry::default();
     let none = LaunchRefused::NotOffered(ProviderId::Custom);
@@ -1257,6 +1273,60 @@ fn a_locked_square_is_not_read_by_any_way_in() {
     assert!(sent.contains("What is open?"), "{sent}");
     for part in ["4711", "bank", "How much", "Explain"] {
         assert!(!sent.contains(part), "{part}: {sent}");
+    }
+}
+
+#[test]
+fn the_results_for_a_passage_are_locked_with_the_square_it_is_from() {
+    let mut w = Asking::new();
+    let bank = w.page("/bank", "Balance 4711 EUR");
+    w.has("/find", "Results for 4711", &[]);
+    let quote = || "Balance\n4711 EUR".to_owned();
+    let found = w.tabs.search_passage(bank, quote, &w.registry).unwrap();
+    let results = w.load(&found);
+    // The other pages of them, however the user came there, and what else was looked for.
+    let next = w.visit("/find?q=Balance+4711%20EUR&page=2");
+    let tide = w.visit("/find?q=tide");
+    // A conversation is told of what they show.
+    w.go(StageMove::Solo(results));
+    let told = w.talk(ProviderId::Local);
+    w.follow_up(told, "What is this?", "It is 4711.");
+    assert!(w.sent_since(0).contains("Results for 4711"));
+    let all = [results, next, told];
+    assert!(all.iter().all(|tab| !w.tabs.is_off_limits(*tab)));
+    // A service that is told only what the user picks gets them with their chip.
+    let mut away = Asking::away();
+    let page = away.page("/bank", "Balance 4711 EUR");
+    away.has("/find", "Results for 4711", &[]);
+    let found = (away.tabs).search_passage(page, quote, &away.registry);
+    let found = away.load(&found.unwrap());
+    let cloud = away.talk(ProviderId::Claude);
+    assert_eq!(away.state(cloud, found), ChipState::Unpicked);
+    assert_eq!(away.press(cloud, found), ChipState::Goes);
+    away.follow_up(cloud, "What is this?", "It is 4711.");
+    let sent = away.sent_since(0);
+    assert!(sent.contains("Results for 4711") && !sent.contains("Balance 4711 EUR\n"));
+
+    w.go(StageMove::ToggleLock(bank));
+    for tab in all {
+        is_shut(&mut w, tab);
+    }
+    assert!(!w.tabs.is_off_limits(tide));
+    w.go(StageMove::Solo(tide));
+    let another = w.talk(ProviderId::Local);
+    w.pull(results);
+    assert_eq!(w.state(another, results), ChipState::Locked);
+    // Another page there has nothing of it, and going back there is to have it again.
+    w.go_to(results, "/hats", "a felt hat");
+    assert!(!w.tabs.is_off_limits(results));
+    let page = w.tabs.tab_mut(results).unwrap();
+    let nav = page.back().unwrap();
+    settle(page, nav);
+    is_shut(&mut w, results);
+    // It is as locked once it is closed, and until the user says otherwise.
+    w.go(StageMove::Close(bank));
+    for tab in all {
+        is_shut(&mut w, tab);
     }
 }
 
