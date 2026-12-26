@@ -546,7 +546,8 @@ pub enum StageMove {
     /// [`StageMove::PullToStage`] does with nothing said. It becomes active, as a square does that is on
     /// the stage already.
     BringBack(TabKey),
-    /// Docks a square. If it was active, the next square is, else the bar's first tab.
+    /// Docks a square. If it was active, the next square is, else the bar's first tab. The only tab of a
+    /// desk stays where the user sees it.
     DockToBar(TabKey),
     /// Docks every other square: the tab, which may be docked, has the stage alone and is active. The
     /// stage of several squares is remembered ([`Desk::before`]).
@@ -670,6 +671,8 @@ pub enum StageRefused {
     NoSuchTab(TabKey),
     /// The tab is docked, and the move is for a square.
     NotOnStage(TabKey),
+    /// The desk has no other tab: without this one there would be nothing to see.
+    OnlyTab(TabKey),
     /// The move names one tab where it takes two.
     OntoItself(TabKey),
     /// There is no such desk.
@@ -691,6 +694,7 @@ impl fmt::Display for StageRefused {
         match self {
             Self::NoSuchTab(tab) => write!(f, "this desk has no tab {tab}"),
             Self::NotOnStage(tab) => write!(f, "tab {tab} is in the bar, not on the stage"),
+            Self::OnlyTab(tab) => write!(f, "tab {tab} is the only one of this desk"),
             Self::OntoItself(tab) => write!(f, "tab {tab} was put on itself"),
             Self::NoSuchDesk(desk) => write!(f, "there is no desk {}", desk.saturating_add(1)),
             Self::TooManyDesks => write!(f, "there are {MAX_DESKS} desks, the most there can be"),
@@ -1262,6 +1266,9 @@ impl Desks {
             }
             StageMove::DockToBar(tab) => {
                 desk.square(tab)?;
+                if desk.len() == 1 {
+                    return Err(StageRefused::OnlyTab(tab));
+                }
                 desk.leave(tab);
                 if desk.tree.is_none() {
                     let first = desk.tabs().next();
@@ -2785,6 +2792,31 @@ mod tests {
         assert_eq!(why, "there is no desk 4");
     }
 
+    /// A desk with tab 1 alone, and that in the bar: both of two were put there, and the other was closed.
+    fn one_in_the_bar() -> Desks {
+        let mut desks = with_squares(2);
+        go(&mut desks, StageMove::DockToBar(2));
+        go(&mut desks, StageMove::DockToBar(1));
+        go(&mut desks, StageMove::Close(2));
+        assert_eq!((active(&desks), desks.current().len()), (1, 1));
+        assert!(on_stage(&desks).is_empty());
+        desks
+    }
+
+    #[test]
+    fn the_only_tab_of_a_desk_stays_on_its_stage() {
+        let mut desks = with_squares(1);
+        let before = desks.clone();
+        let dock = StageMove::DockToBar(1);
+        assert_eq!(desks.apply(dock.clone()), Err(StageRefused::OnlyTab(1)));
+        assert_eq!(desks, before);
+        // With another one in the bar there is something to go to.
+        go(&mut desks, StageMove::Open { beside: None });
+        go(&mut desks, StageMove::Solo(1));
+        go(&mut desks, dock);
+        assert!(on_stage(&desks).is_empty());
+    }
+
     /// Any moves, one after the other: what always holds does, a refused one changes nothing, and
     /// what a move has the window carry out says what came on the stage and what left it.
     #[test]
@@ -3150,8 +3182,7 @@ mod tests {
         assert_eq!(active(&desks), 1);
         assert_eq!(step(&mut desks, true), StageMove::Solo(2));
         assert_eq!(on_stage(&desks), [2]);
-        let mut desks = Desks::new();
-        go(&mut desks, StageMove::DockToBar(1));
+        let mut desks = one_in_the_bar();
         assert_eq!(step(&mut desks, false), StageMove::Solo(1));
         assert_eq!(desks.to_step(true), Some(StageMove::Focus(1)));
     }
@@ -3159,8 +3190,8 @@ mod tests {
     #[test]
     fn the_short_gestures_mean_what_the_stage_allows() {
         use StageMove::{BringBack, DockToBar, Focus, Solo, Spread};
-        // One tab: there is nothing to do with it. Docked, it is brought back.
-        let mut desks = Desks::new();
+        // One tab: there is nothing to do with it. In the bar, it is brought back.
+        let desks = Desks::new();
         assert_eq!(desks.to_show(1), Focus(1));
         assert_eq!(
             (desks.dock_or_pull(), desks.bring_back_last()),
@@ -3168,7 +3199,7 @@ mod tests {
         );
         assert_eq!(desks.solo_or_spread(1), None);
         assert_eq!(desks.spread_or_solo(), None);
-        go(&mut desks, DockToBar(1));
+        let desks = one_in_the_bar();
         assert_eq!(desks.to_show(1), Solo(1));
         assert_eq!(desks.to_show_beside(1), pull(1));
         assert_eq!(desks.dock_or_pull(), Some(BringBack(1)));
@@ -3312,9 +3343,9 @@ mod tests {
         assert_eq!(found.len(), 2 * 2 * 2 * 6);
 
         // A square alone goes nowhere, nor does one that is in the bar.
-        let mut desks = Desks::new();
+        let desks = Desks::new();
         assert_eq!(desks.carry(Left, &rects(&desks)), None);
-        go(&mut desks, StageMove::DockToBar(1));
+        let desks = one_in_the_bar();
         assert_eq!(desks.carry(Left, &rects(&desks)), None);
     }
 
@@ -3357,8 +3388,7 @@ mod tests {
         let mut narrow = desks.clone();
         go(&mut narrow, StageMove::Resized(NARROW_PX));
         assert_eq!(narrow.grow(Row, -0.25), None);
-        let mut empty = Desks::new();
-        go(&mut empty, StageMove::DockToBar(1));
+        let empty = one_in_the_bar();
         assert_eq!(empty.grow(Row, 0.25), None);
     }
 }

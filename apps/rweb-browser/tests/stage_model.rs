@@ -1019,6 +1019,7 @@ fn what_goes_on_in_a_tab_that_is_not_on_screen_is_known() {
     let prompt = tabs.active().prompt().expect("a prompt");
     // On screen its square shows it, and its desk is known to have it wherever it is.
     assert_eq!((tabs.meanwhile(1), tabs.asks_on(0)), (None, true));
+    go(&mut tabs, StageMove::Open { beside: None });
     go(&mut tabs, StageMove::DockToBar(1));
     assert_eq!(tabs.meanwhile(1), Some(Meanwhile::Asks));
     go(&mut tabs, StageMove::SwitchDesk(1));

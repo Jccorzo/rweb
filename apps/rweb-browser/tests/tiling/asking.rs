@@ -303,7 +303,7 @@ async fn the_results_of_a_search_show_in_their_web_view(cx: &mut TestAppContext)
     drawn(&h, cx);
     // In a blank tab that comes back from the bar for it, and beside that, once it flew there.
     let blank = active(&h, cx);
-    stage(&h, cx, StageMove::DockToBar(blank));
+    empty_stage(&h, cx, blank);
     for squares in 1..3 {
         server.answer_url(
             &format!("{}/find?q=tides", service.origin),
@@ -695,6 +695,9 @@ async fn an_answer_goes_on_on_another_desk(cx: &mut TestAppContext) {
         ratio: None,
     };
     let lock = StageMove::ToggleLock(tab);
+    // The only tab of a desk does not go to the bar.
+    stage(&h, cx, StageMove::Open { beside: None });
+    stage(&h, cx, StageMove::Solo(tab));
     for (away, back) in [
         (StageMove::AddDesk, StageMove::SwitchDesk(0)),
         (StageMove::DockToBar(tab), pull),

@@ -3979,6 +3979,7 @@ mod tests {
         };
         nothing(&tabs);
         // Wherever the conversation is.
+        tabs.apply(StageMove::Open { beside: None }).unwrap();
         tabs.apply(StageMove::DockToBar(tab)).unwrap();
         nothing(&tabs);
         tabs.apply(StageMove::SwitchDesk(1)).unwrap();

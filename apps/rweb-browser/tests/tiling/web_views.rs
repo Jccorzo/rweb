@@ -266,8 +266,7 @@ async fn a_web_view_in_the_bar_gives_the_keyboard_up(cx: &mut TestAppContext) {
     let second = generation(&h, cx, two);
     stage(&h, cx, StageMove::Close(one));
     native.generation.set(second);
-    stage(&h, cx, StageMove::DockToBar(two));
-    assert_eq!(active(&h, cx), two, "the only tab");
+    empty_stage(&h, cx, two);
     assert_eq!(native.generation.get(), None);
 }
 

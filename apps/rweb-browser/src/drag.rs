@@ -369,7 +369,11 @@ impl Press {
         match &self.grab {
             Grab::Gutter { .. } => Over::Nothing,
             Grab::Bar => nearest_edge(to, ground.window).map_or(Over::Nothing, Over::Edge),
-            Grab::Square(_) if ground.bar.contains(to) => Over::Bar,
+            // The only tab of a desk stays on the stage.
+            Grab::Square(_) if ground.bar.contains(to) => match ground.desks.current().len() {
+                1 => Over::Nothing,
+                _ => Over::Bar,
+            },
             Grab::Pill { tab, .. } | Grab::Square(tab) => {
                 ground.drop_at(to, *tab).unwrap_or(Over::Nothing)
             }
@@ -1180,6 +1184,19 @@ mod tests {
         assert_eq!(docked, StageDrag::Idle);
         moving_bar.desk_changed(desks.current());
         assert!(moving_bar.is_moving());
+    }
+
+    #[test]
+    fn the_only_tab_of_a_desk_is_not_dropped_in_the_bar() {
+        let on_bar = (700.0, 20.0);
+        let one = desks(1, 0);
+        let drag = dragged(header(1), on_bar, &ground(&one));
+        assert_eq!((over(&drag), drag.says()), (Over::Nothing, None));
+        assert_eq!(dropped(header(1), on_bar, &ground(&one)), Released::Nothing);
+        // One that is alone on the stage is, with another tab to look at in the bar.
+        let two = desks(1, 1);
+        let drag = dragged(header(1), on_bar, &ground(&two));
+        assert_eq!(over(&drag), Over::Bar);
     }
 
     #[test]

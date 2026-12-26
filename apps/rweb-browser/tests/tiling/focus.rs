@@ -296,7 +296,7 @@ async fn the_only_square_has_its_focus_again_when_it_is_back_from_the_bar(cx: &m
     click(&h, cx, one, "draft");
     h.press(cx, "end", 1);
     for back in [None, Some(StageMove::Spread), Some(StageMove::Solo(one))] {
-        stage(&h, cx, StageMove::DockToBar(one));
+        empty_stage(&h, cx, one);
         assert_eq!(active(&h, cx), one, "the first of the bar");
         match back {
             None => pull(&h, cx, one),
@@ -312,14 +312,14 @@ async fn the_only_square_has_its_focus_again_when_it_is_back_from_the_bar(cx: &m
     // An address that is being typed goes on.
     h.press(cx, "secondary-l", 1);
     h.types(cx, "example");
-    stage(&h, cx, StageMove::DockToBar(one));
+    empty_stage(&h, cx, one);
     pull(&h, cx, one);
     assert!(typing(&h, cx, one));
     let field = field_with_focus(&h, cx);
     h.types(cx, ".com");
     assert!(in_field(&h, cx, &field).0.ends_with("example.com"));
     // While the stage is empty the window has the keys.
-    stage(&h, cx, StageMove::DockToBar(one));
+    empty_stage(&h, cx, one);
     h.press(cx, "secondary-t", 1);
     leave_composer(&h, cx);
     h.new_tab(cx);
@@ -331,7 +331,7 @@ async fn no_key_of_an_empty_stage_does_anything_in_the_tab_in_the_bar(cx: &mut T
     let server = scripted::Server::default();
     let (h, tabs) = squares(cx, &server, &["/tall"]).await;
     let one = tabs[0];
-    stage(&h, cx, StageMove::DockToBar(one));
+    empty_stage(&h, cx, one);
     assert_eq!(active(&h, cx), one);
     for key in ["pagedown", "space", "down", "end"] {
         h.press(cx, key, 1);
@@ -342,7 +342,7 @@ async fn no_key_of_an_empty_stage_does_anything_in_the_tab_in_the_bar(cx: &mut T
     assert_eq!(down(&h, cx, one), 24);
     // Escape does not end the typing of its address, and nothing of its document is copied.
     h.press(cx, "secondary-l", 1);
-    stage(&h, cx, StageMove::DockToBar(one));
+    empty_stage(&h, cx, one);
     h.press(cx, "escape", 1);
     assert!(typing(&h, cx, one));
     pull(&h, cx, one);
@@ -353,7 +353,7 @@ async fn no_key_of_an_empty_stage_does_anything_in_the_tab_in_the_bar(cx: &mut T
     let view = h.update(cx, |w, _| w.document_view().cloned()).unwrap();
     view.update(cx, |d, cx| d.select_all(cx));
     cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
-    stage(&h, cx, StageMove::DockToBar(one));
+    empty_stage(&h, cx, one);
     h.press(cx, "secondary-c", 1);
     let copied = |cx: &mut TestAppContext| cx.read_from_clipboard().and_then(|c| c.text());
     assert_eq!(copied(cx).as_deref(), Some("before"));

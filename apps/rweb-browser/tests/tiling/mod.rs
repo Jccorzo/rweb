@@ -51,6 +51,25 @@ fn stage(h: &Harness, cx: &mut TestAppContext, mv: StageMove) {
     }
 }
 
+/// Empties the stage of a desk whose only tab is `tab`, which is in the bar then. It does not go there while it
+/// is the only one: so another is opened for that, and closed there.
+fn empty_stage(h: &Harness, cx: &mut TestAppContext, tab: TabKey) {
+    h.update(cx, |w, cx| w.apply_stage(StageMove::OpenGroup(1), cx))
+        .expect("a move that is made");
+    let other = active(h, cx);
+    for mv in [
+        StageMove::Solo(tab),
+        StageMove::DockToBar(tab),
+        StageMove::Close(other),
+    ] {
+        h.update(cx, |w, cx| w.apply_stage(mv, cx))
+            .expect("a move that is made");
+    }
+    rest(h, cx);
+    let desks = h.update(cx, |w, _| w.tabs().desks().clone());
+    assert_eq!((active(h, cx), desks.on_screen()), (tab, vec![]));
+}
+
 /// Makes a move of the stage and draws its first frame: what moves is where it was before.
 fn begin(h: &Harness, cx: &mut TestAppContext, mv: StageMove) {
     h.update(cx, |w, cx| w.apply_stage(mv, cx))
