@@ -99,7 +99,7 @@ fn drag(h: &Harness, cx: &mut TestAppContext, from: Point<Pixels>, to: Point<Pix
 }
 
 /// The pointer goes to `to` with no button held.
-fn passes(h: &Harness, cx: &mut TestAppContext, to: Point<Pixels>) {
+pub(super) fn passes(h: &Harness, cx: &mut TestAppContext, to: Point<Pixels>) {
     let passes = MouseMoveEvent {
         position: to,
         ..Default::default()
@@ -452,18 +452,21 @@ async fn the_square_that_goes_for_a_newcomer_says_so(cx: &mut TestAppContext) {
     for (tab, was) in others.into_iter().zip(were) {
         assert!((strong(&h, cx, tab) - was).abs() < 0.01);
     }
-    // Two things are said then, and the card is over neither.
+    // Two things are said then, and nothing is over either.
     for x in 1..10 {
         for y in 1..10 {
             let to = point(px(100. * x as f32), px(70. * y as f32));
             at_once(&h, cx, &[To(to)]);
             h.frame(cx, |w, _| {
                 let card = w.find("drag-card").bounds();
-                for mark in ["drop-preview", "goes-to-bar"] {
-                    if w.try_find(mark).is_some() {
-                        let said = w.within(mark).find("said").bounds();
-                        assert!(!card.intersects(&said), "{to:?}: {mark}");
-                    }
+                let said = ["drop-preview", "goes-to-bar"].map(|mark| {
+                    w.try_find(mark)?;
+                    let said = w.within(mark).find("said").bounds();
+                    assert!(!card.intersects(&said), "{to:?}: {mark}");
+                    Some(said)
+                });
+                if let [Some(goes), Some(going)] = said {
+                    assert!(!goes.intersects(&going), "{to:?}: {goes:?} {going:?}");
                 }
             });
         }
@@ -493,6 +496,58 @@ async fn the_square_that_goes_for_a_newcomer_says_so(cx: &mut TestAppContext) {
     let from = header(&h, cx, four);
     slowly(&h, cx, &held(from, spot(into, 0.9, 0.5)));
     assert!(try_bounds(&h, cx, "goes-to-bar").is_none());
+    h.press(cx, "escape", 1);
+    slowly(&h, cx, &[Release(from, 1)]);
+}
+
+/// The only page of a desk is not dropped in the bar, and nothing says that it would be.
+#[gpui_kit::test]
+async fn the_only_page_stays_where_its_header_is_dropped_on_the_bar(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft"]).await;
+    let (from, to) = (header(&h, cx, tabs[0]), bar(&h, cx));
+    slowly(&h, cx, &held(from, to));
+    assert!(try_bounds(&h, cx, "drag-card").is_some());
+    assert!(try_bounds(&h, cx, "bar-mark").is_none());
+    slowly(&h, cx, &[Release(to, 1)]);
+    assert_eq!(on_stage(&h, cx), tabs);
+    // Another tab in the bar is something to look at.
+    stage(&h, cx, StageMove::Open { beside: None });
+    stage(&h, cx, StageMove::Solo(tabs[0]));
+    let from = header(&h, cx, tabs[0]);
+    slowly(&h, cx, &held(from, to));
+    assert!(try_bounds(&h, cx, "bar-mark").is_some());
+    slowly(&h, cx, &[Release(to, 1)]);
+    assert!(on_stage(&h, cx).is_empty());
+}
+
+/// Two by two, a tab can come in the very place that another one leaves for it: each is said all the same.
+#[gpui_kit::test]
+async fn what_comes_and_what_goes_in_one_place_can_both_be_read(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let routes = ["/draft", "/tall", "/counter", "/layers", "/menu"];
+    let (h, tabs) = squares(cx, &server, &routes).await;
+    stage(&h, cx, StageMove::ResetBalancedGrid);
+    let (docked, places) = (tabs[0], [&tabs[1..]].concat());
+    let places: Vec<_> = places.iter().map(|tab| square(&h, cx, *tab)).collect();
+    let from = pill(&h, cx, docked);
+    slowly(&h, cx, &held(from, places[3].center()));
+    let mut in_one_place = 0;
+    for place in places {
+        for (x, y) in [(0.02, 0.5), (0.98, 0.5), (0.5, 0.05), (0.5, 0.95)] {
+            let to = spot(place, x, y);
+            at_once(&h, cx, &[To(to)]);
+            h.frame(cx, |w, _| {
+                let marks = ["drop-preview", "goes-to-bar"];
+                let [comes, goes] = marks.map(|mark| w.find(mark).bounds());
+                let [first, second] = marks.map(|mark| w.within(mark).find("said").bounds());
+                assert!(!first.intersects(&second), "{to:?}: {first:?} {second:?}");
+                assert_eq!(second, second.intersect(&goes), "{to:?}");
+                in_one_place += usize::from(comes == goes);
+            });
+        }
+    }
+    assert!(in_one_place > 0);
     h.press(cx, "escape", 1);
 }
 
@@ -1649,6 +1704,8 @@ async fn a_second_click_closes_no_tab_the_first_one_was_not_on(cx: &mut TestAppC
     ring_on_pill(&h, cx, next);
     h.press(cx, "delete", 1);
     assert!(!is_there(&h, cx, next));
+    // The pill of the one that shows now may be out of sight. That of another one:
+    stage(&h, cx, StageMove::Solo(all[1]));
     let next = active(&h, cx);
     let close = bounds(&h, cx, ("pill-close", next)).center();
     slowly(&h, cx, &[Press(close, 1), Release(close, 1)]);

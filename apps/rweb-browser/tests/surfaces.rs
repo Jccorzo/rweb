@@ -583,12 +583,16 @@ fn the_tab_list_shows_hides_hibernates_and_closes_surfaces() {
     tabs.close(0);
     assert!(woken.is_closed());
     assert!(matches!(b.web.state(id0), SurfaceState::Closed));
-    // The tab to its right is in front now: its sleeping surface wakes, shown.
+    // The tab that was in front before it is again: its surface was live, and shows.
+    assert_eq!(factory.surfaces().len(), 4);
+    assert!(s2.is_visible());
+    // So is the one before that, once this is closed: its sleeping surface wakes, shown.
+    tabs.close(1);
+    assert!(s2.is_closed());
     let front = factory.last().unwrap();
     assert_eq!(factory.surfaces().len(), 5);
     assert_eq!(front.config().url, idp.url("/doc2"));
-    assert!(front.is_visible() && !s2.is_visible());
-    tabs.close(0);
+    assert!(front.is_visible());
     tabs.close(0);
     assert_eq!(b.web.live(), 0);
 }

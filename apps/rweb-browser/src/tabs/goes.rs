@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use super::typed::quoted;
 use super::{Chip, ChipState, Tabs};
 use crate::ai::{AskRefused, EXPLAIN, Passage, Piece, PromptSource};
-use crate::providers::AiService;
+use crate::providers::{AiService, ProviderId};
 use crate::tab::{BrowserTab, shown_title};
 use crate::web::TabKey;
 
@@ -51,6 +51,8 @@ pub enum Had {
     Page(String),
     /// What was said in the conversation with this first question. So it is with its square.
     Conversation(String),
+    /// The same where another one that it has began with that question too: whose this one is.
+    ConversationWith(ProviderId, String),
     /// A passage of the page at this host and path, or of what was said in a conversation, when the text of
     /// that is not among these. Its square is locked now. (While it is not the passage is no more than what
     /// the conversation shows, whatever goes of the square.)
@@ -63,6 +65,13 @@ impl Had {
         match self {
             Self::Page(at) => format!("the text of {}", shown_title(at)),
             Self::Conversation(question) => format!("the conversation {}", quoted(question)),
+            Self::ConversationWith(service, question) => {
+                format!(
+                    "the conversation {} with {}",
+                    quoted(question),
+                    service.name()
+                )
+            }
             Self::Passage(of) => format!("a passage of {}", shown_title(of)),
         }
     }
@@ -140,12 +149,23 @@ impl Tabs {
         let waiting = waiting.filter_map(|source| source.of.as_ref());
         let squares: BTreeSet<&Piece> = now.iter().chain(waiting).collect();
 
+        let of_all = conversation.had().flat_map(|prompt| &prompt.sources);
+        let of_all: Vec<&PromptSource> = of_all.collect();
+        // Whose a conversation is, where its first question does not tell it from another one.
+        let whose = |source: &PromptSource| {
+            let mut others = of_all.iter();
+            let alike =
+                |other: &&PromptSource| other.title == source.title && other.of != source.of;
+            let tab = others.any(alike).then_some(source.of.as_ref()?.square())?;
+            Some(self.tab(tab)?.conversation()?.provider())
+        };
         let mut had = Vec::new();
         for prompt in conversation.had() {
             let is_away = |source: &&PromptSource| !source.of.iter().all(|of| squares.contains(of));
-            let name = |source: &PromptSource| match source.url.is_empty() {
-                true => Had::Conversation(source.title.clone()),
-                false => Had::Page(source.title.clone()),
+            let name = |source: &PromptSource| match (source.url.is_empty(), whose(source)) {
+                (true, Some(service)) => Had::ConversationWith(service, source.title.clone()),
+                (true, None) => Had::Conversation(source.title.clone()),
+                (false, _) => Had::Page(source.title.clone()),
             };
             had.extend(prompt.sources.iter().filter(is_away).map(name));
             let is_locked = |square: &TabKey| self.desks.is_locked(*square);
@@ -156,10 +176,12 @@ impl Tabs {
         let mut all = Vec::new();
         for one in &had {
             let is_part = match one {
-                Had::Passage(of) => {
-                    let whole = [Had::Page(of.clone()), Had::Conversation(of.clone())];
-                    whole.iter().any(|whole| had.contains(whole))
-                }
+                Had::Passage(of) => had.iter().any(|whole| match whole {
+                    Had::Page(is) | Had::Conversation(is) | Had::ConversationWith(_, is) => {
+                        is == of
+                    }
+                    Had::Passage(_) => false,
+                }),
                 _ => false,
             };
             if !is_part && !all.contains(one) {

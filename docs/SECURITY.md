@@ -516,6 +516,10 @@ guest module or web view takes part.
 - A conversation shows some of what it was told of other squares, and its answers can say any of it. So
   it is locked for as long as one of those is, and so is a conversation that was told of it in turn: no
   other service gets anything of them.
+- The results of a web search for a passage the user selected have that passage, in their address and in what
+  they show. They are locked with its square too, also when the user locks that only later or closes it: these
+  results and their other pages, of whatever search and in whatever tab (`Tabs::is_off_limits`). The search
+  that was asked has the passage by then.
 - Text that was read for a question before the square was locked stays in that conversation, and its
   own service gets it again with each later question. A service that is not known to have it does not
   get it any more, as when the question waited for a key or its request failed: neither that question
@@ -547,6 +551,8 @@ guest module or web view takes part.
   when another answer or another page is among that by then, nobody is asked (`Tabs::ask_to_compare`).
 - Of a locked square, and of a conversation that was told of one, nothing goes from its badge either: not
   the words of a search to another search, nor a question to another service (`Tabs::go_elsewhere`).
+- A search is told of what was typed, pasted or selected, or stands in the address of other results, only what
+  the user sees. A question to an AI service has nothing else either.
 - What is typed in the composer or in the address field goes to nobody before Enter: no suggestions are
   asked for, and a connection is made ahead only for what is an address, never for a word that is looked
   for. Text that begins with a scheme goes to no search unless the user says so, for the rest of a URL can

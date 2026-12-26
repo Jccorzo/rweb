@@ -4,13 +4,15 @@
 use gpui_kit::{SharedString, point};
 use rweb_browser::desks::{Desks, DockEdge};
 use rweb_browser::gpui::ToggleMenu;
+use rweb_browser::tab::Slot;
 use rweb_flow::selection::{DocPos, SelectionRange};
+use rweb_runtime::transport::{FetchError, Request, Response};
 
 use super::commands::{act, all_rows, is_drawn, row_with_focus, rows};
 use super::find::query;
 use super::gestures::{in_overlay, typing};
 use super::keyboard::ring_on_pill;
-use super::web_views::{generation, html_squares, native};
+use super::web_views::{generation, html_squares, html_window, native};
 use super::*;
 
 const NOT_NOW: &str = ", not available now";
@@ -253,6 +255,39 @@ async fn a_page_hears_nothing_of_the_right_button(cx: &mut TestAppContext) {
     on(&h, cx, layers, "name");
     assert!(!is_drawn(&h, cx, "about"));
     assert_eq!(h.update(cx, |w, _| w.overlays()), 0);
+}
+
+/// A text field has a menu of its own on its text, which is as high as the field. On the rim beside that the
+/// page's opens. The component library draws the one of a field where the platform has none of its own.
+#[cfg(target_os = "linux")]
+#[gpui_kit::test]
+async fn a_text_field_has_a_menu_wherever_it_is_pressed(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft"]).await;
+    let field = place(&h, cx, tabs[0], "draft");
+    let page = in_square(&h, cx, tabs[0], |s, _| s.find("page").bounds());
+    let beside_it = page.bottom_right() - point(px(30.), px(6.));
+    let (wide, high) = (field.size.width, field.size.height);
+    // Whether the field had the keyboard before that or not.
+    for before in [beside_it, field.center()] {
+        let mut press = |x: Pixels, y: Pixels| {
+            press_at(&h, cx, before);
+            right(&h, cx, field.origin + point(x, y));
+            let opened = ["popup-menu", "about"].map(|id| is_drawn(&h, cx, id));
+            h.press(cx, "escape", 1);
+            assert_ne!(opened[0], opened[1], "one of them at {x}, {y}");
+            opened[0]
+        };
+        for y in [2., 5., 16., 26., 29.] {
+            assert!(press(wide / 2., px(y)), "its own at {y}");
+            for x in [px(3.), wide - px(3.)] {
+                assert!(!press(x, px(y)), "the page's at {x}, {y}");
+            }
+        }
+        for y in [px(0.5), high - px(0.5)] {
+            press(wide / 2., y);
+        }
+    }
 }
 
 #[gpui_kit::test]
@@ -629,6 +664,82 @@ async fn a_menu_goes_with_the_page_it_is_about(cx: &mut TestAppContext) {
         h.ready(cx).await;
         drawn(&h, cx);
     }
+}
+
+/// The scripted server, but that it falls over when it is asked for `/falls`.
+struct Falls(scripted::Server);
+
+impl Fetcher for Falls {
+    fn fetch(&self, request: Request) -> LocalFuture<Result<Response, FetchError>> {
+        assert!(!request.url.ends_with("/falls"), "the fetcher fell over");
+        self.0.fetch(request)
+    }
+}
+
+/// What comes need not be a page, and what goes neither: the rows would act on what came.
+#[gpui_kit::test]
+async fn a_menu_goes_with_whatever_its_page_gives_way_to(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, _) = html_window(cx, Rc::new(Falls(server.clone())));
+    fixture::serve_module(&server);
+    let tab = active(&h, cx);
+    let serve_links = || fixture::serve_page(&server, "/links", "/links", CapabilityMask::EMPTY);
+    let html = || scripted::Answer::full(200, "text/html", b"<p>a page</p>");
+    let fails = || scripted::Answer::full(500, "text/plain", b"down");
+    for (what, origin, path) in [
+        ("a document", ORIGIN, "/article"),
+        ("a failure", ORIGIN, "/down"),
+        ("a crash", ORIGIN, "/falls"),
+        ("one that is not opened", ORIGIN, "/html"),
+        ("an HTML page", "http://localhost:4000", "/html"),
+    ] {
+        for id in ["next", "dot"] {
+            serve_links();
+            go(&h, cx, "/links");
+            h.ready(cx).await;
+            on(&h, cx, tab, id);
+            assert!(is_open(&h, cx), "{what}, {id}");
+            server.answer("/down", fails());
+            server.answer("/article", scripted::Answer::frames(&article("/article")));
+            server.answer_url(&format!("{origin}/html"), html());
+            h.update(cx, |w, cx| w.open_address(origin, path, cx));
+            h.until(cx, what, |w, _| {
+                let loads = matches!(w.active().load_state(), LoadState::Loading { .. });
+                !loads || matches!(w.active().slot(), Slot::Web(_))
+            })
+            .await;
+            assert!(!is_open(&h, cx), "{what}, {id}");
+        }
+    }
+
+    // Another failure, when it was tried again.
+    let fail = async |cx: &mut TestAppContext, what: &str| {
+        server.answer("/down", fails());
+        go(&h, cx, "/down");
+        h.until(cx, what, |w, _| {
+            matches!(w.active().load_state(), LoadState::Failed { .. })
+        })
+        .await;
+    };
+    fail(cx, "a failure").await;
+    on_page(&h, cx, tab);
+    assert!(is_open(&h, cx));
+    fail(cx, "another one").await;
+    assert!(!is_open(&h, cx));
+    // An overlay that is opened in the moment in which something comes is not about that, and stays.
+    let (answer, _pipe) = scripted::Answer::fed();
+    server.answer("/links", answer);
+    go(&h, cx, "/links");
+    on_page(&h, cx, tab);
+    assert!(is_open(&h, cx));
+    cx.update_window(h.window, |_, window, cx| {
+        h.view.update(cx, |w, cx| w.stop(cx));
+        window.render_frame(cx);
+        h.view.update(cx, |w, cx| w.toggle_engine_info(cx));
+    })
+    .unwrap();
+    assert!(!is_drawn(&h, cx, "about"));
+    assert!(h.update(cx, |w, _| w.engine_info_open()));
 }
 
 /// Wherever it is asked for it is all in the window, and not under the pointer where there is room.

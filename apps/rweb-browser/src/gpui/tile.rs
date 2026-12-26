@@ -1,14 +1,15 @@
 //! A tab's page and the browser's rows above it: the header with the address, the permission prompt,
 //! the granted permissions and the notice.
 
+use std::mem::{discriminant, replace};
 use std::rc::Rc;
 
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::Input;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, ClickEvent, Context, FontWeight, Point, Role, SharedString, TestSupportExt as _,
-    Window, canvas, div, px, rgba,
+    AnyElement, ClickEvent, Context, FontWeight, MouseButton, Point, Role, SharedString,
+    TestSupportExt as _, Window, canvas, div, px, rgba,
 };
 use rweb_3d::gpui::{ModelSource, Scene3dView};
 use rweb_runtime::TabId;
@@ -20,15 +21,15 @@ use super::gestures::{Handle, grabs};
 use super::no_page::{heading, said_on_paper};
 use super::text_size::{Larger, with_text};
 use super::theme::{
-    Colors, HEADER_PX, Icon, PAGE_TEXT_PX, chrome_button, does, goes_on, icon, of_chrome, on_paper,
-    sign_button,
+    Colors, HEADER_PX, Icon, PAGE_TEXT_PX, chrome_button, does, goes_on, has_the_keyboard_go_to,
+    icon, of_chrome, on_paper, sign_button,
 };
 use super::{BrowserWindow, TabModels, images, page, scroll};
 use crate::address::{Address, Security};
 use crate::desks::{DockEdge, StageMove};
 use crate::header::{HANDLE_PX, HeaderPart, HeaderRoom};
 use crate::scroll::{AreaId, Axis};
-use crate::tab::{BrowserTab, PageOutput, PageView, said_in_a_row};
+use crate::tab::{BrowserTab, LoadState, PageOutput, PageView, said_in_a_row};
 use crate::text_size::TextSize;
 use crate::urlbar::{UrlBar, sentence};
 use crate::web::{TabKey, WebSurfaces};
@@ -68,7 +69,8 @@ impl BrowserWindow {
         };
         let view = tab.render_after(drawn);
         // Drawing may have changed it.
-        let revision = tab.revision();
+        let (revision, generation) = (tab.revision(), tab.generation());
+        let loads = matches!(tab.load_state(), LoadState::Loading { .. });
         // The page's context: a running guest's, or the runtime tab's.
         let runtime_ctx = tab.page_context();
         if tab.has_tasks() {
@@ -78,6 +80,15 @@ impl BrowserWindow {
         let shows_page = matches!(view, PageView::Page { .. });
         if let Some(work) = self.work.get_mut(&id).filter(|_| !shows_page) {
             work.page_left();
+        }
+        // What stands there instead of a page is another thing once it is of another kind, or of another
+        // navigation. While nothing came of a load that is what was there before it. Whether one page is
+        // the same as another is told below.
+        let instead = (!shows_page).then(|| (discriminant(&view), generation));
+        let nothing_yet = loads && matches!(view, PageView::Blank);
+        let ui = self.ui.get_mut(&id).filter(|_| !nothing_yet);
+        if ui.is_some_and(|ui| replace(&mut ui.instead, instead) != instead) {
+            self.page_gone(id, window, cx);
         }
         let (Some(tab), Some(ui)) = (self.tabs.tab(id), self.ui.get_mut(&id)) else {
             return div().into_any_element();
@@ -316,10 +327,7 @@ impl BrowserWindow {
         let stop = loading.then(|| {
             sign_button("stop", "✕", "Stop", colors)
                 .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
-                    // The first click of a double click may have started this load, or asked this.
-                    if !goes_on(click) {
-                        this.stop_pressed(id, click, window, cx);
-                    }
+                    this.stop_pressed(id, click, window, cx);
                 }))
                 .tab_index(self.stop_in_header(id))
                 .when_some(self.stop_focus(id), |stop, focus| stop.track_focus(&focus))
@@ -426,7 +434,10 @@ impl BrowserWindow {
         let colors = self.colors();
         let again = tab.conversation().is_some();
         let (says, can_reload) = match tab.conversation() {
-            Some(conversation) => ("Ask again", conversation.can_reload()),
+            Some(conversation) => {
+                let lacks_key = self.services.lacks(conversation.provider()).is_some();
+                ("Ask again", conversation.can_reload() && !lacks_key)
+            }
             None => ("Reload", true),
         };
         let reload = sign_button("reload", "↻", says, colors).on_click(cx.listener(
@@ -506,7 +517,10 @@ impl BrowserWindow {
                     this.address_pressed(id);
                     cx.stop_propagation();
                 }))
-                .children(self.ui.get(&id).map(|ui| Input::new(&ui.url).small()));
+                .when_some(self.ui.get(&id), |d, ui| {
+                    d.on_mouse_down(MouseButton::Left, has_the_keyboard_go_to(&ui.url))
+                        .child(Input::new(&ui.url).small())
+                });
             return vec![field.into_any_element()];
         }
         let address = tab.address();

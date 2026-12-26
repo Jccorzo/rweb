@@ -135,6 +135,13 @@ impl Standing {
         })
     }
 
+    /// How long after `waited` it says something else though nothing came: while a service is waited for, the
+    /// user is told for how long.
+    pub fn says_more_in(self, waited: Duration) -> Option<Duration> {
+        let next = LONG_WAIT.max(Duration::from_secs(waited.as_secs() + 1));
+        (self == Self::Waiting).then(|| next - waited)
+    }
+
     /// The one thing the user is offered with that. None without a key: the browser gets one only when it
     /// is started again.
     pub fn act(self) -> Option<Act> {

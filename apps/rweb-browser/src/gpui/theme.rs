@@ -8,11 +8,12 @@
 
 use std::rc::Rc;
 
+use gpui_kit::component::input::InputState;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AccessibleAction, App, BorderStyle, Bounds, ClickEvent, Corners, ElementId, Hsla, Pixels, Rgba,
-    Role, SharedString, TestSupportExt as _, Window, canvas, div, fill, outline, point, px, rgba,
-    size,
+    AccessibleAction, App, BorderStyle, Bounds, ClickEvent, Corners, ElementId, Entity,
+    Focusable as _, Hsla, MouseDownEvent, Pixels, Rgba, Role, SharedString, TestSupportExt as _,
+    Window, canvas, div, fill, outline, point, px, rgba, size,
 };
 use rweb_flow::units::Lu;
 
@@ -183,6 +184,20 @@ where
 /// read it yet.
 pub(super) fn goes_on(click: &ClickEvent) -> bool {
     click.click_count() > 1
+}
+
+/// For an element that has `field` and nothing else in it: a press beside the text of the field is one in it
+/// too. The field alone gives the keyboard to a frame of its own then, which takes no text.
+pub(super) fn has_the_keyboard_go_to(
+    field: &Entity<InputState>,
+) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + use<> {
+    let field = field.clone();
+    move |_, window, cx| {
+        let is_off = field.read(cx).presentation().is_disabled();
+        if !is_off && !field.focus_handle(cx).is_focused(window) {
+            field.update(cx, |field, cx| field.focus(window, cx));
+        }
+    }
 }
 
 /// The colours of what the browser itself says in the place of a page: dark on paper in both looks, as

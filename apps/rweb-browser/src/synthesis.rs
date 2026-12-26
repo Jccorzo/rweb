@@ -114,6 +114,17 @@ impl<'a> ScreenSquareSource<'a> {
         source
     }
 
+    /// It shows the results for what the user selected in the squares `squares` and looked for: it holds
+    /// text of them, and is locked and left out with them.
+    #[must_use]
+    pub fn results_of(mut self, squares: impl IntoIterator<Item = u64>) -> Self {
+        for square in squares {
+            self.holds.insert(square);
+            self.told.insert(Piece::looked_for(square));
+        }
+        self
+    }
+
     /// Whether it is locked, when `locked` says of a tab's id whether the user locked it
     /// ([`Desks::is_locked`](crate::desks::Desks::is_locked)). It is asked of other tabs too, on
     /// screen or not. For one that was closed while it was locked the answer is still yes.
@@ -503,6 +514,13 @@ fn answers<'a>(visible: &[AiSquare<'a>]) -> Vec<(Answerer, AiSquare<'a>, &'a str
 pub(crate) fn compared(visible: &[AiSquare<'_>]) -> Vec<(Answerer, u64)> {
     let answers = answers(visible).into_iter();
     answers.map(|(by, s, _)| (by, s.id)).collect()
+}
+
+/// The conversations of `visible` that were asked the same, whether they have answered or not, whose each is
+/// and the id of its tab: none, or two at the least.
+pub(crate) fn asked_the_same(visible: &[AiSquare<'_>]) -> Vec<(Answerer, u64)> {
+    let same = sharing(visible).into_iter();
+    same.map(|(by, s)| (by, s.id)).collect()
 }
 
 /// Who compared the answers.

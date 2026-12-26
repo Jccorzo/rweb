@@ -47,7 +47,7 @@ async fn shows_a(h: &Harness, cx: &mut TestAppContext, server: &scripted::Server
 }
 
 /// Lets `ms` pass while nothing else happens, and says how often the window asked to be drawn.
-fn pass(h: &Harness, cx: &mut TestAppContext, ms: u64) -> usize {
+pub(super) fn pass(h: &Harness, cx: &mut TestAppContext, ms: u64) -> usize {
     drawn(h, cx);
     cx.run_until_parked();
     let mut asked = cx.notifications(&h.view);
