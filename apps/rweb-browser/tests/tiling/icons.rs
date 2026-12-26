@@ -411,6 +411,34 @@ async fn a_site_whose_answer_is_no_icon_has_none_until_the_user_has_its_page_loa
     }
 }
 
+/// It is loaded for the first time, and not again: the site is known to have none.
+#[gpui_kit::test]
+async fn a_tab_that_is_had_again_asks_for_no_icon_that_is_not_there(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let h = open_with_icons(cx, &server);
+    server.answer(PATH, scripted::Answer::full(404, "text/html", b"none"));
+    let has_page = || server.answer("/A", scripted::Answer::frames(&doc_bytes("/A", "A")));
+    has_page();
+    go(&h, cx, "/A");
+    h.ready(cx).await;
+    settle(&h, cx);
+    assert_eq!(asked(&server, ORIGIN), 1);
+    let tab = active(&h, cx);
+    stage(&h, cx, StageMove::Close(tab));
+    has_page();
+    h.press(cx, "secondary-shift-t", 1);
+    h.ready(cx).await;
+    settle(&h, cx);
+    let back = active(&h, cx);
+    assert!(back != tab && title(&h, cx, back) == "A");
+    assert_eq!(asked(&server, ORIGIN), 1);
+    has_page();
+    h.press(cx, "secondary-r", 1);
+    h.ready(cx).await;
+    settle(&h, cx);
+    assert_eq!(asked(&server, ORIGIN), 2, "they have it loaded again");
+}
+
 #[gpui_kit::test]
 async fn a_tab_that_moves_to_another_site_never_has_the_icon_of_the_last_one(
     cx: &mut TestAppContext,

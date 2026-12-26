@@ -632,6 +632,44 @@ async fn a_page_left_at_another_size_is_gone_back_to_at_the_line_it_was_left_at(
     assert_eq!((is.block, is.offset), (was.block, was.offset));
 }
 
+/// What is at the node of the line a page was left at says something else by now, and is elsewhere: the page is as
+/// far down as it was, and from there on it is read as any other.
+#[gpui_kit::test]
+async fn a_page_that_is_another_one_now_is_read_on_from_where_it_is(cx: &mut TestAppContext) {
+    let mut others = words();
+    others.ops = others.ops.replace("beside", "after");
+    others.ops = others.ops.replace("image_height=143", "image_height=40");
+    assert!(others.ops.contains("image_height=40"));
+    for (to, then) in [(200, 100), (125, 175), (125, 67)] {
+        let (h, server, tab) = open_page(cx, &words()).await;
+        resize(&h, cx, 1000., 500.);
+        wheel(&h, cx, tab, None, 200.);
+        let left = h.update(cx, |w, _| w.page_scroll());
+        server.answer("/b", scripted::Answer::frames(&doc_bytes("/b", "B")));
+        go(&h, cx, "/b");
+        h.ready(cx).await;
+        set(&h, cx, tab, to);
+        others.serve(&server, "/page");
+        h.press(cx, "secondary-[", 1);
+        h.until(cx, "the page", |w, _| w.page_scroll().is_some())
+            .await;
+        drawn(&h, cx);
+        assert_eq!(h.update(cx, |w, _| w.page_scroll()), left, "{to}");
+        let line = first_words(&h, cx, tab)[0].expect("a line in view");
+        set(&h, cx, tab, then);
+        if then == 100 {
+            // This is the size it was left at: it is where it was, to the pixel.
+            assert_eq!(h.update(cx, |w, _| w.page_scroll()), left);
+            continue;
+        }
+        for then in [then, 150] {
+            set(&h, cx, tab, then);
+            let [now, _] = word_below(&h, cx, tab, line.0);
+            assert!(near(now, line.1), "{to} to {then}: {now:?} {line:?}");
+        }
+    }
+}
+
 /// The history says nothing of where a container was scrolled to: it shows the line the page is gone back to at.
 #[gpui_kit::test]
 async fn a_page_left_in_a_container_is_gone_back_to_there(cx: &mut TestAppContext) {

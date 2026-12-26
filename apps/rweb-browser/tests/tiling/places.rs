@@ -948,6 +948,12 @@ async fn an_interactive_page_goes_on_to_its_line_at_another_size(test: &mut Test
             comes(&h, cx, tab).await;
             settle(&h, cx);
             assert_eq!(place_of(&h, cx, tab), left, "{what}");
+            // Nor does it give that up for one size after another.
+            for size in [then, 175, to] {
+                larger::set(&h, cx, tab, size);
+                settle(&h, cx);
+                assert_eq!(place_of(&h, cx, tab), left, "{what} by {size}");
+            }
             all_comes(&h, cx);
             let is_there = |cx: &mut TestAppContext| {
                 let now = word_at(&h, cx, tab, word);

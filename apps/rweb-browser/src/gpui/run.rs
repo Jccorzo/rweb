@@ -187,7 +187,9 @@ impl BrowserWindow {
         f: impl FnOnce(&mut BrowserTab) -> Option<Nav>,
     ) {
         self.before_leaving(id, cx);
-        let was_at = self.place_of(id);
+        // What was not loaded yet is not loaded again.
+        let waits = self.tabs.tab(id).is_some_and(BrowserTab::waits);
+        let was_at = self.place_of(id).filter(|_| !waits);
         if let Some(nav) = self.tabs.tab_mut(id).and_then(f) {
             self.site_icon_after_navigation(id, was_at);
             self.run_nav(id, nav, cx);

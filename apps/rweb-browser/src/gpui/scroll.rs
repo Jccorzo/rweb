@@ -254,21 +254,38 @@ impl PageScrolls {
         let state = &mut *self.0.borrow_mut();
         state.modal = page.controls().modal(page.tree());
         let scrolls = &mut state.scrolls;
-        scrolls.resize(size);
-        scrolls.sync(page.tree(), page.hidden(), page.is_interactive());
         let left = &mut state.left;
         left.take_if(|_| !scrolls.is_on_its_way());
-        // At the same size how far it was scrolled says all, and it may show something else by now.
-        let left = left.as_ref().filter(|left| left.text_size != size);
-        let left = left.and_then(|left| left.spot.as_ref());
-        if let Some(left) = left.filter(|_| !scrolls.awaits_spot()) {
-            scrolls.restore_spot(left.spot);
-        }
-        let is_there = |left: &LeftSpot| {
-            let shows = page.shows(left.spot.node);
-            shows.is_some_and(|shows| *shows == *left.shows)
+        let lacks = |left: &LeftAt| {
+            left.spot.as_ref().is_some_and(|left| {
+                let shows = page.shows(left.spot.node);
+                shows.is_none_or(|shows| *shows != *left.shows)
+            })
         };
-        let lacks = left.is_some_and(|left| !is_there(left));
+        // Its line is not in it, and it is as far down as it was: that is what the user reads by now, and has
+        // them at at the next size. But at the size it was left at that is the place itself.
+        left.take_if(|left| {
+            let gives_up = size != scrolls.text_size()
+                && size != left.text_size
+                && scrolls.is_there_without_spot()
+                && lacks(left);
+            if gives_up {
+                scrolls.stay();
+            }
+            gives_up
+        });
+        scrolls.resize(size);
+        scrolls.sync(page.tree(), page.hidden(), page.is_interactive());
+        if let Some(left) = left {
+            // At the same size how far it was scrolled says all.
+            let line = left.spot.as_ref().filter(|_| left.text_size != size);
+            if let Some(line) = line.filter(|_| !scrolls.awaits_spot()) {
+                scrolls.restore_spot(line.spot);
+            }
+        }
+        // It may show something else by now, at whatever size.
+        let waits = left.as_ref().filter(|_| scrolls.awaits_spot());
+        let lacks = waits.is_some_and(lacks);
         let wanted: Vec<_> = scrolls
             .wanted_spots()
             .iter()

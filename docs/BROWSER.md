@@ -984,10 +984,13 @@ browser's (`rweb_browser::scroll::Scrolls`): the page is not told, and cannot as
   interactive page waits until the row it was left in was drawn, which can be higher than its list says, and
   until there is enough below the place: a page may get its content only after it started. At another size than
   it was left at it waits for its line in the same way, also where it ends too soon for that until its text is
-  larger again. A document waits while it [arrives](FLOW.md#a-place-that-was-kept). When the user scrolls, or
-  does something with what is there (as to press in a document, or to go to a link or a match, also one that is
-  in view), the page stays where they have it. A page that has less to it than it had is at its end, and still
-  kept where it was left, until they do.
+  larger again. One that is as far down as it was, and does not have that line, goes on with the first line in
+  view when its text gets a third size. A document waits while it [arrives](FLOW.md#a-place-that-was-kept).
+  When the user scrolls, or does something with what is there (as to press in a document, or to go to a link or
+  a match, also one that is in view), the page stays where they have it. But a document that is too short at its
+  size for the line it was left at, and in which they only went to what is in view, has that line at its top
+  again at a size that has room for it. A page that has less to it than it had is at its end, and still kept
+  where it was left, until they do.
 - **Another width.** The line at the top of a document stays there when its square gets another width. But
   one that is shown where an earlier run of the browser left it stays at that place when the window gets
   another width, until the user scrolls or gives the square another one: a window that fills the screen does

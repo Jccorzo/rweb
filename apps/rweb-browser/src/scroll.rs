@@ -407,6 +407,11 @@ impl Scrolls {
         self.awaits_spot
     }
 
+    /// Whether it waits for that line alone, and is by its place where its reader left it.
+    pub fn is_there_without_spot(&self) -> bool {
+        self.awaits_spot && !matches!(self.page.place, Place::Kept(_))
+    }
+
     /// Whether the page is still on its way to where its reader left it, by the place or by the line.
     pub fn is_on_its_way(&self) -> bool {
         self.awaits_spot || matches!(self.page.place, Place::Kept(_))
@@ -716,12 +721,19 @@ impl Scrolls {
 
     /// The next layout has what the reader of an area is at, `spot`, in the areas `within` as well, which are
     /// inside of that one. Each that keeps nothing is to show it too: of a page that is gone back to nobody
-    /// knows where they were scrolled to, and the page would go by a line that is out of sight in them.
+    /// knows where they were scrolled to, and the page would go by a line that is out of sight in them. So is
+    /// each that has it since an earlier frame, for as long as the page waits for more.
     pub fn read_in(&mut self, spot: Spot, within: &[AreaId]) {
         for id in within {
             if let Some(area) = self.area_mut(*id)
                 && area.axis == Axis::Vertical
-                && area.keeps == Keeps::Nothing
+                && match area.keeps {
+                    Keeps::Nothing => true,
+                    Keeps::Wants(_) => false,
+                    Keeps::Held { reader, .. } => {
+                        reader.size.is_none() && reader.spot.is_some_and(|held| held.is(&spot))
+                    }
+                }
             {
                 area.keeps = Keeps::Wants(Reader {
                     size: None,
@@ -2980,6 +2992,40 @@ mod tests {
                 );
                 let y = texts.container(size).y + seen.start - back.offset(page);
                 assert!(near(y, line.y), "{percent}, {size}: {y:?}");
+            }
+        }
+    }
+
+    /// What is above the line in the container comes late, or gets less, as a picture does that is there now.
+    #[test]
+    fn a_container_has_the_line_in_sight_for_as_long_as_the_page_waits() {
+        let texts = |above: usize, below: usize| Texts {
+            above: 100,
+            letters: vec![900, 3, above, 77, 2_000, below],
+            most: Some(400),
+        };
+        let mut left = scrolled(&texts(1_500, 800), 640 + 100);
+        left.wheel(&[AreaId::Node(id(7))], (px(0), px(700)));
+        texts(1_500, 800).frame(&mut left, at(100));
+        let line = left.spot(AreaId::Page).unwrap();
+        assert!(line.node > Texts::node(2), "it is below what changes");
+        for above in [[3, 1_500, 4_000], [4_000, 1_500, 3]] {
+            let mut back = Scrolls::new();
+            back.restore(left.anchor());
+            back.restore_spot(Spot {
+                y: px(-2_000),
+                ..line
+            });
+            back.sync(&tree(CONTAINER), &NONE, true);
+            for above in above {
+                let texts = texts(above, 800);
+                texts.frame(&mut back, at(150));
+                assert!(back.is_on_its_way());
+                let (seen, room) = in_container(&texts, &back, at(150), line);
+                assert!(
+                    seen.start >= -ROUNDED && seen.end <= room + ROUNDED,
+                    "{above}: {seen:?} of {room:?}"
+                );
             }
         }
     }

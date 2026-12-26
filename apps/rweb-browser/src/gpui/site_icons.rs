@@ -132,7 +132,7 @@ impl BrowserWindow {
     }
 
     /// The user had tab `id`, which was at `was_at`, go somewhere. When that is where it was, they have
-    /// the page loaded again.
+    /// the page loaded again. `None`: it was nowhere, or its page was not loaded yet.
     pub(super) fn site_icon_after_navigation(
         &mut self,
         id: TabKey,

@@ -638,9 +638,10 @@ module or web view takes part.
   page draws where the user does not look, or in the colour of what is behind it, is read.
 - What went to a service is with that service: no lock, no chip and no closed square takes it back. It stays
   in the conversation, which sends it again with each question. A line below the field says so, with the
-  page, when nothing of that goes along any more. A new conversation has none of it. The browser writes
-  nothing of a conversation to the disk. What was said in it goes with its tab, but for what another
-  conversation was told of it.
+  page, when nothing of that goes along any more. A new conversation has none of it. Of what is said in a
+  conversation the browser writes the first question to the disk, in clear, unless a locked tab was told of in
+  it ([What was open](#what-was-open)): no answer, no later question, and nothing that went with one. What was
+  said in it goes with its tab, but for what another conversation was told of it.
 
 **The lock.**
 
