@@ -1014,7 +1014,8 @@ async fn a_page_that_does_not_come_is_called_the_same_below_a_conversation(
     settle(&h, cx);
     assert_eq!(titled(&h, cx, page), "Tides of the week");
     let chips = h.update(cx, |w, _| w.tabs().chips(talk, &[]));
-    assert_eq!(chips[0].title, "Tides of the week · localhost:4000");
+    let chip = (chips[0].title.as_str(), chips[0].host.as_deref());
+    assert_eq!(chip, ("Tides of the week", Some("localhost:4000")));
     quit(now, h);
 }
 
