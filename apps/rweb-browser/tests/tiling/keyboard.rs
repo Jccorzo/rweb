@@ -2,7 +2,7 @@
 //! key that goes from part to part, the keys of the bar, and the way back to the page.
 
 use gpui_kit::Focusable as _;
-use gpui_kit::test::TestQueryExt as _;
+use gpui_kit::test::{TestEventExt as _, TestQueryExt as _};
 use rweb_browser::desks::DockEdge;
 use rweb_browser::gpui::{ToggleMenu, ToggleShortcuts};
 use rweb_webview::scripted::Call;
@@ -873,6 +873,30 @@ async fn the_keys_of_a_tab_show_it_and_close_it(cx: &mut TestAppContext) {
     h.press(cx, "shift-delete", 1);
     h.press(cx, "secondary-right", 1);
     assert_eq!(open(&h, cx), left);
+}
+
+/// Where a platform says of no repetition that it is one, too: there no release comes before it.
+#[gpui_kit::test]
+async fn delete_held_down_on_a_tab_closes_that_one_alone(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let paths = ["/draft", "/tall", "/counter", "/keys"];
+    let (h, tabs) = squares(cx, &server, &paths).await;
+    ring_on_pill(&h, cx, tabs[0]);
+    for left in [&tabs[1..], &tabs[2..]] {
+        for n in 0..6 {
+            let is_held = cfg!(target_os = "macos") && n > 0;
+            h.frame(cx, |w, cx| w.key_down("delete", is_held, cx));
+            drawn(&h, cx);
+        }
+        let open = h.update(cx, |w, _| {
+            let desk = w.tabs().desks().current();
+            desk.tabs().collect::<Vec<_>>()
+        });
+        assert_eq!(open, left);
+        assert_eq!(ring(&h, cx), pill_id(left[0]));
+        // Another press closes the next one.
+        h.frame(cx, |w, cx| w.key_up("delete", cx));
+    }
 }
 
 // --- Beside a field ------------------------------------------------------------------------------
