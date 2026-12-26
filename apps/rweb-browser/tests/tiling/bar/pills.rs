@@ -91,8 +91,14 @@ async fn the_next_tab_comes_to_the_button_that_closed_one(cx: &mut TestAppContex
                 .all(|pill| (pill.w - was[0].w).abs() < 1.)
         );
     }
-    // They have all the room again once the pointer has left the bar.
+    // Those of another desk are as wide as they are there.
     let held = row(&h, cx)[0].w;
+    click_on(&h, cx, ("desk", 1usize));
+    assert!(row(&h, cx)[0].w > 189.);
+    click_on(&h, cx, ("desk", 0usize));
+    press_at(&h, cx, button);
+    rest(&h, cx);
+    // They have all the room again once the pointer has left the bar.
     point_at(&h, cx, "stage");
     assert!(row(&h, cx)[0].w > held + 10.);
     // By any other way than in the bar they have it at once.
@@ -317,6 +323,11 @@ async fn a_desk_shows_by_its_form_whether_it_is_in_front_in_use_or_empty(cx: &mu
         let desk = w.find(("desk", 2usize)).bounds();
         (desk, w.find("pills").bounds())
     });
+    // An address field that has the focus and nothing in it is no use of one either.
+    h.press(cx, "secondary-l", 1);
+    assert_eq!(dots(&h, cx), [used, empty, front]);
+    stage(&h, cx, StageMove::SwitchDesk(1));
+    assert_eq!(dots(&h, cx), [used, front, empty]);
     // The first pill begins behind the room for a line around it.
     assert_eq!(pill.left() + px(2.) - desk.right(), px(14.));
 }

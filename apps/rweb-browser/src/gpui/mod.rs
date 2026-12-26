@@ -311,8 +311,9 @@ struct TabUi {
     prompt_scroll: ScrollHandle,
     /// What it asked for when it was last drawn, and which of the answers had the focus.
     prompt_seen: Option<(PromptId, Option<usize>)>,
-    /// What it asks for that is in sight, and from when on that was ([`BrowserWindow::note_prompts`]).
-    prompt_since: Option<(PromptId, Duration)>,
+    /// What it asks for that is in sight, in a square at which place, and from when on that was
+    /// ([`BrowserWindow::note_prompts`]).
+    prompt_since: Option<(PromptId, TileRect, Duration)>,
     /// When the pointer was pressed on one of the answers last.
     prompt_pressed: Duration,
     /// Its pill in the bar.

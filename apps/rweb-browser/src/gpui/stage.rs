@@ -290,9 +290,12 @@ impl BrowserWindow {
             let shows = self.may_show_web_view(*tab, &crossing);
             self.tabs.hold_web_view(*tab, !shows);
         }
-        let rests = |tab| self.look_of(tab, now).is_some_and(|(at, to)| at == to);
-        let rest: Vec<TabKey> = on_screen.into_iter().filter(|tab| rests(*tab)).collect();
-        self.note_prompts(now, |tab| rest.contains(&tab));
+        let rests = |tab| {
+            let (at, to) = self.look_of(tab, now)?;
+            (at == to).then_some((tab, at.rect))
+        };
+        let rest = on_screen.into_iter().filter_map(rests).collect();
+        self.note_prompts(now, &rest);
     }
 
     /// Whether the web view of tab `tab`, which is on screen, may show: its square is drawn, and none of those

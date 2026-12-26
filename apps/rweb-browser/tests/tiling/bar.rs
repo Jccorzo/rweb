@@ -600,6 +600,10 @@ async fn outside_of_the_page_what_went_wrong_is_said_in_the_browsers_words(
     for row in ["strip", "notice"] {
         assert!(at(&h, cx, tab, row).is_none(), "{row}");
     }
+    push(&h, cx, tab, "engine-badge");
+    let says = label(&h, cx, tab, "engine-info");
+    assert_eq!(says, "No page yet\nNo page came from this address.");
+    push(&h, cx, tab, "engine-info-close");
     // Over a page that still shows there is a row for it, in the browser's words.
     let text = scripted::Answer::frames(&doc_bytes("/text", "Text"));
     server.answer("/text", text);
@@ -804,6 +808,12 @@ async fn the_history_is_always_there_and_no_stop_where_it_leads_nowhere(cx: &mut
             let on = ["back", "forward", "reload"].into_iter();
             stops.extend(on.filter(|id| border(h, cx, tab, id) > 0.99));
         }
+        // Nor does Tab stop at one without a sign of it: what comes next is of the bar.
+        h.press(cx, "tab", 3 - stops.len());
+        assert!(
+            border(h, cx, tab, stops[stops.len() - 1]) > 0.99,
+            "{stops:?}"
+        );
         stops
     };
     let places = |h: &Harness, cx: &mut TestAppContext| {
@@ -1205,6 +1215,32 @@ async fn an_answer_counts_only_where_the_request_stood_still(cx: &mut TestAppCon
             },
         );
     }
+    // What is there at once is at another place too: in a window of another size, or with less motion.
+    for at_once in [false, true] {
+        h.read_prompts(cx);
+        match at_once {
+            true => {
+                cx.update(|cx| cx.set_reduce_motion(true));
+                h.frame(cx, |_, _| ());
+                begin(
+                    &h,
+                    cx,
+                    StageMove::Resize {
+                        path: Vec::new(),
+                        ratio: 0.3,
+                    },
+                );
+            }
+            false => resize(&h, cx, 1400., 700.),
+        }
+        assert!(!deny(&h, cx, false), "{at_once}");
+    }
+    // A press counts by when it began, however long it lasts.
+    let button = at(&h, cx, asks, "prompt-deny").unwrap().center();
+    mouse(&h, cx, button, MouseButton::Left, true);
+    h.read_prompts(cx);
+    mouse(&h, cx, button, MouseButton::Left, false);
+    assert!(at(&h, cx, asks, "prompt").is_some());
     h.read_prompts(cx);
     // The other square is none of its business.
     stage(&h, cx, StageMove::Focus(tabs[0]));

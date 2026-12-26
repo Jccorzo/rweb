@@ -91,6 +91,8 @@ pub(super) struct InSight {
 pub(super) struct Row {
     /// Whether it is the column of a rail.
     rail: bool,
+    /// Which desk its tabs are of.
+    desk: usize,
     tabs: Vec<TabKey>,
 }
 
@@ -152,6 +154,7 @@ impl BrowserWindow {
             &mut self.row_was,
             Row {
                 rail: edge.is_side(),
+                desk: self.tabs.desks().current_index(),
                 tabs,
             },
         );
@@ -317,9 +320,10 @@ impl BrowserWindow {
     }
 
     /// How wide the pills are held, if they are ([`BrowserWindow::hold_pills`]), where the row `was` before. A tab
-    /// that comes takes the room it needs.
+    /// that comes takes the room it needs, and those of another desk have nothing to do with it.
     fn held_width(&mut self, was: &Row) -> Option<f32> {
-        if self.row_was.rail || self.row_was.tabs.len() > was.tabs.len() {
+        let now = &self.row_was;
+        if now.rail || now.desk != was.desk || now.tabs.len() > was.tabs.len() {
             self.pill_held = None;
         }
         self.pill_held

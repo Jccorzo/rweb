@@ -1,6 +1,7 @@
 //! A tab's page and the browser's rows above it: the header with the address, the permission prompt,
 //! the granted permissions and the notice.
 
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -22,6 +23,7 @@ use super::theme::{
 };
 use super::{BrowserWindow, TabModels, images, page, scroll};
 use crate::address::{Address, Security};
+use crate::bsp::TileRect;
 use crate::desks::{DockEdge, StageMove};
 use crate::header::{BUTTON_PX, GAP_PX, HANDLE_PX, HeaderPart, HeaderRoom, INSET_PX};
 use crate::scroll::{AreaId, Axis};
@@ -735,19 +737,19 @@ impl BrowserWindow {
             ClickEvent::Mouse(_) => ui.prompt_pressed,
             _ => self.clock(cx),
         };
-        let since = ui.prompt_since.filter(|(prompt, _)| *prompt == asked);
-        since.is_some_and(|(_, since)| pressed >= since + READ_FOR)
+        let since = ui.prompt_since.filter(|(prompt, ..)| *prompt == asked);
+        since.is_some_and(|(.., since)| pressed >= since + READ_FOR)
     }
 
     /// Notes from when on what each page asks for is in sight, once per frame at `now`: from when its square
-    /// `rests` on the stage with it. One that took the place of another, whose square is on its way or that is
-    /// not on screen begins anew.
-    pub(super) fn note_prompts(&mut self, now: Duration, rests: impl Fn(TabKey) -> bool) {
+    /// `rests` on the stage with it, at the place that says. One that took the place of another, whose square is
+    /// on its way, came to another place at once or is not on screen begins anew.
+    pub(super) fn note_prompts(&mut self, now: Duration, rests: &BTreeMap<TabKey, TileRect>) {
         for (id, ui) in &mut self.ui {
             let prompt = self.tabs.tab(*id).and_then(BrowserTab::prompt);
-            let prompt = prompt.filter(|_| rests(*id)).map(|prompt| prompt.id);
-            if ui.prompt_since.map(|(prompt, _)| prompt) != prompt {
-                ui.prompt_since = prompt.map(|prompt| (prompt, now));
+            let prompt = prompt.and_then(|prompt| Some((prompt.id, *rests.get(id)?)));
+            if ui.prompt_since.map(|(prompt, at, _)| (prompt, at)) != prompt {
+                ui.prompt_since = prompt.map(|(prompt, at)| (prompt, at, now));
             }
         }
     }

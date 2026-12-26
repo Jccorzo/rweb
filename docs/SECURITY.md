@@ -267,7 +267,7 @@ a press that began on another one, or on the page, and the second click of a dou
 nothing. An answer counts only once the request was in sight for half a second in a square that rests on the
 stage: a page that asks for something else right before the user presses gets no answer from that press. The
 time begins anew when a request takes the place of another, and when its square comes on the stage or gets to
-another place. "Deny" is in sight wherever there is room for one line of the prompt. Nor does a
+another place, on its way or at once, as when the window gets another size. "Deny" is in sight wherever there is room for one line of the prompt. Nor does a
 dialog that a page opens take the keyboard from an answer, or from an address that is typed. Requests to other origins are asked per origin;
 navigation and cross-origin requests need `https://` (plain `http://` only to loopback, for
 development).

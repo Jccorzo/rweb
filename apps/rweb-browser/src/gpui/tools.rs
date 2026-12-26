@@ -33,7 +33,7 @@ impl BrowserWindow {
                 "rweb draws this page itself. It is not HTML.",
             ),
             Some(EngineBadge::Html) => ("Web page", "Shown by the web view of your system."),
-            None => ("No page yet", "Nothing has answered from this address."),
+            None => ("No page yet", "No page came from this address."),
         };
         let connection = tab.address().filter(|_| tab.is_reached());
         let connection = connection.map(|address| match address.security() {
