@@ -23,7 +23,7 @@ use super::theme::Colors;
 use super::topbar::tile;
 use super::{
     Back, BrowserWindow, CloseTab, Command, Forward, OnStage, Reload, SearchOrAsk, SizeText, Stop,
-    ToggleDevtools,
+    ToggleDevtools, has_focus,
 };
 use crate::address::{Address, PATH_CHARS};
 use crate::bsp::TileRect;
@@ -125,6 +125,19 @@ impl BrowserWindow {
         if !tips.which.pointer(on, now) {
             return;
         }
+        self.await_tip(now, cx);
+    }
+
+    /// The wheel was turned somewhere in the window ([`ButtonTips::turned`]).
+    fn tip_turned(&mut self, cx: &mut Context<Self>) {
+        let now = self.clock(cx);
+        self.tips.which.turned(now);
+        self.await_tip(now, cx);
+    }
+
+    /// Has a frame made when the next tip shows, and one now if another one shows than in the last.
+    fn await_tip(&mut self, now: Duration, cx: &mut Context<Self>) {
+        let tips = &mut self.tips;
         tips.wait = tips.which.due(now).map(|left| {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(left).await;
@@ -280,7 +293,10 @@ impl BrowserWindow {
             }
             Tip::FindPrevious | Tip::FindNext | Tip::FindClose => {
                 let (says, own) = by_its_key(called);
-                key = own;
+                // Those of the arrows are the field's: elsewhere they press a button, or send a question.
+                let goes = has_focus(&self.find_input, window, cx)
+                    && self.tabs.find_total().is_some_and(|all| all.hits > 0);
+                key = own.filter(|_| tip == Tip::FindClose || goes);
                 says
             }
             // Its key closes the active square, whichever it is on.
@@ -441,7 +457,7 @@ fn hears((view, noted): (WeakEntity<BrowserWindow>, Rc<RefCell<Vec<Noted>>>), wi
     });
     window.on_mouse_event(move |_: &ScrollEvent, phase, _, cx| {
         if phase == DispatchPhase::Capture {
-            let _ = turned.update(cx, |w, cx| w.button_tip_sent_away(cx));
+            let _ = turned.update(cx, |w, cx| w.tip_turned(cx));
         }
     });
 }

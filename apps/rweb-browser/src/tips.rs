@@ -140,8 +140,17 @@ impl ButtonTips {
         }
     }
 
-    /// The user pressed a key or a button of the pointer, turned its wheel, or has something else before
-    /// them now.
+    /// The wheel of the pointer was turned, or what was scrolled with it glides on. A tip that shows goes for
+    /// good; one that is waited for is waited for from now on.
+    pub fn turned(&mut self, now: Duration) {
+        if self.shown(now).is_some() {
+            self.send_away(now);
+        } else if let Some((_, from)) = &mut self.pointer {
+            *from = now + REST;
+        }
+    }
+
+    /// The user pressed a key or a button of the pointer, or has something else before them now.
     pub fn send_away(&mut self, now: Duration) {
         self.goes(now);
         self.sent_away = true;

@@ -579,7 +579,7 @@ module or web view takes part.
 - A conversation shows some of what it was told of other squares, and its answers can say any of it. So it
   is locked for as long as one of those is, wherever that one is and also once it was closed
   (`Desks::is_locked`), and so is a conversation that was told of it in turn: no other service gets anything
-  of them, and their answers are compared with none.
+  new of them, and their answers are compared with none.
 - Text that was read for a question before the square was locked stays in that conversation, and its own
   service gets it again with each later question. So what the browser says of a locked square is that nothing
   new of it goes elsewhere. A service that is not known to have it does not get it any
@@ -592,11 +592,11 @@ module or web view takes part.
   the words of a search to another search, nor a question to another service (`Tabs::go_elsewhere`).
 - The results of a search for a selected passage have its words in their address and in their text. So they are
   off limits while the square of the passage is locked, or one that its conversation was told of: their words go
-  to no other search, and their text goes with no question. That holds for whatever the tab shows of the
-  search's site, or of one that the search led on to (`Tabs::is_off_limits`), back and forward too, until the
-  user types a search of their own there; and for the results for that passage in any other tab, of whatever
-  search and however the user came there. The search that was asked has the passage by then. A page of another
-  site that was found with the words is not locked for them.
+  to no other search, and nothing new of their text goes with a question. That holds for whatever the tab
+  shows of the search's site, or of one that the search led on to (`Tabs::is_off_limits`), back and forward
+  too, until the user types a search of their own there; and for the results for that passage in any other
+  tab, of whatever search and however the user came there. The search that was asked has the passage by then.
+  A page of another site that was found with the words is not locked for them.
 - Where a link leads can say what the square held. So another square that a link of a locked one opens in is
   locked too, before anything loads there (`Tabs::follow`).
 - In a conversation that the user locked itself they go on asking: its service said and heard all of it.

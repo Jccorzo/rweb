@@ -351,6 +351,10 @@ async fn a_tip_goes_with_what_the_user_does_and_does_not_come_back(cx: &mut Test
         for (what, act) in &does {
             let case = format!("{what} on {tip:?}");
             for shown in [true, false] {
+                if !shown && *what == "the wheel" {
+                    // It can be the glide of what was scrolled before the pointer came here.
+                    continue;
+                }
                 let at = on(&h, cx, tip);
                 leaves(&h, cx);
                 waits(&h, cx, AGAIN);
@@ -378,6 +382,29 @@ async fn a_tip_goes_with_what_the_user_does_and_does_not_come_back(cx: &mut Test
             }
         }
     }
+}
+
+/// What a pad scrolled glides on while the pointer is on its way to a button, and rests there already.
+#[gpui_kit::test]
+async fn a_tip_comes_once_what_was_scrolled_stands(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, _) = two_and_one(cx, &server).await;
+    let at = on(&h, cx, Tip::NewTab);
+    leaves(&h, cx);
+    waits(&h, cx, AGAIN);
+    goes(&h, cx, at);
+    for _ in 0..4 {
+        waits(&h, cx, REST * 3 / 4);
+        assert_eq!(shows(&h, cx), None);
+        turns_wheel(&h, cx, at);
+    }
+    waits(&h, cx, REST);
+    assert_eq!(shows(&h, cx), Some(Tip::NewTab));
+    // One that a press sent away is not brought back by it.
+    h.press(cx, "x", 1);
+    turns_wheel(&h, cx, at);
+    waits(&h, cx, REST * 2);
+    assert_eq!(shows(&h, cx), None);
 }
 
 #[gpui_kit::test]
@@ -990,15 +1017,27 @@ async fn a_tip_has_no_key_that_would_do_something_else(cx: &mut TestAppContext) 
     h.ready(cx).await;
     assert_eq!(key(cx, Tip::Back(two)), None);
     assert!(key(cx, Tip::Forward(two)).is_some());
-    // The buttons in the row of find are called by their keys.
-    h.update(cx, |w, cx| w.find_text("b", cx));
-    for (tip, words, by) in [
-        (Tip::FindPrevious, "Previous hit", "Shift+Enter"),
-        (Tip::FindNext, "Next hit", "Enter"),
-        (Tip::FindClose, "Close find", "Esc"),
-    ] {
-        let (says, key) = says(&h, cx, tip);
-        assert_eq!((&*says, key.as_deref()), (words, Some(by)));
+    // The buttons in the row of find are called by their keys. Those of the arrows go to a hit where the
+    // user types what is looked for, and only if there is one.
+    for (query, in_field) in [("b", true), ("b", false), ("no such words", true)] {
+        h.press(cx, "secondary-f", 1);
+        h.update(cx, |w, cx| w.find_text(query, cx));
+        if !in_field {
+            h.frame(cx, |w, cx| w.blur(cx));
+        }
+        let goes = query == "b" && in_field;
+        for (tip, words, by) in [
+            (
+                Tip::FindPrevious,
+                "Previous hit",
+                goes.then_some("Shift+Enter"),
+            ),
+            (Tip::FindNext, "Next hit", goes.then_some("Enter")),
+            (Tip::FindClose, "Close find", Some("Esc")),
+        ] {
+            let (says, key) = says(&h, cx, tip);
+            assert_eq!((&*says, key.as_deref()), (words, by), "{query}, {in_field}");
+        }
     }
     // So is the one that closes a square, but its key closes the active one.
     for (tab, is_front) in [(one, false), (two, true)] {

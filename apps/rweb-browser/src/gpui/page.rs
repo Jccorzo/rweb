@@ -256,7 +256,7 @@ impl PageInputs {
                         s.update(cx, |s, cx| s.set_scroll_offset(point(along, px(0.)), cx));
                     } else if std::mem::take(&mut held.follows) {
                         // With more room around it, the field can be less wide than it was.
-                        s.update(cx, |s, cx| reveal_caret(s, cx));
+                        s.update(cx, reveal_caret);
                     }
                 }
                 Field::Lines(s) => {
