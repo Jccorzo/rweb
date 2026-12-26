@@ -3228,6 +3228,73 @@ fn a_link_of_an_answer_opens_beside_and_takes_no_strict_cookie() {
 }
 
 #[test]
+fn a_conversation_that_was_closed_comes_back_as_it_was_and_asks_nothing() {
+    let mut w = Asking::new();
+    let tides = w.page("/tides", "Low water at six");
+    let bank = w.page("/bank", "Balance 4711 EUR");
+    let talk = w.talk(ProviderId::Local);
+    w.leave_out(talk, bank);
+    w.follow_up(
+        talk,
+        "When is low water?",
+        "At [six](https://tides.test/6).",
+    );
+    w.waits(talk, tides, "Low water");
+    let had = w.tabs.tab(talk).unwrap().conversation().unwrap().clone();
+    let ask = w.tabs.ask(talk, AiPrompt::new("And high?"), &Keys).unwrap();
+    let n = ask.generation();
+    let text = |text: &str| AiEvent::Text {
+        generation: n,
+        text: text.into(),
+    };
+    assert!(w.tabs.apply_answer(talk, text("At")));
+    let asked = w.service.asked().len();
+
+    let back = |w: &mut Asking, tab| {
+        w.go(StageMove::Close(tab));
+        assert!(!w.tabs.apply_answer(tab, text(" noon.")));
+        let mv = w.tabs.to_reopen().unwrap();
+        w.go(mv);
+        // There is no page to load for it.
+        assert!(w.tabs.active_mut().reopen().is_none());
+        w.active()
+    };
+    let again = back(&mut w, talk);
+    assert!(again != talk && w.squares().contains(&again));
+    // The answer that was under way ended with it, and what had come of it is there.
+    assert!(!w.tabs.apply_answer(again, text(" noon.")));
+    let tab = w.tabs.tab(again).unwrap();
+    assert!(!tab.answering());
+    let conversation = tab.conversation().unwrap();
+    let turns = conversation.turns();
+    assert_eq!(turns[..2], *had.turns());
+    assert!(matches!(&turns[3], AiTurn::Answer { text, .. } if text == "At"));
+    assert_eq!(w.waiting(again).map(|(text, _)| text), Some("Low water"));
+    // The next question goes with what was said, and with no square it was told to leave out.
+    w.has("/x", "", &[]);
+    w.follow_up(again, "Sure?", "Yes.");
+    assert_eq!(w.service.asked().len(), asked + 1);
+    let sent = w.sent_since(asked);
+    assert!(sent.contains("When is low water?") && sent.contains("Low water at six"));
+    assert!(!sent.contains("4711"), "{sent}");
+    // A lock on a page it was told of holds it back, also on one that was had again since.
+    w.go(StageMove::Close(tides));
+    let mv = w.tabs.to_reopen().unwrap();
+    w.go(mv);
+    let tides = w.active();
+    assert!(!w.tabs.is_off_limits(again));
+    w.go(StageMove::ToggleLock(tides));
+    assert!(w.tabs.is_off_limits(again) && !w.tabs.desks().is_locked(again));
+    let once_more = back(&mut w, again);
+    assert!(w.tabs.is_off_limits(once_more));
+    // One in which nothing was asked is not kept.
+    let kept = w.tabs.closed().len();
+    let empty = w.talk(ProviderId::Local);
+    w.go(StageMove::Close(empty));
+    assert_eq!(w.tabs.closed().len(), kept);
+}
+
+#[test]
 fn an_answer_goes_to_its_tab_on_any_desk_and_nowhere_once_closed() {
     let mut w = Asking::new();
     let talk = w.talk(ProviderId::Local);

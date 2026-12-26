@@ -986,8 +986,10 @@ Nothing is on crates.io; every crate has `publish = false`.
     `secondary-alt-enter` is for one square alone and the stage as it was. The buttons of the mouse that go back and
     forward do so in the square under the pointer;
   - `secondary-shift-t` opens the tab closed last again (`closed`; `docs/BROWSER.md`, "Closed tabs"): the
-    last ten, with their history, the place in each page, the lock, the desk and the place in the bar
-    (`Tabs::to_reopen`, `StageMove::Reopen`, `BrowserTab::reopen`). It is in memory only;
+    last ten, with their history and the place in each page, or their conversation, the lock, the squares
+    they leave out, the desk and the place in the bar (`Tabs::to_reopen`, `StageMove::Reopen`,
+    `BrowserTab::reopen`). It is in memory only. What was locked or left out by the key such a tab had is by
+    the one it has now, and the other way round (`Desks::is_locked`, `Desks::leaves_out`);
   - the right button, or `shift-f10`, opens a menu of what it is pressed on (`about`; `docs/BROWSER.md`,
     "The menus of the right button"): a tab in the bar, a page, a link in it. New for it are a tab that goes
     to another desk (`StageMove::MoveToDesk`) and a link that opens in a tab of its own, beside its square

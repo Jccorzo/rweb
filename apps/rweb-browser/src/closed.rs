@@ -1,28 +1,55 @@
 //! The tabs of a window that were closed last, to be had again ([`ClosedTabs`]).
 //!
-//! What is kept of one is what the user would miss: where it went, with the place in each page it was
-//! left at, whether it was locked, and where it was. All that ran in it went when it was closed (its
-//! pages and their code, its web view, what it was allowed), so having it again is a new tab that loads
-//! its page as going back to that does ([`crate::tab::BrowserTab::reopen`]).
+//! What is kept of one is what the user would miss ([`Kept`]), whether it was locked, what it was told to
+//! leave out, and where it was. All that ran in it went when it was closed (its pages and their code, its
+//! web view, what it was allowed, an answer that was under way), so having it again is a new tab that
+//! loads its page as going back to that does ([`crate::tab::BrowserTab::reopen`]). A conversation is there
+//! as it was, and its service is asked nothing for it.
 //!
 //! It is in memory only and goes with the window. Nothing reads it but what opens such a tab again
 //! ([`crate::tabs::Tabs::to_reopen`]): nothing is loaded for a tab that stays closed, and nothing of a
 //! locked one is handed on.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 
+use crate::ai::AiConversation;
 use crate::history::History;
+use crate::web::TabKey;
 
 /// The most closed tabs a window keeps (the oldest go first).
 pub const MAX_CLOSED: usize = 10;
 
+/// What a tab had that the user would miss.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Kept {
+    /// Where it went, with the place in each page it was left at, without the pages
+    /// ([`History::without_pages`]).
+    History(History),
+    /// The conversation it showed, in which no answer is under way.
+    Conversation(Box<AiConversation>),
+}
+
+impl Kept {
+    /// Whether there is nothing to come back to: it never went anywhere, or nothing was asked in it.
+    fn is_nothing(&self) -> bool {
+        match self {
+            Self::History(history) => history.current().is_none(),
+            Self::Conversation(conversation) => conversation.turns().is_empty(),
+        }
+    }
+}
+
 /// What is kept of a closed tab. Whatever else of one is to be had again has its place here.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ClosedTab {
-    /// Where it went, without the pages ([`History::without_pages`]).
-    pub history: History,
+    /// The key it had.
+    pub tab: TabKey,
+    /// What it had.
+    pub kept: Kept,
     /// Whether it was locked.
     pub locked: bool,
+    /// The squares it was told to leave out ([`crate::desks::TabMeta::muted_context`]).
+    pub leaves_out: BTreeSet<TabKey>,
     /// The index of its desk, while that is there ([`ClosedTabs::desk_gone`]).
     pub desk: Option<usize>,
     /// Where it was in the bar of that desk.
@@ -38,9 +65,9 @@ pub struct ClosedTabs {
 
 impl ClosedTabs {
     /// Keeps `tab`, which was closed just now. One that never went anywhere has nothing to come back
-    /// to, and is not kept.
+    /// to, nor has a conversation in which nothing was asked: they are not kept.
     pub fn keep(&mut self, tab: ClosedTab) {
-        if tab.history.current().is_none() {
+        if tab.kept.is_nothing() {
             return;
         }
         if self.tabs.len() == MAX_CLOSED {
@@ -88,8 +115,10 @@ mod tests {
         let mut history = History::new();
         history.push(Address::parse(&format!("https://a.test/{n}")).unwrap());
         ClosedTab {
-            history,
+            tab: n as TabKey,
+            kept: Kept::History(history),
             locked: n.is_multiple_of(2),
+            leaves_out: BTreeSet::new(),
             desk: Some(n),
             index: n,
         }
@@ -129,7 +158,14 @@ mod tests {
         let mut tabs = ClosedTabs::default();
         tabs.keep(closed(1));
         tabs.keep(ClosedTab {
-            history: History::new(),
+            kept: Kept::History(History::new()),
+            ..closed(2)
+        });
+        let service = crate::providers::ProviderRegistry::default();
+        let service = service.get(crate::providers::ProviderId::Local);
+        let unasked = AiConversation::new(service.and_then(|s| s.ai()).unwrap());
+        tabs.keep(ClosedTab {
+            kept: Kept::Conversation(Box::new(unasked)),
             ..closed(2)
         });
         assert_eq!((tabs.len(), tabs.last()), (1, Some(&closed(1))));

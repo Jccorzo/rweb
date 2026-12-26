@@ -181,6 +181,11 @@ impl Tabs {
         // is locked, and is not locked itself.
         let off_limits =
             matches!(&mv, StageMove::OpenLink { from, .. } if self.is_off_limits(*from));
+        let leaves_out = match &mv {
+            StageMove::Close(tab) => self.desks.current().meta(*tab),
+            _ => None,
+        };
+        let leaves_out = leaves_out.map(|meta| meta.muted_context.clone());
         let mut effects = self.desks.apply(mv)?;
         let opened = effects.iter().find_map(|effect| match effect {
             StageEffect::Opened(tab) | StageEffect::OpenedInBar(tab) => Some(*tab),
@@ -202,15 +207,18 @@ impl Tabs {
                     self.pages[*desk].push(page);
                 }
                 StageEffect::Reopened { index, .. } => {
-                    let history = self.closed.take().map(|tab| tab.history);
-                    pages.insert(*index, new().with_history(history.unwrap_or_default()));
+                    let page = match self.closed.take() {
+                        Some(closed) => new().again(closed.kept),
+                        None => new(),
+                    };
+                    pages.insert(*index, page);
                 }
                 StageEffect::Closed { tab, index } => {
-                    let mut page = pages.remove(*index);
-                    page.close();
                     self.closed.keep(ClosedTab {
-                        history: page.history().without_pages(),
+                        tab: *tab,
+                        kept: pages.remove(*index).close_and_keep(),
                         locked: self.desks.is_locked(*tab),
+                        leaves_out: leaves_out.clone().unwrap_or_default(),
                         desk: Some(desk),
                         index: *index,
                     });
@@ -377,9 +385,11 @@ impl Tabs {
     pub fn to_reopen(&self) -> Option<StageMove> {
         let tab = self.closed.last()?;
         Some(StageMove::Reopen {
+            was: tab.tab,
             desk: tab.desk.unwrap_or(self.desks.current_index()),
             index: tab.index,
             locked: tab.locked,
+            leaves_out: tab.leaves_out.clone(),
         })
     }
 
@@ -585,8 +595,10 @@ mod tests {
         let mut history = crate::history::History::new();
         history.push(crate::address::Address::parse("https://a.test/kept").unwrap());
         t.closed.keep(ClosedTab {
-            history: history.clone(),
+            tab: 0,
+            kept: crate::closed::Kept::History(history.clone()),
             locked: true,
+            leaves_out: [1].into(),
             desk: Some(2),
             index: 4,
         });
@@ -596,6 +608,8 @@ mod tests {
         assert_eq!(t.desks().find(tab), Some((1, 1)));
         assert_eq!(*t.active().history(), history);
         assert!(t.desks().is_locked(tab) && t.closed().is_empty());
+        let meta = t.desks().current().meta(tab).unwrap();
+        assert!(meta.muted_context.iter().eq(&[1]));
     }
 
     #[test]

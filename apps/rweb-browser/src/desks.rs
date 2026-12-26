@@ -153,7 +153,8 @@ pub struct TabMeta {
     /// The square its search results open in, while that is on the stage.
     pub companion: Option<TabKey>,
     /// The squares it does not read, though they are not locked. One that was closed stays among
-    /// them: what was read of it before can still be held, by a conversation that is on screen.
+    /// them: what was read of it before can still be held, by a conversation that is on screen. So one
+    /// that was had again since is there by the key it had: [`Desks::leaves_out`] knows both.
     pub muted_context: BTreeSet<TabKey>,
     /// When it last came on the stage, by its desk's count.
     arrived: u64,
@@ -458,12 +459,17 @@ pub enum StageMove {
     /// Opens an empty tab where one was that was closed ([`crate::tabs::Tabs::to_reopen`]), locked from
     /// the start if that was, and shows it: beside several squares, or in the place of the only one.
     Reopen {
+        /// The key it had. It gets one of its own, and what is locked or left out goes by both
+        /// ([`Desks::is_locked`], [`Desks::leaves_out`]).
+        was: TabKey,
         /// Its desk, which comes to the front.
         desk: usize,
         /// Its place in the bar there: the last one when there are not so many tabs any more.
         index: usize,
         /// Whether it is locked.
         locked: bool,
+        /// The squares it leaves out ([`TabMeta::muted_context`]).
+        leaves_out: BTreeSet<TabKey>,
     },
     /// Opens a link of a square in a tab of its own, which is locked if the square is: beside that and
     /// active, or, `docked`, in the bar, and then the stage stays as it is.
@@ -700,6 +706,8 @@ pub struct Desks {
     last_key: TabKey,
     /// The tabs that were locked when they were closed. No other tab ever has their keys.
     closed_locked: BTreeSet<TabKey>,
+    /// The tabs that were closed and had again, each with the key it got then.
+    again: BTreeMap<TabKey, TabKey>,
     edge: DockEdge,
     mobile: MobileStageMode,
     /// How wide the window is, once that is known.
@@ -720,6 +728,7 @@ impl Desks {
             current: 0,
             last_key: 0,
             closed_locked: BTreeSet::new(),
+            again: BTreeMap::new(),
             edge: DockEdge::default(),
             mobile: MobileStageMode::default(),
             width: None,
@@ -983,10 +992,33 @@ impl Desks {
 
     /// Whether the user locked `tab`, on whatever desk it is, on its stage or not. One that was
     /// closed while it was locked stays so: what was read of it before can still be held, by a
-    /// conversation with a service for one ([`crate::synthesis`], [`crate::ai`]).
+    /// conversation with a service for one ([`crate::synthesis`], [`crate::ai`]). Of one that was had
+    /// again since it is what the user makes of that.
     pub fn is_locked(&self, tab: TabKey) -> bool {
+        let tab = self.by_now(tab);
         let mut metas = self.desks.iter().filter_map(|desk| desk.meta(tab));
         metas.any(|m| m.locked) || self.closed_locked.contains(&tab)
+    }
+
+    /// The key that tab `tab` has by now: it can have been closed and had again, more than once.
+    fn by_now(&self, mut tab: TabKey) -> TabKey {
+        while let Some(again) = self.again.get(&tab) {
+            tab = *again;
+        }
+        tab
+    }
+
+    /// Whether the user has square `reader` leave out `square`, wherever the two are and also when that
+    /// one was closed ([`TabMeta::muted_context`]).
+    pub fn leaves_out(&self, reader: TabKey, square: TabKey) -> bool {
+        let reader = self.desks.iter().find_map(|desk| desk.meta(reader));
+        reader.is_some_and(|meta| self.is_among(square, &meta.muted_context))
+    }
+
+    /// Whether `square` is one of `squares`, by whichever key it had.
+    fn is_among(&self, square: TabKey, squares: &BTreeSet<TabKey>) -> bool {
+        let square = self.by_now(square);
+        squares.iter().any(|other| self.by_now(*other) == square)
     }
 
     /// Whether `square` may be read for square `reader`, or for something that acts for the user
@@ -1006,7 +1038,7 @@ impl Desks {
         };
         match desk.meta(reader) {
             None => Err(ContextRefused::ReaderGone),
-            Some(meta) if meta.muted_context.contains(&square) => Err(ContextRefused::Muted),
+            Some(_) if self.leaves_out(reader, square) => Err(ContextRefused::Muted),
             Some(_) => Ok(()),
         }
     }
@@ -1103,20 +1135,27 @@ impl Desks {
                 effects.push(Navigate { tab, link });
             }
             StageMove::Reopen {
+                was,
                 desk,
                 index,
                 locked,
+                leaves_out,
             } => {
                 if desk >= self.desks.len() {
                     return Err(StageRefused::NoSuchDesk(desk));
+                }
+                if was > self.last_key || self.find(was).is_some() {
+                    return Err(StageRefused::NothingToReopen);
                 }
                 self.bring_to_front(desk, &mut effects);
                 let index = index.min(self.current().len());
                 let meta = TabMeta {
                     locked,
+                    muted_context: leaves_out,
                     ..TabMeta::default()
                 };
                 let tab = self.new_tab_at(index, meta);
+                self.again.insert(was, tab);
                 effects.push(Reopened { tab, index });
                 // One that comes back sends none of several squares away for it.
                 let show = if self.current().squares().len() > 1 {
@@ -1263,10 +1302,17 @@ impl Desks {
                 if reader == square {
                     return Err(StageRefused::OntoItself(square));
                 }
-                let meta = desk.meta_mut(reader);
+                let meta = desk.meta(reader);
                 let meta = meta.ok_or(StageRefused::NoSuchTab(reader))?;
-                if !meta.muted_context.remove(&square) {
-                    meta.muted_context.insert(square);
+                let mut left_out = meta.muted_context.clone();
+                if self.is_among(square, &left_out) {
+                    let now = self.by_now(square);
+                    left_out.retain(|other| self.by_now(*other) != now);
+                } else {
+                    left_out.insert(square);
+                }
+                if let Some(meta) = self.current_mut().meta_mut(reader) {
+                    meta.muted_context = left_out;
                 }
             }
             StageMove::SwitchDesk(to) => {
@@ -1483,11 +1529,13 @@ mod tests {
         StageMove::MoveToDesk { tab, desk }
     }
 
-    fn reopen(desk: usize, index: usize, locked: bool) -> StageMove {
+    fn reopen(was: TabKey, desk: usize, index: usize, locked: bool) -> StageMove {
         StageMove::Reopen {
+            was,
             desk,
             index,
             locked,
+            leaves_out: BTreeSet::new(),
         }
     }
 
@@ -1980,7 +2028,7 @@ mod tests {
         let mut desks = uneven(0);
         go(&mut desks, StageMove::Solo(1));
         go(&mut desks, StageMove::Close(3));
-        go(&mut desks, reopen(0, 2, false));
+        go(&mut desks, reopen(0, 0, 2, false));
         assert_eq!(on_stage(&desks), [4]);
         go(&mut desks, StageMove::Spread);
         assert_eq!(on_stage(&desks), [1, 2]);
@@ -2483,6 +2531,44 @@ mod tests {
     }
 
     #[test]
+    fn a_tab_that_is_had_again_is_locked_and_left_out_by_each_key_it_had() {
+        let mut desks = with_squares(3);
+        let context = |square| StageMove::ToggleContext { reader: 1, square };
+        go(&mut desks, context(2));
+        go(&mut desks, StageMove::Close(2));
+        go(&mut desks, reopen(2, 0, 1, false));
+        go(&mut desks, StageMove::Close(4));
+        go(&mut desks, reopen(4, 0, 1, false));
+        // What was told of it before knows it by a key it had.
+        for square in [2, 4, 5] {
+            assert!(desks.leaves_out(1, square) && !desks.leaves_out(3, square));
+        }
+        assert_eq!(desks.may_read(Some(1), 5), Err(ContextRefused::Muted));
+        go(&mut desks, StageMove::ToggleLock(5));
+        assert!([2, 4, 5].iter().all(|square| desks.is_locked(*square)));
+        go(&mut desks, StageMove::ToggleLock(5));
+        assert!(![2, 4, 5].iter().any(|square| desks.is_locked(*square)));
+        // Once it is not left out, nothing of it is.
+        go(&mut desks, context(5));
+        assert!(![2, 4, 5].iter().any(|square| desks.leaves_out(1, *square)));
+        assert!(left_out(&desks, 1).is_empty());
+        go(&mut desks, context(5));
+        assert!([2, 4, 5].iter().all(|square| desks.leaves_out(1, *square)));
+        // It leaves out itself what it did.
+        let mv = StageMove::Reopen {
+            was: 3,
+            desk: 0,
+            index: 2,
+            locked: false,
+            leaves_out: [1].into(),
+        };
+        go(&mut desks, StageMove::Close(3));
+        go(&mut desks, mv);
+        assert_eq!(desks.may_read(Some(6), 1), Err(ContextRefused::Muted));
+        assert_eq!(desks.may_read(Some(6), 5), Ok(()));
+    }
+
+    #[test]
     fn a_tab_leaves_out_what_the_one_it_takes_the_place_of_did() {
         let mut desks = with_squares(4);
         for (reader, square) in [(1, 2), (1, 3), (4, 1), (4, 3)] {
@@ -2544,7 +2630,9 @@ mod tests {
             (context(1, 1), OntoItself(1)),
             (context(1, 9), NoSuchTab(9)),
             (context(9, 1), NoSuchTab(9)),
-            (reopen(3, 0, false), StageRefused::NoSuchDesk(3)),
+            (reopen(0, 3, 0, false), StageRefused::NoSuchDesk(3)),
+            (reopen(1, 0, 0, false), StageRefused::NothingToReopen),
+            (reopen(99, 0, 0, false), StageRefused::NothingToReopen),
         ] {
             let before = desks.clone();
             assert_eq!(desks.apply(mv.clone()), Err(why), "{mv:?}");
@@ -2608,7 +2696,7 @@ mod tests {
                         0 => StageMove::AddDesk,
                         n => StageMove::SwitchDesk(n as usize),
                     },
-                    23 => reopen(any(6) as usize, any(5) as usize, any(2) == 0),
+                    23 => reopen(one, any(6) as usize, any(5) as usize, any(2) == 0),
                     24 => StageMove::BringBack(one),
                     25 => follow(one, "/l", any(2) == 0),
                     26 => to_desk(one, any(5) as usize),
@@ -2807,28 +2895,28 @@ mod tests {
         let mut desks = with_squares(3);
         go(&mut desks, StageMove::Close(2));
         // Beside the others, as a docked tab that is clicked comes.
-        let effects = go(&mut desks, reopen(0, 1, false));
+        let effects = go(&mut desks, reopen(2, 0, 1, false));
         assert_eq!(effects, [Reopened { tab: 4, index: 1 }, FlyToStage(4)]);
         assert_eq!((bar(&desks), active(&desks)), (vec![1, 4, 3], 4));
         assert_eq!(on_stage(&desks), [1, 3, 4]);
-        // One that was locked is from the start, and nobody can read it. The closed one stays locked too.
+        // One that was locked is from the start, and nobody can read it. By the key it had it is too.
         go(&mut desks, StageMove::ToggleLock(4));
         go(&mut desks, StageMove::Close(4));
-        go(&mut desks, reopen(0, 1, true));
+        go(&mut desks, reopen(4, 0, 1, true));
         assert_eq!(bar(&desks), [1, 5, 3]);
-        assert!(desks.is_locked(4) && desks.is_locked(5));
+        assert!(desks.is_locked(2) && desks.is_locked(4) && desks.is_locked(5));
         assert_eq!(
             desks.may_read(Some(1), 5),
             Err(ContextRefused::SquareLocked)
         );
         go(&mut desks, StageMove::ToggleLock(5));
-        assert!(!desks.is_locked(5));
+        assert!(!desks.is_locked(2) && !desks.is_locked(4) && !desks.is_locked(5));
         // The bar has got shorter: as near as there is.
-        let effects = go(&mut desks, reopen(0, 9, false));
+        let effects = go(&mut desks, reopen(0, 0, 9, false));
         assert_eq!(effects[0], Reopened { tab: 6, index: 3 });
         assert_eq!(bar(&desks), [1, 5, 3, 6]);
         // On a full stage it takes the room of the square that has been there for longest.
-        let effects = go(&mut desks, reopen(0, 0, false));
+        let effects = go(&mut desks, reopen(0, 0, 0, false));
         let came = [Reopened { tab: 7, index: 0 }, AutoDocked(1), FlyToStage(7)];
         assert_eq!(effects, came);
 
@@ -2836,7 +2924,7 @@ mod tests {
         go(&mut desks, StageMove::SwitchDesk(1));
         assert_eq!((bar(&desks), on_stage(&desks)), (vec![8], vec![8]));
         go(&mut desks, StageMove::SwitchDesk(2));
-        let effects = go(&mut desks, reopen(1, 0, false));
+        let effects = go(&mut desks, reopen(0, 1, 0, false));
         let came = [Reopened { tab: 10, index: 0 }, FlyToBar(8), FlyToStage(10)];
         assert_eq!(effects, came);
         assert_eq!((desks.current_index(), bar(&desks)), (1, vec![10, 8]));
@@ -2844,7 +2932,7 @@ mod tests {
 
         // A narrow window shows it.
         go(&mut desks, StageMove::Resized(NARROW_PX));
-        go(&mut desks, reopen(0, 2, false));
+        go(&mut desks, reopen(0, 0, 2, false));
         assert_eq!(desks.on_screen(), [11]);
     }
 

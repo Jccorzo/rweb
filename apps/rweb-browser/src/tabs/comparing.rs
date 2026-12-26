@@ -22,7 +22,6 @@
 use std::collections::BTreeSet;
 
 use super::Tabs;
-use super::asking::leaves_out;
 use super::goes::{listed, listed_first};
 use super::typed::quoted;
 use crate::address::host_and_path;
@@ -199,7 +198,7 @@ impl Tabs {
         let whole: BTreeSet<TabKey> = whole.collect();
         let left_out = |square| {
             let mut compared = told.answers.iter();
-            whole.contains(&square) && compared.any(|tab| leaves_out(&self.desks, *tab, square))
+            whole.contains(&square) && compared.any(|tab| self.desks.leaves_out(*tab, square))
         };
         let kept = |square| {
             self.desks.is_locked(square) || (!told.answers.contains(&square) && left_out(square))

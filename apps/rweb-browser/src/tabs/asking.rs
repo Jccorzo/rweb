@@ -184,13 +184,6 @@ pub struct Chip {
     pub had: bool,
 }
 
-/// Whether the user has square `reader` leave out `square`, wherever the two are and also when that one
-/// was closed. That is of its text as a whole, and of no passage they select there.
-pub(super) fn leaves_out(desks: &Desks, reader: TabKey, square: TabKey) -> bool {
-    let reader = desks.all().iter().find_map(|desk| desk.meta(reader));
-    reader.is_some_and(|meta| meta.muted_context.contains(&square))
-}
-
 impl Tabs {
     // --- What no service is told ---------------------------------------------------------------
 
@@ -275,7 +268,7 @@ impl Tabs {
             // Nobody asks there, or there is no such square.
             return ChipState::Unpicked;
         };
-        let left_out = |square| leaves_out(&self.desks, reader, square);
+        let left_out = |square| self.desks.leaves_out(reader, square);
         let another = shows.conversation();
         if self.is_off_limits(square) {
             ChipState::Locked
@@ -315,7 +308,7 @@ impl Tabs {
         };
         // One that does not go unless it is picked need not be left out as well.
         let has_to_be_picked = !asks.takes_unasked();
-        let is_left_out = leaves_out(&self.desks, reader, square);
+        let is_left_out = self.desks.leaves_out(reader, square);
         let is_to_be = !picks && (is_left_out || !has_to_be_picked);
         if is_left_out != is_to_be {
             // Both are on the desk in front.
@@ -342,7 +335,7 @@ impl Tabs {
         secrets: &dyn SecretLookup,
     ) -> Result<Ask, AskRefused> {
         self.talk(tab, |conversation, desks| {
-            let left_out = |square| leaves_out(desks, tab, square);
+            let left_out = |square| desks.leaves_out(tab, square);
             match conversation.may_be_asked(tab, Some(&prompt), &left_out) {
                 true => conversation.ask(prompt, secrets, &|square| desks.is_locked(square)),
                 false => Err(AskRefused::Locked),
@@ -354,7 +347,7 @@ impl Tabs {
     /// what the window has to send. Refused as [`Tabs::ask`] is.
     pub fn retry(&mut self, tab: TabKey, secrets: &dyn SecretLookup) -> Result<Ask, AskRefused> {
         self.talk(tab, |conversation, desks| {
-            let left_out = |square| leaves_out(desks, tab, square);
+            let left_out = |square| desks.leaves_out(tab, square);
             match conversation.may_be_asked(tab, None, &left_out) {
                 true => conversation.retry(secrets, &|square| desks.is_locked(square)),
                 false => Err(AskRefused::Locked),
@@ -417,7 +410,7 @@ impl Tabs {
         }
         let sources = read.into_iter().map(|(square, text)| {
             let source = self.source(square, text);
-            source.muted(|square| leaves_out(&self.desks, tab, square))
+            source.muted(|square| self.desks.leaves_out(tab, square))
         });
         let sources: Vec<_> = sources.collect();
         let context = collect_screen_context(tab, &sources);
@@ -495,7 +488,7 @@ impl Tabs {
         let conversation = conversation.ok_or(AskRefused::NoConversation)?;
         let nothing = std::iter::empty();
         conversation.takes(nothing, &|square| self.desks.is_locked(square))?;
-        let left_out = |square| leaves_out(&self.desks, tab, square);
+        let left_out = |square| self.desks.leaves_out(tab, square);
         match conversation.may_be_asked(tab, None, &left_out) {
             true => Ok(conversation),
             false => Err(AskRefused::Locked),

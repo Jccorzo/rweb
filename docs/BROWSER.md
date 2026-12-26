@@ -723,13 +723,19 @@ late, changes nothing, whichever engine either went to.
 
 `secondary-shift-t`, or "Reopen Closed Tab", has the tab again that was closed last, however it was
 closed, and then the one closed before it. The last ten are kept (module `closed`): of each its history,
-with the place in every page it was left at, whether it was locked, its desk and its place in the bar. A
-tab that never went anywhere is not kept.
+with the place in every page it was left at, or its conversation; whether it was locked, which squares it
+leaves out, its desk and its place in the bar. A tab that never went anywhere is not kept, nor is a
+conversation in which nothing was asked.
 
 It is a new tab: its desk comes to the front, it is at its place in the bar, or as near to that as there
-is, and it shows beside the squares on the stage, or in the place of the only one. It is locked before anything loads, if it was.
-Then the page it showed is loaded, as going back to it from another origin does, and is scrolled where it
-was left; back and forward go where they went. Nothing that ran in the closed tab is kept. Its pages,
+is, and it shows beside the squares on the stage, or in the place of the only one. It is locked before
+anything loads, if it was. A conversation is there as it was, with what waits to be asked about and what the
+user picked for it. An answer that was under way was stopped when it was closed, and its service is asked
+nothing until the user asks. A square that leaves the tab out leaves it out still, and a lock that is put on
+it now holds back what a conversation was told of it before it was closed.
+
+In any other tab the page it showed is loaded, as going back to it from another origin does, and is scrolled
+where it was left; back and forward go where they went. Nothing that ran in the closed tab is kept. Its pages,
 their code, its web view and what was allowed for a page alone went when it was closed, so a page asks
 again for that, and what was typed in it is gone. For a tab that is not had again nothing is loaded.
 
@@ -1348,7 +1354,8 @@ way to a square, it is the one still there that is read, and it is told with its
 A conversation knows the squares it was told of (`AiConversation::squares`), and is locked and left out
 with them. It also asks nothing that would give its service text of a locked square for the first
 time. `Desks::is_locked` says of any tab's id whether it is locked, on screen or not, and still yes for
-one that was closed while it was locked; a `ScreenSquareSource`, an `AiSquare` and `ask` are given it.
+one that was closed while it was locked, unless that was [had again](#closed-tabs) since and is not; a
+`ScreenSquareSource`, an `AiSquare` and `ask` are given it.
 
 ### What goes with a question
 
