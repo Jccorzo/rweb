@@ -587,8 +587,10 @@ the comparison and the devtools drawer are the window's.
    while something loads: always there, fainter where they lead nowhere, and no stop of Tab then; the badge of
    the engine and the URL bar (a conversation has no history, and in the place of reload what asks its service
    again); while find is open, how much it found in this square (`3 hits`, or `2 of 3`, or
-   that it was `not searched`); some room with nothing on it; the lock (nothing of a locked page goes to a
-   service); and, of several squares, a button that shows this one alone, one that puts it in the bar and one
+   that it was `not searched`); some room with nothing on it; the lock (nothing new of a locked page goes
+   to a service, and nothing new of a locked conversation to another one: its own service gets it with each
+   question, and a conversation that was told of either before keeps what it has);
+   and, of several squares, a button that shows this one alone, one that puts it in the bar and one
    that closes it. One square alone has the bar for that. Of several squares the active one has the header
    that is easiest to read. In a narrow one parts are left out, one after the other
    (`rweb_browser::header::HeaderRoom`): the button for the bar, that for the square alone, the room, the
@@ -680,6 +682,32 @@ nothing, or nothing that can be seen, is called by the last two parts of its pat
 (`orders/42 · shop.example`), or by the host alone. Never by what stands behind a `?` or a `#`, which can hold
 what only the user is to see. Tabs of one desk with the same title have the last part of their path behind it
 (`Tabs::titles`).
+
+### Tips
+
+Every button of the browser that shows only a sign, the badge, a tab and a desk say what they are while the
+pointer rests on them: after half a second, and at once on the next one while the pointer goes along them. A
+button whose word says all has no tip. A press, a key, a turn of the wheel, an overlay that opens, a drag and
+another window that comes to the front send the tip away, and it comes back only once the pointer was
+elsewhere. Which one shows is `rweb_browser::tips::ButtonTips`'s to say, and nothing of it moves or fades.
+These are not the [tooltips](#page-controls) of a page, which are the page's words and lie over it.
+
+- **What it says** is what the button is called for who cannot see it, and nobody is told of it a second
+  time. The shield adds what the lock does: nothing new of a page goes to AI services then, and nothing new
+  of a conversation to others, while its own service gets it with each question. It adds nothing while
+  another lock holds the square back whatever its own is (`Tabs::is_held_back`): that of a square the
+  conversation was told of, or of the one a passage is from whose results it shows. A desk adds how many tabs
+  it has. A tab says the full title of its page and then the address, whose origin is always there to be read:
+  a long path gives way first and then the title, and a host too long for all of the room is cut at its
+  beginning. A page without a title of its own is called by its address, which is said once.
+- **The key** of a command stands after that where it does the same as a click there: on a button of the
+  active square, and of the stage where its move is the very one of the button. The button that closes a
+  square is called by its key too, which closes the active one: the tip has it on that alone.
+- **Where** (`tips::Room`): never over a page, where a web view would be over it. Below a bar at the top it
+  lies in the row that is there, that of find or the headers. Below the stage and in a rail it stays in the
+  bar, and that of a button in a header, in the row of find, beside a notice or in the first row of the
+  devtools drawer stays in that row, over what else is there. That of a sign in an overlay stays in the
+  overlay, under which no web view shows. The pointer goes through it.
 
 ### Where there is no page
 
@@ -1209,12 +1237,12 @@ closed, web views shown and hidden, timers set, a search result loaded.
   field of the empty tab. `shift-f10` opens the
   [menu](#the-menus-of-the-right-button) of the tab, and the keyboard is on the tab again after that, or on the
   next one if a row took it away; a row that shows the tab gives it to the page.
-- **For who cannot see it** every button has its role and its name, the desks and the tabs are two lists of
-  tabs, and what a page asks for is an alert that says it. A pill is called by the title of its tab alone;
-  that the tab is locked, and what goes on in it, is its description, in the browser's words. A menu
-  is one, with its rows, and what is on or off, as a chip or a service in the composer, is a check box. The
-  list has every tab of the desk, and one can be shown, or an answer given, from there also while it is
-  scrolled out of sight.
+- **For who cannot see it** every stop of Tab that is the browser's has its role and its name, which for a
+  document is its [title](#titles). The desks and the tabs are two lists of tabs, and what a page asks for is
+  an alert that says it. A pill is called by the title of its tab alone; that the tab is locked, and what goes
+  on in it, is its description, in the browser's words. A menu is one, with its rows, and what is on or off,
+  as a chip or a service in the composer, is a check box. The list has every tab of the desk, and one can be
+  shown, or an answer given, from there also while it is scrolled out of sight.
 
 ## Search and AI services
 
@@ -1634,7 +1662,7 @@ what the service needs first:
 - of any square, a conversation with each AI service beside it. Nothing is asked.
 
 Nothing goes before one is pressed. Of a locked square, and of a conversation that was told of one, the
-popover says "Locked: nothing of it goes to a service" and offers none of these. That is asked again when a
+popover says "Locked: nothing new of it goes elsewhere" and offers none of these. That is asked again when a
 button is pressed (`Tabs::go_elsewhere`), and so is whether the square still shows what was offered.
 
 ### Keys and configuration

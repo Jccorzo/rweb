@@ -990,7 +990,7 @@ impl BrowserTab {
     }
 
     /// Whether that is what the page calls itself, and not what the browser calls it by its address.
-    fn calls_itself(&self) -> bool {
+    pub(crate) fn calls_itself(&self) -> bool {
         self.conversation().is_none() && self.own_title().is_some()
     }
 

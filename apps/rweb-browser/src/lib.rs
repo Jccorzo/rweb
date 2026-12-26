@@ -52,6 +52,7 @@ pub mod synthesis;
 pub mod tab;
 pub mod tabs;
 pub mod tip;
+pub mod tips;
 pub mod title;
 pub mod trouble;
 pub mod urlbar;

@@ -1013,7 +1013,11 @@ Nothing is on crates.io; every crate has `publish = false`.
     maximized if it was (`window_file`, `BrowserWindow::with_file`, `gpui::window_options`; `docs/BROWSER.md`,
     "Storage"). It can be no smaller than 440 by 300 pixels;
   - it asks before it quits while more than one tab holds something, by its command and by the frame around
-    the window (`docs/BROWSER.md`, "Quitting").
+    the window (`docs/BROWSER.md`, "Quitting");
+  - every button that shows only a sign, the badge, a tab and a desk have a tip while the pointer rests on
+    them (`tips`; `docs/BROWSER.md`, "Tips"): what the button is called, with the key that does the same, the
+    title and the address of a tab, and how many tabs a desk has. It never lies over a page.
+    `BrowserWindow::tip_drawn` says which one shows, what it says and where.
 - `apps/rweb-browser`: the icon of a site stands before the title in the pills of its tabs
   (`docs/BROWSER.md`, "The stage in the window"; `docs/SECURITY.md`, "Links and images of a page").
   `/favicon.ico` of the page's own origin is asked for after a page came and shows, once for all its tabs,
@@ -1053,6 +1057,7 @@ Nothing is on crates.io; every crate has `publish = false`.
   - `find::search_text` searches one text as a document is searched;
   - `gpui::TextView::marks` marks parts of a text outside a document as matches, and
     `TextView::on_placed` tells how the text is laid out and where it is in the window;
+  - `DocumentFlow::set_name` says what a document is called to assistive technology;
   - `DocumentFlow::end_drag` ends a drag whose release the view does not hear, since it is not drawn any
     more: the selection stays, and no link is followed;
   - `DocumentFlowEvent::LinkClicked` has `split`: the link was clicked with the middle button, which did

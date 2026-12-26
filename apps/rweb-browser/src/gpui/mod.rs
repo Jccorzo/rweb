@@ -190,6 +190,7 @@ mod standing;
 mod stops;
 mod theme;
 mod tile;
+mod tips;
 mod tools;
 mod topbar;
 mod typed;
@@ -261,6 +262,7 @@ use standing::Answer;
 use stops::Stops;
 use theme::Colors;
 pub use theme::Look;
+pub use tips::TipDrawn;
 pub use topbar::BarPlaces;
 
 /// A window's native web views, when its web view backend puts them in the window (macOS):
@@ -669,6 +671,8 @@ pub struct BrowserWindow {
     drag: StageDrag,
     /// What else is known of the pointer.
     pointer: gestures::Pointer,
+    /// The tips of the browser's buttons.
+    tips: tips::Tips,
     /// The browser's overlay that is open ([`BrowserWindow::set_overlay`]).
     overlay: Option<Overlay>,
     /// What holds all of that overlay. Another one has another.
@@ -764,6 +768,9 @@ impl BrowserWindow {
             w.down = None;
             if window.is_window_active() {
                 gpui_kit::base::apply_system_reduce_motion(cx);
+            } else {
+                // The user is elsewhere, wherever the pointer still is.
+                w.button_tip_sent_away(cx);
             }
         });
         let subscriptions = vec![
@@ -818,6 +825,7 @@ impl BrowserWindow {
             width: None,
             drag: StageDrag::default(),
             pointer: gestures::Pointer::default(),
+            tips: tips::Tips::default(),
             overlay: None,
             overlay_focus: cx.focus_handle(),
             held: None,
@@ -1345,6 +1353,7 @@ impl Render for BrowserWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The one time of this frame.
         let now = self.clock(cx);
+        self.begin_tips(now);
         self.ensure_ui(window, cx);
         self.ensure_composer(window, cx);
         self.fit(window, cx);
@@ -1392,6 +1401,8 @@ impl BrowserWindow {
         // A tab on its way is over the squares, and under what the user opened or drags.
         let mut over = self.render_cards(now, window, cx);
         over.extend(self.render_overlay(window, cx));
+        // The buttons of that have tips too, and what is under it hears nothing of the pointer.
+        over.push(self.render_tip(now, window, cx));
         over.extend(self.render_drag(window));
         if self.motion.is_moving(now) {
             window.request_animation_frame();

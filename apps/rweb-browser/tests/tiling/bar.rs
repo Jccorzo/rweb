@@ -34,7 +34,7 @@ use super::*;
 /// The fonts of a test window that keep what is written with them: its lines as they were laid out, each
 /// cut where it is cut, those in bold once more, and the colours of all of its letters.
 #[derive(Clone, Default)]
-struct Written {
+pub(super) struct Written {
     lines: Arc<Mutex<Vec<String>>>,
     bold: Arc<Mutex<Vec<String>>>,
     colors: Arc<Mutex<Vec<Hsla>>>,
@@ -44,13 +44,13 @@ impl Written {
     const BOLD: FontId = FontId(700);
 
     /// A program whose windows write with these.
-    fn program(&self, cx: &TestAppContext) -> TestAppContext {
+    pub(super) fn program(&self, cx: &TestAppContext) -> TestAppContext {
         let fonts = Arc::new(self.clone());
         TestAppContext::build_with_text_system(cx.dispatcher.clone(), None, fonts)
     }
 
     /// The lines that are new since this was asked last. One that was there in the frame before is not.
-    fn new_lines(&self) -> Vec<String> {
+    pub(super) fn new_lines(&self) -> Vec<String> {
         std::mem::take(&mut *self.lines.lock().unwrap())
     }
 
@@ -588,7 +588,7 @@ fn failing(message: &str) -> Vec<u8> {
     enc.finish().unwrap()
 }
 
-async fn until_it_failed(h: &Harness, cx: &mut TestAppContext) {
+pub(super) async fn until_it_failed(h: &Harness, cx: &mut TestAppContext) {
     h.until(cx, "the failure", |w, _| {
         matches!(w.active().load_state(), LoadState::Failed { .. })
     })
@@ -3515,7 +3515,7 @@ fn goes_to(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> TileRect {
 
 /// Draws a frame, and has what waited for the next one run: how often the window was told to draw one
 /// more, and how much ran.
-fn asks_for_a_frame(h: &Harness, cx: &mut TestAppContext) -> (usize, usize) {
+pub(super) fn asks_for_a_frame(h: &Harness, cx: &mut TestAppContext) -> (usize, usize) {
     let told = Rc::new(Cell::new(0));
     let count = told.clone();
     let watch = cx.update(|cx| cx.observe(&h.view, move |_, _| count.set(count.get() + 1)));

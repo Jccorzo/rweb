@@ -1116,13 +1116,17 @@ impl BrowserWindow {
         }
     }
 
-    /// The document view of tab `id`, and over it what is offered for the selection in it.
+    /// The document view of tab `id`, by the title of what that shows, and over it what is offered for the
+    /// selection in it.
     pub(super) fn with_offer(
         &self,
         id: TabKey,
         document: Entity<DocumentFlow>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if let Some(tab) = self.tabs.tab(id) {
+            document.update(cx, |d, cx| d.set_name(tab.content_title(), cx));
+        }
         let offer = self.offer(id, cx).map(|offer| OverText {
             document: document.clone(),
             at: At::Selection {

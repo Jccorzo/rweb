@@ -10,9 +10,10 @@ use std::rc::Rc;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AccessibleAction, App, BorderStyle, Bounds, ClickEvent, Corners, ElementId, Entity, Focusable,
-    Hsla, MouseDownEvent, Pixels, Rgba, Role, ScrollHandle, SharedString, TestSupportExt as _,
-    Window, canvas, div, fill, linear_color_stop, linear_gradient, outline, point, px, rgba, size,
+    AccessibleAction, App, BorderStyle, Bounds, ClickEvent, Corners, Element, ElementId, Entity,
+    Focusable, Hsla, MouseDownEvent, Pixels, Rgba, Role, ScrollHandle, SharedString,
+    TestSupportExt as _, Window, canvas, div, fill, linear_color_stop, linear_gradient, outline,
+    point, px, rgba, size,
 };
 
 use crate::bsp::TILE_BORDER_PX;
@@ -258,7 +259,7 @@ fn button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     colors: Colors,
-) -> impl StatefulInteractiveElement + Styled + ParentElement + IntoElement {
+) -> impl StatefulInteractiveElement + Styled + ParentElement + Element {
     // Without a role nobody is told of it who cannot see it, whatever its label is.
     let button = div().id(id).test_support().role(Role::Button);
     of_chrome(button.aria_label(label.into()), colors)
@@ -272,7 +273,7 @@ pub(super) fn chrome_button(
     text: impl Into<SharedString>,
     label: impl Into<SharedString>,
     colors: Colors,
-) -> impl StatefulInteractiveElement + Styled + ParentElement + IntoElement {
+) -> impl StatefulInteractiveElement + Styled + ParentElement + Element {
     button(id, label, colors)
         .hover(move |s| s.bg(colors.line))
         .px(px(7.))
@@ -305,7 +306,7 @@ pub(super) fn sign_button(
     sign: impl IntoElement,
     label: impl Into<SharedString>,
     colors: Colors,
-) -> impl StatefulInteractiveElement + Styled + ParentElement + IntoElement {
+) -> impl StatefulInteractiveElement + Styled + ParentElement + Element {
     plain_sign(id, sign, label, colors).hover(move |s| s.bg(colors.line))
 }
 
@@ -315,7 +316,7 @@ pub(super) fn plain_sign(
     sign: impl IntoElement,
     label: impl Into<SharedString>,
     colors: Colors,
-) -> impl StatefulInteractiveElement + Styled + ParentElement + IntoElement {
+) -> impl StatefulInteractiveElement + Styled + ParentElement + Element {
     button(id, label, colors)
         .size(px(BUTTON_PX))
         .flex()
