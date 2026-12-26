@@ -1463,7 +1463,8 @@ dropped, and an answer to it is ignored.
   and what it goes to is scrolled into sight. A prompt that comes moves no focus, and Tab goes from a control
   of the page where it went without one. Only while nothing has the focus does the next Tab go to **Deny**,
   once for each question; `f6` goes there too, and Escape back without an answer. After an answer from the
-  keyboard the focus is back where it was in the page, also when the page asks for something else then.
+  keyboard the focus is back where it was in the page, also when the page asks for something else then. So it
+  is after a key that takes a permission back or a notice away.
   A page's elements are laid out inside the page area and clipped to it, and their styles have
   no positioning, so a page cannot draw over the prompt or draw something that looks like it
   in its place.

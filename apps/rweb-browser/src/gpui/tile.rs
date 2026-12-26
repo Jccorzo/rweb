@@ -836,6 +836,7 @@ impl BrowserWindow {
                 cx.listener(move |this, click: &ClickEvent, _, cx| {
                     if !goes_on(click) {
                         this.revoke(&origin, &ask, cx);
+                        this.goes_with(click);
                     }
                 }),
             );
@@ -855,6 +856,12 @@ impl BrowserWindow {
                 .border_color(colors.line)
                 .children(pills),
         ))
+    }
+
+    /// The button of this `click` goes with it: who pressed it with a key, and so had the focus on it, goes on
+    /// where they were in the page.
+    fn goes_with(&mut self, click: &ClickEvent) {
+        self.refocus |= matches!(click, ClickEvent::Keyboard(_));
     }
 
     /// What the browser has to say to the user of tab `id`, if anything: a few lines at most, however
@@ -894,10 +901,11 @@ impl BrowserWindow {
                 )
                 .child(does(
                     sign_button("notice-dismiss", "×", "Dismiss", colors),
-                    cx.listener(move |this, _, _, cx| {
+                    cx.listener(move |this, click: &ClickEvent, _, cx| {
                         if let Some(tab) = this.tabs.tab_mut(id) {
                             tab.dismiss_notice();
                         }
+                        this.goes_with(click);
                         cx.notify();
                     }),
                 )),

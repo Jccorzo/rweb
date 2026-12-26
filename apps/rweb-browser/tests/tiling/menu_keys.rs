@@ -34,7 +34,7 @@ fn in_bar(h: &Harness, cx: &mut TestAppContext) -> Vec<TabKey> {
 
 /// What has the ring, also after a press of the pointer: then a button shows it again with the next key. This
 /// one does nothing.
-fn ring_now(h: &Harness, cx: &mut TestAppContext) -> String {
+pub(super) fn ring_now(h: &Harness, cx: &mut TestAppContext) -> String {
     h.press(cx, "f7", 1);
     ring(h, cx)
 }

@@ -8,6 +8,8 @@ use rweb_webview::scripted::Call;
 use super::bar::{ANSWERS, pull};
 use super::commands::{act, called, click_row, is_drawn, offered};
 use super::gestures::{finds, in_overlay, press_at_once, typing};
+use super::keyboard::ring;
+use super::menu_keys::ring_now;
 use super::web_views::{generation, html_squares, native};
 use super::*;
 
@@ -185,6 +187,53 @@ async fn an_answer_has_the_keyboard_again_after_an_overlay(cx: &mut TestAppConte
     assert_eq!(has_it(&h, cx), [false; 3]);
     h.press(cx, "enter", 1);
     assert!(is_drawn(&h, cx, "prompt"));
+}
+
+/// What takes a permission back, or a notice away, goes with the press of it.
+#[gpui_kit::test]
+async fn the_page_has_the_keyboard_after_a_button_that_goes_with_its_press(
+    cx: &mut TestAppContext,
+) {
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    let clipboard = CapabilityMask::EMPTY.with(Capability::ClipboardRead);
+    fixture::serve(&server, "/draft", "/draft", clipboard);
+    go(&h, cx, "/draft");
+    h.ready(cx).await;
+    let page = active(&h, cx);
+    click(&h, cx, page, "draft");
+    let field = field_with_focus(&h, cx);
+    act(&h, cx, (called("Go to the Permission Prompt").action)());
+    h.press(cx, "tab", 1);
+    h.press(cx, "enter", 1);
+    for id in ["pill-0", "notice-dismiss"] {
+        h.update(cx, |w, cx| {
+            w.active_mut().set_notice("The site was updated.".into());
+            cx.notify();
+        });
+        // Not through the page.
+        h.press(cx, "f6", 1);
+        for _ in 0..10 {
+            if ring(&h, cx) == id {
+                break;
+            }
+            h.press(cx, "tab", 1);
+        }
+        assert_eq!(ring(&h, cx), id);
+        h.press(cx, "enter", 1);
+        assert!(!is_drawn(&h, cx, id));
+        assert_eq!(field_with_focus(&h, cx), field, "{id}");
+    }
+    // The pointer leaves the keyboard where it is.
+    h.update(cx, |w, cx| {
+        w.active_mut().set_notice("The site was updated.".into());
+        cx.notify();
+    });
+    h.press(cx, "f6", 1);
+    let at = in_square(&h, cx, page, |s, _| s.find("notice-dismiss").bounds());
+    press_at(&h, cx, at.center());
+    assert!(!is_drawn(&h, cx, "notice-dismiss"));
+    assert_eq!(ring_now(&h, cx), "url");
 }
 
 /// Its page is an HTML one, and the overlay takes the keyboard from its web view.
