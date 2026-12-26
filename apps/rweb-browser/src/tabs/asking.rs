@@ -103,7 +103,7 @@ impl fmt::Display for NotLaunched {
             Self::Service(why) => why.fmt(f),
             Self::Stage(why) => why.fmt(f),
             Self::Locked => f.write_str(
-                "this square is locked, or was told of one that is: nothing of it goes to a service",
+                "this square is locked, or was told of one that is: nothing new of it goes elsewhere",
             ),
             Self::Passage(why) => why.fmt(f),
             Self::NotThere => f.write_str("the tab shows something else now"),

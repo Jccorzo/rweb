@@ -1354,7 +1354,7 @@ what the service needs first:
 - of any square, a conversation with each AI service beside it. Nothing is asked.
 
 Nothing goes before one is pressed. Of a locked square, and of a conversation that was told of one, the
-popover says "Locked: nothing of it goes to a service" and offers none of these. That is asked again when a
+popover says "Locked: nothing new of it goes elsewhere" and offers none of these. That is asked again when a
 button is pressed (`Tabs::go_elsewhere`), and so is whether the square still shows what was offered.
 
 ### Conversations and answers

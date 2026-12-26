@@ -14,7 +14,7 @@ use crate::tabs::{Elsewhere, Offer};
 use crate::web::TabKey;
 
 /// What stands in place of all of it for a square that is off limits.
-const LOCKED: &str = "Locked: nothing of it goes to a service";
+const LOCKED: &str = "Locked: nothing new of it goes elsewhere";
 
 impl BrowserWindow {
     /// Adds what of tab `id` can go elsewhere to `parts`.

@@ -1753,7 +1753,7 @@ fn open_badge(h: &Harness, cx: &mut TestAppContext, tab: TabKey) {
     assert!(h.update(cx, |w, _| w.engine_info_open()));
 }
 
-const LOCKED: &str = "Locked: nothing of it goes to a service";
+const LOCKED: &str = "Locked: nothing new of it goes elsewhere";
 
 #[gpui_kit::test]
 async fn a_badge_offers_what_goes_to_another_service(cx: &mut TestAppContext) {
@@ -1954,7 +1954,7 @@ async fn a_locked_square_offers_nothing_at_its_badge(cx: &mut TestAppContext) {
     let notice = h.update(cx, |w, _| {
         w.tabs().tab(results).unwrap().notice().map(str::to_owned)
     });
-    assert!(notice.is_some_and(|why| why.contains("nothing of it goes to a service")));
+    assert!(notice.is_some_and(|why| why.contains("nothing new of it goes elsewhere")));
     assert_eq!(server.requests.borrow().len(), of_pages);
     assert_eq!(h.update(cx, |w, _| w.tabs().len()), tabs);
     assert_eq!(service.asked().len(), 1);
