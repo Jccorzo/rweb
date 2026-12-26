@@ -5,7 +5,12 @@
 //! of the pointer go last. The next press comes there, and is meant for the text: the third one of a
 //! triple click comes where the second was let go.
 //!
-//! And where the mark is that says that a text goes on ([`mark_at`]).
+//! And where the mark is that says that a text goes on ([`mark`]).
+
+use rweb_flow::flow::Flow;
+use rweb_flow::selection::{DocPos, SelectionRange};
+use rweb_flow::shaper::Shaper;
+use rweb_flow::units::Rect;
 
 use crate::bsp::TileRect;
 
@@ -43,12 +48,55 @@ pub fn place(
 pub const MARK_PX: (f32, f32) = (7.0, 16.0);
 const MARK_APART_PX: f32 = 2.0;
 
-/// Where the top left corner of that mark goes: in the middle of the last line, which is at `line`, behind its
-/// last letter, which is at `last`. A line that is read to the left has that at its left end, and the mark
-/// left of it. When the letter is at no end of the line, a word is last there that is read the other way than
-/// the line: the mark goes where the line goes on, and over no letter. `before` is the letter before the last
-/// one. No line goes on past `edge`, the right one of its column, as far as it can be seen.
-pub fn mark_at(last: TileRect, before: Option<TileRect>, line: TileRect, edge: f32) -> (f32, f32) {
+/// The most bytes of a text that are looked at to see where its last line begins. One that is longer than that
+/// is not seen as a whole anyway, and a text of many lines would be gone through in each frame.
+const MAX_LINE_BYTES: u32 = 4 * 1024;
+
+/// Where the top left corner of that mark goes in the view of `flow`: behind the last letter there. `None`
+/// while that is not in view. Nothing is laid out to find it.
+pub fn mark<S: Shaper>(flow: &mut Flow<S>) -> Option<(f32, f32)> {
+    let blocks = &flow.index().blocks;
+    // A line across the page, for one, has no letters.
+    let block = blocks.iter().rposition(|b| !b.text.trim().is_empty())?;
+    if !flow.visible_blocks().contains(&block) {
+        return None;
+    }
+    let flat = blocks.get(block)?;
+    let end = flat.text.trim_end().len() as u32;
+    // A letter can be made of several characters.
+    let last = flat.snap(end - 1);
+    let before = last.checked_sub(1).map(|before| flat.snap(before));
+    let start = end.saturating_sub(MAX_LINE_BYTES);
+    let column = (flow.column_x(), -flow.scroll_offset());
+    let edge = (column.0 + flow.column_width()).to_px();
+    let mut parts = |from, to| {
+        let (from, to) = (DocPos::new(block, from), DocPos::new(block, to));
+        let parts = flow.range_rects(SelectionRange::new(from, to)).into_iter();
+        parts.map(move |at| at.offset(column.0, column.1))
+    };
+    let at = parts(last, end).next_back()?;
+    let before = before.and_then(|before| parts(before, last).next_back());
+    // A line has several parts where some of it is read the other way, and one of a table has those of each
+    // cell.
+    let line = parts(start, end).filter(|part| part.y == at.y);
+    let ends = line.fold((at.x, at.right()), |(from, to), part| {
+        (from.min(part.x), to.max(part.right()))
+    });
+    let line = Rect::new(ends.0, at.y, ends.1 - ends.0, at.h);
+    Some(mark_at(in_px(at), before.map(in_px), in_px(line), edge))
+}
+
+fn in_px(rect: Rect) -> TileRect {
+    let [x, y, w, h] = [rect.x, rect.y, rect.w, rect.h].map(|lu| lu.to_px());
+    TileRect::new(x, y, w, h)
+}
+
+/// The same for a text whose last line is at `line`: in the middle of that, behind its last letter, which is at
+/// `last`. A line that is read to the left has that at its left end, and the mark left of it. When the letter
+/// is at no end of the line, a word is last there that is read the other way than the line: the mark goes
+/// where the line goes on, and over no letter. `before` is the letter before the last one. No line goes on past
+/// `edge`, the right one of its column, as far as it can be seen.
+fn mark_at(last: TileRect, before: Option<TileRect>, line: TileRect, edge: f32) -> (f32, f32) {
     const SAME_PX: f32 = 0.5;
     let (w, h) = MARK_PX;
     let end = line.x + line.w;
@@ -80,6 +128,11 @@ fn is_near(rect: TileRect, point: (f32, f32)) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use rweb::doc::{DocBlock, Document};
+    use rweb_flow::shaper::{Direction, FontKey, FontMetrics, ShapedGlyph, TextStyle};
+    use rweb_flow::theme::{FontSpec, Theme};
+    use rweb_flow::units::Lu;
+
     use super::*;
 
     /// A page below a header, right of another square.
@@ -182,6 +235,110 @@ mod tests {
         assert_eq!(place(SIZE, (word, word), PAGE, Some((700.0, 140.0))), None);
         let at_its_edge = place(SIZE, (word, word), PAGE, Some((640.0, 119.9)));
         assert_eq!(at_its_edge, Some((600.0, 128.0)));
+    }
+
+    /// Draws each letter 8 pixels wide, and those that are read to the left from the right. The point of a
+    /// letter is drawn with that.
+    struct Letters;
+
+    impl Shaper for Letters {
+        fn name(&self) -> &'static str {
+            "letters"
+        }
+
+        fn resolve_font(&mut self, _: &FontSpec) -> FontKey {
+            FontKey(0)
+        }
+
+        fn metrics(&mut self, _: FontKey, size: Lu) -> FontMetrics {
+            FontMetrics {
+                ascent: size,
+                ..Default::default()
+            }
+        }
+
+        fn shape_run(
+            &mut self,
+            text: &str,
+            _: TextStyle,
+            direction: Direction,
+            out: &mut Vec<ShapedGlyph>,
+        ) {
+            let letters = text.char_indices().filter(|(_, c)| *c != POINT);
+            let letters = letters.map(|(at, _)| ShapedGlyph {
+                id: 0,
+                font: 0,
+                cluster: at as u32,
+                advance: Lu::whole_px(8),
+                x_offset: Lu::ZERO,
+                y_offset: Lu::ZERO,
+                emoji: false,
+            });
+            match direction {
+                Direction::Ltr => out.extend(letters),
+                Direction::Rtl => out.extend(letters.rev()),
+            }
+        }
+    }
+
+    const POINT: char = '\u{5bc}';
+
+    /// `blocks` in a view of which their column has 400 pixels, 24 from the left.
+    fn text(blocks: Vec<DocBlock>) -> Flow<Letters> {
+        let mut flow = Flow::new(Letters, Theme::default());
+        flow.set_document(Document::new().blocks(blocks));
+        flow.set_viewport(Lu::whole_px(448), Lu::whole_px(300));
+        let column = (flow.column_x().to_px(), flow.column_width().to_px());
+        assert_eq!(column, (24.0, 400.0));
+        flow.prepare();
+        flow
+    }
+
+    #[test]
+    fn the_mark_is_behind_the_last_letter_of_a_text() {
+        // Behind so many letters from the left, and before so many from the right.
+        let behind = |letters: u8| 24.0 + 8.0 * f32::from(letters) + 2.0;
+        let before = |letters: u8| 424.0 - 8.0 * f32::from(letters) - 2.0 - 7.0;
+        let pointed = format!("It is שלום{POINT}");
+        for (says, x) in [
+            ("At noon.", behind(8)),
+            ("At noon  ", behind(7)),
+            ("A", behind(1)),
+            // What is read to the left.
+            ("שלום עולם", before(9)),
+            // With a word at the end that is read the other way, whose last letter can have a point.
+            ("It is שלום", behind(10)),
+            (&*pointed, behind(10)),
+            ("זה noon", before(7)),
+        ] {
+            let mut flow = text(vec![DocBlock::text("Before"), DocBlock::text(says)]);
+            let top = flow.virtualizer().block_top(1).to_px();
+            // In the middle of a line that is 24 pixels high.
+            assert_eq!(mark(&mut flow), Some((x, top + 4.0)), "{says}");
+        }
+        // On the last line of several.
+        let lines = "noon ".repeat(12);
+        for (more, x) in [("", behind(9)), ("שלום", behind(14))] {
+            let mut flow = text(vec![DocBlock::text(format!("{lines}{more}"))]);
+            assert_eq!(mark(&mut flow), Some((x, 28.0)), "{more}");
+        }
+        // A line across the page is no end of a text, and without a letter there is none.
+        let mut flow = text(vec![DocBlock::text("At noon."), DocBlock::Rule]);
+        assert_eq!(mark(&mut flow), Some((behind(8), 4.0)));
+        assert_eq!(mark(&mut text(vec![DocBlock::Rule])), None);
+        assert_eq!(mark(&mut text(Vec::new())), None);
+    }
+
+    #[test]
+    fn nothing_is_laid_out_to_find_the_end_of_a_text() {
+        let mut flow = text(vec![DocBlock::text("noon"); 200]);
+        let laid_out = flow.stats().blocks_laid_out;
+        assert_eq!(mark(&mut flow), None);
+        assert_eq!(flow.stats().blocks_laid_out, laid_out);
+        flow.scroll_to(flow.content_height());
+        flow.prepare();
+        let (_, y) = mark(&mut flow).expect("it is in view");
+        assert!((0.0..300.0).contains(&y), "{y}");
     }
 
     #[test]
